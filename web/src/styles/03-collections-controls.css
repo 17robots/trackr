@@ -1216,10 +1216,17 @@ tr.row-selected .table-name-cell-inner {
   pointer-events: none;
 }
 
+.table-row-actions .inline-rename-btn {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 90ms ease;
+}
+
 tr:hover .table-row-actions .table-open-pill,
 .table-name-cell:hover .table-row-actions .table-open-pill,
 tr:hover .table-row-actions .inline-rename-btn,
 tr.row-focused .table-row-actions .inline-rename-btn {
+  opacity: 1;
   pointer-events: auto;
 }
 
@@ -1874,21 +1881,7 @@ tr.row-drag-over,
   display: block;
 }
 
-/* Skip offscreen layout & paint for large lists, galleries, kanban columns, and sidebar trees. */
-.list-row {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 44px;
-}
-
-.base-card {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 136px;
-}
-
-.board-card:not(:hover):not(:focus-within) {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 96px;
-}
+/* Avoid content-visibility: auto on rows/cards — WebKitGTK blinks cards on scroll & :hover transitions. */
 
 .calendar-tg-allday-cell.drag-over,
 .calendar-tg-slot.drag-over {

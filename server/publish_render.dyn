@@ -1,0 +1,1112 @@
+// Shared Obsidian-Publish-style 3-column HTML Site Renderer.
+//
+// Used identically by:
+//   1. Live Vault Publishing (`trackr serve` / `/p/:slug`, `/s/:token`, custom domains)
+//   2. Standalone Publish Host (`trackr publish serve` / `publish.trackr.app`)
+//   3. 1-Click Static Export (`GET .../publish/export`)
+
+use "core/encoding/hex"
+use json "core/encoding/json"
+use "core/strings"
+use random "std/crypto/random"
+use core "../core"
+
+pub struct PublishRenderProp {
+  key: str,
+  value: str,
+}
+
+pub struct PublishRenderCollectionRow {
+  title: str,
+  page_slug: str,
+  cells: []str,
+}
+
+pub struct PublishRenderCollection {
+  title: str,
+  columns: []str,
+  rows: []PublishRenderCollectionRow,
+}
+
+pub struct PublishRenderPage {
+  node_id: i64,
+  slug: str,
+  parent_slug: str,
+  title: str,
+  description: str,
+  cover: str,
+  body_md: str,
+  excerpt: str,
+  props: []PublishRenderProp,
+  collections: []PublishRenderCollection,
+  sort_order: i64,
+  updated_at: str,
+}
+
+pub struct PublishRenderSite {
+  site_key: str,
+  slug: str,
+  mode: str, // "single" | "site"
+  title: str,
+  description: str,
+  theme: str, // "auto" | "dark" | "light"
+  accent_color: str,
+  custom_css: str,
+  show_nav: bool,
+  show_toc: bool,
+  show_graph: bool,
+  show_backlinks: bool,
+  show_search: bool,
+  show_properties: bool,
+  allow_indexing: bool,
+  show_branding: bool,
+  base_path: str, // "" for custom domain root, or "/p/<slug>" or "/s/<token>"
+  static_export: bool,
+}
+
+struct PublishHeading {
+  level: i64,
+  id: str,
+  text: str,
+}
+
+struct PublishLinkEdge {
+  from_idx: usize,
+  to_idx: usize,
+}
+
+pub fn publish_random_nonce() str in region {
+  raw: [12]u8
+  random.fill(raw[..]) catch { return "trackrpubnonce" }
+  return hex.encode_str(raw[..])
+}
+
+pub fn publish_page_href(site: *const PublishRenderSite, page_slug: str) str in region {
+  if site.static_export {
+    return strings.format("#{}", page_slug)
+  }
+  if page_slug.len == 0 || page_slug == "index" {
+    if site.base_path.len == 0 { return "/" }
+    return site.base_path
+  }
+  if site.base_path.len == 0 {
+    return strings.format("/{}", page_slug)
+  }
+  return strings.format("{}/{}", site.base_path, page_slug)
+}
+
+pub fn publish_blob_href(site: *const PublishRenderSite, hash: str) str in region {
+  if site.base_path.len == 0 {
+    return strings.format("/blob/{}", hash)
+  }
+  return strings.format("{}/blob/{}", site.base_path, hash)
+}
+
+fn push_json_str_safe(b: *strings.Builder, s: str) in region {
+  strings.push_byte(b, '"')
+  for i in 0..s.len {
+    c := s[i]
+    if c == '"' { strings.push(b, "\\\"") }
+    else if c == '\\' { strings.push(b, "\\\\") }
+    else if c == '\n' { strings.push(b, "\\n") }
+    else if c == '\r' { strings.push(b, "\\r") }
+    else if c == '\t' { strings.push(b, "\\t") }
+    else if c == '<' { strings.push(b, "\\u003c") }
+    else if c == '>' { strings.push(b, "\\u003e") }
+    else if c == '&' { strings.push(b, "\\u0026") }
+    else if c < 32 { strings.push(b, " ") }
+    else { strings.push_byte(b, c) }
+  }
+  strings.push_byte(b, '"')
+}
+
+fn safe_public_url(raw: str) bool in region {
+  s := strings.ascii_lower(strings.trim(raw))
+  if s.len == 0 { return false }
+  return strings.starts_with(s, "https://") ||
+    strings.starts_with(s, "http://") ||
+    strings.starts_with(s, "mailto:") ||
+    strings.starts_with(s, "#")
+}
+
+// Extracts a 64-char sha256 blob hash from blob:HASH or /api/v1/blobs/HASH or /v/X/api/v1/blobs/HASH.
+pub fn extract_blob_hash_from_url(raw: str) str in region {
+  s := strings.trim(raw)
+  if strings.starts_with(s, "blob:") {
+    cand := s[5..]
+    if cand.len >= 64 && core.is_valid_blob_hash(cand[..64]) { return cand[..64] }
+  }
+  marker := "/blobs/"
+  idx_ok := true
+  idx: usize = 0
+  for _ in 0..1 {
+    idx = strings.find(s, marker) catch {
+      idx_ok = false
+      break
+    }
+  }
+  if idx_ok {
+    rest := s[idx + marker.len..]
+    if rest.len >= 64 && core.is_valid_blob_hash(rest[..64]) { return rest[..64] }
+  }
+  return ""
+}
+
+// Scans markdown body + cover for referenced blob hashes so only published blobs are ever served.
+pub fn collect_markdown_blob_hashes(md: str, cover: str, out: *map[str]bool) in region {
+  ch := extract_blob_hash_from_url(cover)
+  if ch.len == 64 { out.*[ch] = true }
+  i: usize = 0
+  for i < md.len {
+    if i + 5 < md.len && md[i..i + 5] == "blob:" {
+      if i + 69 <= md.len && core.is_valid_blob_hash(md[i + 5..i + 69]) {
+        out.*[md[i + 5..i + 69]] = true
+        i += 69
+        continue
+      }
+    }
+    if i + 7 < md.len && md[i..i + 7] == "/blobs/" {
+      if i + 71 <= md.len && core.is_valid_blob_hash(md[i + 7..i + 71]) {
+        out.*[md[i + 7..i + 71]] = true
+        i += 71
+        continue
+      }
+    }
+    i += 1
+  }
+}
+
+pub fn plain_markdown_excerpt(md: str, max_len: usize) str in region {
+  b := strings.make_builder(max_len + 8)
+  out_len: usize = 0
+  in_code := false
+  pos: usize = 0
+  for pos < md.len && out_len < max_len {
+    end := pos
+    for end < md.len && md[end] != '\n' { end += 1 }
+    line := strings.trim(md[pos..end])
+    if strings.starts_with(line, "```") {
+      in_code = !in_code
+    } else if !in_code && line.len > 0 && !strings.starts_with(line, "<!--") && !strings.starts_with(line, "%%") && !strings.starts_with(line, ":::") {
+      // Strip leading markdown markers.
+      s := line
+      for s.len > 0 && (s[0] == '#' || s[0] == '>' || s[0] == '-' || s[0] == '*' || s[0] == ' ') {
+        s = s[1..]
+      }
+      if s.len > 0 {
+        if out_len > 0 {
+          strings.push_byte(&b, ' ')
+          out_len += 1
+        }
+        for k in 0..s.len {
+          if out_len >= max_len { break }
+          c := s[k]
+          if c == '[' || c == ']' || c == '*' || c == '`' || c == '~' { continue }
+          strings.push_byte(&b, c)
+          out_len += 1
+        }
+      }
+    }
+    if end >= md.len { break }
+    pos = end + 1
+  }
+  return strings.trim(strings.text(&b))
+}
+
+fn find_published_page_idx(pages: []const PublishRenderPage, raw_target: str) i64 in region {
+  t := strings.trim(raw_target)
+  if t.len == 0 { return -1 }
+  // Strip any #heading or #^block suffix for target matching.
+  hash_pos: usize = 0
+  for hash_pos < t.len && t[hash_pos] != '#' { hash_pos += 1 }
+  clean := strings.trim(t[..hash_pos])
+  if clean.len == 0 { return -1 }
+  low := strings.ascii_lower(clean)
+  slug_cand := core.normalize_publish_slug(clean)
+  for i in 0..pages.len {
+    if strings.ascii_lower(strings.trim(pages[i].title)) == low { return #cast(i64, i) }
+    if pages[i].slug == low || (slug_cand.len > 0 && pages[i].slug == slug_cand) { return #cast(i64, i) }
+  }
+  return -1
+}
+
+// Extracts all wikilink edges between published pages (powers Local Graph & Backlinks).
+fn build_publish_link_graph(pages: []const PublishRenderPage) []PublishLinkEdge in region {
+  edges: [..]PublishLinkEdge
+  for pi in 0..pages.len {
+    md := pages[pi].body_md
+    i: usize = 0
+    for i + 3 < md.len {
+      if md[i] == '[' && md[i + 1] == '[' {
+        j := i + 2
+        for j + 1 < md.len && !(md[j] == ']' && md[j + 1] == ']') && md[j] != '\n' {
+          j += 1
+        }
+        if j + 1 < md.len && md[j] == ']' && md[j + 1] == ']' {
+          inner := md[i + 2..j]
+          pipe: usize = 0
+          for pipe < inner.len && inner[pipe] != '|' { pipe += 1 }
+          target := inner[..pipe]
+          to_i := find_published_page_idx(pages, target)
+          if to_i >= 0 && #cast(usize, to_i) != pi {
+            to_u := #cast(usize, to_i)
+            dup := false
+            for e in edges[..] {
+              if e.from_idx == pi && e.to_idx == to_u {
+                dup = true
+                break
+              }
+            }
+            if !dup {
+              #push(&edges, .{ from_idx: pi, to_idx: to_u })
+            }
+          }
+          i = j + 2
+          continue
+        }
+      }
+      i += 1
+    }
+  }
+  return edges[..]
+}
+
+fn render_inline_md(
+  b: *strings.Builder,
+  text: str,
+  site: *const PublishRenderSite,
+  pages: []const PublishRenderPage,
+) in region {
+  i: usize = 0
+  for i < text.len {
+    // Escaped character
+    if text[i] == '\\' && i + 1 < text.len {
+      push_html_escaped(b, text[i + 1..i + 2])
+      i += 2
+      continue
+    }
+    // Inline code: `code`
+    if text[i] == '`' {
+      j := i + 1
+      for j < text.len && text[j] != '`' { j += 1 }
+      if j < text.len {
+        strings.push(b, "<code>")
+        push_html_escaped(b, text[i + 1..j])
+        strings.push(b, "</code>")
+        i = j + 1
+        continue
+      }
+    }
+    // Image / Embed: ![alt](url)
+    if text[i] == '!' && i + 1 < text.len && text[i + 1] == '[' {
+      rb := i + 2
+      for rb < text.len && text[rb] != ']' { rb += 1 }
+      if rb + 2 < text.len && text[rb + 1] == '(' {
+        rp := rb + 2
+        for rp < text.len && text[rp] != ')' { rp += 1 }
+        if rp < text.len {
+          alt := strings.trim(text[i + 2..rb])
+          url := strings.trim(text[rb + 2..rp])
+          if alt == "bookmark" && safe_public_url(url) {
+            strings.push(b, "<a class=\"pub-bookmark\" href=\"")
+            push_html_escaped(b, url)
+            strings.push(b, "\" target=\"_blank\" rel=\"noopener noreferrer\">↗ ")
+            push_html_escaped(b, url)
+            strings.push(b, "</a>")
+            i = rp + 1
+            continue
+          }
+          bhash := extract_blob_hash_from_url(url)
+          if bhash.len == 64 {
+            strings.push(b, "<img class=\"pub-img\" loading=\"lazy\" src=\"")
+            push_html_escaped(b, publish_blob_href(site, bhash))
+            strings.push(b, "\" alt=\"")
+            push_html_escaped(b, alt)
+            strings.push(b, "\">")
+            i = rp + 1
+            continue
+          }
+          if safe_public_url(url) {
+            strings.push(b, "<img class=\"pub-img\" loading=\"lazy\" src=\"")
+            push_html_escaped(b, url)
+            strings.push(b, "\" alt=\"")
+            push_html_escaped(b, alt)
+            strings.push(b, "\">")
+            i = rp + 1
+            continue
+          }
+        }
+      }
+    }
+    // Wikilink: [[Target]] or [[Target|Alias]]
+    if text[i] == '[' && i + 1 < text.len && text[i + 1] == '[' {
+      j := i + 2
+      for j + 1 < text.len && !(text[j] == ']' && text[j + 1] == ']') { j += 1 }
+      if j + 1 < text.len && text[j] == ']' && text[j + 1] == ']' {
+        inner := text[i + 2..j]
+        if inner == "_TOC_" {
+          i = j + 2
+          continue
+        }
+        pipe: usize = 0
+        for pipe < inner.len && inner[pipe] != '|' { pipe += 1 }
+        target := strings.trim(inner[..pipe])
+        label := target
+        if pipe < inner.len {
+          alias := strings.trim(inner[pipe + 1..])
+          if alias.len > 0 { label = alias }
+        }
+        idx := find_published_page_idx(pages, target)
+        if idx >= 0 {
+          pg := pages[#cast(usize, idx)]
+          href := publish_page_href(site, pg.slug)
+          strings.push(b, "<a class=\"wikilink\" href=\"")
+          push_html_escaped(b, href)
+          strings.push(b, "\" data-preview-slug=\"")
+          push_html_escaped(b, pg.slug)
+          strings.push(b, "\">")
+          push_html_escaped(b, label)
+          strings.push(b, "</a>")
+        } else {
+          strings.push(b, "<span class=\"wikilink unresolved\" title=\"Not published\">")
+          push_html_escaped(b, label)
+          strings.push(b, "</span>")
+        }
+        i = j + 2
+        continue
+      }
+    }
+    // Markdown link: [label](url)
+    if text[i] == '[' {
+      rb := i + 1
+      for rb < text.len && text[rb] != ']' { rb += 1 }
+      if rb + 2 < text.len && text[rb + 1] == '(' {
+        rp := rb + 2
+        for rp < text.len && text[rp] != ')' { rp += 1 }
+        if rp < text.len {
+          label := text[i + 1..rb]
+          url := strings.trim(text[rb + 2..rp])
+          if safe_public_url(url) {
+            strings.push(b, "<a href=\"")
+            push_html_escaped(b, url)
+            strings.push(b, "\" target=\"_blank\" rel=\"noopener noreferrer\">")
+            push_html_escaped(b, label)
+            strings.push(b, "</a>")
+            i = rp + 1
+            continue
+          }
+        }
+      }
+    }
+    // Bold: **text**
+    if text[i] == '*' && i + 1 < text.len && text[i + 1] == '*' {
+      j := i + 2
+      for j + 1 < text.len && !(text[j] == '*' && text[j + 1] == '*') { j += 1 }
+      if j + 1 < text.len && j > i + 2 {
+        strings.push(b, "<strong>")
+        render_inline_md(b, text[i + 2..j], site, pages)
+        strings.push(b, "</strong>")
+        i = j + 2
+        continue
+      }
+    }
+    // Strikethrough: ~~text~~
+    if text[i] == '~' && i + 1 < text.len && text[i + 1] == '~' {
+      j := i + 2
+      for j + 1 < text.len && !(text[j] == '~' && text[j + 1] == '~') { j += 1 }
+      if j + 1 < text.len && j > i + 2 {
+        strings.push(b, "<del>")
+        render_inline_md(b, text[i + 2..j], site, pages)
+        strings.push(b, "</del>")
+        i = j + 2
+        continue
+      }
+    }
+    // Highlight: ==text==
+    if text[i] == '=' && i + 1 < text.len && text[i + 1] == '=' {
+      j := i + 2
+      for j + 1 < text.len && !(text[j] == '=' && text[j + 1] == '=') { j += 1 }
+      if j + 1 < text.len && j > i + 2 {
+        strings.push(b, "<mark>")
+        render_inline_md(b, text[i + 2..j], site, pages)
+        strings.push(b, "</mark>")
+        i = j + 2
+        continue
+      }
+    }
+    // Italic: *text*
+    if text[i] == '*' && (i + 1 < text.len && text[i + 1] != ' ' && text[i + 1] != '*') {
+      j := i + 1
+      for j < text.len && text[j] != '*' { j += 1 }
+      if j < text.len && j > i + 1 {
+        strings.push(b, "<em>")
+        render_inline_md(b, text[i + 1..j], site, pages)
+        strings.push(b, "</em>")
+        i = j + 1
+        continue
+      }
+    }
+    push_html_escaped(b, text[i..i + 1])
+    i += 1
+  }
+}
+
+fn is_table_sep_line(line: str) bool in region {
+  t := strings.trim(line)
+  if t.len < 3 || !strings.contains(t, "|") || !strings.contains(t, "-") { return false }
+  for i in 0..t.len {
+    c := t[i]
+    if c != '|' && c != '-' && c != ':' && c != ' ' && c != '\t' { return false }
+  }
+  return true
+}
+
+fn split_table_cells(line: str) []str in region {
+  t := strings.trim(line)
+  if t.len > 0 && t[0] == '|' { t = t[1..] }
+  if t.len > 0 && t[t.len - 1] == '|' { t = t[..t.len - 1] }
+  out: [..]str
+  start: usize = 0
+  for i in 0..t.len {
+    if t[i] == '|' {
+      #push(&out, strings.trim(t[start..i]))
+      start = i + 1
+    }
+  }
+  #push(&out, strings.trim(t[start..]))
+  return out[..]
+}
+
+fn render_rich_markdown(
+  b: *strings.Builder,
+  md: str,
+  site: *const PublishRenderSite,
+  pages: []const PublishRenderPage,
+  headings: *[..]PublishHeading,
+) in region {
+  lines: [..]str
+  pos: usize = 0
+  for pos <= md.len {
+    end := pos
+    for end < md.len && md[end] != '\n' { end += 1 }
+    raw := md[pos..end]
+    if raw.len > 0 && raw[raw.len - 1] == '\r' { raw = raw[..raw.len - 1] }
+    #push(&lines, raw)
+    if end >= md.len { break }
+    pos = end + 1
+  }
+
+  li: usize = 0
+  heading_seq: i64 = 0
+  for li < lines.len {
+    raw := lines[li]
+    trimmed := strings.trim(raw)
+
+    // Skip internal Trackr markers and Obsidian %% comments
+    if strings.starts_with(trimmed, "<!-- trackr:") || strings.starts_with(trimmed, "%%") || strings.starts_with(trimmed, ":::trackr-row") || trimmed == ":::" || trimmed == "[[_TOC_]]" {
+      li += 1
+      continue
+    }
+    if trimmed.len == 0 {
+      li += 1
+      continue
+    }
+
+    // Fenced code block
+    if strings.starts_with(trimmed, "```") {
+      lang := strings.trim(trimmed[3..])
+      li += 1
+      strings.push(b, "<div class=\"pub-code-wrap\">")
+      if lang.len > 0 {
+        strings.push(b, "<span class=\"pub-code-lang\">")
+        push_html_escaped(b, lang)
+        strings.push(b, "</span>")
+      }
+      strings.push(b, "<button type=\"button\" class=\"pub-code-copy\" title=\"Copy code\">Copy</button><pre><code>")
+      for li < lines.len && !strings.starts_with(strings.trim(lines[li]), "```") {
+        push_html_escaped(b, lines[li])
+        strings.push_byte(b, '\n')
+        li += 1
+      }
+      if li < lines.len { li += 1 }
+      strings.push(b, "</code></pre></div>\n")
+      continue
+    }
+
+    // Horizontal rule
+    if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+      strings.push(b, "<hr>\n")
+      li += 1
+      continue
+    }
+
+    // Headings (# to ####)
+    h_level: i64 = 0
+    h_text := ""
+    if strings.starts_with(trimmed, "#### ") {
+      h_level = 4
+      h_text = strings.trim(trimmed[5..])
+    } else if strings.starts_with(trimmed, "### ") {
+      h_level = 3
+      h_text = strings.trim(trimmed[4..])
+    } else if strings.starts_with(trimmed, "## ") {
+      h_level = 2
+      h_text = strings.trim(trimmed[3..])
+    } else if strings.starts_with(trimmed, "# ") {
+      h_level = 1
+      h_text = strings.trim(trimmed[2..])
+    }
+    if h_level > 0 {
+      heading_seq += 1
+      hid := core.normalize_publish_slug(h_text)
+      if hid.len == 0 { hid = strings.format("section-{}", heading_seq) }
+      else { hid = strings.format("{}-{}", hid, heading_seq) }
+      #push(headings, .{ level: h_level, id: hid, text: h_text })
+      strings.push_format(b, "<h{} id=\"", h_level)
+      push_html_escaped(b, hid)
+      strings.push(b, "\">")
+      render_inline_md(b, h_text, site, pages)
+      strings.push_format(b, "<a class=\"pub-h-anchor\" href=\"#")
+      push_html_escaped(b, hid)
+      strings.push_format(b, "\" aria-label=\"Link to section\">#</a></h{}>\n", h_level)
+      li += 1
+      continue
+    }
+
+    // GFM Markdown table
+    if strings.contains(trimmed, "|") && li + 1 < lines.len && is_table_sep_line(lines[li + 1]) {
+      hdr := split_table_cells(trimmed)
+      li += 2
+      strings.push(b, "<div class=\"pub-table-wrap\"><table class=\"pub-md-table\"><thead><tr>")
+      for c in hdr {
+        strings.push(b, "<th>")
+        render_inline_md(b, c, site, pages)
+        strings.push(b, "</th>")
+      }
+      strings.push(b, "</tr></thead><tbody>")
+      for li < lines.len && strings.contains(strings.trim(lines[li]), "|") && strings.trim(lines[li]).len > 0 {
+        cells := split_table_cells(lines[li])
+        strings.push(b, "<tr>")
+        for ci in 0..hdr.len {
+          strings.push(b, "<td>")
+          if ci < cells.len { render_inline_md(b, cells[ci], site, pages) }
+          strings.push(b, "</td>")
+        }
+        strings.push(b, "</tr>")
+        li += 1
+      }
+      strings.push(b, "</tbody></table></div>\n")
+      continue
+    }
+
+    // Obsidian Callouts (> [!type] Title) & Blockquotes
+    if strings.starts_with(trimmed, "> ") || trimmed == ">" {
+      first_body := ""
+      if trimmed.len > 2 { first_body = strings.trim(trimmed[2..]) }
+      if strings.starts_with(first_body, "[!") {
+        rb := strings.find_byte(first_body, ']') catch 0
+        if rb > 2 {
+          ctype := strings.ascii_lower(strings.trim(first_body[2..rb]))
+          rest := first_body[rb + 1..]
+          foldable := false
+          start_open := true
+          if rest.len > 0 && (rest[0] == '-' || rest[0] == '+') {
+            foldable = true
+            start_open = rest[0] == '+'
+            rest = rest[1..]
+          }
+          ctitle := strings.trim(rest)
+          if ctitle.len == 0 { ctitle = ctype }
+          li += 1
+          if foldable {
+            if start_open {
+              strings.push(b, "<details open class=\"pub-callout pub-callout-")
+            } else {
+              strings.push(b, "<details class=\"pub-callout pub-callout-")
+            }
+            push_html_escaped(b, ctype)
+            strings.push(b, "\"><summary class=\"pub-callout-title\">")
+            push_html_escaped(b, ctitle)
+            strings.push(b, "</summary><div class=\"pub-callout-body\">")
+          } else {
+            strings.push(b, "<div class=\"pub-callout pub-callout-")
+            push_html_escaped(b, ctype)
+            strings.push(b, "\"><div class=\"pub-callout-title\">")
+            push_html_escaped(b, ctitle)
+            strings.push(b, "</div><div class=\"pub-callout-body\">")
+          }
+          for li < lines.len {
+            qt := strings.trim(lines[li])
+            if !strings.starts_with(qt, ">") { break }
+            qb := ""
+            if qt.len > 1 { qb = strings.trim(qt[1..]) }
+            if qb.len > 0 {
+              strings.push(b, "<p>")
+              render_inline_md(b, qb, site, pages)
+              strings.push(b, "</p>")
+            }
+            li += 1
+          }
+          if foldable {
+            strings.push(b, "</div></details>\n")
+          } else {
+            strings.push(b, "</div></div>\n")
+          }
+          continue
+        }
+      }
+      strings.push(b, "<blockquote>")
+      for li < lines.len {
+        qt := strings.trim(lines[li])
+        if !strings.starts_with(qt, ">") { break }
+        qb := ""
+        if qt.len > 1 { qb = strings.trim(qt[1..]) }
+        if qb.len > 0 {
+          strings.push(b, "<p>")
+          render_inline_md(b, qb, site, pages)
+          strings.push(b, "</p>")
+        }
+        li += 1
+      }
+      strings.push(b, "</blockquote>\n")
+      continue
+    }
+
+    // Task items
+    if strings.starts_with(trimmed, "- [x] ") || strings.starts_with(trimmed, "- [X] ") {
+      strings.push(b, "<div class=\"task done\"><span class=\"task-box checked\">✓</span><span>")
+      render_inline_md(b, trimmed[6..], site, pages)
+      strings.push(b, "</span></div>\n")
+      li += 1
+      continue
+    }
+    if strings.starts_with(trimmed, "- [ ] ") {
+      strings.push(b, "<div class=\"task\"><span class=\"task-box\"></span><span>")
+      render_inline_md(b, trimmed[6..], site, pages)
+      strings.push(b, "</span></div>\n")
+      li += 1
+      continue
+    }
+
+    // Unordered list
+    if strings.starts_with(trimmed, "- ") || strings.starts_with(trimmed, "* ") {
+      strings.push(b, "<ul>")
+      for li < lines.len {
+        lt := strings.trim(lines[li])
+        if !(strings.starts_with(lt, "- ") || strings.starts_with(lt, "* ")) || strings.starts_with(lt, "- [") { break }
+        strings.push(b, "<li>")
+        render_inline_md(b, lt[2..], site, pages)
+        strings.push(b, "</li>")
+        li += 1
+      }
+      strings.push(b, "</ul>\n")
+      continue
+    }
+
+    // Default paragraph
+    strings.push(b, "<p>")
+    render_inline_md(b, raw, site, pages)
+    strings.push(b, "</p>\n")
+    li += 1
+  }
+}
+
+fn render_nav_tree_nodes(
+  b: *strings.Builder,
+  site: *const PublishRenderSite,
+  pages: []const PublishRenderPage,
+  parent_slug: str,
+  active_slug: str,
+  depth: i64,
+) in region {
+  if depth > 12 { return }
+  has_any := false
+  for pg in pages {
+    if pg.parent_slug == parent_slug {
+      has_any = true
+      break
+    }
+  }
+  if !has_any { return }
+  strings.push(b, "<ul class=\"pub-nav-list\">")
+  for pg in pages {
+    if pg.parent_slug != parent_slug { continue }
+    is_active := pg.slug == active_slug
+    strings.push(b, "<li><a class=\"pub-nav-link")
+    if is_active { strings.push(b, " active") }
+    strings.push(b, "\" href=\"")
+    push_html_escaped(b, publish_page_href(site, pg.slug))
+    strings.push(b, "\" data-slug=\"")
+    push_html_escaped(b, pg.slug)
+    strings.push(b, "\">")
+    t := pg.title
+    if t.len == 0 { t = "Untitled" }
+    push_html_escaped(b, t)
+    strings.push(b, "</a>")
+    render_nav_tree_nodes(b, site, pages, pg.slug, active_slug, depth + 1)
+    strings.push(b, "</li>")
+  }
+  strings.push(b, "</ul>")
+}
+
+fn render_article_content(
+  b: *strings.Builder,
+  site: *const PublishRenderSite,
+  pages: []const PublishRenderPage,
+  active_idx: usize,
+  headings: *[..]PublishHeading,
+) in region {
+  pg := pages[active_idx]
+  cover_css := cover_gradient_css(pg.cover)
+  cover_blob := extract_blob_hash_from_url(pg.cover)
+  if cover_css.len > 0 {
+    strings.push(b, "<div class=\"pub-cover\" style=\"background:")
+    strings.push(b, cover_css)
+    strings.push(b, "\"></div>")
+  } else if cover_blob.len == 64 {
+    strings.push(b, "<div class=\"pub-cover\"><img src=\"")
+    push_html_escaped(b, publish_blob_href(site, cover_blob))
+    strings.push(b, "\" alt=\"\"></div>")
+  }
+
+  title := pg.title
+  if title.len == 0 { title = "Untitled" }
+  strings.push(b, "<h1 class=\"pub-title\">")
+  push_html_escaped(b, title)
+  strings.push(b, "</h1>")
+  if pg.description.len > 0 {
+    strings.push(b, "<p class=\"pub-desc\">")
+    push_html_escaped(b, pg.description)
+    strings.push(b, "</p>")
+  }
+
+  if site.show_properties && pg.props.len > 0 {
+    strings.push(b, "<div class=\"pub-props\">")
+    for p in pg.props {
+      strings.push(b, "<span class=\"pub-prop\"><span class=\"pub-prop-k\">")
+      push_html_escaped(b, p.key)
+      strings.push(b, "</span><span class=\"pub-prop-v\">")
+      push_html_escaped(b, p.value)
+      strings.push(b, "</span></span>")
+    }
+    strings.push(b, "</div>")
+  }
+
+  strings.push(b, "<div class=\"pub-body\">")
+  render_rich_markdown(b, pg.body_md, site, pages, headings)
+  strings.push(b, "</div>")
+
+  for col in pg.collections {
+    strings.push(b, "<section class=\"pub-col\"><div class=\"pub-col-head\"><span>")
+    push_html_escaped(b, col.title)
+    strings.push_format(b, "</span><span class=\"pub-col-count\">{} items</span></div>", col.rows.len)
+    if col.rows.len > 0 {
+      strings.push(b, "<div class=\"pub-table-wrap\"><table class=\"pub-table\"><thead><tr><th>Name</th>")
+      for cn in col.columns {
+        strings.push(b, "<th>")
+        push_html_escaped(b, cn)
+        strings.push(b, "</th>")
+      }
+      strings.push(b, "</tr></thead><tbody>")
+      for r in col.rows {
+        strings.push(b, "<tr><td>")
+        if r.page_slug.len > 0 {
+          strings.push(b, "<a class=\"wikilink\" href=\"")
+          push_html_escaped(b, publish_page_href(site, r.page_slug))
+          strings.push(b, "\" data-preview-slug=\"")
+          push_html_escaped(b, r.page_slug)
+          strings.push(b, "\"><strong>")
+          push_html_escaped(b, r.title)
+          strings.push(b, "</strong></a>")
+        } else {
+          strings.push(b, "<strong>")
+          push_html_escaped(b, r.title)
+          strings.push(b, "</strong>")
+        }
+        strings.push(b, "</td>")
+        for cv in r.cells {
+          strings.push(b, "<td>")
+          if cv.len > 0 {
+            push_html_escaped(b, cv)
+          } else {
+            strings.push(b, "<span class=\"muted\">—</span>")
+          }
+          strings.push(b, "</td>")
+        }
+        strings.push(b, "</tr>")
+      }
+      strings.push(b, "</tbody></table></div>")
+    }
+    strings.push(b, "</section>")
+  }
+}
+
+pub fn render_publish_password_gate(
+  site: *const PublishRenderSite,
+  unlock_action: str,
+  bad_password: bool,
+) str in region {
+  title := site.title
+  if title.len == 0 { title = "Protected Site" }
+  accent := site.accent_color
+  if accent.len == 0 { accent = "#7c5cff" }
+  out := strings.make_builder(2048)
+  strings.push(&out, "<!doctype html><html lang=\"en\" data-theme=\"")
+  push_html_escaped(&out, site.theme)
+  strings.push(&out, "\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>")
+  push_html_escaped(&out, title)
+  strings.push(&out, " · Trackr Publish</title><style>:root{--accent:")
+  push_html_escaped(&out, accent)
+  strings.push(&out, ";--bg:#13151a;--card:#1b1e26;--border:#2b303c;--text:#eceff4;--muted:#9aa3b2}@media(prefers-color-scheme:light){:root[data-theme='auto']{--bg:#f8f9fb;--card:#fff;--border:#e2e6ee;--text:#111827;--muted:#64748b}}:root[data-theme='light']{--bg:#f8f9fb;--card:#fff;--border:#e2e6ee;--text:#111827;--muted:#64748b}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,sans-serif}.gate{width:100%;max-width:380px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:28px 26px;box-shadow:0 20px 48px rgba(0,0,0,.22)}.lock{width:38px;height:38px;border-radius:10px;background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent);display:grid;place-items:center;margin-bottom:14px;font-size:18px}h1{margin:0 0 6px;font-size:20px;letter-spacing:-.01em}p{margin:0 0 18px;font-size:13.5px;color:var(--muted);line-height:1.5}form{display:flex;flex-direction:column;gap:10px}input{width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px;outline:none}input:focus{border-color:var(--accent)}button{padding:10px 14px;border-radius:8px;border:none;background:var(--accent);color:#fff;font-weight:600;font-size:14px;cursor:pointer}.err{font-size:12.5px;color:#f87171;margin-bottom:4px}</style></head><body><main class=\"gate\"><div class=\"lock\">🔒</div><h1>")
+  push_html_escaped(&out, title)
+  strings.push(&out, "</h1><p>This published site is password-protected. Enter the site password to view it.</p>")
+  if bad_password {
+    strings.push(&out, "<div class=\"err\">Incorrect password. Please try again.</div>")
+  }
+  strings.push(&out, "<form method=\"POST\" action=\"")
+  push_html_escaped(&out, unlock_action)
+  strings.push(&out, "\"><input type=\"password\" name=\"password\" placeholder=\"Site password\" autofocus required><button type=\"submit\">Unlock site</button></form></main></body></html>")
+  return strings.text(&out)
+}
+
+pub fn render_publish_site_html(
+  site: *const PublishRenderSite,
+  pages: []const PublishRenderPage,
+  active_idx: usize,
+  nonce: str,
+) str in region {
+  active := pages[active_idx]
+  is_multi := site.mode == "site" && pages.len > 1
+  site_title := site.title
+  if site_title.len == 0 { site_title = pages[0].title }
+  if site_title.len == 0 { site_title = "Published Site" }
+  page_title := active.title
+  if page_title.len == 0 { page_title = site_title }
+  meta_desc := active.description
+  if meta_desc.len == 0 { meta_desc = site.description }
+  if meta_desc.len == 0 { meta_desc = active.excerpt }
+  accent := site.accent_color
+  if accent.len == 0 { accent = "#7c5cff" }
+
+  edges := build_publish_link_graph(pages)
+  headings: [..]PublishHeading
+
+  article_buf := strings.make_builder(4096 + active.body_md.len * 2)
+  render_article_content(&article_buf, site, pages, active_idx, &headings)
+  article_html := strings.text(&article_buf)
+
+  // Collect backlinks to active page
+  backlink_indices: [..]usize
+  for e in edges {
+    if e.to_idx == active_idx {
+      #push(&backlink_indices, e.from_idx)
+    }
+  }
+
+  show_left := is_multi && (site.show_nav || site.show_search)
+  show_right := (site.show_toc && headings.len > 0) || (is_multi && site.show_graph) || (is_multi && site.show_backlinks && backlink_indices.len > 0)
+
+  out := strings.make_builder(16384 + article_html.len)
+  strings.push(&out, "<!doctype html><html lang=\"en\" data-theme=\"")
+  push_html_escaped(&out, site.theme)
+  strings.push(&out, "\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+  strings.push(&out, "<title>")
+  push_html_escaped(&out, page_title)
+  if page_title != site_title {
+    strings.push(&out, " · ")
+    push_html_escaped(&out, site_title)
+  }
+  strings.push(&out, "</title>")
+  if meta_desc.len > 0 {
+    strings.push(&out, "<meta name=\"description\" content=\"")
+    push_html_escaped(&out, meta_desc)
+    strings.push(&out, "\"><meta property=\"og:description\" content=\"")
+    push_html_escaped(&out, meta_desc)
+    strings.push(&out, "\">")
+  }
+  strings.push(&out, "<meta property=\"og:title\" content=\"")
+  push_html_escaped(&out, page_title)
+  strings.push(&out, "\"><meta property=\"og:type\" content=\"article\">")
+  if !site.allow_indexing {
+    strings.push(&out, "<meta name=\"robots\" content=\"noindex, nofollow\">")
+  }
+
+  // Obsidian-Publish-inspired stylesheet
+  strings.push(&out, "<style>:root{color-scheme:dark light;--accent:")
+  push_html_escaped(&out, accent)
+  strings.push(&out, ";--bg:#15171c;--bg-side:#111318;--surface:#1c1f27;--surface-2:#232732;--border:rgba(255,255,255,.08);--text:#e6e9ef;--muted:#8f97a8;--code-bg:#0e1015;--shadow:0 16px 42px rgba(0,0,0,.35)}@media(prefers-color-scheme:light){:root[data-theme='auto']{--bg:#ffffff;--bg-side:#f7f8fa;--surface:#f4f5f8;--surface-2:#eceef3;--border:rgba(15,23,42,.09);--text:#171923;--muted:#647084;--code-bg:#f4f6f9;--shadow:0 12px 32px rgba(15,23,42,.10)}}:root[data-theme='light']{color-scheme:light;--bg:#ffffff;--bg-side:#f7f8fa;--surface:#f4f5f8;--surface-2:#eceef3;--border:rgba(15,23,42,.09);--text:#171923;--muted:#647084;--code-bg:#f4f6f9;--shadow:0 12px 32px rgba(15,23,42,.10)}:root[data-theme='dark']{color-scheme:dark}")
+  strings.push(&out, "*{box-sizing:border-box}html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.68;-webkit-font-smoothing:antialiased}a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}")
+  strings.push(&out, ".pub-topbar{position:sticky;top:0;z-index:30;height:52px;padding:0 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}.pub-brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:14.5px;color:var(--text)}.pub-brand:hover{text-decoration:none;opacity:.88}.pub-top-actions{display:flex;align-items:center;gap:8px}.pub-icon-btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:7px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:12.5px;cursor:pointer}.pub-icon-btn:hover{border-color:color-mix(in srgb,var(--accent) 55%,var(--border))}.pub-menu-btn{display:none}")
+  strings.push(&out, ".pub-shell{display:grid;min-height:calc(100vh - 52px);max-width:1440px;margin:0 auto}")
+  if show_left && show_right {
+    strings.push(&out, ".pub-shell{grid-template-columns:260px minmax(0,1fr) 256px}")
+  } else if show_left {
+    strings.push(&out, ".pub-shell{grid-template-columns:260px minmax(0,1fr)}")
+  } else if show_right {
+    strings.push(&out, ".pub-shell{grid-template-columns:minmax(0,1fr) 256px}")
+  } else {
+    strings.push(&out, ".pub-shell{grid-template-columns:minmax(0,1fr)}")
+  }
+  strings.push(&out, ".pub-left{border-right:1px solid var(--border);background:var(--bg-side);padding:16px 12px 32px;position:sticky;top:52px;height:calc(100vh - 52px);overflow-y:auto}.pub-right{border-left:1px solid var(--border);padding:20px 16px 32px;position:sticky;top:52px;height:calc(100vh - 52px);overflow-y:auto;display:flex;flex-direction:column;gap:20px}")
+  strings.push(&out, ".pub-search-trigger{width:100%;display:flex;align-items:center;justify-content:space-between;padding:7px 10px;margin-bottom:14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--muted);font-size:12.5px;cursor:pointer}.pub-search-trigger kbd{font-family:ui-monospace,monospace;font-size:11px;padding:1px 5px;border-radius:4px;border:1px solid var(--border);background:var(--bg)}")
+  strings.push(&out, ".pub-nav-list{list-style:none;margin:0;padding:0 0 0 10px}.pub-left>.pub-nav-list{padding-left:0}.pub-nav-link{display:block;padding:5px 10px;margin:1px 0;border-radius:6px;font-size:13.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pub-nav-link:hover{background:var(--surface);color:var(--text);text-decoration:none}.pub-nav-link.active{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--text);font-weight:550}")
+  strings.push(&out, ".pub-main{min-width:0;padding:32px clamp(20px,5vw,60px) 80px}.pub-article{max-width:740px;margin:0 auto}.pub-cover{height:180px;border-radius:12px;margin-bottom:24px;overflow:hidden}.pub-cover img{width:100%;height:100%;object-fit:cover;display:block}")
+  strings.push(&out, "h1.pub-title{margin:0 0 8px;font-size:clamp(26px,3.2vw,34px);line-height:1.2;letter-spacing:-.02em}.pub-desc{margin:0 0 18px;font-size:15.5px;color:var(--muted)}.pub-props{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 24px;padding-bottom:18px;border-bottom:1px solid var(--border)}.pub-prop{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 9px;border-radius:6px;background:var(--surface);border:1px solid var(--border)}.pub-prop-k{color:var(--muted);font-weight:500}.pub-prop-v{color:var(--text)}")
+  strings.push(&out, ".pub-body h1{font-size:24px;margin:28px 0 10px;letter-spacing:-.015em}.pub-body h2{font-size:20px;margin:24px 0 8px;padding-bottom:5px;border-bottom:1px solid var(--border)}.pub-body h3{font-size:16.5px;margin:20px 0 6px}.pub-body h4{font-size:14.5px;margin:16px 0 6px}.pub-h-anchor{opacity:0;margin-left:7px;font-size:.82em;color:var(--muted);font-weight:400}.pub-body h1:hover .pub-h-anchor,.pub-body h2:hover .pub-h-anchor,.pub-body h3:hover .pub-h-anchor{opacity:1}")
+  strings.push(&out, ".pub-body p{margin:0 0 14px}.pub-body ul{margin:0 0 14px;padding-left:22px}.pub-body li{margin:4px 0}.pub-body code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em;padding:2px 5px;border-radius:5px;background:var(--surface);border:1px solid var(--border)}.pub-body mark{background:color-mix(in srgb,var(--accent) 28%,transparent);color:inherit;padding:0 3px;border-radius:3px}")
+  strings.push(&out, ".pub-code-wrap{position:relative;margin:16px 0}.pub-code-wrap pre{margin:0;padding:14px 16px;border-radius:10px;background:var(--code-bg);border:1px solid var(--border);overflow-x:auto;font-size:13px;line-height:1.55}.pub-code-wrap pre code{background:none;border:none;padding:0}.pub-code-lang{position:absolute;top:8px;right:64px;font-size:11px;color:var(--muted);text-transform:uppercase}.pub-code-copy{position:absolute;top:6px;right:8px;font-size:11px;padding:3px 8px;border-radius:5px;border:1px solid var(--border);background:var(--surface);color:var(--muted);cursor:pointer}.pub-code-copy:hover{color:var(--text)}")
+  strings.push(&out, ".pub-img{max-width:100%;height:auto;border-radius:10px;border:1px solid var(--border);margin:12px 0;display:block}.pub-bookmark{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface);font-size:13.5px;margin:4px 0}")
+  strings.push(&out, ".task{display:flex;align-items:flex-start;gap:8px;margin:5px 0}.task-box{width:15px;height:15px;margin-top:5px;border-radius:4px;border:1.5px solid var(--muted);display:inline-grid;place-items:center;font-size:10px;flex-shrink:0}.task-box.checked{background:var(--accent);border-color:var(--accent);color:#fff}.task.done{opacity:.65;text-decoration:line-through}")
+  strings.push(&out, "blockquote{margin:14px 0;padding:8px 16px;border-left:3px solid var(--accent);background:color-mix(in srgb,var(--accent) 6%,transparent);border-radius:0 8px 8px 0}blockquote p:last-child{margin-bottom:0}")
+  strings.push(&out, ".pub-callout{margin:16px 0;padding:12px 15px;border-radius:10px;border:1px solid var(--border);border-left:3px solid var(--accent);background:color-mix(in srgb,var(--accent) 7%,var(--surface))}.pub-callout-warning,.pub-callout-caution{border-left-color:#f59e0b;background:color-mix(in srgb,#f59e0b 9%,var(--surface))}.pub-callout-danger,.pub-callout-error{border-left-color:#ef4444;background:color-mix(in srgb,#ef4444 9%,var(--surface))}.pub-callout-tip,.pub-callout-success{border-left-color:#10b981;background:color-mix(in srgb,#10b981 9%,var(--surface))}.pub-callout-title{font-weight:600;font-size:13.5px;text-transform:capitalize;cursor:pointer;margin-bottom:6px}.pub-callout-body p:last-child{margin-bottom:0}")
+  strings.push(&out, ".wikilink{color:var(--accent);border-bottom:1px dashed color-mix(in srgb,var(--accent) 45%,transparent)}.wikilink:hover{text-decoration:none;border-bottom-style:solid}.wikilink.unresolved{color:var(--muted);border-bottom:1px dotted var(--border);cursor:default}")
+  strings.push(&out, ".pub-col{margin:24px 0;border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--bg-side)}.pub-col-head{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--border);font-weight:600;font-size:13.5px}.pub-col-count{font-size:12px;color:var(--muted);font-weight:500}.pub-table-wrap{overflow-x:auto}table.pub-table,table.pub-md-table{width:100%;border-collapse:collapse;font-size:13.5px}table.pub-md-table{margin:14px 0;border:1px solid var(--border);border-radius:8px;overflow:hidden}table.pub-table th,table.pub-table td,table.pub-md-table th,table.pub-md-table td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--border);vertical-align:top}table.pub-table th,table.pub-md-table th{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:var(--surface)}table.pub-table tr:last-child td{border-bottom:none}hr{border:none;border-top:1px solid var(--border);margin:24px 0}.muted{color:var(--muted)}")
+  strings.push(&out, ".pub-side-sec h3{margin:0 0 8px;font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:600}.pub-toc-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}.pub-toc-link{display:block;font-size:12.5px;color:var(--muted);padding:2px 0 2px 8px;border-left:2px solid transparent;line-height:1.4}.pub-toc-link:hover,.pub-toc-link.active{color:var(--text);border-left-color:var(--accent);text-decoration:none}.pub-toc-l3{padding-left:18px}.pub-toc-l4{padding-left:28px}")
+  strings.push(&out, ".pub-graph-box{border:1px solid var(--border);border-radius:10px;background:var(--bg-side);overflow:hidden;height:185px}.pub-graph-box svg{width:100%;height:100%;display:block}.pub-backlink{display:block;padding:6px 9px;border-radius:7px;font-size:12.5px;color:var(--text);background:var(--surface);border:1px solid var(--border);margin-bottom:6px}.pub-backlink:hover{border-color:var(--accent);text-decoration:none}")
+  strings.push(&out, ".pub-footer{max-width:740px;margin:48px auto 0;padding-top:18px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted)}")
+  strings.push(&out, ".pub-modal-bg{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.55);display:none;align-items:flex-start;justify-content:center;padding:12vh 16px}.pub-modal-bg.open{display:flex}.pub-search-card{width:100%;max-width:540px;background:var(--bg);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}.pub-search-in{width:100%;padding:14px 16px;border:none;border-bottom:1px solid var(--border);background:transparent;color:var(--text);font-size:15px;outline:none}.pub-search-res{max-height:360px;overflow-y:auto;padding:6px}.pub-search-item{display:block;padding:9px 12px;border-radius:8px;color:var(--text)}.pub-search-item:hover{background:var(--surface);text-decoration:none}.pub-search-item small{display:block;color:var(--muted);font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}")
+  strings.push(&out, ".pub-hover{position:fixed;z-index:55;width:300px;max-width:calc(100vw - 24px);padding:12px 14px;border-radius:10px;background:var(--bg);border:1px solid var(--border);box-shadow:var(--shadow);pointer-events:none;display:none}.pub-hover h4{margin:0 0 5px;font-size:13.5px}.pub-hover p{margin:0;font-size:12.5px;color:var(--muted);line-height:1.45}")
+  strings.push(&out, "@media(max-width:1060px){.pub-shell{grid-template-columns:240px minmax(0,1fr)}.pub-right{display:none}}@media(max-width:820px){.pub-shell{grid-template-columns:minmax(0,1fr)}.pub-menu-btn{display:inline-flex}.pub-left{position:fixed;left:0;top:52px;bottom:0;width:270px;z-index:45;transform:translateX(-100%);transition:transform .18s ease;box-shadow:var(--shadow)}.pub-left.open{transform:translateX(0)}}")
+  if site.custom_css.len > 0 {
+    strings.push(&out, "\n/* Site custom CSS */\n")
+    // Prevent breaking out of <style> tag.
+    for ci in 0..site.custom_css.len {
+      if site.custom_css[ci] == '<' { strings.push(&out, " ") }
+      else { strings.push_byte(&out, site.custom_css[ci]) }
+    }
+  }
+  strings.push(&out, "</style></head><body>")
+
+  // Topbar
+  strings.push(&out, "<header class=\"pub-topbar\"><div style=\"display:flex;align-items:center;gap:10px\">")
+  if show_left {
+    strings.push(&out, "<button type=\"button\" class=\"pub-icon-btn pub-menu-btn\" id=\"pub-menu-btn\" aria-label=\"Toggle navigation\">☰</button>")
+  }
+  strings.push(&out, "<a class=\"pub-brand\" href=\"")
+  push_html_escaped(&out, publish_page_href(site, pages[0].slug))
+  strings.push(&out, "\">")
+  push_html_escaped(&out, site_title)
+  strings.push(&out, "</a></div><div class=\"pub-top-actions\">")
+  if is_multi && site.show_search {
+    strings.push(&out, "<button type=\"button\" class=\"pub-icon-btn\" id=\"pub-top-search\">⌕ Search <span style=\"opacity:.6;font-size:11px\">⌘K</span></button>")
+  }
+  strings.push(&out, "<button type=\"button\" class=\"pub-icon-btn\" id=\"pub-theme-btn\" title=\"Switch theme\">◐</button></div></header>")
+
+  // 3-column shell
+  strings.push(&out, "<div class=\"pub-shell\">")
+  if show_left {
+    strings.push(&out, "<aside class=\"pub-left\" id=\"pub-left\">")
+    if site.show_search {
+      strings.push(&out, "<button type=\"button\" class=\"pub-search-trigger\" id=\"pub-side-search\"><span>Search pages…</span><kbd>⌘K</kbd></button>")
+    }
+    if site.show_nav {
+      render_nav_tree_nodes(&out, site, pages, "", active.slug, 0)
+    }
+    strings.push(&out, "</aside>")
+  }
+
+  // Center main
+  strings.push(&out, "<main class=\"pub-main\"><article class=\"pub-article\" id=\"pub-article\">")
+  strings.push(&out, article_html)
+  strings.push(&out, "</article><footer class=\"pub-footer\"><span>")
+  if site.show_branding {
+    strings.push(&out, "Published with <strong>Trackr Publish</strong>")
+  }
+  strings.push(&out, "</span><span>")
+  if active.updated_at.len >= 10 {
+    strings.push(&out, "Updated ")
+    push_html_escaped(&out, active.updated_at[..10])
+  }
+  strings.push(&out, "</span></footer></main>")
+
+  // Right sidebar: TOC + Local Graph + Backlinks
+  if show_right {
+    strings.push(&out, "<aside class=\"pub-right\">")
+    if site.show_toc && headings.len > 0 {
+      strings.push(&out, "<section class=\"pub-side-sec\"><h3>On this page</h3><ul class=\"pub-toc-list\">")
+      for h in headings[..] {
+        strings.push_format(&out, "<li><a class=\"pub-toc-link pub-toc-l{}\" href=\"#", h.level)
+        push_html_escaped(&out, h.id)
+        strings.push(&out, "\">")
+        push_html_escaped(&out, h.text)
+        strings.push(&out, "</a></li>")
+      }
+      strings.push(&out, "</ul></section>")
+    }
+    if is_multi && site.show_graph {
+      strings.push(&out, "<section class=\"pub-side-sec\"><h3>Interactive graph</h3><div class=\"pub-graph-box\"><svg id=\"pub-graph-svg\" viewBox=\"0 0 240 185\"></svg></div></section>")
+    }
+    if is_multi && site.show_backlinks && backlink_indices.len > 0 {
+      strings.push(&out, "<section class=\"pub-side-sec\"><h3>Backlinks</h3>")
+      for bi in backlink_indices[..] {
+        bp := pages[bi]
+        strings.push(&out, "<a class=\"pub-backlink\" href=\"")
+        push_html_escaped(&out, publish_page_href(site, bp.slug))
+        strings.push(&out, "\" data-preview-slug=\"")
+        push_html_escaped(&out, bp.slug)
+        strings.push(&out, "\">")
+        push_html_escaped(&out, bp.title)
+        strings.push(&out, "</a>")
+      }
+      strings.push(&out, "</section>")
+    }
+    strings.push(&out, "</aside>")
+  }
+  strings.push(&out, "</div>")
+
+  // Search modal + hover preview card
+  strings.push(&out, "<div class=\"pub-modal-bg\" id=\"pub-search-modal\"><div class=\"pub-search-card\"><input class=\"pub-search-in\" id=\"pub-search-input\" placeholder=\"Search published pages…\" autocomplete=\"off\"><div class=\"pub-search-res\" id=\"pub-search-res\"></div></div></div>")
+  strings.push(&out, "<div class=\"pub-hover\" id=\"pub-hover\"><h4 id=\"pub-hover-t\"></h4><p id=\"pub-hover-p\"></p></div>")
+
+  // Embedded lightweight site data JSON (strictly public pages only!)
+  strings.push(&out, "<script nonce=\"")
+  push_html_escaped(&out, nonce)
+  strings.push(&out, "\">(function(){const SITE={active:")
+  push_json_str_safe(&out, active.slug)
+  strings.push(&out, ",pages:[")
+  for pi in 0..pages.len {
+    if pi > 0 { strings.push_byte(&out, ',') }
+    pg := pages[pi]
+    strings.push(&out, "{slug:")
+    push_json_str_safe(&out, pg.slug)
+    strings.push(&out, ",title:")
+    push_json_str_safe(&out, pg.title)
+    strings.push(&out, ",href:")
+    push_json_str_safe(&out, publish_page_href(site, pg.slug))
+    strings.push(&out, ",excerpt:")
+    push_json_str_safe(&out, pg.excerpt)
+    if site.static_export {
+      pbuf := strings.make_builder(1024 + pg.body_md.len)
+      dummy_h: [..]PublishHeading
+      render_article_content(&pbuf, site, pages, pi, &dummy_h)
+      strings.push(&out, ",html:")
+      push_json_str_safe(&out, strings.text(&pbuf))
+    }
+    strings.push_byte(&out, '}')
+  }
+  strings.push(&out, "],edges:[")
+  for ei in 0..edges.len {
+    if ei > 0 { strings.push_byte(&out, ',') }
+    strings.push_format(&out, "[{},{}]", edges[ei].from_idx, edges[ei].to_idx)
+  }
+  strings.push(&out, "]};")
+
+  // Theme toggle
+  strings.push(&out, "const root=document.documentElement;const savedT=localStorage.getItem('trackr-pub-theme');if(savedT==='dark'||savedT==='light')root.dataset.theme=savedT;const tbtn=document.getElementById('pub-theme-btn');if(tbtn)tbtn.onclick=()=>{const cur=root.dataset.theme==='light'?'dark':'light';root.dataset.theme=cur;localStorage.setItem('trackr-pub-theme',cur);};")
+  // Mobile nav drawer
+  strings.push(&out, "const mbtn=document.getElementById('pub-menu-btn'),left=document.getElementById('pub-left');if(mbtn&&left)mbtn.onclick=()=>left.classList.toggle('open');")
+  // Copy code buttons
+  strings.push(&out, "document.addEventListener('click',e=>{const b=e.target&&e.target.closest&&e.target.closest('.pub-code-copy');if(!b)return;const code=b.parentElement&&b.parentElement.querySelector('code');if(!code)return;navigator.clipboard&&navigator.clipboard.writeText(code.textContent||'').then(()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1400);});});")
+  // Search modal
+  strings.push(&out, "const sm=document.getElementById('pub-search-modal'),si=document.getElementById('pub-search-input'),sr=document.getElementById('pub-search-res');function renderSearch(q){if(!sr)return;const ql=(q||'').trim().toLowerCase();const hits=SITE.pages.filter(p=>!ql||p.title.toLowerCase().includes(ql)||p.excerpt.toLowerCase().includes(ql)).slice(0,20);sr.innerHTML='';hits.forEach(p=>{const a=document.createElement('a');a.className='pub-search-item';a.href=p.href;a.innerHTML='<strong></strong><small></small>';a.querySelector('strong').textContent=p.title;a.querySelector('small').textContent=p.excerpt||'';a.onclick=()=>sm.classList.remove('open');sr.appendChild(a);});if(!hits.length){const d=document.createElement('div');d.style.padding='14px';d.className='muted';d.textContent='No matching pages';sr.appendChild(d);}}function openSearch(){if(!sm)return;sm.classList.add('open');if(si){si.value='';si.focus();}renderSearch('');}['pub-top-search','pub-side-search'].forEach(id=>{const el=document.getElementById(id);if(el)el.onclick=openSearch;});if(sm)sm.onclick=e=>{if(e.target===sm)sm.classList.remove('open');};if(si)si.oninput=()=>renderSearch(si.value);document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openSearch();}else if(e.key==='Escape'&&sm)sm.classList.remove('open');});")
+  // Hover previews on wikilinks
+  strings.push(&out, "const hv=document.getElementById('pub-hover'),ht=document.getElementById('pub-hover-t'),hp=document.getElementById('pub-hover-p');const bySlug=new Map(SITE.pages.map(p=>[p.slug,p]));document.addEventListener('mouseover',e=>{const a=e.target&&e.target.closest&&e.target.closest('[data-preview-slug]');if(!a||!hv)return;const p=bySlug.get(a.getAttribute('data-preview-slug'));if(!p)return;ht.textContent=p.title;hp.textContent=p.excerpt||'Open page';const r=a.getBoundingClientRect();hv.style.left=Math.min(window.innerWidth-316,Math.max(12,r.left))+'px';hv.style.top=Math.min(window.innerHeight-110,r.bottom+8)+'px';hv.style.display='block';});document.addEventListener('mouseout',e=>{if(e.target&&e.target.closest&&e.target.closest('[data-preview-slug]')&&hv)hv.style.display='none';});")
+  // Local SVG Graph
+  strings.push(&out, "const gsvg=document.getElementById('pub-graph-svg');if(gsvg){const ai=SITE.pages.findIndex(p=>p.slug===SITE.active);const nbrs=new Set();SITE.edges.forEach(([a,b])=>{if(a===ai)nbrs.add(b);else if(b===ai)nbrs.add(a);});if(nbrs.size===0)SITE.pages.slice(0,6).forEach((_,idx)=>{if(idx!==ai)nbrs.add(idx);});const list=[...nbrs].slice(0,10);const cx=120,cy=92,rad=62;const ns='http://www.w3.org/2000/svg';const add=(t,a)=>{const el=document.createElementNS(ns,t);for(const k in a)el.setAttribute(k,a[k]);gsvg.appendChild(el);return el;};list.forEach((ni,k)=>{const ang=(k/Math.max(1,list.length))*Math.PI*2-Math.PI/2;const x=cx+Math.cos(ang)*rad,y=cy+Math.sin(ang)*rad;add('line',{x1:cx,y1:cy,x2:x,y2:y,stroke:'currentColor','stroke-opacity':'0.22','stroke-width':'1.2'});const g=add('g',{style:'cursor:pointer'});const c=add('circle',{cx:x,cy:y,r:'5.5',fill:'var(--muted)'});g.appendChild(c);const tx=add('text',{x:x,y:y+14,'text-anchor':'middle',fill:'var(--muted)','font-size':'9.5'});tx.textContent=(SITE.pages[ni].title||'').slice(0,14);g.appendChild(tx);g.onclick=()=>{location.href=SITE.pages[ni].href;};gsvg.appendChild(g);});add('circle',{cx:cx,cy:cy,r:'7.5',fill:'var(--accent)'});const ct=add('text',{x:cx,y:cy+18,'text-anchor':'middle',fill:'var(--text)','font-size':'10','font-weight':'600'});ct.textContent=(SITE.pages[ai]&&SITE.pages[ai].title||'').slice(0,16);}")
+  // Static export hash navigation
+  if site.static_export {
+    strings.push(&out, "function loadHash(){const sl=(location.hash||'').replace(/^#/,'')||SITE.pages[0].slug;const p=bySlug.get(sl)||SITE.pages[0];const art=document.getElementById('pub-article');if(art&&p.html){art.innerHTML=p.html;document.title=p.title;document.querySelectorAll('.pub-nav-link').forEach(el=>el.classList.toggle('active',el.getAttribute('data-slug')===p.slug));if(left)left.classList.remove('open');window.scrollTo(0,0);}}window.addEventListener('hashchange',loadHash);")
+  }
+  strings.push(&out, "})();</script></body></html>")
+  return strings.text(&out)
+}

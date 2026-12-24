@@ -46,6 +46,13 @@ fn check_server_exit_cb(ctx: rawptr) c.int {
   return 0
 }
 
+fn platform_try_summon(toggle: bool) bool {
+  _ = toggle
+  return false
+}
+
+fn platform_enable_tray_mode() {}
+
 fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in region {
   devtools: c.int = 0
   if process.environment_or("TRACKR_DEVTOOLS", "").len > 0 {

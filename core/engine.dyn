@@ -552,6 +552,7 @@ pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
 
   for p in validated {
     try upsert_prop_in_tx(eng, in.workspace_id, node_id, p)
+    try sync_two_way_relations_in_tx(eng, in.workspace_id, node_id, p.key, "", p.val_text, in.actor)
   }
 
   try emit_event(eng, in.workspace_id, "node.created", orm.some<i64>(node_id), in.actor, "{}")
@@ -800,6 +801,7 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
       k,
     )
     try emit_event(eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(k, delete_befores[i], ""))
+    try sync_two_way_relations_in_tx(eng, ws_id, node_id, k, delete_befores[i], "", upd.actor)
   }
   for wp in writes {
     try upsert_prop_in_tx(eng, ws_id, node_id, wp)
@@ -818,6 +820,7 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
       }
       if !found_after { after = current_prop_text(eng, node_id, k) }
       try emit_event(eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(k, befores[i], after))
+      try sync_two_way_relations_in_tx(eng, ws_id, node_id, k, befores[i], after, upd.actor)
     }
   }
   try orm.commit(&tx)
@@ -933,6 +936,7 @@ pub fn set_prop(eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput, act
     }
     if !found_after { after = current_prop_text(eng, node_id, p.key) }
     try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(p.key, before, after))
+    try sync_two_way_relations_in_tx(eng, workspace_id, node_id, p.key, before, after, actor)
     try orm.commit(&tx)
     return
   }
@@ -941,6 +945,7 @@ pub fn set_prop(eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput, act
   defer orm.rollback_if_open(&tx)
   try upsert_prop_in_tx(eng, workspace_id, node_id, p)
   try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(p.key, before, p.val_text))
+  try sync_two_way_relations_in_tx(eng, workspace_id, node_id, p.key, before, p.val_text, actor)
   try orm.commit(&tx)
 }
 
@@ -959,6 +964,7 @@ pub fn delete_prop(eng: *Engine, workspace_id: i64, node_id: i64, key: str, acto
     key,
   )
   try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(key, before, ""))
+  try sync_two_way_relations_in_tx(eng, workspace_id, node_id, key, before, "", actor)
   try orm.commit(&tx)
 }
 

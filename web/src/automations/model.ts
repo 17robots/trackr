@@ -88,6 +88,8 @@ export interface AutomationTrigger {
   pageContext?: boolean;
   /** connection_event: local-first delta-sync polling for Outlook / GitHub / external APIs. */
   connection?: string;
+  /** Optional saved Input Studio record id (overrides providerEvent / pollUrl). */
+  inputId?: number;
   providerEvent?: ProviderEventPreset;
   pollInterval?: number;
   pollUrl?: string;
@@ -108,7 +110,17 @@ export interface AutomationInput {
   default?: string;
 }
 
-export type StepKind = "create_item" | "update_item" | "trash_item" | "move_item" | "send_webhook" | "import_url" | "notify" | "generate_report";
+export type StepKind =
+  | "create_item"
+  | "update_item"
+  | "trash_item"
+  | "move_item"
+  | "connection_output"
+  | "ai_prompt"
+  | "send_webhook"
+  | "import_url"
+  | "notify"
+  | "generate_report";
 
 /** The pages update_item, trash_item and move_item act on. */
 export type StepTarget = "item" | "created" | "step" | "relation" | "matches";
@@ -150,12 +162,16 @@ export interface AutomationStep {
   // move_item: into a collection block, or under a page
   toCollection?: number;
   toPage?: number;
-  // send_webhook / import_url
+  // send_webhook / import_url / connection_output
   preset?: "generic" | "slack" | "discord" | "github" | "outlook_calendar" | "outlook_mail";
   /** send_webhook (generic): HTTP method (defaults to POST). */
   method?: HttpMethod;
-  /** send_webhook / import_url: managed Connection name (auto-attaches fresh Bearer token). */
+  /** send_webhook / import_url / connection_output: managed Connection name (auto-attaches fresh Bearer token). */
   connection?: string;
+  /** connection_output: saved Output Studio record id. */
+  outputId?: number;
+  /** connection_output: optional inline action kind override. */
+  actionKind?: string;
   url?: string;
   headers?: StepHeader[];
   // send_webhook (generic)
@@ -174,6 +190,13 @@ export interface AutomationStep {
   saveTo?: ReportSaveTo;
   pageId?: number;
   filename?: string;
+  // ai_prompt: run a local or BYOK AI completion step
+  prompt?: string;
+  system?: string;
+  mode?: string;
+  maxTokens?: number;
+  includeVaultSearch?: boolean;
+  searchQuery?: string;
 }
 
 export interface Automation {
@@ -218,6 +241,16 @@ export const STEP_META: Record<StepKind, { label: string; icon: string; hint: st
   update_item: { label: "Update a page", icon: "pencil", hint: "Sets fields (dates like today + 7 days) or clears them, on the page that started the run, one a step created, or pages that match." },
   trash_item: { label: "Move pages to Trash", icon: "trash", hint: "Puts the pages in Trash as one step; they can be restored." },
   move_item: { label: "Move pages", icon: "⇢", hint: "Moves the pages into a collection or under a page." },
+  connection_output: {
+    label: "Run a connection output",
+    icon: "⇄",
+    hint: "Runs a configured Output Studio action (Outlook email/event, GitHub issue/comment, Slack message, or API action).",
+  },
+  ai_prompt: {
+    label: "Run AI prompt",
+    icon: "✦",
+    hint: "Runs a prompt against Ollama/LM Studio, Claude, OpenAI, or Gemini; reference the output in later steps with {{steps.N.text}}.",
+  },
   send_webhook: { label: "Send a message or webhook", icon: "⇤", hint: "Posts to Slack, Discord or any URL." },
   import_url: { label: "Import from a URL", icon: "⇩", hint: "Fetches a JSON list (e.g. GitHub issues) and adds or updates pages." },
   notify: { label: "Show a notification", icon: "◉", hint: "Shows a message in Trackr and in the run history." },
@@ -333,6 +366,18 @@ export function blankStep(kind: StepKind): AutomationStep {
       return { kind, target: "item" };
     case "move_item":
       return { kind, target: "item" };
+    case "connection_output":
+      return { kind, params: {} };
+    case "ai_prompt":
+      return {
+        kind,
+        connection: "",
+        model: "",
+        system: "",
+        prompt: "Summarize {{item.title}}:\n\n{{item.body}}",
+        maxTokens: 1024,
+        includeVaultSearch: false,
+      };
     case "send_webhook":
       return { kind, preset: "slack", url: "{{secret.slack_url}}", message: "", headers: [] };
     case "import_url":
@@ -507,6 +552,9 @@ export function describeTrigger(t: AutomationTrigger, containerTitle: (id: numbe
     case "items_match":
       return `When a page${scope} starts matching ${t.filters?.length ?? 0} ${t.filters?.length === 1 ? "filter" : "filters"}`;
     case "connection_event": {
+      if (t.inputId) {
+        return `When saved input #${t.inputId} fires${t.connection ? ` (${t.connection})` : ""}`;
+      }
       const ev =
         t.providerEvent === "outlook_mail"
           ? "Outlook mail arrives"
@@ -742,6 +790,11 @@ function stepWords(st: AutomationStep, names: RuleNames): string {
       const to = st.toCollection ? names.collectionBlock(st.toCollection) ?? "a collection" : st.toPage ? names.page(st.toPage) ?? "a page" : "(choose where)";
       return `move ${targetWords(st, names)} to ${to}`;
     }
+    case "ai_prompt": {
+      const via = st.connection ? ` via ${st.connection}` : "";
+      return `run AI prompt${via}`;
+    }
+    case "connection_output": return st.connection ? `run ${st.connection} output` : "run a connection output";
     case "send_webhook": return st.preset === "slack" ? "post to Slack" : st.preset === "discord" ? "post to Discord" : "send a webhook";
     case "import_url": return "import from a URL";
     case "notify": return "show a notification";

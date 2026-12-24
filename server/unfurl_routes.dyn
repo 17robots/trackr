@@ -1,0 +1,161 @@
+// SSRF-guarded, in-memory cached bookmark unfurl endpoint:
+//   GET /api/v1/unfurl?url=https://...
+// Returns { url, title, description, site_name, image, favicon } for rich
+// Notion-style Web Bookmark cards on desktop, web, and mobile.
+
+use json "core/encoding/json"
+use "core/io"
+use "core/slice"
+use "core/strings"
+use http "std/net/http"
+use "std/sync"
+use "std/time"
+use core "../core"
+
+const UnfurlCacheSlots: usize = 64
+const UnfurlCacheTtlSec: i64 = 1800
+const UnfurlMaxUrlLen: usize = 1024
+const UnfurlMaxJsonLen: usize = 4096
+
+struct UnfurlCacheEntry {
+  used: bool,
+  expires_at: i64,
+  url_len: usize,
+  url_buf: [UnfurlMaxUrlLen]u8,
+  json_len: usize,
+  json_buf: [UnfurlMaxJsonLen]u8,
+}
+
+unfurl_cache_lock: sync.Mutex
+unfurl_cache: [UnfurlCacheSlots]UnfurlCacheEntry
+unfurl_cache_next: usize = 0
+
+fn unfurl_cache_get(url: str, now: i64, out_buf: []u8) usize {
+  sync.lock(&unfurl_cache_lock)
+  defer sync.unlock(&unfurl_cache_lock)
+  for i in 0..UnfurlCacheSlots {
+    e := &unfurl_cache[i]
+    if !e.used || e.expires_at < now || e.url_len != url.len { continue }
+    if #cast(str, e.url_buf[..e.url_len]) == url {
+      n := e.json_len
+      if n > out_buf.len { n = out_buf.len }
+      _ = slice.copy(out_buf[..n], e.json_buf[..n])
+      return n
+    }
+  }
+  return 0
+}
+
+fn unfurl_cache_put(url: str, payload: str, now: i64) {
+  if url.len == 0 || url.len > UnfurlMaxUrlLen { return }
+  if payload.len == 0 || payload.len > UnfurlMaxJsonLen { return }
+  sync.lock(&unfurl_cache_lock)
+  defer sync.unlock(&unfurl_cache_lock)
+  slot: usize = UnfurlCacheSlots
+  for i in 0..UnfurlCacheSlots {
+    e := &unfurl_cache[i]
+    if e.used && e.url_len == url.len && #cast(str, e.url_buf[..e.url_len]) == url {
+      slot = i
+      break
+    }
+    if !e.used && slot == UnfurlCacheSlots {
+      slot = i
+    }
+  }
+  if slot == UnfurlCacheSlots {
+    slot = unfurl_cache_next % UnfurlCacheSlots
+    unfurl_cache_next = (unfurl_cache_next + 1) % UnfurlCacheSlots
+  }
+  e := &unfurl_cache[slot]
+  e.used = true
+  e.expires_at = now + UnfurlCacheTtlSec
+  e.url_len = slice.copy(e.url_buf[..], #cast([]const u8, url))
+  e.json_len = slice.copy(e.json_buf[..], #cast([]const u8, payload))
+}
+
+fn encode_unfurl_meta(m: core.UnfurlMeta) str in region {
+  size := 12 * MemberSize +
+    jsize(m.url) +
+    jsize(m.title) +
+    jsize(m.description) +
+    jsize(m.site_name) +
+    jsize(m.image) +
+    jsize(m.favicon)
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.field(&w, "url", m.url)
+  json.field(&w, "title", m.title)
+  json.field(&w, "description", m.description)
+  json.field(&w, "site_name", m.site_name)
+  json.field(&w, "image", m.image)
+  json.field(&w, "favicon", m.favicon)
+  json.object_end(&w)
+  return finish_or_fail(&w)
+}
+
+fn send_unfurl_json(res: *http.Response, body: str) !io.IoErr {
+  headers: [7]http.Header
+  headers[0] = .{ name: "Cache-Control", value: "private, max-age=1800" }
+  n := add_cors_headers(headers[..], 1)
+  try http.respond_str(res, body, .{
+    status: 200,
+    content_type: "application/json",
+    headers: headers[..n],
+  })
+}
+
+fn handle_unfurl(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  _ = app
+  region req_reg(label: "server.unfurl", limit: 16 * 1024 * 1024) {
+    qbuf := #alloc([]u8, 2048)
+    raw_url := strings.trim(http.query_or(req, "url", qbuf, "") catch "")
+    if raw_url.len == 0 || raw_url.len > UnfurlMaxUrlLen {
+      try send_json(res, 400, encode_error("missing or invalid url"))
+      return
+    }
+    // Always enforce public-only SSRF validation (never allow loopback/private/IMDS).
+    core.validate_outbound_url(raw_url, false) catch {
+      try send_json(res, 400, encode_error("disallowed or private url"))
+      return
+    }
+
+    now := time.realtime_now().seconds
+    cached_buf := #alloc([]u8, UnfurlMaxJsonLen)
+    cached_len := unfurl_cache_get(raw_url, now, cached_buf)
+    if cached_len > 0 {
+      try send_unfurl_json(res, #cast(str, cached_buf[..cached_len]))
+      return
+    }
+
+    headers: [3]http.Header = [
+      .{ name: "User-Agent", value: "TrackrBot/1.0 (+https://github.com/17robots/trackr)" },
+      .{ name: "Accept", value: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1" },
+      .{ name: "Accept-Language", value: "en-US,en;q=0.8" },
+    ]
+    sp := core.SafeHttpPool{ pool: .{ timeout_ns: 6 * time.Second } }
+    http.pool_load_system_roots(&sp.pool) catch {}
+    defer core.safe_pool_close(&sp)
+
+    reply := core.safe_http_request_with_pool(&sp, raw_url, "GET", headers[..], "", false, 3) catch {
+      fallback := encode_unfurl_meta(core.parse_html_unfurl(raw_url, ""))
+      unfurl_cache_put(raw_url, fallback, now)
+      try send_unfurl_json(res, fallback)
+      return
+    }
+
+    html_slice: str = ""
+    if reply.status >= 200 && reply.status < 400 && reply.body.len > 0 {
+      ct := http.client_header(&reply, "Content-Type") catch ""
+      is_html := ct.len == 0 || strings.contains(ct, "html") || strings.contains(ct, "xhtml")
+      if is_html {
+        take := reply.body.len
+        if take > 65536 { take = 65536 }
+        html_slice = #cast(str, reply.body[..take])
+      }
+    }
+
+    payload := encode_unfurl_meta(core.parse_html_unfurl(raw_url, html_slice))
+    unfurl_cache_put(raw_url, payload, now)
+    try send_unfurl_json(res, payload)
+  }
+}

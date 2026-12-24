@@ -1560,6 +1560,175 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
   log_step(r, "send_webhook", true, strings.format("{} {} ({})", method, host_of(url), resp.status))
 }
 
+fn step_ai_prompt(r: *Runner, step: *const json.Value) in region {
+  conn_name := strings.trim(tpl(r, json.get<str>(step, "connection") catch ""))
+  model := strings.trim(tpl(r, json.get<str>(step, "model") catch ""))
+  system_txt := tpl(r, json.get<str>(step, "system") catch "")
+  prompt_txt := tpl(r, json.get<str>(step, "prompt") catch "")
+  mode := strings.trim(json.get<str>(step, "mode") catch "")
+  max_tokens := json.get<i64>(step, "maxTokens") catch 1536
+  include_vault := json.get<bool>(step, "includeVaultSearch") catch false
+  search_q := strings.trim(tpl(r, json.get<str>(step, "searchQuery") catch ""))
+
+  if strings.trim(prompt_txt).len == 0 {
+    log_step(r, "ai_prompt", false, "No AI prompt configured")
+    return
+  }
+
+  ctx_txt := ""
+  if include_vault {
+    q := search_q
+    if q.len == 0 { q = prompt_txt }
+    sq.checkout(r.gate)
+    bundle := gather_vault_context(r.eng, r.req.workspace_id, q, r.req.item_id, 6)
+    sq.checkin(r.gate)
+    if bundle.context.len > 0 {
+      ctx_txt = strings.format("Relevant Vault Notes:\n\n{}", bundle.context)
+    }
+  }
+
+  res := ai_complete(r.eng, r.gate, r.req.workspace_id, .{
+    connection: conn_name,
+    model: model,
+    system: system_txt,
+    prompt: prompt_txt,
+    context: ctx_txt,
+    mode: mode,
+    max_tokens: max_tokens,
+    temperature_pct: -1,
+  })
+  if !res.ok {
+    log_step(r, "ai_prompt", false, res.error)
+    return
+  }
+
+  est: usize = res.text.len * 2 + res.model.len * 2 + res.connection.len * 2 + res.provider.len * 2 + 128
+  w := json.writer(#alloc([]u8, est))
+  json.object_begin(&w)
+  json.field(&w, "text", res.text)
+  json.field(&w, "model", res.model)
+  json.field(&w, "connection", res.connection)
+  json.field(&w, "provider", res.provider)
+  json.object_end(&w)
+  encoded := json.finish(&w) catch "{}"
+  doc := json.parse_borrowed(encoded) catch &json.Nil
+  if r.step_index < r.step_responses.len {
+    r.step_responses[r.step_index] = .{
+      valid: true,
+      status: 200,
+      body: res.text,
+      doc: doc,
+    }
+  }
+  log_step(r, "ai_prompt", true, strings.format("AI generated {} chars ({})", res.text.len, res.model))
+}
+
+fn step_connection_output(r: *Runner, step: *const json.Value) in region {
+  output_id := json.get<i64>(step, "outputId") catch 0
+  conn_name := strings.trim(json.get<str>(step, "connection") catch "")
+  action_kind := strings.trim(json.get<str>(step, "actionKind") catch "")
+  cfg: *const json.Value = json.object_get(step, "config")
+  label := "connection_output"
+
+  if output_id > 0 {
+    sq.checkout(r.gate)
+    saved := get_connection_output(r.eng, r.req.workspace_id, output_id) catch {
+      sq.checkin(r.gate)
+      log_step(r, "connection_output", false, strings.format("Saved output #{} not found", output_id))
+      return
+    }
+    sq.checkin(r.gate)
+    if conn_name.len == 0 { conn_name = saved.connection_name }
+    if action_kind.len == 0 { action_kind = saved.action_kind }
+    cfg = json.parse_borrowed(saved.config_json) catch &json.Nil
+    label = saved.name
+  }
+
+  if action_kind.len == 0 { action_kind = "custom_http" }
+
+  account_email := ""
+  account_tz := "UTC"
+  auth_token := ""
+  if conn_name.len > 0 {
+    sq.checkout(r.gate)
+    conn_row := get_connection(r.eng, r.req.workspace_id, conn_name) catch (.{})
+    cached_res := get_cached_connection_resources(r.eng, r.req.workspace_id, conn_name)
+    sq.checkin(r.gate)
+    account_email = conn_row.account_label
+    if cached_res.resources_json.len > 2 {
+      rdoc := json.parse_borrowed(cached_res.resources_json) catch &json.Nil
+      acc := strings.trim(json.get<str>(rdoc, "account") catch "")
+      if acc.len > 0 { account_email = acc }
+      tz := strings.trim(json.get<str>(rdoc, "timezone") catch "")
+      if tz.len > 0 { account_tz = tz }
+    }
+    tok := resolve_connection_token(r.eng, r.gate, r.req.workspace_id, conn_name, r.clock.now)
+    if !tok.ok {
+      log_step(r, "connection_output", false, tok.error)
+      return
+    }
+    auth_token = tok.token
+  }
+
+  params := json.object_get(step, "params")
+  sq.checkout(r.gate)
+  compiled := compile_connection_output_request_for_ws(r.eng, r.req.workspace_id, action_kind, cfg, params, account_email, account_tz, &r.scope, true)
+  pack_mj := find_pack_manifest_for_kind(r.eng, r.req.workspace_id, action_kind, true)
+  sq.checkin(r.gate)
+  if !compiled.ok {
+    log_step(r, "connection_output", false, compiled.error)
+    return
+  }
+
+  pack_doc := json.parse_borrowed(pack_mj) catch &json.Nil
+  hdrs: [..]http.Header
+  #push(&hdrs, .{ name: "User-Agent", value: "trackr" })
+  if compiled.body.len > 0 {
+    #push(&hdrs, .{ name: "Content-Type", value: "application/json" })
+  }
+  if auth_token.len > 0 {
+    if json.is_object(pack_doc) {
+      #push(&hdrs, integration_auth_header(pack_doc, auth_token))
+    } else {
+      #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", auth_token) })
+    }
+  }
+  for h in compiled.headers {
+    #push(&hdrs, .{ name: h.name, value: h.value })
+  }
+
+  resp := safe_http_request(compiled.url, compiled.method, hdrs[..], compiled.body, compiled.allow_local) catch err {
+    if err == .PermissionDenied {
+      log_step(r, "connection_output", false, strings.format("Blocked private or disallowed host {}", host_of(compiled.url)))
+    } else if err == .InvalidInput {
+      log_step(r, "connection_output", false, "Invalid output URL")
+    } else {
+      log_step(r, "connection_output", false, strings.format("Could not reach {}", host_of(compiled.url)))
+    }
+    return
+  }
+
+  raw_body := #cast(str, resp.body)
+  raw_doc := json.parse_borrowed_bytes(resp.body) catch &json.Nil
+  sq.checkout(r.gate)
+  enriched := enrich_output_response_json_for_ws(r.eng, r.req.workspace_id, action_kind, cfg, resp.status, raw_body, raw_doc)
+  sq.checkin(r.gate)
+  enriched_doc := json.parse_borrowed(enriched) catch raw_doc
+  if r.step_index < r.step_responses.len {
+    r.step_responses[r.step_index] = .{
+      valid: true,
+      status: resp.status,
+      body: enriched,
+      doc: enriched_doc,
+    }
+  }
+  if resp.status < 200 || resp.status >= 300 {
+    log_step(r, "connection_output", false, strings.format("{} answered {}", host_of(compiled.url), resp.status))
+    return
+  }
+  log_step(r, "connection_output", true, strings.format("{} ({})", label, resp.status))
+}
+
 // "https://user:pass@hooks.slack.com/services/..." -> "hooks.slack.com", so
 // logs never show full URLs or credentials (they often hold tokens).
 pub fn host_of(url: str) str {
@@ -1844,6 +2013,8 @@ pub fn run_automation(eng: *Engine, gate: *sq.Gate, req: RunRequest) AutomationR
         "trash_item" => step_trash_item(&r, step)
         "move_item" => step_move_item(&r, step)
         "send_webhook" => step_send_webhook(&r, step)
+        "connection_output" => step_connection_output(&r, step)
+        "ai_prompt" => step_ai_prompt(&r, step)
         "import_url" => step_import_url(&r, step)
         "notify" => step_notify(&r, step)
         "generate_report" => step_generate_report(&r, step)

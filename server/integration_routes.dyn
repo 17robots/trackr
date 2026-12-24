@@ -1,0 +1,320 @@
+// HTTP routes for Official, Community, and Custom Integration Packs:
+//
+//   GET    /api/v1/workspaces/:ws/integrations
+//   GET    /api/v1/workspaces/:ws/integrations/community
+//   POST   /api/v1/workspaces/:ws/integrations/official/:id/toggle
+//   POST   /api/v1/workspaces/:ws/integrations/install-url
+//   PUT    /api/v1/workspaces/:ws/integrations/:id
+//   DELETE /api/v1/workspaces/:ws/integrations/:id
+
+use "core/io"
+use json "core/encoding/json"
+use "core/strings"
+use "std/net/http"
+use core "../core"
+use sq "vendor/sqlite"
+
+fn write_integration_pack(w: *json.Writer, p: *const core.IntegrationPackInfo) {
+  json.object_begin(w)
+  json.field(w, "id", p.id)
+  json.field(w, "name", p.name)
+  json.field(w, "tier", p.tier)
+  json.field(w, "version", p.version)
+  json.field(w, "author", p.author)
+  json.field(w, "description", p.description)
+  json.field(w, "source_url", p.source_url)
+  json.field(w, "enabled", p.enabled)
+  json.field(w, "installed", p.installed)
+  json.field(w, "updated_at", p.updated_at)
+  json.key(w, "manifest")
+  if json.valid(p.manifest_json) { json.raw(w, p.manifest_json) } else { json.raw(w, "{}") }
+  json.object_end(w)
+}
+
+fn integration_pack_size(p: *const core.IntegrationPackInfo) usize {
+  return (p.id.len + p.name.len + p.tier.len + p.version.len + p.author.len + p.description.len + p.source_url.len + p.updated_at.len) * 6 + p.manifest_json.len + 320
+}
+
+fn encode_integration_pack(p: *const core.IntegrationPackInfo) str in region {
+  w := json.writer(#alloc([]u8, integration_pack_size(p)))
+  write_integration_pack(&w, p)
+  return json.finish(&w) catch "{}"
+}
+
+fn encode_integration_packs(list: []const core.IntegrationPackInfo) str in region {
+  size: usize = 256 + core.DEFAULT_COMMUNITY_REGISTRY_URL.len * 6
+  for p in list { size += integration_pack_size(&p) }
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.field(&w, "registry_url", core.DEFAULT_COMMUNITY_REGISTRY_URL)
+  json.key(&w, "packs")
+  json.array_begin(&w)
+  for p in list { write_integration_pack(&w, &p) }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{\"packs\":[]}"
+}
+
+// GET /api/v1/workspaces/:ws/integrations
+fn handle_list_integrations(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.list_integrations", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    sq.checkout(&app.db_gate)
+    packs := core.list_integration_packs(app.engine, ws_id) catch {
+      sq.checkin(&app.db_gate)
+      try send_json(res, 500, encode_error("failed to list integration packs"))
+      return
+    }
+    sq.checkin(&app.db_gate)
+    try send_json(res, 200, encode_integration_packs(packs))
+  }
+}
+
+// POST /api/v1/workspaces/:ws/integrations/official/:id/toggle
+fn handle_toggle_official_integration(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.toggle_integration", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    pack_id := strings.trim(http.param(req, "id") catch "")
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    enabled := json.get<bool>(body, "enabled") catch true
+    sq.checkout(&app.db_gate)
+    saved := core.toggle_official_integration(app.engine, ws_id, pack_id, enabled) catch err {
+      sq.checkin(&app.db_gate)
+      if err == .NotFound {
+        try send_json(res, 404, encode_error("Official integration not found"))
+      } else {
+        try send_json(res, 400, encode_error("Failed to update integration"))
+      }
+      return
+    }
+    sq.checkin(&app.db_gate)
+    try send_json(res, 200, encode_integration_pack(&saved))
+  }
+}
+
+// PUT /api/v1/workspaces/:ws/integrations/:id
+fn handle_save_integration_pack(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.save_integration", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    pack_id := strings.trim(http.param(req, "id") catch "")
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    tier := strings.trim(json.get<str>(body, "tier") catch "custom")
+    source_url := strings.trim(json.get<str>(body, "source_url") catch "")
+    enabled := json.get<bool>(body, "enabled") catch true
+    manifest_val := json.object_get(body, "manifest")
+    manifest_json := ""
+    if json.is_object(manifest_val) {
+      manifest_json = json.encode(manifest_val)
+    } else {
+      manifest_json = strings.trim(json.get<str>(body, "manifest_json") catch "")
+    }
+    err_msg := core.validate_integration_manifest(manifest_json)
+    if err_msg.len > 0 {
+      try send_json(res, 400, encode_error(err_msg))
+      return
+    }
+    sq.checkout(&app.db_gate)
+    saved := core.save_integration_pack(app.engine, ws_id, pack_id, tier, source_url, enabled, manifest_json) catch {
+      sq.checkin(&app.db_gate)
+      try send_json(res, 400, encode_error("Could not save integration pack (id must match manifest and not collide with an official pack)"))
+      return
+    }
+    sq.checkin(&app.db_gate)
+    try send_json(res, 200, encode_integration_pack(&saved))
+  }
+}
+
+// POST /api/v1/workspaces/:ws/integrations/install-url
+// Fetches an HTTPS manifest JSON, validates it, and either previews (preview: true) or installs it.
+fn handle_install_integration_url(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.install_integration_url", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    url := strings.trim(json.get<str>(body, "url") catch "")
+    preview := json.get<bool>(body, "preview") catch false
+    origin := core.parse_url_origin(url)
+    if !origin.valid || origin.scheme != "https" {
+      try send_json(res, 400, encode_error("Integration manifest URL must be a valid https:// URL"))
+      return
+    }
+    hdrs: [2]http.Header = [
+      .{ name: "Accept", value: "application/json" },
+      .{ name: "User-Agent", value: "trackr" },
+    ]
+    reply := core.safe_http_request(url, "GET", hdrs[..], "", false) catch err {
+      if err == .PermissionDenied {
+        try send_json(res, 400, encode_error("Blocked private or disallowed host"))
+      } else {
+        try send_json(res, 502, encode_error("Could not fetch manifest URL"))
+      }
+      return
+    }
+    if reply.status < 200 || reply.status >= 300 {
+      try send_json(res, 502, encode_error(strings.format("Manifest URL answered HTTP {}", reply.status)))
+      return
+    }
+    manifest_json := strings.trim(#cast(str, reply.body))
+    err_msg := core.validate_integration_manifest(manifest_json)
+    if err_msg.len > 0 {
+      try send_json(res, 400, encode_error(err_msg))
+      return
+    }
+    if preview {
+      w := json.writer(#alloc([]u8, manifest_json.len + url.len * 6 + 128))
+      json.object_begin(&w)
+      json.field(&w, "ok", true)
+      json.field(&w, "source_url", url)
+      json.key(&w, "manifest")
+      json.raw(&w, manifest_json)
+      json.object_end(&w)
+      try send_json(res, 200, json.finish(&w) catch "{\"ok\":true}")
+      return
+    }
+    sq.checkout(&app.db_gate)
+    saved := core.save_integration_pack(app.engine, ws_id, "", "community", url, true, manifest_json) catch {
+      sq.checkin(&app.db_gate)
+      try send_json(res, 400, encode_error("Could not install integration pack (check that id does not collide with an official pack)"))
+      return
+    }
+    sq.checkin(&app.db_gate)
+    try send_json(res, 200, encode_integration_pack(&saved))
+  }
+}
+
+// DELETE /api/v1/workspaces/:ws/integrations/:id
+fn handle_delete_integration_pack(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.delete_integration", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    pack_id := strings.trim(http.param(req, "id") catch "")
+    sq.checkout(&app.db_gate)
+    core.delete_integration_pack(app.engine, ws_id, pack_id) catch {
+      sq.checkin(&app.db_gate)
+      try send_json(res, 400, encode_error("Could not delete integration pack"))
+      return
+    }
+    sq.checkin(&app.db_gate)
+    try send_json(res, 200, "{\"ok\":true}")
+  }
+}
+
+// Curated fallback community registry entries (matches 17robots/trackr-integrations/registry.json)
+// so the Community Directory remains browsable even offline or before the remote repo is published.
+const FALLBACK_COMMUNITY_ENTRIES_JSON: str = "[{\"id\":\"hacker_news\",\"name\":\"Hacker News\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Poll Hacker News front-page stories via the public Algolia API — zero API key required.\",\"category\":\"Personal\",\"allowed_hosts\":[\"hn.algolia.com\"],\"manifest_url\":\"https://raw.githubusercontent.com/17robots/trackr-integrations/main/packs/hacker_news.json\",\"repo_url\":\"https://github.com/17robots/trackr-integrations/blob/main/packs/hacker_news.json\"},{\"id\":\"openrouter\",\"name\":\"OpenRouter (200+ AI Models)\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Bring your own OpenRouter API key to use Claude, GPT, Gemini, DeepSeek, and Llama models in /ai, Ask Vault, and Automations.\",\"category\":\"AI\",\"allowed_hosts\":[\"openrouter.ai\"],\"manifest_url\":\"https://raw.githubusercontent.com/17robots/trackr-integrations/main/packs/openrouter.json\",\"repo_url\":\"https://github.com/17robots/trackr-integrations/blob/main/packs/openrouter.json\"},{\"id\":\"openweathermap\",\"name\":\"OpenWeatherMap\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Fetch current local weather summaries for daily journal automations.\",\"category\":\"Personal\",\"allowed_hosts\":[\"api.openweathermap.org\"],\"manifest_url\":\"https://raw.githubusercontent.com/17robots/trackr-integrations/main/packs/openweathermap.json\",\"repo_url\":\"https://github.com/17robots/trackr-integrations/blob/main/packs/openweathermap.json\"},{\"id\":\"raindrop\",\"name\":\"Raindrop.io\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Sync saved bookmarks, excerpts, and tags from Raindrop.io collections into your Trackr reading list.\",\"category\":\"Knowledge\",\"allowed_hosts\":[\"api.raindrop.io\"],\"manifest_url\":\"https://raw.githubusercontent.com/17robots/trackr-integrations/main/packs/raindrop.json\",\"repo_url\":\"https://github.com/17robots/trackr-integrations/blob/main/packs/raindrop.json\"},{\"id\":\"readwise\",\"name\":\"Readwise\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Import book, Kindle, and web article highlights from Readwise directly into Trackr pages.\",\"category\":\"Knowledge\",\"allowed_hosts\":[\"readwise.io\"],\"manifest_url\":\"https://raw.githubusercontent.com/17robots/trackr-integrations/main/packs/readwise.json\",\"repo_url\":\"https://github.com/17robots/trackr-integrations/blob/main/packs/readwise.json\"}]"
+
+// GET /api/v1/workspaces/:ws/integrations/community
+fn handle_community_integrations_registry(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.community_registry", limit: 16 * 1024 * 1024) {
+    _ = parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    qbuf: [2048]u8
+    reg_url := strings.trim(http.query(req, "registry_url", qbuf[..]) catch "")
+    is_default_reg := reg_url.len == 0
+    if is_default_reg { reg_url = core.DEFAULT_COMMUNITY_REGISTRY_URL }
+    origin := core.parse_url_origin(reg_url)
+    if !origin.valid || origin.scheme != "https" {
+      try send_json(res, 400, encode_error("registry_url must be https://"))
+      return
+    }
+    hdrs: [2]http.Header = [
+      .{ name: "Accept", value: "application/json" },
+      .{ name: "User-Agent", value: "trackr" },
+    ]
+    reply := core.safe_http_request(reg_url, "GET", hdrs[..], "", false) catch {
+      fallback_entries := "[]"
+      if is_default_reg { fallback_entries = FALLBACK_COMMUNITY_ENTRIES_JSON }
+      w := json.writer(#alloc([]u8, reg_url.len * 6 + fallback_entries.len + 256))
+      json.object_begin(&w)
+      json.field(&w, "ok", is_default_reg)
+      json.field(&w, "offline", true)
+      json.field(&w, "registry_url", reg_url)
+      json.key(&w, "entries")
+      json.raw(&w, fallback_entries)
+      json.object_end(&w)
+      try send_json(res, 200, json.finish(&w) catch "{\"ok\":false,\"entries\":[]}")
+      return
+    }
+    if reply.status < 200 || reply.status >= 300 {
+      fallback_entries := "[]"
+      if is_default_reg { fallback_entries = FALLBACK_COMMUNITY_ENTRIES_JSON }
+      w := json.writer(#alloc([]u8, reg_url.len * 6 + fallback_entries.len + 256))
+      json.object_begin(&w)
+      json.field(&w, "ok", is_default_reg)
+      json.field(&w, "offline", false)
+      json.field(&w, "registry_url", reg_url)
+      json.key(&w, "entries")
+      json.raw(&w, fallback_entries)
+      json.object_end(&w)
+      try send_json(res, 200, json.finish(&w) catch "{\"ok\":false,\"entries\":[]}")
+      return
+    }
+    raw := strings.trim(#cast(str, reply.body))
+    doc := json.parse_borrowed(raw) catch &json.Nil
+    entries := json.object_get(doc, "entries")
+    if !json.is_array(entries) { entries = json.object_get(doc, "packs") }
+    if !json.is_array(entries) {
+      w := json.writer(#alloc([]u8, reg_url.len * 6 + 192))
+      json.object_begin(&w)
+      json.field(&w, "ok", false)
+      json.field(&w, "registry_url", reg_url)
+      json.key(&w, "entries")
+      json.raw(&w, "[]")
+      json.object_end(&w)
+      try send_json(res, 200, json.finish(&w) catch "{\"ok\":false,\"entries\":[]}")
+      return
+    }
+    entries_raw := json.encode(entries)
+    w := json.writer(#alloc([]u8, entries_raw.len + reg_url.len * 6 + 192))
+    json.object_begin(&w)
+    json.field(&w, "ok", true)
+    json.field(&w, "registry_url", reg_url)
+    json.key(&w, "entries")
+    json.raw(&w, entries_raw)
+    json.object_end(&w)
+    try send_json(res, 200, json.finish(&w) catch "{\"ok\":true,\"entries\":[]}")
+  }
+}

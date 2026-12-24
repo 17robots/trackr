@@ -200,6 +200,33 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     const updatedBlock: PageBlock = { ...fresh, config_dcf: encodeFlatDcf(cfg) };
     await commitBlock(updatedBlock, false);
 
+    // Automatic Two-Way Relation: create or sync the reciprocal relation column on the target collection block
+    if (cleanSpec.type === "relation" && cleanSpec.twoWay && cleanSpec.reverseField?.trim() && cleanSpec.reverseBlockId) {
+      const targetBlk = allBlocks().find(
+        (blk) => blk.kind === "collection" && blk.id === cleanSpec.reverseBlockId && blk.id !== fresh.id,
+      );
+      if (targetBlk) {
+        const tCfg = parseFlatDcf(targetBlk.config_dcf);
+        const tFields = parseCollectionFields(tCfg);
+        const revName = cleanSpec.reverseField.trim();
+        const reciprocal: CollectionFieldSpec = {
+          name: revName,
+          type: "relation",
+          relationTarget: "any",
+          twoWay: true,
+          reverseField: cleanName,
+          reverseBlockId: fresh.id,
+        };
+        const tIdx = tFields.findIndex((f) => f.name.toLowerCase() === revName.toLowerCase());
+        const nextTFields =
+          tIdx >= 0
+            ? tFields.map((f, i) => (i === tIdx ? { ...f, ...reciprocal } : f))
+            : [...tFields, reciprocal];
+        tCfg.fields_json = JSON.stringify(nextTFields);
+        await commitBlock({ ...targetBlk, config_dcf: encodeFlatDcf(tCfg) }, false);
+      }
+    }
+
     // Migrate item property values if property was renamed or select/multiselect options were renamed
     const ws = workspace();
     const hasPropRename = Boolean(prevName && prevName !== cleanName);

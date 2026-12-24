@@ -470,6 +470,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                 <button
                   type="button"
                   class="relation-pill"
+                  data-preview-node-id={target.id}
                   title={`Open "${target.title}" (⌘/Ctrl+Click for new tab)`}
                   onClick={(e) => {
                     if ((e.metaKey || e.ctrlKey) && props.onOpenNodeNewTab) {

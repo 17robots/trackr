@@ -799,3 +799,13 @@ export function IconCanvas(p: IconProps) {
     </Svg>
   );
 }
+
+export function IconGlobe(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Circle cx="12" cy="12" r="9.5" />
+      <Line x1="2.5" y1="12" x2="21.5" y2="12" />
+      <Path d="M12 2.5a14.5 14.5 0 0 1 4 9.5 14.5 14.5 0 0 1-4 9.5 14.5 14.5 0 0 1-4-9.5 14.5 14.5 0 0 1 4-9.5z" />
+    </Svg>
+  );
+}

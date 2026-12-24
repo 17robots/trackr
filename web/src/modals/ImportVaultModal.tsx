@@ -321,8 +321,8 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
                 </>
               }
             >
-              Pick an Obsidian vault or subfolder (e.g. <code>Worlds/Erganhelm</code> or{" "}
-              <code>Campaigns/Summer 2026</code>). Preserves YAML frontmatter lists, converts{" "}
+              Pick an Obsidian vault or subfolder (e.g. <code>Projects/Handbook</code> or{" "}
+              <code>Notes/Wiki</code>). Preserves YAML frontmatter lists, converts{" "}
               <code>```base</code> blocks into Embedded Collections with saved views, converts{" "}
               <code>.canvas</code> boards, normalizes <code>[[wikilinks]]</code>, and uploads local
               attachments.

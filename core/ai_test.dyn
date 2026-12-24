@@ -1,0 +1,138 @@
+use "std/testing"
+use json "core/encoding/json"
+use "core/strings"
+
+fn test_ai_official_packs_and_request_specs() {
+  region test_reg(label: "test.ai_specs", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "aiws", "AI Workspace") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    // 1. Local Ollama / LM Studio connection requires no API key
+    ollama_conn := upsert_connection(eng, ws.id, .{
+      name: "local-lm",
+      provider: "ollama",
+      auth_kind: "none",
+      token_url: "http://127.0.0.1:1234/v1",
+      scopes: "qwen2.5:14b",
+      account_label: "LM Studio",
+    }) catch {
+      testing.expect(false, "upsert ollama connection failed")
+      return
+    }
+    testing.expect(ollama_conn.status == "connected", "local ollama connection is immediately connected")
+    testing.expect(find_default_ai_connection_name(eng, ws.id) == "local-lm", "auto-detects default AI connection")
+
+    full_ollama := get_connection(eng, ws.id, "local-lm") catch (.{})
+    cfg_ollama := resolve_ai_provider_config(eng, ws.id, &full_ollama)
+    testing.expect(cfg_ollama.protocol == "openai_compat", "ollama uses openai_compat")
+    testing.expect(cfg_ollama.base_url == "http://127.0.0.1:1234/v1", "uses custom LM Studio base URL")
+    testing.expect(cfg_ollama.default_model == "qwen2.5:14b", "uses custom model")
+    testing.expect(cfg_ollama.allow_local, "ollama allows local network")
+
+    spec_ollama := ai_build_request_spec(&cfg_ollama, "", &.{
+      prompt: "Summarize my week",
+      mode: "summarize",
+      max_tokens: 512,
+      temperature_pct: 40,
+    })
+    testing.expect(spec_ollama.ok, "ollama request spec valid")
+    testing.expect(spec_ollama.url == "http://127.0.0.1:1234/v1/chat/completions", "ollama chat completions url")
+    testing.expect(json.valid(spec_ollama.body), "ollama body valid json")
+    testing.expect(strings.contains(spec_ollama.body, "qwen2.5:14b"), "ollama body has model")
+
+    // 2. Anthropic (Claude) request spec + host enforcement
+    _ = upsert_connection(eng, ws.id, .{
+      name: "claude",
+      provider: "anthropic",
+      auth_kind: "api_key",
+      access_token: "sk-ant-test",
+    }) catch {
+      testing.expect(false, "upsert claude failed")
+      return
+    }
+    full_claude := get_connection(eng, ws.id, "claude") catch (.{})
+    cfg_claude := resolve_ai_provider_config(eng, ws.id, &full_claude)
+    spec_claude := ai_build_request_spec(&cfg_claude, "sk-ant-test", &.{
+      prompt: "Hello Claude",
+      max_tokens: 1024,
+      temperature_pct: -1,
+    })
+    testing.expect(spec_claude.ok, "claude spec valid")
+    testing.expect(spec_claude.url == "https://api.anthropic.com/v1/messages", "claude messages url")
+    testing.expect(!spec_claude.allow_local, "claude disallows local network")
+    testing.expect(json.valid(spec_claude.body), "claude body valid json")
+
+    // 3. Gemini request spec
+    _ = upsert_connection(eng, ws.id, .{
+      name: "gemini",
+      provider: "gemini",
+      auth_kind: "api_key",
+      access_token: "AIza-test",
+    }) catch {
+      testing.expect(false, "upsert gemini failed")
+      return
+    }
+    full_gemini := get_connection(eng, ws.id, "gemini") catch (.{})
+    cfg_gemini := resolve_ai_provider_config(eng, ws.id, &full_gemini)
+    spec_gemini := ai_build_request_spec(&cfg_gemini, "AIza-test", &.{
+      prompt: "Hello Gemini",
+      max_tokens: 1024,
+      temperature_pct: 25,
+    })
+    testing.expect(spec_gemini.ok, "gemini spec valid")
+    testing.expect(strings.contains(spec_gemini.url, "generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"), "gemini url")
+    testing.expect(json.valid(spec_gemini.body), "gemini body valid json")
+
+    // 4. Response extractors for all 3 protocols
+    t1 := ai_extract_response_text("openai_compat", "{\"choices\":[{\"message\":{\"content\":\"Hello from OpenAI\"}}]}")
+    testing.expect(t1 == "Hello from OpenAI", "openai response parsed")
+    t2 := ai_extract_response_text("anthropic", "{\"content\":[{\"type\":\"text\",\"text\":\"Hello from Claude\"}]}")
+    testing.expect(t2 == "Hello from Claude", "anthropic response parsed")
+    t3 := ai_extract_response_text("gemini", "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello from Gemini\"}]}}]}")
+    testing.expect(t3 == "Hello from Gemini", "gemini response parsed")
+  }
+}
+
+fn test_ai_ask_vault_context_gathering() {
+  region test_reg(label: "test.ai_vault_ctx", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "aictx", "AI Context WS") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    p1 := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Project Orion Roadmap",
+      body_md: "Launch target is Q3. Key milestone: distributed sync engine and offline mobile mode.",
+    }) catch {
+      testing.expect(false, "create p1 failed")
+      return
+    }
+    p2 := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Grocery List",
+      body_md: "Apples, oats, espresso beans.",
+    }) catch {
+      testing.expect(false, "create p2 failed")
+      return
+    }
+    _ = p2
+
+    bundle := gather_vault_context(eng, ws.id, "When is the Orion launch milestone?", 0, 5)
+    testing.expect(bundle.citations.len >= 1, "found matching note for Orion")
+    testing.expect(bundle.citations[0].id == p1.id, "Orion Roadmap ranked first")
+    testing.expect(strings.contains(bundle.context, "[[Project Orion Roadmap]]"), "context formats wikilink header")
+  }
+}

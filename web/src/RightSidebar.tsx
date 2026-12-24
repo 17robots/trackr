@@ -2,12 +2,16 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
   computeBacklinks,
   computeIncomingRelations,
+  type AiAskVaultInput,
+  type AiProvidersResponse,
+  type AiResponse,
   type IncomingRelationGroup,
   type ModelForm,
   type PageBlock,
   type PropValue,
   type TrackrNode,
 } from "./api";
+import { AskVaultPanel } from "./AskVaultPanel";
 import { canEdit, currentUser } from "./app/access";
 import { collectVaultTags } from "./editor/inlineSuggest";
 import { extractDocumentHeadings, stripInlineColorMarkup } from "./markdownHelpers";
@@ -37,6 +41,7 @@ export type RightSidebarTab =
   | "backlinks"
   | "outgoing"
   | "graph"
+  | "ai"
   | "comments"
   | "tags"
   | "properties";
@@ -64,6 +69,11 @@ export interface RightSidebarProps {
   onSaveComments: (node: TrackrNode, nextJson: string) => void;
   onRenameProperty?: (edits: Array<{ node: TrackrNode; patch: Record<string, PropValue> }>, oldKey: string, newKey: string) => Promise<void> | void;
   onOpenFullGraph?: (node?: TrackrNode | null) => void;
+  onLoadAiProviders?: () => Promise<AiProvidersResponse>;
+  onAskVault?: (input: AiAskVaultInput) => Promise<AiResponse>;
+  onInsertAiAnswer?: (markdown: string) => void;
+  onCreateNoteFromAi?: (title: string, markdown: string) => Promise<void> | void;
+  onOpenAiSettings?: () => void;
 }
 
 const TAB_ITEMS: ReadonlyArray<{ id: RightSidebarTab; label: string }> = [
@@ -71,6 +81,7 @@ const TAB_ITEMS: ReadonlyArray<{ id: RightSidebarTab; label: string }> = [
   { id: "backlinks", label: "Backlinks" },
   { id: "outgoing", label: "Outgoing links" },
   { id: "graph", label: "Local graph" },
+  { id: "ai", label: "Ask Vault" },
   { id: "comments", label: "Comments" },
   { id: "tags", label: "Tags" },
   { id: "properties", label: "All Properties" },
@@ -112,6 +123,13 @@ function renderInspectorIcon(id: RightSidebarTab) {
           <line x1="16.4" y1="16.4" x2="13.8" y2="13.8" />
         </svg>
       );
+    case "ai":
+      return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3l1.9 5.3L19 10.2l-5.1 1.9L12 17.5l-1.9-5.4L5 10.2l5.1-1.9L12 3z" />
+          <path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z" />
+        </svg>
+      );
     case "comments":
       return (
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -148,6 +166,8 @@ export function RightSidebar(props: RightSidebarProps) {
   const [relCreatingKey, setRelCreatingKey] = createSignal<string | null>(null);
   const [relCreateDraft, setRelCreateDraft] = createSignal("");
   const [backlinksLimit, setBacklinksLimit] = createSignal(40);
+  const [backlinksFilter, setBacklinksFilter] = createSignal("");
+  const [outgoingFilter, setOutgoingFilter] = createSignal("");
   const [commentDraft, setCommentDraft] = createSignal("");
   const [replyingToId, setReplyingToId] = createSignal<string | null>(null);
   const [replyDraft, setReplyDraft] = createSignal("");
@@ -214,12 +234,46 @@ export function RightSidebar(props: RightSidebarProps) {
     () => props.currentNode?.id,
     () => {
       setBacklinksLimit(40);
+      setBacklinksFilter("");
+      setOutgoingFilter("");
       setRelGroupFilter({});
       setRelGroupLimit({});
       setRelAttachingKey(null);
       setRelCreatingKey(null);
     },
   );
+
+  const filteredBacklinks = createMemo(() => {
+    const q = backlinksFilter().trim().toLowerCase();
+    const list = backlinks();
+    if (!q) return list;
+    return list.filter(
+      (bl) =>
+        (bl.node.title || "").toLowerCase().includes(q) ||
+        (bl.detail || "").toLowerCase().includes(q),
+    );
+  });
+
+  const filteredOutgoing = createMemo(() => {
+    const q = outgoingFilter().trim().toLowerCase();
+    const ol = outgoingLinks();
+    if (!q) return ol;
+    return {
+      resolved: ol.resolved.filter((item) => (item.node.title || "").toLowerCase().includes(q)),
+      unresolved: ol.unresolved.filter((t) => t.toLowerCase().includes(q)),
+    };
+  });
+
+  const pageInfoStats = createMemo(() => {
+    const n = props.currentNode;
+    if (!n) return null;
+    const text = (n.body_md || "").replace(/:::trackr-[^:]+:::/g, " ").trim();
+    const words = text ? text.split(/\s+/).filter(Boolean).length : 0;
+    const chars = text.length;
+    const mins = words > 0 ? Math.max(1, Math.round(words / 220)) : 0;
+    const updated = n.updated_at ? n.updated_at.slice(0, 10) : "";
+    return { words, chars, mins, updated };
+  });
 
   const unlinkedMentions = createMemo(() => {
     const n = props.currentNode;
@@ -391,7 +445,7 @@ export function RightSidebar(props: RightSidebarProps) {
           <button
             type="button"
             class="right-sidebar-tab right-sidebar-close"
-            title="Close right sidebar (⌘⇧I)"
+            title="Close right sidebar (⌘⇧\)"
             aria-label="Close right sidebar"
             onClick={() => props.onClose()}
           >
@@ -589,6 +643,7 @@ export function RightSidebar(props: RightSidebarProps) {
                                     <button
                                       type="button"
                                       class="right-rel-item-btn"
+                                      data-preview-node-id={item.id}
                                       title="Click to open · Ctrl/⌘-click for new tab"
                                       onClick={(e) => {
                                         if (e.metaKey || e.ctrlKey) props.onOpenNodeNewTab(item);
@@ -639,16 +694,30 @@ export function RightSidebar(props: RightSidebarProps) {
             <div class="right-sidebar-section-title" style={incomingRelations().length > 0 ? "margin-top: 12px" : undefined}>
               Linked mentions ({backlinks().length})
             </div>
+            <Show when={backlinks().length > 5}>
+              <input
+                type="search"
+                class="input compact right-sidebar-filter"
+                placeholder="Filter backlinks…"
+                value={backlinksFilter()}
+                onInput={(e) => setBacklinksFilter(e.currentTarget.value)}
+              />
+            </Show>
             <Show
-              when={backlinks().length > 0}
-              fallback={<div class="right-sidebar-empty">No pages link here yet.</div>}
+              when={filteredBacklinks().length > 0}
+              fallback={
+                <div class="right-sidebar-empty">
+                  {backlinksFilter().trim() ? "No matching backlinks." : "No pages link here yet."}
+                </div>
+              }
             >
               <div class="right-sidebar-list">
-                <For each={backlinks().slice(0, backlinksLimit())}>
+                <For each={filteredBacklinks().slice(0, backlinksLimit())}>
                   {(bl) => (
                     <button
                       type="button"
                       class="right-link-card"
+                      data-preview-node-id={bl.node.id}
                       onClick={(e) => {
                         if (e.metaKey || e.ctrlKey) props.onOpenNodeNewTab(bl.node);
                         else props.onOpenNode(bl.node);
@@ -665,13 +734,13 @@ export function RightSidebar(props: RightSidebarProps) {
                   )}
                 </For>
               </div>
-              <Show when={backlinks().length > backlinksLimit()}>
+              <Show when={filteredBacklinks().length > backlinksLimit()}>
                 <button
                   type="button"
                   class="right-rel-more-btn"
                   onClick={() => setBacklinksLimit((n) => n + 40)}
                 >
-                  Show {Math.min(40, backlinks().length - backlinksLimit())} more ({backlinks().length - backlinksLimit()} remaining)
+                  Show {Math.min(40, filteredBacklinks().length - backlinksLimit())} more ({filteredBacklinks().length - backlinksLimit()} remaining)
                 </button>
               </Show>
             </Show>
@@ -697,6 +766,7 @@ export function RightSidebar(props: RightSidebarProps) {
                           <button
                             type="button"
                             class="right-link-title-btn"
+                            data-preview-node-id={um.node.id}
                             onClick={() => props.onOpenNode(um.node)}
                           >
                             {pageIcon(um.node)} {um.node.title}
@@ -737,16 +807,30 @@ export function RightSidebar(props: RightSidebarProps) {
             <div class="right-sidebar-section-title">
               Outgoing links ({outgoingTotal()})
             </div>
+            <Show when={outgoingTotal() > 5}>
+              <input
+                type="search"
+                class="input compact right-sidebar-filter"
+                placeholder="Filter outgoing links…"
+                value={outgoingFilter()}
+                onInput={(e) => setOutgoingFilter(e.currentTarget.value)}
+              />
+            </Show>
             <Show
-              when={outgoingTotal() > 0}
-              fallback={<div class="right-sidebar-empty">No outgoing [[wikilinks]] in this note.</div>}
+              when={filteredOutgoing().resolved.length + filteredOutgoing().unresolved.length > 0}
+              fallback={
+                <div class="right-sidebar-empty">
+                  {outgoingFilter().trim() ? "No matching outgoing links." : "No outgoing [[wikilinks]] in this note."}
+                </div>
+              }
             >
               <div class="right-sidebar-list">
-                <For each={outgoingLinks().resolved}>
+                <For each={filteredOutgoing().resolved}>
                   {(ol) => (
                     <button
                       type="button"
                       class="right-link-card"
+                      data-preview-node-id={ol.node.id}
                       onClick={(e) => {
                         if (e.metaKey || e.ctrlKey) props.onOpenNodeNewTab(ol.node);
                         else props.onOpenNode(ol.node);
@@ -759,7 +843,7 @@ export function RightSidebar(props: RightSidebarProps) {
                     </button>
                   )}
                 </For>
-                <For each={outgoingLinks().unresolved}>
+                <For each={filteredOutgoing().unresolved}>
                   {(target) => (
                     <button
                       type="button"
@@ -1093,6 +1177,7 @@ export function RightSidebar(props: RightSidebarProps) {
                                 <button
                                   type="button"
                                   class="right-prop-page-btn"
+                                  data-preview-node-id={pg.id}
                                   onClick={(e) => {
                                     if (e.metaKey || e.ctrlKey) props.onOpenNodeNewTab(pg);
                                     else props.onOpenNode(pg);
@@ -1112,7 +1197,34 @@ export function RightSidebar(props: RightSidebarProps) {
               </div>
             </Show>
           </Show>
+
+          <Show when={props.tab === "ai" && props.onLoadAiProviders && props.onAskVault}>
+            <AskVaultPanel
+              currentNode={props.currentNode}
+              allNodes={props.allNodes}
+              onLoadProviders={props.onLoadAiProviders!}
+              onAskVault={props.onAskVault!}
+              onOpenNode={props.onOpenNode}
+              onOpenWikilink={props.onOpenWikilink}
+              onInsertIntoNote={props.onInsertAiAnswer}
+              onCreateNoteFromAnswer={props.onCreateNoteFromAi}
+              onOpenAiSettings={props.onOpenAiSettings}
+            />
+          </Show>
         </div>
+        <Show when={pageInfoStats()}>
+          {(st) => (
+            <div class="right-sidebar-footer" title={`${st().words} words · ${st().chars} characters`}>
+              <span>{st().words} {st().words === 1 ? "word" : "words"}</span>
+              <Show when={st().mins > 0}>
+                <span>· {st().mins} min read</span>
+              </Show>
+              <Show when={st().updated}>
+                <span style="margin-left: auto">Updated {st().updated}</span>
+              </Show>
+            </div>
+          )}
+        </Show>
       </aside>
     </Show>
   );

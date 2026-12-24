@@ -1,9 +1,18 @@
-// Public read-only page share links: one random token per shared page,
-// resolved without authentication via GET /s/:token (or /v/<vault>/s/:token).
+// Public read-only page shares & Obsidian-Publish-style multi-page sites.
+//
+// Each published page/site lives in `page_shares` (home-server-only, excluded
+// from replica sync) and can be accessed via:
+//   - GET /s/:token (single page or site token)
+//   - GET /p/:slug (human-friendly site slug, plus /p/:slug/:page_slug)
+//   - Custom domain Host routing (e.g., https://wiki.example.com/)
+//   - Remote Publish Host push (trackr publish serve / publish.trackr.app)
 
-use "core/strings"
-use "core/io"
+use "core/crypto/hmac"
+use "core/crypto/password"
+use "core/crypto/sha256"
 use "core/encoding/hex"
+use "core/io"
+use "core/strings"
 use random "std/crypto/random"
 use orm "../deps/dyn_orm/orm"
 
@@ -11,18 +20,139 @@ pub struct PageShare {
   token: str,
   workspace_id: i64,
   node_id: i64,
+  mode: str, // "single" | "site"
+  slug: str,
+  site_title: str,
+  site_description: str,
+  custom_domain: str,
+  theme: str, // "auto" | "dark" | "light"
+  accent_color: str,
+  custom_css: str,
+  show_nav: i64,
+  show_toc: i64,
+  show_graph: i64,
+  show_backlinks: i64,
+  show_search: i64,
+  show_properties: i64,
+  allow_indexing: i64,
+  exclude_drafts: i64,
+  excluded_node_ids_json: str,
+  password_hash: str,
+  expires_at: str,
+  auto_update: i64,
+  remote_host_url: str,
+  remote_site_slug: str,
+  remote_api_token: str,
+  last_synced_at: str,
+  last_synced_hashes_json: str,
   created_at: str,
+  updated_at: str,
 }
+
+pub struct PageSharePatch {
+  has_mode: bool,
+  mode: str,
+  has_slug: bool,
+  slug: str,
+  has_site_title: bool,
+  site_title: str,
+  has_site_description: bool,
+  site_description: str,
+  has_custom_domain: bool,
+  custom_domain: str,
+  has_theme: bool,
+  theme: str,
+  has_accent_color: bool,
+  accent_color: str,
+  has_custom_css: bool,
+  custom_css: str,
+  has_show_nav: bool,
+  show_nav: i64,
+  has_show_toc: bool,
+  show_toc: i64,
+  has_show_graph: bool,
+  show_graph: i64,
+  has_show_backlinks: bool,
+  show_backlinks: i64,
+  has_show_search: bool,
+  show_search: i64,
+  has_show_properties: bool,
+  show_properties: i64,
+  has_allow_indexing: bool,
+  allow_indexing: i64,
+  has_exclude_drafts: bool,
+  exclude_drafts: i64,
+  has_excluded_node_ids_json: bool,
+  excluded_node_ids_json: str,
+  has_password: bool,
+  password_plain: str,
+  clear_password: bool,
+  has_expires_at: bool,
+  expires_at: str,
+  has_auto_update: bool,
+  auto_update: i64,
+  has_remote_host_url: bool,
+  remote_host_url: str,
+  has_remote_site_slug: bool,
+  remote_site_slug: str,
+  has_remote_api_token: bool,
+  remote_api_token: str,
+  clear_remote_api_token: bool,
+}
+
+const PageShareSelectCols: str =
+  "token, workspace_id, node_id, mode, slug, site_title, site_description, custom_domain, theme, accent_color, custom_css, show_nav, show_toc, show_graph, show_backlinks, show_search, show_properties, allow_indexing, exclude_drafts, excluded_node_ids_json, password_hash, expires_at, auto_update, remote_host_url, remote_site_slug, remote_api_token, last_synced_at, last_synced_hashes_json, created_at, updated_at"
 
 pub fn ensure_share_tables(db: *const orm.Db) !io.IoErr in region {
   _ = try orm.exec_sql(
     db,
-    "CREATE TABLE IF NOT EXISTS page_shares (token TEXT PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, created_at TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS page_shares (token TEXT PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, mode TEXT NOT NULL DEFAULT 'single', slug TEXT NOT NULL DEFAULT '', site_title TEXT NOT NULL DEFAULT '', site_description TEXT NOT NULL DEFAULT '', custom_domain TEXT NOT NULL DEFAULT '', theme TEXT NOT NULL DEFAULT 'auto', accent_color TEXT NOT NULL DEFAULT '', custom_css TEXT NOT NULL DEFAULT '', show_nav INTEGER NOT NULL DEFAULT 1, show_toc INTEGER NOT NULL DEFAULT 1, show_graph INTEGER NOT NULL DEFAULT 1, show_backlinks INTEGER NOT NULL DEFAULT 1, show_search INTEGER NOT NULL DEFAULT 1, show_properties INTEGER NOT NULL DEFAULT 1, allow_indexing INTEGER NOT NULL DEFAULT 0, exclude_drafts INTEGER NOT NULL DEFAULT 1, excluded_node_ids_json TEXT NOT NULL DEFAULT '[]', password_hash TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '', auto_update INTEGER NOT NULL DEFAULT 1, remote_host_url TEXT NOT NULL DEFAULT '', remote_site_slug TEXT NOT NULL DEFAULT '', remote_api_token TEXT NOT NULL DEFAULT '', last_synced_at TEXT NOT NULL DEFAULT '', last_synced_hashes_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '')",
   )
+  // Idempotent upgrades for existing vaults created before Trackr Publish.
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN mode TEXT NOT NULL DEFAULT 'single'") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN slug TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN site_title TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN site_description TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN custom_domain TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN theme TEXT NOT NULL DEFAULT 'auto'") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN accent_color TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN custom_css TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_nav INTEGER NOT NULL DEFAULT 1") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_toc INTEGER NOT NULL DEFAULT 1") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_graph INTEGER NOT NULL DEFAULT 1") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_backlinks INTEGER NOT NULL DEFAULT 1") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_search INTEGER NOT NULL DEFAULT 1") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_properties INTEGER NOT NULL DEFAULT 1") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN allow_indexing INTEGER NOT NULL DEFAULT 0") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN exclude_drafts INTEGER NOT NULL DEFAULT 1") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN excluded_node_ids_json TEXT NOT NULL DEFAULT '[]'") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 1") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN remote_host_url TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN remote_site_slug TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN remote_api_token TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN last_synced_at TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN last_synced_hashes_json TEXT NOT NULL DEFAULT '{}'") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''") catch 0
+
   _ = orm.exec_sql(
     db,
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_page_shares_node ON page_shares(workspace_id, node_id)",
   ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_page_shares_slug ON page_shares(slug)",
+  ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_page_shares_domain ON page_shares(custom_domain)",
+  ) catch 0
+}
+
+fn bool_i64(b: bool) i64 {
+  if b { return 1 }
+  return 0
 }
 
 fn random_share_token() str!io.IoErr in region {
@@ -31,46 +161,387 @@ fn random_share_token() str!io.IoErr in region {
   return hex.encode_str(raw[..])
 }
 
+pub fn normalize_publish_slug(raw: str) str in region {
+  s := strings.trim(raw)
+  if s.len == 0 { return "" }
+  b := strings.make_builder(s.len)
+  out_len: usize = 0
+  prev_dash := true
+  for i in 0..s.len {
+    if out_len >= 64 { break }
+    c := s[i]
+    if c >= 'A' && c <= 'Z' { c = c + 32 }
+    if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+      strings.push_byte(&b, c)
+      out_len += 1
+      prev_dash = false
+    } else if !prev_dash && (c == '-' || c == '_' || c == ' ' || c == '.') {
+      strings.push_byte(&b, '-')
+      out_len += 1
+      prev_dash = true
+    }
+  }
+  out := strings.text(&b)
+  for out.len > 0 && out[out.len - 1] == '-' {
+    out = out[..out.len - 1]
+  }
+  // Reserve system path segments so slugs can never shadow site utility endpoints.
+  if out == "blob" || out == "blobs" || out == "unlock" || out == "sitemap" || out == "robots" || out == "api" || out == "search" {
+    return strings.format("{}-site", out)
+  }
+  return out
+}
+
+pub fn normalize_custom_domain(raw: str) str in region {
+  s := strings.ascii_lower(strings.trim(raw))
+  if strings.starts_with(s, "https://") { s = s[8..] }
+  else if strings.starts_with(s, "http://") { s = s[7..] }
+  // Strip any path, query, or port suffix.
+  cut: usize = 0
+  for cut < s.len && s[cut] != '/' && s[cut] != '?' && s[cut] != ':' && s[cut] != '#' {
+    cut += 1
+  }
+  s = strings.trim(s[..cut])
+  for s.len > 0 && s[s.len - 1] == '.' { s = s[..s.len - 1] }
+  if s.len < 3 || s.len > 253 || !strings.contains(s, ".") { return "" }
+  for i in 0..s.len {
+    c := s[i]
+    ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.'
+    if !ok { return "" }
+  }
+  return s
+}
+
+pub fn normalize_accent_color(raw: str) str in region {
+  s := strings.trim(raw)
+  if s.len == 0 { return "" }
+  if s[0] != '#' || (s.len != 4 && s.len != 7) { return "" }
+  for i in 1..s.len {
+    c := s[i]
+    hex_ok := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+    if !hex_ok { return "" }
+  }
+  return s
+}
+
+pub fn hash_share_password(pw: str) str!io.IoErr in region {
+  salt: [16]u8
+  random.fill(salt[..]) catch { fail .Unsupported }
+  params := password.Argon2Recommended
+  digest: [32]u8
+  region argon_work(label: "core.share_argon2_hash", limit: 128 * 1024 * 1024) {
+    work := #try_alloc([]u64, password.argon2id_workspace_words(params)) catch { fail .Capacity }
+    password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
+  }
+  out := #alloc([]u8, 256)
+  return #cast(str, password.argon2id_encode(out, params, salt[..], digest[..]))
+}
+
+pub fn verify_share_password(encoded: str, pw: str) bool {
+  if encoded.len == 0 { return true }
+  words := password.argon2id_verify_words(encoded) catch { return false }
+  region argon_work(label: "core.share_argon2_verify", limit: 128 * 1024 * 1024) {
+    work := #try_alloc([]u64, words) catch { return false }
+    return password.argon2id_verify(encoded, pw, work) catch false
+  }
+}
+
+pub fn constant_time_str_eq(a: str, b: str) bool {
+  if a.len != b.len { return false }
+  diff: u8 = 0
+  for i in 0..a.len {
+    diff = diff | (a[i] ^ b[i])
+  }
+  return diff == 0
+}
+
+pub fn sign_share_unlock_cookie(site_key: str, password_hash: str) str in region {
+  mac: [32]u8
+  _ = hmac.sha256(mac[..], password_hash, strings.format("trackr-publish-unlock:{}", site_key))
+  return hex.encode_str(mac[..])
+}
+
+pub fn verify_share_unlock_cookie(site_key: str, password_hash: str, cookie_val: str) bool in region {
+  if password_hash.len == 0 { return true }
+  if cookie_val.len != 64 { return false }
+  expected := sign_share_unlock_cookie(site_key, password_hash)
+  return constant_time_str_eq(expected, cookie_val)
+}
+
+pub fn publish_now_iso() str in region {
+  return now_iso()
+}
+
+pub fn is_node_trashed_public(eng: *const Engine, workspace_id: i64, node_id: i64) bool in region {
+  return is_trashed_node(eng, workspace_id, node_id)
+}
+
+pub fn sha256_hex_str(s: str) str in region {
+  digest: [32]u8
+  return hex.encode_str(sha256.sum(digest[..], s))
+}
+
+pub fn is_share_expired(sh: *const PageShare) bool in region {
+  exp := strings.trim(sh.expires_at)
+  if exp.len < 10 { return false }
+  now := now_iso()
+  // Compare full timestamp if provided, else compare YYYY-MM-DD (expires after that date).
+  if exp.len == 10 && now.len >= 10 {
+    return strings.compare(now[..10], exp) > 0
+  }
+  return strings.compare(now, exp) > 0
+}
+
+pub fn is_node_excluded_by_draft_rule(props: []const NodeProp) bool in region {
+  for p in props {
+    k := strings.ascii_lower(strings.trim(p.key))
+    v := strings.ascii_lower(strings.trim(p.val_text))
+    if k == "publish" || k == "published" || k == "public" {
+      if v == "false" || v == "0" || v == "no" || v == "off" { return true }
+    }
+    if k == "private" || k == "secret" || k == "draft" {
+      if v == "true" || v == "1" || v == "yes" || v == "on" { return true }
+    }
+    if k == "status" {
+      if v == "draft" || v == "private" || v == "secret" || v == "internal" || v == "dm only" || v == "dm-only" {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 pub fn get_page_share(eng: *const Engine, workspace_id: i64, node_id: i64) PageShare!io.IoErr in region {
-  rows := try orm.query_sql<PageShare>(
-    &eng.db,
-    "SELECT token, workspace_id, node_id, created_at FROM page_shares WHERE workspace_id = {} AND node_id = {} LIMIT 1",
-    workspace_id,
-    node_id,
+  sql := strings.format(
+    "SELECT {} FROM page_shares WHERE workspace_id = {{}} AND node_id = {{}} LIMIT 1",
+    PageShareSelectCols,
   )
+  rows := try orm.query_sql<PageShare>(&eng.db, sql, workspace_id, node_id)
   if rows.len == 0 { fail .NotFound }
   return rows[0]
 }
 
+pub fn list_workspace_shares(eng: *const Engine, workspace_id: i64) []PageShare!io.IoErr in region {
+  sql := strings.format(
+    "SELECT {} FROM page_shares WHERE workspace_id = {{}} ORDER BY CASE WHEN mode = 'site' THEN 0 ELSE 1 END, created_at DESC",
+    PageShareSelectCols,
+  )
+  return try orm.query_sql<PageShare>(&eng.db, sql, workspace_id)
+}
+
 pub fn create_page_share(eng: *Engine, workspace_id: i64, node_id: i64) PageShare!io.IoErr in region {
   // Confirm page exists and is not in Trash.
-  _ = try get_node(eng, workspace_id, node_id)
+  node := try get_node(eng, workspace_id, node_id)
   if is_trashed_node(eng, workspace_id, node_id) { fail .NotFound }
 
-  existing := orm.query_sql<PageShare>(
-    &eng.db,
-    "SELECT token, workspace_id, node_id, created_at FROM page_shares WHERE workspace_id = {} AND node_id = {} LIMIT 1",
-    workspace_id,
-    node_id,
-  ) catch []
-  if existing.len > 0 { return existing[0] }
+  existing := get_page_share(eng, workspace_id, node_id) catch {
+    tok := try random_share_token()
+    now := now_iso()
+    title := strings.trim(node.title)
+    _ = try orm.exec_sql(
+      &eng.db,
+      "INSERT INTO page_shares (token, workspace_id, node_id, mode, slug, site_title, created_at, updated_at) VALUES ({}, {}, {}, 'single', '', {}, {}, {})",
+      tok,
+      workspace_id,
+      node_id,
+      title,
+      now,
+      now,
+    )
+    return try get_page_share(eng, workspace_id, node_id)
+  }
+  return existing
+}
 
-  tok := try random_share_token()
+pub fn upsert_page_share(eng: *Engine, workspace_id: i64, node_id: i64, patch: PageSharePatch) PageShare!io.IoErr in region {
+  cur := try create_page_share(eng, workspace_id, node_id)
+
+  mode := cur.mode
+  if patch.has_mode {
+    if patch.mode == "site" { mode = "site" } else { mode = "single" }
+  }
+
+  slug := cur.slug
+  if patch.has_slug {
+    slug = normalize_publish_slug(patch.slug)
+  } else if mode == "site" && slug.len == 0 {
+    // Auto-derive a clean default slug when switching to Multi-Page Site mode.
+    node := get_node(eng, workspace_id, node_id) catch (.{})
+    base := normalize_publish_slug(node.title)
+    if base.len == 0 { base = strings.format("site-{}", node_id) }
+    // Ensure uniqueness across this database.
+    candidate := base
+    dup := orm.query_sql<PageShare>(
+      &eng.db,
+      strings.format("SELECT {} FROM page_shares WHERE slug = {{}} AND NOT (workspace_id = {{}} AND node_id = {{}}) LIMIT 1", PageShareSelectCols),
+      candidate,
+      workspace_id,
+      node_id,
+    ) catch []
+    if dup.len > 0 {
+      candidate = strings.format("{}-{}", base, node_id)
+    }
+    slug = candidate
+  }
+
+  if slug.len > 0 {
+    dup := orm.query_sql<PageShare>(
+      &eng.db,
+      strings.format("SELECT {} FROM page_shares WHERE slug = {{}} AND NOT (workspace_id = {{}} AND node_id = {{}}) LIMIT 1", PageShareSelectCols),
+      slug,
+      workspace_id,
+      node_id,
+    ) catch []
+    if dup.len > 0 { fail .AlreadyExists }
+  }
+
+  custom_domain := cur.custom_domain
+  if patch.has_custom_domain {
+    if strings.trim(patch.custom_domain).len == 0 {
+      custom_domain = ""
+    } else {
+      custom_domain = normalize_custom_domain(patch.custom_domain)
+      if custom_domain.len == 0 { fail .InvalidInput }
+    }
+  }
+  if custom_domain.len > 0 {
+    dup_dom := orm.query_sql<PageShare>(
+      &eng.db,
+      strings.format("SELECT {} FROM page_shares WHERE custom_domain = {{}} AND NOT (workspace_id = {{}} AND node_id = {{}}) LIMIT 1", PageShareSelectCols),
+      custom_domain,
+      workspace_id,
+      node_id,
+    ) catch []
+    if dup_dom.len > 0 { fail .AlreadyExists }
+  }
+
+  site_title := cur.site_title
+  if patch.has_site_title { site_title = strings.trim(patch.site_title) }
+  site_description := cur.site_description
+  if patch.has_site_description { site_description = strings.trim(patch.site_description) }
+
+  theme := cur.theme
+  if patch.has_theme {
+    if patch.theme == "dark" || patch.theme == "light" { theme = patch.theme } else { theme = "auto" }
+  }
+  accent_color := cur.accent_color
+  if patch.has_accent_color {
+    accent_color = normalize_accent_color(patch.accent_color)
+  }
+  custom_css := cur.custom_css
+  if patch.has_custom_css {
+    if patch.custom_css.len > 65536 { fail .InvalidInput }
+    custom_css = patch.custom_css
+  }
+
+  show_nav := cur.show_nav
+  if patch.has_show_nav { show_nav = bool_i64(patch.show_nav != 0) }
+  show_toc := cur.show_toc
+  if patch.has_show_toc { show_toc = bool_i64(patch.show_toc != 0) }
+  show_graph := cur.show_graph
+  if patch.has_show_graph { show_graph = bool_i64(patch.show_graph != 0) }
+  show_backlinks := cur.show_backlinks
+  if patch.has_show_backlinks { show_backlinks = bool_i64(patch.show_backlinks != 0) }
+  show_search := cur.show_search
+  if patch.has_show_search { show_search = bool_i64(patch.show_search != 0) }
+  show_properties := cur.show_properties
+  if patch.has_show_properties { show_properties = bool_i64(patch.show_properties != 0) }
+  allow_indexing := cur.allow_indexing
+  if patch.has_allow_indexing { allow_indexing = bool_i64(patch.allow_indexing != 0) }
+  exclude_drafts := cur.exclude_drafts
+  if patch.has_exclude_drafts { exclude_drafts = bool_i64(patch.exclude_drafts != 0) }
+  excluded_json := cur.excluded_node_ids_json
+  if patch.has_excluded_node_ids_json {
+    ex := strings.trim(patch.excluded_node_ids_json)
+    if ex.len == 0 { ex = "[]" }
+    excluded_json = ex
+  }
+
+  pw_hash := cur.password_hash
+  if patch.clear_password {
+    pw_hash = ""
+  } else if patch.has_password {
+    pw := strings.trim(patch.password_plain)
+    if pw.len == 0 {
+      pw_hash = ""
+    } else {
+      pw_hash = try hash_share_password(pw)
+    }
+  }
+
+  expires_at := cur.expires_at
+  if patch.has_expires_at { expires_at = strings.trim(patch.expires_at) }
+
+  auto_update := cur.auto_update
+  if patch.has_auto_update { auto_update = bool_i64(patch.auto_update != 0) }
+
+  remote_host_url := cur.remote_host_url
+  if patch.has_remote_host_url {
+    u := strings.trim(patch.remote_host_url)
+    for u.len > 0 && u[u.len - 1] == '/' { u = u[..u.len - 1] }
+    remote_host_url = u
+  }
+  remote_site_slug := cur.remote_site_slug
+  if patch.has_remote_site_slug {
+    remote_site_slug = normalize_publish_slug(patch.remote_site_slug)
+  }
+  remote_api_token := cur.remote_api_token
+  if patch.clear_remote_api_token {
+    remote_api_token = ""
+  } else if patch.has_remote_api_token {
+    t := strings.trim(patch.remote_api_token)
+    if t.len > 0 { remote_api_token = t }
+  }
+
   now := now_iso()
   _ = try orm.exec_sql(
     &eng.db,
-    "INSERT INTO page_shares (token, workspace_id, node_id, created_at) VALUES ({}, {}, {}, {})",
-    tok,
+    "UPDATE page_shares SET mode = {}, slug = {}, site_title = {}, site_description = {}, custom_domain = {}, theme = {}, accent_color = {}, custom_css = {}, show_nav = {}, show_toc = {}, show_graph = {}, show_backlinks = {}, show_search = {}, show_properties = {}, allow_indexing = {}, exclude_drafts = {}, excluded_node_ids_json = {}, password_hash = {}, expires_at = {}, auto_update = {}, remote_host_url = {}, remote_site_slug = {}, remote_api_token = {}, updated_at = {} WHERE workspace_id = {} AND node_id = {}",
+    mode,
+    slug,
+    site_title,
+    site_description,
+    custom_domain,
+    theme,
+    accent_color,
+    custom_css,
+    show_nav,
+    show_toc,
+    show_graph,
+    show_backlinks,
+    show_search,
+    show_properties,
+    allow_indexing,
+    exclude_drafts,
+    excluded_json,
+    pw_hash,
+    expires_at,
+    auto_update,
+    remote_host_url,
+    remote_site_slug,
+    remote_api_token,
+    now,
     workspace_id,
     node_id,
-    now,
   )
-  return .{
-    token: tok,
-    workspace_id: workspace_id,
-    node_id: node_id,
-    created_at: now,
-  }
+  return try get_page_share(eng, workspace_id, node_id)
+}
+
+pub fn update_share_sync_state(
+  eng: *Engine,
+  workspace_id: i64,
+  node_id: i64,
+  last_synced_at: str,
+  hashes_json: str,
+) !io.IoErr in region {
+  _ = try orm.exec_sql(
+    &eng.db,
+    "UPDATE page_shares SET last_synced_at = {}, last_synced_hashes_json = {} WHERE workspace_id = {} AND node_id = {}",
+    last_synced_at,
+    hashes_json,
+    workspace_id,
+    node_id,
+  )
 }
 
 pub fn revoke_page_share(eng: *Engine, workspace_id: i64, node_id: i64) !io.IoErr in region {
@@ -82,16 +553,39 @@ pub fn revoke_page_share(eng: *Engine, workspace_id: i64, node_id: i64) !io.IoEr
   )
 }
 
-pub fn resolve_page_share(eng: *const Engine, token: str) Node!io.IoErr in region {
-  t := strings.trim(token)
-  if t.len < 8 || t.len > 128 { fail .NotFound }
-  rows := try orm.query_sql<PageShare>(
-    &eng.db,
-    "SELECT token, workspace_id, node_id, created_at FROM page_shares WHERE token = {} LIMIT 1",
-    t,
+pub fn resolve_page_share_record(eng: *const Engine, token_or_slug: str) PageShare!io.IoErr in region {
+  key := strings.trim(token_or_slug)
+  if key.len == 0 || key.len > 128 { fail .NotFound }
+  sql := strings.format(
+    "SELECT {} FROM page_shares WHERE token = {{}} OR (slug != '' AND slug = {{}}) LIMIT 1",
+    PageShareSelectCols,
   )
+  rows := try orm.query_sql<PageShare>(&eng.db, sql, key, strings.ascii_lower(key))
   if rows.len == 0 { fail .NotFound }
   sh := rows[0]
+  if is_share_expired(&sh) { fail .NotFound }
   if is_trashed_node(eng, sh.workspace_id, sh.node_id) { fail .NotFound }
+  _ = try get_node(eng, sh.workspace_id, sh.node_id)
+  return sh
+}
+
+pub fn resolve_page_share_by_domain(eng: *const Engine, host: str) PageShare!io.IoErr in region {
+  dom := normalize_custom_domain(host)
+  if dom.len == 0 { fail .NotFound }
+  sql := strings.format(
+    "SELECT {} FROM page_shares WHERE custom_domain = {{}} LIMIT 1",
+    PageShareSelectCols,
+  )
+  rows := try orm.query_sql<PageShare>(&eng.db, sql, dom)
+  if rows.len == 0 { fail .NotFound }
+  sh := rows[0]
+  if is_share_expired(&sh) { fail .NotFound }
+  if is_trashed_node(eng, sh.workspace_id, sh.node_id) { fail .NotFound }
+  _ = try get_node(eng, sh.workspace_id, sh.node_id)
+  return sh
+}
+
+pub fn resolve_page_share(eng: *const Engine, token: str) Node!io.IoErr in region {
+  sh := try resolve_page_share_record(eng, token)
   return try get_node(eng, sh.workspace_id, sh.node_id)
 }

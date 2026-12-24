@@ -1,0 +1,202 @@
+// Automatic Two-Way Relation Synchronization.
+//
+// When a collection field (in container_blocks.config_dcf -> fields_json) declares
+//   { "name": "Project", "type": "relation", "twoWay": true, "reverseField": "Tasks" }
+// or a model schema declares
+//   /// @relation(Project, reverse=Tasks)
+// then any mutation to `Project` on node A automatically mirrors A's ID into (or out of)
+// `Tasks` on every target node B inside the same SQLite transaction.
+
+use "core/io"
+use json "core/encoding/json"
+use "core/parse"
+use "core/strings"
+use orm "../deps/dyn_orm/orm"
+
+struct RelationBlockRow {
+  id: i64,
+  config_dcf: str,
+}
+
+struct RelationPairRule {
+  reverse_field: str,
+}
+
+pub fn parse_relation_id_list(raw: str) []i64 in region {
+  out: [..]i64
+  start: usize = 0
+  for i in 0..raw.len + 1 {
+    if i == raw.len || raw[i] == ',' {
+      tok := strings.trim(raw[start..i])
+      start = i + 1
+      if tok.len == 0 { continue }
+      n := parse.value<i64>(tok) catch 0
+      if n <= 0 { continue }
+      dup := false
+      for existing in out[..] {
+        if existing == n {
+          dup = true
+          break
+        }
+      }
+      if !dup { #push(&out, n) }
+    }
+  }
+  return out[..]
+}
+
+pub fn format_relation_id_list(ids: []const i64) str in region {
+  if ids.len == 0 { return "" }
+  if ids.len == 1 { return strings.format("{}", ids[0]) }
+  b := strings.make_builder(ids.len * 8)
+  for i in 0..ids.len {
+    if i > 0 { strings.push_byte(&b, ',') }
+    strings.push(&b, strings.format("{}", ids[i]))
+  }
+  return strings.text(&b)
+}
+
+fn id_in_list(list: []const i64, id: i64) bool {
+  for v in list {
+    if v == id { return true }
+  }
+  return false
+}
+
+fn rule_already_added(list: []const RelationPairRule, rev: str) bool {
+  for r in list {
+    if r.reverse_field == rev { return true }
+  }
+  return false
+}
+
+fn collect_two_way_rules_for_key(eng: *const Engine, workspace_id: i64, prop_key: str) []RelationPairRule in region {
+  rules: [..]RelationPairRule
+  clean_key := strings.trim(prop_key)
+  if clean_key.len == 0 || strings.starts_with(clean_key, "_") { return rules[..] }
+
+  rows := orm.query_sql<RelationBlockRow>(
+    &eng.db,
+    "SELECT id, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'collection' AND trashed = ''",
+    workspace_id,
+  ) catch []
+  for row in rows {
+    raw_fields := config_text(row.config_dcf, "fields_json")
+    if raw_fields.len <= 2 || !strings.contains(raw_fields, "twoWay") { continue }
+    arr := json.parse_borrowed(raw_fields) catch &json.Nil
+    if !json.is_array(arr) { continue }
+    for i in 0..json.count(arr) {
+      f := json.at(arr, i)
+      fname := strings.trim(json.get<str>(f, "name") catch "")
+      if fname != clean_key { continue }
+      ftype := strings.trim(json.get<str>(f, "type") catch "")
+      if ftype != "relation" { continue }
+      two_way := json.get<bool>(f, "twoWay") catch false
+      if !two_way { continue }
+      rev := strings.trim(json.get<str>(f, "reverseField") catch "")
+      if rev.len > 0 && !rule_already_added(rules[..], rev) {
+        #push(&rules, .{ reverse_field: rev })
+      }
+    }
+  }
+  return rules[..]
+}
+
+fn mirror_target_relation_in_tx(
+  eng: *Engine,
+  workspace_id: i64,
+  target_node_id: i64,
+  reverse_field: str,
+  source_node_id: i64,
+  add: bool,
+  actor: str,
+) !io.IoErr in region {
+  // Confirm target node exists in this workspace.
+  _ = orm.one_sql<IdRow>(
+    &eng.db,
+    "SELECT id FROM nodes WHERE workspace_id = {} AND id = {}",
+    workspace_id,
+    target_node_id,
+  ) catch { return }
+
+  before := current_prop_text(eng, target_node_id, reverse_field)
+  cur_ids := parse_relation_id_list(before)
+  next_ids: [..]i64
+  changed := false
+  if add {
+    for id in cur_ids { #push(&next_ids, id) }
+    if !id_in_list(cur_ids, source_node_id) {
+      #push(&next_ids, source_node_id)
+      changed = true
+    }
+  } else {
+    for id in cur_ids {
+      if id == source_node_id {
+        changed = true
+      } else {
+        #push(&next_ids, id)
+      }
+    }
+  }
+  if !changed { return }
+
+  after := format_relation_id_list(next_ids[..])
+  if after.len == 0 {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "DELETE FROM node_props WHERE workspace_id = {} AND node_id = {} AND key = {}",
+      workspace_id,
+      target_node_id,
+      reverse_field,
+    )
+  } else {
+    val_type := PropType.String
+    val_num := orm.none<f64>()
+    if next_ids.len == 1 {
+      val_type = PropType.Int
+      val_num = orm.some<f64>(#cast(f64, next_ids[0]))
+    }
+    try upsert_prop_in_tx(eng, workspace_id, target_node_id, .{
+      key: reverse_field,
+      val_type: val_type,
+      val_text: after,
+      val_num: val_num,
+      val_bool: orm.none<bool>(),
+      val_dcf: after,
+    })
+  }
+  try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(target_node_id), actor, prop_event_payload(reverse_field, before, after))
+}
+
+// Synchronizes paired two-way relation properties for a single property mutation inside an open tx.
+pub fn sync_two_way_relations_in_tx(
+  eng: *Engine,
+  workspace_id: i64,
+  source_node_id: i64,
+  prop_key: str,
+  before_text: str,
+  after_text: str,
+  actor: str,
+) !io.IoErr in region {
+  if before_text == after_text { return }
+  rules := collect_two_way_rules_for_key(eng, workspace_id, prop_key)
+  if rules.len == 0 { return }
+
+  before_ids := parse_relation_id_list(before_text)
+  after_ids := parse_relation_id_list(after_text)
+
+  for rule in rules {
+    // Added targets: add source_node_id to target's reverse_field
+    for tid in after_ids {
+      if id_in_list(before_ids, tid) { continue }
+      if tid == source_node_id && rule.reverse_field == prop_key { continue }
+      try mirror_target_relation_in_tx(eng, workspace_id, tid, rule.reverse_field, source_node_id, true, actor)
+    }
+    // Removed targets: remove source_node_id from target's reverse_field
+    for tid in before_ids {
+      if id_in_list(after_ids, tid) { continue }
+      if tid == source_node_id && rule.reverse_field == prop_key { continue }
+      try mirror_target_relation_in_tx(eng, workspace_id, tid, rule.reverse_field, source_node_id, false, actor)
+    }
+  }
+}

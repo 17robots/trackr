@@ -474,8 +474,17 @@ export interface SecretInfo {
   updated_at: string;
 }
 
-export type ConnectionProvider = "outlook" | "google" | "github" | "slack" | "custom";
-export type ConnectionAuthKind = "oauth2" | "bearer" | "api_key";
+export type ConnectionProvider =
+  | "outlook"
+  | "google"
+  | "github"
+  | "slack"
+  | "ollama"
+  | "anthropic"
+  | "openai"
+  | "gemini"
+  | "custom";
+export type ConnectionAuthKind = "oauth2" | "bearer" | "api_key" | "none";
 
 export interface ConnectionInfo {
   id: number;
@@ -509,3 +518,302 @@ export interface UpsertConnectionInput {
   expires_at?: number;
   account_label?: string;
 }
+
+export interface ConnectionResourceItem {
+  id: string;
+  label: string;
+}
+
+export interface ConnectionResourceGroup {
+  key: string;
+  label: string;
+  items: ConnectionResourceItem[];
+}
+
+export interface ConnectionResources {
+  ok: boolean;
+  provider?: string;
+  connection?: string;
+  connected?: boolean;
+  account?: string;
+  timezone?: string;
+  synced_at?: string;
+  groups: ConnectionResourceGroup[];
+  error?: string;
+}
+
+export interface ConnectionInputDef {
+  id: number;
+  workspace_id: number;
+  connection_name: string;
+  container_id: number;
+  name: string;
+  event_kind: string;
+  config: Record<string, unknown>;
+  updated_at: string;
+}
+
+export interface SaveConnectionInputPayload {
+  connection_name: string;
+  container_id?: number;
+  name: string;
+  event_kind: string;
+  config: Record<string, unknown>;
+}
+
+export interface TestConnectionInputResult {
+  ok: boolean;
+  url?: string;
+  total_fetched?: number;
+  samples?: Array<{ variables: Record<string, string> }>;
+  error?: string;
+}
+
+export interface ConnectionOutputDef {
+  id: number;
+  workspace_id: number;
+  connection_name: string;
+  container_id: number;
+  name: string;
+  action_kind: string;
+  config: Record<string, unknown>;
+  updated_at: string;
+}
+
+export interface SaveConnectionOutputPayload {
+  connection_name: string;
+  container_id?: number;
+  name: string;
+  action_kind: string;
+  config: Record<string, unknown>;
+}
+
+export interface TestConnectionOutputResult {
+  ok: boolean;
+  sent?: boolean;
+  status?: number;
+  method?: string;
+  url?: string;
+  body?: string;
+  returns?: Record<string, string>;
+  error?: string;
+}
+
+export type IntegrationPackTier = "official" | "community" | "custom";
+
+export interface IntegrationPackAuth {
+  kinds?: string[];
+  default_kind?: ConnectionAuthKind | string;
+  authorize_url?: string;
+  token_url?: string;
+  scopes?: string;
+  header_name?: string;
+  header_prefix?: string;
+  headers?: Array<{ name: string; value: string }>;
+}
+
+export interface IntegrationPackAiConfig {
+  protocol: "openai_compat" | "anthropic" | "gemini" | string;
+  default_base_url?: string;
+  default_model?: string;
+  models?: string[];
+}
+
+export interface IntegrationStarterRecipe {
+  id: string;
+  name: string;
+  description: string;
+  category?: string;
+  trigger: Record<string, unknown>;
+  steps: Array<Record<string, unknown>>;
+}
+
+export interface IntegrationPackManifest {
+  schema_version?: number;
+  id: string;
+  name: string;
+  tier?: IntegrationPackTier | string;
+  version?: string;
+  author?: string;
+  description?: string;
+  category?: string;
+  allowed_hosts: string[];
+  allow_local_network?: boolean;
+  native_provider?: string;
+  ai?: IntegrationPackAiConfig;
+  starter_recipes?: IntegrationStarterRecipe[];
+  auth?: IntegrationPackAuth;
+  resources?: Array<Record<string, unknown>>;
+  inputs?: Array<Record<string, unknown>>;
+  outputs?: Array<Record<string, unknown>>;
+}
+
+export interface AiProviderConnection {
+  name: string;
+  provider: string;
+  status: string;
+  protocol: string;
+  base_url: string;
+  default_model: string;
+  allow_local: boolean;
+  account_label: string;
+}
+
+export interface AiProvidersResponse {
+  default_connection: string;
+  connections: AiProviderConnection[];
+  packs: IntegrationPackInfo[];
+}
+
+export interface AiChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AiCitation {
+  id: number;
+  title: string;
+  snippet: string;
+}
+
+export interface AiCompleteInput {
+  connection?: string;
+  model?: string;
+  system?: string;
+  prompt: string;
+  context?: string;
+  mode?: "summarize" | "continue" | "improve" | "fix_grammar" | "tasks" | "explain" | "translate" | "";
+  history?: AiChatMessage[];
+  max_tokens?: number;
+  temperature_pct?: number;
+}
+
+export interface AiAskVaultInput {
+  connection?: string;
+  model?: string;
+  question: string;
+  active_node_id?: number;
+  max_sources?: number;
+  history?: AiChatMessage[];
+}
+
+export interface AiResponse {
+  ok: boolean;
+  answer: string;
+  text: string;
+  model: string;
+  connection: string;
+  provider: string;
+  error?: string;
+  citations: AiCitation[];
+}
+
+export interface IntegrationPackInfo {
+  id: string;
+  name: string;
+  tier: IntegrationPackTier | string;
+  version: string;
+  author: string;
+  description: string;
+  source_url: string;
+  enabled: boolean;
+  installed: boolean;
+  updated_at: string;
+  manifest: IntegrationPackManifest;
+}
+
+export interface CommunityRegistryEntry {
+  id: string;
+  name: string;
+  version?: string;
+  author?: string;
+  description?: string;
+  category?: string;
+  manifest_url: string;
+  repo_url?: string;
+  allowed_hosts?: string[];
+}
+
+export interface CommunityRegistryResponse {
+  ok: boolean;
+  offline?: boolean;
+  registry_url: string;
+  entries: CommunityRegistryEntry[];
+}
+
+export type PublishMode = "single" | "site";
+export type PublishTheme = "auto" | "dark" | "light";
+
+export interface PageShareConfig {
+  shared: boolean;
+  token?: string;
+  workspace_id?: number;
+  node_id?: number;
+  node_title?: string;
+  mode?: PublishMode;
+  slug?: string;
+  site_title?: string;
+  site_description?: string;
+  custom_domain?: string;
+  theme?: PublishTheme;
+  accent_color?: string;
+  custom_css?: string;
+  show_nav?: boolean;
+  show_toc?: boolean;
+  show_graph?: boolean;
+  show_backlinks?: boolean;
+  show_search?: boolean;
+  show_properties?: boolean;
+  allow_indexing?: boolean;
+  exclude_drafts?: boolean;
+  excluded_node_ids_json?: string;
+  has_password?: boolean;
+  expires_at?: string;
+  auto_update?: boolean;
+  remote_host_url?: string;
+  remote_site_slug?: string;
+  has_remote_token?: boolean;
+  last_synced_at?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface PageSharePatch {
+  mode?: PublishMode;
+  slug?: string;
+  site_title?: string;
+  site_description?: string;
+  custom_domain?: string;
+  theme?: PublishTheme;
+  accent_color?: string;
+  custom_css?: string;
+  show_nav?: boolean;
+  show_toc?: boolean;
+  show_graph?: boolean;
+  show_backlinks?: boolean;
+  show_search?: boolean;
+  show_properties?: boolean;
+  allow_indexing?: boolean;
+  exclude_drafts?: boolean;
+  excluded_node_ids?: number[];
+  password?: string;
+  clear_password?: boolean;
+  expires_at?: string;
+  auto_update?: boolean;
+  remote_host_url?: string;
+  remote_site_slug?: string;
+  remote_api_token?: string;
+  clear_remote_api_token?: boolean;
+}
+
+export interface PublishPushResult {
+  ok: boolean;
+  pushed: number;
+  skipped: number;
+  removed: number;
+  blobs_uploaded: number;
+  total_pages: number;
+  synced_at: string;
+  remote_url: string;
+}
+

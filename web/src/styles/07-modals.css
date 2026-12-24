@@ -1194,12 +1194,140 @@
  * Global Full-Text Search Panel (⌘⇧F)
  * ============================================================================ */
 
+.cmd-palette.has-preview {
+  width: min(940px, 94vw);
+  max-width: 940px;
+}
+
+.cmd-split-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  min-height: 0;
+  max-height: 58vh;
+  overflow: hidden;
+}
+
+.cmd-split-body .cmd-results {
+  max-height: 58vh;
+  border-right: 1px solid var(--border);
+}
+
 .gsearch-modal {
-  max-width: 760px;
+  max-width: 940px;
+  width: min(940px, 94vw);
   max-height: 82vh;
   padding: 0;
   overflow: hidden;
   gap: 0;
+}
+
+.gsearch-split-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.gsearch-split-body .gsearch-results {
+  border-right: 1px solid var(--border);
+}
+
+.node-preview-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.node-preview-pane.is-empty {
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.node-preview-head {
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--surface);
+}
+
+.node-preview-title-col {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.node-preview-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.node-preview-icon {
+  flex-shrink: 0;
+  font-size: 14px;
+}
+
+.node-preview-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-preview-sub {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-preview-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.node-preview-props {
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.node-preview-body {
+  padding: 10px 14px 14px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+@media (max-width: 760px) {
+  .cmd-split-body,
+  .gsearch-split-body {
+    grid-template-columns: 1fr;
+  }
+  .node-preview-pane {
+    display: none;
+  }
 }
 
 .gsearch-head {

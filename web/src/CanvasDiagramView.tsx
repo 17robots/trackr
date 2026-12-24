@@ -1,6 +1,7 @@
 import "./styles/06-canvas.css";
-import { createEffect, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, For, onCleanup, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "./api";
+import { cardsInsideGroup } from "./canvasDiagram";
 import { DiagramControls, DiagramDock, DiagramSelectionBar } from "./diagram/DiagramChrome";
 import { DiagramEdgeLabels, DiagramEdgesSvg } from "./diagram/DiagramEdges";
 import { DiagramNodeCard } from "./diagram/DiagramNodeCard";
@@ -20,6 +21,7 @@ export interface CanvasDiagramViewProps {
   onExit?: () => void;
   onOpenNode?: (node: TrackrNode, inNewTab?: boolean) => void;
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
+  onSaveLinkedNodeBody?: (node: TrackrNode, nextBody: string) => void;
 }
 
 export function CanvasDiagramView(props: CanvasDiagramViewProps) {
@@ -65,6 +67,21 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
   });
 
   const gridSizePx = () => Math.max(8, GRID_STEP * zoom());
+  const hiddenByCollapsedGroup = createMemo(() => {
+    const hidden = new Set<string>();
+    const all = doc().nodes;
+    for (const n of all) {
+      if (n.type === "group" && n.collapsed) {
+        for (const cid of cardsInsideGroup(n, all)) hidden.add(cid);
+      }
+    }
+    return hidden;
+  });
+  const visibleOrderedNodes = createMemo(() => {
+    const hidden = hiddenByCollapsedGroup();
+    if (hidden.size === 0) return state.orderedNodes();
+    return state.orderedNodes().filter((n) => !hidden.has(n.id));
+  });
 
   return (
     <div
@@ -96,13 +113,15 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
         {/* Edge Labels (HTML pills positioned at Bezier midpoints) */}
         <DiagramEdgeLabels state={state} actions={actions} />
 
-        {/* Canvas Nodes (Groups first, then Cards) */}
-        <For each={state.orderedNodes()}>
+        {/* Canvas Nodes (Groups first, then Cards; hides cards inside collapsed groups) */}
+        <For each={visibleOrderedNodes()}>
           {(node) => (
             <DiagramNodeCard
               node={node}
               state={state}
               pointer={pointer}
+              onToggleGroupCollapse={actions.toggleGroupCollapsed}
+              onSaveLinkedNodeBody={props.onSaveLinkedNodeBody}
               onOpenNode={props.onOpenNode}
               onOpenWikilink={props.onOpenWikilink}
             />

@@ -1,0 +1,47 @@
+// Trackr Publish Host — Workload definition for `desk`.
+
+name = trackr-publish-cluster
+provider = local
+
+network {
+  ingress_port = 8081
+}
+
+workloads = [
+  {
+    name = trackr-publish
+    runtime = process
+    cmd = [
+      "./build/trackr",
+      "publish",
+      "serve",
+      "./.local-data/trackr-publish/publish.db",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "7333"
+    ]
+    replicas = 1
+    ports {
+      http = 7333
+    }
+    env {
+      TRACKR_PUBLISH_HOST = "127.0.0.1"
+      TRACKR_PUBLISH_PORT = "7333"
+      // Set TRACKR_ENFORCE_PLANS = "1" and TRACKR_ALLOW_SIGNUP = "1" for hosted cloud mode.
+      // Or set TRACKR_PUBLISH_TOKEN = "<secret>" for single-owner self-hosted mode.
+    }
+    health {
+      kind = http
+      path = /publish/v1/health
+      port = 7333
+      interval = 5s
+      timeout = 2s
+    }
+    ingress {
+      host = publish.localhost
+      path = /
+      port = 7333
+    }
+  }
+]

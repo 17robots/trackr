@@ -28,6 +28,7 @@ import {
   updateCachedNodeBody,
 } from "./cache";
 import { ConnectScreen } from "./ConnectScreen";
+import { computeTwoWayMirrorDeltas } from "./databaseDepth";
 import {
   clearServerMetaRecords,
   loadFavoriteIds,
@@ -159,6 +160,7 @@ function TrackrMobileInner() {
 
   // Navigation & Sidebar UI state
   const [loadingBodyId, setLoadingBodyId] = useState<number | null>(null);
+  const [bodyFetchFailedId, setBodyFetchFailedId] = useState<number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
   const [favoriteIds, setFavoriteIds] = useState<number[]>([]);
   const [recentIds, setRecentIds] = useState<number[]>([]);
@@ -1050,9 +1052,13 @@ function TrackrMobileInner() {
   // Lazy load full page body whenever selectedNode has body_omitted
   useEffect(() => {
     if (!selectedNode || !activeServer || activeWsId <= 0) return;
-    if (!selectedNode.body_omitted) return;
+    if (!selectedNode.body_omitted) {
+      setBodyFetchFailedId((cur) => (cur === selectedNode.id ? null : cur));
+      return;
+    }
     const epoch = scopeEpochRef.current;
     let cancelled = false;
+    setBodyFetchFailedId((cur) => (cur === selectedNode.id ? null : cur));
     setLoadingBodyId(selectedNode.id);
     void trackrApi
       .getNode(activeServer, activeWsId, selectedNode.id)
@@ -1070,7 +1076,11 @@ function TrackrMobileInner() {
           activeServer.username,
         );
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled && epoch === scopeEpochRef.current) {
+          setBodyFetchFailedId(selectedNode.id);
+        }
+      })
       .finally(() => {
         if (!cancelled) setLoadingBodyId((cur) => (cur === selectedNode.id ? null : cur));
       });
@@ -1270,49 +1280,59 @@ function TrackrMobileInner() {
       const existingNodeBefore = nodesById.get(nodeId);
       const seq = (nodeSaveSeqRef.current.get(nodeId) ?? 0) + 1;
       nodeSaveSeqRef.current.set(nodeId, seq);
-      // Optimistic local update
+      // Optimistic local update (including frame-0 Two-Way Relation mirroring)
+      const mirrorDeltas =
+        existingNodeBefore && patch.props
+          ? computeTwoWayMirrorDeltas(existingNodeBefore, patch.props, nodesById, blocksRef.current)
+          : new Map<number, Record<string, PropValue>>();
       setNodes((prev) =>
         prev.map((n) => {
-          if (n.id !== nodeId) return n;
-          const nextProps = { ...n.props };
-          if (patch.props) {
-            for (const [k, v] of Object.entries(patch.props)) {
-              if (v === null) delete nextProps[k];
-              else nextProps[k] = v;
+          if (n.id === nodeId) {
+            const nextProps = { ...n.props };
+            if (patch.props) {
+              for (const [k, v] of Object.entries(patch.props)) {
+                if (v === null) delete nextProps[k];
+                else nextProps[k] = v;
+              }
             }
+            return {
+              ...n,
+              title: patch.title !== undefined ? patch.title : n.title,
+              body_md: patch.body_md !== undefined ? patch.body_md : n.body_md,
+              view_mode: patch.view_mode !== undefined ? patch.view_mode : n.view_mode,
+              parent_id: patch.parent_id !== undefined ? patch.parent_id : n.parent_id,
+              models: patch.models !== undefined ? patch.models : n.models,
+              props: nextProps,
+              body_omitted: patch.body_md !== undefined ? false : n.body_omitted,
+            };
           }
-          return {
-            ...n,
-            title: patch.title !== undefined ? patch.title : n.title,
-            body_md: patch.body_md !== undefined ? patch.body_md : n.body_md,
-            view_mode: patch.view_mode !== undefined ? patch.view_mode : n.view_mode,
-            parent_id: patch.parent_id !== undefined ? patch.parent_id : n.parent_id,
-            models: patch.models !== undefined ? patch.models : n.models,
-            props: nextProps,
-            body_omitted: patch.body_md !== undefined ? false : n.body_omitted,
-          };
+          const delta = mirrorDeltas.get(n.id);
+          return delta ? { ...n, props: { ...n.props, ...delta } } : n;
         }),
       );
       setCollectionRowsByBlockId((prev) => {
         const next = { ...prev };
         for (const [bid, list] of Object.entries(next)) {
-          if (list.some((r) => r.id === nodeId)) {
+          if (list.some((r) => r.id === nodeId || mirrorDeltas.has(r.id))) {
             next[Number(bid)] = list.map((r) => {
-              if (r.id !== nodeId) return r;
-              const nextProps = { ...r.props };
-              if (patch.props) {
-                for (const [k, v] of Object.entries(patch.props)) {
-                  if (v === null) delete nextProps[k];
-                  else nextProps[k] = v;
+              if (r.id === nodeId) {
+                const nextProps = { ...r.props };
+                if (patch.props) {
+                  for (const [k, v] of Object.entries(patch.props)) {
+                    if (v === null) delete nextProps[k];
+                    else nextProps[k] = v;
+                  }
                 }
+                return {
+                  ...r,
+                  title: patch.title !== undefined ? patch.title : r.title,
+                  body_md: patch.body_md !== undefined ? patch.body_md : r.body_md,
+                  models: patch.models !== undefined ? patch.models : r.models,
+                  props: nextProps,
+                };
               }
-              return {
-                ...r,
-                title: patch.title !== undefined ? patch.title : r.title,
-                body_md: patch.body_md !== undefined ? patch.body_md : r.body_md,
-                models: patch.models !== undefined ? patch.models : r.models,
-                props: nextProps,
-              };
+              const delta = mirrorDeltas.get(r.id);
+              return delta ? { ...r, props: { ...r.props, ...delta } } : r;
             });
           }
         }
@@ -2613,8 +2633,9 @@ function TrackrMobileInner() {
           ...(initialProps ?? {}),
         };
         void handleCreatePage({
-          title: "Untitled",
-          parent_id: blk.container_id,
+          title: templateData.title?.trim() || "Untitled",
+          parent_id:
+            templateData.parent_id !== undefined ? templateData.parent_id : blk.container_id,
           collection_block: blk.id,
           body_md: templateData.body_md ?? "",
           models: templateData.models ?? [],
@@ -2750,6 +2771,8 @@ function TrackrMobileInner() {
             formsByModelId={formsByModelId}
             collectionRowsByBlockId={collectionRowsByBlockId}
             loadingBody={loadingBodyId === selectedNode.id}
+            bodyFetchFailed={bodyFetchFailedId === selectedNode.id}
+            connected={connected}
             refreshing={refreshing}
             isFavorite={favoriteIds.includes(selectedNode.id)}
             isViewer={isViewer}
@@ -3149,6 +3172,15 @@ function TrackrMobileInner() {
                 });
               }
         }
+        onAskVault={
+          activeServer && activeWsId
+            ? (question, activeNodeId) =>
+                trackrApi.aiAskVault(activeServer, activeWsId, {
+                  question,
+                  active_node_id: activeNodeId,
+                })
+            : undefined
+        }
       />
 
       {/* Trackr Slide-Over Sidebar Drawer */}
@@ -3174,6 +3206,7 @@ function TrackrMobileInner() {
         onToggleExpanded={(id) =>
           setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
         }
+        onCollapseAll={() => setExpandedIds({})}
         onNewPage={(parent) => {
           setCaptureBlock(null);
           setCaptureParentId(parent?.id ?? null);

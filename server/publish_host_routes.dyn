@@ -1,0 +1,713 @@
+// Standalone Trackr Publish Host HTTP server (`trackr publish serve <db>`).
+//
+// Powers BOTH:
+//   - Managed Trackr Publish Cloud (`publish.trackr.app` with --enforce-plans)
+//   - Self-Hosted Publish Receivers (free & unrestricted by default)
+
+use "core/io"
+use json "core/encoding/json"
+use "core/strings"
+use "std/console"
+use "std/net/http"
+use "std/net/http/evented"
+use "std/net/socket"
+use core "../core"
+use sq "vendor/sqlite"
+
+nocopy struct PublishHostApp {
+  store: *core.PublishHostStore,
+  db_gate: sq.Gate,
+  allow_signup: bool,
+}
+
+fn ph_extract_bearer(req: *const http.Request) str in region {
+  auth := strings.trim(http.header(req.raw[..req.header_length], "Authorization") catch "")
+  if auth.len > 7 && ascii_equal_ci(auth[..7], "Bearer ") {
+    return strings.trim(auth[7..])
+  }
+  return ""
+}
+
+fn ph_render_pages_from_store(rows: []const core.PublishHostPage) []PublishRenderPage in region {
+  out: [..]PublishRenderPage
+  #reserve(&out, rows.len)
+  for r in rows {
+    props: [..]PublishRenderProp
+    pdoc := json.parse_borrowed(r.props_json) catch nil
+    if pdoc != nil && json.is_array(pdoc) {
+      pn := json.count(pdoc)
+      for i in 0..pn {
+        it := json.at(pdoc, i)
+        k := json.get<str>(it, "key") catch ""
+        v := json.get<str>(it, "value") catch ""
+        if k.len > 0 && v.len > 0 { #push(&props, .{ key: k, value: v }) }
+      }
+    }
+    cols: [..]PublishRenderCollection
+    cdoc := json.parse_borrowed(r.collections_json) catch nil
+    if cdoc != nil && json.is_array(cdoc) {
+      cn := json.count(cdoc)
+      for i in 0..cn {
+        co := json.at(cdoc, i)
+        ctitle := json.get<str>(co, "title") catch "Collection"
+        col_arr := json.object_get(co, "columns")
+        ccnt: usize = 0
+        if json.is_array(col_arr) { ccnt = json.count(col_arr) }
+        col_names: [..]str
+        for ci in 0..ccnt {
+          #push(&col_names, core.json_value_text(json.at(col_arr, ci)))
+        }
+        row_arr := json.object_get(co, "rows")
+        rcnt: usize = 0
+        if json.is_array(row_arr) { rcnt = json.count(row_arr) }
+        crows: [..]PublishRenderCollectionRow
+        for ri in 0..rcnt {
+          ro := json.at(row_arr, ri)
+          rt := json.get<str>(ro, "title") catch ""
+          rs := json.get<str>(ro, "page_slug") catch ""
+          ca := json.object_get(ro, "cells")
+          clen: usize = 0
+          if json.is_array(ca) { clen = json.count(ca) }
+          cells: [..]str
+          for ci in 0..clen {
+            #push(&cells, core.json_value_text(json.at(ca, ci)))
+          }
+          #push(&crows, .{ title: rt, page_slug: rs, cells: cells[..] })
+        }
+        #push(&cols, .{ title: ctitle, columns: col_names[..], rows: crows[..] })
+      }
+    }
+    #push(&out, .{
+      node_id: r.node_id,
+      slug: r.page_slug,
+      parent_slug: r.parent_slug,
+      title: r.title,
+      description: r.description,
+      cover: r.cover,
+      body_md: r.body_md,
+      excerpt: plain_markdown_excerpt(r.body_md, 160),
+      props: props[..],
+      collections: cols[..],
+      sort_order: r.sort_order,
+      updated_at: r.updated_at,
+    })
+  }
+  return out[..]
+}
+
+fn ph_site_to_render_spec(s: *const core.PublishHostSite, base_path: str) PublishRenderSite in region {
+  key := strings.format("phsite{:08}", s.id)
+  return .{
+    site_key: key,
+    slug: s.slug,
+    mode: "site",
+    title: s.title,
+    description: s.description,
+    theme: s.theme,
+    accent_color: s.accent_color,
+    custom_css: s.custom_css,
+    show_nav: s.show_nav != 0,
+    show_toc: s.show_toc != 0,
+    show_graph: s.show_graph != 0,
+    show_backlinks: s.show_backlinks != 0,
+    show_search: s.show_search != 0,
+    show_properties: s.show_properties != 0,
+    allow_indexing: s.allow_indexing != 0,
+    show_branding: true,
+    base_path: base_path,
+    static_export: false,
+  }
+}
+
+fn handle_ph_health(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  _ = req
+  _ = app
+  try send_json(res, 200, "{\"ok\":true,\"service\":\"trackr-publish\"}")
+}
+
+// Caddy On-Demand TLS verification endpoint: GET /publish/v1/tls-allow?domain=wiki.example.com
+fn handle_ph_tls_allow(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  region req_reg(label: "publish_host.tls_allow", limit: 2 * 1024 * 1024) {
+    dbuf := #alloc([]u8, 256)
+    dom := http.query_or(req, "domain", dbuf, "") catch ""
+    allowed := false
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      allowed = core.ph_has_custom_domain(app.store, dom)
+    }
+    if allowed {
+      try http.respond(res, "ok", .{ status: 200, content_type: "text/plain" })
+    } else {
+      try http.respond(res, "denied", .{ status: 403, content_type: "text/plain" })
+    }
+  }
+}
+
+fn handle_ph_signup(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  region req_reg(label: "publish_host.signup", limit: 128 * 1024 * 1024) {
+    if !app.allow_signup {
+      try send_json(res, 403, encode_error("signups are disabled on this publish host"))
+      return
+    }
+    doc := json.parse_borrowed(#cast(str, req.body)) catch {
+      try send_json(res, 400, encode_error("invalid json"))
+      return
+    }
+    email := json.get<str>(doc, "email") catch ""
+    pw := json.get<str>(doc, "password") catch ""
+    err_status: u16 = 0
+    err_msg := ""
+    tr: core.PublishHostTokenResult
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        tr = core.ph_create_account(app.store, email, pw, "free") catch err {
+          if err == .AlreadyExists {
+            err_status = 409
+            err_msg = "account already exists"
+          } else {
+            err_status = 400
+            err_msg = "valid email and 8+ character password required"
+          }
+          break
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    w := json.writer(#alloc([]u8, 512))
+    json.object_begin(&w)
+    json.field(&w, "token", tr.token)
+    json.field(&w, "email", tr.account.email)
+    json.field(&w, "plan", tr.account.plan)
+    json.object_end(&w)
+    try send_json(res, 200, finish_or_fail(&w))
+  }
+}
+
+fn handle_ph_login(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  region req_reg(label: "publish_host.login", limit: 128 * 1024 * 1024) {
+    doc := json.parse_borrowed(#cast(str, req.body)) catch {
+      try send_json(res, 400, encode_error("invalid json"))
+      return
+    }
+    email := json.get<str>(doc, "email") catch ""
+    pw := json.get<str>(doc, "password") catch ""
+    ok := true
+    tr: core.PublishHostTokenResult
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        tr = core.ph_login_account(app.store, email, pw) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 401, encode_error("invalid email or password"))
+      return
+    }
+    w := json.writer(#alloc([]u8, 512))
+    json.object_begin(&w)
+    json.field(&w, "token", tr.token)
+    json.field(&w, "email", tr.account.email)
+    json.field(&w, "plan", tr.account.plan)
+    json.object_end(&w)
+    try send_json(res, 200, finish_or_fail(&w))
+  }
+}
+
+fn handle_ph_list_sites(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  region req_reg(label: "publish_host.list_sites", limit: 16 * 1024 * 1024) {
+    tok := ph_extract_bearer(req)
+    authed := true
+    acc: core.PublishHostAccount
+    sites: []core.PublishHostSite
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        acc = core.ph_auth_token(app.store, tok) catch {
+          authed = false
+          break
+        }
+        sites = core.ph_list_account_sites(app.store, acc.id) catch []
+      }
+    }
+    if !authed {
+      try send_json(res, 401, encode_error("unauthorized"))
+      return
+    }
+    w := json.writer(#alloc([]u8, 512 + sites.len * 256))
+    json.object_begin(&w)
+    json.field(&w, "plan", acc.plan)
+    json.key(&w, "sites")
+    json.array_begin(&w)
+    for s in sites {
+      json.object_begin(&w)
+      json.field(&w, "slug", s.slug)
+      json.field(&w, "title", s.title)
+      json.field(&w, "custom_domain", s.custom_domain)
+      json.field(&w, "updated_at", s.updated_at)
+      json.object_end(&w)
+    }
+    json.array_end(&w)
+    json.object_end(&w)
+    try send_json(res, 200, finish_or_fail(&w))
+  }
+}
+
+fn handle_ph_sync_site(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  region req_reg(label: "publish_host.sync", limit: 64 * 1024 * 1024) {
+    tok := ph_extract_bearer(req)
+    slug_param := http.param(req, "slug") catch ""
+    doc := json.parse_borrowed(#cast(str, req.body)) catch {
+      try send_json(res, 400, encode_error("invalid json"))
+      return
+    }
+    s_obj := json.object_get(doc, "site")
+    site_in := core.PublishHostSiteInput{
+      slug: slug_param,
+      custom_domain: json.get<str>(s_obj, "custom_domain") catch "",
+      title: json.get<str>(s_obj, "title") catch "",
+      description: json.get<str>(s_obj, "description") catch "",
+      theme: json.get<str>(s_obj, "theme") catch "auto",
+      accent_color: json.get<str>(s_obj, "accent_color") catch "",
+      custom_css: json.get<str>(s_obj, "custom_css") catch "",
+      show_nav: json_bool_i64(s_obj, "show_nav", 1),
+      show_toc: json_bool_i64(s_obj, "show_toc", 1),
+      show_graph: json_bool_i64(s_obj, "show_graph", 1),
+      show_backlinks: json_bool_i64(s_obj, "show_backlinks", 1),
+      show_search: json_bool_i64(s_obj, "show_search", 1),
+      show_properties: json_bool_i64(s_obj, "show_properties", 1),
+      allow_indexing: json_bool_i64(s_obj, "allow_indexing", 0),
+      password_hash: json.get<str>(s_obj, "password_hash") catch "",
+      auto_update: json_bool_i64(s_obj, "auto_update", 1),
+    }
+
+    p_arr := json.object_get(doc, "pages")
+    p_len: usize = 0
+    if json.is_array(p_arr) { p_len = json.count(p_arr) }
+    pages_in: [..]core.PublishHostSyncPageInput
+    #reserve(&pages_in, p_len)
+    for i in 0..p_len {
+      po := json.at(p_arr, i)
+      #push(&pages_in, .{
+        page_slug: json.get<str>(po, "page_slug") catch "index",
+        node_id: json.get<i64>(po, "node_id") catch 0,
+        parent_slug: json.get<str>(po, "parent_slug") catch "",
+        title: json.get<str>(po, "title") catch "",
+        description: json.get<str>(po, "description") catch "",
+        cover: json.get<str>(po, "cover") catch "",
+        body_md: json.get<str>(po, "body_md") catch "",
+        props_json: json.get<str>(po, "props_json") catch "[]",
+        collections_json: json.get<str>(po, "collections_json") catch "[]",
+        sort_order: json.get<i64>(po, "sort_order") catch 0,
+        content_hash: json.get<str>(po, "content_hash") catch "",
+      })
+    }
+
+    r_arr := json.object_get(doc, "removed_slugs")
+    r_len: usize = 0
+    if json.is_array(r_arr) { r_len = json.count(r_arr) }
+    rem: [..]str
+    for i in 0..r_len {
+      #push(&rem, core.json_value_text(json.at(r_arr, i)))
+    }
+
+    err_status: u16 = 0
+    err_msg := ""
+    sum: core.PublishHostSyncSummary
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        acc := core.ph_auth_token(app.store, tok) catch {
+          err_status = 401
+          err_msg = "invalid publish API token"
+          break
+        }
+        sum = core.ph_sync_site(app.store, &acc, site_in, pages_in[..], rem[..]) catch err {
+          if err == .PermissionDenied {
+            err_status = 403
+            err_msg = "not allowed (site owned by another account, or upgrade to Pro for custom domains)"
+          } else if err == .Capacity {
+            err_status = 402
+            err_msg = "published site limit reached for your plan — upgrade to Pro for more sites"
+          } else if err == .AlreadyExists {
+            err_status = 409
+            err_msg = "custom domain is already attached to another site"
+          } else {
+            err_status = 400
+            err_msg = "invalid site sync payload"
+          }
+          break
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    w := json.writer(#alloc([]u8, 256))
+    json.object_begin(&w)
+    json.field(&w, "ok", true)
+    json.field(&w, "slug", sum.slug)
+    json.field(&w, "pages_upserted", sum.pages_upserted)
+    json.field(&w, "pages_removed", sum.pages_removed)
+    json.field(&w, "total_pages", sum.total_pages)
+    json.object_end(&w)
+    try send_json(res, 200, finish_or_fail(&w))
+  }
+}
+
+fn handle_ph_put_blob(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  region req_reg(label: "publish_host.put_blob", limit: 32 * 1024 * 1024) {
+    tok := ph_extract_bearer(req)
+    slug := http.param(req, "slug") catch ""
+    hash := http.param(req, "hash") catch ""
+    ct := strings.trim(http.header(req.raw[..req.header_length], "Content-Type") catch "application/octet-stream")
+    err_status: u16 = 0
+    err_msg := ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        acc := core.ph_auth_token(app.store, tok) catch {
+          err_status = 401
+          err_msg = "unauthorized"
+          break
+        }
+        site := core.ph_get_site_by_slug(app.store, slug) catch {
+          err_status = 404
+          err_msg = "site not found"
+          break
+        }
+        if site.account_id != acc.id {
+          err_status = 403
+          err_msg = "forbidden"
+          break
+        }
+        core.ph_put_blob(app.store, site.id, hash, ct, req.body) catch {
+          err_status = 400
+          err_msg = "blob hash mismatch or write failed"
+          break
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+  }
+}
+
+fn handle_ph_delete_site(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  region req_reg(label: "publish_host.delete", limit: 4 * 1024 * 1024) {
+    tok := ph_extract_bearer(req)
+    slug := http.param(req, "slug") catch ""
+    err_status: u16 = 0
+    err_msg := ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        acc := core.ph_auth_token(app.store, tok) catch {
+          err_status = 401
+          err_msg = "unauthorized"
+          break
+        }
+        core.ph_delete_site(app.store, acc.id, slug) catch {
+          err_status = 404
+          err_msg = "site not found"
+          break
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+  }
+}
+
+fn serve_ph_public_site(
+  res: *http.Response,
+  req: *const http.Request,
+  app: *PublishHostApp,
+  key: str,
+  page_slug: str,
+  is_domain: bool,
+) !io.IoErr {
+  region req_reg(label: "publish_host.render", limit: 64 * 1024 * 1024) {
+    found := true
+    site_row: core.PublishHostSite
+    page_rows: []core.PublishHostPage
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        if is_domain {
+          site_row = core.ph_get_site_by_domain(app.store, key) catch {
+            found = false
+            break
+          }
+        } else {
+          site_row = core.ph_get_site_by_slug(app.store, key) catch {
+            found = false
+            break
+          }
+        }
+        page_rows = core.ph_list_site_pages(app.store, site_row.id) catch []
+      }
+    }
+    if !found || page_rows.len == 0 {
+      try send_publish_404(res)
+      return
+    }
+    base := ""
+    if !is_domain { base = strings.format("/p/{}", site_row.slug) }
+    spec := ph_site_to_render_spec(&site_row, base)
+    pages := ph_render_pages_from_store(page_rows)
+    unlock := "/unlock"
+    if base.len > 0 { unlock = strings.format("{}/unlock", base) }
+    try send_publish_site_response(res, req, &spec, pages, site_row.password_hash, page_slug, unlock)
+  }
+}
+
+fn serve_ph_unlock(
+  res: *http.Response,
+  req: *const http.Request,
+  app: *PublishHostApp,
+  key: str,
+  is_domain: bool,
+) !io.IoErr {
+  region req_reg(label: "publish_host.unlock", limit: 128 * 1024 * 1024) {
+    found := true
+    site_row: core.PublishHostSite
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        if is_domain {
+          site_row = core.ph_get_site_by_domain(app.store, key) catch {
+            found = false
+            break
+          }
+        } else {
+          site_row = core.ph_get_site_by_slug(app.store, key) catch {
+            found = false
+            break
+          }
+        }
+      }
+    }
+    if !found {
+      try send_publish_404(res)
+      return
+    }
+    base := "/"
+    if !is_domain { base = strings.format("/p/{}", site_row.slug) }
+    pw := parse_form_field(#cast(str, req.body), "password")
+    if !core.verify_share_password(site_row.password_hash, pw) {
+      headers: [2]http.Header = [
+        .{ name: "Location", value: strings.format("{}?err=1", base) },
+        .{ name: "Cache-Control", value: "no-store" },
+      ]
+      try http.respond(res, "", .{ status: 303, content_type: "text/plain", headers: headers[..] })
+      return
+    }
+    skey := strings.format("phsite{:08}", site_row.id)
+    sig := core.sign_share_unlock_cookie(skey, site_row.password_hash)
+    cname := strings.format("trackr_pub_{}", skey[..8])
+    cbuf: [http.CookieLength]u8
+    cval := try http.set_cookie(cbuf[..], .{
+      name: cname,
+      value: sig,
+      path: "/",
+      http_only: true,
+      same_site: .Lax,
+      max_age: 7 * 24 * 3600,
+    })
+    headers: [3]http.Header = [
+      .{ name: "Location", value: base },
+      .{ name: "Set-Cookie", value: cval },
+      .{ name: "Cache-Control", value: "no-store" },
+    ]
+    try http.respond(res, "", .{ status: 303, content_type: "text/plain", headers: headers[..] })
+  }
+}
+
+fn serve_ph_blob(
+  res: *http.Response,
+  req: *const http.Request,
+  app: *PublishHostApp,
+  key: str,
+  hash: str,
+  is_domain: bool,
+) !io.IoErr {
+  region req_reg(label: "publish_host.get_blob", limit: 32 * 1024 * 1024) {
+    found := true
+    ct := "application/octet-stream"
+    data: []u8
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        site_row: core.PublishHostSite
+        if is_domain {
+          site_row = core.ph_get_site_by_domain(app.store, key) catch {
+            found = false
+            break
+          }
+        } else {
+          site_row = core.ph_get_site_by_slug(app.store, key) catch {
+            found = false
+            break
+          }
+        }
+        if site_row.password_hash.len > 0 {
+          skey := strings.format("phsite{:08}", site_row.id)
+          cname := strings.format("trackr_pub_{}", skey[..8])
+          cval := extract_cookie_value(req, cname)
+          if !core.verify_share_unlock_cookie(skey, site_row.password_hash, cval) {
+            found = false
+            break
+          }
+        }
+        data = core.ph_get_blob(app.store, site_row.id, hash, &ct) catch {
+          found = false
+          break
+        }
+      }
+    }
+    if !found {
+      try send_json(res, 404, encode_error("blob not found"))
+      return
+    }
+    headers: [2]http.Header = [
+      .{ name: "Cache-Control", value: "public, max-age=86400" },
+      .{ name: "X-Content-Type-Options", value: "nosniff" },
+    ]
+    try http.respond(res, data, .{ status: 200, content_type: ct, headers: headers[..] })
+  }
+}
+
+fn handle_ph_slug_root(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  region r(label: "ph.slug_root", limit: 4 * 1024 * 1024) {
+    slug := http.param(req, "slug") catch ""
+    try serve_ph_public_site(res, req, app, slug, "", false)
+  }
+}
+
+fn handle_ph_slug_sub(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  region r(label: "ph.slug_sub", limit: 4 * 1024 * 1024) {
+    slug := http.param(req, "slug") catch ""
+    page := http.param(req, "page") catch ""
+    try serve_ph_public_site(res, req, app, slug, page, false)
+  }
+}
+
+fn handle_ph_slug_unlock(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  region r(label: "ph.slug_unlock", limit: 4 * 1024 * 1024) {
+    slug := http.param(req, "slug") catch ""
+    try serve_ph_unlock(res, req, app, slug, false)
+  }
+}
+
+fn handle_ph_slug_blob(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  region r(label: "ph.slug_blob", limit: 4 * 1024 * 1024) {
+    slug := http.param(req, "slug") catch ""
+    hash := http.param(req, "hash") catch ""
+    try serve_ph_blob(res, req, app, slug, hash, false)
+  }
+}
+
+fn handle_publish_host_fallback(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
+  region r(label: "publish_host.fallback", limit: 8 * 1024 * 1024) {
+    host := strings.trim(http.header(req.raw[..req.header_length], "Host") catch "")
+    dom := core.normalize_custom_domain(host)
+    if dom.len > 0 {
+      p := req.path
+      if req.method == "POST" && p == "/unlock" {
+        try serve_ph_unlock(res, req, app, dom, true)
+        return
+      }
+      if strings.starts_with(p, "/blob/") {
+        try serve_ph_blob(res, req, app, dom, p[6..], true)
+        return
+      }
+      pslug := ""
+      if p.len > 1 && p[0] == '/' {
+        pslug = p[1..]
+        if pslug.len > 0 && pslug[pslug.len - 1] == '/' { pslug = pslug[..pslug.len - 1] }
+      }
+      try serve_ph_public_site(res, req, app, dom, pslug, true)
+      return
+    }
+    try send_publish_404(res)
+  }
+}
+
+fn ph_dispatch(res: *http.Response, req: *const http.Request, table: *http.Router<PublishHostApp>) !io.IoErr {
+  try http.dispatch(table, res, req)
+}
+
+publish_host_routes: [12]http.Route<PublishHostApp> = [
+  http.get("/publish/v1/health", handle_ph_health),
+  http.get("/publish/v1/tls-allow", handle_ph_tls_allow),
+  http.post("/publish/v1/auth/signup", handle_ph_signup),
+  http.post("/publish/v1/auth/login", handle_ph_login),
+  http.get("/publish/v1/sites", handle_ph_list_sites),
+  http.post("/publish/v1/sites/:slug/sync", handle_ph_sync_site),
+  http.put("/publish/v1/sites/:slug/blobs/:hash", handle_ph_put_blob),
+  http.delete("/publish/v1/sites/:slug", handle_ph_delete_site),
+  http.get("/p/:slug", handle_ph_slug_root),
+  http.post("/p/:slug/unlock", handle_ph_slug_unlock),
+  http.get("/p/:slug/blob/:hash", handle_ph_slug_blob),
+  http.get("/p/:slug/:page", handle_ph_slug_sub),
+]
+
+pub fn serve_publish_host_http(
+  store: *core.PublishHostStore,
+  host: str,
+  port: u16,
+  allow_signup: bool,
+) !io.IoErr {
+  spawner := server_spawner()
+  config := server_config(&spawner)
+  workers: [4]evented.Worker
+  address: socket.Ipv4Address
+  bind_host := host
+  if bind_host.len == 0 || ascii_equal_ci(bind_host, "localhost") { bind_host = "127.0.0.1" }
+  region boot(label: "publish_host.boot", limit: 256 * 1024) {
+    address = try socket.parse_ipv4(strings.format("{}:{}", bind_host, port))
+  }
+  region serve_reg(label: "publish_host.serve") {
+    app := PublishHostApp{
+      store: store,
+      allow_signup: allow_signup,
+    }
+    router := http.router(publish_host_routes[..], &app)
+    router.fallback = handle_publish_host_fallback
+    console.println("trackr-publish listening on http://{}:{}", bind_host, port)
+    if store.enforce_plans {
+      console.println("trackr-publish: plan limits enforced (hosted mode)")
+    } else {
+      console.println("trackr-publish: self-hosted mode (unlimited sites & custom domains)")
+    }
+    if allow_signup {
+      console.println("trackr-publish: open signup enabled (--allow-signup)")
+    }
+    if router.failed { fail router.failure }
+    try evented.serve(workers[..], address, config, ph_dispatch, &router)
+  }
+}

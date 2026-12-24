@@ -2,18 +2,33 @@ import { Linking } from "react-native";
 import { File } from "expo-file-system";
 import { normalizeServerUrl } from "./hosts";
 import type {
+  AiProvidersResponse,
+  AiResponse,
   Attachment,
   AutomationRun,
+  CommunityRegistryResponse,
   ConnectionInfo,
+  ConnectionInputDef,
+  ConnectionOutputDef,
+  ConnectionResources,
+  IntegrationPackInfo,
+  IntegrationPackManifest,
+  SaveConnectionInputPayload,
+  SaveConnectionOutputPayload,
+  TestConnectionInputResult,
+  TestConnectionOutputResult,
   MadePage,
   Model,
   MoveTo,
   MovedPages,
   NewPageInput,
   PageBlock,
+  PageShareConfig,
+  PageSharePatch,
   PresenceViewer,
   PropValue,
   PublicAuthProvider,
+  PublishPushResult,
   SavedServer,
   SecretInfo,
   ServerMeta,
@@ -867,6 +882,308 @@ export const trackrApi = {
     );
   },
 
+  getConnectionResources(
+    server: SavedServer,
+    wsId: number,
+    name: string,
+    refresh = false,
+  ): Promise<ConnectionResources> {
+    const q = refresh ? "?refresh=1" : "";
+    return jsonRequest<ConnectionResources>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}/resources${q}`,
+      { token: server.token },
+    );
+  },
+
+  listConnectionInputs(
+    server: SavedServer,
+    wsId: number,
+    connectionName?: string,
+  ): Promise<{ inputs: ConnectionInputDef[] }> {
+    const q = connectionName ? `?connection=${encodeURIComponent(connectionName)}` : "";
+    return jsonRequest<{ inputs: ConnectionInputDef[] }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connection-inputs${q}`,
+      { token: server.token },
+    );
+  },
+
+  createConnectionInput(
+    server: SavedServer,
+    wsId: number,
+    payload: SaveConnectionInputPayload,
+  ): Promise<ConnectionInputDef> {
+    return jsonRequest<ConnectionInputDef>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connection-inputs`,
+      {
+        method: "POST",
+        token: server.token,
+        body: payload,
+      },
+    );
+  },
+
+  updateConnectionInput(
+    server: SavedServer,
+    wsId: number,
+    id: number,
+    payload: SaveConnectionInputPayload,
+  ): Promise<ConnectionInputDef> {
+    return jsonRequest<ConnectionInputDef>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connection-inputs/${id}`,
+      {
+        method: "PUT",
+        token: server.token,
+        body: payload,
+      },
+    );
+  },
+
+  deleteConnectionInput(
+    server: SavedServer,
+    wsId: number,
+    id: number,
+  ): Promise<{ ok: boolean }> {
+    return jsonRequest<{ ok: boolean }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connection-inputs/${id}`,
+      {
+        method: "DELETE",
+        token: server.token,
+      },
+    );
+  },
+
+  testConnectionInput(
+    server: SavedServer,
+    wsId: number,
+    payload: {
+      connection_name: string;
+      event_kind: string;
+      config: Record<string, unknown>;
+      live?: boolean;
+    },
+  ): Promise<TestConnectionInputResult> {
+    return jsonRequest<TestConnectionInputResult>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connection-inputs/test`,
+      {
+        method: "POST",
+        token: server.token,
+        body: payload,
+      },
+    );
+  },
+
+  listConnectionOutputs(
+    server: SavedServer,
+    wsId: number,
+    connectionName?: string,
+  ): Promise<{ outputs: ConnectionOutputDef[] }> {
+    const q = connectionName ? `?connection=${encodeURIComponent(connectionName)}` : "";
+    return jsonRequest<{ outputs: ConnectionOutputDef[] }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connection-outputs${q}`,
+      { token: server.token },
+    );
+  },
+
+  createConnectionOutput(
+    server: SavedServer,
+    wsId: number,
+    payload: SaveConnectionOutputPayload,
+  ): Promise<ConnectionOutputDef> {
+    return jsonRequest<ConnectionOutputDef>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connection-outputs`,
+      {
+        method: "POST",
+        token: server.token,
+        body: payload,
+      },
+    );
+  },
+
+  updateConnectionOutput(
+    server: SavedServer,
+    wsId: number,
+    id: number,
+    payload: SaveConnectionOutputPayload,
+  ): Promise<ConnectionOutputDef> {
+    return jsonRequest<ConnectionOutputDef>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connection-outputs/${id}`,
+      {
+        method: "PUT",
+        token: server.token,
+        body: payload,
+      },
+    );
+  },
+
+  deleteConnectionOutput(
+    server: SavedServer,
+    wsId: number,
+    id: number,
+  ): Promise<{ ok: boolean }> {
+    return jsonRequest<{ ok: boolean }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connection-outputs/${id}`,
+      {
+        method: "DELETE",
+        token: server.token,
+      },
+    );
+  },
+
+  testConnectionOutput(
+    server: SavedServer,
+    wsId: number,
+    payload: {
+      connection_name: string;
+      action_kind: string;
+      config: Record<string, unknown>;
+      params?: Record<string, string>;
+      send?: boolean;
+    },
+  ): Promise<TestConnectionOutputResult> {
+    return jsonRequest<TestConnectionOutputResult>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connection-outputs/test`,
+      {
+        method: "POST",
+        token: server.token,
+        body: payload,
+      },
+    );
+  },
+
+  listIntegrations(
+    server: SavedServer,
+    wsId: number,
+  ): Promise<{ packs: IntegrationPackInfo[]; registry_url: string }> {
+    return jsonRequest<{ packs: IntegrationPackInfo[]; registry_url: string }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/integrations`,
+      { token: server.token },
+    );
+  },
+
+  toggleOfficialIntegration(
+    server: SavedServer,
+    wsId: number,
+    id: string,
+    enabled: boolean,
+  ): Promise<IntegrationPackInfo> {
+    return jsonRequest<IntegrationPackInfo>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/integrations/official/${encodeURIComponent(id)}/toggle`,
+      {
+        method: "POST",
+        token: server.token,
+        body: { enabled },
+      },
+    );
+  },
+
+  saveIntegrationPack(
+    server: SavedServer,
+    wsId: number,
+    id: string,
+    payload: {
+      tier: "community" | "custom";
+      source_url?: string;
+      enabled?: boolean;
+      manifest: IntegrationPackManifest;
+    },
+  ): Promise<IntegrationPackInfo> {
+    return jsonRequest<IntegrationPackInfo>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/integrations/${encodeURIComponent(id)}`,
+      {
+        method: "PUT",
+        token: server.token,
+        body: payload,
+      },
+    );
+  },
+
+  installIntegrationFromUrl(
+    server: SavedServer,
+    wsId: number,
+    url: string,
+    preview = false,
+  ): Promise<IntegrationPackInfo & { ok?: boolean; source_url?: string; manifest?: IntegrationPackManifest }> {
+    return jsonRequest<IntegrationPackInfo & { ok?: boolean; source_url?: string; manifest?: IntegrationPackManifest }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/integrations/install-url`,
+      {
+        method: "POST",
+        token: server.token,
+        body: { url, preview },
+      },
+    );
+  },
+
+  deleteIntegrationPack(
+    server: SavedServer,
+    wsId: number,
+    id: string,
+  ): Promise<{ ok: boolean }> {
+    return jsonRequest<{ ok: boolean }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/integrations/${encodeURIComponent(id)}`,
+      {
+        method: "DELETE",
+        token: server.token,
+      },
+    );
+  },
+
+  listCommunityIntegrations(
+    server: SavedServer,
+    wsId: number,
+    registryUrl?: string,
+  ): Promise<CommunityRegistryResponse> {
+    const q = registryUrl ? `?registry_url=${encodeURIComponent(registryUrl)}` : "";
+    return jsonRequest<CommunityRegistryResponse>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/integrations/community${q}`,
+      { token: server.token },
+    );
+  },
+
+  listAiProviders(
+    server: SavedServer,
+    wsId: number,
+  ): Promise<AiProvidersResponse> {
+    return jsonRequest<AiProvidersResponse>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/ai/providers`,
+      { token: server.token },
+    );
+  },
+
+  aiComplete(
+    server: SavedServer,
+    wsId: number,
+    payload: {
+      connection?: string;
+      model?: string;
+      system?: string;
+      prompt: string;
+      context?: string;
+      mode?: string;
+    },
+  ): Promise<AiResponse> {
+    return jsonRequest<AiResponse>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/ai/complete`,
+      { method: "POST", token: server.token, body: payload },
+    );
+  },
+
+  aiAskVault(
+    server: SavedServer,
+    wsId: number,
+    payload: {
+      connection?: string;
+      model?: string;
+      question: string;
+      active_node_id?: number;
+      history?: Array<{ role: "user" | "assistant"; content: string }>;
+    },
+  ): Promise<AiResponse> {
+    return jsonRequest<AiResponse>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/ai/ask-vault`,
+      { method: "POST", token: server.token, body: payload },
+    );
+  },
+
   /** Callback URL users register in their OAuth app (Microsoft/Google/GitHub/Slack/etc.). */
   connectionOAuthCallbackUrl(server: SavedServer): string {
     const rootOrigin = normalizeServerUrl(server.activeUrl) || server.activeUrl.replace(/\/+$/, "");
@@ -1015,5 +1332,59 @@ export const trackrApi = {
     } finally {
       clearTimeout(timer);
     }
+  },
+
+  listWorkspaceShares(server: SavedServer, wsId: number): Promise<{ sites: PageShareConfig[] }> {
+    return jsonRequest<{ sites: PageShareConfig[] }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/shares`,
+      { token: server.token },
+    );
+  },
+
+  getPageShare(server: SavedServer, wsId: number, nodeId: number): Promise<PageShareConfig> {
+    return jsonRequest<PageShareConfig>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
+      { token: server.token },
+    );
+  },
+
+  upsertPageShare(
+    server: SavedServer,
+    wsId: number,
+    nodeId: number,
+    patch: PageSharePatch,
+  ): Promise<PageShareConfig> {
+    return jsonRequest<PageShareConfig>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
+      { method: "PUT", token: server.token, body: patch },
+    );
+  },
+
+  revokePageShare(server: SavedServer, wsId: number, nodeId: number): Promise<{ shared: boolean }> {
+    return jsonRequest<{ shared: boolean }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
+      { method: "DELETE", token: server.token },
+    );
+  },
+
+  pushPublishSite(server: SavedServer, wsId: number, nodeId: number): Promise<PublishPushResult> {
+    return jsonRequest<PublishPushResult>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${nodeId}/publish/push`,
+      { method: "POST", token: server.token },
+    );
+  },
+
+  publicSiteUrl(server: SavedServer, cfg: PageShareConfig): string {
+    if (cfg.custom_domain) return `https://${cfg.custom_domain}`;
+    if (cfg.remote_host_url && (cfg.remote_site_slug || cfg.slug)) {
+      const rh = cfg.remote_host_url.replace(/\/+$/, "");
+      return `${rh}/p/${encodeURIComponent(cfg.remote_site_slug || cfg.slug || "")}`;
+    }
+    const base = vaultApiBase(server).replace(/\/+$/, "");
+    if (cfg.mode === "site" && cfg.slug) {
+      return `${base}/p/${encodeURIComponent(cfg.slug)}`;
+    }
+    if (cfg.token) return `${base}/s/${encodeURIComponent(cfg.token)}`;
+    return base;
   },
 };

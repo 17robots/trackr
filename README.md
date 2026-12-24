@@ -1,6 +1,17 @@
 # Trackr
 
-A fast, local-first, page-based **Desktop & Mobile** workspace app written in **Dyn** (`dyn-orm` + **DCF** schema engine) with an embedded **SolidJS 2.0** UI.
+**Obsidian's local-first speed, Markdown, and knowledge graph + Notion's structured databases, dashboards, and rich blocks — in one fast native binary.**
+
+Written in **Dyn** (`dyn-orm` + **DCF** schema engine) with an embedded **SolidJS 2.0** UI and a native **Expo / React Native** mobile app.
+
+## Key Capabilities
+
+- **Local-First Markdown & Knowledge Graph:** Plain Markdown notes, wikilinks (`[[Page]]`), backlinks, hover previews, interactive graph view, multi-column prose layouts, split panes, tabs, and optional two-way Markdown folder mirroring.
+- **Notion-Grade Structured Databases (17 Views):** Table, Board, Cards, List, Calendar, Timeline, Chronicle, Matrix, Tree, Graph, Heatmap, Lightbox, Tracker, Chart, Feed, Split, and Atlas — with **automatic Two-Way Relations**, **collapsible Table/List grouping with per-group rollups**, **expandable Sub-items with completion badges**, formulas, rollups, and reusable DCF Models.
+- **Local-First & BYOK AI:** Built-in official packs for **Ollama / LM Studio** (zero-auth local network), **Claude (Anthropic)**, **OpenAI**, and **Gemini (Google)**. Includes inline `/ai` slash commands (desktop/web) + `✦ AI` note assistant (mobile), **Ask Vault** Q&A with FTS5/BM25 retrieval and clickable `[[Page]]` citations, and `ai_prompt` automation steps.
+- **Visual Canvas:** Infinite canvas with collapsible styled groups, embedded live note cards, and straight / curved / orthogonal connectors.
+- **Integrations, Automations & 1-Click Starter Recipes:** 14 official declarative JSON integration packs + community pack registry (`17robots/trackr-integrations`), home-server OAuth2/Bearer connections, scheduled & event-driven automations, and 1-click starter recipes.
+- **Publishing, Multi-Vault Sync & MCP:** Publish selected pages or sites (`Trackr Publish`, private/draft notes never leave your device), keep offline synced copies across devices, and connect any AI agent via built-in stdio **MCP** (`trackr mcp`).
 
 ## Architecture
 
@@ -196,7 +207,7 @@ Flags `--url`, `--token`, `--vault`, `--workspace`, and `--actor` are optional (
 
 ```sh
 ./build/trackr workspace list dev.trackr --json
-./build/trackr search dev.trackr --query "Bastion" --json
+./build/trackr search dev.trackr --query "Roadmap" --json
 ./build/trackr node list dev.trackr --no-children --json
 ./build/trackr node get dev.trackr --id 1 --json
 ./build/trackr node add dev.trackr --title "New Note" --view text --prop status=draft --json
@@ -204,9 +215,9 @@ Flags `--url`, `--token`, `--vault`, `--workspace`, and `--actor` are optional (
 ./build/trackr node delete dev.trackr --id 1 --json
 ```
 
-## Highlights (`v0.12` – `v0.14`)
+## Platform & Performance Highlights
 
-- **Mobile PWA & Touch Editor:** Bottom navigation bar, swipe-down bottom sheets, mobile-portaled collection/page popovers, docked touch formatting toolbar with live Markdown preview, Quick Capture with full collection fields & tag/relation pickers, and Calendar agenda + Week/Day drag-to-reschedule.
-- **Admin Portal & Collaboration:** Responsive Admin Portal (`#admin` / Vault Switcher → **Admin…**) for managing vaults, per-vault members, users, and invite codes; per-vault **Activity Feed** (`GET /api/v1/workspaces/:ws/events?order=desc`); ephemeral **Live Presence** (`POST /api/v1/workspaces/:ws/presence`); and **Public Collection Sharing** (`/s/:token` renders shared collection tables alongside Markdown).
-- **Power-User PKM:** Inline relation & child rollups in formulas (`rollup("Tasks", "Done", "percent_done")`, `children_rollup("Hours", "sum")`), **Sync Conflict Resolution** banner + line-by-line diff modal (`Keep original` / `Use copy` / `Merge both`), and two-way Markdown folder mirroring (`mirror_dir` in Settings).
+- **Desktop, Web & Native Mobile Parity:** Native `trackr-desktop` binary (Linux/macOS/Windows), self-hosted web app, and Expo/React Native mobile app with swipe gestures, touch-optimized tables/lists/boards, offline mutation queue, Ask Vault, inline AI assistant, and full database depth (collapsible groups, per-group rollups, expandable sub-items, and two-way relations).
+- **Admin Portal & Collaboration:** Responsive Admin Portal (`#admin` / Vault Switcher → **Admin…**) for managing vaults, per-vault members, users, and invite codes; per-vault **Activity Feed** (`GET /api/v1/workspaces/:ws/events?order=desc`); ephemeral **Live Presence** (`POST /api/v1/workspaces/:ws/presence`); and **Public Page/Site Publishing** (`/s/:token` and Trackr Publish).
+- **Power-User PKM:** Inline relation & child rollups in formulas (`rollup("Tasks", "Done", "percent_done")`, `children_rollup("Hours", "sum")`), **Sync Conflict Resolution** banner + line-by-line diff modal (`Keep original` / `Use copy` / `Merge both`), custom CSS, rebindable hotkeys, and two-way Markdown folder mirroring (`mirror_dir` in Settings).
 - **Performance & Memory:** Single-request gzipped `/api/v1/bootstrap` (`?include_bodies=auto|0|1`) with on-demand lazy body loading + SQLite FTS5 search, lazy-loaded `CollectionViews` & E2EE relay chunks, O(1) structural node memos and incremental `WeakMap` search indexing, single-copy pointer IndexedDB snapshot caching, adaptive backoff sync polling, and automatic 5-minute idle SQLite `PRAGMA shrink_memory` trimming.

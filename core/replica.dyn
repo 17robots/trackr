@@ -51,9 +51,13 @@ const synced_tables: [8]SyncedTable = [
 // Tables a device never gets: secrets, OAuth connections, relay E2EE keys,
 // share links, tokens and device records stay on home, and automation state
 // stays on home because only home runs automations.
-const home_only_tables: [14]str = [
+const home_only_tables: [18]str = [
   "secrets",
   "connections",
+  "connection_inputs",
+  "connection_outputs",
+  "connection_resources",
+  "integration_packs",
   "relay_sync",
   "automation_delta_state",
   "automation_runs",

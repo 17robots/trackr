@@ -276,3 +276,29 @@ export function readDraggedNodeIds(e?: DragEvent): number[] {
   }
   return [];
 }
+
+/**
+ * Returns true only when a `dragleave` event actually left `e.currentTarget`,
+ * ignoring internal child-element boundary crossings and WebKitGTK null
+ * `relatedTarget` flickers while the pointer is still inside the element rect.
+ */
+export function isDragLeavingElement(e: DragEvent): boolean {
+  const host = e.currentTarget as HTMLElement | null;
+  if (!host) return true;
+  const rel = e.relatedTarget as Node | null;
+  if (rel && host.contains(rel)) return false;
+  if (!rel && typeof host.getBoundingClientRect === "function" && (e.clientX !== 0 || e.clientY !== 0)) {
+    const r = host.getBoundingClientRect();
+    if (
+      r.width > 0 &&
+      r.height > 0 &&
+      e.clientX > r.left &&
+      e.clientX < r.right &&
+      e.clientY > r.top &&
+      e.clientY < r.bottom
+    ) {
+      return false;
+    }
+  }
+  return true;
+}

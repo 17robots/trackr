@@ -63,6 +63,7 @@ export interface PagePropsDeps {
   docBlocksForNode: (nodeId: number) => PageBlock[];
   allBlocks: Accessor<PageBlock[]>;
   openNodeInNewTab: (n: TrackrNode) => void;
+  setPublishNodeId?: Setter<number | null>;
   openTagSearch: (tag: string) => void;
   openModelEditorByName: (modelName: string, autoAddField?: boolean, scopeNodeId?: number | null) => void;
   handleUpdateNodeModels: (node: TrackrNode, nextModels: string[]) => Promise<void>;
@@ -357,6 +358,7 @@ export function createPageProps(deps: PagePropsDeps) {
           revokeShare: async () => {
             await client().revokePageShare(ws.id, cur.id);
           },
+          openStudio: deps.setPublishNodeId ? () => deps.setPublishNodeId!(cur.id) : undefined,
           onToast: (msg: string) => showToast(msg),
         };
       },

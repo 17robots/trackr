@@ -1,7 +1,7 @@
 // Everything App draws over the workspace: the peek card, the modals and
 // dialogs, the vim ex line, the toast, and the drop dock shown while dragging.
 
-import { createSignal, lazy, Loading, Show, type Accessor, type Setter } from "solid-js";
+import { createEffect, createSignal, lazy, Loading, onCleanup, Show, type Accessor, type Setter } from "solid-js";
 import {
   descendantIdSet,
   isBackingList,
@@ -126,6 +126,9 @@ const AddBlockModal = lazy(() => import("./modals/AddBlockModal"), { export: "Ad
 const AppSettingsModal = lazy(() => import("./modals/AppSettingsModal"), {
   export: "AppSettingsModal",
 });
+const PublishSiteModal = lazy(() => import("./modals/PublishSiteModal"), {
+  export: "PublishSiteModal",
+});
 const BlockSettingsModal = lazy(() => import("./modals/BlockSettingsModal"), {
   export: "BlockSettingsModal",
 });
@@ -239,6 +242,8 @@ export interface AppModalsCtx {
   pageTemplates: () => PageTemplate[];
   currentPage: Accessor<TrackrNode | null>;
   sidebarCollapsed: Accessor<boolean>;
+  rightSidebarOpen: Accessor<boolean>;
+  setRightSidebarOpen: (next: boolean) => void;
   zenMode: Accessor<boolean>;
   setZenMode: (next: boolean) => void;
   toggleZenMode: () => void;
@@ -265,7 +270,7 @@ export interface AppModalsCtx {
   openAddBlock: (kind: AddBlockKind, opts?: { hostId?: number; scope?: AddBlockScope }) => void;
   setSidebarCollapsed: (next: boolean) => void;
   setShortcutsOpen: Setter<boolean>;
-  setAppSettingsSection: Setter<"general" | "vaults">;
+  setAppSettingsSection: Setter<"general" | "vaults" | "integrations" | "publish">;
   setAppSettingsOpen: Setter<boolean>;
   openBlankTab: () => void;
   activeTab: () => WorkspaceTab | null;
@@ -296,6 +301,7 @@ export interface AppModalsCtx {
   openRandomNote: () => void;
   revealNodeInSidebar: (node: TrackrNode) => void;
   toggleSplitView: (targetTabId?: string) => void;
+  hydrateNodeBody: (nodeId: number) => void;
   composerModal: Accessor<NoteComposerState | null>;
   setComposerModal: Setter<NoteComposerState | null>;
   openTasksOpen: Accessor<boolean>;
@@ -365,7 +371,9 @@ export interface AppModalsCtx {
   setConfirmDialog: Setter<{ title: string; message: string; confirmLabel: string; danger?: boolean; resolve: (ok: boolean) => void; } | null>;
   askConfirm: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
   appSettingsOpen: Accessor<boolean>;
-  appSettingsSection: Accessor<"general" | "vaults">;
+  appSettingsSection: Accessor<"general" | "vaults" | "integrations" | "publish">;
+  publishNodeId: Accessor<number | null>;
+  setPublishNodeId: Setter<number | null>;
   vaults: Accessor<VaultConnection[]>;
   activeUrl: Accessor<string>;
   serverWorkspaces: Accessor<Workspace[]>;
@@ -426,7 +434,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
     openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
-    currentPage, sidebarCollapsed, zenMode, setZenMode, toggleZenMode, theme, scale, setPaletteOpen, openNodeInSplit,
+    currentPage, sidebarCollapsed, rightSidebarOpen, setRightSidebarOpen, zenMode, setZenMode, toggleZenMode, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     openModelCollection, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, openPlayground, setNodes,
@@ -436,7 +444,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, swapSplitPanes, openBlueprint, setImportModalSource,
     selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, openWeeklyNote, openMonthlyNote, openYesterdayDailyNote, openTomorrowDailyNote,
-    stepDailyNote, openRandomNote, revealNodeInSidebar, toggleSplitView,
+    stepDailyNote, openRandomNote, revealNodeInSidebar, toggleSplitView, hydrateNodeBody,
     composerModal, setComposerModal, openTasksOpen, setOpenTasksOpen,
     unresolvedLinksOpen, setUnresolvedLinksOpen, createStubNotes, createStubFromCursor,
     handleExtractToPage, handleMergeIntoPage, handleQuickBodyChange, handleQuickPropsChange,
@@ -448,7 +456,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     setPageMenu, openInNewTab, togglePin, handleToggleSidebarHidden, setSidebarRenameId,
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, askConfirm, appSettingsOpen,
-    appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, setMirrorGitAuto,
+    appSettingsSection, publishNodeId, setPublishNodeId, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, setMirrorGitAuto,
     savedSearches, saveSearch, connectTo,
     addServer, removeServer, openAdminPortal, handleCreateWorkspace, handleRenameWorkspace,
     handleDeleteWorkspace, importModalSource, setRawNodes, setAllBlocks, trashOpen,
@@ -555,6 +563,72 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     setSettingsSection(section);
     setNodeSettingsId(target.id);
   }
+
+  const [autoRemoteSites, setAutoRemoteSites] = createSignal<number[]>([]);
+  let autoPushTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastAutoPushWsId: number | null = null;
+  let autoPushPrimed = false;
+
+  async function refreshAutoRemoteSites() {
+    const ws = workspace();
+    if (!ws || !connected()) {
+      setAutoRemoteSites([]);
+      return;
+    }
+    try {
+      const res = await client().listWorkspaceShares(ws.id);
+      const ids = (res.sites ?? [])
+        .filter((s) => s.shared && s.auto_update !== false && Boolean(s.remote_host_url) && Boolean(s.has_remote_token) && typeof s.node_id === "number")
+        .map((s) => s.node_id as number);
+      setAutoRemoteSites(ids);
+    } catch {
+      setAutoRemoteSites([]);
+    }
+  }
+
+  createEffect(
+    () => [workspace()?.id ?? null, connected()] as const,
+    ([wsId, isConn]) => {
+      autoPushPrimed = false;
+      if (wsId !== lastAutoPushWsId) {
+        lastAutoPushWsId = wsId;
+      }
+      if (wsId && isConn) {
+        void refreshAutoRemoteSites();
+      } else {
+        setAutoRemoteSites([]);
+      }
+    },
+  );
+
+  createEffect(
+    () => rawNodes(),
+    () => {
+      const ids = autoRemoteSites();
+      const ws = workspace();
+      if (!ws || ids.length === 0) return;
+      if (!autoPushPrimed) {
+        autoPushPrimed = true;
+        return;
+      }
+      if (autoPushTimer) clearTimeout(autoPushTimer);
+      autoPushTimer = setTimeout(() => {
+        for (const nid of autoRemoteSites()) {
+          void client().pushPublishSite(ws.id, nid).catch(() => undefined);
+        }
+      }, 6000);
+    },
+  );
+
+  onCleanup(() => {
+    if (autoPushTimer) clearTimeout(autoPushTimer);
+  });
+
+  const publishModalPage = () => {
+    const nid = publishNodeId();
+    if (nid == null) return null;
+    return rawNodes().find((n) => n.id === nid) ?? null;
+  };
 
   return (
     <>
@@ -789,6 +863,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               models={[...new Set(models().map((m) => m.name))].sort()}
               secrets={autoActions.secrets().map((x) => x.name)}
               connections={autoActions.connections().map((x) => x.name)}
+              connectionInputs={autoActions.connectionInputs()}
+              connectionOutputs={autoActions.connectionOutputs()}
               reports={automationReports()}
               pages={automationPages()}
               collectionBlocks={automationCollectionBlocks()}
@@ -852,6 +928,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               openNode(n);
             }}
             onOpenNodeNewTab={openNodeInNewTab}
+            onOpenNodeInSplit={openNodeInSplit}
+            onHydrateNode={hydrateNodeBody}
           />
         </Loading>
       </Show>
@@ -954,6 +1032,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             !isCanvasPageNode(currentPage()!)
           }
           sidebarCollapsed={sidebarCollapsed()}
+          rightSidebarOpen={rightSidebarOpen()}
           themes={THEMES}
           activeTheme={theme()}
           activeScale={scale()}
@@ -1141,6 +1220,14 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
               setSidebarCollapsed(!sidebarCollapsed());
             }
           }}
+          onToggleRightSidebar={() => {
+            if (zenMode()) {
+              setZenMode(false);
+              setRightSidebarOpen(true);
+            } else {
+              setRightSidebarOpen(!rightSidebarOpen());
+            }
+          }}
           zenMode={zenMode()}
           onToggleZenMode={() => {
             const next = !zenMode();
@@ -1273,6 +1360,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             };
           })()}
           onToggleSplitView={() => toggleSplitView()}
+          onHydrateNode={hydrateNodeBody}
           activeNodeTitle={activePaletteTarget()?.node.title}
           activeNodePinned={(() => {
             const t = activePaletteTarget();
@@ -1513,6 +1601,28 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
       <Show when={appSettingsOpen()}>
         <AppSettingsModal
           initialSection={appSettingsSection()}
+          integrationPacks={autoActions.integrationPacks()}
+          integrationsHubActions={autoActions.integrationsHubActions}
+          onRefreshIntegrations={() => void autoActions.refreshIntegrations()}
+          publishPanelProps={{
+            onListShares: async () => {
+              const ws = workspace();
+              if (!ws) return [];
+              const res = await client().listWorkspaceShares(ws.id);
+              return res.sites ?? [];
+            },
+            onRevokeShare: async (nodeId) => {
+              const ws = workspace();
+              if (!ws) return;
+              await client().revokePageShare(ws.id, nodeId);
+            },
+            onConfigureSite: (nodeId) => {
+              setAppSettingsOpen(false);
+              setPublishNodeId(nodeId);
+            },
+            publicUrlFor: (cfg) => client().publicSiteUrl(cfg),
+            onToast: (msg) => showToast(msg),
+          }}
           askConfirm={askConfirm}
           theme={theme()}
           scale={scale()}
@@ -1609,6 +1719,32 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onOpenImport={(src) => setImportModalSource(src ?? "obsidian")}
           onOpenShortcuts={() => setShortcutsOpen(true)}
         />
+      </Show>
+
+      <Show when={publishModalPage()}>
+        {(page) => (
+          <Show when={workspace()}>
+            {(ws) => (
+              <Loading fallback={null}>
+                <PublishSiteModal
+                  page={page()}
+                  allNodes={nonTemplateNodes()}
+                  onClose={() => setPublishNodeId(null)}
+                  onGetShare={() => client().getPageShare(ws().id, page().id)}
+                  onSaveShare={(patch) => client().upsertPageShare(ws().id, page().id, patch)}
+                  onRevokeShare={async () => {
+                    await client().revokePageShare(ws().id, page().id);
+                  }}
+                  onPushRemote={() => client().pushPublishSite(ws().id, page().id)}
+                  publicUrlFor={(cfg) => client().publicSiteUrl(cfg)}
+                  exportUrl={client().publishExportUrl(ws().id, page().id)}
+                  onToast={(msg) => showToast(msg)}
+                  onChanged={() => void refreshAutoRemoteSites()}
+                />
+              </Loading>
+            )}
+          </Show>
+        )}
       </Show>
 
       <Show when={importModalSource() && workspace()}>

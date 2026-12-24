@@ -16,6 +16,7 @@ import {
   previewVaultReplace,
 } from "../vaultRefactor";
 import { pageIcon, type PageView } from "../pageView";
+import { NodePreviewPane } from "../NodePreviewPane";
 
 export interface GlobalSearchModalProps {
   nodes: TrackrNode[];
@@ -31,6 +32,8 @@ export interface GlobalSearchModalProps {
   onClose: () => void;
   onOpenNode: (node: TrackrNode, headingContext?: string) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
+  onOpenNodeInSplit?: (node: TrackrNode) => void;
+  onHydrateNode?: (nodeId: number) => void;
 }
 
 function HighlightedSnippet(props: { text: string; start: number; end: number }) {
@@ -588,6 +591,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
         </Show>
 
         <Show when={modalTab() === "search"}>
+        <div class={query().trim().length > 0 ? "gsearch-split-body" : undefined}>
         <div class="gsearch-results" ref={resultsEl}>
           <Show
             when={query().trim().length > 0}
@@ -647,7 +651,10 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
             >
               <For each={hits()}>
                 {(hit, hitIdx) => (
-                  <div class={activeHitIdx() === hitIdx() ? "gsearch-group active" : "gsearch-group"}>
+                  <div
+                    class={activeHitIdx() === hitIdx() ? "gsearch-group active" : "gsearch-group"}
+                    onMouseEnter={() => setActiveHitIdx(hitIdx())}
+                  >
                     <button
                       type="button"
                       class="gsearch-group-head"
@@ -695,6 +702,45 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
               </For>
             </Show>
           </Show>
+        </div>
+        <Show when={query().trim().length > 0}>
+          {(() => {
+            const activeHit = () => hits()[activeHitIdx()] ?? hits()[0] ?? null;
+            const liveHitNode = () => {
+              const h = activeHit();
+              if (!h) return null;
+              return props.nodes.find((n) => n.id === h.node.id) ?? h.node;
+            };
+            return (
+              <NodePreviewPane
+                node={liveHitNode()}
+                allNodes={props.nodes}
+                heading={activeHit()?.matches[0]?.headingContext ?? null}
+                onHydrateNode={props.onHydrateNode}
+                onOpenNode={(n) => {
+                  props.onOpenNode(n);
+                  props.onClose();
+                }}
+                onOpenNodeNewTab={
+                  props.onOpenNodeNewTab
+                    ? (n) => {
+                        props.onOpenNodeNewTab!(n);
+                        props.onClose();
+                      }
+                    : undefined
+                }
+                onOpenNodeInSplit={
+                  props.onOpenNodeInSplit
+                    ? (n) => {
+                        props.onOpenNodeInSplit!(n);
+                        props.onClose();
+                      }
+                    : undefined
+                }
+              />
+            );
+          })()}
+        </Show>
         </div>
         </Show>
 

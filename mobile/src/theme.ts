@@ -13,11 +13,20 @@ export type MobileThemeId =
   | "rosepine";
 
 export type MobileUiScale = "compact" | "comfortable" | "spacious";
+export type MobileEditorFont = "sans" | "serif" | "mono";
+export type MobileLineHeight = "compact" | "normal" | "relaxed";
+export type MobileSidebarSort = "manual" | "alpha" | "recent";
 
 export const UI_SCALE_FACTOR: Record<MobileUiScale, number> = {
   compact: 0.92,
   comfortable: 1.0,
   spacious: 1.1,
+};
+
+export const EDITOR_LINE_HEIGHT_MULT: Record<MobileLineHeight, number> = {
+  compact: 1.4,
+  normal: 1.6,
+  relaxed: 1.82,
 };
 
 export interface ThemePalette {
@@ -356,6 +365,21 @@ function resolveUiScale(raw: string | null | undefined): MobileUiScale {
   return "comfortable";
 }
 
+function resolveEditorFont(raw: string | null | undefined): MobileEditorFont {
+  if (raw === "serif" || raw === "mono") return raw;
+  return "sans";
+}
+
+function resolveLineHeight(raw: string | null | undefined): MobileLineHeight {
+  if (raw === "compact" || raw === "relaxed") return raw;
+  return "normal";
+}
+
+function resolveSidebarSort(raw: string | null | undefined): MobileSidebarSort {
+  if (raw === "alpha" || raw === "recent") return raw;
+  return "manual";
+}
+
 interface ThemeCtxValue {
   theme: ThemePalette;
   themeId: MobileThemeId;
@@ -363,6 +387,13 @@ interface ThemeCtxValue {
   uiScale: MobileUiScale;
   scaleFactor: number;
   setUiScale: (scale: MobileUiScale) => void;
+  editorFont: MobileEditorFont;
+  setEditorFont: (font: MobileEditorFont) => void;
+  editorLineHeight: MobileLineHeight;
+  lineHeightMult: number;
+  setEditorLineHeight: (lh: MobileLineHeight) => void;
+  sidebarSort: MobileSidebarSort;
+  setSidebarSort: (sort: MobileSidebarSort) => void;
 }
 
 const ThemeCtx = createContext<ThemeCtxValue>({
@@ -372,20 +403,87 @@ const ThemeCtx = createContext<ThemeCtxValue>({
   uiScale: "comfortable",
   scaleFactor: 1.0,
   setUiScale: () => {},
+  editorFont: "sans",
+  setEditorFont: () => {},
+  editorLineHeight: "normal",
+  lineHeightMult: 1.6,
+  setEditorLineHeight: () => {},
+  sidebarSort: "manual",
+  setSidebarSort: () => {},
 });
 
+interface InitialUiPrefs {
+  themeId: MobileThemeId;
+  uiScale: MobileUiScale;
+  editorFont: MobileEditorFont;
+  editorLineHeight: MobileLineHeight;
+  sidebarSort: MobileSidebarSort;
+  found: boolean;
+}
+
+function readInitialUiPrefsSync(): InitialUiPrefs {
+  try {
+    const f = prefsFile();
+    if (f.exists && typeof f.textSync === "function") {
+      const parsed = JSON.parse(f.textSync()) as {
+        themeId?: string;
+        uiScale?: string;
+        editorFont?: string;
+        editorLineHeight?: string;
+        sidebarSort?: string;
+      };
+      return {
+        themeId: resolveThemeId(parsed?.themeId),
+        uiScale: resolveUiScale(parsed?.uiScale),
+        editorFont: resolveEditorFont(parsed?.editorFont),
+        editorLineHeight: resolveLineHeight(parsed?.editorLineHeight),
+        sidebarSort: resolveSidebarSort(parsed?.sidebarSort),
+        found: true,
+      };
+    }
+  } catch {
+    // fall through to defaults / async legacy fallback
+  }
+  return {
+    themeId: "notion",
+    uiScale: "comfortable",
+    editorFont: "sans",
+    editorLineHeight: "normal",
+    sidebarSort: "manual",
+    found: false,
+  };
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [themeId, setThemeIdState] = useState<MobileThemeId>("notion");
-  const [uiScale, setUiScaleState] = useState<MobileUiScale>("comfortable");
+  const initialPrefs = React.useRef(readInitialUiPrefsSync()).current;
+  const [themeId, setThemeIdState] = useState<MobileThemeId>(initialPrefs.themeId);
+  const [uiScale, setUiScaleState] = useState<MobileUiScale>(initialPrefs.uiScale);
+  const [editorFont, setEditorFontState] = useState<MobileEditorFont>(initialPrefs.editorFont);
+  const [editorLineHeight, setEditorLineHeightState] = useState<MobileLineHeight>(
+    initialPrefs.editorLineHeight,
+  );
+  const [sidebarSort, setSidebarSortState] = useState<MobileSidebarSort>(initialPrefs.sidebarSort);
 
   useEffect(() => {
+    if (initialPrefs.found) return;
     void (async () => {
       try {
         const f = prefsFile();
         if (f.exists) {
-          const parsed = JSON.parse(await f.text()) as { themeId?: string; uiScale?: string };
+          const parsed = JSON.parse(await f.text()) as {
+            themeId?: string;
+            uiScale?: string;
+            editorFont?: string;
+            editorLineHeight?: string;
+            sidebarSort?: string;
+          };
           if (parsed?.themeId) setThemeIdState(resolveThemeId(parsed.themeId));
           if (parsed?.uiScale) setUiScaleState(resolveUiScale(parsed.uiScale));
+          if (parsed?.editorFont) setEditorFontState(resolveEditorFont(parsed.editorFont));
+          if (parsed?.editorLineHeight) {
+            setEditorLineHeightState(resolveLineHeight(parsed.editorLineHeight));
+          }
+          if (parsed?.sidebarSort) setSidebarSortState(resolveSidebarSort(parsed.sidebarSort));
           return;
         }
         const savedV2 = await SecureStore.getItemAsync(LEGACY_THEME_KEY).catch(() => null);
@@ -394,7 +492,15 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
           const resolved = resolveThemeId(savedLegacy);
           setThemeIdState(resolved);
           try {
-            f.write(JSON.stringify({ themeId: resolved, uiScale: "comfortable" }));
+            f.write(
+              JSON.stringify({
+                themeId: resolved,
+                uiScale: "comfortable",
+                editorFont: "sans",
+                editorLineHeight: "normal",
+                sidebarSort: "manual",
+              }),
+            );
           } catch {
             // ignore
           }
@@ -403,11 +509,17 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         // ignore storage errors
       }
     })();
-  }, []);
+  }, [initialPrefs.found]);
 
-  const persist = (nextTheme: MobileThemeId, nextScale: MobileUiScale) => {
+  const persist = (next: {
+    themeId: MobileThemeId;
+    uiScale: MobileUiScale;
+    editorFont: MobileEditorFont;
+    editorLineHeight: MobileLineHeight;
+    sidebarSort: MobileSidebarSort;
+  }) => {
     try {
-      prefsFile().write(JSON.stringify({ themeId: nextTheme, uiScale: nextScale }));
+      prefsFile().write(JSON.stringify(next));
     } catch {
       // ignore
     }
@@ -415,12 +527,27 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   const setThemeId = (id: MobileThemeId) => {
     setThemeIdState(id);
-    persist(id, uiScale);
+    persist({ themeId: id, uiScale, editorFont, editorLineHeight, sidebarSort });
   };
 
   const setUiScale = (scale: MobileUiScale) => {
     setUiScaleState(scale);
-    persist(themeId, scale);
+    persist({ themeId, uiScale: scale, editorFont, editorLineHeight, sidebarSort });
+  };
+
+  const setEditorFont = (font: MobileEditorFont) => {
+    setEditorFontState(font);
+    persist({ themeId, uiScale, editorFont: font, editorLineHeight, sidebarSort });
+  };
+
+  const setEditorLineHeight = (lh: MobileLineHeight) => {
+    setEditorLineHeightState(lh);
+    persist({ themeId, uiScale, editorFont, editorLineHeight: lh, sidebarSort });
+  };
+
+  const setSidebarSort = (sort: MobileSidebarSort) => {
+    setSidebarSortState(sort);
+    persist({ themeId, uiScale, editorFont, editorLineHeight, sidebarSort: sort });
   };
 
   return React.createElement(
@@ -433,6 +560,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         uiScale,
         scaleFactor: UI_SCALE_FACTOR[uiScale],
         setUiScale,
+        editorFont,
+        setEditorFont,
+        editorLineHeight,
+        lineHeightMult: EDITOR_LINE_HEIGHT_MULT[editorLineHeight],
+        setEditorLineHeight,
+        sidebarSort,
+        setSidebarSort,
       },
     },
     children,

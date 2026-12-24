@@ -26,6 +26,12 @@ import {
 import { detectDefaultChronicleAxis } from "./chronicleEngine";
 import { CollectionExtraView } from "./CollectionExtraViews";
 import {
+  buildMobileSubItemTree,
+  buildReciprocalRelationBlockUpdate,
+  formatSubItemBadge,
+  type MobileSubItemRow,
+} from "./databaseDepth";
+import {
   activeCollectionLabels,
   encodeCollectionLabels,
   parseCollectionLabels,
@@ -113,6 +119,7 @@ import {
   parseAutomationBlock,
   parseCheckboxValue,
   parseCollectionFields,
+  parseRelationIds,
   parseCsvIds,
   parseFlatDcf,
   parseSavedViews,
@@ -143,6 +150,8 @@ interface DerivedField {
   choiceColors?: Record<string, NotionColor>;
   currencySymbol?: string;
   relationTarget?: string;
+  twoWay?: boolean;
+  reverseField?: string;
   computed?: boolean;
   modelField?: FormField;
 }
@@ -154,6 +163,8 @@ interface SortSpec {
 
 export interface NewRowTemplateData {
   templateId?: number;
+  title?: string;
+  parent_id?: number | null;
   body_md?: string;
   models?: string[];
   view_mode?: string;
@@ -414,6 +425,8 @@ function deriveSchemaFields(
       choiceColors?: Record<string, NotionColor>;
       currencySymbol?: string;
       relationTarget?: string;
+      twoWay?: boolean;
+      reverseField?: string;
       computed?: boolean;
       modelField?: FormField;
     },
@@ -429,6 +442,8 @@ function deriveSchemaFields(
       choiceColors: extra?.choiceColors,
       currencySymbol: extra?.currencySymbol,
       relationTarget: extra?.relationTarget,
+      twoWay: extra?.twoWay,
+      reverseField: extra?.reverseField,
       computed: extra?.computed,
       modelField: extra?.modelField,
     });
@@ -497,6 +512,8 @@ function deriveSchemaFields(
         choiceColors: Object.keys(ann.choiceColors).length > 0 ? ann.choiceColors : undefined,
         currencySymbol: fieldType === "currency" ? ann.currencySymbol : undefined,
         relationTarget: f.relation_model || ann.relationTarget || undefined,
+        twoWay: Boolean(ann.relationReverse),
+        reverseField: ann.relationReverse || undefined,
         computed: isComputedField(f) || Boolean(ann.formulaExpr),
         modelField: f,
       });
@@ -533,6 +550,8 @@ function deriveSchemaFields(
       choiceColors: f.choiceColors,
       currencySymbol: f.currencySymbol,
       relationTarget: f.relationTarget,
+      twoWay: f.twoWay,
+      reverseField: f.reverseField,
     });
   }
 
@@ -712,6 +731,13 @@ export function CollectionView({
   onAddItem,
 }: CollectionViewProps) {
   const { theme } = useTheme();
+  const [expandedSubParents, setExpandedSubParents] = useState<Record<number, boolean>>({});
+  const [subItemParent, setSubItemParent] = useState<TrackrNode | null>(null);
+  const [subItemDraftTitle, setSubItemDraftTitle] = useState("");
+  const toggleSubParent = (id: number) => {
+    void Haptics.selectionAsync();
+    setExpandedSubParents((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
   const blockCfg = useMemo(
     () => (block?.config_dcf ? parseFlatDcf(block.config_dcf) : {}),
     [block?.config_dcf],
@@ -1948,6 +1974,115 @@ export function CollectionView({
     return map;
   }, [extActiveView?.colSummaries, visibleTableCols, filteredAndSortedRows, effectiveAllNodes, formsByModel, effectiveUsername]);
 
+  const activeSubItemField = (extActiveView?.tableSubItemField || "").trim();
+
+  const computeGroupSummaries = useCallback(
+    (groupRows: TrackrNode[]): Array<{ col: string; text: string }> => {
+      const specs = extActiveView?.colSummaries;
+      if (!specs || groupRows.length === 0) return [];
+      const out: Array<{ col: string; text: string }> = [];
+      for (const col of visibleTableCols) {
+        const agg = specs[col.name];
+        if (!agg || agg === "none") continue;
+        const text = computeColumnSummary(groupRows, col.name, agg, {
+          allNodes: effectiveAllNodes,
+          formsByModel,
+          currentUsername: effectiveUsername,
+        });
+        if (text && text !== "—") out.push({ col: col.name, text });
+      }
+      return out;
+    },
+    [extActiveView?.colSummaries, visibleTableCols, effectiveAllNodes, formsByModel, effectiveUsername],
+  );
+
+  const hasAnyExpandedSub = useMemo(
+    () => displayedRows.some((r) => Boolean(expandedSubParents[r.id])),
+    [displayedRows, expandedSubParents],
+  );
+
+  const allGroupsCollapsed = useMemo(
+    () =>
+      Boolean(
+        explicitGroups &&
+          explicitGroups.length > 0 &&
+          explicitGroups.every((g) => Boolean(collapsedGroups[g.key])),
+      ),
+    [explicitGroups, collapsedGroups],
+  );
+
+  const toggleAllGroupsCollapsed = () => {
+    if (!explicitGroups || explicitGroups.length === 0) return;
+    void Haptics.selectionAsync();
+    if (allGroupsCollapsed) {
+      setCollapsedGroups({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const g of explicitGroups) next[g.key] = true;
+      setCollapsedGroups(next);
+    }
+  };
+
+  const toggleAllSubItemsExpanded = () => {
+    void Haptics.selectionAsync();
+    if (hasAnyExpandedSub) {
+      setExpandedSubParents({});
+    } else {
+      const next: Record<number, boolean> = {};
+      for (const r of displayedRows) next[r.id] = true;
+      setExpandedSubParents(next);
+    }
+  };
+
+  const openAddSubItem = (parentNode: TrackrNode) => {
+    void Haptics.selectionAsync();
+    setSubItemDraftTitle("");
+    setSubItemParent(parentNode);
+  };
+
+  const handleSubmitSubItem = () => {
+    const parentNode = subItemParent;
+    const cleanTitle = subItemDraftTitle.trim();
+    if (!parentNode || !cleanTitle || !activeSubItemField) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setExpandedSubParents((prev) => ({ ...prev, [parentNode.id]: true }));
+    const initProps: Record<string, PropValue> = {};
+    if (activeSubItemField !== "_parent") {
+      initProps[activeSubItemField] = parentNode.id;
+    }
+    if (explicitGroupFieldName) {
+      const grpVal = parentNode.props?.[explicitGroupFieldName];
+      if (grpVal !== undefined && grpVal !== null && grpVal !== "") {
+        initProps[explicitGroupFieldName] = grpVal;
+      }
+    }
+    setSubItemParent(null);
+    setSubItemDraftTitle("");
+    if (block) {
+      onAddItem(block, initProps, {
+        title: cleanTitle,
+        ...(activeSubItemField === "_parent" ? { parent_id: parentNode.id } : {}),
+      });
+    } else {
+      onAddItem(null, initProps);
+    }
+  };
+
+  const openGroupQuickAdd = (g: { key: string; label: string; items: TrackrNode[] }) => {
+    if (!explicitGroupFieldName || g.key === "__none__") {
+      onAddItem(block);
+      return;
+    }
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (collapsedGroups[g.key]) {
+      setCollapsedGroups((prev) => ({ ...prev, [g.key]: false }));
+    }
+    const raw = g.items[0]?.props?.[explicitGroupFieldName];
+    const prefill: PropValue =
+      raw !== undefined && raw !== null && raw !== "" ? raw : g.key;
+    onAddItem(block, { [explicitGroupFieldName]: prefill });
+  };
+
   const primarySort = sortRules[0] ?? null;
   const baseSortLabel = !primarySort
     ? "Manual"
@@ -2344,6 +2479,12 @@ export function CollectionView({
       }
       return nextCfg;
     });
+
+    // Automatic Two-Way Relation: create or sync the reciprocal relation column on the target database
+    const reciprocalBlock = buildReciprocalRelationBlockUpdate(block, cleanSpec, allBlocks);
+    if (reciprocalBlock) {
+      void onUpdateBlock(reciprocalBlock);
+    }
 
     // Migrate row property values when property or select options were renamed
     const renameEntries = Object.entries(choiceRenames ?? {}).filter(
@@ -2995,6 +3136,60 @@ export function CollectionView({
         </ScrollView>
       )}
 
+      {/* Compact Grouping & Sub-item Controls (Table & List) */}
+      {(viewMode === "table" || viewMode === "list") &&
+        ((explicitGroups && explicitGroups.length > 0) || Boolean(activeSubItemField)) && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.depthBar}
+          >
+            {explicitGroups && explicitGroups.length > 0 && (
+              <Pressable
+                style={[
+                  styles.depthPill,
+                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                ]}
+                onPress={toggleAllGroupsCollapsed}
+              >
+                <Text style={[styles.depthPillTxt, { color: theme.textSoft }]}>
+                  {allGroupsCollapsed ? "▸ Expand groups" : "▾ Collapse groups"}
+                </Text>
+              </Pressable>
+            )}
+            {Boolean(activeSubItemField) && (
+              <Pressable
+                style={[
+                  styles.depthPill,
+                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                ]}
+                onPress={toggleAllSubItemsExpanded}
+              >
+                <Text style={[styles.depthPillTxt, { color: theme.textSoft }]}>
+                  {hasAnyExpandedSub ? "▾ Collapse sub-items" : "▸ Expand sub-items"}
+                </Text>
+              </Pressable>
+            )}
+            {Boolean(activeSubItemField) && (
+              <Pressable
+                disabled={!canMutateConfig}
+                style={[
+                  styles.depthPill,
+                  { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setConfigSheetOpen(true);
+                }}
+              >
+                <Text style={[styles.depthPillTxt, { color: theme.accent }]}>
+                  Sub-items: {activeSubItemField === "_parent" ? "Nested pages" : activeSubItemField}
+                </Text>
+              </Pressable>
+            )}
+          </ScrollView>
+        )}
+
       {/* VIEW BODY */}
       {viewMode === "calendar" ? (
         /* 5. Trackr Mobile Calendar View: Month Grid with dots + Selected Day Agenda */
@@ -3376,14 +3571,22 @@ export function CollectionView({
           </Text>
         </View>
       ) : viewMode === "list" ? (
-        /* 1. List View: Windowed mapped View (no nested vertical FlatList inside ScrollView) */
+        /* 1. List View: Windowed mapped View (supports collapsible groups + expandable sub-items) */
         (() => {
-          const renderListRow = (node: TrackrNode) => {
+          const renderListRow = (node: TrackrNode, subMeta?: MobileSubItemRow) => {
             const done = primaryCheckboxField
               ? parseCheckboxValue(node.props?.[primaryCheckboxField])
               : false;
             const pills = getRowPills(node, 3);
             const hlStyle = highlightStyleFor(node);
+            const isSubExpanded = Boolean(expandedSubParents[node.id]);
+            const subBadge =
+              subMeta && subMeta.childCount > 0
+                ? formatSubItemBadge(subMeta.childCount, subMeta.doneCount)
+                : "";
+            const subAllDone = Boolean(
+              subMeta && subMeta.childCount > 0 && subMeta.doneCount === subMeta.childCount,
+            );
             return (
               <SwipeableListRow
                 key={node.id}
@@ -3399,6 +3602,7 @@ export function CollectionView({
                   styles.listRow,
                   {
                     borderBottomColor: theme.rowSep,
+                    paddingLeft: 10 + (subMeta && subMeta.depth > 0 ? subMeta.depth * 16 : 0),
                     backgroundColor:
                       selectMode && selectedRowIdSet.has(node.id)
                         ? theme.accentBg
@@ -3408,6 +3612,22 @@ export function CollectionView({
                 ]}
                 onPress={() => openOrSelectRow(node)}
               >
+                {subMeta && subMeta.childCount > 0 ? (
+                  <Pressable
+                    hitSlop={8}
+                    style={{ paddingTop: 3 }}
+                    onPress={(e) => {
+                      e.stopPropagation();
+                      toggleSubParent(node.id);
+                    }}
+                  >
+                    {isSubExpanded ? (
+                      <IconChevronDown size={14} color={theme.textMuted} />
+                    ) : (
+                      <IconChevronRight size={14} color={theme.textMuted} />
+                    )}
+                  </Pressable>
+                ) : null}
                 {selectMode ? (
                   <Pressable
                     hitSlop={8}
@@ -3430,18 +3650,41 @@ export function CollectionView({
                   </Pressable>
                 ) : null}
                 <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                  <Text
-                    style={[
-                      styles.rowTitle,
-                      {
-                        color: done ? theme.textMuted : theme.text,
-                        textDecorationLine: done ? "line-through" : "none",
-                      },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {node.title || "Untitled"}
-                  </Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Text
+                      style={[
+                        styles.rowTitle,
+                        {
+                          flexShrink: 1,
+                          color: done ? theme.textMuted : theme.text,
+                          textDecorationLine: done ? "line-through" : "none",
+                        },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {node.title || "Untitled"}
+                    </Text>
+                    {subBadge ? (
+                      <View
+                        style={[
+                          styles.subItemBadge,
+                          {
+                            backgroundColor: subAllDone ? theme.okBg : theme.bgElevated,
+                            borderColor: subAllDone ? theme.ok : theme.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.subItemBadgeTxt,
+                            { color: subAllDone ? theme.ok : theme.textMuted },
+                          ]}
+                        >
+                          {subBadge}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
                   {pills.length > 0 && (
                     <View style={styles.pillWrap}>
                       {pills.map((p) => {
@@ -3475,6 +3718,19 @@ export function CollectionView({
                   )}
                   {renderRowActionPills(node)}
                 </View>
+                {Boolean(activeSubItemField) && canCreateRow && (
+                  <Pressable
+                    hitSlop={6}
+                    accessibilityLabel={`Add sub-item under ${node.title || "item"}`}
+                    style={styles.subAddInlineBtn}
+                    onPress={(e) => {
+                      e.stopPropagation();
+                      openAddSubItem(node);
+                    }}
+                  >
+                    <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
+                  </Pressable>
+                )}
                 <Pressable
                   hitSlop={8}
                   style={styles.rowMoreBtn}
@@ -3491,10 +3747,17 @@ export function CollectionView({
           };
 
           if (explicitGroups && explicitGroups.length > 0) {
+            const grpField = fieldsByName.get(explicitGroupFieldName);
+            const isSelectGrp = grpField?.kind === "select";
             return (
               <View style={styles.listWrap}>
                 {explicitGroups.map((g) => {
                   const isClosed = Boolean(collapsedGroups[g.key]);
+                  const grpSums = computeGroupSummaries(g.items);
+                  const pillColors =
+                    isSelectGrp && g.key !== "__none__"
+                      ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
+                      : null;
                   return (
                     <View key={g.key}>
                       <Pressable
@@ -3512,14 +3775,56 @@ export function CollectionView({
                         ) : (
                           <IconChevronDown size={13} color={theme.textMuted} />
                         )}
-                        <Text style={[styles.groupHeaderLabel, { color: theme.text }]} numberOfLines={1}>
-                          {g.label}
-                        </Text>
+                        {pillColors ? (
+                          <View
+                            style={[
+                              styles.pill,
+                              { backgroundColor: pillColors.bg, borderColor: pillColors.border },
+                            ]}
+                          >
+                            <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
+                              {g.label}
+                            </Text>
+                          </View>
+                        ) : (
+                          <Text style={[styles.groupHeaderLabel, { color: theme.text }]} numberOfLines={1}>
+                            {g.label}
+                          </Text>
+                        )}
                         <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
                           {g.items.length}
                         </Text>
+                        {grpSums.slice(0, 2).map((gs) => (
+                          <View
+                            key={gs.col}
+                            style={[
+                              styles.groupSummaryChip,
+                              { backgroundColor: theme.bg, borderColor: theme.border },
+                            ]}
+                          >
+                            <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
+                              {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
+                            </Text>
+                          </View>
+                        ))}
+                        <View style={{ flex: 1 }} />
+                        {canCreateRow && g.key !== "__none__" && (
+                          <Pressable
+                            hitSlop={6}
+                            style={styles.groupAddMiniBtn}
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              openGroupQuickAdd(g);
+                            }}
+                          >
+                            <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
+                          </Pressable>
+                        )}
                       </Pressable>
-                      {!isClosed && g.items.map(renderListRow)}
+                      {!isClosed &&
+                        buildMobileSubItemTree(g.items, activeSubItemField, expandedSubParents).map(
+                          (entry) => renderListRow(entry.node, entry),
+                        )}
                     </View>
                   );
                 })}
@@ -3527,7 +3832,13 @@ export function CollectionView({
             );
           }
 
-          return <View style={styles.listWrap}>{displayedRows.map(renderListRow)}</View>;
+          return (
+            <View style={styles.listWrap}>
+              {buildMobileSubItemTree(displayedRows, activeSubItemField, expandedSubParents).map(
+                (entry) => renderListRow(entry.node, entry),
+              )}
+            </View>
+          );
         })()
       ) : viewMode === "table" ? (
         /* 2. Table View: Full-width Obsidian Bases table (expands to fill phone width, scrolls horizontally only when columns overflow) */
@@ -3626,6 +3937,7 @@ export function CollectionView({
                       style={[styles.tableHeadTxt, { color: theme.textMuted }]}
                       numberOfLines={1}
                     >
+                      {col.fieldType === "relation" && (col.twoWay || col.reverseField) ? "⇄ " : ""}
                       {col.name}
                     </Text>
                   </Pressable>
@@ -3647,10 +3959,21 @@ export function CollectionView({
               )}
             </View>
 
-            {/* Data Rows (grouped if activeSavedView.groupBy is configured) */}
+            {/* Data Rows (grouped if activeSavedView.groupBy is configured; supports expandable sub-items) */}
             {(() => {
-              const renderTableDataRow = (node: TrackrNode) => {
+              const buildSubRows = (list: TrackrNode[]): MobileSubItemRow[] =>
+                buildMobileSubItemTree(list, activeSubItemField, expandedSubParents);
+
+              const renderTableDataRow = (node: TrackrNode, subMeta?: MobileSubItemRow) => {
                 const hlStyle = highlightStyleFor(node);
+                const isSubExpanded = Boolean(expandedSubParents[node.id]);
+                const subBadge =
+                  subMeta && subMeta.childCount > 0
+                    ? formatSubItemBadge(subMeta.childCount, subMeta.doneCount)
+                    : "";
+                const subAllDone = Boolean(
+                  subMeta && subMeta.childCount > 0 && subMeta.doneCount === subMeta.childCount,
+                );
                 return (
                   <View
                     key={node.id}
@@ -3658,9 +3981,31 @@ export function CollectionView({
                   >
                     <View style={titleCellStyle}>
                       <Pressable
-                        style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 5,
+                          paddingLeft: subMeta && subMeta.depth > 0 ? subMeta.depth * 14 : 0,
+                        }}
                         onPress={() => openOrSelectRow(node)}
                       >
+                        {subMeta && subMeta.childCount > 0 ? (
+                          <Pressable
+                            hitSlop={8}
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              toggleSubParent(node.id);
+                            }}
+                          >
+                            {isSubExpanded ? (
+                              <IconChevronDown size={13} color={theme.textMuted} />
+                            ) : (
+                              <IconChevronRight size={13} color={theme.textMuted} />
+                            )}
+                          </Pressable>
+                        ) : null}
                         {selectMode && (
                           selectedRowIdSet.has(node.id) ? (
                             <IconCheckSquare size={15} color={theme.accent} />
@@ -3669,12 +4014,44 @@ export function CollectionView({
                           )
                         )}
                         <Text
-                          style={[styles.tableTitleTxt, { color: theme.text }]}
+                          style={[styles.tableTitleTxt, { flexShrink: 1, color: theme.text }]}
                           numberOfLines={1}
                         >
                           {node.title || "Untitled"}
                         </Text>
+                        {subBadge ? (
+                          <View
+                            style={[
+                              styles.subItemBadge,
+                              {
+                                backgroundColor: subAllDone ? theme.okBg : theme.bgElevated,
+                                borderColor: subAllDone ? theme.ok : theme.border,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.subItemBadgeTxt,
+                                { color: subAllDone ? theme.ok : theme.textMuted },
+                              ]}
+                            >
+                              {subBadge}
+                            </Text>
+                          </View>
+                        ) : null}
                       </Pressable>
+                      {Boolean(activeSubItemField) && canCreateRow && (
+                        <Pressable
+                          hitSlop={6}
+                          accessibilityLabel={`Add sub-item under ${node.title || "item"}`}
+                          onPress={(e) => {
+                            e.stopPropagation();
+                            openAddSubItem(node);
+                          }}
+                        >
+                          <IconPlus size={13} color={theme.textDim} strokeWidth={2.2} />
+                        </Pressable>
+                      )}
                       <Pressable
                         hitSlop={6}
                         onPress={() => {
@@ -3858,8 +4235,15 @@ export function CollectionView({
               };
 
               if (explicitGroups && explicitGroups.length > 0) {
+                const grpField = fieldsByName.get(explicitGroupFieldName);
+                const isSelectGrp = grpField?.kind === "select";
                 return explicitGroups.map((g) => {
                   const isClosed = Boolean(collapsedGroups[g.key]);
+                  const grpSums = computeGroupSummaries(g.items);
+                  const pillColors =
+                    isSelectGrp && g.key !== "__none__"
+                      ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
+                      : null;
                   return (
                     <React.Fragment key={g.key}>
                       <Pressable
@@ -3877,20 +4261,62 @@ export function CollectionView({
                         ) : (
                           <IconChevronDown size={13} color={theme.textMuted} />
                         )}
-                        <Text style={[styles.groupHeaderLabel, { color: theme.text }]} numberOfLines={1}>
-                          {g.label}
-                        </Text>
+                        {pillColors ? (
+                          <View
+                            style={[
+                              styles.pill,
+                              { backgroundColor: pillColors.bg, borderColor: pillColors.border },
+                            ]}
+                          >
+                            <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
+                              {g.label}
+                            </Text>
+                          </View>
+                        ) : (
+                          <Text style={[styles.groupHeaderLabel, { flex: 0, color: theme.text }]} numberOfLines={1}>
+                            {g.label}
+                          </Text>
+                        )}
                         <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
                           {g.items.length}
                         </Text>
+                        {grpSums.map((gs) => (
+                          <View
+                            key={gs.col}
+                            style={[
+                              styles.groupSummaryChip,
+                              { backgroundColor: theme.bg, borderColor: theme.border },
+                            ]}
+                          >
+                            <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
+                              {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
+                            </Text>
+                          </View>
+                        ))}
+                        {canCreateRow && g.key !== "__none__" && (
+                          <Pressable
+                            hitSlop={6}
+                            accessibilityLabel={`Add item in ${g.label}`}
+                            style={styles.groupAddMiniBtn}
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              openGroupQuickAdd(g);
+                            }}
+                          >
+                            <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
+                          </Pressable>
+                        )}
                       </Pressable>
-                      {!isClosed && g.items.map(renderTableDataRow)}
+                      {!isClosed &&
+                        buildSubRows(g.items).map((entry) => renderTableDataRow(entry.node, entry))}
                     </React.Fragment>
                   );
                 });
               }
 
-              return displayedRows.map(renderTableDataRow);
+              return buildSubRows(displayedRows).map((entry) =>
+                renderTableDataRow(entry.node, entry),
+              );
             })()}
             {/* Optional Column Summaries Footer Row */}
             {extActiveView?.colSummaries &&
@@ -4184,6 +4610,10 @@ export function CollectionView({
         fieldSpecs={effectiveFieldSpecs}
         modelForm={modelForm}
         rows={rows}
+        allNodes={effectiveAllNodes}
+        allBlocks={allBlocks}
+        currentBlockId={block?.id}
+        currentCollectionTitle={title || blockCfg.title || undefined}
         availableModels={availableModels}
         canMutateSchema={canMutateConfig}
         initialMode={propsSheetInitialMode}
@@ -4442,6 +4872,22 @@ export function CollectionView({
               </Pressable>
             )}
 
+            {Boolean(activeSubItemField) && canCreateRow && (
+              <Pressable
+                style={styles.sheetRow}
+                onPress={() => {
+                  const r = actionRow;
+                  setActionRow(null);
+                  deferAfterSheetClose(() => {
+                    openAddSubItem(r);
+                  });
+                }}
+              >
+                <IconPlus size={16} color={theme.accent} strokeWidth={2.2} />
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Add sub-item</Text>
+              </Pressable>
+            )}
+
             {primaryCheckboxField && canEditNodeRow(actionRow) && (
               <Pressable
                 style={styles.sheetRow}
@@ -4535,6 +4981,80 @@ export function CollectionView({
             )}
           </View>
         )}
+      </BottomSheet>
+
+      {/* Quick Add Sub-item Bottom Sheet */}
+      <BottomSheet
+        visible={subItemParent !== null}
+        onClose={() => {
+          setSubItemParent(null);
+          setSubItemDraftTitle("");
+        }}
+        title={subItemParent ? `Sub-item under "${subItemParent.title || "Untitled"}"` : "Add sub-item"}
+      >
+        <View style={{ padding: 14, gap: 12 }}>
+          <TextInput
+            style={{
+              height: 42,
+              borderRadius: 9,
+              borderWidth: 1,
+              borderColor: theme.borderStrong,
+              backgroundColor: theme.bgInput,
+              color: theme.text,
+              paddingHorizontal: 12,
+              fontSize: 14.5,
+            }}
+            value={subItemDraftTitle}
+            onChangeText={setSubItemDraftTitle}
+            placeholder="Sub-item title..."
+            placeholderTextColor={theme.textDim}
+            autoFocus
+            returnKeyType="done"
+            onSubmitEditing={handleSubmitSubItem}
+          />
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Pressable
+              style={{
+                flex: 1,
+                height: 40,
+                borderRadius: 9,
+                borderWidth: 1,
+                borderColor: theme.borderStrong,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+              onPress={() => {
+                setSubItemParent(null);
+                setSubItemDraftTitle("");
+              }}
+            >
+              <Text style={{ fontSize: 13.5, fontWeight: "600", color: theme.textSoft }}>Cancel</Text>
+            </Pressable>
+            <Pressable
+              disabled={!subItemDraftTitle.trim()}
+              style={{
+                flex: 2,
+                height: 40,
+                borderRadius: 9,
+                backgroundColor: subItemDraftTitle.trim() ? theme.accent : theme.bgElevated,
+                opacity: subItemDraftTitle.trim() ? 1 : 0.55,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+              onPress={handleSubmitSubItem}
+            >
+              <Text
+                style={{
+                  fontSize: 13.5,
+                  fontWeight: "700",
+                  color: subItemDraftTitle.trim() ? theme.accentText : theme.textMuted,
+                }}
+              >
+                Add Sub-item
+              </Text>
+            </Pressable>
+          </View>
+        </View>
       </BottomSheet>
 
       {/* Select / Multi-Select Option Picker Bottom Sheet */}
@@ -5709,5 +6229,51 @@ const styles = StyleSheet.create({
   relMiniPillTxt: {
     fontSize: 11.5,
     fontWeight: "500",
+  },
+  depthBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingBottom: 6,
+  },
+  depthPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  depthPillTxt: {
+    fontSize: 11.5,
+    fontWeight: "600",
+  },
+  subItemBadge: {
+    paddingHorizontal: 5.5,
+    paddingVertical: 1.5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  subItemBadgeTxt: {
+    fontSize: 10.5,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  subAddInlineBtn: {
+    padding: 4,
+    borderRadius: 6,
+  },
+  groupSummaryChip: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 160,
+  },
+  groupSummaryChipTxt: {
+    fontSize: 11,
+    fontVariant: ["tabular-nums"],
+  },
+  groupAddMiniBtn: {
+    padding: 4,
+    borderRadius: 6,
   },
 });

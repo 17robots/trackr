@@ -3,7 +3,7 @@ import { currentTimeFormatted } from "./editorHelpers";
 
 // Built-in `/` menu entries. The editor appends embed, media and template items.
 
-export type SlashCategory = "Text" | "Lists" | "Blocks" | "Media" | "Templates";
+export type SlashCategory = "AI" | "Text" | "Lists" | "Blocks" | "Media" | "Templates";
 
 export interface SlashCommandItem {
   id: string;
@@ -31,6 +31,8 @@ export const BASE_SLASH_COMMANDS: SlashCommandItem[] = [
   { id: "toggle", category: "Blocks", label: "Toggle list", hint: "▸ Toggle", icon: "▸", keywords: "toggle details collapse accordion fold", block: true, trailingLine: true, insert: () => ({ text: "<details open>\n<summary>Toggle title</summary>\n\n\n</details>", cursorOffset: 24 }) },
   { id: "toc", category: "Blocks", label: "Table of contents", hint: "[[_TOC_]]", icon: "≡", keywords: "toc table of contents outline headings index", block: true, trailingLine: true, insert: () => ({ text: "[[_TOC_]]" }) },
   { id: "synced", category: "Blocks", label: "Synced / Transcluded block", hint: "![[Page]]", icon: "↻", keywords: "sync synced transclude embed block reuse live", block: true, insert: () => ({ text: "![[", cursorOffset: 3 }) },
+  { id: "web-embed", category: "Media", label: "Web Embed (YouTube, Spotify, Figma…)", hint: "![embed](url)", icon: "▶", keywords: "embed youtube video vimeo spotify soundcloud loom figma codepen maps iframe media", block: true, trailingLine: true, insert: () => ({ text: "![embed](https://)", cursorOffset: 17 }) },
+  { id: "web-bookmark", category: "Media", label: "Web Bookmark Card", hint: "![bookmark](url)", icon: "🔖", keywords: "bookmark web link card preview url", block: true, trailingLine: true, insert: () => ({ text: "![bookmark](https://)", cursorOffset: 20 }) },
   { id: "callout", category: "Blocks", label: "Callout", hint: "[!note]", icon: "◈", keywords: "callout note tip info", block: true, trailingLine: true, insert: () => ({ text: "> [!note]\n> " }) },
   { id: "callout-fold", category: "Blocks", label: "Collapsible callout", hint: "[!note]-", icon: "▸", keywords: "callout fold collapse toggle spoiler", block: true, trailingLine: true, insert: () => ({ text: "> [!note]- Details\n> " }) },
   { id: "code", category: "Blocks", label: "Code block", hint: "```", icon: "</>", keywords: "code snippet fence", block: true, trailingLine: true, insert: () => ({ text: "```\n\n```", cursorOffset: 4 }) },

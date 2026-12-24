@@ -104,9 +104,19 @@ export function fromEditStep(s: EditStep): AutomationStep {
   if (s.kind === "send_webhook" || s.kind === "import_url") {
     out.headers = headers.filter((h) => h.k.trim()).map((h) => ({ name: h.k.trim(), value: h.v }));
     if (out.connection) out.connection = out.connection.trim() || undefined;
+  } else if (s.kind === "connection_output" || s.kind === "ai_prompt") {
+    if (out.connection) out.connection = out.connection.trim() || undefined;
+    delete out.headers;
+    delete out.method;
+    if (s.kind === "ai_prompt") {
+      delete out.outputId;
+      delete out.actionKind;
+    }
   } else {
     delete out.connection;
     delete out.method;
+    delete out.outputId;
+    delete out.actionKind;
   }
   if (s.kind !== "send_webhook" || out.preset !== "generic" || out.method === "POST") {
     delete out.method;
@@ -190,14 +200,20 @@ function cleanTrigger(t: AutomationTrigger): AutomationTrigger {
   if ((t.kind === "form" || t.kind === "webhook") && t.secret) out.secret = t.secret;
   if (t.kind === "manual" && t.pageContext) out.pageContext = true;
   if (t.kind === "connection_event") {
-    out.providerEvent = t.providerEvent ?? "outlook_calendar";
-    if (t.connection?.trim()) out.connection = t.connection.trim();
-    out.pollInterval = Math.max(1, Math.round(Number(t.pollInterval) || 5));
-    if (out.providerEvent === "custom_poll") {
-      if (t.pollUrl?.trim()) out.pollUrl = t.pollUrl.trim();
-      if (t.itemsPath?.trim()) out.itemsPath = t.itemsPath.trim();
-      if (t.idField?.trim()) out.idField = t.idField.trim();
-      if (t.cursorPath?.trim()) out.cursorPath = t.cursorPath.trim();
+    if (t.inputId && t.inputId > 0) {
+      out.inputId = t.inputId;
+      if (t.connection?.trim()) out.connection = t.connection.trim();
+      out.pollInterval = Math.max(1, Math.round(Number(t.pollInterval) || 15));
+    } else {
+      out.providerEvent = t.providerEvent ?? "outlook_calendar";
+      if (t.connection?.trim()) out.connection = t.connection.trim();
+      out.pollInterval = Math.max(1, Math.round(Number(t.pollInterval) || 5));
+      if (out.providerEvent === "custom_poll") {
+        if (t.pollUrl?.trim()) out.pollUrl = t.pollUrl.trim();
+        if (t.itemsPath?.trim()) out.itemsPath = t.itemsPath.trim();
+        if (t.idField?.trim()) out.idField = t.idField.trim();
+        if (t.cursorPath?.trim()) out.cursorPath = t.cursorPath.trim();
+      }
     }
     if (t.runExisting) out.runExisting = true;
   }
@@ -236,7 +252,7 @@ export function validate(d: AutomationDraft, reports: ReportChoice[]): string | 
   if (!d.name) return "Give the automation a name.";
   if (d.steps.length === 0) return "Add at least one step.";
   if (d.trigger.kind === "schedule" && d.trigger.every === "week" && !d.trigger.days) return "Pick at least one weekday.";
-  if (d.trigger.kind === "connection_event" && d.trigger.providerEvent === "custom_poll" && !d.trigger.pollUrl?.trim()) {
+  if (d.trigger.kind === "connection_event" && !d.trigger.inputId && d.trigger.providerEvent === "custom_poll" && !d.trigger.pollUrl?.trim()) {
     return "Enter the JSON endpoint URL to poll.";
   }
   const ids = new Set<string>();
@@ -281,6 +297,7 @@ export function validate(d: AutomationDraft, reports: ReportChoice[]): string | 
       if (problem) return problem;
     }
     if (s.kind === "move_item" && !s.toCollection && !s.toPage) return `${n}: choose where to move the pages.`;
+    if (s.kind === "connection_output" && !(s.outputId && s.outputId > 0)) return `${n}: choose a saved connection output.`;
     if ((s.kind === "send_webhook" || s.kind === "import_url") && !s.url?.trim()) return `${n}: enter a URL.`;
     if (s.kind === "import_url" && !s.titleField?.trim()) return `${n}: choose the field to use as the title.`;
     if (s.kind === "notify" && !s.message?.trim()) return `${n}: write the message.`;

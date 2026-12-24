@@ -15,7 +15,15 @@ import {
 import type { TrackrNode } from "../api";
 import { renderMathHtml } from "../mathRender";
 import { renderMermaidSvg } from "../mermaidRender";
-import { parseStandaloneMediaLine, type StandaloneMediaLine } from "../mediaEmbeds";
+import {
+  fetchBookmarkUnfurl,
+  getCachedBookmarkUnfurl,
+  parseStandaloneExternalEmbedLine,
+  parseStandaloneMediaLine,
+  type BookmarkUnfurl,
+  type ExternalEmbedInfo,
+  type StandaloneMediaLine,
+} from "../mediaEmbeds";
 import { isSafeEmbedPdfUrl, safeMediaUrl } from "../urlSafety";
 import { appendSafeInlineDom, type LivePreviewCallbacks } from "./inlineWidgets";
 import { MarkdownTableWidget } from "./tableWidget";
@@ -217,6 +225,250 @@ class MediaBlockWidget extends WidgetType {
       card.appendChild(iframe);
     }
     const root = blockGap(card);
+    editBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      view.dispatch({ selection: { anchor: view.posAtDOM(root) } });
+      view.focus();
+    });
+    return root;
+  }
+  get estimatedHeight() {
+    if (this.media.kind === "pdf") return 496;
+    if (this.media.kind === "video") return 320;
+    return 88;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+class ExternalEmbedWidget extends WidgetType {
+  constructor(
+    readonly embed: ExternalEmbedInfo,
+    readonly editPos: number,
+  ) {
+    super();
+  }
+  get estimatedHeight() {
+    if (this.embed.kind === "bookmark") return 66;
+    if (this.embed.aspect === "compact") return 198;
+    if (this.embed.aspect === "tall") return 392;
+    return 420;
+  }
+  eq(other: ExternalEmbedWidget) {
+    return (
+      other.embed.embedUrl === this.embed.embedUrl &&
+      other.embed.kind === this.embed.kind &&
+      other.embed.title === this.embed.title &&
+      other.embed.provider === this.embed.provider
+    );
+  }
+  toDOM(view: EditorView) {
+    const convertToPlainLink = (root: HTMLElement) => {
+      const base = view.posAtDOM(root);
+      const line = view.state.doc.lineAt(base);
+      const label =
+        this.embed.title && this.embed.title !== this.embed.hostname
+          ? this.embed.title
+          : this.embed.sourceUrl;
+      const replacement = `[${label}](${this.embed.sourceUrl})`;
+      view.dispatch({
+        changes: { from: line.from, to: line.to, insert: replacement },
+        selection: { anchor: line.from + replacement.length },
+      });
+      view.focus();
+    };
+
+    if (this.embed.kind === "bookmark") {
+      const card = document.createElement("div");
+      card.className = "md-bookmark-card";
+
+      const main = document.createElement("a");
+      main.className = "md-bookmark-main";
+      main.href = this.embed.sourceUrl;
+      main.target = "_blank";
+      main.rel = "noreferrer";
+
+      const title = document.createElement("div");
+      title.className = "md-bookmark-title";
+      title.textContent = this.embed.title;
+
+      const desc = document.createElement("div");
+      desc.className = "md-bookmark-desc";
+      desc.style.display = "none";
+
+      const meta = document.createElement("div");
+      meta.className = "md-bookmark-meta";
+
+      const favImg = document.createElement("img");
+      favImg.className = "md-bookmark-favicon";
+      favImg.alt = "";
+      favImg.loading = "lazy";
+      favImg.decoding = "async";
+      favImg.style.display = "none";
+      favImg.addEventListener("error", () => {
+        favImg.style.display = "none";
+      });
+
+      const metaText = document.createElement("span");
+      metaText.className = "md-bookmark-meta-text";
+      metaText.textContent = `${this.embed.hostname} · ${this.embed.sourceUrl}`;
+
+      meta.appendChild(favImg);
+      meta.appendChild(metaText);
+      main.appendChild(title);
+      main.appendChild(desc);
+      main.appendChild(meta);
+
+      const thumb = document.createElement("img");
+      thumb.className = "md-bookmark-thumb";
+      thumb.alt = "";
+      thumb.loading = "lazy";
+      thumb.decoding = "async";
+      thumb.style.display = "none";
+      thumb.addEventListener("error", () => {
+        thumb.style.display = "none";
+      });
+
+      const applyUnfurl = (info: BookmarkUnfurl | null) => {
+        if (!info) return;
+        if (!this.embed.hasCustomTitle && info.title) {
+          title.textContent = info.title;
+        }
+        if (info.description) {
+          desc.textContent = info.description;
+          desc.style.display = "";
+        }
+        if (info.site_name) {
+          metaText.textContent = `${info.site_name} · ${this.embed.hostname}`;
+        }
+        if (info.favicon && /^https?:\/\//i.test(info.favicon)) {
+          favImg.src = info.favicon;
+          favImg.style.display = "";
+        }
+        if (info.image && /^https?:\/\//i.test(info.image)) {
+          thumb.src = info.image;
+          thumb.style.display = "";
+        }
+      };
+
+      const cached = getCachedBookmarkUnfurl(this.embed.sourceUrl);
+      if (cached !== undefined) {
+        applyUnfurl(cached);
+      } else {
+        void fetchBookmarkUnfurl(this.embed.sourceUrl).then((info) => {
+          if (card.isConnected) applyUnfurl(info);
+        });
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "md-bookmark-actions";
+
+      const linkBtn = document.createElement("button");
+      linkBtn.type = "button";
+      linkBtn.className = "cm-md-copy-btn";
+      linkBtn.textContent = "Link";
+      linkBtn.title = "Convert back to plain hyperlink";
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "cm-md-copy-btn";
+      editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
+      editBtn.title = "Edit markdown";
+
+      actions.appendChild(linkBtn);
+      actions.appendChild(editBtn);
+      card.appendChild(main);
+      card.appendChild(thumb);
+      card.appendChild(actions);
+
+      const root = blockGap(card);
+      linkBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        convertToPlainLink(root);
+      });
+      editBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        view.dispatch({ selection: { anchor: view.posAtDOM(root) } });
+        view.focus();
+      });
+      return root;
+    }
+
+    const card = document.createElement("div");
+    card.className = `md-media-card md-ext-embed-card is-${this.embed.provider}`;
+
+    const head = document.createElement("div");
+    head.className = "md-media-head";
+
+    const title = document.createElement("span");
+    title.className = "md-ext-embed-label";
+    const badge = document.createElement("span");
+    badge.className = "md-ext-embed-provider";
+    badge.textContent = this.embed.providerLabel;
+    title.appendChild(badge);
+    if (this.embed.title && this.embed.title !== this.embed.providerLabel) {
+      title.appendChild(document.createTextNode(this.embed.title));
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "row";
+    actions.style.gap = "6px";
+
+    const openLink = document.createElement("a");
+    openLink.className = "md-link";
+    openLink.href = this.embed.sourceUrl;
+    openLink.target = "_blank";
+    openLink.rel = "noreferrer";
+    openLink.textContent = "Open ↗";
+    actions.appendChild(openLink);
+
+    const linkBtn = document.createElement("button");
+    linkBtn.type = "button";
+    linkBtn.className = "cm-md-copy-btn";
+    linkBtn.textContent = "Link";
+    linkBtn.title = "Convert back to plain hyperlink";
+    actions.appendChild(linkBtn);
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "cm-md-copy-btn";
+    editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
+    editBtn.title = "Edit markdown";
+    actions.appendChild(editBtn);
+
+    head.appendChild(title);
+    head.appendChild(actions);
+    card.appendChild(head);
+
+    const frameWrap = document.createElement("div");
+    frameWrap.className = `md-ext-embed-frame aspect-${this.embed.aspect.replace("/", "-")}`;
+    const iframe = document.createElement("iframe");
+    iframe.src = this.embed.embedUrl;
+    iframe.title = this.embed.title;
+    iframe.loading = "lazy";
+    iframe.allowFullscreen = true;
+    iframe.referrerPolicy = "strict-origin-when-cross-origin";
+    iframe.setAttribute(
+      "allow",
+      "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen",
+    );
+    iframe.setAttribute(
+      "sandbox",
+      "allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox",
+    );
+    frameWrap.appendChild(iframe);
+    card.appendChild(frameWrap);
+
+    const root = blockGap(card);
+    linkBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      convertToPlainLink(root);
+    });
     editBtn.addEventListener("mousedown", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -877,6 +1129,19 @@ function buildRichBlockDecorations(
       decos.push(
         Decoration.replace({
           widget: new MediaBlockWidget(mediaLine, line.from),
+          block: true,
+        }).range(line.from, line.to),
+      );
+      ln++;
+      continue;
+    }
+
+    // 3c. Standalone external link embed (YouTube, Vimeo, Spotify, Loom, Figma, CodePen, SoundCloud, Maps, Bookmark)
+    const extEmbed = parseStandaloneExternalEmbedLine(trimmed);
+    if (extEmbed && !touches(line.from, line.to)) {
+      decos.push(
+        Decoration.replace({
+          widget: new ExternalEmbedWidget(extEmbed, line.from),
           block: true,
         }).range(line.from, line.to),
       );

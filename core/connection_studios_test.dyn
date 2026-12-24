@@ -1,0 +1,138 @@
+use "std/testing"
+use json "core/encoding/json"
+use "core/strings"
+
+fn test_connection_studios_crud_and_filtering() {
+  region test_reg(label: "test.conn_studios_crud", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "studio", "StudioWS") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    in1 := save_connection_input(eng, ws.id, 0, .{
+      connection_name: "Outlook",
+      container_id: 10,
+      name: "Work Inbox Emails",
+      event_kind: "outlook_mail",
+      config_json: "{\"folderId\":\"work-folder\",\"fromContains\":\"@acme.io\",\"unreadOnly\":true,\"pollInterval\":15}",
+    }) catch {
+      testing.expect(false, "save_connection_input failed")
+      return
+    }
+    testing.expect(in1.id > 0, "input gets id")
+    testing.expect(in1.name == "Work Inbox Emails", "input name saved")
+
+    in2 := save_connection_input(eng, ws.id, in1.id, .{
+      connection_name: "Outlook",
+      container_id: 10,
+      name: "VIP Work Emails",
+      event_kind: "outlook_mail",
+      config_json: "{\"folderId\":\"vip\",\"unreadOnly\":true}",
+    }) catch {
+      testing.expect(false, "update connection_input failed")
+      return
+    }
+    testing.expect(in2.id == in1.id && in2.name == "VIP Work Emails", "input updated in place")
+
+    listed_in := list_connection_inputs(eng, ws.id, "Outlook") catch []
+    testing.expect(listed_in.len == 1, "listed 1 outlook input")
+
+    out1 := save_connection_output(eng, ws.id, 0, .{
+      connection_name: "Outlook",
+      container_id: 10,
+      name: "Book Team Event",
+      action_kind: "outlook_create_event",
+      config_json: "{\"calendarId\":\"team-cal\",\"title\":\"Review: {{param.title}}\",\"start\":\"{{param.start}}\",\"end\":\"{{param.end}}\",\"isOnlineMeeting\":true}",
+    }) catch {
+      testing.expect(false, "save_connection_output failed")
+      return
+    }
+    testing.expect(out1.id > 0, "output gets id")
+    listed_out := list_connection_outputs(eng, ws.id, "Outlook") catch []
+    testing.expect(listed_out.len == 1, "listed 1 outlook output")
+
+    delete_connection_input(eng, ws.id, in1.id) catch { testing.expect(false, "delete input failed") }
+    delete_connection_output(eng, ws.id, out1.id) catch { testing.expect(false, "delete output failed") }
+    after_in := list_connection_inputs(eng, ws.id, "") catch []
+    after_out := list_connection_outputs(eng, ws.id, "") catch []
+    testing.expect(after_in.len == 0 && after_out.len == 0, "both deleted cleanly")
+  }
+}
+
+fn test_connection_input_compile_filter_and_enrich() {
+  region test_reg(label: "test.conn_input_compile", limit: 32 * 1024 * 1024) {
+    mail_cfg := json.parse("{\"folderId\":\"work-123\",\"fromContains\":\"@acme.io\",\"unreadOnly\":true,\"skipNoReply\":true,\"variables\":[{\"name\":\"Priority\",\"path\":\"importance\"}]}") catch &json.Nil
+    mail_spec := compile_connection_input_poll("outlook_mail", mail_cfg)
+    testing.expect(strings.contains(mail_spec.url, "/mailFolders/work-123/messages/delta"), "uses selected folderId")
+    testing.expect(mail_spec.cursor_path == "@odata.deltaLink", "uses odata deltaLink")
+
+    good_mail := json.parse("{\"id\":\"m1\",\"subject\":\"Q4 Plan\",\"isRead\":false,\"importance\":\"high\",\"from\":{\"emailAddress\":{\"name\":\"Sam\",\"address\":\"sam@acme.io\"}},\"receivedDateTime\":\"2026-12-24T14:20:00Z\",\"bodyPreview\":\"Hello\",\"webLink\":\"https://outlook.office.com/m1\"}") catch &json.Nil
+    read_mail := json.parse("{\"id\":\"m2\",\"subject\":\"Old\",\"isRead\":true,\"from\":{\"emailAddress\":{\"name\":\"Sam\",\"address\":\"sam@acme.io\"}}}") catch &json.Nil
+    noreply_mail := json.parse("{\"id\":\"m3\",\"subject\":\"Alert\",\"isRead\":false,\"from\":{\"emailAddress\":{\"name\":\"Bot\",\"address\":\"noreply@acme.io\"}}}") catch &json.Nil
+    testing.expect(input_item_matches_filters("outlook_mail", mail_cfg, good_mail), "good mail matches")
+    testing.expect(!input_item_matches_filters("outlook_mail", mail_cfg, read_mail), "read mail filtered out")
+    testing.expect(!input_item_matches_filters("outlook_mail", mail_cfg, noreply_mail), "noreply filtered out")
+
+    enriched_str := enrich_input_item_json("outlook_mail", mail_cfg, "{\"id\":\"m1\",\"subject\":\"Q4 Plan\"}", good_mail)
+    enriched := json.parse(enriched_str) catch &json.Nil
+    testing.expect((json.get<str>(enriched, "Subject") catch "") == "Q4 Plan", "Subject mapped")
+    testing.expect((json.get<str>(enriched, "From Email") catch "") == "sam@acme.io", "From Email mapped")
+    testing.expect((json.get<str>(enriched, "Priority") catch "") == "high", "custom variable mapped")
+
+    gh_cfg := json.parse("{\"repo\":\"17robots/trackr\",\"label\":\"bug\",\"excludePrs\":true}") catch &json.Nil
+    gh_spec := compile_connection_input_poll("github_issues", gh_cfg)
+    testing.expect(strings.contains(gh_spec.url, "/repos/17robots/trackr/issues"), "repo URL compiled")
+    testing.expect(strings.contains(gh_spec.url, "labels=bug"), "label query encoded")
+    gh_pr := json.parse("{\"id\":10,\"title\":\"Fix\",\"pull_request\":{\"url\":\"https://x\"}}") catch &json.Nil
+    gh_issue := json.parse("{\"id\":11,\"number\":42,\"title\":\"Crash\",\"state\":\"open\",\"user\":{\"login\":\"mdray\"},\"labels\":[{\"name\":\"bug\"},{\"name\":\"desktop\"}],\"html_url\":\"https://github.com/17robots/trackr/issues/42\"}") catch &json.Nil
+    testing.expect(!input_item_matches_filters("github_issues", gh_cfg, gh_pr), "PR excluded from issues")
+    testing.expect(input_item_matches_filters("github_issues", gh_cfg, gh_issue), "issue passes")
+    gh_en := json.parse(enrich_input_item_json("github_issues", gh_cfg, "{\"id\":11}", gh_issue)) catch &json.Nil
+    testing.expect((json.get<str>(gh_en, "Issue #") catch "") == "42", "Issue # mapped")
+    testing.expect((json.get<str>(gh_en, "Labels") catch "") == "bug, desktop", "Labels joined cleanly")
+  }
+}
+
+fn test_connection_output_compile_and_returns() {
+  region test_reg(label: "test.conn_output_compile", limit: 32 * 1024 * 1024) {
+    empty_scope := TemplateScope{}
+
+    // Outlook Send Email with Markdown & quotes
+    em_cfg := json.parse("{\"to\":\"{{param.recipient}}\",\"cc\":\"ops@company.com\",\"subject\":\"Update: {{param.project}}\",\"body\":\"Hi,\\nStatus is **{{param.status}}** for \\\"{{param.project}}\\\".\",\"saveAsDraft\":false}") catch &json.Nil
+    em_params := json.parse("{\"recipient\":\"sam@acme.io\",\"project\":\"Trackr\",\"status\":\"Shipped\"}") catch &json.Nil
+    em_req := compile_connection_output_request("outlook_send_email", em_cfg, em_params, "alex@company.com", "America/New_York", &empty_scope, false)
+    testing.expect(em_req.ok, "email compiles")
+    testing.expect(em_req.url == "https://graph.microsoft.com/v1.0/me/sendMail", "sendMail endpoint")
+    testing.expect(json.valid(em_req.body), "email JSON valid even with quotes and newlines")
+    testing.expect(strings.contains(em_req.body, "<strong>Shipped</strong>"), "bold markdown converted to HTML")
+
+    // Outlook Calendar Event + Return enrichment
+    ev_cfg := json.parse("{\"calendarId\":\"team-9\",\"title\":\"Review: {{param.title}}\",\"start\":\"2026-12-25T14:00:00\",\"end\":\"2026-12-25T14:45:00\",\"attendees\":\"sam@acme.io\",\"isOnlineMeeting\":true}") catch &json.Nil
+    ev_params := json.parse("{\"title\":\"Release\"}") catch &json.Nil
+    ev_req := compile_connection_output_request("outlook_create_event", ev_cfg, ev_params, "alex@company.com", "America/New_York", &empty_scope, false)
+    testing.expect(ev_req.ok, "event compiles")
+    testing.expect(ev_req.url == "https://graph.microsoft.com/v1.0/me/calendars/team-9/events", "custom calendar endpoint")
+    testing.expect(strings.contains(ev_req.body, "America/New_York"), "account timezone default applied")
+    testing.expect(strings.contains(ev_req.body, "\"isOnlineMeeting\":true"), "Teams meeting enabled")
+
+    ev_resp_raw := "{\"id\":\"ev-77\",\"webLink\":\"https://outlook.office.com/ev/77\",\"onlineMeeting\":{\"joinUrl\":\"https://teams.microsoft.com/l/meetup/77\"}}"
+    ev_resp_doc := json.parse(ev_resp_raw) catch &json.Nil
+    ev_en := json.parse(enrich_output_response_json("outlook_create_event", ev_cfg, 201, ev_resp_raw, ev_resp_doc)) catch &json.Nil
+    testing.expect((json.get<str>(ev_en, "Event ID") catch "") == "ev-77", "Event ID mapped")
+    testing.expect((json.get<str>(ev_en, "Teams Join URL") catch "") == "https://teams.microsoft.com/l/meetup/77", "Teams Join URL mapped")
+
+    // GitHub Create Issue
+    gh_cfg := json.parse("{\"repo\":\"17robots/trackr\",\"title\":\"{{param.title}}\",\"body\":\"Line 1\\n\\\"quoted\\\"\",\"labels\":\"bug, desktop\"}") catch &json.Nil
+    gh_params := json.parse("{\"title\":\"Fix tray icon\"}") catch &json.Nil
+    gh_req := compile_connection_output_request("github_create_issue", gh_cfg, gh_params, "@17robots", "UTC", &empty_scope, false)
+    testing.expect(gh_req.ok, "github issue compiles")
+    testing.expect(gh_req.url == "https://api.github.com/repos/17robots/trackr/issues", "github repo endpoint")
+    testing.expect(json.valid(gh_req.body), "github issue JSON valid")
+    testing.expect(strings.contains(gh_req.body, "\"labels\":[\"bug\",\"desktop\"]"), "labels array encoded")
+  }
+}

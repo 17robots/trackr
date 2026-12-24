@@ -2,15 +2,15 @@
   "expo": {
     "name": "Trackr",
     "slug": "trackr-mobile",
-    "version": "0.28.1",
+    "version": "0.30.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
-    "backgroundColor": "#191919",
+    "backgroundColor": "#1e1e1e",
     "icon": "./assets/icon.png",
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#191919"
+      "backgroundColor": "#1e1e1e"
     },
     "ios": {
       "supportsTablet": true,
@@ -29,7 +29,7 @@
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#191919"
+        "backgroundColor": "#1e1e1e"
       },
       "permissions": [
         "android.permission.CAMERA",

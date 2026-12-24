@@ -99,6 +99,47 @@ export function DiagramSelectionBar(props: ChromeProps) {
                 <IconPencil size={13} />
               </button>
             </Show>
+            <Show when={tb().kind === "nodes" && tb().singleNode?.type === "group"}>
+              {(() => {
+                const grp = () => (tb().kind === "nodes" ? tb().singleNode : null);
+                return (
+                  <Show when={grp()}>
+                    {(g) => (
+                      <>
+                        <button
+                          type="button"
+                          class={g().collapsed ? "cd-bar-btn active" : "cd-bar-btn"}
+                          title={g().collapsed ? "Expand group" : "Collapse group"}
+                          onClick={() => a.toggleGroupCollapsed(g().id)}
+                        >
+                          {g().collapsed ? "▸ Expand" : "▾ Collapse"}
+                        </button>
+                        <button
+                          type="button"
+                          class="cd-bar-btn"
+                          title="Fit group frame tightly around its cards"
+                          onClick={() => a.fitGroupToContents(g().id)}
+                        >
+                          ⊞ Fit
+                        </button>
+                        <button
+                          type="button"
+                          class="cd-bar-btn"
+                          title="Cycle group fill style (Tinted / Outline / Solid)"
+                          onClick={() => {
+                            const cur = g().fillStyle ?? "tinted";
+                            const next = cur === "tinted" ? "outline" : cur === "outline" ? "solid" : "tinted";
+                            a.updateNode(g().id, { fillStyle: next });
+                          }}
+                        >
+                          {g().fillStyle === "outline" ? "Outline" : g().fillStyle === "solid" ? "Solid" : "Tinted"}
+                        </button>
+                      </>
+                    )}
+                  </Show>
+                );
+              })()}
+            </Show>
             <button
               type="button"
               class="cd-bar-btn"
@@ -166,6 +207,69 @@ export function DiagramSelectionBar(props: ChromeProps) {
                         onClick={() => a.updateEdge(ed().id, { fromEnd: "none", toEnd: "none" })}
                       >
                         —
+                      </button>
+                      <span class="cd-bar-sep" />
+                      <button
+                        type="button"
+                        class={(ed().lineStyle ?? "solid") === "solid" ? "cd-bar-btn active" : "cd-bar-btn"}
+                        title="Solid line"
+                        onClick={() => a.updateEdge(ed().id, { lineStyle: "solid" })}
+                      >
+                        ━
+                      </button>
+                      <button
+                        type="button"
+                        class={ed().lineStyle === "dashed" ? "cd-bar-btn active" : "cd-bar-btn"}
+                        title="Dashed line"
+                        onClick={() => a.updateEdge(ed().id, { lineStyle: "dashed" })}
+                      >
+                        ╌
+                      </button>
+                      <button
+                        type="button"
+                        class={ed().lineStyle === "dotted" ? "cd-bar-btn active" : "cd-bar-btn"}
+                        title="Dotted line"
+                        onClick={() => a.updateEdge(ed().id, { lineStyle: "dotted" })}
+                      >
+                        ┄
+                      </button>
+                      <span class="cd-bar-sep" />
+                      <button
+                        type="button"
+                        class={(ed().routeStyle ?? "curved") === "curved" ? "cd-bar-btn active" : "cd-bar-btn"}
+                        title="Curved Bezier"
+                        onClick={() => a.updateEdge(ed().id, { routeStyle: "curved" })}
+                      >
+                        ∿
+                      </button>
+                      <button
+                        type="button"
+                        class={ed().routeStyle === "straight" ? "cd-bar-btn active" : "cd-bar-btn"}
+                        title="Straight line"
+                        onClick={() => a.updateEdge(ed().id, { routeStyle: "straight" })}
+                      >
+                        ╱
+                      </button>
+                      <button
+                        type="button"
+                        class={ed().routeStyle === "orthogonal" ? "cd-bar-btn active" : "cd-bar-btn"}
+                        title="Right-angle elbow"
+                        onClick={() => a.updateEdge(ed().id, { routeStyle: "orthogonal" })}
+                      >
+                        ┐
+                      </button>
+                      <span class="cd-bar-sep" />
+                      <button
+                        type="button"
+                        class="cd-bar-btn"
+                        title="Cycle connector thickness"
+                        onClick={() => {
+                          const w = ed().strokeWidth ?? 2;
+                          const next = w === 1 ? 2 : w === 2 ? 3 : 1;
+                          a.updateEdge(ed().id, { strokeWidth: next });
+                        }}
+                      >
+                        {ed().strokeWidth === 1 ? "1px" : ed().strokeWidth === 3 ? "3px" : "2px"}
                       </button>
                     </>
                   )}

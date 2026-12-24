@@ -1,0 +1,602 @@
+// Standalone Publish Host storage engine (`trackr publish serve <db>`).
+//
+// Powers BOTH:
+//   - Managed Trackr Publish Cloud (`publish.trackr.app`, TRACKR_ENFORCE_PLANS=1)
+//   - Self-Hosted Publish Receivers (free & unrestricted by default)
+//
+// Stores ONLY explicitly published pages and their referenced blobs pushed by
+// Trackr Desktop, Mobile, or CLI. Private vault data never touches this store.
+
+use "core/crypto/sha256"
+use "core/encoding/hex"
+use "core/io"
+use "core/strings"
+use random "std/crypto/random"
+use "std/fs"
+use orm "../deps/dyn_orm/orm"
+use sqlitedb "../deps/dyn_orm/sqlite"
+
+pub nocopy struct PublishHostStore {
+  db: orm.Db,
+  blobs_dir: str,
+  enforce_plans: bool,
+}
+
+pub struct PublishHostAccount {
+  id: i64,
+  email: str,
+  plan: str,
+  max_sites: i64,
+  custom_domains: i64,
+  created_at: str,
+}
+
+pub struct PublishHostTokenResult {
+  token: str,
+  account: PublishHostAccount,
+}
+
+pub struct PublishHostSite {
+  id: i64,
+  account_id: i64,
+  slug: str,
+  custom_domain: str,
+  title: str,
+  description: str,
+  theme: str,
+  accent_color: str,
+  custom_css: str,
+  show_nav: i64,
+  show_toc: i64,
+  show_graph: i64,
+  show_backlinks: i64,
+  show_search: i64,
+  show_properties: i64,
+  allow_indexing: i64,
+  password_hash: str,
+  auto_update: i64,
+  created_at: str,
+  updated_at: str,
+}
+
+pub struct PublishHostPage {
+  site_id: i64,
+  page_slug: str,
+  node_id: i64,
+  parent_slug: str,
+  title: str,
+  description: str,
+  cover: str,
+  body_md: str,
+  props_json: str,
+  collections_json: str,
+  sort_order: i64,
+  content_hash: str,
+  updated_at: str,
+}
+
+pub struct PublishHostBlobMeta {
+  site_id: i64,
+  hash: str,
+  content_type: str,
+  size_bytes: i64,
+}
+
+pub struct PublishHostSyncPageInput {
+  page_slug: str,
+  node_id: i64,
+  parent_slug: str,
+  title: str,
+  description: str,
+  cover: str,
+  body_md: str,
+  props_json: str,
+  collections_json: str,
+  sort_order: i64,
+  content_hash: str,
+}
+
+pub struct PublishHostSiteInput {
+  slug: str,
+  custom_domain: str,
+  title: str,
+  description: str,
+  theme: str,
+  accent_color: str,
+  custom_css: str,
+  show_nav: i64,
+  show_toc: i64,
+  show_graph: i64,
+  show_backlinks: i64,
+  show_search: i64,
+  show_properties: i64,
+  allow_indexing: i64,
+  password_hash: str,
+  auto_update: i64,
+}
+
+pub struct PublishHostSyncSummary {
+  site_id: i64,
+  slug: str,
+  pages_upserted: i64,
+  pages_removed: i64,
+  total_pages: i64,
+}
+
+struct PhCountRow {
+  n: i64,
+}
+
+struct PhIdRow {
+  id: i64,
+}
+
+struct PhAuthRow {
+  id: i64,
+  email: str,
+  pw_hash: str,
+  plan: str,
+  max_sites: i64,
+  custom_domains: i64,
+  created_at: str,
+}
+
+const PhSiteSelectCols: str =
+  "id, account_id, slug, custom_domain, title, description, theme, accent_color, custom_css, show_nav, show_toc, show_graph, show_backlinks, show_search, show_properties, allow_indexing, password_hash, auto_update, created_at, updated_at"
+
+fn ph_random_token() str!io.IoErr in region {
+  raw: [32]u8
+  random.fill(raw[..]) catch { fail .Unsupported }
+  return strings.format("trpub_{}", hex.encode_str(raw[..]))
+}
+
+pub fn open_publish_host(path: str, enforce_plans: bool) *PublishHostStore!io.IoErr in region {
+  db := try sqlitedb.open(path)
+  _ = try orm.exec_sql(&db, "PRAGMA journal_mode = WAL")
+  _ = try orm.exec_sql(&db, "PRAGMA synchronous = NORMAL")
+  _ = try orm.exec_sql(&db, "PRAGMA foreign_keys = ON")
+  _ = try orm.exec_sql(&db, "PRAGMA busy_timeout = 5000")
+  _ = try orm.exec_sql(&db, "PRAGMA cache_size = -2000")
+
+  _ = try orm.exec_sql(
+    &db,
+    "CREATE TABLE IF NOT EXISTS ph_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, pw_hash TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'free', max_sites INTEGER NOT NULL DEFAULT 1, custom_domains INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
+  )
+  _ = try orm.exec_sql(
+    &db,
+    "CREATE TABLE IF NOT EXISTS ph_tokens (token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES ph_accounts(id) ON DELETE CASCADE, label TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)",
+  )
+  _ = try orm.exec_sql(
+    &db,
+    "CREATE TABLE IF NOT EXISTS ph_sites (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL REFERENCES ph_accounts(id) ON DELETE CASCADE, slug TEXT NOT NULL UNIQUE, custom_domain TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', theme TEXT NOT NULL DEFAULT 'auto', accent_color TEXT NOT NULL DEFAULT '', custom_css TEXT NOT NULL DEFAULT '', show_nav INTEGER NOT NULL DEFAULT 1, show_toc INTEGER NOT NULL DEFAULT 1, show_graph INTEGER NOT NULL DEFAULT 1, show_backlinks INTEGER NOT NULL DEFAULT 1, show_search INTEGER NOT NULL DEFAULT 1, show_properties INTEGER NOT NULL DEFAULT 1, allow_indexing INTEGER NOT NULL DEFAULT 0, password_hash TEXT NOT NULL DEFAULT '', auto_update INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+  )
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_ph_sites_domain ON ph_sites(custom_domain)") catch 0
+  _ = try orm.exec_sql(
+    &db,
+    "CREATE TABLE IF NOT EXISTS ph_pages (site_id INTEGER NOT NULL REFERENCES ph_sites(id) ON DELETE CASCADE, page_slug TEXT NOT NULL, node_id INTEGER NOT NULL DEFAULT 0, parent_slug TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', cover TEXT NOT NULL DEFAULT '', body_md TEXT NOT NULL DEFAULT '', props_json TEXT NOT NULL DEFAULT '[]', collections_json TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0, content_hash TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, PRIMARY KEY (site_id, page_slug))",
+  )
+  _ = try orm.exec_sql(
+    &db,
+    "CREATE TABLE IF NOT EXISTS ph_site_blobs (site_id INTEGER NOT NULL REFERENCES ph_sites(id) ON DELETE CASCADE, hash TEXT NOT NULL, content_type TEXT NOT NULL DEFAULT 'application/octet-stream', size_bytes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (site_id, hash))",
+  )
+
+  blobs_dir := ""
+  if path != ":memory:" && !strings.starts_with(path, "file::memory:") {
+    blobs_dir = strings.format("{}.blobs", path)
+    fs.make_directory_all(blobs_dir) catch {}
+  }
+
+  store := #alloc(PublishHostStore)
+  store.* = .{
+    db: #take(&db),
+    blobs_dir: blobs_dir,
+    enforce_plans: enforce_plans,
+  }
+  return store
+}
+
+pub fn close_publish_host(store: *PublishHostStore) {
+  orm.close(&store.db)
+}
+
+pub fn ph_create_account(
+  store: *PublishHostStore,
+  email_raw: str,
+  password_plain: str,
+  plan_in: str,
+) PublishHostTokenResult!io.IoErr in region {
+  email := strings.ascii_lower(strings.trim(email_raw))
+  if !relay_valid_email(email) || password_plain.len < 8 { fail .InvalidInput }
+  plan_id := normalize_plan_id(plan_in)
+  sp := plan_spec(plan_id)
+  max_sites := sp.max_published_sites
+  cd := bool_i64(sp.custom_domains)
+  pw_hash := try hash_share_password(password_plain)
+  now := now_iso()
+
+  _ = orm.exec_sql(
+    &store.db,
+    "INSERT INTO ph_accounts (email, pw_hash, plan, max_sites, custom_domains, created_at) VALUES ({}, {}, {}, {}, {}, {})",
+    email,
+    pw_hash,
+    plan_id,
+    max_sites,
+    cd,
+    now,
+  ) catch { fail .AlreadyExists }
+
+  acc := try ph_account_by_email(store, email)
+  tok := try ph_issue_token(store, acc.id, "default")
+  return .{ token: tok, account: acc }
+}
+
+pub fn ph_login_account(
+  store: *PublishHostStore,
+  email_raw: str,
+  password_plain: str,
+) PublishHostTokenResult!io.IoErr in region {
+  email := strings.ascii_lower(strings.trim(email_raw))
+  rows := try orm.query_sql<PhAuthRow>(
+    &store.db,
+    "SELECT id, email, pw_hash, plan, max_sites, custom_domains, created_at FROM ph_accounts WHERE email = {} LIMIT 1",
+    email,
+  )
+  if rows.len == 0 { fail .PermissionDenied }
+  r := rows[0]
+  if !verify_share_password(r.pw_hash, password_plain) { fail .PermissionDenied }
+  tok := try ph_issue_token(store, r.id, "login")
+  return .{
+    token: tok,
+    account: .{
+      id: r.id,
+      email: r.email,
+      plan: r.plan,
+      max_sites: r.max_sites,
+      custom_domains: r.custom_domains,
+      created_at: r.created_at,
+    },
+  }
+}
+
+pub fn ph_ensure_owner_token(store: *PublishHostStore, static_token: str) PublishHostAccount!io.IoErr in region {
+  // Ensures a single self-hosted owner account exists for `--token` mode.
+  existing := orm.query_sql<PublishHostAccount>(
+    &store.db,
+    "SELECT id, email, plan, max_sites, custom_domains, created_at FROM ph_accounts WHERE email = 'owner@local' LIMIT 1",
+  ) catch []
+  acc_id: i64 = 0
+  if existing.len > 0 {
+    acc_id = existing[0].id
+  } else {
+    now := now_iso()
+    _ = try orm.exec_sql(
+      &store.db,
+      "INSERT INTO ph_accounts (email, pw_hash, plan, max_sites, custom_domains, created_at) VALUES ('owner@local', '', 'enterprise', 0, 1, {})",
+      now,
+    )
+    rows := try orm.query_sql<PhIdRow>(&store.db, "SELECT id FROM ph_accounts WHERE email = 'owner@local' LIMIT 1")
+    if rows.len == 0 { fail .NotFound }
+    acc_id = rows[0].id
+  }
+  th := sha256_hex_str(static_token)
+  now := now_iso()
+  _ = orm.exec_sql(
+    &store.db,
+    "INSERT OR REPLACE INTO ph_tokens (token_hash, account_id, label, created_at) VALUES ({}, {}, 'static', {})",
+    th,
+    acc_id,
+    now,
+  ) catch 0
+  return try ph_account_by_id(store, acc_id)
+}
+
+pub fn ph_issue_token(store: *PublishHostStore, account_id: i64, label: str) str!io.IoErr in region {
+  tok := try ph_random_token()
+  th := sha256_hex_str(tok)
+  now := now_iso()
+  _ = try orm.exec_sql(
+    &store.db,
+    "INSERT INTO ph_tokens (token_hash, account_id, label, created_at) VALUES ({}, {}, {}, {})",
+    th,
+    account_id,
+    label,
+    now,
+  )
+  return tok
+}
+
+pub fn ph_auth_token(store: *const PublishHostStore, token: str) PublishHostAccount!io.IoErr in region {
+  t := strings.trim(token)
+  if t.len < 8 { fail .PermissionDenied }
+  th := sha256_hex_str(t)
+  rows := try orm.query_sql<PublishHostAccount>(
+    &store.db,
+    "SELECT a.id, a.email, a.plan, a.max_sites, a.custom_domains, a.created_at FROM ph_tokens t INNER JOIN ph_accounts a ON a.id = t.account_id WHERE t.token_hash = {} LIMIT 1",
+    th,
+  )
+  if rows.len == 0 { fail .PermissionDenied }
+  return rows[0]
+}
+
+pub fn ph_account_by_email(store: *const PublishHostStore, email: str) PublishHostAccount!io.IoErr in region {
+  rows := try orm.query_sql<PublishHostAccount>(
+    &store.db,
+    "SELECT id, email, plan, max_sites, custom_domains, created_at FROM ph_accounts WHERE email = {} LIMIT 1",
+    strings.ascii_lower(strings.trim(email)),
+  )
+  if rows.len == 0 { fail .NotFound }
+  return rows[0]
+}
+
+pub fn ph_account_by_id(store: *const PublishHostStore, id: i64) PublishHostAccount!io.IoErr in region {
+  rows := try orm.query_sql<PublishHostAccount>(
+    &store.db,
+    "SELECT id, email, plan, max_sites, custom_domains, created_at FROM ph_accounts WHERE id = {} LIMIT 1",
+    id,
+  )
+  if rows.len == 0 { fail .NotFound }
+  return rows[0]
+}
+
+pub fn ph_set_account_plan(store: *PublishHostStore, email: str, plan_in: str) PublishHostAccount!io.IoErr in region {
+  plan_id := normalize_plan_id(plan_in)
+  sp := plan_spec(plan_id)
+  cd := bool_i64(sp.custom_domains)
+  _ = try orm.exec_sql(
+    &store.db,
+    "UPDATE ph_accounts SET plan = {}, max_sites = {}, custom_domains = {} WHERE email = {}",
+    plan_id,
+    sp.max_published_sites,
+    cd,
+    strings.ascii_lower(strings.trim(email)),
+  )
+  return try ph_account_by_email(store, email)
+}
+
+pub fn ph_get_site_by_slug(store: *const PublishHostStore, slug_raw: str) PublishHostSite!io.IoErr in region {
+  slug := normalize_publish_slug(slug_raw)
+  if slug.len == 0 { fail .NotFound }
+  sql := strings.format("SELECT {} FROM ph_sites WHERE slug = {{}} LIMIT 1", PhSiteSelectCols)
+  rows := try orm.query_sql<PublishHostSite>(&store.db, sql, slug)
+  if rows.len == 0 { fail .NotFound }
+  return rows[0]
+}
+
+pub fn ph_get_site_by_domain(store: *const PublishHostStore, host: str) PublishHostSite!io.IoErr in region {
+  dom := normalize_custom_domain(host)
+  if dom.len == 0 { fail .NotFound }
+  sql := strings.format("SELECT {} FROM ph_sites WHERE custom_domain = {{}} LIMIT 1", PhSiteSelectCols)
+  rows := try orm.query_sql<PublishHostSite>(&store.db, sql, dom)
+  if rows.len == 0 { fail .NotFound }
+  return rows[0]
+}
+
+pub fn ph_has_custom_domain(store: *const PublishHostStore, host: str) bool in region {
+  _ = ph_get_site_by_domain(store, host) catch { return false }
+  return true
+}
+
+pub fn ph_list_account_sites(store: *const PublishHostStore, account_id: i64) []PublishHostSite!io.IoErr in region {
+  sql := strings.format(
+    "SELECT {} FROM ph_sites WHERE account_id = {{}} ORDER BY updated_at DESC",
+    PhSiteSelectCols,
+  )
+  return try orm.query_sql<PublishHostSite>(&store.db, sql, account_id)
+}
+
+pub fn ph_list_site_pages(store: *const PublishHostStore, site_id: i64) []PublishHostPage!io.IoErr in region {
+  return try orm.query_sql<PublishHostPage>(
+    &store.db,
+    "SELECT site_id, page_slug, node_id, parent_slug, title, description, cover, body_md, props_json, collections_json, sort_order, content_hash, updated_at FROM ph_pages WHERE site_id = {} ORDER BY sort_order ASC, page_slug ASC",
+    site_id,
+  )
+}
+
+pub fn ph_sync_site(
+  store: *PublishHostStore,
+  account: *const PublishHostAccount,
+  site_in: PublishHostSiteInput,
+  pages: []const PublishHostSyncPageInput,
+  removed_slugs: []const str,
+) PublishHostSyncSummary!io.IoErr in region {
+  slug := normalize_publish_slug(site_in.slug)
+  if slug.len == 0 { fail .InvalidInput }
+
+  dom := ""
+  if strings.trim(site_in.custom_domain).len > 0 {
+    dom = normalize_custom_domain(site_in.custom_domain)
+    if dom.len == 0 { fail .InvalidInput }
+  }
+  if store.enforce_plans && dom.len > 0 && account.custom_domains == 0 {
+    fail .PermissionDenied
+  }
+
+  theme := "auto"
+  if site_in.theme == "dark" || site_in.theme == "light" { theme = site_in.theme }
+  accent := normalize_accent_color(site_in.accent_color)
+  if site_in.custom_css.len > 65536 { fail .InvalidInput }
+
+  now := now_iso()
+  existing := orm.query_sql<PublishHostSite>(
+    &store.db,
+    strings.format("SELECT {} FROM ph_sites WHERE slug = {{}} LIMIT 1", PhSiteSelectCols),
+    slug,
+  ) catch []
+
+  site_id: i64 = 0
+  if existing.len > 0 {
+    if existing[0].account_id != account.id { fail .PermissionDenied }
+    site_id = existing[0].id
+    // Check custom domain uniqueness.
+    if dom.len > 0 {
+      drows := orm.query_sql<PhIdRow>(
+        &store.db,
+        "SELECT id FROM ph_sites WHERE custom_domain = {} AND id != {} LIMIT 1",
+        dom,
+        site_id,
+      ) catch []
+      if drows.len > 0 { fail .AlreadyExists }
+    }
+    _ = try orm.exec_sql(
+      &store.db,
+      "UPDATE ph_sites SET custom_domain = {}, title = {}, description = {}, theme = {}, accent_color = {}, custom_css = {}, show_nav = {}, show_toc = {}, show_graph = {}, show_backlinks = {}, show_search = {}, show_properties = {}, allow_indexing = {}, password_hash = {}, auto_update = {}, updated_at = {} WHERE id = {}",
+      dom,
+      site_in.title,
+      site_in.description,
+      theme,
+      accent,
+      site_in.custom_css,
+      site_in.show_nav,
+      site_in.show_toc,
+      site_in.show_graph,
+      site_in.show_backlinks,
+      site_in.show_search,
+      site_in.show_properties,
+      site_in.allow_indexing,
+      site_in.password_hash,
+      site_in.auto_update,
+      now,
+      site_id,
+    )
+  } else {
+    if store.enforce_plans && account.max_sites > 0 {
+      cnt := orm.query_sql<PhCountRow>(
+        &store.db,
+        "SELECT COUNT(*) AS n FROM ph_sites WHERE account_id = {}",
+        account.id,
+      ) catch []
+      if cnt.len > 0 && cnt[0].n >= account.max_sites { fail .Capacity }
+    }
+    if dom.len > 0 {
+      drows := orm.query_sql<PhIdRow>(
+        &store.db,
+        "SELECT id FROM ph_sites WHERE custom_domain = {} LIMIT 1",
+        dom,
+      ) catch []
+      if drows.len > 0 { fail .AlreadyExists }
+    }
+    _ = try orm.exec_sql(
+      &store.db,
+      "INSERT INTO ph_sites (account_id, slug, custom_domain, title, description, theme, accent_color, custom_css, show_nav, show_toc, show_graph, show_backlinks, show_search, show_properties, allow_indexing, password_hash, auto_update, created_at, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+      account.id,
+      slug,
+      dom,
+      site_in.title,
+      site_in.description,
+      theme,
+      accent,
+      site_in.custom_css,
+      site_in.show_nav,
+      site_in.show_toc,
+      site_in.show_graph,
+      site_in.show_backlinks,
+      site_in.show_search,
+      site_in.show_properties,
+      site_in.allow_indexing,
+      site_in.password_hash,
+      site_in.auto_update,
+      now,
+      now,
+    )
+    id_rows := try orm.query_sql<PhIdRow>(&store.db, "SELECT id FROM ph_sites WHERE slug = {} LIMIT 1", slug)
+    if id_rows.len == 0 { fail .NotFound }
+    site_id = id_rows[0].id
+  }
+
+  upserted: i64 = 0
+  for pg in pages {
+    pslug := pg.page_slug
+    if pslug.len == 0 { pslug = "index" }
+    _ = try orm.exec_sql(
+      &store.db,
+      "INSERT OR REPLACE INTO ph_pages (site_id, page_slug, node_id, parent_slug, title, description, cover, body_md, props_json, collections_json, sort_order, content_hash, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+      site_id,
+      pslug,
+      pg.node_id,
+      pg.parent_slug,
+      pg.title,
+      pg.description,
+      pg.cover,
+      pg.body_md,
+      pg.props_json,
+      pg.collections_json,
+      pg.sort_order,
+      pg.content_hash,
+      now,
+    )
+    upserted += 1
+  }
+
+  removed: i64 = 0
+  for rslug in removed_slugs {
+    if rslug.len == 0 { continue }
+    _ = try orm.exec_sql(&store.db, "DELETE FROM ph_pages WHERE site_id = {} AND page_slug = {}", site_id, rslug)
+    removed += 1
+  }
+
+  tot_rows := orm.query_sql<PhCountRow>(&store.db, "SELECT COUNT(*) AS n FROM ph_pages WHERE site_id = {}", site_id) catch []
+  total_pages: i64 = upserted
+  if tot_rows.len > 0 { total_pages = tot_rows[0].n }
+
+  return .{
+    site_id: site_id,
+    slug: slug,
+    pages_upserted: upserted,
+    pages_removed: removed,
+    total_pages: total_pages,
+  }
+}
+
+pub fn ph_delete_site(store: *PublishHostStore, account_id: i64, slug_raw: str) !io.IoErr in region {
+  slug := normalize_publish_slug(slug_raw)
+  site := try ph_get_site_by_slug(store, slug)
+  if site.account_id != account_id { fail .PermissionDenied }
+  _ = try orm.exec_sql(&store.db, "DELETE FROM ph_sites WHERE id = {}", site.id)
+}
+
+pub fn ph_put_blob(
+  store: *PublishHostStore,
+  site_id: i64,
+  hash_in: str,
+  content_type: str,
+  data: []const u8,
+) !io.IoErr in region {
+  if !is_valid_blob_hash(hash_in) { fail .InvalidInput }
+  digest: [32]u8
+  actual := hex.encode_str(sha256.sum(digest[..], data))
+  if actual != hash_in { fail .InvalidInput }
+  if store.blobs_dir.len > 0 {
+    fpath := strings.format("{}/{}", store.blobs_dir, hash_in)
+    try fs.write_all(fpath, data)
+  }
+  ct := strings.trim(content_type)
+  if ct.len == 0 { ct = "application/octet-stream" }
+  _ = try orm.exec_sql(
+    &store.db,
+    "INSERT OR REPLACE INTO ph_site_blobs (site_id, hash, content_type, size_bytes) VALUES ({}, {}, {}, {})",
+    site_id,
+    hash_in,
+    ct,
+    #cast(i64, data.len),
+  )
+}
+
+pub fn ph_get_blob(
+  store: *const PublishHostStore,
+  site_id: i64,
+  hash_in: str,
+  out_content_type: *str,
+) []u8!io.IoErr in region {
+  if !is_valid_blob_hash(hash_in) { fail .NotFound }
+  rows := try orm.query_sql<PublishHostBlobMeta>(
+    &store.db,
+    "SELECT site_id, hash, content_type, size_bytes FROM ph_site_blobs WHERE site_id = {} AND hash = {} LIMIT 1",
+    site_id,
+    hash_in,
+  )
+  if rows.len == 0 { fail .NotFound }
+  out_content_type.* = rows[0].content_type
+  if store.blobs_dir.len == 0 { fail .NotFound }
+  fpath := strings.format("{}/{}", store.blobs_dir, hash_in)
+  return try fs.read_all(fpath, 32 * 1024 * 1024)
+}

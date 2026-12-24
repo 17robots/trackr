@@ -45,7 +45,14 @@ import {
   toggleCalloutFoldLine,
   toggleMarkdownTaskLine,
 } from "./markdownHelpers";
+import { getAiBridge } from "./aiBridge";
+import { AiPromptPopover, type InlineAiMode } from "./editor/AiPromptPopover";
 import { writeClipboardText } from "./clipboardText";
+import {
+  parseSinglePastedUrl,
+  resolveExternalEmbed,
+  type ExternalEmbedInfo,
+} from "./mediaEmbeds";
 import {
   applyInlineColor,
   deleteLineRange,
@@ -106,12 +113,10 @@ import { createEditorKeymap } from "./editor/keymap";
 import type { LivePreviewCallbacks } from "./editor/inlineWidgets";
 import { createLivePreviewPlugin } from "./editor/livePreview";
 import {
-  createWikilinkHover,
   ImageLightbox,
   ProseBlockMenu,
   SelectionToolbar,
   TouchFormatToolbar,
-  WikilinkHoverCard,
 } from "./editor/Overlays";
 import { MarkdownPreview } from "./editor/ReadingView";
 import { makeRichBlockExtension } from "./editor/richBlocks";
@@ -425,12 +430,98 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     fileInputEl.click();
   }
 
-  // Wikilink hover card preview (works in Live Preview & Read mode!)
-  const hover = createWikilinkHover(props);
+  const [pasteEmbedOffer, setPasteEmbedOffer] = createSignal<{
+    url: string;
+    from: number;
+    to: number;
+    left: number;
+    top: number;
+    embedInfo: ExternalEmbedInfo | null;
+  } | null>(null);
+  let pasteOfferTimer: number | undefined;
+  const clearPasteOffer = () => {
+    if (pasteOfferTimer !== undefined) {
+      window.clearTimeout(pasteOfferTimer);
+      pasteOfferTimer = undefined;
+    }
+    setPasteEmbedOffer(null);
+  };
+  const applyPasteOffer = (kind: "embed" | "bookmark") => {
+    const offer = pasteEmbedOffer();
+    clearPasteOffer();
+    if (!offer || !cmView) return;
+    const doc = cmView.state.doc;
+    if (offer.from < 0 || offer.to > doc.length) return;
+    const curSlice = doc.sliceString(offer.from, offer.to);
+    if (curSlice !== offer.url) return;
+    const tag = kind === "embed" ? "embed" : "bookmark";
+    const line = doc.lineAt(offer.from);
+    const hasFollowingLine = line.number < doc.lines;
+    const insert = `![${tag}](${offer.url})${hasFollowingLine ? "" : "\n"}`;
+    const nextAnchor = hasFollowingLine
+      ? doc.line(line.number + 1).from + (insert.length - offer.url.length)
+      : offer.from + insert.length;
+    cmView.dispatch({
+      changes: { from: offer.from, to: offer.to, insert },
+      selection: { anchor: Math.min(nextAnchor, doc.length - offer.url.length + insert.length) },
+    });
+    cmView.focus();
+  };
+  onCleanup(clearPasteOffer);
+
+  const [aiBarOpen, setAiBarOpen] = createSignal(false);
+  const [aiBarMode, setAiBarMode] = createSignal<InlineAiMode>("");
+  const [aiRange, setAiRange] = createSignal<{ from: number; to: number }>({ from: 0, to: 0 });
+  const [aiSelectedText, setAiSelectedText] = createSignal("");
+  const [aiSurroundingCtx, setAiSurroundingCtx] = createSignal("");
+
+  function openInlineAi(initialMode: InlineAiMode = "") {
+    const view = cmView;
+    if (view) {
+      const sel = view.state.selection.main;
+      setAiRange({ from: sel.from, to: sel.to });
+      setAiSelectedText(sel.empty ? "" : view.state.sliceDoc(sel.from, sel.to));
+      const docText = view.state.doc.toString();
+      const ctxStart = Math.max(0, sel.from - 2400);
+      const ctxEnd = Math.min(docText.length, sel.to + 800);
+      setAiSurroundingCtx(docText.slice(ctxStart, ctxEnd));
+    } else {
+      setAiRange({ from: 0, to: 0 });
+      setAiSelectedText("");
+      setAiSurroundingCtx((props.value || "").slice(0, 3000));
+    }
+    setAiBarMode(initialMode);
+    setAiBarOpen(true);
+  }
+
+  function insertAiResult(text: string, replaceSelection: boolean) {
+    const view = cmView;
+    if (!view || !text.trim()) return;
+    const docLen = view.state.doc.length;
+    const r = aiRange();
+    const from = Math.min(r.from, docLen);
+    const to = Math.min(r.to, docLen);
+    if (replaceSelection && to > from) {
+      view.dispatch({
+        changes: { from, to, insert: text },
+        selection: { anchor: from + text.length },
+      });
+    } else {
+      const insertAt = Math.max(from, to);
+      const needsPrefix = insertAt > 0 && view.state.sliceDoc(insertAt - 1, insertAt) !== "\n";
+      const payload = needsPrefix ? `\n\n${text}\n` : `${text}\n`;
+      view.dispatch({
+        changes: { from: insertAt, to: insertAt, insert: payload },
+        selection: { anchor: insertAt + payload.length },
+      });
+    }
+    view.focus();
+  }
 
   // Floating `[[wikilink]]` autocomplete, `/` slash menu and selection toolbar state
   const ac = createEditorAutocomplete(props, () => cmView, {
     triggerFileUploadPicker,
+    openAiBar: (initialMode) => openInlineAi(initialMode),
   });
   const {
     wikiSuggest,
@@ -800,6 +891,19 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     startLine: number;
     endLine: number;
   } | null>(null);
+  const [copiedGutterLine, setCopiedGutterLine] = createSignal<number | null>(null);
+  let gutterCopyTimer: number | undefined;
+
+  const copyGutterBlockLink = (srcLine: number) => {
+    if (!cmView) return;
+    const blockId = ensureLineBlockId(cmView, srcLine);
+    const title = props.currentNode?.title ?? "";
+    const ref = title ? `[[${title}#^${blockId}]]` : `[[#^${blockId}]]`;
+    void writeClipboardText(ref);
+    setCopiedGutterLine(srcLine);
+    if (gutterCopyTimer !== undefined) window.clearTimeout(gutterCopyTimer);
+    gutterCopyTimer = window.setTimeout(() => setCopiedGutterLine(null), 1400);
+  };
 
   const unresolvedInlineComments = createMemo(() => {
     const raw = props.currentNode?.props?.[PAGE_COMMENTS_PROP_KEY];
@@ -1018,6 +1122,36 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
                   selection: { anchor: sel.from + mdLink.length },
                 });
                 return true;
+              }
+            }
+            // 1b) Standalone URL paste: insert the URL cleanly and offer Create Embed / Create Bookmark pill
+            if (files.length === 0 && sel.empty) {
+              const pastedUrl = parseSinglePastedUrl(dt.getData("text/plain") ?? "");
+              if (pastedUrl) {
+                const line = view.state.doc.lineAt(sel.from);
+                const lineBlank = line.text.trim().length === 0;
+                if (lineBlank) {
+                  e.preventDefault();
+                  const from = sel.from;
+                  const to = from + pastedUrl.length;
+                  view.dispatch({
+                    changes: { from, to: from, insert: pastedUrl },
+                    selection: { anchor: to },
+                  });
+                  const embedInfo = resolveExternalEmbed(pastedUrl, "");
+                  requestAnimationFrame(() => {
+                    if (!cmView) return;
+                    const coords = cmView.coordsAtPos(Math.min(to, cmView.state.doc.length));
+                    const vw = window.innerWidth;
+                    const vh = window.innerHeight;
+                    const left = Math.max(12, Math.min((coords?.left ?? 160), vw - 310));
+                    const top = Math.max(12, Math.min((coords?.bottom ?? 200) + 6, vh - 56));
+                    clearPasteOffer();
+                    setPasteEmbedOffer({ url: pastedUrl, from, to, left, top, embedInfo });
+                    pasteOfferTimer = window.setTimeout(() => clearPasteOffer(), 9000);
+                  });
+                  return true;
+                }
               }
             }
             if (!props.onUploadFile || files.length === 0) return false;
@@ -1279,6 +1413,17 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       return Boolean(inp?.operator || inp?.motion || (Array.isArray(inp?.prefixRepeat) && inp.prefixRepeat.length > 0));
     };
     const onCaptureKeyDown = (e: KeyboardEvent) => {
+      if (pasteEmbedOffer()) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          clearPasteOffer();
+          return;
+        }
+        if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key !== "Shift") {
+          clearPasteOffer();
+        }
+      }
       if (!cmView || props.mode === "preview" || !cmView.hasFocus) return;
       if (e.altKey) return;
       if (wikiSuggest() || slashSuggest()) return;
@@ -1897,8 +2042,6 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       }}
       data-main-editor={!props.compact ? "true" : undefined}
       class={`obsidian-wrap${dropActive() ? " editor-drop-active" : ""}${typewriterOn() && !props.compact && props.expanded ? " typewriter-mode" : ""}${focusModeOn() && !props.compact ? " focus-spotlight-mode" : ""}${props.locked ? " is-page-locked" : ""}`}
-      onMouseOver={hover.handleWrapMouseOver}
-      onMouseOut={hover.handleWrapMouseOut}
     >
       {/* Collapsible Document Outline / Table of Contents (auto-appears when doc has 2+ headings) */}
       <Show when={!props.hideOutline}>
@@ -1937,6 +2080,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       <Show when={props.mode === "preview"}>
         <MarkdownPreview
           value={props.value}
+          pageTitle={props.currentNode?.title}
           readOnly={!canEdit()}
           expanded={props.expanded}
           allNodes={props.allNodes}
@@ -2055,6 +2199,47 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
                     }}
                   >
                     +
+                  </button>
+                  <button
+                    type="button"
+                    class={
+                      copiedGutterLine() === resolveGutterRange(h()).srcLine
+                        ? "prose-gutter-link copied"
+                        : "prose-gutter-link"
+                    }
+                    title={
+                      copiedGutterLine() === resolveGutterRange(h()).srcLine
+                        ? "Copied block link!"
+                        : "Copy block link [[Page#^id]]"
+                    }
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const { srcLine } = resolveGutterRange(h());
+                      copyGutterBlockLink(srcLine);
+                    }}
+                  >
+                    {copiedGutterLine() === resolveGutterRange(h()).srcLine ? (
+                      "✓"
+                    ) : (
+                      <svg
+                        width="11"
+                        height="11"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                      </svg>
+                    )}
                   </button>
                   <span
                     class={h().isHeading ? "prose-gutter-grip is-heading" : "prose-gutter-grip"}
@@ -2336,16 +2521,79 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       {/* Caret-Anchored Floating [[Wikilink]] Autocomplete Menu (+ Create on-the-fly!) */}
       <WikilinkSuggestMenu ac={ac} />
 
-      {/* Wikilink Hover Card Preview */}
-      <WikilinkHoverCard
-        hover={hover}
-        onOpenNode={props.onOpenNode}
-        onOpenNodeNewTab={props.onOpenNodeNewTab}
-        onOpenWikilink={props.onOpenWikilink}
-      />
+      {/* Notion-style URL Paste Choice Pill (Keep as Link · Create Embed · Create Bookmark) */}
+      <Show when={pasteEmbedOffer()}>
+        {(offer) => (
+          <Portal>
+            <div
+              class="paste-embed-popover"
+              style={{
+                position: "fixed",
+                left: `${offer().left}px`,
+                top: `${offer().top}px`,
+                "z-index": "125",
+              }}
+              onMouseDown={(e) => e.preventDefault()}
+            >
+              <Show when={offer().embedInfo}>
+                {(info) => (
+                  <button
+                    type="button"
+                    class="paste-embed-btn is-primary"
+                    onClick={() => applyPasteOffer("embed")}
+                  >
+                    ▶ Embed {info().providerLabel}
+                  </button>
+                )}
+              </Show>
+              <button
+                type="button"
+                class={offer().embedInfo ? "paste-embed-btn" : "paste-embed-btn is-primary"}
+                onClick={() => applyPasteOffer("bookmark")}
+              >
+                🔖 Bookmark
+              </button>
+              <button
+                type="button"
+                class="paste-embed-btn muted"
+                title="Keep as plain link (Esc)"
+                onClick={() => clearPasteOffer()}
+              >
+                Link
+              </button>
+            </div>
+          </Portal>
+        )}
+      </Show>
 
       {/* Caret-Anchored Floating / Slash Command Menu */}
       <SlashMenu ac={ac} />
+
+      {/* Inline /ai Command Bar */}
+      <AiPromptPopover
+        open={aiBarOpen()}
+        initialMode={aiBarMode()}
+        selectedText={aiSelectedText()}
+        surroundingContext={aiSurroundingCtx()}
+        onLoadProviders={async () => {
+          const b = getAiBridge();
+          return b ? await b.listProviders() : { default_connection: "", connections: [], packs: [] };
+        }}
+        onRunAi={async (input) => {
+          const b = getAiBridge();
+          if (!b) return { ok: false, answer: "", text: "", model: "", connection: "", provider: "", error: "AI is unavailable offline", citations: [] };
+          return await b.complete(input);
+        }}
+        onInsert={insertAiResult}
+        onOpenAiSettings={() => {
+          setAiBarOpen(false);
+          getAiBridge()?.openSettings();
+        }}
+        onClose={() => {
+          setAiBarOpen(false);
+          cmView?.focus();
+        }}
+      />
 
       {/* Caret-Anchored Floating #tag / @date / !priority Menu */}
       <TokenSuggestMenu ac={ac} />

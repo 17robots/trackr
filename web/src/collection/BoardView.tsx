@@ -18,7 +18,7 @@ import { SelectPillLabel } from "../WikilinkText";
 import { checklistStatsOf } from "../markdownHelpers";
 import { createKeySelector, shallowArrayEqual } from "../reactive";
 import { groupValueForColumn, UNASSIGNED_GROUP } from "../collectionEngine";
-import { BLOCK_DRAG_TYPE, readDraggedNodeIds } from "../dragTransfer";
+import { BLOCK_DRAG_TYPE, isDragLeavingElement, readDraggedNodeIds } from "../dragTransfer";
 import type { Automation } from "../automations/model";
 import { virtualSliceWindow } from "./collectionHelpers";
 import { createElementScrollWindow } from "./tableVirtualization";
@@ -402,7 +402,7 @@ export function BoardView(props: BoardViewProps) {
                                 if (dragOverCell() !== cellKey()) setDragOverCell(cellKey());
                               }}
                               onDragLeave={(e) => {
-                                if (e.currentTarget === e.target) setDragOverCell(null);
+                                if (isDragLeavingElement(e)) setDragOverCell(null);
                               }}
                               onDrop={(e) => dropIdsIntoCell(e, colName, lane.name)}
                             >
@@ -524,7 +524,7 @@ export function BoardView(props: BoardViewProps) {
                 if (dragOverCol() !== colName) setDragOverCol(colName);
               }}
               onDragLeave={(e) => {
-                if (e.currentTarget === e.target) setDragOverCol(null);
+                if (isDragLeavingElement(e)) setDragOverCol(null);
               }}
               onDrop={(e) => {
                 if (e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE)) return;

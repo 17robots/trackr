@@ -5,11 +5,13 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from "react-native";
 import { BottomSheet } from "./BottomSheet";
+import { listSelectableTargetCollections } from "./databaseDepth";
 import {
   IconArrowLeft,
   IconCheck,
@@ -31,6 +33,7 @@ import {
   type Model,
   type ModelForm,
   type NotionColor,
+  type PageBlock,
   type SavedBaseView,
   type TrackrNode,
 } from "./types";
@@ -268,6 +271,7 @@ export interface ModelFieldDocAnnotations {
   isMultiSelect: boolean;
   multiSelectChoices: string[];
   relationTarget: string | null;
+  relationReverse: string | null;
   sourceCollectionId: number | null;
   choiceColors: Record<string, NotionColor>;
   isCurrency: boolean;
@@ -321,7 +325,16 @@ export function parseModelFieldDocAnnotations(doc?: string): ModelFieldDocAnnota
     : [];
 
   const relMatch = s.match(/@relation\(([^)]+)\)/);
-  const relationTarget = relMatch ? relMatch[1].trim() || null : null;
+  let relationTarget: string | null = null;
+  let relationReverse: string | null = null;
+  if (relMatch) {
+    const parts = relMatch[1].split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length > 0) relationTarget = parts[0] || null;
+    for (let i = 1; i < parts.length; i++) {
+      const m = parts[i].match(/^reverse\s*=\s*(.+)$/i);
+      if (m && m[1].trim()) relationReverse = m[1].trim();
+    }
+  }
 
   const srcMatch = s.match(/@source\((\d+)\)/);
   const srcId = srcMatch ? Number(srcMatch[1]) : NaN;
@@ -363,6 +376,7 @@ export function parseModelFieldDocAnnotations(doc?: string): ModelFieldDocAnnota
     isMultiSelect,
     multiSelectChoices,
     relationTarget,
+    relationReverse,
     sourceCollectionId,
     choiceColors,
     isCurrency,
@@ -594,6 +608,10 @@ export interface CollectionPropertyEditorFormProps {
   initialSpec?: CollectionFieldSpec;
   existingChoices?: string[];
   availableModels?: Model[];
+  allNodes?: TrackrNode[];
+  allBlocks?: PageBlock[];
+  currentBlockId?: number;
+  currentCollectionTitle?: string;
   submitLabel?: string;
   onSubmit: (
     spec: CollectionFieldSpec,
@@ -609,6 +627,10 @@ export function CollectionPropertyEditorForm({
   initialSpec,
   existingChoices = [],
   availableModels = [],
+  allNodes,
+  allBlocks,
+  currentBlockId,
+  currentCollectionTitle,
   submitLabel,
   onSubmit,
   onCancel,
@@ -630,6 +652,11 @@ export function CollectionPropertyEditorForm({
   const [colorPickerOptId, setColorPickerOptId] = useState<string | null>(null);
   const [currencySymbol, setCurrencySymbol] = useState(initialSpec?.currencySymbol || "$");
   const [relationTarget, setRelationTarget] = useState(initialSpec?.relationTarget || "any");
+  const [twoWay, setTwoWay] = useState(Boolean(initialSpec?.twoWay || initialSpec?.reverseField));
+  const [reverseBlockId, setReverseBlockId] = useState<number | null>(
+    initialSpec?.reverseBlockId ?? null,
+  );
+  const [reverseField, setReverseField] = useState(initialSpec?.reverseField ?? "");
   const [defaultValue, setDefaultValue] = useState(initialSpec?.defaultValue ?? "");
 
   useEffect(() => {
@@ -644,6 +671,9 @@ export function CollectionPropertyEditorForm({
     setColorPickerOptId(null);
     setCurrencySymbol(initialSpec?.currencySymbol || "$");
     setRelationTarget(initialSpec?.relationTarget || "any");
+    setTwoWay(Boolean(initialSpec?.twoWay || initialSpec?.reverseField));
+    setReverseBlockId(initialSpec?.reverseBlockId ?? null);
+    setReverseField(initialSpec?.reverseField ?? "");
     setDefaultValue(initialSpec?.defaultValue ?? "");
   }, [initialSpec?.name, mode]);
 
@@ -736,13 +766,26 @@ export function CollectionPropertyEditorForm({
       initialSpec.sourceCollectionId > 0
         ? Math.trunc(initialSpec.sourceCollectionId)
         : undefined;
+    const cleanRev = reverseField.trim().replace(/,/g, "");
+    const enableTwoWay = propType === "relation" && twoWay && cleanRev.length > 0;
     const spec: CollectionFieldSpec = {
       name: cleanName,
       type: propType,
       ...(choices !== undefined ? { choices, choiceColors } : {}),
       ...(preservedSourceId !== undefined ? { sourceCollectionId: preservedSourceId } : {}),
       ...(propType === "currency" ? { currencySymbol: currencySymbol || "$" } : {}),
-      ...(propType === "relation" ? { relationTarget: relationTarget || "any" } : {}),
+      ...(propType === "relation"
+        ? {
+            relationTarget: relationTarget || "any",
+            ...(enableTwoWay
+              ? {
+                  twoWay: true,
+                  reverseField: cleanRev,
+                  ...(reverseBlockId ? { reverseBlockId } : {}),
+                }
+              : {}),
+          }
+        : {}),
       ...(cleanDef ? { defaultValue: cleanDef } : {}),
     };
 
@@ -757,6 +800,11 @@ export function CollectionPropertyEditorForm({
     }
     return out;
   }, [availableModels]);
+
+  const targetCollections = useMemo(
+    () => listSelectableTargetCollections(allNodes, allBlocks, currentBlockId),
+    [allNodes, allBlocks, currentBlockId],
+  );
 
   return (
     <View style={styles.formStack}>
@@ -1046,45 +1094,175 @@ export function CollectionPropertyEditorForm({
         </View>
       )}
 
-      {/* Relation Target */}
+      {/* Relation Target & Two-Way Sync */}
       {propType === "relation" && (
-        <View style={styles.fieldGroup}>
-          <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Link Target</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: 6 }}
-          >
-            {relOptions.map((opt) => {
-              const active = relationTarget === opt.value;
-              return (
-                <Pressable
-                  key={opt.value}
-                  style={[
-                    styles.chipPill,
-                    {
-                      backgroundColor: active ? theme.accentBg : theme.bgInput,
-                      borderColor: active ? theme.accentBorder : theme.border,
-                    },
-                  ]}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    setRelationTarget(opt.value);
-                  }}
-                >
-                  <Text
-                    style={{
-                      fontSize: 12.5,
-                      fontWeight: active ? "600" : "500",
-                      color: active ? theme.accent : theme.textSoft,
+        <View style={{ gap: 10 }}>
+          <View style={styles.fieldGroup}>
+            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Link Target</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 6 }}
+            >
+              {relOptions.map((opt) => {
+                const active = relationTarget === opt.value;
+                return (
+                  <Pressable
+                    key={opt.value}
+                    style={[
+                      styles.chipPill,
+                      {
+                        backgroundColor: active ? theme.accentBg : theme.bgInput,
+                        borderColor: active ? theme.accentBorder : theme.border,
+                      },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setRelationTarget(opt.value);
                     }}
                   >
-                    {opt.label}
+                    <Text
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: active ? "600" : "500",
+                        color: active ? theme.accent : theme.textSoft,
+                      }}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+
+          <View
+            style={{
+              borderRadius: 10,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: twoWay ? theme.accentBorder : theme.border,
+              backgroundColor: twoWay ? theme.accentBg : theme.bgElevated,
+              padding: 10,
+              gap: 9,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={{ fontSize: 13, fontWeight: "600", color: theme.text }}>
+                  ⇄ Two-way relation
+                </Text>
+                <Text style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 1 }}>
+                  Mirror links automatically on the target database
+                </Text>
+              </View>
+              <Switch
+                value={twoWay}
+                onValueChange={(next) => {
+                  void Haptics.selectionAsync();
+                  setTwoWay(next);
+                  if (next) {
+                    if (!reverseBlockId && targetCollections.length > 0) {
+                      setReverseBlockId(targetCollections[0].blockId);
+                    }
+                    if (!reverseField.trim()) {
+                      setReverseField(currentCollectionTitle?.trim() || "Related");
+                    }
+                  }
+                }}
+                trackColor={{ false: theme.borderStrong, true: theme.accent }}
+              />
+            </View>
+
+            {twoWay && (
+              <View style={{ gap: 8 }}>
+                {targetCollections.length > 0 && (
+                  <View style={{ gap: 5 }}>
+                    <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                      Target Database (auto-creates reciprocal column)
+                    </Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={{ gap: 6 }}
+                    >
+                      <Pressable
+                        style={[
+                          styles.chipPill,
+                          {
+                            backgroundColor: reverseBlockId === null ? theme.accentBg : theme.bgInput,
+                            borderColor: reverseBlockId === null ? theme.accentBorder : theme.border,
+                          },
+                        ]}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setReverseBlockId(null);
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: reverseBlockId === null ? "600" : "500",
+                            color: reverseBlockId === null ? theme.accent : theme.textMuted,
+                          }}
+                        >
+                          None (sync only)
+                        </Text>
+                      </Pressable>
+                      {targetCollections.map((c) => {
+                        const active = reverseBlockId === c.blockId;
+                        return (
+                          <Pressable
+                            key={c.blockId}
+                            style={[
+                              styles.chipPill,
+                              {
+                                backgroundColor: active ? theme.accentBg : theme.bgInput,
+                                borderColor: active ? theme.accentBorder : theme.border,
+                              },
+                            ]}
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              setReverseBlockId(c.blockId);
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 12,
+                                fontWeight: active ? "600" : "500",
+                                color: active ? theme.accent : theme.textSoft,
+                              }}
+                            >
+                              ⊞ {c.label} ({c.itemCount})
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+                  </View>
+                )}
+                <View style={{ gap: 4 }}>
+                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                    Reverse Property Name on Target DB
                   </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
+                  <TextInput
+                    style={[
+                      styles.textInput,
+                      {
+                        backgroundColor: theme.bgInput,
+                        borderColor: theme.borderStrong,
+                        color: theme.text,
+                      },
+                    ]}
+                    value={reverseField}
+                    onChangeText={setReverseField}
+                    placeholder="e.g. Tasks, Projects, Related..."
+                    placeholderTextColor={theme.textDim}
+                    returnKeyType="done"
+                  />
+                </View>
+              </View>
+            )}
+          </View>
         </View>
       )}
 
@@ -1290,6 +1468,10 @@ export interface CollectionPropertiesSheetProps {
   fieldSpecs: CollectionFieldSpec[];
   modelForm?: ModelForm | null;
   rows: TrackrNode[];
+  allNodes?: TrackrNode[];
+  allBlocks?: PageBlock[];
+  currentBlockId?: number;
+  currentCollectionTitle?: string;
   availableModels?: Model[];
   canMutateSchema: boolean;
   initialMode?: "list" | "add" | { editCol: string };
@@ -1314,6 +1496,10 @@ export function CollectionPropertiesSheet({
   fieldSpecs,
   modelForm,
   rows,
+  allNodes,
+  allBlocks,
+  currentBlockId,
+  currentCollectionTitle,
   availableModels = [],
   canMutateSchema,
   initialMode = "list",
@@ -1340,7 +1526,10 @@ export function CollectionPropertiesSheet({
       const ftype = inferCollectionFieldType(col, spec, modelForm, rows);
       const choices = spec?.choices?.length ? spec.choices : existingChoicesFor(col);
       const annots: string[] = [];
-      if (ftype === "relation") annots.push(`@relation(${spec?.relationTarget || "any"})`);
+      if (ftype === "relation") {
+        const rev = spec?.twoWay && spec.reverseField?.trim() ? `, reverse=${spec.reverseField.trim()}` : "";
+        annots.push(`@relation(${spec?.relationTarget || "any"}${rev})`);
+      }
       if (ftype === "multiselect") annots.push(`@multiselect(${choices.join(",")})`);
       if (ftype === "select" || ftype === "multiselect") {
         const colorEntries = Object.entries(spec?.choiceColors ?? {}).filter(
@@ -1594,6 +1783,10 @@ export function CollectionPropertiesSheet({
           <CollectionPropertyEditorForm
             mode="create"
             availableModels={availableModels}
+            allNodes={allNodes}
+            allBlocks={allBlocks}
+            currentBlockId={currentBlockId}
+            currentCollectionTitle={currentCollectionTitle}
             onSubmit={(spec) => {
               onSaveFieldSpec(spec);
               setScreen("list");
@@ -1606,6 +1799,10 @@ export function CollectionPropertiesSheet({
             initialSpec={editingInitialSpec}
             existingChoices={existingChoicesFor(editingCol)}
             availableModels={availableModels}
+            allNodes={allNodes}
+            allBlocks={allBlocks}
+            currentBlockId={currentBlockId}
+            currentCollectionTitle={currentCollectionTitle}
             onSubmit={(spec, prevName, choiceRenames) => {
               onSaveFieldSpec(spec, prevName, choiceRenames);
               setScreen("list");
@@ -1699,6 +1896,7 @@ export function CollectionPropertiesSheet({
                           style={[styles.propRowName, { color: theme.text }]}
                           numberOfLines={1}
                         >
+                          {ftype === "relation" && (spec?.twoWay || spec?.reverseField) ? "⇄ " : ""}
                           {col}
                         </Text>
                         <Text
@@ -1706,6 +1904,9 @@ export function CollectionPropertiesSheet({
                           numberOfLines={1}
                         >
                           {tMeta.label}
+                          {ftype === "relation" && spec?.twoWay && spec?.reverseField
+                            ? ` · ⇄ ${spec.reverseField}`
+                            : ""}
                           {optCount > 0 ? ` · ${optCount} options` : ""}
                           {isShared && modelForm?.model ? ` · ${modelForm.model}` : ""}
                           {isHidden ? " · Hidden" : ""}

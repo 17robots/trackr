@@ -88,6 +88,7 @@ export interface SidebarDrawerProps {
   onToggleFavorite: (nodeId: number) => void;
   onDismissRecent: (nodeId: number) => void;
   onToggleExpanded: (nodeId: number) => void;
+  onCollapseAll?: () => void;
   onNewPage: (parent: TrackrNode | null) => void;
   onOpenPageSettings: (node: TrackrNode) => void;
   onRenamePage: (node: TrackrNode, nextTitle: string) => Promise<void>;
@@ -116,6 +117,7 @@ export function SidebarDrawer({
   onToggleFavorite,
   onDismissRecent,
   onToggleExpanded,
+  onCollapseAll,
   onNewPage,
   onOpenPageSettings,
   onRenamePage,
@@ -124,7 +126,7 @@ export function SidebarDrawer({
   onOpenVaultSwitcher,
   isViewer = false,
 }: SidebarDrawerProps) {
-  const { theme } = useTheme();
+  const { theme, sidebarSort, setSidebarSort } = useTheme();
   const insets = useSafeAreaInsets();
   const { width: winWidth } = useWindowDimensions();
   const drawerWidth = Math.min(320, Math.round(winWidth * 0.85));
@@ -280,7 +282,26 @@ export function SidebarDrawer({
       treeChildren.set(pid, arr);
     }
     for (const arr of treeChildren.values()) {
-      arr.sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+      arr.sort((a, b) => {
+        if (sidebarSort === "alpha") {
+          return (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" });
+        }
+        if (sidebarSort === "recent") {
+          const cmp = (b.updated_at || "").localeCompare(a.updated_at || "");
+          if (cmp !== 0) return cmp;
+          return (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" });
+        }
+        const rawA = a.props?._order;
+        const rawB = b.props?._order;
+        const hasA = rawA !== undefined && rawA !== null && rawA !== "";
+        const hasB = rawB !== undefined && rawB !== null && rawB !== "";
+        if (hasA || hasB) {
+          const na = hasA ? Number(rawA) : Number.MAX_SAFE_INTEGER;
+          const nb = hasB ? Number(rawB) : Number.MAX_SAFE_INTEGER;
+          if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+        }
+        return a.id - b.id;
+      });
     }
 
     out.push({ kind: "pages-head", key: "pages-head" });
@@ -331,7 +352,7 @@ export function SidebarDrawer({
     }
 
     return out;
-  }, [visible, nodes, filterTerm, favoriteIds, recentIds, recentCollapsed, hiddenCollapsed, expandedIds]);
+  }, [visible, nodes, filterTerm, favoriteIds, recentIds, recentCollapsed, hiddenCollapsed, expandedIds, sidebarSort]);
 
   const renderNodeIcon = (node: TrackrNode, active: boolean) => {
     const color = active ? theme.accent : theme.textMuted;
@@ -621,24 +642,80 @@ export function SidebarDrawer({
             }
 
             if (item.kind === "pages-head") {
+              const sortLabel =
+                sidebarSort === "manual" ? "Manual" : sidebarSort === "alpha" ? "A–Z" : "Recent";
+              const cycleSort = () => {
+                void Haptics.selectionAsync();
+                setSidebarSort(
+                  sidebarSort === "manual"
+                    ? "alpha"
+                    : sidebarSort === "alpha"
+                      ? "recent"
+                      : "manual",
+                );
+              };
+              const hasExpanded = Object.values(expandedIds).some(Boolean);
               return (
                 <View style={styles.sectionHead}>
                   <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>Pages</Text>
-                  {!isViewer && (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="New page"
-                      hitSlop={8}
-                      style={styles.headAddBtn}
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        onClose();
-                        onNewPage(null);
+                      accessibilityLabel={`Sort pages: ${sortLabel}`}
+                      hitSlop={6}
+                      onPress={cycleSort}
+                      style={{
+                        paddingHorizontal: 6,
+                        paddingVertical: 2,
+                        borderRadius: 5,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: theme.border,
+                        backgroundColor: theme.bgInput,
                       }}
                     >
-                      <IconPlus size={14} color={theme.textMuted} />
+                      <Text style={{ fontSize: 10.5, fontWeight: "600", color: theme.textSoft }}>
+                        {sortLabel}
+                      </Text>
                     </Pressable>
-                  )}
+                    {onCollapseAll && hasExpanded && (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Collapse all folders"
+                        hitSlop={6}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          onCollapseAll();
+                        }}
+                        style={{
+                          paddingHorizontal: 5,
+                          paddingVertical: 2,
+                          borderRadius: 5,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: theme.border,
+                          backgroundColor: theme.bgInput,
+                        }}
+                      >
+                        <Text style={{ fontSize: 10.5, fontWeight: "600", color: theme.textMuted }}>
+                          Collapse
+                        </Text>
+                      </Pressable>
+                    )}
+                    {!isViewer && (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="New page"
+                        hitSlop={8}
+                        style={styles.headAddBtn}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          onClose();
+                          onNewPage(null);
+                        }}
+                      >
+                        <IconPlus size={14} color={theme.textMuted} />
+                      </Pressable>
+                    )}
+                  </View>
                 </View>
               );
             }

@@ -1,0 +1,1487 @@
+// Trackr Publish API & Public Site Routes (Live Vault Mode + Remote Push + Static Export).
+
+use "core/io"
+use "core/parse"
+use json "core/encoding/json"
+use "core/strings"
+use "std/fs"
+use "std/net/http"
+use core "../core"
+use dcf "../deps/dcf"
+use sq "vendor/sqlite"
+
+fn write_page_share_json(w: *json.Writer, sh: *const core.PageShare, node_title: str) {
+  json.object_begin(w)
+  json.field(w, "shared", true)
+  json.field(w, "token", sh.token)
+  json.field(w, "workspace_id", sh.workspace_id)
+  json.field(w, "node_id", sh.node_id)
+  if node_title.len > 0 { json.field(w, "node_title", node_title) }
+  json.field(w, "mode", sh.mode)
+  json.field(w, "slug", sh.slug)
+  json.field(w, "site_title", sh.site_title)
+  json.field(w, "site_description", sh.site_description)
+  json.field(w, "custom_domain", sh.custom_domain)
+  json.field(w, "theme", sh.theme)
+  json.field(w, "accent_color", sh.accent_color)
+  json.field(w, "custom_css", sh.custom_css)
+  json.field(w, "show_nav", sh.show_nav != 0)
+  json.field(w, "show_toc", sh.show_toc != 0)
+  json.field(w, "show_graph", sh.show_graph != 0)
+  json.field(w, "show_backlinks", sh.show_backlinks != 0)
+  json.field(w, "show_search", sh.show_search != 0)
+  json.field(w, "show_properties", sh.show_properties != 0)
+  json.field(w, "allow_indexing", sh.allow_indexing != 0)
+  json.field(w, "exclude_drafts", sh.exclude_drafts != 0)
+  json.field(w, "excluded_node_ids_json", sh.excluded_node_ids_json)
+  json.field(w, "has_password", sh.password_hash.len > 0)
+  json.field(w, "expires_at", sh.expires_at)
+  json.field(w, "auto_update", sh.auto_update != 0)
+  json.field(w, "remote_host_url", sh.remote_host_url)
+  json.field(w, "remote_site_slug", sh.remote_site_slug)
+  json.field(w, "has_remote_token", sh.remote_api_token.len > 0)
+  json.field(w, "last_synced_at", sh.last_synced_at)
+  json.field(w, "created_at", sh.created_at)
+  json.field(w, "updated_at", sh.updated_at)
+  json.object_end(w)
+}
+
+fn encode_page_share_json(sh: *const core.PageShare, node_title: str) str in region {
+  size: usize = 1024 + jsize(sh.site_title) + jsize(sh.site_description) + jsize(sh.custom_css) + jsize(sh.excluded_node_ids_json) + jsize(sh.remote_host_url) + jsize(node_title)
+  w := json.writer(#alloc([]u8, size))
+  write_page_share_json(&w, sh, node_title)
+  return finish_or_fail(&w)
+}
+
+fn encode_unshared_json() str in region {
+  return "{\"shared\":false}"
+}
+
+fn parse_excluded_ids_set(raw_json: str) map[i64]bool in region {
+  out: map[i64]bool
+  doc := json.parse_borrowed(raw_json) catch { return #take(&out) }
+  if !json.is_array(doc) { return #take(&out) }
+  n := json.count(doc)
+  for i in 0..n {
+    v := json.at(doc, i)
+    id := parse.value<i64>(strings.trim(core.json_value_text(v))) catch 0
+    if id > 0 { out[id] = true }
+  }
+  return #take(&out)
+}
+
+fn json_has_key(doc: *const json.Value, k: str) bool {
+  v := json.object_get(doc, k)
+  return v != nil && v != &json.Nil && !json.is_null(v)
+}
+
+fn json_bool_i64(doc: *const json.Value, k: str, fallback: i64) i64 {
+  if !json_has_key(doc, k) { return fallback }
+  b := json.get<bool>(doc, k) catch {
+    iv := json.get<i64>(doc, k) catch fallback
+    if iv != 0 { return 1 }
+    return 0
+  }
+  if b { return 1 }
+  return 0
+}
+
+fn parse_share_patch_body(body: str) core.PageSharePatch in region {
+  patch := core.PageSharePatch{}
+  trimmed := strings.trim(body)
+  if trimmed.len == 0 { return patch }
+  doc := json.parse_borrowed(trimmed) catch { return patch }
+  if doc == nil { return patch }
+
+  if json_has_key(doc, "mode") {
+    patch.has_mode = true
+    patch.mode = json.get<str>(doc, "mode") catch "single"
+  }
+  if json_has_key(doc, "slug") {
+    patch.has_slug = true
+    patch.slug = json.get<str>(doc, "slug") catch ""
+  }
+  if json_has_key(doc, "site_title") {
+    patch.has_site_title = true
+    patch.site_title = json.get<str>(doc, "site_title") catch ""
+  }
+  if json_has_key(doc, "site_description") {
+    patch.has_site_description = true
+    patch.site_description = json.get<str>(doc, "site_description") catch ""
+  }
+  if json_has_key(doc, "custom_domain") {
+    patch.has_custom_domain = true
+    patch.custom_domain = json.get<str>(doc, "custom_domain") catch ""
+  }
+  if json_has_key(doc, "theme") {
+    patch.has_theme = true
+    patch.theme = json.get<str>(doc, "theme") catch "auto"
+  }
+  if json_has_key(doc, "accent_color") {
+    patch.has_accent_color = true
+    patch.accent_color = json.get<str>(doc, "accent_color") catch ""
+  }
+  if json_has_key(doc, "custom_css") {
+    patch.has_custom_css = true
+    patch.custom_css = json.get<str>(doc, "custom_css") catch ""
+  }
+  if json_has_key(doc, "show_nav") {
+    patch.has_show_nav = true
+    patch.show_nav = json_bool_i64(doc, "show_nav", 1)
+  }
+  if json_has_key(doc, "show_toc") {
+    patch.has_show_toc = true
+    patch.show_toc = json_bool_i64(doc, "show_toc", 1)
+  }
+  if json_has_key(doc, "show_graph") {
+    patch.has_show_graph = true
+    patch.show_graph = json_bool_i64(doc, "show_graph", 1)
+  }
+  if json_has_key(doc, "show_backlinks") {
+    patch.has_show_backlinks = true
+    patch.show_backlinks = json_bool_i64(doc, "show_backlinks", 1)
+  }
+  if json_has_key(doc, "show_search") {
+    patch.has_show_search = true
+    patch.show_search = json_bool_i64(doc, "show_search", 1)
+  }
+  if json_has_key(doc, "show_properties") {
+    patch.has_show_properties = true
+    patch.show_properties = json_bool_i64(doc, "show_properties", 1)
+  }
+  if json_has_key(doc, "allow_indexing") {
+    patch.has_allow_indexing = true
+    patch.allow_indexing = json_bool_i64(doc, "allow_indexing", 0)
+  }
+  if json_has_key(doc, "exclude_drafts") {
+    patch.has_exclude_drafts = true
+    patch.exclude_drafts = json_bool_i64(doc, "exclude_drafts", 1)
+  }
+  if json_has_key(doc, "excluded_node_ids") {
+    arr := json.object_get(doc, "excluded_node_ids")
+    n: usize = 0
+    if json.is_array(arr) { n = json.count(arr) }
+    bw := json.writer(#alloc([]u8, 64 + n * 24))
+    json.array_begin(&bw)
+    for i in 0..n {
+      id := parse.value<i64>(strings.trim(core.json_value_text(json.at(arr, i)))) catch 0
+      if id > 0 { json.integer(&bw, id) }
+    }
+    json.array_end(&bw)
+    patch.has_excluded_node_ids_json = true
+    patch.excluded_node_ids_json = finish_or_fail(&bw)
+  } else if json_has_key(doc, "excluded_node_ids_json") {
+    patch.has_excluded_node_ids_json = true
+    patch.excluded_node_ids_json = json.get<str>(doc, "excluded_node_ids_json") catch "[]"
+  }
+  if json_has_key(doc, "clear_password") {
+    patch.clear_password = json_bool_i64(doc, "clear_password", 0) != 0
+  }
+  if json_has_key(doc, "password") {
+    patch.has_password = true
+    patch.password_plain = json.get<str>(doc, "password") catch ""
+  }
+  if json_has_key(doc, "expires_at") {
+    patch.has_expires_at = true
+    patch.expires_at = json.get<str>(doc, "expires_at") catch ""
+  }
+  if json_has_key(doc, "auto_update") {
+    patch.has_auto_update = true
+    patch.auto_update = json_bool_i64(doc, "auto_update", 1)
+  }
+  if json_has_key(doc, "remote_host_url") {
+    patch.has_remote_host_url = true
+    patch.remote_host_url = json.get<str>(doc, "remote_host_url") catch ""
+  }
+  if json_has_key(doc, "remote_site_slug") {
+    patch.has_remote_site_slug = true
+    patch.remote_site_slug = json.get<str>(doc, "remote_site_slug") catch ""
+  }
+  if json_has_key(doc, "clear_remote_api_token") {
+    patch.clear_remote_api_token = json_bool_i64(doc, "clear_remote_api_token", 0) != 0
+  }
+  if json_has_key(doc, "remote_api_token") {
+    patch.has_remote_api_token = true
+    patch.remote_api_token = json.get<str>(doc, "remote_api_token") catch ""
+  }
+  return patch
+}
+
+// --- Workspace Share & Publish Management Endpoints ---
+
+fn handle_list_workspace_shares(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.list_workspace_shares", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    shares: []core.PageShare
+    titles: []str
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      shares = core.list_workspace_shares(app.engine, ws_id) catch []
+      titles = #alloc([]str, shares.len)
+      for i in 0..shares.len {
+        n := core.get_node(app.engine, ws_id, shares[i].node_id) catch (.{})
+        titles[i] = n.title
+      }
+    }
+    size: usize = 256
+    for i in 0..shares.len {
+      size += 1024 + jsize(shares[i].custom_css) + jsize(shares[i].site_description) + jsize(titles[i])
+    }
+    w := json.writer(#alloc([]u8, size))
+    json.object_begin(&w)
+    json.key(&w, "sites")
+    json.array_begin(&w)
+    for i in 0..shares.len {
+      write_page_share_json(&w, &shares[i], titles[i])
+    }
+    json.array_end(&w)
+    json.object_end(&w)
+    try send_json(res, 200, finish_or_fail(&w))
+  }
+}
+
+fn handle_get_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.get_page_share", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+    found := true
+    sh: core.PageShare
+    title := ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        sh = core.get_page_share(app.engine, ws_id, node_id) catch {
+          found = false
+          break
+        }
+      }
+      if found {
+        n := core.get_node(app.engine, ws_id, node_id) catch (.{})
+        title = n.title
+      }
+    }
+    if !found {
+      try send_json(res, 200, encode_unshared_json())
+      return
+    }
+    try send_json(res, 200, encode_page_share_json(&sh, title))
+  }
+}
+
+fn handle_create_or_upsert_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.upsert_page_share", limit: 128 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+    body_str := #cast(str, req.body)
+    patch := parse_share_patch_body(body_str)
+    has_body := strings.trim(body_str).len > 0
+
+    err_status: u16 = 0
+    err_msg: str = ""
+    sh: core.PageShare
+    title := ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      perm_err := check_share_manage_perms(app.engine, ws_id, node_id)
+      if perm_err.len > 0 {
+        err_status = 403
+        err_msg = #clone(perm_err)
+      } else {
+        for _ in 0..1 {
+          if has_body {
+            sh = core.upsert_page_share(app.engine, ws_id, node_id, patch) catch err {
+              if err == .AlreadyExists {
+                err_status = 409
+                err_msg = "that URL slug or custom domain is already used by another published site"
+              } else if err == .InvalidInput {
+                err_status = 400
+                err_msg = "invalid site setting (check custom domain format or CSS size)"
+              } else {
+                err_status = 404
+                err_msg = "page not found or could not be published"
+              }
+              break
+            }
+          } else {
+            sh = core.create_page_share(app.engine, ws_id, node_id) catch {
+              err_status = 404
+              err_msg = "page not found or could not be shared"
+              break
+            }
+          }
+        }
+        if err_status == 0 {
+          n := core.get_node(app.engine, ws_id, node_id) catch (.{})
+          title = n.title
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, encode_page_share_json(&sh, title))
+  }
+}
+
+fn handle_create_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  try handle_create_or_upsert_page_share(res, req, app)
+}
+
+fn handle_upsert_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  try handle_create_or_upsert_page_share(res, req, app)
+}
+
+fn handle_revoke_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.revoke_page_share", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      perm_err := check_share_manage_perms(app.engine, ws_id, node_id)
+      if perm_err.len > 0 {
+        err_status = 403
+        err_msg = #clone(perm_err)
+      } else {
+        core.revoke_page_share(app.engine, ws_id, node_id) catch {
+          err_status = 500
+          err_msg = "failed to revoke share link"
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, encode_unshared_json())
+  }
+}
+
+// --- Live Vault Site Assembly (respects excluded pages & draft privacy rules) ---
+
+struct AssembledPublishedSite {
+  site: PublishRenderSite,
+  pages: []PublishRenderPage,
+  allowed_blobs: map[str]bool,
+}
+
+fn build_site_render_spec(sh: *const core.PageShare, base_path: str, static_export: bool) PublishRenderSite in region {
+  return .{
+    site_key: sh.token,
+    slug: sh.slug,
+    mode: sh.mode,
+    title: sh.site_title,
+    description: sh.site_description,
+    theme: sh.theme,
+    accent_color: sh.accent_color,
+    custom_css: sh.custom_css,
+    show_nav: sh.show_nav != 0,
+    show_toc: sh.show_toc != 0,
+    show_graph: sh.show_graph != 0,
+    show_backlinks: sh.show_backlinks != 0,
+    show_search: sh.show_search != 0,
+    show_properties: sh.show_properties != 0,
+    allow_indexing: sh.allow_indexing != 0,
+    show_branding: true,
+    base_path: base_path,
+    static_export: static_export,
+  }
+}
+
+fn is_ancestor_excluded(
+  node_id: i64,
+  root_id: i64,
+  parent_map: *const map[i64]i64,
+  excluded_ids: *const map[i64]bool,
+) bool {
+  if node_id == root_id { return false }
+  cur := node_id
+  for _ in 0..64 {
+    if cur in excluded_ids.* { return true }
+    if cur == root_id { return false }
+    if !(cur in parent_map.*) { return false }
+    next := parent_map.*[cur] catch 0
+    if next == cur || next <= 0 { return false }
+    cur = next
+  }
+  return false
+}
+
+fn assemble_live_published_site(
+  eng: *const core.Engine,
+  sh: *const core.PageShare,
+  base_path: str,
+  static_export: bool,
+) AssembledPublishedSite!io.IoErr in region {
+  root := try core.get_node(eng, sh.workspace_id, sh.node_id)
+  if core.is_node_trashed_public(eng, sh.workspace_id, sh.node_id) { fail .NotFound }
+
+  excluded_ids := parse_excluded_ids_set(sh.excluded_node_ids_json)
+  defer #clear(&excluded_ids)
+
+  // Collect candidate nodes (root only in single mode, or full subtree in site mode).
+  candidates: [..]core.Node
+  parent_map: map[i64]i64
+  #reserve(&parent_map, 32)
+  #push(&candidates, root)
+
+  if sh.mode == "site" {
+    subtree_set := collect_share_subtree_set(eng, sh.workspace_id, sh.node_id)
+    defer #clear(&subtree_set)
+    all_ws := core.query_collection(eng, .{
+      workspace_id: sh.workspace_id,
+      scope: .Global,
+      live_only: true,
+      limit: core.NoLimit,
+    }) catch []
+    for n in all_ws {
+      if n.id == root.id { continue }
+      if !(n.id in subtree_set) { continue }
+      // Skip internal backing lists & templates from public sites.
+      if n.kind == "template" { continue }
+      if n.parent_id.valid { parent_map[n.id] = n.parent_id.value }
+      #push(&candidates, n)
+    }
+  }
+
+  all_props := core.list_props_for_nodes(eng, sh.workspace_id, candidates[..]) catch []
+
+  // Filter excluded subtrees and draft/private pages (root is always included).
+  included: [..]core.Node
+  included_ids: map[i64]bool
+  #reserve(&included_ids, candidates.len)
+  for n in candidates[..] {
+    if n.id != root.id {
+      if is_ancestor_excluded(n.id, root.id, &parent_map, &excluded_ids) { continue }
+      if sh.exclude_drafts != 0 {
+        nprops := node_props_slice(all_props, n.id)
+        if core.is_node_excluded_by_draft_rule(nprops) { continue }
+      }
+    }
+    included_ids[n.id] = true
+    #push(&included, n)
+  }
+
+  // Assign deterministic unique slugs to every included page ("index" for root).
+  slug_by_id: map[i64]str
+  used_slugs: map[str]bool
+  #reserve(&slug_by_id, included.len)
+  #reserve(&used_slugs, included.len)
+  slug_by_id[root.id] = "index"
+  used_slugs["index"] = true
+  for i in 1..included.len {
+    n := included[i]
+    base := core.normalize_publish_slug(n.title)
+    if base.len == 0 || base == "index" { base = strings.format("page-{}", n.id) }
+    cand := base
+    if cand in used_slugs {
+      cand = strings.format("{}-{}", base, n.id)
+    }
+    used_slugs[cand] = true
+    slug_by_id[n.id] = cand
+  }
+
+  allowed_blobs: map[str]bool
+  #reserve(&allowed_blobs, 16)
+
+  pages: [..]PublishRenderPage
+  #reserve(&pages, included.len)
+  for idx in 0..included.len {
+    n := included[idx]
+    nprops := node_props_slice(all_props, n.id)
+    cover := ""
+    desc := ""
+    vis_props: [..]PublishRenderProp
+    for p in nprops {
+      v := strings.trim(p.val_text)
+      if p.key == "cover" { cover = v }
+      else if p.key == "description" { desc = v }
+      else if !is_hidden_share_prop(p.key) && v.len > 0 {
+        #push(&vis_props, .{ key: p.key, value: v })
+      }
+    }
+    collect_markdown_blob_hashes(n.body_md, cover, &allowed_blobs)
+
+    // Render any local collection blocks on this page (restricted strictly to included/subtree rows).
+    cols: [..]PublishRenderCollection
+    blocks := core.list_blocks(eng, sh.workspace_id, n.id) catch []
+    for bi in 0..blocks.len {
+      blk := blocks[bi]
+      if !share_block_is_local_collection(&blk) { continue }
+      raw_rows := core.collection_rows(eng, sh.workspace_id, blk.id) catch []
+      col_title := "Collection"
+      if blk.config_dcf.len > 0 {
+        cfg_root := dcf.parse_value(blk.config_dcf) catch nil
+        if cfg_root != nil {
+          pt := strings.trim(dcf.text(dcf.get(cfg_root, "title")))
+          if pt.len > 0 { col_title = pt }
+        }
+      }
+      // Restrict rows strictly to the shared subtree and non-excluded nodes.
+      vis_rows: [..]core.Node
+      for rn in raw_rows {
+        if sh.mode == "site" {
+          if !(rn.id in included_ids) { continue }
+        } else {
+          // Single-page mode: allow direct child rows of this page unless explicitly excluded or draft.
+          if rn.id != root.id && !(rn.parent_id.valid && rn.parent_id.value == n.id) { continue }
+          if rn.id in excluded_ids { continue }
+        }
+        #push(&vis_rows, rn)
+      }
+      row_props := core.list_props_for_nodes(eng, sh.workspace_id, vis_rows[..]) catch []
+      col_keys: [..]str
+      for rn in vis_rows[..] {
+        if col_keys.len >= 5 { break }
+        rprops := node_props_slice(row_props, rn.id)
+        for rp in rprops {
+          if col_keys.len >= 5 { break }
+          if is_hidden_share_prop(rp.key) || strings.trim(rp.val_text).len == 0 { continue }
+          seen := false
+          for ck in col_keys[..] {
+            if ck == rp.key {
+              seen = true
+              break
+            }
+          }
+          if !seen { #push(&col_keys, rp.key) }
+        }
+      }
+      out_rows: [..]PublishRenderCollectionRow
+      for rn in vis_rows[..] {
+        rprops := node_props_slice(row_props, rn.id)
+        cells := #alloc([]str, col_keys.len)
+        for ci in 0..col_keys.len {
+          for rp in rprops {
+            if rp.key == col_keys[ci] {
+              cells[ci] = strings.trim(rp.val_text)
+              break
+            }
+          }
+        }
+        rslug := ""
+        if sh.mode == "site" && (rn.id in slug_by_id) {
+          rslug = slug_by_id[rn.id] catch ""
+        }
+        #push(&out_rows, .{ title: rn.title, page_slug: rslug, cells: cells })
+      }
+      #push(&cols, .{ title: col_title, columns: col_keys[..], rows: out_rows[..] })
+    }
+
+    pslug := ""
+    if n.id != root.id {
+      if n.parent_id.valid && (n.parent_id.value in slug_by_id) {
+        pslug = slug_by_id[n.parent_id.value] catch "index"
+      } else {
+        pslug = "index"
+      }
+    }
+
+    #push(&pages, .{
+      node_id: n.id,
+      slug: slug_by_id[n.id] catch "index",
+      parent_slug: pslug,
+      title: n.title,
+      description: desc,
+      cover: cover,
+      body_md: n.body_md,
+      excerpt: plain_markdown_excerpt(n.body_md, 160),
+      props: vis_props[..],
+      collections: cols[..],
+      sort_order: #cast(i64, idx),
+      updated_at: n.updated_at,
+    })
+  }
+
+  return .{
+    site: build_site_render_spec(sh, base_path, static_export),
+    pages: pages[..],
+    allowed_blobs: #take(&allowed_blobs),
+  }
+}
+
+// --- Password Cookie Helper ---
+
+fn extract_cookie_value(req: *const http.Request, name: str) str in region {
+  hdr := http.header(req.raw[..req.header_length], "Cookie") catch ""
+  if hdr.len == 0 { return "" }
+  pos: usize = 0
+  for pos < hdr.len {
+    semi := pos
+    for semi < hdr.len && hdr[semi] != ';' { semi += 1 }
+    part := strings.trim(hdr[pos..semi])
+    eq := strings.find_byte(part, '=') catch 0
+    if eq > 0 {
+      k := strings.trim(part[..eq])
+      v := strings.trim(part[eq + 1..])
+      if k == name { return v }
+    }
+    if semi >= hdr.len { break }
+    pos = semi + 1
+  }
+  return ""
+}
+
+fn parse_form_field(body: str, key: str) str in region {
+  pos: usize = 0
+  for pos < body.len {
+    amp := pos
+    for amp < body.len && body[amp] != '&' { amp += 1 }
+    part := body[pos..amp]
+    eq := strings.find_byte(part, '=') catch 0
+    if eq > 0 {
+      k := part[..eq]
+      if k == key {
+        raw := part[eq + 1..]
+        // Convert '+' to ' ' before percent-decoding.
+        b := strings.make_builder(raw.len)
+        for i in 0..raw.len {
+          if raw[i] == '+' { strings.push_byte(&b, ' ') } else { strings.push_byte(&b, raw[i]) }
+        }
+        return decode_url_segment(strings.text(&b))
+      }
+    }
+    if amp >= body.len { break }
+    pos = amp + 1
+  }
+  return ""
+}
+
+fn send_publish_404(res: *http.Response) !io.IoErr {
+  headers: [3]http.Header = [
+    .{ name: "Cache-Control", value: "no-store" },
+    .{ name: "X-Robots-Tag", value: "noindex, nofollow" },
+    .{ name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'" },
+  ]
+  try http.respond(
+    res,
+    "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Page not found · Trackr Publish</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#13151a;color:#e5e7eb;font-family:Inter,system-ui,sans-serif;padding:24px}.card{max-width:420px;padding:28px;border-radius:14px;border:1px solid #262b36;background:#1b1e26;text-align:center}p{color:#9ca3af;font-size:14px}</style></head><body><div class=\"card\"><h2>Published page not found</h2><p>This link may have been unpublished, expired, or removed.</p></div></body></html>",
+    .{
+      status: 404,
+      content_type: "text/html; charset=utf-8",
+      headers: headers[..],
+    },
+  )
+}
+
+fn send_publish_site_response(
+  res: *http.Response,
+  req: *const http.Request,
+  site: *const PublishRenderSite,
+  pages: []const PublishRenderPage,
+  password_hash: str,
+  requested_page_slug: str,
+  unlock_action: str,
+) !io.IoErr in region {
+  if pages.len == 0 {
+    try send_publish_404(res)
+    return
+  }
+
+  // Enforce optional password gate via HMAC-signed HttpOnly cookie.
+  if password_hash.len > 0 {
+    cname := strings.format("trackr_pub_{}", site.site_key[..8])
+    cval := extract_cookie_value(req, cname)
+    if !core.verify_share_unlock_cookie(site.site_key, password_hash, cval) {
+      qbuf := #alloc([]u8, 16)
+      bad := (http.query_or(req, "err", qbuf, "") catch "") == "1"
+      gate_html := render_publish_password_gate(site, unlock_action, bad)
+      headers: [3]http.Header = [
+        .{ name: "Cache-Control", value: "no-store" },
+        .{ name: "X-Robots-Tag", value: "noindex, nofollow" },
+        .{ name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'" },
+      ]
+      try http.respond_str(res, gate_html, .{
+        status: 200,
+        content_type: "text/html; charset=utf-8",
+        headers: headers[..],
+      })
+      return
+    }
+  }
+
+  active_idx: usize = 0
+  if requested_page_slug.len > 0 && requested_page_slug != "index" {
+    found_page := false
+    for i in 0..pages.len {
+      if pages[i].slug == requested_page_slug {
+        active_idx = i
+        found_page = true
+        break
+      }
+    }
+    if !found_page {
+      try send_publish_404(res)
+      return
+    }
+  }
+
+  nonce := publish_random_nonce()
+  html := render_publish_site_html(site, pages, active_idx, nonce)
+  csp := strings.format(
+    "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{}'; img-src 'self' https: data:; font-src 'self' data:",
+    nonce,
+  )
+  robots := "noindex, nofollow"
+  if site.allow_indexing { robots = "index, follow" }
+  headers: [4]http.Header = [
+    .{ name: "Cache-Control", value: "no-store" },
+    .{ name: "X-Robots-Tag", value: robots },
+    .{ name: "X-Content-Type-Options", value: "nosniff" },
+    .{ name: "Content-Security-Policy", value: csp },
+  ]
+  try http.respond_str(res, html, .{
+    status: 200,
+    content_type: "text/html; charset=utf-8",
+    headers: headers[..],
+  })
+}
+
+fn resolve_live_base_path(prefix: str, key: str) str in region {
+  vname := current_vault_name()
+  if vname.len > 0 {
+    return strings.format("/v/{}/{}/{}", vname, prefix, key)
+  }
+  return strings.format("/{}/{}", prefix, key)
+}
+
+fn serve_live_share_route(
+  res: *http.Response,
+  req: *const http.Request,
+  app: *ServerApp,
+  key: str,
+  page_slug: str,
+  prefix: str,
+  is_custom_domain: bool,
+) !io.IoErr {
+  region req_reg(label: "server.public_site", limit: 64 * 1024 * 1024) {
+    found := true
+    sh: core.PageShare
+    assembled: AssembledPublishedSite
+    base_path := ""
+    if !is_custom_domain {
+      base_path = resolve_live_base_path(prefix, key)
+    }
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        if is_custom_domain {
+          sh = core.resolve_page_share_by_domain(app.engine, key) catch {
+            found = false
+            break
+          }
+        } else {
+          sh = core.resolve_page_share_record(app.engine, key) catch {
+            found = false
+            break
+          }
+        }
+        assembled = assemble_live_published_site(app.engine, &sh, base_path, false) catch {
+          found = false
+          break
+        }
+      }
+    }
+    if !found {
+      try send_publish_404(res)
+      return
+    }
+    unlock_action := "/unlock"
+    if base_path.len > 0 { unlock_action = strings.format("{}/unlock", base_path) }
+    try send_publish_site_response(res, req, &assembled.site, assembled.pages, sh.password_hash, page_slug, unlock_action)
+  }
+}
+
+fn handle_public_share_page(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region r(label: "server.pub_s_root", limit: 4 * 1024 * 1024) {
+    tok := http.param(req, "token") catch ""
+    try serve_live_share_route(res, req, app, tok, "", "s", false)
+  }
+}
+
+fn handle_public_share_subpage(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region r(label: "server.pub_s_sub", limit: 4 * 1024 * 1024) {
+    tok := http.param(req, "token") catch ""
+    page := http.param(req, "page") catch ""
+    try serve_live_share_route(res, req, app, tok, page, "s", false)
+  }
+}
+
+fn handle_public_slug_page(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region r(label: "server.pub_p_root", limit: 4 * 1024 * 1024) {
+    slug := http.param(req, "slug") catch ""
+    try serve_live_share_route(res, req, app, slug, "", "p", false)
+  }
+}
+
+fn handle_public_slug_subpage(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region r(label: "server.pub_p_sub", limit: 4 * 1024 * 1024) {
+    slug := http.param(req, "slug") catch ""
+    page := http.param(req, "page") catch ""
+    try serve_live_share_route(res, req, app, slug, page, "p", false)
+  }
+}
+
+fn serve_live_unlock(
+  res: *http.Response,
+  req: *const http.Request,
+  app: *ServerApp,
+  key: str,
+  prefix: str,
+  is_custom_domain: bool,
+) !io.IoErr {
+  region req_reg(label: "server.pub_unlock", limit: 128 * 1024 * 1024) {
+    found := true
+    sh: core.PageShare
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        if is_custom_domain {
+          sh = core.resolve_page_share_by_domain(app.engine, key) catch {
+            found = false
+            break
+          }
+        } else {
+          sh = core.resolve_page_share_record(app.engine, key) catch {
+            found = false
+            break
+          }
+        }
+      }
+    }
+    if !found {
+      try send_publish_404(res)
+      return
+    }
+    base := "/"
+    if !is_custom_domain { base = resolve_live_base_path(prefix, key) }
+    pw := parse_form_field(#cast(str, req.body), "password")
+    if !core.verify_share_password(sh.password_hash, pw) {
+      headers: [2]http.Header = [
+        .{ name: "Location", value: strings.format("{}?err=1", base) },
+        .{ name: "Cache-Control", value: "no-store" },
+      ]
+      try http.respond(res, "", .{ status: 303, content_type: "text/plain", headers: headers[..] })
+      return
+    }
+    sig := core.sign_share_unlock_cookie(sh.token, sh.password_hash)
+    cname := strings.format("trackr_pub_{}", sh.token[..8])
+    cbuf: [http.CookieLength]u8
+    cval := try http.set_cookie(cbuf[..], .{
+      name: cname,
+      value: sig,
+      path: "/",
+      http_only: true,
+      same_site: .Lax,
+      max_age: 7 * 24 * 3600,
+    })
+    headers: [3]http.Header = [
+      .{ name: "Location", value: base },
+      .{ name: "Set-Cookie", value: cval },
+      .{ name: "Cache-Control", value: "no-store" },
+    ]
+    try http.respond(res, "", .{ status: 303, content_type: "text/plain", headers: headers[..] })
+  }
+}
+
+fn handle_public_share_unlock(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region r(label: "server.pub_s_unlock", limit: 4 * 1024 * 1024) {
+    tok := http.param(req, "token") catch ""
+    try serve_live_unlock(res, req, app, tok, "s", false)
+  }
+}
+
+fn handle_public_slug_unlock(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region r(label: "server.pub_p_unlock", limit: 4 * 1024 * 1024) {
+    slug := http.param(req, "slug") catch ""
+    try serve_live_unlock(res, req, app, slug, "p", false)
+  }
+}
+
+fn serve_live_blob(
+  res: *http.Response,
+  req: *const http.Request,
+  app: *ServerApp,
+  key: str,
+  hash: str,
+  is_custom_domain: bool,
+) !io.IoErr {
+  region req_reg(label: "server.pub_blob", limit: 64 * 1024 * 1024) {
+    if !core.is_valid_blob_hash(hash) {
+      try send_json(res, 400, encode_error("invalid blob hash"))
+      return
+    }
+    allowed := false
+    fpath := ""
+    mime := "application/octet-stream"
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      sh: core.PageShare
+      ok := true
+      for _ in 0..1 {
+        if is_custom_domain {
+          sh = core.resolve_page_share_by_domain(app.engine, key) catch {
+            ok = false
+            break
+          }
+        } else {
+          sh = core.resolve_page_share_record(app.engine, key) catch {
+            ok = false
+            break
+          }
+        }
+      }
+      if ok {
+        // Respect password gate on blobs too!
+        pw_ok := true
+        if sh.password_hash.len > 0 {
+          cname := strings.format("trackr_pub_{}", sh.token[..8])
+          cval := extract_cookie_value(req, cname)
+          pw_ok = core.verify_share_unlock_cookie(sh.token, sh.password_hash, cval)
+        }
+        if pw_ok {
+          for _ in 0..1 {
+            assembled := assemble_live_published_site(app.engine, &sh, "", false) catch { break }
+            if hash in assembled.allowed_blobs {
+              allowed = true
+              fpath = core.blob_file_path(app.engine, hash) catch ""
+              meta := core.get_blob_meta_by_hash_in_workspace(app.engine, sh.workspace_id, hash, 0) catch (.{})
+              m := core.normalize_mime_type(meta.mime_type)
+              if m.len > 0 { mime = m }
+            }
+          }
+        }
+      }
+    }
+    if !allowed || fpath.len == 0 || !fs.exists(fpath) {
+      try send_json(res, 404, encode_error("blob not found"))
+      return
+    }
+    data := fs.read_all(fpath, 16 * 1024 * 1024) catch {
+      try send_json(res, 404, encode_error("blob read failed"))
+      return
+    }
+    headers: [3]http.Header = [
+      .{ name: "Cache-Control", value: "public, max-age=86400" },
+      .{ name: "X-Content-Type-Options", value: "nosniff" },
+      .{ name: "Content-Security-Policy", value: "default-src 'none'" },
+    ]
+    try http.respond(res, data, .{
+      status: 200,
+      content_type: mime,
+      headers: headers[..],
+    })
+  }
+}
+
+fn handle_public_share_blob(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region r(label: "server.pub_s_blob", limit: 4 * 1024 * 1024) {
+    tok := http.param(req, "token") catch ""
+    hash := http.param(req, "hash") catch ""
+    try serve_live_blob(res, req, app, tok, hash, false)
+  }
+}
+
+fn handle_public_slug_blob(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region r(label: "server.pub_p_blob", limit: 4 * 1024 * 1024) {
+    slug := http.param(req, "slug") catch ""
+    hash := http.param(req, "hash") catch ""
+    try serve_live_blob(res, req, app, slug, hash, false)
+  }
+}
+
+fn handle_public_slug_sitemap(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.pub_sitemap", limit: 32 * 1024 * 1024) {
+    slug := http.param(req, "slug") catch ""
+    found := true
+    sh: core.PageShare
+    assembled: AssembledPublishedSite
+    base_path := resolve_live_base_path("p", slug)
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        sh = core.resolve_page_share_record(app.engine, slug) catch {
+          found = false
+          break
+        }
+        if sh.allow_indexing == 0 {
+          found = false
+          break
+        }
+        assembled = assemble_live_published_site(app.engine, &sh, base_path, false) catch {
+          found = false
+          break
+        }
+      }
+    }
+    if !found {
+      try http.respond(res, "", .{ status: 404, content_type: "text/plain" })
+      return
+    }
+    host := strings.trim(http.header(req.raw[..req.header_length], "Host") catch "")
+    scheme := "https"
+    if strings.starts_with(host, "127.0.0.1") || strings.starts_with(host, "localhost") { scheme = "http" }
+    b := strings.make_builder(2048)
+    strings.push(&b, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
+    for pg in assembled.pages {
+      href := publish_page_href(&assembled.site, pg.slug)
+      strings.push(&b, "  <url><loc>")
+      if host.len > 0 {
+        strings.push_format(&b, "{}://{}", scheme, host)
+      }
+      push_html_escaped(&b, href)
+      strings.push(&b, "</loc></url>\n")
+    }
+    strings.push(&b, "</urlset>\n")
+    try http.respond_str(res, strings.text(&b), .{ status: 200, content_type: "application/xml; charset=utf-8" })
+  }
+}
+
+fn handle_public_slug_robots(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.pub_robots", limit: 4 * 1024 * 1024) {
+    slug := http.param(req, "slug") catch ""
+    allow := false
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      sh := core.resolve_page_share_record(app.engine, slug) catch (.{})
+      if sh.token.len > 0 && sh.allow_indexing != 0 { allow = true }
+    }
+    if allow {
+      try http.respond(res, "User-agent: *\nAllow: /\n", .{ status: 200, content_type: "text/plain; charset=utf-8" })
+    } else {
+      try http.respond(res, "User-agent: *\nDisallow: /\n", .{ status: 200, content_type: "text/plain; charset=utf-8" })
+    }
+  }
+}
+
+// --- Custom Domain Host Routing Helper ---
+
+fn try_handle_custom_domain_site(res: *http.Response, req: *const http.Request, app: *ServerApp) bool !io.IoErr in region {
+  host := strings.trim(http.header(req.raw[..req.header_length], "Host") catch "")
+  dom := core.normalize_custom_domain(host)
+  if dom.len == 0 { return false }
+
+  has_dom := false
+  {
+    sq.checkout(&app.db_gate)
+    defer sq.checkin(&app.db_gate)
+    sh := core.resolve_page_share_by_domain(app.engine, dom) catch (.{})
+    if sh.token.len > 0 { has_dom = true }
+  }
+  if !has_dom { return false }
+
+  p := req.path
+  if req.method == "POST" && p == "/unlock" {
+    try serve_live_unlock(res, req, app, dom, "", true)
+    return true
+  }
+  if strings.starts_with(p, "/blob/") {
+    try serve_live_blob(res, req, app, dom, p[6..], true)
+    return true
+  }
+  page_slug := ""
+  if p.len > 1 && p[0] == '/' {
+    page_slug = p[1..]
+    if page_slug.len > 0 && page_slug[page_slug.len - 1] == '/' {
+      page_slug = page_slug[..page_slug.len - 1]
+    }
+  }
+  try serve_live_share_route(res, req, app, dom, page_slug, "", true)
+  return true
+}
+
+// --- 1-Click Static Site Export (Self-Contained Single-File Site Bundle) ---
+
+fn handle_publish_export(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.publish_export", limit: 64 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+    err_status: u16 = 0
+    err_msg := ""
+    sh: core.PageShare
+    assembled: AssembledPublishedSite
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        sh = core.get_page_share(app.engine, ws_id, node_id) catch {
+          // Allow static export even before enabling a live share link by synthesizing defaults.
+          node := core.get_node(app.engine, ws_id, node_id) catch {
+            err_status = 404
+            err_msg = "page not found"
+            break
+          }
+          sh = .{
+            token: "static",
+            workspace_id: ws_id,
+            node_id: node_id,
+            mode: "site",
+            slug: core.normalize_publish_slug(node.title),
+            site_title: node.title,
+            theme: "auto",
+            show_nav: 1,
+            show_toc: 1,
+            show_graph: 1,
+            show_backlinks: 1,
+            show_search: 1,
+            show_properties: 1,
+            exclude_drafts: 1,
+            excluded_node_ids_json: "[]",
+          }
+          break
+        }
+      }
+      if err_status == 0 {
+        for _ in 0..1 {
+          assembled = assemble_live_published_site(app.engine, &sh, "", true) catch {
+            err_status = 404
+            err_msg = "could not assemble site"
+            break
+          }
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    nonce := publish_random_nonce()
+    html := render_publish_site_html(&assembled.site, assembled.pages, 0, nonce)
+    fname := sh.slug
+    if fname.len == 0 { fname = "trackr-site" }
+    headers: [3]http.Header = [
+      .{ name: "Cache-Control", value: "no-store" },
+      .{ name: "Content-Disposition", value: strings.format("attachment; filename=\"{}.html\"", fname) },
+      .{ name: "X-Content-Type-Options", value: "nosniff" },
+    ]
+    try http.respond_str(res, html, .{
+      status: 200,
+      content_type: "text/html; charset=utf-8",
+      headers: headers[..],
+    })
+  }
+}
+
+// --- Incremental Hash-Diff Push to Remote Publish Host (trackr publish serve / publish.trackr.app) ---
+
+fn encode_render_props_json(props: []const PublishRenderProp) str in region {
+  size: usize = 32
+  for p in props { size += 24 + jsize(p.key) + jsize(p.value) }
+  w := json.writer(#alloc([]u8, size))
+  json.array_begin(&w)
+  for p in props {
+    json.object_begin(&w)
+    json.field(&w, "key", p.key)
+    json.field(&w, "value", p.value)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  return finish_or_fail(&w)
+}
+
+fn encode_render_collections_json(cols: []const PublishRenderCollection) str in region {
+  size: usize = 64
+  for c in cols {
+    size += 64 + jsize(c.title) + c.columns.len * 32
+    for r in c.rows {
+      size += 48 + jsize(r.title) + jsize(r.page_slug) + r.cells.len * 32
+    }
+  }
+  w := json.writer(#alloc([]u8, size))
+  json.array_begin(&w)
+  for c in cols {
+    json.object_begin(&w)
+    json.field(&w, "title", c.title)
+    json.key(&w, "columns")
+    json.array_begin(&w)
+    for col in c.columns { json.text(&w, col) }
+    json.array_end(&w)
+    json.key(&w, "rows")
+    json.array_begin(&w)
+    for r in c.rows {
+      json.object_begin(&w)
+      json.field(&w, "title", r.title)
+      json.field(&w, "page_slug", r.page_slug)
+      json.key(&w, "cells")
+      json.array_begin(&w)
+      for cell in r.cells { json.text(&w, cell) }
+      json.array_end(&w)
+      json.object_end(&w)
+    }
+    json.array_end(&w)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  return finish_or_fail(&w)
+}
+
+fn handle_publish_push(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.publish_push", limit: 64 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+
+    err_status: u16 = 0
+    err_msg := ""
+    sh: core.PageShare
+    assembled: AssembledPublishedSite
+    blob_paths: map[str]str
+    blob_mimes: map[str]str
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      perm_err := check_share_manage_perms(app.engine, ws_id, node_id)
+      if perm_err.len > 0 {
+        err_status = 403
+        err_msg = #clone(perm_err)
+      } else {
+        for _ in 0..1 {
+          sh = core.get_page_share(app.engine, ws_id, node_id) catch {
+            err_status = 404
+            err_msg = "enable publishing on this page first"
+            break
+          }
+          if sh.remote_host_url.len == 0 || sh.remote_api_token.len == 0 {
+            err_status = 400
+            err_msg = "configure Remote Publish Host URL and API token first"
+            break
+          }
+          assembled = assemble_live_published_site(app.engine, &sh, "", false) catch {
+            err_status = 404
+            err_msg = "could not assemble published site"
+            break
+          }
+          for bh, _ in assembled.allowed_blobs {
+            fp := core.blob_file_path(app.engine, bh) catch ""
+            if fp.len > 0 && fs.exists(fp) {
+              blob_paths[bh] = fp
+              meta := core.get_blob_meta_by_hash_in_workspace(app.engine, ws_id, bh, 0) catch (.{})
+              m := core.normalize_mime_type(meta.mime_type)
+              if m.len == 0 { m = "application/octet-stream" }
+              blob_mimes[bh] = m
+            }
+          }
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+
+    target_slug := sh.remote_site_slug
+    if target_slug.len == 0 { target_slug = sh.slug }
+    if target_slug.len == 0 { target_slug = core.normalize_publish_slug(assembled.site.title) }
+    if target_slug.len == 0 { target_slug = strings.format("site-{}", node_id) }
+
+    // Parse previous synced hashes (stored as [{"slug":...,"hash":...}]) for incremental diffing.
+    prev_hashes: map[str]str
+    if sh.last_synced_hashes_json.len > 2 {
+      pdoc := json.parse_borrowed(sh.last_synced_hashes_json) catch nil
+      if pdoc != nil && json.is_array(pdoc) {
+        for pi in 0..json.count(pdoc) {
+          it := json.at(pdoc, pi)
+          pk := json.get<str>(it, "slug") catch ""
+          pv := json.get<str>(it, "hash") catch ""
+          if pk.len > 0 && pv.len > 0 { prev_hashes[pk] = pv }
+        }
+      }
+    }
+
+    next_hashes: map[str]str
+    changed_indices: [..]usize
+    props_jsons := #alloc([]str, assembled.pages.len)
+    cols_jsons := #alloc([]str, assembled.pages.len)
+    page_hashes := #alloc([]str, assembled.pages.len)
+    skipped: i64 = 0
+
+    for i in 0..assembled.pages.len {
+      pg := assembled.pages[i]
+      pj := encode_render_props_json(pg.props)
+      cj := encode_render_collections_json(pg.collections)
+      props_jsons[i] = pj
+      cols_jsons[i] = cj
+      ch := core.sha256_hex_str(strings.format("{}|{}|{}|{}|{}|{}|{}", pg.parent_slug, pg.title, pg.description, pg.cover, pg.body_md, pj, cj))
+      page_hashes[i] = ch
+      next_hashes[pg.slug] = ch
+      prev_ch := prev_hashes[pg.slug] catch ""
+      if prev_ch.len > 0 && prev_ch == ch {
+        skipped += 1
+      } else {
+        #push(&changed_indices, i)
+      }
+    }
+
+    removed_slugs: [..]str
+    for old_slug, _ in prev_hashes {
+      if !(old_slug in next_hashes) {
+        #push(&removed_slugs, old_slug)
+      }
+    }
+
+    // Build sync payload for POST <remote_host_url>/publish/v1/sites/:slug/sync
+    est: usize = 2048 + jsize(sh.custom_css) + jsize(sh.site_description)
+    for ci in changed_indices[..] {
+      pg := assembled.pages[ci]
+      est += 512 + jsize(pg.title) + jsize(pg.body_md) + jsize(props_jsons[ci]) + jsize(cols_jsons[ci])
+    }
+    pw := json.writer(#alloc([]u8, est))
+    json.object_begin(&pw)
+    json.key(&pw, "site")
+    json.object_begin(&pw)
+    json.field(&pw, "slug", target_slug)
+    json.field(&pw, "custom_domain", sh.custom_domain)
+    json.field(&pw, "title", assembled.site.title)
+    json.field(&pw, "description", sh.site_description)
+    json.field(&pw, "theme", sh.theme)
+    json.field(&pw, "accent_color", sh.accent_color)
+    json.field(&pw, "custom_css", sh.custom_css)
+    json.field(&pw, "show_nav", sh.show_nav != 0)
+    json.field(&pw, "show_toc", sh.show_toc != 0)
+    json.field(&pw, "show_graph", sh.show_graph != 0)
+    json.field(&pw, "show_backlinks", sh.show_backlinks != 0)
+    json.field(&pw, "show_search", sh.show_search != 0)
+    json.field(&pw, "show_properties", sh.show_properties != 0)
+    json.field(&pw, "allow_indexing", sh.allow_indexing != 0)
+    json.field(&pw, "password_hash", sh.password_hash)
+    json.field(&pw, "auto_update", sh.auto_update != 0)
+    json.object_end(&pw)
+
+    json.key(&pw, "pages")
+    json.array_begin(&pw)
+    for ci in changed_indices[..] {
+      pg := assembled.pages[ci]
+      json.object_begin(&pw)
+      json.field(&pw, "page_slug", pg.slug)
+      json.field(&pw, "node_id", pg.node_id)
+      json.field(&pw, "parent_slug", pg.parent_slug)
+      json.field(&pw, "title", pg.title)
+      json.field(&pw, "description", pg.description)
+      json.field(&pw, "cover", pg.cover)
+      json.field(&pw, "body_md", pg.body_md)
+      json.field(&pw, "props_json", props_jsons[ci])
+      json.field(&pw, "collections_json", cols_jsons[ci])
+      json.field(&pw, "sort_order", pg.sort_order)
+      json.field(&pw, "content_hash", page_hashes[ci])
+      json.object_end(&pw)
+    }
+    json.array_end(&pw)
+
+    json.key(&pw, "removed_slugs")
+    json.array_begin(&pw)
+    for rs in removed_slugs[..] { json.text(&pw, rs) }
+    json.array_end(&pw)
+    json.object_end(&pw)
+
+    payload := finish_or_fail(&pw)
+    sync_url := strings.format("{}/publish/v1/sites/{}/sync", sh.remote_host_url, target_slug)
+    hdrs: [3]http.Header = [
+      .{ name: "Authorization", value: strings.format("Bearer {}", sh.remote_api_token) },
+      .{ name: "Content-Type", value: "application/json" },
+      .{ name: "User-Agent", value: "trackr-publish" },
+    ]
+    // Allow private hosts so self-hosters can push to LAN/localhost `trackr publish serve`.
+    resp := core.safe_http_request(sync_url, "POST", hdrs[..], payload, true) catch {
+      try send_json(res, 502, encode_error("could not reach Remote Publish Host"))
+      return
+    }
+    if resp.status >= 400 {
+      try send_json(res, 502, encode_error(strings.format("Remote Publish Host returned HTTP {}", resp.status)))
+      return
+    }
+
+    // Upload any referenced blobs for this site.
+    blobs_uploaded: i64 = 0
+    for bh, fp in blob_paths {
+      bdata := fs.read_all(fp, 16 * 1024 * 1024) catch { continue }
+      burl := strings.format("{}/publish/v1/sites/{}/blobs/{}", sh.remote_host_url, target_slug, bh)
+      bmime := blob_mimes[bh] catch "application/octet-stream"
+      bhdrs: [3]http.Header = [
+        .{ name: "Authorization", value: strings.format("Bearer {}", sh.remote_api_token) },
+        .{ name: "Content-Type", value: bmime },
+        .{ name: "User-Agent", value: "trackr-publish" },
+      ]
+      bresp := core.safe_http_request(burl, "PUT", bhdrs[..], bdata, true) catch { continue }
+      if bresp.status < 300 { blobs_uploaded += 1 }
+    }
+
+    // Persist synced hash list + timestamp.
+    hw := json.writer(#alloc([]u8, 64 + assembled.pages.len * 140))
+    json.array_begin(&hw)
+    for k, v in next_hashes {
+      json.object_begin(&hw)
+      json.field(&hw, "slug", k)
+      json.field(&hw, "hash", v)
+      json.object_end(&hw)
+    }
+    json.array_end(&hw)
+    hashes_json := finish_or_fail(&hw)
+    synced_at := core.publish_now_iso()
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      core.update_share_sync_state(app.engine, ws_id, node_id, synced_at, hashes_json) catch {}
+    }
+
+    remote_url := strings.format("{}/p/{}", sh.remote_host_url, target_slug)
+    if sh.custom_domain.len > 0 {
+      remote_url = strings.format("https://{}", sh.custom_domain)
+    }
+
+    rw := json.writer(#alloc([]u8, 512 + jsize(remote_url)))
+    json.object_begin(&rw)
+    json.field(&rw, "ok", true)
+    json.field(&rw, "pushed", #cast(i64, changed_indices.len))
+    json.field(&rw, "skipped", skipped)
+    json.field(&rw, "removed", #cast(i64, removed_slugs.len))
+    json.field(&rw, "blobs_uploaded", blobs_uploaded)
+    json.field(&rw, "total_pages", #cast(i64, assembled.pages.len))
+    json.field(&rw, "synced_at", synced_at)
+    json.field(&rw, "remote_url", remote_url)
+    json.object_end(&rw)
+    try send_json(res, 200, finish_or_fail(&rw))
+  }
+}

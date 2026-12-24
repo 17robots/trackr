@@ -303,6 +303,7 @@ export function ReverseRelationsPanel(props: {
                                       <button
                                         type="button"
                                         class="backlink-chip"
+                                        data-preview-node-id={item.id}
                                         title="Click to open · Ctrl/⌘-click for new tab"
                                         onClick={(e) => openItem(item, e)}
                                         onAuxClick={(e) => {

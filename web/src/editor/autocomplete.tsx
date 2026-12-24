@@ -23,6 +23,7 @@ import {
   type InlineTokenKind,
   type InlineTokenSuggestion,
 } from "./inlineSuggest";
+import type { InlineAiMode } from "./AiPromptPopover";
 import type { ObsidianEditorProps } from "./types";
 import { pageIcon } from "../pageView";
 
@@ -51,6 +52,7 @@ export function createEditorAutocomplete(
   getView: () => EditorView | undefined,
   deps: {
     triggerFileUploadPicker: (accept: string, range?: { from: number; to: number }) => void;
+    openAiBar?: (mode?: InlineAiMode) => void;
   },
 ) {
   const { triggerFileUploadPicker } = deps;
@@ -580,7 +582,73 @@ export function createEditorAutocomplete(
           action: () => insertTemplateHere(t),
         }))
       : [];
-    const all = [...BASE_SLASH_COMMANDS, ...embedItems, ...mediaItems, ...tplItems];
+    const aiAction = (mode: InlineAiMode) => () => {
+      const cur = slashSuggest();
+      const cmView = getView();
+      setSlashSuggest(null);
+      if (cur && cmView) {
+        cmView.dispatch({
+          changes: { from: cur.startIdx, to: cur.cursorIdx, insert: "" },
+          selection: { anchor: cur.startIdx },
+        });
+      }
+      deps.openAiBar?.(mode);
+    };
+    const aiItems: SlashCommandItem[] = deps.openAiBar
+      ? [
+          {
+            id: "ai_ask",
+            category: "AI",
+            label: "Ask AI",
+            hint: "/ai · Local or BYOK",
+            icon: "✦",
+            keywords: "ai ask assistant llm ollama lm studio claude openai gemini write prompt",
+            insert: () => ({ text: "" }),
+            action: aiAction(""),
+          },
+          {
+            id: "ai_summarize",
+            category: "AI",
+            label: "AI: Summarize note",
+            hint: "Bullet summary",
+            icon: "✦",
+            keywords: "ai summarize summary tldr digest bullet",
+            insert: () => ({ text: "" }),
+            action: aiAction("summarize"),
+          },
+          {
+            id: "ai_continue",
+            category: "AI",
+            label: "AI: Continue writing",
+            hint: "Draft next paragraph",
+            icon: "✦",
+            keywords: "ai continue write draft expand autocomplete",
+            insert: () => ({ text: "" }),
+            action: aiAction("continue"),
+          },
+          {
+            id: "ai_improve",
+            category: "AI",
+            label: "AI: Improve writing",
+            hint: "Polish clarity & flow",
+            icon: "✦",
+            keywords: "ai improve rewrite edit polish grammar fix",
+            insert: () => ({ text: "" }),
+            action: aiAction("improve"),
+          },
+          {
+            id: "ai_tasks",
+            category: "AI",
+            label: "AI: Extract tasks",
+            hint: "Checklist from note",
+            icon: "✦",
+            keywords: "ai tasks action items todos extract checklist",
+            insert: () => ({ text: "" }),
+            action: aiAction("tasks"),
+          },
+        ]
+      : [];
+    const all = [...aiItems, ...BASE_SLASH_COMMANDS, ...embedItems, ...mediaItems, ...tplItems];
     if (!q) return all;
     return all.filter(
       (c) =>

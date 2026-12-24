@@ -244,6 +244,11 @@
     scroll-padding-bottom: 96px;
   }
 
+  .node-page-scroll,
+  .sidebar-scroll {
+    scrollbar-gutter: auto;
+  }
+
   /* Slide-over navigation drawer + dimmed tap-to-dismiss backdrop (pure GPU transform + live finger drag) */
   .mobile-drawer-backdrop {
     display: block;

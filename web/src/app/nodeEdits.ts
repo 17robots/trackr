@@ -491,9 +491,63 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       }
     }
 
-    // Optimistic UI update on frame 0!
+    // Optimistic UI update on frame 0 (including automatic Two-Way Relation mirroring!)
+    const mirrorDeltas = new Map<number, Record<string, PropValue>>();
+    const twoWayRules = new Map<string, string[]>();
+    for (const blk of allBlocks()) {
+      if (blk.kind !== "collection") continue;
+      const rawFields = parseFlatDcf(blk.config_dcf).fields_json;
+      if (!rawFields || !rawFields.includes("twoWay")) continue;
+      for (const f of parseCollectionFields({ fields_json: rawFields })) {
+        if (f.type === "relation" && f.twoWay && f.reverseField?.trim()) {
+          const list = twoWayRules.get(f.name) ?? [];
+          if (!list.includes(f.reverseField.trim())) list.push(f.reverseField.trim());
+          twoWayRules.set(f.name, list);
+        }
+      }
+    }
+    if (twoWayRules.size > 0) {
+      const parseRel = (v: PropValue | undefined): number[] => {
+        if (v === undefined || v === null || v === "") return [];
+        return String(v)
+          .split(",")
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isFinite(n) && n > 0);
+      };
+      const fmtRel = (ids: number[]): PropValue =>
+        ids.length === 0 ? "" : ids.length === 1 ? ids[0] : ids.join(",");
+      for (const [k, nextVal] of Object.entries(mergedNow)) {
+        const revFields = twoWayRules.get(k);
+        if (!revFields) continue;
+        const prevIds = new Set(parseRel(node.props[k]));
+        const nextIds = new Set(parseRel(nextVal));
+        for (const rev of revFields) {
+          for (const tid of nextIds) {
+            if (prevIds.has(tid) || (tid === node.id && rev === k)) continue;
+            const target = nodesById().get(tid);
+            if (!target) continue;
+            const cur = parseRel(mirrorDeltas.get(tid)?.[rev] ?? target.props[rev]);
+            if (!cur.includes(node.id)) cur.push(node.id);
+            mirrorDeltas.set(tid, { ...(mirrorDeltas.get(tid) ?? {}), [rev]: fmtRel(cur) });
+          }
+          for (const tid of prevIds) {
+            if (nextIds.has(tid) || (tid === node.id && rev === k)) continue;
+            const target = nodesById().get(tid);
+            if (!target) continue;
+            const cur = parseRel(mirrorDeltas.get(tid)?.[rev] ?? target.props[rev]).filter((id) => id !== node.id);
+            mirrorDeltas.set(tid, { ...(mirrorDeltas.get(tid) ?? {}), [rev]: fmtRel(cur) });
+          }
+        }
+      }
+    }
+
     setNodes(
-      (prev) => prev.map((n) => (n.id === node.id ? { ...n, props: { ...n.props, ...mergedNow } } : n)),
+      (prev) =>
+        prev.map((n) => {
+          if (n.id === node.id) return { ...n, props: { ...n.props, ...mergedNow } };
+          const delta = mirrorDeltas.get(n.id);
+          return delta ? { ...n, props: { ...n.props, ...delta } } : n;
+        }),
     );
     return batch.promise;
   }

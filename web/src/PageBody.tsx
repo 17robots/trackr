@@ -90,7 +90,11 @@ import {
 
 export { checklistStatsOf };
 import { isCanvasPageNode, joinCanvasBody, splitCanvasBody } from "./canvasDiagram";
-import { BacklinksPanel, OutgoingLinksPanel, PageCommentsPanel, ReverseRelationsPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
+const BacklinksPanel = lazy(() => import("./editor/DocPanels"), { export: "BacklinksPanel" });
+const OutgoingLinksPanel = lazy(() => import("./editor/DocPanels"), { export: "OutgoingLinksPanel" });
+const PageCommentsPanel = lazy(() => import("./editor/DocPanels"), { export: "PageCommentsPanel" });
+const ReverseRelationsPanel = lazy(() => import("./editor/DocPanels"), { export: "ReverseRelationsPanel" });
+const UnlinkedMentionsPanel = lazy(() => import("./editor/DocPanels"), { export: "UnlinkedMentionsPanel" });
 import { PAGE_COMMENTS_PROP_KEY } from "./pageComments";
 import { EDITOR_COMMAND_EVENT, type EditorCommandDetail } from "./editor/editorCommands";
 import {
@@ -1703,6 +1707,7 @@ export function createPageBody(props: PageBodyProps) {
             when={
               !proseOnly() &&
               !isTemplate() &&
+              !props.node.body_omitted &&
               noteMode() === "live" &&
               !hasProse() &&
               docBlocks().length === 0 &&
@@ -1771,6 +1776,7 @@ export function createPageBody(props: PageBodyProps) {
   function Links(): JSX.Element {
     return (
       <Show when={proseOnly() && showFooterLinks()}>
+        <Loading fallback={null}>
         <div class="page-links-footer">
           <BacklinksPanel
             expanded={true}
@@ -1813,6 +1819,7 @@ export function createPageBody(props: PageBodyProps) {
             }
           />
         </div>
+        </Loading>
       </Show>
     );
   }

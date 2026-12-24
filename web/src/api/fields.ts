@@ -216,6 +216,9 @@ export interface CollectionFieldSpec {
   choiceColors?: Record<string, NotionColor>;
   sourceCollectionId?: number;
   relationTarget?: string;
+  twoWay?: boolean;
+  reverseField?: string;
+  reverseBlockId?: number;
   currencySymbol?: string;
   defaultValue?: string;
 }

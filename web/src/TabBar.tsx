@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import type { TrackrNode } from "./api";
+import { isDragLeavingElement } from "./dragTransfer";
 import { IconPlus, IconSearch, IconSidebar } from "./Icons";
 import { TabPickerPopover, type TabPickerCandidate } from "./modals/TabPickerPopover";
 import { pageIcon } from "./pageView";
@@ -304,6 +305,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                     .join(" ")
                 }
                 draggable={props.onReorderTab ? "true" : "false"}
+                data-preview-node-id={t.openNodeId ?? (t.containerId > 0 ? t.containerId : undefined)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
@@ -322,8 +324,10 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                   if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
                   setDropTargetTabId(t.id);
                 }}
-                onDragLeave={() => {
-                  if (dropTargetTabId() === t.id) setDropTargetTabId(null);
+                onDragLeave={(e) => {
+                  if (isDragLeavingElement(e) && dropTargetTabId() === t.id) {
+                    setDropTargetTabId(null);
+                  }
                 }}
                 onDrop={(e) => {
                   const src = dragTabId();
@@ -624,6 +628,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                     <button
                       type="button"
                       class="breadcrumb-btn"
+                      data-preview-node-id={crumb.id}
                       onClick={(e) => {
                         if (e.metaKey || e.ctrlKey) {
                           e.preventDefault();
@@ -721,7 +726,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
         <button
           type="button"
           class={props.splitTabId ? "tabbar-icon-btn tabbar-desktop-only active" : "tabbar-icon-btn tabbar-desktop-only"}
-          title={props.splitTabId ? "Close Split View (⌘⇧\\)" : "Split View Side-by-Side (⌘⇧\\)"}
+          title={props.splitTabId ? "Close Split View (⌘⇧S)" : "Split View Side-by-Side (⌘⇧S)"}
           aria-label="Toggle split view"
           onClick={() => props.onToggleSplitView()}
         >
@@ -735,7 +740,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           <button
             type="button"
             class={props.rightSidebarOpen ? "tabbar-icon-btn tabbar-desktop-only active" : "tabbar-icon-btn tabbar-desktop-only"}
-            title={props.rightSidebarOpen ? "Hide Right Inspector (⌘⇧I)" : "Show Right Inspector (⌘⇧I)"}
+            title={props.rightSidebarOpen ? "Hide Right Inspector (⌘⇧\\)" : "Show Right Inspector (⌘⇧\\)"}
             aria-label="Toggle right sidebar inspector"
             onClick={() => props.onToggleRightSidebar?.()}
           >

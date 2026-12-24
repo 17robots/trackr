@@ -13,7 +13,7 @@ const VaultSwitcherPopover = lazy(() => import("./modals/VaultSwitcherPopover"),
   export: "VaultSwitcherPopover",
 });
 import { createKeySelector, shallowArrayEqual } from "./reactive";
-import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
+import { activeNodeDrag, clearNodeDrag, isDragLeavingElement, readDraggedNodeIds } from "./dragTransfer";
 import {
   loadBookmarkFolders,
   saveBookmarkFolders,
@@ -92,6 +92,8 @@ export interface SidebarProps {
   onResizeWidth?: (nextWidth: number) => void;
   onResetWidth?: () => void;
   onResizingChange?: (active: boolean) => void;
+  onCollapseAll?: () => void;
+  onRevealActive?: () => void;
   askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
@@ -99,6 +101,38 @@ export function Sidebar(props: SidebarProps) {
   const [recentCollapsed, setRecentCollapsed] = createSignal(true);
   const [hiddenOpen, setHiddenOpen] = createSignal(false);
   const [treeFilter, setTreeFilter] = createSignal("");
+  const [sidebarSort, setSidebarSortRaw] = createSignal<"manual" | "az" | "recent">(
+    (() => {
+      try {
+        const v = localStorage.getItem("trackr.sidebarSort");
+        return v === "az" || v === "recent" ? v : "manual";
+      } catch {
+        return "manual";
+      }
+    })(),
+  );
+  const cycleSidebarSort = () => {
+    const order: Array<"manual" | "az" | "recent"> = ["manual", "az", "recent"];
+    const next = order[(order.indexOf(sidebarSort()) + 1) % order.length];
+    setSidebarSortRaw(next);
+    try {
+      localStorage.setItem("trackr.sidebarSort", next);
+    } catch {
+      // ignore
+    }
+  };
+  const sortPages = (list: TrackrNode[]): TrackrNode[] => {
+    const mode = sidebarSort();
+    if (mode === "manual") return list;
+    const copy = list.slice();
+    if (mode === "az") {
+      copy.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
+    } else {
+      copy.sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+    }
+    return copy;
+  };
+  const sortedRootPages = createMemo(() => sortPages(props.rootPages));
   const [bookmarkFolders, setBookmarkFolders] = createSignal<BookmarkFolder[]>(loadBookmarkFolders());
   const [addingFolder, setAddingFolder] = createSignal(false);
   const [folderDraft, setFolderDraft] = createSignal("");
@@ -257,7 +291,7 @@ export function Sidebar(props: SidebarProps) {
   }
 
   function renderPageBranch(page: TrackrNode, depth: number) {
-    const kids = () => props.childPages(page.id);
+    const kids = () => sortPages(props.childPages(page.id));
     const hasChildren = () => kids().length > 0;
     const isExp = () => Boolean(props.expanded[page.id]);
     const isActive = () =>
@@ -310,8 +344,10 @@ export function Sidebar(props: SidebarProps) {
               relY < 0.28 ? "before" : relY > 0.72 ? "after" : "inside";
             updateSidebarDropTarget({ id: page.id, pos });
           }}
-          onDragLeave={() => {
-            if (sidebarDropTarget()?.id === page.id) updateSidebarDropTarget(null);
+          onDragLeave={(e) => {
+            if (isDragLeavingElement(e) && sidebarDropTarget()?.id === page.id) {
+              updateSidebarDropTarget(null);
+            }
           }}
           onDrop={(e) => {
             const draggedIds = readDraggedNodeIds(e);
@@ -932,6 +968,43 @@ export function Sidebar(props: SidebarProps) {
               <div class="sidebar-heading">
                 <span>Pages</span>
                 <div class="row" style="gap: 2px">
+                  <Show when={props.onRevealActive && props.currentPageId}>
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      title="Reveal active page in sidebar"
+                      aria-label="Reveal active page in sidebar"
+                      onClick={() => props.onRevealActive?.()}
+                    >
+                      ◎
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    class={sidebarSort() !== "manual" ? "icon-btn active" : "icon-btn"}
+                    title={
+                      sidebarSort() === "manual"
+                        ? "Sort order: Manual (click for A–Z)"
+                        : sidebarSort() === "az"
+                          ? "Sort order: A–Z (click for Recently Updated)"
+                          : "Sort order: Recently Updated (click for Manual)"
+                    }
+                    aria-label="Cycle sidebar sort order"
+                    onClick={cycleSidebarSort}
+                  >
+                    {sidebarSort() === "az" ? "Az" : sidebarSort() === "recent" ? "◷" : "⇅"}
+                  </button>
+                  <Show when={props.onCollapseAll && Object.values(props.expanded).some(Boolean)}>
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      title="Collapse all folders"
+                      aria-label="Collapse all folders"
+                      onClick={() => props.onCollapseAll?.()}
+                    >
+                      ⊟
+                    </button>
+                  </Show>
                   <Show when={canEdit()}>
                     <button
                       type="button"
@@ -946,7 +1019,7 @@ export function Sidebar(props: SidebarProps) {
                 </div>
               </div>
               <Show
-                when={props.rootPages.length > 0}
+                when={sortedRootPages().length > 0}
                 fallback={
                   <div class="muted" style="padding: 4px 8px; font-size: 12px">
                     Click <strong>+</strong> to add a page
@@ -954,7 +1027,7 @@ export function Sidebar(props: SidebarProps) {
                 }
               >
                 <div class="sidebar-tree" role="tree" aria-label="Pages">
-                  <For each={props.rootPages}>{(p) => renderPageBranch(p, 0)}</For>
+                  <For each={sortedRootPages()}>{(p) => renderPageBranch(p, 0)}</For>
                 </div>
               </Show>
             </div>

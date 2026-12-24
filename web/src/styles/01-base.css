@@ -1148,3 +1148,25 @@ select option {
   justify-content: space-between;
   gap: 8px;
 }
+
+/* --- Editor Typography Overrides (Settings -> Appearance) --- */
+:root[data-editor-font="serif"] .cm-content,
+:root[data-editor-font="serif"] .md-preview {
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, serif;
+}
+
+:root[data-editor-font="mono"] .cm-content,
+:root[data-editor-font="mono"] .md-preview {
+  font-family: ui-monospace, "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+  font-size: 0.94em;
+}
+
+:root[data-line-height="compact"] .cm-content,
+:root[data-line-height="compact"] .md-preview {
+  line-height: 1.5;
+}
+
+:root[data-line-height="airy"] .cm-content,
+:root[data-line-height="airy"] .md-preview {
+  line-height: 1.88;
+}

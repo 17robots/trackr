@@ -14,6 +14,7 @@ use vaultname "../core/vaultname"
 #link("gobject-2.0")
 #link("glib-2.0")
 #link("webkit2gtk-4.1")
+#link("c")
 
 extern fn set_program_name "g_set_prgname"(name: cstr)
 extern fn gtk_start "gtk_init_check"(argc: rawptr, argv: rawptr) c.int
@@ -22,12 +23,31 @@ extern fn window_set_title "gtk_window_set_title"(window: rawptr, title: cstr)
 extern fn window_set_icon_name "gtk_window_set_icon_name"(window: rawptr, name: cstr)
 extern fn window_set_default_size "gtk_window_set_default_size"(window: rawptr, width: c.int, height: c.int)
 extern fn window_maximize "gtk_window_maximize"(window: rawptr)
+extern fn window_deiconify "gtk_window_deiconify"(window: rawptr)
+extern fn window_present "gtk_window_present"(window: rawptr)
 extern fn window_get_size "gtk_window_get_size"(window: rawptr, width: *c.int, height: *c.int)
 extern fn window_is_maximized "gtk_window_is_maximized"(window: rawptr) c.int
 extern fn container_add "gtk_container_add"(container: rawptr, widget: rawptr)
 extern fn widget_show_all "gtk_widget_show_all"(widget: rawptr)
+extern fn widget_hide "gtk_widget_hide"(widget: rawptr)
+extern fn widget_destroy "gtk_widget_destroy"(widget: rawptr)
 extern fn widget_visible "gtk_widget_get_visible"(widget: rawptr) c.int
 extern fn main_iteration "gtk_main_iteration_do"(blocking: c.int) c.int
+extern fn menu_new "gtk_menu_new"() rawptr
+extern fn menu_shell_append "gtk_menu_shell_append"(shell: rawptr, child: rawptr)
+extern fn menu_item_new_with_label "gtk_menu_item_new_with_label"(label: cstr) rawptr
+extern fn check_menu_item_new_with_label "gtk_check_menu_item_new_with_label"(label: cstr) rawptr
+extern fn check_menu_item_set_active "gtk_check_menu_item_set_active"(item: rawptr, is_active: c.int)
+extern fn check_menu_item_get_active "gtk_check_menu_item_get_active"(item: rawptr) c.int
+extern fn separator_menu_item_new "gtk_separator_menu_item_new"() rawptr
+extern fn menu_popup_at_pointer "gtk_menu_popup_at_pointer"(menu: rawptr, trigger_event: rawptr)
+extern fn status_icon_new_from_icon_name "gtk_status_icon_new_from_icon_name"(icon_name: cstr) rawptr
+extern fn status_icon_set_tooltip_text "gtk_status_icon_set_tooltip_text"(icon: rawptr, text: cstr)
+extern fn g_timeout_add "g_timeout_add"(interval_ms: u32, func: rawptr, data: rawptr) u32
+extern fn posix_dlopen "dlopen"(filename: cstr, flags: c.int) rawptr
+extern fn posix_dlsym "dlsym"(handle: rawptr, symbol: cstr) rawptr
+extern fn posix_kill "kill"(pid: c.int, sig: c.int) c.int
+extern fn posix_signal "signal"(signum: c.int, handler: rawptr) rawptr
 extern fn object_ref "g_object_ref"(object: rawptr) rawptr
 extern fn object_unref "g_object_unref"(object: rawptr)
 extern fn g_free "g_free"(mem: rawptr)
@@ -173,6 +193,33 @@ fn is_allowed_webview_uri(uri: str) bool {
   return false
 }
 
+fn is_allowed_embed_iframe_uri(uri: str) bool {
+  if !starts_with_icase(uri, "https://") { return false }
+  rest := uri[8..]
+  // Extract hostname up to '/', ':', '?', or '#'
+  end: usize = 0
+  for end < rest.len && rest[end] != '/' && rest[end] != ':' && rest[end] != '?' && rest[end] != '#' {
+    end += 1
+  }
+  host := rest[..end]
+  if host.len == 0 { return false }
+  return eq_ascii_icase(host, "www.youtube-nocookie.com") ||
+    eq_ascii_icase(host, "youtube-nocookie.com") ||
+    eq_ascii_icase(host, "www.youtube.com") ||
+    eq_ascii_icase(host, "youtube.com") ||
+    eq_ascii_icase(host, "player.vimeo.com") ||
+    eq_ascii_icase(host, "open.spotify.com") ||
+    eq_ascii_icase(host, "w.soundcloud.com") ||
+    eq_ascii_icase(host, "www.loom.com") ||
+    eq_ascii_icase(host, "www.figma.com") ||
+    eq_ascii_icase(host, "codepen.io") ||
+    eq_ascii_icase(host, "www.google.com") ||
+    eq_ascii_icase(host, "maps.google.com") ||
+    eq_ascii_icase(host, "player.twitch.tv") ||
+    eq_ascii_icase(host, "bandcamp.com") ||
+    eq_ascii_icase(host, "excalidraw.com")
+}
+
 fn is_popout_app_uri(uri: str) bool {
   if !is_allowed_webview_uri(uri) { return false }
   if starts_with_icase(uri, "about:blank") || starts_with_icase(uri, "blob:") { return false }
@@ -190,15 +237,31 @@ const GdkKeyUnderscore: u32 = 0x005f
 const GdkKey0: u32 = 0x0030
 const GdkKeyNUpper: u32 = 0x004e
 const GdkKeyNLower: u32 = 0x006e
+const GdkKeyQUpper: u32 = 0x0051
+const GdkKeyQLower: u32 = 0x0071
 const GdkKeyKpAdd: u32 = 0xffab
 const GdkKeyKpSubtract: u32 = 0xffad
 const GdkKeyKp0: u32 = 0xffb0
+const SigUsr1: c.int = 10
+const SigUsr2: c.int = 12
+const RtldLazyLocal: c.int = 1
 
 open_window_count: c.int = 0
 saved_win_w: c.int = 1280
 saved_win_h: c.int = 820
 saved_win_max: c.int = 0
 saved_zoom_pct: c.int = 100
+saved_close_to_tray: c.int = 0
+force_tray_mode: bool = false
+tray_active: bool = false
+quit_requested: bool = false
+summon_signal_mode: c.int = 0
+primary_window: rawptr = nil
+tray_menu_ref: rawptr = nil
+tray_toggle_item_ref: rawptr = nil
+tray_indicator_ref: rawptr = nil
+tray_status_icon_ref: rawptr = nil
+pid_file_registered: bool = false
 default_launch_url_buf: [1024]u8
 default_launch_url_len: usize = 0
 
@@ -252,11 +315,11 @@ fn load_window_state() {
     if dir.len == 0 { return }
     path := strings.format("{}/window-state.txt", dir)
     raw := fs.read_all(path, 256) catch { return }
-    // Format: "<w> <h> <maximized> <zoom_pct>"
-    nums: [4]c.int = [1280, 820, 0, 100]
+    // Format: "<w> <h> <maximized> <zoom_pct> [close_to_tray]"
+    nums: [5]c.int = [1280, 820, 0, 100, 0]
     field: usize = 0
     i: usize = 0
-    for i < raw.len && field < 4 {
+    for i < raw.len && field < 5 {
       for i < raw.len && (raw[i] == ' ' || raw[i] == '\n' || raw[i] == '\r' || raw[i] == '\t') {
         i += 1
       }
@@ -285,6 +348,13 @@ fn load_window_state() {
     if field >= 4 {
       saved_zoom_pct = clamp_int(nums[3], 50, 250)
     }
+    if field >= 5 {
+      if nums[4] != 0 {
+        saved_close_to_tray = 1
+      } else {
+        saved_close_to_tray = 0
+      }
+    }
   }
 }
 
@@ -293,8 +363,242 @@ fn save_window_state() {
     dir := platform_state_dir()
     if dir.len == 0 { return }
     path := strings.format("{}/window-state.txt", dir)
-    content := strings.format("{} {} {} {}\n", saved_win_w, saved_win_h, saved_win_max, saved_zoom_pct)
+    content := strings.format("{} {} {} {} {}\n", saved_win_w, saved_win_h, saved_win_max, saved_zoom_pct, saved_close_to_tray)
     fs.write_all(path, #cast([]const u8, content)) catch {}
+  }
+}
+
+fn close_to_tray_enabled() bool {
+  return tray_active && (saved_close_to_tray != 0 || force_tray_mode)
+}
+
+fn present_primary_window() {
+  if primary_window == nil { return }
+  widget_show_all(primary_window)
+  window_deiconify(primary_window)
+  window_present(primary_window)
+}
+
+fn toggle_primary_window() {
+  if primary_window == nil { return }
+  if widget_visible(primary_window) != 0 {
+    widget_hide(primary_window)
+  } else {
+    present_primary_window()
+  }
+}
+
+fn on_sig_usr1(sig: c.int) {
+  _ = sig
+  summon_signal_mode = 1
+}
+
+fn on_sig_usr2(sig: c.int) {
+  _ = sig
+  summon_signal_mode = 2
+}
+
+fn on_summon_poll_tick(user_data: rawptr) c.int {
+  _ = user_data
+  mode := summon_signal_mode
+  if mode != 0 {
+    summon_signal_mode = 0
+    if mode == 2 {
+      toggle_primary_window()
+    } else {
+      present_primary_window()
+    }
+  }
+  return 1
+}
+
+fn platform_pid_file_path() str in region {
+  dir := platform_state_dir()
+  if dir.len == 0 { return "" }
+  return strings.format("{}/desktop.pid", dir)
+}
+
+fn write_desktop_pid_file() {
+  region {
+    path := platform_pid_file_path()
+    if path.len == 0 { return }
+    content := strings.format("{}\n", process.process_id())
+    fs.write_all(path, #cast([]const u8, content)) catch { return }
+    pid_file_registered = true
+  }
+}
+
+fn remove_desktop_pid_file() {
+  if !pid_file_registered { return }
+  pid_file_registered = false
+  region {
+    path := platform_pid_file_path()
+    if path.len == 0 { return }
+    fs.remove(path) catch {}
+  }
+}
+
+fn platform_enable_tray_mode() {
+  force_tray_mode = true
+}
+
+fn is_trackr_process(pid: c.int) bool in region {
+  comm_path := strings.format("/proc/{}/comm", pid)
+  raw := fs.read_all(comm_path, 64) catch { return false }
+  return strings.contains(#cast(str, raw), "trackr")
+}
+
+fn platform_try_summon(toggle: bool) bool {
+  region {
+    if process.environment_or("TRACKR_NO_TRAY", "").len > 0 { return false }
+    path := platform_pid_file_path()
+    if path.len == 0 || !fs.exists(path) { return false }
+    raw := fs.read_all(path, 64) catch { return false }
+    pid := parse_ascii_int(strings.trim(#cast(str, raw)))
+    if pid <= 1 || pid == #cast(c.int, process.process_id()) { return false }
+    if !is_trackr_process(pid) {
+      fs.remove(path) catch {}
+      return false
+    }
+    sig := SigUsr1
+    if toggle { sig = SigUsr2 }
+    if posix_kill(pid, sig) == 0 {
+      return true
+    }
+    return false
+  }
+}
+
+fn on_tray_toggle_window(item: rawptr, user_data: rawptr) {
+  _ = item
+  _ = user_data
+  toggle_primary_window()
+}
+
+fn on_tray_new_window(item: rawptr, user_data: rawptr) {
+  _ = item
+  _ = user_data
+  target := default_launch_url()
+  if target.len > 0 {
+    _ = create_trackr_window(target, "", false)
+  }
+}
+
+fn on_tray_toggle_keep_running(item: rawptr, user_data: rawptr) {
+  _ = user_data
+  if item == nil { return }
+  active := check_menu_item_get_active(item)
+  if active != 0 {
+    saved_close_to_tray = 1
+  } else {
+    saved_close_to_tray = 0
+    force_tray_mode = false
+  }
+  save_window_state()
+}
+
+fn on_tray_quit(item: rawptr, user_data: rawptr) {
+  _ = item
+  _ = user_data
+  quit_requested = true
+  if primary_window != nil {
+    widget_destroy(primary_window)
+    primary_window = nil
+  }
+  open_window_count = 0
+}
+
+fn on_status_icon_activate(icon: rawptr, user_data: rawptr) {
+  _ = icon
+  _ = user_data
+  toggle_primary_window()
+}
+
+fn on_status_icon_popup(icon: rawptr, button: u32, activate_time: u32, user_data: rawptr) {
+  _ = icon
+  _ = button
+  _ = activate_time
+  if user_data != nil {
+    menu_popup_at_pointer(user_data, nil)
+  }
+}
+
+fn build_tray_menu() rawptr {
+  menu := menu_new()
+  if menu == nil { return nil }
+
+  toggle_item := menu_item_new_with_label("Show / Hide Trackr")
+  _ = signal_connect_data(toggle_item, "activate", #cast(rawptr, on_tray_toggle_window), nil, nil, 0)
+  menu_shell_append(menu, toggle_item)
+  tray_toggle_item_ref = toggle_item
+
+  new_win_item := menu_item_new_with_label("New Window")
+  _ = signal_connect_data(new_win_item, "activate", #cast(rawptr, on_tray_new_window), nil, nil, 0)
+  menu_shell_append(menu, new_win_item)
+
+  keep_item := check_menu_item_new_with_label("Keep in Tray on Close")
+  if saved_close_to_tray != 0 || force_tray_mode {
+    check_menu_item_set_active(keep_item, 1)
+  }
+  _ = signal_connect_data(keep_item, "toggled", #cast(rawptr, on_tray_toggle_keep_running), nil, nil, 0)
+  menu_shell_append(menu, keep_item)
+
+  menu_shell_append(menu, separator_menu_item_new())
+
+  quit_item := menu_item_new_with_label("Quit Trackr")
+  _ = signal_connect_data(quit_item, "activate", #cast(rawptr, on_tray_quit), nil, nil, 0)
+  menu_shell_append(menu, quit_item)
+
+  widget_show_all(menu)
+  tray_menu_ref = menu
+  return menu
+}
+
+fn init_linux_tray() in region {
+  if process.environment_or("TRACKR_NO_TRAY", "").len > 0 { return }
+  if process.environment_or("TRACKR_TRAY", "").len > 0 {
+    force_tray_mode = true
+  }
+  menu := build_tray_menu()
+  if menu == nil { return }
+
+  // Prefer Ayatana AppIndicator / AppIndicator3 via runtime dlopen (zero build-time link dep).
+  lib := posix_dlopen("libayatana-appindicator3.so.1", RtldLazyLocal)
+  if lib == nil {
+    lib = posix_dlopen("libappindicator3.so.1", RtldLazyLocal)
+  }
+  if lib != nil {
+    sym_new := posix_dlsym(lib, "app_indicator_new")
+    sym_status := posix_dlsym(lib, "app_indicator_set_status")
+    sym_menu := posix_dlsym(lib, "app_indicator_set_menu")
+    if sym_new != nil && sym_status != nil && sym_menu != nil {
+      fn_new := #cast(fn(cstr, cstr, c.int) rawptr, sym_new)
+      fn_status := #cast(fn(rawptr, c.int), sym_status)
+      fn_menu := #cast(fn(rawptr, rawptr), sym_menu)
+      ind := fn_new("trackr", "trackr", 0)
+      if ind != nil {
+        fn_status(ind, 1)
+        fn_menu(ind, menu)
+        sym_sec := posix_dlsym(lib, "app_indicator_set_secondary_activate_target")
+        if sym_sec != nil && tray_toggle_item_ref != nil {
+          fn_sec := #cast(fn(rawptr, rawptr), sym_sec)
+          fn_sec(ind, tray_toggle_item_ref)
+        }
+        tray_indicator_ref = ind
+        tray_active = true
+        return
+      }
+    }
+  }
+
+  // Fallback to GTK 3 StatusIcon (built into libgtk-3; works on X11 & XEmbed trays).
+  icon := status_icon_new_from_icon_name("trackr")
+  if icon != nil {
+    status_icon_set_tooltip_text(icon, "Trackr")
+    _ = signal_connect_data(icon, "activate", #cast(rawptr, on_status_icon_activate), nil, nil, 0)
+    _ = signal_connect_data(icon, "popup-menu", #cast(rawptr, on_status_icon_popup), menu, nil, 0)
+    tray_status_icon_ref = icon
+    tray_active = true
   }
 }
 
@@ -337,12 +641,18 @@ fn on_window_delete(window: rawptr, event: rawptr, user_data: rawptr) c.int {
     saved_zoom_pct = clamp_int(pct, 50, 250)
   }
   save_window_state()
+  if close_to_tray_enabled() && !quit_requested && window != nil && window == primary_window && open_window_count <= 1 {
+    widget_hide(window)
+    return 1
+  }
   return 0
 }
 
 fn on_window_destroy(window: rawptr, user_data: rawptr) {
-  _ = window
   _ = user_data
+  if window == primary_window {
+    primary_window = nil
+  }
   if open_window_count > 0 {
     open_window_count -= 1
   }
@@ -392,6 +702,16 @@ fn on_window_key_press(window: rawptr, event: *GdkEventKey, user_data: rawptr) c
     }
     return 1
   }
+  if !shift && (kv == GdkKeyQUpper || kv == GdkKeyQLower) {
+    save_window_state()
+    quit_requested = true
+    if primary_window != nil {
+      widget_destroy(primary_window)
+      primary_window = nil
+    }
+    open_window_count = 0
+    return 1
+  }
   return 0
 }
 
@@ -417,7 +737,10 @@ fn on_decide_policy(view: rawptr, decision: rawptr, decision_type: c.int, user_d
       return 1
     }
     uri_str := c.str_from_cstr(uri, 8192) catch ""
-    if decision_type == WebKitPolicyDecisionTypeNavigationAction && is_allowed_webview_uri(uri_str) {
+    if decision_type == WebKitPolicyDecisionTypeNavigationAction &&
+      (is_allowed_webview_uri(uri_str) ||
+        (navigation_action_get_navigation_type(action) != WebKitNavigationTypeLinkClicked &&
+          is_allowed_embed_iframe_uri(uri_str))) {
       policy_decision_use(decision)
       return 1
     }
@@ -513,8 +836,8 @@ fn create_trackr_window(url: str, problem: str, restore_maximized: bool) rawptr 
     _ = signal_connect_data(window, "delete-event", #cast(rawptr, on_window_delete), view, nil, 0)
     _ = signal_connect_data(window, "destroy", #cast(rawptr, on_window_destroy), nil, nil, 0)
     _ = signal_connect_data(window, "key-press-event", #cast(rawptr, on_window_key_press), view, nil, 0)
-    // Paint dark background immediately before HTML/CSS loads to eliminate startup white flash.
-    bg := GdkRGBA{ red: 0.098, green: 0.098, blue: 0.098, alpha: 1.0 }
+    // Paint dark background immediately before HTML/CSS loads to match Notion Dark (--bg: #1e1e1e) and eliminate startup flash.
+    bg := GdkRGBA{ red: 0.118, green: 0.118, blue: 0.118, alpha: 1.0 }
     web_view_set_background_color(view, &bg)
     if saved_zoom_pct != 100 {
       web_view_set_zoom_level(view, #cast(f64, saved_zoom_pct) / 100.0)
@@ -522,9 +845,8 @@ fn create_trackr_window(url: str, problem: str, restore_maximized: bool) rawptr 
     settings := web_view_settings(view)
     settings_clipboard(settings, 1)
     settings_enable_page_cache(settings, 0)
-    // Disable WebKitGTK's software-eased smooth scrolling (feels sluggish on mouse wheel)
-    // and disable unused browser subsystems to trim idle WebKitGTK RAM.
-    settings_enable_smooth_scrolling(settings, 0)
+    // Enable WebKitGTK smooth scrolling and disable unused browser subsystems to trim idle RAM.
+    settings_enable_smooth_scrolling(settings, 1)
     settings_enable_webgl(settings, 0)
     settings_enable_webaudio(settings, 0)
     settings_enable_media_stream(settings, 0)
@@ -656,13 +978,22 @@ fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in regi
     }
   }
   window := create_trackr_window(url, problem, true)
+  primary_window = window
   if ctx != nil {
     // Native Save As dialog for report & file downloads instead of silent drops into ~/Downloads.
     _ = signal_connect_data(ctx, "download-started", #cast(rawptr, on_download_started), window, nil, 0)
   }
+  if problem.len == 0 {
+    init_linux_tray()
+    _ = posix_signal(SigUsr1, #cast(rawptr, on_sig_usr1))
+    _ = posix_signal(SigUsr2, #cast(rawptr, on_sig_usr2))
+    _ = g_timeout_add(120, #cast(rawptr, on_summon_poll_tick), nil)
+    write_desktop_pid_file()
+  }
+  defer remove_desktop_pid_file()
 
   last_check := time.realtime_now().seconds
-  for open_window_count > 0 {
+  for open_window_count > 0 && !quit_requested {
     _ = main_iteration(1)
     now := time.realtime_now().seconds
     if now != last_check {

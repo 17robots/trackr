@@ -1,8 +1,19 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import type { AutomationRun, ConnectionInfo, SecretInfo, TrackrNode, UpsertConnectionInput } from "../api";
+import type {
+  AutomationRun,
+  ConnectionInfo,
+  ConnectionInputDef,
+  ConnectionOutputDef,
+  IntegrationPackInfo,
+  SecretInfo,
+  TrackrNode,
+  UpsertConnectionInput,
+} from "../api";
 import { describeTrigger, runsByHand, STEP_META, TRIGGER_META, type Automation, type AutomationDraft, type StepKind } from "./model";
 import { AUTOMATION_RECIPES, type AutomationRecipe } from "./recipes";
 import { ConnectionsPanel } from "./ConnectionsPanel";
+import { InputStudioView, OutputStudioView, type StudioActions } from "./ConnectionStudios";
+import { findInputKind, findOutputKind } from "./providerCatalog";
 import { canManageAutomation, canRunAutomation, formatRunPermLabel, resolveAutomationPerms } from "../app/access";
 import { writeClipboardText } from "../clipboardText";
 import { formatWhen } from "./fields";
@@ -13,6 +24,11 @@ export interface AutomationsPageProps {
   runs: AutomationRun[];
   secrets: SecretInfo[];
   connections?: ConnectionInfo[];
+  connectionInputs?: ConnectionInputDef[];
+  connectionOutputs?: ConnectionOutputDef[];
+  integrationPacks?: IntegrationPackInfo[];
+  studioActions?: StudioActions;
+  onBrowseIntegrations?: () => void;
   allNodes?: TrackrNode[];
   containerId: number | null;
   defaultCollectionBlockId?: number;
@@ -42,11 +58,13 @@ export interface AutomationsPageProps {
   onNotify: (msg: string) => void;
 }
 
-type PageTab = "list" | "recipes" | "history" | "connections" | "secrets";
+type PageTab = "list" | "recipes" | "inputs" | "outputs" | "history" | "connections" | "secrets";
 
 export function AutomationsPage(props: AutomationsPageProps) {
   const [tab, setTab] = createSignal<PageTab>("list");
   const [installingId, setInstallingId] = createSignal<string | null>(null);
+  const [studioInput, setStudioInput] = createSignal<{ def: ConnectionInputDef | null; open: boolean }>({ def: null, open: false });
+  const [studioOutput, setStudioOutput] = createSignal<{ def: ConnectionOutputDef | null; open: boolean }>({ def: null, open: false });
   onSettled(() => props.onMount());
 
   const here = () => props.automations.filter((a) => a.containerId === props.containerId);
@@ -97,6 +115,14 @@ export function AutomationsPage(props: AutomationsPageProps) {
         <Show when={props.onInstallRecipe || props.onCustomizeRecipe}>
           <button type="button" class={tab() === "recipes" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("recipes")}>
             Recipes <span class="muted">{AUTOMATION_RECIPES.length}</span>
+          </button>
+        </Show>
+        <Show when={props.studioActions}>
+          <button type="button" class={tab() === "inputs" ? "auto-tab active" : "auto-tab"} onClick={() => { setStudioInput({ def: null, open: false }); setTab("inputs"); }}>
+            Inputs <span class="muted">{(props.connectionInputs ?? []).length}</span>
+          </button>
+          <button type="button" class={tab() === "outputs" ? "auto-tab active" : "auto-tab"} onClick={() => { setStudioOutput({ def: null, open: false }); setTab("outputs"); }}>
+            Outputs <span class="muted">{(props.connectionOutputs ?? []).length}</span>
           </button>
         </Show>
         <button type="button" class={tab() === "history" ? "auto-tab active" : "auto-tab"} onClick={() => setTab("history")}>
@@ -164,6 +190,123 @@ export function AutomationsPage(props: AutomationsPageProps) {
         />
       </Show>
 
+      <Show when={tab() === "inputs" && props.studioActions}>
+        <Show
+          when={!studioInput().open}
+          fallback={
+            <InputStudioView
+              initial={studioInput().def}
+              connection={null}
+              connections={props.connections ?? []}
+              containerId={props.containerId ?? 0}
+              actions={props.studioActions!}
+              onBack={() => setStudioInput({ def: null, open: false })}
+              onSaved={() => setStudioInput({ def: null, open: false })}
+              onUseInAutomation={props.onCustomizeRecipe}
+            />
+          }
+        >
+          <div class="obs-studio">
+            <div class="obs-sec-head" style="margin-top: 0">
+              <div>
+                <h4>Input Events <span class="muted">{(props.connectionInputs ?? []).length}</span></h4>
+                <div class="muted" style="font-size: 12px">Reusable event sources (Outlook mail/calendar, GitHub issues/PRs, Google, Slack, or custom JSON polls) with pre-loaded variables.</div>
+              </div>
+              <button type="button" class="obs-btn accent" onClick={() => setStudioInput({ def: null, open: true })}>
+                + New input
+              </button>
+            </div>
+            <Show
+              when={(props.connectionInputs ?? []).length > 0}
+              fallback={
+                <div class="obs-empty-line">
+                  No inputs configured yet — click <b>+ New input</b> or open a connection under <b>Connections</b> to pick from its event kinds.
+                </div>
+              }
+            >
+              <div class="obs-list">
+                <For each={props.connectionInputs ?? []}>
+                  {(inp) => {
+                    const spec = findInputKind(inp.event_kind);
+                    return (
+                      <div class="obs-list-row" onClick={() => setStudioInput({ def: inp, open: true })}>
+                        <div class="obs-list-main">
+                          <strong>{inp.name}</strong>
+                          <Show when={inp.connection_name}><span class="obs-tag">{inp.connection_name}</span></Show>
+                          <span class="obs-tag mono">{spec.shortLabel}</span>
+                        </div>
+                        <div class="obs-list-right" onClick={(e) => e.stopPropagation()}>
+                          <span class="obs-tok">{spec.variables.length} vars</span>
+                          <button type="button" class="obs-btn ghost" onClick={() => void props.studioActions!.deleteInput(inp.id)}>Delete</button>
+                        </div>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+          </div>
+        </Show>
+      </Show>
+
+      <Show when={tab() === "outputs" && props.studioActions}>
+        <Show
+          when={!studioOutput().open}
+          fallback={
+            <OutputStudioView
+              initial={studioOutput().def}
+              connection={null}
+              connections={props.connections ?? []}
+              containerId={props.containerId ?? 0}
+              actions={props.studioActions!}
+              onBack={() => setStudioOutput({ def: null, open: false })}
+              onSaved={() => setStudioOutput({ def: null, open: false })}
+            />
+          }
+        >
+          <div class="obs-studio">
+            <div class="obs-sec-head" style="margin-top: 0">
+              <div>
+                <h4>Output Actions <span class="muted">{(props.connectionOutputs ?? []).length}</span></h4>
+                <div class="muted" style="font-size: 12px">Reusable Outlook emails, calendar events, GitHub issues/comments, Slack messages, or custom API actions with live preview &amp; return variables.</div>
+              </div>
+              <button type="button" class="obs-btn accent" onClick={() => setStudioOutput({ def: null, open: true })}>
+                + New output
+              </button>
+            </div>
+            <Show
+              when={(props.connectionOutputs ?? []).length > 0}
+              fallback={
+                <div class="obs-empty-line">
+                  No outputs configured yet — click <b>+ New output</b> or open a connection under <b>Connections</b> to configure Email, Event, Issue, or API actions.
+                </div>
+              }
+            >
+              <div class="obs-list">
+                <For each={props.connectionOutputs ?? []}>
+                  {(out) => {
+                    const spec = findOutputKind(out.action_kind);
+                    return (
+                      <div class="obs-list-row" onClick={() => setStudioOutput({ def: out, open: true })}>
+                        <div class="obs-list-main">
+                          <strong>{out.name}</strong>
+                          <Show when={out.connection_name}><span class="obs-tag">{out.connection_name}</span></Show>
+                          <span class="obs-tag mono">{spec.shortLabel}</span>
+                        </div>
+                        <div class="obs-list-right" onClick={(e) => e.stopPropagation()}>
+                          <span class="obs-tag">Returns {spec.returns.length} vars</span>
+                          <button type="button" class="obs-btn ghost" onClick={() => void props.studioActions!.deleteOutput(out.id)}>Delete</button>
+                        </div>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+          </div>
+        </Show>
+      </Show>
+
       <Show when={tab() === "history"}>
         <RunHistory runs={props.runs} automations={props.automations} fileUrl={props.fileUrl} onOpenItem={props.onOpenItem} pageTitle={props.pageTitle} />
       </Show>
@@ -171,10 +314,18 @@ export function AutomationsPage(props: AutomationsPageProps) {
       <Show when={tab() === "connections" && props.onSaveConnection}>
         <ConnectionsPanel
           connections={props.connections ?? []}
+          connectionInputs={props.connectionInputs ?? []}
+          connectionOutputs={props.connectionOutputs ?? []}
+          integrationPacks={props.integrationPacks ?? []}
+          containerId={props.containerId}
+          studioActions={props.studioActions}
           onSave={props.onSaveConnection!}
           onDelete={(n) => props.onDeleteConnection?.(n)}
           onRefresh={(n) => props.onRefreshConnection?.(n)}
           oauthUrl={(n) => props.connectionOAuthUrl?.(n) ?? ""}
+          onUseInputInAutomation={props.onCustomizeRecipe}
+          onInstallRecipe={props.onInstallRecipe}
+          onBrowseIntegrations={props.onBrowseIntegrations}
         />
       </Show>
 

@@ -105,9 +105,7 @@ export function VaultHealthModal(props: VaultHealthModalProps) {
   });
 
   const [selectedColId, setSelectedColId] = createSignal<number>(
-    targetCollections().find((c) => c.label.includes("Erganhelm"))?.blockId ??
-      targetCollections()[0]?.blockId ??
-      0,
+    targetCollections()[0]?.blockId ?? 0,
   );
 
   const filteredUnresolved = createMemo(() => {

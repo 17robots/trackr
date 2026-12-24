@@ -44,6 +44,7 @@ import { createFeedback } from "./app/feedback";
 import { IconAlertTriangle } from "./Icons";
 import { canEdit, setCurrentUser, setVaultAccess, VIEW_ONLY_MESSAGE } from "./app/access";
 import { createServerSync, nextReconnectDelayMs } from "./app/serverSync";
+import { setAiBridge } from "./aiBridge";
 import { setUndoHost } from "./undoHost";
 import { createBrowserSync } from "./app/browserSync";
 import { createOverlayState } from "./app/overlayState";
@@ -80,6 +81,9 @@ import { initNativeBridge } from "./app/nativeBridge";
 import { loadVimRuntime } from "./editor/vim";
 import { MobileNavBar } from "./MobileNavBar";
 import { AppModals, type AppModalsCtx } from "./AppModals";
+const PageHoverPreview = lazy(() => import("./PageHoverPreview"), {
+  export: "PageHoverPreview",
+});
 import { AppMainPane, type AppMainPaneCtx } from "./AppMainPane";
 import { AppSplitPane, type AppSplitPaneCtx } from "./AppSplitPane";
 import { PaneContent } from "./PaneContent";
@@ -98,6 +102,7 @@ import { isPageTile, pageTileTargetId } from "./pageTile";
 import { shallowArrayEqual } from "./reactive";
 import { Sidebar } from "./Sidebar";
 import { TabBar } from "./TabBar";
+import { isDragLeavingElement } from "./dragTransfer";
 import { createNodeClipboardActions } from "./app/nodeClipboard";
 import { createNodeDropActions } from "./app/nodeDrops";
 import { createTemplateActions } from "./app/templateActions";
@@ -692,7 +697,7 @@ export function App() {
 
   const {
     vaultOpen, setVaultOpen, appSettingsOpen, setAppSettingsOpen, appSettingsSection,
-    setAppSettingsSection, trashOpen, setTrashOpen, quickCaptureOpen, setQuickCaptureOpen,
+    setAppSettingsSection, publishNodeId, setPublishNodeId, trashOpen, setTrashOpen, quickCaptureOpen, setQuickCaptureOpen,
     capturePrefill, setCapturePrefill,
     moveNodeTarget, setMoveNodeTarget, moveParentTarget, setMoveParentTarget, nodeSettingsId,
     setNodeSettingsId, settingsSection, setSettingsSection, autoModal, setAutoModal,
@@ -1034,6 +1039,50 @@ export function App() {
     hydratedBodyLru.delete(id);
     hydratedBodyLru.add(id);
   };
+  const hydrateNodeBody = (nodeId: number, extraPinnedIds?: number[]) => {
+    const ws = workspace();
+    if (!ws || !connected() || nodeId <= 0) return;
+    const existing = nodesById().get(nodeId);
+    if (!existing || !existing.body_omitted) return;
+    const wsId = ws.id;
+    const key = `${wsId}:${nodeId}`;
+    if (inflightBodyFetches.has(key)) return;
+    inflightBodyFetches.add(key);
+    void client()
+      .getNode(wsId, nodeId)
+      .then((full) => {
+        if (workspace()?.id !== wsId) return;
+        touchHydratedBodyLru(full.id);
+        setRawNodes((prev) => {
+          const updated = prev.map((n) =>
+            n.id === full.id
+              ? {
+                  ...n,
+                  body_md: isBodyDirty(full.id) ? n.body_md : full.body_md,
+                  body_omitted: false,
+                  updated_at: full.updated_at,
+                }
+              : n,
+          );
+          if (!connected() || isMobileOfflineEnabled(activeUrl())) return updated;
+          const pinned = new Set<number>(extraPinnedIds ?? []);
+          pinned.add(full.id);
+          const cur = currentPage();
+          if (cur) pinned.add(cur.id);
+          const pk = peekNode();
+          if (pk) pinned.add(pk.id);
+          for (const t of tabs()) {
+            if (t.containerId > 0) pinned.add(t.containerId);
+            if (t.openNodeId && t.openNodeId > 0) pinned.add(t.openNodeId);
+          }
+          return evictColdBodies(updated, hydratedBodyLru, pinned, isBodyDirty);
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        inflightBodyFetches.delete(key);
+      });
+  };
   createEffect(
     () => {
       const ws = workspace();
@@ -1086,38 +1135,7 @@ export function App() {
       maybeEvict();
 
       for (const nodeId of fetchIds) {
-        const key = `${wsId}:${nodeId}`;
-        if (inflightBodyFetches.has(key)) continue;
-        inflightBodyFetches.add(key);
-        void client()
-          .getNode(wsId, nodeId)
-          .then((full) => {
-            if (workspace()?.id !== wsId) return;
-            touchHydratedBodyLru(full.id);
-            setRawNodes((prev) => {
-              const updated = prev.map((n) =>
-                n.id === full.id
-                  ? {
-                      ...n,
-                      body_md: isBodyDirty(full.id) ? n.body_md : full.body_md,
-                      body_omitted: false,
-                      updated_at: full.updated_at,
-                    }
-                  : n,
-              );
-              if (!connected() || isMobileOfflineEnabled(activeUrl())) return updated;
-              const pinned = new Set<number>(activeIds);
-              for (const t of tabs()) {
-                if (t.containerId > 0) pinned.add(t.containerId);
-                if (t.openNodeId && t.openNodeId > 0) pinned.add(t.openNodeId);
-              }
-              return evictColdBodies(updated, hydratedBodyLru, pinned, isBodyDirty);
-            });
-          })
-          .catch(() => {})
-          .finally(() => {
-            inflightBodyFetches.delete(key);
-          });
+        hydrateNodeBody(nodeId, activeIds);
       }
     },
   );
@@ -1274,6 +1292,54 @@ export function App() {
     }
   };
 
+  const [splitScrollLinked, setSplitScrollLinked] = createSignal(false);
+  const toggleSplitScrollLinked = () => setSplitScrollLinked((v) => !v);
+  const [tabDropZone, setTabDropZone] = createSignal<"right" | "bottom" | null>(null);
+  let mainCanvasEl: HTMLElement | undefined;
+
+  // Linked proportional scroll between Primary & Split panes when scroll-lock is enabled.
+  createEffect(
+    () => Boolean(splitTabId() && splitScrollLinked()),
+    (linked) => {
+      if (!linked || typeof document === "undefined") return;
+      let syncingFrom: "primary" | "split" | null = null;
+      let clearTimer: number | undefined;
+      const resolvePaneScroller = (pane: HTMLElement | null): HTMLElement | null => {
+        if (!pane) return null;
+        return pane.querySelector<HTMLElement>(".node-page-scroll") ?? pane;
+      };
+      const syncScroll = (source: HTMLElement, target: HTMLElement, side: "primary" | "split") => {
+        if (syncingFrom && syncingFrom !== side) return;
+        const maxSrc = source.scrollHeight - source.clientHeight;
+        const maxDst = target.scrollHeight - target.clientHeight;
+        if (maxSrc <= 0 || maxDst <= 0) return;
+        const nextTop = Math.round((source.scrollTop / maxSrc) * maxDst);
+        if (Math.abs(target.scrollTop - nextTop) <= 1) return;
+        syncingFrom = side;
+        target.scrollTop = nextTop;
+        if (clearTimer !== undefined) window.clearTimeout(clearTimer);
+        clearTimer = window.setTimeout(() => {
+          syncingFrom = null;
+          clearTimer = undefined;
+        }, 100);
+      };
+      const onScroll = (e: Event) => {
+        const root = mainCanvasEl;
+        if (!root) return;
+        const primary = resolvePaneScroller(root.querySelector<HTMLElement>(".canvas-primary-pane"));
+        const split = resolvePaneScroller(root.querySelector<HTMLElement>(".split-pane-body"));
+        if (!primary || !split) return;
+        if (e.target === primary) syncScroll(primary, split, "primary");
+        else if (e.target === split) syncScroll(split, primary, "split");
+      };
+      document.addEventListener("scroll", onScroll, true);
+      return () => {
+        if (clearTimer !== undefined) window.clearTimeout(clearTimer);
+        document.removeEventListener("scroll", onScroll, true);
+      };
+    },
+  );
+
   // Obsidian-style Collapsible Right Sidebar Inspector (Outline, Backlinks, Outgoing, Local Graph, Comments, Tags, Properties)
   const [rightSidebarOpen, setRightSidebarOpenRaw] = createSignal<boolean>(
     (() => {
@@ -1288,7 +1354,7 @@ export function App() {
     (() => {
       try {
         const v = localStorage.getItem("trackr.rightSidebarTab") as RightSidebarTab | null;
-        return v && ["outline", "backlinks", "outgoing", "graph", "comments", "tags", "properties"].includes(v)
+        return v && ["outline", "backlinks", "outgoing", "graph", "ai", "comments", "tags", "properties"].includes(v)
           ? v
           : "outline";
       } catch {
@@ -1331,7 +1397,7 @@ export function App() {
     }
   };
 
-  // Auto-open right sidebar on inline comment click + Cmd/Ctrl+Shift+I shortcut
+  // Auto-open right sidebar on inline comment click (toggle shortcut Ctrl/⌘+Shift+\ is in keyboard.ts)
   createEffect(
     () => Boolean(workspace()),
     (hasWs) => {
@@ -1342,17 +1408,9 @@ export function App() {
           setRightSidebarOpen(true);
         }
       };
-      const onKey = (e: KeyboardEvent) => {
-        if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "i") {
-          e.preventDefault();
-          setRightSidebarOpen(!rightSidebarOpen());
-        }
-      };
       window.addEventListener(OPEN_INLINE_COMMENT_EVENT, onOpenInline);
-      window.addEventListener("keydown", onKey);
       return () => {
         window.removeEventListener(OPEN_INLINE_COMMENT_EVENT, onOpenInline);
-        window.removeEventListener("keydown", onKey);
       };
     },
   );
@@ -1389,7 +1447,38 @@ export function App() {
     automationPageProps,
   } = createAutomationViews({
     allBlocks, nodesById, treePages, activeUrl, workspace, autoActions, setAutoModal, nodes,
-    automations, openIntakeForm, openNode, showToast, client,
+    automations, openIntakeForm, openNode,
+    openIntegrationsHub: () => {
+      void autoActions.refreshIntegrations();
+      setAppSettingsSection("integrations");
+      setAppSettingsOpen(true);
+    },
+    showToast, client,
+  });
+
+  const openAiSettingsHub = () => {
+    void autoActions.refreshIntegrations();
+    setAppSettingsSection("integrations");
+    setAppSettingsOpen(true);
+  };
+
+  setAiBridge({
+    listProviders: async () => {
+      const ws = workspace();
+      if (!ws) return { default_connection: "", connections: [], packs: [] };
+      return await client().listAiProviders(ws.id);
+    },
+    complete: async (input) => {
+      const ws = workspace();
+      if (!ws) return { ok: false, answer: "", text: "", model: "", connection: "", provider: "", error: "No workspace selected", citations: [] };
+      return await client().aiComplete(ws.id, input);
+    },
+    askVault: async (input) => {
+      const ws = workspace();
+      if (!ws) return { ok: false, answer: "", text: "", model: "", connection: "", provider: "", error: "No workspace selected", citations: [] };
+      return await client().aiAskVault(ws.id, input);
+    },
+    openSettings: openAiSettingsHub,
   });
 
   const {
@@ -1612,6 +1701,7 @@ export function App() {
   } = createPageProps({
     nodes, structuralNodes, handleRunReportById, modelsForScope, formsForScope, collectionFieldsForNode,
     pageTemplates, collectionDefaultFullWidthForNode, siblingsForNode, pendingHeadingTarget, pendingPageEdit, setPendingPageEdit,
+    setPublishNodeId,
     vimMode: effectiveVimMode, templateContextLabelForNode, isTemplateNodeDefault, isPinned, workflowCountForNode,
     collectionBadgeLabelForNode, presenceViewersForNode, owningCollectionsForNode, handleAddCollectionPropertyFromPage,
     activeUrl, docBlocksForNode, allBlocks, openNodeInNewTab, openTagSearch, openModelEditorByName,
@@ -1645,7 +1735,7 @@ export function App() {
     confirmDialog, resolvingOfflineConflict, setResolvingOfflineConflict,
     accountsModal, setAccountsModal, importModalSource, setImportModalSource,
     activityFeedOpen, setActivityFeedOpen,
-    intakeFormId, sidebarCollapsed, setSidebarCollapsed, zenMode, setZenMode, toggleZenMode, theme, selectTheme, setVaultOpen,
+    intakeFormId, sidebarCollapsed, setSidebarCollapsed, rightSidebarOpen, setRightSidebarOpen, zenMode, setZenMode, toggleZenMode, theme, selectTheme, setVaultOpen,
     vaultOpen, setAppSettingsOpen, appSettingsOpen, setAppSettingsSection, allBlocks,
     nodes, nodesById, trashOpen, setTrashOpen, activeTabId, splitTabId, activePane,
     newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab,
@@ -1955,7 +2045,7 @@ export function App() {
     pane: paneCtx, splitTabId, tabs, tabDisplayInfo, activeTabId, setSplitTabId,
     setSplitPickerOpen, openCollectionInSplit, openNodeInSplit, setActivePane, activePane,
     splitResizing, splitPickerOpen, buildPickerCandidates, startSplitResize, setSplitRatio,
-    splitOrientation, toggleSplitOrientation,
+    splitOrientation, toggleSplitOrientation, splitScrollLinked, toggleSplitScrollLinked,
     swapSplitPanes, promoteSplitToMain, closeSplitPane, patchTabById,
   };
 
@@ -2008,7 +2098,7 @@ export function App() {
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
     openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
-    currentPage, sidebarCollapsed, zenMode, setZenMode, toggleZenMode, theme, scale, setPaletteOpen, openNodeInSplit,
+    currentPage, sidebarCollapsed, rightSidebarOpen, setRightSidebarOpen, zenMode, setZenMode, toggleZenMode, theme, scale, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     openModelCollection, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, openPlayground, setNodes,
@@ -2018,7 +2108,7 @@ export function App() {
     canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, swapSplitPanes, openBlueprint, setImportModalSource,
     selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, openWeeklyNote, openMonthlyNote, openYesterdayDailyNote, openTomorrowDailyNote,
-    stepDailyNote, openRandomNote, revealNodeInSidebar, toggleSplitView,
+    stepDailyNote, openRandomNote, revealNodeInSidebar, toggleSplitView, hydrateNodeBody,
     composerModal, setComposerModal, openTasksOpen, setOpenTasksOpen,
     unresolvedLinksOpen, setUnresolvedLinksOpen, createStubNotes, createStubFromCursor,
     handleExtractToPage, handleMergeIntoPage, handleQuickBodyChange, handleQuickPropsChange,
@@ -2030,7 +2120,7 @@ export function App() {
     setPageMenu, openInNewTab, setTabs, setSplitTabId, togglePin, handleToggleSidebarHidden, setSidebarRenameId,
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, askConfirm, appSettingsOpen,
-    appSettingsSection, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, setMirrorGitAuto,
+    appSettingsSection, publishNodeId, setPublishNodeId, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, setMirrorGitAuto,
     savedSearches, saveSearch, connectTo,
     addServer, removeServer,
     openAdminPortal: (origin: string, isAdmin: boolean) => {
@@ -2333,6 +2423,11 @@ export function App() {
           });
           showToast(`Renamed vault to "${newTitle}"`);
         }}
+        onCollapseAll={() => setExpanded({})}
+        onRevealActive={() => {
+          const cur = currentPage();
+          if (cur) revealNodeInSidebar(cur);
+        }}
       />
       <div
         class={sidebarCollapsed() ? "mobile-drawer-backdrop" : "mobile-drawer-backdrop open"}
@@ -2518,6 +2613,9 @@ export function App() {
           }
         >
         <main
+          ref={(el) => {
+            mainCanvasEl = el;
+          }}
           class={
             splitTabId()
               ? splitOrientation() === "horizontal"
@@ -2526,7 +2624,41 @@ export function App() {
               : "canvas"
           }
           style={splitTabId() ? `--split-left: ${splitRatio()}%` : undefined}
+          onDragOver={(e) => {
+            if (!e.dataTransfer?.types?.includes("text/x-trackr-tab")) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            const rect = e.currentTarget.getBoundingClientRect();
+            const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+            setTabDropZone(relY > 0.72 ? "bottom" : "right");
+          }}
+          onDragLeave={(e) => {
+            if (isDragLeavingElement(e)) {
+              setTabDropZone(null);
+            }
+          }}
+          onDrop={(e) => {
+            const zone = tabDropZone();
+            setTabDropZone(null);
+            const tabId = e.dataTransfer?.getData("text/x-trackr-tab");
+            if (!tabId || !zone) return;
+            e.preventDefault();
+            setSplitOrientation(zone === "bottom" ? "horizontal" : "vertical");
+            if (tabId !== activeTabId()) {
+              setSplitTabId(tabId);
+              setActivePane("split");
+            } else {
+              toggleSplitView();
+            }
+          }}
         >
+          <Show when={tabDropZone()}>
+            {(zone) => (
+              <div class={`canvas-tab-drop-overlay is-${zone()}`} aria-hidden="true">
+                <span>{zone() === "bottom" ? "⬓ Drop to split horizontally" : "◫ Drop to split side-by-side"}</span>
+              </div>
+            )}
+          </Show>
           <div
             class={
               splitTabId() && activePane() === "primary"
@@ -2662,6 +2794,33 @@ export function App() {
                 showToast(`Renamed property "${oldKey}" → "${newKey}" on ${edits.length} ${edits.length === 1 ? "page" : "pages"}`);
               }}
               onOpenFullGraph={(n) => openGraphView(n?.id ?? null)}
+              onLoadAiProviders={async () => {
+                const ws = workspace();
+                if (!ws) return { default_connection: "", connections: [], packs: [] };
+                return await client().listAiProviders(ws.id);
+              }}
+              onAskVault={async (input) => {
+                const ws = workspace();
+                if (!ws) return { ok: false, answer: "", text: "", model: "", connection: "", provider: "", error: "No workspace selected", citations: [] };
+                return await client().aiAskVault(ws.id, input);
+              }}
+              onInsertAiAnswer={(md) => {
+                const cur = currentPage();
+                if (!cur) return;
+                const sep = cur.body_md.trim().length > 0 ? "\n\n" : "";
+                handleQuickBodyChange(cur, `${cur.body_md}${sep}${md}`);
+                showToast("Inserted AI answer into note");
+              }}
+              onCreateNoteFromAi={async (title, md) => {
+                const cur = currentPage();
+                await handleQuickCreate({
+                  title,
+                  parentId: cur?.parent_id ?? undefined,
+                  body_md: md,
+                });
+                showToast(`Created note "${title}"`);
+              }}
+              onOpenAiSettings={openAiSettingsHub}
             />
           </Loading>
         </Show>
@@ -2755,6 +2914,19 @@ export function App() {
       </Show>
 
       <AppModals ctx={modalsCtx} />
+      <Loading fallback={null}>
+        <PageHoverPreview
+          nodes={nodes}
+          nodesById={nodesById}
+          activePageId={() => currentPage()?.id ?? null}
+          onOpenNode={openNode}
+          onOpenNodeNewTab={openNodeInNewTab}
+          onOpenNodeInSplit={openNodeInSplit}
+          onOpenWikilink={(target, inNewTab) => void openWikilink(target, inNewTab)}
+          onHydrateNode={(nodeId) => hydrateNodeBody(nodeId)}
+          onQuickBodyChange={handleQuickBodyChange}
+        />
+      </Loading>
     </div>
     </Show>
   );

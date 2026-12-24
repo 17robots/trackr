@@ -1,4 +1,9 @@
-import { encodeFlatDcf } from "./types";
+import {
+  encodeFlatDcf,
+  type IntegrationPackInfo,
+  type IntegrationStarterRecipe,
+} from "./types";
+import type { AutomationDraftV2 } from "./AutomationEditorModal";
 
 export interface MobileRecipeContext {
   containerId?: number;
@@ -312,3 +317,308 @@ export const MOBILE_AUTOMATION_RECIPES: MobileAutomationRecipe[] = [
     },
   },
 ];
+
+export interface MobileConnectionStarterRecipe {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  draft: AutomationDraftV2;
+  configDcf: string;
+}
+
+function replaceConnPlaceholder(val: unknown, connName: string): unknown {
+  if (typeof val === "string") return val.replace(/__CONNECTION__/g, connName);
+  if (Array.isArray(val)) return val.map((item) => replaceConnPlaceholder(item, connName));
+  if (val && typeof val === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = replaceConnPlaceholder(v, connName);
+    }
+    return out;
+  }
+  return val;
+}
+
+function toStarterItem(
+  id: string,
+  name: string,
+  description: string,
+  category: string,
+  draft: AutomationDraftV2,
+): MobileConnectionStarterRecipe {
+  return {
+    id,
+    name,
+    description,
+    category,
+    draft,
+    configDcf: encodeFlatDcf({
+      title: draft.name,
+      automation_json: JSON.stringify({ version: 2, ...draft }),
+    }),
+  };
+}
+
+function manifestStarterToMobile(
+  r: IntegrationStarterRecipe,
+  connName: string,
+): MobileConnectionStarterRecipe {
+  const name = r.name.replace(/__CONNECTION__/g, connName);
+  const description = r.description.replace(/__CONNECTION__/g, connName);
+  const trigger = replaceConnPlaceholder(r.trigger, connName) as AutomationDraftV2["trigger"];
+  const steps = replaceConnPlaceholder(r.steps, connName) as AutomationDraftV2["steps"];
+  const draft: AutomationDraftV2 = {
+    name,
+    description,
+    enabled: true,
+    trigger,
+    inputs: [],
+    steps,
+  };
+  return toStarterItem(r.id, name, description, r.category || "Starter", draft);
+}
+
+/**
+ * Curated 1-tap starter automation recipes for any connected account on mobile
+ * (supports pack manifest `starter_recipes`, AI providers, and native providers).
+ */
+export function getMobileStarterRecipesForConnection(
+  connName: string,
+  provider: string,
+  pack?: IntegrationPackInfo,
+): MobileConnectionStarterRecipe[] {
+  const fromManifest = (pack?.manifest?.starter_recipes ?? []).map((r) =>
+    manifestStarterToMobile(r, connName),
+  );
+  if (fromManifest.length > 0) return fromManifest;
+
+  if (
+    provider === "ollama" ||
+    provider === "anthropic" ||
+    provider === "openai" ||
+    provider === "gemini" ||
+    Boolean(pack?.manifest?.ai)
+  ) {
+    return [
+      toStarterItem(
+        `${provider}_summarize_note`,
+        `AI Summarize Note (${connName})`,
+        `Summarizes the current page with ${connName} and appends a TL;DR section.`,
+        "AI",
+        {
+          name: `AI Summarize Note (${connName})`,
+          description: `Runs ${connName} on a page and appends a concise summary.`,
+          enabled: true,
+          trigger: { kind: "manual", pageContext: true },
+          inputs: [],
+          steps: [
+            {
+              kind: "ai_prompt",
+              connection: connName,
+              mode: "summarize",
+              prompt:
+                "Summarize this note into 3-5 crisp bullet points:\n\nTitle: {{item.title}}\n\n{{item.body}}",
+              maxTokens: 768,
+            },
+            {
+              kind: "update_item",
+              target: "item",
+              body: "{{item.body}}\n\n## AI Summary\n{{steps.1.text}}",
+            },
+            { kind: "notify", message: "Added AI summary to {{item.title}}" },
+          ],
+        },
+      ),
+      toStarterItem(
+        `${provider}_extract_tasks`,
+        `Extract Action Items with AI (${connName})`,
+        `Pulls Markdown checkboxes from notes or meeting transcripts using ${connName}.`,
+        "AI",
+        {
+          name: `Extract Action Items with AI (${connName})`,
+          description: `Extracts concrete tasks from the current page using ${connName}.`,
+          enabled: true,
+          trigger: { kind: "manual", pageContext: true },
+          inputs: [],
+          steps: [
+            {
+              kind: "ai_prompt",
+              connection: connName,
+              mode: "tasks",
+              prompt:
+                "Extract all concrete next steps as Markdown checkboxes (`- [ ] ...`):\n\n{{item.body}}",
+              maxTokens: 768,
+            },
+            {
+              kind: "update_item",
+              target: "item",
+              body: "{{item.body}}\n\n## Action Items\n{{steps.1.text}}",
+            },
+          ],
+        },
+      ),
+      toStarterItem(
+        `${provider}_vault_digest`,
+        `Daily Vault Brief (${connName})`,
+        `Creates a daily 8:00 AM briefing grounded in your vault notes with [[Page]] citations.`,
+        "AI",
+        {
+          name: `Daily Vault Brief (${connName})`,
+          description: `Generates a daily summary from vault search using ${connName}.`,
+          enabled: true,
+          trigger: { kind: "schedule", every: "day", at: "08:00" },
+          inputs: [],
+          steps: [
+            {
+              kind: "ai_prompt",
+              connection: connName,
+              includeVaultSearch: true,
+              searchQuery: "priority tasks roadmap deadlines",
+              prompt:
+                "Write a concise morning briefing highlighting key priorities and deadlines. Cite notes with [[Page Title]].",
+              maxTokens: 1024,
+            },
+            {
+              kind: "create_item",
+              title: "Daily Brief — {{today}}",
+              body: "{{steps.1.text}}",
+            },
+          ],
+        },
+      ),
+    ];
+  }
+
+  switch (provider) {
+    case "github":
+      return [
+        toStarterItem(
+          "github_sync_issues",
+          `Sync GitHub Issues (${connName})`,
+          "Polls new GitHub issues on a schedule and creates Trackr task pages automatically.",
+          "Developer",
+          {
+            name: `Sync GitHub Issues (${connName})`,
+            description: "Imports open repository issues into Trackr pages.",
+            enabled: true,
+            trigger: {
+              kind: "connection_event",
+              connection: connName,
+              providerEvent: "github_issues",
+              pollInterval: 10,
+            },
+            inputs: [],
+            steps: [
+              {
+                kind: "create_item",
+                title: "{{input.Title}}",
+                body: "{{input.Body}}\n\nSource: {{input.URL}}",
+                props: { status: "Todo", source: "GitHub", url: "{{input.URL}}" },
+              },
+            ],
+          },
+        ),
+      ];
+    case "outlook":
+      return [
+        toStarterItem(
+          "outlook_mail_to_inbox",
+          `Capture Outlook Emails (${connName})`,
+          "Turns incoming Outlook emails into structured Trackr pages with sender and subject.",
+          "Productivity",
+          {
+            name: `Capture Outlook Emails (${connName})`,
+            description: "Delta-syncs Outlook mail into Trackr pages locally.",
+            enabled: true,
+            trigger: {
+              kind: "connection_event",
+              connection: connName,
+              providerEvent: "outlook_mail",
+              pollInterval: 5,
+            },
+            inputs: [],
+            steps: [
+              {
+                kind: "create_item",
+                title: "{{input.Subject}}",
+                body: "**From:** {{input.From}}\n\n{{input.Preview}}",
+                props: { status: "Inbox", source: "Outlook" },
+              },
+            ],
+          },
+        ),
+      ];
+    case "google":
+      return [
+        toStarterItem(
+          "google_cal_meeting_notes",
+          `Meeting Notes from Google Calendar (${connName})`,
+          "Automatically creates a Trackr meeting note page for new Google Calendar events.",
+          "Productivity",
+          {
+            name: `Meeting Notes from Google Calendar (${connName})`,
+            description: "Syncs Google Calendar events into structured meeting notes.",
+            enabled: true,
+            trigger: { kind: "connection_event", connection: connName, pollInterval: 15 },
+            inputs: [],
+            steps: [
+              {
+                kind: "create_item",
+                title: "Meeting: {{input.Summary}}",
+                body: "## Agenda\n- \n\n## Notes\n\n## Action Items\n- [ ] ",
+                props: { date: "{{input.Start}}", source: "Google Calendar" },
+              },
+            ],
+          },
+        ),
+      ];
+    case "slack":
+      return [
+        toStarterItem(
+          "slack_daily_digest",
+          `Post Update to Slack (${connName})`,
+          "Sends a quick status notification via your connected Slack workspace.",
+          "Communication",
+          {
+            name: `Post Update to Slack (${connName})`,
+            description: "Manual or scheduled Slack update directly from Trackr.",
+            enabled: true,
+            trigger: { kind: "manual", pageContext: true },
+            inputs: [],
+            steps: [
+              {
+                kind: "connection_output",
+                connection: connName,
+                actionKind: "slack_post_message",
+                params: { message: "Update from Trackr — *{{item.title}}*" },
+              },
+            ],
+          },
+        ),
+      ];
+    default:
+      return [
+        toStarterItem(
+          `${provider}_capture_events`,
+          `Capture ${connName} Events to Pages`,
+          `Creates a new Trackr page whenever ${connName} emits an event.`,
+          "Starter",
+          {
+            name: `Capture ${connName} Events to Pages`,
+            description: `Automatically logs incoming ${connName} items into Trackr.`,
+            enabled: true,
+            trigger: { kind: "connection_event", connection: connName, pollInterval: 15 },
+            inputs: [],
+            steps: [
+              {
+                kind: "create_item",
+                title: "{{input.Title}}",
+                body: "Captured from **{{automation}}** on {{today}}.",
+              },
+            ],
+          },
+        ),
+      ];
+  }
+}

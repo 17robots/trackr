@@ -3,7 +3,7 @@ import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import * as Sharing from "expo-sharing";
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -29,6 +29,7 @@ import {
   vaultApiBase,
 } from "./api";
 import { AddBlockSheet, BlockSettingsModal } from "./BlockStudioModals";
+import { AiComposeSheet } from "./AiComposeSheet";
 import { nodeCoversIsoDate } from "./calendarSpan";
 import {
   ButtonBlockWidget,
@@ -186,6 +187,8 @@ const SLASH_COMMANDS: { id: string; label: string; desc: string; kind: "snippet"
   { id: "table", label: "/table", desc: "Markdown table", kind: "snippet", snippet: "\n| Column 1 | Column 2 |\n| --- | --- |\n| Value 1 | Value 2 |\n" },
   { id: "todo", label: "/todo", desc: "Checklist item", kind: "snippet", snippet: "\n- [ ] " },
   { id: "code", label: "/code", desc: "Code block", kind: "snippet", snippet: "\n```\n\n```\n" },
+  { id: "embed", label: "/embed", desc: "YouTube, Spotify, Figma, or web embed", kind: "snippet", snippet: "\n![embed](https://)\n" },
+  { id: "bookmark", label: "/bookmark", desc: "Rich Web Bookmark link card", kind: "snippet", snippet: "\n![bookmark](https://)\n" },
   { id: "math", label: "/math", desc: "LaTeX math block", kind: "snippet", snippet: "\n$$\nE = mc^2\n$$\n" },
   { id: "divider", label: "/divider", desc: "Horizontal rule", kind: "snippet", snippet: "\n---\n" },
 ];
@@ -336,6 +339,8 @@ export interface PageScreenProps {
   formsByModelId: Record<string, ModelForm>;
   collectionRowsByBlockId: Record<number, TrackrNode[]>;
   loadingBody: boolean;
+  bodyFetchFailed?: boolean;
+  connected?: boolean;
   refreshing: boolean;
   isFavorite: boolean;
   isViewer?: boolean;
@@ -394,6 +399,8 @@ const PageScreenInner = function PageScreen({
   formsByModelId,
   collectionRowsByBlockId,
   loadingBody,
+  bodyFetchFailed = false,
+  connected = true,
   refreshing,
   isFavorite,
   isViewer = false,
@@ -434,7 +441,7 @@ const PageScreenInner = function PageScreen({
   autoEdit = false,
   onAutoEditConsumed,
 }: PageScreenProps) {
-  const { theme } = useTheme();
+  const { theme, editorFont, lineHeightMult } = useTheme();
   const insets = useSafeAreaInsets();
   const { width: winWidth } = useWindowDimensions();
   const isWideLayout = winWidth >= 680;
@@ -458,6 +465,7 @@ const PageScreenInner = function PageScreen({
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+  const [aiSheetOpen, setAiSheetOpen] = useState(false);
   const [editingTextCell, setEditingTextCell] = useState<{ cellId: number; text: string } | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
@@ -529,6 +537,16 @@ const PageScreenInner = function PageScreen({
     bodyOmitted: Boolean(node.body_omitted),
   });
   const lastNodeIdRef = useRef<number>(node.id);
+  // Synchronously derive display values on the exact render frame node.id changes so
+  // switching pages never flashes 1 frame of the previous page's title/body/attachments.
+  const isSwitchingNode = lastNodeIdRef.current !== node.id;
+  const displayTitle = isSwitchingNode ? node.title : titleDraft;
+  const displayBody = isSwitchingNode ? node.body_md : bodyDraft;
+  const displayDesc = isSwitchingNode
+    ? (typeof node.props?.description === "string" ? node.props.description : "")
+    : descDraft;
+  const displayEditing = isSwitchingNode ? false : editing;
+  const displayAttachments = isSwitchingNode ? [] : attachments;
   const bodyInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
   const onSavePatchRef = useRef(onSavePatch);
   onSavePatchRef.current = onSavePatch;
@@ -679,7 +697,6 @@ const PageScreenInner = function PageScreen({
       setFindOpen(false);
       setFindQuery("");
       setSlashMenuOpen(false);
-      scrollViewRef.current?.scrollTo({ y: 0, animated: false });
       return;
     }
     if (!dirtyRef.current) {
@@ -715,6 +732,26 @@ const PageScreenInner = function PageScreen({
     flushPendingDraftsSync,
     onEditingChange,
   ]);
+
+  // Reset scroll offset before paint on page switch to eliminate 1-frame stale scroll jumps.
+  const lastScrolledNodeIdRef = useRef<number>(node.id);
+  useLayoutEffect(() => {
+    if (lastScrolledNodeIdRef.current !== node.id) {
+      lastScrolledNodeIdRef.current = node.id;
+      scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+    }
+  }, [node.id]);
+
+  // Delay the "Loading page..." spinner by 120ms so fast LAN/Tailscale hydrations never flash a spinner
+  // or transiently flash the offline-unavailable card before loadingBody flips true.
+  const bodyPendingLoad = loadingBody || (Boolean(node.body_omitted) && connected && !bodyFetchFailed);
+  const [showBodySpinner, setShowBodySpinner] = useState(false);
+  useEffect(() => {
+    setShowBodySpinner(false);
+    if (!bodyPendingLoad) return;
+    const t = setTimeout(() => setShowBodySpinner(true), 120);
+    return () => clearTimeout(t);
+  }, [bodyPendingLoad, node.id]);
 
   useEffect(() => {
     return () => {
@@ -772,8 +809,8 @@ const PageScreenInner = function PageScreen({
   );
 
   const pageFlow = useMemo(
-    () => buildPageRenderFlow(bodyDraft, blocks, node.id),
-    [bodyDraft, blocks, node.id],
+    () => buildPageRenderFlow(displayBody, blocks, node.id),
+    [displayBody, blocks, node.id],
   );
 
   const collectionBlocks = useMemo(
@@ -1348,7 +1385,7 @@ const PageScreenInner = function PageScreen({
   }, [wikilinkQuery, allNodes, node.id, bodyDraft]);
 
   // Checklist statistics & controls (ignoring fenced code blocks)
-  const checklistStats = useMemo(() => countMarkdownChecklist(bodyDraft), [bodyDraft]);
+  const checklistStats = useMemo(() => countMarkdownChecklist(displayBody), [displayBody]);
 
   const handleSortChecklist = () => {
     if (pageLocked || bodyUnavailable) return;
@@ -2600,7 +2637,7 @@ const PageScreenInner = function PageScreen({
                 ) : null}
                 <TextInput
                   style={[styles.inlineTitleInput, { flex: 1, color: theme.text }]}
-                  value={titleDraft}
+                  value={displayTitle}
                   editable={!pageLocked}
                   placeholder="Untitled"
                   placeholderTextColor={theme.textDim}
@@ -2633,7 +2670,7 @@ const PageScreenInner = function PageScreen({
                   paddingVertical: 2,
                   marginTop: -2,
                 }}
-                value={descDraft}
+                value={displayDesc}
                 editable={!pageLocked}
                 placeholder="Add a description..."
                 placeholderTextColor={theme.textDim}
@@ -2864,11 +2901,15 @@ const PageScreenInner = function PageScreen({
             onTrashRow={onTrashNode}
             onAddItem={onAddCollectionItem}
           />
-        ) : loadingBody ? (
-          <View style={styles.loadingWrap}>
-            <ActivityIndicator size="small" color={theme.accent} />
-            <Text style={[styles.loadingTxt, { color: theme.textMuted }]}>Loading page...</Text>
-          </View>
+        ) : bodyPendingLoad ? (
+          showBodySpinner ? (
+            <View style={styles.loadingWrap}>
+              <ActivityIndicator size="small" color={theme.accent} />
+              <Text style={[styles.loadingTxt, { color: theme.textMuted }]}>Loading page...</Text>
+            </View>
+          ) : (
+            <View style={{ minHeight: 120 }} />
+          )
         ) : node.body_omitted ? (
           <View style={styles.loadingWrap}>
             <Text style={[styles.loadingTxt, { color: theme.textMuted, textAlign: "center" }]}>
@@ -2892,7 +2933,7 @@ const PageScreenInner = function PageScreen({
         ) : isCanvas ? (
           <CanvasEditor
             nodeId={node.id}
-            body={bodyDraft}
+            body={displayBody}
             allNodes={allNodes}
             server={server}
             readOnly={pageLocked}
@@ -2903,13 +2944,25 @@ const PageScreenInner = function PageScreen({
               applyBodyChange(nextBody);
             }}
           />
-        ) : editing ? (
+        ) : displayEditing ? (
           <TextInput
             ref={bodyInputRef}
-            style={[styles.inlineBodyEditor, { color: theme.text }]}
+            style={[
+              styles.inlineBodyEditor,
+              {
+                color: theme.text,
+                fontFamily:
+                  editorFont === "serif"
+                    ? "Georgia"
+                    : editorFont === "mono"
+                      ? "monospace"
+                      : undefined,
+                lineHeight: Math.round(15 * lineHeightMult),
+              },
+            ]}
             placeholder="Write in Markdown... (type / for blocks or [[ to link)"
             placeholderTextColor={theme.textDim}
-            value={bodyDraft}
+            value={displayBody}
             onChangeText={(t) => {
               applyBodyChange(t);
               if (/(?:^|\n)\/$/.test(t.slice(0, selection.start + 1))) {
@@ -3002,9 +3055,11 @@ const PageScreenInner = function PageScreen({
                   return renderBlockRow(seg.row, idx, seg.lead, seg.cellIds);
                 }
                 const pageFont =
-                  node.props?._page_font === "serif" || node.props?._page_font === "mono"
-                    ? (node.props._page_font as "serif" | "mono")
-                    : "sans";
+                  node.props?._page_font === "serif" ||
+                  node.props?._page_font === "mono" ||
+                  node.props?._page_font === "sans"
+                    ? (node.props._page_font as "sans" | "serif" | "mono")
+                    : undefined;
                 const smallText = node.props?._small_text === "true";
 
                 return (
@@ -3064,7 +3119,7 @@ const PageScreenInner = function PageScreen({
             ) : null}
 
             {/* Page Attachments Strip (`listBlobs` / `deleteBlob`) */}
-            {attachments.length > 0 && (
+            {displayAttachments.length > 0 && (
               <View
                 style={{
                   borderTopWidth: StyleSheet.hairlineWidth,
@@ -3075,10 +3130,10 @@ const PageScreenInner = function PageScreen({
                 }}
               >
                 <Text style={{ fontSize: 11, fontWeight: "700", letterSpacing: 0.6, color: theme.textMuted }}>
-                  ATTACHMENTS ({attachments.length})
+                  ATTACHMENTS ({displayAttachments.length})
                 </Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                  {attachments.map((att) => (
+                  {displayAttachments.map((att) => (
                     <View
                       key={att.id}
                       style={{
@@ -3331,6 +3386,18 @@ const PageScreenInner = function PageScreen({
               onPress={handleRedo}
             >
               <Text style={[styles.fmtTxt, { color: theme.text }]}>Redo</Text>
+            </Pressable>
+            <Pressable
+              style={[
+                styles.fmtBtn,
+                { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setAiSheetOpen(true);
+              }}
+            >
+              <Text style={[styles.fmtTxt, { color: theme.accent, fontWeight: "700" }]}>✦ AI</Text>
             </Pressable>
             <Pressable
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
@@ -4097,6 +4164,16 @@ const PageScreenInner = function PageScreen({
           {!isFullCollection && !isCanvas && !pageLocked && (
             <Pressable
               style={styles.sheetRow}
+              onPress={() => closeActionsThen(() => setAiSheetOpen(true))}
+            >
+              <Text style={{ fontSize: 15, color: theme.accent, width: 16, textAlign: "center" }}>✦</Text>
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>AI assistant…</Text>
+            </Pressable>
+          )}
+
+          {!isFullCollection && !isCanvas && !pageLocked && (
+            <Pressable
+              style={styles.sheetRow}
               onPress={() => closeActionsThen(() => setTemplatePickerOpen(true))}
             >
               <IconFileText size={16} color={theme.accent} />
@@ -4488,6 +4565,31 @@ const PageScreenInner = function PageScreen({
           )}
         </ScrollView>
       </BottomSheet>
+
+      {/* AI Note Assistant Sheet */}
+      <AiComposeSheet
+        visible={aiSheetOpen}
+        server={server}
+        workspaceId={workspaceId}
+        noteTitle={titleDraft || node.title}
+        noteBody={bodyDraft}
+        isEditing={editing}
+        onClose={() => setAiSheetOpen(false)}
+        onInsertText={(text) => {
+          if (editing) {
+            insertSnippet(text);
+          } else {
+            const sep = bodyDraft.trim().length > 0 ? "\n\n" : "";
+            applyBodyChange(`${bodyDraft}${sep}${text}`);
+          }
+          onNotify?.("Inserted AI output");
+        }}
+        onReplaceBody={(text) => {
+          applyBodyChange(text);
+          onNotify?.("Replaced note with AI output");
+        }}
+        onNotify={onNotify}
+      />
 
       {/* Insert Template Bottom Sheet (`POST /nodes/:id/insert-template`) */}
       <BottomSheet

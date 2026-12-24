@@ -57,6 +57,10 @@ fn print_help() i32 {
   console.println("  trackr node update [DB] --id ID [--title T] [--body MD] [--append MD] [--prop K=V] [--json]")
   console.println("  trackr node delete [DB] --id ID [--workspace W] [--json]   (to Trash)")
   console.println("  trackr blueprint [DB] [--workspace W]        Export workspace.dcf blueprint to stdout")
+  console.println("  trackr publish serve [DB] [--host 127.0.0.1] [--port 7333] [--allow-signup] [--enforce-plans] [--token T]")
+  console.println("                                               Run a Trackr Publish host (managed or self-hosted)")
+  console.println("  trackr publish user add [DB] EMAIL [--plan free|pro|team|enterprise]")
+  console.println("  trackr publish user plan [DB] EMAIL PLAN")
   console.println("  trackr sync export DIR [DB] [--workspace W]  Export workspace to plain .md + .dcf folder")
   console.println("  trackr sync import DIR [DB] [--workspace W]  Import edits & new .md/.dcf files into DB")
   console.println("  trackr sync watch DIR [DB] [--workspace W] [--interval MS]")
@@ -1517,6 +1521,120 @@ fn cmd_relay(args: []const str) i32 in region {
   return 2
 }
 
+fn cmd_publish(args: []const str) i32 in region {
+  if args.len == 0 {
+    console.eprintln("trackr publish: expected 'serve' or 'user'")
+    return 2
+  }
+  sub := args[0]
+  rest := args[1..]
+  if sub == "serve" {
+    db_path: str = "publish.db"
+    if rest.len > 0 && rest[0].len > 0 && rest[0][0] != '-' {
+      db_path = rest[0]
+    }
+    host := flag_value(rest, "--host", process.environment_or("TRACKR_PUBLISH_HOST", "127.0.0.1"))
+    port_s := flag_value(rest, "--port", process.environment_or("TRACKR_PUBLISH_PORT", "7333"))
+    port := parse.value<u16>(port_s) catch 7333
+    allow_signup := has_flag(rest, "--allow-signup") || env_truthy("TRACKR_ALLOW_SIGNUP")
+    enforce_plans := has_flag(rest, "--enforce-plans") || env_truthy("TRACKR_ENFORCE_PLANS")
+    static_tok := flag_value(rest, "--token", process.environment_or("TRACKR_PUBLISH_TOKEN", ""))
+
+    store := core.open_publish_host(db_path, enforce_plans) catch {
+      console.eprintln("trackr publish: failed to open {}", db_path)
+      return 1
+    }
+    defer core.close_publish_host(store)
+    if static_tok.len >= 8 {
+      _ = core.ph_ensure_owner_token(store, static_tok) catch {
+        console.eprintln("trackr publish: failed to configure static owner token")
+        return 1
+      }
+      console.println("trackr-publish: static owner token configured for self-hosted pushing")
+    }
+    srv.serve_publish_host_http(store, host, port, allow_signup) catch err {
+      console.eprintln("trackr publish: server error ({})", err)
+      return 1
+    }
+    return 0
+  }
+  if sub == "user" {
+    if rest.len == 0 {
+      console.eprintln("trackr publish user: expected 'add' or 'plan'")
+      return 2
+    }
+    act := rest[0]
+    uargs := rest[1..]
+    if act == "add" {
+      pos: [..]str
+      i: usize = 0
+      for i < uargs.len {
+        if uargs[i] == "--plan" {
+          i += 2
+          continue
+        }
+        if uargs[i].len > 0 && uargs[i][0] != '-' { #push(&pos, uargs[i]) }
+        i += 1
+      }
+      if pos.len < 1 {
+        console.eprintln("usage: trackr publish user add [DB] EMAIL [--plan free|pro|team|enterprise]")
+        return 2
+      }
+      db_path := "publish.db"
+      email := pos[0]
+      if pos.len >= 2 {
+        db_path = pos[0]
+        email = pos[1]
+      }
+      plan := flag_value(uargs, "--plan", "pro")
+      pw := strings.trim(process.environment_or("TRACKR_PASSWORD", ""))
+      if pw.len < 8 {
+        console.eprintln("set TRACKR_PASSWORD (8+ chars) to create a publish host account")
+        return 2
+      }
+      store := core.open_publish_host(db_path, true) catch {
+        console.eprintln("trackr publish: failed to open {}", db_path)
+        return 1
+      }
+      defer core.close_publish_host(store)
+      tr := core.ph_create_account(store, email, pw, plan) catch {
+        console.eprintln("trackr publish: could not create account (already exists or invalid email)")
+        return 1
+      }
+      console.println("Created publish account {} (plan={})", tr.account.email, tr.account.plan)
+      console.println("API Token (save this): {}", tr.token)
+      return 0
+    }
+    if act == "plan" {
+      if uargs.len < 2 {
+        console.eprintln("usage: trackr publish user plan [DB] EMAIL PLAN")
+        return 2
+      }
+      db_path := "publish.db"
+      email := uargs[0]
+      plan := uargs[1]
+      if uargs.len >= 3 {
+        db_path = uargs[0]
+        email = uargs[1]
+        plan = uargs[2]
+      }
+      store := core.open_publish_host(db_path, true) catch {
+        console.eprintln("trackr publish: failed to open {}", db_path)
+        return 1
+      }
+      defer core.close_publish_host(store)
+      acc := core.ph_set_account_plan(store, email, plan) catch {
+        console.eprintln("trackr publish: failed to update plan")
+        return 1
+      }
+      console.println("Updated {} → plan={} (max_sites={}, custom_domains={})", acc.email, acc.plan, acc.max_sites, acc.custom_domains)
+      return 0
+    }
+  }
+  console.eprintln("trackr publish: unknown subcommand \"{}\"", sub)
+  return 2
+}
+
 pub fn run(args: []const str) i32 in region {
   if args.len < 2 { return print_help() }
   cmd := args[1]
@@ -1532,6 +1650,7 @@ pub fn run(args: []const str) i32 in region {
   if cmd == "blueprint" { return cmd_blueprint(rest) }
   if cmd == "sync" { return cmd_sync(rest) }
   if cmd == "relay" { return cmd_relay(rest) }
+  if cmd == "publish" { return cmd_publish(rest) }
   if cmd == "token" { return cmd_token(rest) }
   if cmd == "user" { return cmd_user(rest) }
   if cmd == "mcp" { return cmd_mcp(rest) }

@@ -1,8 +1,9 @@
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,19 +15,30 @@ import {
 import { BottomSheet } from "./BottomSheet";
 import { clearOfflineCache, getOfflineCacheStats } from "./cache";
 import { pickReachableServerUrl } from "./hosts";
+import { IntegrationsHubView } from "./IntegrationsHubView";
+import { MobilePublishedSitesHub } from "./PublishStudioView";
 import { clearMutationQueue } from "./syncEngine";
 import {
   IconCheck,
   IconDatabase,
   IconEdit,
+  IconGlobe,
   IconLogout,
   IconPlus,
   IconRefresh,
   IconServer,
   IconShield,
+  IconSliders,
   IconTrash,
+  IconZap,
 } from "./Icons";
-import { MOBILE_THEME_LIST, useTheme, type MobileUiScale } from "./theme";
+import {
+  MOBILE_THEME_LIST,
+  useTheme,
+  type MobileEditorFont,
+  type MobileLineHeight,
+  type MobileUiScale,
+} from "./theme";
 import type { SavedServer, ServerVault, Workspace } from "./types";
 
 export interface SettingsModalProps {
@@ -60,6 +72,18 @@ const UI_SCALES: { id: MobileUiScale; label: string }[] = [
   { id: "spacious", label: "Spacious" },
 ];
 
+const EDITOR_FONTS: { id: MobileEditorFont; label: string }[] = [
+  { id: "sans", label: "Sans" },
+  { id: "serif", label: "Serif" },
+  { id: "mono", label: "Mono" },
+];
+
+const LINE_HEIGHTS: { id: MobileLineHeight; label: string }[] = [
+  { id: "compact", label: "Compact" },
+  { id: "normal", label: "Normal" },
+  { id: "relaxed", label: "Relaxed" },
+];
+
 export function SettingsModal({
   visible,
   servers,
@@ -84,7 +108,17 @@ export function SettingsModal({
   onPendingEditsCleared,
   isViewer = false,
 }: SettingsModalProps) {
-  const { theme, themeId, setThemeId, uiScale, setUiScale } = useTheme();
+  const {
+    theme,
+    themeId,
+    setThemeId,
+    uiScale,
+    setUiScale,
+    editorFont,
+    setEditorFont,
+    editorLineHeight,
+    setEditorLineHeight,
+  } = useTheme();
   const [pinging, setPinging] = useState(false);
   const [pingNote, setPingNote] = useState("");
   const [cacheCount, setCacheCount] = useState(() => getOfflineCacheStats().fileCount);
@@ -92,7 +126,26 @@ export function SettingsModal({
   const [renamingWsId, setRenamingWsId] = useState<number | null>(null);
   const [renameWsDraft, setRenameWsDraft] = useState("");
   const [wsBusy, setWsBusy] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"appearance" | "workspaces" | "servers" | "storage">("appearance");
+  const [settingsTab, setSettingsTab] = useState<
+    "appearance" | "integrations" | "publish" | "workspaces" | "servers" | "storage"
+  >("appearance");
+  const tabScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const bodyScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const tabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
+  const tabBarWidthRef = useRef(0);
+
+  const selectSettingsTab = (
+    next: "appearance" | "integrations" | "publish" | "workspaces" | "servers" | "storage",
+  ) => {
+    void Haptics.selectionAsync();
+    setSettingsTab(next);
+    bodyScrollRef.current?.scrollTo({ y: 0, animated: false });
+    const layout = tabLayoutsRef.current[next];
+    if (layout && tabBarWidthRef.current > 0) {
+      const targetX = Math.max(0, layout.x - (tabBarWidthRef.current - layout.width) / 2);
+      tabScrollRef.current?.scrollTo({ x: targetX, animated: true });
+    }
+  };
 
   const closeThen = (fn: () => void) => {
     onClose();
@@ -208,7 +261,7 @@ export function SettingsModal({
       visible={visible}
       onClose={onClose}
       title="Settings"
-      maxHeightFraction={0.88}
+      heightFraction={0.88}
       headerRight={
         <Pressable onPress={onClose} hitSlop={10}>
           <Text style={[styles.doneTxt, { color: theme.accent }]}>Done</Text>
@@ -216,36 +269,50 @@ export function SettingsModal({
       }
     >
       <ScrollView
+        ref={tabScrollRef}
         horizontal
         showsHorizontalScrollIndicator={false}
+        onLayout={(e) => {
+          tabBarWidthRef.current = e.nativeEvent.layout.width;
+        }}
         style={{ flexGrow: 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.border }}
-        contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 8, gap: 6 }}
+        contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 9, gap: 7 }}
       >
         {(
           [
-            { id: "appearance", label: "Appearance" },
-            { id: "workspaces", label: "Workspaces" },
-            { id: "servers", label: "Servers" },
-            { id: "storage", label: "Storage & Account" },
+            { id: "appearance", label: "Appearance", Icon: IconSliders },
+            { id: "publish", label: "Publish", Icon: IconGlobe },
+            { id: "integrations", label: "Integrations", Icon: IconZap },
+            { id: "workspaces", label: "Workspaces", Icon: IconDatabase },
+            { id: "servers", label: "Servers", Icon: IconServer },
+            { id: "storage", label: "Storage", Icon: IconShield },
           ] as const
         ).map((tab) => {
           const active = settingsTab === tab.id;
+          const Icon = tab.Icon;
           return (
             <Pressable
               key={tab.id}
+              onLayout={(e) => {
+                tabLayoutsRef.current[tab.id] = {
+                  x: e.nativeEvent.layout.x,
+                  width: e.nativeEvent.layout.width,
+                };
+              }}
               style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
                 paddingHorizontal: 12,
-                paddingVertical: 6,
+                paddingVertical: 7,
                 borderRadius: 999,
                 borderWidth: 1,
                 borderColor: active ? theme.accentBorder : theme.border,
                 backgroundColor: active ? theme.accentBg : theme.bgInput,
               }}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setSettingsTab(tab.id);
-              }}
+              onPress={() => selectSettingsTab(tab.id)}
             >
+              <Icon size={13} color={active ? theme.accent : theme.textMuted} />
               <Text
                 style={{
                   fontSize: 12.5,
@@ -260,7 +327,12 @@ export function SettingsModal({
         })}
       </ScrollView>
 
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        ref={bodyScrollRef}
+        style={{ flex: 1 }}
+        contentContainerStyle={styles.scroll}
+        keyboardShouldPersistTaps="handled"
+      >
         {/* Theme Picker */}
         {settingsTab === "appearance" && (
         <View style={styles.section}>
@@ -338,7 +410,122 @@ export function SettingsModal({
         </View>
         )}
 
+        {/* Editor Font Family */}
+        {settingsTab === "appearance" && (
+        <View style={styles.section}>
+          <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>EDITOR FONT</Text>
+          <View
+            style={[
+              styles.segmented,
+              { backgroundColor: theme.bg, borderColor: theme.border },
+            ]}
+          >
+            {EDITOR_FONTS.map((f) => {
+              const active = editorFont === f.id;
+              return (
+                <Pressable
+                  key={f.id}
+                  style={[
+                    styles.segBtn,
+                    active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder, borderWidth: 1 },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setEditorFont(f.id);
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: "600",
+                      fontFamily: f.id === "serif" ? "Georgia" : f.id === "mono" ? "monospace" : undefined,
+                      color: active ? theme.accent : theme.textSoft,
+                    }}
+                  >
+                    {f.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+        )}
+
+        {/* Editor Line Height */}
+        {settingsTab === "appearance" && (
+        <View style={styles.section}>
+          <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>LINE HEIGHT</Text>
+          <View
+            style={[
+              styles.segmented,
+              { backgroundColor: theme.bg, borderColor: theme.border },
+            ]}
+          >
+            {LINE_HEIGHTS.map((lh) => {
+              const active = editorLineHeight === lh.id;
+              return (
+                <Pressable
+                  key={lh.id}
+                  style={[
+                    styles.segBtn,
+                    active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder, borderWidth: 1 },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setEditorLineHeight(lh.id);
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: "600",
+                      color: active ? theme.accent : theme.textSoft,
+                    }}
+                  >
+                    {lh.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+        )}
+
         {/* Workspaces CRUD */}
+        {settingsTab === "integrations" && (
+          <View style={styles.section}>
+            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>INTEGRATIONS HUB</Text>
+            {activeServer && activeWorkspace ? (
+              <IntegrationsHubView
+                server={activeServer}
+                workspaceId={activeWorkspace.id}
+                canManage={!isViewer}
+              />
+            ) : (
+              <Text style={{ fontSize: 12.5, color: theme.textMuted }}>
+                Connect to a workspace server to manage Official, Community, and Custom integrations.
+              </Text>
+            )}
+          </View>
+        )}
+
+        {settingsTab === "publish" && (
+          <View style={styles.section}>
+            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>PUBLISHED SITES</Text>
+            {activeServer && activeWorkspace ? (
+              <MobilePublishedSitesHub
+                server={activeServer}
+                workspaceId={activeWorkspace.id}
+                canManage={!isViewer}
+              />
+            ) : (
+              <Text style={{ fontSize: 12.5, color: theme.textMuted }}>
+                Connect to a workspace server to view and manage your published sites.
+              </Text>
+            )}
+          </View>
+        )}
+
         {settingsTab === "workspaces" && activeServer && onSelectWorkspace && (
           <View style={styles.section}>
             <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>WORKSPACES</Text>
@@ -793,7 +980,7 @@ const styles = StyleSheet.create({
   card: { borderRadius: 11, borderWidth: 1, overflow: "hidden" },
   dot: { width: 8, height: 8, borderRadius: 4 },
   serverName: { fontSize: 14.5, fontWeight: "600" },
-  serverUrl: { fontSize: 11.5, fontFamily: "monospace", marginTop: 1 },
+  serverUrl: { fontSize: 11.5, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", marginTop: 1 },
   iconBtn: {
     width: 32,
     height: 32,

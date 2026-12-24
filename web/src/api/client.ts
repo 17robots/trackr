@@ -1,8 +1,25 @@
 import type {
+  AiAskVaultInput,
+  AiCompleteInput,
+  AiProvidersResponse,
+  AiResponse,
   Attachment,
   AutomationRun,
   BackupInfo,
+  CommunityRegistryResponse,
   ConnectionInfo,
+  ConnectionInputDef,
+  ConnectionOutputDef,
+  ConnectionResources,
+  IntegrationPackInfo,
+  IntegrationPackManifest,
+  PageShareConfig,
+  PageSharePatch,
+  PublishPushResult,
+  SaveConnectionInputPayload,
+  SaveConnectionOutputPayload,
+  TestConnectionInputResult,
+  TestConnectionOutputResult,
   RelayConnectInput,
   RelayDeviceInfo,
   RelaySyncStatus,
@@ -641,16 +658,27 @@ export class TrackrClient {
     }>(`/api/v1/workspaces/${wsId}/events/delta?since=${since}`);
   }
 
+  listWorkspaceShares(wsId: number) {
+    return this.request<{ sites: PageShareConfig[] }>(`/api/v1/workspaces/${wsId}/shares`);
+  }
+
   getPageShare(wsId: number, nodeId: number) {
-    return this.request<{ shared: boolean; token?: string; created_at?: string }>(
+    return this.request<PageShareConfig>(
       `/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
     );
   }
 
-  createPageShare(wsId: number, nodeId: number) {
-    return this.request<{ shared: boolean; token: string; created_at: string }>(
+  createPageShare(wsId: number, nodeId: number, patch?: PageSharePatch) {
+    return this.request<PageShareConfig>(
       `/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
-      { method: "POST" },
+      patch ? { method: "POST", body: JSON.stringify(patch) } : { method: "POST" },
+    );
+  }
+
+  upsertPageShare(wsId: number, nodeId: number, patch: PageSharePatch) {
+    return this.request<PageShareConfig>(
+      `/api/v1/workspaces/${wsId}/nodes/${nodeId}/share`,
+      { method: "PUT", body: JSON.stringify(patch) },
     );
   }
 
@@ -661,11 +689,37 @@ export class TrackrClient {
     );
   }
 
+  pushPublishSite(wsId: number, nodeId: number) {
+    return this.request<PublishPushResult>(
+      `/api/v1/workspaces/${wsId}/nodes/${nodeId}/publish/push`,
+      { method: "POST" },
+    );
+  }
+
+  publishExportUrl(wsId: number, nodeId: number): string {
+    const base = this.baseUrl.replace(/\/+$/, "");
+    return `${base}/api/v1/workspaces/${wsId}/nodes/${nodeId}/publish/export`;
+  }
+
   publicShareUrl(token: string): string {
     const base = this.baseUrl.replace(/\/+$/, "");
     if (base) return `${base}/s/${encodeURIComponent(token)}`;
     if (typeof window !== "undefined") return `${window.location.origin}/s/${encodeURIComponent(token)}`;
     return `/s/${encodeURIComponent(token)}`;
+  }
+
+  publicSiteUrl(cfg: PageShareConfig): string {
+    if (cfg.custom_domain) return `https://${cfg.custom_domain}`;
+    if (cfg.remote_host_url && (cfg.remote_site_slug || cfg.slug)) {
+      const rh = cfg.remote_host_url.replace(/\/+$/, "");
+      return `${rh}/p/${encodeURIComponent(cfg.remote_site_slug || cfg.slug || "")}`;
+    }
+    const base = this.baseUrl.replace(/\/+$/, "") || (typeof window !== "undefined" ? window.location.origin : "");
+    if (cfg.mode === "site" && cfg.slug) {
+      return `${base}/p/${encodeURIComponent(cfg.slug)}`;
+    }
+    if (cfg.token) return `${base}/s/${encodeURIComponent(cfg.token)}`;
+    return base;
   }
 
   calendarIcsUrl(wsId: number, dateField = "Date", name = "Trackr Calendar"): string {
@@ -808,6 +862,159 @@ export class TrackrClient {
   connectionOAuthStartUrl(wsId: number, name: string, returnTo = "/") {
     const q = new URLSearchParams({ return_to: returnTo });
     return `${this.baseUrl}/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}/oauth/start?${q}`;
+  }
+
+  getConnectionResources(wsId: number, name: string, refresh = false) {
+    const q = refresh ? "?refresh=1" : "";
+    return this.request<ConnectionResources>(
+      `/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}/resources${q}`,
+    );
+  }
+
+  listConnectionInputs(wsId: number, connectionName?: string) {
+    const q = connectionName ? `?connection=${encodeURIComponent(connectionName)}` : "";
+    return this.request<{ inputs: ConnectionInputDef[] }>(`/api/v1/workspaces/${wsId}/connection-inputs${q}`);
+  }
+
+  createConnectionInput(wsId: number, payload: SaveConnectionInputPayload) {
+    return this.request<ConnectionInputDef>(`/api/v1/workspaces/${wsId}/connection-inputs`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  updateConnectionInput(wsId: number, id: number, payload: SaveConnectionInputPayload) {
+    return this.request<ConnectionInputDef>(`/api/v1/workspaces/${wsId}/connection-inputs/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  deleteConnectionInput(wsId: number, id: number) {
+    return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/connection-inputs/${id}`, {
+      method: "DELETE",
+    });
+  }
+
+  testConnectionInput(
+    wsId: number,
+    payload: { connection_name: string; event_kind: string; config: Record<string, unknown>; live?: boolean },
+  ) {
+    return this.request<TestConnectionInputResult>(`/api/v1/workspaces/${wsId}/connection-inputs/test`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  listConnectionOutputs(wsId: number, connectionName?: string) {
+    const q = connectionName ? `?connection=${encodeURIComponent(connectionName)}` : "";
+    return this.request<{ outputs: ConnectionOutputDef[] }>(`/api/v1/workspaces/${wsId}/connection-outputs${q}`);
+  }
+
+  createConnectionOutput(wsId: number, payload: SaveConnectionOutputPayload) {
+    return this.request<ConnectionOutputDef>(`/api/v1/workspaces/${wsId}/connection-outputs`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  updateConnectionOutput(wsId: number, id: number, payload: SaveConnectionOutputPayload) {
+    return this.request<ConnectionOutputDef>(`/api/v1/workspaces/${wsId}/connection-outputs/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  deleteConnectionOutput(wsId: number, id: number) {
+    return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/connection-outputs/${id}`, {
+      method: "DELETE",
+    });
+  }
+
+  testConnectionOutput(
+    wsId: number,
+    payload: {
+      connection_name: string;
+      action_kind: string;
+      config: Record<string, unknown>;
+      params?: Record<string, string>;
+      send?: boolean;
+    },
+  ) {
+    return this.request<TestConnectionOutputResult>(`/api/v1/workspaces/${wsId}/connection-outputs/test`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  listIntegrations(wsId: number) {
+    return this.request<{ packs: IntegrationPackInfo[]; registry_url: string }>(
+      `/api/v1/workspaces/${wsId}/integrations`,
+    );
+  }
+
+  toggleOfficialIntegration(wsId: number, id: string, enabled: boolean) {
+    return this.request<IntegrationPackInfo>(
+      `/api/v1/workspaces/${wsId}/integrations/official/${encodeURIComponent(id)}/toggle`,
+      {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+      },
+    );
+  }
+
+  saveIntegrationPack(
+    wsId: number,
+    id: string,
+    payload: {
+      tier: "community" | "custom";
+      source_url?: string;
+      enabled?: boolean;
+      manifest: IntegrationPackManifest;
+    },
+  ) {
+    return this.request<IntegrationPackInfo>(`/api/v1/workspaces/${wsId}/integrations/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  installIntegrationFromUrl(wsId: number, url: string, preview = false) {
+    return this.request<
+      IntegrationPackInfo & { ok?: boolean; source_url?: string; manifest?: IntegrationPackManifest }
+    >(`/api/v1/workspaces/${wsId}/integrations/install-url`, {
+      method: "POST",
+      body: JSON.stringify({ url, preview }),
+    });
+  }
+
+  deleteIntegrationPack(wsId: number, id: string) {
+    return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/integrations/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  listCommunityIntegrations(wsId: number, registryUrl?: string) {
+    const q = registryUrl ? `?registry_url=${encodeURIComponent(registryUrl)}` : "";
+    return this.request<CommunityRegistryResponse>(`/api/v1/workspaces/${wsId}/integrations/community${q}`);
+  }
+
+  listAiProviders(wsId: number) {
+    return this.request<AiProvidersResponse>(`/api/v1/workspaces/${wsId}/ai/providers`);
+  }
+
+  aiComplete(wsId: number, payload: AiCompleteInput) {
+    return this.request<AiResponse>(`/api/v1/workspaces/${wsId}/ai/complete`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  aiAskVault(wsId: number, payload: AiAskVaultInput) {
+    return this.request<AiResponse>(`/api/v1/workspaces/${wsId}/ai/ask-vault`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   }
 
   async uploadBlob(

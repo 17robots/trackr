@@ -1,6 +1,6 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import React, { memo, useMemo, useState } from "react";
+import React, { memo, useEffect, useMemo, useState } from "react";
 import {
   Image,
   Modal,
@@ -11,7 +11,14 @@ import {
   View,
 } from "react-native";
 import { authenticatedImageSource, openSafeExternalUrl } from "./api";
-import { IconCheck, IconCheckSquare, IconCopy, IconSquare, IconX } from "./Icons";
+import {
+  fetchMobileUnfurl,
+  getCachedUnfurl,
+  resolveMobileExternalEmbed,
+  type MobileExternalEmbedInfo,
+  type UnfurlResult,
+} from "./externalEmbeds";
+import { IconCheck, IconCheckSquare, IconCopy, IconExternalLink, IconSquare, IconX } from "./Icons";
 import {
   CalloutBlock,
   formatLatexMath,
@@ -44,6 +51,7 @@ type MdBlock =
   | { type: "quote"; text: string; startLine?: number; endLine?: number }
   | { type: "hr"; startLine?: number; endLine?: number }
   | { type: "list"; items: ListItem[]; startLine?: number; endLine?: number }
+  | { type: "externalEmbed"; embed: MobileExternalEmbedInfo; startLine?: number; endLine?: number }
   | { type: "image"; alt: string; url: string; startLine?: number; endLine?: number }
   | { type: "embed"; blockId: number }
   | { type: "paragraph"; text: string; startLine?: number; endLine?: number };
@@ -334,10 +342,17 @@ function parseBlocksAndFootnotes(raw: string): {
       continue;
     }
 
-    // Standalone image line
+    // Standalone image or external embed / bookmark line
     const imgMatch = IMG_LINE_RE.exec(trimmed);
     if (imgMatch) {
-      blocks.push({ type: "image", alt: imgMatch[1] || "Image", url: imgMatch[2] });
+      const alt = imgMatch[1] || "";
+      const url = imgMatch[2];
+      const ext = resolveMobileExternalEmbed(url, alt);
+      if (ext) {
+        blocks.push({ type: "externalEmbed", embed: ext, startLine: startI, endLine: startI });
+      } else {
+        blocks.push({ type: "image", alt: alt || "Image", url, startLine: startI, endLine: startI });
+      }
       i += 1;
       continue;
     }
@@ -549,6 +564,151 @@ const CodeBlock = memo(function CodeBlock({ lang, code }: { lang?: string; code:
   );
 });
 
+const ExternalEmbedCard = memo(function ExternalEmbedCard({
+  embed,
+  server,
+}: {
+  embed: MobileExternalEmbedInfo;
+  server?: SavedServer | null;
+}) {
+  const { theme } = useTheme();
+  const [meta, setMeta] = useState<UnfurlResult | null>(() =>
+    embed.kind === "bookmark" ? (getCachedUnfurl(embed.sourceUrl) ?? null) : null,
+  );
+  const [thumbFailed, setThumbFailed] = useState(false);
+
+  useEffect(() => {
+    if (embed.kind !== "bookmark" || !server) return;
+    const cached = getCachedUnfurl(embed.sourceUrl);
+    if (cached !== undefined) {
+      setMeta(cached);
+      return;
+    }
+    let alive = true;
+    void fetchMobileUnfurl(server, embed.sourceUrl).then((res) => {
+      if (alive && res) setMeta(res);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [embed.kind, embed.sourceUrl, server]);
+
+  const handleOpen = () => {
+    void Haptics.selectionAsync();
+    void openSafeExternalUrl(embed.sourceUrl);
+  };
+
+  if (embed.kind === "video" && embed.thumbnailUrl && !thumbFailed) {
+    return (
+      <Pressable
+        onPress={handleOpen}
+        style={[
+          styles.embedVideoCard,
+          { borderColor: theme.border, backgroundColor: theme.bgCard },
+        ]}
+      >
+        <View style={styles.embedVideoThumbWrap}>
+          <Image
+            source={{ uri: embed.thumbnailUrl }}
+            style={styles.embedVideoThumb}
+            resizeMode="cover"
+            onError={() => setThumbFailed(true)}
+          />
+          <View style={styles.embedVideoScrim}>
+            <View style={[styles.embedPlayPill, { backgroundColor: embed.accentColor }]}>
+              <Text style={styles.embedPlayTriangle}>▶</Text>
+            </View>
+          </View>
+        </View>
+        <View style={styles.embedFooterRow}>
+          <View style={[styles.embedProviderBadge, { backgroundColor: `${embed.accentColor}22` }]}>
+            <Text style={[styles.embedProviderTxt, { color: embed.accentColor }]}>
+              {embed.providerLabel}
+            </Text>
+          </View>
+          <Text style={[styles.embedTitle, { color: theme.text }]} numberOfLines={1}>
+            {embed.title}
+          </Text>
+          <IconExternalLink size={13} color={theme.textMuted} />
+        </View>
+      </Pressable>
+    );
+  }
+
+  if (embed.kind === "bookmark") {
+    const resolvedTitle =
+      embed.hasCustomTitle || !meta?.title ? embed.title : meta.title;
+    const resolvedDesc = meta?.description || "";
+    const resolvedSite = meta?.site_name || embed.hostname;
+    const resolvedImage = meta?.image && !thumbFailed ? meta.image : "";
+    return (
+      <Pressable
+        onPress={handleOpen}
+        style={[
+          styles.bookmarkCard,
+          { borderColor: theme.border, backgroundColor: theme.bgCard },
+        ]}
+      >
+        <View style={styles.bookmarkMain}>
+          <Text style={[styles.bookmarkTitle, { color: theme.text }]} numberOfLines={2}>
+            {resolvedTitle}
+          </Text>
+          {resolvedDesc ? (
+            <Text style={[styles.bookmarkDesc, { color: theme.textSoft }]} numberOfLines={2}>
+              {resolvedDesc}
+            </Text>
+          ) : null}
+          <View style={styles.bookmarkMetaRow}>
+            {meta?.favicon ? (
+              <Image source={{ uri: meta.favicon }} style={styles.bookmarkFavicon} />
+            ) : null}
+            <Text style={[styles.bookmarkHost, { color: theme.textMuted }]} numberOfLines={1}>
+              {resolvedSite}
+            </Text>
+          </View>
+        </View>
+        {resolvedImage ? (
+          <Image
+            source={{ uri: resolvedImage }}
+            style={[styles.bookmarkThumb, { borderLeftColor: theme.border }]}
+            resizeMode="cover"
+            onError={() => setThumbFailed(true)}
+          />
+        ) : (
+          <View style={styles.bookmarkLinkIcon}>
+            <IconExternalLink size={14} color={theme.textMuted} />
+          </View>
+        )}
+      </Pressable>
+    );
+  }
+
+  return (
+    <Pressable
+      onPress={handleOpen}
+      style={[
+        styles.providerCard,
+        { borderColor: theme.border, backgroundColor: theme.bgCard },
+      ]}
+    >
+      <View style={[styles.embedProviderBadge, { backgroundColor: `${embed.accentColor}22` }]}>
+        <Text style={[styles.embedProviderTxt, { color: embed.accentColor }]}>
+          {embed.providerLabel}
+        </Text>
+      </View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={[styles.embedTitle, { color: theme.text }]} numberOfLines={1}>
+          {embed.title}
+        </Text>
+        <Text style={[styles.bookmarkHost, { color: theme.textMuted }]} numberOfLines={1}>
+          {embed.hostname}
+        </Text>
+      </View>
+      <IconExternalLink size={14} color={theme.textMuted} />
+    </Pressable>
+  );
+});
+
 export interface MarkdownViewProps {
   text: string;
   server?: SavedServer | null;
@@ -581,10 +741,11 @@ export const MarkdownView = memo(function MarkdownView({
   sourceLines,
   onRenderEmbedBlock,
   onTapBlock,
-  pageFont = "sans",
+  pageFont,
   smallText = false,
 }: MarkdownViewProps) {
-  const { theme } = useTheme();
+  const { theme, editorFont, lineHeightMult } = useTheme();
+  const effectiveFont = pageFont ?? editorFont;
   const { blocks, footnotes } = useMemo(() => parseBlocksAndFootnotes(text || ""), [text]);
   const [toggleOpenMap, setToggleOpenMap] = useState<Record<number, boolean>>({});
   const [zoomImage, setZoomImage] = useState<{
@@ -593,11 +754,14 @@ export const MarkdownView = memo(function MarkdownView({
   } | null>(null);
 
   const fontFamilyStyle =
-    pageFont === "serif"
+    effectiveFont === "serif"
       ? { fontFamily: "Georgia" as const }
-      : pageFont === "mono"
+      : effectiveFont === "mono"
         ? { fontFamily: "monospace" as const }
         : undefined;
+  const bodyFontSize = smallText ? 13.5 : 15;
+  const bodyLineHeight = Math.round(bodyFontSize * lineHeightMult);
+  const bodyTextStyle = { fontSize: bodyFontSize, lineHeight: bodyLineHeight };
 
   const mapBlockRange = (startLine?: number, endLine?: number): [number, number] | null => {
     if (startLine === undefined || endLine === undefined) return null;
@@ -935,7 +1099,7 @@ export const MarkdownView = memo(function MarkdownView({
                   style={[
                     styles.paragraph,
                     fontFamilyStyle,
-                    smallText && { fontSize: 13.5, lineHeight: 20 },
+                    bodyTextStyle,
                     { color: theme.textSoft },
                   ]}
                 >
@@ -973,7 +1137,7 @@ export const MarkdownView = memo(function MarkdownView({
                 </Pressable>
                 {isOpen && block.body ? (
                   <View style={{ paddingLeft: 12, paddingTop: 4, gap: 4 }}>
-                    <Text style={[styles.paragraph, fontFamilyStyle, smallText && { fontSize: 13.5, lineHeight: 20 }, { color: theme.textSoft }]}>
+                    <Text style={[styles.paragraph, fontFamilyStyle, bodyTextStyle, { color: theme.textSoft }]}>
                       {renderInline(block.body)}
                     </Text>
                   </View>
@@ -1190,6 +1354,9 @@ export const MarkdownView = memo(function MarkdownView({
               </ScrollView>
             );
 
+          case "externalEmbed":
+            return <ExternalEmbedCard key={bIdx} embed={block.embed} server={server} />;
+
           case "image": {
             // MOB-SEC-01: Only attach Bearer auth header on exact same-origin server URLs
             const source = server
@@ -1380,6 +1547,122 @@ const styles = StyleSheet.create({
     textAlign: "center",
     paddingVertical: 6,
     paddingHorizontal: 10,
+  },
+  embedVideoCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    overflow: "hidden",
+  },
+  embedVideoThumbWrap: {
+    width: "100%",
+    aspectRatio: 16 / 9,
+    backgroundColor: "#111",
+    position: "relative",
+  },
+  embedVideoThumb: {
+    width: "100%",
+    height: "100%",
+  },
+  embedVideoScrim: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: "rgba(0, 0, 0, 0.24)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  embedPlayPill: {
+    width: 54,
+    height: 38,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  embedPlayTriangle: {
+    color: "#ffffff",
+    fontSize: 16,
+    marginLeft: 2,
+  },
+  embedFooterRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  embedProviderBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 5,
+  },
+  embedProviderTxt: {
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 0.2,
+  },
+  embedTitle: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: "600",
+  },
+  providerCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  bookmarkCard: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 10,
+    overflow: "hidden",
+  },
+  bookmarkMain: {
+    flex: 1,
+    minWidth: 0,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 4,
+  },
+  bookmarkTitle: {
+    fontSize: 14,
+    fontWeight: "600",
+    lineHeight: 19,
+  },
+  bookmarkDesc: {
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  bookmarkMetaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 2,
+  },
+  bookmarkFavicon: {
+    width: 14,
+    height: 14,
+    borderRadius: 3,
+  },
+  bookmarkHost: {
+    fontSize: 11.5,
+    flexShrink: 1,
+  },
+  bookmarkThumb: {
+    width: 92,
+    minHeight: 74,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+  },
+  bookmarkLinkIcon: {
+    paddingHorizontal: 12,
+    justifyContent: "center",
+    alignItems: "center",
   },
   footnotesWrap: {
     borderTopWidth: StyleSheet.hairlineWidth,

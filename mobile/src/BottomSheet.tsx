@@ -54,7 +54,8 @@ export function BottomSheet({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  const progress = useRef(new Animated.Value(visible ? 1 : 0)).current;
+  // Always start progress at 0 so conditionally mounted sheets animate in smoothly instead of popping.
+  const progress = useRef(new Animated.Value(0)).current;
   const dragY = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {

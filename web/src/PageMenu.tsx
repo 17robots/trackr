@@ -21,6 +21,7 @@ export interface PageShareActions {
   getShare: () => Promise<{ shared: boolean; url?: string }>;
   createShare: () => Promise<{ shared: boolean; url?: string }>;
   revokeShare: () => Promise<void>;
+  openStudio?: () => void;
   onToast?: (msg: string) => void;
 }
 
@@ -593,7 +594,15 @@ export function PageMenu(props: PageMenuProps) {
               <div class="popover-sep" />
               <div class="popover-list">
                 <Show when={props.shareActions && canEdit()}>
-                  {item("page-share-open", "↗", "Share read-only link…", () => void openShareMenu())}
+                  {item("page-share-open", "↗", "Publish & Share…", () => {
+                    if (props.shareActions?.openStudio) {
+                      props.onBeforeAction?.();
+                      setOpen(false);
+                      props.shareActions.openStudio();
+                    } else {
+                      void openShareMenu();
+                    }
+                  })}
                 </Show>
                 {item("page-export-open", "⤓", "Export…", () => {
                   props.onBeforeAction?.();

@@ -4,6 +4,7 @@
 import { createMemo, For, Show } from "solid-js";
 import {
   arrowHeadPoints,
+  cardsInsideGroup,
   computeEdgeCurve,
   edgeCurveBetween,
   resolveCanvasColor,
@@ -23,13 +24,39 @@ function edgeGeometry(state: DiagramState, edge: CanvasEdge) {
   return edgeCurveBetween(edge, fn, tn);
 }
 
+function collapsedHiddenIds(state: DiagramState): Set<string> {
+  const hidden = new Set<string>();
+  const all = state.doc().nodes;
+  for (const n of all) {
+    if (n.type === "group" && n.collapsed) {
+      for (const cid of cardsInsideGroup(n, all)) hidden.add(cid);
+    }
+  }
+  return hidden;
+}
+
+function dashArrayForEdge(edge: CanvasEdge): string | undefined {
+  if (edge.lineStyle === "dashed") return "8 5";
+  if (edge.lineStyle === "dotted") return "2 5";
+  return undefined;
+}
+
+function strokeWidthForEdge(edge: CanvasEdge, selected: boolean): number {
+  const base = edge.strokeWidth === 1 ? 1.35 : edge.strokeWidth === 3 ? 3.2 : 1.9;
+  return selected ? base + 0.7 : base;
+}
+
 export function DiagramEdgesSvg(props: { state: DiagramState }) {
   const s = props.state;
+  const hiddenIds = createMemo(() => collapsedHiddenIds(s));
   return (
     <svg class="cd-edges-svg" overflow="visible">
       <For each={s.doc().edges}>
         {(edge) => {
-          const geom = createMemo(() => edgeGeometry(s, edge));
+          const geom = createMemo(() => {
+            if (hiddenIds().has(edge.fromNode) || hiddenIds().has(edge.toNode)) return null;
+            return edgeGeometry(s, edge);
+          });
           const isSelected = () => s.selectedEdgeId() === edge.id;
           const col = () => resolveCanvasColor(edge.color);
           const strokeColor = () =>
@@ -58,12 +85,14 @@ export function DiagramEdgesSvg(props: { state: DiagramState }) {
                 >
                   {/* Wide transparent hit area */}
                   <path class="cd-edge-hit" d={g().path} />
-                  {/* Visible Bezier line */}
+                  {/* Visible Styled Connector */}
                   <path
                     class="cd-edge-path"
                     d={g().path}
                     stroke={strokeColor()}
-                    stroke-width={isSelected() ? 2.6 : 1.9}
+                    stroke-width={strokeWidthForEdge(edge, isSelected())}
+                    stroke-dasharray={dashArrayForEdge(edge)}
+                    stroke-linecap={edge.lineStyle === "dotted" ? "round" : undefined}
                   />
                   <Show when={showToArrow()}>
                     <polygon

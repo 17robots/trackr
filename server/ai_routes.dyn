@@ -1,0 +1,194 @@
+// HTTP routes for Local-First & BYOK AI:
+//
+//   GET  /api/v1/workspaces/:ws/ai/providers
+//   POST /api/v1/workspaces/:ws/ai/complete
+//   POST /api/v1/workspaces/:ws/ai/ask-vault
+
+use "core/io"
+use json "core/encoding/json"
+use "core/strings"
+use "std/net/http"
+use core "../core"
+use sq "vendor/sqlite"
+
+fn parse_ai_history(body: *const json.Value) []core.AiMessage in region {
+  arr := json.object_get(body, "history")
+  if !json.is_array(arr) { return [] }
+  n := json.count(arr)
+  if n > 20 { n = 20 }
+  out: [..]core.AiMessage
+  for i in 0..n {
+    item := json.at(arr, i)
+    role := strings.trim(json.get<str>(item, "role") catch "user")
+    content := json.get<str>(item, "content") catch ""
+    if strings.trim(content).len == 0 { continue }
+    #push(&out, .{ role: role, content: content })
+  }
+  return out[..]
+}
+
+fn encode_ai_result(res: *const core.AiCompleteResult) str in region {
+  size: usize = 512 + res.text.len * 6 + res.error.len * 6 + res.model.len * 4 + res.connection.len * 4 + res.provider.len * 4
+  for c in res.citations {
+    size += (c.title.len + c.snippet.len) * 6 + 96
+  }
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.field(&w, "ok", res.ok)
+  json.field(&w, "answer", res.text)
+  json.field(&w, "text", res.text)
+  json.field(&w, "model", res.model)
+  json.field(&w, "connection", res.connection)
+  json.field(&w, "provider", res.provider)
+  if res.error.len > 0 { json.field(&w, "error", res.error) }
+  json.key(&w, "citations")
+  json.array_begin(&w)
+  for c in res.citations {
+    json.object_begin(&w)
+    json.field(&w, "id", c.id)
+    json.field(&w, "title", c.title)
+    json.field(&w, "snippet", c.snippet)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{\"ok\":false,\"error\":\"encode failed\"}"
+}
+
+// GET /api/v1/workspaces/:ws/ai/providers
+fn handle_ai_providers(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.ai_providers", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    sq.checkout(&app.db_gate)
+    conns := core.list_connections(app.engine, ws_id) catch {
+      sq.checkin(&app.db_gate)
+      try send_json(res, 500, encode_error("failed to list connections"))
+      return
+    }
+    packs := core.list_integration_packs(app.engine, ws_id) catch {
+      sq.checkin(&app.db_gate)
+      try send_json(res, 500, encode_error("failed to list packs"))
+      return
+    }
+    def_name := core.find_default_ai_connection_name(app.engine, ws_id)
+
+    size: usize = 1024 + def_name.len * 6
+    for p in packs {
+      if core.is_ai_manifest(p.manifest_json) { size += p.manifest_json.len + 512 }
+    }
+    for c in conns {
+      size += (c.name.len + c.provider.len + c.token_url.len + c.scopes.len + c.account_label.len) * 6 + 256
+    }
+
+    w := json.writer(#alloc([]u8, size))
+    json.object_begin(&w)
+    json.field(&w, "default_connection", def_name)
+
+    json.key(&w, "connections")
+    json.array_begin(&w)
+    for c in conns {
+      is_ai := core.is_ai_provider_id(c.provider)
+      mj := core.get_integration_pack_manifest(app.engine, ws_id, c.provider)
+      if !is_ai && !core.is_ai_manifest(mj) { continue }
+      full_conn := core.get_connection(app.engine, ws_id, c.name) catch (.{})
+      cfg := core.resolve_ai_provider_config(app.engine, ws_id, &full_conn)
+      json.object_begin(&w)
+      json.field(&w, "name", c.name)
+      json.field(&w, "provider", c.provider)
+      json.field(&w, "status", c.status)
+      json.field(&w, "protocol", cfg.protocol)
+      json.field(&w, "base_url", cfg.base_url)
+      json.field(&w, "default_model", cfg.default_model)
+      json.field(&w, "allow_local", cfg.allow_local)
+      json.field(&w, "account_label", c.account_label)
+      json.object_end(&w)
+    }
+    json.array_end(&w)
+
+    json.key(&w, "packs")
+    json.array_begin(&w)
+    for p in packs {
+      if !core.is_ai_manifest(p.manifest_json) { continue }
+      write_integration_pack(&w, &p)
+    }
+    json.array_end(&w)
+
+    json.object_end(&w)
+    sq.checkin(&app.db_gate)
+
+    out := json.finish(&w) catch "{\"connections\":[],\"packs\":[]}"
+    try send_json(res, 200, out)
+  }
+}
+
+// POST /api/v1/workspaces/:ws/ai/complete
+fn handle_ai_complete(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.ai_complete", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    conn_name := strings.trim(json.get<str>(body, "connection") catch "")
+    model := strings.trim(json.get<str>(body, "model") catch "")
+    system_txt := json.get<str>(body, "system") catch ""
+    prompt_txt := json.get<str>(body, "prompt") catch ""
+    context_txt := json.get<str>(body, "context") catch ""
+    mode := strings.trim(json.get<str>(body, "mode") catch "")
+    max_tokens := json.get<i64>(body, "max_tokens") catch 1536
+    temp_pct := json.get<i64>(body, "temperature_pct") catch -1
+    history := parse_ai_history(body)
+
+    result := core.ai_complete(app.engine, &app.db_gate, ws_id, .{
+      connection: conn_name,
+      model: model,
+      system: system_txt,
+      prompt: prompt_txt,
+      context: context_txt,
+      mode: mode,
+      history: history,
+      max_tokens: max_tokens,
+      temperature_pct: temp_pct,
+    })
+    status: u16 = 200
+    if !result.ok { status = 400 }
+    try send_json(res, status, encode_ai_result(&result))
+  }
+}
+
+// POST /api/v1/workspaces/:ws/ai/ask-vault
+fn handle_ai_ask_vault(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.ai_ask_vault", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    conn_name := strings.trim(json.get<str>(body, "connection") catch "")
+    model := strings.trim(json.get<str>(body, "model") catch "")
+    question := json.get<str>(body, "question") catch ""
+    active_node_id := json.get<i64>(body, "active_node_id") catch 0
+    max_sources := json.get<i64>(body, "max_sources") catch 8
+    history := parse_ai_history(body)
+
+    result := core.ai_ask_vault(app.engine, &app.db_gate, ws_id, conn_name, model, question, active_node_id, history, max_sources)
+    status: u16 = 200
+    if !result.ok { status = 400 }
+    try send_json(res, status, encode_ai_result(&result))
+  }
+}

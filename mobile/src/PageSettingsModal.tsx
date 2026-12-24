@@ -20,10 +20,24 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { openSafeExternalUrl, trackrApi } from "./api";
-import { AutomationEditorModal } from "./AutomationEditorModal";
-import { MOBILE_AUTOMATION_RECIPES, type MobileAutomationRecipe } from "./automationRecipes";
+import { AutomationEditorModal, type AutomationDraftV2 } from "./AutomationEditorModal";
+import {
+  getMobileStarterRecipesForConnection,
+  MOBILE_AUTOMATION_RECIPES,
+  type MobileAutomationRecipe,
+  type MobileConnectionStarterRecipe,
+} from "./automationRecipes";
 import { BottomSheet } from "./BottomSheet";
 import { cleanupTempExportFile, writeTempExportFile } from "./cache";
+import { findInputKind, findOutputKind, syncIntegrationPacksToCatalog } from "./connectionCatalog";
+import {
+  MobileConnectionDetailStudio,
+  MobileInputStudio,
+  MobileOutputStudio,
+  type MobileStudioActions,
+} from "./ConnectionStudios";
+import { IntegrationsHubView } from "./IntegrationsHubView";
+import { MobilePublishPageStudio } from "./PublishStudioView";
 import {
   IconArrowLeft,
   IconCanvas,
@@ -32,6 +46,7 @@ import {
   IconDatabase,
   IconEdit,
   IconFileText,
+  IconGlobe,
   IconLayers,
   IconLock,
   IconMove,
@@ -68,7 +83,10 @@ import {
   type AutomationRunFile,
   type ConnectionAuthKind,
   type ConnectionInfo,
+  type ConnectionInputDef,
+  type ConnectionOutputDef,
   type ConnectionProvider,
+  type IntegrationPackInfo,
   type Model,
   type ModelForm,
   type PageBlock,
@@ -82,6 +100,7 @@ import {
 
 export type PageSettingsTab =
   | "general"
+  | "publish"
   | "models"
   | "import"
   | "automations"
@@ -242,6 +261,28 @@ export function PageSettingsModal({
   const canManageOwnerSettings = effectiveIsVaultOwner && !isViewer;
 
   const [section, setSection] = useState<PageSettingsTab>(initialTab);
+  const tabScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const bodyScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const tabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
+  const tabBarWidthRef = useRef(0);
+
+  const centerTab = useCallback((tabId: PageSettingsTab, animated = true) => {
+    const layout = tabLayoutsRef.current[tabId];
+    if (layout && tabBarWidthRef.current > 0) {
+      const targetX = Math.max(0, layout.x - (tabBarWidthRef.current - layout.width) / 2);
+      tabScrollRef.current?.scrollTo({ x: targetX, animated });
+    }
+  }, []);
+
+  const selectSection = useCallback(
+    (next: PageSettingsTab) => {
+      void Haptics.selectionAsync();
+      setSection(next);
+      bodyScrollRef.current?.scrollTo({ y: 0, animated: false });
+      centerTab(next, true);
+    },
+    [centerTab],
+  );
   const [titleDraft, setTitleDraft] = useState(page?.title || "");
   const [savingGeneral, setSavingGeneral] = useState(false);
   const [moveSheetOpen, setMoveSheetOpen] = useState(false);
@@ -250,6 +291,7 @@ export function PageSettingsModal({
   const [activeSubModal, setActiveSubModal] = useState<null | "model" | "automation" | "report">(null);
   const [editingModel, setEditingModel] = useState<Model | null>(null);
   const [editingAutoBlock, setEditingAutoBlock] = useState<PageBlock | null>(null);
+  const [editingAutoDraft, setEditingAutoDraft] = useState<AutomationDraftV2 | null>(null);
   const [editingReportBlock, setEditingReportBlock] = useState<PageBlock | null>(null);
   const studioBackHandlerRef = useRef<(() => boolean) | null>(null);
   const registerStudioBackHandler = useCallback((handler: (() => boolean) | null) => {
@@ -291,6 +333,22 @@ export function PageSettingsModal({
       closeSubModal();
       return;
     }
+    if (section === "automations" && autoSubTab === "inputs" && studioInput.open) {
+      setStudioInput({ def: null, open: false });
+      return;
+    }
+    if (section === "automations" && autoSubTab === "outputs" && studioOutput.open) {
+      setStudioOutput({ def: null, open: false });
+      return;
+    }
+    if (section === "automations" && autoSubTab === "connections" && integrationsHubOpen) {
+      setIntegrationsHubOpen(false);
+      return;
+    }
+    if (section === "automations" && autoSubTab === "connections" && activeConnectionStudioName) {
+      setActiveConnectionStudioName(null);
+      return;
+    }
     onClose();
   };
 
@@ -302,13 +360,34 @@ export function PageSettingsModal({
   const [bulkStatus, setBulkStatus] = useState("");
 
   // Automations tab
-  const [autoSubTab, setAutoSubTab] = useState<"list" | "recipes" | "connections" | "secrets">("list");
+  const [autoSubTab, setAutoSubTab] = useState<
+    "list" | "recipes" | "inputs" | "outputs" | "connections" | "secrets"
+  >("list");
   const [runs, setRuns] = useState<AutomationRun[]>([]);
   const [loadingRuns, setLoadingRuns] = useState(false);
   const [installingRecipeId, setInstallingRecipeId] = useState<string | null>(null);
+  const [justConnectedBanner, setJustConnectedBanner] = useState<{
+    name: string;
+    provider: string;
+  } | null>(null);
   const [reportRunPrompt, setReportRunPrompt] = useState<Automation | null>(null);
   const [reportRunFilename, setReportRunFilename] = useState("");
   const [downloadingFileUrl, setDownloadingFileUrl] = useState<string | null>(null);
+
+  // Connection Studios (Inputs / Outputs / Live Resources / Integration Packs)
+  const [connectionInputs, setConnectionInputs] = useState<ConnectionInputDef[]>([]);
+  const [connectionOutputs, setConnectionOutputs] = useState<ConnectionOutputDef[]>([]);
+  const [integrationPacks, setIntegrationPacks] = useState<IntegrationPackInfo[]>([]);
+  const [integrationsHubOpen, setIntegrationsHubOpen] = useState(false);
+  const [activeConnectionStudioName, setActiveConnectionStudioName] = useState<string | null>(null);
+  const [studioInput, setStudioInput] = useState<{ def: ConnectionInputDef | null; open: boolean }>({
+    def: null,
+    open: false,
+  });
+  const [studioOutput, setStudioOutput] = useState<{ def: ConnectionOutputDef | null; open: boolean }>({
+    def: null,
+    open: false,
+  });
 
   // Secrets state
   const [secrets, setSecrets] = useState<SecretInfo[]>([]);
@@ -322,7 +401,7 @@ export function PageSettingsModal({
   const [loadingConns, setLoadingConns] = useState(false);
   const [connFormOpen, setConnFormOpen] = useState(false);
   const [connName, setConnName] = useState("Outlook");
-  const [connProvider, setConnProvider] = useState<ConnectionProvider>("outlook");
+  const [connProvider, setConnProvider] = useState<string>("outlook");
   const [connAuthKind, setConnAuthKind] = useState<ConnectionAuthKind>("oauth2");
   const [connClientId, setConnClientId] = useState("");
   const [connClientSecret, setConnClientSecret] = useState("");
@@ -333,7 +412,7 @@ export function PageSettingsModal({
     "https://login.microsoftonline.com/common/oauth2/v2.0/token",
   );
   const [connScopes, setConnScopes] = useState(
-    "offline_access User.Read Mail.Read Calendars.ReadWrite",
+    "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite",
   );
   const [connAccessToken, setConnAccessToken] = useState("");
   const [savingConn, setSavingConn] = useState(false);
@@ -347,11 +426,18 @@ export function PageSettingsModal({
   useEffect(() => {
     if (visible) {
       setSection(initialTab);
+      bodyScrollRef.current?.scrollTo({ y: 0, animated: false });
+      centerTab(initialTab, false);
       if (page) setTitleDraft(page.title || "");
       setBulkTargetColId("__root__");
       setBulkStatus("");
       setAutoSubTab("list");
       setConnFormOpen(false);
+      setActiveConnectionStudioName(null);
+      setIntegrationsHubOpen(false);
+      setStudioInput({ def: null, open: false });
+      setStudioOutput({ def: null, open: false });
+      setEditingAutoDraft(null);
     }
   }, [visible, initialTab, page?.id]);
 
@@ -513,10 +599,119 @@ export function PageSettingsModal({
     }
   };
 
+  const loadConnectionStudios = async () => {
+    if (!workspaceId) return;
+    try {
+      const [inRes, outRes, packRes] = await Promise.all([
+        trackrApi.listConnectionInputs(server, workspaceId).catch(() => ({ inputs: [] })),
+        trackrApi.listConnectionOutputs(server, workspaceId).catch(() => ({ outputs: [] })),
+        trackrApi.listIntegrations(server, workspaceId).catch(() => ({ packs: [], registry_url: "" })),
+      ]);
+      setConnectionInputs(inRes.inputs ?? []);
+      setConnectionOutputs(outRes.outputs ?? []);
+      const packs = packRes.packs ?? [];
+      setIntegrationPacks(packs);
+      syncIntegrationPacksToCatalog(packs);
+    } catch {
+      // ignore if older server
+    }
+  };
+
+  const studioActions: MobileStudioActions = useMemo(
+    () => ({
+      loadResources: async (connectionName: string, refresh = false) => {
+        if (!workspaceId || !connectionName) return null;
+        try {
+          return await trackrApi.getConnectionResources(server, workspaceId, connectionName, refresh);
+        } catch {
+          return null;
+        }
+      },
+      saveInput: async (id, payload) => {
+        try {
+          const saved = id
+            ? await trackrApi.updateConnectionInput(server, workspaceId, id, payload)
+            : await trackrApi.createConnectionInput(server, workspaceId, payload);
+          await loadConnectionStudios();
+          onNotify?.(`Saved input "${saved.name}"`);
+          return saved;
+        } catch (err) {
+          Alert.alert(
+            "Save input failed",
+            err instanceof Error ? err.message : "Could not save input.",
+          );
+          return null;
+        }
+      },
+      deleteInput: async (id) => {
+        try {
+          await trackrApi.deleteConnectionInput(server, workspaceId, id);
+          await loadConnectionStudios();
+          onNotify?.("Deleted input");
+        } catch (err) {
+          Alert.alert(
+            "Delete failed",
+            err instanceof Error ? err.message : "Could not delete input.",
+          );
+        }
+      },
+      testInput: async (payload) => {
+        try {
+          return await trackrApi.testConnectionInput(server, workspaceId, payload);
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : "Test fetch failed.",
+          };
+        }
+      },
+      saveOutput: async (id, payload) => {
+        try {
+          const saved = id
+            ? await trackrApi.updateConnectionOutput(server, workspaceId, id, payload)
+            : await trackrApi.createConnectionOutput(server, workspaceId, payload);
+          await loadConnectionStudios();
+          onNotify?.(`Saved output "${saved.name}"`);
+          return saved;
+        } catch (err) {
+          Alert.alert(
+            "Save output failed",
+            err instanceof Error ? err.message : "Could not save output.",
+          );
+          return null;
+        }
+      },
+      deleteOutput: async (id) => {
+        try {
+          await trackrApi.deleteConnectionOutput(server, workspaceId, id);
+          await loadConnectionStudios();
+          onNotify?.("Deleted output");
+        } catch (err) {
+          Alert.alert(
+            "Delete failed",
+            err instanceof Error ? err.message : "Could not delete output.",
+          );
+        }
+      },
+      testOutput: async (payload) => {
+        try {
+          return await trackrApi.testConnectionOutput(server, workspaceId, payload);
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : "Dry-run failed.",
+          };
+        }
+      },
+    }),
+    [server, workspaceId],
+  );
+
   useEffect(() => {
     if (visible && section === "automations") {
       void loadRuns();
       void loadConnections();
+      void loadConnectionStudios();
       void loadSecrets();
     }
   }, [visible, section]);
@@ -571,15 +766,42 @@ export function PageSettingsModal({
     }
   };
 
-  const applyConnPreset = (prov: ConnectionProvider) => {
+  const enabledProviderIds = useMemo(() => {
+    if (integrationPacks.length === 0) {
+      return ["outlook", "google", "github", "slack", "custom"];
+    }
+    const list = integrationPacks
+      .filter((p) => (p.tier === "official" ? p.enabled : p.installed))
+      .map((p) => p.id);
+    if (!list.includes("custom")) list.push("custom");
+    return list;
+  }, [integrationPacks]);
+
+  const applyConnPreset = (prov: string) => {
     setConnProvider(prov);
+    const pack = integrationPacks.find((p) => p.id === prov);
+    if (pack) {
+      const cleanName = pack.name.replace(/[^A-Za-z0-9_.-]+/g, "") || pack.id;
+      setConnName(cleanName);
+      const auth = pack.manifest?.auth;
+      const defAuth = auth?.default_kind;
+      if (defAuth === "bearer" || defAuth === "api_key" || defAuth === "oauth2") {
+        setConnAuthKind(defAuth);
+      }
+      setConnAuthorizeUrl(auth?.authorize_url || "");
+      setConnTokenUrl(auth?.token_url || "");
+      setConnScopes(auth?.scopes || "");
+      return;
+    }
     if (prov === "outlook") {
       setConnName("Outlook");
+      setConnAuthKind("oauth2");
       setConnAuthorizeUrl("https://login.microsoftonline.com/common/oauth2/v2.0/authorize");
       setConnTokenUrl("https://login.microsoftonline.com/common/oauth2/v2.0/token");
-      setConnScopes("offline_access User.Read Mail.Read Calendars.ReadWrite");
+      setConnScopes("offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite");
     } else if (prov === "google") {
       setConnName("Google");
+      setConnAuthKind("oauth2");
       setConnAuthorizeUrl("https://accounts.google.com/o/oauth2/v2/auth");
       setConnTokenUrl("https://oauth2.googleapis.com/token");
       setConnScopes(
@@ -587,16 +809,19 @@ export function PageSettingsModal({
       );
     } else if (prov === "github") {
       setConnName("GitHub");
+      setConnAuthKind("bearer");
       setConnAuthorizeUrl("https://github.com/login/oauth/authorize");
       setConnTokenUrl("https://github.com/login/oauth/access_token");
       setConnScopes("repo read:user");
     } else if (prov === "slack") {
       setConnName("Slack");
+      setConnAuthKind("bearer");
       setConnAuthorizeUrl("https://slack.com/oauth/v2/authorize");
       setConnTokenUrl("https://slack.com/api/oauth.v2.access");
       setConnScopes("channels:read chat:write");
     } else {
       setConnName("CustomAPI");
+      setConnAuthKind("bearer");
       setConnAuthorizeUrl("");
       setConnTokenUrl("");
       setConnScopes("");
@@ -626,11 +851,28 @@ export function PageSettingsModal({
       setConnAccessToken("");
       setConnFormOpen(false);
       await loadConnections();
+      setJustConnectedBanner({ name: clean, provider: connProvider });
       onNotify?.(`Saved connection "${clean}"`);
     } catch (err) {
       Alert.alert("Connection failed", err instanceof Error ? err.message : "Could not save connection.");
     } finally {
       setSavingConn(false);
+    }
+  };
+
+  const handleInstallStarterRecipe = async (recipe: MobileConnectionStarterRecipe) => {
+    if (!page || installingRecipeId) return;
+    setInstallingRecipeId(recipe.id);
+    try {
+      await onCreateBlock(page.id, "automation", recipe.configDcf);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      onNotify?.(`Added "${recipe.name}"`);
+      setJustConnectedBanner(null);
+      setAutoSubTab("list");
+    } catch (err) {
+      Alert.alert("Recipe failed", err instanceof Error ? err.message : "Could not add automation.");
+    } finally {
+      setInstallingRecipeId(null);
     }
   };
 
@@ -685,6 +927,7 @@ export function PageSettingsModal({
     count?: number;
   }> = [
     { id: "general", label: "General", Icon: IconSliders },
+    { id: "publish", label: "Publish", Icon: IconGlobe },
     { id: "models", label: "Models", Icon: IconLayers, count: models.length },
     { id: "import", label: "Import", Icon: IconUpload },
     { id: "automations", label: "Automations", Icon: IconZap, count: pageAutomations.length },
@@ -864,8 +1107,13 @@ export function PageSettingsModal({
         {/* Horizontal Tab Strip matching Desktop PageSettingsView */}
         <View style={[styles.tabsWrap, { borderBottomColor: theme.border }]}>
           <ScrollView
+            ref={tabScrollRef}
             horizontal
             showsHorizontalScrollIndicator={false}
+            onLayout={(e) => {
+              tabBarWidthRef.current = e.nativeEvent.layout.width;
+              centerTab(section, false);
+            }}
             contentContainerStyle={styles.tabsRow}
           >
             {TABS.map(({ id, label, Icon, count }) => {
@@ -873,6 +1121,13 @@ export function PageSettingsModal({
               return (
                 <Pressable
                   key={id}
+                  onLayout={(e) => {
+                    tabLayoutsRef.current[id] = {
+                      x: e.nativeEvent.layout.x,
+                      width: e.nativeEvent.layout.width,
+                    };
+                    if (id === section) centerTab(id, false);
+                  }}
                   style={[
                     styles.tabBtn,
                     {
@@ -880,10 +1135,7 @@ export function PageSettingsModal({
                       borderColor: active ? theme.accentBorder : "transparent",
                     },
                   ]}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    setSection(id);
-                  }}
+                  onPress={() => selectSection(id)}
                 >
                   <Icon size={14} color={active ? theme.accent : theme.textMuted} />
                   <Text
@@ -907,10 +1159,11 @@ export function PageSettingsModal({
 
         {/* Body */}
         <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
           style={{ flex: 1 }}
         >
         <ScrollView
+          ref={bodyScrollRef}
           style={{ flex: 1 }}
           contentContainerStyle={styles.bodyScroll}
           keyboardShouldPersistTaps="handled"
@@ -1134,6 +1387,18 @@ export function PageSettingsModal({
                 )}
               </View>
             </View>
+          )}
+
+          {/* ================= PUBLISH & SHARE ================= */}
+          {section === "publish" && (
+            <MobilePublishPageStudio
+              server={server}
+              workspaceId={workspaceId}
+              page={page}
+              allNodes={allNodes}
+              canEdit={!isViewer}
+              onNotify={onNotify}
+            />
           )}
 
           {/* ================= 2. MODELS ================= */}
@@ -1379,7 +1644,7 @@ export function PageSettingsModal({
           {/* ================= 4. AUTOMATIONS ================= */}
           {section === "automations" && (
             <View style={styles.stack}>
-              {/* Sub-tab bar: Automations | Recipes | Connections | Secrets */}
+              {/* Sub-tab bar: Automations | Recipes | Inputs | Outputs | Connections | Secrets */}
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -1389,6 +1654,8 @@ export function PageSettingsModal({
                   [
                     { id: "list", label: `Automations (${pageAutomations.length})` },
                     { id: "recipes", label: `Recipes (${MOBILE_AUTOMATION_RECIPES.length})` },
+                    { id: "inputs", label: `Inputs (${connectionInputs.length})` },
+                    { id: "outputs", label: `Outputs (${connectionOutputs.length})` },
                     { id: "connections", label: `Connections (${connections.length})` },
                     { id: "secrets", label: `Secrets (${secrets.length})` },
                   ] as const
@@ -1407,6 +1674,12 @@ export function PageSettingsModal({
                       onPress={() => {
                         void Haptics.selectionAsync();
                         setAutoSubTab(t.id);
+                        if (t.id === "inputs") setStudioInput({ def: null, open: false });
+                        if (t.id === "outputs") setStudioOutput({ def: null, open: false });
+                        if (t.id === "connections") {
+                          setActiveConnectionStudioName(null);
+                          setIntegrationsHubOpen(false);
+                        }
                       }}
                     >
                       <Text
@@ -1427,6 +1700,76 @@ export function PageSettingsModal({
                   <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
                     One-tap starter automations wired for this page&apos;s collection and connections.
                   </Text>
+                  {connections.length > 0 && (
+                    <View style={{ gap: 8 }}>
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: "700",
+                          letterSpacing: 0.5,
+                          color: theme.accent,
+                        }}
+                      >
+                        CONNECTED ACCOUNT STARTERS
+                      </Text>
+                      {connections.flatMap((c) => {
+                        const pack = integrationPacks.find(
+                          (p) => p.id === c.provider || p.manifest?.native_provider === c.provider,
+                        );
+                        return getMobileStarterRecipesForConnection(c.name, c.provider, pack).map((r) => {
+                          const key = `${c.name}:${r.id}`;
+                          const busy = installingRecipeId === r.id;
+                          return (
+                            <View
+                              key={key}
+                              style={[
+                                styles.card,
+                                { backgroundColor: theme.bgCard, borderColor: theme.accentBorder },
+                              ]}
+                            >
+                              <View style={styles.rowBetween}>
+                                <Text style={[styles.hintTxt, { color: theme.accent, fontWeight: "700" }]}>
+                                  {r.category.toUpperCase()} · {c.name}
+                                </Text>
+                              </View>
+                              <Text style={[styles.cardTitle, { color: theme.text }]}>{r.name}</Text>
+                              <Text style={[styles.hintTxt, { color: theme.textMuted }]}>{r.description}</Text>
+                              {!isViewer && (
+                                <View style={styles.rowGap}>
+                                  <Pressable
+                                    disabled={busy || installingRecipeId !== null}
+                                    style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                                    onPress={() => void handleInstallStarterRecipe(r)}
+                                  >
+                                    {busy ? (
+                                      <ActivityIndicator size={12} color={theme.accentText} />
+                                    ) : (
+                                      <IconPlus size={13} color={theme.accentText} />
+                                    )}
+                                    <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                                      Add 1-tap
+                                    </Text>
+                                  </Pressable>
+                                  <Pressable
+                                    style={[styles.outlineBtn, { borderColor: theme.border }]}
+                                    onPress={() => {
+                                      setEditingAutoBlock(null);
+                                      setEditingAutoDraft(r.draft);
+                                      openSubModal("automation");
+                                    }}
+                                  >
+                                    <Text style={[styles.outlineBtnTxt, { color: theme.textSoft }]}>
+                                      Customize
+                                    </Text>
+                                  </Pressable>
+                                </View>
+                              )}
+                            </View>
+                          );
+                        });
+                      })}
+                    </View>
+                  )}
                   {MOBILE_AUTOMATION_RECIPES.map((recipe) => {
                     const count = recipe.buildConfigs({}).length;
                     const busy = installingRecipeId === recipe.id;
@@ -1617,27 +1960,375 @@ export function PageSettingsModal({
                     ))
                   )}
                 </View>
-              ) : autoSubTab === "connections" ? (
+              ) : autoSubTab === "inputs" ? (
+                studioInput.open ? (
+                  <MobileInputStudio
+                    initial={studioInput.def}
+                    connection={
+                      connections.find((c) => c.name === studioInput.def?.connection_name) ??
+                      connections[0] ??
+                      null
+                    }
+                    connections={connections}
+                    containerId={page.id}
+                    actions={studioActions}
+                    onBack={() => setStudioInput({ def: null, open: false })}
+                    onSaved={() => setStudioInput({ def: null, open: false })}
+                    onUseInAutomation={(draft) => {
+                      setStudioInput({ def: null, open: false });
+                      setEditingAutoBlock(null);
+                      setEditingAutoDraft(draft);
+                      openSubModal("automation");
+                    }}
+                  />
+                ) : (
+                  <View style={styles.stack}>
+                    <View style={styles.rowBetween}>
+                      <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
+                        Reusable provider event sources (Outlook Mail/Calendar, GitHub, Google, Slack, Custom API).
+                      </Text>
+                      {!isViewer && (
+                        <Pressable
+                          style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                          onPress={() => setStudioInput({ def: null, open: true })}
+                        >
+                          <IconPlus size={14} color={theme.accentText} />
+                          <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                            New input
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                    {connectionInputs.length === 0 ? (
+                      <View style={[styles.emptyCard, { borderColor: theme.border }]}>
+                        <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                          No configured inputs yet. Tap New input or open any Connection to create one.
+                        </Text>
+                      </View>
+                    ) : (
+                      <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border }}>
+                        {connectionInputs.map((inp) => {
+                          const spec = findInputKind(inp.event_kind);
+                          return (
+                            <Pressable
+                              key={inp.id}
+                              style={[
+                                styles.rowBetween,
+                                {
+                                  paddingVertical: 11,
+                                  paddingHorizontal: 2,
+                                  borderBottomWidth: StyleSheet.hairlineWidth,
+                                  borderBottomColor: theme.border,
+                                },
+                              ]}
+                              onPress={() => setStudioInput({ def: inp, open: true })}
+                            >
+                              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                <Text style={[styles.cardTitle, { color: theme.text }]} numberOfLines={1}>
+                                  {inp.name}
+                                </Text>
+                                <Text style={[styles.hintTxt, { color: theme.textMuted }]} numberOfLines={1}>
+                                  {inp.connection_name ? `${inp.connection_name} · ` : ""}
+                                  {spec.label} · {spec.variables.length} vars
+                                </Text>
+                              </View>
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                                {!isViewer && (
+                                  <Pressable
+                                    hitSlop={8}
+                                    onPress={() => {
+                                      Alert.alert("Delete input", `Remove "${inp.name}"?`, [
+                                        { text: "Cancel", style: "cancel" },
+                                        {
+                                          text: "Delete",
+                                          style: "destructive",
+                                          onPress: () => void studioActions.deleteInput(inp.id),
+                                        },
+                                      ]);
+                                    }}
+                                  >
+                                    <IconTrash size={14} color={theme.err} />
+                                  </Pressable>
+                                )}
+                                <IconChevronRight size={15} color={theme.textMuted} />
+                              </View>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    )}
+                  </View>
+                )
+              ) : autoSubTab === "outputs" ? (
+                studioOutput.open ? (
+                  <MobileOutputStudio
+                    initial={studioOutput.def}
+                    connection={
+                      connections.find((c) => c.name === studioOutput.def?.connection_name) ??
+                      connections[0] ??
+                      null
+                    }
+                    connections={connections}
+                    containerId={page.id}
+                    actions={studioActions}
+                    onBack={() => setStudioOutput({ def: null, open: false })}
+                    onSaved={() => setStudioOutput({ def: null, open: false })}
+                  />
+                ) : (
+                  <View style={styles.stack}>
+                    <View style={styles.rowBetween}>
+                      <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
+                        Reusable Markdown &amp; API output actions (Outlook Email/Events, GitHub Issues, Slack, Custom HTTP).
+                      </Text>
+                      {!isViewer && (
+                        <Pressable
+                          style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                          onPress={() => setStudioOutput({ def: null, open: true })}
+                        >
+                          <IconPlus size={14} color={theme.accentText} />
+                          <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                            New output
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                    {connectionOutputs.length === 0 ? (
+                      <View style={[styles.emptyCard, { borderColor: theme.border }]}>
+                        <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                          No configured outputs yet. Tap New output or open any Connection to create one.
+                        </Text>
+                      </View>
+                    ) : (
+                      <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border }}>
+                        {connectionOutputs.map((out) => {
+                          const spec = findOutputKind(out.action_kind);
+                          return (
+                            <Pressable
+                              key={out.id}
+                              style={[
+                                styles.rowBetween,
+                                {
+                                  paddingVertical: 11,
+                                  paddingHorizontal: 2,
+                                  borderBottomWidth: StyleSheet.hairlineWidth,
+                                  borderBottomColor: theme.border,
+                                },
+                              ]}
+                              onPress={() => setStudioOutput({ def: out, open: true })}
+                            >
+                              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                <Text style={[styles.cardTitle, { color: theme.text }]} numberOfLines={1}>
+                                  {out.name}
+                                </Text>
+                                <Text style={[styles.hintTxt, { color: theme.textMuted }]} numberOfLines={1}>
+                                  {out.connection_name ? `${out.connection_name} · ` : ""}
+                                  {spec.label} · returns {spec.returns.length} vars
+                                </Text>
+                              </View>
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                                {!isViewer && (
+                                  <Pressable
+                                    hitSlop={8}
+                                    onPress={() => {
+                                      Alert.alert("Delete output", `Remove "${out.name}"?`, [
+                                        { text: "Cancel", style: "cancel" },
+                                        {
+                                          text: "Delete",
+                                          style: "destructive",
+                                          onPress: () => void studioActions.deleteOutput(out.id),
+                                        },
+                                      ]);
+                                    }}
+                                  >
+                                    <IconTrash size={14} color={theme.err} />
+                                  </Pressable>
+                                )}
+                                <IconChevronRight size={15} color={theme.textMuted} />
+                              </View>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    )}
+                  </View>
+                )
+              ) : autoSubTab === "connections" ? (() => {
+                if (integrationsHubOpen) {
+                  return (
+                    <IntegrationsHubView
+                      server={server}
+                      workspaceId={workspaceId}
+                      canManage={canManageOwnerSettings}
+                      onBack={() => setIntegrationsHubOpen(false)}
+                      onPacksChanged={(next) => setIntegrationPacks(next)}
+                    />
+                  );
+                }
+                const detailConn =
+                  activeConnectionStudioName && !connFormOpen
+                    ? connections.find((c) => c.name === activeConnectionStudioName) ?? null
+                    : null;
+                if (detailConn) {
+                  return (
+                    <MobileConnectionDetailStudio
+                      connection={detailConn}
+                      connections={connections}
+                      inputs={connectionInputs}
+                      outputs={connectionOutputs}
+                      containerId={page.id}
+                      canManageOwnerSettings={canManageOwnerSettings}
+                      actions={studioActions}
+                      onBack={() => setActiveConnectionStudioName(null)}
+                      onEditAuth={(c) => {
+                        setConnName(c.name);
+                        setConnProvider(c.provider as ConnectionProvider);
+                        setConnAuthKind(c.auth_kind as ConnectionAuthKind);
+                        setConnClientId(c.client_id || "");
+                        setConnClientSecret("");
+                        setConnAuthorizeUrl(c.authorize_url || "");
+                        setConnTokenUrl(c.token_url || "");
+                        setConnScopes(c.scopes || "");
+                        setConnAccessToken("");
+                        setConnFormOpen(true);
+                      }}
+                      onStartOAuth={(name) => {
+                        void (async () => {
+                          try {
+                            const res = await trackrApi.startConnectionOAuth(
+                              server,
+                              workspaceId,
+                              name,
+                            );
+                            await openSafeExternalUrl(res.authorize_url);
+                          } catch (err) {
+                            Alert.alert(
+                              "Sign-in failed",
+                              err instanceof Error ? err.message : "Could not start OAuth.",
+                            );
+                          }
+                        })();
+                      }}
+                      onUseInputInAutomation={(draft) => {
+                        setEditingAutoBlock(null);
+                        setEditingAutoDraft(draft);
+                        openSubModal("automation");
+                      }}
+                    />
+                  );
+                }
+                return (
                 <View style={styles.stack}>
                   <View style={styles.rowBetween}>
                     <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
                       Home-server OAuth2 &amp; Bearer connections auto-refresh tokens for Outlook, Google, GitHub, and custom APIs.
                     </Text>
-                    {canManageOwnerSettings && (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                       <Pressable
-                        style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                        style={[styles.outlineBtn, { borderColor: theme.border, backgroundColor: theme.bgInput }]}
                         onPress={() => {
-                          if (!connFormOpen) applyConnPreset("outlook");
-                          setConnFormOpen(!connFormOpen);
+                          void Haptics.selectionAsync();
+                          setIntegrationsHubOpen(true);
                         }}
                       >
-                        <IconPlus size={14} color={theme.accentText} />
-                        <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
-                          {connFormOpen ? "Close" : "Add"}
+                        <Text style={[styles.outlineBtnTxt, { color: theme.textSoft }]}>
+                          + Integrations
                         </Text>
                       </Pressable>
-                    )}
+                      {canManageOwnerSettings && (
+                        <Pressable
+                          style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                          onPress={() => {
+                            if (!connFormOpen) applyConnPreset(enabledProviderIds[0] || "outlook");
+                            setConnFormOpen(!connFormOpen);
+                          }}
+                        >
+                          <IconPlus size={14} color={theme.accentText} />
+                          <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                            {connFormOpen ? "Close" : "Add"}
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
                   </View>
+
+                  {justConnectedBanner && !isViewer && (() => {
+                    const pack = integrationPacks.find(
+                      (p) =>
+                        p.id === justConnectedBanner.provider ||
+                        p.manifest?.native_provider === justConnectedBanner.provider,
+                    );
+                    const starters = getMobileStarterRecipesForConnection(
+                      justConnectedBanner.name,
+                      justConnectedBanner.provider,
+                      pack,
+                    );
+                    if (starters.length === 0) return null;
+                    return (
+                      <View
+                        style={[
+                          styles.card,
+                          { backgroundColor: theme.accentBg, borderColor: theme.accentBorder, gap: 8 },
+                        ]}
+                      >
+                        <View style={styles.rowBetween}>
+                          <Text style={[styles.cardTitle, { color: theme.accent }]}>
+                            ✦ Connected "{justConnectedBanner.name}" — 1-tap starters
+                          </Text>
+                          <Pressable onPress={() => setJustConnectedBanner(null)} hitSlop={8}>
+                            <Text style={{ fontSize: 13, fontWeight: "700", color: theme.textMuted }}>
+                              ×
+                            </Text>
+                          </Pressable>
+                        </View>
+                        {starters.map((r) => {
+                          const busy = installingRecipeId === r.id;
+                          return (
+                            <View
+                              key={r.id}
+                              style={[
+                                styles.card,
+                                { backgroundColor: theme.bgCard, borderColor: theme.border, gap: 6 },
+                              ]}
+                            >
+                              <Text style={[styles.cardTitle, { color: theme.text }]}>{r.name}</Text>
+                              <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                                {r.description}
+                              </Text>
+                              <View style={styles.rowGap}>
+                                <Pressable
+                                  disabled={busy || installingRecipeId !== null}
+                                  style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+                                  onPress={() => void handleInstallStarterRecipe(r)}
+                                >
+                                  {busy ? (
+                                    <ActivityIndicator size={12} color={theme.accentText} />
+                                  ) : (
+                                    <IconPlus size={13} color={theme.accentText} />
+                                  )}
+                                  <Text style={[styles.primaryBtnTxt, { color: theme.accentText }]}>
+                                    Add automation
+                                  </Text>
+                                </Pressable>
+                                <Pressable
+                                  style={[styles.outlineBtn, { borderColor: theme.border }]}
+                                  onPress={() => {
+                                    setJustConnectedBanner(null);
+                                    setEditingAutoBlock(null);
+                                    setEditingAutoDraft(r.draft);
+                                    openSubModal("automation");
+                                  }}
+                                >
+                                  <Text style={[styles.outlineBtnTxt, { color: theme.textSoft }]}>
+                                    Customize
+                                  </Text>
+                                </Pressable>
+                              </View>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    );
+                  })()}
 
                   {!canManageOwnerSettings && (
                     <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
@@ -1656,8 +2347,7 @@ export function PageSettingsModal({
                         Configure connection
                       </Text>
                       <View style={styles.rowGap}>
-                        {(["outlook", "google", "github", "slack", "custom"] as ConnectionProvider[]).map(
-                          (pr) => (
+                        {enabledProviderIds.map((pr) => (
                             <Pressable
                               key={pr}
                               style={[
@@ -1675,7 +2365,7 @@ export function PageSettingsModal({
                                   { color: connProvider === pr ? theme.accent : theme.textSoft },
                                 ]}
                               >
-                                {pr}
+                                {integrationPacks.find((p) => p.id === pr)?.name || pr}
                               </Text>
                             </Pressable>
                           ),
@@ -1839,7 +2529,10 @@ export function PageSettingsModal({
                       </Text>
                     </View>
                   ) : (
-                    connections.map((c) => (
+                    connections.map((c) => {
+                      const inCount = connectionInputs.filter((i) => i.connection_name === c.name).length;
+                      const outCount = connectionOutputs.filter((o) => o.connection_name === c.name).length;
+                      return (
                       <View
                         key={c.name}
                         style={[
@@ -1847,7 +2540,13 @@ export function PageSettingsModal({
                           { backgroundColor: theme.bgCard, borderColor: theme.border },
                         ]}
                       >
-                        <View style={styles.rowBetween}>
+                        <Pressable
+                          style={styles.rowBetween}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            setActiveConnectionStudioName(c.name);
+                          }}
+                        >
                           <View style={{ flex: 1, minWidth: 0 }}>
                             <Text style={[styles.cardTitle, { color: theme.text }]} numberOfLines={1}>
                               {c.name}
@@ -1855,60 +2554,79 @@ export function PageSettingsModal({
                             <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
                               {c.provider} · {c.auth_kind}
                               {c.account_label ? ` · ${c.account_label}` : ""}
+                              {` · ${inCount} in / ${outCount} out`}
                             </Text>
                           </View>
-                          <View
-                            style={[
-                              styles.badge,
-                              {
-                                backgroundColor:
-                                  c.status === "error"
-                                    ? theme.errBg
-                                    : c.has_token
-                                      ? theme.okBg
-                                      : theme.bgInput,
-                                borderColor:
-                                  c.status === "error"
-                                    ? theme.err
-                                    : c.has_token
-                                      ? theme.ok
-                                      : theme.border,
-                              },
-                            ]}
-                          >
-                            <Text
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                            <View
                               style={[
-                                styles.badgeTxt,
+                                styles.badge,
                                 {
-                                  color:
+                                  backgroundColor:
+                                    c.status === "error"
+                                      ? theme.errBg
+                                      : c.has_token
+                                        ? theme.okBg
+                                        : theme.bgInput,
+                                  borderColor:
                                     c.status === "error"
                                       ? theme.err
                                       : c.has_token
                                         ? theme.ok
-                                        : theme.textMuted,
+                                        : theme.border,
                                 },
                               ]}
                             >
-                              {c.status === "error"
-                                ? "Error"
-                                : c.has_token
-                                  ? "Connected"
-                                  : "Needs sign-in"}
-                            </Text>
+                              <Text
+                                style={[
+                                  styles.badgeTxt,
+                                  {
+                                    color:
+                                      c.status === "error"
+                                        ? theme.err
+                                        : c.has_token
+                                          ? theme.ok
+                                          : theme.textMuted,
+                                  },
+                                ]}
+                              >
+                                {c.status === "error"
+                                  ? "Error"
+                                  : c.has_token
+                                    ? "Connected"
+                                    : "Needs sign-in"}
+                              </Text>
+                            </View>
+                            <IconChevronRight size={15} color={theme.textMuted} />
                           </View>
-                        </View>
+                        </Pressable>
                         {c.last_error ? (
                           <Text style={[styles.hintTxt, { color: theme.err }]} numberOfLines={3}>
                             {c.last_error}
                           </Text>
                         ) : null}
+                        <View style={styles.rowGap}>
+                          <Pressable
+                            style={[
+                              styles.outlineBtn,
+                              { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
+                            ]}
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              setActiveConnectionStudioName(c.name);
+                            }}
+                          >
+                            <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
+                              Open Studio →
+                            </Text>
+                          </Pressable>
                         {canManageOwnerSettings && (
-                          <View style={styles.rowGap}>
+                          <>
                             {c.auth_kind === "oauth2" ? (
                               <Pressable
                                 style={[
                                   styles.outlineBtn,
-                                  { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
+                                  { borderColor: theme.border, backgroundColor: theme.bgInput },
                                 ]}
                                 onPress={async () => {
                                   try {
@@ -1926,7 +2644,7 @@ export function PageSettingsModal({
                                   }
                                 }}
                               >
-                                <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>
+                                <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
                                   {c.has_token ? "Reconnect" : "Sign in"}
                                 </Text>
                               </Pressable>
@@ -1947,7 +2665,7 @@ export function PageSettingsModal({
                               }}
                             >
                               <IconEdit size={12} color={theme.textSoft} />
-                              <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Edit</Text>
+                              <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Auth</Text>
                             </Pressable>
                             {c.has_refresh_token ? (
                               <Pressable
@@ -2000,13 +2718,16 @@ export function PageSettingsModal({
                                 Delete
                               </Text>
                             </Pressable>
-                          </View>
+                          </>
                         )}
+                        </View>
                       </View>
-                    ))
+                      );
+                    })
                   )}
                 </View>
-              ) : (
+                );
+              })() : (
                 <>
               <View style={styles.rowBetween}>
                 <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
@@ -2017,6 +2738,7 @@ export function PageSettingsModal({
                     style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
                     onPress={() => {
                       setEditingAutoBlock(null);
+                      setEditingAutoDraft(null);
                       openSubModal("automation");
                     }}
                   >
@@ -2099,6 +2821,7 @@ export function PageSettingsModal({
                             style={[styles.outlineBtn, { borderColor: theme.border }]}
                             onPress={() => {
                               setEditingAutoBlock(block);
+                              setEditingAutoDraft(null);
                               openSubModal("automation");
                             }}
                           >
@@ -2811,18 +3534,25 @@ export function PageSettingsModal({
           server={server}
           workspaceId={workspaceId}
           existingBlock={editingAutoBlock}
+          initialDraft={editingAutoDraft}
+          connectionInputs={connectionInputs}
+          connectionOutputs={connectionOutputs}
           hostPage={page}
           allNodes={allNodes}
           allBlocks={allBlocks}
           models={models}
           onRegisterBackHandler={registerStudioBackHandler}
-          onClose={closeSubModal}
+          onClose={() => {
+            setEditingAutoDraft(null);
+            closeSubModal();
+          }}
           onSave={async (configDcf, existingBlock) => {
             if (existingBlock) {
               await onUpdateBlock({ ...existingBlock, config_dcf: configDcf });
             } else {
               await onCreateBlock(page.id, "automation", configDcf);
             }
+            setEditingAutoDraft(null);
             onNotify?.("Saved automation");
           }}
           onDelete={(blk) => {

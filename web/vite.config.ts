@@ -27,6 +27,18 @@ export default defineConfig({
               name: "codemirror",
               test: /node_modules[\\/](@codemirror|@lezer|crelt|style-mod|w3c-keyname)[\\/]/,
             },
+            {
+              name: "markdown-core",
+              test: /[\\/]src[\\/](markdownHelpers|mediaEmbeds|mermaidRender|mathRender|vaultGraph)\.ts$/,
+            },
+            {
+              name: "page-shell",
+              test: /[\\/]src[\\/](NodePageView|PageBody|PagePropertiesPanel|PageHeader|PageMenu|docEmbeds)\.tsx?$/,
+            },
+            {
+              name: "modals-shell",
+              test: /[\\/]src[\\/]AppModals\.tsx$/,
+            },
           ],
         },
       },

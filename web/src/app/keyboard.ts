@@ -9,6 +9,14 @@ import type { Automation } from "../automations/model";
 import type { PaletteMode } from "../CommandPalette";
 import type { ReportDef } from "../reports";
 import { componentOwnsKey, isTypingTarget, kbdFocusedBlockEl, resolveShortcutScope } from "../shortcuts";
+import {
+  HOTKEY_ACTIONS,
+  HOTKEYS_CHANGE_EVENT,
+  loadCustomHotkeys,
+  serializeHotkeyEvent,
+  type CustomHotkeysMap,
+  type HotkeyActionId,
+} from "../hotkeys";
 import { runVimWrite } from "../editor/vimWrite";
 import type { PageSettingsTab } from "../PageSettingsView";
 import type { ContainerTab, ThemeId, WorkspaceTab } from "../workspacePrefs";
@@ -40,6 +48,8 @@ export interface AppKeyDeps {
   intakeFormId: Accessor<number | null>;
   sidebarCollapsed: Accessor<boolean>;
   setSidebarCollapsed: (next: boolean) => void;
+  rightSidebarOpen?: Accessor<boolean>;
+  setRightSidebarOpen?: (next: boolean) => void;
   zenMode: Accessor<boolean>;
   setZenMode: (next: boolean) => void;
   toggleZenMode: () => void;
@@ -49,7 +59,7 @@ export interface AppKeyDeps {
   vaultOpen: Accessor<boolean>;
   setAppSettingsOpen: Setter<boolean>;
   appSettingsOpen: Accessor<boolean>;
-  setAppSettingsSection: Setter<"general" | "vaults">;
+  setAppSettingsSection: Setter<"general" | "vaults" | "integrations" | "publish">;
   allBlocks: Accessor<PageBlock[]>;
   nodes: Accessor<TrackrNode[]>;
   nodesById: Accessor<Map<number, TrackrNode>>;
@@ -142,7 +152,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     confirmDialog, resolvingOfflineConflict, setResolvingOfflineConflict,
     accountsModal, setAccountsModal, importModalSource, setImportModalSource,
     activityFeedOpen, setActivityFeedOpen,
-    intakeFormId, sidebarCollapsed, setSidebarCollapsed, zenMode, setZenMode, toggleZenMode, theme, selectTheme, setVaultOpen,
+    intakeFormId, sidebarCollapsed, setSidebarCollapsed, rightSidebarOpen, setRightSidebarOpen, zenMode, setZenMode, toggleZenMode, theme, selectTheme, setVaultOpen,
     vaultOpen, setAppSettingsOpen, appSettingsOpen, setAppSettingsSection, allBlocks,
     nodes, nodesById, trashOpen, setTrashOpen, activeTabId, splitTabId, activePane,
     newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab,
@@ -195,9 +205,166 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     showToast(`Not an editor command: ${cmd}`);
   }
 
+  let customHotkeys: CustomHotkeysMap = loadCustomHotkeys();
+  if (typeof window !== "undefined") {
+    window.addEventListener(HOTKEYS_CHANGE_EVENT, (ev: Event) => {
+      customHotkeys = (ev as CustomEvent<CustomHotkeysMap>).detail ?? loadCustomHotkeys();
+    });
+  }
+
+  function runHotkeyAction(action: HotkeyActionId): boolean {
+    switch (action) {
+      case "quickOpen":
+        setShortcutsOpen(false);
+        setQuickCaptureOpen(false);
+        setMoveNodeTarget(null);
+        setPaletteMode(paletteMode() === "open" ? null : "open");
+        return true;
+      case "commandPalette":
+        setShortcutsOpen(false);
+        setQuickCaptureOpen(false);
+        setMoveNodeTarget(null);
+        setPaletteMode(paletteMode() === "commands" ? null : "commands");
+        return true;
+      case "quickCapture":
+        if (!canEdit()) {
+          showToast(VIEW_ONLY_MESSAGE);
+          return true;
+        }
+        setPaletteOpen(false);
+        setShortcutsOpen(false);
+        setQuickCaptureOpen(!quickCaptureOpen());
+        return true;
+      case "dailyNote":
+        if (!canEdit()) {
+          showToast(VIEW_ONLY_MESSAGE);
+          return true;
+        }
+        void openDailyNote();
+        return true;
+      case "toggleSidebar":
+        if (zenMode()) {
+          setZenMode(false);
+          setSidebarCollapsed(false);
+        } else {
+          setSidebarCollapsed(!sidebarCollapsed());
+        }
+        return true;
+      case "toggleRightSidebar":
+        if (!setRightSidebarOpen) return false;
+        if (zenMode()) {
+          setZenMode(false);
+          setRightSidebarOpen(true);
+        } else {
+          setRightSidebarOpen(!(rightSidebarOpen?.() ?? false));
+        }
+        return true;
+      case "splitView":
+        toggleSplitView();
+        return true;
+      case "zenMode": {
+        const next = !zenMode();
+        toggleZenMode();
+        showToast(next ? "Focus Mode on" : "Focus Mode off");
+        return true;
+      }
+      case "globalSearch":
+        setPaletteOpen(false);
+        setShortcutsOpen(false);
+        setQuickCaptureOpen(false);
+        setGlobalSearchInitialTab?.("search");
+        setGlobalSearchOpen(!globalSearchOpen());
+        return true;
+      case "vaultReplace":
+        setPaletteOpen(false);
+        setShortcutsOpen(false);
+        setQuickCaptureOpen(false);
+        setGlobalSearchInitialTab?.("replace");
+        setGlobalSearchOpen(true);
+        return true;
+      case "graph": {
+        setPaletteOpen(false);
+        setShortcutsOpen(false);
+        setGlobalSearchOpen(false);
+        const ft = focusedTab();
+        if (ft?.containerTab === "graph") closeGraphView();
+        else openGraphView(ft ? ft.containerId : currentPageId());
+        return true;
+      }
+      case "newTab":
+        openBlankTab();
+        return true;
+      case "closeTab":
+        if (splitTabId() && activePane() === "split") {
+          closeSplitPane();
+        } else {
+          const curTab = activeTab();
+          if (curTab) closeTab(curTab.id);
+        }
+        return true;
+      case "reopenTab":
+        handleReopenClosedTab();
+        return true;
+      case "newPage":
+        if (hasOpenModal()) return false;
+        if (!canEdit()) {
+          showToast(VIEW_ONLY_MESSAGE);
+          return true;
+        }
+        newChildPageOnScreen();
+        return true;
+      case "movePage": {
+        if (hasOpenModal()) return false;
+        const target = peekNode() ?? currentPage();
+        if (!target) return false;
+        setMoveNodeTarget(target);
+        return true;
+      }
+      case "appSettings":
+        setPaletteOpen(false);
+        setShortcutsOpen(false);
+        setQuickCaptureOpen(false);
+        setVaultOpen(false);
+        setAppSettingsSection("general");
+        setAppSettingsOpen(!appSettingsOpen());
+        return true;
+    }
+  }
+
   return function onKeyDown(e: KeyboardEvent) {
+    // Allow Settings → Hotkeys key-recorder input to capture combos without firing actions.
+    if (
+      typeof HTMLElement !== "undefined" &&
+      e.target instanceof HTMLElement &&
+      e.target.closest?.("[data-hotkey-recorder='true']")
+    ) {
+      return;
+    }
     const mod = e.metaKey || e.ctrlKey;
     const low = (e.key || "").toLowerCase();
+
+    // Check user-rebound custom hotkeys first.
+    if (mod || e.altKey) {
+      const customEntries = Object.entries(customHotkeys) as Array<[HotkeyActionId, string | undefined]>;
+      if (customEntries.length > 0) {
+        const pressed = serializeHotkeyEvent(e);
+        if (pressed) {
+          for (const [actionId, combo] of customEntries) {
+            if (combo && combo === pressed) {
+              if (runHotkeyAction(actionId)) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+              }
+            }
+          }
+          // If this combo was the default for an action the user rebound elsewhere, don't fire the old default.
+          if (HOTKEY_ACTIONS.some((spec) => Boolean(customHotkeys[spec.id]) && spec.defaultCombo === pressed)) {
+            return;
+          }
+        }
+      }
+    }
 
     // `:` outside the text editor opens a one-line Vim command, so `:w` saves while a
     // collection or nothing on the page has focus. Without it, `w` closed the tab. Inside
@@ -377,8 +544,22 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       }
       return;
     }
-    // Ctrl/⌘+Shift+\ -> Toggle Split View (alongside Alt+S)
+    // Ctrl/⌘+Shift+\ -> Toggle Right Sidebar Inspector (mirrors Ctrl/⌘+\ for Left Sidebar)
     if (mod && e.shiftKey && !e.altKey && (e.key === "|" || e.key === "\\" || e.code === "Backslash")) {
+      if (setRightSidebarOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (zenMode()) {
+          setZenMode(false);
+          setRightSidebarOpen(true);
+        } else {
+          setRightSidebarOpen(!(rightSidebarOpen?.() ?? false));
+        }
+        return;
+      }
+    }
+    // Ctrl/⌘+Shift+S -> Toggle Split View (alongside Alt+S)
+    if (mod && e.shiftKey && !e.altKey && (low === "s" || e.code === "KeyS")) {
       e.preventDefault();
       e.stopPropagation();
       toggleSplitView();
@@ -544,7 +725,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       showToast(next ? "Focus Mode on (Alt+Z to exit)" : "Focus Mode off");
       return;
     }
-    if (mod && !e.altKey && (e.key === "\\" || e.code === "Backslash")) {
+    if (mod && !e.shiftKey && !e.altKey && (e.key === "\\" || e.code === "Backslash")) {
       e.preventDefault();
       e.stopPropagation();
       if (zenMode()) {

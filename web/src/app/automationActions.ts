@@ -1,5 +1,24 @@
 import { createMemo, createSignal, type Accessor, type Setter } from "solid-js";
-import { type AutomationRun, type ConnectionInfo, type PageBlock, type SecretInfo, type TrackrClient, type TrackrNode, type UpsertConnectionInput, type Workspace } from "../api";
+import {
+  type AutomationRun,
+  type CommunityRegistryResponse,
+  type ConnectionInfo,
+  type ConnectionInputDef,
+  type ConnectionOutputDef,
+  type ConnectionResources,
+  type IntegrationPackInfo,
+  type IntegrationPackManifest,
+  type PageBlock,
+  type SaveConnectionInputPayload,
+  type SaveConnectionOutputPayload,
+  type SecretInfo,
+  type TestConnectionInputResult,
+  type TestConnectionOutputResult,
+  type TrackrClient,
+  type TrackrNode,
+  type UpsertConnectionInput,
+  type Workspace,
+} from "../api";
 import { canRunAutomation } from "./access";
 import {
   encodeAutomationConfig,
@@ -10,6 +29,7 @@ import {
   type Automation,
   type AutomationDraft,
 } from "../automations/model";
+import { syncIntegrationPacksToCatalog } from "../automations/providerCatalog";
 
 // Automations as the app sees them: the list (from blocks), run history and
 // secrets (from the server, which runs everything), and the actions behind
@@ -53,6 +73,9 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
   const [runs, setRuns] = createSignal<AutomationRun[]>([]);
   const [secrets, setSecrets] = createSignal<SecretInfo[]>([]);
   const [connections, setConnections] = createSignal<ConnectionInfo[]>([]);
+  const [connectionInputs, setConnectionInputs] = createSignal<ConnectionInputDef[]>([]);
+  const [connectionOutputs, setConnectionOutputs] = createSignal<ConnectionOutputDef[]>([]);
+  const [integrationPacks, setIntegrationPacks] = createSignal<IntegrationPackInfo[]>([]);
   /** The automation whose inputs are being asked for before a run. */
   const [runPrompt, setRunPrompt] = createSignal<Automation | null>(null);
   const [runPromptItemCount, setRunPromptItemCount] = createSignal(0);
@@ -422,13 +445,212 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     }
   }
 
+  async function refreshIntegrations(): Promise<{ packs: IntegrationPackInfo[]; registry_url: string }> {
+    const ws = workspace();
+    if (!ws) return { packs: [], registry_url: "" };
+    try {
+      const res = await client().listIntegrations(ws.id);
+      const packs = res.packs ?? [];
+      setIntegrationPacks(packs);
+      syncIntegrationPacksToCatalog(packs);
+      return { packs, registry_url: res.registry_url ?? "" };
+    } catch {
+      return { packs: integrationPacks(), registry_url: "" };
+    }
+  }
+
   async function refreshConnections() {
     const ws = workspace();
     if (!ws) return;
+    void refreshIntegrations();
     try {
       setConnections((await client().listConnections(ws.id)).connections);
     } catch {
       // older server without /connections
+    }
+    try {
+      const [ins, outs] = await Promise.all([
+        client().listConnectionInputs(ws.id),
+        client().listConnectionOutputs(ws.id),
+      ]);
+      setConnectionInputs(ins.inputs);
+      setConnectionOutputs(outs.outputs);
+    } catch {
+      // older server without /connection-inputs or /connection-outputs
+    }
+  }
+
+  async function toggleOfficialPack(id: string, enabled: boolean): Promise<IntegrationPackInfo | null> {
+    const ws = workspace();
+    if (!ws) return null;
+    try {
+      const res = await client().toggleOfficialIntegration(ws.id, id, enabled);
+      await refreshIntegrations();
+      showToast(`${res.name} ${res.enabled ? "enabled" : "disabled"}`);
+      return res;
+    } catch (e) {
+      showToast(`Could not update integration: ${errorText(e)}`);
+      return null;
+    }
+  }
+
+  async function saveCustomOrCommunityPack(
+    id: string,
+    payload: { tier: "community" | "custom"; source_url?: string; enabled?: boolean; manifest: IntegrationPackManifest },
+  ): Promise<IntegrationPackInfo | null> {
+    const ws = workspace();
+    if (!ws) return null;
+    try {
+      const res = await client().saveIntegrationPack(ws.id, id, payload);
+      await refreshIntegrations();
+      showToast(`Saved integration “${res.name}”`);
+      return res;
+    } catch (e) {
+      showToast(`Could not save integration: ${errorText(e)}`);
+      return null;
+    }
+  }
+
+  async function installPackFromUrl(url: string, preview = false) {
+    const ws = workspace();
+    if (!ws) return null;
+    try {
+      const res = await client().installIntegrationFromUrl(ws.id, url, preview);
+      if (!preview) {
+        await refreshIntegrations();
+        showToast(`Installed “${res.name}”`);
+      }
+      return res;
+    } catch (e) {
+      showToast(`Install failed: ${errorText(e)}`);
+      return null;
+    }
+  }
+
+  async function removeIntegrationPack(id: string): Promise<boolean> {
+    const ws = workspace();
+    if (!ws) return false;
+    try {
+      await client().deleteIntegrationPack(ws.id, id);
+      await refreshIntegrations();
+      showToast(`Uninstalled integration “${id}”`);
+      return true;
+    } catch (e) {
+      showToast(`Could not uninstall: ${errorText(e)}`);
+      return false;
+    }
+  }
+
+  async function listCommunityPacks(registryUrl?: string): Promise<CommunityRegistryResponse | null> {
+    const ws = workspace();
+    if (!ws) return null;
+    try {
+      return await client().listCommunityIntegrations(ws.id, registryUrl);
+    } catch {
+      return null;
+    }
+  }
+
+  async function loadConnectionResources(connectionName: string, refresh = false): Promise<ConnectionResources | null> {
+    const ws = workspace();
+    if (!ws || !connectionName) return null;
+    try {
+      return await client().getConnectionResources(ws.id, connectionName, refresh);
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveConnectionInputDef(
+    id: number | null,
+    payload: SaveConnectionInputPayload,
+  ): Promise<ConnectionInputDef | null> {
+    const ws = workspace();
+    if (!ws) return null;
+    try {
+      const saved = id
+        ? await client().updateConnectionInput(ws.id, id, payload)
+        : await client().createConnectionInput(ws.id, payload);
+      await refreshConnections();
+      showToast(`Saved input “${saved.name}”`);
+      return saved;
+    } catch (e) {
+      showToast(`Could not save input: ${errorText(e)}`);
+      return null;
+    }
+  }
+
+  async function deleteConnectionInputDef(id: number): Promise<void> {
+    const ws = workspace();
+    if (!ws) return;
+    try {
+      await client().deleteConnectionInput(ws.id, id);
+      await refreshConnections();
+      showToast("Deleted input");
+    } catch (e) {
+      showToast(`Could not delete input: ${errorText(e)}`);
+    }
+  }
+
+  async function testConnectionInputDef(payload: {
+    connection_name: string;
+    event_kind: string;
+    config: Record<string, unknown>;
+    live?: boolean;
+  }): Promise<TestConnectionInputResult | null> {
+    const ws = workspace();
+    if (!ws) return null;
+    try {
+      return await client().testConnectionInput(ws.id, payload);
+    } catch (e) {
+      return { ok: false, error: errorText(e) };
+    }
+  }
+
+  async function saveConnectionOutputDef(
+    id: number | null,
+    payload: SaveConnectionOutputPayload,
+  ): Promise<ConnectionOutputDef | null> {
+    const ws = workspace();
+    if (!ws) return null;
+    try {
+      const saved = id
+        ? await client().updateConnectionOutput(ws.id, id, payload)
+        : await client().createConnectionOutput(ws.id, payload);
+      await refreshConnections();
+      showToast(`Saved output “${saved.name}”`);
+      return saved;
+    } catch (e) {
+      showToast(`Could not save output: ${errorText(e)}`);
+      return null;
+    }
+  }
+
+  async function deleteConnectionOutputDef(id: number): Promise<void> {
+    const ws = workspace();
+    if (!ws) return;
+    try {
+      await client().deleteConnectionOutput(ws.id, id);
+      await refreshConnections();
+      showToast("Deleted output");
+    } catch (e) {
+      showToast(`Could not delete output: ${errorText(e)}`);
+    }
+  }
+
+  async function testConnectionOutputDef(payload: {
+    connection_name: string;
+    action_kind: string;
+    config: Record<string, unknown>;
+    params?: Record<string, string>;
+    send?: boolean;
+  }): Promise<TestConnectionOutputResult | null> {
+    const ws = workspace();
+    if (!ws) return null;
+    try {
+      return await client().testConnectionOutput(ws.id, payload);
+    } catch (e) {
+      return { ok: false, error: errorText(e) };
     }
   }
 
@@ -487,11 +709,32 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     saveSecret,
     removeSecret,
     connections,
+    connectionInputs,
+    connectionOutputs,
+    integrationPacks,
+    refreshIntegrations,
+    integrationsHubActions: {
+      listPacks: refreshIntegrations,
+      toggleOfficial: toggleOfficialPack,
+      savePack: saveCustomOrCommunityPack,
+      installFromUrl: installPackFromUrl,
+      deletePack: removeIntegrationPack,
+      listCommunity: listCommunityPacks,
+    },
     refreshConnections,
     saveConnection,
     removeConnection,
     refreshConnectionToken,
     connectionOAuthUrl,
+    studioActions: {
+      loadResources: loadConnectionResources,
+      saveInput: saveConnectionInputDef,
+      deleteInput: deleteConnectionInputDef,
+      testInput: testConnectionInputDef,
+      saveOutput: saveConnectionOutputDef,
+      deleteOutput: deleteConnectionOutputDef,
+      testOutput: testConnectionOutputDef,
+    },
     runPrompt,
     runPromptItemCount,
     setRunPrompt,

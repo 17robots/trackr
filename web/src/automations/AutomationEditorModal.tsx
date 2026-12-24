@@ -31,7 +31,8 @@ import { fromEditorState, fromEditStep, slug, syncReportParamsToInputs, toEditor
 import { StepFields } from "./StepFields";
 import { FilterRows, PreviewMatches, ScopePicker } from "./FilterRows";
 import { backdropCloser, isEditableElement } from "../modals/backdropCloser";
-import type { MatchPreview, TrackrNode } from "../api";
+import type { ConnectionInputDef, ConnectionOutputDef, MatchPreview, TrackrNode } from "../api";
+import { findInputKind } from "./providerCatalog";
 
 export interface AutomationEditorProps {
   initial: Automation | null;
@@ -43,6 +44,8 @@ export interface AutomationEditorProps {
   models: string[];
   secrets: string[];
   connections?: string[];
+  connectionInputs?: ConnectionInputDef[];
+  connectionOutputs?: ConnectionOutputDef[];
   /** Reports the generate_report step can render; this page's first. */
   reports: ReportOption[];
   /** Pages a report file can be attached to. */
@@ -469,60 +472,124 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
             <div class="muted auto-hint">Times use this computer's time zone, as the server sees it.</div>
           </Show>
           <Show when={s.trigger.kind === "connection_event"}>
-            <div class="field-grid">
-              <Select
-                label="Event source"
-                value={s.trigger.providerEvent ?? "outlook_calendar"}
-                options={[
-                  { value: "outlook_calendar", label: "Outlook — Calendar event created / changed" },
-                  { value: "outlook_mail", label: "Outlook — New inbox email" },
-                  { value: "github_issues", label: "GitHub — Assigned issues" },
-                  { value: "custom_poll", label: "Custom JSON endpoint (delta / poll)" },
-                ]}
-                onChange={(v) => setTrigger((t) => void (t.providerEvent = v as ProviderEventPreset))}
-              />
-              <Select
-                label="Connection"
-                hint="from Automations → Connections"
-                value={s.trigger.connection ?? ""}
-                options={[
-                  { value: "", label: "None (public endpoint)" },
-                  ...(props.connections ?? []).map((c) => ({ value: c, label: c })),
-                ]}
-                onChange={(v) => setTrigger((t) => void (t.connection = v || undefined))}
-              />
-              <TextField
-                label="Check every (minutes)"
-                type="number"
-                value={String(s.trigger.pollInterval ?? 5)}
-                onInput={(v) => setTrigger((t) => void (t.pollInterval = Math.max(1, Number(v) || 5)))}
-              />
-            </div>
-            <Show when={s.trigger.providerEvent === "custom_poll"}>
-              <TextField
-                label="JSON endpoint URL"
-                mono
-                value={s.trigger.pollUrl ?? ""}
-                placeholder="https://api.example.com/events"
-                onInput={(v) => setTrigger((t) => void (t.pollUrl = v))}
-              />
-              <div class="field-grid">
-                <TextField label="Records at" hint="optional" mono value={s.trigger.itemsPath ?? ""} placeholder="value" onInput={(v) => setTrigger((t) => void (t.itemsPath = v))} />
-                <TextField label="Unique id field" mono value={s.trigger.idField ?? "id"} placeholder="id" onInput={(v) => setTrigger((t) => void (t.idField = v))} />
-                <TextField label="Delta cursor path" hint="optional" mono value={s.trigger.cursorPath ?? ""} placeholder="@odata.deltaLink" onInput={(v) => setTrigger((t) => void (t.cursorPath = v))} />
-              </div>
-            </Show>
-            <label class="req-toggle auto-direct-toggle">
-              <input
-                type="checkbox"
-                checked={Boolean(s.trigger.runExisting)}
-                onChange={(e) => setTrigger((t) => void (t.runExisting = e.currentTarget.checked || undefined))}
-              />
-              <span>Also run for existing items on the first sync</span>
-            </label>
+            {(() => {
+              const savedInputs = () => props.connectionInputs ?? [];
+              const activeSavedInput = () =>
+                s.trigger.inputId ? savedInputs().find((x) => x.id === s.trigger.inputId) : undefined;
+              const pickerValue = () =>
+                s.trigger.inputId ? `saved:${s.trigger.inputId}` : (s.trigger.providerEvent ?? "outlook_calendar");
+              return (
+                <>
+                  <div class="obs-props" style="margin: 4px 0 8px">
+                    <div class="obs-prop-row">
+                      <div class="obs-prop-key"><span class="obs-prop-ico">⇄</span><span>event_source</span></div>
+                      <div class="obs-prop-val">
+                        <select
+                          class="obs-inline-select"
+                          value={pickerValue()}
+                          onChange={(e) => {
+                            const v = e.currentTarget.value;
+                            if (v.startsWith("saved:")) {
+                              const id = Number(v.slice(6)) || undefined;
+                              const found = savedInputs().find((x) => x.id === id);
+                              setTrigger((t) => {
+                                t.inputId = id;
+                                t.connection = found?.connection_name || t.connection;
+                                t.pollInterval = Number(found?.config?.pollInterval) || t.pollInterval || 15;
+                              });
+                            } else {
+                              setTrigger((t) => {
+                                t.inputId = undefined;
+                                t.providerEvent = v as ProviderEventPreset;
+                              });
+                            }
+                          }}
+                        >
+                          <Show when={savedInputs().length > 0}>
+                            <optgroup label="Saved Inputs (Input Studio)">
+                              <For each={savedInputs()}>
+                                {(inp) => (
+                                  <option value={`saved:${inp.id}`}>
+                                    {inp.connection_name ? `${inp.connection_name} → ` : ""}{inp.name} ({findInputKind(inp.event_kind).shortLabel})
+                                  </option>
+                                )}
+                              </For>
+                            </optgroup>
+                          </Show>
+                          <optgroup label="Built-in Presets">
+                            <option value="outlook_calendar">Outlook — Calendar event created / changed</option>
+                            <option value="outlook_mail">Outlook — New inbox email</option>
+                            <option value="github_issues">GitHub — Assigned issues</option>
+                            <option value="custom_poll">Custom JSON endpoint (delta / poll)</option>
+                          </optgroup>
+                        </select>
+                      </div>
+                    </div>
+                    <Show when={!s.trigger.inputId}>
+                      <div class="obs-prop-row">
+                        <div class="obs-prop-key"><span class="obs-prop-ico">⚿</span><span>connection</span></div>
+                        <div class="obs-prop-val">
+                          <select
+                            class="obs-inline-select"
+                            value={s.trigger.connection ?? ""}
+                            onChange={(e) => setTrigger((t) => void (t.connection = e.currentTarget.value || undefined))}
+                          >
+                            <option value="">None (public endpoint)</option>
+                            <For each={props.connections ?? []}>{(c) => <option value={c}>{c}</option>}</For>
+                          </select>
+                        </div>
+                      </div>
+                    </Show>
+                    <div class="obs-prop-row">
+                      <div class="obs-prop-key"><span class="obs-prop-ico">◷</span><span>poll_every</span></div>
+                      <div class="obs-prop-val">
+                        <input
+                          class="obs-inline-input"
+                          type="number"
+                          value={String(s.trigger.pollInterval ?? 5)}
+                          onInput={(e) => setTrigger((t) => void (t.pollInterval = Math.max(1, Number(e.currentTarget.value) || 5)))}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <Show when={activeSavedInput()}>
+                    {(inp) => (
+                      <div class="muted auto-hint" style="display: flex; flex-wrap: wrap; gap: 5px; align-items: center">
+                        <span>Emitted variables:</span>
+                        <For each={findInputKind(inp().event_kind).variables}>
+                          {(v) => <code class="obs-tok">{`input.${v.name}`}</code>}
+                        </For>
+                      </div>
+                    )}
+                  </Show>
+                  <Show when={!s.trigger.inputId && s.trigger.providerEvent === "custom_poll"}>
+                    <TextField
+                      label="JSON endpoint URL"
+                      mono
+                      value={s.trigger.pollUrl ?? ""}
+                      placeholder="https://api.example.com/events"
+                      onInput={(v) => setTrigger((t) => void (t.pollUrl = v))}
+                    />
+                    <div class="field-grid">
+                      <TextField label="Records at" hint="optional" mono value={s.trigger.itemsPath ?? ""} placeholder="value" onInput={(v) => setTrigger((t) => void (t.itemsPath = v))} />
+                      <TextField label="Unique id field" mono value={s.trigger.idField ?? "id"} placeholder="id" onInput={(v) => setTrigger((t) => void (t.idField = v))} />
+                      <TextField label="Delta cursor path" hint="optional" mono value={s.trigger.cursorPath ?? ""} placeholder="@odata.deltaLink" onInput={(v) => setTrigger((t) => void (t.cursorPath = v))} />
+                    </div>
+                  </Show>
+                  <label class="req-toggle auto-direct-toggle">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(s.trigger.runExisting)}
+                      onChange={(e) => setTrigger((t) => void (t.runExisting = e.currentTarget.checked || undefined))}
+                    />
+                    <span>Also run for existing items on the first sync</span>
+                  </label>
+                </>
+              );
+            })()}
             <div class="muted auto-hint">
-              Each new/changed external event runs the steps below with its JSON fields in{" "}
-              <code>{"{{input.*}}"}</code> (e.g. <code>{"{{input.subject}}"}</code>, <code>{"{{input.start.dateTime}}"}</code>,{" "}
+              Each new/changed external event runs the steps below with its fields in{" "}
+              <code>{"{{input.*}}"}</code> (e.g. <code>{"{{input.Subject}}"}</code>, <code>{"{{input.From Email}}"}</code>,{" "}
               <code>{"{{input.from.emailAddress.address}}"}</code>, <code>{"{{input.webLink}}"}</code>).
             </div>
           </Show>
@@ -702,6 +769,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                   collections={props.collections}
                   models={props.models}
                   connections={props.connections ?? []}
+                  connectionOutputs={props.connectionOutputs ?? []}
                   reports={props.reports}
                   pages={props.pages}
                   set={(fn) => setStep(i(), fn)}

@@ -625,7 +625,10 @@ fn parse_relation_doc(doc: str) ParsedRelation {
     }
   }
   if !found || close_idx == 0 { return .{ target: "", doc: doc } }
-  target := strings.trim(rest[..close_idx])
+  inner := strings.trim(rest[..close_idx])
+  // Support @relation(TargetModel) and @relation(TargetModel, reverse=ReverseField)
+  comma_idx := strings.find_byte(inner, ',') catch inner.len
+  target := strings.trim(inner[..comma_idx])
   tail := strings.trim(rest[close_idx + 1..])
   return .{ target: target, doc: tail }
 }

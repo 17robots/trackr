@@ -7,6 +7,9 @@ export { joinCanvasBody, splitCanvasBody } from "./canvasBody";
 export type CanvasSide = "top" | "right" | "bottom" | "left";
 type CanvasEnd = "none" | "arrow";
 type CanvasNodeType = "text" | "file" | "link" | "group";
+export type CanvasEdgeLineStyle = "solid" | "dashed" | "dotted";
+export type CanvasEdgeRouteStyle = "curved" | "straight" | "orthogonal";
+export type CanvasGroupFillStyle = "tinted" | "outline" | "solid";
 
 export interface CanvasNode {
   id: string;
@@ -27,6 +30,9 @@ export interface CanvasNode {
   label?: string;
   background?: string;
   backgroundStyle?: "cover" | "ratio" | "repeat";
+  collapsed?: boolean;
+  expandedHeight?: number;
+  fillStyle?: CanvasGroupFillStyle;
 }
 
 export interface CanvasEdge {
@@ -39,6 +45,9 @@ export interface CanvasEdge {
   toEnd?: CanvasEnd;
   color?: string;
   label?: string;
+  lineStyle?: CanvasEdgeLineStyle;
+  routeStyle?: CanvasEdgeRouteStyle;
+  strokeWidth?: 1 | 2 | 3;
 }
 
 export interface CanvasDocument {
@@ -227,6 +236,13 @@ export function parseCanvasDocument(raw: string): CanvasDocument {
         ) {
           node.backgroundStyle = r.backgroundStyle;
         }
+        if (r.collapsed === true) node.collapsed = true;
+        if (typeof r.expandedHeight === "number" && Number.isFinite(r.expandedHeight) && r.expandedHeight > 40) {
+          node.expandedHeight = Math.round(r.expandedHeight);
+        }
+        if (r.fillStyle === "tinted" || r.fillStyle === "outline" || r.fillStyle === "solid") {
+          node.fillStyle = r.fillStyle;
+        }
       }
       nodes.push(node);
     }
@@ -259,6 +275,15 @@ export function parseCanvasDocument(raw: string): CanvasDocument {
       }
       if (typeof r.color === "string" && r.color.trim()) edge.color = r.color.trim();
       if (typeof r.label === "string" && r.label.length > 0) edge.label = r.label;
+      if (r.lineStyle === "solid" || r.lineStyle === "dashed" || r.lineStyle === "dotted") {
+        edge.lineStyle = r.lineStyle;
+      }
+      if (r.routeStyle === "curved" || r.routeStyle === "straight" || r.routeStyle === "orthogonal") {
+        edge.routeStyle = r.routeStyle;
+      }
+      if (r.strokeWidth === 1 || r.strokeWidth === 2 || r.strokeWidth === 3) {
+        edge.strokeWidth = r.strokeWidth;
+      }
       edges.push(edge);
     }
 
@@ -285,6 +310,9 @@ export function serializeCanvasDocument(doc: CanvasDocument): string {
       if (n.label) out.label = n.label;
       if (n.background) out.background = n.background;
       if (n.backgroundStyle) out.backgroundStyle = n.backgroundStyle;
+      if (n.collapsed) out.collapsed = true;
+      if (n.expandedHeight) out.expandedHeight = Math.round(n.expandedHeight);
+      if (n.fillStyle && n.fillStyle !== "tinted") out.fillStyle = n.fillStyle;
     }
     out.x = Math.round(n.x);
     out.y = Math.round(n.y);
@@ -306,6 +334,9 @@ export function serializeCanvasDocument(doc: CanvasDocument): string {
     if (e.toEnd) out.toEnd = e.toEnd;
     if (e.color) out.color = e.color;
     if (e.label) out.label = e.label;
+    if (e.lineStyle && e.lineStyle !== "solid") out.lineStyle = e.lineStyle;
+    if (e.routeStyle && e.routeStyle !== "curved") out.routeStyle = e.routeStyle;
+    if (e.strokeWidth && e.strokeWidth !== 2) out.strokeWidth = e.strokeWidth;
     return out;
   });
 
@@ -424,13 +455,43 @@ interface EdgeCurveGeometry {
   fromAngle: number;
 }
 
-/** Compute an Obsidian-style smooth cubic Bezier curve between two anchors. */
+/** Compute a styled connector path (curved Bezier, straight, or orthogonal elbow) between two anchors. */
 export function computeEdgeCurve(
   p1: { x: number; y: number },
   fromSide: CanvasSide,
   p2: { x: number; y: number },
   toSide: CanvasSide,
+  routeStyle: CanvasEdgeRouteStyle = "curved",
 ): EdgeCurveGeometry {
+  if (routeStyle === "straight") {
+    const mx = (p1.x + p2.x) / 2;
+    const my = (p1.y + p2.y) / 2;
+    const toAngle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+    const fromAngle = Math.atan2(p1.y - p2.y, p1.x - p2.x);
+    const path = `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} L ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+    return { path, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, mx, my, toAngle, fromAngle };
+  }
+
+  if (routeStyle === "orthogonal") {
+    const n1 = sideNormal(fromSide);
+    const n2 = sideNormal(toSide);
+    const stub = 26;
+    const s1 = { x: p1.x + n1.dx * stub, y: p1.y + n1.dy * stub };
+    const s2 = { x: p2.x + n2.dx * stub, y: p2.y + n2.dy * stub };
+    const horizStart = fromSide === "left" || fromSide === "right";
+    const midX = (s1.x + s2.x) / 2;
+    const midY = (s1.y + s2.y) / 2;
+    const pts = horizStart
+      ? [p1, s1, { x: midX, y: s1.y }, { x: midX, y: s2.y }, s2, p2]
+      : [p1, s1, { x: s1.x, y: midY }, { x: s2.x, y: midY }, s2, p2];
+    const path = pts
+      .map((pt, idx) => `${idx === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+      .join(" ");
+    const toAngle = Math.atan2(p2.y - s2.y, p2.x - s2.x);
+    const fromAngle = Math.atan2(p1.y - s1.y, p1.x - s1.x);
+    return { path, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, mx: midX, my: midY, toAngle, fromAngle };
+  }
+
   const n1 = sideNormal(fromSide);
   const n2 = sideNormal(toSide);
   const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
@@ -454,14 +515,20 @@ export function computeEdgeCurve(
 
 /** The curve an edge draws between its two cards; unset sides face each other. */
 export function edgeCurveBetween(
-  edge: Pick<CanvasEdge, "fromSide" | "toSide">,
+  edge: Pick<CanvasEdge, "fromSide" | "toSide" | "routeStyle">,
   from: Pick<CanvasNode, "x" | "y" | "width" | "height">,
   to: Pick<CanvasNode, "x" | "y" | "width" | "height">,
 ): EdgeCurveGeometry {
   const auto = bestSidesForEdge(from, to);
   const fs = edge.fromSide ?? auto.fromSide;
   const ts = edge.toSide ?? auto.toSide;
-  return computeEdgeCurve(anchorPointForSide(from, fs), fs, anchorPointForSide(to, ts), ts);
+  return computeEdgeCurve(
+    anchorPointForSide(from, fs),
+    fs,
+    anchorPointForSide(to, ts),
+    ts,
+    edge.routeStyle ?? "curved",
+  );
 }
 
 /** Compute SVG polygon points for a crisp arrowhead at (tipX, tipY) pointing along `angle`. */
@@ -483,9 +550,10 @@ export function arrowHeadPoints(
   return `${tipX.toFixed(1)},${tipY.toFixed(1)} ${lx.toFixed(1)},${ly.toFixed(1)} ${rx.toFixed(1)},${ry.toFixed(1)}`;
 }
 
-/** Return IDs of non-group nodes whose center lies inside a group frame. */
+/** Return IDs of non-group nodes whose center lies inside a group frame (using expandedHeight if collapsed). */
 export function cardsInsideGroup(group: CanvasNode, allNodes: CanvasNode[]): string[] {
   if (group.type !== "group") return [];
+  const effectiveH = group.collapsed && group.expandedHeight ? group.expandedHeight : group.height;
   const out: string[] = [];
   for (const n of allNodes) {
     if (n.id === group.id) continue;
@@ -495,7 +563,7 @@ export function cardsInsideGroup(group: CanvasNode, allNodes: CanvasNode[]): str
       cx >= group.x &&
       cx <= group.x + group.width &&
       cy >= group.y &&
-      cy <= group.y + group.height
+      cy <= group.y + effectiveH
     ) {
       out.push(n.id);
     }

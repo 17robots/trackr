@@ -27,7 +27,7 @@ use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.28.1"
+pub const Version: str = "0.30.0"
 
 const MaxPresence: usize = 64
 
@@ -156,7 +156,7 @@ fn reset_vault_caller() {
 
 // Hot paths sit at the front of the linear route table so polling and editor
 // saves match in the first few comparisons instead of scanning 60+ routes.
-routes: [86]http.Route<ServerApp> = [
+routes: [120]http.Route<ServerApp> = [
   http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
   http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
   http.post("/api/v1/workspaces/:ws/presence", handle_presence),
@@ -172,6 +172,7 @@ routes: [86]http.Route<ServerApp> = [
   http.get("/api/v1/blobs/:hash", handle_get_blob),
   http.get("/", handle_root),
   http.get("/api/v1/meta", handle_meta),
+  http.get("/api/v1/unfurl", handle_unfurl),
   http.get("/api/v1/workspaces", handle_list_workspaces),
   http.get("/api/v1/sync/pull", handle_sync_pull),
   http.post("/api/v1/sync/push", handle_sync_push),
@@ -192,10 +193,23 @@ routes: [86]http.Route<ServerApp> = [
   http.post("/api/v1/workspaces/:ws/trash/empty", handle_empty_trash),
   http.post("/api/v1/workspaces/:ws/nodes/:id/place-back", handle_place_back),
   http.post("/api/v1/workspaces/:ws/nodes/:id/text-back", handle_text_back),
+  http.get("/api/v1/workspaces/:ws/shares", handle_list_workspace_shares),
   http.get("/api/v1/workspaces/:ws/nodes/:id/share", handle_get_page_share),
   http.post("/api/v1/workspaces/:ws/nodes/:id/share", handle_create_page_share),
+  http.put("/api/v1/workspaces/:ws/nodes/:id/share", handle_upsert_page_share),
   http.delete("/api/v1/workspaces/:ws/nodes/:id/share", handle_revoke_page_share),
+  http.post("/api/v1/workspaces/:ws/nodes/:id/publish/push", handle_publish_push),
+  http.get("/api/v1/workspaces/:ws/nodes/:id/publish/export", handle_publish_export),
   http.get("/s/:token", handle_public_share_page),
+  http.post("/s/:token/unlock", handle_public_share_unlock),
+  http.get("/s/:token/blob/:hash", handle_public_share_blob),
+  http.get("/s/:token/:page", handle_public_share_subpage),
+  http.get("/p/:slug", handle_public_slug_page),
+  http.post("/p/:slug/unlock", handle_public_slug_unlock),
+  http.get("/p/:slug/blob/:hash", handle_public_slug_blob),
+  http.get("/p/:slug/sitemap.xml", handle_public_slug_sitemap),
+  http.get("/p/:slug/robots.txt", handle_public_slug_robots),
+  http.get("/p/:slug/:page", handle_public_slug_subpage),
   http.post("/api/v1/workspaces/:ws/blocks/:bid/promote", handle_promote_block),
   http.get("/api/v1/workspaces/:ws/blocks/:bid/rows", handle_collection_rows),
   http.post("/api/v1/workspaces/:ws/nodes/:id/insert-template", handle_insert_template),
@@ -225,9 +239,29 @@ routes: [86]http.Route<ServerApp> = [
   http.put("/api/v1/workspaces/:ws/connections/:name", handle_upsert_connection),
   http.delete("/api/v1/workspaces/:ws/connections/:name", handle_delete_connection),
   http.post("/api/v1/workspaces/:ws/connections/:name/refresh", handle_refresh_connection),
+  http.get("/api/v1/workspaces/:ws/connections/:name/resources", handle_connection_resources),
   http.get("/api/v1/workspaces/:ws/connections/:name/oauth/start", handle_connection_oauth_start),
   http.post("/api/v1/workspaces/:ws/connections/:name/oauth/start", handle_connection_oauth_start_post),
   http.get("/api/v1/connections/oauth/callback", handle_connection_oauth_callback),
+  http.get("/api/v1/workspaces/:ws/connection-inputs", handle_list_connection_inputs),
+  http.post("/api/v1/workspaces/:ws/connection-inputs", handle_create_connection_input),
+  http.post("/api/v1/workspaces/:ws/connection-inputs/test", handle_test_connection_input),
+  http.put("/api/v1/workspaces/:ws/connection-inputs/:id", handle_update_connection_input),
+  http.delete("/api/v1/workspaces/:ws/connection-inputs/:id", handle_delete_connection_input),
+  http.get("/api/v1/workspaces/:ws/connection-outputs", handle_list_connection_outputs),
+  http.post("/api/v1/workspaces/:ws/connection-outputs", handle_create_connection_output),
+  http.post("/api/v1/workspaces/:ws/connection-outputs/test", handle_test_connection_output),
+  http.put("/api/v1/workspaces/:ws/connection-outputs/:id", handle_update_connection_output),
+  http.delete("/api/v1/workspaces/:ws/connection-outputs/:id", handle_delete_connection_output),
+  http.get("/api/v1/workspaces/:ws/integrations", handle_list_integrations),
+  http.get("/api/v1/workspaces/:ws/integrations/community", handle_community_integrations_registry),
+  http.post("/api/v1/workspaces/:ws/integrations/official/:id/toggle", handle_toggle_official_integration),
+  http.post("/api/v1/workspaces/:ws/integrations/install-url", handle_install_integration_url),
+  http.put("/api/v1/workspaces/:ws/integrations/:id", handle_save_integration_pack),
+  http.delete("/api/v1/workspaces/:ws/integrations/:id", handle_delete_integration_pack),
+  http.get("/api/v1/workspaces/:ws/ai/providers", handle_ai_providers),
+  http.post("/api/v1/workspaces/:ws/ai/complete", handle_ai_complete),
+  http.post("/api/v1/workspaces/:ws/ai/ask-vault", handle_ai_ask_vault),
   http.get("/api/v1/workspaces/:ws/calendar.ics", handle_calendar_ics),
   http.post("/api/v1/login", handle_login),
   http.post("/api/v1/logout", handle_logout),
@@ -508,7 +542,10 @@ fn handle_fallback(res: *http.Response, req: *const http.Request, app: *ServerAp
     return
   }
   region req_reg(label: "server.fallback", limit: 64 * 1024 * 1024) {
-    _ = app
+    // Route custom domains (e.g. Host: wiki.example.com) directly to their published site.
+    if !strings.starts_with(req.path, "/api/") {
+      if try try_handle_custom_domain_site(res, req, app) { return }
+    }
     // Serve the built web UI for non-API GET requests, unless started with --no-ui.
     if ui_enabled && req.method == "GET" && !strings.starts_with(req.path, "/api/") {
       p := req.path

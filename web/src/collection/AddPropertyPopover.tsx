@@ -38,6 +38,9 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
   const [sourceCollectionId, setSourceCollectionId] = createSignal<number | null>(null);
   const [creatingSource, setCreatingSource] = createSignal<"private" | "visible" | null>(null);
   const [relation, setRelation] = createSignal("any");
+  const [twoWay, setTwoWay] = createSignal(false);
+  const [reverseBlockId, setReverseBlockId] = createSignal<number | null>(null);
+  const [reverseField, setReverseField] = createSignal("");
   const [currencySymbol, setCurrencySymbol] = createSignal("$");
   const [defaultVal, setDefaultVal] = createSignal("");
 
@@ -94,12 +97,25 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
     const srcColId =
       t === "select" || t === "multiselect" ? sourceCollectionId() : null;
     committedSourceId = srcColId;
+    const cleanRev = reverseField().trim().replace(/,/g, "");
+    const enableTwoWay = t === "relation" && twoWay() && cleanRev.length > 0;
     const spec: CollectionFieldSpec = {
       name: cleanName,
       type: t,
       ...(optRes ? { choices: optRes.choices, choiceColors: optRes.choiceColors } : {}),
       ...(srcColId ? { sourceCollectionId: srcColId } : {}),
-      ...(t === "relation" ? { relationTarget: relation() || "any" } : {}),
+      ...(t === "relation"
+        ? {
+            relationTarget: relation() || "any",
+            ...(enableTwoWay
+              ? {
+                  twoWay: true,
+                  reverseField: cleanRev,
+                  ...(reverseBlockId() ? { reverseBlockId: reverseBlockId()! } : {}),
+                }
+              : {}),
+          }
+        : {}),
       ...(t === "currency" ? { currencySymbol: currencySymbol() || "$" } : {}),
       ...(cleanDefault ? { defaultValue: cleanDefault } : {}),
     };
@@ -267,6 +283,57 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
               {(m) => <option value={m}>Prioritize: ❖ {m} (still links anything)</option>}
             </For>
           </select>
+          <Show when={collectionChoices().length > 0}>
+            <div class="col" style="gap: 5px; margin-top: 4px">
+              <label class="row" style="gap: 6px; font-size: 11.5px; align-items: center; cursor: pointer">
+                <input
+                  type="checkbox"
+                  checked={twoWay()}
+                  onChange={(e) => {
+                    const checked = e.currentTarget.checked;
+                    setTwoWay(checked);
+                    if (checked) {
+                      if (!reverseBlockId() && collectionChoices().length > 0) {
+                        setReverseBlockId(collectionChoices()[0].blockId);
+                      }
+                      if (!reverseField().trim()) {
+                        const curBlk = props.allBlocks?.find((b) => b.id === props.currentBlockId);
+                        const curPage = curBlk ? props.poolNodes.find((n) => n.id === curBlk.container_id) : null;
+                        setReverseField(curPage?.title?.trim() || "Related");
+                      }
+                    }
+                  }}
+                />
+                <span>⇄ Two-way relation (auto-sync on target DB)</span>
+              </label>
+              <Show when={twoWay()}>
+                <select
+                  class="input compact"
+                  value={reverseBlockId() ? String(reverseBlockId()) : ""}
+                  onChange={(e) => {
+                    const n = Number(e.currentTarget.value);
+                    setReverseBlockId(Number.isFinite(n) && n > 0 ? n : null);
+                  }}
+                >
+                  <option value="">Target database (optional)</option>
+                  <For each={collectionChoices()}>
+                    {(c) => (
+                      <option value={String(c.blockId)}>
+                        ⊞ {c.label} ({c.itemCount})
+                      </option>
+                    )}
+                  </For>
+                </select>
+                <input
+                  type="text"
+                  class="input compact"
+                  value={reverseField()}
+                  onInput={(e) => setReverseField(e.currentTarget.value)}
+                  placeholder="Reverse property name on target DB…"
+                />
+              </Show>
+            </div>
+          </Show>
         </Show>
 
         <DefaultValueEditor

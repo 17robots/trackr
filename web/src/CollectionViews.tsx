@@ -98,7 +98,7 @@ export interface CollectionProps {
   onQuickCreate?: (
     title: string,
     initialProps?: Record<string, PropValue>,
-    extra?: { body_md?: string; models?: string[] },
+    extra?: { body_md?: string; models?: string[]; parentId?: number },
   ) => Promise<void>;
   onQuickRename?: (node: TrackrNode, title: string) => void;
   onDeleteNode?: (node: TrackrNode) => void;

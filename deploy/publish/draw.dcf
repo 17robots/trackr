@@ -1,0 +1,38 @@
+// Trackr Publish Host — OCI image recipe for `draw`.
+// Build with: draw build deploy/publish/draw.dcf (after `just build`).
+
+name = trackr-publish
+target = oci
+tags = ["localhost/trackr-publish:latest"]
+context = "../.."
+output_dcf = "./.draw/trackr_publish_artifact.dcf"
+
+stages = [
+  {
+    name = runtime
+    from = "docker.io/library/debian:bookworm-slim"
+    workdir = /var/lib/trackr-publish
+    run = [
+      "apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 ca-certificates && groupadd -r trackr && useradd -r -g trackr -d /var/lib/trackr-publish -s /usr/sbin/nologin trackr && mkdir -p /var/lib/trackr-publish && chown -R trackr:trackr /var/lib/trackr-publish && rm -rf /var/lib/apt/lists/*"
+    ]
+    copy = [
+      { src = "build/trackr", dst = "/usr/local/bin/trackr" }
+    ]
+    user = "trackr"
+    env {
+      TRACKR_PUBLISH_HOST = "0.0.0.0"
+      TRACKR_PUBLISH_PORT = "7333"
+    }
+    expose = [7333]
+    cmd = [
+      "/usr/local/bin/trackr",
+      "publish",
+      "serve",
+      "/var/lib/trackr-publish/publish.db",
+      "--host",
+      "0.0.0.0",
+      "--port",
+      "7333"
+    ]
+  }
+]

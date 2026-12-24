@@ -3,6 +3,7 @@
 
 import type { TrackrNode } from "../api";
 import {
+  cardsInsideGroup,
   computeCanvasBounds,
   generateCanvasId,
   type CanvasEdge,
@@ -202,6 +203,50 @@ export function createDiagramActions(state: DiagramState) {
     }
   }
 
+  function updateNode(nodeId: string, patch: Partial<CanvasNode>) {
+    commitDoc({
+      nodes: doc().nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)),
+      edges: doc().edges,
+    });
+  }
+
+  function toggleGroupCollapsed(groupId: string) {
+    const grp = doc().nodes.find((n) => n.id === groupId && n.type === "group");
+    if (!grp) return;
+    if (grp.collapsed) {
+      updateNode(groupId, {
+        collapsed: false,
+        height: grp.expandedHeight && grp.expandedHeight > 80 ? grp.expandedHeight : Math.max(grp.height, 260),
+      });
+    } else {
+      updateNode(groupId, {
+        collapsed: true,
+        expandedHeight: Math.max(grp.height, 140),
+        height: 48,
+      });
+    }
+  }
+
+  function fitGroupToContents(groupId: string) {
+    const grp = doc().nodes.find((n) => n.id === groupId && n.type === "group");
+    if (!grp) return;
+    const childIds = new Set(cardsInsideGroup(grp, doc().nodes));
+    const kids = doc().nodes.filter((n) => childIds.has(n.id));
+    const bounds = computeCanvasBounds(kids);
+    if (!bounds) return;
+    const padX = 28;
+    const padTop = 48;
+    const padBottom = 28;
+    updateNode(groupId, {
+      collapsed: false,
+      x: Math.round(bounds.minX - padX),
+      y: Math.round(bounds.minY - padTop),
+      width: Math.max(200, Math.round(bounds.width + padX * 2)),
+      height: Math.max(120, Math.round(bounds.height + padTop + padBottom)),
+      expandedHeight: undefined,
+    });
+  }
+
   function updateEdge(edgeId: string, patch: Partial<CanvasEdge>) {
     commitDoc({
       nodes: doc().nodes,
@@ -219,7 +264,9 @@ export function createDiagramActions(state: DiagramState) {
 
   return {
     addTextCard, addFileCard, addLinkCard, addOrWrapGroup,
-    duplicateSelected, deleteSelection, setColorOnSelection, updateEdge, bringSelectionToFront,
+    duplicateSelected, deleteSelection, setColorOnSelection,
+    updateNode, toggleGroupCollapsed, fitGroupToContents,
+    updateEdge, bringSelectionToFront,
   };
 }
 

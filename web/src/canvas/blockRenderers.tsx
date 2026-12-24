@@ -327,6 +327,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
       <button
         type="button"
         class="notion-page-link"
+        data-preview-node-id={target()?.id}
         onClick={(e) => {
           const inNewTab = e.metaKey || e.ctrlKey;
           if (inNewTab) e.preventDefault();

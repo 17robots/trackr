@@ -4,6 +4,7 @@ import {
   formatFileSize,
   parseFlatDcf,
   type BackupInfo,
+  type IntegrationPackInfo,
   type RelayConnectInput,
   type RelayDeviceInfo,
   type RelaySyncStatus,
@@ -24,16 +25,35 @@ import {
   type ServerUser,
 } from "../servers";
 import {
+  loadAppearancePrefs,
+  loadHoverPreviewMode,
   loadShowPageFooterLinks,
   loadSpellcheckEnabled,
   loadTypewriterScrollEnabled,
+  saveAppearancePrefs,
+  saveHoverPreviewMode,
   saveShowPageFooterLinks,
   saveSpellcheckEnabled,
   saveTypewriterScrollEnabled,
   THEMES,
+  type AppearancePrefs,
+  type EditorFontId,
+  type EditorLineHeightId,
+  type HoverPreviewMode,
   type ScaleId,
   type ThemeId,
 } from "../workspacePrefs";
+import {
+  effectiveCombo,
+  findHotkeyConflicts,
+  formatHotkeyDisplay,
+  HOTKEY_ACTIONS,
+  loadCustomHotkeys,
+  saveCustomHotkeys,
+  serializeHotkeyEvent,
+  type CustomHotkeysMap,
+  type HotkeyActionId,
+} from "../hotkeys";
 import { IconClock, IconKeyboard, IconLock, IconPencil, IconScissors, IconSmartphone, IconUnlock } from "../Icons";
 import { loadRemindersEnabled, saveRemindersEnabled } from "../app/reminders";
 import {
@@ -51,9 +71,15 @@ import { AddServerForm } from "./AddServerForm";
 import { DesktopSharingPanel } from "./DesktopSharingPanel";
 import { OfflineStorageCard } from "./OfflineStorageCard";
 import { SettingsServerRow } from "./SettingsServerRow";
+import { IntegrationsHub, type IntegrationsHubActions } from "../automations/IntegrationsHub";
+import { PublishSettingsPanel, type PublishSettingsPanelProps } from "./PublishSettingsPanel";
 
 export interface AppSettingsModalProps {
-  initialSection?: "general" | "vaults";
+  initialSection?: "general" | "vaults" | "integrations" | "publish";
+  integrationPacks?: IntegrationPackInfo[];
+  integrationsHubActions?: IntegrationsHubActions;
+  onRefreshIntegrations?: () => void;
+  publishPanelProps?: PublishSettingsPanelProps;
   theme: ThemeId;
   scale: ScaleId;
   vimMode: boolean;
@@ -100,11 +126,13 @@ export interface AppSettingsModalProps {
   askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
-export type SettingsCategoryId = "general" | "vaults" | "sync" | "data" | "about";
+export type SettingsCategoryId = "general" | "vaults" | "integrations" | "publish" | "sync" | "data" | "about";
 
 const SETTINGS_CATEGORIES: Array<{ id: SettingsCategoryId; label: string; icon: string }> = [
   { id: "general", label: "Appearance", icon: "◐" },
   { id: "vaults", label: "Vaults & Servers", icon: "⊞" },
+  { id: "integrations", label: "Integrations", icon: "⇄" },
+  { id: "publish", label: "Publish", icon: "↗" },
   { id: "sync", label: "Sync & Mirror", icon: "⇅" },
   { id: "data", label: "Backup & Capture", icon: "⤓" },
   { id: "about", label: "About", icon: "?" },
@@ -112,7 +140,21 @@ const SETTINGS_CATEGORIES: Array<{ id: SettingsCategoryId; label: string; icon: 
 
 export function AppSettingsModal(props: AppSettingsModalProps) {
   const [activeCat, setActiveCat] = createSignal<SettingsCategoryId>(
-    props.initialSection === "vaults" ? "vaults" : "general",
+    props.initialSection === "vaults"
+      ? "vaults"
+      : props.initialSection === "integrations"
+        ? "integrations"
+        : props.initialSection === "publish"
+          ? "publish"
+          : "general",
+  );
+  createEffect(
+    () => activeCat(),
+    (cat) => {
+      if (cat === "integrations") {
+        props.onRefreshIntegrations?.();
+      }
+    },
   );
   const [settingsQuery, setSettingsQuery] = createSignal("");
   const [addingServer, setAddingServer] = createSignal(false);
@@ -348,9 +390,12 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                 <button
                   type="button"
                   class={!isSearching() && activeCat() === cat.id ? "settings-nav-btn active" : "settings-nav-btn"}
-                  onClick={() => {
+                  onClick={(e) => {
                     setSettingsQuery("");
                     setActiveCat(cat.id);
+                    e.currentTarget.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+                    const pane = e.currentTarget.closest(".app-settings-modal");
+                    if (pane) pane.scrollTop = 0;
                   }}
                 >
                   <span class="settings-nav-ico">{cat.icon}</span>
@@ -422,6 +467,202 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             </button>
           </div>
         </div>
+        </Show>
+
+        <Show when={showItem("general", "typography font serif mono line height custom css snippet appearance")}>
+        {(() => {
+          const [ap, setAp] = createSignal<AppearancePrefs>(loadAppearancePrefs());
+          const patchAp = (patch: Partial<AppearancePrefs>) => {
+            const next = { ...ap(), ...patch };
+            setAp(next);
+            saveAppearancePrefs(next);
+          };
+          return (
+            <>
+              <div class="field">
+                <label>
+                  <span>Editor Font</span>
+                  <span class="muted">{ap().editorFont}</span>
+                </label>
+                <div class="segmented" style="width: 100%; justify-content: space-between">
+                  {(
+                    [
+                      { id: "sans", label: "Sans" },
+                      { id: "serif", label: "Serif" },
+                      { id: "mono", label: "Mono" },
+                    ] as Array<{ id: EditorFontId; label: string }>
+                  ).map((opt) => (
+                    <button
+                      type="button"
+                      style="flex: 1"
+                      class={ap().editorFont === opt.id ? "active" : ""}
+                      onClick={() => patchAp({ editorFont: opt.id })}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div class="field">
+                <label>
+                  <span>Editor Line Spacing</span>
+                  <span class="muted">{ap().lineHeight}</span>
+                </label>
+                <div class="segmented" style="width: 100%; justify-content: space-between">
+                  {(
+                    [
+                      { id: "compact", label: "Compact" },
+                      { id: "normal", label: "Normal" },
+                      { id: "airy", label: "Airy" },
+                    ] as Array<{ id: EditorLineHeightId; label: string }>
+                  ).map((opt) => (
+                    <button
+                      type="button"
+                      style="flex: 1"
+                      class={ap().lineHeight === opt.id ? "active" : ""}
+                      onClick={() => patchAp({ lineHeight: opt.id })}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div class="field">
+                <label>
+                  <span>Custom CSS Snippet</span>
+                  <button
+                    type="button"
+                    class={ap().customCssEnabled ? "btn compact primary" : "btn compact"}
+                    onClick={() => patchAp({ customCssEnabled: !ap().customCssEnabled })}
+                  >
+                    {ap().customCssEnabled ? "Enabled" : "Disabled"}
+                  </button>
+                </label>
+                <textarea
+                  class="input settings-css-textarea"
+                  rows={4}
+                  placeholder="/* Example: .page-title-input { letter-spacing: -0.02em; } */"
+                  value={ap().customCss}
+                  onInput={(e) => patchAp({ customCss: e.currentTarget.value })}
+                />
+                <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                  Applied live to this workspace when enabled. Stored locally in your browser/desktop profile.
+                </div>
+              </div>
+            </>
+          );
+        })()}
+        </Show>
+
+        <Show when={showItem("general", "hotkeys shortcuts keybindings rebind custom keyboard")}>
+        {(() => {
+          const [customMap, setCustomMap] = createSignal<CustomHotkeysMap>(loadCustomHotkeys());
+          const [recordingId, setRecordingId] = createSignal<HotkeyActionId | null>(null);
+          const [hkFilter, setHkFilter] = createSignal("");
+          const conflicts = () => findHotkeyConflicts(customMap());
+          const visibleActions = () => {
+            const q = hkFilter().trim().toLowerCase();
+            if (!q) return HOTKEY_ACTIONS;
+            return HOTKEY_ACTIONS.filter(
+              (a) => a.label.toLowerCase().includes(q) || a.keywords.includes(q),
+            );
+          };
+          const updateHotkey = (id: HotkeyActionId, combo: string | null) => {
+            const next = { ...customMap() };
+            if (!combo) delete next[id];
+            else next[id] = combo;
+            saveCustomHotkeys(next);
+            setCustomMap(loadCustomHotkeys());
+          };
+          return (
+            <div class="field">
+              <label>
+                <span>Custom Hotkeys</span>
+                <Show when={Object.keys(customMap()).length > 0}>
+                  <button
+                    type="button"
+                    class="btn compact"
+                    onClick={() => {
+                      saveCustomHotkeys({});
+                      setCustomMap({});
+                      setRecordingId(null);
+                    }}
+                  >
+                    Reset all
+                  </button>
+                </Show>
+              </label>
+              <input
+                type="search"
+                class="input compact"
+                placeholder="Filter actions (e.g. split, sidebar, capture)…"
+                value={hkFilter()}
+                onInput={(e) => setHkFilter(e.currentTarget.value)}
+                style="margin-bottom: 6px"
+              />
+              <div class="settings-hotkeys-list">
+                <For each={visibleActions()}>
+                  {(spec) => {
+                    const combo = () => effectiveCombo(spec.id, customMap());
+                    const isCustom = () => Boolean(customMap()[spec.id]);
+                    const isRec = () => recordingId() === spec.id;
+                    const hasConflict = () => (conflicts().get(combo())?.length ?? 0) > 1;
+                    return (
+                      <div class={hasConflict() ? "settings-hotkey-row is-conflict" : "settings-hotkey-row"}>
+                        <span class="settings-hotkey-label">
+                          {spec.label}
+                          <Show when={hasConflict()}>
+                            <span class="settings-hotkey-warn" title="Conflicts with another shortcut">
+                              ⚠ conflict
+                            </span>
+                          </Show>
+                        </span>
+                        <div class="settings-hotkey-controls">
+                          <button
+                            type="button"
+                            data-hotkey-recorder="true"
+                            class={isRec() ? "settings-hotkey-btn recording" : isCustom() ? "settings-hotkey-btn custom" : "settings-hotkey-btn"}
+                            title={isRec() ? "Press a modifier + key combo (Esc to cancel)" : "Click to rebind"}
+                            onClick={() => setRecordingId(isRec() ? null : spec.id)}
+                            onKeyDown={(e) => {
+                              if (!isRec()) return;
+                              e.preventDefault();
+                              e.stopPropagation();
+                              if (e.key === "Escape") {
+                                setRecordingId(null);
+                                return;
+                              }
+                              const serialized = serializeHotkeyEvent(e);
+                              if (serialized) {
+                                updateHotkey(spec.id, serialized);
+                                setRecordingId(null);
+                              }
+                            }}
+                          >
+                            {isRec() ? "Press keys…" : formatHotkeyDisplay(combo())}
+                          </button>
+                          <Show when={isCustom()}>
+                            <button
+                              type="button"
+                              class="icon-btn"
+                              title={`Reset to ${formatHotkeyDisplay(spec.defaultCombo)}`}
+                              onClick={() => updateHotkey(spec.id, null)}
+                            >
+                              ↺
+                            </button>
+                          </Show>
+                        </div>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+              <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                Click any shortcut, then press a modifier + key combination (e.g. Ctrl/⌘+Shift+S).
+              </div>
+            </div>
+          );
+        })()}
         </Show>
 
         <Show when={showItem("general", "editor keybindings vim mode keyboard standard")}>
@@ -526,6 +767,55 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
               </div>
               <div class="muted" style="font-size: 11.5px; margin-top: 4px">
                 Keeps the active line comfortably centered vertically while writing long notes.
+              </div>
+            </div>
+          );
+        })()}
+        </Show>
+
+        <Show when={showItem("general", "hover preview popover peek tooltip wikilink sidebar card")}>
+        {(() => {
+          const [hoverMode, setHoverMode] = createSignal<HoverPreviewMode>(loadHoverPreviewMode());
+          const pickHover = (next: HoverPreviewMode) => {
+            saveHoverPreviewMode(next);
+            setHoverMode(next);
+          };
+          return (
+            <div class="field">
+              <label>
+                <span>Hover Previews</span>
+                <span class="muted">
+                  {hoverMode() === "always" ? "On hover" : hoverMode() === "mod" ? "Hold Ctrl/⌘" : "Off"}
+                </span>
+              </label>
+              <div class="segmented" style="width: 100%; justify-content: space-between">
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={hoverMode() === "always" ? "active" : ""}
+                  onClick={() => pickHover("always")}
+                >
+                  Always
+                </button>
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={hoverMode() === "mod" ? "active" : ""}
+                  onClick={() => pickHover("mod")}
+                >
+                  Hold ⌘/Ctrl
+                </button>
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={hoverMode() === "off" ? "active" : ""}
+                  onClick={() => pickHover("off")}
+                >
+                  Off
+                </button>
+              </div>
+              <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                Preview pages when hovering over [[wikilinks]], sidebar items, relation pills, tabs, and collection rows.
               </div>
             </div>
           );
@@ -1692,6 +1982,20 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             </button>
           </div>
         </div>
+        </Show>
+
+        <Show when={showItem("integrations", "integrations official community custom packs outlook github google slack linear discord todoist notion home assistant rss") && props.integrationsHubActions}>
+          <div class="settings-section-title">Integrations Hub</div>
+          <IntegrationsHub
+            packs={props.integrationPacks ?? []}
+            actions={props.integrationsHubActions!}
+            onPacksChanged={() => props.onRefreshIntegrations?.()}
+          />
+        </Show>
+
+        <Show when={showItem("publish", "publish share site wiki hosting custom domain password seo static html auto update obsidian") && props.publishPanelProps}>
+          <div class="settings-section-title">Publish</div>
+          <PublishSettingsPanel {...props.publishPanelProps!} />
         </Show>
 
           </div>

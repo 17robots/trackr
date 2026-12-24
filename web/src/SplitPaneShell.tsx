@@ -19,6 +19,8 @@ export interface SplitPaneShellProps<C extends TabPickerCandidate> {
   onCloseSplit: () => void;
   splitOrientation?: "vertical" | "horizontal";
   onToggleOrientation?: () => void;
+  scrollLinked?: boolean;
+  onToggleScrollLinked?: () => void;
   children: SolidElement;
 }
 
@@ -63,6 +65,20 @@ export function SplitPaneShell<C extends TabPickerCandidate>(props: SplitPaneShe
           </div>
 
           <div class="row" style="gap: 2px; flex-shrink: 0">
+            <Show when={props.onToggleScrollLinked}>
+              <button
+                type="button"
+                class={props.scrollLinked ? "icon-btn active" : "icon-btn"}
+                title={
+                  props.scrollLinked
+                    ? "Unlink split pane scrolling"
+                    : "Link scroll position between split panes"
+                }
+                onClick={() => props.onToggleScrollLinked?.()}
+              >
+                ⛓
+              </button>
+            </Show>
             <Show when={props.onToggleOrientation}>
               <button
                 type="button"

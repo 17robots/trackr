@@ -1,0 +1,113 @@
+use "std/testing"
+use "core/strings"
+use orm "../deps/dyn_orm/orm"
+
+fn test_two_way_relation_automatic_sync() {
+  region test_reg(label: "test.two_way_relations", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "relws", "RelationsWS") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    projects_page := create_node(eng, .{ workspace_id: ws.id, title: "Projects", view_mode: "collection" }) catch {
+      testing.expect(false, "create projects page failed")
+      return
+    }
+    tasks_page := create_node(eng, .{ workspace_id: ws.id, title: "Tasks", view_mode: "collection" }) catch {
+      testing.expect(false, "create tasks page failed")
+      return
+    }
+
+    // Configure paired two-way relation fields on both collection blocks
+    projects_fields := "[{\"name\":\"Tasks\",\"type\":\"relation\",\"relationTarget\":\"any\",\"twoWay\":true,\"reverseField\":\"Project\"}]"
+    tasks_fields := "[{\"name\":\"Project\",\"type\":\"relation\",\"relationTarget\":\"any\",\"twoWay\":true,\"reverseField\":\"Tasks\"}]"
+
+    _ = upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: projects_page.id,
+      kind: "collection",
+      config_dcf: strings.format("title = \"Projects\"\nfields_json = {}\n", dcf_str_lit(projects_fields)),
+    }, "tester") catch {
+      testing.expect(false, "upsert projects block failed")
+      return
+    }
+    _ = upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: tasks_page.id,
+      kind: "collection",
+      config_dcf: strings.format("title = \"Tasks\"\nfields_json = {}\n", dcf_str_lit(tasks_fields)),
+    }, "tester") catch {
+      testing.expect(false, "upsert tasks block failed")
+      return
+    }
+
+    proj_a := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(projects_page.id), title: "Apollo" }) catch {
+      testing.expect(false, "create proj_a failed")
+      return
+    }
+    proj_b := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(projects_page.id), title: "Borealis" }) catch {
+      testing.expect(false, "create proj_b failed")
+      return
+    }
+
+    // 1. Creating a task with Project = proj_a automatically adds task to proj_a.Tasks
+    task_1_props: [1]PropInput = [.{
+      key: "Project",
+      val_type: .Int,
+      val_text: strings.format("{}", proj_a.id),
+      val_num: orm.some<f64>(#cast(f64, proj_a.id)),
+      val_bool: orm.none<bool>(),
+      val_dcf: strings.format("{}", proj_a.id),
+    }]
+    task_1 := create_node(eng, .{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(tasks_page.id),
+      title: "Build thruster",
+      props: task_1_props[..],
+    }) catch {
+      testing.expect(false, "create task_1 failed")
+      return
+    }
+    testing.expect(current_prop_text(eng, proj_a.id, "Tasks") == strings.format("{}", task_1.id), "proj_a.Tasks synced on task create")
+
+    // 2. Adding a second task to proj_a appends to proj_a.Tasks
+    task_2 := create_node(eng, .{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(tasks_page.id),
+      title: "Test nav",
+      props: task_1_props[..],
+    }) catch {
+      testing.expect(false, "create task_2 failed")
+      return
+    }
+    expected_pair := strings.format("{},{}", task_1.id, task_2.id)
+    testing.expect(current_prop_text(eng, proj_a.id, "Tasks") == expected_pair, "proj_a.Tasks has both task IDs")
+
+    // 3. Reassigning task_1.Project from proj_a to proj_b removes task_1 from proj_a.Tasks and adds it to proj_b.Tasks
+    set_prop(eng, ws.id, task_1.id, .{
+      key: "Project",
+      val_type: .Int,
+      val_text: strings.format("{}", proj_b.id),
+      val_num: orm.some<f64>(#cast(f64, proj_b.id)),
+      val_bool: orm.none<bool>(),
+      val_dcf: strings.format("{}", proj_b.id),
+    }, "tester") catch {
+      testing.expect(false, "set_prop reassign failed")
+      return
+    }
+    testing.expect(current_prop_text(eng, proj_a.id, "Tasks") == strings.format("{}", task_2.id), "task_1 removed from proj_a.Tasks")
+    testing.expect(current_prop_text(eng, proj_b.id, "Tasks") == strings.format("{}", task_1.id), "task_1 added to proj_b.Tasks")
+
+    // 4. Editing from the other side (removing task_1 from proj_b.Tasks) clears task_1.Project
+    delete_prop(eng, ws.id, proj_b.id, "Tasks", "tester") catch {
+      testing.expect(false, "delete_prop failed")
+      return
+    }
+    testing.expect(current_prop_text(eng, task_1.id, "Project") == "", "task_1.Project cleared when unlinked from proj_b.Tasks")
+  }
+}

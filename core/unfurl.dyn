@@ -1,0 +1,430 @@
+// HTML metadata extractor for rich Web Bookmark unfurling (GET /api/v1/unfurl).
+// Pure, bounded parsing over HTML head/prefix bytes: extracts og:title / twitter:title /
+// <title>, og:description / description, og:site_name, og:image, and <link rel="icon">.
+
+use "core/strings"
+
+pub struct UnfurlMeta {
+  url: str,
+  title: str,
+  description: str,
+  site_name: str,
+  image: str,
+  favicon: str,
+}
+
+fn unfurl_lower_byte(b: u8) u8 {
+  if b >= 'A' && b <= 'Z' { return b + 32 }
+  return b
+}
+
+fn unfurl_eq_icase(a: str, b: str) bool {
+  if a.len != b.len { return false }
+  for i in 0..a.len {
+    if unfurl_lower_byte(a[i]) != unfurl_lower_byte(b[i]) { return false }
+  }
+  return true
+}
+
+fn unfurl_starts_icase(s: str, prefix: str) bool {
+  if s.len < prefix.len { return false }
+  return unfurl_eq_icase(s[..prefix.len], prefix)
+}
+
+fn unfurl_contains_icase(hay: str, needle: str) bool {
+  if needle.len == 0 { return true }
+  if hay.len < needle.len { return false }
+  limit := hay.len - needle.len + 1
+  for i in 0..limit {
+    if unfurl_eq_icase(hay[i..i + needle.len], needle) { return true }
+  }
+  return false
+}
+
+fn unfurl_is_ws(b: u8) bool {
+  return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0c
+}
+
+fn unfurl_push_utf8(b: *strings.Builder, cp: u32) in region {
+  if cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) { return }
+  if cp < 0x80 {
+    strings.push_byte(b, #cast(u8, cp))
+  } else if cp < 0x800 {
+    strings.push_byte(b, #cast(u8, 0xC0 | (cp >> 6)))
+    strings.push_byte(b, #cast(u8, 0x80 | (cp & 0x3F)))
+  } else if cp < 0x10000 {
+    strings.push_byte(b, #cast(u8, 0xE0 | (cp >> 12)))
+    strings.push_byte(b, #cast(u8, 0x80 | ((cp >> 6) & 0x3F)))
+    strings.push_byte(b, #cast(u8, 0x80 | (cp & 0x3F)))
+  } else {
+    strings.push_byte(b, #cast(u8, 0xF0 | (cp >> 18)))
+    strings.push_byte(b, #cast(u8, 0x80 | ((cp >> 12) & 0x3F)))
+    strings.push_byte(b, #cast(u8, 0x80 | ((cp >> 6) & 0x3F)))
+    strings.push_byte(b, #cast(u8, 0x80 | (cp & 0x3F)))
+  }
+}
+
+fn unfurl_decode_entities(raw: str, max_len: usize) str in region {
+  if raw.len == 0 { return "" }
+  b := strings.make_builder(raw.len)
+  i: usize = 0
+  prev_space := true
+  for i < raw.len {
+    if strings.text(&b).len >= max_len { break }
+    ch := raw[i]
+    if unfurl_is_ws(ch) {
+      if !prev_space {
+        strings.push_byte(&b, ' ')
+        prev_space = true
+      }
+      i += 1
+      continue
+    }
+    if ch == '&' {
+      semi := i + 1
+      for semi < raw.len && semi < i + 12 && raw[semi] != ';' && raw[semi] != '&' && !unfurl_is_ws(raw[semi]) {
+        semi += 1
+      }
+      if semi < raw.len && raw[semi] == ';' {
+        ent := raw[i + 1..semi]
+        matched := true
+        if ent == "amp" {
+          strings.push_byte(&b, '&')
+        } else if ent == "lt" {
+          strings.push_byte(&b, '<')
+        } else if ent == "gt" {
+          strings.push_byte(&b, '>')
+        } else if ent == "quot" {
+          strings.push_byte(&b, '"')
+        } else if ent == "apos" || ent == "#39" || ent == "#x27" || ent == "#X27" {
+          strings.push_byte(&b, '\'')
+        } else if ent == "nbsp" || ent == "#160" {
+          if !prev_space {
+            strings.push_byte(&b, ' ')
+            prev_space = true
+          }
+          i = semi + 1
+          continue
+        } else if ent == "mdash" {
+          unfurl_push_utf8(&b, 0x2014)
+        } else if ent == "ndash" {
+          unfurl_push_utf8(&b, 0x2013)
+        } else if ent == "hellip" {
+          unfurl_push_utf8(&b, 0x2026)
+        } else if ent == "rsquo" || ent == "lsquo" {
+          strings.push_byte(&b, '\'')
+        } else if ent == "rdquo" || ent == "ldquo" {
+          strings.push_byte(&b, '"')
+        } else if ent.len >= 2 && ent[0] == '#' {
+          cp: u32 = 0
+          valid_num := false
+          if ent.len >= 3 && (ent[1] == 'x' || ent[1] == 'X') {
+            valid_num = true
+            for k in 2..ent.len {
+              c := ent[k]
+              if c >= '0' && c <= '9' {
+                cp = cp * 16 + #cast(u32, c - '0')
+              } else if c >= 'a' && c <= 'f' {
+                cp = cp * 16 + #cast(u32, c - 'a' + 10)
+              } else if c >= 'A' && c <= 'F' {
+                cp = cp * 16 + #cast(u32, c - 'A' + 10)
+              } else {
+                valid_num = false
+                break
+              }
+              if cp > 0x10FFFF {
+                valid_num = false
+                break
+              }
+            }
+          } else {
+            valid_num = true
+            for k in 1..ent.len {
+              c := ent[k]
+              if c >= '0' && c <= '9' {
+                cp = cp * 10 + #cast(u32, c - '0')
+              } else {
+                valid_num = false
+                break
+              }
+              if cp > 0x10FFFF {
+                valid_num = false
+                break
+              }
+            }
+          }
+          if valid_num && cp >= 0x20 {
+            unfurl_push_utf8(&b, cp)
+          } else {
+            matched = false
+          }
+        } else {
+          matched = false
+        }
+        if matched {
+          prev_space = false
+          i = semi + 1
+          continue
+        }
+      }
+    }
+    strings.push_byte(&b, ch)
+    prev_space = false
+    i += 1
+  }
+  return strings.trim(strings.text(&b))
+}
+
+fn unfurl_tag_attr(tag_inner: str, attr_name: str) str {
+  i: usize = 0
+  // Skip tag name.
+  for i < tag_inner.len && !unfurl_is_ws(tag_inner[i]) && tag_inner[i] != '/' {
+    i += 1
+  }
+  for i < tag_inner.len {
+    for i < tag_inner.len && (unfurl_is_ws(tag_inner[i]) || tag_inner[i] == '/') {
+      i += 1
+    }
+    if i >= tag_inner.len { break }
+    name_start := i
+    for i < tag_inner.len && !unfurl_is_ws(tag_inner[i]) && tag_inner[i] != '=' && tag_inner[i] != '/' {
+      i += 1
+    }
+    name := tag_inner[name_start..i]
+    for i < tag_inner.len && unfurl_is_ws(tag_inner[i]) {
+      i += 1
+    }
+    val: str = ""
+    if i < tag_inner.len && tag_inner[i] == '=' {
+      i += 1
+      for i < tag_inner.len && unfurl_is_ws(tag_inner[i]) {
+        i += 1
+      }
+      if i < tag_inner.len && (tag_inner[i] == '"' || tag_inner[i] == '\'') {
+        quote := tag_inner[i]
+        i += 1
+        vstart := i
+        for i < tag_inner.len && tag_inner[i] != quote {
+          i += 1
+        }
+        val = tag_inner[vstart..i]
+        if i < tag_inner.len && tag_inner[i] == quote {
+          i += 1
+        }
+      } else {
+        vstart := i
+        for i < tag_inner.len && !unfurl_is_ws(tag_inner[i]) && tag_inner[i] != '>' {
+          i += 1
+        }
+        val = tag_inner[vstart..i]
+      }
+    }
+    if unfurl_eq_icase(name, attr_name) {
+      return val
+    }
+  }
+  return ""
+}
+
+fn unfurl_resolve_http_url(base_url: str, raw_ref: str) str in region {
+  ref := strings.trim(raw_ref)
+  if ref.len == 0 || ref.len > 2048 || has_crlf_or_nul(ref) { return "" }
+  if unfurl_starts_icase(ref, "https://") || unfurl_starts_icase(ref, "http://") {
+    return ref
+  }
+  if strings.starts_with(ref, "//") {
+    orig := parse_url_origin(base_url)
+    if !orig.valid { return "" }
+    return strings.format("{}:{}", orig.scheme, ref)
+  }
+  // Reject non-http schemes like javascript:, data:, file:, mailto:.
+  for i in 0..ref.len {
+    c := ref[i]
+    if c == ':' { return "" }
+    if c == '/' || c == '?' || c == '#' { break }
+  }
+  orig := parse_url_origin(base_url)
+  if !orig.valid { return "" }
+  if ref[0] == '/' {
+    return strings.format("{}://{}{}", orig.scheme, orig.authority, ref)
+  }
+  // Relative path against base_url directory.
+  after_scheme := orig.scheme.len + 3 + orig.authority.len
+  path_part: str = "/"
+  if base_url.len > after_scheme {
+    rest := base_url[after_scheme..]
+    q := rest.len
+    for j in 0..rest.len {
+      if rest[j] == '?' || rest[j] == '#' {
+        q = j
+        break
+      }
+    }
+    clean_path := rest[..q]
+    last_slash: usize = 0
+    found_slash := false
+    for j in 0..clean_path.len {
+      if clean_path[j] == '/' {
+        last_slash = j
+        found_slash = true
+      }
+    }
+    if found_slash {
+      path_part = clean_path[..last_slash + 1]
+    }
+  }
+  return strings.format("{}://{}{}{}", orig.scheme, orig.authority, path_part, ref)
+}
+
+fn unfurl_default_favicon(base_url: str) str in region {
+  orig := parse_url_origin(base_url)
+  if !orig.valid { return "" }
+  return strings.format("{}://{}/favicon.ico", orig.scheme, orig.authority)
+}
+
+// Extract OpenGraph / Twitter / standard HTML metadata from up to 64 KiB of HTML.
+pub fn parse_html_unfurl(page_url: str, html: str) UnfurlMeta in region {
+  scan_len := html.len
+  if scan_len > 65536 { scan_len = 65536 }
+  src := html[..scan_len]
+
+  og_title: str = ""
+  tw_title: str = ""
+  html_title: str = ""
+  og_desc: str = ""
+  tw_desc: str = ""
+  meta_desc: str = ""
+  site_name: str = ""
+  og_image: str = ""
+  tw_image: str = ""
+  favicon_href: str = ""
+
+  i: usize = 0
+  for i < src.len {
+    if src[i] != '<' {
+      i += 1
+      continue
+    }
+    // Skip HTML comments <!-- ... -->
+    if i + 3 < src.len && src[i + 1] == '!' && src[i + 2] == '-' && src[i + 3] == '-' {
+      i += 4
+      for i + 2 < src.len {
+        if src[i] == '-' && src[i + 1] == '-' && src[i + 2] == '>' {
+          i += 3
+          break
+        }
+        i += 1
+      }
+      continue
+    }
+    // Find closing '>' respecting quotes.
+    j := i + 1
+    in_quote: u8 = 0
+    for j < src.len {
+      c := src[j]
+      if in_quote != 0 {
+        if c == in_quote { in_quote = 0 }
+      } else if c == '"' || c == '\'' {
+        in_quote = c
+      } else if c == '>' {
+        break
+      }
+      j += 1
+    }
+    if j >= src.len { break }
+    inner := strings.trim(src[i + 1..j])
+    i = j + 1
+    if inner.len == 0 { continue }
+
+    // Stop scanning once </head> is reached if we already have title & description.
+    if unfurl_starts_icase(inner, "/head") && (og_title.len > 0 || html_title.len > 0) {
+      break
+    }
+
+    // <title>...</title>
+    if unfurl_starts_icase(inner, "title") &&
+      (inner.len == 5 || unfurl_is_ws(inner[5])) {
+      t_start := i
+      t_end := i
+      for t_end < src.len {
+        if src[t_end] == '<' && t_end + 7 <= src.len && unfurl_starts_icase(src[t_end..], "</title") {
+          break
+        }
+        t_end += 1
+      }
+      if html_title.len == 0 && t_end > t_start {
+        html_title = unfurl_decode_entities(src[t_start..t_end], 240)
+      }
+      i = t_end
+      continue
+    }
+
+    // <meta ...>
+    if unfurl_starts_icase(inner, "meta") && inner.len > 4 && unfurl_is_ws(inner[4]) {
+      prop := strings.trim(unfurl_tag_attr(inner, "property"))
+      name := strings.trim(unfurl_tag_attr(inner, "name"))
+      content := strings.trim(unfurl_tag_attr(inner, "content"))
+      if content.len == 0 { continue }
+      key := prop
+      if key.len == 0 { key = name }
+      if key.len == 0 { continue }
+
+      if unfurl_eq_icase(key, "og:title") && og_title.len == 0 {
+        og_title = unfurl_decode_entities(content, 240)
+      } else if unfurl_eq_icase(key, "twitter:title") && tw_title.len == 0 {
+        tw_title = unfurl_decode_entities(content, 240)
+      } else if unfurl_eq_icase(key, "og:description") && og_desc.len == 0 {
+        og_desc = unfurl_decode_entities(content, 360)
+      } else if unfurl_eq_icase(key, "twitter:description") && tw_desc.len == 0 {
+        tw_desc = unfurl_decode_entities(content, 360)
+      } else if unfurl_eq_icase(key, "description") && meta_desc.len == 0 {
+        meta_desc = unfurl_decode_entities(content, 360)
+      } else if unfurl_eq_icase(key, "og:site_name") && site_name.len == 0 {
+        site_name = unfurl_decode_entities(content, 120)
+      } else if (unfurl_eq_icase(key, "og:image") || unfurl_eq_icase(key, "og:image:secure_url")) && og_image.len == 0 {
+        og_image = unfurl_resolve_http_url(page_url, unfurl_decode_entities(content, 2048))
+      } else if unfurl_eq_icase(key, "twitter:image") && tw_image.len == 0 {
+        tw_image = unfurl_resolve_http_url(page_url, unfurl_decode_entities(content, 2048))
+      }
+      continue
+    }
+
+    // <link rel="icon" ... href="...">
+    if unfurl_starts_icase(inner, "link") && inner.len > 4 && unfurl_is_ws(inner[4]) && favicon_href.len == 0 {
+      rel := strings.trim(unfurl_tag_attr(inner, "rel"))
+      if rel.len > 0 && (unfurl_eq_icase(rel, "icon") || unfurl_eq_icase(rel, "shortcut icon") || unfurl_eq_icase(rel, "apple-touch-icon") || unfurl_contains_icase(rel, "icon")) {
+        href := strings.trim(unfurl_tag_attr(inner, "href"))
+        if href.len > 0 {
+          resolved := unfurl_resolve_http_url(page_url, unfurl_decode_entities(href, 2048))
+          if resolved.len > 0 {
+            favicon_href = resolved
+          }
+        }
+      }
+      continue
+    }
+  }
+
+  best_title := og_title
+  if best_title.len == 0 { best_title = tw_title }
+  if best_title.len == 0 { best_title = html_title }
+
+  best_desc := og_desc
+  if best_desc.len == 0 { best_desc = meta_desc }
+  if best_desc.len == 0 { best_desc = tw_desc }
+
+  best_image := og_image
+  if best_image.len == 0 { best_image = tw_image }
+
+  best_icon := favicon_href
+  if best_icon.len == 0 { best_icon = unfurl_default_favicon(page_url) }
+
+  return UnfurlMeta{
+    url: page_url,
+    title: best_title,
+    description: best_desc,
+    site_name: site_name,
+    image: best_image,
+    favicon: best_icon,
+  }
+}

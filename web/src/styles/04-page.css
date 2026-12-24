@@ -788,7 +788,6 @@
   flex-direction: column;
   gap: 2px;
   flex-shrink: 0;
-  animation: calmFadeIn 120ms ease;
 }
 
 .page-header-bar {
@@ -1023,7 +1022,6 @@
   border: none;
   background: transparent;
   overflow: hidden;
-  animation: calmFadeIn 120ms ease;
 }
 
 .peek-expand-btn {
@@ -1035,6 +1033,7 @@
 .node-page-scroll {
   flex: 1;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 12px 44px 48px;
   min-height: 0;
   display: flex;
@@ -1048,7 +1047,6 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  transition: max-width 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .node-page-inner.full-width {
@@ -1412,23 +1410,24 @@
   right: -6px;
 }
 
-/* Hover `+` & `⋮⋮` gutter controls in the left margin beside top-level headings & paragraphs */
+/* Hover `+`, block-link, & `⋮⋮` gutter controls in the left margin beside top-level headings & paragraphs */
 .prose-gutter-controls {
   position: absolute;
-  left: -46px;
+  left: -66px;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   z-index: 12;
   user-select: none;
   -webkit-user-select: none;
 }
 
 .prose-gutter-controls.is-heading {
-  left: -60px;
+  left: -80px;
 }
 
-.prose-gutter-add {
+.prose-gutter-add,
+.prose-gutter-link {
   width: 20px;
   height: 24px;
   display: inline-flex;
@@ -1446,10 +1445,55 @@
   transition: opacity 110ms ease, background 100ms ease, color 100ms ease;
 }
 
-.prose-gutter-add:hover {
+.prose-gutter-link {
+  font-size: 11.5px;
+}
+
+.prose-gutter-add:hover,
+.prose-gutter-link:hover {
   opacity: 1;
   background: var(--subtle-hover);
   color: var(--text);
+}
+
+.prose-gutter-link.copied {
+  opacity: 1;
+  color: var(--ok);
+}
+
+.md-heading-link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 7px;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  opacity: 0;
+  vertical-align: middle;
+  transition: opacity 110ms ease, background 100ms ease, color 100ms ease;
+}
+
+.md-h:hover .md-heading-link-btn,
+.md-heading-link-btn:focus-visible,
+.md-heading-link-btn.copied {
+  opacity: 0.85;
+}
+
+.md-heading-link-btn:hover {
+  opacity: 1;
+  background: var(--subtle-hover);
+  color: var(--text);
+}
+
+.md-heading-link-btn.copied {
+  color: var(--ok);
 }
 
 .prose-gutter-grip {
@@ -1737,14 +1781,27 @@
   margin-top: 6px;
 }
 
-/* Rich interactive Wikilink Hover Preview */
+/* Rich interactive Page & Wikilink Hover Preview */
+@keyframes hoverPreviewIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .wikilink-hover-card.rich {
-  width: 380px;
-  max-height: 320px;
+  width: 392px;
+  max-height: 340px;
   display: flex;
   flex-direction: column;
   padding: 0;
   overflow: hidden;
+  cursor: default;
+  animation: hoverPreviewIn 115ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .wikilink-hover-card.rich.pinned {
@@ -1755,9 +1812,61 @@
   padding: 9px 11px 7px;
   border-bottom: 1px solid var(--border);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
+  cursor: grab;
+  user-select: none;
+}
+
+.wikilink-hover-card.rich .wikilink-hover-head:active {
+  cursor: grabbing;
+}
+
+.wikilink-hover-task-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.wikilink-hover-task-btn:hover {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.wikilink-hover-embed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--subtle-bg);
+  color: var(--text);
+  font-size: 11.5px;
+  text-decoration: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wikilink-hover-embed-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.wikilink-hover-title-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
 }
 
 .wikilink-hover-title-btn {
@@ -1769,9 +1878,29 @@
   cursor: pointer;
   text-align: left;
   min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.wikilink-hover-icon {
+  flex-shrink: 0;
+  font-size: 13px;
+  opacity: 0.85;
+}
+
+.wikilink-hover-sub {
+  font-size: 11px;
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.wikilink-hover-anchor {
+  color: var(--accent);
+  font-weight: 500;
 }
 
 .wikilink-hover-title-btn:hover .wikilink-hover-title {
@@ -1819,6 +1948,77 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+.wikilink-hover-loading {
+  font-size: 12px;
+  padding: 4px 0;
+}
+
+.wikilink-hover-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wikilink-hover-children-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-bottom: 3px;
+}
+
+.wikilink-hover-child-row {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  min-width: 0;
+}
+
+.wikilink-hover-child-row:hover {
+  background: var(--subtle-hover);
+  color: var(--accent);
+}
+
+.wikilink-hover-child-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wikilink-hover-img {
+  max-width: 100%;
+  max-height: 160px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+
+.wikilink-hover-li {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.wikilink-hover-li.is-done {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.wikilink-hover-check {
+  flex-shrink: 0;
+  opacity: 0.75;
 }
 
 .wikilink-hover-h { font-weight: 600; color: var(--text); margin-top: 2px; }
@@ -4612,6 +4812,200 @@ table.md-table tbody tr:hover td {
   border: 1px solid var(--border);
   border-radius: 7px;
   background: #fff;
+}
+
+/* External Web Embeds (YouTube, Vimeo, Spotify, Loom, Figma, CodePen, SoundCloud, Maps) */
+.md-ext-embed-card {
+  padding: 0;
+  overflow: hidden;
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+.md-ext-embed-card .md-media-head {
+  padding: 7px 11px;
+  border-bottom: 1px solid var(--border);
+  background: var(--code-bg);
+}
+
+.md-ext-embed-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-ext-embed-provider {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.md-ext-embed-frame {
+  position: relative;
+  width: 100%;
+  background: #0b0b0c;
+}
+
+.md-ext-embed-frame.aspect-16-9 {
+  aspect-ratio: 16 / 9;
+}
+
+.md-ext-embed-frame.aspect-compact {
+  height: 162px;
+}
+
+.md-ext-embed-frame.aspect-tall {
+  height: 356px;
+}
+
+.md-ext-embed-frame iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: none;
+  display: block;
+  background: transparent;
+  color-scheme: dark;
+}
+
+/* Web Bookmark Card */
+.md-bookmark-card {
+  margin: 6px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.md-bookmark-card:hover {
+  border-color: var(--border-strong);
+  background: var(--subtle-bg);
+}
+
+.md-bookmark-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-decoration: none;
+  color: inherit;
+}
+
+.md-bookmark-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-bookmark-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-soft, var(--muted));
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.md-bookmark-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.md-bookmark-meta-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-bookmark-favicon {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+
+.md-bookmark-thumb {
+  width: 96px;
+  height: 68px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--subtle-bg);
+}
+
+.wikilink-hover-card.nested {
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36);
+}
+
+.md-bookmark-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Notion-style URL paste choice popover */
+.paste-embed-popover {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 5px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  animation: hoverPreviewIn 110ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.paste-embed-btn {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.paste-embed-btn:hover {
+  background: var(--subtle-hover);
+}
+
+.paste-embed-btn.is-primary {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.paste-embed-btn.is-primary:hover {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
 @media (max-width: 720px) {

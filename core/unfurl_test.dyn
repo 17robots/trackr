@@ -1,0 +1,28 @@
+// Unit tests for HTML bookmark unfurling metadata extraction & URL resolution.
+
+use "std/testing"
+
+pub fn test_parse_html_unfurl_opengraph_and_fallback() {
+  region {
+    html := "<!doctype html><html><head><title>Fallback &amp; Title</title><meta property=\"og:title\" content=\"Trackr &mdash; Local-First Workspace\" /><meta property=\"og:description\" content='Fast notes, tasks &amp; databases &#39;offline&#39;.' /><meta property=\"og:site_name\" content=\"Trackr\" /><meta property=\"og:image\" content=\"/assets/card.png\" /><link rel=\"shortcut icon\" href=\"/static/icon.svg\" /></head><body><h1>Ignored</h1></body></html>"
+
+    meta := parse_html_unfurl("https://example.com/docs/intro", html)
+    testing.expect(meta.title == "Trackr \u{2014} Local-First Workspace", "og:title extracted and entities decoded")
+    testing.expect(meta.description == "Fast notes, tasks & databases 'offline'.", "og:description extracted and decoded")
+    testing.expect(meta.site_name == "Trackr", "og:site_name extracted")
+    testing.expect(meta.image == "https://example.com/assets/card.png", "relative og:image resolved")
+    testing.expect(meta.favicon == "https://example.com/static/icon.svg", "relative favicon resolved")
+  }
+}
+
+pub fn test_parse_html_unfurl_title_fallback_and_unsafe_schemes() {
+  region {
+    html := "<html><head><title>  Plain   Page   Title  </title><meta name=\"description\" content=\"Simple summary\"><meta property=\"og:image\" content=\"javascript:alert(1)\"><link rel=\"icon\" href=\"data:image/png;base64,AAAA\"></head><body></body></html>"
+
+    meta := parse_html_unfurl("https://docs.example.org/guide/start.html", html)
+    testing.expect(meta.title == "Plain Page Title", "fallback <title> whitespace collapsed")
+    testing.expect(meta.description == "Simple summary", "meta name=description extracted")
+    testing.expect(meta.image == "", "javascript: og:image rejected")
+    testing.expect(meta.favicon == "https://docs.example.org/favicon.ico", "data: favicon rejected, default /favicon.ico used")
+  }
+}

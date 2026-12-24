@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show, type Element as SolidElement } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, type Element as SolidElement } from "solid-js";
 import { getNodeTitleSet, resolveBlobUrl, type TrackrNode } from "../api";
 import { writeClipboardText } from "../clipboardText";
 import {
@@ -16,7 +16,14 @@ import {
 } from "../markdownHelpers";
 import { renderMathHtml } from "../mathRender";
 import { renderMermaidSvg } from "../mermaidRender";
-import { classifyRichMediaUrl } from "../mediaEmbeds";
+import {
+  classifyRichMediaUrl,
+  fetchBookmarkUnfurl,
+  getCachedBookmarkUnfurl,
+  resolveExternalEmbed,
+  type BookmarkUnfurl,
+  type ExternalEmbedInfo,
+} from "../mediaEmbeds";
 import { isSafeEmbedPdfUrl, safeMediaUrl, safeUrl } from "../urlSafety";
 import { resolveTransclusionData } from "./transclusion";
 import { IconMusic } from "../Icons";
@@ -24,6 +31,91 @@ import { IconMusic } from "../Icons";
 /* ============================================================================
  * Pure Reading Mode Renderer (used when user switches to Reading mode)
  * ============================================================================ */
+
+function WebBookmarkCard(props: { embed: ExternalEmbedInfo; apiBaseUrl?: string }) {
+  const [meta, setMeta] = createSignal<BookmarkUnfurl | null>(
+    getCachedBookmarkUnfurl(props.embed.sourceUrl) ?? null,
+  );
+  const [favErr, setFavErr] = createSignal(false);
+  const [thumbErr, setThumbErr] = createSignal(false);
+
+  createEffect(
+    () => props.embed.sourceUrl,
+    (url) => {
+      setFavErr(false);
+      setThumbErr(false);
+      const cached = getCachedBookmarkUnfurl(url);
+      if (cached !== undefined) {
+        setMeta(cached);
+        return;
+      }
+      let alive = true;
+      void fetchBookmarkUnfurl(url, props.apiBaseUrl).then((res) => {
+        if (alive && res) setMeta(res);
+      });
+      return () => {
+        alive = false;
+      };
+    },
+  );
+
+  const resolvedTitle = () => {
+    const m = meta();
+    if (!props.embed.hasCustomTitle && m?.title) return m.title;
+    return props.embed.title;
+  };
+  const resolvedFavicon = () => {
+    const f = meta()?.favicon;
+    return !favErr() && f && /^https?:\/\//i.test(f) ? f : "";
+  };
+  const resolvedThumb = () => {
+    const img = meta()?.image;
+    return !thumbErr() && img && /^https?:\/\//i.test(img) ? img : "";
+  };
+
+  return (
+    <div class="md-bookmark-card" onClick={(e) => e.stopPropagation()}>
+      <a
+        class="md-bookmark-main"
+        href={props.embed.sourceUrl}
+        target="_blank"
+        rel="noreferrer"
+      >
+        <div class="md-bookmark-title">{resolvedTitle()}</div>
+        <Show when={meta()?.description}>
+          <div class="md-bookmark-desc">{meta()!.description}</div>
+        </Show>
+        <div class="md-bookmark-meta">
+          <Show when={resolvedFavicon()}>
+            <img
+              class="md-bookmark-favicon"
+              src={resolvedFavicon()}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              onError={() => setFavErr(true)}
+            />
+          </Show>
+          <span class="md-bookmark-meta-text">
+            {meta()?.site_name
+              ? `${meta()!.site_name} · ${props.embed.hostname}`
+              : `${props.embed.hostname} · ${props.embed.sourceUrl}`}
+          </span>
+        </div>
+      </a>
+      <Show when={resolvedThumb()}>
+        <img
+          class="md-bookmark-thumb"
+          src={resolvedThumb()}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onError={() => setThumbErr(true)}
+        />
+      </Show>
+    </div>
+  );
+}
 
 function InlineRich(props: {
   text: string;
@@ -150,6 +242,41 @@ function InlineRich(props: {
                     referrerpolicy="no-referrer"
                   />
                 </Show>
+              </div>
+            );
+          }
+          const extEmbed = resolveExternalEmbed(tok.src, tok.alt);
+          if (extEmbed) {
+            if (extEmbed.kind === "bookmark") {
+              return <WebBookmarkCard embed={extEmbed} apiBaseUrl={props.blobBaseUrl} />;
+            }
+            return (
+              <div
+                class={`md-media-card md-ext-embed-card is-${extEmbed.provider}`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div class="md-media-head">
+                  <span class="md-ext-embed-label">
+                    <span class="md-ext-embed-provider">{extEmbed.providerLabel}</span>
+                    <Show when={extEmbed.title && extEmbed.title !== extEmbed.providerLabel}>
+                      {extEmbed.title}
+                    </Show>
+                  </span>
+                  <a class="md-link" href={extEmbed.sourceUrl} target="_blank" rel="noreferrer">
+                    Open ↗
+                  </a>
+                </div>
+                <div class={`md-ext-embed-frame aspect-${extEmbed.aspect.replace("/", "-")}`}>
+                  <iframe
+                    src={extEmbed.embedUrl}
+                    title={extEmbed.title}
+                    loading="lazy"
+                    allowfullscreen
+                    referrerpolicy="strict-origin-when-cross-origin"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                    sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
+                  />
+                </div>
               </div>
             );
           }
@@ -333,6 +460,7 @@ function CodeBlockPreview(props: { lang: string; code: string }) {
 /** Reading mode: the whole document rendered as static Markdown. */
 export interface MarkdownPreviewProps {
   value: string;
+  pageTitle?: string;
   expanded?: boolean;
   /** A preview that can't be edited (a peek): no double-click to edit, task boxes locked. */
   readOnly?: boolean;
@@ -354,6 +482,23 @@ export interface MarkdownPreviewProps {
 export function MarkdownPreview(props: MarkdownPreviewProps) {
   const blocks = createMemo(() => parseMarkdownBlocks(props.value));
   const fnDefs = createMemo(() => extractFootnoteDefs(props.value));
+  const [copiedHeading, setCopiedHeading] = createSignal<string | null>(null);
+  let copyTimer: number | undefined;
+  const copyHeadingLink = (headingText: string) => {
+    const clean = stripInlineColorMarkup(headingText).trim();
+    const blockIdMatch = clean.match(/\s+\^([A-Za-z0-9-]+)$/);
+    const ref = blockIdMatch
+      ? props.pageTitle
+        ? `[[${props.pageTitle}#^${blockIdMatch[1]}]]`
+        : `[[#^${blockIdMatch[1]}]]`
+      : props.pageTitle
+        ? `[[${props.pageTitle}#${clean}]]`
+        : `[[#${clean}]]`;
+    void writeClipboardText(ref);
+    setCopiedHeading(clean);
+    if (copyTimer !== undefined) window.clearTimeout(copyTimer);
+    copyTimer = window.setTimeout(() => setCopiedHeading(null), 1400);
+  };
   return (
     <div
       class={props.expanded ? "md-preview expanded" : "md-preview"}
@@ -382,6 +527,8 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
         <For each={blocks()}>
           {(blk) => {
             if (blk.kind === "heading") {
+              const cleanHeading = stripInlineColorMarkup(blk.text).trim();
+              const isCopied = () => copiedHeading() === cleanHeading;
               return (
                 <div class={`md-h md-h${blk.level}`} data-heading-slug={blk.slug}>
                   <InlineRich
@@ -394,6 +541,21 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
                     onClickTag={props.onClickTag}
                     onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
                   />
+                  <button
+                    type="button"
+                    class={isCopied() ? "md-heading-link-btn copied" : "md-heading-link-btn"}
+                    title={
+                      isCopied()
+                        ? "Copied link!"
+                        : `Copy link (${props.pageTitle ? `[[${props.pageTitle}#${cleanHeading}]]` : `[[#${cleanHeading}]]`})`
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      copyHeadingLink(blk.text);
+                    }}
+                  >
+                    {isCopied() ? "✓" : "#"}
+                  </button>
                 </div>
               );
             }

@@ -1,0 +1,274 @@
+// Tests for Trackr Publish (`core/shares.dyn`, `core/publish_host.dyn`, `core/plans.dyn`).
+
+use "std/testing"
+
+pub fn test_publish_slug_and_domain_normalization() {
+  region r(label: "test.publish_norm", limit: 16 * 1024 * 1024) {
+    testing.expect(normalize_publish_slug("Erganhelm World Wiki!") == "erganhelm-world-wiki", "slug normalizes spaces & punctuation")
+    testing.expect(normalize_publish_slug("  ---My__Docs.v2--- ") == "my-docs-v2", "slug trims and collapses separators")
+    testing.expect(normalize_publish_slug("unlock") == "unlock-site", "reserved path segment gets -site suffix")
+
+    testing.expect(normalize_custom_domain("HTTPS://Wiki.Erganhelm.COM:443/docs") == "wiki.erganhelm.com", "domain strips scheme, port, path, lowercases")
+    testing.expect(normalize_custom_domain("localhost") == "", "domain requires dot")
+    testing.expect(normalize_custom_domain("bad domain.com") == "", "domain rejects spaces")
+
+    testing.expect(normalize_accent_color("#7c5cff") == "#7c5cff", "valid 6-char hex")
+    testing.expect(normalize_accent_color("#abc") == "#abc", "valid 3-char hex")
+    testing.expect(normalize_accent_color("red; background:url(x)") == "", "rejects unsafe css color")
+  }
+}
+
+pub fn test_publish_site_upsert_passwords_and_domains() {
+  region r(label: "test.publish_site_crud", limit: 128 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "pub-test", "Publish Test") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+    root := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Erganhelm",
+      body_md: "# Welcome to Erganhelm",
+      actor: "test",
+    }) catch {
+      testing.expect(false, "create_node root failed")
+      return
+    }
+    other := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Docs",
+      body_md: "# Docs",
+      actor: "test",
+    }) catch {
+      testing.expect(false, "create_node other failed")
+      return
+    }
+
+    sh := upsert_page_share(eng, ws.id, root.id, .{
+      has_mode: true,
+      mode: "site",
+      has_site_title: true,
+      site_title: "Erganhelm Wiki",
+      has_custom_domain: true,
+      custom_domain: "https://wiki.erganhelm.com/",
+      has_password: true,
+      password_plain: "dragon-secret",
+      has_auto_update: true,
+      auto_update: 1,
+      has_exclude_drafts: true,
+      exclude_drafts: 1,
+    }) catch {
+      testing.expect(false, "upsert_page_share failed")
+      return
+    }
+
+    testing.expect(sh.mode == "site", "mode switched to site")
+    testing.expect(sh.slug == "erganhelm", "auto-derived slug from root title")
+    testing.expect(sh.custom_domain == "wiki.erganhelm.com", "custom domain normalized")
+    testing.expect(sh.password_hash.len > 20, "password stored as argon2id hash")
+    testing.expect(verify_share_password(sh.password_hash, "dragon-secret"), "correct password verifies")
+    testing.expect(!verify_share_password(sh.password_hash, "wrong-pass"), "wrong password rejected")
+
+    cookie := sign_share_unlock_cookie(sh.token, sh.password_hash)
+    testing.expect(verify_share_unlock_cookie(sh.token, sh.password_hash, cookie), "signed unlock cookie verifies")
+    testing.expect(!verify_share_unlock_cookie(sh.token, "different-hash", cookie), "changing password invalidates cookie")
+
+    // Resolve by slug and by custom domain.
+    by_slug := resolve_page_share_record(eng, "erganhelm") catch {
+      testing.expect(false, "resolve by slug failed")
+      return
+    }
+    testing.expect(by_slug.node_id == root.id, "resolved root by slug")
+
+    by_dom := resolve_page_share_by_domain(eng, "WIKI.ERGANHELM.COM:8080") catch {
+      testing.expect(false, "resolve by domain failed")
+      return
+    }
+    testing.expect(by_dom.node_id == root.id, "resolved root by domain")
+
+    // Duplicate slug on another node must conflict.
+    dup_slug_ok := true
+    for _ in 0..1 {
+      _ = upsert_page_share(eng, ws.id, other.id, .{
+        has_mode: true,
+        mode: "site",
+        has_slug: true,
+        slug: "erganhelm",
+      }) catch {
+        dup_slug_ok = false
+        break
+      }
+    }
+    testing.expect(!dup_slug_ok, "duplicate slug rejected")
+
+    // Workspace share listing includes root site.
+    all := list_workspace_shares(eng, ws.id) catch []
+    testing.expect(all.len >= 1, "list_workspace_shares returns published sites")
+
+    // Draft exclusion rules.
+    draft_props: [1]NodeProp = [.{ node_id: 1, key: "Status", val_text: "Draft" }]
+    testing.expect(is_node_excluded_by_draft_rule(draft_props[..]), "Status=Draft excluded")
+    pub_false_props: [1]NodeProp = [.{ node_id: 1, key: "publish", val_text: "false" }]
+    testing.expect(is_node_excluded_by_draft_rule(pub_false_props[..]), "publish=false excluded")
+    ok_props: [1]NodeProp = [.{ node_id: 1, key: "Status", val_text: "Canon" }]
+    testing.expect(!is_node_excluded_by_draft_rule(ok_props[..]), "Status=Canon included")
+  }
+}
+
+pub fn test_publish_host_store_sync_and_plans() {
+  region r(label: "test.publish_host", limit: 128 * 1024 * 1024) {
+    // 1. Hosted Cloud mode (`enforce_plans: true`)
+    hosted := open_publish_host(":memory:", true) catch {
+      testing.expect(false, "open_publish_host hosted failed")
+      return
+    }
+    defer close_publish_host(hosted)
+
+    free_acc := ph_create_account(hosted, "alice@example.com", "supersecret99", "free") catch {
+      testing.expect(false, "ph_create_account failed")
+      return
+    }
+    authed := ph_auth_token(hosted, free_acc.token) catch {
+      testing.expect(false, "ph_auth_token failed")
+      return
+    }
+    testing.expect(authed.email == "alice@example.com", "token authenticates account")
+
+    pages: [2]PublishHostSyncPageInput = [
+      .{
+        page_slug: "index",
+        node_id: 10,
+        parent_slug: "",
+        title: "Erganhelm",
+        description: "Campaign wiki",
+        cover: "",
+        body_md: "Welcome to [[Kaelen]].",
+        props_json: "[]",
+        collections_json: "[]",
+        sort_order: 0,
+        content_hash: "aaa111",
+      },
+      .{
+        page_slug: "kaelen",
+        node_id: 11,
+        parent_slug: "index",
+        title: "Kaelen",
+        description: "",
+        cover: "",
+        body_md: "A mage from [[Erganhelm]].",
+        props_json: "[]",
+        collections_json: "[]",
+        sort_order: 1,
+        content_hash: "bbb222",
+      },
+    ]
+
+    // Free plan cannot attach a custom domain when enforce_plans is ON.
+    free_dom_ok := true
+    for _ in 0..1 {
+      _ = ph_sync_site(hosted, &authed, .{
+        slug: "erganhelm",
+        custom_domain: "wiki.example.com",
+        title: "Erganhelm",
+        theme: "auto",
+        show_nav: 1,
+        show_toc: 1,
+        show_graph: 1,
+        show_backlinks: 1,
+        show_search: 1,
+        show_properties: 1,
+        auto_update: 1,
+      }, pages[..], []) catch {
+        free_dom_ok = false
+        break
+      }
+    }
+    testing.expect(!free_dom_ok, "free plan rejects custom domain when enforce_plans=true")
+
+    // Free plan CAN publish 1 site on default host.
+    sum1 := ph_sync_site(hosted, &authed, .{
+      slug: "erganhelm",
+      title: "Erganhelm",
+      theme: "dark",
+      show_nav: 1,
+      show_toc: 1,
+      show_graph: 1,
+      show_backlinks: 1,
+      show_search: 1,
+      show_properties: 1,
+      auto_update: 1,
+    }, pages[..], []) catch {
+      testing.expect(false, "ph_sync_site free site 1 failed")
+      return
+    }
+    testing.expect(sum1.total_pages == 2, "synced 2 pages")
+
+    // Free plan blocks 2nd site.
+    free_second_ok := true
+    for _ in 0..1 {
+      _ = ph_sync_site(hosted, &authed, .{
+        slug: "second-site",
+        title: "Second",
+        theme: "auto",
+        show_nav: 1,
+        auto_update: 1,
+      }, pages[0..1], []) catch {
+        free_second_ok = false
+        break
+      }
+    }
+    testing.expect(!free_second_ok, "free plan enforces 1-site cap")
+
+    // Upgrading to Pro unlocks custom domains & multiple sites.
+    pro_acc := ph_set_account_plan(hosted, "alice@example.com", "pro") catch {
+      testing.expect(false, "ph_set_account_plan failed")
+      return
+    }
+    _ = ph_sync_site(hosted, &pro_acc, .{
+      slug: "erganhelm",
+      custom_domain: "wiki.erganhelm.com",
+      title: "Erganhelm",
+      theme: "dark",
+      show_nav: 1,
+      show_toc: 1,
+      show_graph: 1,
+      show_backlinks: 1,
+      show_search: 1,
+      show_properties: 1,
+      auto_update: 1,
+    }, pages[0..1], ["kaelen"]) catch {
+      testing.expect(false, "pro sync with custom domain failed")
+      return
+    }
+    testing.expect(ph_has_custom_domain(hosted, "wiki.erganhelm.com"), "Caddy TLS allow check sees registered custom domain")
+    after_pages := ph_list_site_pages(hosted, sum1.site_id) catch []
+    testing.expect(after_pages.len == 1, "removed_slugs pruned kaelen page")
+
+    // 2. Self-hosted mode (`enforce_plans: false`) allows everything with zero limits.
+    self_hosted := open_publish_host(":memory:", false) catch {
+      testing.expect(false, "open_publish_host self_hosted failed")
+      return
+    }
+    defer close_publish_host(self_hosted)
+    owner := ph_ensure_owner_token(self_hosted, "my-self-host-secret-token") catch {
+      testing.expect(false, "ph_ensure_owner_token failed")
+      return
+    }
+    _ = ph_sync_site(self_hosted, &owner, .{
+      slug: "docs",
+      custom_domain: "docs.myhomelab.org",
+      title: "Docs",
+      theme: "auto",
+      show_nav: 1,
+      auto_update: 1,
+    }, pages[..], []) catch {
+      testing.expect(false, "self-hosted sync failed")
+      return
+    }
+    testing.expect(ph_has_custom_domain(self_hosted, "docs.myhomelab.org"), "self-hosted custom domain works freely")
+  }
+}

@@ -1,0 +1,786 @@
+// Local-First & BYOK AI Engine (Ollama / LM Studio, Claude, OpenAI, Gemini,
+// and any custom AI Integration Pack declaring an "ai" manifest block).
+//
+// All AI API keys stay strictly on the vault's home server inside the
+// connections table (never synced to replicas). Outbound AI requests respect
+// integration allowed_hosts + SSRF protection (with allow_local_network for
+// local providers such as Ollama and LM Studio).
+
+use "core/io"
+use json "core/encoding/json"
+use "core/strings"
+use http "std/net/http"
+use "std/time"
+use sq "vendor/sqlite"
+
+pub struct AiMessage {
+  role: str,
+  content: str,
+}
+
+pub struct AiCitation {
+  id: i64,
+  title: str,
+  snippet: str,
+}
+
+pub struct AiCompleteRequest {
+  connection: str,
+  model: str,
+  system: str,
+  prompt: str,
+  context: str,
+  mode: str,
+  history: []const AiMessage,
+  max_tokens: i64,
+  temperature_pct: i64, // -1 = provider default; 0..200 => 0.00..2.00
+}
+
+pub struct AiCompleteResult {
+  ok: bool,
+  text: str,
+  model: str,
+  connection: str,
+  provider: str,
+  error: str,
+  status: i64,
+  citations: []AiCitation,
+}
+
+pub struct AiRequestSpec {
+  ok: bool,
+  url: str,
+  body: str,
+  headers: []http.Header,
+  allow_local: bool,
+  protocol: str,
+  model: str,
+  error: str,
+}
+
+pub struct AiProviderConfig {
+  protocol: str,
+  base_url: str,
+  default_model: str,
+  allow_local: bool,
+  manifest_json: str,
+}
+
+pub fn is_ai_provider_id(provider: str) bool {
+  p := strings.trim(provider)
+  return p == "ollama" || p == "anthropic" || p == "openai" || p == "gemini"
+}
+
+pub fn is_ai_manifest(manifest_json: str) bool in region {
+  if manifest_json.len <= 2 { return false }
+  doc := json.parse_borrowed(manifest_json) catch { return false }
+  ai_obj := json.object_get(doc, "ai")
+  if json.is_object(ai_obj) { return true }
+  cat := strings.trim(json.get<str>(doc, "category") catch "")
+  return strings.equal_ascii_fold(cat, "AI")
+}
+
+pub fn resolve_ai_provider_config(eng: *const Engine, workspace_id: i64, conn: *const Connection) AiProviderConfig in region {
+  mj := get_integration_pack_manifest(eng, workspace_id, conn.provider)
+  doc := json.parse_borrowed(mj) catch &json.Nil
+  ai_obj := json.object_get(doc, "ai")
+
+  protocol := strings.trim(json.get<str>(ai_obj, "protocol") catch "")
+  base_url := strings.trim(json.get<str>(ai_obj, "default_base_url") catch "")
+  def_model := strings.trim(json.get<str>(ai_obj, "default_model") catch "")
+  allow_local := integration_allow_local(doc)
+
+  if protocol.len == 0 {
+    case conn.provider {
+      "anthropic" => {
+        protocol = "anthropic"
+        if base_url.len == 0 { base_url = "https://api.anthropic.com/v1" }
+        if def_model.len == 0 { def_model = "claude-sonnet-4-5" }
+      }
+      "gemini" => {
+        protocol = "gemini"
+        if base_url.len == 0 { base_url = "https://generativelanguage.googleapis.com/v1beta" }
+        if def_model.len == 0 { def_model = "gemini-2.5-flash" }
+      }
+      "openai" => {
+        protocol = "openai_compat"
+        if base_url.len == 0 { base_url = "https://api.openai.com/v1" }
+        if def_model.len == 0 { def_model = "gpt-4o-mini" }
+      }
+      "ollama" => {
+        protocol = "openai_compat"
+        if base_url.len == 0 { base_url = "http://127.0.0.1:11434/v1" }
+        if def_model.len == 0 { def_model = "llama3.2" }
+        allow_local = true
+      }
+      _ => {
+        protocol = "openai_compat"
+      }
+    }
+  }
+
+  // Custom Base URL can be stored on the connection's token_url field (e.g. LM Studio http://127.0.0.1:1234/v1)
+  if conn.token_url.len > 0 && parse_url_origin(conn.token_url).valid {
+    base_url = strings.trim(conn.token_url)
+  }
+  // Custom default model can be stored on the connection's scopes field when non-empty and not OAuth space-list
+  conn_model := strings.trim(conn.scopes)
+  if conn_model.len > 0 && !strings.contains(conn_model, " ") && !strings.contains(conn_model, "://") {
+    def_model = conn_model
+  }
+
+  return .{
+    protocol: protocol,
+    base_url: trim_trailing_slash(base_url),
+    default_model: def_model,
+    allow_local: allow_local,
+    manifest_json: mj,
+  }
+}
+
+fn trim_trailing_slash(s: str) str {
+  end := s.len
+  for end > 0 && s[end - 1] == '/' { end -= 1 }
+  return s[..end]
+}
+
+// Finds the first connected AI connection in the workspace when caller didn't name one.
+pub fn find_default_ai_connection_name(eng: *const Engine, workspace_id: i64) str in region {
+  conns := list_connections(eng, workspace_id) catch { return "" }
+  for c in conns {
+    if c.status != "connected" && !c.has_token && c.auth_kind != "none" && c.provider != "ollama" {
+      continue
+    }
+    if is_ai_provider_id(c.provider) { return c.name }
+    mj := get_integration_pack_manifest(eng, workspace_id, c.provider)
+    if is_ai_manifest(mj) { return c.name }
+  }
+  return ""
+}
+
+fn ai_mode_instruction(mode: str) str {
+  case strings.trim(mode) {
+    "summarize" => { return "Summarize the provided text clearly and concisely in Markdown bullet points. Output only the summary." }
+    "continue" => { return "Continue writing naturally from the provided text, matching its tone, structure, and Markdown style. Output only the continuation." }
+    "improve" => { return "Rewrite the provided text to improve clarity, flow, and conciseness while preserving meaning and Markdown formatting. Output only the improved text." }
+    "fix_grammar" => { return "Fix spelling, grammar, and punctuation in the provided text without changing its voice or Markdown structure. Output only the corrected text." }
+    "tasks" => { return "Extract concrete action items from the provided text as a Markdown task checklist (`- [ ] ...`). Output only the checklist." }
+    "explain" => { return "Explain the provided text or concept clearly in plain language with brief Markdown formatting." }
+    "translate" => { return "Translate the provided text cleanly while preserving Markdown formatting. Output only the translation." }
+    _ => { return "" }
+  }
+}
+
+fn build_user_prompt(prompt: str, context: str, mode: str) str in region {
+  p := strings.trim(prompt)
+  c := strings.trim(context)
+  if p.len == 0 && c.len > 0 {
+    m := strings.trim(mode)
+    if m.len > 0 { return c }
+    return strings.format("Help with the following note content:\n\n{}", c)
+  }
+  if c.len == 0 { return p }
+  return strings.format("{}\n\n---\nContext:\n{}", p, c)
+}
+
+fn format_temp(temp_pct: i64) str in region {
+  clamped := temp_pct
+  if clamped < 0 { clamped = 0 }
+  if clamped > 200 { clamped = 200 }
+  whole := clamped / 100
+  frac := clamped % 100
+  if frac < 10 {
+    return strings.format("{}.0{}", whole, frac)
+  }
+  return strings.format("{}.{}", whole, frac)
+}
+
+pub fn ai_build_request_spec(
+  cfg: *const AiProviderConfig,
+  token: str,
+  req: *const AiCompleteRequest,
+) AiRequestSpec in region {
+  model := strings.trim(req.model)
+  if model.len == 0 { model = cfg.default_model }
+  if model.len == 0 {
+    return .{ ok: false, error: "No AI model configured for this connection" }
+  }
+  if cfg.base_url.len == 0 {
+    return .{ ok: false, error: "No AI endpoint URL configured for this connection" }
+  }
+
+  user_text := build_user_prompt(req.prompt, req.context, req.mode)
+  if user_text.len == 0 && req.history.len == 0 {
+    return .{ ok: false, error: "Prompt cannot be empty" }
+  }
+
+  sys := strings.trim(req.system)
+  mode_sys := ai_mode_instruction(req.mode)
+  if sys.len == 0 {
+    sys = mode_sys
+  } else if mode_sys.len > 0 {
+    sys = strings.format("{}\n\n{}", sys, mode_sys)
+  }
+  if sys.len == 0 {
+    sys = "You are a concise, helpful writing and knowledge assistant inside Trackr. Respond in clean Markdown."
+  }
+
+  max_tok := req.max_tokens
+  if max_tok <= 0 { max_tok = 1536 }
+  if max_tok > 8192 { max_tok = 8192 }
+
+  url := ""
+  body := ""
+
+  if cfg.protocol == "anthropic" {
+    url = strings.format("{}/messages", cfg.base_url)
+    est: usize = 512 + sys.len * 2 + user_text.len * 2 + model.len * 2
+    for m in req.history { est += m.content.len * 2 + 64 }
+    w := json.writer(#alloc([]u8, est))
+    json.object_begin(&w)
+    json.field(&w, "model", model)
+    json.field(&w, "max_tokens", max_tok)
+    if sys.len > 0 { json.field(&w, "system", sys) }
+    if req.temperature_pct >= 0 {
+      json.key(&w, "temperature")
+      json.raw(&w, format_temp(req.temperature_pct))
+    }
+    json.key(&w, "messages")
+    json.array_begin(&w)
+    for m in req.history {
+      role := m.role
+      if role != "assistant" { role = "user" }
+      if strings.trim(m.content).len == 0 { continue }
+      json.object_begin(&w)
+      json.field(&w, "role", role)
+      json.field(&w, "content", m.content)
+      json.object_end(&w)
+    }
+    if user_text.len > 0 {
+      json.object_begin(&w)
+      json.field(&w, "role", "user")
+      json.field(&w, "content", user_text)
+      json.object_end(&w)
+    }
+    json.array_end(&w)
+    json.object_end(&w)
+    body = json.finish(&w) catch "{}"
+  } else if cfg.protocol == "gemini" {
+    url = strings.format("{}/models/{}:generateContent", cfg.base_url, conn_url_encode(model))
+    est: usize = 512 + sys.len * 2 + user_text.len * 2
+    for m in req.history { est += m.content.len * 2 + 64 }
+    w := json.writer(#alloc([]u8, est))
+    json.object_begin(&w)
+    if sys.len > 0 {
+      json.key(&w, "systemInstruction")
+      json.object_begin(&w)
+      json.key(&w, "parts")
+      json.array_begin(&w)
+      json.object_begin(&w)
+      json.field(&w, "text", sys)
+      json.object_end(&w)
+      json.array_end(&w)
+      json.object_end(&w)
+    }
+    json.key(&w, "contents")
+    json.array_begin(&w)
+    for m in req.history {
+      if strings.trim(m.content).len == 0 { continue }
+      role := "user"
+      if m.role == "assistant" || m.role == "model" { role = "model" }
+      json.object_begin(&w)
+      json.field(&w, "role", role)
+      json.key(&w, "parts")
+      json.array_begin(&w)
+      json.object_begin(&w)
+      json.field(&w, "text", m.content)
+      json.object_end(&w)
+      json.array_end(&w)
+      json.object_end(&w)
+    }
+    if user_text.len > 0 {
+      json.object_begin(&w)
+      json.field(&w, "role", "user")
+      json.key(&w, "parts")
+      json.array_begin(&w)
+      json.object_begin(&w)
+      json.field(&w, "text", user_text)
+      json.object_end(&w)
+      json.array_end(&w)
+      json.object_end(&w)
+    }
+    json.array_end(&w)
+    json.key(&w, "generationConfig")
+    json.object_begin(&w)
+    json.field(&w, "maxOutputTokens", max_tok)
+    if req.temperature_pct >= 0 {
+      json.key(&w, "temperature")
+      json.raw(&w, format_temp(req.temperature_pct))
+    }
+    json.object_end(&w)
+    json.object_end(&w)
+    body = json.finish(&w) catch "{}"
+  } else {
+    // OpenAI-compatible (Ollama, LM Studio, OpenAI, OpenRouter, vLLM, etc.)
+    url = strings.format("{}/chat/completions", cfg.base_url)
+    est: usize = 512 + sys.len * 2 + user_text.len * 2 + model.len * 2
+    for m in req.history { est += m.content.len * 2 + 64 }
+    w := json.writer(#alloc([]u8, est))
+    json.object_begin(&w)
+    json.field(&w, "model", model)
+    json.field(&w, "max_tokens", max_tok)
+    if req.temperature_pct >= 0 {
+      json.key(&w, "temperature")
+      json.raw(&w, format_temp(req.temperature_pct))
+    }
+    json.key(&w, "messages")
+    json.array_begin(&w)
+    if sys.len > 0 {
+      json.object_begin(&w)
+      json.field(&w, "role", "system")
+      json.field(&w, "content", sys)
+      json.object_end(&w)
+    }
+    for m in req.history {
+      if strings.trim(m.content).len == 0 { continue }
+      role := "user"
+      if m.role == "assistant" { role = "assistant" }
+      json.object_begin(&w)
+      json.field(&w, "role", role)
+      json.field(&w, "content", m.content)
+      json.object_end(&w)
+    }
+    if user_text.len > 0 {
+      json.object_begin(&w)
+      json.field(&w, "role", "user")
+      json.field(&w, "content", user_text)
+      json.object_end(&w)
+    }
+    json.array_end(&w)
+    json.object_end(&w)
+    body = json.finish(&w) catch "{}"
+  }
+
+  manifest_doc := json.parse_borrowed(cfg.manifest_json) catch &json.Nil
+  host_err := integration_url_check(manifest_doc, url)
+  if host_err.len > 0 {
+    return .{ ok: false, error: host_err }
+  }
+
+  hdrs: [..]http.Header
+  #push(&hdrs, .{ name: "Content-Type", value: "application/json" })
+  #push(&hdrs, .{ name: "Accept", value: "application/json" })
+  if token.len > 0 {
+    if cfg.manifest_json.len > 2 {
+      #push(&hdrs, integration_auth_header(manifest_doc, token))
+    } else if cfg.protocol == "anthropic" {
+      #push(&hdrs, .{ name: "x-api-key", value: token })
+    } else if cfg.protocol == "gemini" {
+      #push(&hdrs, .{ name: "x-goog-api-key", value: token })
+    } else {
+      #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", token) })
+    }
+  }
+  if cfg.manifest_json.len > 2 {
+    extra := integration_extra_headers(manifest_doc)
+    for eh in extra {
+      #push(&hdrs, .{ name: eh.name, value: eh.value })
+    }
+  } else if cfg.protocol == "anthropic" {
+    #push(&hdrs, .{ name: "anthropic-version", value: "2023-06-01" })
+  }
+
+  return .{
+    ok: true,
+    url: url,
+    body: body,
+    headers: hdrs[..],
+    allow_local: cfg.allow_local,
+    protocol: cfg.protocol,
+    model: model,
+  }
+}
+
+pub fn ai_extract_response_text(protocol: str, raw_body: str) str in region {
+  doc := json.parse_borrowed(raw_body) catch { return "" }
+  if protocol == "anthropic" {
+    content := json.object_get(doc, "content")
+    if json.is_array(content) && json.count(content) > 0 {
+      b := strings.make_builder(512)
+      wrote := false
+      for i in 0..json.count(content) {
+        part := json.at(content, i)
+        txt := json.get<str>(part, "text") catch ""
+        if txt.len > 0 {
+          if wrote { strings.push(&b, "\n") }
+          strings.push(&b, txt)
+          wrote = true
+        }
+      }
+      return strings.trim(strings.text(&b))
+    }
+    return ""
+  }
+  if protocol == "gemini" {
+    parts := json_path(doc, "candidates.0.content.parts")
+    if json.is_array(parts) && json.count(parts) > 0 {
+      b := strings.make_builder(512)
+      wrote := false
+      for i in 0..json.count(parts) {
+        txt := json.get<str>(json.at(parts, i), "text") catch ""
+        if txt.len > 0 {
+          if wrote { strings.push(&b, "\n") }
+          strings.push(&b, txt)
+          wrote = true
+        }
+      }
+      return strings.trim(strings.text(&b))
+    }
+    return ""
+  }
+  // OpenAI-compatible
+  txt := json_value_text(json_path(doc, "choices.0.message.content"))
+  if txt.len > 0 { return strings.trim(txt) }
+  // Fallback for some Ollama / legacy completion endpoints
+  alt := json_value_text(json_path(doc, "message.content"))
+  if alt.len > 0 { return strings.trim(alt) }
+  return strings.trim(json_value_text(json_path(doc, "response")))
+}
+
+fn ai_extract_error_message(raw_body: str, status: i64) str in region {
+  doc := json.parse_borrowed(raw_body) catch &json.Nil
+  m1 := strings.trim(json_value_text(json_path(doc, "error.message")))
+  if m1.len > 0 { return strings.format("AI provider error ({}): {}", status, m1) }
+  m2 := strings.trim(json_value_text(json_path(doc, "error")))
+  if m2.len > 0 && m2.len < 240 { return strings.format("AI provider error ({}): {}", status, m2) }
+  m3 := strings.trim(json_value_text(json_path(doc, "message")))
+  if m3.len > 0 && m3.len < 240 { return strings.format("AI provider error ({}): {}", status, m3) }
+  return strings.format("AI provider returned HTTP {}", status)
+}
+
+// Runs an AI completion against a workspace AI connection. Caller must NOT hold gate.
+pub fn ai_complete(
+  eng: *Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  req: AiCompleteRequest,
+) AiCompleteResult in region {
+  sq.checkout(gate)
+  conn_name := strings.trim(req.connection)
+  if conn_name.len == 0 {
+    conn_name = find_default_ai_connection_name(eng, workspace_id)
+  }
+  if conn_name.len == 0 {
+    sq.checkin(gate)
+    return .{ ok: false, error: "No AI provider connected yet. Connect Ollama/LM Studio, Claude, OpenAI, or Gemini in Settings → Integrations." }
+  }
+  conn := get_connection(eng, workspace_id, conn_name) catch {
+    sq.checkin(gate)
+    return .{ ok: false, error: strings.format("AI connection \"{}\" not found", conn_name) }
+  }
+  cfg := resolve_ai_provider_config(eng, workspace_id, &conn)
+  sq.checkin(gate)
+
+  tok := resolve_connection_token(eng, gate, workspace_id, conn_name, time.realtime_now().seconds)
+  if !tok.ok {
+    return .{ ok: false, connection: conn_name, provider: conn.provider, error: tok.error }
+  }
+
+  spec := ai_build_request_spec(&cfg, tok.token, &req)
+  if !spec.ok {
+    return .{ ok: false, connection: conn_name, provider: conn.provider, model: spec.model, error: spec.error }
+  }
+
+  sp := SafeHttpPool{ pool: .{ timeout_ns: 90 * time.Second } }
+  defer safe_pool_close(&sp)
+  resp := safe_http_request_with_pool(&sp, spec.url, "POST", spec.headers, spec.body, spec.allow_local, 0) catch err {
+    msg := ""
+    if err == .PermissionDenied {
+      msg = strings.format("Blocked AI host {}", host_of(spec.url))
+    } else if err == .InvalidInput {
+      msg = "Invalid AI endpoint URL"
+    } else {
+      msg = strings.format("Could not reach AI endpoint at {} (is Ollama/LM Studio running?)", host_of(spec.url))
+    }
+    return .{ ok: false, connection: conn_name, provider: conn.provider, model: spec.model, error: msg }
+  }
+
+  raw_body := strings.from_bytes(resp.body)
+  if resp.status < 200 || resp.status >= 300 {
+    return .{
+      ok: false,
+      connection: conn_name,
+      provider: conn.provider,
+      model: spec.model,
+      status: resp.status,
+      error: ai_extract_error_message(raw_body, resp.status),
+    }
+  }
+
+  answer := ai_extract_response_text(spec.protocol, raw_body)
+  if answer.len == 0 {
+    return .{
+      ok: false,
+      connection: conn_name,
+      provider: conn.provider,
+      model: spec.model,
+      status: resp.status,
+      error: "AI provider returned an empty response",
+    }
+  }
+
+  return .{
+    ok: true,
+    text: answer,
+    model: spec.model,
+    connection: conn_name,
+    provider: conn.provider,
+    status: resp.status,
+  }
+}
+
+// --- Ask Vault Retrieval & Citations ---
+
+fn compact_snippet(body: str, max_len: usize) str in region {
+  b := strings.make_builder(max_len + 16)
+  written: usize = 0
+  prev_space := false
+  for c in body {
+    if written >= max_len { break }
+    is_ws := c == ' ' || c == '\t' || c == '\n' || c == '\r'
+    if is_ws {
+      if written > 0 && !prev_space {
+        strings.push_byte(&b, ' ')
+        written += 1
+        prev_space = true
+      }
+    } else {
+      strings.push_byte(&b, c)
+      written += 1
+      prev_space = false
+    }
+  }
+  out := strings.trim(strings.text(&b))
+  if body.len > max_len && out.len > 0 {
+    return strings.format("{}…", out)
+  }
+  return out
+}
+
+fn trim_note_for_prompt(body: str, max_len: usize) str in region {
+  trimmed := strings.trim(body)
+  if trimmed.len <= max_len { return trimmed }
+  return strings.format("{}\n…[truncated]", trimmed[..max_len])
+}
+
+fn citation_already_present(list: []const AiCitation, id: i64) bool {
+  for c in list {
+    if c.id == id { return true }
+  }
+  return false
+}
+
+fn extract_search_keywords(question: str) str in region {
+  // Strip common stop words so multi-word questions match relevant notes via FTS5.
+  b := strings.make_builder(question.len + 8)
+  tok_start: usize = 0
+  in_tok := false
+  count := 0
+  for i in 0..question.len + 1 {
+    c: u8 = 0
+    if i < question.len { c = question[i] }
+    alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+    if alnum {
+      if !in_tok {
+        tok_start = i
+        in_tok = true
+      }
+    } else if in_tok {
+      tok := question[tok_start..i]
+      in_tok = false
+      if tok.len >= 3 && !is_ai_stopword(tok) && count < 6 {
+        if count > 0 { strings.push_byte(&b, ' ') }
+        strings.push(&b, tok)
+        count += 1
+      }
+    }
+  }
+  out := strings.text(&b)
+  if out.len > 0 { return out }
+  return strings.trim(question)
+}
+
+fn is_ai_stopword(w: str) bool {
+  return strings.equal_ascii_fold(w, "the") ||
+    strings.equal_ascii_fold(w, "and") ||
+    strings.equal_ascii_fold(w, "for") ||
+    strings.equal_ascii_fold(w, "with") ||
+    strings.equal_ascii_fold(w, "what") ||
+    strings.equal_ascii_fold(w, "when") ||
+    strings.equal_ascii_fold(w, "where") ||
+    strings.equal_ascii_fold(w, "which") ||
+    strings.equal_ascii_fold(w, "who") ||
+    strings.equal_ascii_fold(w, "how") ||
+    strings.equal_ascii_fold(w, "why") ||
+    strings.equal_ascii_fold(w, "are") ||
+    strings.equal_ascii_fold(w, "was") ||
+    strings.equal_ascii_fold(w, "were") ||
+    strings.equal_ascii_fold(w, "have") ||
+    strings.equal_ascii_fold(w, "has") ||
+    strings.equal_ascii_fold(w, "had") ||
+    strings.equal_ascii_fold(w, "this") ||
+    strings.equal_ascii_fold(w, "that") ||
+    strings.equal_ascii_fold(w, "from") ||
+    strings.equal_ascii_fold(w, "about") ||
+    strings.equal_ascii_fold(w, "into") ||
+    strings.equal_ascii_fold(w, "your") ||
+    strings.equal_ascii_fold(w, "mine") ||
+    strings.equal_ascii_fold(w, "does") ||
+    strings.equal_ascii_fold(w, "did") ||
+    strings.equal_ascii_fold(w, "can") ||
+    strings.equal_ascii_fold(w, "could") ||
+    strings.equal_ascii_fold(w, "would") ||
+    strings.equal_ascii_fold(w, "should") ||
+    strings.equal_ascii_fold(w, "notes") ||
+    strings.equal_ascii_fold(w, "vault") ||
+    strings.equal_ascii_fold(w, "tell") ||
+    strings.equal_ascii_fold(w, "give") ||
+    strings.equal_ascii_fold(w, "list") ||
+    strings.equal_ascii_fold(w, "find") ||
+    strings.equal_ascii_fold(w, "show")
+}
+
+struct VaultContextBundle {
+  context: str,
+  citations: []AiCitation,
+}
+
+// Gathers relevant notes from the workspace for Ask Vault (caller holds gate).
+pub fn gather_vault_context(
+  eng: *const Engine,
+  workspace_id: i64,
+  question: str,
+  active_node_id: i64,
+  max_sources_in: i64,
+) VaultContextBundle in region {
+  max_sources := max_sources_in
+  if max_sources <= 0 { max_sources = 8 }
+  if max_sources > 16 { max_sources = 16 }
+
+  citations: [..]AiCitation
+  ctx := strings.make_builder(4096)
+
+  // 1. Always include active page first when requested
+  if active_node_id > 0 {
+    active := get_node(eng, workspace_id, active_node_id) catch (.{})
+    if active.id > 0 && active.title.len > 0 {
+      #push(&citations, .{
+        id: active.id,
+        title: active.title,
+        snippet: compact_snippet(active.body_md, 160),
+      })
+      strings.push(&ctx, strings.format("### [[{}]] (Current page)\n{}\n\n", active.title, trim_note_for_prompt(active.body_md, 2400)))
+    }
+  }
+
+  // 2. FTS5 search with extracted keywords, plus individual-word fallback when multi-word returns 0 hits
+  kw := extract_search_keywords(question)
+  if kw.len > 0 && citations.len < max_sources {
+    hits := search_nodes(eng, workspace_id, kw, max_sources) catch []
+    for n in hits {
+      if citations.len >= max_sources { break }
+      if n.id == 0 || citation_already_present(citations[..], n.id) { continue }
+      #push(&citations, .{
+        id: n.id,
+        title: n.title,
+        snippet: compact_snippet(n.body_md, 160),
+      })
+      strings.push(&ctx, strings.format("### [[{}]]\n{}\n\n", n.title, trim_note_for_prompt(n.body_md, 1600)))
+    }
+    // If joint query had few hits, try individual keywords so broad questions still retrieve notes
+    if citations.len < 3 && strings.contains(kw, " ") {
+      start: usize = 0
+      for i in 0..kw.len + 1 {
+        if i == kw.len || kw[i] == ' ' {
+          word := strings.trim(kw[start..i])
+          start = i + 1
+          if word.len < 3 || citations.len >= max_sources { continue }
+          more := search_nodes(eng, workspace_id, word, 4) catch []
+          for n in more {
+            if citations.len >= max_sources { break }
+            if n.id == 0 || citation_already_present(citations[..], n.id) { continue }
+            #push(&citations, .{
+              id: n.id,
+              title: n.title,
+              snippet: compact_snippet(n.body_md, 160),
+            })
+            strings.push(&ctx, strings.format("### [[{}]]\n{}\n\n", n.title, trim_note_for_prompt(n.body_md, 1400)))
+          }
+        }
+      }
+    }
+  }
+
+  return .{
+    context: strings.text(&ctx),
+    citations: citations[..],
+  }
+}
+
+// Answers a question grounded in the user's vault with [[Page]] citations.
+// Caller must NOT hold gate.
+pub fn ai_ask_vault(
+  eng: *Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  connection: str,
+  model: str,
+  question: str,
+  active_node_id: i64,
+  history: []const AiMessage,
+  max_sources: i64,
+) AiCompleteResult in region {
+  q := strings.trim(question)
+  if q.len == 0 {
+    return .{ ok: false, error: "Question cannot be empty" }
+  }
+  sq.checkout(gate)
+  bundle := gather_vault_context(eng, workspace_id, q, active_node_id, max_sources)
+  sq.checkin(gate)
+
+  sys := "You are Ask Vault, Trackr's private knowledge assistant. Answer the user's question using the provided vault notes whenever relevant. Whenever you reference information from a note, cite it inline using its exact wikilink syntax `[[Page Title]]`. If the vault notes do not contain the answer, say so honestly instead of fabricating facts. Keep answers clear, structured, and concise in Markdown."
+
+  user_ctx := bundle.context
+  if user_ctx.len == 0 {
+    user_ctx = "(No matching notes were found in this workspace for this query.)"
+  }
+
+  res := ai_complete(eng, gate, workspace_id, .{
+    connection: connection,
+    model: model,
+    system: sys,
+    prompt: q,
+    context: strings.format("Relevant Vault Notes:\n\n{}", user_ctx),
+    mode: "",
+    history: history,
+    max_tokens: 1800,
+    temperature_pct: 30,
+  })
+  if !res.ok { return res }
+
+  // Put notes explicitly cited via [[Title]] first, followed by remaining retrieved sources.
+  ordered: [..]AiCitation
+  for c in bundle.citations {
+    tag := strings.format("[[{}]]", c.title)
+    if strings.contains(res.text, tag) {
+      #push(&ordered, c)
+    }
+  }
+  for c in bundle.citations {
+    if !citation_already_present(ordered[..], c.id) {
+      #push(&ordered, c)
+    }
+  }
+  res.citations = ordered[..]
+  return res
+}

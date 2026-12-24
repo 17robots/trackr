@@ -431,7 +431,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
                 const def = defaultTpl();
                 // The collection's default template makes the row through the one
                 // template path; an imported note brings its own body and models.
-                if (def && extra?.body_md === undefined && props.onCreateItemFromTemplate) {
+                if (def && extra?.body_md === undefined && extra?.parentId === undefined && props.onCreateItemFromTemplate) {
                   return props
                     .onCreateItemFromTemplate(
                       liveBlock(),
@@ -447,7 +447,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
                 const model = cfg().model || undefined;
                 return props.onQuickCreate({
                   title,
-                  parentId: liveBlock().container_id,
+                  parentId: extra?.parentId ?? liveBlock().container_id,
                   model,
                   models: extra?.models?.length ? [...new Set([...(model ? [model] : []), ...extra.models])] : undefined,
                   body_md: extra?.body_md,

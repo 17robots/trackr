@@ -107,6 +107,8 @@ fn usage() i32 {
   console.println("       trackr-desktop FOLDER         open the vaults in FOLDER")
   console.println("       trackr-desktop NAME.trackr    open a vault (and its folder's other vaults)")
   console.println("       trackr-desktop --url URL      open a Trackr server")
+  console.println("       trackr-desktop --tray         enable close-to-tray for instant summon")
+  console.println("       trackr-desktop --toggle       summon or hide a running tray instance")
   return 2
 }
 
@@ -130,10 +132,23 @@ fn main() i32 {
 
     url: str = ""
     target: str = ""
+    toggle_mode := false
+    tray_flag := false
     i: usize = 0
     for i < args.len {
       a := args[i]
       if a == "--help" || a == "-h" { return usage() }
+      if a == "--toggle" || a == "--summon" {
+        toggle_mode = a == "--toggle"
+        if platform_try_summon(toggle_mode) { return 0 }
+        i += 1
+        continue
+      }
+      if a == "--tray" {
+        tray_flag = true
+        i += 1
+        continue
+      }
       if a == "--url" {
         if i + 1 >= args.len { return usage() }
         url = args[i + 1]
@@ -144,6 +159,13 @@ fn main() i32 {
       if target.len > 0 { return usage() }
       target = a
       i += 1
+    }
+
+    if url.len == 0 && target.len == 0 && !tray_flag {
+      if platform_try_summon(false) { return 0 }
+    }
+    if tray_flag {
+      platform_enable_tray_mode()
     }
 
     if url.len > 0 && !is_safe_http_url(url) {

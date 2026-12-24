@@ -20,6 +20,7 @@ export interface AutomationViewDeps {
   automations: Accessor<Automation[]>;
   openIntakeForm: (a: Automation) => void;
   openNode: (n: TrackrNode) => void;
+  openIntegrationsHub?: () => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   client: () => TrackrClient;
 }
@@ -27,7 +28,7 @@ export interface AutomationViewDeps {
 export function createAutomationViews(deps: AutomationViewDeps) {
   const {
     allBlocks, nodesById, treePages, activeUrl, workspace, autoActions, setAutoModal, nodes,
-    automations, openIntakeForm, openNode, showToast, client,
+    automations, openIntakeForm, openNode, openIntegrationsHub, showToast, client,
   } = deps;
 
   /** Collection blocks a trigger or step can pick pages from (value: the block id). */
@@ -92,6 +93,11 @@ export function createAutomationViews(deps: AutomationViewDeps) {
       get runs() { return autoActions.runs(); },
       get secrets() { return autoActions.secrets(); },
       get connections() { return autoActions.connections(); },
+      get connectionInputs() { return autoActions.connectionInputs(); },
+      get connectionOutputs() { return autoActions.connectionOutputs(); },
+      get integrationPacks() { return autoActions.integrationPacks(); },
+      studioActions: autoActions.studioActions,
+      onBrowseIntegrations: openIntegrationsHub,
       get allNodes() { return nodes(); },
       get containerId() { return containerId(); },
       get defaultCollectionBlockId() {

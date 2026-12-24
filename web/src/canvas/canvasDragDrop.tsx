@@ -369,8 +369,8 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                               const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
                               const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
                               let zone: DropZone;
-                              if (canSplitRow() && relX < 0.16) zone = "left";
-                              else if (canSplitRow() && relX > 0.84) zone = "right";
+                              if (canSplitRow() && relX < 0.22) zone = "left";
+                              else if (canSplitRow() && relX > 0.78) zone = "right";
                               else if (relY < 0.5) zone = "above";
                               else zone = "below";
                               const cur = dropHint();
@@ -434,7 +434,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                 <Show when={colIdx() < columns().length - 1}>
                   <div
                     class={props.editMode ? "notion-col-divider" : "notion-col-divider locked"}
-                    title="Drag to adjust column widths · Double-click to equalize"
+                    title={`Drag to resize (${widthForCol(col())}/12 · ${widthForCol(columns()[colIdx() + 1])}/12) · Double-click to equalize`}
                     onPointerDown={(e) => {
                       const c = colIdx();
                       startColResize(e, rowEl ?? null, col(), columns()[c + 1], (l, r) => ops.resize(c, l, r));

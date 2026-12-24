@@ -17,7 +17,7 @@ import {
 } from "./vaultTransfer";
 
 export interface RawImportFile {
-  /** Forward-slash relative path, e.g. "Erganhelm/Articles/The Bastion.md" */
+  /** Forward-slash relative path, e.g. "Projects/Handbook/Overview.md" */
   path: string;
   name: string;
   text?: string;
@@ -501,8 +501,8 @@ export function planObsidianImport(
     };
   });
 
-  // Identify index notes: a note containing an inline ```base``` block (e.g. Erganhelm.md, Summer 2026.md).
-  // Sort DEEPEST directory first so nested index notes (Worlds/Erganhelm, Campaigns/Summer 2026, Projects/*)
+  // Identify index notes: a note containing an inline ```base``` block (e.g. Handbook.md, Roadmap.md).
+  // Sort DEEPEST directory first so nested index notes (Projects/Handbook, Teams/Roadmap, Notes/*)
   // claim their own subfolder articles BEFORE a root index (Home.md) can swallow them!
   const indexEntries = parsedEntries
     .filter((e) => e.parsed.baseBlocks.length > 0)
@@ -521,7 +521,7 @@ export function planObsidianImport(
     const indexDirPrefix = index.dir ? `${index.dir}/` : "";
     const isRootIndex = index.dir === rootName || index.dir === "";
     // Gather non-index notes inside this index's folder:
-    // - For nested index notes (e.g. Erganhelm/, Summer 2026/), gather all unclaimed notes in its subtree.
+    // - For nested index notes (e.g. Handbook/, Roadmap/), gather all unclaimed notes in its subtree.
     // - For a root index (e.g. Main/Home.md), only gather notes directly in root or Inbox/ so it
     //   doesn't swallow unrelated folders (Calendar/, Notebook/, Library/, etc.)!
     const childEntries = parsedEntries.filter((e) => {

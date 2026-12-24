@@ -838,6 +838,7 @@ export function createCellRenderers(deps: CollectionActions) {
                   <button
                     type="button"
                     class="relation-pill"
+                    data-preview-node-id={target.id}
                     title={`Open "${target.title}"`}
                     onClick={() => props.onOpenNode(target)}
                   >
@@ -1212,6 +1213,7 @@ export function createCellRenderers(deps: CollectionActions) {
                   <button
                     type="button"
                     class="relation-pill"
+                    data-preview-node-id={target.id}
                     title={`Open "${target.title}"`}
                     onClick={(e) => {
                       e.stopPropagation();

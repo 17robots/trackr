@@ -1,7 +1,8 @@
 import { For, Show } from "solid-js";
 import { importPreset, reportParamRows, webhookPreset, type AutomationStep, type HttpMethod, type ReportOption, type ReportSaveTo, type StepTarget } from "./model";
 import { FilterRows, PreviewMatches, ScopePicker } from "./FilterRows";
-import type { MatchPreview } from "../api";
+import type { ConnectionOutputDef, MatchPreview } from "../api";
+import { extractOutputParamNames, findOutputKind } from "./providerCatalog";
 import { PAGE_VIEWS, VIEW_NAMES, type PageView } from "../pageView";
 import type { ReportParamDef } from "../reportStudio";
 import { PairsEditor, SearchSelect, Select, TextField, type PickOption } from "./fields";
@@ -17,6 +18,7 @@ export function StepFields(props: {
   collections: PickOption[];
   models: string[];
   connections?: string[];
+  connectionOutputs?: ConnectionOutputDef[];
   reports: ReportOption[];
   pages: PickOption[];
   collectionBlocks: PickOption[];
@@ -256,6 +258,79 @@ export function StepFields(props: {
         </div>
       </Show>
 
+      <Show when={st().kind === "connection_output"}>
+        {(() => {
+          const outputs = () => props.connectionOutputs ?? [];
+          const selected = () => outputs().find((o) => o.id === st().outputId);
+          const paramNames = () => (selected() ? extractOutputParamNames(selected()!.config) : []);
+          const kindSpec = () => (selected() ? findOutputKind(selected()!.action_kind) : null);
+          return (
+            <div class="obs-props" style="margin: 4px 0 2px">
+              <div class="obs-prop-row">
+                <div class="obs-prop-key"><span class="obs-prop-ico">⇄</span><span>output</span></div>
+                <div class="obs-prop-val">
+                  <select
+                    class="obs-inline-select"
+                    value={String(st().outputId ?? "")}
+                    onChange={(e) => {
+                      const id = Number(e.currentTarget.value) || undefined;
+                      const found = outputs().find((o) => o.id === id);
+                      props.set((s) => {
+                        s.outputId = id;
+                        s.connection = found?.connection_name || undefined;
+                        if (!s.params) s.params = {};
+                      });
+                    }}
+                  >
+                    <option value="">Choose a saved output…</option>
+                    <For each={outputs()}>
+                      {(o) => (
+                        <option value={String(o.id)}>
+                          {o.connection_name ? `${o.connection_name} → ` : ""}{o.name} ({findOutputKind(o.action_kind).shortLabel})
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                </div>
+              </div>
+              <Show when={outputs().length === 0}>
+                <div class="muted" style="font-size: 11.5px; padding: 6px 4px">
+                  No saved outputs yet — create one under Automations → Outputs (or inside a Connection).
+                </div>
+              </Show>
+              <For each={paramNames()}>
+                {(pname) => (
+                  <div class="obs-prop-row">
+                    <div class="obs-prop-key"><span class="obs-prop-ico">→</span><span>{pname}</span></div>
+                    <div class="obs-prop-val">
+                      <input
+                        class="obs-inline-input"
+                        placeholder={`Value or {{input.${pname}}} / {{item.title}}`}
+                        value={st().params?.[pname] ?? ""}
+                        onInput={(e) => {
+                          const val = e.currentTarget.value;
+                          props.set((s) => {
+                            s.params = { ...(s.params ?? {}), [pname]: val };
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </For>
+              <Show when={kindSpec()}>
+                <div class="muted" style="font-size: 11px; padding: 6px 4px 2px; display: flex; flex-wrap: wrap; gap: 5px; align-items: center">
+                  <span>Returns to later steps:</span>
+                  <For each={kindSpec()!.returns}>
+                    {(r) => <code class="obs-tok">{`steps.<n>.${r.name}`}</code>}
+                  </For>
+                </div>
+              </Show>
+            </div>
+          );
+        })()}
+      </Show>
+
       <Show when={st().kind === "send_webhook"}>
         <div class="field-grid">
           <Select
@@ -475,6 +550,73 @@ export function StepFields(props: {
             ? "The file is kept with the run: download it from the history. Runs you start here download it right away."
             : "The file is also linked from the run history. Runs you start here download it right away."}{" "}
           Values can't use secrets: the file may be shared.
+        </div>
+      </Show>
+
+      <Show when={st().kind === "ai_prompt"}>
+        <div class="field-grid">
+          <Select
+            label="AI Connection"
+            value={st().connection ?? ""}
+            options={[
+              { value: "", label: "Default AI provider (auto)" },
+              ...(props.connections ?? []).map((c) => ({ value: c, label: c })),
+            ]}
+            onChange={(v) => props.set((s) => void (s.connection = v || undefined))}
+          />
+          <TextField
+            label="Model override"
+            hint="optional"
+            value={st().model ?? ""}
+            placeholder="Uses connection default (e.g. llama3.2, claude-sonnet-4-5)"
+            onInput={(v) => props.set((s) => void (s.model = v))}
+          />
+          <Select
+            label="Preset mode"
+            value={st().mode ?? ""}
+            options={[
+              { value: "", label: "Custom prompt" },
+              { value: "summarize", label: "Summarize" },
+              { value: "tasks", label: "Extract tasks" },
+              { value: "improve", label: "Improve writing" },
+              { value: "explain", label: "Explain" },
+            ]}
+            onChange={(v) => props.set((s) => void (s.mode = v || undefined))}
+          />
+        </div>
+        <TextField
+          label="Prompt"
+          multiline
+          value={st().prompt ?? ""}
+          placeholder="Summarize {{item.title}} and list 3 next steps…"
+          onInput={(v) => props.set((s) => void (s.prompt = v))}
+        />
+        <TextField
+          label="System instruction"
+          hint="optional"
+          value={st().system ?? ""}
+          placeholder="Be concise and format as Markdown bullets."
+          onInput={(v) => props.set((s) => void (s.system = v))}
+        />
+        <label class="auto-check-row" style={{ display: "flex", "align-items": "center", gap: "8px", "font-size": "12px" }}>
+          <input
+            type="checkbox"
+            checked={Boolean(st().includeVaultSearch)}
+            onChange={(e) => props.set((s) => void (s.includeVaultSearch = e.currentTarget.checked))}
+          />
+          <span>Include relevant vault notes as context (Ask Vault retrieval)</span>
+        </label>
+        <Show when={Boolean(st().includeVaultSearch)}>
+          <TextField
+            label="Vault search query"
+            hint="optional — defaults to prompt"
+            value={st().searchQuery ?? ""}
+            placeholder="{{item.title}}"
+            onInput={(v) => props.set((s) => void (s.searchQuery = v))}
+          />
+        </Show>
+        <div class="muted auto-hint">
+          Use <code>{"{{steps.N.text}}"}</code> in later steps (like Update a page, Create a page, or Notify) to insert the AI output.
         </div>
       </Show>
     </div>

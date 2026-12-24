@@ -27,6 +27,8 @@ export interface AppSplitPaneCtx {
   setSplitRatio: Setter<number>;
   splitOrientation: Accessor<"vertical" | "horizontal">;
   toggleSplitOrientation: () => void;
+  splitScrollLinked: Accessor<boolean>;
+  toggleSplitScrollLinked: () => void;
   swapSplitPanes: () => void;
   promoteSplitToMain: () => void;
   closeSplitPane: () => void;
@@ -37,7 +39,7 @@ export function AppSplitPane(props: { ctx: AppSplitPaneCtx }) {
   const {
     pane, splitTabId, tabs, tabDisplayInfo, activeTabId, setSplitTabId, setSplitPickerOpen,
     openCollectionInSplit, openNodeInSplit, setActivePane, activePane, splitResizing,
-    splitPickerOpen, buildPickerCandidates, startSplitResize, setSplitRatio, splitOrientation, toggleSplitOrientation, swapSplitPanes,
+    splitPickerOpen, buildPickerCandidates, startSplitResize, setSplitRatio, splitOrientation, toggleSplitOrientation, splitScrollLinked, toggleSplitScrollLinked, swapSplitPanes,
     promoteSplitToMain, closeSplitPane, patchTabById,
   } = props.ctx;
 
@@ -78,6 +80,8 @@ export function AppSplitPane(props: { ctx: AppSplitPaneCtx }) {
             onCloseSplit={closeSplitPane}
             splitOrientation={splitOrientation()}
             onToggleOrientation={toggleSplitOrientation}
+            scrollLinked={splitScrollLinked()}
+            onToggleScrollLinked={toggleSplitScrollLinked}
           >
             <PaneContent
               ctx={pane}

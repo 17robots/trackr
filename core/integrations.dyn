@@ -1,0 +1,719 @@
+// Declarative Integration Packs (Official, Community & Custom).
+//
+// Each pack is pure JSON data describing an external app's auth defaults,
+// allowed_hosts security boundary, live resource discovery endpoints,
+// predefined Input Events, and predefined Output Actions.
+//
+// All installed packs live strictly on the vault's home server alongside
+// connections and secrets (excluded from replica sync).
+
+use "core/io"
+use json "core/encoding/json"
+use "core/strings"
+use http "std/net/http"
+use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
+
+pub const DEFAULT_COMMUNITY_REGISTRY_URL: str = "https://raw.githubusercontent.com/17robots/trackr-integrations/main/registry.json"
+
+pub struct IntegrationPackRow {
+  workspace_id: i64,
+  id: str,
+  name: str,
+  tier: str,
+  version: str,
+  author: str,
+  description: str,
+  source_url: str,
+  enabled: i64,
+  manifest_json: str,
+  updated_at: str,
+}
+
+pub struct IntegrationPackInfo {
+  id: str,
+  name: str,
+  tier: str,
+  version: str,
+  author: str,
+  description: str,
+  source_url: str,
+  enabled: bool,
+  installed: bool,
+  manifest_json: str,
+  updated_at: str,
+}
+
+pub fn ensure_integration_tables(db: *const orm.Db) !io.IoErr in region {
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS integration_packs (workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, id TEXT NOT NULL, name TEXT NOT NULL, tier TEXT NOT NULL DEFAULT 'custom', version TEXT NOT NULL DEFAULT '1.0.0', author TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, manifest_json TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, id))",
+  )
+}
+
+pub fn valid_integration_id(id: str) bool {
+  if id.len == 0 || id.len > 64 { return false }
+  for b in id {
+    ok := (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+    if !ok { return false }
+  }
+  return true
+}
+
+// --- Built-in Official Integration Packs ---
+
+fn official_manifest_outlook() str {
+  return "{\"schema_version\":1,\"id\":\"outlook\",\"name\":\"Microsoft Outlook\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Sync Outlook Mail folders, Calendar events, and send Markdown emails or Teams meetings.\",\"category\":\"Productivity\",\"allowed_hosts\":[\"graph.microsoft.com\",\"login.microsoftonline.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"oauth2\",\"bearer\"],\"default_kind\":\"oauth2\",\"authorize_url\":\"https://login.microsoftonline.com/common/oauth2/v2.0/authorize\",\"token_url\":\"https://login.microsoftonline.com/common/oauth2/v2.0/token\",\"scopes\":\"offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite\"},\"native_provider\":\"outlook\",\"inputs\":[],\"outputs\":[]}"
+}
+
+fn official_manifest_github() str {
+  return "{\"schema_version\":1,\"id\":\"github\",\"name\":\"GitHub\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Watch repository issues, pull requests, and releases; open issues and post Markdown comments.\",\"category\":\"Developer\",\"allowed_hosts\":[\"api.github.com\",\"github.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"bearer\",\"oauth2\"],\"default_kind\":\"bearer\",\"authorize_url\":\"https://github.com/login/oauth/authorize\",\"token_url\":\"https://github.com/login/oauth/access_token\",\"scopes\":\"repo read:user\"},\"native_provider\":\"github\",\"inputs\":[],\"outputs\":[]}"
+}
+
+fn official_manifest_google() str {
+  return "{\"schema_version\":1,\"id\":\"google\",\"name\":\"Google Workspace\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Sync Google Calendar events and Gmail messages, and create calendar events from Trackr.\",\"category\":\"Productivity\",\"allowed_hosts\":[\"www.googleapis.com\",\"gmail.googleapis.com\",\"accounts.google.com\",\"oauth2.googleapis.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"oauth2\",\"bearer\"],\"default_kind\":\"oauth2\",\"authorize_url\":\"https://accounts.google.com/o/oauth2/v2/auth\",\"token_url\":\"https://oauth2.googleapis.com/token\",\"scopes\":\"openid email https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/gmail.readonly\"},\"native_provider\":\"google\",\"inputs\":[],\"outputs\":[]}"
+}
+
+fn official_manifest_slack() str {
+  return "{\"schema_version\":1,\"id\":\"slack\",\"name\":\"Slack\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Watch Slack channel feeds and post formatted messages directly from Trackr automations.\",\"category\":\"Communication\",\"allowed_hosts\":[\"slack.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"oauth2\",\"bearer\"],\"default_kind\":\"bearer\",\"authorize_url\":\"https://slack.com/oauth/v2/authorize\",\"token_url\":\"https://slack.com/api/oauth.v2.access\",\"scopes\":\"channels:read chat:write channels:history\"},\"native_provider\":\"slack\",\"inputs\":[],\"outputs\":[]}"
+}
+
+fn official_manifest_linear() str {
+  return "{\"schema_version\":1,\"id\":\"linear\",\"name\":\"Linear\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Sync Linear team issues into Trackr pages and create issues or comments via GraphQL.\",\"category\":\"Developer\",\"allowed_hosts\":[\"api.linear.app\",\"linear.app\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"api_key\",\"oauth2\"],\"default_kind\":\"api_key\",\"header_name\":\"Authorization\",\"header_prefix\":\"\",\"authorize_url\":\"https://linear.app/oauth/authorize\",\"token_url\":\"https://api.linear.app/oauth/token\",\"scopes\":\"read,write\"},\"resources\":[{\"key\":\"teams\",\"label\":\"Teams\",\"method\":\"POST\",\"url\":\"https://api.linear.app/graphql\",\"body\":\"{\\\"query\\\":\\\"{ teams { nodes { id name key } } }\\\"}\",\"items_path\":\"data.teams.nodes\",\"id_path\":\"id\",\"label_path\":\"name\"}],\"inputs\":[{\"id\":\"linear_issues\",\"label\":\"Team Issues\",\"short_label\":\"issues\",\"summary\":\"Watches recent issues in a Linear team.\",\"transport_label\":\"graphql poll\",\"default_name\":\"Linear Team Issues\",\"default_config\":{\"teamId\":\"\",\"pollInterval\":10},\"fields\":[{\"key\":\"teamId\",\"label\":\"team\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"teams\",\"placeholder\":\"Team ID\",\"allowCustom\":true},{\"key\":\"pollInterval\",\"label\":\"poll_every\",\"icon\":\"◷\",\"kind\":\"select\",\"options\":[{\"value\":\"5\",\"label\":\"5 minutes\"},{\"value\":\"10\",\"label\":\"10 minutes\"},{\"value\":\"30\",\"label\":\"30 minutes\"}]}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.linear.app/graphql\",\"body_template\":\"{\\\"query\\\":\\\"{ team(id: \\\\\\\"{{config.teamId}}\\\\\\\") { issues(first: 25) { nodes { id identifier title description url priority state { name } assignee { name } } } } }\\\"\"},\"items_path\":\"data.team.issues.nodes\",\"id_field\":\"id\",\"variables\":[{\"name\":\"Key\",\"type\":\"text\",\"sample\":\"ENG-42\",\"path\":\"identifier\"},{\"name\":\"Title\",\"type\":\"text\",\"sample\":\"Ship Integrations Hub\",\"path\":\"title\"},{\"name\":\"State\",\"type\":\"text\",\"sample\":\"In Progress\",\"path\":\"state.name\"},{\"name\":\"Assignee\",\"type\":\"text\",\"sample\":\"Alex\",\"path\":\"assignee.name\"},{\"name\":\"Description\",\"type\":\"markdown\",\"sample\":\"Details…\",\"path\":\"description\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://linear.app/…\",\"path\":\"url\"}]}],\"outputs\":[{\"id\":\"linear_create_issue\",\"label\":\"Create Linear Issue\",\"short_label\":\"create issue\",\"summary\":\"Creates a new issue in a Linear team.\",\"default_name\":\"Create Linear Issue\",\"preview_kind\":\"issue\",\"body_label\":\"Description (Markdown)\",\"body_placeholder\":\"Describe the Linear issue…\",\"body_mode\":\"markdown\",\"default_config\":{\"teamId\":\"\",\"title\":\"{{param.title}}\",\"body\":\"{{param.body}}\"},\"fields\":[{\"key\":\"teamId\",\"label\":\"team\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"teams\",\"placeholder\":\"Team ID\",\"allowCustom\":true},{\"key\":\"title\",\"label\":\"title\",\"icon\":\"T\",\"kind\":\"text\",\"placeholder\":\"{{param.title}}\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.linear.app/graphql\",\"body_template\":\"{\\\"query\\\":\\\"mutation($t:String!,$title:String!,$d:String){ issueCreate(input:{teamId:$t,title:$title,description:$d}){ issue { id identifier url } } }\\\",\\\"variables\\\":{\\\"t\\\":{{json.config.teamId}},\\\"title\\\":{{json.config.title}},\\\"d\\\":{{json.config.body}}}}\"},\"returns\":[{\"name\":\"Key\",\"type\":\"text\",\"sample\":\"ENG-43\",\"path\":\"data.issueCreate.issue.identifier\"},{\"name\":\"Issue ID\",\"type\":\"id\",\"sample\":\"lin_123\",\"path\":\"data.issueCreate.issue.id\"},{\"name\":\"Issue URL\",\"type\":\"url\",\"sample\":\"https://linear.app/…\",\"path\":\"data.issueCreate.issue.url\"}]},{\"id\":\"linear_add_comment\",\"label\":\"Add Issue Comment\",\"short_label\":\"comment\",\"summary\":\"Posts a Markdown comment onto a Linear Issue ID.\",\"default_name\":\"Comment on Linear Issue\",\"preview_kind\":\"issue\",\"body_label\":\"Comment (Markdown)\",\"body_placeholder\":\"Write a comment…\",\"body_mode\":\"markdown\",\"default_config\":{\"issueId\":\"{{param.issue_id}}\",\"body\":\"{{param.comment}}\"},\"fields\":[{\"key\":\"issueId\",\"label\":\"issue_id\",\"icon\":\"#\",\"kind\":\"text\",\"placeholder\":\"{{param.issue_id}}\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.linear.app/graphql\",\"body_template\":\"{\\\"query\\\":\\\"mutation($id:String!,$b:String!){ commentCreate(input:{issueId:$id,body:$b}){ comment { id url } } }\\\",\\\"variables\\\":{\\\"id\\\":{{json.config.issueId}},\\\"b\\\":{{json.config.body}}}}\"},\"returns\":[{\"name\":\"Comment ID\",\"type\":\"id\",\"sample\":\"cmt_123\",\"path\":\"data.commentCreate.comment.id\"},{\"name\":\"Comment URL\",\"type\":\"url\",\"sample\":\"https://linear.app/…\",\"path\":\"data.commentCreate.comment.url\"}]}]}"
+}
+
+fn official_manifest_discord() str {
+  return "{\"schema_version\":1,\"id\":\"discord\",\"name\":\"Discord\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Watch Discord channel messages and send formatted messages via Bot token.\",\"category\":\"Communication\",\"allowed_hosts\":[\"discord.com\",\"discordapp.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"api_key\",\"bearer\"],\"default_kind\":\"api_key\",\"header_name\":\"Authorization\",\"header_prefix\":\"Bot \"},\"resources\":[],\"inputs\":[{\"id\":\"discord_channel_messages\",\"label\":\"Channel Messages\",\"short_label\":\"messages\",\"summary\":\"Polls recent messages from a Discord channel ID.\",\"transport_label\":\"poll\",\"default_name\":\"Discord Channel Feed\",\"default_config\":{\"channelId\":\"\",\"pollInterval\":5},\"fields\":[{\"key\":\"channelId\",\"label\":\"channel_id\",\"icon\":\"#\",\"kind\":\"text\",\"placeholder\":\"Discord Channel ID\"},{\"key\":\"pollInterval\",\"label\":\"poll_every\",\"icon\":\"◷\",\"kind\":\"select\",\"options\":[{\"value\":\"5\",\"label\":\"5 minutes\"},{\"value\":\"15\",\"label\":\"15 minutes\"},{\"value\":\"60\",\"label\":\"1 hour\"}]}],\"request\":{\"method\":\"GET\",\"url\":\"https://discord.com/api/v10/channels/{{urlencode.config.channelId}}/messages?limit=25\"},\"items_path\":\"\",\"id_field\":\"id\",\"variables\":[{\"name\":\"Content\",\"type\":\"text\",\"sample\":\"Deploy succeeded!\",\"path\":\"content\"},{\"name\":\"Author\",\"type\":\"text\",\"sample\":\"alex\",\"path\":\"author.username\"},{\"name\":\"Timestamp\",\"type\":\"date\",\"sample\":\"2026-12-24T18:00:00Z\",\"path\":\"timestamp\"},{\"name\":\"Message ID\",\"type\":\"id\",\"sample\":\"1234567890\",\"path\":\"id\"}]}],\"outputs\":[{\"id\":\"discord_send_message\",\"label\":\"Send Channel Message\",\"short_label\":\"message\",\"summary\":\"Posts a Markdown message into a Discord channel.\",\"default_name\":\"Send Discord Message\",\"preview_kind\":\"message\",\"body_label\":\"Message (Discord Markdown)\",\"body_placeholder\":\"Write message…\",\"body_mode\":\"markdown\",\"default_config\":{\"channelId\":\"\",\"body\":\"{{param.message}}\"},\"fields\":[{\"key\":\"channelId\",\"label\":\"channel_id\",\"icon\":\"#\",\"kind\":\"text\",\"placeholder\":\"Discord Channel ID\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://discord.com/api/v10/channels/{{urlencode.config.channelId}}/messages\",\"body_template\":\"{\\\"content\\\":{{json.config.body}}}\"},\"returns\":[{\"name\":\"Message ID\",\"type\":\"id\",\"sample\":\"1234567890\",\"path\":\"id\"},{\"name\":\"Channel ID\",\"type\":\"id\",\"sample\":\"9876543210\",\"path\":\"channel_id\"}]}]}"
+}
+
+fn official_manifest_todoist() str {
+  return "{\"schema_version\":1,\"id\":\"todoist\",\"name\":\"Todoist\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Sync Todoist projects and active tasks, and create or complete tasks from Trackr.\",\"category\":\"Productivity\",\"allowed_hosts\":[\"api.todoist.com\",\"todoist.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"bearer\",\"oauth2\"],\"default_kind\":\"bearer\",\"authorize_url\":\"https://todoist.com/oauth/authorize\",\"token_url\":\"https://todoist.com/oauth/access_token\",\"scopes\":\"data:read_write\"},\"resources\":[{\"key\":\"projects\",\"label\":\"Projects\",\"method\":\"GET\",\"url\":\"https://api.todoist.com/rest/v2/projects\",\"items_path\":\"\",\"id_path\":\"id\",\"label_path\":\"name\"}],\"inputs\":[{\"id\":\"todoist_tasks\",\"label\":\"Active Tasks\",\"short_label\":\"tasks\",\"summary\":\"Polls open tasks in Todoist (all or inside a chosen project).\",\"transport_label\":\"poll\",\"default_name\":\"Todoist Active Tasks\",\"default_config\":{\"projectId\":\"\",\"pollInterval\":10},\"fields\":[{\"key\":\"projectId\",\"label\":\"project\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"projects\",\"placeholder\":\"blank = all projects\",\"allowCustom\":true},{\"key\":\"pollInterval\",\"label\":\"poll_every\",\"icon\":\"◷\",\"kind\":\"select\",\"options\":[{\"value\":\"5\",\"label\":\"5 minutes\"},{\"value\":\"10\",\"label\":\"10 minutes\"},{\"value\":\"30\",\"label\":\"30 minutes\"}]}],\"request\":{\"method\":\"GET\",\"url\":\"https://api.todoist.com/rest/v2/tasks?project_id={{urlencode.config.projectId}}\"},\"items_path\":\"\",\"id_field\":\"id\",\"variables\":[{\"name\":\"Content\",\"type\":\"text\",\"sample\":\"Review Q4 roadmap\",\"path\":\"content\"},{\"name\":\"Description\",\"type\":\"markdown\",\"sample\":\"Check metrics…\",\"path\":\"description\"},{\"name\":\"Due\",\"type\":\"date\",\"sample\":\"2026-12-25\",\"path\":\"due.string\"},{\"name\":\"Priority\",\"type\":\"number\",\"sample\":\"4\",\"path\":\"priority\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://todoist.com/app/task/…\",\"path\":\"url\"},{\"name\":\"Task ID\",\"type\":\"id\",\"sample\":\"82736123\",\"path\":\"id\"}]}],\"outputs\":[{\"id\":\"todoist_create_task\",\"label\":\"Create Task\",\"short_label\":\"create task\",\"summary\":\"Creates a task in Todoist with due date and Markdown notes.\",\"default_name\":\"Create Todoist Task\",\"preview_kind\":\"issue\",\"body_label\":\"Description\",\"body_placeholder\":\"Optional notes…\",\"body_mode\":\"markdown\",\"default_config\":{\"projectId\":\"\",\"content\":\"{{param.title}}\",\"dueString\":\"today\",\"body\":\"{{param.notes}}\"},\"fields\":[{\"key\":\"projectId\",\"label\":\"project\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"projects\",\"placeholder\":\"optional · Inbox if blank\",\"allowCustom\":true},{\"key\":\"content\",\"label\":\"task\",\"icon\":\"T\",\"kind\":\"text\",\"placeholder\":\"{{param.title}}\"},{\"key\":\"dueString\",\"label\":\"due\",\"icon\":\"◷\",\"kind\":\"text\",\"placeholder\":\"e.g. tomorrow, every friday\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.todoist.com/rest/v2/tasks\",\"body_template\":\"{\\\"content\\\":{{json.config.content}},\\\"description\\\":{{json.config.body}},\\\"due_string\\\":{{json.config.dueString}},\\\"project_id\\\":{{json.config.projectId}}}\"},\"returns\":[{\"name\":\"Task ID\",\"type\":\"id\",\"sample\":\"82736123\",\"path\":\"id\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://todoist.com/app/task/…\",\"path\":\"url\"}]},{\"id\":\"todoist_complete_task\",\"label\":\"Complete Task\",\"short_label\":\"complete\",\"summary\":\"Marks an existing Todoist Task ID as completed.\",\"default_name\":\"Complete Todoist Task\",\"preview_kind\":\"http\",\"body_mode\":\"none\",\"default_config\":{\"taskId\":\"{{param.task_id}}\"},\"fields\":[{\"key\":\"taskId\",\"label\":\"task_id\",\"icon\":\"#\",\"kind\":\"text\",\"placeholder\":\"{{param.task_id}}\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.todoist.com/rest/v2/tasks/{{urlencode.config.taskId}}/close\",\"body_template\":\"\"},\"returns\":[{\"name\":\"Status\",\"type\":\"number\",\"sample\":\"204\"}]}]}"
+}
+
+fn official_manifest_notion() str {
+  return "{\"schema_version\":1,\"id\":\"notion\",\"name\":\"Notion\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Query Notion databases and create new database pages using an internal integration token.\",\"category\":\"Knowledge\",\"allowed_hosts\":[\"api.notion.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"bearer\"],\"default_kind\":\"bearer\",\"headers\":[{\"name\":\"Notion-Version\",\"value\":\"2022-06-28\"}]},\"resources\":[{\"key\":\"databases\",\"label\":\"Databases\",\"method\":\"POST\",\"url\":\"https://api.notion.com/v1/search\",\"body\":\"{\\\"filter\\\":{\\\"value\\\":\\\"database\\\",\\\"property\\\":\\\"object\\\"},\\\"page_size\\\":25}\",\"items_path\":\"results\",\"id_path\":\"id\",\"label_path\":\"title.0.plain_text\"}],\"inputs\":[{\"id\":\"notion_database_query\",\"label\":\"Database Pages\",\"short_label\":\"database\",\"summary\":\"Polls recently edited pages from a Notion database.\",\"transport_label\":\"poll\",\"default_name\":\"Notion Database Sync\",\"default_config\":{\"databaseId\":\"\",\"pollInterval\":15},\"fields\":[{\"key\":\"databaseId\",\"label\":\"database\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"databases\",\"placeholder\":\"Notion Database ID\",\"allowCustom\":true},{\"key\":\"pollInterval\",\"label\":\"poll_every\",\"icon\":\"◷\",\"kind\":\"select\",\"options\":[{\"value\":\"5\",\"label\":\"5 minutes\"},{\"value\":\"15\",\"label\":\"15 minutes\"},{\"value\":\"60\",\"label\":\"1 hour\"}]}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.notion.com/v1/databases/{{urlencode.config.databaseId}}/query\",\"body_template\":\"{\\\"page_size\\\":25}\"},\"items_path\":\"results\",\"id_field\":\"id\",\"variables\":[{\"name\":\"Page ID\",\"type\":\"id\",\"sample\":\"1a2b3c…\",\"path\":\"id\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://www.notion.so/…\",\"path\":\"url\"},{\"name\":\"Last Edited\",\"type\":\"date\",\"sample\":\"2026-12-24T12:00:00Z\",\"path\":\"last_edited_time\"}]}],\"outputs\":[{\"id\":\"notion_create_page\",\"label\":\"Create Database Page\",\"short_label\":\"create page\",\"summary\":\"Creates a new page inside a Notion database.\",\"default_name\":\"Create Notion Page\",\"preview_kind\":\"issue\",\"body_mode\":\"none\",\"default_config\":{\"databaseId\":\"\",\"title\":\"{{param.title}}\"},\"fields\":[{\"key\":\"databaseId\",\"label\":\"database\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"databases\",\"placeholder\":\"Notion Database ID\",\"allowCustom\":true},{\"key\":\"title\",\"label\":\"title\",\"icon\":\"T\",\"kind\":\"text\",\"placeholder\":\"{{param.title}}\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.notion.com/v1/pages\",\"body_template\":\"{\\\"parent\\\":{\\\"database_id\\\":{{json.config.databaseId}}},\\\"properties\\\":{\\\"Name\\\":{\\\"title\\\":[{\\\"text\\\":{\\\"content\\\":{{json.config.title}}}}]}}}\"},\"returns\":[{\"name\":\"Page ID\",\"type\":\"id\",\"sample\":\"1a2b3c…\",\"path\":\"id\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://www.notion.so/…\",\"path\":\"url\"}]}]}"
+}
+
+fn official_manifest_home_assistant() str {
+  return "{\"schema_version\":1,\"id\":\"home_assistant\",\"name\":\"Home Assistant\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Local-first smart home integration: read entity states and call Home Assistant services on your LAN.\",\"category\":\"Local & Smart Home\",\"allowed_hosts\":[\"*\"],\"allow_local_network\":true,\"auth\":{\"kinds\":[\"bearer\"],\"default_kind\":\"bearer\"},\"resources\":[],\"inputs\":[{\"id\":\"ha_states\",\"label\":\"Entity States\",\"short_label\":\"entities\",\"summary\":\"Polls Home Assistant entity states from your local instance.\",\"transport_label\":\"local poll\",\"default_name\":\"Home Assistant Entities\",\"default_config\":{\"baseUrl\":\"http://homeassistant.local:8123\",\"pollInterval\":5},\"fields\":[{\"key\":\"baseUrl\",\"label\":\"base_url\",\"icon\":\"↗\",\"kind\":\"text\",\"placeholder\":\"http://homeassistant.local:8123\"},{\"key\":\"pollInterval\",\"label\":\"poll_every\",\"icon\":\"◷\",\"kind\":\"select\",\"options\":[{\"value\":\"5\",\"label\":\"5 minutes\"},{\"value\":\"15\",\"label\":\"15 minutes\"},{\"value\":\"60\",\"label\":\"1 hour\"}]}],\"request\":{\"method\":\"GET\",\"url\":\"{{config.baseUrl}}/api/states\"},\"items_path\":\"\",\"id_field\":\"entity_id\",\"variables\":[{\"name\":\"Entity ID\",\"type\":\"id\",\"sample\":\"light.office\",\"path\":\"entity_id\"},{\"name\":\"State\",\"type\":\"text\",\"sample\":\"on\",\"path\":\"state\"},{\"name\":\"Friendly Name\",\"type\":\"text\",\"sample\":\"Office Lamp\",\"path\":\"attributes.friendly_name\"},{\"name\":\"Last Changed\",\"type\":\"date\",\"sample\":\"2026-12-24T17:00:00Z\",\"path\":\"last_changed\"}]}],\"outputs\":[{\"id\":\"ha_call_service\",\"label\":\"Call Service\",\"short_label\":\"service\",\"summary\":\"Calls any Home Assistant domain/service (e.g. light/turn_on, notify/mobile_app).\",\"default_name\":\"Home Assistant Service\",\"preview_kind\":\"http\",\"body_label\":\"Service Data (JSON)\",\"body_placeholder\":\"{\\\"entity_id\\\": \\\"light.office\\\"}\",\"body_mode\":\"json\",\"default_config\":{\"baseUrl\":\"http://homeassistant.local:8123\",\"domain\":\"light\",\"service\":\"toggle\",\"body\":\"{\\n  \\\"entity_id\\\": \\\"{{param.entity_id}}\\\"\\n}\"},\"fields\":[{\"key\":\"baseUrl\",\"label\":\"base_url\",\"icon\":\"↗\",\"kind\":\"text\",\"placeholder\":\"http://homeassistant.local:8123\"},{\"key\":\"domain\",\"label\":\"domain\",\"icon\":\"◎\",\"kind\":\"text\",\"placeholder\":\"e.g. light, switch, notify\"},{\"key\":\"service\",\"label\":\"service\",\"icon\":\"▶\",\"kind\":\"text\",\"placeholder\":\"e.g. turn_on, toggle\"}],\"request\":{\"method\":\"POST\",\"url\":\"{{config.baseUrl}}/api/services/{{urlencode.config.domain}}/{{urlencode.config.service}}\",\"raw_body_template\":\"{{config.body}}\"},\"returns\":[{\"name\":\"Status\",\"type\":\"number\",\"sample\":\"200\"}]}]}"
+}
+
+fn official_manifest_rss() str {
+  return "{\"schema_version\":1,\"id\":\"rss\",\"name\":\"JSON Feed / Web Feeds\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Poll public JSON Feeds (jsonfeed.org) or JSON APIs without requiring any OAuth credentials.\",\"category\":\"Personal\",\"allowed_hosts\":[\"*\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"bearer\",\"api_key\"],\"default_kind\":\"bearer\"},\"resources\":[],\"inputs\":[{\"id\":\"json_feed\",\"label\":\"JSON Feed Entries\",\"short_label\":\"feed\",\"summary\":\"Polls any JSON Feed (v1/v1.1) URL and emits new articles into Trackr.\",\"transport_label\":\"feed poll\",\"default_name\":\"JSON Feed Reader\",\"default_config\":{\"feedUrl\":\"https://www.jsonfeed.org/feed.json\",\"pollInterval\":30},\"fields\":[{\"key\":\"feedUrl\",\"label\":\"feed_url\",\"icon\":\"↗\",\"kind\":\"text\",\"placeholder\":\"https://example.com/feed.json\"},{\"key\":\"pollInterval\",\"label\":\"poll_every\",\"icon\":\"◷\",\"kind\":\"select\",\"options\":[{\"value\":\"15\",\"label\":\"15 minutes\"},{\"value\":\"30\",\"label\":\"30 minutes\"},{\"value\":\"60\",\"label\":\"1 hour\"}]}],\"request\":{\"method\":\"GET\",\"url\":\"{{config.feedUrl}}\"},\"items_path\":\"items\",\"id_field\":\"id\",\"variables\":[{\"name\":\"Title\",\"type\":\"text\",\"sample\":\"Release Notes\",\"path\":\"title\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://example.com/post\",\"path\":\"url\"},{\"name\":\"Summary\",\"type\":\"text\",\"sample\":\"Short summary…\",\"path\":\"summary\"},{\"name\":\"Published\",\"type\":\"date\",\"sample\":\"2026-12-24T12:00:00Z\",\"path\":\"date_published\"},{\"name\":\"Author\",\"type\":\"text\",\"sample\":\"Editorial\",\"path\":\"authors.0.name\"}]}],\"outputs\":[]}"
+}
+
+fn official_manifest_ollama() str {
+  return "{\"schema_version\":1,\"id\":\"ollama\",\"name\":\"Ollama / LM Studio (Local AI)\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Local-first OpenAI-compatible AI for Ollama, LM Studio, llama.cpp, or vLLM — zero cloud data leaves your machine.\",\"category\":\"AI\",\"allowed_hosts\":[\"*\"],\"allow_local_network\":true,\"auth\":{\"kinds\":[\"none\",\"bearer\",\"api_key\"],\"default_kind\":\"none\",\"header_name\":\"Authorization\",\"header_prefix\":\"Bearer \"},\"ai\":{\"protocol\":\"openai_compat\",\"default_base_url\":\"http://127.0.0.1:11434/v1\",\"default_model\":\"llama3.2\",\"models\":[\"llama3.2\",\"qwen2.5:14b\",\"mistral\",\"deepseek-r1:8b\",\"gemma3:12b\"]},\"resources\":[],\"inputs\":[],\"outputs\":[{\"id\":\"ollama_chat\",\"label\":\"Local AI Prompt\",\"short_label\":\"local ai\",\"summary\":\"Send a prompt to a local Ollama or LM Studio OpenAI-compatible endpoint.\",\"default_name\":\"Local AI Completion\",\"preview_kind\":\"http\",\"body_label\":\"Prompt\",\"body_placeholder\":\"Summarize {{param.title}}…\",\"body_mode\":\"markdown\",\"default_config\":{\"baseUrl\":\"http://127.0.0.1:11434/v1\",\"model\":\"llama3.2\",\"body\":\"{{param.prompt}}\"},\"fields\":[{\"key\":\"baseUrl\",\"label\":\"base_url\",\"icon\":\"↗\",\"kind\":\"text\",\"placeholder\":\"http://127.0.0.1:11434/v1\"},{\"key\":\"model\",\"label\":\"model\",\"icon\":\"✦\",\"kind\":\"text\",\"placeholder\":\"llama3.2\"}],\"request\":{\"method\":\"POST\",\"url\":\"{{config.baseUrl}}/chat/completions\",\"body_template\":\"{\\\"model\\\":{{json.config.model}},\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":{{json.config.body}}}]}\"},\"returns\":[{\"name\":\"Text\",\"type\":\"markdown\",\"sample\":\"Summary…\",\"path\":\"choices.0.message.content\"},{\"name\":\"Model\",\"type\":\"text\",\"sample\":\"llama3.2\",\"path\":\"model\"}]}]}"
+}
+
+fn official_manifest_anthropic() str {
+  return "{\"schema_version\":1,\"id\":\"anthropic\",\"name\":\"Claude (Anthropic)\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Bring your own Anthropic API key for Claude inline /ai commands, Ask Vault Q&A, and AI automation steps.\",\"category\":\"AI\",\"allowed_hosts\":[\"api.anthropic.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"api_key\"],\"default_kind\":\"api_key\",\"header_name\":\"x-api-key\",\"header_prefix\":\"\",\"headers\":[{\"name\":\"anthropic-version\",\"value\":\"2023-06-01\"}]},\"ai\":{\"protocol\":\"anthropic\",\"default_base_url\":\"https://api.anthropic.com/v1\",\"default_model\":\"claude-sonnet-4-5\",\"models\":[\"claude-sonnet-4-5\",\"claude-opus-4-5\",\"claude-haiku-4-5\"]},\"resources\":[],\"inputs\":[],\"outputs\":[{\"id\":\"anthropic_message\",\"label\":\"Claude Prompt\",\"short_label\":\"claude\",\"summary\":\"Send a prompt to the Anthropic Messages API.\",\"default_name\":\"Claude Completion\",\"preview_kind\":\"http\",\"body_label\":\"Prompt\",\"body_placeholder\":\"Write a summary…\",\"body_mode\":\"markdown\",\"default_config\":{\"model\":\"claude-sonnet-4-5\",\"body\":\"{{param.prompt}}\"},\"fields\":[{\"key\":\"model\",\"label\":\"model\",\"icon\":\"✦\",\"kind\":\"text\",\"placeholder\":\"claude-sonnet-4-5\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.anthropic.com/v1/messages\",\"body_template\":\"{\\\"model\\\":{{json.config.model}},\\\"max_tokens\\\":1024,\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":{{json.config.body}}}]}\"},\"returns\":[{\"name\":\"Text\",\"type\":\"markdown\",\"sample\":\"Summary…\",\"path\":\"content.0.text\"},{\"name\":\"Model\",\"type\":\"text\",\"sample\":\"claude-sonnet-4-5\",\"path\":\"model\"}]}]}"
+}
+
+fn official_manifest_openai() str {
+  return "{\"schema_version\":1,\"id\":\"openai\",\"name\":\"OpenAI\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Bring your own OpenAI API key for GPT inline /ai commands, Ask Vault citations, and AI automation steps.\",\"category\":\"AI\",\"allowed_hosts\":[\"api.openai.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"bearer\",\"api_key\"],\"default_kind\":\"bearer\",\"header_name\":\"Authorization\",\"header_prefix\":\"Bearer \"},\"ai\":{\"protocol\":\"openai_compat\",\"default_base_url\":\"https://api.openai.com/v1\",\"default_model\":\"gpt-4o-mini\",\"models\":[\"gpt-4o-mini\",\"gpt-4o\",\"o3-mini\",\"gpt-5-mini\"]},\"resources\":[],\"inputs\":[],\"outputs\":[{\"id\":\"openai_chat\",\"label\":\"OpenAI Prompt\",\"short_label\":\"openai\",\"summary\":\"Send a prompt to the OpenAI Chat Completions API.\",\"default_name\":\"OpenAI Completion\",\"preview_kind\":\"http\",\"body_label\":\"Prompt\",\"body_placeholder\":\"Write a summary…\",\"body_mode\":\"markdown\",\"default_config\":{\"model\":\"gpt-4o-mini\",\"body\":\"{{param.prompt}}\"},\"fields\":[{\"key\":\"model\",\"label\":\"model\",\"icon\":\"✦\",\"kind\":\"text\",\"placeholder\":\"gpt-4o-mini\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/chat/completions\",\"body_template\":\"{\\\"model\\\":{{json.config.model}},\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":{{json.config.body}}}]}\"},\"returns\":[{\"name\":\"Text\",\"type\":\"markdown\",\"sample\":\"Summary…\",\"path\":\"choices.0.message.content\"},{\"name\":\"Model\",\"type\":\"text\",\"sample\":\"gpt-4o-mini\",\"path\":\"model\"}]}]}"
+}
+
+fn official_manifest_gemini() str {
+  return "{\"schema_version\":1,\"id\":\"gemini\",\"name\":\"Gemini (Google)\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Bring your own Google AI Studio API key for Gemini inline /ai commands, Ask Vault citations, and automations.\",\"category\":\"AI\",\"allowed_hosts\":[\"generativelanguage.googleapis.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"api_key\"],\"default_kind\":\"api_key\",\"header_name\":\"x-goog-api-key\",\"header_prefix\":\"\"},\"ai\":{\"protocol\":\"gemini\",\"default_base_url\":\"https://generativelanguage.googleapis.com/v1beta\",\"default_model\":\"gemini-2.5-flash\",\"models\":[\"gemini-2.5-flash\",\"gemini-2.5-pro\",\"gemini-2.0-flash\"]},\"resources\":[],\"inputs\":[],\"outputs\":[{\"id\":\"gemini_generate\",\"label\":\"Gemini Prompt\",\"short_label\":\"gemini\",\"summary\":\"Send a prompt to the Google Gemini generateContent API.\",\"default_name\":\"Gemini Completion\",\"preview_kind\":\"http\",\"body_label\":\"Prompt\",\"body_placeholder\":\"Write a summary…\",\"body_mode\":\"markdown\",\"default_config\":{\"model\":\"gemini-2.5-flash\",\"body\":\"{{param.prompt}}\"},\"fields\":[{\"key\":\"model\",\"label\":\"model\",\"icon\":\"✦\",\"kind\":\"text\",\"placeholder\":\"gemini-2.5-flash\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://generativelanguage.googleapis.com/v1beta/models/{{urlencode.config.model}}:generateContent\",\"body_template\":\"{\\\"contents\\\":[{\\\"parts\\\":[{\\\"text\\\":{{json.config.body}}}]}]}\"},\"returns\":[{\"name\":\"Text\",\"type\":\"markdown\",\"sample\":\"Summary…\",\"path\":\"candidates.0.content.parts.0.text\"}]}]}"
+}
+
+pub fn official_pack_manifests() []str in region {
+  list: [..]str
+  #push(&list, official_manifest_outlook())
+  #push(&list, official_manifest_github())
+  #push(&list, official_manifest_google())
+  #push(&list, official_manifest_slack())
+  #push(&list, official_manifest_ollama())
+  #push(&list, official_manifest_anthropic())
+  #push(&list, official_manifest_openai())
+  #push(&list, official_manifest_gemini())
+  #push(&list, official_manifest_linear())
+  #push(&list, official_manifest_discord())
+  #push(&list, official_manifest_todoist())
+  #push(&list, official_manifest_notion())
+  #push(&list, official_manifest_home_assistant())
+  #push(&list, official_manifest_rss())
+  return list[..]
+}
+
+fn official_default_enabled(id: str) bool {
+  return id == "outlook" || id == "github" || id == "google" || id == "slack" || id == "ollama" || id == "anthropic" || id == "openai" || id == "gemini"
+}
+
+fn official_pack_manifest_by_id(id: str) str {
+  case id {
+    "outlook" => { return official_manifest_outlook() }
+    "github" => { return official_manifest_github() }
+    "google" => { return official_manifest_google() }
+    "slack" => { return official_manifest_slack() }
+    "ollama" => { return official_manifest_ollama() }
+    "anthropic" => { return official_manifest_anthropic() }
+    "openai" => { return official_manifest_openai() }
+    "gemini" => { return official_manifest_gemini() }
+    "linear" => { return official_manifest_linear() }
+    "discord" => { return official_manifest_discord() }
+    "todoist" => { return official_manifest_todoist() }
+    "notion" => { return official_manifest_notion() }
+    "home_assistant" => { return official_manifest_home_assistant() }
+    "rss" => { return official_manifest_rss() }
+    _ => { return "" }
+  }
+}
+
+fn pack_info_from_manifest(manifest_json: str, tier: str, source_url: str, enabled: bool, installed: bool, updated_at: str) IntegrationPackInfo in region {
+  doc := json.parse_borrowed(manifest_json) catch &json.Nil
+  return .{
+    id: strings.trim(json.get<str>(doc, "id") catch ""),
+    name: strings.trim(json.get<str>(doc, "name") catch ""),
+    tier: tier,
+    version: strings.trim(json.get<str>(doc, "version") catch "1.0.0"),
+    author: strings.trim(json.get<str>(doc, "author") catch ""),
+    description: strings.trim(json.get<str>(doc, "description") catch ""),
+    source_url: source_url,
+    enabled: enabled,
+    installed: installed,
+    manifest_json: manifest_json,
+    updated_at: updated_at,
+  }
+}
+
+// --- CRUD: Installed & Official Packs ---
+
+pub fn list_integration_packs(eng: *const Engine, workspace_id: i64) []IntegrationPackInfo!io.IoErr in region {
+  rows := try orm.query_sql<IntegrationPackRow>(
+    &eng.db,
+    "SELECT workspace_id, id, name, tier, version, author, description, source_url, enabled, manifest_json, updated_at FROM integration_packs WHERE workspace_id = {} ORDER BY name, id",
+    workspace_id,
+  )
+
+  out: [..]IntegrationPackInfo
+  officials := official_pack_manifests()
+  for mj in officials {
+    base := pack_info_from_manifest(mj, "official", "", false, false, "")
+    found_override := false
+    en := official_default_enabled(base.id)
+    upd := ""
+    for r in rows {
+      if r.id == base.id {
+        found_override = true
+        en = r.enabled != 0
+        upd = r.updated_at
+        break
+      }
+    }
+    base.enabled = en
+    base.installed = en || found_override
+    base.updated_at = upd
+    #push(&out, base)
+  }
+
+  for r in rows {
+    if official_pack_manifest_by_id(r.id).len > 0 { continue }
+    #push(&out, .{
+      id: r.id,
+      name: r.name,
+      tier: r.tier,
+      version: r.version,
+      author: r.author,
+      description: r.description,
+      source_url: r.source_url,
+      enabled: r.enabled != 0,
+      installed: true,
+      manifest_json: r.manifest_json,
+      updated_at: r.updated_at,
+    })
+  }
+  return out[..]
+}
+
+pub fn get_integration_pack_manifest(eng: *const Engine, workspace_id: i64, id: str) str in region {
+  clean := strings.trim(id)
+  if clean.len == 0 { return "" }
+  row := orm.one_sql<IntegrationPackRow>(
+    &eng.db,
+    "SELECT workspace_id, id, name, tier, version, author, description, source_url, enabled, manifest_json, updated_at FROM integration_packs WHERE workspace_id = {} AND id = {}",
+    workspace_id,
+    clean,
+  ) catch {
+    return official_pack_manifest_by_id(clean)
+  }
+  if row.manifest_json.len > 2 { return row.manifest_json }
+  return official_pack_manifest_by_id(clean)
+}
+
+// Looks up whichever enabled pack owns a given input event_kind or output action_kind.
+pub fn find_pack_manifest_for_kind(eng: *const Engine, workspace_id: i64, kind_id: str, is_output: bool) str in region {
+  clean := strings.trim(kind_id)
+  if clean.len == 0 { return "" }
+  packs := list_integration_packs(eng, workspace_id) catch { return "" }
+  arr_key := "inputs"
+  if is_output { arr_key = "outputs" }
+  for p in packs {
+    if p.manifest_json.len <= 2 { continue }
+    doc := json.parse_borrowed(p.manifest_json) catch &json.Nil
+    arr := json.object_get(doc, arr_key)
+    if !json.is_array(arr) { continue }
+    for i in 0..json.count(arr) {
+      item := json.at(arr, i)
+      if strings.trim(json.get<str>(item, "id") catch "") == clean {
+        return p.manifest_json
+      }
+    }
+  }
+  return ""
+}
+
+pub fn toggle_official_integration(eng: *Engine, workspace_id: i64, id: str, enabled: bool) IntegrationPackInfo!io.IoErr in region {
+  clean := strings.trim(id)
+  mj := official_pack_manifest_by_id(clean)
+  if mj.len == 0 { fail .NotFound }
+  info := pack_info_from_manifest(mj, "official", "", enabled, true, now_iso())
+  en_i: i64 = 0
+  if enabled { en_i = 1 }
+  _ = try orm.exec_sql(
+    &eng.db,
+    "INSERT INTO integration_packs (workspace_id, id, name, tier, version, author, description, source_url, enabled, manifest_json, updated_at) VALUES ({}, {}, {}, 'official', {}, {}, {}, '', {}, {}, {}) ON CONFLICT(workspace_id, id) DO UPDATE SET enabled = excluded.enabled, manifest_json = excluded.manifest_json, updated_at = excluded.updated_at",
+    workspace_id,
+    info.id,
+    info.name,
+    info.version,
+    info.author,
+    info.description,
+    en_i,
+    mj,
+    info.updated_at,
+  )
+  return info
+}
+
+pub fn validate_integration_manifest(manifest_json: str) str in region {
+  trimmed := strings.trim(manifest_json)
+  if trimmed.len == 0 || trimmed.len > 262144 { return "Manifest must be non-empty JSON under 256 KB" }
+  if !json.valid(trimmed) { return "Manifest is not valid JSON" }
+  doc := json.parse_borrowed(trimmed) catch { return "Manifest is not valid JSON" }
+  if !json.is_object(doc) { return "Manifest root must be a JSON object" }
+  id := strings.trim(json.get<str>(doc, "id") catch "")
+  if !valid_integration_id(id) { return "Manifest 'id' must be 1-64 lowercase letters, digits, _ or -" }
+  name := strings.trim(json.get<str>(doc, "name") catch "")
+  if name.len == 0 || name.len > 100 { return "Manifest 'name' is required (max 100 chars)" }
+  hosts := json.object_get(doc, "allowed_hosts")
+  if !json.is_array(hosts) || json.count(hosts) == 0 {
+    return "Manifest must declare a non-empty 'allowed_hosts' array (for token security)"
+  }
+  for i in 0..json.count(hosts) {
+    h := strings.trim(json.get<str>(json.at(hosts, i), "") catch json_value_text(json.at(hosts, i)))
+    if h.len == 0 { return "allowed_hosts entries must be non-empty hostnames" }
+  }
+  return ""
+}
+
+pub fn save_integration_pack(
+  eng: *Engine,
+  workspace_id: i64,
+  id_override: str,
+  tier: str,
+  source_url: str,
+  enabled: bool,
+  manifest_json: str,
+) IntegrationPackInfo!io.IoErr in region {
+  err_msg := validate_integration_manifest(manifest_json)
+  if err_msg.len > 0 { fail .InvalidInput }
+  doc := json.parse_borrowed(manifest_json) catch { fail .InvalidInput }
+  id := strings.trim(json.get<str>(doc, "id") catch "")
+  if id_override.len > 0 && id_override != id { fail .InvalidInput }
+  if official_pack_manifest_by_id(id).len > 0 { fail .InvalidInput }
+  clean_tier := strings.trim(tier)
+  if clean_tier != "community" && clean_tier != "custom" { clean_tier = "custom" }
+  now := now_iso()
+  info := pack_info_from_manifest(manifest_json, clean_tier, strings.trim(source_url), enabled, true, now)
+  en_i: i64 = 0
+  if enabled { en_i = 1 }
+  _ = try orm.exec_sql(
+    &eng.db,
+    "INSERT INTO integration_packs (workspace_id, id, name, tier, version, author, description, source_url, enabled, manifest_json, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(workspace_id, id) DO UPDATE SET name = excluded.name, tier = excluded.tier, version = excluded.version, author = excluded.author, description = excluded.description, source_url = excluded.source_url, enabled = excluded.enabled, manifest_json = excluded.manifest_json, updated_at = excluded.updated_at",
+    workspace_id,
+    info.id,
+    info.name,
+    info.tier,
+    info.version,
+    info.author,
+    info.description,
+    info.source_url,
+    en_i,
+    manifest_json,
+    now,
+  )
+  return info
+}
+
+pub fn delete_integration_pack(eng: *Engine, workspace_id: i64, id: str) !io.IoErr in region {
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM integration_packs WHERE workspace_id = {} AND id = {}", workspace_id, strings.trim(id))
+}
+
+// --- Security: Strict Host Allowlist Enforcement ---
+
+pub fn integration_allow_local(manifest_doc: *const json.Value) bool {
+  return json.get<bool>(manifest_doc, "allow_local_network") catch false
+}
+
+fn host_matches_pattern(host: str, pattern: str) bool {
+  p := strings.trim(pattern)
+  if p == "*" { return true }
+  if strings.starts_with(p, "*.") && p.len > 2 {
+    suffix := p[1..] // ".example.com"
+    if host.len > suffix.len {
+      tail := host[host.len - suffix.len..]
+      return strings.equal_ascii_fold(tail, suffix)
+    }
+    return false
+  }
+  return strings.equal_ascii_fold(host, p)
+}
+
+// Returns "" when allowed, or an error explanation when blocked by allowed_hosts.
+pub fn integration_url_check(manifest_doc: *const json.Value, url: str) str in region {
+  if !json.is_object(manifest_doc) { return "" }
+  origin := parse_url_origin(url)
+  if !origin.valid { return "Invalid URL" }
+  allow_local := integration_allow_local(manifest_doc)
+  if origin.scheme != "https" && !(allow_local && origin.scheme == "http") {
+    return "Integration URL must use https://"
+  }
+  hosts := json.object_get(manifest_doc, "allowed_hosts")
+  if !json.is_array(hosts) || json.count(hosts) == 0 { return "" }
+  for i in 0..json.count(hosts) {
+    pat := strings.trim(json_value_text(json.at(hosts, i)))
+    if pat.len > 0 && host_matches_pattern(origin.host, pat) {
+      return ""
+    }
+  }
+  pack_id := strings.trim(json.get<str>(manifest_doc, "id") catch "pack")
+  return strings.format("Blocked by integration allowed_hosts: '{}' is not permitted by '{}'", origin.host, pack_id)
+}
+
+// Auth header + extra static headers from manifest.auth.
+pub fn integration_auth_header(manifest_doc: *const json.Value, token: str) http.Header in region {
+  auth := json.object_get(manifest_doc, "auth")
+  hname := strings.trim(json.get<str>(auth, "header_name") catch "")
+  if hname.len == 0 || !header_name_safe(hname) { hname = "Authorization" }
+  has_prefix := json.is_string(json.object_get(auth, "header_prefix"))
+  prefix := "Bearer "
+  if has_prefix {
+    prefix = json.get<str>(auth, "header_prefix") catch ""
+  }
+  return .{ name: hname, value: strings.format("{}{}", prefix, token) }
+}
+
+pub fn integration_extra_headers(manifest_doc: *const json.Value) []CompiledHeader in region {
+  out: [..]CompiledHeader
+  auth := json.object_get(manifest_doc, "auth")
+  hdrs := json.object_get(auth, "headers")
+  if json.is_array(hdrs) {
+    for i in 0..json.count(hdrs) {
+      h := json.at(hdrs, i)
+      nm := strings.trim(json.get<str>(h, "name") catch "")
+      vl := json.get<str>(h, "value") catch ""
+      if header_name_safe(nm) && header_value_safe(vl) {
+        #push(&out, .{ name: nm, value: vl })
+      }
+    }
+  }
+  return out[..]
+}
+
+pub fn integration_provider_defaults(eng: *const Engine, workspace_id: i64, provider: str) ProviderDefaults in region {
+  built := provider_defaults(provider)
+  if built.authorize_url.len > 0 || built.token_url.len > 0 { return built }
+  mj := get_integration_pack_manifest(eng, workspace_id, provider)
+  if mj.len <= 2 { return built }
+  doc := json.parse_borrowed(mj) catch &json.Nil
+  auth := json.object_get(doc, "auth")
+  if !json.is_object(auth) { return built }
+  return .{
+    authorize_url: strings.trim(json.get<str>(auth, "authorize_url") catch ""),
+    token_url: strings.trim(json.get<str>(auth, "token_url") catch ""),
+    scopes: strings.trim(json.get<str>(auth, "scopes") catch ""),
+    profile_url: strings.trim(json.get<str>(auth, "profile_url") catch ""),
+  }
+}
+
+// --- Declarative Template Renderer for Pack Requests ---
+
+fn pack_render_template(
+  tpl: str,
+  cfg: *const json.Value,
+  params: *const json.Value,
+  account_email: str,
+  account_tz: str,
+  scope: *const TemplateScope,
+  has_scope: bool,
+) str in region {
+  if !strings.contains(tpl, "{{") { return tpl }
+  b := strings.make_builder(tpl.len + 128)
+  i: usize = 0
+  for i < tpl.len {
+    if i + 1 < tpl.len && tpl[i] == '{' && tpl[i + 1] == '{' {
+      j := i + 2
+      found := false
+      for j + 1 < tpl.len {
+        if tpl[j] == '}' && tpl[j + 1] == '}' {
+          found = true
+          break
+        }
+        j += 1
+      }
+      if found {
+        expr := strings.trim(tpl[i + 2..j])
+        if strings.starts_with(expr, "json.config.") {
+          key := expr[12..]
+          raw := cs_render_value(cs_str(cfg, key), params, account_email, account_tz, scope, has_scope)
+          strings.push(&b, json.write_string(raw))
+        } else if strings.starts_with(expr, "urlencode.config.") {
+          key := expr[17..]
+          raw := cs_render_value(cs_str(cfg, key), params, account_email, account_tz, scope, has_scope)
+          strings.push(&b, conn_url_encode(raw))
+        } else if strings.starts_with(expr, "config.") {
+          key := expr[7..]
+          raw := cs_render_value(cs_str(cfg, key), params, account_email, account_tz, scope, has_scope)
+          strings.push(&b, raw)
+        } else {
+          // Delegate {{param.*}}, {{account.*}}, or automation scope tokens
+          strings.push(&b, cs_render_value(tpl[i..j + 2], params, account_email, account_tz, scope, has_scope))
+        }
+        i = j + 2
+        continue
+      }
+    }
+    strings.push_byte(&b, tpl[i])
+    i += 1
+  }
+  return strings.text(&b)
+}
+
+// --- Declarative Resource Discovery, Input Compilation & Output Compilation ---
+
+fn find_manifest_entry(manifest_doc: *const json.Value, arr_key: str, id: str) *const json.Value {
+  arr := json.object_get(manifest_doc, arr_key)
+  if !json.is_array(arr) { return &json.Nil }
+  for i in 0..json.count(arr) {
+    row := json.at(arr, i)
+    if strings.trim(json.get<str>(row, "id") catch "") == id { return row }
+  }
+  return &json.Nil
+}
+
+pub fn discover_pack_resources(
+  manifest_doc: *const json.Value,
+  token: str,
+  out_groups: *[..]str,
+) in region {
+  res_arr := json.object_get(manifest_doc, "resources")
+  if !json.is_array(res_arr) { return }
+  allow_local := integration_allow_local(manifest_doc)
+  auth_hdr := integration_auth_header(manifest_doc, token)
+  extras := integration_extra_headers(manifest_doc)
+
+  for i in 0..json.count(res_arr) {
+    spec := json.at(res_arr, i)
+    gkey := strings.trim(json.get<str>(spec, "key") catch "")
+    glabel := strings.trim(json.get<str>(spec, "label") catch gkey)
+    url := strings.trim(json.get<str>(spec, "url") catch "")
+    method := normalize_http_method(json.get<str>(spec, "method") catch "GET")
+    body := json.get<str>(spec, "body") catch ""
+    items_path := strings.trim(json.get<str>(spec, "items_path") catch "")
+    id_path := strings.trim(json.get<str>(spec, "id_path") catch "id")
+    label_path := strings.trim(json.get<str>(spec, "label_path") catch "name")
+    if gkey.len == 0 || url.len == 0 { continue }
+    if integration_url_check(manifest_doc, url).len > 0 { continue }
+
+    hdrs: [..]http.Header
+    #push(&hdrs, auth_hdr)
+    #push(&hdrs, .{ name: "Accept", value: "application/json" })
+    #push(&hdrs, .{ name: "User-Agent", value: "trackr" })
+    if body.len > 0 { #push(&hdrs, .{ name: "Content-Type", value: "application/json" }) }
+    for eh in extras { #push(&hdrs, .{ name: eh.name, value: eh.value }) }
+
+    items: [..]VarPair
+    resp := safe_http_request(url, method, hdrs[..], body, allow_local) catch {
+      // Still emit empty group so UI knows this pack has this resource group
+      w := json.writer(#alloc([]u8, gkey.len * 6 + glabel.len * 6 + 96))
+      write_resource_group(&w, gkey, glabel, items[..])
+      #push(out_groups, json.finish(&w) catch "{}")
+      continue
+    }
+    if resp.status >= 200 && resp.status < 300 {
+      doc := json.parse_borrowed_bytes(resp.body) catch &json.Nil
+      arr := doc
+      if items_path.len > 0 { arr = json_path(doc, items_path) }
+      if json.is_array(arr) {
+        lim := json.count(arr)
+        if lim > 40 { lim = 40 }
+        for k in 0..lim {
+          row := json.at(arr, k)
+          rid := strings.trim(json_value_text(json_path(row, id_path)))
+          rlbl := strings.trim(json_value_text(json_path(row, label_path)))
+          if rlbl.len == 0 { rlbl = rid }
+          if rid.len > 0 { #push(&items, .{ name: rid, value: rlbl }) }
+        }
+      }
+    }
+    w := json.writer(#alloc([]u8, gkey.len * 6 + glabel.len * 6 + items.len * 160 + 128))
+    write_resource_group(&w, gkey, glabel, items[..])
+    #push(out_groups, json.finish(&w) catch "{}")
+  }
+}
+
+pub fn compile_pack_input_poll(manifest_doc: *const json.Value, event_kind: str, cfg: *const json.Value) DeltaPollSpec in region {
+  entry := find_manifest_entry(manifest_doc, "inputs", event_kind)
+  if !json.is_object(entry) { return .{} }
+  req := json.object_get(entry, "request")
+  empty_scope: TemplateScope = .{}
+  url_tpl := strings.trim(json.get<str>(req, "url") catch "")
+  url := pack_render_template(url_tpl, cfg, &json.Nil, "", "UTC", &empty_scope, false)
+  method := normalize_http_method(json.get<str>(req, "method") catch "GET")
+  body_tpl := json.get<str>(req, "body_template") catch ""
+  body := ""
+  if body_tpl.len > 0 {
+    body = pack_render_template(body_tpl, cfg, &json.Nil, "", "UTC", &empty_scope, false)
+  }
+  items_path := strings.trim(json.get<str>(entry, "items_path") catch "")
+  id_field := strings.trim(json.get<str>(entry, "id_field") catch "id")
+  cursor_path := strings.trim(json.get<str>(entry, "cursor_path") catch "")
+  if id_field.len == 0 { id_field = "id" }
+  return .{
+    url: url,
+    method: method,
+    body: body,
+    items_path: items_path,
+    id_field: id_field,
+    cursor_path: cursor_path,
+    allow_local: integration_allow_local(manifest_doc),
+    host_error: integration_url_check(manifest_doc, url),
+  }
+}
+
+pub fn extract_pack_input_variables(manifest_doc: *const json.Value, event_kind: str, cfg: *const json.Value, item: *const json.Value) []VarPair in region {
+  vars: [..]VarPair
+  entry := find_manifest_entry(manifest_doc, "inputs", event_kind)
+  if json.is_object(entry) {
+    vlist := json.object_get(entry, "variables")
+    if json.is_array(vlist) {
+      for i in 0..json.count(vlist) {
+        v := json.at(vlist, i)
+        nm := strings.trim(json.get<str>(v, "name") catch "")
+        pth := strings.trim(json.get<str>(v, "path") catch "")
+        if nm.len > 0 && pth.len > 0 {
+          push_var(&vars, nm, json_value_text(json_path(item, pth)))
+        }
+      }
+    }
+  }
+  // Also apply user-defined custom field mappings from cfg.variables
+  extra := json.object_get(cfg, "variables")
+  if json.is_array(extra) {
+    for i in 0..json.count(extra) {
+      row := json.at(extra, i)
+      nm := cs_str(row, "name")
+      pth := cs_str(row, "path")
+      if nm.len > 0 && pth.len > 0 {
+        push_var(&vars, nm, json_value_text(json_path(item, pth)))
+      }
+    }
+  }
+  return vars[..]
+}
+
+pub fn compile_pack_output_request(
+  manifest_doc: *const json.Value,
+  action_kind: str,
+  cfg: *const json.Value,
+  params: *const json.Value,
+  account_email: str,
+  account_tz: str,
+  scope: *const TemplateScope,
+  has_scope: bool,
+) CompiledOutputRequest in region {
+  entry := find_manifest_entry(manifest_doc, "outputs", action_kind)
+  if !json.is_object(entry) {
+    return .{ ok: false, error: strings.format("Unknown output action kind '{}'", action_kind) }
+  }
+  req := json.object_get(entry, "request")
+  url_tpl := strings.trim(json.get<str>(req, "url") catch "")
+  url := pack_render_template(url_tpl, cfg, params, account_email, account_tz, scope, has_scope)
+  if url.len == 0 { return .{ ok: false, error: "Output request URL is empty" } }
+  host_err := integration_url_check(manifest_doc, url)
+  if host_err.len > 0 { return .{ ok: false, error: host_err } }
+
+  method := normalize_http_method(json.get<str>(req, "method") catch "POST")
+  body := ""
+  raw_tpl := json.get<str>(req, "raw_body_template") catch ""
+  body_tpl := json.get<str>(req, "body_template") catch ""
+  if raw_tpl.len > 0 {
+    body = pack_render_template(raw_tpl, cfg, params, account_email, account_tz, scope, has_scope)
+  } else if body_tpl.len > 0 {
+    body = pack_render_template(body_tpl, cfg, params, account_email, account_tz, scope, has_scope)
+  }
+
+  hdrs: [..]CompiledHeader
+  for eh in integration_extra_headers(manifest_doc) {
+    #push(&hdrs, eh)
+  }
+  req_hdrs := json.object_get(req, "headers")
+  if json.is_array(req_hdrs) {
+    for i in 0..json.count(req_hdrs) {
+      h := json.at(req_hdrs, i)
+      nm := strings.trim(json.get<str>(h, "name") catch "")
+      vl := pack_render_template(json.get<str>(h, "value") catch "", cfg, params, account_email, account_tz, scope, has_scope)
+      if header_name_safe(nm) && header_value_safe(vl) {
+        #push(&hdrs, .{ name: nm, value: vl })
+      }
+    }
+  }
+
+  return .{
+    ok: true,
+    method: method,
+    url: url,
+    body: body,
+    headers: hdrs[..],
+    allow_local: integration_allow_local(manifest_doc),
+  }
+}
+
+pub fn extract_pack_output_returns(
+  manifest_doc: *const json.Value,
+  action_kind: str,
+  cfg: *const json.Value,
+  status: i64,
+  resp: *const json.Value,
+) []VarPair in region {
+  vars: [..]VarPair
+  push_var(&vars, "Status", strings.format("{}", status))
+  entry := find_manifest_entry(manifest_doc, "outputs", action_kind)
+  if json.is_object(entry) {
+    rlist := json.object_get(entry, "returns")
+    if json.is_array(rlist) {
+      for i in 0..json.count(rlist) {
+        r := json.at(rlist, i)
+        nm := strings.trim(json.get<str>(r, "name") catch "")
+        pth := strings.trim(json.get<str>(r, "path") catch "")
+        if nm.len > 0 && pth.len > 0 {
+          push_var(&vars, nm, json_value_text(json_path(resp, pth)))
+        }
+      }
+    }
+  }
+  extra := json.object_get(cfg, "returns")
+  if json.is_array(extra) {
+    for i in 0..json.count(extra) {
+      row := json.at(extra, i)
+      nm := cs_str(row, "name")
+      pth := cs_str(row, "path")
+      if nm.len > 0 && pth.len > 0 {
+        push_var(&vars, nm, json_value_text(json_path(resp, pth)))
+      }
+    }
+  }
+  return vars[..]
+}

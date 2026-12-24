@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
-    <meta name="theme-color" content="#191919" />
+    <meta name="theme-color" content="#1e1e1e" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -12,16 +12,31 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>Trackr</title>
-    <style>html,body,#root{margin:0;height:100%;background:#191919;color:rgba(255,255,255,.88)}</style>
+    <style>html,body,#root{margin:0;height:100%;background:#1e1e1e;color:rgba(255,255,255,.87)}</style>
     <script>
       try {
+        var root = document.documentElement;
         var t = localStorage.getItem("trackr.theme.v2") || "notion";
-        document.documentElement.dataset.theme = t;
-        var bgs = { notion:"#191919", "notion-light":"#ffffff", graphite:"#111110", nordic:"#0d1114", rosepine:"#13111c", paper:"#f5f2eb" };
-        var bg = bgs[t] || "#191919";
-        document.documentElement.style.backgroundColor = bg;
+        root.dataset.theme = t;
+        var bgs = { notion:"#1e1e1e", "notion-light":"#ffffff", graphite:"#111110", nordic:"#0d1114", rosepine:"#13111c", paper:"#f5f2eb" };
+        var bg = bgs[t] || "#1e1e1e";
+        root.style.backgroundColor = bg;
         var tc = document.querySelector('meta[name="theme-color"]');
         if (tc) tc.setAttribute("content", bg);
+        var sc = localStorage.getItem("trackr.scale.v1");
+        if (sc === "compact" || sc === "comfortable" || sc === "spacious") root.dataset.scale = sc;
+        var apRaw = localStorage.getItem("trackr:appearance-prefs");
+        if (apRaw) {
+          var ap = JSON.parse(apRaw);
+          if (ap && (ap.editorFont === "sans" || ap.editorFont === "serif" || ap.editorFont === "mono")) root.dataset.editorFont = ap.editorFont;
+          if (ap && (ap.lineHeight === "compact" || ap.lineHeight === "normal" || ap.lineHeight === "airy")) root.dataset.lineHeight = ap.lineHeight;
+          if (ap && ap.customCssEnabled && typeof ap.customCss === "string" && ap.customCss.trim()) {
+            var st = document.createElement("style");
+            st.id = "trackr-custom-css";
+            st.textContent = ap.customCss;
+            document.head.appendChild(st);
+          }
+        }
       } catch (e) {}
     </script>
   </head>

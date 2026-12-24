@@ -139,6 +139,8 @@ describe("unified keyboard shortcuts", () => {
       intakeFormId: () => null,
       sidebarCollapsed: () => false,
       setSidebarCollapsed: () => calls.push("sidebar"),
+      rightSidebarOpen: () => false,
+      setRightSidebarOpen: (next) => calls.push(`rightSidebar:${next}`),
       zenMode: () => false,
       setZenMode: () => {},
       toggleZenMode: () => calls.push("zen"),
@@ -266,7 +268,7 @@ describe("unified keyboard shortcuts", () => {
     return prevented;
   }
 
-  test("Ctrl/Cmd+N, T, W, Shift+T, 1-9, Tab cycling, D, M, Shift+\\, 0, and Ctrl+Alt+Arrows work everywhere", () => {
+  test("Ctrl/Cmd+N, T, W, Shift+T, 1-9, Tab cycling, D, M, Shift+S, Shift+\\, 0, and Ctrl+Alt+Arrows work everywhere", () => {
     const p1 = makeNode(1, "Active");
     const { handler, calls } = makeDeps({
       nodes: () => [p1],
@@ -283,7 +285,9 @@ describe("unified keyboard shortcuts", () => {
     expect(fireKey(handler, { key: "}", code: "BracketRight", metaKey: true, shiftKey: true })).toBe(true);
     expect(fireKey(handler, { key: "d", code: "KeyD", ctrlKey: true })).toBe(true);
     expect(fireKey(handler, { key: "m", code: "KeyM", ctrlKey: true })).toBe(true);
+    expect(fireKey(handler, { key: "S", code: "KeyS", ctrlKey: true, shiftKey: true })).toBe(true);
     expect(fireKey(handler, { key: "|", code: "Backslash", ctrlKey: true, shiftKey: true })).toBe(true);
+    expect(fireKey(handler, { key: "\\", code: "Backslash", ctrlKey: true })).toBe(true);
     expect(fireKey(handler, { key: "ArrowLeft", ctrlKey: true, altKey: true })).toBe(true);
     expect(fireKey(handler, { key: "ArrowRight", ctrlKey: true, altKey: true })).toBe(true);
     expect(calls).toEqual([
@@ -299,6 +303,8 @@ describe("unified keyboard shortcuts", () => {
       "daily",
       "move:1",
       "split",
+      "rightSidebar:true",
+      "sidebar",
       "back",
       "forward",
     ]);

@@ -21,11 +21,13 @@ import {
   isTrashedNode,
   parseMobilePageComments,
   parseNodeAliases,
+  type AiCitation,
+  type AiResponse,
   type MobilePageComment,
   type TrackrNode,
 } from "./types";
 
-export type MobileRightTab = "outline" | "backlinks" | "links" | "comments" | "props";
+export type MobileRightTab = "outline" | "backlinks" | "links" | "ai" | "comments" | "props";
 
 export interface RightInspectorDrawerProps {
   visible: boolean;
@@ -39,6 +41,7 @@ export interface RightInspectorDrawerProps {
   onOpenWikilink: (target: string) => void;
   onJumpToHeading?: (slug: string) => void;
   onSaveComments?: (node: TrackrNode, nextJson: string) => void;
+  onAskVault?: (question: string, activeNodeId?: number) => Promise<AiResponse>;
 }
 
 export function RightInspectorDrawer({
@@ -53,6 +56,7 @@ export function RightInspectorDrawer({
   onOpenWikilink,
   onJumpToHeading,
   onSaveComments,
+  onAskVault,
 }: RightInspectorDrawerProps) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
@@ -64,6 +68,37 @@ export function RightInspectorDrawer({
   const [activeTab, setActiveTab] = useState<MobileRightTab>("outline");
   const [commentDraft, setCommentDraft] = useState("");
   const [expandedPropKey, setExpandedPropKey] = useState<string | null>(null);
+  const [aiQuestion, setAiQuestion] = useState("");
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiTurns, setAiTurns] = useState<
+    Array<{ role: "user" | "assistant"; text: string; citations?: AiCitation[]; model?: string; error?: string }>
+  >([]);
+
+  const handleAskVault = async () => {
+    const q = aiQuestion.trim();
+    if (!q || aiBusy || !onAskVault) return;
+    setAiQuestion("");
+    setAiTurns((prev) => [...prev, { role: "user", text: q }]);
+    setAiBusy(true);
+    try {
+      const res = await onAskVault(q, currentNode?.id);
+      if (!res.ok) {
+        setAiTurns((prev) => [...prev, { role: "assistant", text: "", error: res.error || "AI request failed" }]);
+      } else {
+        setAiTurns((prev) => [
+          ...prev,
+          { role: "assistant", text: res.answer || res.text || "", citations: res.citations ?? [], model: res.model },
+        ]);
+      }
+    } catch (err) {
+      setAiTurns((prev) => [
+        ...prev,
+        { role: "assistant", text: "", error: err instanceof Error ? err.message : "Could not reach AI provider" },
+      ]);
+    } finally {
+      setAiBusy(false);
+    }
+  };
 
   const vaultProps = useMemo(() => {
     if (!visible || activeTab !== "props") return [];
@@ -292,6 +327,7 @@ export function RightInspectorDrawer({
                 { id: "outline", label: "Outline" },
                 { id: "backlinks", label: `Back (${backlinks.length})` },
                 { id: "links", label: `Links (${outgoing.length})` },
+                ...(onAskVault ? [{ id: "ai" as MobileRightTab, label: "✦ AI" }] : []),
                 { id: "comments", label: `Notes (${openComments.length})` },
                 { id: "props", label: "Props" },
               ] as Array<{ id: MobileRightTab; label: string }>
@@ -565,6 +601,100 @@ export function RightInspectorDrawer({
                 );
               })
             )
+          )}
+
+          {activeTab === "ai" && (
+            <View style={{ gap: 10 }}>
+              <Text style={{ fontSize: 12, color: theme.textMuted, lineHeight: 17 }}>
+                Ask anything across your vault. Answers cite relevant notes with clickable links.
+              </Text>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <TextInput
+                  value={aiQuestion}
+                  onChangeText={setAiQuestion}
+                  placeholder="Ask your vault…"
+                  placeholderTextColor={theme.textMuted}
+                  returnKeyType="send"
+                  onSubmitEditing={() => void handleAskVault()}
+                  style={{
+                    flex: 1,
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                    borderRadius: 8,
+                    paddingHorizontal: 10,
+                    paddingVertical: 8,
+                    color: theme.text,
+                    backgroundColor: theme.bgInput,
+                    fontSize: 13,
+                  }}
+                />
+                <Pressable
+                  onPress={() => void handleAskVault()}
+                  disabled={aiBusy || !aiQuestion.trim()}
+                  style={{
+                    backgroundColor: theme.accent,
+                    borderRadius: 8,
+                    paddingHorizontal: 12,
+                    justifyContent: "center",
+                    opacity: aiBusy || !aiQuestion.trim() ? 0.5 : 1,
+                  }}
+                >
+                  <Text style={{ color: "#fff", fontSize: 12.5, fontWeight: "600" }}>
+                    {aiBusy ? "…" : "Ask"}
+                  </Text>
+                </Pressable>
+              </View>
+              {aiTurns.map((t, idx) => (
+                <View
+                  key={idx}
+                  style={{
+                    padding: 10,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                    backgroundColor: t.role === "user" ? theme.bgInput : theme.bgCard,
+                    gap: 6,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: "700", color: theme.textMuted }}>
+                    {t.role === "user" ? "YOU" : `✦ ASK VAULT${t.model ? ` · ${t.model}` : ""}`}
+                  </Text>
+                  {t.error ? (
+                    <Text style={{ fontSize: 12.5, color: "#dc2626" }}>{t.error}</Text>
+                  ) : (
+                    <Text style={{ fontSize: 13, color: theme.text, lineHeight: 19 }}>{t.text}</Text>
+                  )}
+                  {(t.citations?.length ?? 0) > 0 && (
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+                      {t.citations!.map((c) => (
+                        <Pressable
+                          key={c.id}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            const found = allNodes.find((n) => n.id === c.id);
+                            onClose();
+                            if (found) onOpenNode(found);
+                            else onOpenWikilink(c.title);
+                          }}
+                          style={{
+                            paddingHorizontal: 8,
+                            paddingVertical: 4,
+                            borderRadius: 999,
+                            borderWidth: 1,
+                            borderColor: theme.border,
+                            backgroundColor: theme.accentBg,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11.5, color: theme.accent, fontWeight: "600" }}>
+                            ↗ {c.title}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  )}
+                </View>
+              ))}
+            </View>
           )}
         </ScrollView>
       </Animated.View>

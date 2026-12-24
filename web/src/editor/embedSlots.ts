@@ -1,8 +1,22 @@
 import { EditorView } from "@codemirror/view";
 import { createSignal } from "solid-js";
+import { parseStandaloneExternalEmbedLine, parseStandaloneMediaLine } from "../mediaEmbeds";
 import { docRows, rowEndingAt, rowStartingAt } from "./embedBlocks";
 import type { ObsidianEditorProps } from "./types";
 import { exitVimInsertIfLoaded } from "./vim";
+
+function docHasIframeOrMediaWidget(view: EditorView): boolean {
+  const doc = view.state.doc;
+  if (doc.lines > 800) return false;
+  for (let ln = 1; ln <= doc.lines; ln++) {
+    const trimmed = doc.line(ln).text.trim();
+    if (!trimmed.startsWith("![")) continue;
+    if (parseStandaloneExternalEmbedLine(trimmed) || parseStandaloneMediaLine(trimmed)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Inline embeds inside the editor: one persistent host element per embedded
@@ -290,13 +304,13 @@ export function createEmbedSlots(
     const vs = (cmView as unknown as { viewState?: { printing?: boolean } }).viewState;
     if (!vs) return;
     // CodeMirror 6's ±1000px viewport virtualization detaches tall embedded collection widgets
-    // into giant blank `.cm-gap` voids when scrolling inside `.node-page-scroll`, breaking both
-    // visibility and keyboard focus at the bottom of multi-collection pages. Keep all embeds
-    // mounted for normal-sized documents that contain inline embed blocks.
+    // into giant blank `.cm-gap` voids (and destroys/reloads live iframe players with a flash)
+    // when scrolling inside `.node-page-scroll`. Keep widgets mounted for normal-sized docs
+    // containing inline embed blocks or media/iframe embeds.
     const wantFullViewport =
       props.mode === "live" &&
-      embedCount > 0 &&
-      cmView.state.doc.lines <= 800;
+      cmView.state.doc.lines <= 800 &&
+      (embedCount > 0 || docHasIframeOrMediaWidget(cmView));
     if (vs.printing !== wantFullViewport) {
       vs.printing = wantFullViewport;
       cmView.requestMeasure();

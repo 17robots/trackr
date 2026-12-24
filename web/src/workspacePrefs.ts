@@ -625,6 +625,93 @@ export function saveShowPageFooterLinks(enabled: boolean): void {
   }
 }
 
+export type HoverPreviewMode = "always" | "mod" | "off";
+const HOVER_PREVIEW_STORAGE_KEY = "trackr:hover-preview-mode";
+export const HOVER_PREVIEW_CHANGE_EVENT = "trackr:hover-preview-change";
+
+/**
+ * Controls app-wide page hover previews across wikilinks, sidebar items,
+ * relation pills, right sidebar links, tabs, breadcrumbs, and collection items.
+ * Defaults to "always" (plain hover); "mod" requires holding Ctrl/⌘; "off" disables.
+ */
+export function loadHoverPreviewMode(): HoverPreviewMode {
+  try {
+    const raw = localStorage.getItem(HOVER_PREVIEW_STORAGE_KEY);
+    if (raw === "mod" || raw === "off" || raw === "always") return raw;
+    return "always";
+  } catch {
+    return "always";
+  }
+}
+
+export function saveHoverPreviewMode(mode: HoverPreviewMode): void {
+  try {
+    localStorage.setItem(HOVER_PREVIEW_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent<HoverPreviewMode>(HOVER_PREVIEW_CHANGE_EVENT, { detail: mode }));
+  }
+}
+
+export type EditorFontId = "sans" | "serif" | "mono";
+export type EditorLineHeightId = "compact" | "normal" | "airy";
+
+export interface AppearancePrefs {
+  editorFont: EditorFontId;
+  lineHeight: EditorLineHeightId;
+  customCssEnabled: boolean;
+  customCss: string;
+}
+
+const APPEARANCE_STORAGE_KEY = "trackr:appearance-prefs";
+
+export function loadAppearancePrefs(): AppearancePrefs {
+  try {
+    const raw = localStorage.getItem(APPEARANCE_STORAGE_KEY);
+    if (!raw) {
+      return { editorFont: "sans", lineHeight: "normal", customCssEnabled: false, customCss: "" };
+    }
+    const p = JSON.parse(raw) as Partial<AppearancePrefs>;
+    return {
+      editorFont: p.editorFont === "serif" || p.editorFont === "mono" ? p.editorFont : "sans",
+      lineHeight: p.lineHeight === "compact" || p.lineHeight === "airy" ? p.lineHeight : "normal",
+      customCssEnabled: Boolean(p.customCssEnabled),
+      customCss: typeof p.customCss === "string" ? p.customCss : "",
+    };
+  } catch {
+    return { editorFont: "sans", lineHeight: "normal", customCssEnabled: false, customCss: "" };
+  }
+}
+
+export function applyAppearancePrefs(prefs: AppearancePrefs): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.dataset.editorFont = prefs.editorFont;
+  root.dataset.lineHeight = prefs.lineHeight;
+  let styleEl = document.getElementById("trackr-custom-css") as HTMLStyleElement | null;
+  if (prefs.customCssEnabled && prefs.customCss.trim()) {
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = "trackr-custom-css";
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = prefs.customCss;
+  } else if (styleEl) {
+    styleEl.remove();
+  }
+}
+
+export function saveAppearancePrefs(prefs: AppearancePrefs): void {
+  try {
+    localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+  applyAppearancePrefs(prefs);
+}
+
 /* ============================================================================
  * Obsidian Bookmark Folders & Saved Workspace Layouts
  * ============================================================================ */

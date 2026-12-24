@@ -330,6 +330,7 @@ export function NodePageView(props: NodePageViewProps) {
     });
   }
 
+  let scrollRestoreRaf = 0;
   createEffect(
     () => ({ tabId: props.tabId ?? "default", nodeId: props.node.id }),
     ({ tabId, nodeId }) => {
@@ -343,20 +344,42 @@ export function NodePageView(props: NodePageViewProps) {
       }
       if (activeViewScope) captureCurrentViewState();
       activeViewScope = { tabId, nodeId };
+      if (scrollRestoreRaf) {
+        cancelAnimationFrame(scrollRestoreRaf);
+        scrollRestoreRaf = 0;
+      }
       const saved = loadPageViewState(tabId, nodeId);
-      requestAnimationFrame(() => {
+      const targetScroll = saved ? saved.scrollTop : 0;
+      // Apply scroll position synchronously before paint so switching from a scrolled page
+      // never flashes 1 frame at the previous page's scrollTop.
+      if (!props.scrollToHeading && !outlineJumpHeading()) {
         const scroller = pageScroller();
-        if (!scroller) return;
-        if (props.scrollToHeading || outlineJumpHeading()) return;
-        scroller.scrollTop = saved ? saved.scrollTop : 0;
-        if (saved?.cursorHead !== undefined) {
-          restoreEditorCursorHead(saved.cursorHead);
-        }
-      });
+        if (scroller) scroller.scrollTop = targetScroll;
+      }
+      if (targetScroll > 0 || saved?.cursorHead !== undefined) {
+        scrollRestoreRaf = requestAnimationFrame(() => {
+          scrollRestoreRaf = 0;
+          if (!activeViewScope || activeViewScope.tabId !== tabId || !isSameLogicalNode(activeViewScope.nodeId, nodeId)) {
+            return;
+          }
+          if (props.scrollToHeading || outlineJumpHeading()) return;
+          const scroller = pageScroller();
+          if (scroller && targetScroll > 0 && Math.abs(scroller.scrollTop - targetScroll) > 1) {
+            scroller.scrollTop = targetScroll;
+          }
+          if (saved?.cursorHead !== undefined) {
+            restoreEditorCursorHead(saved.cursorHead);
+          }
+        });
+      }
     },
   );
 
   onCleanup(() => {
+    if (scrollRestoreRaf) {
+      cancelAnimationFrame(scrollRestoreRaf);
+      scrollRestoreRaf = 0;
+    }
     captureCurrentViewState();
     flushTitle(titlePage.last());
   });
@@ -1497,6 +1520,7 @@ export function NodePageView(props: NodePageViewProps) {
                     else props.onOpenNode(target);
                   }}
                   onOpenWikilink={props.onOpenWikilink}
+                  onSaveLinkedNodeBody={props.onUpdateBody}
                 />
               </Loading>
             </div>

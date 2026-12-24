@@ -92,9 +92,13 @@ pub struct DeltaState {
 
 pub struct DeltaPollSpec {
   url: str,
+  method: str,
+  body: str,
   items_path: str,
   id_field: str,
   cursor_path: str,
+  allow_local: bool,
+  host_error: str,
 }
 
 pub struct DeltaPayloadResult {
@@ -114,6 +118,8 @@ pub fn ensure_connection_tables(db: *const orm.Db) !io.IoErr in region {
     db,
     "CREATE TABLE IF NOT EXISTS automation_delta_state (automation_id INTEGER PRIMARY KEY, cursor_url TEXT NOT NULL DEFAULT '', seen_ids_json TEXT NOT NULL DEFAULT '[]', last_poll INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')",
   )
+  try ensure_connection_studio_tables(db)
+  try ensure_integration_tables(db)
 }
 
 pub fn valid_connection_name(name: str) bool {
@@ -126,7 +132,7 @@ pub fn provider_defaults(provider: str) ProviderDefaults {
       return .{
         authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
         token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-        scopes: "offline_access User.Read Mail.Read Calendars.ReadWrite",
+        scopes: "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite",
         profile_url: "https://graph.microsoft.com/v1.0/me?$select=displayName,mail,userPrincipalName",
       }
     }
@@ -208,7 +214,7 @@ pub fn upsert_connection(eng: *Engine, workspace_id: i64, input: UpsertConnectio
   if prov.len == 0 { prov = "custom" }
   auth := strings.trim(input.auth_kind)
   if auth.len == 0 { auth = "oauth2" }
-  defs := provider_defaults(prov)
+  defs := integration_provider_defaults(eng, workspace_id, prov)
 
   existing := get_connection(eng, workspace_id, clean_name) catch (.{})
   cid := strings.trim(input.client_id)
@@ -248,7 +254,7 @@ pub fn upsert_connection(eng: *Engine, workspace_id: i64, input: UpsertConnectio
   if acct.len == 0 && existing.id > 0 && !endpoint_changed { acct = existing.account_label }
 
   status := "disconnected"
-  if acc_tok.len > 0 { status = "connected" }
+  if acc_tok.len > 0 || auth == "none" || prov == "ollama" { status = "connected" }
   now := now_iso()
 
   _ = try orm.exec_sql(
@@ -351,6 +357,9 @@ pub fn resolve_connection_token(
   }
   sq.checkin(gate)
 
+  if conn.auth_kind == "none" || (conn.provider == "ollama" && conn.access_token.len == 0) {
+    return .{ ok: true, token: "", auth_kind: "none" }
+  }
   if conn.access_token.len > 0 && (conn.expires_at == 0 || conn.expires_at > now_unix + 60) {
     return .{ ok: true, token: conn.access_token, auth_kind: conn.auth_kind }
   }
@@ -601,9 +610,38 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
       sq.checkout(gate)
       st := delta_state_for(eng, def.block_id)
       sq.checkin(gate)
+      input_id := json.get<i64>(def.trigger, "inputId") catch 0
+      input_kind := ""
+      input_cfg: *const json.Value = &json.Nil
+      conn_name := strings.trim(json.get<str>(def.trigger, "connection") catch "")
+      spec: DeltaPollSpec
+      pack_manifest_json := ""
+      if input_id > 0 {
+        sq.checkout(gate)
+        saved_in := get_connection_input(eng, workspace_id, input_id) catch {
+          sq.checkin(gate)
+          continue
+        }
+        input_kind = saved_in.event_kind
+        input_cfg = json.parse_borrowed(saved_in.config_json) catch &json.Nil
+        if conn_name.len == 0 { conn_name = saved_in.connection_name }
+        spec = compile_connection_input_poll_for_ws(eng, workspace_id, input_kind, input_cfg)
+        pack_manifest_json = find_pack_manifest_for_kind(eng, workspace_id, input_kind, false)
+        sq.checkin(gate)
+        cfg_interval := json.get<i64>(input_cfg, "pollInterval") catch 0
+        if cfg_interval > 0 { interval_min = cfg_interval }
+      } else {
+        spec = delta_poll_spec(def.trigger)
+      }
       if st.last_poll > 0 && now_unix - st.last_poll < interval_min * 60 { continue }
-
-      spec := delta_poll_spec(def.trigger)
+      if spec.host_error.len > 0 {
+        st.last_poll = now_unix
+        st.last_error = spec.host_error
+        sq.checkout(gate)
+        save_delta_state(eng, st)
+        sq.checkin(gate)
+        continue
+      }
       if spec.url.len == 0 { continue }
       fetch_url := spec.url
       has_cursor := false
@@ -612,10 +650,18 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
         has_cursor = true
       }
 
-      conn_name := strings.trim(json.get<str>(def.trigger, "connection") catch "")
+      pack_doc := json.parse_borrowed(pack_manifest_json) catch &json.Nil
       hdrs: [..]http.Header
       #push(&hdrs, .{ name: "Accept", value: "application/json" })
       #push(&hdrs, .{ name: "User-Agent", value: "trackr" })
+      if spec.body.len > 0 {
+        #push(&hdrs, .{ name: "Content-Type", value: "application/json" })
+      }
+      if json.is_object(pack_doc) {
+        for eh in integration_extra_headers(pack_doc) {
+          #push(&hdrs, .{ name: eh.name, value: eh.value })
+        }
+      }
       if conn_name.len > 0 {
         tok := resolve_connection_token(eng, gate, workspace_id, conn_name, now_unix)
         if !tok.ok {
@@ -626,10 +672,16 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
           sq.checkin(gate)
           continue
         }
-        #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
+        if json.is_object(pack_doc) {
+          #push(&hdrs, integration_auth_header(pack_doc, tok.token))
+        } else {
+          #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
+        }
       }
 
-      resp := safe_http_request(fetch_url, "GET", hdrs[..], "", false) catch err {
+      req_method := spec.method
+      if req_method.len == 0 { req_method = "GET" }
+      resp := safe_http_request(fetch_url, req_method, hdrs[..], spec.body, spec.allow_local) catch err {
         st.last_poll = now_unix
         if err == .PermissionDenied {
           st.last_error = strings.format("Blocked private or disallowed poll URL host {}", host_of(fetch_url))
@@ -676,7 +728,18 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
       sq.checkin(gate)
 
       for idx in 0..parsed.items.len {
-        item_doc := json.parse_borrowed(parsed.items[idx]) catch &json.Nil
+        raw_item := parsed.items[idx]
+        item_doc := json.parse_borrowed(raw_item) catch &json.Nil
+        if input_id > 0 {
+          if !input_item_matches_filters(input_kind, input_cfg, item_doc) { continue }
+          enriched := ""
+          if json.is_object(pack_doc) && find_manifest_entry(pack_doc, "inputs", input_kind) != &json.Nil {
+            enriched = enrich_input_item_json_with_vars(extract_pack_input_variables(pack_doc, input_kind, input_cfg, item_doc), raw_item)
+          } else {
+            enriched = enrich_input_item_json(input_kind, input_cfg, raw_item, item_doc)
+          }
+          item_doc = json.parse_borrowed(enriched) catch item_doc
+        }
         _ = run_automation(eng, gate, .{
           workspace_id: workspace_id,
           def: def,

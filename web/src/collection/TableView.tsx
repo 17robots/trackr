@@ -15,7 +15,7 @@ import {
 import { isTypingTarget } from "../shortcuts";
 import { isNarrowViewport } from "../app/mobile";
 import { fieldValueOf, isStatusLikeCol, propTypeIcon, UNASSIGNED_GROUP } from "../collectionEngine";
-import { clearNodeDrag } from "../dragTransfer";
+import { clearNodeDrag, isDragLeavingElement } from "../dragTransfer";
 import { buildTableSubItemTree, summarizeColumn } from "./collectionHelpers";
 import { rowActionNeedsIcon } from "./rowActions";
 import { IconGripVertical, IconPlay } from "../Icons";
@@ -28,6 +28,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
     props,
     refs,
     collapsedGroups,
+    setCollapsedGroups,
     toggleGroupCollapsed,
     setTableEl,
     isRowRenaming,
@@ -181,6 +182,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
   const [expandedParents, setExpandedParents] = createSignal<Set<number>>(new Set());
   const [addingSubForId, setAddingSubForId] = createSignal<number | null>(null);
   const [subItemDraft, setSubItemDraft] = createSignal("");
+  const [dragOverGroupLabel, setDragOverGroupLabel] = createSignal<string | null>(null);
 
   const relationFieldOptions = createMemo(() =>
     visibleColumns().filter((c) => {
@@ -194,14 +196,30 @@ export function TableView(p: { ctx: CollectionCtx }) {
     return visibleNodes().some((n) => n.parent_id !== null && ids.has(n.parent_id));
   });
   const showSubItemSelector = () =>
-    !activeRowGroups() &&
-    (Boolean(subItemField()) || hasAnyParentLinks());
+    Boolean(subItemField()) || hasAnyParentLinks() || relationFieldOptions().length > 0 || Boolean(props.onQuickCreate);
 
   const subItemTreeRows = createMemo(() => {
     const f = subItemField();
     if (!f || activeRowGroups()) return null;
     return buildTableSubItemTree(visibleNodes(), f, expandedParents());
   });
+
+  function expandAllSubItems() {
+    const allIds = new Set<number>(visibleNodes().map((n) => n.id));
+    setExpandedParents(allIds);
+  }
+  function collapseAllSubItems() {
+    setExpandedParents(new Set<number>());
+  }
+  function setAllGroupsCollapsed(collapsed: boolean) {
+    const groups = activeRowGroups();
+    if (!groups) return;
+    const next: Record<string, boolean> = {};
+    if (collapsed) {
+      for (const [label] of groups) next[label] = true;
+    }
+    setCollapsedGroups(next);
+  }
 
   function toggleParentExpanded(id: number) {
     setExpandedParents((prev) => {
@@ -226,7 +244,11 @@ export function TableView(p: { ctx: CollectionCtx }) {
     });
     const initProps: Record<string, PropValue> =
       field === "_parent" ? {} : { [field]: parentNode.id };
-    await props.onQuickCreate(title, initProps);
+    await props.onQuickCreate(
+      title,
+      initProps,
+      field === "_parent" ? { parentId: parentNode.id } : undefined,
+    );
   }
 
   let localTableEl: HTMLTableElement | undefined;
@@ -386,6 +408,40 @@ export function TableView(p: { ctx: CollectionCtx }) {
               {(col) => <option value={col}>By {col}</option>}
             </For>
           </select>
+          <Show when={subItemField()}>
+            <button
+              type="button"
+              class="ghost-pill"
+              title="Expand all sub-item rows"
+              onClick={expandAllSubItems}
+            >
+              Expand all
+            </button>
+            <button
+              type="button"
+              class="ghost-pill"
+              title="Collapse all sub-item rows"
+              onClick={collapseAllSubItems}
+            >
+              Collapse all
+            </button>
+          </Show>
+        </Show>
+        <Show when={activeRowGroups()}>
+          {(groups) => {
+            const allCollapsed = () =>
+              groups().length > 0 && groups().every(([lbl]) => Boolean(collapsedGroups()[lbl]));
+            return (
+              <button
+                type="button"
+                class="ghost-pill"
+                title={allCollapsed() ? "Expand all groups" : "Collapse all groups"}
+                onClick={() => setAllGroupsCollapsed(!allCollapsed())}
+              >
+                {allCollapsed() ? "▾ Expand groups" : "▸ Collapse groups"}
+              </button>
+            );
+          }}
         </Show>
         <button
           type="button"
@@ -492,8 +548,10 @@ export function TableView(p: { ctx: CollectionCtx }) {
                       e.preventDefault();
                       if (dragOverColName() !== col) setDragOverColName(col);
                     }}
-                    onDragLeave={() => {
-                      if (dragOverColName() === col) setDragOverColName(null);
+                    onDragLeave={(e) => {
+                      if (isDragLeavingElement(e) && dragOverColName() === col) {
+                        setDragOverColName(null);
+                      }
                     }}
                     onDrop={(e) => {
                       e.preventDefault();
@@ -616,7 +674,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
               const isChecked = () => selectedIdSet().has(n.id);
               const isExpanded = () => expandedParents().has(n.id);
               const canCreateSub = () =>
-                Boolean(treeMeta && subItemField() && subItemField() !== "_parent" && props.onQuickCreate);
+                Boolean(treeMeta && subItemField() && props.onQuickCreate);
               return (
                 <>
                 <tr
@@ -648,8 +706,10 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     e.preventDefault();
                     setDragOverRowId(n.id);
                   }}
-                  onDragLeave={() => {
-                    if (isRowDragOver(n.id)) setDragOverRowId(null);
+                  onDragLeave={(e) => {
+                    if (isDragLeavingElement(e) && isRowDragOver(n.id)) {
+                      setDragOverRowId(null);
+                    }
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
@@ -695,6 +755,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   >
                     <div
                       class="table-name-cell-inner"
+                      data-preview-node-id={n.id}
                       style={treeMeta && treeMeta.depth > 0 ? { "padding-left": `${treeMeta.depth * 18}px` } : undefined}
                     >
                       <Show when={treeMeta}>
@@ -933,8 +994,36 @@ export function TableView(p: { ctx: CollectionCtx }) {
               };
               return (
                 <tr
-                  class="table-group-row"
+                  class={dragOverGroupLabel() === groupLabel ? "table-group-row row-drag-over" : "table-group-row"}
                   onClick={() => toggleGroupCollapsed(groupLabel)}
+                  onDragOver={(e) => {
+                    if (dragRowId() === null || !props.onQuickPropChange) return;
+                    e.preventDefault();
+                    setDragOverGroupLabel(groupLabel);
+                  }}
+                  onDragLeave={(e) => {
+                    if (isDragLeavingElement(e) && dragOverGroupLabel() === groupLabel) {
+                      setDragOverGroupLabel(null);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    const srcId = dragRowId();
+                    setDragOverGroupLabel(null);
+                    if (srcId === null || !props.onQuickPropChange) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const draggedNode = visibleNodes().find((x) => x.id === srcId);
+                    if (!draggedNode) return;
+                    const col = grpCol();
+                    if (!col) return;
+                    const rawTarget =
+                      groupLabel === UNASSIGNED_GROUP
+                        ? ""
+                        : firstNode?.props[col] !== undefined && firstNode.props[col] !== null && firstNode.props[col] !== ""
+                          ? firstNode.props[col]
+                          : groupLabel;
+                    props.onQuickPropChange(draggedNode, col, rawTarget);
+                  }}
                 >
                   <td colspan={totalColSpan()}>
                     <div class="table-group-head-inner">
@@ -1034,31 +1123,59 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   </Show>
                 }
               >
-                <>
-                  <Show when={virtualGroupedTableWindow().topPad > 0}>
-                    <tr aria-hidden="true">
-                      <td
-                        colspan={totalColSpan()}
-                        style={`height: ${virtualGroupedTableWindow().topPad}px; padding: 0; border: none`}
-                      />
-                    </tr>
-                  </Show>
-                  <For each={virtualGroupedTableWindow().items}>
-                    {(item) =>
-                      item.kind === "group"
-                        ? renderGroupHeader(item.groupLabel, item.count, item.firstNode)
-                        : renderTableRow(item.node)
-                    }
+                <Show
+                  when={Boolean(subItemField())}
+                  fallback={
+                    <>
+                      <Show when={virtualGroupedTableWindow().topPad > 0}>
+                        <tr aria-hidden="true">
+                          <td
+                            colspan={totalColSpan()}
+                            style={`height: ${virtualGroupedTableWindow().topPad}px; padding: 0; border: none`}
+                          />
+                        </tr>
+                      </Show>
+                      <For each={virtualGroupedTableWindow().items}>
+                        {(item) =>
+                          item.kind === "group"
+                            ? renderGroupHeader(item.groupLabel, item.count, item.firstNode)
+                            : renderTableRow(item.node)
+                        }
+                      </For>
+                      <Show when={virtualGroupedTableWindow().bottomPad > 0}>
+                        <tr aria-hidden="true">
+                          <td
+                            colspan={totalColSpan()}
+                            style={`height: ${virtualGroupedTableWindow().bottomPad}px; padding: 0; border: none`}
+                          />
+                        </tr>
+                      </Show>
+                    </>
+                  }
+                >
+                  <For each={activeRowGroups() ?? []}>
+                    {([groupLabel, groupNodes]) => {
+                      const isCollapsed = () => Boolean(collapsedGroups()[groupLabel]);
+                      const groupTree = () => buildTableSubItemTree(groupNodes, subItemField(), expandedParents());
+                      return (
+                        <>
+                          {renderGroupHeader(groupLabel, groupNodes.length, groupNodes[0])}
+                          <Show when={!isCollapsed()}>
+                            <For each={groupTree()}>
+                              {(row) =>
+                                renderTableRow(row.node, {
+                                  depth: row.depth,
+                                  childCount: row.childCount,
+                                  doneCount: row.doneCount,
+                                })
+                              }
+                            </For>
+                          </Show>
+                        </>
+                      );
+                    }}
                   </For>
-                  <Show when={virtualGroupedTableWindow().bottomPad > 0}>
-                    <tr aria-hidden="true">
-                      <td
-                        colspan={totalColSpan()}
-                        style={`height: ${virtualGroupedTableWindow().bottomPad}px; padding: 0; border: none`}
-                      />
-                    </tr>
-                  </Show>
-                </>
+                </Show>
               </Show>
             );
           })()}

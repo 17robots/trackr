@@ -1,0 +1,573 @@
+// HTTP routes for Connection Studios: live provider resources, reusable
+// Connection Inputs, reusable Connection Outputs, and dry-run/live tests.
+//
+//   GET    /api/v1/workspaces/:ws/connections/:name/resources
+//   GET    /api/v1/workspaces/:ws/connection-inputs
+//   POST   /api/v1/workspaces/:ws/connection-inputs
+//   PUT    /api/v1/workspaces/:ws/connection-inputs/:id
+//   DELETE /api/v1/workspaces/:ws/connection-inputs/:id
+//   POST   /api/v1/workspaces/:ws/connection-inputs/test
+//   GET    /api/v1/workspaces/:ws/connection-outputs
+//   POST   /api/v1/workspaces/:ws/connection-outputs
+//   PUT    /api/v1/workspaces/:ws/connection-outputs/:id
+//   DELETE /api/v1/workspaces/:ws/connection-outputs/:id
+//   POST   /api/v1/workspaces/:ws/connection-outputs/test
+
+use "core/io"
+use json "core/encoding/json"
+use "core/strings"
+use "std/net/http"
+use "std/time"
+use core "../core"
+use sq "vendor/sqlite"
+
+fn write_conn_input(w: *json.Writer, row: *const core.ConnectionInputDef) {
+  json.object_begin(w)
+  json.field(w, "id", row.id)
+  json.field(w, "workspace_id", row.workspace_id)
+  json.field(w, "connection_name", row.connection_name)
+  json.field(w, "container_id", row.container_id)
+  json.field(w, "name", row.name)
+  json.field(w, "event_kind", row.event_kind)
+  json.key(w, "config")
+  if json.valid(row.config_json) { json.raw(w, row.config_json) } else { json.raw(w, "{}") }
+  json.field(w, "updated_at", row.updated_at)
+  json.object_end(w)
+}
+
+fn conn_input_size(row: *const core.ConnectionInputDef) usize {
+  return (row.connection_name.len + row.name.len + row.event_kind.len + row.updated_at.len) * 6 + row.config_json.len + 256
+}
+
+fn encode_conn_input(row: *const core.ConnectionInputDef) str in region {
+  w := json.writer(#alloc([]u8, conn_input_size(row)))
+  write_conn_input(&w, row)
+  return json.finish(&w) catch "{}"
+}
+
+fn encode_conn_inputs(list: []const core.ConnectionInputDef) str in region {
+  size: usize = 64
+  for r in list { size += conn_input_size(&r) }
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.key(&w, "inputs")
+  json.array_begin(&w)
+  for r in list { write_conn_input(&w, &r) }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{\"inputs\":[]}"
+}
+
+fn write_conn_output(w: *json.Writer, row: *const core.ConnectionOutputDef) {
+  json.object_begin(w)
+  json.field(w, "id", row.id)
+  json.field(w, "workspace_id", row.workspace_id)
+  json.field(w, "connection_name", row.connection_name)
+  json.field(w, "container_id", row.container_id)
+  json.field(w, "name", row.name)
+  json.field(w, "action_kind", row.action_kind)
+  json.key(w, "config")
+  if json.valid(row.config_json) { json.raw(w, row.config_json) } else { json.raw(w, "{}") }
+  json.field(w, "updated_at", row.updated_at)
+  json.object_end(w)
+}
+
+fn conn_output_size(row: *const core.ConnectionOutputDef) usize {
+  return (row.connection_name.len + row.name.len + row.action_kind.len + row.updated_at.len) * 6 + row.config_json.len + 256
+}
+
+fn encode_conn_output(row: *const core.ConnectionOutputDef) str in region {
+  w := json.writer(#alloc([]u8, conn_output_size(row)))
+  write_conn_output(&w, row)
+  return json.finish(&w) catch "{}"
+}
+
+fn encode_conn_outputs(list: []const core.ConnectionOutputDef) str in region {
+  size: usize = 64
+  for r in list { size += conn_output_size(&r) }
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.key(&w, "outputs")
+  json.array_begin(&w)
+  for r in list { write_conn_output(&w, &r) }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch "{\"outputs\":[]}"
+}
+
+// GET /api/v1/workspaces/:ws/connections/:name/resources?refresh=1
+fn handle_connection_resources(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.conn_resources", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    name := http.param(req, "name") catch ""
+    if !core.valid_connection_name(name) {
+      try send_json(res, 400, encode_error("invalid connection name"))
+      return
+    }
+    rbuf := #alloc([]u8, 32)
+    ref_param := http.query_or(req, "refresh", rbuf, "") catch ""
+    force := ref_param == "1" || ref_param == "true"
+    now := time.realtime_now().seconds
+    payload := core.discover_connection_resources(app.engine, &app.db_gate, ws_id, name, now, force)
+    try send_json(res, 200, payload)
+  }
+}
+
+// GET /api/v1/workspaces/:ws/connection-inputs
+fn handle_list_connection_inputs(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.list_conn_inputs", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    cbuf := #alloc([]u8, 128)
+    conn_name := http.query_or(req, "connection", cbuf, "") catch ""
+    rows: []core.ConnectionInputDef
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        rows = core.list_connection_inputs(app.engine, ws_id, conn_name) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to list connection inputs"))
+      return
+    }
+    try send_json(res, 200, encode_conn_inputs(rows))
+  }
+}
+
+fn save_conn_input_common(res: *http.Response, req: *const http.Request, app: *ServerApp, edit_id: i64) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.save_conn_input", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    cfg_val := json.object_get(body, "config")
+    cfg_json := "{}"
+    if json.is_object(cfg_val) { cfg_json = json.encode(cfg_val) }
+    inp := core.SaveConnectionInput{
+      connection_name: json.get<str>(body, "connection_name") catch "",
+      container_id: json.get<i64>(body, "container_id") catch 0,
+      name: json.get<str>(body, "name") catch "",
+      event_kind: json.get<str>(body, "event_kind") catch "custom_poll",
+      config_json: cfg_json,
+    }
+    saved: core.ConnectionInputDef
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        saved = core.save_connection_input(app.engine, ws_id, edit_id, inp) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 400, encode_error("could not save connection input"))
+      return
+    }
+    try send_json(res, 200, encode_conn_input(&saved))
+  }
+}
+
+fn handle_create_connection_input(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  try save_conn_input_common(res, req, app, 0)
+}
+
+fn handle_update_connection_input(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, "{\"error\":\"invalid input id\"}")
+    return
+  }
+  try save_conn_input_common(res, req, app, id)
+}
+
+fn handle_delete_connection_input(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.del_conn_input", limit: 8 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid input id"))
+      return
+    }
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      core.delete_connection_input(app.engine, ws_id, id) catch {}
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+  }
+}
+
+// POST /api/v1/workspaces/:ws/connection-inputs/test
+fn handle_test_connection_input(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.test_conn_input", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    conn_name := strings.trim(json.get<str>(body, "connection_name") catch "")
+    event_kind := strings.trim(json.get<str>(body, "event_kind") catch "custom_poll")
+    cfg := json.object_get(body, "config")
+    live := json.get<bool>(body, "live") catch true
+    sq.checkout(&app.db_gate)
+    spec := core.compile_connection_input_poll_for_ws(app.engine, ws_id, event_kind, cfg)
+    pack_mj := core.find_pack_manifest_for_kind(app.engine, ws_id, event_kind, false)
+    sq.checkin(&app.db_gate)
+    if spec.host_error.len > 0 {
+      try send_json(res, 400, encode_error(spec.host_error))
+      return
+    }
+    if spec.url.len == 0 {
+      try send_json(res, 400, encode_error("Input needs a URL or provider target (e.g. repo, team, or channel)"))
+      return
+    }
+    if !live {
+      w := json.writer(#alloc([]u8, spec.url.len * 6 + 256))
+      json.object_begin(&w)
+      json.field(&w, "ok", true)
+      json.field(&w, "url", spec.url)
+      json.field(&w, "items_path", spec.items_path)
+      json.field(&w, "cursor_path", spec.cursor_path)
+      json.key(&w, "samples")
+      json.raw(&w, "[]")
+      json.object_end(&w)
+      try send_json(res, 200, json.finish(&w) catch "{\"ok\":true}")
+      return
+    }
+
+    pack_doc := json.parse_borrowed(pack_mj) catch &json.Nil
+    hdrs: [..]http.Header
+    #push(&hdrs, .{ name: "Accept", value: "application/json" })
+    #push(&hdrs, .{ name: "User-Agent", value: "trackr" })
+    if spec.body.len > 0 { #push(&hdrs, .{ name: "Content-Type", value: "application/json" }) }
+    if json.is_object(pack_doc) {
+      for eh in core.integration_extra_headers(pack_doc) {
+        #push(&hdrs, .{ name: eh.name, value: eh.value })
+      }
+    }
+    if conn_name.len > 0 {
+      tok := core.resolve_connection_token(app.engine, &app.db_gate, ws_id, conn_name, time.realtime_now().seconds)
+      if !tok.ok {
+        try send_json(res, 400, encode_error(tok.error))
+        return
+      }
+      if json.is_object(pack_doc) {
+        #push(&hdrs, core.integration_auth_header(pack_doc, tok.token))
+      } else {
+        #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
+      }
+    }
+    req_method := spec.method
+    if req_method.len == 0 { req_method = "GET" }
+    reply := core.safe_http_request(spec.url, req_method, hdrs[..], spec.body, spec.allow_local) catch err {
+      if err == .PermissionDenied {
+        try send_json(res, 400, encode_error("Blocked private or disallowed host"))
+      } else {
+        try send_json(res, 502, encode_error("Could not reach provider endpoint"))
+      }
+      return
+    }
+    if reply.status < 200 || reply.status >= 300 {
+      try send_json(res, 502, encode_error(strings.format("Provider answered HTTP {}", reply.status)))
+      return
+    }
+    doc := json.parse_borrowed_bytes(reply.body) catch &json.Nil
+    items_val := doc
+    if spec.items_path.len > 0 {
+      items_val = core.json_path(doc, spec.items_path)
+    }
+    if !json.is_array(items_val) {
+      try send_json(res, 400, encode_error("Expected a JSON list from provider response"))
+      return
+    }
+
+    // Collect up to 5 matching samples with extracted variables
+    total := json.count(items_val)
+    matched_count: i64 = 0
+    w := json.writer(#alloc([]u8, 65536))
+    json.object_begin(&w)
+    json.field(&w, "ok", true)
+    json.field(&w, "url", spec.url)
+    json.field(&w, "total_fetched", total)
+    json.key(&w, "samples")
+    json.array_begin(&w)
+    for i in 0..total {
+      if matched_count >= 5 { break }
+      rec := json.at(items_val, i)
+      if !core.input_item_matches_filters(event_kind, cfg, rec) { continue }
+      vars := core.extract_input_variables(event_kind, cfg, rec)
+      if !core.is_native_input_kind(event_kind) && json.is_object(pack_doc) {
+        vars = core.extract_pack_input_variables(pack_doc, event_kind, cfg, rec)
+      }
+      json.object_begin(&w)
+      json.key(&w, "variables")
+      json.object_begin(&w)
+      for v in vars {
+        json.field(&w, v.name, v.value)
+      }
+      json.object_end(&w)
+      json.object_end(&w)
+      matched_count += 1
+    }
+    json.array_end(&w)
+    json.object_end(&w)
+    try send_json(res, 200, json.finish(&w) catch "{\"ok\":true,\"samples\":[]}")
+  }
+}
+
+// GET /api/v1/workspaces/:ws/connection-outputs
+fn handle_list_connection_outputs(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.list_conn_outputs", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    cbuf := #alloc([]u8, 128)
+    conn_name := http.query_or(req, "connection", cbuf, "") catch ""
+    rows: []core.ConnectionOutputDef
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        rows = core.list_connection_outputs(app.engine, ws_id, conn_name) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to list connection outputs"))
+      return
+    }
+    try send_json(res, 200, encode_conn_outputs(rows))
+  }
+}
+
+fn save_conn_output_common(res: *http.Response, req: *const http.Request, app: *ServerApp, edit_id: i64) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.save_conn_output", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    cfg_val := json.object_get(body, "config")
+    cfg_json := "{}"
+    if json.is_object(cfg_val) { cfg_json = json.encode(cfg_val) }
+    inp := core.SaveConnectionOutput{
+      connection_name: json.get<str>(body, "connection_name") catch "",
+      container_id: json.get<i64>(body, "container_id") catch 0,
+      name: json.get<str>(body, "name") catch "",
+      action_kind: json.get<str>(body, "action_kind") catch "custom_http",
+      config_json: cfg_json,
+    }
+    saved: core.ConnectionOutputDef
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        saved = core.save_connection_output(app.engine, ws_id, edit_id, inp) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 400, encode_error("could not save connection output"))
+      return
+    }
+    try send_json(res, 200, encode_conn_output(&saved))
+  }
+}
+
+fn handle_create_connection_output(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  try save_conn_output_common(res, req, app, 0)
+}
+
+fn handle_update_connection_output(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  id := parse_id_param(req, "id") catch {
+    try send_json(res, 400, "{\"error\":\"invalid output id\"}")
+    return
+  }
+  try save_conn_output_common(res, req, app, id)
+}
+
+fn handle_delete_connection_output(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.del_conn_output", limit: 8 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid output id"))
+      return
+    }
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      core.delete_connection_output(app.engine, ws_id, id) catch {}
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+  }
+}
+
+// POST /api/v1/workspaces/:ws/connection-outputs/test
+// Compiles the structured output request (dry-run by default; executes when send: true).
+fn handle_test_connection_output(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.test_conn_output", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    conn_name := strings.trim(json.get<str>(body, "connection_name") catch "")
+    action_kind := strings.trim(json.get<str>(body, "action_kind") catch "custom_http")
+    cfg := json.object_get(body, "config")
+    params := json.object_get(body, "params")
+    do_send := json.get<bool>(body, "send") catch false
+
+    account_email := ""
+    account_tz := "UTC"
+    if conn_name.len > 0 {
+      sq.checkout(&app.db_gate)
+      conn_row := core.get_connection(app.engine, ws_id, conn_name) catch (.{})
+      cached := core.get_cached_connection_resources(app.engine, ws_id, conn_name)
+      sq.checkin(&app.db_gate)
+      account_email = conn_row.account_label
+      if cached.resources_json.len > 2 {
+        rdoc := json.parse_borrowed(cached.resources_json) catch &json.Nil
+        acc := strings.trim(json.get<str>(rdoc, "account") catch "")
+        if acc.len > 0 { account_email = acc }
+        tz := strings.trim(json.get<str>(rdoc, "timezone") catch "")
+        if tz.len > 0 { account_tz = tz }
+      }
+    }
+
+    empty_scope := core.TemplateScope{}
+    sq.checkout(&app.db_gate)
+    compiled := core.compile_connection_output_request_for_ws(app.engine, ws_id, action_kind, cfg, params, account_email, account_tz, &empty_scope, false)
+    pack_mj := core.find_pack_manifest_for_kind(app.engine, ws_id, action_kind, true)
+    sq.checkin(&app.db_gate)
+    if !compiled.ok {
+      try send_json(res, 400, encode_error(compiled.error))
+      return
+    }
+
+    if !do_send {
+      w := json.writer(#alloc([]u8, (compiled.url.len + compiled.body.len) * 6 + 512))
+      json.object_begin(&w)
+      json.field(&w, "ok", true)
+      json.field(&w, "sent", false)
+      json.field(&w, "method", compiled.method)
+      json.field(&w, "url", compiled.url)
+      json.field(&w, "body", compiled.body)
+      json.object_end(&w)
+      try send_json(res, 200, json.finish(&w) catch "{\"ok\":true}")
+      return
+    }
+
+    pack_doc := json.parse_borrowed(pack_mj) catch &json.Nil
+    hdrs: [..]http.Header
+    #push(&hdrs, .{ name: "User-Agent", value: "trackr" })
+    if compiled.body.len > 0 { #push(&hdrs, .{ name: "Content-Type", value: "application/json" }) }
+    if conn_name.len > 0 {
+      tok := core.resolve_connection_token(app.engine, &app.db_gate, ws_id, conn_name, time.realtime_now().seconds)
+      if !tok.ok {
+        try send_json(res, 400, encode_error(tok.error))
+        return
+      }
+      if json.is_object(pack_doc) {
+        #push(&hdrs, core.integration_auth_header(pack_doc, tok.token))
+      } else {
+        #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
+      }
+    }
+    for h in compiled.headers { #push(&hdrs, .{ name: h.name, value: h.value }) }
+
+    reply := core.safe_http_request(compiled.url, compiled.method, hdrs[..], compiled.body, compiled.allow_local) catch err {
+      if err == .PermissionDenied {
+        try send_json(res, 400, encode_error("Blocked private or disallowed host"))
+      } else {
+        try send_json(res, 502, encode_error("Could not reach provider endpoint"))
+      }
+      return
+    }
+    raw_doc := json.parse_borrowed_bytes(reply.body) catch &json.Nil
+    returns := core.extract_output_returns(action_kind, cfg, reply.status, raw_doc)
+    if !core.is_native_output_kind(action_kind) && json.is_object(pack_doc) {
+      returns = core.extract_pack_output_returns(pack_doc, action_kind, cfg, reply.status, raw_doc)
+    }
+    w := json.writer(#alloc([]u8, (compiled.url.len + compiled.body.len) * 6 + returns.len * 160 + 512))
+    json.object_begin(&w)
+    json.field(&w, "ok", reply.status >= 200 && reply.status < 300)
+    json.field(&w, "sent", true)
+    json.field(&w, "status", reply.status)
+    json.field(&w, "method", compiled.method)
+    json.field(&w, "url", compiled.url)
+    json.key(&w, "returns")
+    json.object_begin(&w)
+    for r in returns { json.field(&w, r.name, r.value) }
+    json.object_end(&w)
+    json.object_end(&w)
+    try send_json(res, 200, json.finish(&w) catch "{\"ok\":true}")
+  }
+}

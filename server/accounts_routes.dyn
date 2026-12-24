@@ -1015,6 +1015,8 @@ fn write_plan_spec(w: *json.Writer, sp: core.PlanSpec) {
   json.field(w, "per_seat", sp.per_seat)
   json.field(w, "max_vaults", sp.max_vaults)
   json.field(w, "max_members", sp.max_members)
+  json.field(w, "max_published_sites", sp.max_published_sites)
+  json.field(w, "custom_domains", sp.custom_domains)
   json.field(w, "quota_bytes", sp.quota_bytes)
   json.field(w, "offbox_backups", sp.offbox_backups)
   json.field(w, "dedicated_option", sp.dedicated_option)

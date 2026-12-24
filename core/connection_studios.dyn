@@ -1,0 +1,1478 @@
+// Connection Studios: reusable, provider-aware Input Events, Output Actions,
+// and live account resource discovery (folders, calendars, repos, channels)
+// for managed Connections (Outlook, GitHub, Google, Slack, Custom).
+//
+// All records live strictly on the vault's home server alongside connections.
+
+use "core/io"
+use json "core/encoding/json"
+use "core/strings"
+use http "std/net/http"
+use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
+
+pub struct ConnectionInputDef {
+  id: i64,
+  workspace_id: i64,
+  connection_name: str,
+  container_id: i64,
+  name: str,
+  event_kind: str,
+  config_json: str,
+  updated_at: str,
+}
+
+pub struct ConnectionOutputDef {
+  id: i64,
+  workspace_id: i64,
+  connection_name: str,
+  container_id: i64,
+  name: str,
+  action_kind: str,
+  config_json: str,
+  updated_at: str,
+}
+
+pub struct SaveConnectionInput {
+  connection_name: str,
+  container_id: i64,
+  name: str,
+  event_kind: str,
+  config_json: str,
+}
+
+pub struct SaveConnectionOutput {
+  connection_name: str,
+  container_id: i64,
+  name: str,
+  action_kind: str,
+  config_json: str,
+}
+
+pub struct ConnectionResourcesRow {
+  workspace_id: i64,
+  connection_name: str,
+  resources_json: str,
+  updated_at: str,
+}
+
+pub struct CompiledHeader {
+  name: str,
+  value: str,
+}
+
+pub struct CompiledOutputRequest {
+  ok: bool,
+  error: str,
+  method: str,
+  url: str,
+  body: str,
+  headers: []CompiledHeader,
+  allow_local: bool,
+}
+
+pub struct VarPair {
+  name: str,
+  value: str,
+}
+
+pub fn ensure_connection_studio_tables(db: *const orm.Db) !io.IoErr in region {
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS connection_inputs (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, connection_name TEXT NOT NULL DEFAULT '', container_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, event_kind TEXT NOT NULL DEFAULT 'custom_poll', config_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL)",
+  )
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_conn_inputs_ws ON connection_inputs(workspace_id, connection_name)") catch 0
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS connection_outputs (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, connection_name TEXT NOT NULL DEFAULT '', container_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, action_kind TEXT NOT NULL DEFAULT 'custom_http', config_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL)",
+  )
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_conn_outputs_ws ON connection_outputs(workspace_id, connection_name)") catch 0
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS connection_resources (workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, connection_name TEXT NOT NULL, resources_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, connection_name))",
+  )
+}
+
+// --- CRUD: Inputs ---
+
+pub fn list_connection_inputs(eng: *const Engine, workspace_id: i64, connection_name: str) []ConnectionInputDef!io.IoErr in region {
+  clean := strings.trim(connection_name)
+  if clean.len > 0 {
+    return try orm.query_sql<ConnectionInputDef>(
+      &eng.db,
+      "SELECT id, workspace_id, connection_name, container_id, name, event_kind, config_json, updated_at FROM connection_inputs WHERE workspace_id = {} AND connection_name = {} ORDER BY name, id",
+      workspace_id,
+      clean,
+    )
+  }
+  return try orm.query_sql<ConnectionInputDef>(
+    &eng.db,
+    "SELECT id, workspace_id, connection_name, container_id, name, event_kind, config_json, updated_at FROM connection_inputs WHERE workspace_id = {} ORDER BY connection_name, name, id",
+    workspace_id,
+  )
+}
+
+pub fn get_connection_input(eng: *const Engine, workspace_id: i64, id: i64) ConnectionInputDef!io.IoErr in region {
+  return try orm.one_sql<ConnectionInputDef>(
+    &eng.db,
+    "SELECT id, workspace_id, connection_name, container_id, name, event_kind, config_json, updated_at FROM connection_inputs WHERE workspace_id = {} AND id = {}",
+    workspace_id,
+    id,
+  )
+}
+
+pub fn save_connection_input(eng: *Engine, workspace_id: i64, id: i64, input: SaveConnectionInput) ConnectionInputDef!io.IoErr in region {
+  clean_name := strings.trim(input.name)
+  if clean_name.len == 0 || clean_name.len > 120 { fail .InvalidInput }
+  conn := strings.trim(input.connection_name)
+  kind := strings.trim(input.event_kind)
+  if kind.len == 0 { kind = "custom_poll" }
+  cfg := strings.trim(input.config_json)
+  if cfg.len == 0 { cfg = "{}" }
+  if !json.valid(cfg) { fail .InvalidInput }
+  now := now_iso()
+  if id > 0 {
+    _ = try get_connection_input(eng, workspace_id, id)
+    _ = try orm.exec_sql(
+      &eng.db,
+      "UPDATE connection_inputs SET connection_name = {}, container_id = {}, name = {}, event_kind = {}, config_json = {}, updated_at = {} WHERE workspace_id = {} AND id = {}",
+      conn,
+      input.container_id,
+      clean_name,
+      kind,
+      cfg,
+      now,
+      workspace_id,
+      id,
+    )
+    return try get_connection_input(eng, workspace_id, id)
+  }
+  _ = try orm.exec_sql(
+    &eng.db,
+    "INSERT INTO connection_inputs (workspace_id, connection_name, container_id, name, event_kind, config_json, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {})",
+    workspace_id,
+    conn,
+    input.container_id,
+    clean_name,
+    kind,
+    cfg,
+    now,
+  )
+  id_row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
+  return try get_connection_input(eng, workspace_id, id_row.id)
+}
+
+pub fn delete_connection_input(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr in region {
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM connection_inputs WHERE workspace_id = {} AND id = {}", workspace_id, id)
+}
+
+// --- CRUD: Outputs ---
+
+pub fn list_connection_outputs(eng: *const Engine, workspace_id: i64, connection_name: str) []ConnectionOutputDef!io.IoErr in region {
+  clean := strings.trim(connection_name)
+  if clean.len > 0 {
+    return try orm.query_sql<ConnectionOutputDef>(
+      &eng.db,
+      "SELECT id, workspace_id, connection_name, container_id, name, action_kind, config_json, updated_at FROM connection_outputs WHERE workspace_id = {} AND connection_name = {} ORDER BY name, id",
+      workspace_id,
+      clean,
+    )
+  }
+  return try orm.query_sql<ConnectionOutputDef>(
+    &eng.db,
+    "SELECT id, workspace_id, connection_name, container_id, name, action_kind, config_json, updated_at FROM connection_outputs WHERE workspace_id = {} ORDER BY connection_name, name, id",
+    workspace_id,
+  )
+}
+
+pub fn get_connection_output(eng: *const Engine, workspace_id: i64, id: i64) ConnectionOutputDef!io.IoErr in region {
+  return try orm.one_sql<ConnectionOutputDef>(
+    &eng.db,
+    "SELECT id, workspace_id, connection_name, container_id, name, action_kind, config_json, updated_at FROM connection_outputs WHERE workspace_id = {} AND id = {}",
+    workspace_id,
+    id,
+  )
+}
+
+pub fn save_connection_output(eng: *Engine, workspace_id: i64, id: i64, input: SaveConnectionOutput) ConnectionOutputDef!io.IoErr in region {
+  clean_name := strings.trim(input.name)
+  if clean_name.len == 0 || clean_name.len > 120 { fail .InvalidInput }
+  conn := strings.trim(input.connection_name)
+  kind := strings.trim(input.action_kind)
+  if kind.len == 0 { kind = "custom_http" }
+  cfg := strings.trim(input.config_json)
+  if cfg.len == 0 { cfg = "{}" }
+  if !json.valid(cfg) { fail .InvalidInput }
+  now := now_iso()
+  if id > 0 {
+    _ = try get_connection_output(eng, workspace_id, id)
+    _ = try orm.exec_sql(
+      &eng.db,
+      "UPDATE connection_outputs SET connection_name = {}, container_id = {}, name = {}, action_kind = {}, config_json = {}, updated_at = {} WHERE workspace_id = {} AND id = {}",
+      conn,
+      input.container_id,
+      clean_name,
+      kind,
+      cfg,
+      now,
+      workspace_id,
+      id,
+    )
+    return try get_connection_output(eng, workspace_id, id)
+  }
+  _ = try orm.exec_sql(
+    &eng.db,
+    "INSERT INTO connection_outputs (workspace_id, connection_name, container_id, name, action_kind, config_json, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {})",
+    workspace_id,
+    conn,
+    input.container_id,
+    clean_name,
+    kind,
+    cfg,
+    now,
+  )
+  id_row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
+  return try get_connection_output(eng, workspace_id, id_row.id)
+}
+
+pub fn delete_connection_output(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr in region {
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM connection_outputs WHERE workspace_id = {} AND id = {}", workspace_id, id)
+}
+
+// --- Cached Live Resources ---
+
+pub fn get_cached_connection_resources(eng: *const Engine, workspace_id: i64, connection_name: str) ConnectionResourcesRow in region {
+  return orm.one_sql<ConnectionResourcesRow>(
+    &eng.db,
+    "SELECT workspace_id, connection_name, resources_json, updated_at FROM connection_resources WHERE workspace_id = {} AND connection_name = {}",
+    workspace_id,
+    connection_name,
+  ) catch {
+    return .{ workspace_id: workspace_id, connection_name: connection_name, resources_json: "", updated_at: "" }
+  }
+}
+
+pub fn save_cached_connection_resources(eng: *Engine, workspace_id: i64, connection_name: str, resources_json: str) in region {
+  _ = orm.exec_sql(
+    &eng.db,
+    "INSERT INTO connection_resources (workspace_id, connection_name, resources_json, updated_at) VALUES ({}, {}, {}, {}) ON CONFLICT(workspace_id, connection_name) DO UPDATE SET resources_json = excluded.resources_json, updated_at = excluded.updated_at",
+    workspace_id,
+    connection_name,
+    resources_json,
+    now_iso(),
+  ) catch 0
+}
+
+// --- Helpers ---
+
+fn cs_str(doc: *const json.Value, key: str) str {
+  return strings.trim(json.get<str>(doc, key) catch "")
+}
+
+fn cs_bool(doc: *const json.Value, key: str) bool {
+  return json.get<bool>(doc, key) catch false
+}
+
+fn cs_contains_icase(hay: str, needle: str) bool {
+  if needle.len == 0 { return true }
+  if hay.len < needle.len { return false }
+  i: usize = 0
+  for i + needle.len <= hay.len {
+    matched := true
+    for j in 0..needle.len {
+      a := hay[i + j]
+      b := needle[j]
+      if a >= 'A' && a <= 'Z' { a = a + 32 }
+      if b >= 'A' && b <= 'Z' { b = b + 32 }
+      if a != b {
+        matched = false
+        break
+      }
+    }
+    if matched { return true }
+    i += 1
+  }
+  return false
+}
+
+fn cs_safe_path_seg(raw: str) str in region {
+  t := strings.trim(raw)
+  b := strings.make_builder(t.len + 4)
+  for c in t {
+    ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '=' || c == '@'
+    if ok { strings.push_byte(&b, c) }
+  }
+  return strings.text(&b)
+}
+
+fn cs_safe_repo(raw: str) str in region {
+  t := strings.trim(raw)
+  b := strings.make_builder(t.len + 4)
+  for c in t {
+    ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '/'
+    if ok { strings.push_byte(&b, c) }
+  }
+  return strings.text(&b)
+}
+
+fn cs_split_csv(raw: str) []str in region {
+  out: [..]str
+  cur := strings.make_builder(raw.len + 4)
+  for c in raw {
+    if c == ',' || c == ';' || c == '\n' {
+      t := strings.trim(strings.text(&cur))
+      if t.len > 0 { #push(&out, t) }
+      cur = strings.make_builder(32)
+    } else {
+      strings.push_byte(&cur, c)
+    }
+  }
+  last := strings.trim(strings.text(&cur))
+  if last.len > 0 { #push(&out, last) }
+  return out[..]
+}
+
+// Converts simple Markdown paragraphs/bold/bullets into clean email-safe HTML.
+pub fn cs_markdown_to_email_html(md: str) str in region {
+  b := strings.make_builder(md.len * 2 + 64)
+  strings.push(&b, "<div style=\"font-family:sans-serif;line-height:1.55\">")
+  i: usize = 0
+  in_bold := false
+  for i < md.len {
+    if i + 1 < md.len && md[i] == '*' && md[i + 1] == '*' {
+      if in_bold { strings.push(&b, "</strong>") } else { strings.push(&b, "<strong>") }
+      in_bold = !in_bold
+      i += 2
+      continue
+    }
+    c := md[i]
+    if c == '&' { strings.push(&b, "&amp;") }
+    else if c == '<' { strings.push(&b, "&lt;") }
+    else if c == '>' { strings.push(&b, "&gt;") }
+    else if c == '\n' { strings.push(&b, "<br/>") }
+    else { strings.push_byte(&b, c) }
+    i += 1
+  }
+  if in_bold { strings.push(&b, "</strong>") }
+  strings.push(&b, "</div>")
+  return strings.text(&b)
+}
+
+// --- Input Compilation, Filtering & Variable Mapping ---
+
+pub fn compile_connection_input_poll(event_kind: str, cfg: *const json.Value) DeltaPollSpec in region {
+  custom_url := cs_str(cfg, "pollUrl")
+  items_path := cs_str(cfg, "itemsPath")
+  id_field := cs_str(cfg, "idField")
+  cursor_path := cs_str(cfg, "cursorPath")
+  url := custom_url
+
+  case event_kind {
+    "outlook_mail" => {
+      if url.len == 0 {
+        folder := cs_safe_path_seg(cs_str(cfg, "folderId"))
+        if folder.len == 0 { folder = "inbox" }
+        url = strings.format(
+          "https://graph.microsoft.com/v1.0/me/mailFolders/{}/messages/delta?$select=id,subject,from,receivedDateTime,bodyPreview,webLink,isRead,hasAttachments",
+          folder,
+        )
+      }
+      if items_path.len == 0 { items_path = "value" }
+      if id_field.len == 0 { id_field = "id" }
+      if cursor_path.len == 0 { cursor_path = "@odata.deltaLink" }
+    }
+    "outlook_flagged" => {
+      if url.len == 0 {
+        url = "https://graph.microsoft.com/v1.0/me/messages?$filter=flag/flagStatus%20eq%20'flagged'&$top=25&$select=id,subject,from,receivedDateTime,bodyPreview,webLink,isRead,hasAttachments"
+      }
+      if items_path.len == 0 { items_path = "value" }
+      if id_field.len == 0 { id_field = "id" }
+    }
+    "outlook_calendar" => {
+      if url.len == 0 {
+        cal := cs_safe_path_seg(cs_str(cfg, "calendarId"))
+        if cal.len > 0 && cal != "primary" {
+          url = strings.format(
+            "https://graph.microsoft.com/v1.0/me/calendars/{}/events/delta?$select=id,subject,start,end,location,organizer,webLink,isCancelled,onlineMeeting",
+            cal,
+          )
+        } else {
+          url = "https://graph.microsoft.com/v1.0/me/events/delta?$select=id,subject,start,end,location,organizer,webLink,isCancelled,onlineMeeting"
+        }
+      }
+      if items_path.len == 0 { items_path = "value" }
+      if id_field.len == 0 { id_field = "id" }
+      if cursor_path.len == 0 { cursor_path = "@odata.deltaLink" }
+    }
+    "github_issues" => {
+      if url.len == 0 {
+        repo := cs_safe_repo(cs_str(cfg, "repo"))
+        state := cs_safe_path_seg(cs_str(cfg, "state"))
+        if state.len == 0 { state = "open" }
+        label := cs_str(cfg, "label")
+        if repo.len > 0 && strings.contains(repo, "/") {
+          url = strings.format("https://api.github.com/repos/{}/issues?state={}&per_page=30", repo, state)
+        } else {
+          url = strings.format("https://api.github.com/issues?filter=assigned&state={}&per_page=30", state)
+        }
+        if label.len > 0 {
+          url = strings.format("{}&labels={}", url, conn_url_encode(label))
+        }
+      }
+      if id_field.len == 0 { id_field = "id" }
+    }
+    "github_prs" => {
+      if url.len == 0 {
+        repo := cs_safe_repo(cs_str(cfg, "repo"))
+        state := cs_safe_path_seg(cs_str(cfg, "state"))
+        if state.len == 0 { state = "open" }
+        if repo.len > 0 && strings.contains(repo, "/") {
+          url = strings.format("https://api.github.com/repos/{}/pulls?state={}&per_page=30", repo, state)
+        }
+      }
+      if id_field.len == 0 { id_field = "id" }
+    }
+    "github_releases" => {
+      if url.len == 0 {
+        repo := cs_safe_repo(cs_str(cfg, "repo"))
+        if repo.len > 0 && strings.contains(repo, "/") {
+          url = strings.format("https://api.github.com/repos/{}/releases?per_page=20", repo)
+        }
+      }
+      if id_field.len == 0 { id_field = "id" }
+    }
+    "google_calendar" => {
+      if url.len == 0 {
+        cal := cs_str(cfg, "calendarId")
+        if cal.len == 0 { cal = "primary" }
+        url = strings.format("https://www.googleapis.com/calendar/v3/calendars/{}/events?singleEvents=true&maxResults=30", conn_url_encode(cal))
+      }
+      if items_path.len == 0 { items_path = "items" }
+      if id_field.len == 0 { id_field = "id" }
+      if cursor_path.len == 0 { cursor_path = "nextSyncToken" }
+    }
+    "google_gmail" => {
+      if url.len == 0 {
+        url = "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=20"
+        label := cs_safe_path_seg(cs_str(cfg, "labelId"))
+        if label.len > 0 { url = strings.format("{}&labelIds={}", url, label) }
+        q := cs_str(cfg, "query")
+        if q.len > 0 { url = strings.format("{}&q={}", url, conn_url_encode(q)) }
+      }
+      if items_path.len == 0 { items_path = "messages" }
+      if id_field.len == 0 { id_field = "id" }
+    }
+    "slack_messages" => {
+      if url.len == 0 {
+        ch := cs_safe_path_seg(cs_str(cfg, "channelId"))
+        if ch.len > 0 {
+          url = strings.format("https://slack.com/api/conversations.history?channel={}&limit=25", ch)
+        }
+      }
+      if items_path.len == 0 { items_path = "messages" }
+      if id_field.len == 0 { id_field = "ts" }
+    }
+    _ => {}
+  }
+
+  if id_field.len == 0 { id_field = "id" }
+  return .{
+    url: url,
+    method: "GET",
+    body: "",
+    items_path: items_path,
+    id_field: id_field,
+    cursor_path: cursor_path,
+    allow_local: false,
+    host_error: "",
+  }
+}
+
+pub fn is_native_input_kind(event_kind: str) bool {
+  return event_kind == "outlook_mail" ||
+    event_kind == "outlook_calendar" ||
+    event_kind == "outlook_flagged" ||
+    event_kind == "github_issues" ||
+    event_kind == "github_prs" ||
+    event_kind == "github_releases" ||
+    event_kind == "google_calendar" ||
+    event_kind == "google_gmail" ||
+    event_kind == "slack_messages" ||
+    event_kind == "custom_poll"
+}
+
+pub fn compile_connection_input_poll_for_ws(eng: *const Engine, workspace_id: i64, event_kind: str, cfg: *const json.Value) DeltaPollSpec in region {
+  if is_native_input_kind(event_kind) {
+    return compile_connection_input_poll(event_kind, cfg)
+  }
+  mj := find_pack_manifest_for_kind(eng, workspace_id, event_kind, false)
+  if mj.len > 2 {
+    doc := json.parse_borrowed(mj) catch &json.Nil
+    return compile_pack_input_poll(doc, event_kind, cfg)
+  }
+  return compile_connection_input_poll(event_kind, cfg)
+}
+
+pub fn input_item_matches_filters(event_kind: str, cfg: *const json.Value, item: *const json.Value) bool in region {
+  // Outlook mail & flagged filters
+  if event_kind == "outlook_mail" || event_kind == "outlook_flagged" {
+    if cs_bool(cfg, "unreadOnly") {
+      if (json.get<bool>(item, "isRead") catch false) { return false }
+    }
+    from_addr := json_value_text(json_path(item, "from.emailAddress.address"))
+    from_name := json_value_text(json_path(item, "from.emailAddress.name"))
+    if cs_bool(cfg, "skipNoReply") {
+      if cs_contains_icase(from_addr, "noreply") || cs_contains_icase(from_addr, "no-reply") { return false }
+    }
+    from_filter := cs_str(cfg, "fromContains")
+    if from_filter.len > 0 {
+      if !cs_contains_icase(from_addr, from_filter) && !cs_contains_icase(from_name, from_filter) { return false }
+    }
+    subj_filter := cs_str(cfg, "subjectContains")
+    if subj_filter.len > 0 {
+      subj := json_value_text(json_path(item, "subject"))
+      if !cs_contains_icase(subj, subj_filter) { return false }
+    }
+  }
+
+  // Calendar skip cancelled
+  if event_kind == "outlook_calendar" || event_kind == "google_calendar" {
+    if cs_bool(cfg, "skipCancelled") {
+      if (json.get<bool>(item, "isCancelled") catch false) { return false }
+      if strings.trim(json_value_text(json_path(item, "status"))) == "cancelled" { return false }
+    }
+    subj_filter := cs_str(cfg, "subjectContains")
+    if subj_filter.len > 0 {
+      subj := json_value_text(json_path(item, "subject"))
+      if subj.len == 0 { subj = json_value_text(json_path(item, "summary")) }
+      if !cs_contains_icase(subj, subj_filter) { return false }
+    }
+  }
+
+  // GitHub issues exclude PRs when requested (GitHub /issues returns PRs too)
+  if event_kind == "github_issues" {
+    if cs_bool(cfg, "excludePrs") {
+      pr_val := json.object_get(item, "pull_request")
+      if json.is_object(pr_val) { return false }
+    }
+    author_filter := cs_str(cfg, "authorContains")
+    if author_filter.len > 0 {
+      login := json_value_text(json_path(item, "user.login"))
+      if !cs_contains_icase(login, author_filter) { return false }
+    }
+  }
+
+  return true
+}
+
+fn push_var(vars: *[..]VarPair, name: str, value: str) in region {
+  #push(vars, .{ name: name, value: value })
+}
+
+fn github_labels_csv(item: *const json.Value) str in region {
+  lbls := json.object_get(item, "labels")
+  if !json.is_array(lbls) { return "" }
+  b := strings.make_builder(64)
+  wrote := 0
+  for i in 0..json.count(lbls) {
+    nm := strings.trim(json_value_text(json_path(json.at(lbls, i), "name")))
+    if nm.len == 0 { continue }
+    if wrote > 0 { strings.push(&b, ", ") }
+    strings.push(&b, nm)
+    wrote += 1
+  }
+  return strings.text(&b)
+}
+
+pub fn extract_input_variables(event_kind: str, cfg: *const json.Value, item: *const json.Value) []VarPair in region {
+  vars: [..]VarPair
+  if event_kind == "outlook_mail" || event_kind == "outlook_flagged" {
+    push_var(&vars, "Subject", json_value_text(json_path(item, "subject")))
+    push_var(&vars, "From Name", json_value_text(json_path(item, "from.emailAddress.name")))
+    push_var(&vars, "From Email", json_value_text(json_path(item, "from.emailAddress.address")))
+    push_var(&vars, "Received", json_value_text(json_path(item, "receivedDateTime")))
+    push_var(&vars, "Body Preview", json_value_text(json_path(item, "bodyPreview")))
+    push_var(&vars, "Web Link", json_value_text(json_path(item, "webLink")))
+    push_var(&vars, "Message ID", json_value_text(json_path(item, "id")))
+  } else if event_kind == "outlook_calendar" {
+    push_var(&vars, "Subject", json_value_text(json_path(item, "subject")))
+    push_var(&vars, "Start", json_value_text(json_path(item, "start.dateTime")))
+    push_var(&vars, "End", json_value_text(json_path(item, "end.dateTime")))
+    push_var(&vars, "Location", json_value_text(json_path(item, "location.displayName")))
+    push_var(&vars, "Organizer", json_value_text(json_path(item, "organizer.emailAddress.address")))
+    push_var(&vars, "Web Link", json_value_text(json_path(item, "webLink")))
+    push_var(&vars, "Teams Join URL", json_value_text(json_path(item, "onlineMeeting.joinUrl")))
+    push_var(&vars, "Event ID", json_value_text(json_path(item, "id")))
+  } else if event_kind == "github_issues" || event_kind == "github_prs" {
+    push_var(&vars, "Title", json_value_text(json_path(item, "title")))
+    push_var(&vars, "Issue #", json_value_text(json_path(item, "number")))
+    push_var(&vars, "Author", json_value_text(json_path(item, "user.login")))
+    push_var(&vars, "State", json_value_text(json_path(item, "state")))
+    push_var(&vars, "Labels", github_labels_csv(item))
+    push_var(&vars, "Body", json_value_text(json_path(item, "body")))
+    push_var(&vars, "URL", json_value_text(json_path(item, "html_url")))
+    push_var(&vars, "Updated At", json_value_text(json_path(item, "updated_at")))
+  } else if event_kind == "github_releases" {
+    push_var(&vars, "Tag", json_value_text(json_path(item, "tag_name")))
+    push_var(&vars, "Name", json_value_text(json_path(item, "name")))
+    push_var(&vars, "Notes", json_value_text(json_path(item, "body")))
+    push_var(&vars, "URL", json_value_text(json_path(item, "html_url")))
+    push_var(&vars, "Published At", json_value_text(json_path(item, "published_at")))
+  } else if event_kind == "google_calendar" {
+    push_var(&vars, "Summary", json_value_text(json_path(item, "summary")))
+    start_dt := json_value_text(json_path(item, "start.dateTime"))
+    if start_dt.len == 0 { start_dt = json_value_text(json_path(item, "start.date")) }
+    end_dt := json_value_text(json_path(item, "end.dateTime"))
+    if end_dt.len == 0 { end_dt = json_value_text(json_path(item, "end.date")) }
+    push_var(&vars, "Start", start_dt)
+    push_var(&vars, "End", end_dt)
+    push_var(&vars, "Location", json_value_text(json_path(item, "location")))
+    push_var(&vars, "Web Link", json_value_text(json_path(item, "htmlLink")))
+    push_var(&vars, "Event ID", json_value_text(json_path(item, "id")))
+  } else if event_kind == "slack_messages" {
+    push_var(&vars, "Text", json_value_text(json_path(item, "text")))
+    push_var(&vars, "User", json_value_text(json_path(item, "user")))
+    push_var(&vars, "Timestamp", json_value_text(json_path(item, "ts")))
+  }
+
+  // User-configured extra field mappings: [{ name: "Custom Var", path: "nested.field" }]
+  extra := json.object_get(cfg, "variables")
+  if json.is_array(extra) {
+    for i in 0..json.count(extra) {
+      row := json.at(extra, i)
+      nm := cs_str(row, "name")
+      pth := cs_str(row, "path")
+      if nm.len > 0 && pth.len > 0 {
+        push_var(&vars, nm, json_value_text(json_path(item, pth)))
+      }
+    }
+  }
+  return vars[..]
+}
+
+pub fn enrich_input_item_json_with_vars(vars: []VarPair, raw_json: str) str in region {
+  if vars.len == 0 { return raw_json }
+  trimmed := strings.trim(raw_json)
+  b := strings.make_builder(trimmed.len + vars.len * 64 + 64)
+  strings.push_byte(&b, '{')
+  first := true
+  for v in vars {
+    if !first { strings.push_byte(&b, ',') }
+    first = false
+    strings.push(&b, json.write_string(v.name))
+    strings.push_byte(&b, ':')
+    strings.push(&b, json.write_string(v.value))
+  }
+  if trimmed.len >= 2 && trimmed[0] == '{' && trimmed[trimmed.len - 1] == '}' {
+    inner := strings.trim(trimmed[1..trimmed.len - 1])
+    if inner.len > 0 {
+      if !first { strings.push_byte(&b, ',') }
+      strings.push(&b, inner)
+    }
+  }
+  strings.push_byte(&b, '}')
+  return strings.text(&b)
+}
+
+// Merges extracted friendly variable names (e.g. "Subject", "From Email")
+// alongside the original JSON object fields so both {{input.Subject}} and
+// {{input.subject}} work cleanly in templates.
+pub fn enrich_input_item_json(event_kind: str, cfg: *const json.Value, raw_json: str, item: *const json.Value) str in region {
+  return enrich_input_item_json_with_vars(extract_input_variables(event_kind, cfg, item), raw_json)
+}
+
+pub fn extract_input_variables_for_ws(eng: *const Engine, workspace_id: i64, event_kind: str, cfg: *const json.Value, item: *const json.Value) []VarPair in region {
+  if is_native_input_kind(event_kind) {
+    return extract_input_variables(event_kind, cfg, item)
+  }
+  mj := find_pack_manifest_for_kind(eng, workspace_id, event_kind, false)
+  if mj.len > 2 {
+    doc := json.parse_borrowed(mj) catch &json.Nil
+    return extract_pack_input_variables(doc, event_kind, cfg, item)
+  }
+  return extract_input_variables(event_kind, cfg, item)
+}
+
+// --- Output Compilation (Safe Structured Payloads) ---
+
+// Resolves {{param.X}} and {{account.X}} tokens first, then falls back to
+// the automation TemplateScope (when provided).
+fn cs_render_value(
+  tpl: str,
+  params: *const json.Value,
+  account_email: str,
+  account_tz: str,
+  scope: *const TemplateScope,
+  has_scope: bool,
+) str in region {
+  if !strings.contains(tpl, "{{") { return tpl }
+  b := strings.make_builder(tpl.len + 64)
+  i: usize = 0
+  for i < tpl.len {
+    if i + 1 < tpl.len && tpl[i] == '{' && tpl[i + 1] == '{' {
+      j := i + 2
+      found := false
+      for j + 1 < tpl.len {
+        if tpl[j] == '}' && tpl[j + 1] == '}' {
+          found = true
+          break
+        }
+        j += 1
+      }
+      if found {
+        expr := strings.trim(tpl[i + 2..j])
+        if strings.starts_with(expr, "param.") {
+          pname := expr[6..]
+          val := json_value_text(json.object_get(params, pname))
+          if has_scope && strings.contains(val, "{{") {
+            val = render_template(val, scope, false)
+          }
+          strings.push(&b, val)
+        } else if expr == "account.email" {
+          strings.push(&b, account_email)
+        } else if expr == "account.timezone" {
+          strings.push(&b, account_tz)
+        } else if has_scope {
+          strings.push(&b, template_value(scope, expr))
+        } else {
+          // Preserve unresolved template tokens in dry-run preview if no automation scope
+          strings.push(&b, tpl[i..j + 2])
+        }
+        i = j + 2
+        continue
+      }
+    }
+    strings.push_byte(&b, tpl[i])
+    i += 1
+  }
+  return strings.text(&b)
+}
+
+fn write_graph_recipients(w: *json.Writer, key: str, raw_csv: str) in region {
+  addrs := cs_split_csv(raw_csv)
+  if addrs.len == 0 { return }
+  json.key(w, key)
+  json.array_begin(w)
+  for a in addrs {
+    json.object_begin(w)
+    json.key(w, "emailAddress")
+    json.object_begin(w)
+    json.field(w, "address", a)
+    json.object_end(w)
+    json.object_end(w)
+  }
+  json.array_end(w)
+}
+
+fn write_graph_attendees(w: *json.Writer, raw_csv: str) in region {
+  addrs := cs_split_csv(raw_csv)
+  if addrs.len == 0 { return }
+  json.key(w, "attendees")
+  json.array_begin(w)
+  for a in addrs {
+    json.object_begin(w)
+    json.key(w, "emailAddress")
+    json.object_begin(w)
+    json.field(w, "address", a)
+    json.object_end(w)
+    json.field(w, "type", "required")
+    json.object_end(w)
+  }
+  json.array_end(w)
+}
+
+pub fn compile_connection_output_request(
+  action_kind: str,
+  cfg: *const json.Value,
+  params: *const json.Value,
+  account_email: str,
+  account_tz: str,
+  scope: *const TemplateScope,
+  has_scope: bool,
+) CompiledOutputRequest in region {
+  hdrs: [..]CompiledHeader
+  tz_default := account_tz
+  if tz_default.len == 0 { tz_default = "UTC" }
+
+  case action_kind {
+    "outlook_send_email" => {
+      to_raw := cs_render_value(cs_str(cfg, "to"), params, account_email, tz_default, scope, has_scope)
+      cc_raw := cs_render_value(cs_str(cfg, "cc"), params, account_email, tz_default, scope, has_scope)
+      bcc_raw := cs_render_value(cs_str(cfg, "bcc"), params, account_email, tz_default, scope, has_scope)
+      subj := cs_render_value(cs_str(cfg, "subject"), params, account_email, tz_default, scope, has_scope)
+      body_md := cs_render_value(cs_str(cfg, "body"), params, account_email, tz_default, scope, has_scope)
+      importance := cs_str(cfg, "importance")
+      if importance.len == 0 { importance = "normal" }
+      is_draft := cs_bool(cfg, "saveAsDraft")
+      if !is_draft && cs_split_csv(to_raw).len == 0 {
+        return .{ ok: false, error: "Email output requires at least one To recipient" }
+      }
+      html := cs_markdown_to_email_html(body_md)
+      w := json.writer(#alloc([]u8, (to_raw.len + cc_raw.len + bcc_raw.len + subj.len + html.len) * 6 + 512))
+      if is_draft {
+        json.object_begin(&w)
+        json.field(&w, "subject", subj)
+        json.field(&w, "importance", importance)
+        json.key(&w, "body")
+        json.object_begin(&w)
+        json.field(&w, "contentType", "HTML")
+        json.field(&w, "content", html)
+        json.object_end(&w)
+        write_graph_recipients(&w, "toRecipients", to_raw)
+        write_graph_recipients(&w, "ccRecipients", cc_raw)
+        write_graph_recipients(&w, "bccRecipients", bcc_raw)
+        json.object_end(&w)
+        return .{
+          ok: true,
+          method: "POST",
+          url: "https://graph.microsoft.com/v1.0/me/messages",
+          body: json.finish(&w) catch "{}",
+          headers: hdrs[..],
+        }
+      }
+      json.object_begin(&w)
+      json.key(&w, "message")
+      json.object_begin(&w)
+      json.field(&w, "subject", subj)
+      json.field(&w, "importance", importance)
+      json.key(&w, "body")
+      json.object_begin(&w)
+      json.field(&w, "contentType", "HTML")
+      json.field(&w, "content", html)
+      json.object_end(&w)
+      write_graph_recipients(&w, "toRecipients", to_raw)
+      write_graph_recipients(&w, "ccRecipients", cc_raw)
+      write_graph_recipients(&w, "bccRecipients", bcc_raw)
+      json.object_end(&w)
+      json.field(&w, "saveToSentItems", true)
+      json.object_end(&w)
+      return .{
+        ok: true,
+        method: "POST",
+        url: "https://graph.microsoft.com/v1.0/me/sendMail",
+        body: json.finish(&w) catch "{}",
+        headers: hdrs[..],
+      }
+    }
+
+    "outlook_reply_email" => {
+      msg_id := cs_safe_path_seg(cs_render_value(cs_str(cfg, "messageId"), params, account_email, tz_default, scope, has_scope))
+      comment := cs_render_value(cs_str(cfg, "body"), params, account_email, tz_default, scope, has_scope)
+      if msg_id.len == 0 { return .{ ok: false, error: "Reply output requires a Message ID" } }
+      w := json.writer(#alloc([]u8, comment.len * 6 + 128))
+      json.object_begin(&w)
+      json.field(&w, "comment", comment)
+      json.object_end(&w)
+      return .{
+        ok: true,
+        method: "POST",
+        url: strings.format("https://graph.microsoft.com/v1.0/me/messages/{}/reply", msg_id),
+        body: json.finish(&w) catch "{}",
+        headers: hdrs[..],
+      }
+    }
+
+    "outlook_create_event" => {
+      cal := cs_safe_path_seg(cs_render_value(cs_str(cfg, "calendarId"), params, account_email, tz_default, scope, has_scope))
+      title := cs_render_value(cs_str(cfg, "title"), params, account_email, tz_default, scope, has_scope)
+      start_dt := cs_render_value(cs_str(cfg, "start"), params, account_email, tz_default, scope, has_scope)
+      end_dt := cs_render_value(cs_str(cfg, "end"), params, account_email, tz_default, scope, has_scope)
+      tz := cs_render_value(cs_str(cfg, "timeZone"), params, account_email, tz_default, scope, has_scope)
+      if tz.len == 0 { tz = tz_default }
+      loc := cs_render_value(cs_str(cfg, "location"), params, account_email, tz_default, scope, has_scope)
+      att := cs_render_value(cs_str(cfg, "attendees"), params, account_email, tz_default, scope, has_scope)
+      body_md := cs_render_value(cs_str(cfg, "body"), params, account_email, tz_default, scope, has_scope)
+      teams := cs_bool(cfg, "isOnlineMeeting")
+      if title.len == 0 { return .{ ok: false, error: "Calendar event requires a Title" } }
+      html := cs_markdown_to_email_html(body_md)
+      w := json.writer(#alloc([]u8, (title.len + start_dt.len + end_dt.len + loc.len + att.len + html.len) * 6 + 512))
+      json.object_begin(&w)
+      json.field(&w, "subject", title)
+      json.key(&w, "start")
+      json.object_begin(&w)
+      json.field(&w, "dateTime", start_dt)
+      json.field(&w, "timeZone", tz)
+      json.object_end(&w)
+      json.key(&w, "end")
+      json.object_begin(&w)
+      json.field(&w, "dateTime", end_dt)
+      json.field(&w, "timeZone", tz)
+      json.object_end(&w)
+      if loc.len > 0 {
+        json.key(&w, "location")
+        json.object_begin(&w)
+        json.field(&w, "displayName", loc)
+        json.object_end(&w)
+      }
+      if body_md.len > 0 {
+        json.key(&w, "body")
+        json.object_begin(&w)
+        json.field(&w, "contentType", "HTML")
+        json.field(&w, "content", html)
+        json.object_end(&w)
+      }
+      write_graph_attendees(&w, att)
+      if teams {
+        json.field(&w, "isOnlineMeeting", true)
+        json.field(&w, "onlineMeetingProvider", "teamsForBusiness")
+      }
+      json.object_end(&w)
+      url := "https://graph.microsoft.com/v1.0/me/events"
+      if cal.len > 0 && cal != "primary" {
+        url = strings.format("https://graph.microsoft.com/v1.0/me/calendars/{}/events", cal)
+      }
+      return .{
+        ok: true,
+        method: "POST",
+        url: url,
+        body: json.finish(&w) catch "{}",
+        headers: hdrs[..],
+      }
+    }
+
+    "outlook_update_event" => {
+      ev_id := cs_safe_path_seg(cs_render_value(cs_str(cfg, "eventId"), params, account_email, tz_default, scope, has_scope))
+      if ev_id.len == 0 { return .{ ok: false, error: "Update event requires an Event ID" } }
+      title := cs_render_value(cs_str(cfg, "title"), params, account_email, tz_default, scope, has_scope)
+      start_dt := cs_render_value(cs_str(cfg, "start"), params, account_email, tz_default, scope, has_scope)
+      end_dt := cs_render_value(cs_str(cfg, "end"), params, account_email, tz_default, scope, has_scope)
+      tz := cs_render_value(cs_str(cfg, "timeZone"), params, account_email, tz_default, scope, has_scope)
+      if tz.len == 0 { tz = tz_default }
+      body_md := cs_render_value(cs_str(cfg, "body"), params, account_email, tz_default, scope, has_scope)
+      w := json.writer(#alloc([]u8, (title.len + start_dt.len + end_dt.len + body_md.len) * 6 + 384))
+      json.object_begin(&w)
+      if title.len > 0 { json.field(&w, "subject", title) }
+      if start_dt.len > 0 {
+        json.key(&w, "start")
+        json.object_begin(&w)
+        json.field(&w, "dateTime", start_dt)
+        json.field(&w, "timeZone", tz)
+        json.object_end(&w)
+      }
+      if end_dt.len > 0 {
+        json.key(&w, "end")
+        json.object_begin(&w)
+        json.field(&w, "dateTime", end_dt)
+        json.field(&w, "timeZone", tz)
+        json.object_end(&w)
+      }
+      if body_md.len > 0 {
+        json.key(&w, "body")
+        json.object_begin(&w)
+        json.field(&w, "contentType", "HTML")
+        json.field(&w, "content", cs_markdown_to_email_html(body_md))
+        json.object_end(&w)
+      }
+      json.object_end(&w)
+      return .{
+        ok: true,
+        method: "PATCH",
+        url: strings.format("https://graph.microsoft.com/v1.0/me/events/{}", ev_id),
+        body: json.finish(&w) catch "{}",
+        headers: hdrs[..],
+      }
+    }
+
+    "github_create_issue" => {
+      repo := cs_safe_repo(cs_render_value(cs_str(cfg, "repo"), params, account_email, tz_default, scope, has_scope))
+      title := cs_render_value(cs_str(cfg, "title"), params, account_email, tz_default, scope, has_scope)
+      body := cs_render_value(cs_str(cfg, "body"), params, account_email, tz_default, scope, has_scope)
+      labels := cs_split_csv(cs_render_value(cs_str(cfg, "labels"), params, account_email, tz_default, scope, has_scope))
+      assignees := cs_split_csv(cs_render_value(cs_str(cfg, "assignees"), params, account_email, tz_default, scope, has_scope))
+      if repo.len == 0 || !strings.contains(repo, "/") { return .{ ok: false, error: "GitHub Create Issue requires a repo (owner/name)" } }
+      if title.len == 0 { return .{ ok: false, error: "GitHub Create Issue requires a Title" } }
+      w := json.writer(#alloc([]u8, (title.len + body.len) * 6 + (labels.len + assignees.len) * 64 + 256))
+      json.object_begin(&w)
+      json.field(&w, "title", title)
+      if body.len > 0 { json.field(&w, "body", body) }
+      if labels.len > 0 {
+        json.key(&w, "labels")
+        json.array_begin(&w)
+        for l in labels { json.raw(&w, json.write_string(l)) }
+        json.array_end(&w)
+      }
+      if assignees.len > 0 {
+        json.key(&w, "assignees")
+        json.array_begin(&w)
+        for a in assignees { json.raw(&w, json.write_string(a)) }
+        json.array_end(&w)
+      }
+      json.object_end(&w)
+      #push(&hdrs, .{ name: "Accept", value: "application/vnd.github+json" })
+      return .{
+        ok: true,
+        method: "POST",
+        url: strings.format("https://api.github.com/repos/{}/issues", repo),
+        body: json.finish(&w) catch "{}",
+        headers: hdrs[..],
+      }
+    }
+
+    "github_update_issue" => {
+      repo := cs_safe_repo(cs_render_value(cs_str(cfg, "repo"), params, account_email, tz_default, scope, has_scope))
+      num := cs_safe_path_seg(cs_render_value(cs_str(cfg, "issueNumber"), params, account_email, tz_default, scope, has_scope))
+      state := cs_render_value(cs_str(cfg, "state"), params, account_email, tz_default, scope, has_scope)
+      title := cs_render_value(cs_str(cfg, "title"), params, account_email, tz_default, scope, has_scope)
+      body := cs_render_value(cs_str(cfg, "body"), params, account_email, tz_default, scope, has_scope)
+      labels := cs_split_csv(cs_render_value(cs_str(cfg, "labels"), params, account_email, tz_default, scope, has_scope))
+      if repo.len == 0 || !strings.contains(repo, "/") { return .{ ok: false, error: "GitHub Update Issue requires a repo (owner/name)" } }
+      if num.len == 0 { return .{ ok: false, error: "GitHub Update Issue requires an Issue #" } }
+      w := json.writer(#alloc([]u8, (title.len + body.len + state.len) * 6 + labels.len * 64 + 256))
+      json.object_begin(&w)
+      if state.len > 0 { json.field(&w, "state", state) }
+      if title.len > 0 { json.field(&w, "title", title) }
+      if body.len > 0 { json.field(&w, "body", body) }
+      if labels.len > 0 {
+        json.key(&w, "labels")
+        json.array_begin(&w)
+        for l in labels { json.raw(&w, json.write_string(l)) }
+        json.array_end(&w)
+      }
+      json.object_end(&w)
+      #push(&hdrs, .{ name: "Accept", value: "application/vnd.github+json" })
+      return .{
+        ok: true,
+        method: "PATCH",
+        url: strings.format("https://api.github.com/repos/{}/issues/{}", repo, num),
+        body: json.finish(&w) catch "{}",
+        headers: hdrs[..],
+      }
+    }
+
+    "github_add_comment" => {
+      repo := cs_safe_repo(cs_render_value(cs_str(cfg, "repo"), params, account_email, tz_default, scope, has_scope))
+      num := cs_safe_path_seg(cs_render_value(cs_str(cfg, "issueNumber"), params, account_email, tz_default, scope, has_scope))
+      body := cs_render_value(cs_str(cfg, "body"), params, account_email, tz_default, scope, has_scope)
+      if repo.len == 0 || !strings.contains(repo, "/") { return .{ ok: false, error: "GitHub Comment requires a repo (owner/name)" } }
+      if num.len == 0 { return .{ ok: false, error: "GitHub Comment requires an Issue #" } }
+      if body.len == 0 { return .{ ok: false, error: "GitHub Comment requires a Body" } }
+      w := json.writer(#alloc([]u8, body.len * 6 + 128))
+      json.object_begin(&w)
+      json.field(&w, "body", body)
+      json.object_end(&w)
+      #push(&hdrs, .{ name: "Accept", value: "application/vnd.github+json" })
+      return .{
+        ok: true,
+        method: "POST",
+        url: strings.format("https://api.github.com/repos/{}/issues/{}/comments", repo, num),
+        body: json.finish(&w) catch "{}",
+        headers: hdrs[..],
+      }
+    }
+
+    "google_create_event" => {
+      cal := cs_render_value(cs_str(cfg, "calendarId"), params, account_email, tz_default, scope, has_scope)
+      if cal.len == 0 { cal = "primary" }
+      title := cs_render_value(cs_str(cfg, "title"), params, account_email, tz_default, scope, has_scope)
+      start_dt := cs_render_value(cs_str(cfg, "start"), params, account_email, tz_default, scope, has_scope)
+      end_dt := cs_render_value(cs_str(cfg, "end"), params, account_email, tz_default, scope, has_scope)
+      tz := cs_render_value(cs_str(cfg, "timeZone"), params, account_email, tz_default, scope, has_scope)
+      if tz.len == 0 { tz = tz_default }
+      loc := cs_render_value(cs_str(cfg, "location"), params, account_email, tz_default, scope, has_scope)
+      body := cs_render_value(cs_str(cfg, "body"), params, account_email, tz_default, scope, has_scope)
+      att := cs_split_csv(cs_render_value(cs_str(cfg, "attendees"), params, account_email, tz_default, scope, has_scope))
+      if title.len == 0 { return .{ ok: false, error: "Google Calendar Event requires a Title" } }
+      w := json.writer(#alloc([]u8, (title.len + start_dt.len + end_dt.len + loc.len + body.len) * 6 + att.len * 80 + 384))
+      json.object_begin(&w)
+      json.field(&w, "summary", title)
+      if loc.len > 0 { json.field(&w, "location", loc) }
+      if body.len > 0 { json.field(&w, "description", body) }
+      json.key(&w, "start")
+      json.object_begin(&w)
+      json.field(&w, "dateTime", start_dt)
+      json.field(&w, "timeZone", tz)
+      json.object_end(&w)
+      json.key(&w, "end")
+      json.object_begin(&w)
+      json.field(&w, "dateTime", end_dt)
+      json.field(&w, "timeZone", tz)
+      json.object_end(&w)
+      if att.len > 0 {
+        json.key(&w, "attendees")
+        json.array_begin(&w)
+        for a in att {
+          json.object_begin(&w)
+          json.field(&w, "email", a)
+          json.object_end(&w)
+        }
+        json.array_end(&w)
+      }
+      json.object_end(&w)
+      return .{
+        ok: true,
+        method: "POST",
+        url: strings.format("https://www.googleapis.com/calendar/v3/calendars/{}/events", conn_url_encode(cal)),
+        body: json.finish(&w) catch "{}",
+        headers: hdrs[..],
+      }
+    }
+
+    "slack_post_message" => {
+      ch := cs_render_value(cs_str(cfg, "channelId"), params, account_email, tz_default, scope, has_scope)
+      text := cs_render_value(cs_str(cfg, "body"), params, account_email, tz_default, scope, has_scope)
+      title := cs_render_value(cs_str(cfg, "title"), params, account_email, tz_default, scope, has_scope)
+      if ch.len == 0 { return .{ ok: false, error: "Slack Message requires a Channel" } }
+      if text.len == 0 && title.len == 0 { return .{ ok: false, error: "Slack Message requires a message body" } }
+      fallback := text
+      if title.len > 0 && text.len > 0 { fallback = strings.format("*{}*\n{}", title, text) }
+      else if title.len > 0 { fallback = title }
+      w := json.writer(#alloc([]u8, (ch.len + fallback.len) * 6 + 256))
+      json.object_begin(&w)
+      json.field(&w, "channel", ch)
+      json.field(&w, "text", fallback)
+      json.object_end(&w)
+      return .{
+        ok: true,
+        method: "POST",
+        url: "https://slack.com/api/chat.postMessage",
+        body: json.finish(&w) catch "{}",
+        headers: hdrs[..],
+      }
+    }
+
+    _ => {
+      // custom_http
+      method := normalize_http_method(cs_str(cfg, "method"))
+      url := cs_render_value(cs_str(cfg, "url"), params, account_email, tz_default, scope, has_scope)
+      if url.len == 0 { return .{ ok: false, error: "Custom HTTP output requires a URL" } }
+      raw_body := cs_str(cfg, "body")
+      body := ""
+      if method != "GET" && method != "DELETE" && raw_body.len > 0 {
+        body = cs_render_value(raw_body, params, account_email, tz_default, scope, has_scope)
+      }
+      return .{
+        ok: true,
+        method: method,
+        url: url,
+        body: body,
+        headers: hdrs[..],
+      }
+    }
+  }
+}
+
+pub fn extract_output_returns(action_kind: str, cfg: *const json.Value, status: i64, resp: *const json.Value) []VarPair in region {
+  vars: [..]VarPair
+  push_var(&vars, "Status", strings.format("{}", status))
+  if action_kind == "outlook_send_email" {
+    push_var(&vars, "Message ID", json_value_text(json_path(resp, "id")))
+    push_var(&vars, "Web Link", json_value_text(json_path(resp, "webLink")))
+  } else if action_kind == "outlook_create_event" || action_kind == "outlook_update_event" {
+    push_var(&vars, "Event ID", json_value_text(json_path(resp, "id")))
+    push_var(&vars, "Web Link", json_value_text(json_path(resp, "webLink")))
+    push_var(&vars, "Teams Join URL", json_value_text(json_path(resp, "onlineMeeting.joinUrl")))
+  } else if action_kind == "github_create_issue" || action_kind == "github_update_issue" {
+    push_var(&vars, "Issue #", json_value_text(json_path(resp, "number")))
+    push_var(&vars, "Issue URL", json_value_text(json_path(resp, "html_url")))
+    push_var(&vars, "State", json_value_text(json_path(resp, "state")))
+    push_var(&vars, "ID", json_value_text(json_path(resp, "id")))
+  } else if action_kind == "github_add_comment" {
+    push_var(&vars, "Comment ID", json_value_text(json_path(resp, "id")))
+    push_var(&vars, "Comment URL", json_value_text(json_path(resp, "html_url")))
+  } else if action_kind == "google_create_event" {
+    push_var(&vars, "Event ID", json_value_text(json_path(resp, "id")))
+    push_var(&vars, "Web Link", json_value_text(json_path(resp, "htmlLink")))
+  } else if action_kind == "slack_post_message" {
+    push_var(&vars, "Timestamp", json_value_text(json_path(resp, "ts")))
+    push_var(&vars, "Channel", json_value_text(json_path(resp, "channel")))
+  }
+  extra := json.object_get(cfg, "returns")
+  if json.is_array(extra) {
+    for i in 0..json.count(extra) {
+      row := json.at(extra, i)
+      nm := cs_str(row, "name")
+      pth := cs_str(row, "path")
+      if nm.len > 0 && pth.len > 0 {
+        push_var(&vars, nm, json_value_text(json_path(resp, pth)))
+      }
+    }
+  }
+  return vars[..]
+}
+
+pub fn is_native_output_kind(action_kind: str) bool {
+  return action_kind == "outlook_send_email" ||
+    action_kind == "outlook_reply_email" ||
+    action_kind == "outlook_create_event" ||
+    action_kind == "outlook_update_event" ||
+    action_kind == "github_create_issue" ||
+    action_kind == "github_update_issue" ||
+    action_kind == "github_add_comment" ||
+    action_kind == "google_create_event" ||
+    action_kind == "slack_post_message" ||
+    action_kind == "custom_http"
+}
+
+pub fn compile_connection_output_request_for_ws(
+  eng: *const Engine,
+  workspace_id: i64,
+  action_kind: str,
+  cfg: *const json.Value,
+  params: *const json.Value,
+  account_email: str,
+  account_tz: str,
+  scope: *const TemplateScope,
+  has_scope: bool,
+) CompiledOutputRequest in region {
+  if is_native_output_kind(action_kind) {
+    return compile_connection_output_request(action_kind, cfg, params, account_email, account_tz, scope, has_scope)
+  }
+  mj := find_pack_manifest_for_kind(eng, workspace_id, action_kind, true)
+  if mj.len > 2 {
+    doc := json.parse_borrowed(mj) catch &json.Nil
+    return compile_pack_output_request(doc, action_kind, cfg, params, account_email, account_tz, scope, has_scope)
+  }
+  return compile_connection_output_request(action_kind, cfg, params, account_email, account_tz, scope, has_scope)
+}
+
+pub fn extract_output_returns_for_ws(eng: *const Engine, workspace_id: i64, action_kind: str, cfg: *const json.Value, status: i64, resp: *const json.Value) []VarPair in region {
+  if is_native_output_kind(action_kind) {
+    return extract_output_returns(action_kind, cfg, status, resp)
+  }
+  mj := find_pack_manifest_for_kind(eng, workspace_id, action_kind, true)
+  if mj.len > 2 {
+    doc := json.parse_borrowed(mj) catch &json.Nil
+    return extract_pack_output_returns(doc, action_kind, cfg, status, resp)
+  }
+  return extract_output_returns(action_kind, cfg, status, resp)
+}
+
+pub fn enrich_output_response_json_with_vars(vars: []VarPair, raw_body: str) str in region {
+  trimmed := strings.trim(raw_body)
+  b := strings.make_builder(trimmed.len + vars.len * 64 + 64)
+  strings.push_byte(&b, '{')
+  first := true
+  for v in vars {
+    if !first { strings.push_byte(&b, ',') }
+    first = false
+    strings.push(&b, json.write_string(v.name))
+    strings.push_byte(&b, ':')
+    strings.push(&b, json.write_string(v.value))
+  }
+  if trimmed.len >= 2 && trimmed[0] == '{' && trimmed[trimmed.len - 1] == '}' {
+    inner := strings.trim(trimmed[1..trimmed.len - 1])
+    if inner.len > 0 {
+      if !first { strings.push_byte(&b, ',') }
+      strings.push(&b, inner)
+    }
+  }
+  strings.push_byte(&b, '}')
+  return strings.text(&b)
+}
+
+pub fn enrich_output_response_json(action_kind: str, cfg: *const json.Value, status: i64, raw_body: str, resp: *const json.Value) str in region {
+  return enrich_output_response_json_with_vars(extract_output_returns(action_kind, cfg, status, resp), raw_body)
+}
+
+pub fn enrich_output_response_json_for_ws(eng: *const Engine, workspace_id: i64, action_kind: str, cfg: *const json.Value, status: i64, raw_body: str, resp: *const json.Value) str in region {
+  return enrich_output_response_json_with_vars(extract_output_returns_for_ws(eng, workspace_id, action_kind, cfg, status, resp), raw_body)
+}
+
+// --- Live Account Resource Discovery ---
+
+fn cs_fetch_json(url: str, token: str) *const json.Value in region {
+  hdrs: [3]http.Header = [
+    .{ name: "Authorization", value: strings.format("Bearer {}", token) },
+    .{ name: "Accept", value: "application/json" },
+    .{ name: "User-Agent", value: "trackr" },
+  ]
+  resp := safe_http_request(url, "GET", hdrs[..], "", false) catch { return &json.Nil }
+  if resp.status < 200 || resp.status >= 300 { return &json.Nil }
+  return json.parse_borrowed_bytes(resp.body) catch &json.Nil
+}
+
+fn write_resource_group(w: *json.Writer, key: str, label: str, items: []VarPair) {
+  json.object_begin(w)
+  json.field(w, "key", key)
+  json.field(w, "label", label)
+  json.key(w, "items")
+  json.array_begin(w)
+  for it in items {
+    json.object_begin(w)
+    json.field(w, "id", it.name)
+    json.field(w, "label", it.value)
+    json.object_end(w)
+  }
+  json.array_end(w)
+  json.object_end(w)
+}
+
+// Fetches live account variables (folders, calendars, repos, channels, timezone)
+// from the connected provider and caches them on the home server.
+// Caller must NOT hold gate.
+pub fn discover_connection_resources(
+  eng: *Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  conn_name: str,
+  now_unix: i64,
+  force_refresh: bool,
+) str in region {
+  sq.checkout(gate)
+  conn := get_connection(eng, workspace_id, conn_name) catch {
+    sq.checkin(gate)
+    return "{\"ok\":false,\"error\":\"Connection not found\"}"
+  }
+  cached := get_cached_connection_resources(eng, workspace_id, conn_name)
+  pack_manifest_json := get_integration_pack_manifest(eng, workspace_id, conn.provider)
+  sq.checkin(gate)
+
+  if !force_refresh && cached.resources_json.len > 2 {
+    return cached.resources_json
+  }
+
+  account := conn.account_label
+  timezone := "UTC"
+  connected := false
+  grp1: [..]VarPair
+  grp2: [..]VarPair
+  grp1_key := ""
+  grp1_label := ""
+  grp2_key := ""
+  grp2_label := ""
+  pack_groups: [..]str
+
+  tok := resolve_connection_token(eng, gate, workspace_id, conn_name, now_unix)
+  if tok.ok && tok.token.len > 0 {
+    connected = true
+    case conn.provider {
+      "outlook" => {
+        grp1_key = "folders"
+        grp1_label = "Mail Folders"
+        grp2_key = "calendars"
+        grp2_label = "Calendars"
+        me := cs_fetch_json("https://graph.microsoft.com/v1.0/me?$select=displayName,mail,userPrincipalName", tok.token)
+        mail := cs_str(me, "mail")
+        if mail.len == 0 { mail = cs_str(me, "userPrincipalName") }
+        if mail.len > 0 { account = mail }
+        mb := cs_fetch_json("https://graph.microsoft.com/v1.0/me/mailboxSettings", tok.token)
+        tz := cs_str(mb, "timeZone")
+        if tz.len > 0 { timezone = tz }
+        fdoc := cs_fetch_json("https://graph.microsoft.com/v1.0/me/mailFolders?$top=25&$select=id,displayName", tok.token)
+        farr := json.object_get(fdoc, "value")
+        if json.is_array(farr) {
+          for i in 0..json.count(farr) {
+            row := json.at(farr, i)
+            fid := cs_str(row, "id")
+            fnm := cs_str(row, "displayName")
+            if fid.len > 0 && fnm.len > 0 { #push(&grp1, .{ name: fid, value: fnm }) }
+          }
+        }
+        cdoc := cs_fetch_json("https://graph.microsoft.com/v1.0/me/calendars?$top=25&$select=id,name,isDefaultCalendar", tok.token)
+        carr := json.object_get(cdoc, "value")
+        if json.is_array(carr) {
+          for i in 0..json.count(carr) {
+            row := json.at(carr, i)
+            cid := cs_str(row, "id")
+            cnm := cs_str(row, "name")
+            if cid.len > 0 && cnm.len > 0 { #push(&grp2, .{ name: cid, value: cnm }) }
+          }
+        }
+      }
+      "github" => {
+        grp1_key = "repos"
+        grp1_label = "Repositories"
+        me := cs_fetch_json("https://api.github.com/user", tok.token)
+        login := cs_str(me, "login")
+        if login.len > 0 { account = strings.format("@{}", login) }
+        rdoc := cs_fetch_json("https://api.github.com/user/repos?sort=updated&per_page=30", tok.token)
+        if json.is_array(rdoc) {
+          for i in 0..json.count(rdoc) {
+            row := json.at(rdoc, i)
+            full := cs_str(row, "full_name")
+            if full.len > 0 { #push(&grp1, .{ name: full, value: full }) }
+          }
+        }
+      }
+      "google" => {
+        grp1_key = "calendars"
+        grp1_label = "Calendars"
+        grp2_key = "labels"
+        grp2_label = "Gmail Labels"
+        me := cs_fetch_json("https://www.googleapis.com/oauth2/v2/userinfo", tok.token)
+        email := cs_str(me, "email")
+        if email.len > 0 { account = email }
+        cdoc := cs_fetch_json("https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=25", tok.token)
+        carr := json.object_get(cdoc, "items")
+        if json.is_array(carr) {
+          for i in 0..json.count(carr) {
+            row := json.at(carr, i)
+            cid := cs_str(row, "id")
+            cnm := cs_str(row, "summary")
+            if cid.len > 0 && cnm.len > 0 { #push(&grp1, .{ name: cid, value: cnm }) }
+            if (json.get<bool>(row, "primary") catch false) {
+              ctz := cs_str(row, "timeZone")
+              if ctz.len > 0 { timezone = ctz }
+            }
+          }
+        }
+        ldoc := cs_fetch_json("https://gmail.googleapis.com/gmail/v1/users/me/labels", tok.token)
+        larr := json.object_get(ldoc, "labels")
+        if json.is_array(larr) {
+          limit := json.count(larr)
+          if limit > 30 { limit = 30 }
+          for i in 0..limit {
+            row := json.at(larr, i)
+            lid := cs_str(row, "id")
+            lnm := cs_str(row, "name")
+            if lid.len > 0 && lnm.len > 0 { #push(&grp2, .{ name: lid, value: lnm }) }
+          }
+        }
+      }
+      "slack" => {
+        grp1_key = "channels"
+        grp1_label = "Channels"
+        me := cs_fetch_json("https://slack.com/api/auth.test", tok.token)
+        team := cs_str(me, "team")
+        user := cs_str(me, "user")
+        if user.len > 0 && team.len > 0 { account = strings.format("{} @ {}", user, team) }
+        cdoc := cs_fetch_json("https://slack.com/api/conversations.list?types=public_channel,private_channel&limit=40", tok.token)
+        carr := json.object_get(cdoc, "channels")
+        if json.is_array(carr) {
+          for i in 0..json.count(carr) {
+            row := json.at(carr, i)
+            cid := cs_str(row, "id")
+            cnm := cs_str(row, "name")
+            if cid.len > 0 && cnm.len > 0 { #push(&grp1, .{ name: cid, value: strings.format("#{}", cnm) }) }
+          }
+        }
+      }
+      _ => {
+        if pack_manifest_json.len > 2 {
+          pdoc := json.parse_borrowed(pack_manifest_json) catch &json.Nil
+          discover_pack_resources(pdoc, tok.token, &pack_groups)
+        }
+      }
+    }
+  }
+
+  pack_groups_bytes: usize = 0
+  for pg in pack_groups { pack_groups_bytes += pg.len + 4 }
+  size: usize = 512 + account.len * 6 + timezone.len * 6 + (grp1.len + grp2.len) * 160 + pack_groups_bytes
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.field(&w, "ok", true)
+  json.field(&w, "provider", conn.provider)
+  json.field(&w, "connection", conn.name)
+  json.field(&w, "connected", connected)
+  json.field(&w, "account", account)
+  json.field(&w, "timezone", timezone)
+  json.field(&w, "synced_at", now_iso())
+  json.key(&w, "groups")
+  json.array_begin(&w)
+  if grp1_key.len > 0 { write_resource_group(&w, grp1_key, grp1_label, grp1[..]) }
+  if grp2_key.len > 0 { write_resource_group(&w, grp2_key, grp2_label, grp2[..]) }
+  for pg in pack_groups {
+    if json.valid(pg) { json.raw(&w, pg) }
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  out := json.finish(&w) catch "{\"ok\":true,\"groups\":[]}"
+
+  if connected {
+    sq.checkout(gate)
+    save_cached_connection_resources(eng, workspace_id, conn_name, out)
+    sq.checkin(gate)
+  }
+  return out
+}

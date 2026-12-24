@@ -1,0 +1,21 @@
+# Caddyfile for Trackr Publish with automatic On-Demand TLS for custom domains.
+#
+# Only domains registered to a published site in Trackr Publish are allowed
+# to obtain TLS certificates (verified via /publish/v1/tls-allow).
+{
+  on_demand_tls {
+    ask http://127.0.0.1:7333/publish/v1/tls-allow
+  }
+}
+
+publish.trackr.app {
+  reverse_proxy 127.0.0.1:7333
+}
+
+# Catch-all for Pro/Team & self-hosted custom domains (CNAME -> publish.trackr.app)
+https:// {
+  tls {
+    on_demand
+  }
+  reverse_proxy 127.0.0.1:7333
+}

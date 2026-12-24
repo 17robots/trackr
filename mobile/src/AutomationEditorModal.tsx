@@ -42,6 +42,11 @@ import {
 } from "./Icons";
 import { useTheme } from "./theme";
 import {
+  extractOutputParamNames,
+  findInputKind,
+  findOutputKind,
+} from "./connectionCatalog";
+import {
   encodeFlatDcf,
   isBackingList,
   isCollectionBlock,
@@ -52,6 +57,8 @@ import {
   parseFlatDcf,
   type AutomationInputType,
   type BaseFilterOp,
+  type ConnectionInputDef,
+  type ConnectionOutputDef,
   type Model,
   type PageBlock,
   type PageView,
@@ -122,6 +129,7 @@ export interface AutomationTriggerV2 {
   secret?: string;
   pageContext?: boolean;
   connection?: string;
+  inputId?: number;
   providerEvent?: ProviderEventPreset;
   pollInterval?: number;
   pollUrl?: string;
@@ -144,6 +152,8 @@ export type StepKind =
   | "update_item"
   | "trash_item"
   | "move_item"
+  | "connection_output"
+  | "ai_prompt"
   | "send_webhook"
   | "import_url"
   | "notify"
@@ -185,6 +195,8 @@ export interface AutomationStepV2 {
   preset?: WebhookPresetKind;
   method?: HttpMethod;
   connection?: string;
+  outputId?: number;
+  actionKind?: string;
   url?: string;
   headers?: StepHeader[];
   message?: string;
@@ -197,6 +209,12 @@ export interface AutomationStepV2 {
   saveTo?: ReportSaveTo;
   pageId?: number;
   filename?: string;
+  prompt?: string;
+  system?: string;
+  mode?: string;
+  maxTokens?: number;
+  includeVaultSearch?: boolean;
+  searchQuery?: string;
 }
 
 export interface AutomationDraftV2 {
@@ -220,6 +238,9 @@ export interface AutomationEditorModalProps {
   server: SavedServer;
   workspaceId: number;
   existingBlock?: PageBlock | null;
+  initialDraft?: AutomationDraftV2 | null;
+  connectionInputs?: ConnectionInputDef[];
+  connectionOutputs?: ConnectionOutputDef[];
   hostPage?: TrackrNode | null;
   allNodes: TrackrNode[];
   allBlocks: PageBlock[];
@@ -288,6 +309,8 @@ const STEPS: { kind: StepKind; label: string; hint: string }[] = [
   { kind: "update_item", label: "Update page", hint: "Set or clear properties and title on target pages." },
   { kind: "trash_item", label: "Trash pages", hint: "Move target pages to Trash (restorable)." },
   { kind: "move_item", label: "Move pages", hint: "Move target pages into a collection or under a page." },
+  { kind: "connection_output", label: "Run connection output", hint: "Run a saved Outlook, GitHub, Google, Slack, or API output." },
+  { kind: "ai_prompt", label: "Run AI prompt", hint: "Run a local or BYOK AI prompt; use {{steps.N.text}} in later steps." },
   { kind: "send_webhook", label: "Send webhook", hint: "Post to Slack, Discord, GitHub, or any JSON URL." },
   { kind: "import_url", label: "Import URL", hint: "Fetch a JSON list and upsert pages." },
   { kind: "notify", label: "Notify", hint: "Show a notification in Trackr and run history." },
@@ -386,6 +409,10 @@ function blankStep(kind: StepKind, itemScoped: boolean): EditStep {
       return { ...base, target: itemScoped ? "item" : "created" };
     case "move_item":
       return { ...base, target: itemScoped ? "item" : "created" };
+    case "connection_output":
+      return { ...base, params: {} };
+    case "ai_prompt":
+      return { ...base, connection: "", model: "", prompt: "Summarize {{item.title}}:\n\n{{item.body}}", includeVaultSearch: false };
     case "send_webhook":
       return {
         ...base,
@@ -479,15 +506,20 @@ export function cleanTrigger(t: AutomationTriggerV2): AutomationTriggerV2 {
   }
   if (t.kind === "connection_event") {
     if (t.connection?.trim()) out.connection = t.connection.trim();
-    out.providerEvent = t.providerEvent ?? "outlook_calendar";
-    out.pollInterval = Math.max(1, Number(t.pollInterval) || 15);
-    if (out.providerEvent === "custom_poll" || out.providerEvent === "github_issues") {
-      if (t.pollUrl?.trim()) out.pollUrl = t.pollUrl.trim();
-    }
-    if (out.providerEvent === "custom_poll") {
-      if (t.itemsPath?.trim()) out.itemsPath = t.itemsPath.trim();
-      if (t.idField?.trim()) out.idField = t.idField.trim();
-      if (t.cursorPath?.trim()) out.cursorPath = t.cursorPath.trim();
+    if (t.inputId) {
+      out.inputId = Number(t.inputId);
+      out.pollInterval = Math.max(1, Number(t.pollInterval) || 15);
+    } else {
+      out.providerEvent = t.providerEvent ?? "outlook_calendar";
+      out.pollInterval = Math.max(1, Number(t.pollInterval) || 15);
+      if (out.providerEvent === "custom_poll" || out.providerEvent === "github_issues") {
+        if (t.pollUrl?.trim()) out.pollUrl = t.pollUrl.trim();
+      }
+      if (out.providerEvent === "custom_poll") {
+        if (t.itemsPath?.trim()) out.itemsPath = t.itemsPath.trim();
+        if (t.idField?.trim()) out.idField = t.idField.trim();
+        if (t.cursorPath?.trim()) out.cursorPath = t.cursorPath.trim();
+      }
     }
     if (t.runExisting) out.runExisting = true;
   }
@@ -515,8 +547,12 @@ function serializeStep(s: EditStep): AutomationStepV2 {
   if (s.kind !== "create_item") delete out.copyItemProps;
   else if (!out.copyItemProps) delete out.copyItemProps;
   if (s.kind !== "send_webhook") delete out.method;
-  if (s.kind !== "send_webhook" && s.kind !== "import_url") delete out.connection;
-  else if (out.connection) out.connection = out.connection.trim();
+  if (s.kind !== "send_webhook" && s.kind !== "import_url" && s.kind !== "connection_output" && s.kind !== "ai_prompt") {
+    delete out.connection;
+  } else if (out.connection) {
+    out.connection = out.connection.trim();
+  }
+  if (s.kind !== "connection_output") delete out.outputId;
   if (s.kind !== "move_item") {
     delete out.toCollection;
     delete out.toPage;
@@ -528,7 +564,7 @@ function serializeStep(s: EditStep): AutomationStepV2 {
       .filter((h) => h.k.trim())
       .map((h) => ({ name: h.k.trim(), value: h.v }));
   }
-  if (s.kind === "generate_report" && out.params) {
+  if ((s.kind === "generate_report" || s.kind === "connection_output") && out.params) {
     const cleanedParams: Record<string, string> = {};
     for (const [k, v] of Object.entries(out.params)) {
       if (k.trim() && v.trim()) cleanedParams[k.trim()] = v;
@@ -625,6 +661,9 @@ export function AutomationEditorModal({
   server,
   workspaceId,
   existingBlock,
+  initialDraft,
+  connectionInputs: propConnectionInputs,
+  connectionOutputs: propConnectionOutputs,
   hostPage,
   allNodes,
   allBlocks,
@@ -657,6 +696,10 @@ export function AutomationEditorModal({
 
   // Generic Picker BottomSheet state
   const [connectionNames, setConnectionNames] = useState<string[]>([]);
+  const [fetchedInputs, setFetchedInputs] = useState<ConnectionInputDef[]>([]);
+  const [fetchedOutputs, setFetchedOutputs] = useState<ConnectionOutputDef[]>([]);
+  const connectionInputs = propConnectionInputs ?? fetchedInputs;
+  const connectionOutputs = propConnectionOutputs ?? fetchedOutputs;
   const [pickerState, setPickerState] = useState<{
     title: string;
     options: PickerOption[];
@@ -688,7 +731,19 @@ export function AutomationEditorModal({
       .listConnections(server, workspaceId)
       .then((res) => setConnectionNames((res.connections ?? []).map((c) => c.name)))
       .catch(() => {});
-    const d = parseBlockToDraft(existingBlock);
+    if (!propConnectionInputs) {
+      void trackrApi
+        .listConnectionInputs(server, workspaceId)
+        .then((res) => setFetchedInputs(res.inputs ?? []))
+        .catch(() => {});
+    }
+    if (!propConnectionOutputs) {
+      void trackrApi
+        .listConnectionOutputs(server, workspaceId)
+        .then((res) => setFetchedOutputs(res.outputs ?? []))
+        .catch(() => {});
+    }
+    const d = existingBlock ? parseBlockToDraft(existingBlock) : initialDraft ? initialDraft : parseBlockToDraft(null);
     setTab("trigger");
     setName(d.name);
     setDescription(d.description);
@@ -721,7 +776,7 @@ export function AutomationEditorModal({
     setPreviewRes(null);
     setPreviewErr("");
     setNumDrafts({});
-  }, [visible, existingBlock]);
+  }, [visible, existingBlock, initialDraft]);
 
   const activePages = useMemo(
     () =>
@@ -921,9 +976,11 @@ export function AutomationEditorModal({
       return "Add at least one filter for 'Pages match' trigger.";
     }
     if (d.trigger.kind === "connection_event") {
-      if (!d.trigger.connection?.trim()) return "Choose a Connection for External event trigger.";
-      if (d.trigger.providerEvent === "custom_poll" && !d.trigger.pollUrl?.trim()) {
-        return "Enter a Poll URL for Custom poll.";
+      if (!d.trigger.inputId) {
+        if (!d.trigger.connection?.trim()) return "Choose a Connection for External event trigger.";
+        if (d.trigger.providerEvent === "custom_poll" && !d.trigger.pollUrl?.trim()) {
+          return "Enter a Poll URL for Custom poll.";
+        }
       }
     }
     if (d.permissions?.run === "users" && !(d.permissions.users?.length)) {
@@ -952,6 +1009,9 @@ export function AutomationEditorModal({
       }
       if (s.kind === "move_item" && !s.toCollection && !s.toPage) {
         return `${n}: Choose a destination collection or page.`;
+      }
+      if (s.kind === "connection_output" && !s.outputId) {
+        return `${n}: Choose a saved connection output.`;
       }
       if ((s.kind === "send_webhook" || s.kind === "import_url") && !s.url?.trim()) {
         return `${n}: Enter a URL.`;
@@ -1653,81 +1713,179 @@ export function AutomationEditorModal({
                     </View>
                   ) : null}
 
-                  {/* Connection Event: local-first delta-sync */}
-                  {trigger.kind === "connection_event" ? (
+                  {/* Connection Event: local-first delta-sync & saved Input Studio picker */}
+                  {trigger.kind === "connection_event" ? (() => {
+                    const activeSavedInput = trigger.inputId
+                      ? connectionInputs.find((x) => x.id === trigger.inputId)
+                      : undefined;
+                    const savedKindSpec = activeSavedInput
+                      ? findInputKind(activeSavedInput.event_kind)
+                      : null;
+                    return (
                     <View style={{ marginTop: 12, gap: 10 }}>
-                      <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
-                        EVENT SOURCE
-                      </Text>
-                      <View style={styles.pillRow}>
-                        {(
-                          [
-                            { id: "outlook_calendar", label: "Outlook Calendar" },
-                            { id: "outlook_mail", label: "Outlook Mail" },
-                            { id: "github_issues", label: "GitHub Issues" },
-                            { id: "custom_poll", label: "Custom Poll" },
-                          ] as { id: ProviderEventPreset; label: string }[]
-                        ).map((ev) => {
-                          const active = (trigger.providerEvent ?? "outlook_calendar") === ev.id;
-                          return (
-                            <Pressable
-                              key={ev.id}
-                              style={[
-                                styles.choicePill,
-                                {
-                                  backgroundColor: active ? theme.accentBg : theme.bgInput,
-                                  borderColor: active ? theme.accent : theme.border,
-                                },
-                              ]}
-                              onPress={() => updateTrigger({ providerEvent: ev.id })}
-                            >
-                              <Text
-                                style={[
-                                  styles.choicePillTxt,
-                                  { color: active ? theme.accent : theme.textSoft },
-                                ]}
-                              >
-                                {ev.label}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-
-                      <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
-                        CONNECTION
-                      </Text>
-                      {connectionNames.length > 0 ? (
-                        <Pressable
-                          style={[
-                            styles.selectRow,
-                            { backgroundColor: theme.bgInput, borderColor: theme.border },
-                          ]}
-                          onPress={() =>
-                            openPicker(
-                              "Choose Connection",
-                              connectionNames.map((n) => ({ value: n, label: n })),
-                              trigger.connection ?? "",
-                              (val) => updateTrigger({ connection: val || undefined }),
-                            )
-                          }
-                        >
-                          <Text style={[styles.selectTxt, { color: theme.text }]} numberOfLines={1}>
-                            {trigger.connection || "Select a managed connection..."}
+                      {connectionInputs.length > 0 ? (
+                        <>
+                          <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                            SAVED INPUTS (INPUT STUDIO)
                           </Text>
-                          <IconChevronDown size={14} color={theme.textMuted} />
-                        </Pressable>
+                          <Pressable
+                            style={[
+                              styles.selectRow,
+                              { backgroundColor: theme.bgInput, borderColor: trigger.inputId ? theme.accentBorder : theme.border },
+                            ]}
+                            onPress={() =>
+                              openPicker(
+                                "Choose Saved Input",
+                                [
+                                  { value: "", label: "Use built-in preset below" },
+                                  ...connectionInputs.map((inp) => ({
+                                    value: String(inp.id),
+                                    label: `${inp.connection_name ? `${inp.connection_name} → ` : ""}${inp.name}`,
+                                    sub: findInputKind(inp.event_kind).label,
+                                  })),
+                                ],
+                                trigger.inputId ? String(trigger.inputId) : "",
+                                (val) => {
+                                  if (!val) {
+                                    updateTrigger({ inputId: undefined });
+                                    return;
+                                  }
+                                  const id = Number(val) || undefined;
+                                  const found = connectionInputs.find((x) => x.id === id);
+                                  updateTrigger({
+                                    inputId: id,
+                                    connection: found?.connection_name || trigger.connection,
+                                    pollInterval:
+                                      Number(found?.config?.pollInterval) || trigger.pollInterval || 15,
+                                  });
+                                },
+                              )
+                            }
+                          >
+                            <Text style={[styles.selectTxt, { color: theme.text }]} numberOfLines={1}>
+                              {activeSavedInput
+                                ? `${activeSavedInput.connection_name ? `${activeSavedInput.connection_name} → ` : ""}${activeSavedInput.name}`
+                                : "Choose a saved input (optional)…"}
+                            </Text>
+                            <IconChevronDown size={14} color={theme.textMuted} />
+                          </Pressable>
+                        </>
+                      ) : null}
+
+                      {activeSavedInput && savedKindSpec ? (
+                        <View
+                          style={{
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            borderBottomWidth: StyleSheet.hairlineWidth,
+                            borderColor: theme.border,
+                            paddingVertical: 8,
+                            gap: 6,
+                          }}
+                        >
+                          <Text style={[styles.hintTxt, { color: theme.textSoft }]}>
+                            Using <Text style={{ fontWeight: "700", color: theme.text }}>{activeSavedInput.name}</Text> ({savedKindSpec.label})
+                            {activeSavedInput.connection_name ? ` via ${activeSavedInput.connection_name}` : ""}.
+                          </Text>
+                          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                            {savedKindSpec.variables.map((v) => (
+                              <View
+                                key={v.name}
+                                style={{
+                                  backgroundColor: theme.accentBg,
+                                  paddingHorizontal: 6,
+                                  paddingVertical: 2,
+                                  borderRadius: 4,
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    color: theme.accent,
+                                    fontSize: 11,
+                                    fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+                                  }}
+                                >
+                                  {`{{input.${v.name}}}`}
+                                </Text>
+                              </View>
+                            ))}
+                          </View>
+                        </View>
                       ) : (
-                        <TextInput
-                          style={[
-                            styles.input,
-                            { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
-                          ]}
-                          value={trigger.connection ?? ""}
-                          onChangeText={(v) => updateTrigger({ connection: v || undefined })}
-                          placeholder="Connection name (e.g. Outlook)"
-                          placeholderTextColor={theme.textDim}
-                        />
+                        <>
+                          <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                            BUILT-IN EVENT SOURCE
+                          </Text>
+                          <View style={styles.pillRow}>
+                            {(
+                              [
+                                { id: "outlook_calendar", label: "Outlook Calendar" },
+                                { id: "outlook_mail", label: "Outlook Mail" },
+                                { id: "github_issues", label: "GitHub Issues" },
+                                { id: "custom_poll", label: "Custom Poll" },
+                              ] as { id: ProviderEventPreset; label: string }[]
+                            ).map((ev) => {
+                              const active = (trigger.providerEvent ?? "outlook_calendar") === ev.id;
+                              return (
+                                <Pressable
+                                  key={ev.id}
+                                  style={[
+                                    styles.choicePill,
+                                    {
+                                      backgroundColor: active ? theme.accentBg : theme.bgInput,
+                                      borderColor: active ? theme.accent : theme.border,
+                                    },
+                                  ]}
+                                  onPress={() => updateTrigger({ inputId: undefined, providerEvent: ev.id })}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.choicePillTxt,
+                                      { color: active ? theme.accent : theme.textSoft },
+                                    ]}
+                                  >
+                                    {ev.label}
+                                  </Text>
+                                </Pressable>
+                              );
+                            })}
+                          </View>
+
+                          <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                            CONNECTION
+                          </Text>
+                          {connectionNames.length > 0 ? (
+                            <Pressable
+                              style={[
+                                styles.selectRow,
+                                { backgroundColor: theme.bgInput, borderColor: theme.border },
+                              ]}
+                              onPress={() =>
+                                openPicker(
+                                  "Choose Connection",
+                                  connectionNames.map((n) => ({ value: n, label: n })),
+                                  trigger.connection ?? "",
+                                  (val) => updateTrigger({ connection: val || undefined }),
+                                )
+                              }
+                            >
+                              <Text style={[styles.selectTxt, { color: theme.text }]} numberOfLines={1}>
+                                {trigger.connection || "Select a managed connection..."}
+                              </Text>
+                              <IconChevronDown size={14} color={theme.textMuted} />
+                            </Pressable>
+                          ) : (
+                            <TextInput
+                              style={[
+                                styles.input,
+                                { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                              ]}
+                              value={trigger.connection ?? ""}
+                              onChangeText={(v) => updateTrigger({ connection: v || undefined })}
+                              placeholder="Connection name (e.g. Outlook)"
+                              placeholderTextColor={theme.textDim}
+                            />
+                          )}
+                        </>
                       )}
 
                       <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
@@ -1768,8 +1926,9 @@ export function AutomationEditorModal({
                         placeholderTextColor={theme.textDim}
                       />
 
-                      {trigger.providerEvent === "custom_poll" ||
-                      trigger.providerEvent === "github_issues" ? (
+                      {!trigger.inputId &&
+                      (trigger.providerEvent === "custom_poll" ||
+                        trigger.providerEvent === "github_issues") ? (
                         <>
                           <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
                             POLL URL
@@ -1792,7 +1951,7 @@ export function AutomationEditorModal({
                         </>
                       ) : null}
 
-                      {trigger.providerEvent === "custom_poll" ? (
+                      {!trigger.inputId && trigger.providerEvent === "custom_poll" ? (
                         <>
                           <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
                             ITEMS PATH / ID FIELD / CURSOR PATH
@@ -1849,7 +2008,8 @@ export function AutomationEditorModal({
                         />
                       </View>
                     </View>
-                  ) : null}
+                    );
+                  })() : null}
 
                   {/* Form / Webhook: secret */}
                   {(trigger.kind === "form" || trigger.kind === "webhook") ? (
@@ -2802,6 +2962,172 @@ export function AutomationEditorModal({
                                 </Pressable>
                               </>
                             ) : null}
+
+                            {/* 4b. connection_output */}
+                            {st.kind === "ai_prompt" ? (
+                              <View style={{ gap: 8 }}>
+                                <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                                  AI CONNECTION (BLANK = AUTO)
+                                </Text>
+                                <TextInput
+                                  style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
+                                  value={st.connection ?? ""}
+                                  onChangeText={(v) => updateStep(st.uid, { connection: v })}
+                                  placeholder="Default AI provider (e.g. Ollama, Claude)"
+                                  placeholderTextColor={theme.textMuted}
+                                />
+                                <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                                  MODEL OVERRIDE (OPTIONAL)
+                                </Text>
+                                <TextInput
+                                  style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
+                                  value={st.model ?? ""}
+                                  onChangeText={(v) => updateStep(st.uid, { model: v })}
+                                  placeholder="llama3.2 / claude-sonnet-4-5 / gpt-4o-mini"
+                                  placeholderTextColor={theme.textMuted}
+                                />
+                                <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                                  PROMPT
+                                </Text>
+                                <TextInput
+                                  style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text, minHeight: 72, textAlignVertical: "top" }]}
+                                  multiline
+                                  value={st.prompt ?? ""}
+                                  onChangeText={(v) => updateStep(st.uid, { prompt: v })}
+                                  placeholder="Summarize {{item.title}} and list next steps…"
+                                  placeholderTextColor={theme.textMuted}
+                                />
+                                <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
+                                  Use {"{{steps.N.text}}"} in later steps to insert the AI output.
+                                </Text>
+                              </View>
+                            ) : null}
+
+                            {st.kind === "connection_output" ? (() => {
+                              const selectedOut = connectionOutputs.find((o) => o.id === st.outputId);
+                              const paramNames = selectedOut ? extractOutputParamNames(selectedOut.config) : [];
+                              const outSpec = selectedOut ? findOutputKind(selectedOut.action_kind) : null;
+                              return (
+                                <View style={{ gap: 8 }}>
+                                  <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                                    SAVED OUTPUT
+                                  </Text>
+                                  <Pressable
+                                    style={[
+                                      styles.selectRow,
+                                      { backgroundColor: theme.bgInput, borderColor: theme.border },
+                                    ]}
+                                    onPress={() =>
+                                      openPicker(
+                                        "Choose Saved Output",
+                                        connectionOutputs.map((o) => ({
+                                          value: String(o.id),
+                                          label: `${o.connection_name ? `${o.connection_name} → ` : ""}${o.name}`,
+                                          sub: findOutputKind(o.action_kind).label,
+                                        })),
+                                        st.outputId ? String(st.outputId) : "",
+                                        (val) => {
+                                          const id = Number(val) || undefined;
+                                          const found = connectionOutputs.find((o) => o.id === id);
+                                          updateStep(st.uid, {
+                                            outputId: id,
+                                            connection: found?.connection_name || undefined,
+                                            params: st.params ?? {},
+                                          });
+                                        },
+                                      )
+                                    }
+                                  >
+                                    <Text style={[styles.selectTxt, { color: theme.text }]} numberOfLines={1}>
+                                      {selectedOut
+                                        ? `${selectedOut.connection_name ? `${selectedOut.connection_name} → ` : ""}${selectedOut.name}`
+                                        : "Choose a saved output…"}
+                                    </Text>
+                                    <IconChevronDown size={14} color={theme.textMuted} />
+                                  </Pressable>
+
+                                  {connectionOutputs.length === 0 ? (
+                                    <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                                      No saved outputs yet — create one under Automations → Outputs (or inside a Connection).
+                                    </Text>
+                                  ) : null}
+
+                                  {paramNames.map((pname) => (
+                                    <View
+                                      key={pname}
+                                      style={{
+                                        flexDirection: "row",
+                                        alignItems: "center",
+                                        gap: 8,
+                                        borderBottomWidth: StyleSheet.hairlineWidth,
+                                        borderBottomColor: theme.rowSep,
+                                        paddingVertical: 4,
+                                      }}
+                                    >
+                                      <Text
+                                        style={{
+                                          width: 96,
+                                          fontSize: 12,
+                                          color: theme.textMuted,
+                                          fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+                                        }}
+                                        numberOfLines={1}
+                                      >
+                                        → {pname}
+                                      </Text>
+                                      <TextInput
+                                        style={[
+                                          styles.input,
+                                          {
+                                            flex: 1,
+                                            backgroundColor: theme.bgInput,
+                                            borderColor: theme.border,
+                                            color: theme.text,
+                                          },
+                                        ]}
+                                        value={st.params?.[pname] ?? ""}
+                                        onChangeText={(v) =>
+                                          updateStep(st.uid, {
+                                            params: { ...(st.params ?? {}), [pname]: v },
+                                          })
+                                        }
+                                        placeholder={`Value or {{input.${pname}}} / {{item.title}}`}
+                                        placeholderTextColor={theme.textDim}
+                                      />
+                                    </View>
+                                  ))}
+
+                                  {outSpec ? (
+                                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5, alignItems: "center" }}>
+                                      <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                                        Returns:
+                                      </Text>
+                                      {outSpec.returns.map((r) => (
+                                        <View
+                                          key={r.name}
+                                          style={{
+                                            backgroundColor: theme.accentBg,
+                                            paddingHorizontal: 6,
+                                            paddingVertical: 2,
+                                            borderRadius: 4,
+                                          }}
+                                        >
+                                          <Text
+                                            style={{
+                                              color: theme.accent,
+                                              fontSize: 11,
+                                              fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+                                            }}
+                                          >
+                                            {`steps.<n>.${r.name}`}
+                                          </Text>
+                                        </View>
+                                      ))}
+                                    </View>
+                                  ) : null}
+                                </View>
+                              );
+                            })() : null}
 
                             {/* 5. send_webhook */}
                             {st.kind === "send_webhook" ? (

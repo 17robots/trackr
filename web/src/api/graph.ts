@@ -15,7 +15,12 @@ export function parseSavedViews(cfg: Record<string, string>, fallbackType: BaseV
   if (cfg.views_json) {
     try {
       const parsed = JSON.parse(cfg.views_json) as SavedBaseView[];
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((v) => ({
+          ...v,
+          filters: Array.isArray(v.filters) ? v.filters : [],
+        }));
+      }
     } catch {
       // fall through to default
     }

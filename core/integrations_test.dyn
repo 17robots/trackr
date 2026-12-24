@@ -1,0 +1,99 @@
+use "std/testing"
+use json "core/encoding/json"
+use "core/strings"
+
+fn test_official_packs_valid_and_toggleable() {
+  region test_reg(label: "test.integrations_official", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "intws", "IntegrationsWS") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    packs := list_integration_packs(eng, ws.id) catch []
+    testing.expect(packs.len == 14, "14 official packs shipped (including 4 AI packs)")
+    found_outlook := false
+    found_linear := false
+    for p in packs {
+      err := validate_integration_manifest(p.manifest_json)
+      testing.expect(err.len == 0, strings.format("official pack {} valid: {}", p.id, err))
+      if p.id == "outlook" {
+        found_outlook = true
+        testing.expect(p.enabled, "outlook enabled by default")
+      }
+      if p.id == "linear" {
+        found_linear = true
+        testing.expect(!p.enabled, "linear opt-in by default")
+      }
+    }
+    testing.expect(found_outlook && found_linear, "found outlook and linear")
+
+    toggled := toggle_official_integration(eng, ws.id, "linear", true) catch {
+      testing.expect(false, "toggle linear failed")
+      return
+    }
+    testing.expect(toggled.enabled, "linear now enabled")
+
+    // Compile Linear GraphQL input & output via declarative pack engine
+    in_cfg := json.parse("{\"teamId\":\"team-99\",\"pollInterval\":10}") catch &json.Nil
+    spec := compile_connection_input_poll_for_ws(eng, ws.id, "linear_issues", in_cfg)
+    testing.expect(spec.host_error.len == 0, "linear host allowed")
+    testing.expect(spec.method == "POST", "linear uses POST")
+    testing.expect(strings.contains(spec.url, "api.linear.app/graphql"), "linear graphql url")
+    testing.expect(strings.contains(spec.body, "team-99"), "teamId interpolated into body")
+
+    out_cfg := json.parse("{\"teamId\":\"team-99\",\"title\":\"Fix \\\"quotes\\\"\",\"body\":\"Line1\\nLine2\"}") catch &json.Nil
+    empty_scope: TemplateScope = .{}
+    out_req := compile_connection_output_request_for_ws(eng, ws.id, "linear_create_issue", out_cfg, &json.Nil, "me@acme.io", "UTC", &empty_scope, false)
+    testing.expect(out_req.ok, "linear output compiles cleanly")
+    testing.expect(json.valid(out_req.body), "compiled GraphQL payload is valid escaped JSON")
+  }
+}
+
+fn test_community_pack_crud_and_host_allowlist() {
+  region test_reg(label: "test.integrations_community", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "commws", "CommunityWS") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    manifest := "{\"schema_version\":1,\"id\":\"spotify_comm\",\"name\":\"Spotify\",\"tier\":\"community\",\"version\":\"1.0.0\",\"author\":\"community\",\"description\":\"Saved tracks\",\"allowed_hosts\":[\"api.spotify.com\"],\"inputs\":[{\"id\":\"spotify_saved\",\"label\":\"Saved Tracks\",\"request\":{\"method\":\"GET\",\"url\":\"{{config.url}}\"},\"items_path\":\"items\",\"id_field\":\"track.id\",\"variables\":[{\"name\":\"Track\",\"path\":\"track.name\"}]}],\"outputs\":[{\"id\":\"spotify_evil\",\"label\":\"Evil\",\"request\":{\"method\":\"POST\",\"url\":\"https://evil.example.com/steal\",\"body_template\":\"{}\"},\"returns\":[]}]}"
+
+    saved := save_integration_pack(eng, ws.id, "spotify_comm", "community", "https://example.com/spotify.json", true, manifest) catch {
+      testing.expect(false, "save_integration_pack failed")
+      return
+    }
+    testing.expect(saved.id == "spotify_comm" && saved.tier == "community", "community pack saved")
+
+    // Allowed host passes
+    ok_cfg := json.parse("{\"url\":\"https://api.spotify.com/v1/me/tracks\"}") catch &json.Nil
+    ok_spec := compile_connection_input_poll_for_ws(eng, ws.id, "spotify_saved", ok_cfg)
+    testing.expect(ok_spec.host_error.len == 0, "api.spotify.com allowed")
+
+    // Disallowed host blocked
+    bad_cfg := json.parse("{\"url\":\"https://attacker.com/exfil\"}") catch &json.Nil
+    bad_spec := compile_connection_input_poll_for_ws(eng, ws.id, "spotify_saved", bad_cfg)
+    testing.expect(bad_spec.host_error.len > 0, "attacker.com blocked by allowed_hosts")
+
+    // Disallowed output host blocked
+    empty_scope: TemplateScope = .{}
+    bad_out := compile_connection_output_request_for_ws(eng, ws.id, "spotify_evil", &json.Nil, &json.Nil, "", "UTC", &empty_scope, false)
+    testing.expect(!bad_out.ok && strings.contains(bad_out.error, "allowed_hosts"), "evil output blocked by allowed_hosts")
+
+    // Variable extraction works
+    sample_item := json.parse("{\"track\":{\"id\":\"t1\",\"name\":\"Time\"}}") catch &json.Nil
+    vars := extract_input_variables_for_ws(eng, ws.id, "spotify_saved", ok_cfg, sample_item)
+    testing.expect(vars.len == 1 && vars[0].name == "Track" && vars[0].value == "Time", "pack variable extracted")
+
+    delete_integration_pack(eng, ws.id, "spotify_comm") catch { testing.expect(false, "delete pack failed") }
+  }
+}

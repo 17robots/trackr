@@ -388,6 +388,35 @@ const CHART_METRIC_DEFS: Array<{ metric: ChartMetric; label: string }> = [
 
 const PAGE_LIMIT_PRESETS = [0, 5, 10, 25, 50, 100];
 
+function buildSubItemOptions(
+  fieldSpecs: CollectionFieldSpec[] | undefined,
+  currentValue: string | undefined,
+): OptionItem[] {
+  const out: OptionItem[] = [
+    { value: "", label: "Off (flat rows)" },
+    { value: "_parent", label: "Nested pages (sub-pages)" },
+  ];
+  const seen = new Set<string>(["", "_parent"]);
+  for (const fs of fieldSpecs ?? []) {
+    if (fs.type === "relation" && fs.name && !seen.has(fs.name)) {
+      seen.add(fs.name);
+      out.push({ value: fs.name, label: `Relation: ${fs.name}` });
+    }
+  }
+  const cur = (currentValue || "").trim();
+  if (cur && !seen.has(cur)) {
+    out.push({ value: cur, label: `Field: ${cur}` });
+  }
+  return out;
+}
+
+function formatSubItemValueLabel(val: string | undefined): string {
+  const cur = (val || "").trim();
+  if (!cur) return "Off";
+  if (cur === "_parent") return "Nested pages";
+  return cur;
+}
+
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
@@ -1268,6 +1297,20 @@ function LayoutSubSettingsPanel({
               fieldOptsWithEmpty("None", ["page", "view"]),
               view.groupBy || "",
               (val) => onPatch({ groupBy: val || undefined }),
+            ),
+        )}
+
+      {/* Sub-items (Table & List) */}
+      {(view.type === "table" || view.type === "list") &&
+        renderSelectButton(
+          "Sub-items",
+          formatSubItemValueLabel(view.tableSubItemField),
+          () =>
+            openPicker(
+              "Sub-items Hierarchy",
+              buildSubItemOptions(fieldSpecs, view.tableSubItemField),
+              view.tableSubItemField || "",
+              (val) => onPatch({ tableSubItemField: val || undefined }),
             ),
         )}
 
@@ -3106,9 +3149,9 @@ export function CollectionViewConfigSheet({
                 ))
               )}
 
-              {/* Group By */}
+              {/* Group By & Sub-items */}
               <View style={[styles.card, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
-                <Text style={[styles.sectionSubTitle, { color: theme.text }]}>Grouping & Pagination</Text>
+                <Text style={[styles.sectionSubTitle, { color: theme.text }]}>Grouping, Sub-items &amp; Pagination</Text>
                 {renderSelectButton(
                   "Group By Field",
                   activeView.groupBy || "None",
@@ -3168,6 +3211,19 @@ export function CollectionViewConfigSheet({
                     </View>
                   </View>
                 )}
+
+                {(activeView.type === "table" || activeView.type === "list") &&
+                  renderSelectButton(
+                    "Sub-items",
+                    formatSubItemValueLabel(activeView.tableSubItemField),
+                    () =>
+                      openPicker(
+                        "Sub-items Hierarchy",
+                        buildSubItemOptions(fieldSpecs, activeView.tableSubItemField),
+                        activeView.tableSubItemField || "",
+                        (val) => patchActiveView({ tableSubItemField: val || undefined }),
+                      ),
+                  )}
 
                 {/* Page Limit Stepper */}
                 <View style={styles.fieldGroup}>
