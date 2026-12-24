@@ -2956,6 +2956,127 @@ button.save-status-pill.is-action:hover {
   overflow: hidden;
 }
 
+.right-rel-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.right-rel-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.right-rel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  padding: 2px 2px;
+}
+
+.right-rel-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+}
+
+.right-rel-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.right-rel-picker,
+.right-rel-create {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.right-rel-create {
+  flex-direction: row;
+  align-items: center;
+}
+
+.right-rel-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  transition: background 100ms ease;
+}
+
+.right-rel-row:hover {
+  background: var(--surface-hover);
+}
+
+.right-rel-item-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.right-rel-unlink {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 100ms ease, color 100ms ease, background 100ms ease;
+}
+
+.right-rel-row:hover .right-rel-unlink,
+.right-rel-unlink:focus-visible {
+  opacity: 1;
+}
+
+.right-rel-unlink:hover {
+  color: var(--danger);
+  background: var(--subtle-hover);
+}
+
+.right-rel-more-btn {
+  width: 100%;
+  margin-top: 4px;
+  padding: 5px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color 100ms ease, border-color 100ms ease, background 100ms ease;
+}
+
+.right-rel-more-btn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
 .right-local-graph-wrap {
   border: 1px solid var(--border);
   border-radius: 8px;

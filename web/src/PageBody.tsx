@@ -93,7 +93,12 @@ import { isCanvasPageNode, joinCanvasBody, splitCanvasBody } from "./canvasDiagr
 import { BacklinksPanel, OutgoingLinksPanel, PageCommentsPanel, ReverseRelationsPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
 import { PAGE_COMMENTS_PROP_KEY } from "./pageComments";
 import { EDITOR_COMMAND_EVENT, type EditorCommandDetail } from "./editor/editorCommands";
-import { loadDefaultEditorMode, saveDefaultEditorMode } from "./workspacePrefs";
+import {
+  loadDefaultEditorMode,
+  loadShowPageFooterLinks,
+  PAGE_FOOTER_LINKS_CHANGE_EVENT,
+  saveDefaultEditorMode,
+} from "./workspacePrefs";
 import { isCollectionPage, isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 import type { NodePageViewProps } from "./NodePageView";
 import type { BodyChangeHow } from "./app/modalState";
@@ -248,6 +253,12 @@ export function createPageBody(props: PageBodyProps) {
   const [attachments, setAttachments] = createSignal<Attachment[]>([]);
   const [attUploading, setAttUploading] = createSignal(false);
   const [attLightbox, setAttLightbox] = createSignal<{ src: string; alt: string } | null>(null);
+  const [showFooterLinks, setShowFooterLinks] = createSignal(loadShowPageFooterLinks());
+  onSettled(() => {
+    const onFooterEv = (ev: Event) => setShowFooterLinks(Boolean((ev as CustomEvent<boolean>).detail));
+    window.addEventListener(PAGE_FOOTER_LINKS_CHANGE_EVENT, onFooterEv);
+    return () => window.removeEventListener(PAGE_FOOTER_LINKS_CHANGE_EVENT, onFooterEv);
+  });
   let bodyEl: HTMLDivElement | undefined;
   let attachInputEl: HTMLInputElement | undefined;
   // Where a new block goes (app/blockAdd.ts): below the row last selected, at
@@ -978,11 +989,13 @@ export function createPageBody(props: PageBodyProps) {
     return out;
   };
 
-  const incomingRelations = createMemo(() =>
-    computeIncomingRelations(props.node, props.allNodes, props.formsByModel, props.allBlocks ?? []),
-  );
+  const incomingRelations = createMemo(() => {
+    if (!showFooterLinks()) return [];
+    return computeIncomingRelations(props.node, props.allNodes, props.formsByModel, props.allBlocks ?? []);
+  });
 
   const backlinks = createMemo(() => {
+    if (!showFooterLinks()) return [];
     const raw = computeBacklinks(props.node, props.allNodes, props.formsByModel);
     const coveredRelIds = new Set<number>();
     for (const g of incomingRelations()) {
@@ -1611,7 +1624,7 @@ export function createPageBody(props: PageBodyProps) {
                   ? (nd, goal) => props.blockHandlers!.onQuickPropChange(nd, "_word_goal", goal)
                   : undefined
               }
-              linkPanels={!proseOnly()}
+              linkPanels={showFooterLinks() && !proseOnly()}
               onLinkUnlinkedMention={(srcNode, nextBody) => props.onUpdateBody(srcNode, nextBody)}
               pageTemplates={props.pageTemplates}
               onInsertTemplate={
@@ -1757,7 +1770,7 @@ export function createPageBody(props: PageBodyProps) {
    */
   function Links(): JSX.Element {
     return (
-      <Show when={proseOnly()}>
+      <Show when={proseOnly() && showFooterLinks()}>
         <div class="page-links-footer">
           <BacklinksPanel
             expanded={true}

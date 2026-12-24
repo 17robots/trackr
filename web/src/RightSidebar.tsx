@@ -1,5 +1,13 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { computeBacklinks, type ModelForm, type PropValue, type TrackrNode } from "./api";
+import {
+  computeBacklinks,
+  computeIncomingRelations,
+  type IncomingRelationGroup,
+  type ModelForm,
+  type PageBlock,
+  type PropValue,
+  type TrackrNode,
+} from "./api";
 import { canEdit, currentUser } from "./app/access";
 import { collectVaultTags } from "./editor/inlineSuggest";
 import { extractDocumentHeadings, stripInlineColorMarkup } from "./markdownHelpers";
@@ -39,6 +47,7 @@ export interface RightSidebarProps {
   width: number;
   currentNode: TrackrNode | null;
   allNodes: TrackrNode[];
+  allBlocks?: PageBlock[];
   formsByModel: Record<string, ModelForm>;
   onChangeTab: (tab: RightSidebarTab) => void;
   onClose: () => void;
@@ -49,6 +58,9 @@ export interface RightSidebarProps {
   onJumpToHeading: (heading: string) => void;
   onClickTag: (tag: string) => void;
   onLinkUnlinkedMention: (sourceNode: TrackrNode, nextBody: string) => void;
+  onLinkRelationItem?: (group: IncomingRelationGroup, item: TrackrNode) => void;
+  onUnlinkRelationItem?: (group: IncomingRelationGroup, item: TrackrNode) => void;
+  onCreateRelationItem?: (group: IncomingRelationGroup, title: string) => Promise<void> | void;
   onSaveComments: (node: TrackrNode, nextJson: string) => void;
   onRenameProperty?: (edits: Array<{ node: TrackrNode; patch: Record<string, PropValue> }>, oldKey: string, newKey: string) => Promise<void> | void;
   onOpenFullGraph?: (node?: TrackrNode | null) => void;
@@ -127,7 +139,15 @@ function renderInspectorIcon(id: RightSidebarTab) {
 }
 
 export function RightSidebar(props: RightSidebarProps) {
-  const [showUnlinked, setShowUnlinked] = createSignal(true);
+  const [showUnlinked, setShowUnlinked] = createSignal(false);
+  const [showRelations, setShowRelations] = createSignal(true);
+  const [relGroupFilter, setRelGroupFilter] = createSignal<Record<string, string>>({});
+  const [relGroupLimit, setRelGroupLimit] = createSignal<Record<string, number>>({});
+  const [relAttachingKey, setRelAttachingKey] = createSignal<string | null>(null);
+  const [relAttachQuery, setRelAttachQuery] = createSignal("");
+  const [relCreatingKey, setRelCreatingKey] = createSignal<string | null>(null);
+  const [relCreateDraft, setRelCreateDraft] = createSignal("");
+  const [backlinksLimit, setBacklinksLimit] = createSignal(40);
   const [commentDraft, setCommentDraft] = createSignal("");
   const [replyingToId, setReplyingToId] = createSignal<string | null>(null);
   const [replyDraft, setReplyDraft] = createSignal("");
@@ -167,12 +187,39 @@ export function RightSidebar(props: RightSidebarProps) {
     headings().length > 0 ? Math.min(...headings().map((h) => h.level)) : 1,
   );
 
+  const incomingRelations = createMemo(() => {
+    const n = props.currentNode;
+    if (!n || !props.open || props.tab !== "backlinks") return [];
+    return computeIncomingRelations(n, props.allNodes, props.formsByModel, props.allBlocks ?? []);
+  });
+
+  const totalRelationsCount = createMemo(() =>
+    incomingRelations().reduce((sum, g) => sum + g.items.length, 0),
+  );
+
   const backlinks = createMemo(() => {
     const n = props.currentNode;
     if (!n || !props.open) return [];
     if (props.tab !== "backlinks" && props.tab !== "graph") return [];
-    return computeBacklinks(n, props.allNodes, props.formsByModel);
+    const raw = computeBacklinks(n, props.allNodes, props.formsByModel);
+    if (props.tab !== "backlinks") return raw;
+    const coveredRelIds = new Set<number>();
+    for (const g of incomingRelations()) {
+      for (const item of g.items) coveredRelIds.add(item.id);
+    }
+    return raw.filter((bl) => bl.via !== "relation" || !coveredRelIds.has(bl.node.id));
   });
+
+  createEffect(
+    () => props.currentNode?.id,
+    () => {
+      setBacklinksLimit(40);
+      setRelGroupFilter({});
+      setRelGroupLimit({});
+      setRelAttachingKey(null);
+      setRelCreatingKey(null);
+    },
+  );
 
   const unlinkedMentions = createMemo(() => {
     const n = props.currentNode;
@@ -384,9 +431,212 @@ export function RightSidebar(props: RightSidebarProps) {
             </Show>
           </Show>
 
-          {/* 2. BACKLINKS & UNLINKED MENTIONS */}
+          {/* 2. BACKLINKS, LINKED RELATIONS & UNLINKED MENTIONS */}
           <Show when={props.tab === "backlinks"}>
-            <div class="right-sidebar-section-title">
+            <Show when={incomingRelations().length > 0}>
+              <button
+                type="button"
+                class="right-sidebar-section-toggle"
+                style="margin-top: 0"
+                onClick={() => setShowRelations((v) => !v)}
+              >
+                <span>{showRelations() ? "▾" : "▸"}</span>
+                <span>Linked relations ({totalRelationsCount()})</span>
+              </button>
+              <Show when={showRelations()}>
+                <div class="right-rel-groups">
+                  <For each={incomingRelations()}>
+                    {(grp) => {
+                      const q = () => (relGroupFilter()[grp.key] ?? "").trim().toLowerCase();
+                      const filtered = createMemo(() => {
+                        const term = q();
+                        return term
+                          ? grp.items.filter((it) => (it.title || "").toLowerCase().includes(term))
+                          : grp.items;
+                      });
+                      const limit = () => relGroupLimit()[grp.key] ?? 24;
+                      const visible = createMemo(() => filtered().slice(0, limit()));
+                      const remaining = () => Math.max(0, filtered().length - visible().length);
+                      const filteredCandidates = createMemo(() => {
+                        const cq = relAttachQuery().trim().toLowerCase();
+                        return cq
+                          ? grp.candidates.filter((c) => (c.title || "").toLowerCase().includes(cq)).slice(0, 10)
+                          : grp.candidates.slice(0, 10);
+                      });
+                      return (
+                        <div class="right-rel-group">
+                          <div class="right-rel-head">
+                            <span class="right-rel-label" title={`${grp.sourceLabel} via ${grp.fieldName}`}>
+                              <strong>{grp.sourceLabel}</strong>
+                              <span class="muted"> · {grp.fieldName} ({grp.items.length})</span>
+                            </span>
+                            <Show when={canEdit()}>
+                              <span class="right-rel-actions">
+                                <Show when={props.onLinkRelationItem && grp.candidates.length > 0}>
+                                  <button
+                                    type="button"
+                                    class={relAttachingKey() === grp.key ? "ghost-pill active" : "ghost-pill"}
+                                    title={`Link existing ${grp.sourceLabel}`}
+                                    onClick={() => {
+                                      setRelCreatingKey(null);
+                                      setRelAttachQuery("");
+                                      setRelAttachingKey(relAttachingKey() === grp.key ? null : grp.key);
+                                    }}
+                                  >
+                                    + Link
+                                  </button>
+                                </Show>
+                                <Show when={props.onCreateRelationItem}>
+                                  <button
+                                    type="button"
+                                    class={relCreatingKey() === grp.key ? "ghost-pill active" : "ghost-pill"}
+                                    title={`Create new ${grp.sourceLabel}`}
+                                    onClick={() => {
+                                      setRelAttachingKey(null);
+                                      setRelCreateDraft("");
+                                      setRelCreatingKey(relCreatingKey() === grp.key ? null : grp.key);
+                                    }}
+                                  >
+                                    + New
+                                  </button>
+                                </Show>
+                              </span>
+                            </Show>
+                          </div>
+
+                          <Show when={relAttachingKey() === grp.key}>
+                            <div class="right-rel-picker">
+                              <input
+                                type="search"
+                                class="input compact"
+                                placeholder={`Link ${grp.sourceLabel}…`}
+                                value={relAttachQuery()}
+                                onInput={(e) => setRelAttachQuery(e.currentTarget.value)}
+                                autofocus
+                              />
+                              <div class="right-sidebar-list">
+                                <For each={filteredCandidates()}>
+                                  {(cand) => (
+                                    <button
+                                      type="button"
+                                      class="right-rel-item-btn"
+                                      onClick={() => {
+                                        props.onLinkRelationItem?.(grp, cand);
+                                        setRelAttachingKey(null);
+                                        setRelAttachQuery("");
+                                      }}
+                                    >
+                                      <span>{pageIcon(cand)}</span>
+                                      <span class="right-link-title">{cand.title || "Untitled"}</span>
+                                    </button>
+                                  )}
+                                </For>
+                              </div>
+                            </div>
+                          </Show>
+
+                          <Show when={relCreatingKey() === grp.key}>
+                            <form
+                              class="right-rel-create"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                const title = relCreateDraft().trim();
+                                if (!title || !props.onCreateRelationItem) return;
+                                setRelCreateDraft("");
+                                setRelCreatingKey(null);
+                                void props.onCreateRelationItem(grp, title);
+                              }}
+                            >
+                              <input
+                                type="text"
+                                class="input compact"
+                                placeholder={`New ${grp.sourceLabel}…`}
+                                value={relCreateDraft()}
+                                onInput={(e) => setRelCreateDraft(e.currentTarget.value)}
+                                autofocus
+                              />
+                              <button type="submit" class="btn compact primary" disabled={!relCreateDraft().trim()}>
+                                Add
+                              </button>
+                            </form>
+                          </Show>
+
+                          <Show when={grp.items.length > 12}>
+                            <input
+                              type="search"
+                              class="input compact"
+                              style="margin-bottom: 4px"
+                              placeholder={`Filter ${grp.items.length} items…`}
+                              value={relGroupFilter()[grp.key] ?? ""}
+                              onInput={(e) =>
+                                setRelGroupFilter((prev) => ({ ...prev, [grp.key]: e.currentTarget.value }))
+                              }
+                            />
+                          </Show>
+
+                          <Show
+                            when={visible().length > 0}
+                            fallback={
+                              <div class="right-sidebar-empty">
+                                {q() ? "No matching items." : `No linked ${grp.sourceLabel.toLowerCase()} yet.`}
+                              </div>
+                            }
+                          >
+                            <div class="right-sidebar-list">
+                              <For each={visible()}>
+                                {(item) => (
+                                  <div class="right-rel-row">
+                                    <button
+                                      type="button"
+                                      class="right-rel-item-btn"
+                                      title="Click to open · Ctrl/⌘-click for new tab"
+                                      onClick={(e) => {
+                                        if (e.metaKey || e.ctrlKey) props.onOpenNodeNewTab(item);
+                                        else props.onOpenNode(item);
+                                      }}
+                                    >
+                                      <span>{pageIcon(item)}</span>
+                                      <span class="right-link-title">{item.title || "Untitled"}</span>
+                                    </button>
+                                    <Show when={canEdit() && props.onUnlinkRelationItem}>
+                                      <button
+                                        type="button"
+                                        class="right-rel-unlink"
+                                        title={`Unlink ${item.title || "item"}`}
+                                        aria-label={`Unlink ${item.title || "item"}`}
+                                        onClick={() => props.onUnlinkRelationItem?.(grp, item)}
+                                      >
+                                        ×
+                                      </button>
+                                    </Show>
+                                  </div>
+                                )}
+                              </For>
+                            </div>
+                            <Show when={remaining() > 0}>
+                              <button
+                                type="button"
+                                class="right-rel-more-btn"
+                                onClick={() =>
+                                  setRelGroupLimit((prev) => ({
+                                    ...prev,
+                                    [grp.key]: (prev[grp.key] ?? 24) + 40,
+                                  }))
+                                }
+                              >
+                                Show {Math.min(40, remaining())} more ({remaining()} remaining)
+                              </button>
+                            </Show>
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+            </Show>
+
+            <div class="right-sidebar-section-title" style={incomingRelations().length > 0 ? "margin-top: 12px" : undefined}>
               Linked mentions ({backlinks().length})
             </div>
             <Show
@@ -394,7 +644,7 @@ export function RightSidebar(props: RightSidebarProps) {
               fallback={<div class="right-sidebar-empty">No pages link here yet.</div>}
             >
               <div class="right-sidebar-list">
-                <For each={backlinks()}>
+                <For each={backlinks().slice(0, backlinksLimit())}>
                   {(bl) => (
                     <button
                       type="button"
@@ -415,6 +665,15 @@ export function RightSidebar(props: RightSidebarProps) {
                   )}
                 </For>
               </div>
+              <Show when={backlinks().length > backlinksLimit()}>
+                <button
+                  type="button"
+                  class="right-rel-more-btn"
+                  onClick={() => setBacklinksLimit((n) => n + 40)}
+                >
+                  Show {Math.min(40, backlinks().length - backlinksLimit())} more ({backlinks().length - backlinksLimit()} remaining)
+                </button>
+              </Show>
             </Show>
 
             <button
@@ -423,7 +682,7 @@ export function RightSidebar(props: RightSidebarProps) {
               onClick={() => setShowUnlinked((v) => !v)}
             >
               <span>{showUnlinked() ? "▾" : "▸"}</span>
-              <span>Unlinked mentions ({unlinkedMentions().length})</span>
+              <span>Unlinked mentions{showUnlinked() ? ` (${unlinkedMentions().length})` : ""}</span>
             </button>
             <Show when={showUnlinked()}>
               <Show

@@ -11,7 +11,10 @@ import { IconSettings } from "./Icons";
 import {
   FOCUS_MODE_CHANGE_EVENT,
   loadFocusModeEnabled,
+  loadShowPageFooterLinks,
+  PAGE_FOOTER_LINKS_CHANGE_EVENT,
   saveFocusModeEnabled,
+  saveShowPageFooterLinks,
 } from "./workspacePrefs";
 
 export interface PageShareActions {
@@ -118,10 +121,16 @@ export function PageMenu(props: PageMenuProps) {
   const [shareUrl, setShareUrl] = createSignal<string | null>(null);
   const [shareCopied, setShareCopied] = createSignal(false);
   const [focusMode, setFocusMode] = createSignal(loadFocusModeEnabled());
+  const [footerLinks, setFooterLinks] = createSignal(loadShowPageFooterLinks());
   onSettled(() => {
     const onFocusEv = (ev: Event) => setFocusMode(Boolean((ev as CustomEvent<boolean>).detail));
+    const onFooterEv = (ev: Event) => setFooterLinks(Boolean((ev as CustomEvent<boolean>).detail));
     window.addEventListener(FOCUS_MODE_CHANGE_EVENT, onFocusEv);
-    return () => window.removeEventListener(FOCUS_MODE_CHANGE_EVENT, onFocusEv);
+    window.addEventListener(PAGE_FOOTER_LINKS_CHANGE_EVENT, onFooterEv);
+    return () => {
+      window.removeEventListener(FOCUS_MODE_CHANGE_EVENT, onFocusEv);
+      window.removeEventListener(PAGE_FOOTER_LINKS_CHANGE_EVENT, onFooterEv);
+    };
   });
   createEffect(open, (isOpen) => {
     if (!isOpen) {
@@ -519,6 +528,27 @@ export function PageMenu(props: PageMenuProps) {
                     </div>
                   </div>
                 </Show>
+                <div class="popover-mode-row">
+                  <span class="popover-mode-label">Footer links</span>
+                  <div class="doc-mode-pills">
+                    <button
+                      type="button"
+                      class={!footerLinks() ? "ghost-pill active" : "ghost-pill"}
+                      title="Keep Backlinks & Linked Relations in the Right Sidebar for cleaner, faster pages"
+                      onClick={() => saveShowPageFooterLinks(false)}
+                    >
+                      Sidebar
+                    </button>
+                    <button
+                      type="button"
+                      class={footerLinks() ? "ghost-pill active" : "ghost-pill"}
+                      title="Also show Backlinks, Outgoing Links, Relations & Comments below pages"
+                      onClick={() => saveShowPageFooterLinks(true)}
+                    >
+                      In page
+                    </button>
+                  </div>
+                </div>
                 <Show when={props.onSetEditorMode}>
                   <div class="popover-mode-row">
                     <span class="popover-mode-label">Editor</span>

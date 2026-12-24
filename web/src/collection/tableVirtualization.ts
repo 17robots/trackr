@@ -11,6 +11,25 @@ import {
   type VirtualSliceWindow,
 } from "./collectionHelpers";
 
+function collectScrollAncestors(el: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  let cur: HTMLElement | null = el.parentElement;
+  while (cur && cur !== document.documentElement) {
+    const oy = window.getComputedStyle(cur).overflowY;
+    if (oy !== "visible") out.push(cur);
+    cur = cur.parentElement;
+  }
+  return out;
+}
+
+function scrollEventAffects(ev: Event, el: HTMLElement): boolean {
+  const target = ev.target;
+  if (!target || target === document || target === window || target === document.documentElement) {
+    return true;
+  }
+  return target instanceof Node && target.contains(el);
+}
+
 // Row virtualization for long tables (both flat and grouped): while the table view
 // shows >= VIRTUAL_TABLE_MIN_ROWS rows, track how much of the table its scrolling
 // ancestors show and render only that window of rows.
@@ -53,27 +72,31 @@ export function createTableVirtualization(deps: {
       let rafId = 0;
       let initRaf = 0;
       let ro: ResizeObserver | null = null;
+      let scrollAncestors = collectScrollAncestors(tbl);
+      let lastOffset = -1;
+      let lastVh = -1;
 
       const measure = () => {
         if (disposed || !tbl.isConnected) return;
         let viewTop = 0;
         let viewBottom = window.innerHeight;
-        let cur: HTMLElement | null = tbl.parentElement;
-        while (cur && cur !== document.documentElement) {
-          const oy = window.getComputedStyle(cur).overflowY;
-          if (oy !== "visible") {
-            const r = cur.getBoundingClientRect();
-            viewTop = Math.max(viewTop, r.top);
-            viewBottom = Math.min(viewBottom, r.bottom);
-          }
-          cur = cur.parentElement;
+        for (let i = 0; i < scrollAncestors.length; i++) {
+          const r = scrollAncestors[i].getBoundingClientRect();
+          viewTop = Math.max(viewTop, r.top);
+          viewBottom = Math.min(viewBottom, r.bottom);
         }
         const tRect = tbl.getBoundingClientRect();
         const headH = tbl.tHead ? tbl.tHead.getBoundingClientRect().height : 36;
-        const offset = Math.max(0, viewTop - (tRect.top + headH));
-        const vh = Math.max(240, viewBottom - viewTop);
-        setTableScrollTop(offset);
-        setTableViewportHeight(vh);
+        const offset = Math.max(0, Math.round(viewTop - (tRect.top + headH)));
+        const vh = Math.max(240, Math.round(viewBottom - viewTop));
+        if (offset !== lastOffset) {
+          lastOffset = offset;
+          setTableScrollTop(offset);
+        }
+        if (vh !== lastVh) {
+          lastVh = vh;
+          setTableViewportHeight(vh);
+        }
       };
 
       const scheduleMeasure = () => {
@@ -84,10 +107,21 @@ export function createTableVirtualization(deps: {
         });
       };
 
+      const onScroll = (ev: Event) => {
+        if (!scrollEventAffects(ev, tbl)) return;
+        scheduleMeasure();
+      };
+
+      const onResize = () => {
+        if (disposed || !tbl.isConnected) return;
+        scrollAncestors = collectScrollAncestors(tbl);
+        scheduleMeasure();
+      };
+
       // Capture-phase scroll listener on document catches EVERY scrollable ancestor
       // (including portals / CodeMirror widgets mounted dynamically into scroll containers)
-      document.addEventListener("scroll", scheduleMeasure, { passive: true, capture: true });
-      window.addEventListener("resize", scheduleMeasure, { passive: true });
+      document.addEventListener("scroll", onScroll, { passive: true, capture: true });
+      window.addEventListener("resize", onResize, { passive: true });
       if (typeof ResizeObserver !== "undefined") {
         ro = new ResizeObserver(scheduleMeasure);
         ro.observe(tbl);
@@ -100,8 +134,8 @@ export function createTableVirtualization(deps: {
         disposed = true;
         if (rafId) window.cancelAnimationFrame(rafId);
         if (initRaf) window.cancelAnimationFrame(initRaf);
-        document.removeEventListener("scroll", scheduleMeasure, { capture: true });
-        window.removeEventListener("resize", scheduleMeasure);
+        document.removeEventListener("scroll", onScroll, { capture: true });
+        window.removeEventListener("resize", onResize);
         ro?.disconnect();
       };
     },
@@ -176,28 +210,37 @@ export function createElementScrollWindow(deps: {
       let rafId = 0;
       let initRaf = 0;
       let ro: ResizeObserver | null = null;
+      let scrollAncestors = collectScrollAncestors(target);
+      let lastOffset = -1;
+      let lastVh = -1;
+      let lastW = -1;
 
       const measure = () => {
         if (disposed || !target.isConnected) return;
         let viewTop = 0;
         let viewBottom = window.innerHeight;
-        let cur: HTMLElement | null = target.parentElement;
-        while (cur && cur !== document.documentElement) {
-          const oy = window.getComputedStyle(cur).overflowY;
-          if (oy !== "visible") {
-            const r = cur.getBoundingClientRect();
-            viewTop = Math.max(viewTop, r.top);
-            viewBottom = Math.min(viewBottom, r.bottom);
-          }
-          cur = cur.parentElement;
+        for (let i = 0; i < scrollAncestors.length; i++) {
+          const r = scrollAncestors[i].getBoundingClientRect();
+          viewTop = Math.max(viewTop, r.top);
+          viewBottom = Math.min(viewBottom, r.bottom);
         }
         const rect = target.getBoundingClientRect();
         const headH = deps.headerOffset ? deps.headerOffset(target) : 0;
-        const offset = Math.max(0, viewTop - (rect.top + headH));
-        const vh = Math.max(240, viewBottom - viewTop);
-        setScrollTop(offset);
-        setViewportHeight(vh);
-        if (rect.width > 0) setContainerWidth(rect.width);
+        const offset = Math.max(0, Math.round(viewTop - (rect.top + headH)));
+        const vh = Math.max(240, Math.round(viewBottom - viewTop));
+        const w = Math.round(rect.width);
+        if (offset !== lastOffset) {
+          lastOffset = offset;
+          setScrollTop(offset);
+        }
+        if (vh !== lastVh) {
+          lastVh = vh;
+          setViewportHeight(vh);
+        }
+        if (w > 0 && w !== lastW) {
+          lastW = w;
+          setContainerWidth(w);
+        }
       };
 
       const scheduleMeasure = () => {
@@ -208,8 +251,19 @@ export function createElementScrollWindow(deps: {
         });
       };
 
-      document.addEventListener("scroll", scheduleMeasure, { passive: true, capture: true });
-      window.addEventListener("resize", scheduleMeasure, { passive: true });
+      const onScroll = (ev: Event) => {
+        if (!scrollEventAffects(ev, target)) return;
+        scheduleMeasure();
+      };
+
+      const onResize = () => {
+        if (disposed || !target.isConnected) return;
+        scrollAncestors = collectScrollAncestors(target);
+        scheduleMeasure();
+      };
+
+      document.addEventListener("scroll", onScroll, { passive: true, capture: true });
+      window.addEventListener("resize", onResize, { passive: true });
       if (typeof ResizeObserver !== "undefined") {
         ro = new ResizeObserver(scheduleMeasure);
         ro.observe(target);
@@ -222,8 +276,8 @@ export function createElementScrollWindow(deps: {
         disposed = true;
         if (rafId) window.cancelAnimationFrame(rafId);
         if (initRaf) window.cancelAnimationFrame(initRaf);
-        document.removeEventListener("scroll", scheduleMeasure, { capture: true });
-        window.removeEventListener("resize", scheduleMeasure);
+        document.removeEventListener("scroll", onScroll, { capture: true });
+        window.removeEventListener("resize", onResize);
         ro?.disconnect();
       };
     },

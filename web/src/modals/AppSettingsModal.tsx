@@ -24,8 +24,10 @@ import {
   type ServerUser,
 } from "../servers";
 import {
+  loadShowPageFooterLinks,
   loadSpellcheckEnabled,
   loadTypewriterScrollEnabled,
+  saveShowPageFooterLinks,
   saveSpellcheckEnabled,
   saveTypewriterScrollEnabled,
   THEMES,
@@ -524,6 +526,45 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
               </div>
               <div class="muted" style="font-size: 11.5px; margin-top: 4px">
                 Keeps the active line comfortably centered vertically while writing long notes.
+              </div>
+            </div>
+          );
+        })()}
+        </Show>
+
+        <Show when={showItem("general", "backlinks footer links relations outgoing comments inspector sidebar")}>
+        {(() => {
+          const [footerOn, setFooterOn] = createSignal(loadShowPageFooterLinks());
+          const setFooter = (next: boolean) => {
+            saveShowPageFooterLinks(next);
+            setFooterOn(next);
+          };
+          return (
+            <div class="field">
+              <label>
+                <span>Page Footer Links &amp; Relations</span>
+                <span class="muted">{footerOn() ? "Shown in page" : "Right Sidebar only"}</span>
+              </label>
+              <div class="segmented" style="width: 100%; justify-content: space-between">
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={!footerOn() ? "active" : ""}
+                  onClick={() => setFooter(false)}
+                >
+                  Sidebar only
+                </button>
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={footerOn() ? "active" : ""}
+                  onClick={() => setFooter(true)}
+                >
+                  Show in page
+                </button>
+              </div>
+              <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                Keeps Backlinks, Outgoing Links, Unlinked Mentions, Linked Relations, and Comments in the Right Sidebar Inspector for cleaner, faster scrolling.
               </div>
             </div>
           );

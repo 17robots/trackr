@@ -72,11 +72,15 @@ export function ReverseRelationsPanel(props: {
   onUnlinkItem?: (group: IncomingRelationGroup, item: TrackrNode) => void;
   onCreateLinkedItem?: (group: IncomingRelationGroup, title: string) => Promise<void> | void;
 }) {
-  const [open, setOpen] = createSignal(true);
+  const [open, setOpen] = createSignal(false);
   const [attachingKey, setAttachingKey] = createSignal<string | null>(null);
   const [attachQuery, setAttachQuery] = createSignal("");
   const [creatingKey, setCreatingKey] = createSignal<string | null>(null);
   const [createDraft, setCreateDraft] = createSignal("");
+  const [groupFilter, setGroupFilter] = createSignal<Record<string, string>>({});
+  const [groupLimit, setGroupLimit] = createSignal<Record<string, number>>({});
+  const INITIAL_REL_LIMIT = 24;
+  const REL_PAGE_STEP = 48;
 
   const totalCount = createMemo(() =>
     (props.groups ?? []).reduce((sum, g) => sum + g.items.length, 0),
@@ -260,56 +264,99 @@ export function ReverseRelationsPanel(props: {
                         </div>
                       }
                     >
-                      <div class="backlinks-list">
-                        <For each={grp.items}>
-                          {(item) => {
-                            const statusVal = () => {
-                              const s = item.props.Status ?? item.props.status;
-                              return s !== undefined && s !== null && String(s).trim()
-                                ? String(s).trim()
-                                : "";
-                            };
-                            return (
-                              <span class="reverse-rel-chip-wrap">
-                                <button
-                                  type="button"
-                                  class="backlink-chip"
-                                  title="Click to open · Ctrl/⌘-click for new tab"
-                                  onClick={(e) => openItem(item, e)}
-                                  onAuxClick={(e) => {
-                                    if (e.button === 1 && props.onOpenNodeNewTab) {
-                                      e.preventDefault();
-                                      props.onOpenNodeNewTab(item);
-                                    }
-                                  }}
-                                >
-                                  <span class="base-view-icon">{pageIcon(item)}</span>
-                                  <span>{item.title || "Untitled"}</span>
-                                  <Show when={statusVal()}>
-                                    <span class="muted" style="font-size: 10.5px">
-                                      · {statusVal()}
+                      {(() => {
+                        const q = () => (groupFilter()[grp.key] ?? "").trim().toLowerCase();
+                        const filtered = createMemo(() => {
+                          const term = q();
+                          return term
+                            ? grp.items.filter((it) => (it.title || "").toLowerCase().includes(term))
+                            : grp.items;
+                        });
+                        const limit = () => groupLimit()[grp.key] ?? INITIAL_REL_LIMIT;
+                        const visible = createMemo(() => filtered().slice(0, limit()));
+                        const remaining = () => Math.max(0, filtered().length - visible().length);
+                        return (
+                          <>
+                            <Show when={grp.items.length > 16}>
+                              <input
+                                type="search"
+                                class="input compact"
+                                style="margin-bottom: 6px; max-width: 260px"
+                                placeholder={`Filter ${grp.items.length} ${grp.sourceLabel.toLowerCase()}…`}
+                                value={groupFilter()[grp.key] ?? ""}
+                                onInput={(e) =>
+                                  setGroupFilter((prev) => ({ ...prev, [grp.key]: e.currentTarget.value }))
+                                }
+                              />
+                            </Show>
+                            <div class="backlinks-list">
+                              <For each={visible()}>
+                                {(item) => {
+                                  const statusVal = () => {
+                                    const s = item.props.Status ?? item.props.status;
+                                    return s !== undefined && s !== null && String(s).trim()
+                                      ? String(s).trim()
+                                      : "";
+                                  };
+                                  return (
+                                    <span class="reverse-rel-chip-wrap">
+                                      <button
+                                        type="button"
+                                        class="backlink-chip"
+                                        title="Click to open · Ctrl/⌘-click for new tab"
+                                        onClick={(e) => openItem(item, e)}
+                                        onAuxClick={(e) => {
+                                          if (e.button === 1 && props.onOpenNodeNewTab) {
+                                            e.preventDefault();
+                                            props.onOpenNodeNewTab(item);
+                                          }
+                                        }}
+                                      >
+                                        <span class="base-view-icon">{pageIcon(item)}</span>
+                                        <span>{item.title || "Untitled"}</span>
+                                        <Show when={statusVal()}>
+                                          <span class="muted" style="font-size: 10.5px">
+                                            · {statusVal()}
+                                          </span>
+                                        </Show>
+                                      </button>
+                                      <Show when={canEdit() && props.onUnlinkItem}>
+                                        <button
+                                          type="button"
+                                          class="reverse-rel-unlink"
+                                          title={`Unlink ${item.title || "item"} from ${grp.fieldName}`}
+                                          aria-label={`Unlink ${item.title || "item"}`}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            props.onUnlinkItem?.(grp, item);
+                                          }}
+                                        >
+                                          ×
+                                        </button>
+                                      </Show>
                                     </span>
-                                  </Show>
-                                </button>
-                                <Show when={canEdit() && props.onUnlinkItem}>
-                                  <button
-                                    type="button"
-                                    class="reverse-rel-unlink"
-                                    title={`Unlink ${item.title || "item"} from ${grp.fieldName}`}
-                                    aria-label={`Unlink ${item.title || "item"}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      props.onUnlinkItem?.(grp, item);
-                                    }}
-                                  >
-                                    ×
-                                  </button>
-                                </Show>
-                              </span>
-                            );
-                          }}
-                        </For>
-                      </div>
+                                  );
+                                }}
+                              </For>
+                            </div>
+                            <Show when={remaining() > 0}>
+                              <button
+                                type="button"
+                                class="ghost-pill"
+                                style="margin-top: 6px"
+                                onClick={() =>
+                                  setGroupLimit((prev) => ({
+                                    ...prev,
+                                    [grp.key]: (prev[grp.key] ?? INITIAL_REL_LIMIT) + REL_PAGE_STEP,
+                                  }))
+                                }
+                              >
+                                Show {Math.min(REL_PAGE_STEP, remaining())} more ({remaining()} remaining)
+                              </button>
+                            </Show>
+                          </>
+                        );
+                      })()}
                     </Show>
                   </div>
                 );
