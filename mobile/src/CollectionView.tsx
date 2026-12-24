@@ -2506,7 +2506,13 @@ export function CollectionView({
 
         {canCreateRow ? (
           <Pressable
-            style={[styles.newBtn, { backgroundColor: theme.accent }]}
+            style={({ pressed }) => [
+              styles.newBtn,
+              {
+                backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
+                borderColor: theme.border,
+              },
+            ]}
             onPress={() => {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
               onAddItem(block);
@@ -2518,8 +2524,8 @@ export function CollectionView({
               }
             }}
           >
-            <IconPlus size={13} color={theme.accentText} strokeWidth={2.3} />
-            <Text style={[styles.newBtnTxt, { color: theme.accentText }]}>New</Text>
+            <IconPlus size={13} color={theme.textSoft} strokeWidth={2} />
+            <Text style={[styles.newBtnTxt, { color: theme.text }]}>New</Text>
           </Pressable>
         ) : null}
       </View>
@@ -4987,12 +4993,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 4,
     height: 32,
-    paddingHorizontal: 11,
+    paddingHorizontal: 10,
     borderRadius: 7,
+    borderWidth: 1,
   },
   newBtnTxt: {
     fontSize: 12.5,
-    fontWeight: "600",
+    fontWeight: "500",
   },
   filterToolbar: {
     flexDirection: "row",

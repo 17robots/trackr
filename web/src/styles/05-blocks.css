@@ -311,77 +311,79 @@
 }
 
 /* Narrow side-by-side dashboard columns: keep Base header on a single crisp row */
-.notion-row.multi-col .notion-db-block .base-header {
-  flex-wrap: nowrap;
-  gap: 6px;
-}
+@media (min-width: 781px) {
+  .notion-row.multi-col .notion-db-block .base-header {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
 
-.notion-row.multi-col .notion-db-block .base-header-left {
-  flex-wrap: nowrap;
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  gap: 3px;
-}
+  .notion-row.multi-col .notion-db-block .base-header-left {
+    flex-wrap: nowrap;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    gap: 3px;
+  }
 
-.notion-row.multi-col .notion-db-block .notion-db-title {
-  flex: 0 1 auto;
-  min-width: 72px;
-}
+  .notion-row.multi-col .notion-db-block .notion-db-title {
+    flex: 0 1 auto;
+    min-width: 72px;
+  }
 
-.notion-row.multi-col .notion-db-block .notion-db-title > span:not(.block-inline-grip):not(.subtle-tag) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+  .notion-row.multi-col .notion-db-block .notion-db-title > span:not(.block-inline-grip):not(.subtle-tag) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
-.notion-row.multi-col .notion-db-block .base-view-anchor-group {
-  min-width: 0;
-  flex-shrink: 1;
-}
+  .notion-row.multi-col .notion-db-block .base-view-anchor-group {
+    min-width: 0;
+    flex-shrink: 1;
+  }
 
-.notion-row.multi-col .notion-db-block .base-view-trigger {
-  padding: 0 5px;
-  font-size: 12px;
-  max-width: 140px;
-  min-width: 0;
-}
+  .notion-row.multi-col .notion-db-block .base-view-trigger {
+    padding: 0 5px;
+    font-size: 12px;
+    max-width: 140px;
+    min-width: 0;
+  }
 
-.notion-row.multi-col .notion-db-block .base-view-trigger > span:nth-child(2) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+  .notion-row.multi-col .notion-db-block .base-view-trigger > span:nth-child(2) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
-.notion-row.multi-col .notion-db-block .base-count-btn {
-  padding: 1px 4px;
-  font-size: 11px;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
+  .notion-row.multi-col .notion-db-block .base-count-btn {
+    padding: 1px 4px;
+    font-size: 11px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
 
-.notion-row.multi-col .notion-db-block .base-header-right {
-  flex-wrap: nowrap;
-  flex-shrink: 0;
-  gap: 1px;
-}
+  .notion-row.multi-col .notion-db-block .base-header-right {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    gap: 1px;
+  }
 
-.notion-row.multi-col .notion-db-block .base-header-right .ghost-tool > span:not(.tool-badge),
-.notion-row.multi-col .notion-db-block .base-header-right .base-add-btn > span {
-  display: none;
-}
+  .notion-row.multi-col .notion-db-block .base-header-right .ghost-tool > span:not(.tool-badge),
+  .notion-row.multi-col .notion-db-block .base-header-right .base-add-btn > span {
+    display: none;
+  }
 
-.notion-row.multi-col .notion-db-block .base-header-right .ghost-tool {
-  padding: 3px 5px;
-  gap: 2px;
-}
+  .notion-row.multi-col .notion-db-block .base-header-right .ghost-tool {
+    padding: 3px 5px;
+    gap: 2px;
+  }
 
-.notion-row.multi-col .notion-db-block .base-header-right .base-add-btn {
-  padding: 0 5px;
-}
+  .notion-row.multi-col .notion-db-block .base-header-right .base-add-btn {
+    padding: 0 5px;
+  }
 
-.notion-row.multi-col .notion-db-block .base-header-right .base-add-caret {
-  padding: 0 3px;
+  .notion-row.multi-col .notion-db-block .base-header-right .base-add-caret {
+    padding: 0 3px;
+  }
 }
 
 /* Reclaim header width from hover-only block actions (expand/menu) at rest */
