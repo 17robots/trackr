@@ -42,11 +42,34 @@ function mkNode(over: Partial<TrackrNode> & { id: number; title: string }): Trac
 
 describe("Editor Spellcheck Preference", () => {
   test("defaults to enabled and toggles cleanly", () => {
-    expect(loadSpellcheckEnabled()).toBe(true);
-    saveSpellcheckEnabled(false);
-    expect(loadSpellcheckEnabled()).toBe(false);
-    saveSpellcheckEnabled(true);
-    expect(loadSpellcheckEnabled()).toBe(true);
+    const store = new Map<string, string>();
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      writable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, String(v));
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+        clear: () => {
+          store.clear();
+        },
+      },
+    });
+    try {
+      expect(loadSpellcheckEnabled()).toBe(true);
+      saveSpellcheckEnabled(false);
+      expect(loadSpellcheckEnabled()).toBe(false);
+      saveSpellcheckEnabled(true);
+      expect(loadSpellcheckEnabled()).toBe(true);
+    } finally {
+      if (origDesc) Object.defineProperty(globalThis, "localStorage", origDesc);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
   });
 });
 
