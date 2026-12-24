@@ -2408,8 +2408,8 @@ export function CollectionView({
           style={({ pressed }) => [
             styles.viewTriggerBtn,
             {
-              backgroundColor: viewsSheetOpen ? theme.accentBg : theme.bgElevated,
-              borderColor: viewsSheetOpen ? theme.accentBorder : theme.borderStrong,
+              backgroundColor: viewsSheetOpen ? theme.surfaceHover : "transparent",
+              borderColor: viewsSheetOpen ? theme.borderStrong : theme.border,
               opacity: pressed ? 0.8 : 1,
             },
           ]}
@@ -3437,12 +3437,12 @@ export function CollectionView({
               style={[
                 styles.tableRow,
                 {
-                  backgroundColor: theme.bgElevated,
-                  borderBottomColor: theme.borderStrong,
+                  backgroundColor: theme.bg,
+                  borderBottomColor: theme.border,
                 },
               ]}
             >
-              <View style={[styles.tableTitleCell, { borderRightColor: theme.border }]}>
+              <View style={[styles.tableTitleCell, { borderRightColor: theme.rowSep }]}>
                 <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>Name</Text>
               </View>
               {visibleTableCols.map((col) => {
@@ -3453,7 +3453,7 @@ export function CollectionView({
                   <Pressable
                     key={col.name}
                     disabled={!canEditCol}
-                    style={[styles.tablePropCell, { borderRightColor: theme.border }]}
+                    style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
                     onPress={() => canEditCol && openPropertiesSheet({ editCol: col.name })}
                   >
                     <Text
@@ -3468,14 +3468,14 @@ export function CollectionView({
               {canMutateConfig && (
                 <Pressable
                   accessibilityLabel="Add property column"
-                  style={[styles.tableAddColCell, { borderRightColor: theme.border }]}
+                  style={[styles.tableAddColCell, { borderRightColor: theme.rowSep }]}
                   onPress={() => openPropertiesSheet("add")}
                 >
-                  <IconPlus size={14} color={theme.accent} strokeWidth={2.4} />
+                  <IconPlus size={14} color={theme.textMuted} strokeWidth={2.2} />
                 </Pressable>
               )}
               {hasTableRowActions && (
-                <View style={[styles.tableActionCell, { borderRightColor: theme.border }]}>
+                <View style={[styles.tableActionCell, { borderRightColor: theme.rowSep }]}>
                   <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>Actions</Text>
                 </View>
               )}
@@ -3490,7 +3490,7 @@ export function CollectionView({
                     key={node.id}
                     style={[styles.tableRow, { borderBottomColor: theme.rowSep }, hlStyle]}
                   >
-                    <View style={[styles.tableTitleCell, { borderRightColor: theme.border }]}>
+                    <View style={[styles.tableTitleCell, { borderRightColor: theme.rowSep }]}>
                       <Pressable
                         style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}
                         onPress={() => openOrSelectRow(node)}
@@ -3516,7 +3516,7 @@ export function CollectionView({
                           setActionRow(node);
                         }}
                       >
-                        <IconMoreHorizontal size={14} color={theme.textMuted} />
+                        <IconMoreHorizontal size={14} color={theme.textDim} />
                       </Pressable>
                     </View>
 
@@ -3524,21 +3524,23 @@ export function CollectionView({
                       const raw = getCellValue(node, col);
                       if (col.computed) {
                         const displayVal =
-                          raw !== undefined && raw !== null && raw !== "" ? String(raw) : "—";
+                          raw !== undefined && raw !== null && raw !== "" ? String(raw) : "";
                         return (
                           <View
                             key={col.name}
-                            style={[styles.tablePropCell, { borderRightColor: theme.border }]}
+                            style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
                           >
-                            <Text
-                              style={[
-                                styles.tableCellTxt,
-                                { color: displayVal === "—" ? theme.textDim : theme.accent, fontStyle: "italic" },
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {displayVal}
-                            </Text>
+                            {displayVal ? (
+                              <Text
+                                style={[
+                                  styles.tableCellTxt,
+                                  { color: theme.accent, fontStyle: "italic" },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {displayVal}
+                              </Text>
+                            ) : null}
                           </View>
                         );
                       }
@@ -3547,7 +3549,7 @@ export function CollectionView({
                         return (
                           <Pressable
                             key={col.name}
-                            style={[styles.tablePropCell, { borderRightColor: theme.border }]}
+                            style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
                             onPress={() => {
                               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                               safeUpdateRowProps(node, { [col.name]: !checked });
@@ -3575,11 +3577,11 @@ export function CollectionView({
                         return (
                           <Pressable
                             key={col.name}
-                            style={[styles.tablePropCell, { borderRightColor: theme.border }]}
+                            style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
                             onPress={() => openStatusPicker(node, col)}
                           >
                             {tokens.length > 0 ? (
-                              <View style={{ flexDirection: "row", flexWrap: "nowrap", gap: 4 }}>
+                              <View style={{ flexDirection: "row", flexWrap: "nowrap", gap: 6, alignItems: "center" }}>
                                 {tokens.slice(0, 2).map((tok) => {
                                   const c = pillColorsForOption(tok, theme.mode, col.choiceColors);
                                   const linked = resolveWikilinkNode(tok);
@@ -3592,33 +3594,19 @@ export function CollectionView({
                                         void Haptics.selectionAsync();
                                         onOpenRow(linked);
                                       }}
-                                      style={[
-                                        styles.pill,
-                                        { backgroundColor: c.bg, borderColor: c.border },
-                                      ]}
                                     >
-                                      <Text style={[styles.pillTxt, { color: c.fg }]} numberOfLines={1}>
+                                      <Text style={[styles.tableSelectTxt, { color: c.fg }]} numberOfLines={1}>
                                         {label} ↗
                                       </Text>
                                     </Pressable>
                                   ) : (
-                                    <View
-                                      key={tok}
-                                      style={[
-                                        styles.pill,
-                                        { backgroundColor: c.bg, borderColor: c.border },
-                                      ]}
-                                    >
-                                      <Text style={[styles.pillTxt, { color: c.fg }]} numberOfLines={1}>
-                                        {label}
-                                      </Text>
-                                    </View>
+                                    <Text key={tok} style={[styles.tableSelectTxt, { color: c.fg }]} numberOfLines={1}>
+                                      {label}
+                                    </Text>
                                   );
                                 })}
                               </View>
-                            ) : (
-                              <Text style={{ fontSize: 12, color: theme.textDim }}>—</Text>
-                            )}
+                            ) : null}
                           </Pressable>
                         );
                       }
@@ -3627,11 +3615,11 @@ export function CollectionView({
                         return (
                           <Pressable
                             key={col.name}
-                            style={[styles.tablePropCell, { borderRightColor: theme.border }]}
+                            style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
                             onPress={() => openCellEditor(node, col)}
                           >
                             {targets.length > 0 ? (
-                              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                                 {targets.slice(0, 2).map((t) => (
                                   <Pressable
                                     key={t.id}
@@ -3645,13 +3633,9 @@ export function CollectionView({
                                         openCellEditor(node, col);
                                       }
                                     }}
-                                    style={[
-                                      styles.relMiniPill,
-                                      { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
-                                    ]}
                                   >
                                     <Text
-                                      style={[styles.relMiniPillTxt, { color: theme.accent }]}
+                                      style={[styles.tableRelTxt, { color: theme.textSoft }]}
                                       numberOfLines={1}
                                     >
                                       {t.label}
@@ -3664,9 +3648,7 @@ export function CollectionView({
                                   </Text>
                                 )}
                               </View>
-                            ) : (
-                              <Text style={{ fontSize: 12, color: theme.textDim }}>—</Text>
-                            )}
+                            ) : null}
                           </Pressable>
                         );
                       }
@@ -3679,33 +3661,30 @@ export function CollectionView({
                               : col.fieldType === "rating"
                                 ? `${raw}/5`
                                 : stripWikilinkBrackets(String(raw))
-                          : "—";
+                          : "";
                       return (
                         <Pressable
                           key={col.name}
-                          style={[styles.tablePropCell, { borderRightColor: theme.border }]}
+                          style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
                           onPress={() => openCellEditor(node, col)}
                         >
-                          <Text
-                            style={[
-                              styles.tableCellTxt,
-                              { color: displayVal === "—" ? theme.textDim : theme.textSoft },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {displayVal}
-                          </Text>
+                          {displayVal ? (
+                            <Text
+                              style={[styles.tableCellTxt, { color: theme.textSoft }]}
+                              numberOfLines={1}
+                            >
+                              {displayVal}
+                            </Text>
+                          ) : null}
                         </Pressable>
                       );
                     })}
                     {canMutateConfig && (
-                      <View style={[styles.tableAddColCell, { borderRightColor: theme.border }]} />
+                      <View style={[styles.tableAddColCell, { borderRightColor: theme.rowSep }]} />
                     )}
                     {hasTableRowActions && (
-                      <View style={[styles.tableActionCell, { borderRightColor: theme.border }]}>
-                        {renderRowActionPills(node) ?? (
-                          <Text style={{ fontSize: 12, color: theme.textDim }}>—</Text>
-                        )}
+                      <View style={[styles.tableActionCell, { borderRightColor: theme.rowSep }]}>
+                        {renderRowActionPills(node) ?? null}
                       </View>
                     )}
                   </View>
@@ -3720,7 +3699,7 @@ export function CollectionView({
                       <Pressable
                         style={[
                           styles.tableGroupRow,
-                          { backgroundColor: theme.bgElevated, borderBottomColor: theme.border },
+                          { backgroundColor: theme.surfaceHover, borderBottomColor: theme.rowSep },
                         ]}
                         onPress={() => {
                           void Haptics.selectionAsync();
@@ -3754,15 +3733,15 @@ export function CollectionView({
                   style={[
                     styles.tableRow,
                     {
-                      backgroundColor: theme.bgElevated,
+                      backgroundColor: theme.bg,
                       borderTopWidth: StyleSheet.hairlineWidth,
-                      borderTopColor: theme.borderStrong,
+                      borderTopColor: theme.border,
                     },
                   ]}
                 >
-                  <View style={[styles.tableTitleCell, { borderRightColor: theme.border }]}>
+                  <View style={[styles.tableTitleCell, { borderRightColor: theme.rowSep }]}>
                     <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>
-                      Summary ({filteredAndSortedRows.length})
+                      Count {filteredAndSortedRows.length}
                     </Text>
                   </View>
                   {visibleTableCols.map((col) => {
@@ -3770,19 +3749,21 @@ export function CollectionView({
                     return (
                       <View
                         key={`sum-${col.name}`}
-                        style={[styles.tablePropCell, { borderRightColor: theme.border }]}
+                        style={[styles.tablePropCell, { borderRightColor: theme.rowSep }]}
                       >
-                        <Text style={[styles.tableHeadTxt, { color: theme.accent }]} numberOfLines={1}>
-                          {label || "—"}
-                        </Text>
+                        {label ? (
+                          <Text style={[styles.tableHeadTxt, { color: theme.textSoft }]} numberOfLines={1}>
+                            {label}
+                          </Text>
+                        ) : null}
                       </View>
                     );
                   })}
                   {canMutateConfig && (
-                    <View style={[styles.tableAddColCell, { borderRightColor: theme.border }]} />
+                    <View style={[styles.tableAddColCell, { borderRightColor: theme.rowSep }]} />
                   )}
                   {hasTableRowActions && (
-                    <View style={[styles.tableActionCell, { borderRightColor: theme.border }]} />
+                    <View style={[styles.tableActionCell, { borderRightColor: theme.rowSep }]} />
                   )}
                 </View>
               )}
@@ -5083,14 +5064,14 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   tableOuter: {
-    borderWidth: 1,
-    borderRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 6,
     overflow: "hidden",
   },
   tableRow: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: 40,
+    minHeight: 38,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   tableTitleCell: {
@@ -5099,31 +5080,41 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 4,
     paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRightWidth: StyleSheet.hairlineWidth,
   },
   tablePropCell: {
     width: 122,
     paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRightWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
   tableHeadTxt: {
     fontSize: 12,
-    fontWeight: "600",
+    fontWeight: "500",
   },
   tableTitleTxt: {
     fontSize: 13.5,
     fontWeight: "500",
+    textDecorationLine: "underline",
   },
   tableCellTxt: {
     fontSize: 13,
   },
+  tableSelectTxt: {
+    fontSize: 12.5,
+    fontWeight: "500",
+  },
+  tableRelTxt: {
+    fontSize: 12.5,
+    fontWeight: "400",
+    textDecorationLine: "underline",
+  },
   cardsGrid: { gap: 8 },
   cardItem: {
-    borderRadius: 10,
-    borderWidth: 1,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
     padding: 12,
     gap: 7,
   },

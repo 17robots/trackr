@@ -90,14 +90,14 @@ export interface ExtraViewProps {
 }
 
 const CHART_PALETTE = [
-  "#2383e2",
-  "#10b981",
-  "#f59e0b",
-  "#ec4899",
-  "#8b5cf6",
-  "#06b6d4",
-  "#ef4444",
-  "#84cc16",
+  "#7aa2e3",
+  "#4dab7a",
+  "#d9a45c",
+  "#d884ac",
+  "#a78bfa",
+  "#5eb5c9",
+  "#e06c75",
+  "#8db96b",
 ];
 
 function readNumericProp(raw: PropValue | undefined): number | null {
@@ -1939,14 +1939,33 @@ function AtlasCollectionView({
  * ============================================================================ */
 function MatrixCollectionView({
   rows,
+  allNodes,
   fields,
   activeSavedView,
   onOpenRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
-  const selectFields = fields.filter((f) => f.kind === "select" || f.kind === "text");
+  const selectFields = fields.filter(
+    (f) => (f.kind === "select" || f.kind === "text") && f.fieldType !== "relation",
+  );
   const rowField = activeSavedView?.matrixRowField || selectFields[0]?.name || fields[0]?.name || "";
   const colField = activeSavedView?.matrixColField || selectFields[1]?.name || fields[1]?.name || "";
+  const rowFieldSpec = fields.find((f) => f.name === rowField);
+  const colFieldSpec = fields.find((f) => f.name === colField);
+  const nodeTitleById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const n of allNodes ?? []) m.set(String(n.id), n.title || "Untitled");
+    return m;
+  }, [allNodes]);
+  const formatAxisVal = (raw: PropValue | undefined, isRel: boolean): string => {
+    const cleaned = stripWikilinkBrackets(String(raw ?? "")).trim();
+    if (!cleaned) return "None";
+    if (isRel) {
+      const firstId = cleaned.split(",")[0].trim();
+      return nodeTitleById.get(firstId) ?? cleaned;
+    }
+    return cleaned;
+  };
   const matrixMetric: ChartMetric = activeSavedView?.matrixMetric || "count";
   const matrixValueField =
     activeSavedView?.matrixValueField ||
@@ -1981,8 +2000,8 @@ function MatrixCollectionView({
     const cSet = new Set<string>();
     const map = new Map<string, TrackrNode[]>();
     for (const r of rows) {
-      const rv = rowField ? stripWikilinkBrackets(String(r.props?.[rowField] ?? "")).trim() || "None" : "All";
-      const cv = colField ? stripWikilinkBrackets(String(r.props?.[colField] ?? "")).trim() || "None" : "All";
+      const rv = rowField ? formatAxisVal(r.props?.[rowField], rowFieldSpec?.fieldType === "relation") : "All";
+      const cv = colField ? formatAxisVal(r.props?.[colField], colFieldSpec?.fieldType === "relation") : "All";
       rSet.add(rv);
       cSet.add(cv);
       const k = `${rv}\u0000${cv}`;
@@ -1995,7 +2014,7 @@ function MatrixCollectionView({
       colKeys: Array.from(cSet),
       cells: map,
     };
-  }, [rows, rowField, colField]);
+  }, [rows, rowField, colField, rowFieldSpec?.fieldType, colFieldSpec?.fieldType, nodeTitleById]);
 
   return (
     <View style={{ gap: 8 }}>
@@ -2036,18 +2055,18 @@ function MatrixCollectionView({
       <ScrollView
         horizontal
         nestedScrollEnabled
-        style={[styles.matrixBox, { borderColor: theme.border, backgroundColor: theme.bgCard }]}
+        style={[styles.matrixBox, { borderColor: theme.border, backgroundColor: theme.bg }]}
       >
         <View>
-          <View style={[styles.matrixRow, { backgroundColor: theme.bgElevated, borderBottomColor: theme.borderStrong }]}>
-            <View style={[styles.matrixRowHead, { borderRightColor: theme.border }]}>
+          <View style={[styles.matrixRow, { backgroundColor: theme.bg, borderBottomColor: theme.border }]}>
+            <View style={[styles.matrixRowHead, { borderRightColor: theme.rowSep }]}>
               <Text style={[styles.matrixHeadTxt, { color: theme.textMuted }]} numberOfLines={1}>
                 {rowField || "Group"}
               </Text>
             </View>
             {colKeys.map((ck) => (
-              <View key={ck} style={[styles.matrixCell, { borderRightColor: theme.border }]}>
-                <Text style={[styles.matrixHeadTxt, { color: theme.text }]} numberOfLines={1}>
+              <View key={ck} style={[styles.matrixCell, { borderRightColor: theme.rowSep }]}>
+                <Text style={[styles.matrixHeadTxt, { color: theme.textSoft }]} numberOfLines={1}>
                   {ck}
                 </Text>
               </View>
@@ -2056,7 +2075,7 @@ function MatrixCollectionView({
 
           {rowKeys.map((rk) => (
             <View key={rk} style={[styles.matrixRow, { borderBottomColor: theme.rowSep }]}>
-              <View style={[styles.matrixRowHead, { borderRightColor: theme.border, backgroundColor: theme.bgElevated }]}>
+              <View style={[styles.matrixRowHead, { borderRightColor: theme.rowSep, backgroundColor: theme.surfaceHover }]}>
                 <Text style={[styles.matrixHeadTxt, { color: theme.textSoft }]} numberOfLines={2}>
                   {rk}
                 </Text>
@@ -2065,7 +2084,7 @@ function MatrixCollectionView({
                 const items = cells.get(`${rk}\u0000${ck}`) ?? [];
                 const pivotCell = pivotMode ? computePivotCell(items) : null;
                 return (
-                  <View key={ck} style={[styles.matrixCell, { borderRightColor: theme.border }]}>
+                  <View key={ck} style={[styles.matrixCell, { borderRightColor: theme.rowSep }]}>
                     {pivotCell ? (
                       <Text
                         style={[
@@ -2073,18 +2092,16 @@ function MatrixCollectionView({
                           { color: pivotCell.active ? theme.accent : theme.textDim },
                         ]}
                       >
-                        {pivotCell.display}
+                        {pivotCell.display === "—" ? "" : pivotCell.display}
                       </Text>
-                    ) : items.length === 0 ? (
-                      <Text style={{ color: theme.textDim, fontSize: 12 }}>—</Text>
-                    ) : (
+                    ) : items.length === 0 ? null : (
                       <View style={{ gap: 4 }}>
                         {items.slice(0, 4).map((it) => (
                           <Pressable
                             key={it.id}
                             style={[
                               styles.matrixChip,
-                              { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                              { backgroundColor: theme.bgCard, borderColor: theme.border },
                             ]}
                             onPress={() => onOpenRow(it)}
                           >
@@ -2847,9 +2864,18 @@ function TrackerCollectionView({
     onUpdateRowProps(node, { completed_dates: serialized });
   };
 
+  const doneTodayCount = useMemo(
+    () => rows.reduce((acc, n) => acc + (parseCompletedDates(n).has(todayStr) ? 1 : 0), 0),
+    [rows, todayStr],
+  );
+  const checkedBg =
+    theme.mode === "light" ? "rgba(15, 123, 108, 0.14)" : "rgba(77, 171, 122, 0.22)";
+  const checkedBorder =
+    theme.mode === "light" ? "rgba(15, 123, 108, 0.45)" : "rgba(77, 171, 122, 0.52)";
+
   return (
-    <View style={[styles.subCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
-      <View style={[styles.trackerHeader, { borderBottomColor: theme.border, backgroundColor: theme.bgElevated }]}>
+    <View style={[styles.subCard, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+      <View style={[styles.trackerHeader, { borderBottomColor: theme.border, backgroundColor: theme.bg }]}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Pressable
             hitSlop={6}
@@ -2863,7 +2889,7 @@ function TrackerCollectionView({
             onPress={() => setWeekOffset(0)}
           >
             <Text style={[styles.tinyBtnTxt, { color: theme.textSoft }]}>
-              {weekOffset === 0 ? "This week" : `${days[0].iso.slice(5)}–${days[6].iso.slice(5)}`}
+              {weekOffset === 0 ? "Last 7 days" : `${days[0].iso.slice(5)}–${days[6].iso.slice(5)}`}
             </Text>
           </Pressable>
           <Pressable
@@ -2874,14 +2900,27 @@ function TrackerCollectionView({
             <IconChevronRight size={14} color={weekOffset === 0 ? theme.textDim : theme.textSoft} />
           </Pressable>
         </View>
+        {rows.length > 0 && (
+          <Text style={[styles.trackerTodayCount, { color: theme.textMuted }]}>
+            {doneTodayCount}/{rows.length} today
+          </Text>
+        )}
       </View>
 
       {/* Day labels row */}
       <View style={[styles.trackerColsHeader, { borderBottomColor: theme.rowSep }]}>
-        <View style={{ flex: 1 }} />
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.trackerDow, { color: theme.textMuted }]}>Page</Text>
+        </View>
         <View style={styles.trackerDayGroup}>
           {days.map((d) => (
-            <View key={d.iso} style={styles.trackerDayHead}>
+            <View
+              key={d.iso}
+              style={[
+                styles.trackerDayHead,
+                d.isToday && { backgroundColor: theme.accentBg, borderRadius: 6, paddingVertical: 2 },
+              ]}
+            >
               <Text style={[styles.trackerDow, { color: d.isToday ? theme.accent : theme.textMuted }]}>
                 {d.dow}
               </Text>
@@ -2909,7 +2948,9 @@ function TrackerCollectionView({
                 {node.title || "Untitled"}
               </Text>
               {streak > 0 && (
-                <Text style={[styles.streakTxt, { color: theme.ok }]}>{streak}d streak</Text>
+                <View style={[styles.streakPill, { backgroundColor: theme.warnBg }]}>
+                  <Text style={[styles.streakTxt, { color: theme.warn }]}>{streak}d</Text>
+                </View>
               )}
             </Pressable>
             <View style={styles.trackerDayGroup}>
@@ -2921,13 +2962,13 @@ function TrackerCollectionView({
                     style={[
                       styles.trackerCell,
                       {
-                        backgroundColor: checked ? theme.ok : theme.bgInput,
-                        borderColor: checked ? theme.ok : d.isToday ? theme.accentBorder : theme.border,
+                        backgroundColor: checked ? checkedBg : d.isToday ? theme.accentBg : "transparent",
+                        borderColor: checked ? checkedBorder : d.isToday ? theme.accentBorder : theme.border,
                       },
                     ]}
                     onPress={() => toggleDate(node, d.iso)}
                   >
-                    {checked && <IconCheck size={12} color="#ffffff" strokeWidth={2.6} />}
+                    {checked && <IconCheck size={12} color={theme.ok} strokeWidth={2.5} />}
                   </Pressable>
                 );
               })}
@@ -3973,7 +4014,7 @@ const styles = StyleSheet.create({
   segWrap: { flexDirection: "row", gap: 4 },
   segBtn: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1 },
   segTxt: { fontSize: 11.5, fontWeight: "600" },
-  matrixBox: { borderWidth: 1, borderRadius: 10, overflow: "hidden" },
+  matrixBox: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 7, overflow: "hidden" },
   matrixRow: { flexDirection: "row", borderBottomWidth: StyleSheet.hairlineWidth },
   matrixRowHead: {
     width: 108,
@@ -3983,17 +4024,17 @@ const styles = StyleSheet.create({
   },
   matrixCell: {
     width: 132,
-    minHeight: 46,
-    padding: 8,
+    minHeight: 44,
+    padding: 7,
     borderRightWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
-  matrixHeadTxt: { fontSize: 12, fontWeight: "600" },
+  matrixHeadTxt: { fontSize: 12, fontWeight: "500" },
   matrixChip: {
     paddingHorizontal: 7,
     paddingVertical: 4,
-    borderRadius: 6,
-    borderWidth: 1,
+    borderRadius: 5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   matrixChipTxt: { fontSize: 12, fontWeight: "500" },
   pivotNum: { fontSize: 16, fontWeight: "700", textAlign: "center" },
@@ -4012,8 +4053,8 @@ const styles = StyleSheet.create({
   lightboxGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   lightboxCard: {
     width: "48.5%",
-    borderRadius: 10,
-    borderWidth: 1,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
   lightboxThumb: { width: "100%", height: 124 },
@@ -4024,10 +4065,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   lightboxCaption: { paddingHorizontal: 8, paddingVertical: 7 },
-  lightboxTitle: { fontSize: 13, fontWeight: "600" },
+  lightboxTitle: { fontSize: 13, fontWeight: "500" },
   lightboxModal: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.95)",
+    backgroundColor: "#141414",
     justifyContent: "space-between",
     paddingVertical: 44,
     paddingHorizontal: 14,
@@ -4055,9 +4096,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   trackerHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     paddingHorizontal: 10,
     paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  trackerTodayCount: {
+    fontSize: 11.5,
+    fontWeight: "500",
+    fontVariant: ["tabular-nums"],
   },
   trackerColsHeader: {
     flexDirection: "row",
@@ -4068,17 +4117,22 @@ const styles = StyleSheet.create({
   },
   trackerDayGroup: { flexDirection: "row", gap: 4 },
   trackerDayHead: { width: 26, alignItems: "center" },
-  trackerDow: { fontSize: 10, fontWeight: "600" },
-  trackerNum: { fontSize: 10 },
+  trackerDow: { fontSize: 10, fontWeight: "500" },
+  trackerNum: { fontSize: 10, fontVariant: ["tabular-nums"] },
   trackerRow: {
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 10,
-    paddingVertical: 9,
+    paddingVertical: 8,
     gap: 6,
   },
-  trackerNameCol: { flex: 1, minWidth: 0 },
-  streakTxt: { fontSize: 10.5, fontWeight: "600" },
+  trackerNameCol: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 },
+  streakPill: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 999,
+  },
+  streakTxt: { fontSize: 10, fontWeight: "600", fontVariant: ["tabular-nums"] },
   trackerCell: {
     width: 26,
     height: 26,

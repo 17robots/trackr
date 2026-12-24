@@ -1932,8 +1932,8 @@ const styles = StyleSheet.create({
 
   // Metric Card
   metricCard: {
-    borderRadius: 11,
-    borderWidth: 1,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
   metricAccentBar: {
@@ -2110,8 +2110,8 @@ const styles = StyleSheet.create({
 
   // Query Card
   queryCard: {
-    borderRadius: 11,
-    borderWidth: 1,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
     padding: 11,
     gap: 8,
   },

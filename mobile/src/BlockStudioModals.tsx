@@ -165,7 +165,7 @@ const METRIC_AGGS: Array<{ value: MetricAggChoice; label: string }> = [
 ];
 
 const METRIC_ACCENTS: Array<{ value: MetricAccentChoice; label: string; dot: string }> = [
-  { value: "accent", label: "Default", dot: "#2383e2" },
+  { value: "accent", label: "Default", dot: "#7aa2e3" },
   { value: "green", label: "Green", dot: "#4dab7a" },
   { value: "blue", label: "Blue", dot: "#6ca6f5" },
   { value: "amber", label: "Amber", dot: "#e09f5a" },

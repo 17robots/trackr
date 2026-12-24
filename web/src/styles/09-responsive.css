@@ -137,11 +137,9 @@
     align-items: center;
     gap: 4px;
     padding: calc(4px + env(safe-area-inset-top, 0px)) 8px 4px;
-    background: color-mix(in srgb, var(--surface) 96%, transparent);
-    -webkit-backdrop-filter: blur(16px);
-    backdrop-filter: blur(16px);
-    border-bottom: 1px solid var(--border-strong);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+    background: var(--popover);
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
     animation: mobileToolbarFadeIn 120ms ease-out;
   }
 }
@@ -1024,11 +1022,9 @@
     align-items: center;
     gap: 2px;
     padding: 6px 8px calc(7px + env(safe-area-inset-bottom, 0px));
-    background: color-mix(in srgb, var(--surface) 90%, transparent);
-    -webkit-backdrop-filter: blur(20px);
-    backdrop-filter: blur(20px);
+    background: var(--sidebar);
     border-top: 1px solid var(--border);
-    box-shadow: 0 -2px 16px rgba(0, 0, 0, 0.12);
+    box-shadow: none;
   }
 
   .mobile-nav-btn {
@@ -1110,11 +1106,9 @@
     align-items: center;
     gap: 4px;
     padding: calc(4px + env(safe-area-inset-top, 0px)) 8px 4px;
-    background: color-mix(in srgb, var(--surface) 96%, transparent);
-    -webkit-backdrop-filter: blur(16px);
-    backdrop-filter: blur(16px);
-    border-bottom: 1px solid var(--border-strong);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+    background: var(--popover);
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
     animation: mobileToolbarFadeIn 120ms ease-out;
   }
 
@@ -1128,7 +1122,7 @@
     width: auto !important;
     max-width: none !important;
     z-index: 166 !important;
-    border-radius: 12px !important;
+    border-radius: 10px !important;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
   }

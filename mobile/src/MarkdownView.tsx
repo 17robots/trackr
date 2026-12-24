@@ -522,7 +522,7 @@ export const MarkdownView = memo(function MarkdownView({
             key={idx}
             style={[
               styles.wikilink,
-              { color: theme.accent, backgroundColor: theme.accentBg },
+              { color: theme.accent },
             ]}
             onPress={() => {
               void Haptics.selectionAsync();
@@ -533,7 +533,7 @@ export const MarkdownView = memo(function MarkdownView({
               }
             }}
           >
-            {` ${label} `}
+            {label}
           </Text>
         );
       }
@@ -1016,9 +1016,8 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   wikilink: {
-    fontWeight: "600",
-    borderRadius: 5,
-    overflow: "hidden",
+    fontWeight: "500",
+    textDecorationLine: "underline",
   },
   inlineCode: {
     fontFamily: "monospace",
@@ -1027,8 +1026,8 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   codeBox: {
-    borderRadius: 11,
-    borderWidth: 1,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
   codeHeader: {
@@ -1061,8 +1060,8 @@ const styles = StyleSheet.create({
   listMarker: { width: 18, fontSize: 14.5, lineHeight: 22, textAlign: "center" },
   listText: { flex: 1, fontSize: 15, lineHeight: 22 },
   tableWrap: {
-    borderWidth: 1,
-    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 7,
     overflow: "hidden",
   },
   tableRow: {
@@ -1080,8 +1079,8 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   imageWrap: {
-    borderWidth: 1,
-    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
     overflow: "hidden",
   },
   image: {

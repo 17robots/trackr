@@ -2138,7 +2138,7 @@ export function CollectionViewsSheet({
               </View>
             </View>
           ) : (
-            /* Clean Saved Views Selector List (tap to switch, pencil to edit settings) */
+            /* Clean Saved Views Selector List (Obsidian Bases-style: tap to switch, › to configure) */
             <View style={styles.sectionStack}>
               {effectiveViews.map((v, idx) => {
                 const isActive = v.id === currentId;
@@ -2150,8 +2150,8 @@ export function CollectionViewsSheet({
                     style={[
                       styles.viewRowCard,
                       {
-                        backgroundColor: isActive ? theme.accentBg : theme.bgElevated,
-                        borderColor: isActive ? theme.accentBorder : theme.border,
+                        backgroundColor: isActive ? theme.surfaceHover : "transparent",
+                        borderColor: isActive ? theme.borderStrong : theme.border,
                       },
                     ]}
                   >
@@ -2159,12 +2159,12 @@ export function CollectionViewsSheet({
                       style={styles.viewRowMain}
                       onPress={() => handleSelectSavedView(v.id)}
                     >
-                      <VIcon size={15} color={isActive ? theme.accent : theme.textSoft} />
+                      <VIcon size={15} color={isActive ? theme.text : theme.textMuted} />
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text
                           style={[
                             styles.viewRowTitle,
-                            { color: isActive ? theme.accent : theme.text },
+                            { color: theme.text },
                           ]}
                           numberOfLines={1}
                         >
@@ -2175,7 +2175,7 @@ export function CollectionViewsSheet({
                           {filterCount > 0 ? ` · ${filterCount} filter${filterCount === 1 ? "" : "s"}` : ""}
                         </Text>
                       </View>
-                      {isActive && <IconCheck size={15} color={theme.accent} strokeWidth={2.4} />}
+                      {isActive && <IconCheck size={14} color={theme.accent} strokeWidth={2.4} />}
                     </Pressable>
 
                     <View style={styles.rowIconActions}>
@@ -2186,12 +2186,12 @@ export function CollectionViewsSheet({
                             accessibilityLabel="Move view up"
                             style={[
                               styles.miniIconBtn,
-                              { opacity: idx === 0 ? 0.3 : 1, borderColor: theme.border },
+                              { opacity: idx === 0 ? 0.25 : 0.72, borderColor: "transparent" },
                             ]}
                             onPress={() => handleMoveView(v.id, -1)}
                           >
                             <View style={{ transform: [{ rotate: "180deg" }] }}>
-                              <IconChevronDown size={13} color={theme.textSoft} />
+                              <IconChevronDown size={13} color={theme.textMuted} />
                             </View>
                           </Pressable>
                           <Pressable
@@ -2200,26 +2200,26 @@ export function CollectionViewsSheet({
                             style={[
                               styles.miniIconBtn,
                               {
-                                opacity: idx === effectiveViews.length - 1 ? 0.3 : 1,
-                                borderColor: theme.border,
+                                opacity: idx === effectiveViews.length - 1 ? 0.25 : 0.72,
+                                borderColor: "transparent",
                               },
                             ]}
                             onPress={() => handleMoveView(v.id, 1)}
                           >
-                            <IconChevronDown size={13} color={theme.textSoft} />
+                            <IconChevronDown size={13} color={theme.textMuted} />
                           </Pressable>
                         </>
                       )}
                       <Pressable
                         accessibilityLabel={`Edit ${v.name}`}
-                        style={[styles.miniIconBtn, { borderColor: theme.border }]}
+                        style={[styles.miniIconBtn, { borderColor: "transparent" }]}
                         onPress={() => {
                           void Haptics.selectionAsync();
                           setEditingView(cloneView(v));
                           setEditLayoutGridOpen(false);
                         }}
                       >
-                        <IconEdit size={13} color={theme.textSoft} />
+                        <IconChevronRight size={15} color={theme.textMuted} />
                       </Pressable>
                     </View>
                   </View>
@@ -4431,13 +4431,13 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   card: {
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
     padding: 12,
     gap: 8,
   },
   emptyCard: {
-    borderRadius: 12,
+    borderRadius: 9,
     borderWidth: 1,
     borderStyle: "dashed",
     padding: 20,
@@ -4450,9 +4450,10 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   viewRowCard: {
-    borderRadius: 12,
-    borderWidth: 1,
-    padding: 10,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
