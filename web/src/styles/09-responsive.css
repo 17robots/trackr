@@ -596,43 +596,44 @@
 
   .base-add-split {
     align-items: center;
-    border-radius: 8px;
+    border-radius: 6px;
   }
 
   .base-add-btn,
   .base-add-split .base-add-btn {
-    min-height: 34px;
-    height: 34px;
-    padding: 5px 10px;
-    font-size: 13px;
+    min-height: 30px;
+    height: 30px;
+    padding: 4px 6px;
+    font-size: 12.5px;
     font-weight: 500;
     color: var(--text);
-    background: var(--surface-raised);
-    border: 1px solid var(--border);
-    border-radius: 8px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
   }
 
   .base-add-split .base-add-btn:not(:only-child) {
-    border-radius: 8px 0 0 8px;
+    border-radius: 6px 0 0 6px;
+    padding-right: 4px;
   }
 
   .base-add-caret,
   .base-add-split .base-add-caret,
   .base-add-split:hover .base-add-caret,
   .base-add-split:focus-within .base-add-caret {
-    min-height: 34px;
-    height: 34px;
+    min-height: 30px;
+    height: 30px;
     width: auto;
-    min-width: 28px;
-    padding: 0 7px;
-    opacity: 1;
+    min-width: 18px;
+    padding: 0 4px;
+    opacity: 0.72;
     overflow: visible;
-    font-size: 12px;
+    font-size: 11px;
     color: var(--muted);
-    background: var(--surface-raised);
-    border: 1px solid var(--border);
+    background: transparent;
+    border: 1px solid transparent;
     border-left: none;
-    border-radius: 0 8px 8px 0;
+    border-radius: 0 6px 6px 0;
   }
 
   .add-prop-popover .prop-type-grid {
@@ -1341,16 +1342,51 @@
   }
 
   .base-header {
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 4px 0 6px;
+  }
+
+  .base-header:has(.base-inline-search),
+  .notion-db-block .base-header {
     flex-wrap: wrap;
-    gap: 8px 6px;
-    padding: 6px 0 8px;
+  }
+
+  /* Embedded dashboard blocks: title gets its own flush-left top line, then 1 single Obsidian toolbar row below */
+  .notion-db-block .base-header-left {
+    display: contents;
+  }
+
+  .notion-db-block .notion-db-title {
+    flex: 1 0 100%;
+    white-space: nowrap;
+    margin-bottom: 1px;
+  }
+
+  .notion-db-block .doc-col-fold-btn,
+  .notion-db-block .block-inline-grip,
+  .base-header-left > .popover-anchor:has(.base-count),
+  .base-labels-anchor:not(:has(.base-col-label-pill)) {
+    display: none;
+  }
+
+  .notion-db-block .base-view-anchor-group {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .base-count,
+  .base-count-btn {
+    display: none;
   }
 
   .base-view-trigger {
-    max-width: 58vw;
-    min-height: 34px;
-    padding: 4px 10px;
-    border-radius: 9px;
+    max-width: 100%;
+    min-height: 30px;
+    padding: 4px 4px;
+    border-radius: 6px;
   }
 
   .base-view-trigger > span:nth-child(2) {
@@ -1360,9 +1396,9 @@
   }
 
   .base-view-opts-btn {
-    min-height: 34px;
-    min-width: 34px;
-    border-radius: 9px;
+    min-height: 32px;
+    min-width: 28px;
+    border-radius: 6px;
   }
 
   .base-header-left {
@@ -1380,29 +1416,42 @@
   }
 
   .base-header-right {
-    flex: 1 1 100%;
+    flex: 0 0 auto;
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
-    gap: 6px;
-    padding: 2px 4px 4px 0;
+    gap: 2px;
+    padding: 0;
+  }
+
+  .base-header:has(.base-inline-search) .base-header-right {
+    flex: 1 1 100%;
+    padding-top: 2px;
   }
 
   .base-header-right > .ghost-tool,
   .base-header-right > .popover-anchor > .ghost-tool {
-    background: var(--surface-raised);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 5px 10px;
-    font-size: 13px;
-    min-height: 34px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 4px 5px;
+    font-size: 12px;
+    min-height: 30px;
+    min-width: 26px;
+    gap: 3px;
+    justify-content: center;
+  }
+
+  .base-header-right > .ghost-tool > span:not(.tool-badge),
+  .base-header-right > .popover-anchor > .ghost-tool > span:not(.tool-badge) {
+    display: none;
   }
 
   .base-header-right > .ghost-tool.active,
   .base-header-right > .popover-anchor > .ghost-tool.active {
     background: var(--accent-soft);
-    border-color: var(--accent-border);
+    border-color: transparent;
     color: var(--accent);
   }
 
