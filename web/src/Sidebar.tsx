@@ -653,6 +653,12 @@ export function Sidebar(props: SidebarProps) {
                     role="button"
                     tabindex={0}
                     onClick={(e) => openFromClick(fav, e)}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        props.onOpenNodeNewTab(fav);
+                      }
+                    }}
                   >
                     <Show when={sidebarIconOf(fav)}>
                       {(ic) => (

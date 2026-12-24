@@ -263,12 +263,23 @@ body,
   color: var(--text);
   font-size: var(--fs-base);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
-/* Subtle scrollbars */
+::selection {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+/* Subtle Obsidian-style thin scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+
 *::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 
 *::-webkit-scrollbar-track {
@@ -797,8 +808,14 @@ textarea.input:focus {
 
 @media (prefers-reduced-motion: reduce) {
   .base-popover,
-  .modal {
+  .modal,
+  .tab-context-menu,
+  .vault-popover,
+  .right-sidebar,
+  .empty-tab-inner,
+  .ws-tab {
     animation: none !important;
+    transition: none !important;
   }
 }
 

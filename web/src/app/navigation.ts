@@ -66,6 +66,7 @@ export function createNavigationActions(deps: NavigationDeps) {
       containerId: blk.container_id,
       containerTab: "page",
       expandedBlockId: blk.id,
+      afterTabId: activeTab()?.id,
     });
   }
 
@@ -145,6 +146,7 @@ export function createNavigationActions(deps: NavigationDeps) {
       containerId: n.id,
       containerTab: "page",
       expandedBlockId: null,
+      afterTabId: activeTab()?.id,
     });
   }
 

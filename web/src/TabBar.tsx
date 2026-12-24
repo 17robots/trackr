@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import type { TrackrNode } from "./api";
 import { IconPlus, IconSearch, IconSidebar } from "./Icons";
@@ -59,6 +59,13 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
   const [dragTabId, setDragTabId] = createSignal<string | null>(null);
   const [dropTargetTabId, setDropTargetTabId] = createSignal<string | null>(null);
   const [tabSheetOpen, setTabSheetOpen] = createSignal(false);
+  const [closingTabIds, setClosingTabIds] = createSignal<Set<string>>(new Set());
+  const [openingTabIds, setOpeningTabIds] = createSignal<Set<string>>(new Set());
+  const [lockedTabWidth, setLockedTabWidth] = createSignal<number | null>(null);
+  let tabStripEl: HTMLDivElement | undefined;
+  let knownTabIds: Set<string> | null = null;
+  const closeTimers = new Map<string, number>();
+  const openTimers = new Map<string, number>();
   const [crumbMenu, setCrumbMenu] = createSignal<{
     crumbId: number;
     siblings: TrackrNode[];
@@ -71,6 +78,94 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
     left: number;
     top: number;
   } | null>(null);
+
+  // Detect newly opened tabs after initial mount so they expand in smoothly like Obsidian Desktop
+  createEffect(
+    () => props.tabs.map((t) => t.id),
+    (ids) => {
+      if (knownTabIds === null) {
+        knownTabIds = new Set(ids);
+        return;
+      }
+      const added = ids.filter((id) => !knownTabIds!.has(id));
+      knownTabIds = new Set(ids);
+      if (added.length > 0) {
+        setOpeningTabIds((prev) => {
+          const next = new Set(prev);
+          for (const id of added) next.add(id);
+          return next;
+        });
+        for (const id of added) {
+          const prevTimer = openTimers.get(id);
+          if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+          const tid = window.setTimeout(() => {
+            openTimers.delete(id);
+            setOpeningTabIds((prev) => {
+              if (!prev.has(id)) return prev;
+              const next = new Set(prev);
+              next.delete(id);
+              return next;
+            });
+          }, 190);
+          openTimers.set(id, tid);
+        }
+      }
+    },
+  );
+
+  // Smoothly scroll the active tab into view when switching or opening tabs
+  createEffect(
+    () => props.activeTabId,
+    (actId) => {
+      if (!actId || !tabStripEl) return;
+      requestAnimationFrame(() => {
+        const el = tabStripEl?.querySelector<HTMLElement>(`.ws-tab[data-tab-id="${CSS.escape(actId)}"]`);
+        el?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" });
+      });
+    },
+  );
+
+  function closeTabAnimated(tab: WorkspaceTab, lockWidths = false) {
+    if (tab.pinned) {
+      props.onCloseTab(tab.id);
+      return;
+    }
+    if (props.tabs.length <= 1) {
+      props.onCloseTab(tab.id);
+      return;
+    }
+    if (closingTabIds().has(tab.id)) return;
+    if (lockWidths && tabStripEl && lockedTabWidth() === null) {
+      const sample = tabStripEl.querySelector<HTMLElement>(".ws-tab:not(.is-pinned):not(.is-closing)");
+      if (sample) {
+        const w = Math.round(sample.getBoundingClientRect().width);
+        if (w >= 90) setLockedTabWidth(w);
+      }
+    }
+    setClosingTabIds((prev) => {
+      const next = new Set(prev);
+      next.add(tab.id);
+      return next;
+    });
+    const tid = window.setTimeout(() => {
+      closeTimers.delete(tab.id);
+      setClosingTabIds((prev) => {
+        if (!prev.has(tab.id)) return prev;
+        const next = new Set(prev);
+        next.delete(tab.id);
+        return next;
+      });
+      props.onCloseTab(tab.id);
+    }, 135);
+    closeTimers.set(tab.id, tid);
+  }
+
+  onCleanup(() => {
+    for (const tid of closeTimers.values()) window.clearTimeout(tid);
+    for (const tid of openTimers.values()) window.clearTimeout(tid);
+    closeTimers.clear();
+    openTimers.clear();
+  });
 
   onSettled(() => {
     const closeMenu = () => {
@@ -153,13 +248,30 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
         </button>
       </Show>
       <div
-        class="tab-strip"
-        role="tablist"
-        aria-label="Open tabs"
+        class="tab-strip-region"
         onDblClick={(e) => {
-          if (e.target === e.currentTarget) {
+          if (e.target === e.currentTarget || e.target === tabStripEl) {
             e.preventDefault();
             props.onNewBlankTab();
+          }
+        }}
+        onPointerLeave={() => {
+          if (lockedTabWidth() !== null) setLockedTabWidth(null);
+        }}
+      >
+      <div
+        ref={(el) => {
+          tabStripEl = el;
+        }}
+        class={lockedTabWidth() !== null ? "tab-strip is-width-locked" : "tab-strip"}
+        style={lockedTabWidth() !== null ? { "--tab-locked-w": `${lockedTabWidth()}px` } : undefined}
+        role="tablist"
+        aria-label="Open tabs"
+        onWheel={(e) => {
+          if (!tabStripEl || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+          if (tabStripEl.scrollWidth > tabStripEl.clientWidth + 2) {
+            e.preventDefault();
+            tabStripEl.scrollLeft += e.deltaY;
           }
         }}
       >
@@ -169,9 +281,13 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
             const isAct = () => isActiveTab(t.id);
             const isSplit = () => isSplitTab(t.id);
             const isDropTarget = () => dropTargetTabId() === t.id && dragTabId() !== t.id;
+            const isDragging = () => dragTabId() === t.id;
+            const isOpening = () => openingTabIds().has(t.id);
+            const isClosing = () => closingTabIds().has(t.id);
             return (
               <div
                 role="tab"
+                data-tab-id={t.id}
                 aria-selected={isAct() ? "true" : "false"}
                 tabindex={isAct() ? 0 : -1}
                 class={
@@ -180,6 +296,9 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                     isAct() ? "active" : isSplit() ? "in-split" : "",
                     t.pinned ? "is-pinned" : "",
                     isDropTarget() ? "drag-over" : "",
+                    isDragging() ? "is-dragging" : "",
+                    isOpening() ? "is-opening" : "",
+                    isClosing() ? "is-closing" : "",
                   ]
                     .filter(Boolean)
                     .join(" ")
@@ -220,6 +339,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                   setDropTargetTabId(null);
                 }}
                 onClick={(e) => {
+                  if (isClosing()) return;
                   if (e.altKey) {
                     e.preventDefault();
                     props.onToggleSplitView(t.id);
@@ -230,7 +350,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                 onAuxClick={(e) => {
                   if (e.button === 1 && !t.pinned) {
                     e.preventDefault();
-                    props.onCloseTab(t.id);
+                    closeTabAnimated(t, true);
                   }
                 }}
                 onContextMenu={(e) => {
@@ -279,16 +399,45 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                     aria-label={`Close tab ${info().title}`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      props.onCloseTab(t.id);
+                      closeTabAnimated(t, true);
                     }}
                   >
-                    ×
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                      <line x1="4" y1="4" x2="12" y2="12" />
+                      <line x1="12" y1="4" x2="4" y2="12" />
+                    </svg>
                   </button>
                 </Show>
               </div>
             );
           }}
         </For>
+      </div>
+
+      <div class="popover-anchor new-tab-popover-anchor" style="flex-shrink: 0">
+        <button
+          type="button"
+          class={props.newTabPickerOpen ? "tab-new-btn active" : "tab-new-btn"}
+          aria-label="New tab"
+          title="New tab (⌘T · Shift+click for quick picker)"
+          onClick={(e) => {
+            if (e.shiftKey) props.onToggleNewTabPicker();
+            else props.onNewBlankTab();
+          }}
+        >
+          <IconPlus size={14} />
+        </button>
+
+        <Show when={props.newTabPickerOpen}>
+          <TabPickerPopover
+            mode="new-tab"
+            getCandidates={props.getNewTabCandidates}
+            onSelect={(cand) => props.onSelectNewTabCandidate(cand)}
+            onSelectSplit={(cand) => props.onSelectNewTabSplit(cand)}
+            onClose={props.onCloseNewTabPicker}
+          />
+        </Show>
+      </div>
       </div>
 
       <Show when={ctxMenu()}>
@@ -370,8 +519,9 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                 type="button"
                 class="popover-item"
                 onClick={() => {
-                  props.onCloseTab(menu().tab.id);
+                  const target = menu().tab;
                   setCtxMenu(null);
+                  closeTabAnimated(target, false);
                 }}
               >
                 <span>×</span>
@@ -423,31 +573,6 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           </div>
         )}
       </Show>
-
-      <div class="popover-anchor new-tab-popover-anchor" style="flex-shrink: 0">
-        <button
-          type="button"
-          class={props.newTabPickerOpen ? "tab-new-btn active" : "tab-new-btn"}
-          aria-label="New tab"
-          title="New tab (⌘T · Shift+click for quick picker)"
-          onClick={(e) => {
-            if (e.shiftKey) props.onToggleNewTabPicker();
-            else props.onNewBlankTab();
-          }}
-        >
-          <IconPlus size={14} />
-        </button>
-
-        <Show when={props.newTabPickerOpen}>
-          <TabPickerPopover
-            mode="new-tab"
-            getCandidates={props.getNewTabCandidates}
-            onSelect={(cand) => props.onSelectNewTabCandidate(cand)}
-            onSelectSplit={(cand) => props.onSelectNewTabSplit(cand)}
-            onClose={props.onCloseNewTabPicker}
-          />
-        </Show>
-      </div>
 
       {/* Right side of single slim bar: Quiet Save Pill + Breadcrumbs + Customize + Quick Jump */}
       <div class="tabbar-right">
@@ -580,33 +705,44 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
         <Show when={props.onToggleStackedTabs}>
           <button
             type="button"
-            class={props.stackedTabs ? "tabbar-pill tabbar-desktop-only active" : "tabbar-pill tabbar-desktop-only"}
+            class={props.stackedTabs ? "tabbar-icon-btn tabbar-desktop-only active" : "tabbar-icon-btn tabbar-desktop-only"}
             title={props.stackedTabs ? "Exit Stacked Tabs (Sliding Panes)" : "Stacked Tabs (Obsidian Sliding Panes)"}
+            aria-label="Toggle stacked tabs"
             onClick={() => props.onToggleStackedTabs?.()}
           >
-            <span>▤</span>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="5" height="16" rx="1.2" />
+              <rect x="10" y="4" width="5" height="16" rx="1.2" />
+              <rect x="17" y="4" width="4" height="16" rx="1.2" />
+            </svg>
           </button>
         </Show>
 
         <button
           type="button"
-          class={props.splitTabId ? "tabbar-pill tabbar-desktop-only active" : "tabbar-pill tabbar-desktop-only"}
+          class={props.splitTabId ? "tabbar-icon-btn tabbar-desktop-only active" : "tabbar-icon-btn tabbar-desktop-only"}
           title={props.splitTabId ? "Close Split View (⌘⇧\\)" : "Split View Side-by-Side (⌘⇧\\)"}
+          aria-label="Toggle split view"
           onClick={() => props.onToggleSplitView()}
         >
-          <span>◫</span>
-          <span>Split</span>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <line x1="12" y1="4" x2="12" y2="20" />
+          </svg>
         </button>
 
         <Show when={props.onToggleRightSidebar}>
           <button
             type="button"
-            class={props.rightSidebarOpen ? "tabbar-pill tabbar-desktop-only active" : "tabbar-pill tabbar-desktop-only"}
+            class={props.rightSidebarOpen ? "tabbar-icon-btn tabbar-desktop-only active" : "tabbar-icon-btn tabbar-desktop-only"}
             title={props.rightSidebarOpen ? "Hide Right Inspector (⌘⇧I)" : "Show Right Inspector (⌘⇧I)"}
             aria-label="Toggle right sidebar inspector"
             onClick={() => props.onToggleRightSidebar?.()}
           >
-            <span>◨</span>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <line x1="15" y1="4" x2="15" y2="20" />
+            </svg>
           </button>
         </Show>
 

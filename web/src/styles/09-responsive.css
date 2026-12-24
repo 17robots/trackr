@@ -747,9 +747,17 @@
   }
 
   .ws-tab {
+    width: auto;
+    flex: 0 0 auto;
+    min-width: 82px;
     max-width: 175px;
     padding: 0 10px;
     height: 32px;
+  }
+
+  .ws-tab.active::before,
+  .ws-tab.active::after {
+    display: none;
   }
 
   /* Mobile Tab Switcher Bottom Sheet */
