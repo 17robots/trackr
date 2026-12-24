@@ -583,6 +583,7 @@ export function PageHeader(props: PageHeaderProps) {
                     src={(cov() as { kind: "image"; url: string }).url}
                     alt=""
                     loading="lazy"
+                    decoding="async"
                     draggable={false}
                     style={{
                       "object-position": `50% ${repositioning() ? dragPos() : savedCoverPos()}%`,

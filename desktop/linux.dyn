@@ -522,6 +522,12 @@ fn create_trackr_window(url: str, problem: str, restore_maximized: bool) rawptr 
     settings := web_view_settings(view)
     settings_clipboard(settings, 1)
     settings_enable_page_cache(settings, 0)
+    // Native smooth scrolling + disable unused browser subsystems to trim idle WebKitGTK RAM.
+    settings_enable_smooth_scrolling(settings, 1)
+    settings_enable_webgl(settings, 0)
+    settings_enable_webaudio(settings, 0)
+    settings_enable_media_stream(settings, 0)
+    settings_enable_dns_prefetching(settings, 0)
     if process.environment_or("TRACKR_DEVTOOLS", "").len > 0 {
       settings_developer_extras(settings, 1)
     }
@@ -541,11 +547,19 @@ fn create_trackr_window(url: str, problem: str, restore_maximized: bool) rawptr 
 }
 extern fn memory_pressure_settings_new "webkit_memory_pressure_settings_new"() rawptr
 extern fn memory_pressure_settings_set_memory_limit "webkit_memory_pressure_settings_set_memory_limit"(settings: rawptr, limit_mb: u32)
+extern fn memory_pressure_settings_set_conservative_threshold "webkit_memory_pressure_settings_set_conservative_threshold"(settings: rawptr, value: f64)
+extern fn memory_pressure_settings_set_strict_threshold "webkit_memory_pressure_settings_set_strict_threshold"(settings: rawptr, value: f64)
+extern fn memory_pressure_settings_set_poll_interval "webkit_memory_pressure_settings_set_poll_interval"(settings: rawptr, value: f64)
 extern fn memory_pressure_settings_free "webkit_memory_pressure_settings_free"(settings: rawptr)
 extern fn website_data_manager_set_memory_pressure_settings "webkit_website_data_manager_set_memory_pressure_settings"(settings: rawptr)
 extern fn cookie_manager_set_persistent_storage "webkit_cookie_manager_set_persistent_storage"(mgr: rawptr, filename: cstr, storage: c.int)
 extern fn settings_clipboard "webkit_settings_set_javascript_can_access_clipboard"(settings: rawptr, enabled: c.int)
 extern fn settings_enable_page_cache "webkit_settings_set_enable_page_cache"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_smooth_scrolling "webkit_settings_set_enable_smooth_scrolling"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_webgl "webkit_settings_set_enable_webgl"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_webaudio "webkit_settings_set_enable_webaudio"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_media_stream "webkit_settings_set_enable_media_stream"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_dns_prefetching "webkit_settings_set_enable_dns_prefetching"(settings: rawptr, enabled: c.int)
 extern fn settings_developer_extras "webkit_settings_set_enable_developer_extras"(settings: rawptr, enabled: c.int)
 
 fn platform_cookie_path() str in region {
@@ -621,6 +635,9 @@ fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in regi
   mps := memory_pressure_settings_new()
   if mps != nil {
     memory_pressure_settings_set_memory_limit(mps, 384)
+    memory_pressure_settings_set_conservative_threshold(mps, 0.55)
+    memory_pressure_settings_set_strict_threshold(mps, 0.75)
+    memory_pressure_settings_set_poll_interval(mps, 15.0)
     website_data_manager_set_memory_pressure_settings(mps)
     memory_pressure_settings_free(mps)
   }

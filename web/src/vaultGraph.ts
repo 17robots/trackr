@@ -49,8 +49,33 @@ interface UnlinkedMention {
 
 const WIKILINK_RE = /\[\[([^\]|#\n]+)(?:#[^\]|\n]+)?(?:\|[^\]\n]+)?\]\]/g;
 const IGNORED_LINK_EXT_RE = /\.(base|canvas|png|jpe?g|gif|webp|svg|pdf|mp3|wav|mp4|webm)$/i;
+const MENTION_EXCLUDED_RE =
+  /```[\s\S]*?```|`[^`\n]+`|\[\[[^\]\n]+\]\]|https?:\/\/\S+|:::trackr-(?:embed|row)\b[^\n]*:::/g;
+
+interface NodeLinkCacheEntry {
+  body: string;
+  props: TrackrNode["props"];
+  bodyTargets: string[];
+  propTargets: Array<{ key: string; raw: string; targets: string[] }>;
+}
+
+interface NodeAliasCacheEntry {
+  rawAliases: unknown;
+  aliases: string[];
+}
+
+interface NodeMentionCacheEntry {
+  body: string;
+  lowerBody: string;
+  excluded: [number, number][] | null;
+}
+
+const nodeLinkCache = new WeakMap<TrackrNode, NodeLinkCacheEntry>();
+const nodeAliasCache = new WeakMap<TrackrNode, NodeAliasCacheEntry>();
+const nodeMentionCache = new WeakMap<TrackrNode, NodeMentionCacheEntry>();
 
 function extractWikilinkTargets(text: string): string[] {
+  if (!text || !text.includes("[[")) return [];
   const out: string[] = [];
   WIKILINK_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
@@ -61,6 +86,62 @@ function extractWikilinkTargets(text: string): string[] {
   return out;
 }
 
+function getNodeWikilinkCache(node: TrackrNode): NodeLinkCacheEntry {
+  const body = node.body_md ?? "";
+  const props = node.props;
+  const hit = nodeLinkCache.get(node);
+  if (hit && hit.body === body && hit.props === props) return hit;
+
+  const bodyTargets = extractWikilinkTargets(body);
+  const propTargets: Array<{ key: string; raw: string; targets: string[] }> = [];
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k.startsWith("_") || typeof v !== "string") continue;
+    const targets = extractWikilinkTargets(v);
+    if (targets.length > 0) propTargets.push({ key: k, raw: v, targets });
+  }
+  const entry: NodeLinkCacheEntry = { body, props, bodyTargets, propTargets };
+  nodeLinkCache.set(node, entry);
+  return entry;
+}
+
+function getNodeAliases(node: TrackrNode): string[] {
+  const rawAliases = node.props?.aliases;
+  const hit = nodeAliasCache.get(node);
+  if (hit && hit.rawAliases === rawAliases) return hit.aliases;
+  const aliases =
+    rawAliases && typeof rawAliases !== "boolean"
+      ? parseMultiValue(rawAliases)
+          .map((a) => a.trim())
+          .filter(Boolean)
+      : [];
+  nodeAliasCache.set(node, { rawAliases, aliases });
+  return aliases;
+}
+
+function getNodeMentionCache(node: TrackrNode, body: string): NodeMentionCacheEntry {
+  const hit = nodeMentionCache.get(node);
+  if (hit && hit.body === body) return hit;
+  const entry: NodeMentionCacheEntry = {
+    body,
+    lowerBody: body.toLowerCase(),
+    excluded: null,
+  };
+  nodeMentionCache.set(node, entry);
+  return entry;
+}
+
+function getNodeMentionExcludedRanges(entry: NodeMentionCacheEntry): [number, number][] {
+  if (entry.excluded !== null) return entry.excluded;
+  const excluded: [number, number][] = [];
+  MENTION_EXCLUDED_RE.lastIndex = 0;
+  let ex: RegExpExecArray | null;
+  while ((ex = MENTION_EXCLUDED_RE.exec(entry.body)) !== null) {
+    excluded.push([ex.index, ex.index + ex[0].length]);
+  }
+  entry.excluded = excluded;
+  return excluded;
+}
+
 function buildTitleIndex(nodes: TrackrNode[]): Map<string, TrackrNode> {
   const map = new Map<string, TrackrNode>();
   for (const n of nodes) {
@@ -69,10 +150,8 @@ function buildTitleIndex(nodes: TrackrNode[]): Map<string, TrackrNode> {
   }
   // Also index aliases (secondary so exact titles always win)
   for (const n of nodes) {
-    const rawAliases = n.props.aliases;
-    if (!rawAliases || typeof rawAliases === "boolean") continue;
-    for (const a of parseMultiValue(rawAliases)) {
-      const key = a.trim().toLowerCase();
+    for (const a of getNodeAliases(n)) {
+      const key = a.toLowerCase();
       if (key && !map.has(key)) map.set(key, n);
     }
   }
@@ -131,31 +210,33 @@ export function buildWorkspaceGraph(
   };
 
   for (const n of active) {
+    const linkCache = getNodeWikilinkCache(n);
     // 1. Body wikilinks
-    if (n.body_md) {
-      for (const target of extractWikilinkTargets(n.body_md)) {
-        const hit = titleIdx.get(target.toLowerCase());
-        if (hit) pushEdge(n.id, hit.id, "wikilink");
-      }
+    for (const target of linkCache.bodyTargets) {
+      const hit = titleIdx.get(target.toLowerCase());
+      if (hit) pushEdge(n.id, hit.id, "wikilink");
     }
     // 2. Property wikilinks & schema-typed relation IDs (never treat arbitrary numeric fields as node IDs)
+    for (const entry of linkCache.propTargets) {
+      for (const target of entry.targets) {
+        const hit = titleIdx.get(target.toLowerCase());
+        if (hit) pushEdge(n.id, hit.id, "prop");
+      }
+    }
     const relationFields = relationFieldsForNode(n, formsByModel);
-    for (const [k, v] of Object.entries(n.props || {})) {
-      if (k.startsWith("_") || v === null || v === undefined || typeof v === "boolean") continue;
-      if (typeof v === "string") {
-        for (const target of extractWikilinkTargets(v)) {
-          const hit = titleIdx.get(target.toLowerCase());
-          if (hit) pushEdge(n.id, hit.id, "prop");
-        }
-        if (relationFields.has(k)) {
+    if (relationFields.size > 0) {
+      for (const k of relationFields) {
+        const v = n.props?.[k];
+        if (v === null || v === undefined || typeof v === "boolean") continue;
+        if (typeof v === "string") {
           for (const part of v.split(/[\s,]+/)) {
             if (!/^\d+$/.test(part)) continue;
             const id = Number(part);
             if (byId.has(id)) pushEdge(n.id, id, "prop");
           }
+        } else if (typeof v === "number" && Number.isInteger(v) && v > 0) {
+          if (byId.has(v)) pushEdge(n.id, v, "prop");
         }
-      } else if (typeof v === "number" && Number.isInteger(v) && v > 0 && relationFields.has(k)) {
-        if (byId.has(v)) pushEdge(n.id, v, "prop");
       }
     }
   }
@@ -319,11 +400,10 @@ export function extractVaultUnresolvedLinks(allNodes: TrackrNode[]): UnresolvedL
       }
     }
 
-    for (const [k, v] of Object.entries(n.props || {})) {
-      if (k.startsWith("_") || typeof v !== "string") continue;
-      for (const target of extractWikilinkTargets(v)) {
+    for (const entry of getNodeWikilinkCache(n).propTargets) {
+      for (const target of entry.targets) {
         if (!titleIdx.has(target.toLowerCase())) {
-          recordUnresolved(target, n, `${k}: ${v}`);
+          recordUnresolved(target, n, `${entry.key}: ${entry.raw}`);
         }
       }
     }
@@ -396,27 +476,20 @@ export function findUnlinkedMentions(
   const candidates: string[] = [];
   const mainTitle = targetNode.title.trim();
   if (mainTitle.length >= 3) candidates.push(mainTitle);
-  const rawAliases = targetNode.props.aliases;
-  if (rawAliases && typeof rawAliases !== "boolean") {
-    for (const a of parseMultiValue(rawAliases)) {
-      const clean = a.trim();
-      if (clean.length >= 3 && !candidates.some((c) => c.toLowerCase() === clean.toLowerCase())) {
-        candidates.push(clean);
-      }
+  for (const clean of getNodeAliases(targetNode)) {
+    if (clean.length >= 3 && !candidates.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      candidates.push(clean);
     }
   }
   if (candidates.length === 0) return [];
 
   // Longest terms first so multi-word titles win
   candidates.sort((a, b) => b.length - a.length);
+  const lowerCandidates = candidates.map((c) => c.toLowerCase());
   const termPattern = new RegExp(
     `\\b(${candidates.map(escapeRegExp).join("|")})\\b`,
     "gi",
   );
-
-  // Ranges inside a doc body that must NOT be treated as unlinked mentions
-  const excludedPattern =
-    /```[\s\S]*?```|`[^`\n]+`|\[\[[^\]\n]+\]\]|https?:\/\/\S+|:::trackr-(?:embed|row)\b[^\n]*:::/g;
 
   const results: UnlinkedMention[] = [];
   for (const n of allNodes) {
@@ -424,16 +497,12 @@ export function findUnlinkedMentions(
     const body = n.body_md;
     if (!body || body.length < 3) continue;
 
-    // Quick case-insensitive pre-check before running regexes
-    const lowerBody = body.toLowerCase();
-    if (!candidates.some((c) => lowerBody.includes(c.toLowerCase()))) continue;
+    // Quick case-insensitive pre-check via cached lowercase body before running regexes
+    const mentionEntry = getNodeMentionCache(n, body);
+    const lowerBody = mentionEntry.lowerBody;
+    if (!lowerCandidates.some((c) => lowerBody.includes(c))) continue;
 
-    const excluded: [number, number][] = [];
-    excludedPattern.lastIndex = 0;
-    let ex: RegExpExecArray | null;
-    while ((ex = excludedPattern.exec(body)) !== null) {
-      excluded.push([ex.index, ex.index + ex[0].length]);
-    }
+    const excluded = getNodeMentionExcludedRanges(mentionEntry);
     const isExcluded = (start: number, end: number) =>
       excluded.some(([a, b]) => start < b && end > a);
 
@@ -490,11 +559,10 @@ export function extractOutgoingLinks(
 ): OutgoingLinksResult {
   const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
   const titleIdx = buildTitleIndex(active);
-  const rawTargets: string[] = [];
-  if (node.body_md) rawTargets.push(...extractWikilinkTargets(node.body_md));
-  for (const [k, v] of Object.entries(node.props || {})) {
-    if (k.startsWith("_") || typeof v !== "string") continue;
-    rawTargets.push(...extractWikilinkTargets(v));
+  const linkCache = getNodeWikilinkCache(node);
+  const rawTargets: string[] = [...linkCache.bodyTargets];
+  for (const entry of linkCache.propTargets) {
+    rawTargets.push(...entry.targets);
   }
 
   const seenResolved = new Set<number>();

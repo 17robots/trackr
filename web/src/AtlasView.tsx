@@ -470,7 +470,7 @@ export function AtlasView(props: AtlasViewProps) {
               </svg>
             }
           >
-            {(src) => <img class="atlas-map-img" src={src()} alt="Atlas map" draggable={false} />}
+            {(src) => <img class="atlas-map-img" src={src()} alt="Atlas map" decoding="async" draggable={false} />}
           </Show>
 
           <For each={visiblePins()}>

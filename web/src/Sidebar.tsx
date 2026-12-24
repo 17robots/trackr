@@ -89,6 +89,9 @@ export interface SidebarProps {
   onRemoveServer: (origin: string) => void;
   onOpenAccounts: (tab: AccountsTab, vault: { name: string; title: string }, origin?: string) => void;
   onVaultRenamed?: (vaultUrl: string, newTitle: string) => void;
+  onResizeWidth?: (nextWidth: number) => void;
+  onResetWidth?: () => void;
+  onResizingChange?: (active: boolean) => void;
   askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
@@ -102,6 +105,28 @@ export function Sidebar(props: SidebarProps) {
   const [workspacesOpen, setWorkspacesOpen] = createSignal(false);
   const [savingWs, setSavingWs] = createSignal(false);
   const [wsDraft, setWsDraft] = createSignal("");
+  let asideEl: HTMLElement | undefined;
+
+  function startSidebarResize(e: PointerEvent) {
+    if (!props.onResizeWidth || e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = asideEl?.getBoundingClientRect().width ?? 256;
+    props.onResizingChange?.(true);
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(180, Math.min(440, Math.round(startW + (ev.clientX - startX))));
+      props.onResizeWidth?.(next);
+    };
+    const onUp = () => {
+      props.onResizingChange?.(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
 
   function commitFolders(next: BookmarkFolder[]) {
     setBookmarkFolders(next);
@@ -462,7 +487,12 @@ export function Sidebar(props: SidebarProps) {
   const filterHits = createMemo(() => rankSidebarFilterHits(props.nodes, treeFilter(), 50));
 
   return (
-    <aside class="sidebar">
+    <aside
+      ref={(el) => {
+        asideEl = el;
+      }}
+      class="sidebar"
+    >
       <div class="sidebar-filter-wrap">
         <span class="sidebar-filter-icon">⌕</span>
         <input
@@ -1095,6 +1125,17 @@ export function Sidebar(props: SidebarProps) {
           <span class="muted">⇅</span>
         </button>
       </div>
+      <Show when={props.onResizeWidth}>
+        <div
+          class="sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          title="Drag to resize sidebar · Double-click to reset"
+          onPointerDown={startSidebarResize}
+          onDblClick={() => props.onResetWidth?.()}
+        />
+      </Show>
     </aside>
   );
 }

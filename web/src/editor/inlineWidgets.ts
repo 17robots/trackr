@@ -324,6 +324,7 @@ export class ImageWidget extends WidgetType {
     img.src = safeSrc;
     img.alt = parsed.alt || "Image";
     img.loading = "lazy";
+    img.decoding = "async";
     img.draggable = false;
     if (parsed.width) {
       img.style.width = `${parsed.width}px`;

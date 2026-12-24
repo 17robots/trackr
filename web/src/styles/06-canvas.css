@@ -873,3 +873,49 @@
   background: color-mix(in srgb, var(--surface) 75%, transparent);
   border: 1px solid var(--border-subtle, var(--border));
 }
+
+@media (max-width: 780px) {
+  .cd-page-top {
+    padding: 6px 12px;
+  }
+
+  .cd-page-body {
+    flex: 1 0 max(360px, 68dvh);
+  }
+
+  .cd-dock {
+    bottom: 12px;
+    left: 10px;
+    transform: none;
+    max-width: calc(100vw - 20px);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .cd-dock::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cd-controls {
+    right: 10px;
+    bottom: 62px;
+    padding: 3px 4px;
+  }
+
+  .cd-ctrl-btn,
+  .cd-ctrl-zoom {
+    height: 32px;
+    min-width: 32px;
+  }
+
+  .cd-selection-bar {
+    max-width: calc(100vw - 20px);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .cd-empty-hint {
+    max-width: calc(100vw - 36px);
+    font-size: 12px;
+  }
+}

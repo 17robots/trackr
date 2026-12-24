@@ -147,6 +147,64 @@ export function previewVaultReplace(
   return { plans, totalMatches };
 }
 
+interface NodeTagUsageCacheEntry {
+  body: string;
+  props: TrackrNode["props"];
+  propTags: string[];
+  inlineTags: string[];
+}
+
+interface NodePropUsageCacheEntry {
+  props: TrackrNode["props"];
+  userProps: Array<{ key: string; sample: string | null }>;
+  allProps: Array<{ key: string; sample: string | null }>;
+}
+
+const nodeTagUsageCache = new WeakMap<TrackrNode, NodeTagUsageCacheEntry>();
+const nodePropUsageCache = new WeakMap<TrackrNode, NodePropUsageCacheEntry>();
+
+function getNodeTagUsage(node: TrackrNode): NodeTagUsageCacheEntry {
+  const body = node.body_md ?? "";
+  const props = node.props;
+  const hit = nodeTagUsageCache.get(node);
+  if (hit && hit.body === body && hit.props === props) return hit;
+
+  const propTags: string[] = [];
+  for (const [k, v] of Object.entries(props ?? {})) {
+    const kl = k.toLowerCase();
+    if (kl !== "tags" && kl !== "tag") continue;
+    for (const t of parseMultiValue(v)) {
+      const clean = t.trim().replace(/^#/, "");
+      if (clean) propTags.push(clean);
+    }
+  }
+
+  const inlineTags: string[] = [];
+  if (body && body.includes("#")) {
+    const lines = body.split("\n");
+    let inFence = false;
+    for (const line of lines) {
+      const trimmed = line.trimStart();
+      if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence || isBlockMarkerLine(line) || !line.includes("#")) continue;
+      INLINE_TAG_SCAN_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = INLINE_TAG_SCAN_RE.exec(line)) !== null) {
+        const rawTag = m[2];
+        if (!/[a-zA-Z]/.test(rawTag) || /^[0-9a-fA-F]{6}$/.test(rawTag)) continue;
+        inlineTags.push(rawTag);
+      }
+    }
+  }
+
+  const entry: NodeTagUsageCacheEntry = { body, props, propTags, inlineTags };
+  nodeTagUsageCache.set(node, entry);
+  return entry;
+}
+
 /** Scans the entire vault for both inline `#tags` and `Tags` / `tags` properties. */
 export function collectVaultTagUsage(nodes: readonly TrackrNode[]): VaultTagSummary[] {
   const map = new Map<
@@ -168,42 +226,19 @@ export function collectVaultTagUsage(nodes: readonly TrackrNode[]): VaultTagSumm
 
   for (const node of nodes) {
     if (isTrashedNode(node) || isTemplateNode(node)) continue;
-
-    // 1. Property tags (`tags` / `Tags` / `tag`)
-    for (const [k, v] of Object.entries(node.props ?? {})) {
-      const kl = k.toLowerCase();
-      if (kl !== "tags" && kl !== "tag") continue;
-      for (const t of parseMultiValue(v)) {
-        const entry = ensure(t);
-        if (entry) {
-          entry.propCount += 1;
-          entry.pages.add(node.id);
-        }
+    const cached = getNodeTagUsage(node);
+    for (const t of cached.propTags) {
+      const entry = ensure(t);
+      if (entry) {
+        entry.propCount += 1;
+        entry.pages.add(node.id);
       }
     }
-
-    // 2. Inline body `#tags` (skip fenced code blocks and block markers)
-    if (node.body_md) {
-      const lines = node.body_md.split("\n");
-      let inFence = false;
-      for (const line of lines) {
-        const trimmed = line.trimStart();
-        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-          inFence = !inFence;
-          continue;
-        }
-        if (inFence || isBlockMarkerLine(line)) continue;
-        INLINE_TAG_SCAN_RE.lastIndex = 0;
-        let m: RegExpExecArray | null;
-        while ((m = INLINE_TAG_SCAN_RE.exec(line)) !== null) {
-          const rawTag = m[2];
-          if (!/[a-zA-Z]/.test(rawTag) || /^[0-9a-fA-F]{6}$/.test(rawTag)) continue;
-          const entry = ensure(rawTag);
-          if (entry) {
-            entry.inlineCount += 1;
-            entry.pages.add(node.id);
-          }
-        }
+    for (const rawTag of cached.inlineTags) {
+      const entry = ensure(rawTag);
+      if (entry) {
+        entry.inlineCount += 1;
+        entry.pages.add(node.id);
       }
     }
   }
@@ -327,6 +362,27 @@ const INTERNAL_PROP_KEYS = new Set([
   "open_display",
 ]);
 
+function getNodePropUsage(node: TrackrNode): NodePropUsageCacheEntry {
+  const props = node.props;
+  const hit = nodePropUsageCache.get(node);
+  if (hit && hit.props === props) return hit;
+
+  const userProps: Array<{ key: string; sample: string | null }> = [];
+  const allProps: Array<{ key: string; sample: string | null }> = [];
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (v === undefined || v === null || v === "") continue;
+    const s = typeof v === "boolean" ? (v ? "true" : "false") : String(v).trim();
+    const item = { key: k, sample: s && s.length <= 40 ? s : null };
+    allProps.push(item);
+    if (!k.startsWith("_") && !INTERNAL_PROP_KEYS.has(k)) {
+      userProps.push(item);
+    }
+  }
+  const entry: NodePropUsageCacheEntry = { props, userProps, allProps };
+  nodePropUsageCache.set(node, entry);
+  return entry;
+}
+
 /** Scans the entire vault for all user-facing property keys and the pages using them. */
 export function collectVaultPropertyUsage(
   nodes: readonly TrackrNode[],
@@ -335,18 +391,17 @@ export function collectVaultPropertyUsage(
   const map = new Map<string, { pages: TrackrNode[]; samples: Set<string> }>();
   for (const node of nodes) {
     if (isTrashedNode(node) || isTemplateNode(node)) continue;
-    for (const [k, v] of Object.entries(node.props ?? {})) {
-      if (!includeInternal && (k.startsWith("_") || INTERNAL_PROP_KEYS.has(k))) continue;
-      if (v === undefined || v === null || v === "") continue;
-      let entry = map.get(k);
+    const cached = getNodePropUsage(node);
+    const items = includeInternal ? cached.allProps : cached.userProps;
+    for (const item of items) {
+      let entry = map.get(item.key);
       if (!entry) {
         entry = { pages: [], samples: new Set() };
-        map.set(k, entry);
+        map.set(item.key, entry);
       }
       entry.pages.push(node);
-      if (entry.samples.size < 4) {
-        const s = typeof v === "boolean" ? (v ? "true" : "false") : String(v).trim();
-        if (s && s.length <= 40) entry.samples.add(s);
+      if (item.sample && entry.samples.size < 4) {
+        entry.samples.add(item.sample);
       }
     }
   }

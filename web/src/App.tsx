@@ -29,7 +29,6 @@ import { createReportActions } from "./app/reportActions";
 import { createVaultConnectionActions } from "./app/vaultConnection";
 import { createNavigationActions } from "./app/navigation";
 import { invalidateAttachmentCache, reconcileViewStateNodeId } from "./app/viewStateMemory";
-import { createPlaygroundPage } from "./app/playground";
 import { createPageProps } from "./app/pageProps";
 import { createPageBodyActions } from "./app/pageBodies";
 import { createWorkspaceSettingsActions } from "./app/workspaceSettings";
@@ -81,7 +80,7 @@ import { AppModals, type AppModalsCtx } from "./AppModals";
 import { AppMainPane, type AppMainPaneCtx } from "./AppMainPane";
 import { AppSplitPane, type AppSplitPaneCtx } from "./AppSplitPane";
 import { PaneContent } from "./PaneContent";
-import { RightSidebar, type RightSidebarTab } from "./RightSidebar";
+import type { RightSidebarTab } from "./RightSidebar";
 import { SAVE_TRANSCLUDED_NODE_EVENT, type SaveTranscludedNodeDetail } from "./editor/transclusion";
 import { OPEN_INLINE_COMMENT_EVENT, PAGE_COMMENTS_PROP_KEY } from "./pageComments";
 import {
@@ -138,6 +137,7 @@ import {
 
 const AutomationFormView = lazy(() => import("./AutomationsView"), { export: "AutomationFormView" });
 const ServerAccountsModal = lazy(() => import("./modals/ServerAccountsModal"), { export: "ServerAccountsModal" });
+const RightSidebar = lazy(() => import("./RightSidebar"), { export: "RightSidebar" });
 
 export function App() {
   const {
@@ -1246,6 +1246,31 @@ export function App() {
     window.open(url, "_blank");
   }
 
+  // Persistent drag-to-resize left sidebar width (null = theme/scale default)
+  const [leftSidebarWidth, setLeftSidebarWidthRaw] = createSignal<number | null>(
+    (() => {
+      try {
+        const raw = localStorage.getItem("trackr.leftSidebarWidth");
+        if (!raw) return null;
+        const n = Number(raw);
+        return Number.isFinite(n) && n >= 180 && n <= 440 ? n : null;
+      } catch {
+        return null;
+      }
+    })(),
+  );
+  const [resizingLeftSidebar, setResizingLeftSidebar] = createSignal(false);
+  const setLeftSidebarWidth = (next: number | null) => {
+    const clamped = next === null ? null : Math.max(180, Math.min(440, Math.round(next)));
+    setLeftSidebarWidthRaw(clamped);
+    try {
+      if (clamped === null) localStorage.removeItem("trackr.leftSidebarWidth");
+      else localStorage.setItem("trackr.leftSidebarWidth", String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   // Obsidian-style Collapsible Right Sidebar Inspector (Outline, Backlinks, Outgoing, Local Graph, Comments, Tags, Properties)
   const [rightSidebarOpen, setRightSidebarOpenRaw] = createSignal<boolean>(
     (() => {
@@ -1567,6 +1592,7 @@ export function App() {
   async function openPlayground() {
     const ws = workspace();
     if (!ws) return;
+    const { createPlaygroundPage } = await import("./app/playground");
     await createPlaygroundPage({
       client,
       workspaceId: ws.id,
@@ -2173,11 +2199,13 @@ export function App() {
         class={[
           "shell",
           sidebarCollapsed() ? "collapsed" : "",
+          resizingLeftSidebar() ? "resizing-sidebar" : "",
           zenMode() ? "zen-mode" : "",
           canEdit() ? "" : "view-only",
         ]
           .filter(Boolean)
           .join(" ")}
+        style={leftSidebarWidth() !== null ? { "--sidebar-w": `${leftSidebarWidth()}px` } : undefined}
         onTouchStart={onShellTouchStart}
         onTouchMove={onShellTouchMove}
         onTouchEnd={onShellTouchEnd}
@@ -2285,6 +2313,9 @@ export function App() {
           void openAccounts(tab, vault, origin);
         }}
         askConfirm={askConfirm}
+        onResizeWidth={(w) => setLeftSidebarWidth(w)}
+        onResetWidth={() => setLeftSidebarWidth(null)}
+        onResizingChange={setResizingLeftSidebar}
         onVaultRenamed={(vaultUrl, newTitle) => {
           if (normalizeVaultUrl(activeUrl()) !== normalizeVaultUrl(vaultUrl)) return;
           setServerWorkspaces((prev) => {
@@ -2567,39 +2598,43 @@ export function App() {
           <AppSplitPane ctx={splitPaneCtx} />
         </main>
         </Show>
-        <RightSidebar
-          open={rightSidebarOpen() && !zenMode()}
-          tab={rightSidebarTab()}
-          width={rightSidebarWidth()}
-          currentNode={currentPage() ?? null}
-          allNodes={nodes()}
-          formsByModel={formsByModel()}
-          onChangeTab={setRightSidebarTab}
-          onClose={() => setRightSidebarOpen(false)}
-          onResizeWidth={setRightSidebarWidth}
-          onOpenNode={(n) => openNode(n)}
-          onOpenNodeNewTab={(n) => openNodeInNewTab(n)}
-          onOpenWikilink={(target, inNewTab) => void openWikilink(target, inNewTab)}
-          onJumpToHeading={(heading) => {
-            const cur = currentPage();
-            if (cur) setPendingHeadingTarget({ nodeId: cur.id, heading });
-          }}
-          onClickTag={(tag) => openTagSearch(tag)}
-          onLinkUnlinkedMention={(srcNode, nextBody) => {
-            handleQuickBodyChange(srcNode, nextBody);
-            showToast(`Linked mention in "${srcNode.title}"`);
-          }}
-          onSaveComments={(n, nextJson) => {
-            void handleQuickPropChange(n, PAGE_COMMENTS_PROP_KEY, nextJson);
-          }}
-          onRenameProperty={async (edits, oldKey, newKey) => {
-            for (const ed of edits) {
-              await handleQuickPropsChange(ed.node, ed.patch);
-            }
-            showToast(`Renamed property "${oldKey}" → "${newKey}" on ${edits.length} ${edits.length === 1 ? "page" : "pages"}`);
-          }}
-          onOpenFullGraph={(n) => openGraphView(n?.id ?? null)}
-        />
+        <Show when={rightSidebarOpen() && !zenMode()}>
+          <Loading fallback={null}>
+            <RightSidebar
+              open={true}
+              tab={rightSidebarTab()}
+              width={rightSidebarWidth()}
+              currentNode={currentPage() ?? null}
+              allNodes={nodes()}
+              formsByModel={formsByModel()}
+              onChangeTab={setRightSidebarTab}
+              onClose={() => setRightSidebarOpen(false)}
+              onResizeWidth={setRightSidebarWidth}
+              onOpenNode={(n) => openNode(n)}
+              onOpenNodeNewTab={(n) => openNodeInNewTab(n)}
+              onOpenWikilink={(target, inNewTab) => void openWikilink(target, inNewTab)}
+              onJumpToHeading={(heading) => {
+                const cur = currentPage();
+                if (cur) setPendingHeadingTarget({ nodeId: cur.id, heading });
+              }}
+              onClickTag={(tag) => openTagSearch(tag)}
+              onLinkUnlinkedMention={(srcNode, nextBody) => {
+                handleQuickBodyChange(srcNode, nextBody);
+                showToast(`Linked mention in "${srcNode.title}"`);
+              }}
+              onSaveComments={(n, nextJson) => {
+                void handleQuickPropChange(n, PAGE_COMMENTS_PROP_KEY, nextJson);
+              }}
+              onRenameProperty={async (edits, oldKey, newKey) => {
+                for (const ed of edits) {
+                  await handleQuickPropsChange(ed.node, ed.patch);
+                }
+                showToast(`Renamed property "${oldKey}" → "${newKey}" on ${edits.length} ${edits.length === 1 ? "page" : "pages"}`);
+              }}
+              onOpenFullGraph={(n) => openGraphView(n?.id ?? null)}
+            />
+          </Loading>
+        </Show>
         </div>
       </div>
 

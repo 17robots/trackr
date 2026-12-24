@@ -1387,7 +1387,7 @@ export function createPageBody(props: PageBodyProps) {
                         title={`Preview ${att.filename}`}
                         onClick={() => setAttLightbox({ src: url(), alt: att.filename })}
                       >
-                        <img src={url()} alt={att.filename} loading="lazy" />
+                        <img src={url()} alt={att.filename} loading="lazy" decoding="async" />
                       </button>
                     </Show>
                     <div class="attachment-meta">
@@ -1878,7 +1878,7 @@ export function createPageBody(props: PageBodyProps) {
                 </div>
                 <div class="image-lightbox-body">
                   <Show when={safeSrc()} fallback={<span>Blocked unsafe image URL</span>}>
-                    {(src) => <img src={src()} alt={lb().alt || "Image"} />}
+                    {(src) => <img src={src()} alt={lb().alt || "Image"} decoding="async" />}
                   </Show>
                 </div>
               </div>

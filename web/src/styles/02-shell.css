@@ -10,6 +10,12 @@
   transition: grid-template-columns 210ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.shell.resizing-sidebar {
+  transition: none;
+  user-select: none;
+  cursor: col-resize;
+}
+
 .shell.collapsed {
   grid-template-columns: 0px 1fr;
 }
@@ -84,6 +90,22 @@
   overflow: hidden;
   position: relative;
   transition: opacity 160ms ease;
+}
+
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 12;
+  transition: background 120ms ease;
+}
+
+.sidebar-resizer:hover,
+.shell.resizing-sidebar .sidebar-resizer {
+  background: color-mix(in srgb, var(--accent) 42%, transparent);
 }
 
 .shell.collapsed .sidebar {
@@ -919,6 +941,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: 24px 28px 56px;
 }
 

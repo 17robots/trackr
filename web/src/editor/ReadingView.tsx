@@ -163,6 +163,7 @@ function InlineRich(props: {
               alt={parsedImg.alt || "Image"}
               style={parsedImg.width ? { width: `${parsedImg.width}px` } : undefined}
               loading="lazy"
+              decoding="async"
               title="Click to zoom"
               onClick={(e) => {
                 e.stopPropagation();

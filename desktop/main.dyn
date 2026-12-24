@@ -431,8 +431,10 @@ fn port_is_free(port: u16) bool {
 
 // Waits up to 15 seconds for the Trackr server to answer /api/v1/meta; fails
 // early if it exits (a vault it can't open or a port race, say).
+// Uses an adaptive poll (2ms -> 5ms -> 10ms) so fast local startups open immediately.
 fn wait_until_listening(child: *process.Child, port: u16) !io.IoErr {
-  for _ in 0..1500 {
+  elapsed_ms: i64 = 0
+  for elapsed_ms < 15000 {
     status := try process.wait(child, true)
     if status.finished {
       region scratch {
@@ -443,7 +445,14 @@ fn wait_until_listening(child: *process.Child, port: u16) !io.IoErr {
     region scratch {
       if is_trackr_server(port) { return }
     }
-    time.sleep(10 * time.Millisecond)
+    step_ms: i64 = 10
+    if elapsed_ms < 100 {
+      step_ms = 2
+    } else if elapsed_ms < 500 {
+      step_ms = 5
+    }
+    time.sleep(step_ms * time.Millisecond)
+    elapsed_ms += step_ms
   }
   fail .WouldBlock
 }

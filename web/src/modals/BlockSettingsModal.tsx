@@ -1,3 +1,4 @@
+import "../styles/08-settings.css";
 import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import {
   encodeFlatDcf,

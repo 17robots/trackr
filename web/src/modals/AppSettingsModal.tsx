@@ -1,3 +1,4 @@
+import "../styles/08-settings.css";
 import { For, Show, createEffect, createSignal, createUniqueId, onSettled } from "solid-js";
 import {
   formatFileSize,

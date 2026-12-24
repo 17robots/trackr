@@ -1,3 +1,4 @@
+import "./styles/08-settings.css";
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {

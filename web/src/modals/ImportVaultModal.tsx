@@ -1,3 +1,4 @@
+import "../styles/08-settings.css";
 import { createSignal, createUniqueId, For, Show } from "solid-js";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import { encodeFlatDcf, type TrackrClient, type TrackrNode } from "../api";

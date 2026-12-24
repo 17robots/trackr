@@ -1,3 +1,4 @@
+import "../styles/08-settings.css";
 import { downloadFile } from "../exporting";
 import { parseMarkdownWithFrontmatter, type ParsedMarkdownNote } from "../vaultTransfer";
 
