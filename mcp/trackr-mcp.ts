@@ -22,7 +22,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const SERVER_NAME = "trackr-mcp";
-const SERVER_VERSION = "0.27.0";
+const SERVER_VERSION = "0.27.1";
 const PROTOCOL_VERSION = "2024-11-05";
 const FETCH_TIMEOUT_MS = 30_000;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MiB
