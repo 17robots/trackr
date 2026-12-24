@@ -611,12 +611,62 @@ export const MarkdownView = memo(function MarkdownView({
   if (blocks.length === 0 && footnotes.length === 0) return null;
 
   const renderInline = (input: string): React.ReactNode[] => {
-    // Splits on color/bg, [[wikilink]], [label](url), [^footnote], ==highlight==, `code`, $inline math$, **bold**, ~~strike~~, *italic*, #tag
+    // Splits on color/bg, [[wikilink]], [label](url), [^footnote], ==highlight==, `code`, $inline math$, **bold**, ~~strike~~, *italic*, @YYYY-MM-DD, #tag
     const parts = input.split(
-      /(\{c:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/c\}|\{bg:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/bg\}|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[\^[^\]]+\]|==[^=\n]+==|`[^`]+`|(?<!\\)(?<!\$)\$(?!\$|\s)(?:[^$\n]*?[^\s$\\])\$(?!\d|\$)|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|(?:^|(?<=\s))#[A-Za-z][A-Za-z0-9_/-]*)/g,
+      /(\{c:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/c\}|\{bg:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/bg\}|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[\^[^\]]+\]|==[^=\n]+==|`[^`]+`|(?<!\\)(?<!\$)\$(?!\$|\s)(?:[^$\n]*?[^\s$\\])\$(?!\d|\$)|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|(?:^|(?<=\s))@\d{4}-\d{2}-\d{2}\b|(?:^|(?<=\s))#[A-Za-z][A-Za-z0-9_/-]*)/g,
     );
     return parts.map((part, idx) => {
       if (!part) return null;
+
+      // Live relative @YYYY-MM-DD date chip
+      const dateMatch = /^@(\d{4})-(\d{2})-(\d{2})$/.exec(part);
+      if (dateMatch) {
+        const y = Number(dateMatch[1]);
+        const mo = Number(dateMatch[2]);
+        const d = Number(dateMatch[3]);
+        const target = new Date(y, mo - 1, d);
+        const now = new Date();
+        const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const diffDays = Math.round((target.getTime() - today.getTime()) / 86400000);
+        let label = part.slice(1);
+        let chipColor = theme.textSoft;
+        if (diffDays === 0) {
+          label = "Today";
+          chipColor = theme.accent;
+        } else if (diffDays === 1) {
+          label = "Tomorrow";
+          chipColor = theme.warn;
+        } else if (diffDays === -1) {
+          label = "Yesterday";
+          chipColor = theme.err;
+        } else if (diffDays > 1 && diffDays <= 7) {
+          label = `In ${diffDays}d`;
+          chipColor = theme.warn;
+        } else if (diffDays < -1 && diffDays >= -7) {
+          label = `${Math.abs(diffDays)}d ago`;
+          chipColor = theme.err;
+        } else if (!Number.isNaN(target.getTime())) {
+          label = target.toLocaleDateString(undefined, {
+            month: "short",
+            day: "numeric",
+            ...(y === today.getFullYear() ? {} : { year: "numeric" }),
+          });
+          if (diffDays < 0) chipColor = theme.err;
+        }
+        return (
+          <Text
+            key={idx}
+            style={{
+              color: chipColor,
+              backgroundColor: theme.bgElevated,
+              fontWeight: "600",
+              fontSize: 13,
+            }}
+          >
+            {` 📅 ${label} `}
+          </Text>
+        );
+      }
 
       // {c:color}...{/c}
       const colorMatch = /^\{c:(gray|brown|orange|yellow|green|blue|purple|pink|red)\}([\s\S]*)\{\/c\}$/.exec(part);
@@ -1148,13 +1198,17 @@ export const MarkdownView = memo(function MarkdownView({
                 ? { uri: block.url }
                 : null;
             if (!source) return null;
+            const widthMatch = /^(.*?)\|(\d{2,4})(?:x\d{2,4})?$/.exec(block.alt || "");
+            const cleanAlt = widthMatch ? widthMatch[1].trim() : block.alt;
+            const customWidth = widthMatch ? Math.max(80, Math.min(360, Number(widthMatch[2]))) : undefined;
             return (
               <Pressable
                 key={bIdx}
-                onPress={() => setZoomImage({ source, alt: block.alt })}
+                onPress={() => setZoomImage({ source, alt: cleanAlt })}
                 style={[
                   styles.imageWrap,
                   { borderColor: theme.border, backgroundColor: theme.bgCard },
+                  customWidth ? { maxWidth: customWidth, alignSelf: "flex-start" as const } : null,
                 ]}
               >
                 <Image
@@ -1162,9 +1216,9 @@ export const MarkdownView = memo(function MarkdownView({
                   style={styles.image}
                   resizeMode="contain"
                 />
-                {block.alt && block.alt !== "Image" ? (
+                {cleanAlt && cleanAlt !== "Image" ? (
                   <Text style={[styles.imageCaption, { color: theme.textMuted }]}>
-                    {block.alt}
+                    {cleanAlt}
                   </Text>
                 ) : null}
               </Pressable>

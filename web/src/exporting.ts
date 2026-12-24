@@ -13,7 +13,13 @@ import { isInternalPropKey, isTemplateNode, isTrashedNode, type TrackrNode } fro
 import { todayIso } from "./dates";
 import { stripAllEmbedMarkers } from "./docEmbeds";
 import { escapeHtml } from "./escapeHtml";
-import { highlightCodeLine, parseMarkdownBlocks, tokenizeInline } from "./markdownHelpers";
+import {
+  formatRelativeDateChip,
+  highlightCodeLine,
+  parseImageAltWidth,
+  parseMarkdownBlocks,
+  tokenizeInline,
+} from "./markdownHelpers";
 import { renderMathHtml } from "./mathRender";
 import { safeUrl } from "./urlSafety";
 
@@ -173,11 +179,16 @@ function renderInlineHtml(text: string): string {
       out += `<span class="math-inline">${renderMathHtml(tok.expr)}</span>`;
     } else if (tok.kind === "footnote") {
       out += `<sup><a href="#fn-${escapeHtml(tok.id)}">[${escapeHtml(tok.id)}]</a></sup>`;
+    } else if (tok.kind === "date") {
+      const info = formatRelativeDateChip(tok.iso);
+      out += `<span class="date-chip" title="${escapeHtml(tok.iso)}">${escapeHtml(info.label)} (${escapeHtml(tok.iso)})</span>`;
     } else if (tok.kind === "tag") {
       out += `<span class="tag">#${escapeHtml(tok.tag)}</span>`;
     } else if (tok.kind === "image") {
       const src = safeUrl(tok.src, true);
-      out += src === null ? escapeHtml(tok.alt) : `<img src="${escapeHtml(src)}" alt="${escapeHtml(tok.alt)}" />`;
+      const img = parseImageAltWidth(tok.alt);
+      const widthAttr = img.width ? ` width="${img.width}"` : "";
+      out += src === null ? escapeHtml(img.alt) : `<img src="${escapeHtml(src)}" alt="${escapeHtml(img.alt)}"${widthAttr} />`;
     } else if (tok.kind === "link" || tok.kind === "autolink") {
       const label = tok.kind === "link" ? tok.label : tok.href;
       const href = safeUrl(tok.href, false);

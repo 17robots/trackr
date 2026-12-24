@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { computeBacklinks, type ModelForm, type TrackrNode } from "./api";
+import { computeBacklinks, type ModelForm, type PropValue, type TrackrNode } from "./api";
 import { canEdit, currentUser } from "./app/access";
 import { collectVaultTags } from "./editor/inlineSuggest";
 import { extractDocumentHeadings, stripInlineColorMarkup } from "./markdownHelpers";
@@ -17,13 +17,21 @@ import {
   type PageComment,
 } from "./pageComments";
 import { pageIcon } from "./pageView";
+import { collectVaultPropertyUsage, planVaultPropertyRename } from "./vaultRefactor";
 import {
   extractOutgoingLinks,
   findUnlinkedMentions,
   linkUnlinkedMentionInBody,
 } from "./vaultGraph";
 
-export type RightSidebarTab = "outline" | "backlinks" | "outgoing" | "graph" | "comments" | "tags";
+export type RightSidebarTab =
+  | "outline"
+  | "backlinks"
+  | "outgoing"
+  | "graph"
+  | "comments"
+  | "tags"
+  | "properties";
 
 export interface RightSidebarProps {
   open: boolean;
@@ -42,6 +50,7 @@ export interface RightSidebarProps {
   onClickTag: (tag: string) => void;
   onLinkUnlinkedMention: (sourceNode: TrackrNode, nextBody: string) => void;
   onSaveComments: (node: TrackrNode, nextJson: string) => void;
+  onRenameProperty?: (edits: Array<{ node: TrackrNode; patch: Record<string, PropValue> }>, oldKey: string, newKey: string) => Promise<void> | void;
   onOpenFullGraph?: (node?: TrackrNode | null) => void;
 }
 
@@ -52,6 +61,7 @@ const TAB_ITEMS: ReadonlyArray<{ id: RightSidebarTab; label: string; icon: strin
   { id: "graph", label: "Local graph", icon: "◉" },
   { id: "comments", label: "Comments", icon: "💬" },
   { id: "tags", label: "Tags", icon: "#" },
+  { id: "properties", label: "All Properties", icon: "⊞" },
 ];
 
 export function RightSidebar(props: RightSidebarProps) {
@@ -62,6 +72,11 @@ export function RightSidebar(props: RightSidebarProps) {
   const [focusedCommentId, setFocusedCommentId] = createSignal<string | null>(null);
   const [showResolved, setShowResolved] = createSignal(false);
   const [tagFilter, setTagFilter] = createSignal("");
+  const [propFilter, setPropFilter] = createSignal("");
+  const [expandedPropKey, setExpandedPropKey] = createSignal<string | null>(null);
+  const [renamingPropKey, setRenamingPropKey] = createSignal<string | null>(null);
+  const [propRenameDraft, setPropRenameDraft] = createSignal("");
+  const [propRenameBusy, setPropRenameBusy] = createSignal(false);
 
   createEffect(
     () => props.currentNode?.id,
@@ -128,6 +143,33 @@ export function RightSidebar(props: RightSidebarProps) {
     const q = tagFilter().trim().toLowerCase();
     return collectVaultTags(props.allNodes).filter((t) => !q || t.tag.toLowerCase().includes(q));
   });
+
+  const vaultProperties = createMemo(() => {
+    if (!props.open || props.tab !== "properties") return [];
+    const q = propFilter().trim().toLowerCase();
+    return collectVaultPropertyUsage(props.allNodes).filter(
+      (p) => !q || p.key.toLowerCase().includes(q),
+    );
+  });
+
+  async function submitPropertyRename(oldKey: string, nextKey: string) {
+    const clean = nextKey.trim();
+    if (!clean || clean === oldKey || !props.onRenameProperty || propRenameBusy()) return;
+    const edits = planVaultPropertyRename(props.allNodes, oldKey, clean);
+    if (edits.length === 0) {
+      setRenamingPropKey(null);
+      return;
+    }
+    setPropRenameBusy(true);
+    try {
+      await props.onRenameProperty(edits, oldKey, clean);
+      setRenamingPropKey(null);
+      setPropRenameDraft("");
+      if (expandedPropKey() === oldKey) setExpandedPropKey(clean);
+    } finally {
+      setPropRenameBusy(false);
+    }
+  }
 
   // Mini radial SVG neighborhood for Local Graph tab
   const localGraphLayout = createMemo(() => {
@@ -626,6 +668,122 @@ export function RightSidebar(props: RightSidebarProps) {
                       <span class="right-tag-count">{t.count}</span>
                     </button>
                   )}
+                </For>
+              </div>
+            </Show>
+          </Show>
+
+          {/* 7. ALL PROPERTIES EXPLORER */}
+          <Show when={props.tab === "properties"}>
+            <div class="right-sidebar-section-title">
+              All Properties ({vaultProperties().length})
+            </div>
+            <input
+              type="text"
+              class="input"
+              style="width: 100%; font-size: 12px; padding: 5px 8px; margin-bottom: 8px"
+              placeholder="Filter property keys…"
+              value={propFilter()}
+              onInput={(e) => setPropFilter(e.currentTarget.value)}
+            />
+            <Show
+              when={vaultProperties().length > 0}
+              fallback={<div class="right-sidebar-empty">No properties used in this vault yet.</div>}
+            >
+              <div class="right-sidebar-list">
+                <For each={vaultProperties()}>
+                  {(prop) => {
+                    const isExpanded = () => expandedPropKey() === prop.key;
+                    const isRenaming = () => renamingPropKey() === prop.key;
+                    return (
+                      <div class="right-prop-card">
+                        <div class="right-prop-head">
+                          <button
+                            type="button"
+                            class="right-prop-toggle"
+                            onClick={() =>
+                              setExpandedPropKey((cur) => (cur === prop.key ? null : prop.key))
+                            }
+                          >
+                            <span class="muted" style="font-size: 10px">
+                              {isExpanded() ? "▾" : "▸"}
+                            </span>
+                            <span class="right-prop-key">{prop.key}</span>
+                            <span class="right-tag-count">{prop.pageCount}</span>
+                          </button>
+                          <Show when={canEdit() && props.onRenameProperty && !isRenaming()}>
+                            <button
+                              type="button"
+                              class="right-prop-rename-btn"
+                              title={`Rename or merge "${prop.key}" across all pages`}
+                              onClick={() => {
+                                setRenamingPropKey(prop.key);
+                                setPropRenameDraft(prop.key);
+                              }}
+                            >
+                              ✎
+                            </button>
+                          </Show>
+                        </div>
+                        <Show when={isRenaming()}>
+                          <form
+                            class="right-prop-rename-form"
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              void submitPropertyRename(prop.key, propRenameDraft());
+                            }}
+                          >
+                            <input
+                              type="text"
+                              class="input compact"
+                              style="flex: 1; font-size: 12px"
+                              value={propRenameDraft()}
+                              placeholder="New property key…"
+                              onInput={(e) => setPropRenameDraft(e.currentTarget.value)}
+                            />
+                            <button
+                              type="submit"
+                              class="btn compact primary"
+                              disabled={!propRenameDraft().trim() || propRenameDraft().trim() === prop.key || propRenameBusy()}
+                            >
+                              {propRenameBusy() ? "…" : "Apply"}
+                            </button>
+                            <button
+                              type="button"
+                              class="btn compact"
+                              onClick={() => setRenamingPropKey(null)}
+                            >
+                              ×
+                            </button>
+                          </form>
+                        </Show>
+                        <Show when={isExpanded()}>
+                          <Show when={prop.sampleValues.length > 0}>
+                            <div class="right-prop-samples">
+                              {prop.sampleValues.join(" · ")}
+                            </div>
+                          </Show>
+                          <div class="right-prop-pages">
+                            <For each={prop.pages.slice(0, 40)}>
+                              {(pg) => (
+                                <button
+                                  type="button"
+                                  class="right-prop-page-btn"
+                                  onClick={(e) => {
+                                    if (e.metaKey || e.ctrlKey) props.onOpenNodeNewTab(pg);
+                                    else props.onOpenNode(pg);
+                                  }}
+                                >
+                                  <span>{pageIcon(pg)}</span>
+                                  <span class="right-prop-page-title">{pg.title}</span>
+                                </button>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
+                      </div>
+                    );
+                  }}
                 </For>
               </div>
             </Show>

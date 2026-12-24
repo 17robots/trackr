@@ -30,6 +30,7 @@ import {
   CalloutHeaderWidget,
   CheckboxWidget,
   CodeFenceCapWidget,
+  DateChipWidget,
   ExternalLinkWidget,
   FootnoteRefWidget,
   HiddenPrefixWidget,
@@ -113,6 +114,22 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
     const cursorOnLine = (from: number, to: number) =>
       ranges.some((r) => r.from <= to && r.to >= from);
 
+    // Focus Mode (Active Paragraph Spotlight): find contiguous non-blank lines around main cursor
+    const focusMode = Boolean(opts.isFocusMode?.());
+    let focusStartLine = -1;
+    let focusEndLine = -1;
+    if (focusMode) {
+      const curLn = doc.lineAt(view.state.selection.main.head).number;
+      focusStartLine = curLn;
+      focusEndLine = curLn;
+      while (focusStartLine > 1 && doc.line(focusStartLine - 1).text.trim() !== "") {
+        focusStartLine -= 1;
+      }
+      while (focusEndLine < doc.lines && doc.line(focusEndLine + 1).text.trim() !== "") {
+        focusEndLine += 1;
+      }
+    }
+
     // Only lines up to the end of the viewport are scanned, starting from the nearest
     // checkpoint above it.
     const firstViewLine = doc.lineAt(viewport.from).number;
@@ -137,6 +154,9 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
       const inView = line.to >= viewport.from && line.from <= viewport.to;
       const out = inView ? decos : offscreen;
       offscreen.length = 0;
+      if (inView && focusMode && ln >= focusStartLine && ln <= focusEndLine) {
+        out.push(Decoration.line({ class: "cm-focus-active" }).range(line.from));
+      }
       const trimmed = text.trim();
       if (isBlockMarkerLine(trimmed)) {
         activeCalloutTone = null;
@@ -667,7 +687,14 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
             if (!active) {
               out.push(
                 Decoration.replace({
-                  widget: new ImageWidget(alt, resolvedSrc, from, opts.onOpenLightbox),
+                  widget: new ImageWidget(
+                    alt,
+                    rawSrc,
+                    resolvedSrc,
+                    from,
+                    opts.onOpenLightbox,
+                    opts.onDocMutateSave,
+                  ),
                 }).range(from, to),
               );
             } else {
@@ -708,6 +735,17 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
             );
           } else {
             out.push(Decoration.mark({ class: "cm-md-link" }).range(from, urlTo));
+          }
+        } else if (raw.startsWith("@") && /^@\d{4}-\d{2}-\d{2}$/.test(raw)) {
+          const iso = raw.slice(1);
+          if (!active) {
+            out.push(
+              Decoration.replace({
+                widget: new DateChipWidget(iso, opts.onDocMutateSave),
+              }).range(from, to),
+            );
+          } else {
+            out.push(Decoration.mark({ class: "cm-md-date-edit" }).range(from, to));
           }
         } else if (raw.startsWith("#")) {
           const tag = raw.slice(1);
@@ -773,6 +811,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
       decorations: DecorationSet;
       points: LineCheckpoints = new Map();
       lastComments = commentSignature();
+      lastFocusMode = Boolean(opts.isFocusMode?.());
       constructor(view: EditorView) {
         this.decorations = buildDecorations(view, this.points);
       }
@@ -789,7 +828,10 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
         const nextComments = commentSignature();
         const commentsChanged = nextComments !== this.lastComments;
         if (commentsChanged) this.lastComments = nextComments;
-        if (update.docChanged || update.selectionSet || update.viewportChanged || commentsChanged) {
+        const nextFocus = Boolean(opts.isFocusMode?.());
+        const focusChanged = nextFocus !== this.lastFocusMode;
+        if (focusChanged) this.lastFocusMode = nextFocus;
+        if (update.docChanged || update.selectionSet || update.viewportChanged || commentsChanged || focusChanged) {
           this.decorations = buildDecorations(update.view, this.points);
         }
       }

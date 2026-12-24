@@ -23,6 +23,7 @@ export interface WorkspaceTab {
   expandedBlockId: number | null;
   openNodeId: number | null;
   graphFocusNodeId?: number | null;
+  pinned?: boolean;
 }
 
 /** The page a tab shows, in either the one-page or the old two-level shape. */
@@ -377,6 +378,7 @@ export function loadSavedTabsState(url: string, workspaceId: number): SavedTabsS
         expandedBlockId: typeof t.expandedBlockId === "number" ? t.expandedBlockId : null,
         openNodeId: typeof t.openNodeId === "number" ? t.openNodeId : null,
         graphFocusNodeId: typeof t.graphFocusNodeId === "number" ? t.graphFocusNodeId : null,
+        pinned: Boolean(t.pinned),
       });
     }
     if (cleanTabs.length === 0) return null;
@@ -569,6 +571,30 @@ export function saveTypewriterScrollEnabled(enabled: boolean): void {
   }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent<boolean>(TYPEWRITER_CHANGE_EVENT, { detail: enabled }));
+  }
+}
+
+const FOCUS_MODE_STORAGE_KEY = "trackr:editor-focus-mode";
+export const FOCUS_MODE_CHANGE_EVENT = "trackr:focus-mode-change";
+
+/** Active paragraph spotlight: gently dims surrounding paragraphs while writing. */
+export function loadFocusModeEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(FOCUS_MODE_STORAGE_KEY);
+    return raw === "1" || raw === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveFocusModeEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(FOCUS_MODE_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent<boolean>(FOCUS_MODE_CHANGE_EVENT, { detail: enabled }));
   }
 }
 

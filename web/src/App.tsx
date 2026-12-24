@@ -299,7 +299,7 @@ export function App() {
     containerTab, expandedBlockId, primaryTabs, focusedTab, patchTabById,
     patchActiveTab, patchFocusedPaneTab, replaceContainerId, setCurrentPageId, setContainerTab, setExpandedBlockId,
     activateTab, openInNewTab, openBlankTab, openTargetInSplit,
-    closeSplitPane, closeTab, canReopenClosedTab, reopenClosedTab, activatePrimaryTabByIndex,
+    closeSplitPane, togglePinTab, closeTab, canReopenClosedTab, reopenClosedTab, activatePrimaryTabByIndex,
     reorderPrimaryTab, duplicateTab, closeOtherTabs, closeTabsToRight, stepOpenTab,
     swapSplitPanes, promoteSplitToMain, toggleActivePaneFocus, toggleSplitView,
     startSplitResize, openGraphView, closeGraphView, openVaultHealthView,
@@ -697,6 +697,7 @@ export function App() {
     setPaletteMode, paletteInitialQuery, pendingHeadingTarget, setPendingHeadingTarget,
     pendingPageEdit, setPendingPageEdit, paletteOpen, setPaletteOpen, openTagSearch,
     globalSearchOpen, setGlobalSearchOpen, globalSearchInitialQuery, setGlobalSearchInitialQuery,
+    globalSearchInitialTab, setGlobalSearchInitialTab,
     shortcutsOpen, setShortcutsOpen, editBlockModal,
     setEditBlockModal, addBlockKind, setAddBlockKind, addBlockHostId, addBlockScope, openAddBlock, newPageModal, setNewPageModal,
     createModal, setCreateModal, modelModal, setModelModal, peekState, setPeekState,
@@ -1238,7 +1239,14 @@ export function App() {
     saveSavedWorkspaces(next);
   }
 
-  // Obsidian-style Collapsible Right Sidebar Inspector (Outline, Backlinks, Outgoing, Local Graph, Comments, Tags)
+  function openTabInNewWindow(tab: WorkspaceTab) {
+    if (typeof window === "undefined") return;
+    const hash = tab.containerTab !== "empty" && tab.containerId > 0 ? `#node/${tab.containerId}` : "";
+    const url = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
+    window.open(url, "_blank");
+  }
+
+  // Obsidian-style Collapsible Right Sidebar Inspector (Outline, Backlinks, Outgoing, Local Graph, Comments, Tags, Properties)
   const [rightSidebarOpen, setRightSidebarOpenRaw] = createSignal<boolean>(
     (() => {
       try {
@@ -1252,7 +1260,7 @@ export function App() {
     (() => {
       try {
         const v = localStorage.getItem("trackr.rightSidebarTab") as RightSidebarTab | null;
-        return v && ["outline", "backlinks", "outgoing", "graph", "comments", "tags"].includes(v)
+        return v && ["outline", "backlinks", "outgoing", "graph", "comments", "tags", "properties"].includes(v)
           ? v
           : "outline";
       } catch {
@@ -1619,7 +1627,7 @@ export function App() {
     openDailyNote, nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
     setAutoModal, runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
     setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
-    setGlobalSearchOpen, globalSearchOpen, navJumpBack, navJumpForward, vimMode: effectiveVimMode,
+    setGlobalSearchOpen, setGlobalSearchInitialTab, globalSearchOpen, openTabInNewWindow, navJumpBack, navJumpForward, vimMode: effectiveVimMode,
     setShortcutsOpen, shortcutsOpen, editBlockModal, setEditBlockModal, addBlockKind,
     setAddBlockKind, openAddBlock, newPageModal, setNewPageModal, createModal,
     setCreateModal, modelModal, setModelModal, peekState, setPeekState, blueprintModal,
@@ -1952,6 +1960,21 @@ export function App() {
     setAutoModal, rootPages, showToast, runAutoPrompt,
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, globalSearchInitialQuery, setGlobalSearchInitialQuery,
+    globalSearchInitialTab, setGlobalSearchInitialTab,
+    onOpenPropertiesExplorer: () => {
+      setRightSidebarTab("properties");
+      setRightSidebarOpen(true);
+    },
+    onTogglePinCurrentTab: () => {
+      const cur = activeTab();
+      if (!cur) return;
+      const pinned = togglePinTab(cur.id);
+      showToast(pinned ? "Tab pinned" : "Tab unpinned");
+    },
+    onOpenCurrentInNewWindow: () => {
+      const ft = focusedTab();
+      if (ft) openTabInNewWindow(ft);
+    },
     setPendingHeadingTarget, openNodeInNewTab, paletteMode,
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
     openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
@@ -2354,7 +2377,15 @@ export function App() {
           onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed())}
           onActivateTab={activateTab}
           onToggleSplitView={toggleSplitView}
-          onCloseTab={closeTab}
+          onCloseTab={(tabId) => {
+            const closed = closeTab(tabId);
+            if (!closed) showToast("Pinned tab is protected — right-click to unpin");
+          }}
+          onTogglePinTab={(tabId) => {
+            const pinned = togglePinTab(tabId);
+            showToast(pinned ? "Tab pinned" : "Tab unpinned");
+          }}
+          onOpenTabInNewWindow={openTabInNewWindow}
           onReorderTab={reorderPrimaryTab}
           onDuplicateTab={duplicateTab}
           onCloseOtherTabs={closeOtherTabs}
@@ -2380,6 +2411,11 @@ export function App() {
             if (newTab) openInNewTab({ containerId: crumb.id });
             else openNode(crumb);
           }}
+          getBreadcrumbSiblings={(crumb) =>
+            nonTemplateNodes().filter(
+              (n) => n.parent_id === crumb.parent_id && !isSidebarHidden(n),
+            )
+          }
           onOpenQuickOpen={() => setPaletteMode("open")}
           rightSidebarOpen={rightSidebarOpen()}
           onToggleRightSidebar={() => setRightSidebarOpen(!rightSidebarOpen())}
@@ -2555,6 +2591,12 @@ export function App() {
           }}
           onSaveComments={(n, nextJson) => {
             void handleQuickPropChange(n, PAGE_COMMENTS_PROP_KEY, nextJson);
+          }}
+          onRenameProperty={async (edits, oldKey, newKey) => {
+            for (const ed of edits) {
+              await handleQuickPropsChange(ed.node, ed.patch);
+            }
+            showToast(`Renamed property "${oldKey}" → "${newKey}" on ${edits.length} ${edits.length === 1 ? "page" : "pages"}`);
           }}
           onOpenFullGraph={(n) => openGraphView(n?.id ?? null)}
         />

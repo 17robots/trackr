@@ -781,14 +781,56 @@ export type InlineToken =
   | { kind: "link"; label: string; href: string }
   | { kind: "wikilink"; target: string; label: string }
   | { kind: "autolink"; href: string }
+  | { kind: "date"; iso: string }
   | { kind: "tag"; tag: string };
+
+/** Parses Obsidian/Trackr image width syntax `![caption|320](url)` or `![|320](url)`. */
+export function parseImageAltWidth(rawAlt: string): { alt: string; width: number | null } {
+  const m = rawAlt.match(/^(.*?)\|(\d{2,4})(?:x\d{2,4})?$/);
+  if (!m) return { alt: rawAlt, width: null };
+  const n = Number(m[2]);
+  if (!Number.isFinite(n) || n < 60 || n > 1600) {
+    return { alt: rawAlt, width: null };
+  }
+  return { alt: m[1].trim(), width: Math.round(n) };
+}
+
+/** Formats an ISO `YYYY-MM-DD` date as a Notion-style live relative label and urgency tone. */
+export function formatRelativeDateChip(
+  iso: string,
+  now: Date = new Date(),
+): { label: string; tone: "past" | "today" | "soon" | "future" } {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return { label: iso, tone: "future" };
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const target = new Date(y, mo - 1, d);
+  if (target.getFullYear() !== y || target.getMonth() !== mo - 1 || target.getDate() !== d) {
+    return { label: iso, tone: "future" };
+  }
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.round((target.getTime() - today.getTime()) / 86400000);
+  if (diffDays === 0) return { label: "Today", tone: "today" };
+  if (diffDays === 1) return { label: "Tomorrow", tone: "soon" };
+  if (diffDays === -1) return { label: "Yesterday", tone: "past" };
+  if (diffDays > 1 && diffDays <= 7) return { label: `In ${diffDays} days`, tone: "soon" };
+  if (diffDays < -1 && diffDays >= -7) return { label: `${Math.abs(diffDays)} days ago`, tone: "past" };
+  const sameYear = y === today.getFullYear();
+  const formatted = target.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+  return { label: formatted, tone: diffDays < 0 ? "past" : "future" };
+}
 
 /**
  * Shared regex for non-overlapping inline tokens across both Live Preview and Reading Mode.
  * Order matters: longer delimiters (`***`, `___`, `![[`) before shorter ones (`**`, `*`, `[[`).
  */
 export const INLINE_TOKEN_RE =
-  /(%%[^%\n]+%%|\{c:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/c\}|\{bg:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/bg\}|!\[\[[^\]]+\]\]|\[\[[^\]]+\]\]|`[^`\n]+`|\$(?!\$)(?!\s)[^$\n]+?(?<!\s)\$|\[\^[A-Za-z0-9_-]+\]|\*\*\*[^*\n]+\*\*\*|___[^_\n]+___|\*\*[^*\n]+\*\*|(?<![A-Za-z0-9_])__[^_\n]+__(?![A-Za-z0-9_])|~~[^~\n]+~~|==[^=\n]+==|\*(?!\*)[^*\n]+\*|(?<![A-Za-z0-9_])_(?!_)[^_\n]+_(?![A-Za-z0-9_])|!\[[^\]\n]*\]\([^)\n]+\)|\[[^\]\n]+\]\([^)\n]+\)|https?:\/\/[^\s<>()]+|(?<![A-Za-z0-9_/#])#[A-Za-z][A-Za-z0-9_/-]*)/g;
+  /(%%[^%\n]+%%|\{c:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/c\}|\{bg:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/bg\}|!\[\[[^\]]+\]\]|\[\[[^\]]+\]\]|`[^`\n]+`|\$(?!\$)(?!\s)[^$\n]+?(?<!\s)\$|\[\^[A-Za-z0-9_-]+\]|\*\*\*[^*\n]+\*\*\*|___[^_\n]+___|\*\*[^*\n]+\*\*|(?<![A-Za-z0-9_])__[^_\n]+__(?![A-Za-z0-9_])|~~[^~\n]+~~|==[^=\n]+==|\*(?!\*)[^*\n]+\*|(?<![A-Za-z0-9_])_(?!_)[^_\n]+_(?![A-Za-z0-9_])|!\[[^\]\n]*\]\([^)\n]+\)|\[[^\]\n]+\]\([^)\n]+\)|https?:\/\/[^\s<>()]+|(?<![A-Za-z0-9_.-])@\d{4}-\d{2}-\d{2}\b|(?<![A-Za-z0-9_/#])#[A-Za-z][A-Za-z0-9_/-]*)/g;
 
 export function trimAutoLinkTrailing(url: string): { href: string; trailing: string } {
   let end = url.length;
@@ -886,6 +928,8 @@ export function tokenizeInline(text: string): InlineToken[] {
       const { href, trailing } = trimAutoLinkTrailing(raw);
       out.push({ kind: "autolink", href });
       if (trailing) out.push({ kind: "text", text: trailing });
+    } else if (raw.startsWith("@") && /^@\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      out.push({ kind: "date", iso: raw.slice(1) });
     } else if (raw.startsWith("#")) {
       out.push({ kind: "tag", tag: raw.slice(1) });
     } else {

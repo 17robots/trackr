@@ -4,7 +4,9 @@ import { writeClipboardText } from "../clipboardText";
 import {
   extractDocumentHeadings,
   extractFootnoteDefs,
+  formatRelativeDateChip,
   highlightCodeLine,
+  parseImageAltWidth,
   parseMarkdownBlocks,
   followWikilink,
   parseWikilinkRef,
@@ -80,6 +82,14 @@ function InlineRich(props: {
             </sup>
           );
         }
+        if (tok.kind === "date") {
+          const info = formatRelativeDateChip(tok.iso);
+          return (
+            <span class={`md-date-chip tone-${info.tone}`} title={tok.iso}>
+              📅 {info.label}
+            </span>
+          );
+        }
         if (tok.kind === "tag") {
           return (
             <button
@@ -144,17 +154,19 @@ function InlineRich(props: {
             );
           }
           const src = safeMediaUrl(resolved, "image");
-          if (!src) return <span>{tok.alt || "Image"}</span>;
+          const parsedImg = parseImageAltWidth(tok.alt);
+          if (!src) return <span>{parsedImg.alt || "Image"}</span>;
           return (
             <img
               class="md-preview-img"
               src={src}
-              alt={tok.alt || "Image"}
+              alt={parsedImg.alt || "Image"}
+              style={parsedImg.width ? { width: `${parsedImg.width}px` } : undefined}
               loading="lazy"
               title="Click to zoom"
               onClick={(e) => {
                 e.stopPropagation();
-                props.onOpenLightbox?.(src, tok.alt);
+                props.onOpenLightbox?.(src, parsedImg.alt);
               }}
             />
           );

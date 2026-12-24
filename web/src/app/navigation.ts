@@ -15,7 +15,7 @@ import { markFreshNamedPage, registerOptimisticCreate } from "./optimisticNodes"
 
 export interface NavigationDeps {
   patchFocusedPaneTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
-  openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; graphFocusNodeId?: number | null; }) => void;
+  openInNewTab: (opts: { containerId: number; containerTab?: ContainerTab; expandedBlockId?: number | null; graphFocusNodeId?: number | null; afterTabId?: string; }) => void;
   openTargetInSplit: (spec: Omit<WorkspaceTab, "id">, _replaceCurrentSplit?: boolean) => void;
   setPeekState: Setter<PeekState | null>;
   patchActiveTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
@@ -199,7 +199,7 @@ export function createNavigationActions(deps: NavigationDeps) {
     }
   }
 
-  // Shows the page in the focused pane's tab.
+  // Shows the page in the focused pane's tab (or opens an adjacent tab if the active tab is pinned).
   function openNode(n: TrackrNode) {
     setPaletteOpen(false);
     setPeekState(null);
@@ -210,6 +210,16 @@ export function createNavigationActions(deps: NavigationDeps) {
       return;
     }
     const prevTab = activeTab();
+    if (prevTab?.pinned && prevTab.containerId !== n.id) {
+      openInNewTab({
+        containerId: n.id,
+        containerTab: "page",
+        expandedBlockId: null,
+        afterTabId: prevTab.id,
+      });
+      recordNavJump(n.id);
+      return;
+    }
     if (prevTab && navHistory.length === 0) recordNavJump(prevTab.containerId);
     patchActiveTab(page);
     recordNavJump(n.id);

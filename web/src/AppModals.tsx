@@ -212,6 +212,11 @@ export interface AppModalsCtx {
   setGlobalSearchOpen: Setter<boolean>;
   globalSearchInitialQuery: Accessor<string>;
   setGlobalSearchInitialQuery: Setter<string>;
+  globalSearchInitialTab: Accessor<"search" | "replace" | "tags">;
+  onOpenPropertiesExplorer?: () => void;
+  onTogglePinCurrentTab?: () => void;
+  onOpenCurrentInNewWindow?: () => void;
+  setGlobalSearchInitialTab: Setter<"search" | "replace" | "tags">;
   setPendingHeadingTarget: Setter<{ nodeId: number; heading: string; } | null>;
   openNodeInNewTab: (n: TrackrNode) => void;
   paletteMode: Accessor<PaletteMode | null>;
@@ -415,6 +420,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     setAutoModal, rootPages, showToast, runAutoPrompt,
     globalSearchOpen, nonTemplateNodes, workspace, connected, client,
     setGlobalSearchOpen, globalSearchInitialQuery, setGlobalSearchInitialQuery,
+    globalSearchInitialTab, setGlobalSearchInitialTab,
+    onOpenPropertiesExplorer, onTogglePinCurrentTab, onOpenCurrentInNewWindow,
     setPendingHeadingTarget, openNodeInNewTab, paletteMode,
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
     openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
@@ -819,6 +826,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             nodes={nonTemplateNodes()}
             models={models()}
             initialQuery={globalSearchInitialQuery()}
+            initialTab={globalSearchInitialTab()}
             savedQueries={savedSearches().map((s) => s.query)}
             onSaveSearch={(q) => saveSearch(q)}
             onUpdateBody={(node, nextBody) => handleQuickBodyChange(node, nextBody)}
@@ -832,6 +840,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             }}
             onClose={() => {
               setGlobalSearchInitialQuery("");
+              setGlobalSearchInitialTab("search");
               setGlobalSearchOpen(false);
             }}
             onOpenNode={(n, headingCtx) => {
@@ -877,8 +886,17 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onToggleVimMode={toggleVimMode}
           onOpenGlobalSearch={(q) => {
             setGlobalSearchInitialQuery(q ?? "");
+            setGlobalSearchInitialTab("search");
             setGlobalSearchOpen(true);
           }}
+          onOpenGlobalReplace={() => {
+            setGlobalSearchInitialTab("replace");
+            setGlobalSearchOpen(true);
+          }}
+          onOpenPropertiesExplorer={onOpenPropertiesExplorer}
+          onTogglePinCurrentTab={onTogglePinCurrentTab}
+          currentTabPinned={Boolean(activeTab()?.pinned)}
+          onOpenCurrentInNewWindow={onOpenCurrentInNewWindow}
           onOpenGraph={() => {
             openGraphView(null);
           }}

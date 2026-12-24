@@ -2530,10 +2530,37 @@ table.md-table tbody tr:hover td {
   margin-top: 8px;
 }
 
-/* Ordered Lists & Nested List Indentation Guides */
+/* Ordered Lists & Nested List Indentation Guides (Obsidian-style vertical rails) */
 .cm-line.cm-md-list-nested {
   padding-left: calc(var(--md-indent, 0) * 20px + 6px) !important;
   position: relative;
+  background-image: repeating-linear-gradient(
+    to right,
+    transparent 0,
+    transparent 7px,
+    var(--border) 7px,
+    var(--border) 8px,
+    transparent 8px,
+    transparent 20px
+  );
+  background-size: calc(var(--md-indent, 0) * 20px) 100%;
+  background-repeat: no-repeat;
+  background-position: left top;
+}
+
+/* Focus Mode (Active Paragraph Spotlight) */
+.obsidian-wrap.focus-spotlight-mode .cm-line:not(.cm-focus-active) {
+  opacity: 0.32;
+  transition: opacity 150ms ease;
+}
+
+.obsidian-wrap.focus-spotlight-mode .cm-line:not(.cm-focus-active):hover {
+  opacity: 0.78;
+}
+
+.obsidian-wrap.focus-spotlight-mode .cm-line.cm-focus-active {
+  opacity: 1;
+  transition: opacity 120ms ease;
 }
 
 .cm-md-ol-num,

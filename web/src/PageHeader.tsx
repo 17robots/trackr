@@ -68,6 +68,8 @@ export interface PageHeaderProps {
 
   isPinned?: boolean;
   onTogglePin?: () => void;
+  locked?: boolean;
+  onUnlock?: () => void;
 
   /** Left of the bar after the back link: sibling steps, collection badge. */
   barLeft?: JSX.Element;
@@ -236,6 +238,16 @@ export function PageHeader(props: PageHeaderProps) {
             )}
           </Show>
           {props.barLeft}
+          <Show when={props.locked}>
+            <button
+              type="button"
+              class="ghost-tool page-locked-pill"
+              title="Page is locked to prevent accidental edits — click to unlock"
+              onClick={() => props.onUnlock?.()}
+            >
+              🔒 Locked
+            </button>
+          </Show>
           <For each={props.node.models}>
             {(m) => (
               <span class="subtle-tag page-model-tag" style="gap: 4px">
@@ -784,7 +796,7 @@ export function PageHeader(props: PageHeaderProps) {
             <input
               ref={(el) => props.titleRef?.(el)}
               class="page-title-input"
-              readonly={!canEdit()}
+              readonly={!canEdit() || props.locked}
               value={props.titleValue}
               placeholder={props.titlePlaceholder ?? "Untitled"}
               onInput={(e) => props.onTitleInput(e.currentTarget.value)}
@@ -795,7 +807,7 @@ export function PageHeader(props: PageHeaderProps) {
           </div>
           <input
             class={description() || descDraft() ? "page-desc-input has-desc" : "page-desc-input"}
-            readonly={!canEdit()}
+            readonly={!canEdit() || props.locked}
             value={descDraft() !== null ? descDraft()! : description()}
             onInput={(e) => setDescDraft(e.currentTarget.value)}
             onBlur={() => {

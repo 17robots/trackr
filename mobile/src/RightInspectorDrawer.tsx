@@ -25,7 +25,7 @@ import {
   type TrackrNode,
 } from "./types";
 
-export type MobileRightTab = "outline" | "backlinks" | "links" | "comments";
+export type MobileRightTab = "outline" | "backlinks" | "links" | "comments" | "props";
 
 export interface RightInspectorDrawerProps {
   visible: boolean;
@@ -63,6 +63,29 @@ export function RightInspectorDrawer({
 
   const [activeTab, setActiveTab] = useState<MobileRightTab>("outline");
   const [commentDraft, setCommentDraft] = useState("");
+  const [expandedPropKey, setExpandedPropKey] = useState<string | null>(null);
+
+  const vaultProps = useMemo(() => {
+    if (!visible || activeTab !== "props") return [];
+    const skip = new Set(["icon", "cover", "full_width", "editor_mode", "node_view", "open_display"]);
+    const map = new Map<string, TrackrNode[]>();
+    for (const n of allNodes) {
+      if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
+      for (const [k, v] of Object.entries(n.props ?? {})) {
+        if (k.startsWith("_") || skip.has(k)) continue;
+        if (v === undefined || v === null || v === "") continue;
+        const arr = map.get(k) ?? [];
+        arr.push(n);
+        map.set(k, arr);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([key, pages]) => ({
+        key,
+        pages: pages.sort((a, b) => a.title.localeCompare(b.title)),
+      }))
+      .sort((a, b) => b.pages.length - a.pages.length || a.key.localeCompare(b.key));
+  }, [visible, activeTab, allNodes]);
 
   // Swipe right anywhere on the drawer to dismiss smoothly
   const closePanResponder = useMemo(
@@ -270,6 +293,7 @@ export function RightInspectorDrawer({
                 { id: "backlinks", label: `Back (${backlinks.length})` },
                 { id: "links", label: `Links (${outgoing.length})` },
                 { id: "comments", label: `Notes (${openComments.length})` },
+                { id: "props", label: "Props" },
               ] as Array<{ id: MobileRightTab; label: string }>
             ).map((t) => {
               const active = activeTab === t.id;
@@ -491,6 +515,56 @@ export function RightInspectorDrawer({
                 </View>
               )}
             </View>
+          )}
+
+          {activeTab === "props" && (
+            vaultProps.length === 0 ? (
+              <Text style={[styles.empty, { color: theme.textMuted }]}>
+                No properties used in this vault yet.
+              </Text>
+            ) : (
+              vaultProps.map((prop) => {
+                const isOpen = expandedPropKey === prop.key;
+                return (
+                  <View
+                    key={prop.key}
+                    style={[styles.card, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}
+                  >
+                    <Pressable
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setExpandedPropKey((cur) => (cur === prop.key ? null : prop.key));
+                      }}
+                      style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+                    >
+                      <Text style={[styles.cardTitle, { color: theme.text }]} numberOfLines={1}>
+                        {`${isOpen ? "▾" : "▸"} ${prop.key}`}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: theme.textMuted }}>{prop.pages.length}</Text>
+                    </Pressable>
+                    {isOpen && (
+                      <View style={{ marginTop: 8, gap: 6 }}>
+                        {prop.pages.slice(0, 30).map((pg) => (
+                          <Pressable
+                            key={pg.id}
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              onClose();
+                              onOpenNode(pg);
+                            }}
+                            style={{ paddingVertical: 4, paddingHorizontal: 6 }}
+                          >
+                            <Text style={{ fontSize: 13, color: theme.accent }} numberOfLines={1}>
+                              {pg.title}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                );
+              })
+            )
           )}
         </ScrollView>
       </Animated.View>

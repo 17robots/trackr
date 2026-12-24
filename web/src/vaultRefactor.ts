@@ -306,3 +306,94 @@ export function planVaultTagRefactor(
 
   return edits;
 }
+
+export interface VaultPropertySummary {
+  key: string;
+  pageCount: number;
+  pages: TrackrNode[];
+  sampleValues: string[];
+}
+
+const INTERNAL_PROP_KEYS = new Set([
+  "icon",
+  "cover",
+  "cover_pos",
+  "full_width",
+  "page_font",
+  "small_text",
+  "page_locked",
+  "editor_mode",
+  "node_view",
+  "open_display",
+]);
+
+/** Scans the entire vault for all user-facing property keys and the pages using them. */
+export function collectVaultPropertyUsage(
+  nodes: readonly TrackrNode[],
+  includeInternal = false,
+): VaultPropertySummary[] {
+  const map = new Map<string, { pages: TrackrNode[]; samples: Set<string> }>();
+  for (const node of nodes) {
+    if (isTrashedNode(node) || isTemplateNode(node)) continue;
+    for (const [k, v] of Object.entries(node.props ?? {})) {
+      if (!includeInternal && (k.startsWith("_") || INTERNAL_PROP_KEYS.has(k))) continue;
+      if (v === undefined || v === null || v === "") continue;
+      let entry = map.get(k);
+      if (!entry) {
+        entry = { pages: [], samples: new Set() };
+        map.set(k, entry);
+      }
+      entry.pages.push(node);
+      if (entry.samples.size < 4) {
+        const s = typeof v === "boolean" ? (v ? "true" : "false") : String(v).trim();
+        if (s && s.length <= 40) entry.samples.add(s);
+      }
+    }
+  }
+  return Array.from(map.entries())
+    .map(([key, e]) => ({
+      key,
+      pageCount: e.pages.length,
+      pages: e.pages.sort((a, b) => a.title.localeCompare(b.title)),
+      sampleValues: Array.from(e.samples),
+    }))
+    .sort((a, b) => b.pageCount - a.pageCount || a.key.localeCompare(b.key));
+}
+
+export interface VaultPropertyRenameEdit {
+  node: TrackrNode;
+  patch: Record<string, PropValue>;
+}
+
+/**
+ * Plans a safe vault-wide rename or merge of property key `oldKey` → `newKey`.
+ * Clears `oldKey` (`""`) and copies its value to `newKey` (preserving an existing non-empty `newKey` value).
+ */
+export function planVaultPropertyRename(
+  nodes: readonly TrackrNode[],
+  oldKey: string,
+  newKey: string,
+): VaultPropertyRenameEdit[] {
+  const fromKey = oldKey.trim();
+  const toKey = newKey.trim();
+  if (!fromKey || !toKey || fromKey === toKey) return [];
+  const edits: VaultPropertyRenameEdit[] = [];
+  for (const node of nodes) {
+    if (isTrashedNode(node) || isTemplateNode(node)) continue;
+    const props = node.props ?? {};
+    if (!(fromKey in props)) continue;
+    const val = props[fromKey];
+    if (val === undefined || val === null || val === "") continue;
+    const existingTarget = props[toKey];
+    const hasExisting =
+      existingTarget !== undefined && existingTarget !== null && existingTarget !== "";
+    const patch: Record<string, PropValue> = {
+      [fromKey]: "",
+    };
+    if (!hasExisting) {
+      patch[toKey] = val;
+    }
+    edits.push({ node, patch });
+  }
+  return edits;
+}

@@ -97,7 +97,9 @@ export interface AppKeyDeps {
   paletteOpen: () => boolean;
   setPaletteOpen: (open: boolean) => void;
   setGlobalSearchOpen: Setter<boolean>;
+  setGlobalSearchInitialTab?: Setter<"search" | "replace" | "tags">;
   globalSearchOpen: Accessor<boolean>;
+  openTabInNewWindow?: (tab: WorkspaceTab) => void;
   navJumpBack: () => void;
   navJumpForward: () => void;
   vimMode: Accessor<boolean>;
@@ -152,7 +154,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
     runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
     setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
-    setGlobalSearchOpen, globalSearchOpen, navJumpBack, navJumpForward, vimMode,
+    setGlobalSearchOpen, setGlobalSearchInitialTab, globalSearchOpen, openTabInNewWindow, navJumpBack, navJumpForward, vimMode,
     setShortcutsOpen, shortcutsOpen, editBlockModal, setEditBlockModal, addBlockKind,
     setAddBlockKind, openAddBlock, newPageModal, setNewPageModal, createModal,
     modelModal, peekState, setPeekState, blueprintModal,
@@ -281,8 +283,30 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       setPaletteOpen(false);
       setShortcutsOpen(false);
       setQuickCaptureOpen(false);
+      setGlobalSearchInitialTab?.("search");
       setGlobalSearchOpen(!globalSearchOpen());
       return;
+    }
+    // Ctrl/⌘+Shift+H -> Vault-Wide Find & Replace
+    if (mod && e.shiftKey && !e.altKey && (low === "h" || e.code === "KeyH")) {
+      e.preventDefault();
+      e.stopPropagation();
+      setPaletteOpen(false);
+      setShortcutsOpen(false);
+      setQuickCaptureOpen(false);
+      setGlobalSearchInitialTab?.("replace");
+      setGlobalSearchOpen(true);
+      return;
+    }
+    // Ctrl/⌘+Shift+N -> Pop out active tab into a new window
+    if (mod && e.shiftKey && !e.altKey && !hasOpenModal() && (low === "n" || e.code === "KeyN")) {
+      const ft = focusedTab();
+      if (ft && openTabInNewWindow) {
+        e.preventDefault();
+        e.stopPropagation();
+        openTabInNewWindow(ft);
+        return;
+      }
     }
     // Ctrl/⌘+Shift+G -> Interactive Knowledge Graph View (toggles local/workspace graph cleanly)
     if (mod && e.shiftKey && !e.altKey && (low === "g" || e.code === "KeyG")) {

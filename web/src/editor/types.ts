@@ -10,6 +10,8 @@ export interface ObsidianEditorProps {
   onBlur?: () => void;
   expanded?: boolean;
   compact?: boolean;
+  /** True when the hosting page is locked (Notion-style read-only page lock). */
+  locked?: boolean;
   /** A ▾ in the left margin beside each heading folds it (editor/headingFold.ts). */
   foldHeadings?: boolean;
   /** The click-to-continue pad below the text; off where the page goes on below it. */

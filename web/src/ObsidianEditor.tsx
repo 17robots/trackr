@@ -69,6 +69,8 @@ import {
   WikilinkSuggestMenu,
 } from "./editor/autocomplete";
 import {
+  FOCUS_MODE_CHANGE_EVENT,
+  loadFocusModeEnabled,
   loadSpellcheckEnabled,
   loadTypewriterScrollEnabled,
   SPELLCHECK_CHANGE_EVENT,
@@ -173,11 +175,15 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       autocorrect: enabled ? "on" : "off",
       autocapitalize: enabled ? "sentences" : "off",
     });
-  const readOnlyExtension = () => (canEdit() ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false)]);
+  const readOnlyExtension = () =>
+    canEdit() && !props.locked
+      ? []
+      : [EditorState.readOnly.of(true), EditorView.editable.of(false)];
   const [vimStatus, setVimStatus] = createSignal<string>("NORMAL");
   const [selectionText, setSelectionText] = createSignal("");
   const [editorFocused, setEditorFocused] = createSignal(false);
   const [typewriterOn, setTypewriterOn] = createSignal(loadTypewriterScrollEnabled());
+  const [focusModeOn, setFocusModeOn] = createSignal(loadFocusModeEnabled());
   let focusBlurTimer: number | undefined;
   let popupBlurTimer: number | undefined;
   let focusAcRaf = 0;
@@ -810,6 +816,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     onClickTag: (tag) => props.onClickTag?.(tag),
     onOpenLightbox: (src, alt) => setLightbox({ src, alt }),
     getInlineComments: () => unresolvedInlineComments(),
+    isFocusMode: () => focusModeOn() && !props.compact,
     onDocMutateSave: (nextDoc) => {
       lastEmittedValue = nextDoc;
       props.onChange(nextDoc);
@@ -1557,18 +1564,25 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   const onTypewriterChange = (ev: Event) => {
     setTypewriterOn(Boolean((ev as CustomEvent<boolean>).detail));
   };
+  const onFocusModeChange = (ev: Event) => {
+    setFocusModeOn(Boolean((ev as CustomEvent<boolean>).detail));
+    // Trigger live-preview decoration refresh immediately
+    cmView?.dispatch({ effects: [] });
+  };
   window.addEventListener("trackr:flush-text", onFlushText);
   window.addEventListener(SPELLCHECK_CHANGE_EVENT, onSpellcheckChange);
   window.addEventListener(TYPEWRITER_CHANGE_EVENT, onTypewriterChange);
+  window.addEventListener(FOCUS_MODE_CHANGE_EVENT, onFocusModeChange);
   onCleanup(() => {
     window.removeEventListener("trackr:flush-text", onFlushText);
     window.removeEventListener(SPELLCHECK_CHANGE_EVENT, onSpellcheckChange);
     window.removeEventListener(TYPEWRITER_CHANGE_EVENT, onTypewriterChange);
+    window.removeEventListener(FOCUS_MODE_CHANGE_EVENT, onFocusModeChange);
     if (saveTimer !== undefined) window.clearTimeout(saveTimer);
   });
 
   createEffect(
-    () => canEdit(),
+    () => canEdit() && !props.locked,
     () => {
       cmView?.dispatch({ effects: readOnlyCompartment.reconfigure(readOnlyExtension()) });
     },
@@ -1882,7 +1896,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         wrapEl = el;
       }}
       data-main-editor={!props.compact ? "true" : undefined}
-      class={`obsidian-wrap${dropActive() ? " editor-drop-active" : ""}${typewriterOn() && !props.compact && props.expanded ? " typewriter-mode" : ""}`}
+      class={`obsidian-wrap${dropActive() ? " editor-drop-active" : ""}${typewriterOn() && !props.compact && props.expanded ? " typewriter-mode" : ""}${focusModeOn() && !props.compact ? " focus-spotlight-mode" : ""}${props.locked ? " is-page-locked" : ""}`}
       onMouseOver={hover.handleWrapMouseOver}
       onMouseOut={hover.handleWrapMouseOut}
     >

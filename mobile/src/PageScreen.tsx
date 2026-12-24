@@ -879,7 +879,8 @@ const PageScreenInner = function PageScreen({
     return canUserEditRow(policy, node, { isVaultOwner, username: server.username || "" });
   }, [node, allNodes, isVaultOwner, server.username]);
 
-  const pageLocked = !pageEditPolicy.allowed || isViewer;
+  const userPageLocked = node.props?._page_locked === "true";
+  const pageLocked = !pageEditPolicy.allowed || isViewer || userPageLocked;
   const bodyUnavailable = loadingBody || Boolean(node.body_omitted);
 
   // Combine model fields + parent collection schema fields + custom props for inline properties panel
@@ -4029,6 +4030,26 @@ const PageScreenInner = function PageScreen({
               {isFavorite ? "Unpin from Favorites" : "Pin to Favorites"}
             </Text>
           </Pressable>
+
+          {!isViewer && pageEditPolicy.allowed && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => {
+                setActionsOpen(false);
+                void Haptics.selectionAsync();
+                void onSavePatch(node.id, {
+                  props: { _page_locked: userPageLocked ? null : "true" },
+                });
+              }}
+            >
+              <Text style={{ fontSize: 15, width: 16, textAlign: "center" }}>
+                {userPageLocked ? "🔓" : "🔒"}
+              </Text>
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                {userPageLocked ? "Unlock page" : "Lock page (read-only)"}
+              </Text>
+            </Pressable>
+          )}
 
           {!isViewer && (
             <Pressable

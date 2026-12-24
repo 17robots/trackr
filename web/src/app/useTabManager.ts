@@ -141,8 +141,8 @@ export function createTabManager(deps: UseTabManagerDeps) {
     containerId: number;
     containerTab?: ContainerTab;
     expandedBlockId?: number | null;
-   
     graphFocusNodeId?: number | null;
+    afterTabId?: string;
   }) {
     const id = makeTabId();
     const next: WorkspaceTab = {
@@ -153,7 +153,20 @@ export function createTabManager(deps: UseTabManagerDeps) {
       openNodeId: null,
       graphFocusNodeId: opts.graphFocusNodeId ?? null,
     };
-    setTabs((prev) => [...prev, next]);
+    setTabs((prev) => {
+      if (opts.afterTabId) {
+        const idx = prev.findIndex((t) => t.id === opts.afterTabId);
+        if (idx >= 0) {
+          // Ensure the new unpinned tab lands after all pinned tabs
+          let insertAt = idx + 1;
+          while (insertAt < prev.length && prev[insertAt].pinned) insertAt++;
+          const list = [...prev];
+          list.splice(insertAt, 0, next);
+          return list;
+        }
+      }
+      return [...prev, next];
+    });
     setActiveTabId(id);
     setNewTabPickerOpen(false);
   }
@@ -196,15 +209,31 @@ export function createTabManager(deps: UseTabManagerDeps) {
     }
   }
 
-  function closeTab(tabId: string) {
+  function togglePinTab(tabId: string): boolean {
+    const target = tabs().find((t) => t.id === tabId);
+    if (!target) return false;
+    const nextPinned = !target.pinned;
+    setTabs((prev) => {
+      const updated = prev.map((t) => (t.id === tabId ? { ...t, pinned: nextPinned } : t));
+      const pinnedList = updated.filter((t) => t.pinned);
+      const unpinnedList = updated.filter((t) => !t.pinned);
+      return [...pinnedList, ...unpinnedList];
+    });
+    return nextPinned;
+  }
+
+  function closeTab(tabId: string, opts?: { force?: boolean }): boolean {
     const sid = splitTabId();
     if (sid && tabId === sid) {
       closeSplitPane();
-      return;
+      return true;
     }
     const prim = primaryTabs();
     const idx = prim.findIndex((t) => t.id === tabId);
-    if (idx < 0) return;
+    if (idx < 0) return false;
+    if (prim[idx].pinned && !opts?.force) {
+      return false;
+    }
     pushClosedTab(prim[idx]);
     clearPageViewStateForTab(tabId);
     deps.onClearOverlays?.();
@@ -221,7 +250,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
       const splitObj = sid ? tabs().find((t) => t.id === sid) : undefined;
       setTabs(splitObj ? [blankTab, splitObj] : [blankTab]);
       setActiveTabId(blankId);
-      return;
+      return true;
     }
     const remaining = tabs().filter((t) => t.id !== tabId);
     const remainingPrim = prim.filter((t) => t.id !== tabId);
@@ -230,6 +259,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
       const fallback = remainingPrim[Math.min(idx, remainingPrim.length - 1)];
       if (fallback) setActiveTabId(fallback.id);
     }
+    return true;
   }
 
   function reopenClosedTab(): boolean {
@@ -268,6 +298,8 @@ export function createTabManager(deps: UseTabManagerDeps) {
       const fromIdx = list.findIndex((t) => t.id === sourceTabId);
       const toIdx = list.findIndex((t) => t.id === targetTabId);
       if (fromIdx < 0 || toIdx < 0) return prev;
+      // Keep pinned tabs grouped on the left and unpinned tabs on the right
+      if (Boolean(list[fromIdx].pinned) !== Boolean(list[toIdx].pinned)) return prev;
       const [moved] = list.splice(fromIdx, 1);
       list.splice(toIdx, 0, moved);
       return list;
@@ -277,13 +309,15 @@ export function createTabManager(deps: UseTabManagerDeps) {
   function duplicateTab(tabId: string) {
     const src = tabs().find((t) => t.id === tabId);
     if (!src) return;
-    const { id: _id, ...spec } = src;
+    const { id: _id, pinned: _pinned, ...spec } = src;
     const newId = makeTabId();
     setTabs((prev) => {
       const list = [...prev];
       const idx = list.findIndex((t) => t.id === tabId);
       if (idx < 0) return prev;
-      list.splice(idx + 1, 0, { id: newId, ...spec });
+      let insertAt = idx + 1;
+      while (insertAt < list.length && list[insertAt].pinned) insertAt++;
+      list.splice(insertAt, 0, { id: newId, ...spec, pinned: false });
       return list;
     });
     setActiveTabId(newId);
@@ -295,12 +329,11 @@ export function createTabManager(deps: UseTabManagerDeps) {
     const keep = tabs().find((t) => t.id === keepTabId);
     if (!keep) return;
     for (const t of primaryTabs()) {
-      if (t.id !== keepTabId) pushClosedTab(t);
+      if (t.id !== keepTabId && !t.pinned) pushClosedTab(t);
     }
     setTabs((prev) => {
-      const keepNow = prev.find((t) => t.id === keepTabId) ?? keep;
-      const splitObj = sid && sid !== keepTabId ? prev.find((t) => t.id === sid) : undefined;
-      return splitObj ? [keepNow, splitObj] : [keepNow];
+      const kept = prev.filter((t) => t.id === keepTabId || Boolean(t.pinned) || (sid && t.id === sid));
+      return kept.length > 0 ? kept : [keep];
     });
     setActiveTabId(keepTabId);
     setActivePane("primary");
@@ -310,8 +343,10 @@ export function createTabManager(deps: UseTabManagerDeps) {
     const prim = primaryTabs();
     const idx = prim.findIndex((t) => t.id === tabId);
     if (idx < 0 || idx >= prim.length - 1) return;
-    const toCloseIds = new Set(prim.slice(idx + 1).map((t) => t.id));
-    for (const t of prim.slice(idx + 1)) pushClosedTab(t);
+    const closable = prim.slice(idx + 1).filter((t) => !t.pinned);
+    if (closable.length === 0) return;
+    const toCloseIds = new Set(closable.map((t) => t.id));
+    for (const t of closable) pushClosedTab(t);
     setTabs((prev) => prev.filter((t) => !toCloseIds.has(t.id)));
     if (toCloseIds.has(activeTabId())) {
       setActiveTabId(tabId);
@@ -590,6 +625,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
     openBlankTab,
     openTargetInSplit,
     closeSplitPane,
+    togglePinTab,
     closeTab,
     canReopenClosedTab,
     reopenClosedTab,

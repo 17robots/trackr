@@ -143,6 +143,7 @@ export interface PageBodyProps extends BodyBlockHandlers {
   onExpandBlock?: (blockId: number | null) => void;
   paneActive?: boolean;
   vimMode?: boolean;
+  locked?: boolean;
   scrollToHeading?: string | null;
   blobBaseUrl?: string;
   /** The title as typed, for the history view. */
@@ -1215,6 +1216,7 @@ export function createPageBody(props: PageBodyProps) {
             value={text()}
             mode={noteMode() === "preview" ? "preview" : "live"}
             compact={true}
+            locked={props.locked}
             tailPad={false}
             linkPanels={false}
             placeholder="Type here…"
@@ -1582,6 +1584,7 @@ export function createPageBody(props: PageBodyProps) {
               value={editorText()}
               mode={noteMode()}
               expanded={true}
+              locked={props.locked}
               foldHeadings={true}
               hideOutline={true}
               tailPad={!proseOnly()}
