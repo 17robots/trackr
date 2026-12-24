@@ -28,6 +28,7 @@ import {
   isInternalPropKey,
   isTemplateNode,
   isTrashedNode,
+  parseNodeAliases,
   type SavedServer,
   type TrackrNode,
 } from "./types";
@@ -208,9 +209,10 @@ export function SearchModal({
         continue;
       }
       const inTitle = (n.title || "").toLowerCase().includes(freeText);
+      const inAlias = !inTitle && parseNodeAliases(n).some((a) => a.toLowerCase().includes(freeText));
       const inBody = (n.body_md || "").toLowerCase().includes(freeText);
       let inProps = false;
-      if (!inTitle && !inBody) {
+      if (!inTitle && !inAlias && !inBody) {
         for (const [k, v] of Object.entries(n.props ?? {})) {
           if (isInternalPropKey(k)) continue;
           if (String(v ?? "").toLowerCase().includes(freeText)) {
@@ -219,7 +221,7 @@ export function SearchModal({
           }
         }
       }
-      if (inTitle || inBody || inProps) {
+      if (inTitle || inAlias || inBody || inProps) {
         seen.add(n.id);
         out.push(n);
       }

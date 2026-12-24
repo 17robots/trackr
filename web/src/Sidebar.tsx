@@ -14,7 +14,13 @@ const VaultSwitcherPopover = lazy(() => import("./modals/VaultSwitcherPopover"),
 });
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
-import type { ContainerTab } from "./workspacePrefs";
+import {
+  loadBookmarkFolders,
+  saveBookmarkFolders,
+  type BookmarkFolder,
+  type ContainerTab,
+  type SavedWorkspaceLayout,
+} from "./workspacePrefs";
 import { pageIcon } from "./pageView";
 import { isLoopbackOrigin, savedServerLabel, serverOrigin } from "./servers";
 import type { SyncPillState } from "./syncStatus";
@@ -33,6 +39,10 @@ export interface SidebarProps {
   savedSearches?: SavedSearch[];
   onRunSavedSearch?: (query: string) => void;
   onRemoveSavedSearch?: (id: string) => void;
+  savedWorkspaces?: SavedWorkspaceLayout[];
+  onSaveWorkspaceLayout?: (name: string) => void;
+  onLoadWorkspaceLayout?: (layout: SavedWorkspaceLayout) => void;
+  onDeleteWorkspaceLayout?: (id: string) => void;
   expanded: Record<number, boolean>;
   currentPageId: number | null;
   containerTab: ContainerTab;
@@ -86,6 +96,67 @@ export function Sidebar(props: SidebarProps) {
   const [recentCollapsed, setRecentCollapsed] = createSignal(true);
   const [hiddenOpen, setHiddenOpen] = createSignal(false);
   const [treeFilter, setTreeFilter] = createSignal("");
+  const [bookmarkFolders, setBookmarkFolders] = createSignal<BookmarkFolder[]>(loadBookmarkFolders());
+  const [addingFolder, setAddingFolder] = createSignal(false);
+  const [folderDraft, setFolderDraft] = createSignal("");
+  const [workspacesOpen, setWorkspacesOpen] = createSignal(false);
+  const [savingWs, setSavingWs] = createSignal(false);
+  const [wsDraft, setWsDraft] = createSignal("");
+
+  function commitFolders(next: BookmarkFolder[]) {
+    setBookmarkFolders(next);
+    saveBookmarkFolders(next);
+  }
+
+  function createBookmarkFolder() {
+    const name = folderDraft().trim();
+    if (!name) return;
+    commitFolders([
+      ...bookmarkFolders(),
+      { id: `bf_${Date.now().toString(36)}`, name, collapsed: false, items: [] },
+    ]);
+    setFolderDraft("");
+    setAddingFolder(false);
+  }
+
+  function addCurrentPageToFolder(folderId: string) {
+    const curId = props.currentPageId;
+    if (!curId) return;
+    commitFolders(
+      bookmarkFolders().map((f) => {
+        if (f.id !== folderId) return f;
+        if (f.items.some((it) => it.kind === "page" && it.nodeId === curId)) return f;
+        return {
+          ...f,
+          collapsed: false,
+          items: [
+            ...f.items,
+            { id: `bi_${Date.now().toString(36)}`, kind: "page", nodeId: curId },
+          ],
+        };
+      }),
+    );
+  }
+
+  function removeBookmarkFolderItem(folderId: string, itemId: string) {
+    commitFolders(
+      bookmarkFolders().map((f) =>
+        f.id === folderId ? { ...f, items: f.items.filter((i) => i.id !== itemId) } : f,
+      ),
+    );
+  }
+
+  function toggleBookmarkFolder(folderId: string) {
+    commitFolders(
+      bookmarkFolders().map((f) =>
+        f.id === folderId ? { ...f, collapsed: !f.collapsed } : f,
+      ),
+    );
+  }
+
+  function deleteBookmarkFolder(folderId: string) {
+    commitFolders(bookmarkFolders().filter((f) => f.id !== folderId));
+  }
   const [sidebarDragId, setSidebarDragId] = createSignal<number | null>(null);
   const [sidebarDropTarget, setSidebarDropTarget] = createSignal<{
     id: number;
@@ -440,12 +511,138 @@ export function Sidebar(props: SidebarProps) {
       </div>
 
       <div class="sidebar-scroll">
-        {/* Favorites / Pinned */}
-        <Show when={!filterTerm() && pinnedNodes().length > 0}>
+        {/* Bookmarks / Favorites + Bookmark Folders */}
+        <Show when={!filterTerm() && (pinnedNodes().length > 0 || bookmarkFolders().length > 0 || addingFolder())}>
           <div class="sidebar-section">
-            <div class="sidebar-heading">
-              <span>Favorites</span>
+            <div class="sidebar-heading sidebar-heading-row">
+              <span>Bookmarks</span>
+              <button
+                type="button"
+                class="sidebar-mini-btn"
+                title="New bookmark folder"
+                onClick={() => setAddingFolder((v) => !v)}
+              >
+                + Folder
+              </button>
             </div>
+            <Show when={addingFolder()}>
+              <form
+                class="sidebar-inline-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  createBookmarkFolder();
+                }}
+              >
+                <input
+                  type="text"
+                  class="input"
+                  placeholder="Folder name…"
+                  value={folderDraft()}
+                  onInput={(e) => setFolderDraft(e.currentTarget.value)}
+                />
+                <button type="submit" class="btn compact primary" disabled={!folderDraft().trim()}>
+                  Add
+                </button>
+              </form>
+            </Show>
+            <For each={bookmarkFolders()}>
+              {(folder) => (
+                <div class="bookmark-folder">
+                  <div class="tree-item bookmark-folder-row">
+                    <button
+                      type="button"
+                      class="bookmark-folder-toggle"
+                      onClick={() => toggleBookmarkFolder(folder.id)}
+                    >
+                      <span>{folder.collapsed ? "▸" : "▾"}</span>
+                      <span class="tree-label">{folder.name}</span>
+                      <span class="muted" style="font-size: 10.5px">{folder.items.length}</span>
+                    </button>
+                    <span class="tree-actions">
+                      <Show when={props.currentPageId}>
+                        <button
+                          type="button"
+                          class="tree-action"
+                          title="Add current page to folder"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            addCurrentPageToFolder(folder.id);
+                          }}
+                        >
+                          +
+                        </button>
+                      </Show>
+                      <button
+                        type="button"
+                        class="tree-action danger-hover"
+                        title="Delete folder"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteBookmarkFolder(folder.id);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  </div>
+                  <Show when={!folder.collapsed}>
+                    <div class="bookmark-folder-items">
+                      <For each={folder.items}>
+                        {(item) => {
+                          const targetNode = () =>
+                            item.kind === "page" && item.nodeId
+                              ? props.nodes.find((n) => n.id === item.nodeId)
+                              : undefined;
+                          return (
+                            <Show when={item.kind === "search" || targetNode()}>
+                              <div
+                                class={
+                                  targetNode() && isActivePage(targetNode()!.id)
+                                    ? "tree-item active"
+                                    : "tree-item"
+                                }
+                                role="button"
+                                tabindex={0}
+                                onClick={(e) => {
+                                  if (item.kind === "search" && item.query) {
+                                    props.onRunSavedSearch?.(item.query);
+                                  } else if (targetNode()) {
+                                    openFromClick(targetNode()!, e);
+                                  }
+                                }}
+                              >
+                                <span class="tree-icon">
+                                  <span>{item.kind === "search" ? "⌕" : sidebarIconOf(targetNode()!) || "·"}</span>
+                                </span>
+                                <span class="tree-label">
+                                  {item.kind === "search" ? item.label || item.query : targetNode()!.title}
+                                </span>
+                                <span class="tree-actions">
+                                  <button
+                                    type="button"
+                                    class="tree-action"
+                                    title="Remove from folder"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      removeBookmarkFolderItem(folder.id, item.id);
+                                    }}
+                                  >
+                                    ×
+                                  </button>
+                                </span>
+                              </div>
+                            </Show>
+                          );
+                        }}
+                      </For>
+                      <Show when={folder.items.length === 0}>
+                        <div class="bookmark-folder-empty">Click + to bookmark current page</div>
+                      </Show>
+                    </div>
+                  </Show>
+                </div>
+              )}
+            </For>
             <For each={pinnedNodes()}>
               {(fav) => {
                 const isAct = () => isActivePage(fav.id);
@@ -485,6 +682,97 @@ export function Sidebar(props: SidebarProps) {
                 );
               }}
             </For>
+          </div>
+        </Show>
+
+        {/* Saved Workspaces (Obsidian layout snapshots) */}
+        <Show when={!filterTerm() && props.onSaveWorkspaceLayout}>
+          <div class="sidebar-section">
+            <div class="sidebar-heading sidebar-heading-row">
+              <button
+                type="button"
+                class="sidebar-heading-btn"
+                style="padding: 0; margin: 0; flex: 1; text-align: left"
+                onClick={() => setWorkspacesOpen((v) => !v)}
+              >
+                <span>{workspacesOpen() ? "▾ Workspaces" : "▸ Workspaces"}</span>
+                <Show when={(props.savedWorkspaces?.length ?? 0) > 0}>
+                  <span class="muted" style="margin-left: 5px; font-size: 10.5px">
+                    ({props.savedWorkspaces!.length})
+                  </span>
+                </Show>
+              </button>
+              <button
+                type="button"
+                class="sidebar-mini-btn"
+                title="Save current tabs & split layout"
+                onClick={() => {
+                  setWorkspacesOpen(true);
+                  setSavingWs((v) => !v);
+                }}
+              >
+                + Save
+              </button>
+            </div>
+            <Show when={workspacesOpen()}>
+              <Show when={savingWs()}>
+                <form
+                  class="sidebar-inline-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const nm = wsDraft().trim();
+                    if (!nm) return;
+                    props.onSaveWorkspaceLayout?.(nm);
+                    setWsDraft("");
+                    setSavingWs(false);
+                  }}
+                >
+                  <input
+                    type="text"
+                    class="input"
+                    placeholder="Workspace name…"
+                    value={wsDraft()}
+                    onInput={(e) => setWsDraft(e.currentTarget.value)}
+                  />
+                  <button type="submit" class="btn compact primary" disabled={!wsDraft().trim()}>
+                    Save
+                  </button>
+                </form>
+              </Show>
+              <For each={props.savedWorkspaces ?? []}>
+                {(ws) => (
+                  <div
+                    class="tree-item"
+                    role="button"
+                    tabindex={0}
+                    title={`Load workspace "${ws.name}" (${ws.tabs.length} tabs)`}
+                    onClick={() => props.onLoadWorkspaceLayout?.(ws)}
+                  >
+                    <span class="tree-icon">
+                      <span>◫</span>
+                    </span>
+                    <span class="tree-label">{ws.name}</span>
+                    <span class="muted" style="font-size: 10.5px">{ws.tabs.length}</span>
+                    <span class="tree-actions">
+                      <button
+                        type="button"
+                        class="tree-action danger-hover"
+                        title={`Delete workspace "${ws.name}"`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onDeleteWorkspaceLayout?.(ws.id);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  </div>
+                )}
+              </For>
+              <Show when={(props.savedWorkspaces?.length ?? 0) === 0 && !savingWs()}>
+                <div class="bookmark-folder-empty">Save open tabs & splits as reusable layouts</div>
+              </Show>
+            </Show>
           </div>
         </Show>
 

@@ -82,6 +82,10 @@ export interface PageMenuProps {
   onTogglePin?: () => void;
   fullWidth?: boolean;
   onSetFullWidth?: (full: boolean) => void;
+  pageFont?: "sans" | "serif" | "mono";
+  onSetPageFont?: (font: "sans" | "serif" | "mono") => void;
+  smallText?: boolean;
+  onSetSmallText?: (small: boolean) => void;
   editorMode?: ObsidianMode;
   onSetEditorMode?: (mode: ObsidianMode) => void;
   /** Peeks only: the current peek shape and how to switch it. */
@@ -416,6 +420,57 @@ export function PageMenu(props: PageMenuProps) {
                         }}
                       >
                         Full
+                      </button>
+                    </div>
+                  </div>
+                </Show>
+                <Show when={props.onSetPageFont}>
+                  <div class="popover-mode-row">
+                    <span class="popover-mode-label">Font</span>
+                    <div class="doc-mode-pills">
+                      <button
+                        type="button"
+                        class={(props.pageFont ?? "sans") === "sans" ? "ghost-pill active" : "ghost-pill"}
+                        onClick={() => props.onSetPageFont?.("sans")}
+                      >
+                        Sans
+                      </button>
+                      <button
+                        type="button"
+                        class={props.pageFont === "serif" ? "ghost-pill active" : "ghost-pill"}
+                        style="font-family: Georgia, serif"
+                        onClick={() => props.onSetPageFont?.("serif")}
+                      >
+                        Serif
+                      </button>
+                      <button
+                        type="button"
+                        class={props.pageFont === "mono" ? "ghost-pill active" : "ghost-pill"}
+                        style="font-family: var(--mono)"
+                        onClick={() => props.onSetPageFont?.("mono")}
+                      >
+                        Mono
+                      </button>
+                    </div>
+                  </div>
+                </Show>
+                <Show when={props.onSetSmallText}>
+                  <div class="popover-mode-row">
+                    <span class="popover-mode-label">Text size</span>
+                    <div class="doc-mode-pills">
+                      <button
+                        type="button"
+                        class={!props.smallText ? "ghost-pill active" : "ghost-pill"}
+                        onClick={() => props.onSetSmallText?.(false)}
+                      >
+                        Default
+                      </button>
+                      <button
+                        type="button"
+                        class={props.smallText ? "ghost-pill active" : "ghost-pill"}
+                        onClick={() => props.onSetSmallText?.(true)}
+                      >
+                        Small
                       </button>
                     </div>
                   </div>

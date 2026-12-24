@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ActivityIndicator,
   Alert,
+  Animated,
+  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -589,6 +591,92 @@ const VIEW_TABS: Array<{
   { id: "tracker", label: "Tracker", Icon: IconTracker },
   { id: "tree", label: "Tree", Icon: IconTree },
 ];
+
+/** Mobile swipeable row: swipe right to toggle Done (green), swipe left for quick row actions. */
+function SwipeableListRow({
+  canToggleDone,
+  isDone,
+  onSwipeRight,
+  onSwipeLeft,
+  themeOk,
+  themeAccent,
+  children,
+}: {
+  canToggleDone: boolean;
+  isDone: boolean;
+  onSwipeRight: () => void;
+  onSwipeLeft: () => void;
+  themeOk: string;
+  themeAccent: string;
+  children: React.ReactNode;
+}) {
+  const tx = useRef(new Animated.Value(0)).current;
+  const responder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_evt, g) =>
+          Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
+        onPanResponderMove: (_evt, g) => {
+          const minDx = -92;
+          const maxDx = canToggleDone ? 92 : 0;
+          const clamped = Math.max(minDx, Math.min(maxDx, g.dx));
+          tx.setValue(clamped);
+        },
+        onPanResponderRelease: (_evt, g) => {
+          if (canToggleDone && g.dx > 58) {
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            onSwipeRight();
+          } else if (g.dx < -58) {
+            void Haptics.selectionAsync();
+            onSwipeLeft();
+          }
+          Animated.spring(tx, {
+            toValue: 0,
+            useNativeDriver: true,
+            damping: 22,
+            stiffness: 260,
+          }).start();
+        },
+        onPanResponderTerminate: () => {
+          Animated.spring(tx, {
+            toValue: 0,
+            useNativeDriver: true,
+            damping: 22,
+            stiffness: 260,
+          }).start();
+        },
+      }),
+    [canToggleDone, onSwipeRight, onSwipeLeft, tx],
+  );
+
+  return (
+    <View style={{ position: "relative", overflow: "hidden" }}>
+      <View
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: 16,
+          },
+        ]}
+        pointerEvents="none"
+      >
+        <Text style={{ color: themeOk, fontWeight: "700", fontSize: 12.5 }}>
+          {canToggleDone ? (isDone ? "↺ Undo" : "✓ Done") : ""}
+        </Text>
+        <Text style={{ color: themeAccent, fontWeight: "700", fontSize: 12.5 }}>
+          Actions ⋯
+        </Text>
+      </View>
+      <Animated.View {...responder.panHandlers} style={{ transform: [{ translateX: tx }] }}>
+        {children}
+      </Animated.View>
+    </View>
+  );
+}
 
 export function CollectionView({
   title,
@@ -3297,8 +3385,16 @@ export function CollectionView({
             const pills = getRowPills(node, 3);
             const hlStyle = highlightStyleFor(node);
             return (
-              <Pressable
+              <SwipeableListRow
                 key={node.id}
+                canToggleDone={Boolean(primaryCheckboxField) && !selectMode && canEditNodeRow(node)}
+                isDone={done}
+                onSwipeRight={() => toggleDone(node)}
+                onSwipeLeft={() => setActionRow(node)}
+                themeOk={theme.ok}
+                themeAccent={theme.accent}
+              >
+              <Pressable
                 style={[
                   styles.listRow,
                   {
@@ -3306,7 +3402,7 @@ export function CollectionView({
                     backgroundColor:
                       selectMode && selectedRowIdSet.has(node.id)
                         ? theme.accentBg
-                        : undefined,
+                        : theme.bg,
                   },
                   hlStyle,
                 ]}
@@ -3390,6 +3486,7 @@ export function CollectionView({
                   <IconMoreHorizontal size={15} color={theme.textMuted} />
                 </Pressable>
               </Pressable>
+              </SwipeableListRow>
             );
           };
 

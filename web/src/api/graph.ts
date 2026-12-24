@@ -882,7 +882,33 @@ export function getNodeByIdMap(
   return cached;
 }
 
-/** O(1) cached set of lowercased non-template node titles, shared across all cells & editors. */
+/** Parse Obsidian-style `aliases` / `alias` property on a node into clean alias strings. */
+export function parseNodeAliases(node: TrackrNode): string[] {
+  const raw =
+    node.props?.aliases ??
+    node.props?.alias ??
+    node.props?.Aliases ??
+    node.props?.Alias;
+  if (raw === undefined || raw === null) return [];
+  const text = String(raw).trim();
+  if (!text) return [];
+  if (text.startsWith("[") && text.endsWith("]")) {
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) {
+        return parsed.map((v) => String(v).trim()).filter(Boolean);
+      }
+    } catch {
+      // fall through to delimiter split
+    }
+  }
+  return text
+    .split(/[,\n;|]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** O(1) cached set of lowercased non-template node titles + aliases, shared across all cells & editors. */
 export function getNodeTitleSet(allNodes: readonly TrackrNode[] | undefined): Set<string> {
   if (!allNodes || allNodes.length === 0) return new Set();
   const key = structuralKeyOf(allNodes);
@@ -891,14 +917,19 @@ export function getNodeTitleSet(allNodes: readonly TrackrNode[] | undefined): Se
     cached = new Set<string>();
     for (const n of key) {
       if (isTemplateNode(n)) continue;
-      cached.add(n.title.trim().toLowerCase());
+      const t = n.title.trim().toLowerCase();
+      if (t) cached.add(t);
+      for (const alias of parseNodeAliases(n)) {
+        const a = alias.toLowerCase();
+        if (a) cached.add(a);
+      }
     }
     nodeTitleSetCache.set(key, cached);
   }
   return cached;
 }
 
-/** O(1) cached map from lowercased non-template node title -> TrackrNode. */
+/** O(1) cached map from lowercased non-template node title or alias -> TrackrNode (titles take priority). */
 export function getNodeTitleMap(
   allNodes: readonly TrackrNode[] | undefined,
 ): Map<string, TrackrNode> {
@@ -911,6 +942,13 @@ export function getNodeTitleMap(
       if (isTemplateNode(n)) continue;
       const titleKey = n.title.trim().toLowerCase();
       if (titleKey && !cached.has(titleKey)) cached.set(titleKey, n);
+    }
+    for (const n of key) {
+      if (isTemplateNode(n)) continue;
+      for (const alias of parseNodeAliases(n)) {
+        const aliasKey = alias.toLowerCase();
+        if (aliasKey && !cached.has(aliasKey)) cached.set(aliasKey, n);
+      }
     }
     nodeTitleMapCache.set(key, cached);
   }

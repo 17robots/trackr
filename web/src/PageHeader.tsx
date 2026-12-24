@@ -528,10 +528,42 @@ export function PageHeader(props: PageHeaderProps) {
       <Show when={resolvedCover() || coverPickerOpen()}>
         <div class="page-cover-anchor">
           <Show when={resolvedCover()}>
-            {(cov) => (
+            {(cov) => {
+              const savedCoverPos = () => {
+                const n = Number(props.node.props._cover_pos);
+                return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 50;
+              };
+              const [repositioning, setRepositioning] = createSignal(false);
+              const [dragPos, setDragPos] = createSignal(savedCoverPos());
+              let dragStartY = 0;
+              let dragStartPos = 50;
+
+              function onCoverPointerDown(e: PointerEvent) {
+                if (!repositioning()) return;
+                e.preventDefault();
+                dragStartY = e.clientY;
+                dragStartPos = dragPos();
+                const onMove = (ev: PointerEvent) => {
+                  const dy = ev.clientY - dragStartY;
+                  const next = Math.max(0, Math.min(100, Math.round(dragStartPos - dy * 0.45)));
+                  setDragPos(next);
+                };
+                const onUp = () => {
+                  window.removeEventListener("pointermove", onMove);
+                  window.removeEventListener("pointerup", onUp);
+                };
+                window.addEventListener("pointermove", onMove);
+                window.addEventListener("pointerup", onUp);
+              }
+
+              return (
               <div
-                class={cov().kind === "gradient" ? "page-cover-banner is-gradient" : "page-cover-banner"}
+                class={
+                  (cov().kind === "gradient" ? "page-cover-banner is-gradient" : "page-cover-banner") +
+                  (repositioning() ? " is-repositioning" : "")
+                }
                 style={cov().kind === "gradient" ? { background: (cov() as { kind: "gradient"; css: string }).css } : undefined}
+                onPointerDown={onCoverPointerDown}
               >
                 <Show when={cov().kind === "image"}>
                   <img
@@ -539,9 +571,40 @@ export function PageHeader(props: PageHeaderProps) {
                     src={(cov() as { kind: "image"; url: string }).url}
                     alt=""
                     loading="lazy"
+                    draggable={false}
+                    style={{
+                      "object-position": `50% ${repositioning() ? dragPos() : savedCoverPos()}%`,
+                    }}
                   />
                 </Show>
-                <Show when={canEdit()}>
+                <Show when={repositioning()}>
+                  <div class="page-cover-reposition-hint">Drag vertically to reposition</div>
+                  <div class="page-cover-actions always-visible">
+                    <button
+                      type="button"
+                      class="page-cover-action-btn primary"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onUpdateProp(props.node, "_cover_pos", String(dragPos()));
+                        setRepositioning(false);
+                      }}
+                    >
+                      Save position
+                    </button>
+                    <button
+                      type="button"
+                      class="page-cover-action-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDragPos(savedCoverPos());
+                        setRepositioning(false);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </Show>
+                <Show when={canEdit() && !repositioning()}>
                   <div class="page-cover-actions">
                     <button
                       type="button"
@@ -554,6 +617,19 @@ export function PageHeader(props: PageHeaderProps) {
                     >
                       Change cover
                     </button>
+                    <Show when={cov().kind === "image"}>
+                      <button
+                        type="button"
+                        class="page-cover-action-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDragPos(savedCoverPos());
+                          setRepositioning(true);
+                        }}
+                      >
+                        Reposition
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       class="page-cover-action-btn"
@@ -568,7 +644,8 @@ export function PageHeader(props: PageHeaderProps) {
                   </div>
                 </Show>
               </div>
-            )}
+              );
+            }}
           </Show>
 
           <Show when={coverPickerOpen() && canEdit()}>

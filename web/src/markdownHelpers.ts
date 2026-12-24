@@ -330,13 +330,121 @@ export function createHeadingSlugger(): (text: string) => string {
   };
 }
 
-export function parseWikilinkRef(rawTarget: string): { page: string; heading: string } {
+export function parseWikilinkRef(rawTarget: string): {
+  page: string;
+  heading: string;
+  blockId?: string;
+} {
   const hashIdx = rawTarget.indexOf("#");
   if (hashIdx < 0) return { page: rawTarget.trim(), heading: "" };
-  return {
-    page: rawTarget.slice(0, hashIdx).trim(),
-    heading: rawTarget.slice(hashIdx + 1).trim(),
-  };
+  const page = rawTarget.slice(0, hashIdx).trim();
+  const frag = rawTarget.slice(hashIdx + 1).trim();
+  if (frag.startsWith("^") && frag.length > 1) {
+    return { page, heading: frag, blockId: frag.slice(1).trim() };
+  }
+  return { page, heading: frag };
+}
+
+export const BLOCK_ID_TAIL_RE = /(?:^|\s)\^([A-Za-z0-9][A-Za-z0-9_-]{1,31})\s*$/;
+
+export interface DocumentBlockRef {
+  id: string;
+  lineIdx: number;
+  preview: string;
+}
+
+/** Collect all `^block-id` anchors in a markdown document (for `[[Page#^` autocomplete). */
+export function extractDocumentBlockIds(md: string): DocumentBlockRef[] {
+  const lines = md.split(/\r?\n/);
+  const out: DocumentBlockRef[] = [];
+  let inCode = false;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith("```")) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) continue;
+    const m = lines[i].match(BLOCK_ID_TAIL_RE);
+    if (!m) continue;
+    const id = m[1];
+    const clean = lines[i].replace(BLOCK_ID_TAIL_RE, "").replace(/^#+\s+/, "").trim();
+    const preview = clean || (i > 0 ? lines[i - 1].trim() : "") || `^${id}`;
+    out.push({ id, lineIdx: i, preview: preview.slice(0, 90) });
+  }
+  return out;
+}
+
+/** Extract the block matching `^blockId` (paragraph / list / callout / line) for `![[Page#^id]]`. */
+export function extractBlockById(md: string, blockId: string): {
+  text: string;
+  startLine: number;
+  endLine: number;
+} | null {
+  const want = blockId.trim().toLowerCase();
+  if (!want) return null;
+  const lines = md.split(/\r?\n/);
+  let inCode = false;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith("```")) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) continue;
+    const m = lines[i].match(BLOCK_ID_TAIL_RE);
+    if (!m || m[1].toLowerCase() !== want) continue;
+    // If the line ONLY contains `^id`, treat the contiguous non-blank block immediately above it as the target.
+    const strippedLine = lines[i].replace(BLOCK_ID_TAIL_RE, "");
+    if (!strippedLine.trim() && i > 0) {
+      let start = i - 1;
+      while (start > 0 && lines[start - 1].trim() !== "") start--;
+      return {
+        text: lines.slice(start, i).join("\n"),
+        startLine: start,
+        endLine: i,
+      };
+    }
+    return {
+      text: strippedLine,
+      startLine: i,
+      endLine: i,
+    };
+  }
+  return null;
+}
+
+export function generateBlockId(): string {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  let out = "";
+  for (let i = 0; i < 6; i++) {
+    out += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return out;
+}
+
+export const NOTION_COLOR_NAMES = [
+  "gray",
+  "brown",
+  "orange",
+  "yellow",
+  "green",
+  "blue",
+  "purple",
+  "pink",
+  "red",
+] as const;
+
+export type NotionColorName = (typeof NOTION_COLOR_NAMES)[number];
+
+export function isNotionColorName(v: string): v is NotionColorName {
+  return (NOTION_COLOR_NAMES as readonly string[]).includes(v);
+}
+
+export function stripInlineColorMarkup(text: string): string {
+  return text
+    .replace(/\{c:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}([\s\S]*?)\{\/c\}/g, "$1")
+    .replace(/\{bg:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}([\s\S]*?)\{\/bg\}/g, "$1");
 }
 
 /**
@@ -658,6 +766,8 @@ export function highlightCodeLine(line: string, lang = ""): CodeToken[] {
 export type InlineToken =
   | { kind: "text"; text: string }
   | { kind: "comment"; text: string }
+  | { kind: "color"; color: NotionColorName; text: string }
+  | { kind: "bg"; color: NotionColorName; text: string }
   | { kind: "bolditalic"; text: string }
   | { kind: "bold"; text: string }
   | { kind: "italic"; text: string }
@@ -678,7 +788,7 @@ export type InlineToken =
  * Order matters: longer delimiters (`***`, `___`, `![[`) before shorter ones (`**`, `*`, `[[`).
  */
 export const INLINE_TOKEN_RE =
-  /(%%[^%\n]+%%|!\[\[[^\]]+\]\]|\[\[[^\]]+\]\]|`[^`\n]+`|\$(?!\$)(?!\s)[^$\n]+?(?<!\s)\$|\[\^[A-Za-z0-9_-]+\]|\*\*\*[^*\n]+\*\*\*|___[^_\n]+___|\*\*[^*\n]+\*\*|(?<![A-Za-z0-9_])__[^_\n]+__(?![A-Za-z0-9_])|~~[^~\n]+~~|==[^=\n]+==|\*(?!\*)[^*\n]+\*|(?<![A-Za-z0-9_])_(?!_)[^_\n]+_(?![A-Za-z0-9_])|!\[[^\]\n]*\]\([^)\n]+\)|\[[^\]\n]+\]\([^)\n]+\)|https?:\/\/[^\s<>()]+|(?<![A-Za-z0-9_/#])#[A-Za-z][A-Za-z0-9_/-]*)/g;
+  /(%%[^%\n]+%%|\{c:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/c\}|\{bg:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/bg\}|!\[\[[^\]]+\]\]|\[\[[^\]]+\]\]|`[^`\n]+`|\$(?!\$)(?!\s)[^$\n]+?(?<!\s)\$|\[\^[A-Za-z0-9_-]+\]|\*\*\*[^*\n]+\*\*\*|___[^_\n]+___|\*\*[^*\n]+\*\*|(?<![A-Za-z0-9_])__[^_\n]+__(?![A-Za-z0-9_])|~~[^~\n]+~~|==[^=\n]+==|\*(?!\*)[^*\n]+\*|(?<![A-Za-z0-9_])_(?!_)[^_\n]+_(?![A-Za-z0-9_])|!\[[^\]\n]*\]\([^)\n]+\)|\[[^\]\n]+\]\([^)\n]+\)|https?:\/\/[^\s<>()]+|(?<![A-Za-z0-9_/#])#[A-Za-z][A-Za-z0-9_/-]*)/g;
 
 export function trimAutoLinkTrailing(url: string): { href: string; trailing: string } {
   let end = url.length;
@@ -705,6 +815,22 @@ export function tokenizeInline(text: string): InlineToken[] {
     const raw = m[0];
     if (raw.startsWith("%%") && raw.endsWith("%%")) {
       out.push({ kind: "comment", text: raw.slice(2, -2) });
+    } else if (raw.startsWith("{c:") && raw.endsWith("{/c}")) {
+      const close = raw.indexOf("}");
+      const color = raw.slice(3, close);
+      if (isNotionColorName(color)) {
+        out.push({ kind: "color", color, text: raw.slice(close + 1, -4) });
+      } else {
+        out.push({ kind: "text", text: raw });
+      }
+    } else if (raw.startsWith("{bg:") && raw.endsWith("{/bg}")) {
+      const close = raw.indexOf("}");
+      const color = raw.slice(4, close);
+      if (isNotionColorName(color)) {
+        out.push({ kind: "bg", color, text: raw.slice(close + 1, -5) });
+      } else {
+        out.push({ kind: "text", text: raw });
+      }
     } else if (raw.startsWith("![[")) {
       const inner = raw.slice(3, -2);
       const pipe = inner.indexOf("|");
@@ -782,15 +908,9 @@ type MdBlock =
   | { kind: "task"; lineIdx: number; checked: boolean; text: string; indent: number }
   | { kind: "bullet"; text: string; indent: number }
   | { kind: "ordered"; num: string; text: string; indent: number }
-  | {
-      kind: "callout";
-      tone: CalloutTone;
-      icon: string;
-      title: string;
-      fold: CalloutFold;
-      lineIdx: number;
-      lines: string[];
-    }
+  | { kind: "callout"; tone: CalloutTone; icon: string; title: string; fold: CalloutFold; lineIdx: number; lines: string[] }
+  | { kind: "toggle"; summary: string; open: boolean; body: string }
+  | { kind: "toc" }
   | { kind: "quote"; text: string }
   | { kind: "table"; headers: string[]; alignments: TableAlign[]; rows: string[][] }
   | { kind: "math"; expr: string }
@@ -856,6 +976,49 @@ export function parseMarkdownBlocks(md: string): MdBlock[] {
     // Pure single-line comment (%% ... %%)
     if (/^%%.*%%$/.test(trimmed)) {
       i++;
+      continue;
+    }
+
+    // Inline Table of Contents marker (`[[_TOC_]]` or `[TOC]`)
+    if (/^(?:\[\[_TOC_\]\]|\[TOC\])$/i.test(trimmed)) {
+      blocks.push({ kind: "toc" });
+      i++;
+      continue;
+    }
+
+    // Lightweight Notion-style Toggle (`<details [open]><summary>...</summary>...</details>`)
+    if (/^<details(?:\s+open)?>/i.test(trimmed)) {
+      const open = /\bopen\b/i.test(trimmed);
+      let summary = "Toggle";
+      const bodyLines: string[] = [];
+      const inlineSum = trimmed.match(/<summary>([\s\S]*?)<\/summary>/i);
+      if (inlineSum) {
+        summary = inlineSum[1].trim() || "Toggle";
+      }
+      if (/<\/details>\s*$/i.test(trimmed)) {
+        const inner = trimmed
+          .replace(/^<details[^>]*>/i, "")
+          .replace(/<summary>[\s\S]*?<\/summary>/i, "")
+          .replace(/<\/details>\s*$/i, "")
+          .trim();
+        if (inner) bodyLines.push(inner);
+        blocks.push({ kind: "toggle", summary, open, body: bodyLines.join("\n") });
+        i++;
+        continue;
+      }
+      i++;
+      while (i < lines.length && !/^<\/details>\s*$/i.test(lines[i].trim())) {
+        const cur = lines[i].trim();
+        const sm = cur.match(/^<summary>([\s\S]*?)<\/summary>$/i);
+        if (sm && bodyLines.length === 0) {
+          summary = sm[1].trim() || "Toggle";
+        } else {
+          bodyLines.push(lines[i]);
+        }
+        i++;
+      }
+      if (i < lines.length) i++; // skip `</details>`
+      blocks.push({ kind: "toggle", summary, open, body: bodyLines.join("\n").trim() });
       continue;
     }
 

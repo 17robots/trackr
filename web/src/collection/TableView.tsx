@@ -1,4 +1,5 @@
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { writeClipboardText } from "../clipboardText";
 import {
   formulaExprOf,
   isComputedField,
@@ -54,6 +55,8 @@ export function TableView(p: { ctx: CollectionCtx }) {
     dragRowId,
     setDragRowId,
     setDragOverRowId,
+    focusedNodeId,
+    focusedColIdx,
     setFocusedNodeId,
     setFocusedColIdx,
     isRowFocused,
@@ -226,10 +229,148 @@ export function TableView(p: { ctx: CollectionCtx }) {
     await props.onQuickCreate(title, initProps);
   }
 
+  let localTableEl: HTMLTableElement | undefined;
+  const [fillTargetIds, setFillTargetIds] = createSignal<{ colIdx: number; rowIds: Set<number> } | null>(null);
+  const [rangeSel, setRangeSel] = createSignal<{
+    r0: number;
+    c0: number;
+    r1: number;
+    c1: number;
+  } | null>(null);
+
+  createEffect(
+    () => [fillTargetIds(), rangeSel(), visibleNodes()] as const,
+    ([fill, rng, rows]) => {
+      const tbl = localTableEl;
+      if (!tbl) return;
+      tbl.querySelectorAll("td.cell-fill-target, td.cell-in-range").forEach((el) => {
+        el.classList.remove("cell-fill-target", "cell-in-range");
+      });
+      if (fill) {
+        for (const id of fill.rowIds) {
+          const td = tbl.querySelector(`tr[data-item-id="${id}"] td[data-col-idx="${fill.colIdx}"]`);
+          td?.classList.add("cell-fill-target");
+        }
+      }
+      if (rng) {
+        const minR = Math.min(rng.r0, rng.r1);
+        const maxR = Math.max(rng.r0, rng.r1);
+        const minC = Math.min(rng.c0, rng.c1);
+        const maxC = Math.max(rng.c0, rng.c1);
+        for (let r = minR; r <= maxR; r++) {
+          const row = rows[r];
+          if (!row) continue;
+          for (let c = minC; c <= maxC; c++) {
+            const td = tbl.querySelector(`tr[data-item-id="${row.id}"] td[data-col-idx="${c}"]`);
+            td?.classList.add("cell-in-range");
+          }
+        }
+      }
+    },
+  );
+
+  function startCellFillDrag(handleEl: HTMLElement, e: PointerEvent) {
+    if (!props.onQuickPropChange) return;
+    const srcId = Number(handleEl.dataset.fillNodeId);
+    const col = handleEl.dataset.fillCol || "";
+    const colIdx = Number(handleEl.dataset.fillColIdx);
+    if (!Number.isFinite(srcId) || !col) return;
+    const rows = visibleNodes();
+    const startIdx = rows.findIndex((r) => r.id === srcId);
+    if (startIdx < 0) return;
+    const sourceNode = rows[startIdx];
+    const sourceVal = sourceNode.props[col] ?? "";
+    e.preventDefault();
+    e.stopPropagation();
+    setRangeSel(null);
+
+    let currentTargets: TrackrNode[] = [];
+    const onMove = (ev: PointerEvent) => {
+      const hit = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
+      const tr = hit?.closest<HTMLElement>("tr[data-item-id]");
+      if (!tr) return;
+      const hoverId = Number(tr.dataset.itemId);
+      const endIdx = rows.findIndex((r) => r.id === hoverId);
+      if (endIdx < 0) return;
+      const lo = Math.min(startIdx, endIdx);
+      const hi = Math.max(startIdx, endIdx);
+      currentTargets = rows.slice(lo, hi + 1).filter((r) => r.id !== srcId);
+      setFillTargetIds({ colIdx, rowIds: new Set(currentTargets.map((r) => r.id)) });
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      setFillTargetIds(null);
+      for (const target of currentTargets) {
+        props.onQuickPropChange?.(target, col, sourceVal);
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
+  function handleTableShiftClick(e: MouseEvent) {
+    if (!e.shiftKey) {
+      if (rangeSel()) setRangeSel(null);
+      return;
+    }
+    const td = (e.target as HTMLElement | null)?.closest<HTMLElement>("td[data-col-idx]");
+    const tr = td?.closest<HTMLElement>("tr[data-item-id]");
+    if (!td || !tr) return;
+    const targetRowId = Number(tr.dataset.itemId);
+    const targetColIdx = Number(td.dataset.colIdx);
+    const rows = visibleNodes();
+    const r1 = rows.findIndex((r) => r.id === targetRowId);
+    const anchorRowId = focusedNodeId();
+    const r0 = anchorRowId !== null ? rows.findIndex((r) => r.id === anchorRowId) : r1;
+    const c0 = focusedColIdx();
+    if (r0 < 0 || r1 < 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setRangeSel({ r0, c0, r1, c1: targetColIdx });
+  }
+
+  function handleTableKeyDown(e: KeyboardEvent) {
+    const rng = rangeSel();
+    if (!rng) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") {
+      const rows = visibleNodes();
+      const cols = visibleColumns();
+      const minR = Math.min(rng.r0, rng.r1);
+      const maxR = Math.max(rng.r0, rng.r1);
+      const minC = Math.min(rng.c0, rng.c1);
+      const maxC = Math.max(rng.c0, rng.c1);
+      const lines: string[] = [];
+      for (let r = minR; r <= maxR; r++) {
+        const node = rows[r];
+        if (!node) continue;
+        const cells: string[] = [];
+        for (let c = minC; c <= maxC; c++) {
+          if (c === 0) cells.push(node.title);
+          else {
+            const colName = cols[c - 1];
+            const val = colName ? node.props[colName] : "";
+            cells.push(val === undefined || val === null ? "" : String(val));
+          }
+        }
+        lines.push(cells.join("\t"));
+      }
+      if (lines.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        void writeClipboardText(lines.join("\n"));
+      }
+    } else if (e.key === "Escape") {
+      setRangeSel(null);
+    }
+  }
+
   return (
     <>
-      <Show when={showSubItemSelector()}>
-        <div class="table-subitem-bar" onPointerDown={(e) => e.stopPropagation()}>
+      <div class="table-subitem-bar" onPointerDown={(e) => e.stopPropagation()}>
+        <Show when={showSubItemSelector()}>
           <span class="muted">Sub-items</span>
           <select
             class="input compact"
@@ -245,12 +386,29 @@ export function TableView(p: { ctx: CollectionCtx }) {
               {(col) => <option value={col}>By {col}</option>}
             </For>
           </select>
-        </div>
-      </Show>
-      <div class="table-wrap">
+        </Show>
+        <button
+          type="button"
+          class={activeView().tableWrapCells ? "ghost-pill active" : "ghost-pill"}
+          style="margin-left: auto"
+          title="Wrap long cell text across multiple lines"
+          onClick={() => patchActiveView({ tableWrapCells: !activeView().tableWrapCells })}
+        >
+          ↩ Wrap cells
+        </button>
+      </div>
+      <div class="table-wrap" onKeyDown={handleTableKeyDown}>
       <table
-        class="data-table"
-        ref={(el) => setTableEl(el)}
+        class={activeView().tableWrapCells ? "data-table wrap-cells" : "data-table"}
+        ref={(el) => {
+          localTableEl = el;
+          setTableEl(el);
+        }}
+        onPointerDown={(e) => {
+          const handle = (e.target as HTMLElement | null)?.closest<HTMLElement>(".table-cell-fill-handle");
+          if (handle) startCellFillDrag(handle, e);
+        }}
+        onClick={handleTableShiftClick}
       >
         <thead>
           <tr>

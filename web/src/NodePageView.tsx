@@ -1161,6 +1161,18 @@ export function NodePageView(props: NodePageViewProps) {
         onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(props.node) : undefined}
         fullWidth={isFullWidth()}
         onSetFullWidth={isCanvasPageNode(props.node) || isCollectionPage(props.node) ? undefined : setItemFullWidth}
+        pageFont={
+          props.node.props._page_font === "serif" || props.node.props._page_font === "mono"
+            ? props.node.props._page_font
+            : "sans"
+        }
+        onSetPageFont={(font) =>
+          props.onUpdateProp(props.node, "_page_font", font === "sans" ? "" : font)
+        }
+        smallText={props.node.props._small_text === "true"}
+        onSetSmallText={(small) =>
+          props.onUpdateProp(props.node, "_small_text", small ? "true" : "")
+        }
         editorMode={noteMode()}
         onSetEditorMode={body.setNoteMode}
         onSaveAsTemplate={props.onSaveAsTemplate ? () => props.onSaveAsTemplate?.(props.node) : undefined}
@@ -1323,6 +1335,9 @@ export function NodePageView(props: NodePageViewProps) {
       class={[
         "node-page-shell",
         isFullWidth() ? "full-width" : "",
+        props.node.props._page_font === "serif" ? "page-font-serif" : "",
+        props.node.props._page_font === "mono" ? "page-font-mono" : "",
+        props.node.props._small_text === "true" ? "page-small-text" : "",
       ]
         .filter(Boolean)
         .join(" ")}

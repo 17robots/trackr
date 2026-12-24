@@ -3,7 +3,7 @@
 // one page, so opening a page puts that page in the tab, whatever its view.
 
 import { createSignal, type Accessor, type Setter } from "solid-js";
-import { encodeFlatDcf, parseFlatDcf, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
+import { encodeFlatDcf, getNodeTitleMap, parseFlatDcf, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
 import type { OpenDisplayMode } from "../NodePageView";
 import type { ContainerTab, WorkspaceTab } from "../workspacePrefs";
@@ -219,7 +219,9 @@ export function createNavigationActions(deps: NavigationDeps) {
     const ref = parseWikilinkRef(targetTitle);
     const clean = ref.page.trim();
     if (!clean) return;
-    const found = nodes().find((n) => n.title.trim().toLowerCase() === clean.toLowerCase());
+    const found =
+      nodes().find((n) => n.title.trim().toLowerCase() === clean.toLowerCase()) ??
+      getNodeTitleMap(nodes()).get(clean.toLowerCase());
     if (found) {
       if (ref.heading) {
         setPendingHeadingTarget({ nodeId: found.id, heading: ref.heading });

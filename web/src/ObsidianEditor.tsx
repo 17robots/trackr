@@ -37,6 +37,7 @@ import { IconGripVertical } from "./Icons";
 import { bodyRows, utf8Offset } from "./docEmbeds";
 import {
   computeSelectionWrap,
+  extractBlockById,
   extractDocumentHeadings,
   formatSmartUrlPaste,
   parseWikilinkRef,
@@ -44,6 +45,23 @@ import {
   toggleCalloutFoldLine,
   toggleMarkdownTaskLine,
 } from "./markdownHelpers";
+import { writeClipboardText } from "./clipboardText";
+import {
+  applyInlineColor,
+  deleteLineRange,
+  duplicateLineRange,
+  ensureLineBlockId,
+  insertSlashLineAfter,
+  turnLineRangeInto,
+} from "./editor/commands";
+import {
+  addPageComment,
+  OPEN_INLINE_COMMENT_EVENT,
+  PAGE_COMMENTS_PROP_KEY,
+  parsePageComments,
+  serializePageComments,
+  type OpenInlineCommentDetail,
+} from "./pageComments";
 import {
   createEditorAutocomplete,
   SlashMenu,
@@ -88,6 +106,7 @@ import { createLivePreviewPlugin } from "./editor/livePreview";
 import {
   createWikilinkHover,
   ImageLightbox,
+  ProseBlockMenu,
   SelectionToolbar,
   TouchFormatToolbar,
   WikilinkHoverCard,
@@ -97,7 +116,7 @@ import { makeRichBlockExtension } from "./editor/richBlocks";
 import type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
 import { ensureVimExCommands, exitVimInsertIfLoaded, getLoadedVim, loadVimRuntime } from "./editor/vim";
 import { setActiveVimWriteHandler } from "./editor/vimWrite";
-import { canEdit } from "./app/access";
+import { canEdit, currentUser } from "./app/access";
 import type { HistoryEntry } from "./app/modalState";
 import { isSameLogicalNode } from "./app/optimisticNodes";
 import { undoHost, undoKeyOf, type TextFallback } from "./undoHost";
@@ -498,7 +517,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     if (!hostEl) return false;
     const r = hostEl.getBoundingClientRect();
     return (
-      clientX >= r.left - 48 &&
+      clientX >= r.left - 62 &&
       clientX <= r.right &&
       clientY >= r.top - 4 &&
       clientY <= r.bottom + 4
@@ -534,7 +553,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     }
     if (activeProseDrag() !== null || activeLayoutDrag() !== null) return;
     const t = e.target as HTMLElement | null;
-    if (t?.closest(".prose-gutter-grip")) return;
+    if (t?.closest(".prose-gutter-controls, .prose-gutter-grip")) return;
     if (t?.closest(".cm-embed-slot")) {
       if (hoveredProse() !== null) setHoveredProse(null);
       return;
@@ -720,8 +739,25 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   const docHeadings = createMemo(() => extractDocumentHeadings(props.value));
 
   function jumpToHeading(headingQuery: string, exactLineIdx?: number) {
+    const trimmedQuery = headingQuery.trim();
+    // Support Obsidian `^block-id` jumps (e.g. `[[#^abc123]]` or `[[Page#^abc123]]`)
+    if (trimmedQuery.startsWith("^") && trimmedQuery.length > 1) {
+      const blk = extractBlockById(props.value, trimmedQuery.slice(1));
+      if (blk && cmView && props.mode !== "preview") {
+        exitVimInsertIfLoaded(cmView);
+        const lineNum = Math.max(1, Math.min(cmView.state.doc.lines, blk.startLine + 1));
+        const line = cmView.state.doc.line(lineNum);
+        cmView.dispatch({
+          selection: { anchor: line.from },
+          effects: EditorView.scrollIntoView(line.from, { y: "center" }),
+        });
+        cmView.focus();
+      }
+      return;
+    }
+
     const wantSlug = slugifyHeading(headingQuery);
-    const wantLow = headingQuery.trim().toLowerCase();
+    const wantLow = trimmedQuery.toLowerCase();
     const match =
       exactLineIdx !== undefined
         ? { lineIdx: exactLineIdx, slug: wantSlug }
@@ -752,6 +788,20 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     }
   }
 
+  const [blockMenu, setBlockMenu] = createSignal<{
+    left: number;
+    top: number;
+    startLine: number;
+    endLine: number;
+  } | null>(null);
+
+  const unresolvedInlineComments = createMemo(() => {
+    const raw = props.currentNode?.props?.[PAGE_COMMENTS_PROP_KEY];
+    return parsePageComments(raw)
+      .filter((c) => !c.resolved && Boolean(c.quote))
+      .map((c) => ({ id: c.id, quote: c.quote! }));
+  });
+
   const liveCallbacks: LivePreviewCallbacks = {
     getAllNodes: () => props.allNodes ?? [],
     getBlobBaseUrl: () => props.blobBaseUrl,
@@ -759,6 +809,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     onJumpToHeading: (heading) => jumpToHeading(heading),
     onClickTag: (tag) => props.onClickTag?.(tag),
     onOpenLightbox: (src, alt) => setLightbox({ src, alt }),
+    getInlineComments: () => unresolvedInlineComments(),
     onDocMutateSave: (nextDoc) => {
       lastEmittedValue = nextDoc;
       props.onChange(nextDoc);
@@ -1911,6 +1962,18 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             if (!pointInProseGutterZone(e.clientX, e.clientY)) setHoveredProse(null);
           }}
           onClick={(e) => {
+            // Clicking an inline comment highlight opens/focuses that thread
+            const commentEl = (e.target as HTMLElement | null)?.closest<HTMLElement>(".cm-md-comment-anchor[data-comment-id]");
+            if (commentEl && props.currentNode) {
+              const cid = commentEl.dataset.commentId;
+              if (cid) {
+                window.dispatchEvent(
+                  new CustomEvent<OpenInlineCommentDetail>(OPEN_INLINE_COMMENT_EVENT, {
+                    detail: { nodeId: props.currentNode.id, commentId: cid },
+                  }),
+                );
+              }
+            }
             // Clicking empty space below the last line or embed focuses at the end of the doc
             if (window.getSelection()?.toString()) return;
             if (!cmView || !cmView.state.selection.main.empty) return;
@@ -1929,57 +1992,110 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           }}
         >
           <Show when={hoveredProse()}>
-            {(h) => (
-              <span
-                class={h().isHeading ? "prose-gutter-grip is-heading" : "prose-gutter-grip"}
-                style={{ top: `${h().top}px` }}
-                title="Drag to move or drop beside a collection or text for columns"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                }}
-                onPointerDown={(e) => {
-                  const cur = h();
-                  let srcLine = cur.line;
-                  let endLine: number | undefined;
-                  let label = cur.label;
-                  if (cmView) {
-                    const sel = cmView.state.selection.main;
-                    const doc = cmView.state.doc;
-                    if (!sel.empty) {
-                      const from0 = doc.lineAt(sel.from).number - 1;
-                      const toPos = sel.to > sel.from && doc.lineAt(sel.to).from === sel.to ? sel.to - 1 : sel.to;
-                      const to0 = doc.lineAt(toPos).number - 1;
-                      if (to0 > from0 && cur.line >= from0 && cur.line <= to0) {
-                        srcLine = from0;
-                        endLine = to0;
-                        label = `${doc.line(from0 + 1).text.trim()} (+${to0 - from0} lines)`;
-                      }
-                    }
-                    if (endLine === undefined) {
-                      const foldedEnd = foldedHeadingEndLine(cmView.state, cur.line + 1);
-                      if (foldedEnd !== null) {
-                        endLine = foldedEnd;
-                        label = `${cur.label} (section)`;
-                      }
+            {(h) => {
+              let didDragGrip = false;
+              const resolveGutterRange = (cur: { line: number; label: string }) => {
+                let srcLine = cur.line;
+                let endLine = cur.line;
+                let label = cur.label;
+                if (cmView) {
+                  const sel = cmView.state.selection.main;
+                  const doc = cmView.state.doc;
+                  if (!sel.empty) {
+                    const from0 = doc.lineAt(sel.from).number - 1;
+                    const toPos =
+                      sel.to > sel.from && doc.lineAt(sel.to).from === sel.to ? sel.to - 1 : sel.to;
+                    const to0 = doc.lineAt(toPos).number - 1;
+                    if (to0 > from0 && cur.line >= from0 && cur.line <= to0) {
+                      srcLine = from0;
+                      endLine = to0;
+                      label = `${doc.line(from0 + 1).text.trim()} (+${to0 - from0} lines)`;
+                      return { srcLine, endLine, label };
                     }
                   }
-                  startLayoutPointerDrag(
-                    e,
-                    { kind: "prose", line: srcLine, endLine, label },
-                    {
-                      onEnd: () => {
-                        setBlockDropHint(null);
-                        setHoveredProse(null);
-                      },
-                    },
-                  );
-                }}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <IconGripVertical size={14} />
-              </span>
-            )}
+                  const foldedEnd = foldedHeadingEndLine(cmView.state, cur.line + 1);
+                  if (foldedEnd !== null) {
+                    endLine = foldedEnd;
+                    label = `${cur.label} (section)`;
+                  }
+                }
+                return { srcLine, endLine, label };
+              };
+              return (
+                <div
+                  class={h().isHeading ? "prose-gutter-controls is-heading" : "prose-gutter-controls"}
+                  style={{ top: `${h().top}px` }}
+                >
+                  <button
+                    type="button"
+                    class="prose-gutter-add"
+                    title="Click to insert a block below"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!cmView) return;
+                      insertSlashLineAfter(cmView, h().line);
+                    }}
+                  >
+                    +
+                  </button>
+                  <span
+                    class={h().isHeading ? "prose-gutter-grip is-heading" : "prose-gutter-grip"}
+                    title="Click for block menu · Drag to move or drop beside for columns"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      didDragGrip = false;
+                      const cur = h();
+                      const { srcLine, endLine, label } = resolveGutterRange(cur);
+                      startLayoutPointerDrag(
+                        e,
+                        {
+                          kind: "prose",
+                          line: srcLine,
+                          endLine: endLine > srcLine ? endLine : undefined,
+                          label,
+                        },
+                        {
+                          onStart: () => {
+                            didDragGrip = true;
+                            setBlockMenu(null);
+                          },
+                          onEnd: () => {
+                            setBlockDropHint(null);
+                            setHoveredProse(null);
+                          },
+                        },
+                      );
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (didDragGrip) {
+                        didDragGrip = false;
+                        return;
+                      }
+                      const cur = h();
+                      const { srcLine, endLine } = resolveGutterRange(cur);
+                      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                      setBlockMenu({
+                        left: rect.left,
+                        top: rect.bottom + 4,
+                        startLine: srcLine,
+                        endLine,
+                      });
+                    }}
+                  >
+                    <IconGripVertical size={14} />
+                  </span>
+                </div>
+              );
+            }}
           </Show>
           <Show when={blockDropHint()?.kind === "line"}>
             <div
@@ -2096,6 +2212,28 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       <SelectionToolbar
         bar={selectionBar()}
         run={(command) => cmView && command(cmView)}
+        onAddInlineComment={
+          canEdit() && props.currentNode && props.onSaveComments
+            ? (commentText) => {
+                if (!cmView || !props.currentNode || !props.onSaveComments) return;
+                const sel = cmView.state.selection.main;
+                const quote = cmView.state.sliceDoc(sel.from, sel.to).trim();
+                const existing = parsePageComments(props.currentNode.props[PAGE_COMMENTS_PROP_KEY]);
+                const author = currentUser()?.username || "You";
+                const next = addPageComment(existing, author, commentText, undefined, {
+                  quote: quote || undefined,
+                });
+                const addedId = next[next.length - 1]?.id;
+                props.onSaveComments(props.currentNode, serializePageComments(next));
+                setSelectionBar(null);
+                window.dispatchEvent(
+                  new CustomEvent<OpenInlineCommentDetail>(OPEN_INLINE_COMMENT_EVENT, {
+                    detail: { nodeId: props.currentNode.id, commentId: addedId, quote },
+                  }),
+                );
+              }
+            : undefined
+        }
         onExtract={
           !props.compact && props.expanded && canEdit() && props.currentNode
             ? () => {
@@ -2118,6 +2256,62 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         }
       />
 
+      {/* Notion-style Prose Block Action Menu (opened by clicking ⋮⋮) */}
+      <ProseBlockMenu
+        menu={blockMenu()}
+        onClose={() => setBlockMenu(null)}
+        onTurnInto={(target) => {
+          const m = blockMenu();
+          if (!cmView || !m) return;
+          turnLineRangeInto(cmView, m.startLine, m.endLine, target);
+        }}
+        onApplyColor={(kind, color) => {
+          const m = blockMenu();
+          if (!cmView || !m) return;
+          applyInlineColor(cmView, kind, color, { start: m.startLine, end: m.endLine });
+        }}
+        onDuplicate={() => {
+          const m = blockMenu();
+          if (!cmView || !m) return;
+          duplicateLineRange(cmView, m.startLine, m.endLine);
+        }}
+        onCopyBlockLink={() => {
+          const m = blockMenu();
+          if (!cmView || !m) return;
+          const blockId = ensureLineBlockId(cmView, m.startLine);
+          const title = props.currentNode?.title ?? "";
+          const ref = title ? `[[${title}#^${blockId}]]` : `[[#^${blockId}]]`;
+          void writeClipboardText(ref);
+        }}
+        onExtract={
+          !props.compact && props.expanded && canEdit() && props.currentNode
+            ? () => {
+                const m = blockMenu();
+                if (!cmView || !m || !props.currentNode) return;
+                const doc = cmView.state.doc;
+                const from = doc.line(Math.max(1, Math.min(doc.lines, m.startLine + 1))).from;
+                const to = doc.line(Math.max(1, Math.min(doc.lines, m.endLine + 1))).to;
+                const res = planSelectionExtractSafe(doc.toString(), from, to);
+                if (!res.ok) return;
+                window.dispatchEvent(
+                  new CustomEvent<OpenExtractDetail>(OPEN_EXTRACT_EVENT, {
+                    detail: {
+                      nodeId: props.currentNode.id,
+                      plan: res.plan,
+                      fromPeek: Boolean(wrapEl?.closest(".peek-backdrop")),
+                    },
+                  }),
+                );
+              }
+            : undefined
+        }
+        onDelete={() => {
+          const m = blockMenu();
+          if (!cmView || !m) return;
+          deleteLineRange(cmView, m.startLine, m.endLine);
+        }}
+      />
+
       {/* Touch-Native Mobile Markdown Toolbar (CSS-shown on narrow/touch screens while focused) */}
       <TouchFormatToolbar
         visible={editorFocused() && props.mode !== "preview" && canEdit()}
@@ -2129,7 +2323,12 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       <WikilinkSuggestMenu ac={ac} />
 
       {/* Wikilink Hover Card Preview */}
-      <WikilinkHoverCard hover={hover} onOpenNode={props.onOpenNode} />
+      <WikilinkHoverCard
+        hover={hover}
+        onOpenNode={props.onOpenNode}
+        onOpenNodeNewTab={props.onOpenNodeNewTab}
+        onOpenWikilink={props.onOpenWikilink}
+      />
 
       {/* Caret-Anchored Floating / Slash Command Menu */}
       <SlashMenu ac={ac} />

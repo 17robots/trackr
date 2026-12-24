@@ -611,7 +611,21 @@ export function CommandPaletteModal(props: {
         continue;
       }
 
-      const titleHit = joinedTerms ? fuzzyMatch(joinedTerms, n.title) : { score: 200, indices: [] };
+      let titleHit = joinedTerms ? fuzzyMatch(joinedTerms, n.title) : { score: 200, indices: [] };
+      let aliasMatched = false;
+      if (joinedTerms && !titleHit) {
+        const rawAliases = n.props?.aliases ?? n.props?.alias ?? n.props?.Aliases ?? n.props?.Alias;
+        if (rawAliases) {
+          for (const al of String(rawAliases).split(/[,\n;|]+/)) {
+            const ah = fuzzyMatch(joinedTerms, al.trim());
+            if (ah) {
+              titleHit = { score: Math.max(10, ah.score - 10), indices: [] };
+              aliasMatched = true;
+              break;
+            }
+          }
+        }
+      }
       let allTermsInHay = true;
       for (let t = 0; t < terms.length; t++) {
         if (!entryContainsTerm(idxEntry, terms[t])) {
@@ -622,7 +636,7 @@ export function CommandPaletteModal(props: {
       if (!titleHit && !allTermsInHay) continue;
 
       let score = titleHit ? titleHit.score : 160;
-      if (joinedTerms) {
+      if (joinedTerms && !aliasMatched) {
         if (idxEntry.titleLow === joinedTerms) score += 260;
         else if (idxEntry.titleLow.startsWith(joinedTerms)) score += 140;
       }

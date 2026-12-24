@@ -351,6 +351,10 @@ export interface LivePreviewCallbacks {
   onClickTag: (tag: string) => void;
   onOpenLightbox: (src: string, alt: string) => void;
   onDocMutateSave: (nextDoc: string) => void;
+  /** Optional unresolved inline comment anchors (selected text quotes) to highlight. */
+  getInlineComments?: () => ReadonlyArray<{ id: string; quote: string }>;
+  /** Optional callback to edit a transcluded/synced source node inline. */
+  onSaveTranscludedNode?: (node: TrackrNode, nextBody: string) => void;
 }
 
 export function appendSafeInlineDom(
@@ -361,7 +365,17 @@ export function appendSafeInlineDom(
   const titleSet = getNodeTitleSet(opts.getAllNodes());
   for (const tok of tokenizeInline(text)) {
     if (tok.kind === "comment") continue;
-    if (tok.kind === "bolditalic") {
+    if (tok.kind === "color") {
+      const el = document.createElement("span");
+      el.className = `md-color-${tok.color}`;
+      el.textContent = tok.text;
+      parent.appendChild(el);
+    } else if (tok.kind === "bg") {
+      const el = document.createElement("mark");
+      el.className = `md-bg-${tok.color}`;
+      el.textContent = tok.text;
+      parent.appendChild(el);
+    } else if (tok.kind === "bolditalic") {
       const strong = document.createElement("strong");
       const em = document.createElement("em");
       em.textContent = tok.text;

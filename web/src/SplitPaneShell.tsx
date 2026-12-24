@@ -17,6 +17,8 @@ export interface SplitPaneShellProps<C extends TabPickerCandidate> {
   onSwapPanes: () => void;
   onPromoteToMain: () => void;
   onCloseSplit: () => void;
+  splitOrientation?: "vertical" | "horizontal";
+  onToggleOrientation?: () => void;
   children: SolidElement;
 }
 
@@ -61,6 +63,20 @@ export function SplitPaneShell<C extends TabPickerCandidate>(props: SplitPaneShe
           </div>
 
           <div class="row" style="gap: 2px; flex-shrink: 0">
+            <Show when={props.onToggleOrientation}>
+              <button
+                type="button"
+                class="icon-btn"
+                title={
+                  props.splitOrientation === "horizontal"
+                    ? "Switch to side-by-side split"
+                    : "Switch to top/bottom horizontal split"
+                }
+                onClick={() => props.onToggleOrientation?.()}
+              >
+                {props.splitOrientation === "horizontal" ? "◫" : "⬓"}
+              </button>
+            </Show>
             <button
               type="button"
               class="icon-btn"

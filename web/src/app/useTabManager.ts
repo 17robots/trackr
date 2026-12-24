@@ -23,6 +23,7 @@ export function createTabManager(deps: UseTabManagerDeps) {
   const [activeTabId, setActiveTabId] = createSignal<string>("");
   const [splitTabId, setSplitTabId] = createSignal<string | null>(null);
   const [splitRatio, setSplitRatio] = createSignal<number>(50);
+  const [splitOrientation, setSplitOrientation] = createSignal<"vertical" | "horizontal">("vertical");
   const [splitResizing, setSplitResizing] = createSignal(false);
   const [activePane, setActivePane] = createSignal<"primary" | "split">("primary");
   const [newTabPickerOpen, setNewTabPickerOpen] = createSignal(false);
@@ -419,12 +420,17 @@ export function createTabManager(deps: UseTabManagerDeps) {
 
     let rafId = 0;
     let latestClientX = e.clientX;
+    let latestClientY = e.clientY;
+    const isHoriz = splitOrientation() === "horizontal";
     const onMove = (ev: PointerEvent) => {
       latestClientX = ev.clientX;
+      latestClientY = ev.clientY;
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        const pct = ((latestClientX - rect.left) / rect.width) * 100;
+        const pct = isHoriz
+          ? ((latestClientY - rect.top) / Math.max(1, rect.height)) * 100
+          : ((latestClientX - rect.left) / Math.max(1, rect.width)) * 100;
         setSplitRatio(Math.round(Math.max(25, Math.min(75, pct)) * 10) / 10);
       });
     };
@@ -555,6 +561,10 @@ export function createTabManager(deps: UseTabManagerDeps) {
     setSplitTabId,
     splitRatio,
     setSplitRatio,
+    splitOrientation,
+    setSplitOrientation,
+    toggleSplitOrientation: () =>
+      setSplitOrientation((o) => (o === "vertical" ? "horizontal" : "vertical")),
     splitResizing,
     activePane,
     setActivePane,

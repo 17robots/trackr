@@ -1352,6 +1352,8 @@ export function createCellRenderers(deps: CollectionActions) {
     return (
       <td
         data-col-idx={colIdx}
+        data-col-name={col}
+        data-row-id={node.id}
         class={[
           "inline-cell",
           isEditing() ? "editing" : canEdit ? "editable" : "",
@@ -1361,6 +1363,7 @@ export function createCellRenderers(deps: CollectionActions) {
           .join(" ")}
         title={cellTitle()}
         onClick={(e) => {
+          if (e.shiftKey) return;
           setFocusedNodeId(node.id);
           setFocusedColIdx(colIdx);
           if (!canEdit) return;
@@ -1371,6 +1374,15 @@ export function createCellRenderers(deps: CollectionActions) {
       >
         <Show when={!isEditing()} fallback={renderInlineEditorControl(node, col)}>
           {renderDisplayContent()}
+        </Show>
+        <Show when={isCellFocused() && canEdit && !isEditing()}>
+          <span
+            class="table-cell-fill-handle"
+            data-fill-node-id={node.id}
+            data-fill-col={col}
+            data-fill-col-idx={colIdx}
+            title="Drag down to fill column cells"
+          />
         </Show>
       </td>
     );

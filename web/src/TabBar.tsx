@@ -43,6 +43,10 @@ export interface TabBarProps<C extends TabPickerCandidate> {
   onSelectNewTabSplit: (cand: C) => void;
   onOpenBreadcrumb: (crumb: TrackrNode, newTab: boolean) => void;
   onOpenQuickOpen: () => void;
+  rightSidebarOpen?: boolean;
+  onToggleRightSidebar?: () => void;
+  stackedTabs?: boolean;
+  onToggleStackedTabs?: () => void;
 }
 
 export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
@@ -439,6 +443,17 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           </div>
         </Show>
 
+        <Show when={props.onToggleStackedTabs}>
+          <button
+            type="button"
+            class={props.stackedTabs ? "tabbar-pill tabbar-desktop-only active" : "tabbar-pill tabbar-desktop-only"}
+            title={props.stackedTabs ? "Exit Stacked Tabs (Sliding Panes)" : "Stacked Tabs (Obsidian Sliding Panes)"}
+            onClick={() => props.onToggleStackedTabs?.()}
+          >
+            <span>▤</span>
+          </button>
+        </Show>
+
         <button
           type="button"
           class={props.splitTabId ? "tabbar-pill tabbar-desktop-only active" : "tabbar-pill tabbar-desktop-only"}
@@ -448,6 +463,18 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           <span>◫</span>
           <span>Split</span>
         </button>
+
+        <Show when={props.onToggleRightSidebar}>
+          <button
+            type="button"
+            class={props.rightSidebarOpen ? "tabbar-pill tabbar-desktop-only active" : "tabbar-pill tabbar-desktop-only"}
+            title={props.rightSidebarOpen ? "Hide Right Inspector (⌘⇧I)" : "Show Right Inspector (⌘⇧I)"}
+            aria-label="Toggle right sidebar inspector"
+            onClick={() => props.onToggleRightSidebar?.()}
+          >
+            <span>◨</span>
+          </button>
+        </Show>
 
         <button
           type="button"

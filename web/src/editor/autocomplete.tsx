@@ -2,15 +2,17 @@ import type { EditorView } from "@codemirror/view";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import {
+  getNodeTitleMap,
   getUnresolvedWikilinkTargets,
   isTemplateNode,
   isTextTemplate,
   isTrashedNode,
+  parseNodeAliases,
   type BlockPlace,
   type PageTemplate,
-  type TrackrNode,
 } from "../api";
 import { utf8Offset } from "../docEmbeds";
+import { extractDocumentBlockIds, extractDocumentHeadings } from "../markdownHelpers";
 import { insertTemplateIntoView } from "./editorCommands";
 import { BASE_SLASH_COMMANDS, type SlashCommandItem } from "./slashCommands";
 import { setPendingTableFocus } from "./tableWidget";
@@ -163,11 +165,79 @@ export function createEditorAutocomplete(
   }
 
   const wikiMatches = createMemo(
-    (): Array<{ title: string; icon: string; meta: string; unresolved?: boolean }> => {
+    (): Array<{
+      title: string;
+      insertValue?: string;
+      icon: string;
+      meta: string;
+      unresolved?: boolean;
+    }> => {
       const s = wikiSuggest();
       if (!s || !props.allNodes) return [];
-      const q = s.query.trim().toLowerCase();
-      const out: Array<{ title: string; icon: string; meta: string; unresolved?: boolean; rank: number }> = [];
+      const rawQuery = s.query.trim();
+      const hashIdx = rawQuery.indexOf("#");
+
+      // Obsidian `[[Page#Heading]]` & `[[Page#^block-id]]` autocomplete!
+      if (hashIdx >= 0) {
+        const pagePart = rawQuery.slice(0, hashIdx).trim();
+        const fragQuery = rawQuery.slice(hashIdx + 1).trim();
+        const isBlockRef = fragQuery.startsWith("^");
+        const subQ = (isBlockRef ? fragQuery.slice(1) : fragQuery).toLowerCase();
+        const cmView = getView();
+        const targetNode = pagePart
+          ? getNodeTitleMap(props.allNodes).get(pagePart.toLowerCase())
+          : undefined;
+        const bodyMd = targetNode ? targetNode.body_md : cmView ? cmView.state.doc.toString() : "";
+        const prefix = targetNode ? targetNode.title : pagePart;
+
+        if (isBlockRef) {
+          return extractDocumentBlockIds(bodyMd)
+            .filter(
+              (b) =>
+                !subQ ||
+                b.id.toLowerCase().includes(subQ) ||
+                b.preview.toLowerCase().includes(subQ),
+            )
+            .slice(0, 10)
+            .map((b) => ({
+              title: b.preview,
+              insertValue: `${prefix}#^${b.id}`,
+              icon: "^",
+              meta: `^${b.id}`,
+            }));
+        }
+
+        const headings = extractDocumentHeadings(bodyMd)
+          .filter((h) => !subQ || h.text.toLowerCase().includes(subQ))
+          .slice(0, 10)
+          .map((h) => ({
+            title: h.text,
+            insertValue: `${prefix}#${h.text}`,
+            icon: `H${Math.min(3, h.level)}`,
+            meta: prefix ? `${prefix} › Heading` : "Heading",
+          }));
+        if (headings.length > 0) return headings;
+        // Also surface block refs when typing `#` with no matching heading yet
+        return extractDocumentBlockIds(bodyMd)
+          .filter((b) => !subQ || b.id.toLowerCase().includes(subQ) || b.preview.toLowerCase().includes(subQ))
+          .slice(0, 6)
+          .map((b) => ({
+            title: b.preview,
+            insertValue: `${prefix}#^${b.id}`,
+            icon: "^",
+            meta: `^${b.id}`,
+          }));
+      }
+
+      const q = rawQuery.toLowerCase();
+      const out: Array<{
+        title: string;
+        insertValue?: string;
+        icon: string;
+        meta: string;
+        unresolved?: boolean;
+        rank: number;
+      }> = [];
       const seen = new Set<string>();
 
       for (const n of props.allNodes) {
@@ -175,15 +245,35 @@ export function createEditorAutocomplete(
         const title = (n.title || "").trim();
         if (!title) continue;
         const low = title.toLowerCase();
-        if (q && !low.includes(q)) continue;
-        if (seen.has(low)) continue;
-        seen.add(low);
-        out.push({
-          title,
-          icon: pageIcon(n),
-          meta: n.models[0] ?? n.kind,
-          rank: q && low.startsWith(q) ? 0 : 2,
-        });
+        if (!q || low.includes(q)) {
+          if (!seen.has(low)) {
+            seen.add(low);
+            out.push({
+              title,
+              insertValue: title,
+              icon: pageIcon(n),
+              meta: n.models[0] ?? n.kind,
+              rank: q && low.startsWith(q) ? 0 : 2,
+            });
+          }
+        }
+        // Match Obsidian aliases (shows `Alias → Canonical` and inserts `[[Canonical|Alias]]`)
+        if (q) {
+          for (const alias of parseNodeAliases(n)) {
+            const alLow = alias.toLowerCase();
+            if (!alLow.includes(q) || alLow === low) continue;
+            const key = `${low}::${alLow}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push({
+              title: `${alias} → ${title}`,
+              insertValue: `${title}|${alias}`,
+              icon: "↪",
+              meta: `Alias · ${n.models[0] ?? n.kind}`,
+              rank: alLow.startsWith(q) ? 1 : 2.5,
+            });
+          }
+        }
       }
 
       for (const u of getUnresolvedWikilinkTargets(props.allNodes)) {
@@ -194,6 +284,7 @@ export function createEditorAutocomplete(
         const refWord = u.count === 1 ? "ref" : "refs";
         out.push({
           title: u.title,
+          insertValue: u.title,
           icon: "◌",
           meta: `Uncreated · ${u.count} ${refWord}`,
           unresolved: true,
@@ -721,8 +812,8 @@ export function createEditorAutocomplete(
     focusViewWithoutScroll(cmView);
   }
 
-  function insertWikilink(item: Pick<TrackrNode, "title">) {
-    insertWikilinkTitle(item.title);
+  function insertWikilink(item: { title: string; insertValue?: string }) {
+    insertWikilinkTitle(item.insertValue ?? item.title);
   }
 
   function insertTokenSuggestion(item: InlineTokenSuggestion) {

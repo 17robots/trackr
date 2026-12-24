@@ -1,4 +1,5 @@
 import type { EditorView } from "@codemirror/view";
+import { BLOCK_ID_TAIL_RE, generateBlockId, type NotionColorName } from "../markdownHelpers";
 
 /* ============================================================================
  * Smart Obsidian Key Commands (Bold/Italic wrap, Smart List Enter, Tab Indent)
@@ -267,5 +268,235 @@ export function duplicateLinesDown(view: EditorView): boolean {
     selection: { anchor: sel.anchor + shift, head: sel.head + shift },
     scrollIntoView: true,
   });
+  return true;
+}
+
+export type BlockTurnTarget =
+  | "text"
+  | "h1"
+  | "h2"
+  | "h3"
+  | "todo"
+  | "bullet"
+  | "numbered"
+  | "quote"
+  | "callout"
+  | "toggle"
+  | "code";
+
+const STRIP_BLOCK_PREFIX_RE =
+  /^(\s*)(?:#{1,6}\s+|[-*]\s+\[[ xX]\]\s+|[-*]\s+|\d+\.\s+|>\s?(?:\[![^\]]+\][+-]?\s*)?)/;
+
+/** Strip common markdown block prefixes while preserving indentation. */
+function stripBlockLinePrefix(text: string): { indent: string; body: string } {
+  const m = text.match(STRIP_BLOCK_PREFIX_RE);
+  if (!m) {
+    const indent = text.match(/^(\s*)/)?.[1] ?? "";
+    return { indent, body: text.slice(indent.length) };
+  }
+  return { indent: m[1] ?? "", body: text.slice(m[0].length) };
+}
+
+/** Transform a 0-based line (or range of lines) into a target Notion-style block type. */
+export function turnLineRangeInto(
+  view: EditorView,
+  startLine0: number,
+  endLine0: number,
+  target: BlockTurnTarget,
+): boolean {
+  const doc = view.state.doc;
+  const s = Math.max(1, Math.min(doc.lines, startLine0 + 1));
+  const e = Math.max(s, Math.min(doc.lines, endLine0 + 1));
+  const firstLine = doc.line(s);
+  const lastLine = doc.line(e);
+  const lines: string[] = [];
+  for (let n = s; n <= e; n++) lines.push(doc.line(n).text);
+
+  let next = "";
+  if (target === "code") {
+    const stripped = lines.map((l) => stripBlockLinePrefix(l).body).join("\n");
+    next = `\`\`\`\n${stripped}\n\`\`\``;
+  } else if (target === "callout") {
+    const body = lines.map((l) => `> ${stripBlockLinePrefix(l).body}`).join("\n");
+    next = `> [!note]\n${body}`;
+  } else if (target === "toggle") {
+    const firstBody = stripBlockLinePrefix(lines[0]).body || "Toggle";
+    const rest = lines.slice(1).map((l) => stripBlockLinePrefix(l).body).join("\n");
+    next = `<details open>\n<summary>${firstBody}</summary>\n\n${rest}\n</details>`;
+  } else {
+    const prefixFor = (idx: number): string => {
+      switch (target) {
+        case "text":
+          return "";
+        case "h1":
+          return "# ";
+        case "h2":
+          return "## ";
+        case "h3":
+          return "### ";
+        case "todo":
+          return "- [ ] ";
+        case "bullet":
+          return "- ";
+        case "numbered":
+          return `${idx + 1}. `;
+        case "quote":
+          return "> ";
+      }
+    };
+    next = lines
+      .map((l, idx) => {
+        const { indent, body } = stripBlockLinePrefix(l);
+        return `${indent}${prefixFor(idx)}${body}`;
+      })
+      .join("\n");
+  }
+
+  view.dispatch({
+    changes: { from: firstLine.from, to: lastLine.to, insert: next },
+    selection: { anchor: firstLine.from + next.length },
+    scrollIntoView: true,
+  });
+  view.focus();
+  return true;
+}
+
+/** Apply or clear a Notion-style inline text color (`{c:red}...{/c}`) or highlight (`{bg:yellow}...{/bg}`). */
+export function applyInlineColor(
+  view: EditorView,
+  kind: "c" | "bg",
+  color: NotionColorName | "default",
+  lineRange0?: { start: number; end: number },
+): boolean {
+  const doc = view.state.doc;
+  let from: number;
+  let to: number;
+  if (lineRange0) {
+    const s = Math.max(1, Math.min(doc.lines, lineRange0.start + 1));
+    const e = Math.max(s, Math.min(doc.lines, lineRange0.end + 1));
+    const first = doc.line(s);
+    const last = doc.line(e);
+    const prefixMatch = first.text.match(STRIP_BLOCK_PREFIX_RE);
+    from = first.from + (prefixMatch ? prefixMatch[0].length : 0);
+    to = last.to;
+  } else {
+    const sel = view.state.selection.main;
+    if (sel.empty) {
+      const line = doc.lineAt(sel.head);
+      const prefixMatch = line.text.match(STRIP_BLOCK_PREFIX_RE);
+      from = line.from + (prefixMatch ? prefixMatch[0].length : 0);
+      to = line.to;
+    } else {
+      from = sel.from;
+      to = sel.to;
+    }
+  }
+  if (to <= from) return false;
+  const selected = doc.sliceString(from, to);
+  const tagRe = new RegExp(`^\\{${kind}:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\\}([\\s\\S]*)\\{\\/${kind}\\}$`);
+  const innerRe = new RegExp(`\\{${kind}:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\\}([\\s\\S]*?)\\{\\/${kind}\\}`, "g");
+  const outerClose = `{/${kind}}`;
+  const beforeSlice = doc.sliceString(Math.max(0, from - 14), from);
+  const afterSlice = doc.sliceString(to, Math.min(doc.length, to + outerClose.length));
+  const outerOpenMatch = beforeSlice.match(new RegExp(`\\{${kind}:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\\}$`));
+
+  // If the cursor selection is right inside an existing `{c:...}...{/c}` wrapper, replace the wrapper itself.
+  if (outerOpenMatch && afterSlice === outerClose) {
+    const wrapFrom = from - outerOpenMatch[0].length;
+    const wrapTo = to + outerClose.length;
+    const clean = selected.replace(innerRe, "$1");
+    const insert = color === "default" ? clean : `{${kind}:${color}}${clean}{/${kind}}`;
+    const innerStart = color === "default" ? wrapFrom : wrapFrom + `{${kind}:${color}}`.length;
+    view.dispatch({
+      changes: { from: wrapFrom, to: wrapTo, insert },
+      selection: { anchor: innerStart, head: innerStart + clean.length },
+    });
+    return true;
+  }
+
+  const stripped = (tagRe.exec(selected)?.[1] ?? selected).replace(innerRe, "$1");
+  const insert = color === "default" ? stripped : `{${kind}:${color}}${stripped}{/${kind}}`;
+  const innerStart = color === "default" ? from : from + `{${kind}:${color}}`.length;
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: { anchor: innerStart, head: innerStart + stripped.length },
+  });
+  return true;
+}
+
+/** Duplicate a 0-based line range right below itself. */
+export function duplicateLineRange(view: EditorView, startLine0: number, endLine0: number): boolean {
+  const doc = view.state.doc;
+  const s = Math.max(1, Math.min(doc.lines, startLine0 + 1));
+  const e = Math.max(s, Math.min(doc.lines, endLine0 + 1));
+  const first = doc.line(s);
+  const last = doc.line(e);
+  const text = doc.sliceString(first.from, last.to);
+  view.dispatch({
+    changes: { from: last.to, to: last.to, insert: `\n${text}` },
+    selection: { anchor: last.to + 1 + text.length },
+    scrollIntoView: true,
+  });
+  view.focus();
+  return true;
+}
+
+/** Delete a 0-based line range cleanly (including its trailing/leading newline). */
+export function deleteLineRange(view: EditorView, startLine0: number, endLine0: number): boolean {
+  const doc = view.state.doc;
+  const s = Math.max(1, Math.min(doc.lines, startLine0 + 1));
+  const e = Math.max(s, Math.min(doc.lines, endLine0 + 1));
+  const first = doc.line(s);
+  const last = doc.line(e);
+  let from = first.from;
+  let to = last.to;
+  if (e < doc.lines) {
+    to = last.to + 1;
+  } else if (s > 1) {
+    from = first.from - 1;
+  }
+  view.dispatch({
+    changes: { from, to, insert: "" },
+    selection: { anchor: Math.min(from, doc.length - (to - from)) },
+    scrollIntoView: true,
+  });
+  view.focus();
+  return true;
+}
+
+/** Ensure a 0-based line ends with an Obsidian `^blockid` anchor and return the block ID. */
+export function ensureLineBlockId(view: EditorView, line0: number): string {
+  const doc = view.state.doc;
+  const ln = Math.max(1, Math.min(doc.lines, line0 + 1));
+  const line = doc.line(ln);
+  const existing = line.text.match(BLOCK_ID_TAIL_RE);
+  if (existing) return existing[1];
+  const id = generateBlockId();
+  const sep = line.text.endsWith(" ") || line.text.length === 0 ? "" : " ";
+  view.dispatch({
+    changes: { from: line.to, to: line.to, insert: `${sep}^${id}` },
+  });
+  return id;
+}
+
+/** Insert a fresh line below `line0` (or reuse it if blank) and type `/` to pop open the slash menu. */
+export function insertSlashLineAfter(view: EditorView, line0: number): boolean {
+  const doc = view.state.doc;
+  const ln = Math.max(1, Math.min(doc.lines, line0 + 1));
+  const line = doc.line(ln);
+  if (!line.text.trim()) {
+    view.dispatch({
+      changes: { from: line.from, to: line.to, insert: "/" },
+      selection: { anchor: line.from + 1 },
+      scrollIntoView: true,
+    });
+  } else {
+    view.dispatch({
+      changes: { from: line.to, to: line.to, insert: "\n/" },
+      selection: { anchor: line.to + 2 },
+      scrollIntoView: true,
+    });
+  }
+  view.focus();
   return true;
 }

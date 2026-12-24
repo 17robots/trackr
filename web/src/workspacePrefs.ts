@@ -571,3 +571,77 @@ export function saveTypewriterScrollEnabled(enabled: boolean): void {
     window.dispatchEvent(new CustomEvent<boolean>(TYPEWRITER_CHANGE_EVENT, { detail: enabled }));
   }
 }
+
+/* ============================================================================
+ * Obsidian Bookmark Folders & Saved Workspace Layouts
+ * ============================================================================ */
+
+export interface BookmarkFolderItem {
+  id: string;
+  kind: "page" | "search";
+  nodeId?: number;
+  query?: string;
+  label?: string;
+}
+
+export interface BookmarkFolder {
+  id: string;
+  name: string;
+  collapsed?: boolean;
+  items: BookmarkFolderItem[];
+}
+
+const BOOKMARK_FOLDERS_KEY = "trackr.bookmarkFolders.v1";
+
+export function loadBookmarkFolders(): BookmarkFolder[] {
+  try {
+    const raw = loadVaultItem(BOOKMARK_FOLDERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (f): f is BookmarkFolder =>
+        Boolean(f && typeof f === "object" && typeof f.id === "string" && typeof f.name === "string" && Array.isArray(f.items)),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveBookmarkFolders(folders: BookmarkFolder[]): void {
+  saveVaultItem(BOOKMARK_FOLDERS_KEY, JSON.stringify(folders));
+}
+
+export interface SavedWorkspaceLayout {
+  id: string;
+  name: string;
+  tabs: WorkspaceTab[];
+  activeTabId: string;
+  splitTabId: string | null;
+  splitRatio: number;
+  splitOrientation?: "vertical" | "horizontal";
+  stackedTabs?: boolean;
+  rightSidebarOpen?: boolean;
+  savedAt: string;
+}
+
+const SAVED_WORKSPACES_KEY = "trackr.savedWorkspaces.v1";
+
+export function loadSavedWorkspaces(): SavedWorkspaceLayout[] {
+  try {
+    const raw = loadVaultItem(SAVED_WORKSPACES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (w): w is SavedWorkspaceLayout =>
+        Boolean(w && typeof w === "object" && typeof w.id === "string" && typeof w.name === "string" && Array.isArray(w.tabs)),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveSavedWorkspaces(layouts: SavedWorkspaceLayout[]): void {
+  saveVaultItem(SAVED_WORKSPACES_KEY, JSON.stringify(layouts));
+}

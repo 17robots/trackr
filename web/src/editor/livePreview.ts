@@ -9,12 +9,14 @@ import {
 import { getNodeTitleSet, resolveBlobUrl } from "../api";
 import { isBlockMarkerLine } from "../docEmbeds";
 import {
+  BLOCK_ID_TAIL_RE,
   CALLOUT_HEAD_RE,
   extractFootnoteDefs,
   FOOTNOTE_DEF_RE,
   highlightCodeLine,
   INLINE_TOKEN_RE,
   isMarkdownTableSeparator,
+  isNotionColorName,
   listIndentLevel,
   parseCalloutHeader,
   followWikilink,
@@ -494,6 +496,34 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           } else {
             out.push(Decoration.mark({ class: "cm-md-comment" }).range(from, to));
           }
+        } else if (raw.startsWith("{c:") && raw.endsWith("{/c}")) {
+          const closeIdx = raw.indexOf("}");
+          const color = raw.slice(3, closeIdx);
+          if (isNotionColorName(color)) {
+            const openLen = closeIdx + 1;
+            out.push(Decoration.mark({ class: `md-color-${color}` }).range(from + openLen, to - 4));
+            if (!active) {
+              out.push(Decoration.replace({}).range(from, from + openLen));
+              out.push(Decoration.replace({}).range(to - 4, to));
+            } else {
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + openLen));
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 4, to));
+            }
+          }
+        } else if (raw.startsWith("{bg:") && raw.endsWith("{/bg}")) {
+          const closeIdx = raw.indexOf("}");
+          const color = raw.slice(4, closeIdx);
+          if (isNotionColorName(color)) {
+            const openLen = closeIdx + 1;
+            out.push(Decoration.mark({ class: `md-bg-${color}` }).range(from + openLen, to - 5));
+            if (!active) {
+              out.push(Decoration.replace({}).range(from, from + openLen));
+              out.push(Decoration.replace({}).range(to - 5, to));
+            } else {
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + openLen));
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 5, to));
+            }
+          }
         } else if (raw.startsWith("![[")) {
           const inner = raw.slice(3, -2);
           const pipe = inner.indexOf("|");
@@ -692,15 +722,57 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           }
         }
       }
+      // Subtle styling for trailing Obsidian `^block-id` anchors
+      const blockIdMatch = text.match(BLOCK_ID_TAIL_RE);
+      if (blockIdMatch) {
+        const idLen = blockIdMatch[1].length + 1; // `^id`
+        const idFrom = line.to - idLen;
+        if (idFrom >= line.from + inlineStartOffset) {
+          out.push(
+            Decoration.mark({
+              class: "cm-md-block-id",
+              attributes: { title: `Block ID ^${blockIdMatch[1]}` },
+            }).range(idFrom, line.to),
+          );
+        }
+      }
+
+      // Highlight unresolved Notion-style inline comments anchored to quotes on this line
+      const inlineComments = opts.getInlineComments?.();
+      if (inlineComments && inlineComments.length > 0 && text.length > 0) {
+        for (const ic of inlineComments) {
+          const q = ic.quote;
+          if (!q || q.length < 2) continue;
+          const idx = text.indexOf(q, inlineStartOffset);
+          if (idx >= 0) {
+            out.push(
+              Decoration.mark({
+                class: "cm-md-comment-anchor",
+                attributes: {
+                  "data-comment-id": ic.id,
+                  title: "Click to view comment thread",
+                },
+              }).range(line.from + idx, line.from + idx + q.length),
+            );
+          }
+        }
+      }
     }
 
     return Decoration.set(decos, true);
   }
 
+  const commentSignature = (): string => {
+    const list = opts.getInlineComments?.();
+    if (!list || list.length === 0) return "";
+    return list.map((c) => `${c.id}:${c.quote}`).join("|");
+  };
+
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
       points: LineCheckpoints = new Map();
+      lastComments = commentSignature();
       constructor(view: EditorView) {
         this.decorations = buildDecorations(view, this.points);
       }
@@ -714,7 +786,10 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
             dropCheckpointsFrom(this.points, update.startState.doc.lineAt(firstChanged).number);
           }
         }
-        if (update.docChanged || update.selectionSet || update.viewportChanged) {
+        const nextComments = commentSignature();
+        const commentsChanged = nextComments !== this.lastComments;
+        if (commentsChanged) this.lastComments = nextComments;
+        if (update.docChanged || update.selectionSet || update.viewportChanged || commentsChanged) {
           this.decorations = buildDecorations(update.view, this.points);
         }
       }

@@ -1,4 +1,4 @@
-import { isTemplateNode, isTrashedNode, type PageBlock, type FormField, type TrackrNode } from "./api";
+import { isTemplateNode, isTrashedNode, parseNodeAliases, type PageBlock, type FormField, type TrackrNode } from "./api";
 import { addDays, isoDate } from "./dates";
 import { loadVaultItem, saveVaultItem } from "./workspacePrefs";
 
@@ -430,8 +430,12 @@ export function rankSidebarFilterHits(nodes: TrackrNode[], rawQuery: string, lim
   const scored: { node: TrackrNode; score: number }[] = [];
   for (const n of nodes) {
     if (isTemplateNode(n) || isTrashedNode(n)) continue;
-    const hit = fuzzyMatch(q, n.title || "Untitled");
-    if (hit) scored.push({ node: n, score: hit.score });
+    let best = fuzzyMatch(q, n.title || "Untitled")?.score ?? 0;
+    for (const alias of parseNodeAliases(n)) {
+      const ah = fuzzyMatch(q, alias);
+      if (ah && ah.score - 5 > best) best = ah.score - 5;
+    }
+    if (best > 0) scored.push({ node: n, score: best });
   }
   scored.sort((a, b) => b.score - a.score || a.node.title.localeCompare(b.node.title));
   return scored.slice(0, limit).map((s) => s.node);
