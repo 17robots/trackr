@@ -10,6 +10,8 @@ type CanvasNodeType = "text" | "file" | "link" | "group";
 export type CanvasEdgeLineStyle = "solid" | "dashed" | "dotted";
 export type CanvasEdgeRouteStyle = "curved" | "straight" | "orthogonal";
 export type CanvasGroupFillStyle = "tinted" | "outline" | "solid";
+export type CanvasCardStyle = "card" | "label";
+export type CanvasLayoutMode = "tree" | "flow" | "grid";
 
 export interface CanvasNode {
   id: string;
@@ -21,6 +23,8 @@ export interface CanvasNode {
   color?: string;
   /** For type === "text" */
   text?: string;
+  /** Optional visual presentation for text nodes ("label" = borderless floating text). */
+  cardStyle?: CanvasCardStyle;
   /** For type === "file" */
   file?: string;
   subpath?: string;
@@ -221,6 +225,9 @@ export function parseCanvasDocument(raw: string): CanvasDocument {
 
       if (type === "text") {
         node.text = typeof r.text === "string" ? r.text : "";
+        if (r.cardStyle === "card" || r.cardStyle === "label") {
+          node.cardStyle = r.cardStyle;
+        }
       } else if (type === "file") {
         node.file = typeof r.file === "string" ? r.file : "";
         if (typeof r.subpath === "string" && r.subpath) node.subpath = r.subpath;
@@ -300,8 +307,10 @@ export function serializeCanvasDocument(doc: CanvasDocument): string {
       id: n.id,
       type: n.type,
     };
-    if (n.type === "text") out.text = n.text ?? "";
-    else if (n.type === "file") {
+    if (n.type === "text") {
+      out.text = n.text ?? "";
+      if (n.cardStyle === "label") out.cardStyle = "label";
+    } else if (n.type === "file") {
       out.file = n.file ?? "";
       if (n.subpath) out.subpath = n.subpath;
     } else if (n.type === "link") {
@@ -577,6 +586,480 @@ export function canvasFileDisplayTitle(filePath: string): string {
   return leaf.replace(/\.(md|markdown|canvas)$/i, "").trim() || "Untitled";
 }
 
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|avif)(?:[?#].*)?$/i;
+
+/** Returns true if a file card path or URL points to an image asset. */
+export function isCanvasImagePath(path: string): boolean {
+  const clean = (path || "").trim();
+  if (!clean) return false;
+  return IMAGE_EXT_RE.test(clean) || /^data:image\//i.test(clean);
+}
+
+/** Extract a `#Heading` section from Markdown when a JSON Canvas `file` card specifies `subpath`. */
+export function extractMarkdownSubpath(md: string, subpath?: string): string {
+  const raw = md ?? "";
+  if (!subpath || !raw.trim()) return raw;
+  const target = subpath.replace(/^#+\s*/, "").trim().toLowerCase();
+  if (!target) return raw;
+  const slugify = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^\w\s-]/g, "")
+      .trim()
+      .replace(/\s+/g, "-");
+  const targetSlug = slugify(target);
+  const lines = raw.split(/\r?\n/);
+  let start = -1;
+  let startLevel = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(#{1,6})\s+(.*)$/);
+    if (!m) continue;
+    const headingText = m[2].trim();
+    if (
+      headingText.toLowerCase() === target ||
+      slugify(headingText) === targetSlug
+    ) {
+      start = i;
+      startLevel = m[1].length;
+      break;
+    }
+  }
+  if (start < 0) return raw;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    const m = lines[i].match(/^(#{1,6})\s+/);
+    if (m && m[1].length <= startLevel) {
+      end = i;
+      break;
+    }
+  }
+  return lines.slice(start, end).join("\n").trim();
+}
+
+/** Toggle a `- [ ]` / `- [x]` checkbox at 0-based line index inside a card's Markdown text. */
+export function toggleMarkdownTaskLine(text: string, lineIndex: number): string {
+  const lines = (text || "").split(/\r?\n/);
+  if (lineIndex < 0 || lineIndex >= lines.length) return text;
+  const line = lines[lineIndex];
+  const toggled = line.replace(/^(\s*[-*]\s+\[)([ xX])(\]\s+.*)$/, (_, pre, mark, post) => {
+    return `${pre}${mark.toLowerCase() === "x" ? " " : "x"}${post}`;
+  });
+  if (toggled === line) return text;
+  lines[lineIndex] = toggled;
+  return lines.join("\n");
+}
+
+const CANVAS_WIKILINK_RE = /\[\[([^\]|#\n]+)(?:#[^\]|\n]+)?(?:\|[^\]\n]+)?\]\]/g;
+
+/**
+ * Extract human-readable text from a canvas page (prose + cards + groups + edge labels)
+ * so global search indexes meaningful content instead of raw JSON keys or hex colors.
+ */
+export function extractCanvasSearchableText(rawBody: string): string {
+  if (!rawBody || !rawBody.trim()) return "";
+  const { prose, diagram } = splitCanvasBody(rawBody);
+  const parts: string[] = [];
+  if (prose.trim()) parts.push(prose.trim());
+  if (diagram.trim()) {
+    const doc = parseCanvasDocument(diagram);
+    for (const n of doc.nodes) {
+      if (n.type === "text" && n.text?.trim()) parts.push(n.text.trim());
+      else if (n.type === "file" && n.file?.trim()) {
+        const title = canvasFileDisplayTitle(n.file);
+        parts.push(n.subpath ? `${title} ${n.subpath}` : title);
+      } else if (n.type === "group" && n.label?.trim()) {
+        parts.push(n.label.trim());
+      } else if (n.type === "link" && n.url?.trim()) {
+        parts.push(n.url.trim());
+      }
+    }
+    for (const e of doc.edges) {
+      if (e.label?.trim()) parts.push(e.label.trim());
+    }
+  }
+  return parts.join("\n");
+}
+
+/**
+ * Extract all vault page titles referenced by a canvas page:
+ * linked `file` cards (excluding images) + `[[wikilinks]]` inside text cards and prose.
+ */
+export function extractCanvasLinkedTitles(rawBody: string): string[] {
+  if (!rawBody || !rawBody.trim()) return [];
+  const { prose, diagram } = splitCanvasBody(rawBody);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    const low = clean.toLowerCase();
+    if (!seen.has(low)) {
+      seen.add(low);
+      out.push(clean);
+    }
+  };
+  const scanWikilinks = (text: string) => {
+    if (!text || !text.includes("[[")) return;
+    CANVAS_WIKILINK_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = CANVAS_WIKILINK_RE.exec(text)) !== null) {
+      const target = m[1].trim();
+      if (target && !isCanvasImagePath(target)) push(target);
+    }
+  };
+  scanWikilinks(prose);
+  if (diagram.trim()) {
+    const doc = parseCanvasDocument(diagram);
+    for (const n of doc.nodes) {
+      if (n.type === "file" && n.file?.trim() && !isCanvasImagePath(n.file)) {
+        push(canvasFileDisplayTitle(n.file));
+      } else if (n.type === "text" && n.text) {
+        scanWikilinks(n.text);
+      }
+    }
+  }
+  return out;
+}
+
+export interface SnapGuide {
+  axis: "x" | "y";
+  pos: number;
+  start: number;
+  end: number;
+}
+
+/**
+ * Compute live Figma/Obsidian-style alignment snap adjustment + visual guide lines
+ * while dragging a selection box relative to stationary nodes.
+ */
+export function computeSmartSnap(
+  movingBounds: { minX: number; minY: number; maxX: number; maxY: number },
+  staticNodes: CanvasNode[],
+  threshold = 8,
+): { dx: number; dy: number; guides: SnapGuide[] } {
+  const mCx = (movingBounds.minX + movingBounds.maxX) / 2;
+  const mCy = (movingBounds.minY + movingBounds.maxY) / 2;
+  const mXs = [movingBounds.minX, mCx, movingBounds.maxX];
+  const mYs = [movingBounds.minY, mCy, movingBounds.maxY];
+
+  let bestDx = 0;
+  let bestDistX = threshold + 1;
+  let snapXVal: number | null = null;
+
+  let bestDy = 0;
+  let bestDistY = threshold + 1;
+  let snapYVal: number | null = null;
+
+  for (const n of staticNodes) {
+    const sXs = [n.x, n.x + n.width / 2, n.x + n.width];
+    for (const mx of mXs) {
+      for (const sx of sXs) {
+        const d = Math.abs(sx - mx);
+        if (d < bestDistX) {
+          bestDistX = d;
+          bestDx = sx - mx;
+          snapXVal = sx;
+        }
+      }
+    }
+    const sYs = [n.y, n.y + n.height / 2, n.y + n.height];
+    for (const my of mYs) {
+      for (const sy of sYs) {
+        const d = Math.abs(sy - my);
+        if (d < bestDistY) {
+          bestDistY = d;
+          bestDy = sy - my;
+          snapYVal = sy;
+        }
+      }
+    }
+  }
+
+  const guides: SnapGuide[] = [];
+  if (snapXVal !== null && bestDistX <= threshold) {
+    let minY = movingBounds.minY + bestDy;
+    let maxY = movingBounds.maxY + bestDy;
+    for (const n of staticNodes) {
+      const sXs = [n.x, n.x + n.width / 2, n.x + n.width];
+      if (sXs.some((sx) => Math.abs(sx - snapXVal!) < 0.5)) {
+        if (n.y < minY) minY = n.y;
+        if (n.y + n.height > maxY) maxY = n.y + n.height;
+      }
+    }
+    guides.push({ axis: "x", pos: snapXVal, start: minY - 24, end: maxY + 24 });
+  } else {
+    bestDx = 0;
+  }
+
+  if (snapYVal !== null && bestDistY <= threshold) {
+    let minX = movingBounds.minX + bestDx;
+    let maxX = movingBounds.maxX + bestDx;
+    for (const n of staticNodes) {
+      const sYs = [n.y, n.y + n.height / 2, n.y + n.height];
+      if (sYs.some((sy) => Math.abs(sy - snapYVal!) < 0.5)) {
+        if (n.x < minX) minX = n.x;
+        if (n.x + n.width > maxX) maxX = n.x + n.width;
+      }
+    }
+    guides.push({ axis: "y", pos: snapYVal, start: minX - 24, end: maxX + 24 });
+  } else {
+    bestDy = 0;
+  }
+
+  return { dx: bestDx, dy: bestDy, guides };
+}
+
+export type CanvasAlignMode = "left" | "center" | "right" | "top" | "middle" | "bottom";
+
+/** Align 2+ selected nodes along an edge or center line. */
+export function alignCanvasNodes(
+  nodes: CanvasNode[],
+  selectedIds: Set<string>,
+  mode: CanvasAlignMode,
+): CanvasNode[] {
+  const sel = nodes.filter((n) => selectedIds.has(n.id));
+  if (sel.length < 2) return nodes;
+  const bounds = computeCanvasBounds(sel);
+  if (!bounds) return nodes;
+  return nodes.map((n) => {
+    if (!selectedIds.has(n.id)) return n;
+    switch (mode) {
+      case "left":
+        return { ...n, x: Math.round(bounds.minX) };
+      case "center":
+        return { ...n, x: Math.round(bounds.cx - n.width / 2) };
+      case "right":
+        return { ...n, x: Math.round(bounds.maxX - n.width) };
+      case "top":
+        return { ...n, y: Math.round(bounds.minY) };
+      case "middle":
+        return { ...n, y: Math.round(bounds.cy - n.height / 2) };
+      case "bottom":
+        return { ...n, y: Math.round(bounds.maxY - n.height) };
+    }
+  });
+}
+
+/** Evenly distribute 3+ selected nodes along the horizontal or vertical axis. */
+export function distributeCanvasNodes(
+  nodes: CanvasNode[],
+  selectedIds: Set<string>,
+  axis: "horizontal" | "vertical",
+): CanvasNode[] {
+  const sel = nodes.filter((n) => selectedIds.has(n.id));
+  if (sel.length < 3) return nodes;
+  const sorted = [...sel].sort((a, b) => (axis === "horizontal" ? a.x - b.x : a.y - b.y));
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  const totalSpan =
+    axis === "horizontal"
+      ? last.x + last.width - first.x
+      : last.y + last.height - first.y;
+  const sumSize = sorted.reduce(
+    (acc, n) => acc + (axis === "horizontal" ? n.width : n.height),
+    0,
+  );
+  const gap = (totalSpan - sumSize) / (sorted.length - 1);
+  const nextPos = new Map<string, number>();
+  let cursor = axis === "horizontal" ? first.x : first.y;
+  for (const n of sorted) {
+    nextPos.set(n.id, Math.round(cursor));
+    cursor += (axis === "horizontal" ? n.width : n.height) + gap;
+  }
+  return nodes.map((n) => {
+    const pos = nextPos.get(n.id);
+    if (pos === undefined) return n;
+    return axis === "horizontal" ? { ...n, x: pos } : { ...n, y: pos };
+  });
+}
+
+/** Match width, height, or both across 2+ selected nodes to the largest selected dimension. */
+export function matchCanvasNodeSize(
+  nodes: CanvasNode[],
+  selectedIds: Set<string>,
+  dim: "width" | "height" | "both",
+): CanvasNode[] {
+  const sel = nodes.filter((n) => selectedIds.has(n.id));
+  if (sel.length < 2) return nodes;
+  const maxW = Math.max(...sel.map((n) => n.width));
+  const maxH = Math.max(...sel.map((n) => n.height));
+  return nodes.map((n) => {
+    if (!selectedIds.has(n.id)) return n;
+    return {
+      ...n,
+      width: dim === "width" || dim === "both" ? Math.round(maxW) : n.width,
+      height: dim === "height" || dim === "both" ? Math.round(maxH) : n.height,
+    };
+  });
+}
+
+function escapeXml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+/** Render a standalone SVG representation of a CanvasDocument for crisp SVG/PNG export. */
+export function exportCanvasToSvg(
+  doc: CanvasDocument,
+  opts?: { theme?: "dark" | "light"; padding?: number },
+): string {
+  const dark = opts?.theme !== "light";
+  const pad = opts?.padding ?? 48;
+  const bg = dark ? "#18181b" : "#ffffff";
+  const surface = dark ? "#232329" : "#f8f9fa";
+  const borderDefault = dark ? "#3f3f46" : "#d4d4d8";
+  const textPrimary = dark ? "#f4f4f5" : "#18181b";
+  const textMuted = dark ? "#a1a1aa" : "#52525b";
+  const edgeDefault = dark ? "#71717a" : "#71717a";
+
+  const hidden = new Set<string>();
+  for (const n of doc.nodes) {
+    if (n.type === "group" && n.collapsed) {
+      for (const cid of cardsInsideGroup(n, doc.nodes)) hidden.add(cid);
+    }
+  }
+  const visibleNodes = doc.nodes.filter((n) => !hidden.has(n.id));
+  const bounds = computeCanvasBounds(visibleNodes) ?? {
+    minX: 0,
+    minY: 0,
+    maxX: 600,
+    maxY: 400,
+    width: 600,
+    height: 400,
+    cx: 300,
+    cy: 200,
+  };
+  const vx = Math.round(bounds.minX - pad);
+  const vy = Math.round(bounds.minY - pad - 24);
+  const vw = Math.round(bounds.width + pad * 2);
+  const vh = Math.round(bounds.height + pad * 2 + 24);
+  const byId = new Map(visibleNodes.map((n) => [n.id, n]));
+
+  const groups = visibleNodes.filter((n) => n.type === "group");
+  const cards = visibleNodes.filter((n) => n.type !== "group");
+
+  const svgParts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${vw}" height="${vh}" viewBox="${vx} ${vy} ${vw} ${vh}">`,
+    `<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${bg}" />`,
+  ];
+
+  // Groups first
+  for (const g of groups) {
+    const col = resolveCanvasColor(g.color);
+    const fill =
+      g.fillStyle === "outline"
+        ? "none"
+        : g.fillStyle === "solid"
+          ? surface
+          : col
+            ? col.bg
+            : dark
+              ? "rgba(255,255,255,0.04)"
+              : "rgba(0,0,0,0.03)";
+    const stroke = col?.border ?? borderDefault;
+    svgParts.push(
+      `<rect x="${g.x}" y="${g.y}" width="${g.width}" height="${g.height}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="1.5" stroke-dasharray="6 4" />`,
+    );
+    const lbl = escapeXml(g.label || "Group");
+    const pillW = Math.max(54, lbl.length * 7.5 + 18);
+    svgParts.push(
+      `<rect x="${g.x}" y="${g.y - 26}" width="${pillW}" height="22" rx="6" fill="${col?.stroke ?? surface}" stroke="${stroke}" stroke-width="1" />`,
+      `<text x="${g.x + 9}" y="${g.y - 11}" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="${col ? "#ffffff" : textPrimary}">${lbl}</text>`,
+    );
+  }
+
+  // Edges
+  for (const e of doc.edges) {
+    const fn = byId.get(e.fromNode);
+    const tn = byId.get(e.toNode);
+    if (!fn || !tn) continue;
+    const geom = edgeCurveBetween(e, fn, tn);
+    const col = resolveCanvasColor(e.color);
+    const stroke = col?.stroke ?? edgeDefault;
+    const sw = e.strokeWidth === 1 ? 1.4 : e.strokeWidth === 3 ? 3.2 : 2;
+    const dash =
+      e.lineStyle === "dashed"
+        ? ` stroke-dasharray="8 5"`
+        : e.lineStyle === "dotted"
+          ? ` stroke-dasharray="2 5" stroke-linecap="round"`
+          : "";
+    svgParts.push(
+      `<path d="${geom.path}" fill="none" stroke="${stroke}" stroke-width="${sw}"${dash} />`,
+    );
+    if ((e.toEnd ?? "arrow") === "arrow") {
+      svgParts.push(`<polygon points="${arrowHeadPoints(geom.x2, geom.y2, geom.toAngle)}" fill="${stroke}" />`);
+    }
+    if (e.fromEnd === "arrow") {
+      svgParts.push(`<polygon points="${arrowHeadPoints(geom.x1, geom.y1, geom.fromAngle)}" fill="${stroke}" />`);
+    }
+    if (e.label) {
+      const lbl = escapeXml(e.label);
+      const pillW = Math.max(40, lbl.length * 7 + 16);
+      svgParts.push(
+        `<rect x="${(geom.mx - pillW / 2).toFixed(1)}" y="${(geom.my - 11).toFixed(1)}" width="${pillW}" height="22" rx="11" fill="${surface}" stroke="${stroke}" stroke-width="1" />`,
+        `<text x="${geom.mx.toFixed(1)}" y="${(geom.my + 4).toFixed(1)}" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="500" fill="${textPrimary}">${lbl}</text>`,
+      );
+    }
+  }
+
+  // Cards
+  for (const n of cards) {
+    const col = resolveCanvasColor(n.color);
+    const isLabel = n.type === "text" && n.cardStyle === "label";
+    const fill = col?.bg ?? surface;
+    const stroke = col?.border ?? borderDefault;
+    const clipId = `clip-${n.id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+    svgParts.push(
+      `<defs><clipPath id="${clipId}"><rect x="${n.x + 8}" y="${n.y + 8}" width="${Math.max(10, n.width - 16)}" height="${Math.max(10, n.height - 16)}" /></clipPath></defs>`,
+    );
+    if (!isLabel) {
+      svgParts.push(
+        `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="8" fill="${surface}" />`,
+        `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.5" />`,
+      );
+    }
+    const rawText =
+      n.type === "file"
+        ? canvasFileDisplayTitle(n.file ?? "")
+        : n.type === "link"
+          ? n.url ?? "Link"
+          : n.text ?? "";
+    const maxChars = Math.max(14, Math.floor((n.width - 24) / 7.2));
+    const wrapped: string[] = [];
+    for (const para of rawText.split(/\r?\n/)) {
+      const clean = para.replace(/^#{1,6}\s+/, "");
+      if (!clean.trim()) {
+        wrapped.push("");
+        continue;
+      }
+      let cur = clean;
+      while (cur.length > maxChars) {
+        let cut = cur.lastIndexOf(" ", maxChars);
+        if (cut < 6) cut = maxChars;
+        wrapped.push(cur.slice(0, cut));
+        cur = cur.slice(cut).trimStart();
+      }
+      if (cur) wrapped.push(cur);
+    }
+    svgParts.push(`<g clip-path="url(#${clipId})">`);
+    const maxLines = Math.max(1, Math.floor((n.height - 20) / 18));
+    for (let i = 0; i < Math.min(wrapped.length, maxLines); i++) {
+      const isHeader = i === 0 && (n.type === "file" || n.type === "link");
+      svgParts.push(
+        `<text x="${n.x + 12}" y="${n.y + 24 + i * 18}" font-family="system-ui, -apple-system, sans-serif" font-size="${isHeader ? 13 : 12.5}" font-weight="${isHeader ? 600 : 400}" fill="${n.type === "link" ? textMuted : textPrimary}">${escapeXml(wrapped[i])}</text>`,
+      );
+    }
+    svgParts.push(`</g>`);
+  }
+
+  svgParts.push(`</svg>`);
+  return svgParts.join("\n");
+}
+
 /** Trigger a `.canvas` JSON download in the browser. */
 export function downloadCanvasFile(title: string, doc: CanvasDocument): void {
   const json = serializeCanvasDocument(doc);
@@ -584,4 +1067,371 @@ export function downloadCanvasFile(title: string, doc: CanvasDocument): void {
   void import("./exporting").then(({ downloadFile }) => {
     downloadFile(`${safe}.canvas`, json, "application/json;charset=utf-8");
   });
+}
+
+/** Trigger a `.svg` vector diagram download in the browser. */
+export function downloadCanvasSvg(title: string, doc: CanvasDocument, theme?: "dark" | "light"): void {
+  const svg = exportCanvasToSvg(doc, { theme });
+  const safe = (title || "diagram").replace(/[\\/:*?"<>|]+/g, "_").trim() || "diagram";
+  void import("./exporting").then(({ downloadFile }) => {
+    downloadFile(`${safe}.svg`, svg, "image/svg+xml;charset=utf-8");
+  });
+}
+
+/** Render the SVG diagram onto an offscreen canvas at 2x DPI and download as PNG. */
+export function downloadCanvasPng(title: string, doc: CanvasDocument, theme?: "dark" | "light"): void {
+  const svg = exportCanvasToSvg(doc, { theme });
+  const safe = (title || "diagram").replace(/[\\/:*?"<>|]+/g, "_").trim() || "diagram";
+  const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const img = new Image();
+  img.onload = () => {
+    const scale = 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.scale(scale, scale);
+      ctx.drawImage(img, 0, 0);
+      canvas.toBlob((pngBlob) => {
+        URL.revokeObjectURL(url);
+        if (!pngBlob) return;
+        const pngUrl = URL.createObjectURL(pngBlob);
+        const a = document.createElement("a");
+        a.href = pngUrl;
+        a.download = `${safe}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
+      }, "image/png");
+    } else {
+      URL.revokeObjectURL(url);
+    }
+  };
+  img.onerror = () => URL.revokeObjectURL(url);
+  img.src = url;
+}
+
+export interface SemanticCardSummary {
+  title: string;
+  subtitle?: string;
+  struck: boolean;
+}
+
+function stripInlineMdForSummary(raw: string): string {
+  return raw
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^[-*+]\s+\[[ xX]\]\s+/, "")
+    .replace(/^[-*+]\s+/, "")
+    .replace(/^>\s?/, "")
+    .replace(/\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|([^\]]+))?\]\]/g, (_m, target: string, alias?: string) =>
+      (alias || target).trim(),
+    )
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/[*_`]+/g, "")
+    .trim();
+}
+
+/** Extract crisp headline + subtitle for Semantic Zoom (<= 45% zoom). */
+export function extractSemanticCardSummary(
+  node: CanvasNode,
+  linkedTitle?: string,
+): SemanticCardSummary {
+  if (node.type === "group") {
+    return { title: node.label?.trim() || "Group", struck: false };
+  }
+  if (node.type === "file") {
+    return {
+      title: linkedTitle?.trim() || canvasFileDisplayTitle(node.file ?? "") || "Page",
+      subtitle: node.subpath || undefined,
+      struck: false,
+    };
+  }
+  if (node.type === "link") {
+    const clean = (node.url ?? "").trim();
+    try {
+      const u = new URL(clean);
+      return { title: u.hostname.replace(/^www\./i, ""), subtitle: u.pathname !== "/" ? u.pathname : undefined, struck: false };
+    } catch {
+      return { title: clean || "Link", struck: false };
+    }
+  }
+  const lines = (node.text ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return { title: "Empty note", struck: false };
+  const firstRaw = lines[0];
+  const struck = /^~~.+~~$/.test(firstRaw.replace(/^#{1,6}\s+/, "").trim());
+  const title = stripInlineMdForSummary(firstRaw) || "Note";
+  const second = lines[1] ? stripInlineMdForSummary(lines[1]) : undefined;
+  return {
+    title: title.slice(0, 48),
+    subtitle: second ? second.slice(0, 56) : undefined,
+    struck,
+  };
+}
+
+/**
+ * Tidy Auto-Layout: arranges selected non-group nodes (or all non-group nodes if none selected)
+ * into a clean top-down Tree, left-to-right Flow, or uniform Grid without overlaps.
+ */
+export function layoutCanvasNodes(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  selectedIds: Set<string>,
+  mode: CanvasLayoutMode,
+): CanvasNode[] {
+  const candidates = nodes.filter(
+    (n) => n.type !== "group" && (selectedIds.size === 0 || selectedIds.has(n.id)),
+  );
+  if (candidates.length < 2) return nodes;
+
+  const targetIds = new Set(candidates.map((n) => n.id));
+  const origin = computeCanvasBounds(candidates)!;
+  const startX = Math.round(origin.minX / 20) * 20;
+  const startY = Math.round(origin.minY / 20) * 20;
+  const gapX = 56;
+  const gapY = 64;
+
+  const posMap = new Map<string, { x: number; y: number }>();
+
+  if (mode === "grid") {
+    const sorted = [...candidates].sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
+    const cols = Math.max(2, Math.ceil(Math.sqrt(sorted.length)));
+    const colWidths = new Array<number>(cols).fill(0);
+    const rowCount = Math.ceil(sorted.length / cols);
+    const rowHeights = new Array<number>(rowCount).fill(0);
+    sorted.forEach((n, idx) => {
+      const c = idx % cols;
+      const r = Math.floor(idx / cols);
+      colWidths[c] = Math.max(colWidths[c], n.width);
+      rowHeights[r] = Math.max(rowHeights[r], n.height);
+    });
+    sorted.forEach((n, idx) => {
+      const c = idx % cols;
+      const r = Math.floor(idx / cols);
+      let x = startX;
+      for (let i = 0; i < c; i++) x += colWidths[i] + gapX;
+      let y = startY;
+      for (let j = 0; j < r; j++) y += rowHeights[j] + gapY;
+      posMap.set(n.id, { x: Math.round(x / 20) * 20, y: Math.round(y / 20) * 20 });
+    });
+  } else {
+    // Layered DAG layout using longest-path BFS from roots (handles cycles cleanly).
+    const incoming = new Map<string, number>();
+    const outgoing = new Map<string, string[]>();
+    for (const n of candidates) {
+      incoming.set(n.id, 0);
+      outgoing.set(n.id, []);
+    }
+    for (const e of edges) {
+      if (!targetIds.has(e.fromNode) || !targetIds.has(e.toNode) || e.fromNode === e.toNode) continue;
+      outgoing.get(e.fromNode)!.push(e.toNode);
+      incoming.set(e.toNode, (incoming.get(e.toNode) ?? 0) + 1);
+    }
+    const level = new Map<string, number>();
+    const roots = candidates
+      .filter((n) => (incoming.get(n.id) ?? 0) === 0)
+      .sort((a, b) => (mode === "tree" ? a.x - b.x : a.y - b.y));
+    const queue: string[] = roots.length > 0 ? roots.map((r) => r.id) : [candidates[0].id];
+    for (const r of queue) level.set(r, 0);
+
+    const visitedCap = candidates.length * candidates.length + 10;
+    let steps = 0;
+    while (queue.length > 0 && steps < visitedCap) {
+      steps++;
+      const cur = queue.shift()!;
+      const curLvl = level.get(cur) ?? 0;
+      for (const nxt of outgoing.get(cur) ?? []) {
+        const nextLvl = curLvl + 1;
+        if ((level.get(nxt) ?? -1) < nextLvl && nextLvl < candidates.length) {
+          level.set(nxt, nextLvl);
+          queue.push(nxt);
+        }
+      }
+    }
+    // Any unvisited disconnected components start at level 0
+    for (const n of candidates) {
+      if (!level.has(n.id)) level.set(n.id, 0);
+    }
+
+    const layers = new Map<number, CanvasNode[]>();
+    for (const n of candidates) {
+      const l = level.get(n.id) ?? 0;
+      const arr = layers.get(l) ?? [];
+      arr.push(n);
+      layers.set(l, arr);
+    }
+    const sortedLayerKeys = [...layers.keys()].sort((a, b) => a - b);
+
+    if (mode === "tree") {
+      // Top-down layers, centered horizontally per layer
+      const layerMeta = sortedLayerKeys.map((k) => {
+        const items = layers.get(k)!.sort((a, b) => a.x - b.x);
+        const totalW = items.reduce((acc, n) => acc + n.width, 0) + Math.max(0, items.length - 1) * gapX;
+        const maxH = Math.max(...items.map((n) => n.height));
+        return { items, totalW, maxH };
+      });
+      const widest = Math.max(...layerMeta.map((l) => l.totalW));
+      let curY = startY;
+      for (const lm of layerMeta) {
+        let curX = startX + (widest - lm.totalW) / 2;
+        for (const n of lm.items) {
+          posMap.set(n.id, { x: Math.round(curX / 20) * 20, y: Math.round(curY / 20) * 20 });
+          curX += n.width + gapX;
+        }
+        curY += lm.maxH + gapY + 24;
+      }
+    } else {
+      // Left-to-right flow, centered vertically per column
+      const layerMeta = sortedLayerKeys.map((k) => {
+        const items = layers.get(k)!.sort((a, b) => a.y - b.y);
+        const totalH = items.reduce((acc, n) => acc + n.height, 0) + Math.max(0, items.length - 1) * gapY;
+        const maxW = Math.max(...items.map((n) => n.width));
+        return { items, totalH, maxW };
+      });
+      const tallest = Math.max(...layerMeta.map((l) => l.totalH));
+      let curX = startX;
+      for (const lm of layerMeta) {
+        let curY = startY + (tallest - lm.totalH) / 2;
+        for (const n of lm.items) {
+          posMap.set(n.id, { x: Math.round(curX / 20) * 20, y: Math.round(curY / 20) * 20 });
+          curY += n.height + gapY;
+        }
+        curX += lm.maxW + gapX + 32;
+      }
+    }
+  }
+
+  return nodes.map((n) => {
+    const p = posMap.get(n.id);
+    return p ? { ...n, x: p.x, y: p.y } : n;
+  });
+}
+
+/**
+ * Find vault pages linked to/from the selected canvas card(s) (via `file` title or inline `[[wikilinks]]`)
+ * that are not yet present on the canvas, returning new `file` cards fanned out cleanly + labeled edges.
+ */
+export function computePulledLinkedNodes(
+  doc: CanvasDocument,
+  anchorIds: Set<string>,
+  allNodes: TrackrNode[],
+  currentCanvasId?: number,
+): { nodes: CanvasNode[]; edges: CanvasEdge[] } {
+  const anchors = doc.nodes.filter((n) => anchorIds.has(n.id) && n.type !== "group");
+  if (anchors.length === 0) return { nodes: [], edges: [] };
+
+  const byTitle = new Map<string, TrackrNode>();
+  for (const n of allNodes) {
+    if (n.id === currentCanvasId) continue;
+    byTitle.set(n.title.trim().toLowerCase(), n);
+  }
+
+  // Track vault titles already represented on the canvas as file cards
+  const existingTitles = new Set<string>();
+  for (const cn of doc.nodes) {
+    if (cn.type === "file" && cn.file && !isCanvasImagePath(cn.file)) {
+      existingTitles.add(canvasFileDisplayTitle(cn.file).toLowerCase());
+    }
+  }
+
+  const wikiRe = /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/g;
+  const extractTitles = (body: string): string[] => {
+    const out: string[] = [];
+    let m: RegExpExecArray | null;
+    wikiRe.lastIndex = 0;
+    while ((m = wikiRe.exec(body)) !== null) {
+      const t = (m[1] || "").trim();
+      if (t) out.push(t);
+    }
+    return out;
+  };
+
+  interface PullCandidate {
+    anchor: CanvasNode;
+    vaultNode: TrackrNode;
+    direction: "outgoing" | "backlink";
+  }
+
+  const discovered = new Map<number, PullCandidate>();
+  for (const anchor of anchors) {
+    const anchorTitles: string[] = [];
+    if (anchor.type === "file" && anchor.file && !isCanvasImagePath(anchor.file)) {
+      const t = canvasFileDisplayTitle(anchor.file);
+      anchorTitles.push(t);
+      const vn = byTitle.get(t.toLowerCase());
+      if (vn?.body_md) {
+        for (const outTitle of extractTitles(vn.body_md)) {
+          const target = byTitle.get(outTitle.toLowerCase());
+          if (target && !existingTitles.has(target.title.toLowerCase()) && !discovered.has(target.id)) {
+            discovered.set(target.id, { anchor, vaultNode: target, direction: "outgoing" });
+          }
+        }
+      }
+    } else if (anchor.type === "text" && anchor.text) {
+      for (const outTitle of extractTitles(anchor.text)) {
+        const target = byTitle.get(outTitle.toLowerCase());
+        if (target && !existingTitles.has(target.title.toLowerCase()) && !discovered.has(target.id)) {
+          discovered.set(target.id, { anchor, vaultNode: target, direction: "outgoing" });
+        }
+        anchorTitles.push(outTitle);
+      }
+    }
+
+    // Backlinks: vault pages whose body_md references any anchor title
+    const anchorSet = new Set(anchorTitles.map((t) => t.toLowerCase()));
+    if (anchorSet.size > 0) {
+      for (const vn of allNodes) {
+        if (vn.id === currentCanvasId || !vn.body_md) continue;
+        if (existingTitles.has(vn.title.toLowerCase()) || discovered.has(vn.id)) continue;
+        if (anchorSet.has(vn.title.toLowerCase())) continue;
+        const refs = extractTitles(vn.body_md);
+        if (refs.some((r) => anchorSet.has(r.toLowerCase()))) {
+          discovered.set(vn.id, { anchor, vaultNode: vn, direction: "backlink" });
+        }
+      }
+    }
+  }
+
+  const list = [...discovered.values()].slice(0, 12);
+  if (list.length === 0) return { nodes: [], edges: [] };
+
+  const newNodes: CanvasNode[] = [];
+  const newEdges: CanvasEdge[] = [];
+  const cardW = 260;
+  const cardH = 150;
+  const gapY = 36;
+  const bounds = computeCanvasBounds(anchors)!;
+  const baseX = Math.round((bounds.maxX + 110) / 20) * 20;
+  const totalH = list.length * cardH + Math.max(0, list.length - 1) * gapY;
+  const startY = Math.round((bounds.cy - totalH / 2) / 20) * 20;
+
+  list.forEach((item, idx) => {
+    const cn: CanvasNode = {
+      id: generateCanvasId(),
+      type: "file",
+      file: `${item.vaultNode.title}.md`,
+      x: baseX + Math.floor(idx / 6) * (cardW + 60),
+      y: startY + (idx % 6) * (cardH + gapY),
+      width: cardW,
+      height: cardH,
+    };
+    newNodes.push(cn);
+    const isBack = item.direction === "backlink";
+    newEdges.push({
+      id: generateCanvasId(),
+      fromNode: isBack ? cn.id : item.anchor.id,
+      fromSide: isBack ? "left" : "right",
+      toNode: isBack ? item.anchor.id : cn.id,
+      toSide: isBack ? "right" : "left",
+      label: isBack ? "links here" : undefined,
+      lineStyle: isBack ? "dashed" : "solid",
+    });
+  });
+
+  return { nodes: newNodes, edges: newEdges };
 }

@@ -58,9 +58,14 @@ export function DiagramEdgesSvg(props: { state: DiagramState }) {
             return edgeGeometry(s, edge);
           });
           const isSelected = () => s.selectedEdgeId() === edge.id;
+          const focus = () => s.connectedFocus();
+          const isFocusConnected = () => Boolean(focus()?.edges.has(edge.id));
+          const isFocusDimmed = () => Boolean(focus() && !isFocusConnected() && !isSelected());
           const col = () => resolveCanvasColor(edge.color);
           const strokeColor = () =>
-            isSelected() ? "var(--accent)" : col()?.stroke ?? "var(--cd-edge-stroke)";
+            isSelected() || isFocusConnected()
+              ? "var(--accent)"
+              : col()?.stroke ?? "var(--cd-edge-stroke)";
           const showToArrow = () => (edge.toEnd ?? "arrow") === "arrow";
           const showFromArrow = () => edge.fromEnd === "arrow";
 
@@ -68,7 +73,14 @@ export function DiagramEdgesSvg(props: { state: DiagramState }) {
             <Show when={geom()}>
               {(g) => (
                 <g
-                  class={isSelected() ? "cd-edge-group selected" : "cd-edge-group"}
+                  class={[
+                    "cd-edge-group",
+                    isSelected() ? "selected" : "",
+                    isFocusConnected() ? "focus-connected" : "",
+                    isFocusDimmed() ? "focus-dimmed" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     s.focusViewport();
@@ -78,9 +90,25 @@ export function DiagramEdgesSvg(props: { state: DiagramState }) {
                   }}
                   onDblClick={(e) => {
                     e.stopPropagation();
+                    if (s.isReadOnly()) return;
                     s.setSelectedEdgeId(edge.id);
                     s.setEdgeLabelDraft(edge.label ?? "");
                     s.setEditingEdgeId(edge.id);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    s.focusViewport();
+                    s.setSelectedEdgeId(edge.id);
+                    s.setSelectedNodeIds(new Set<string>());
+                    const w = s.screenToWorld(e.clientX, e.clientY);
+                    s.setContextMenu({
+                      clientX: e.clientX,
+                      clientY: e.clientY,
+                      worldX: w.x,
+                      worldY: w.y,
+                      target: { kind: "edge", edgeId: edge.id },
+                    });
                   }}
                 >
                   {/* Wide transparent hit area */}
@@ -90,7 +118,7 @@ export function DiagramEdgesSvg(props: { state: DiagramState }) {
                     class="cd-edge-path"
                     d={g().path}
                     stroke={strokeColor()}
-                    stroke-width={strokeWidthForEdge(edge, isSelected())}
+                    stroke-width={strokeWidthForEdge(edge, isSelected() || isFocusConnected())}
                     stroke-dasharray={dashArrayForEdge(edge)}
                     stroke-linecap={edge.lineStyle === "dotted" ? "round" : undefined}
                   />
@@ -147,12 +175,26 @@ export function DiagramEdgesSvg(props: { state: DiagramState }) {
           );
         }}
       </Show>
+
+      {/* Live Smart Alignment Snap Guides while dragging cards */}
+      <For each={s.snapGuides()}>
+        {(guide) => (
+          <line
+            class="cd-snap-guide"
+            x1={guide.axis === "x" ? guide.pos : guide.start}
+            y1={guide.axis === "x" ? guide.start : guide.pos}
+            x2={guide.axis === "x" ? guide.pos : guide.end}
+            y2={guide.axis === "x" ? guide.end : guide.pos}
+          />
+        )}
+      </For>
     </svg>
   );
 }
 
 export function DiagramEdgeLabels(props: { state: DiagramState; actions: DiagramActions }) {
   const s = props.state;
+  const hiddenIds = createMemo(() => collapsedHiddenIds(s));
   const finishLabel = (edgeId: string) => {
     props.actions.updateEdge(edgeId, { label: s.edgeLabelDraft().trim() || undefined });
     s.setEditingEdgeId(null);
@@ -161,6 +203,7 @@ export function DiagramEdgeLabels(props: { state: DiagramState; actions: Diagram
     <For each={s.doc().edges}>
       {(edge) => {
         const geom = createMemo(() => {
+          if (hiddenIds().has(edge.fromNode) || hiddenIds().has(edge.toNode)) return null;
           if (!edge.label && s.editingEdgeId() !== edge.id) return null;
           return edgeGeometry(s, edge);
         });

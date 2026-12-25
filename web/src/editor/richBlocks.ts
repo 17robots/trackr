@@ -33,6 +33,7 @@ import {
   SAVE_TRANSCLUDED_NODE_EVENT,
   type SaveTranscludedNodeDetail,
 } from "./transclusion";
+import { exportCanvasToSvg, isCanvasPageNode, parseCanvasDocument } from "../canvasDiagram";
 
 /* ============================================================================
  * Live Preview Rich Widgets (Callouts, Math, Tables, Transclusions)
@@ -693,6 +694,28 @@ class TransclusionWidget extends WidgetType {
         msg.className = "muted";
         msg.textContent = `Note "${this.target}" not found — click title to create.`;
         body.appendChild(msg);
+        return;
+      }
+      if (this.sourceNode && isCanvasPageNode(this.sourceNode)) {
+        const wrap = document.createElement("div");
+        wrap.className = "cd-transclusion-svg-wrap";
+        wrap.title = `Open canvas "${this.resolvedTitle}"`;
+        const t = document.documentElement.dataset.theme ?? "notion";
+        const theme = t === "notion-light" || t === "paper" ? "light" : "dark";
+        wrap.innerHTML = exportCanvasToSvg(parseCanvasDocument(this.sourceNode.body_md), {
+          theme,
+          padding: 28,
+        });
+        wrap.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        wrap.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          followWikilink(this.target, e.ctrlKey || e.metaKey, this.opts.onOpenWikilink, this.opts.onJumpToHeading);
+        });
+        body.appendChild(wrap);
         return;
       }
       const parsed = parseMarkdownBlocks(mdText).slice(0, 32);

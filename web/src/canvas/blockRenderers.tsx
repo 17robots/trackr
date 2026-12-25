@@ -429,24 +429,52 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
               </Loading>
             }
           >
-            {(page) => (
-              <div class="doc-embedded-diagram-wrap">
-                <Loading fallback={<div class="muted" style="padding: 16px">Loading diagram…</div>}>
-                  <CanvasDiagramView
-                    nodeId={page().id}
-                    title={page().title}
-                    bodyMd={page().body_md}
-                    allNodes={props.allNodes}
-                    onSaveBody={(next) => props.onUpdateBody(page(), next, "typed")}
-                    onOpenNode={(n, inNewTab) => {
-                      if (inNewTab && props.onOpenNodeNewTab) props.onOpenNodeNewTab(n);
-                      else props.onOpenNode(n);
-                    }}
-                    onOpenWikilink={props.onOpenWikilink}
+            {(page) => {
+              let wrapEl: HTMLDivElement | undefined;
+              const startResize = (e: PointerEvent) => {
+                if (!wrapEl) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const startY = e.clientY;
+                const startH = wrapEl.getBoundingClientRect().height;
+                const onMove = (ev: PointerEvent) => {
+                  if (!wrapEl) return;
+                  const nextH = Math.max(260, Math.min(920, Math.round(startH + (ev.clientY - startY))));
+                  wrapEl.style.height = `${nextH}px`;
+                };
+                const onUp = () => {
+                  window.removeEventListener("pointermove", onMove);
+                  window.removeEventListener("pointerup", onUp);
+                };
+                window.addEventListener("pointermove", onMove);
+                window.addEventListener("pointerup", onUp);
+              };
+              return (
+                <div ref={wrapEl} class="doc-embedded-diagram-wrap">
+                  <Loading fallback={<div class="muted" style="padding: 16px">Loading diagram…</div>}>
+                    <CanvasDiagramView
+                      nodeId={page().id}
+                      title={page().title}
+                      bodyMd={page().body_md}
+                      allNodes={props.allNodes}
+                      inline={true}
+                      onSaveBody={(next) => props.onUpdateBody(page(), next, "typed")}
+                      onSaveLinkedNodeBody={(n, next) => props.onUpdateBody(n, next, "typed")}
+                      onOpenNode={(n, inNewTab) => {
+                        if (inNewTab && props.onOpenNodeNewTab) props.onOpenNodeNewTab(n);
+                        else props.onOpenNode(n);
+                      }}
+                      onOpenWikilink={props.onOpenWikilink}
+                    />
+                  </Loading>
+                  <div
+                    class="doc-embedded-diagram-resizer"
+                    title="Drag to resize inline canvas height"
+                    onPointerDown={startResize}
                   />
-                </Loading>
-              </div>
-            )}
+                </div>
+              );
+            }}
           </Show>
         </div>
       </div>

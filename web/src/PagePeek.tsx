@@ -829,9 +829,74 @@ export function PagePeek(props: PagePeekProps) {
               </Match>
               <Match when={props.view === "canvas"}>
                 <div class="page-peek-canvas">
+                  <Show when={canvasSummary().viewBox && canvasSummary().doc.nodes.length > 0}>
+                    {(() => {
+                      const doc = () => canvasSummary().doc;
+                      const byId = () => new Map(doc().nodes.map((n) => [n.id, n]));
+                      return (
+                        <div class="page-peek-canvas-minimap">
+                          <svg
+                            viewBox={canvasSummary().viewBox!}
+                            preserveAspectRatio="xMidYMid meet"
+                            class="page-peek-canvas-svg"
+                          >
+                            <For each={doc().nodes.filter((n) => n.type === "group")}>
+                              {(g) => (
+                                <rect
+                                  x={g.x}
+                                  y={g.y}
+                                  width={g.width}
+                                  height={g.height}
+                                  rx={14}
+                                  fill="color-mix(in srgb, var(--accent) 8%, transparent)"
+                                  stroke="var(--border)"
+                                  stroke-width="6"
+                                  stroke-dasharray="14 10"
+                                />
+                              )}
+                            </For>
+                            <For each={doc().edges}>
+                              {(e) => {
+                                const fn = byId().get(e.fromNode);
+                                const tn = byId().get(e.toNode);
+                                if (!fn || !tn) return null;
+                                return (
+                                  <line
+                                    x1={fn.x + fn.width / 2}
+                                    y1={fn.y + fn.height / 2}
+                                    x2={tn.x + tn.width / 2}
+                                    y2={tn.y + tn.height / 2}
+                                    stroke="var(--muted)"
+                                    stroke-width="5"
+                                    stroke-opacity="0.55"
+                                  />
+                                );
+                              }}
+                            </For>
+                            <For each={doc().nodes.filter((n) => n.type !== "group")}>
+                              {(n) => (
+                                <rect
+                                  x={n.x}
+                                  y={n.y}
+                                  width={n.width}
+                                  height={n.height}
+                                  rx={12}
+                                  fill={n.type === "file" ? "color-mix(in srgb, var(--accent) 22%, var(--surface))" : "var(--surface)"}
+                                  stroke={n.type === "file" ? "var(--accent)" : "var(--border)"}
+                                  stroke-width="6"
+                                />
+                              )}
+                            </For>
+                          </svg>
+                        </div>
+                      );
+                    })()}
+                  </Show>
                   <div class="page-peek-canvas-stats">
-                    {canvasSummary().cards} {canvasSummary().cards === 1 ? "card" : "cards"} · {canvasSummary().links}{" "}
-                    {canvasSummary().links === 1 ? "link" : "links"}
+                    {canvasSummary().cards} {canvasSummary().cards === 1 ? "card" : "cards"}
+                    {canvasSummary().groups > 0 ? ` · ${canvasSummary().groups} ${canvasSummary().groups === 1 ? "group" : "groups"}` : ""}
+                    {" · "}
+                    {canvasSummary().links} {canvasSummary().links === 1 ? "link" : "links"}
                   </div>
                   <ul class="page-peek-list">
                     <For each={canvasSummary().titles}>

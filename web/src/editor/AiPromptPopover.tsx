@@ -110,8 +110,7 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
             <span>✦ Ask AI</span>
             <Show when={providers().length > 0}>
               <select
-                class="input-sm"
-                style={{ "font-size": "11px", padding: "2px 6px" }}
+                class="input compact"
                 value={connection()}
                 onChange={(e) => setConnection(e.currentTarget.value)}
               >

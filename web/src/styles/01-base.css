@@ -32,6 +32,8 @@
   --scroll-thumb-hover: rgba(255, 255, 255, 0.22);
   --shadow: rgba(0, 0, 0, 0.48);
   --backdrop: rgba(12, 12, 12, 0.65);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' stroke='rgba(255,255,255,0.52)' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --select-chevron-open: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 7.5 6 4.5 9 7.5' stroke='rgba(255,255,255,0.84)' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
 }
 
@@ -66,6 +68,8 @@
   --scroll-thumb-hover: rgba(55, 53, 47, 0.28);
   --shadow: rgba(15, 15, 15, 0.14);
   --backdrop: rgba(15, 15, 15, 0.32);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' stroke='rgba(55,53,47,0.62)' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --select-chevron-open: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 7.5 6 4.5 9 7.5' stroke='rgba(55,53,47,0.9)' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 /* --- Theme: Warm Obsidian / Graphite --- */
@@ -198,6 +202,8 @@
   --scroll-thumb-hover: rgba(31, 28, 24, 0.26);
   --shadow: rgba(25, 20, 14, 0.16);
   --backdrop: rgba(25, 22, 18, 0.34);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' stroke='rgba(32,29,25,0.62)' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --select-chevron-open: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 7.5 6 4.5 9 7.5' stroke='rgba(32,29,25,0.9)' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 /* --- Display Scale Tokens (Obsidian-crisp default rhythm) --- */
@@ -447,6 +453,17 @@ body,
   from {
     opacity: 0;
     transform: translateY(-3px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes popoverPopInUp {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.985);
   }
   to {
     opacity: 1;
@@ -759,19 +776,56 @@ input[type="search"]::-webkit-search-results-decoration {
 .input,
 select.input,
 textarea.input {
-  background: var(--input-bg);
+  background-color: var(--input-bg);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 7px;
   padding: 9px 12px;
   font: inherit;
   font-size: var(--fs-sm);
-  transition: border-color 110ms ease, background 110ms ease;
+  transition: border-color 110ms ease, background-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
+}
+
+/* Uniform desktop dropdown triggers: strip native OS/GTK combobox chrome everywhere
+   and render the same crisp stroke chevron, height rhythm, and focus states. */
+select:not([multiple]):not(.table-summary-select) {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 11px 11px;
+  padding-right: 26px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  line-height: 1.3;
+  transition: border-color 110ms ease, background-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
+}
+
+select:not([multiple]):not(.table-summary-select)[data-dropdown-open="true"] {
+  background-image: var(--select-chevron-open);
+}
+
+select:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
 }
 
 select.input {
+  height: var(--btn-h);
+  padding: 0 28px 0 10px;
+  border-radius: 6px;
   background-color: var(--surface-raised);
   border-color: var(--border-strong);
+  background-position: right 9px center;
+}
+
+select.input:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--border-strong) 65%, var(--text) 35%);
+  background-color: color-mix(in srgb, var(--surface-raised) 90%, var(--text) 5%);
 }
 
 .base-popover select.input,
@@ -791,23 +845,100 @@ select.input {
   border-color: var(--border-strong);
 }
 
-.input.compact,
-select.input.compact {
+.input.compact {
   padding: 6px 9px;
   font-size: var(--fs-xs);
   border-radius: 6px;
 }
 
+select.input.compact {
+  height: var(--tool-h);
+  padding: 0 24px 0 8px;
+  font-size: var(--fs-xs);
+  border-radius: 6px;
+  background-position: right 7px center;
+}
+
 .input:focus,
 select.input:focus,
+select.input[data-dropdown-open="true"],
+select:not([multiple]):not(.table-summary-select)[data-dropdown-open="true"],
 textarea.input:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
+/* Unified portaled dropdown menu for all desktop <select> controls */
+.base-popover.trackr-select-popover {
+  position: fixed;
+  z-index: 300;
+  margin: 0;
+  gap: 2px;
+  padding: 5px;
+  box-sizing: border-box;
+}
+
+.base-popover.trackr-select-popover.trackr-select-popover-above {
+  transform-origin: bottom center;
+  animation-name: popoverPopInUp;
+}
+
+.base-popover.trackr-select-popover .popover-list {
+  max-height: 290px;
+}
+
+.base-popover.trackr-select-popover .popover-item.kbd-highlighted {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.base-popover.trackr-select-popover .popover-item.active.kbd-highlighted {
+  background: var(--subtle-hover);
+  color: var(--text);
+}
+
+.base-popover.trackr-select-popover .popover-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.base-popover.trackr-select-popover .popover-item:disabled:hover {
+  background: transparent;
+  color: var(--text-soft);
+}
+
+.base-popover.trackr-select-popover .popover-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+/* Shared inline dropdown chevron glyph for custom menu triggers */
+.ui-dropdown-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--muted);
+  opacity: 0.85;
+  transition: transform 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.active > .ui-dropdown-caret,
+[aria-expanded="true"] > .ui-dropdown-caret,
+.prop-picker-trigger[aria-expanded="true"] .prop-pill-caret,
+.base-view-trigger.active .base-caret {
+  color: var(--text-soft);
+  opacity: 1;
+  transform: rotate(180deg);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .base-popover,
+  .trackr-select-popover,
   .modal,
   .tab-context-menu,
   .vault-popover,

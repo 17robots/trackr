@@ -1,5 +1,5 @@
 import { isBackingList, isTemplateNode, isTrashedNode, parseMultiValue, type ModelForm, type TrackrNode } from "./api";
-import { isCanvasPageNode } from "./canvasDiagram";
+import { extractCanvasLinkedTitles, isCanvasPageNode } from "./canvasDiagram";
 import { isBlockMarkerLine, stripAllEmbedMarkers } from "./docEmbeds";
 import { isCollectionPage, isRow } from "./pageView";
 
@@ -92,7 +92,9 @@ function getNodeWikilinkCache(node: TrackrNode): NodeLinkCacheEntry {
   const hit = nodeLinkCache.get(node);
   if (hit && hit.body === body && hit.props === props) return hit;
 
-  const bodyTargets = extractWikilinkTargets(body);
+  const bodyTargets = isCanvasPageNode(node)
+    ? extractCanvasLinkedTitles(body)
+    : extractWikilinkTargets(body);
   const propTargets: Array<{ key: string; raw: string; targets: string[] }> = [];
   for (const [k, v] of Object.entries(props || {})) {
     if (k.startsWith("_") || typeof v !== "string") continue;

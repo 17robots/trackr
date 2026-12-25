@@ -18,7 +18,7 @@ import { fieldValueOf, isStatusLikeCol, propTypeIcon, UNASSIGNED_GROUP } from ".
 import { clearNodeDrag, isDragLeavingElement } from "../dragTransfer";
 import { buildTableSubItemTree, summarizeColumn } from "./collectionHelpers";
 import { rowActionNeedsIcon } from "./rowActions";
-import { IconGripVertical, IconPlay } from "../Icons";
+import { IconChevronDown, IconGripVertical, IconPlay } from "../Icons";
 import type { CollectionCtx } from "./context";
 
 // The table view: sortable, resizable, draggable column headers, grouped or
@@ -1362,7 +1362,11 @@ export function TableView(p: { ctx: CollectionCtx }) {
                               : "table-summary-val"
                           }
                         >
-                          {display() || "Calculate ▾"}
+                          {display() || (
+                            <>
+                              Calculate <IconChevronDown size={10} />
+                            </>
+                          )}
                         </span>
                         <select
                           class="table-summary-select"

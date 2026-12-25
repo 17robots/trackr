@@ -22,7 +22,7 @@ import {
 } from "./api";
 import { isCanvasPageNode } from "./canvasDiagram";
 import { TemplatePicker } from "./modals/TemplatePicker";
-import { IconCamera, IconCheckSquare, IconClock, IconPencil, IconSquare } from "./Icons";
+import { IconCamera, IconCheckSquare, IconChevronDown, IconClock, IconPencil, IconSquare } from "./Icons";
 import { pageIcon, pageViewOf, viewIcon, VIEW_NAMES, type PageView } from "./pageView";
 import {
   parseQuickCaptureInput,
@@ -698,7 +698,7 @@ export function QuickCaptureModal(props: {
                   </>
                 )}
               </Show>
-              <span class="qc-dest-chev">▾</span>
+              <IconChevronDown size={11} class="qc-dest-chev" />
             </button>
 
             <Show when={destPickerOpen()}>

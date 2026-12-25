@@ -1,28 +1,74 @@
 /* Canvas diagram: board, nodes, edges, ports and controls. */
 
-/* A canvas page scrolls as one: header, text, then the board at most of the pane's
-   height, then backlinks. The board keeps the wheel for its own pan and zoom. */
+/* A canvas page keeps the spatial board full-bleed, with collapsible Notes,
+   Properties, and Backlinks trays that never steal space when collapsed. */
 .cd-page-top {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 20px 6px;
+  padding: 6px 20px 6px;
   border-bottom: 1px solid var(--border-subtle, var(--border));
   background: var(--bg);
   flex-shrink: 0;
+}
+
+.cd-page-props-tray {
+  max-height: 180px;
+  overflow-y: auto;
+  padding-top: 2px;
+}
+
+.cd-page-text {
+  max-height: 220px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border-subtle, var(--border));
+  padding-top: 6px;
 }
 
 .cd-page-text .page-body-prose {
   margin: 0;
 }
 
+.cd-page-meta-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cd-meta-pill {
+  border: 1px solid var(--border-subtle, var(--border));
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
+}
+
+.cd-meta-pill:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.cd-meta-pill.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border, var(--accent));
+  color: var(--accent);
+}
+
 .cd-page-body.slot-focused {
   box-shadow: inset 0 0 0 2px var(--accent-border, var(--accent));
 }
 
-/* Backlinks and unlinked mentions after a canvas page's board. */
+/* Backlinks and unlinked mentions tray below a canvas page's board. */
 .cd-page-foot {
   flex-shrink: 0;
+  max-height: 220px;
+  overflow-y: auto;
   padding: 0 20px;
   border-top: 1px solid var(--border-subtle, var(--border));
   background: var(--bg);
@@ -53,8 +99,7 @@
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: hidden;
   --cd-dot: color-mix(in srgb, var(--text) 14%, transparent);
   --cd-edge-stroke: color-mix(in srgb, var(--text) 42%, transparent);
 }
@@ -68,7 +113,8 @@
 
 .cd-page-body {
   position: relative;
-  flex: 0 0 max(420px, 72%);
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: hidden;
   display: flex;
 }
@@ -872,6 +918,600 @@
   border-radius: 8px;
   background: color-mix(in srgb, var(--surface) 75%, transparent);
   border: 1px solid var(--border-subtle, var(--border));
+}
+
+/* Smart Alignment Guides */
+.cd-snap-guide {
+  stroke: var(--accent);
+  stroke-width: 1.25;
+  stroke-dasharray: 5 4;
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+/* Interactive Checkbox inside Text Cards */
+.cd-md-check {
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.cd-md-check.interactive {
+  cursor: pointer;
+}
+
+.cd-md-check.interactive:hover {
+  color: var(--accent);
+}
+
+/* Image Cards & File Subpath Pill */
+.cd-image-card {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.cd-image-card-img {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  object-fit: cover;
+  display: block;
+}
+
+.cd-image-card-caption {
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-top: 1px solid var(--border-subtle, var(--border));
+}
+
+.cd-file-subpath {
+  font-size: 10.5px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 1px 6px;
+  border-radius: 999px;
+  max-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Selection Bar Popovers (Align / Distribute / Match Size) & Export Menu */
+.cd-bar-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.cd-bar-popover,
+.cd-export-popover {
+  position: absolute;
+  z-index: 30;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 168px;
+}
+
+.cd-bar-popover {
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.cd-export-popover {
+  bottom: calc(100% + 8px);
+  right: 0;
+  min-width: 215px;
+}
+
+.cd-popover-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  padding: 2px 4px 0;
+}
+
+.cd-popover-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 3px;
+}
+
+.cd-popover-row {
+  display: flex;
+  gap: 4px;
+}
+
+/* Interactive Corner Minimap */
+.cd-minimap {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 12;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(8px);
+  overflow: hidden;
+  cursor: crosshair;
+}
+
+.cd-minimap-svg {
+  display: block;
+}
+
+.cd-minimap-vp {
+  fill: color-mix(in srgb, var(--accent) 14%, transparent);
+  stroke: var(--accent);
+  stroke-width: 1.25;
+}
+
+/* Floating In-Canvas Search Bar (⌘F) */
+.cd-search-bar {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.cd-search-icon {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.cd-search-input {
+  width: 170px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.cd-search-count {
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 24px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Right-Click Context Menu */
+.cd-ctx-menu {
+  position: absolute;
+  z-index: 35;
+  min-width: 196px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cd-ctx-item {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cd-ctx-item:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.cd-ctx-item.danger:hover {
+  background: rgba(224, 82, 82, 0.16);
+  color: #e05252;
+}
+
+.cd-ctx-key {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-family: var(--mono, monospace);
+}
+
+.cd-ctx-sep {
+  height: 1px;
+  background: var(--border-subtle, var(--border));
+  margin: 3px 4px;
+}
+
+/* Read-only Lock Badge */
+.cd-locked-badge {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  z-index: 15;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--border);
+  pointer-events: none;
+}
+
+/* PagePeek Spatial Thumbnail */
+.page-peek-canvas-minimap {
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle, var(--border));
+  background: color-mix(in srgb, var(--bg) 82%, var(--surface));
+  padding: 6px;
+  margin-bottom: 10px;
+}
+
+.page-peek-canvas-svg {
+  width: 100%;
+  height: 118px;
+  display: block;
+}
+
+/* ============================================================================
+ * Spatial Thinking Workspace: Labels, Semantic Zoom, Focus Edges, Drawers & Inline Canvases
+ * ============================================================================ */
+
+/* Borderless floating text label */
+.cd-node.cd-node-label {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.cd-node.cd-node-label:hover {
+  border-color: color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+.cd-node.cd-node-label.selected,
+.cd-node.cd-node-label.editing {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--surface) 45%, transparent);
+}
+
+.cd-node.cd-node-label .cd-card-md,
+.cd-node.cd-node-label .cd-md-p {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.cd-label-textarea {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+/* Connected-edge focus highlighting */
+.cd-edge-group.focus-dimmed {
+  opacity: 0.22;
+  transition: opacity 0.14s ease;
+}
+
+.cd-edge-group.focus-connected {
+  opacity: 1;
+}
+
+.cd-node.cd-focus-connected {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+/* Semantic Zoom (<= 45%): crisp legible titles */
+.cd-node-semantic .cd-card-inner,
+.cd-node-semantic .cd-file-card-body {
+  display: flex;
+  align-items: center;
+}
+
+.cd-semantic-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 2px 4px;
+  overflow: hidden;
+}
+
+.cd-semantic-title {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.18;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.cd-semantic-title.struck {
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+.cd-semantic-sub {
+  font-size: 15px;
+  line-height: 1.25;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cd-semantic-active .cd-group-label {
+  font-size: 18px;
+  font-weight: 700;
+  padding: 4px 10px;
+}
+
+.cd-semantic-badge {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  z-index: 15;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  pointer-events: none;
+}
+
+/* Inline [[ wikilink autocomplete inside text card */
+.cd-wiki-suggest {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 8px;
+  z-index: 40;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.cd-wiki-suggest-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cd-wiki-suggest-item:hover,
+.cd-wiki-suggest-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Tidy popover */
+.cd-tidy-popover {
+  min-width: 176px;
+  padding: 6px;
+}
+
+/* Frame stepper button inside Controls */
+.cd-ctrl-frame {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 11.5px;
+  font-weight: 500;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cd-ctrl-frame:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+/* Slide-Over Linked Note Drawer & Canvas Page Notes Drawer */
+.cd-note-drawer,
+.cd-page-notes-drawer {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 62px;
+  width: min(390px, calc(100% - 24px));
+  z-index: 32;
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, var(--surface) 97%, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: -8px 8px 32px rgba(0, 0, 0, 0.38);
+  overflow: hidden;
+}
+
+.cd-page-body {
+  position: relative;
+}
+
+.cd-note-drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+  flex-shrink: 0;
+}
+
+.cd-note-drawer-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cd-note-drawer-props {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+}
+
+.cd-note-drawer-prop {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-2, var(--bg-soft));
+  border: 1px solid var(--border-subtle, var(--border));
+  color: var(--text-soft);
+}
+
+.cd-note-drawer-body,
+.cd-page-notes-drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.cd-note-drawer-editor {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 220px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* Inline Canvas scroll-safety hint & bottom height resizer */
+.doc-embedded-diagram-wrap {
+  position: relative;
+  height: 440px;
+  min-height: 260px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle, var(--border));
+}
+
+.doc-embedded-diagram-resizer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 8px;
+  cursor: ns-resize;
+  z-index: 30;
+  background: linear-gradient(to top, color-mix(in srgb, var(--border) 50%, transparent), transparent);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.doc-embedded-diagram-wrap:hover .doc-embedded-diagram-resizer {
+  opacity: 1;
+}
+
+.cd-inline-scroll-hint {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 20;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--border);
+  pointer-events: none;
+}
+
+/* Live spatial SVG transclusion (![[Canvas]]) */
+.cd-transclusion-svg-wrap {
+  width: 100%;
+  max-height: 320px;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle, var(--border));
+  cursor: pointer;
+  background: var(--bg);
+}
+
+.cd-transclusion-svg-wrap svg {
+  width: 100%;
+  height: auto;
+  max-height: 316px;
+  display: block;
 }
 
 @media (max-width: 780px) {

@@ -441,7 +441,7 @@
 
   /* Turn context menus & remaining popovers into clean, scrollable bottom sheets
      that always clear the 58px mobile bottom navigation bar. */
-  .base-popover:not(.wikilink-suggest-popover):not(.vault-popover):not(.embed-menu-popover):not(.note-mode-popover):not(.page-view-popover):not(.new-tab-popover):not(.split-picker-popover),
+  .base-popover:not(.wikilink-suggest-popover):not(.vault-popover):not(.embed-menu-popover):not(.note-mode-popover):not(.page-view-popover):not(.new-tab-popover):not(.split-picker-popover):not(.trackr-select-popover),
   .block-context-menu,
   .page-context-menu,
   .page-menu-popover,
@@ -506,7 +506,7 @@
 
   /* Lift every bottom-sheet popover & modal cleanly ABOVE the iOS virtual keyboard,
      anchored directly to the visual viewport so the top close bar NEVER scrolls off-screen. */
-  html.mobile-kb-open .base-popover:not(.wikilink-suggest-popover):not(.embed-menu-popover):not(.note-mode-popover):not(.page-view-popover):not(.new-tab-popover):not(.split-picker-popover),
+  html.mobile-kb-open .base-popover:not(.wikilink-suggest-popover):not(.embed-menu-popover):not(.note-mode-popover):not(.page-view-popover):not(.new-tab-popover):not(.split-picker-popover):not(.trackr-select-popover),
   html.mobile-kb-open .opt-cell-popover,
   html.mobile-kb-open .add-prop-popover,
   html.mobile-kb-open .filter-popover,

@@ -1,6 +1,7 @@
 import { parseWikilinkRef } from "../markdownHelpers";
 import { isPageTile, pageTileTargetId } from "../pageTile";
-import { collectionRowView, isCollectionPage, listsInUntaggedCollection } from "../pageView";
+import { collectionRowView, explicitView, isCollectionPage, listsInUntaggedCollection } from "../pageView";
+import { extractCanvasLinkedTitles } from "../canvasDiagram";
 import { parseCollectionFields, parseFlatDcf, relationTargetOf, selectSourceCollectionIdOf } from "./fields";
 import { isTemplateNode } from "./templates";
 import { isBackingList, isSidebarHidden, isTrashedNode, type BaseViewStyle, type FormField, type PageBlock, type ModelForm, type PropValue, type SavedBaseView, type TrackrNode } from "./types";
@@ -972,12 +973,27 @@ const relationBacklinkIndexCache = new WeakMap<
 function bodyWikilinksFor(n: TrackrNode): string[] {
   const cached = nodeBodyLinksCache.get(n);
   if (cached) return cached;
-  if (!n.body_md || !n.body_md.includes("[[")) {
+  if (!n.body_md) {
     nodeBodyLinksCache.set(n, []);
     return [];
   }
   const seen = new Set<string>();
   const out: string[] = [];
+  if (explicitView(n) === "canvas") {
+    for (const title of extractCanvasLinkedTitles(n.body_md)) {
+      const low = title.toLowerCase();
+      if (!seen.has(low)) {
+        seen.add(low);
+        out.push(low);
+      }
+    }
+    nodeBodyLinksCache.set(n, out);
+    return out;
+  }
+  if (!n.body_md.includes("[[")) {
+    nodeBodyLinksCache.set(n, []);
+    return [];
+  }
   for (const l of extractWikilinks(n.body_md)) {
     const low = l.toLowerCase();
     if (!seen.has(low)) {

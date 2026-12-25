@@ -19,6 +19,7 @@ import {
 import { COVER_GRADIENTS, resolveCoverValue } from "./pageCovers";
 import { VIEW_NAMES, viewIcon, type PageView } from "./pageView";
 import { QUICK_MODEL_PRESETS } from "./app/modelGraduation";
+import { IconChevronDown } from "./Icons";
 
 /** The icons the icon picker offers. */
 export const CURATED_ICONS = ["▣", "⊞", "¶", "◈", "◇", "◉", "◎", "✦", "★", "❖", "◷", "⇄", "↗", "≡", "▤", "◫", "✓", "ƒ", "Σ", "#"];
@@ -411,7 +412,8 @@ export function PageHeader(props: PageHeaderProps) {
                       setViewPickerOpen(!viewPickerOpen());
                     }}
                   >
-                    {viewIcon(props.view)} {VIEW_NAMES[props.view]} ▾
+                    {viewIcon(props.view)} {VIEW_NAMES[props.view]}
+                    <IconChevronDown size={11} />
                   </button>
                   <Show when={viewPickerOpen()}>
                     <Portal>

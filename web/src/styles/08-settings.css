@@ -373,16 +373,16 @@ pre.blueprint {
 .auto-search-list {
   position: absolute;
   z-index: 30;
-  top: 100%;
+  top: calc(100% + 5px);
   left: 0;
   right: 0;
-  margin-top: 2px;
   max-height: 240px;
   overflow-y: auto;
+  padding: 5px;
   background: var(--popover);
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+  border-radius: 8px;
+  box-shadow: 0 10px 30px var(--shadow);
 }
 
 .auto-search-option,
@@ -2339,14 +2339,25 @@ pre.blueprint {
 .obs-inline-input,
 .obs-inline-select {
   width: 100%;
-  background: transparent;
+  background-color: transparent;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: 6px;
   color: var(--text);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-xs);
   padding: 3px 6px;
   outline: none;
+}
+
+.obs-inline-select {
+  height: var(--tool-h);
+  padding: 0 24px 0 8px;
+  background-position: right 7px center;
+}
+
+.obs-inline-select:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  border-color: var(--border);
 }
 
 .obs-inline-input.mono {
@@ -2355,8 +2366,9 @@ pre.blueprint {
 }
 
 .obs-inline-input:focus,
-.obs-inline-select:focus {
-  background: var(--input-bg);
+.obs-inline-select:focus,
+.obs-inline-select[data-dropdown-open="true"] {
+  background-color: var(--input-bg);
   border-color: var(--accent-border);
 }
 

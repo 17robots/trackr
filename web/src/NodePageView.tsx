@@ -24,6 +24,8 @@ import { canEdit, VIEW_ONLY_MESSAGE } from "./app/access";
 import { isTypingTarget } from "./shortcuts";
 import {
   downloadCanvasFile,
+  downloadCanvasPng,
+  downloadCanvasSvg,
   isCanvasPageNode,
   joinCanvasBody,
   parseCanvasDocument,
@@ -157,6 +159,8 @@ export interface NodePageViewProps {
   onInsertTemplate?: (tpl: PageTemplate, hostNode: TrackrNode, place: BlockPlace) => Promise<boolean>;
   /** Switches the page to another view (the view picker). */
   onChangeView?: (node: TrackrNode, view: PageView) => void;
+  /** Creates a new vault page (used by Canvas "Convert card to Vault Page"). */
+  onCreateVaultPage?: (title: string, bodyMd: string, parentId?: number) => Promise<TrackrNode | null>;
   onOpenNodeSettings?: (node: TrackrNode) => void;
   nodeWorkflowCount?: number;
   /** The handlers the page's blocks use. */
@@ -940,6 +944,22 @@ export function NodePageView(props: NodePageViewProps) {
 
   // A canvas page's diagram, without its text.
   const diagramJson = () => splitCanvasBody(displayBody()).diagram;
+  const canvasProseText = () => splitCanvasBody(displayBody()).prose.trim();
+  const [canvasNotesOpen, setCanvasNotesOpen] = createSignal(false);
+  const [canvasPropsOpen, setCanvasPropsOpen] = createSignal(false);
+  const [canvasBacklinksOpen, setCanvasBacklinksOpen] = createSignal(false);
+
+  createEffect(
+    () => props.node.id,
+    () => {
+      setCanvasNotesOpen(false);
+      setCanvasPropsOpen(false);
+      setCanvasBacklinksOpen(false);
+    },
+  );
+
+  const showCanvasNotes = () => canvasNotesOpen() || canvasProseText().length > 0;
+  const showCanvasProps = () => canvasPropsOpen() || visiblePropCount() > 0;
 
   // The diagram saves its JSON; the page's stored text goes with it. The
   // diagram pushes its own undo steps, so the save is "typed".
@@ -1088,13 +1108,47 @@ export function NodePageView(props: NodePageViewProps) {
   function renderCanvasStats() {
     const stats = createMemo(() => {
       const d = parseCanvasDocument(diagramJson());
-      return { cards: d.nodes.length, edges: d.edges.length };
+      const cards = d.nodes.filter((n) => n.type !== "group").length;
+      const groups = d.nodes.filter((n) => n.type === "group").length;
+      return { cards, groups, edges: d.edges.length };
     });
     return (
-      <span class="cd-page-stats">
-        {stats().cards} {stats().cards === 1 ? "card" : "cards"} · {stats().edges}{" "}
-        {stats().edges === 1 ? "link" : "links"}
-      </span>
+      <div class="cd-page-meta-bar">
+        <span class="cd-page-stats">
+          {stats().cards} {stats().cards === 1 ? "card" : "cards"}
+          {stats().groups > 0 ? ` · ${stats().groups} ${stats().groups === 1 ? "group" : "groups"}` : ""}
+          {" · "}
+          {stats().edges} {stats().edges === 1 ? "link" : "links"}
+        </span>
+        <button
+          type="button"
+          class={showCanvasNotes() ? "cd-meta-pill active" : "cd-meta-pill"}
+          title="Toggle Markdown notes above canvas"
+          onClick={() => {
+            const next = !showCanvasNotes();
+            setCanvasNotesOpen(next);
+            if (next) queueMicrotask(() => enterTextSegment("start"));
+          }}
+        >
+          Notes{canvasProseText() ? " ●" : ""}
+        </button>
+        <button
+          type="button"
+          class={showCanvasProps() ? "cd-meta-pill active" : "cd-meta-pill"}
+          title="Toggle page properties"
+          onClick={() => setCanvasPropsOpen((v) => !v)}
+        >
+          Props{visiblePropCount() > 0 ? ` (${visiblePropCount()})` : ""}
+        </button>
+        <button
+          type="button"
+          class={canvasBacklinksOpen() ? "cd-meta-pill active" : "cd-meta-pill"}
+          title="Toggle backlinks & mentions"
+          onClick={() => setCanvasBacklinksOpen((v) => !v)}
+        >
+          Backlinks
+        </button>
+      </div>
     );
   }
 
@@ -1212,19 +1266,57 @@ export function NodePageView(props: NodePageViewProps) {
         onDelete={() => void props.onDelete(props.node)}
         exportExtra={
           isCanvasPageNode(props.node)
-            ? (close) => (
-                <button
-                  type="button"
-                  class="popover-item"
-                  onClick={() => {
-                    close();
-                    downloadCanvasFile(titleDraft() ?? props.node.title, parseCanvasDocument(diagramJson()));
-                  }}
-                >
-                  <span class="base-view-icon">❖</span>
-                  <span class="popover-item-label">Canvas (.canvas)</span>
-                </button>
-              )
+            ? (close) => {
+                const exportTheme = () => {
+                  const t = document.documentElement.dataset.theme ?? "notion";
+                  return t === "notion-light" || t === "paper" ? ("light" as const) : ("dark" as const);
+                };
+                return (
+                  <>
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() => {
+                        close();
+                        downloadCanvasFile(titleDraft() ?? props.node.title, parseCanvasDocument(diagramJson()));
+                      }}
+                    >
+                      <span class="base-view-icon">❖</span>
+                      <span class="popover-item-label">Canvas (.canvas)</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() => {
+                        close();
+                        downloadCanvasSvg(
+                          titleDraft() ?? props.node.title,
+                          parseCanvasDocument(diagramJson()),
+                          exportTheme(),
+                        );
+                      }}
+                    >
+                      <span class="base-view-icon">◇</span>
+                      <span class="popover-item-label">Vector (.svg)</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="popover-item"
+                      onClick={() => {
+                        close();
+                        downloadCanvasPng(
+                          titleDraft() ?? props.node.title,
+                          parseCanvasDocument(diagramJson()),
+                          exportTheme(),
+                        );
+                      }}
+                    >
+                      <span class="base-view-icon">▣</span>
+                      <span class="popover-item-label">Image (.png)</span>
+                    </button>
+                  </>
+                );
+              }
             : undefined
         }
       />
@@ -1250,9 +1342,10 @@ export function NodePageView(props: NodePageViewProps) {
           if (
             props.paneActive !== false &&
             canEdit() &&
-            !isCanvasPageNode(props.node) &&
             (props.node.title.startsWith("Untitled") || props.node.title === "New Template") &&
-            !props.node.body_md.trim()
+            (!isCanvasPageNode(props.node)
+              ? !props.node.body_md.trim()
+              : parseCanvasDocument(diagramJson()).nodes.length === 0 && !canvasProseText())
           ) {
             queueMicrotask(() => {
               if (!el.isConnected || props.paneActive === false) return;
@@ -1283,7 +1376,11 @@ export function NodePageView(props: NodePageViewProps) {
           if (e.key === "Enter" || e.key === "ArrowDown") {
             e.preventDefault();
             flushTitle();
-            enterTextSegment("start");
+            if (isCanvasPageNode(props.node) && !showCanvasNotes()) {
+              focusDiagram();
+            } else {
+              enterTextSegment("start");
+            }
           }
         }}
         titleFocused={focusedSlot() === 0}
@@ -1489,17 +1586,18 @@ export function NodePageView(props: NodePageViewProps) {
         )}
       </Show>
 
-      {/* A canvas page draws its text above the diagram, and the page scrolls past both. */}
+      {/* A canvas page keeps the spatial board full-bleed, with collapsible Props tray and slide-over Page Notes drawer. */}
       <Show
         when={!isCanvasPageNode(props.node)}
         fallback={
           <div class="cd-page-shell">
             <div class="cd-page-top">
               {renderHeader()}
-              {renderProps()}
-              <div class="cd-page-text">
-                <body.View />
-              </div>
+              <Show when={showCanvasProps()}>
+                <div class="cd-page-props-tray">
+                  {renderProps()}
+                </div>
+              </Show>
             </div>
             <div
               class={focusedSlot() === diagramSlotIdx() ? "cd-page-body slot-focused" : "cd-page-body"}
@@ -1512,6 +1610,19 @@ export function NodePageView(props: NodePageViewProps) {
                   title={titleDraft() ?? props.node.title}
                   bodyMd={diagramJson()}
                   allNodes={props.allNodes}
+                  readOnly={isPageLocked()}
+                  blobBaseUrl={props.blobBaseUrl}
+                  onUploadFile={
+                    props.onUploadFile
+                      ? (file) => props.onUploadFile!(file, props.node.id)
+                      : undefined
+                  }
+                  onCreateVaultPage={
+                    props.onCreateVaultPage
+                      ? (title, bodyMd) => props.onCreateVaultPage!(title, bodyMd, props.node.id)
+                      : undefined
+                  }
+                  onToast={props.onToast}
                   onSaveBody={saveDiagram}
                   bodyFor={diagramBody}
                   onExit={leaveDiagram}
@@ -1523,10 +1634,34 @@ export function NodePageView(props: NodePageViewProps) {
                   onSaveLinkedNodeBody={props.onUpdateBody}
                 />
               </Loading>
+              <Show when={showCanvasNotes()}>
+                <aside
+                  class="cd-page-notes-drawer"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onWheel={(e) => e.stopPropagation()}
+                >
+                  <div class="cd-note-drawer-head">
+                    <span class="cd-note-drawer-title">📝 Page Notes</span>
+                    <button
+                      type="button"
+                      class="cd-ctrl-btn"
+                      title="Close notes drawer"
+                      onClick={() => setCanvasNotesOpen(false)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <div class="cd-page-notes-drawer-body">
+                    <body.View />
+                  </div>
+                </aside>
+              </Show>
             </div>
-            <div class="cd-page-foot">
-              <body.Links />
-            </div>
+            <Show when={canvasBacklinksOpen()}>
+              <div class="cd-page-foot">
+                <body.Links />
+              </div>
+            </Show>
           </div>
         }
       >

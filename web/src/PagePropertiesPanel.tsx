@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 import { MobileSheetPortal } from "./MobileSheetPortal";
 import { isNarrowViewport } from "./app/mobile";
 import { canEdit } from "./app/access";
+import { IconChevronDown } from "./Icons";
 import {
   choiceColorsOf,
   cleanFieldDoc,
@@ -715,7 +716,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                 <span class={`npill npill-${color()} clickable prop-select-pill`}>
                   <span class={`status-mini-dot ndot-${color()}`} />
                   <SelectPillLabel value={val()} allNodes={props.allNodes} disableNav={true} />
-                  <span class="prop-pill-caret">▾</span>
+                  <IconChevronDown size={10} class="prop-pill-caret" />
                 </span>
               </Show>
             </button>

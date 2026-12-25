@@ -5,7 +5,7 @@ import type { BaseFilterOp, BaseViewStyle, ChartMetric, SavedBaseView, ViewHighl
 import { CHART_KINDS, descriptionForViewType, iconForViewType, makeViewId, VIEW_TYPES } from "../collectionEngine";
 import { HIGHLIGHT_COLORS, HIGHLIGHT_OPS, highlightOpNeedsValue } from "./highlightRules";
 import { buildPresetPatch, recommendViewsForCollection, VIEW_PRESETS, type RecommendedView } from "./viewPresets";
-import { IconGripVertical } from "../Icons";
+import { IconChevronDown, IconGripVertical } from "../Icons";
 
 export interface ViewsPopoverProps {
   /** Open straight on the New View form (Alt+V). */
@@ -608,7 +608,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
               >
                 <span>{iconForViewType(ev().type)}</span>
                 <span>{viewTypeLabel(ev().type)}</span>
-                <span class="vs-caret">▾</span>
+                <IconChevronDown size={11} class="vs-caret" />
               </button>
             </div>
 

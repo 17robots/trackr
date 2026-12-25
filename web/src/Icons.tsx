@@ -59,6 +59,28 @@ export function IconChevron(p: IconProps & { open?: boolean }) {
   );
 }
 
+export function IconChevronDown(p: IconProps) {
+  const size = p.size ?? 11;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 12 12"
+      fill="none"
+      aria-hidden="true"
+      class={p.class ? `ui-dropdown-caret ${p.class}` : "ui-dropdown-caret"}
+    >
+      <path
+        d="M3 4.5 6 7.5 9 4.5"
+        stroke="currentColor"
+        stroke-width="1.45"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function IconLock(p: IconProps) {
   return (
     <svg {...base(p.size ?? 14, p.class)}>

@@ -239,8 +239,8 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
         >
           <div style={{ display: "flex", gap: "6px", "align-items": "center" }}>
             <select
-              class="input-sm"
-              style={{ flex: 1, "min-width": 0, "font-size": "11.5px" }}
+              class="input compact"
+              style={{ flex: 1, "min-width": 0 }}
               value={selectedConn()}
               onChange={(e) => {
                 setSelectedConn(e.currentTarget.value);

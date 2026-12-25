@@ -1050,12 +1050,18 @@
 .qc-prop-input {
   border: none;
   outline: none;
-  background: transparent;
+  background-color: transparent;
   color: var(--text);
   font: inherit;
   font-size: 11.5px;
   font-weight: 500;
   padding: 0;
+}
+
+.qc-prop-select {
+  padding: 0 18px 0 2px;
+  background-position: right 2px center;
+  background-size: 10px 10px;
 }
 
 .qc-footer {
@@ -1140,36 +1146,51 @@
 }
 
 .model-extends-select {
+  height: var(--tool-h);
   border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--subtle-bg);
+  border-radius: 6px;
+  background-color: var(--subtle-bg);
+  background-position: right 7px center;
   color: var(--muted);
   font: inherit;
-  font-size: 11.5px;
-  padding: 4px 7px;
-  max-width: 135px;
+  font-size: var(--fs-xs);
+  padding: 0 24px 0 8px;
+  max-width: 145px;
   cursor: pointer;
 }
 
-.model-extends-select:focus {
+.model-extends-select:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.model-extends-select:focus,
+.model-extends-select[data-dropdown-open="true"] {
   outline: none;
   border-color: var(--accent);
   color: var(--text);
 }
 
 .model-row-type-select {
+  height: var(--tool-h);
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--subtle-bg);
+  background-color: var(--subtle-bg);
+  background-position: right 7px center;
   color: var(--text);
   font: inherit;
-  font-size: 11.5px;
-  padding: 3px 6px;
+  font-size: var(--fs-xs);
+  padding: 0 24px 0 8px;
   cursor: pointer;
   flex-shrink: 0;
 }
 
-.model-row-type-select:focus {
+.model-row-type-select:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.model-row-type-select:focus,
+.model-row-type-select[data-dropdown-open="true"] {
   outline: none;
   border-color: var(--accent);
 }

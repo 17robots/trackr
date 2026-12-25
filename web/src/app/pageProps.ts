@@ -342,6 +342,31 @@ export function createPageProps(deps: PagePropsDeps) {
       onAddDocForm: handleAddDocForm,
       onInsertTemplate: insertTemplate,
       onDropNodesToHostPage: handleDropNodesToHostPage,
+      onCreateVaultPage: canEdit()
+        ? async (title: string, bodyMd: string, parentId?: number) => {
+            const ws = workspace();
+            const clean = title.trim();
+            if (!ws || !clean) return null;
+            await handleQuickCreate({
+              title: clean,
+              view: "text",
+              parentId: parentId ?? node().id,
+              body_md: bodyMd,
+            });
+            return {
+              id: -1,
+              workspace_id: ws.id,
+              parent_id: parentId ?? node().id,
+              kind: "page" as const,
+              title: clean,
+              body_md: bodyMd,
+              view_mode: "text",
+              updated_at: new Date().toISOString(),
+              models: [],
+              props: {},
+            };
+          }
+        : undefined,
       get shareActions() {
         const ws = workspace();
         const cur = node();

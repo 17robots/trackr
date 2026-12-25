@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "sol
 import { Portal } from "@solidjs/web";
 import type { TrackrNode } from "./api";
 import { isDragLeavingElement } from "./dragTransfer";
-import { IconPlus, IconSearch, IconSidebar } from "./Icons";
+import { IconChevronDown, IconPlus, IconSearch, IconSidebar } from "./Icons";
 import { TabPickerPopover, type TabPickerCandidate } from "./modals/TabPickerPopover";
 import { pageIcon } from "./pageView";
 import { createKeySelector } from "./reactive";
@@ -662,7 +662,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                           });
                         }}
                       >
-                        ▾
+                        <IconChevronDown size={10} />
                       </button>
                     </Show>
                     <span class="muted">/</span>

@@ -1247,4 +1247,151 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     }
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
+
+  await test("179. Uniform desktop dropdowns: styled triggers, custom popover menu, keyboard nav & nested popovers", async () => {
+    const hub = (await post(`${wsPath}/nodes`, { title: "Dropdown Polish Hub", view_mode: "text" })) as { id: number };
+    const tag = "e179_dropdowns";
+    const block = (await post(`${wsPath}/containers/${hub.id}/blocks`, {
+      kind: "collection",
+      config_dcf: encodeFlatDcf({
+        title: "Reading Queue",
+        scope: "local",
+        collection_tag: tag,
+        view: "table",
+      }),
+    })) as { id: number };
+
+    const parentItem = (await post(`${wsPath}/nodes`, {
+      title: "Book One",
+      parent_id: hub.id,
+      props: { _collection: tag },
+    })) as { id: number };
+    await post(`${wsPath}/nodes`, {
+      title: "Chapter Note",
+      parent_id: parentItem.id,
+      props: { _collection: tag },
+    });
+
+    await api("PATCH", `${wsPath}/nodes/${hub.id}`, {
+      body_md: `:::trackr-embed ${block.id}:::\n`,
+    });
+    await openPage(hub.id);
+
+    await cdp.eval(`(async () => {
+      for (let i = 0; i < 60; i++) {
+        if (document.querySelector('.table-subitem-bar select')) break;
+        await new Promise(r => setTimeout(r, 100));
+      }
+    })()`);
+
+    const res = (await cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      const viewTrigger = document.querySelector('.base-view-trigger');
+      const subSelect = document.querySelector('.table-subitem-bar select');
+      if (!viewTrigger || !subSelect) return { step: 'missing-triggers' };
+
+      const viewStyle = getComputedStyle(viewTrigger);
+      const selStyle = getComputedStyle(subSelect);
+      const appearance = selStyle.appearance || selStyle.webkitAppearance;
+      const hasChevronBg = selStyle.backgroundImage.includes('data:image/svg+xml');
+      const viewH = Math.round(viewTrigger.getBoundingClientRect().height);
+      const selH = Math.round(subSelect.getBoundingClientRect().height);
+
+      // 1. Mouse-down on Sub-items <select> opens unified .base-popover.trackr-select-popover
+      subSelect.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      await sleep(60);
+      const pop = document.querySelector('.base-popover.trackr-select-popover');
+      const openAttr = subSelect.getAttribute('data-dropdown-open');
+      const items = pop ? [...pop.querySelectorAll('.popover-item')].map(b => b.textContent?.trim()) : [];
+      const activeCheck = Boolean(pop?.querySelector('.popover-item.active .popover-check svg'));
+      if (!pop || openAttr !== 'true' || !activeCheck) {
+        return { step: 'open-failed', openAttr, items, activeCheck };
+      }
+
+      // 2. Click "Nested pages" option -> updates value, closes popover, keeps parent view intact
+      const nestedBtn = [...pop.querySelectorAll('.popover-item')].find(b => b.textContent?.includes('Nested pages'));
+      nestedBtn?.click();
+      await sleep(80);
+      const valAfterClick = subSelect.value;
+      const closedAfterClick = !document.querySelector('.trackr-select-popover');
+      const openAttrAfter = subSelect.getAttribute('data-dropdown-open');
+
+      // 3. Keyboard open (ArrowDown) + ArrowUp + Enter switches back to Flat
+      subSelect.focus();
+      subSelect.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      await sleep(50);
+      const openedByKey = Boolean(document.querySelector('.trackr-select-popover'));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+      await sleep(30);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await sleep(80);
+      const valAfterKey = subSelect.value;
+      const closedAfterKey = !document.querySelector('.trackr-select-popover');
+
+      // 4. Nested <select> inside FilterPopover: clicking an option must NOT close FilterPopover
+      const filterBtn = [...document.querySelectorAll('.base-header-right .ghost-tool')].find(b => b.textContent?.includes('Filter'));
+      filterBtn?.click();
+      await sleep(120);
+      const filterPop = document.querySelector('.filter-popover');
+      const filterSel = filterPop?.querySelector('select');
+      let nestedKeptParentOpen = false;
+      if (filterPop && filterSel) {
+        filterSel.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+        await sleep(60);
+        const selPop = document.querySelector('.trackr-select-popover');
+        const firstOpt = selPop?.querySelector('.popover-item');
+        firstOpt?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+        firstOpt?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        firstOpt?.click();
+        await sleep(80);
+        nestedKeptParentOpen = Boolean(document.querySelector('.filter-popover')) && !document.querySelector('.trackr-select-popover');
+      }
+
+      return {
+        step: 'done',
+        appearance,
+        hasChevronBg,
+        viewH,
+        selH,
+        items,
+        valAfterClick,
+        closedAfterClick,
+        openAttrAfter,
+        openedByKey,
+        valAfterKey,
+        closedAfterKey,
+        nestedKeptParentOpen,
+      };
+    })()`)) as {
+      step: string;
+      appearance?: string;
+      hasChevronBg?: boolean;
+      viewH?: number;
+      selH?: number;
+      items?: string[];
+      valAfterClick?: string;
+      closedAfterClick?: boolean;
+      openAttrAfter?: string | null;
+      openedByKey?: boolean;
+      valAfterKey?: string;
+      closedAfterKey?: boolean;
+      nestedKeptParentOpen?: boolean;
+    };
+
+    assert(
+      res.step === "done" &&
+        res.appearance === "none" &&
+        res.hasChevronBg === true &&
+        Math.abs((res.viewH ?? 0) - (res.selH ?? 99)) <= 1 &&
+        res.valAfterClick === "_parent" &&
+        res.closedAfterClick === true &&
+        res.openAttrAfter === null &&
+        res.openedByKey === true &&
+        res.valAfterKey === "" &&
+        res.closedAfterKey === true &&
+        res.nestedKeptParentOpen === true,
+      `Uniform desktop dropdowns E2E failed: ${JSON.stringify(res)}`,
+    );
+    assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+  });
 }

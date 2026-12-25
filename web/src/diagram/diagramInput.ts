@@ -9,6 +9,7 @@ import {
   anchorPointForSide,
   canvasFileDisplayTitle,
   cardsInsideGroup,
+  computeSmartSnap,
   generateCanvasId,
   nearestSideForPoint,
   type CanvasEdge,
@@ -60,18 +61,22 @@ function trackPointer(
 
 export function createDiagramPointerHandlers(state: DiagramState, actions: DiagramActions) {
   const {
-    doc, tx, setTx, ty, setTy, snapToGrid, spaceDown, nodeById,
+    doc, tx, setTx, ty, setTy, snapToGrid, spaceDown, isReadOnly, nodeById,
     selectedNodeIds, setSelectedNodeIds, setSelectedEdgeId,
     editingNodeId, setEditingNodeId, setEditingEdgeId,
     connectDrag, setConnectDrag, marquee, setMarquee,
-    dragPreview, setDragPreview, resizePreview, setResizePreview,
+    dragPreview, setDragPreview, resizePreview, setResizePreview, setSnapGuides,
     notePickerOpen, setNotePickerOpen, linkPromptOpen, setLinkPromptOpen,
+    setContextMenu, setExportMenuOpen, setAlignMenuOpen, setLayoutMenuOpen,
+    isInline, inlineInteractive, setInlineInteractive,
     commitDoc, updateDocLive, pushUndo, screenToWorld, zoomByFactor, viewport, focusViewport,
   } = state;
 
   function handleViewportWheel(e: WheelEvent) {
     // Allow scrolling inside an editing textarea or scrollable card without hijacking
     if (editingNodeId() && isTextInput(e.target)) return;
+    // Inline canvases stay scroll-safe until clicked (or user holds Cmd/Ctrl to zoom)
+    if (isInline() && !inlineInteractive() && !(e.ctrlKey || e.metaKey)) return;
     e.preventDefault();
     if (e.ctrlKey || e.metaKey) {
       const factor = Math.exp(-e.deltaY * 0.0045);
@@ -83,8 +88,15 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
   }
 
   function handleViewportPointerDown(e: PointerEvent) {
+    if (isInline() && !inlineInteractive()) setInlineInteractive(true);
     if (notePickerOpen()) setNotePickerOpen(false);
     if (linkPromptOpen()) setLinkPromptOpen(false);
+    setContextMenu(null);
+    setExportMenuOpen(false);
+    setAlignMenuOpen(false);
+    setLayoutMenuOpen(false);
+    setExportMenuOpen(false);
+    setAlignMenuOpen(false);
 
     // Focus the viewport for keyboard shortcuts
     if (!isTextInput(e.target)) focusViewport();
@@ -202,9 +214,23 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
   }
 
   function handleViewportDblClick(e: MouseEvent) {
+    if (isReadOnly()) return;
     if (e.target !== viewport() && !(e.target as HTMLElement).classList.contains("cd-world")) return;
     const pt = screenToWorld(e.clientX, e.clientY);
     actions.addTextCard(pt.x, pt.y, true);
+  }
+
+  function handleViewportContextMenu(e: MouseEvent) {
+    e.preventDefault();
+    focusViewport();
+    const w = screenToWorld(e.clientX, e.clientY);
+    setContextMenu({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      worldX: w.x,
+      worldY: w.y,
+      target: { kind: "canvas" },
+    });
   }
 
   function handleNodePointerDown(node: CanvasNode, e: PointerEvent) {
@@ -233,6 +259,9 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
       nextSel = new Set([node.id]);
     }
     setSelectedNodeIds(nextSel);
+    setContextMenu(null);
+    setAlignMenuOpen(false);
+    if (isReadOnly()) return;
 
     // Build full drag set (including cards inside any selected groups)
     const dragIds = new Set<string>(nextSel);
@@ -248,8 +277,21 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
 
     const startWorld = screenToWorld(e.clientX, e.clientY);
     const origPositions = new Map<string, { x: number; y: number }>();
+    const staticNodes: CanvasNode[] = [];
+    let origMinX = Infinity;
+    let origMinY = Infinity;
+    let origMaxX = -Infinity;
+    let origMaxY = -Infinity;
     for (const n of curNodes) {
-      if (dragIds.has(n.id)) origPositions.set(n.id, { x: n.x, y: n.y });
+      if (dragIds.has(n.id)) {
+        origPositions.set(n.id, { x: n.x, y: n.y });
+        if (n.x < origMinX) origMinX = n.x;
+        if (n.y < origMinY) origMinY = n.y;
+        if (n.x + n.width > origMaxX) origMaxX = n.x + n.width;
+        if (n.y + n.height > origMaxY) origMaxY = n.y + n.height;
+      } else {
+        staticNodes.push(n);
+      }
     }
     const beforeSnapshot = cloneDoc(doc());
     let moved = false;
@@ -261,12 +303,34 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
         const dy = curWorld.y - startWorld.y;
         if (!moved && Math.hypot(dx, dy) < 2) return;
         moved = true;
-        const useSnap = snapToGrid() && !ev.altKey;
+        const allowSnap = !ev.altKey;
+        const useGrid = snapToGrid() && allowSnap;
+        let smartDx = 0;
+        let smartDy = 0;
+        if (allowSnap && staticNodes.length > 0 && Number.isFinite(origMinX)) {
+          const snap = computeSmartSnap(
+            {
+              minX: origMinX + dx,
+              minY: origMinY + dy,
+              maxX: origMaxX + dx,
+              maxY: origMaxY + dy,
+            },
+            staticNodes,
+            8,
+          );
+          smartDx = snap.dx;
+          smartDy = snap.dy;
+          setSnapGuides(snap.guides);
+        } else {
+          setSnapGuides([]);
+        }
         const offsets = new Map<string, { dx: number; dy: number }>();
         for (const [id, orig] of origPositions) {
+          const adjX = smartDx !== 0 ? Math.round(orig.x + dx + smartDx) : snapVal(orig.x + dx, useGrid);
+          const adjY = smartDy !== 0 ? Math.round(orig.y + dy + smartDy) : snapVal(orig.y + dy, useGrid);
           offsets.set(id, {
-            dx: snapVal(orig.x + dx, useSnap) - orig.x,
-            dy: snapVal(orig.y + dy, useSnap) - orig.y,
+            dx: adjX - orig.x,
+            dy: adjY - orig.y,
           });
         }
         setDragPreview({ offsets });
@@ -274,6 +338,7 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
       () => {
         const finalDrag = dragPreview();
         setDragPreview(null);
+        setSnapGuides([]);
         if (moved && finalDrag) {
           const nextNodes = doc().nodes.map((n) => {
             const off = finalDrag.offsets.get(n.id);
@@ -288,7 +353,7 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
   }
 
   function handleResizePointerDown(node: CanvasNode, handle: ResizeHandle, e: PointerEvent) {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isReadOnly()) return;
     e.stopPropagation();
     e.preventDefault();
     const startWorld = screenToWorld(e.clientX, e.clientY);
@@ -344,7 +409,7 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
   }
 
   function handleConnectPointerDown(node: CanvasNode, side: CanvasSide, e: PointerEvent) {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isReadOnly()) return;
     e.stopPropagation();
     e.preventDefault();
     const anchor = anchorPointForSide(node, side);
@@ -452,6 +517,7 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
     handleViewportTouchMove,
     handleViewportTouchEnd,
     handleViewportDblClick,
+    handleViewportContextMenu,
     handleNodePointerDown,
     handleResizePointerDown,
     handleConnectPointerDown,
@@ -467,10 +533,13 @@ export interface DiagramKeyDeps {
 
 export function createDiagramKeyHandler(state: DiagramState, actions: DiagramActions, deps: () => DiagramKeyDeps) {
   const {
-    doc, setTx, setTy, nodeById, commitDoc,
+    doc, setTx, setTy, nodeById, isReadOnly, commitDoc,
     selectedNodeIds, setSelectedNodeIds, selectedEdgeId, setSelectedEdgeId,
     setEditingNodeId, setEditingEdgeId, setEdgeLabelDraft,
     notePickerOpen, setNotePickerOpen, linkPromptOpen, setLinkPromptOpen,
+    minimapOpen, setMinimapOpen, searchOpen, setSearchOpen, contextMenu, setContextMenu,
+    exportMenuOpen, setExportMenuOpen, alignMenuOpen, setAlignMenuOpen,
+    layoutMenuOpen, setLayoutMenuOpen, drawerNodeId, setDrawerNodeId,
     handleUndo, handleRedo, zoomToFit, zoomByFactor, focusViewport,
   } = state;
 
@@ -510,6 +579,24 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
       handleUndo();
       return;
     }
+    if (mod && e.key.toLowerCase() === "c") {
+      if (selectedNodeIds().size > 0) {
+        e.preventDefault();
+        actions.copySelectionToClipboard();
+      }
+      return;
+    }
+    if (mod && e.key.toLowerCase() === "v") {
+      e.preventDefault();
+      void actions.pasteFromClipboard();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      e.stopPropagation();
+      setSearchOpen(true);
+      return;
+    }
     if (mod && e.key.toLowerCase() === "d") {
       e.preventDefault();
       actions.duplicateSelected();
@@ -524,12 +611,39 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
 
     if (e.key === "Escape") {
       const busy =
-        selectedNodeIds().size > 0 || selectedEdgeId() !== null || notePickerOpen() || linkPromptOpen();
+        selectedNodeIds().size > 0 ||
+        selectedEdgeId() !== null ||
+        notePickerOpen() ||
+        linkPromptOpen() ||
+        searchOpen() ||
+        contextMenu() !== null ||
+        exportMenuOpen() ||
+        alignMenuOpen() ||
+        layoutMenuOpen() ||
+        drawerNodeId() !== null;
       setSelectedNodeIds(new Set<string>());
       setSelectedEdgeId(null);
       setNotePickerOpen(false);
       setLinkPromptOpen(false);
+      setSearchOpen(false);
+      setContextMenu(null);
+      setExportMenuOpen(false);
+      setAlignMenuOpen(false);
+      setLayoutMenuOpen(false);
+      setDrawerNodeId(null);
       if (!busy) deps().onExit?.();
+      return;
+    }
+
+    if (e.key === "m" && !mod && !e.altKey) {
+      e.preventDefault();
+      setMinimapOpen(!minimapOpen());
+      return;
+    }
+
+    if (e.key === "z" && !mod && !e.altKey) {
+      e.preventDefault();
+      actions.zoomToSelection();
       return;
     }
 
@@ -570,7 +684,22 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
       return;
     }
 
+    if (e.key === "t" && !mod && !e.altKey) {
+      e.preventDefault();
+      actions.addLabelCard(undefined, undefined, true);
+      return;
+    }
+
     if (e.key === "Tab") {
+      if (!e.shiftKey && selectedNodeIds().size === 1 && !isReadOnly()) {
+        const onlyId = Array.from(selectedNodeIds())[0];
+        const onlyNode = nodeById().get(onlyId);
+        if (onlyNode && onlyNode.type !== "group") {
+          e.preventDefault();
+          actions.branchFromSelected("child");
+          return;
+        }
+      }
       const list = doc().nodes;
       if (list.length === 0) return;
       e.preventDefault();
@@ -582,6 +711,16 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
       setSelectedNodeIds(new Set([list[nextIdx].id]));
       setSelectedEdgeId(null);
       return;
+    }
+
+    if (e.key === "Enter" && e.shiftKey && selectedNodeIds().size === 1 && !isReadOnly()) {
+      const onlyId = Array.from(selectedNodeIds())[0];
+      const onlyNode = nodeById().get(onlyId);
+      if (onlyNode && onlyNode.type !== "group") {
+        e.preventDefault();
+        actions.branchFromSelected("sibling");
+        return;
+      }
     }
 
     if (e.key === "Enter" || e.key === "i") {
@@ -624,7 +763,7 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
     if (delta) {
       e.preventDefault();
       const sel = selectedNodeIds();
-      if (sel.size > 0) {
+      if (sel.size > 0 && !isReadOnly()) {
         const step = e.shiftKey ? 5 : GRID_STEP;
         commitDoc({
           nodes: doc().nodes.map((n) =>

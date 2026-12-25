@@ -25,7 +25,8 @@ import {
   type ExternalEmbedInfo,
 } from "../mediaEmbeds";
 import { isSafeEmbedPdfUrl, safeMediaUrl, safeUrl } from "../urlSafety";
-import { resolveTransclusionData } from "./transclusion";
+import { resolveRichTransclusionData } from "./transclusion";
+import { exportCanvasToSvg, isCanvasPageNode, parseCanvasDocument } from "../canvasDiagram";
 import { IconMusic } from "../Icons";
 
 /* ============================================================================
@@ -753,7 +754,7 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
               );
             }
             if (blk.kind === "transclusion") {
-              const resolved = resolveTransclusionData(
+              const resolved = resolveRichTransclusionData(
                 blk.target,
                 blk.alias,
                 props.allNodes ?? [],
@@ -796,24 +797,48 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
                       }
                     >
                       <Show
-                        when={resolved.excerptLines.length > 0}
-                        fallback={<div class="muted">(Empty note)</div>}
+                        when={!(resolved.sourceNode && isCanvasPageNode(resolved.sourceNode))}
+                        fallback={
+                          <div
+                            class="cd-transclusion-svg-wrap"
+                            title={`Click to open "${resolved.resolvedTitle}"`}
+                            onClick={(e) =>
+                              followWikilink(blk.target, e.ctrlKey || e.metaKey, props.onOpenWikilink, props.onJumpToHeading)
+                            }
+                            innerHTML={exportCanvasToSvg(
+                              parseCanvasDocument(resolved.sourceNode!.body_md),
+                              {
+                                theme:
+                                  document.documentElement.dataset.theme === "notion-light" ||
+                                  document.documentElement.dataset.theme === "paper"
+                                    ? "light"
+                                    : "dark",
+                                padding: 28,
+                              },
+                            )}
+                          />
+                        }
                       >
-                        <For each={resolved.excerptLines}>
-                          {(ln) => (
-                            <div class="md-transclusion-line">
-                              <InlineRich
-                                text={ln}
-                                allNodes={props.allNodes}
-                                blobBaseUrl={props.blobBaseUrl}
-                                onOpenWikilink={props.onOpenWikilink}
-                                onJumpToHeading={(h) => props.onJumpToHeading(h)}
-                                onClickTag={props.onClickTag}
-                                onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
-                              />
-                            </div>
-                          )}
-                        </For>
+                        <Show
+                          when={resolved.excerptLines.length > 0}
+                          fallback={<div class="muted">(Empty note)</div>}
+                        >
+                          <For each={resolved.excerptLines}>
+                            {(ln) => (
+                              <div class="md-transclusion-line">
+                                <InlineRich
+                                  text={ln}
+                                  allNodes={props.allNodes}
+                                  blobBaseUrl={props.blobBaseUrl}
+                                  onOpenWikilink={props.onOpenWikilink}
+                                  onJumpToHeading={(h) => props.onJumpToHeading(h)}
+                                  onClickTag={props.onClickTag}
+                                  onOpenLightbox={(src, alt) => props.onOpenLightbox(src, alt)}
+                                />
+                              </div>
+                            )}
+                          </For>
+                        </Show>
                       </Show>
                     </Show>
                   </div>

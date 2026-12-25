@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { isComputedField, isMultiSelectField, multiSelectChoicesOf, type PropValue, type TrackrNode } from "../api";
 import type { Automation } from "../automations/model";
 import { isStatusLikeCol } from "../collectionEngine";
-import { IconPlay, IconZap } from "../Icons";
+import { IconChevronDown, IconPlay, IconZap } from "../Icons";
 import { rowActionNeedsIcon } from "./rowActions";
 import type { CollectionCtx } from "./context";
 
@@ -304,7 +304,7 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
                     setAutoMenuOpen(!autoMenuOpen());
                   }}
                 >
-                  <IconZap size={11} /> More ▾
+                  <IconZap size={11} /> More <IconChevronDown size={11} />
                 </button>
                 <Show when={autoMenuOpen()}>
                   <div

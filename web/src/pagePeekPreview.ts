@@ -16,7 +16,13 @@ import {
   type ModelForm,
   type TrackrNode,
 } from "./api";
-import { parseCanvasDocument, canvasFileDisplayTitle } from "./canvasDiagram";
+import {
+  computeCanvasBounds,
+  parseCanvasDocument,
+  canvasFileDisplayTitle,
+  resolveCanvasColor,
+  type CanvasDocument,
+} from "./canvasDiagram";
 import { collectColumns, fieldValueOf, matchesFilters } from "./collectionEngine";
 import { sortByManualOrder, sortByRules } from "./collection/collectionHelpers";
 import { pageTileTargetId } from "./pageTile";
@@ -136,11 +142,14 @@ export function peekCollectionRows(
   };
 }
 
-/** A canvas page in a line: how many cards and links, and a few card titles. */
+/** A canvas page in a line: how many cards and links, a few card titles, and miniature spatial preview geometry. */
 export interface PeekCanvasSummary {
   cards: number;
+  groups: number;
   links: number;
   titles: string[];
+  doc: CanvasDocument;
+  viewBox: string | null;
 }
 
 export function peekCanvasSummary(body: string, limit = 6): PeekCanvasSummary {
@@ -156,5 +165,19 @@ export function peekCanvasSummary(body: string, limit = 6): PeekCanvasSummary {
     t = t.trim();
     if (t) titles.push(t);
   }
-  return { cards: doc.nodes.filter((n) => n.type !== "group").length, links: doc.edges.length, titles };
+  const bounds = computeCanvasBounds(doc.nodes);
+  const pad = bounds ? Math.max(40, Math.min(bounds.width, bounds.height) * 0.08) : 0;
+  const viewBox = bounds
+    ? `${Math.round(bounds.minX - pad)} ${Math.round(bounds.minY - pad)} ${Math.round(bounds.width + pad * 2)} ${Math.round(bounds.height + pad * 2)}`
+    : null;
+  return {
+    cards: doc.nodes.filter((n) => n.type !== "group").length,
+    groups: doc.nodes.filter((n) => n.type === "group").length,
+    links: doc.edges.length,
+    titles,
+    doc,
+    viewBox,
+  };
 }
+
+export { resolveCanvasColor };

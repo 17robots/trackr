@@ -5,8 +5,10 @@ import type { LoginKind } from "./LoginScreen";
 import "./styles.css";
 import { isLoopbackOrigin, savedTokenFor, saveServerToken, serverLabel, serverOrigin, takeHandoff } from "./servers";
 import { applyAppearancePrefs, loadAppearancePrefs, pageVaultPrefix, VAULTS_STORAGE_KEY } from "./workspacePrefs";
+import { installUniformSelectDropdowns } from "./selectDropdown";
 
 applyAppearancePrefs(loadAppearancePrefs());
+installUniformSelectDropdowns();
 
 const LoginScreen = lazy(() =>
   import("./LoginScreen").then((m) => ({ default: m.LoginScreen })),

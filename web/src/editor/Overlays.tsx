@@ -20,7 +20,7 @@ import {
   wrapAsLink,
   type BlockTurnTarget,
 } from "./commands";
-import { IconPaperclip, IconSquare } from "../Icons";
+import { IconChevronDown, IconPaperclip, IconSquare } from "../Icons";
 
 const TURN_INTO_OPTIONS: ReadonlyArray<{ id: BlockTurnTarget; label: string; icon: string }> = [
   { id: "text", label: "Text", icon: "T" },
@@ -383,7 +383,7 @@ export function SelectionToolbar(props: {
               title="Turn block into…"
               onClick={() => setSubMenu((m) => (m === "turn" ? "none" : "turn"))}
             >
-              Turn into ▾
+              Turn into <IconChevronDown size={10} />
             </button>
             <span class="sel-bar-sep" />
             <button
@@ -432,7 +432,7 @@ export function SelectionToolbar(props: {
               title="Text & background color"
               onClick={() => setSubMenu((m) => (m === "color" ? "none" : "color"))}
             >
-              A ▾
+              A <IconChevronDown size={10} />
             </button>
             <span class="sel-bar-sep" />
             <button

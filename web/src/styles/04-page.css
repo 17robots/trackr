@@ -5432,10 +5432,11 @@ table.md-table tbody tr:hover td {
 select.input.dash-tasks-target,
 .dash-tasks-target {
   max-width: 175px;
-  height: 28px;
+  height: var(--tool-h);
   padding: 0 24px 0 8px;
-  line-height: 26px;
-  font-size: 11.5px;
+  line-height: 1.3;
+  font-size: var(--fs-xs);
+  background-position: right 7px center;
 }
 
 .dash-tasks-list {

@@ -9,6 +9,7 @@ import { isDateLikeColumn, sortFieldLabel } from "./collectionHelpers";
 import type { DateGroupBucket } from "../api";
 import {
   IconArrowUpDown,
+  IconChevronDown,
   IconFilter,
   IconGroup,
   IconList,
@@ -207,9 +208,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             <span class="base-view-icon">{iconForViewType(activeView().type)}</span>
             <span>{activeView().name}</span>
             <span class="base-caret" aria-hidden="true">
-              <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
-                <path d="M3 4.5 6 7.5 9 4.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
+              <IconChevronDown size={11} />
             </span>
           </button>
 
@@ -835,14 +834,15 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             <Show when={props.onCreateFromTemplate || props.onNewTemplate || props.onAddWithView}>
               <button
                 type="button"
-                class="base-add-caret tpl-menu-trigger"
+                class={tplMenuOpen() ? "base-add-caret tpl-menu-trigger active" : "base-add-caret tpl-menu-trigger"}
+                aria-expanded={tplMenuOpen() ? "true" : "false"}
                 title="Templates (use, set default, edit, or create new template)"
                 onClick={() => {
                   setOpenMenu(null);
                   setTplMenuOpen(!tplMenuOpen());
                 }}
               >
-                ▾
+                <IconChevronDown size={11} />
               </button>
               <Show when={tplMenuOpen()}>
                 <MobileToolbarPopover onClose={() => setTplMenuOpen(false)}>

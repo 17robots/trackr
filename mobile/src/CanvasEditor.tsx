@@ -9,6 +9,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
   type LayoutChangeEvent,
 } from "react-native";
@@ -22,6 +23,20 @@ import Svg, {
   Rect,
   Text as SvgText,
 } from "react-native-svg";
+import {
+  cardsInsideMobileGroup,
+  computePinchStep,
+  duplicateMobileNode,
+  extractMobileSemanticSummary,
+  fitMobileGroupToContents,
+  flipMobileEdgeDirection,
+  hiddenIdsByCollapsedGroups,
+  layoutMobileCanvasNodes,
+  moveNodeWithGroupChildren,
+  parseCardPreviewLines,
+  toggleMobileGroupCollapsed,
+  type MobileLayoutMode,
+} from "./canvasHelpers";
 import { openSafeExternalUrl } from "./api";
 import { BottomSheet } from "./BottomSheet";
 import {
@@ -75,6 +90,7 @@ export interface CanvasNode {
   collapsed?: boolean;
   expandedHeight?: number;
   fillStyle?: "tinted" | "outline" | "solid";
+  cardStyle?: "card" | "label";
   /** Optional legacy numeric nodeId if present in older mobile canvases. */
   nodeId?: number;
 }
@@ -343,6 +359,9 @@ export function parseCanvasDocument(raw: string): CanvasDocument {
 
       if (type === "text") {
         node.text = typeof r.text === "string" ? r.text : "";
+        if (r.cardStyle === "card" || r.cardStyle === "label") {
+          node.cardStyle = r.cardStyle;
+        }
       } else if (type === "file") {
         node.file = typeof r.file === "string" ? r.file : "";
         if (typeof r.subpath === "string" && r.subpath) node.subpath = r.subpath;
@@ -427,6 +446,7 @@ export function serializeCanvasDocument(doc: CanvasDocument): string {
     };
     if (n.type === "text") {
       out.text = n.text ?? "";
+      if (n.cardStyle === "label") out.cardStyle = "label";
     } else if (n.type === "file") {
       out.file = n.file ?? "";
       if (n.subpath) out.subpath = n.subpath;
@@ -617,6 +637,9 @@ interface DraggableCardProps {
   linkedPage: TrackrNode | null;
   readOnly: boolean;
   hasConnectedEdges: boolean;
+  groupChildCount?: number;
+  onToggleGroupCollapse?: (id: string) => void;
+  onCornerResizeEnd?: (id: string, width: number, height: number) => void;
   onSelect: (id: string) => void;
   onDragMove: (id: string, x: number, y: number) => void;
   onDragEnd: (id: string, x: number, y: number) => void;
@@ -635,6 +658,9 @@ const DraggableCard = React.memo(function DraggableCard({
   linkedPage,
   readOnly,
   hasConnectedEdges,
+  groupChildCount = 0,
+  onToggleGroupCollapse,
+  onCornerResizeEnd,
   onSelect,
   onDragMove,
   onDragEnd,
@@ -643,10 +669,13 @@ const DraggableCard = React.memo(function DraggableCard({
 }: DraggableCardProps) {
   const { theme } = useTheme();
   const dragOffset = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+  const [resizeDelta, setResizeDelta] = useState<{ dw: number; dh: number } | null>(null);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   const nodePosRef = useRef({ x: node.x, y: node.y });
   nodePosRef.current = { x: node.x, y: node.y };
+  const nodeSizeRef = useRef({ w: node.width, h: node.height });
+  nodeSizeRef.current = { w: node.width, h: node.height };
   const dragOriginRef = useRef({ x: node.x, y: node.y });
   const movedRef = useRef(false);
   const readOnlyRef = useRef(readOnly);
@@ -661,6 +690,7 @@ const DraggableCard = React.memo(function DraggableCard({
     onDragEnd,
     onDragCancel,
     onGestureActiveChange,
+    onCornerResizeEnd,
   });
   callbacksRef.current = {
     onSelect,
@@ -668,7 +698,37 @@ const DraggableCard = React.memo(function DraggableCard({
     onDragEnd,
     onDragCancel,
     onGestureActiveChange,
+    onCornerResizeEnd,
   };
+
+  const resizePanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => !readOnlyRef.current,
+      onMoveShouldSetPanResponder: () => !readOnlyRef.current,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: () => {
+        setResizeDelta({ dw: 0, dh: 0 });
+        callbacksRef.current.onGestureActiveChange?.(true);
+      },
+      onPanResponderMove: (_evt, g) => {
+        if (readOnlyRef.current) return;
+        const z = Math.max(0.2, zoomRef.current);
+        setResizeDelta({ dw: Math.round(g.dx / z), dh: Math.round(g.dy / z) });
+      },
+      onPanResponderRelease: (_evt, g) => {
+        callbacksRef.current.onGestureActiveChange?.(false);
+        setResizeDelta(null);
+        const z = Math.max(0.2, zoomRef.current);
+        const nextW = Math.max(120, Math.min(960, Math.round(nodeSizeRef.current.w + g.dx / z)));
+        const nextH = Math.max(56, Math.min(800, Math.round(nodeSizeRef.current.h + g.dy / z)));
+        callbacksRef.current.onCornerResizeEnd?.(node.id, nextW, nextH);
+      },
+      onPanResponderTerminate: () => {
+        callbacksRef.current.onGestureActiveChange?.(false);
+        setResizeDelta(null);
+      },
+    }),
+  ).current;
 
   const panResponder = useRef(
     PanResponder.create({
@@ -721,10 +781,12 @@ const DraggableCard = React.memo(function DraggableCard({
   ).current;
 
   const colorStyle = resolveCanvasColor(node.color);
+  const effW = Math.max(120, node.width + (resizeDelta?.dw ?? 0));
+  const effH = Math.max(48, node.height + (resizeDelta?.dh ?? 0));
   const screenLeft = node.x * zoom + panX;
   const screenTop = node.y * zoom + panY;
-  const screenW = Math.max(24, node.width * zoom);
-  const screenH = Math.max(20, node.height * zoom);
+  const screenW = Math.max(24, effW * zoom);
+  const screenH = Math.max(20, effH * zoom);
   const fontScale = Math.max(0.62, Math.min(1.15, zoom));
 
   const borderColor = isConnectSource
@@ -736,6 +798,16 @@ const DraggableCard = React.memo(function DraggableCard({
         : theme.borderStrong;
 
   if (node.type === "group") {
+    const groupBg =
+      node.fillStyle === "outline"
+        ? "transparent"
+        : node.fillStyle === "solid"
+          ? theme.bgElevated
+          : colorStyle
+            ? colorStyle.bg
+            : theme.mode === "light"
+              ? "rgba(55, 53, 47, 0.04)"
+              : "rgba(255, 255, 255, 0.03)";
     return (
       <Animated.View
         {...panResponder.panHandlers}
@@ -747,12 +819,9 @@ const DraggableCard = React.memo(function DraggableCard({
             width: screenW,
             height: screenH,
             borderColor,
-            backgroundColor: colorStyle
-              ? colorStyle.bg
-              : theme.mode === "light"
-                ? "rgba(55, 53, 47, 0.04)"
-                : "rgba(255, 255, 255, 0.03)",
+            backgroundColor: groupBg,
             borderWidth: selected || isConnectSource ? 2 : 1.25,
+            borderStyle: selected || node.fillStyle === "solid" ? "solid" : "dashed",
             transform: dragOffset.getTranslateTransform(),
           },
         ]}
@@ -766,10 +835,28 @@ const DraggableCard = React.memo(function DraggableCard({
             },
           ]}
         >
-          <IconFolder
-            size={Math.max(9, Math.round(11 * fontScale))}
-            color={colorStyle ? "#ffffff" : theme.textSoft}
-          />
+          {onToggleGroupCollapse && !readOnly ? (
+            <Pressable
+              onPress={() => onToggleGroupCollapse(node.id)}
+              hitSlop={8}
+              style={{ paddingHorizontal: 2 }}
+            >
+              <Text
+                style={{
+                  fontSize: Math.max(9, Math.round(11 * fontScale)),
+                  fontWeight: "700",
+                  color: colorStyle ? "#ffffff" : theme.textSoft,
+                }}
+              >
+                {node.collapsed ? "▸" : "▾"}
+              </Text>
+            </Pressable>
+          ) : (
+            <IconFolder
+              size={Math.max(9, Math.round(11 * fontScale))}
+              color={colorStyle ? "#ffffff" : theme.textSoft}
+            />
+          )}
           <Text
             numberOfLines={1}
             style={{
@@ -780,13 +867,36 @@ const DraggableCard = React.memo(function DraggableCard({
           >
             {node.label || "Group"}
           </Text>
+          {groupChildCount > 0 ? (
+            <Text
+              style={{
+                fontSize: Math.max(8, Math.round(9.5 * fontScale)),
+                fontWeight: "600",
+                color: colorStyle ? "rgba(255,255,255,0.85)" : theme.textMuted,
+              }}
+            >
+              · {groupChildCount}
+            </Text>
+          ) : null}
         </View>
+        {selected && !readOnly && !node.collapsed ? (
+          <View
+            {...resizePanResponder.panHandlers}
+            style={[
+              styles.cornerResizeHandle,
+              { backgroundColor: theme.accent, borderColor: theme.bg },
+            ]}
+          />
+        ) : null}
       </Animated.View>
     );
   }
 
-  const cardBg = colorStyle ? colorStyle.bg : theme.bgCard;
-  const cardSurfaceBg = theme.bgCard;
+  const isLabel = node.type === "text" && node.cardStyle === "label";
+  const isSemantic = zoom <= 0.45;
+  const semantic = isSemantic ? extractMobileSemanticSummary(node) : null;
+  const cardBg = isLabel ? "transparent" : colorStyle ? colorStyle.bg : theme.bgCard;
+  const cardSurfaceBg = isLabel ? "transparent" : theme.bgCard;
 
   return (
     <Animated.View
@@ -799,15 +909,15 @@ const DraggableCard = React.memo(function DraggableCard({
           width: screenW,
           height: screenH,
           backgroundColor: cardSurfaceBg,
-          borderColor,
-          borderWidth: selected || isConnectSource ? 2 : 1,
+          borderColor: isLabel && !selected && !isConnectSource ? "transparent" : borderColor,
+          borderWidth: selected || isConnectSource ? 2 : isLabel ? 0 : 1,
           borderRadius: Math.max(6, Math.round(10 * fontScale)),
           transform: dragOffset.getTranslateTransform(),
         },
       ]}
     >
       {/* Tinted overlay for preset colors */}
-      {colorStyle ? (
+      {colorStyle && !isLabel ? (
         <View
           pointerEvents="none"
           style={[
@@ -821,7 +931,7 @@ const DraggableCard = React.memo(function DraggableCard({
       ) : null}
 
       {/* Top accent bar when colored */}
-      {colorStyle ? (
+      {colorStyle && !isLabel ? (
         <View
           style={{
             height: Math.max(2, Math.round(3 * fontScale)),
@@ -837,7 +947,26 @@ const DraggableCard = React.memo(function DraggableCard({
           { padding: Math.max(5, Math.round(10 * fontScale)) },
         ]}
       >
-        {node.type === "file" ? (
+        {isSemantic && semantic ? (
+          <View style={{ flex: 1, justifyContent: "center", gap: 3 }}>
+            <Text
+              numberOfLines={2}
+              style={{
+                fontSize: 13,
+                fontWeight: "700",
+                color: semantic.struck ? theme.textMuted : theme.text,
+                textDecorationLine: semantic.struck ? "line-through" : "none",
+              }}
+            >
+              {semantic.title}
+            </Text>
+            {semantic.subtitle ? (
+              <Text numberOfLines={1} style={{ fontSize: 10, color: theme.textMuted }}>
+                {semantic.subtitle}
+              </Text>
+            ) : null}
+          </View>
+        ) : node.type === "file" ? (
           <View style={{ gap: 4, flex: 1 }}>
             <View style={styles.cardBadgeRow}>
               <IconFile
@@ -913,18 +1042,108 @@ const DraggableCard = React.memo(function DraggableCard({
             </Text>
           </View>
         ) : (
-          <Text
-            numberOfLines={Math.max(2, Math.floor(screenH / (16 * fontScale)))}
-            style={{
-              fontSize: Math.max(10, Math.round(12.5 * fontScale)),
-              lineHeight: Math.max(13, Math.round(17 * fontScale)),
-              color: node.text?.trim() ? theme.text : theme.textDim,
-            }}
-          >
-            {node.text?.trim() || "Empty card (tap Edit)"}
-          </Text>
+          <View style={{ gap: 2, flex: 1, overflow: "hidden" }}>
+            {node.text?.trim() ? (
+              parseCardPreviewLines(
+                node.text,
+                Math.max(2, Math.floor(screenH / (16 * fontScale))),
+              ).map((ln, idx) => {
+                if (ln.kind === "heading") {
+                  return (
+                    <Text
+                      key={idx}
+                      numberOfLines={1}
+                      style={{
+                        fontSize: Math.max(10.5, Math.round((ln.level === 1 ? 14 : 13) * fontScale)),
+                        fontWeight: "700",
+                        color: theme.text,
+                      }}
+                    >
+                      {ln.text}
+                    </Text>
+                  );
+                }
+                if (ln.kind === "task") {
+                  return (
+                    <Text
+                      key={idx}
+                      numberOfLines={1}
+                      style={{
+                        fontSize: Math.max(9.5, Math.round(12 * fontScale)),
+                        color: ln.done ? theme.textMuted : theme.text,
+                        textDecorationLine: ln.done ? "line-through" : "none",
+                      }}
+                    >
+                      {ln.done ? "☑ " : "☐ "}
+                      {ln.text}
+                    </Text>
+                  );
+                }
+                if (ln.kind === "bullet") {
+                  return (
+                    <Text
+                      key={idx}
+                      numberOfLines={1}
+                      style={{
+                        fontSize: Math.max(9.5, Math.round(12 * fontScale)),
+                        color: theme.text,
+                      }}
+                    >
+                      • {ln.text}
+                    </Text>
+                  );
+                }
+                if (ln.kind === "quote") {
+                  return (
+                    <Text
+                      key={idx}
+                      numberOfLines={1}
+                      style={{
+                        fontSize: Math.max(9.5, Math.round(11.5 * fontScale)),
+                        color: theme.textMuted,
+                        fontStyle: "italic",
+                      }}
+                    >
+                      │ {ln.text}
+                    </Text>
+                  );
+                }
+                return (
+                  <Text
+                    key={idx}
+                    numberOfLines={2}
+                    style={{
+                      fontSize: Math.max(9.5, Math.round(12 * fontScale)),
+                      lineHeight: Math.max(13, Math.round(16 * fontScale)),
+                      color: theme.text,
+                    }}
+                  >
+                    {ln.text}
+                  </Text>
+                );
+              })
+            ) : (
+              <Text
+                style={{
+                  fontSize: Math.max(10, Math.round(12.5 * fontScale)),
+                  color: theme.textDim,
+                }}
+              >
+                Empty card (tap Edit)
+              </Text>
+            )}
+          </View>
         )}
       </View>
+      {selected && !readOnly ? (
+        <View
+          {...resizePanResponder.panHandlers}
+          style={[
+            styles.cornerResizeHandle,
+            { backgroundColor: theme.accent, borderColor: theme.bg },
+          ]}
+        />
+      ) : null}
     </Animated.View>
   );
 });
@@ -959,10 +1178,19 @@ export function CanvasEditor({
   onGestureActiveChange,
 }: CanvasEditorProps) {
   const { theme } = useTheme();
+  const { height: winHeight } = useWindowDimensions();
+  const [expandedStage, setExpandedStage] = useState(false);
+  const stageHeight = expandedStage
+    ? Math.max(540, Math.round(winHeight * 0.78))
+    : Math.max(460, Math.round(winHeight * 0.58));
 
   const initialSplit = useMemo(() => splitCanvasBody(body), []);
   const [prose, setProse] = useState<string>(initialSplit.prose);
   const [doc, setDoc] = useState<CanvasDocument>(() => parseCanvasDocument(body));
+  const [undoStack, setUndoStack] = useState<CanvasDocument[]>([]);
+  const [redoStack, setRedoStack] = useState<CanvasDocument[]>([]);
+  const undoStackRef = useRef<CanvasDocument[]>([]);
+  const redoStackRef = useRef<CanvasDocument[]>([]);
   const docRef = useRef<CanvasDocument>(doc);
   docRef.current = doc;
   const proseRef = useRef<string>(prose);
@@ -1014,11 +1242,16 @@ export function CanvasEditor({
   const [editFieldText, setEditFieldText] = useState("");
   const [pagePickerOpen, setPagePickerOpen] = useState(false);
   const [pageSearch, setPageSearch] = useState("");
+  const [pickedPageIds, setPickedPageIds] = useState<Set<number>>(() => new Set());
   const [addLinkOpen, setAddLinkOpen] = useState(false);
   const [newLinkUrl, setNewLinkUrl] = useState("https://");
   const [edgesSheetOpen, setEdgesSheetOpen] = useState(false);
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
   const [edgeLabelDraft, setEdgeLabelDraft] = useState("");
+  const [tidySheetOpen, setTidySheetOpen] = useState(false);
+  const [noteSheetTab, setNoteSheetTab] = useState<"linked" | "notes">("notes");
+  const [peekLinkedPage, setPeekLinkedPage] = useState<TrackrNode | null>(null);
+  const [activeFrameIdx, setActiveFrameIdx] = useState(0);
 
   const hasParseError = Boolean(doc.parseError);
   const effectiveReadOnly = readOnly || hasParseError;
@@ -1073,13 +1306,54 @@ export function CanvasEditor({
   const commitDoc = useCallback(
     (updater: (prev: CanvasDocument) => CanvasDocument) => {
       if (readOnly || docRef.current.parseError) return;
-      const next = updater(docRef.current);
+      const prev = docRef.current;
+      const next = updater(prev);
+      if (next === prev) return;
+      const nextUndo = [...undoStackRef.current.slice(-39), prev];
+      undoStackRef.current = nextUndo;
+      redoStackRef.current = [];
+      setUndoStack(nextUndo);
+      setRedoStack([]);
       docRef.current = next;
       setDoc(next);
       emitSave(next, proseRef.current);
     },
     [emitSave, readOnly],
   );
+
+  const handleUndo = useCallback(() => {
+    if (readOnly || docRef.current.parseError) return;
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const prev = stack[stack.length - 1];
+    const nextUndo = stack.slice(0, -1);
+    const nextRedo = [...redoStackRef.current.slice(-39), docRef.current];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+    docRef.current = prev;
+    setDoc(prev);
+    emitSave(prev, proseRef.current);
+    void Haptics.selectionAsync();
+  }, [emitSave, readOnly]);
+
+  const handleRedo = useCallback(() => {
+    if (readOnly || docRef.current.parseError) return;
+    const stack = redoStackRef.current;
+    if (stack.length === 0) return;
+    const next = stack[stack.length - 1];
+    const nextRedo = stack.slice(0, -1);
+    const nextUndo = [...undoStackRef.current.slice(-39), docRef.current];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+    docRef.current = next;
+    setDoc(next);
+    emitSave(next, proseRef.current);
+    void Haptics.selectionAsync();
+  }, [emitSave, readOnly]);
 
   const handleProseChange = useCallback(
     (nextProse: string) => {
@@ -1152,6 +1426,10 @@ export function CanvasEditor({
       setEdgesSheetOpen(false);
       setEditingEdgeId(null);
       setEdgeLabelDraft("");
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      setUndoStack([]);
+      setRedoStack([]);
     }
     if (!switchedNode && body === lastEmittedRef.current) return;
     lastEmittedRef.current = body;
@@ -1196,32 +1474,84 @@ export function CanvasEditor({
     }
   };
 
-  // Background pan responder
+  // Background pan + two-finger pinch-to-zoom responder
   const panRef = useRef(pan);
   panRef.current = pan;
   const panOriginRef = useRef({ x: 0, y: 0 });
   const bgMovedRef = useRef(false);
+  const pinchRef = useRef<{ dist: number; midX: number; midY: number } | null>(null);
 
   const bgPanResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: (_evt, g) => Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3,
+      onMoveShouldSetPanResponder: (evt, g) =>
+        (evt.nativeEvent.touches?.length ?? 0) >= 2 || Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3,
       onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: () => {
+      onPanResponderGrant: (evt) => {
         panOriginRef.current = { ...panRef.current };
         bgMovedRef.current = false;
+        pinchRef.current = null;
+        const touches = evt.nativeEvent.touches;
+        if (touches && touches.length >= 2) {
+          const [a, b] = [touches[0], touches[1]];
+          pinchRef.current = {
+            dist: Math.max(1, Math.hypot(b.pageX - a.pageX, b.pageY - a.pageY)),
+            midX: (a.locationX + b.locationX) / 2,
+            midY: (a.locationY + b.locationY) / 2,
+          };
+          bgMovedRef.current = true;
+        }
         setGestureActive(true);
       },
-      onPanResponderMove: (_evt, g) => {
+      onPanResponderMove: (evt, g) => {
+        const touches = evt.nativeEvent.touches;
+        if (touches && touches.length >= 2) {
+          bgMovedRef.current = true;
+          const [a, b] = [touches[0], touches[1]];
+          const curDist = Math.max(1, Math.hypot(b.pageX - a.pageX, b.pageY - a.pageY));
+          const curMidX = (a.locationX + b.locationX) / 2;
+          const curMidY = (a.locationY + b.locationY) / 2;
+          if (!pinchRef.current) {
+            pinchRef.current = { dist: curDist, midX: curMidX, midY: curMidY };
+            return;
+          }
+          const stepped = computePinchStep(
+            pinchRef.current.dist,
+            pinchRef.current.midX,
+            pinchRef.current.midY,
+            curDist,
+            curMidX,
+            curMidY,
+            zoomRef.current,
+            panRef.current,
+          );
+          pinchRef.current = { dist: curDist, midX: curMidX, midY: curMidY };
+          zoomRef.current = stepped.zoom;
+          panRef.current = stepped.pan;
+          setZoom(stepped.zoom);
+          setPan(stepped.pan);
+          return;
+        }
+        if (pinchRef.current) {
+          // Transitioned back from 2 fingers to 1 — re-anchor pan origin cleanly
+          pinchRef.current = null;
+          panOriginRef.current = {
+            x: panRef.current.x - g.dx,
+            y: panRef.current.y - g.dy,
+          };
+        }
         if (Math.hypot(g.dx, g.dy) >= 4) {
           bgMovedRef.current = true;
-          setPan({
+          const nextPan = {
             x: Math.round(panOriginRef.current.x + g.dx),
             y: Math.round(panOriginRef.current.y + g.dy),
-          });
+          };
+          panRef.current = nextPan;
+          setPan(nextPan);
         }
       },
       onPanResponderRelease: () => {
+        pinchRef.current = null;
         setGestureActive(false);
         if (!bgMovedRef.current) {
           setSelectedNodeId(null);
@@ -1230,6 +1560,7 @@ export function CanvasEditor({
         }
       },
       onPanResponderTerminate: () => {
+        pinchRef.current = null;
         setGestureActive(false);
       },
     }),
@@ -1263,6 +1594,75 @@ export function CanvasEditor({
     setSelectedNodeId(newNode.id);
     setEditNodeId(newNode.id);
     setEditFieldText(newNode.text ?? "");
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  };
+
+  const addLabelCard = () => {
+    if (effectiveReadOnly) return;
+    const center = viewportCenterWorld();
+    const w = 210;
+    const h = 52;
+    const newNode: CanvasNode = {
+      id: generateCanvasId(),
+      type: "text",
+      cardStyle: "label",
+      x: center.x - Math.round(w / 2),
+      y: center.y - Math.round(h / 2),
+      width: w,
+      height: h,
+      text: "Section label",
+    };
+    commitDoc((prev) => ({ ...prev, nodes: [...prev.nodes, newNode] }));
+    setSelectedNodeId(newNode.id);
+    setEditNodeId(newNode.id);
+    setEditFieldText(newNode.text ?? "");
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  };
+
+  const toggleTextCardStyle = (id: string) => {
+    void Haptics.selectionAsync();
+    commitDoc((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => {
+        if (n.id !== id || n.type !== "text") return n;
+        const nextLabel = n.cardStyle !== "label";
+        return {
+          ...n,
+          cardStyle: nextLabel ? "label" : undefined,
+          height: nextLabel ? Math.min(n.height, 64) : Math.max(n.height, 120),
+        };
+      }),
+    }));
+  };
+
+  const applyTidyLayout = (mode: MobileLayoutMode) => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    commitDoc((prev) => layoutMobileCanvasNodes(prev, mode, selectedNodeId));
+    setTidySheetOpen(false);
+    setTimeout(() => fitToView(), 60);
+  };
+
+  const addSelectedPages = (pages: TrackrNode[]) => {
+    if (effectiveReadOnly || pages.length === 0) return;
+    const center = viewportCenterWorld();
+    const w = 230;
+    const h = 130;
+    const gap = 28;
+    const cols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(pages.length))));
+    const added: CanvasNode[] = pages.map((page, idx) => ({
+      id: generateCanvasId(),
+      type: "file",
+      x: center.x - Math.round(w / 2) + (idx % cols) * (w + gap),
+      y: center.y - Math.round(h / 2) + Math.floor(idx / cols) * (h + gap),
+      width: w,
+      height: h,
+      file: `${page.title}.md`,
+    }));
+    commitDoc((prev) => ({ ...prev, nodes: [...prev.nodes, ...added] }));
+    setSelectedNodeId(added[0].id);
+    setPagePickerOpen(false);
+    setPageSearch("");
+    setPickedPageIds(new Set());
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
@@ -1397,10 +1797,59 @@ export function CanvasEditor({
       }
       pendingDragRef.current = null;
       setDragPreview(null);
+      commitDoc((prev) => moveNodeWithGroupChildren(prev, id, x, y));
+    },
+    [commitDoc],
+  );
+
+  const handleCornerResizeEnd = useCallback(
+    (id: string, width: number, height: number) => {
       commitDoc((prev) => ({
         ...prev,
-        nodes: prev.nodes.map((n) => (n.id === id ? { ...n, x, y } : n)),
+        nodes: prev.nodes.map((n) => (n.id === id ? { ...n, width, height } : n)),
       }));
+    },
+    [commitDoc],
+  );
+
+  const toggleGroupCollapsed = useCallback(
+    (groupId: string) => {
+      void Haptics.selectionAsync();
+      commitDoc((prev) => toggleMobileGroupCollapsed(prev, groupId));
+    },
+    [commitDoc],
+  );
+
+  const fitGroupToContents = useCallback(
+    (groupId: string) => {
+      void Haptics.selectionAsync();
+      commitDoc((prev) => fitMobileGroupToContents(prev, groupId));
+    },
+    [commitDoc],
+  );
+
+  const cycleGroupFillStyle = useCallback(
+    (groupId: string) => {
+      void Haptics.selectionAsync();
+      commitDoc((prev) => ({
+        ...prev,
+        nodes: prev.nodes.map((n) => {
+          if (n.id !== groupId) return n;
+          const cur = n.fillStyle ?? "tinted";
+          const next = cur === "tinted" ? "outline" : cur === "outline" ? "solid" : "tinted";
+          return { ...n, fillStyle: next };
+        }),
+      }));
+    },
+    [commitDoc],
+  );
+
+  const duplicateNode = useCallback(
+    (nodeId: string) => {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      const newId = generateCanvasId();
+      commitDoc((prev) => duplicateMobileNode(prev, nodeId, newId).doc);
+      setSelectedNodeId(newId);
     },
     [commitDoc],
   );
@@ -1528,17 +1977,77 @@ export function CanvasEditor({
     });
   };
 
-  // Ordered nodes: groups first (background), then regular cards
+  // Hidden cards inside collapsed groups
+  const hiddenByCollapsed = useMemo(
+    () => hiddenIdsByCollapsedGroups(doc.nodes),
+    [doc.nodes],
+  );
+
+  // Ordered nodes: groups first (background), then regular cards (excluding collapsed children)
   const orderedNodes = useMemo(() => {
-    const groups = doc.nodes.filter((n) => n.type === "group");
-    const cards = doc.nodes.filter((n) => n.type !== "group");
+    const groups = doc.nodes.filter((n) => n.type === "group" && !hiddenByCollapsed.has(n.id));
+    const cards = doc.nodes.filter((n) => n.type !== "group" && !hiddenByCollapsed.has(n.id));
     return [...groups, ...cards];
+  }, [doc.nodes, hiddenByCollapsed]);
+
+  const groupChildCountById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const n of doc.nodes) {
+      if (n.type === "group") {
+        map.set(n.id, cardsInsideMobileGroup(n, doc.nodes).length);
+      }
+    }
+    return map;
   }, [doc.nodes]);
 
   const nodeById = useMemo(
     () => new Map(doc.nodes.map((n) => [n.id, n])),
     [doc.nodes],
   );
+
+  const groupFrames = useMemo(
+    () =>
+      doc.nodes
+        .filter((n) => n.type === "group")
+        .sort((a, b) => (Math.abs(a.y - b.y) > 80 ? a.y - b.y : a.x - b.x)),
+    [doc.nodes],
+  );
+
+  const jumpToFrame = (delta: number) => {
+    if (groupFrames.length === 0) return;
+    void Haptics.selectionAsync();
+    const nextIdx = (activeFrameIdx + delta + groupFrames.length) % groupFrames.length;
+    setActiveFrameIdx(nextIdx);
+    const frame = groupFrames[nextIdx];
+    const size = stageSizeRef.current;
+    const pad = 44;
+    const nextZoom = Number(
+      Math.max(0.3, Math.min(1.15, Math.min((size.width - pad * 2) / Math.max(1, frame.width), (size.height - pad * 2) / Math.max(1, frame.height)))).toFixed(2),
+    );
+    zoomRef.current = nextZoom;
+    setZoom(nextZoom);
+    const cx = frame.x + frame.width / 2;
+    const cy = frame.y + frame.height / 2;
+    const nextPan = {
+      x: Math.round(size.width / 2 - cx * nextZoom),
+      y: Math.round(size.height / 2 - cy * nextZoom),
+    };
+    panRef.current = nextPan;
+    setPan(nextPan);
+    setSelectedNodeId(frame.id);
+  };
+
+  const resolveFirstWikilinkPage = (node: CanvasNode | null): TrackrNode | null => {
+    if (!node) return null;
+    if (node.type === "file") return resolveLinkedPage(node);
+    if (node.type === "text" && node.text) {
+      const m = node.text.match(/\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/);
+      if (m?.[1]) {
+        return pagesByLowerTitle.get(m[1].trim().toLowerCase()) ?? null;
+      }
+    }
+    return null;
+  };
 
   const connectedNodeIds = useMemo(() => {
     const ids = new Set<string>();
@@ -1552,6 +2061,7 @@ export function CanvasEditor({
   const edgeGeometries = useMemo(() => {
     return doc.edges
       .map((edge) => {
+        if (hiddenByCollapsed.has(edge.fromNode) || hiddenByCollapsed.has(edge.toNode)) return null;
         const rawFrom = nodeById.get(edge.fromNode);
         const rawTo = nodeById.get(edge.toNode);
         if (!rawFrom || !rawTo) return null;
@@ -1566,7 +2076,7 @@ export function CanvasEditor({
         return { edge, geom: edgeCurveBetween(edge, from, to) };
       })
       .filter((x): x is { edge: CanvasEdge; geom: ReturnType<typeof edgeCurveBetween> } => Boolean(x));
-  }, [doc.edges, nodeById, dragPreview]);
+  }, [doc.edges, nodeById, dragPreview, hiddenByCollapsed]);
 
   const filteredPages = useMemo(() => {
     const q = pageSearch.trim().toLowerCase();
@@ -1606,6 +2116,34 @@ export function CanvasEditor({
         {!effectiveReadOnly && (
           <>
             <Pressable
+              onPress={handleUndo}
+              disabled={undoStack.length === 0}
+              style={[
+                styles.toolBtn,
+                {
+                  backgroundColor: theme.pillBg,
+                  borderColor: theme.border,
+                  opacity: undoStack.length === 0 ? 0.4 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.toolBtnText, { color: theme.text }]}>↶</Text>
+            </Pressable>
+            <Pressable
+              onPress={handleRedo}
+              disabled={redoStack.length === 0}
+              style={[
+                styles.toolBtn,
+                {
+                  backgroundColor: theme.pillBg,
+                  borderColor: theme.border,
+                  opacity: redoStack.length === 0 ? 0.4 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.toolBtnText, { color: theme.text }]}>↷</Text>
+            </Pressable>
+            <Pressable
               onPress={addTextCard}
               style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
             >
@@ -1613,11 +2151,17 @@ export function CanvasEditor({
               <Text style={[styles.toolBtnText, { color: theme.text }]}>Text</Text>
             </Pressable>
             <Pressable
+              onPress={addLabelCard}
+              style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+            >
+              <Text style={[styles.toolBtnText, { color: theme.text }]}>T Label</Text>
+            </Pressable>
+            <Pressable
               onPress={() => setPagePickerOpen(true)}
               style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
             >
               <IconFile size={13} color={theme.text} />
-              <Text style={[styles.toolBtnText, { color: theme.text }]}>Page</Text>
+              <Text style={[styles.toolBtnText, { color: theme.text }]}>Pages</Text>
             </Pressable>
             <Pressable
               onPress={() => setAddLinkOpen(true)}
@@ -1669,8 +2213,20 @@ export function CanvasEditor({
           </Text>
         </Pressable>
 
+        {!effectiveReadOnly && doc.nodes.length >= 2 ? (
+          <Pressable
+            onPress={() => setTidySheetOpen(true)}
+            style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+          >
+            <Text style={[styles.toolBtnText, { color: theme.textSoft }]}>⊞ Tidy</Text>
+          </Pressable>
+        ) : null}
+
         <Pressable
-          onPress={() => setShowNotes((v) => !v)}
+          onPress={() => {
+            setNoteSheetTab("notes");
+            setShowNotes(true);
+          }}
           style={[
             styles.toolBtn,
             {
@@ -1690,6 +2246,24 @@ export function CanvasEditor({
           style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
         >
           <Text style={[styles.toolBtnText, { color: theme.textSoft }]}>Fit</Text>
+        </Pressable>
+
+        <Pressable
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setExpandedStage((v) => !v);
+          }}
+          style={[
+            styles.toolBtn,
+            {
+              backgroundColor: expandedStage ? theme.accentBg : theme.pillBg,
+              borderColor: expandedStage ? theme.accentBorder : theme.border,
+            },
+          ]}
+        >
+          <Text style={[styles.toolBtnText, { color: expandedStage ? theme.accent : theme.textSoft }]}>
+            {expandedStage ? "⤡ Compact" : "⤢ Tall"}
+          </Text>
         </Pressable>
       </ScrollView>
 
@@ -1713,41 +2287,18 @@ export function CanvasEditor({
         </View>
       ) : null}
 
-      {/* Optional accompanying Markdown notes editor/preview */}
-      {showNotes ? (
-        <View style={[styles.notesBox, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
-          <View style={styles.notesHeader}>
-            <Text style={[styles.notesTitle, { color: theme.textMuted }]}>Canvas Notes (Markdown)</Text>
-            <Pressable onPress={() => setShowNotes(false)} hitSlop={8}>
-              <IconX size={15} color={theme.textMuted} />
-            </Pressable>
-          </View>
-          {effectiveReadOnly ? (
-            prose.trim() ? (
-              <MarkdownView text={prose} server={server} onOpenWikilink={onOpenWikilink} />
-            ) : (
-              <Text style={{ color: theme.textMuted, fontSize: 13 }}>No notes.</Text>
-            )
-          ) : (
-            <TextInput
-              value={prose}
-              onChangeText={handleProseChange}
-              placeholder="Add Markdown notes above this canvas diagram..."
-              placeholderTextColor={theme.textDim}
-              multiline
-              style={[
-                styles.notesInput,
-                { color: theme.text, backgroundColor: theme.bgInput, borderColor: theme.border },
-              ]}
-            />
-          )}
-        </View>
-      ) : prose.trim() ? (
+      {/* Compact indicator if page has accompanying Markdown notes (opens unified swipe-up sheet) */}
+      {prose.trim() && !showNotes ? (
         <Pressable
-          onPress={() => setShowNotes(true)}
+          onPress={() => {
+            setNoteSheetTab("notes");
+            setShowNotes(true);
+          }}
           style={[styles.prosePreviewBar, { backgroundColor: theme.bgCard, borderColor: theme.border }]}
         >
-          <MarkdownView text={prose} server={server} onOpenWikilink={onOpenWikilink} />
+          <Text numberOfLines={2} style={{ color: theme.textSoft, fontSize: 12.5 }}>
+            📝 {prose.trim()}
+          </Text>
         </Pressable>
       ) : null}
 
@@ -1781,7 +2332,7 @@ export function CanvasEditor({
         onLayout={onStageLayout}
         style={[
           styles.stage,
-          { backgroundColor: theme.bg, borderColor: theme.borderStrong },
+          { height: stageHeight, backgroundColor: theme.bg, borderColor: theme.borderStrong },
         ]}
       >
         {/* Pan background + Dot grid + SVG Edges */}
@@ -1808,16 +2359,23 @@ export function CanvasEditor({
             />
             <G transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
               {edgeGeometries.map(({ edge, geom }) => {
-                const edgeColor = resolveCanvasColor(edge.color)?.stroke ?? defaultEdgeStroke;
+                const isEdgeFocused =
+                  selectedNodeId !== null &&
+                  (edge.fromNode === selectedNodeId || edge.toNode === selectedNodeId);
+                const isEdgeDimmed = selectedNodeId !== null && !isEdgeFocused;
+                const edgeColor = isEdgeFocused
+                  ? theme.accent
+                  : resolveCanvasColor(edge.color)?.stroke ?? defaultEdgeStroke;
                 const showToArrow = edge.toEnd !== "none";
                 const showFromArrow = edge.fromEnd === "arrow";
                 return (
-                  <G key={edge.id}>
+                  <G key={edge.id} opacity={isEdgeDimmed ? 0.25 : 1}>
                     <Path
                       d={geom.path}
                       stroke={edgeColor}
                       strokeWidth={
-                        (edge.strokeWidth === 1 ? 1.5 : edge.strokeWidth === 3 ? 3.4 : 2.2) /
+                        ((edge.strokeWidth === 1 ? 1.5 : edge.strokeWidth === 3 ? 3.4 : 2.2) +
+                          (isEdgeFocused ? 0.8 : 0)) /
                         Math.max(0.45, zoom)
                       }
                       strokeDasharray={
@@ -1911,6 +2469,9 @@ export function CanvasEditor({
             linkedPage={resolveLinkedPage(node)}
             readOnly={effectiveReadOnly}
             hasConnectedEdges={connectedNodeIds.has(node.id)}
+            groupChildCount={node.type === "group" ? (groupChildCountById.get(node.id) ?? 0) : 0}
+            onToggleGroupCollapse={toggleGroupCollapsed}
+            onCornerResizeEnd={handleCornerResizeEnd}
             onSelect={handleSelectCard}
             onDragMove={handleDragMove}
             onDragEnd={handleDragEnd}
@@ -1944,13 +2505,29 @@ export function CanvasEditor({
           </View>
         ) : null}
 
-        {/* Zoom HUD */}
+        {/* Zoom HUD + Group Frame Stepper */}
         <View
           style={[
             styles.zoomHud,
             { backgroundColor: theme.surface, borderColor: theme.borderStrong },
           ]}
         >
+          {groupFrames.length > 0 ? (
+            <>
+              <Pressable onPress={() => jumpToFrame(-1)} style={styles.zoomBtn} hitSlop={6}>
+                <Text style={[styles.zoomBtnText, { color: theme.text }]}>‹</Text>
+              </Pressable>
+              <Pressable onPress={() => jumpToFrame(0)} style={styles.zoomPctBtn} hitSlop={6}>
+                <Text style={[styles.zoomPctText, { color: theme.accent }]} numberOfLines={1}>
+                  {(activeFrameIdx % groupFrames.length) + 1}/{groupFrames.length}
+                </Text>
+              </Pressable>
+              <Pressable onPress={() => jumpToFrame(1)} style={styles.zoomBtn} hitSlop={6}>
+                <Text style={[styles.zoomBtnText, { color: theme.text }]}>›</Text>
+              </Pressable>
+              <View style={[styles.zoomSep, { backgroundColor: theme.border }]} />
+            </>
+          ) : null}
           <Pressable onPress={() => adjustZoom(-0.15)} style={styles.zoomBtn} hitSlop={6}>
             <Text style={[styles.zoomBtnText, { color: theme.text }]}>-</Text>
           </Pressable>
@@ -1983,6 +2560,22 @@ export function CanvasEditor({
               {Math.round(selectedNode.height)}
             </Text>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              {(() => {
+                const linkedTarget = resolveFirstWikilinkPage(selectedNode);
+                return linkedTarget ? (
+                  <Pressable
+                    onPress={() => {
+                      setPeekLinkedPage(linkedTarget);
+                      setNoteSheetTab("linked");
+                      setShowNotes(true);
+                    }}
+                    style={[styles.inspBtn, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
+                  >
+                    <IconFileText size={12} color={theme.accent} />
+                    <Text style={[styles.inspBtnTxt, { color: theme.accent }]}>Peek</Text>
+                  </Pressable>
+                ) : null;
+              })()}
               {selectedNode.type === "file" ? (
                 <Pressable
                   onPress={() => {
@@ -1993,10 +2586,31 @@ export function CanvasEditor({
                       onOpenWikilink(canvasFileDisplayTitle(selectedNode.file));
                     }
                   }}
-                  style={[styles.inspBtn, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
+                  style={[styles.inspBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
                 >
-                  <IconExternalLink size={12} color={theme.accent} />
-                  <Text style={[styles.inspBtnTxt, { color: theme.accent }]}>Open</Text>
+                  <IconExternalLink size={12} color={theme.text} />
+                  <Text style={[styles.inspBtnTxt, { color: theme.text }]}>Open</Text>
+                </Pressable>
+              ) : null}
+              {!effectiveReadOnly && selectedNode.type === "text" ? (
+                <Pressable
+                  onPress={() => toggleTextCardStyle(selectedNode.id)}
+                  style={[
+                    styles.inspBtn,
+                    {
+                      backgroundColor: selectedNode.cardStyle === "label" ? theme.accentBg : theme.pillBg,
+                      borderColor: selectedNode.cardStyle === "label" ? theme.accentBorder : theme.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.inspBtnTxt,
+                      { color: selectedNode.cardStyle === "label" ? theme.accent : theme.text },
+                    ]}
+                  >
+                    {selectedNode.cardStyle === "label" ? "▭ Card" : "T Label"}
+                  </Text>
                 </Pressable>
               ) : null}
               {selectedNode.type === "link" && selectedNode.url ? (
@@ -2018,6 +2632,12 @@ export function CanvasEditor({
                     <Text style={[styles.inspBtnTxt, { color: theme.text }]}>Edit</Text>
                   </Pressable>
                   <Pressable
+                    onPress={() => duplicateNode(selectedNode.id)}
+                    style={[styles.inspBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+                  >
+                    <Text style={[styles.inspBtnTxt, { color: theme.text }]}>❐</Text>
+                  </Pressable>
+                  <Pressable
                     onPress={() => {
                       setConnectMode(true);
                       setConnectFromId(selectedNode.id);
@@ -2037,6 +2657,49 @@ export function CanvasEditor({
               ) : null}
             </View>
           </View>
+
+          {!effectiveReadOnly && selectedNode.type === "group" ? (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              <Pressable
+                onPress={() => toggleGroupCollapsed(selectedNode.id)}
+                style={[
+                  styles.inspBtn,
+                  {
+                    backgroundColor: selectedNode.collapsed ? theme.accentBg : theme.pillBg,
+                    borderColor: selectedNode.collapsed ? theme.accentBorder : theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.inspBtnTxt,
+                    { color: selectedNode.collapsed ? theme.accent : theme.text },
+                  ]}
+                >
+                  {selectedNode.collapsed ? "▸ Expand" : "▾ Collapse"}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => fitGroupToContents(selectedNode.id)}
+                style={[styles.inspBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+              >
+                <Text style={[styles.inspBtnTxt, { color: theme.text }]}>⊞ Fit</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => cycleGroupFillStyle(selectedNode.id)}
+                style={[styles.inspBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+              >
+                <Text style={[styles.inspBtnTxt, { color: theme.text }]}>
+                  Fill:{" "}
+                  {selectedNode.fillStyle === "outline"
+                    ? "Outline"
+                    : selectedNode.fillStyle === "solid"
+                      ? "Solid"
+                      : "Tinted"}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
 
           {!effectiveReadOnly ? (
             <View style={styles.inspectorControlsRow}>
@@ -2152,12 +2815,30 @@ export function CanvasEditor({
         </View>
       </BottomSheet>
 
-      {/* Add Page Picker BottomSheet */}
+      {/* Multi-Select Add Page(s) Picker BottomSheet */}
       <BottomSheet
         visible={pagePickerOpen}
-        onClose={() => setPagePickerOpen(false)}
-        title="Add Page Card"
-        heightFraction={0.7}
+        onClose={() => {
+          setPagePickerOpen(false);
+          setPickedPageIds(new Set());
+        }}
+        title={pickedPageIds.size > 0 ? `Add Pages (${pickedPageIds.size})` : "Add Pages to Canvas"}
+        heightFraction={0.72}
+        headerRight={
+          pickedPageIds.size > 0 ? (
+            <Pressable
+              onPress={() => {
+                const chosen = activePages.filter((p) => pickedPageIds.has(p.id));
+                addSelectedPages(chosen);
+              }}
+              style={[styles.sheetPrimaryBtn, { backgroundColor: theme.accent }]}
+            >
+              <Text style={[styles.sheetPrimaryText, { color: theme.accentText }]}>
+                Add ({pickedPageIds.size})
+              </Text>
+            </Pressable>
+          ) : undefined
+        }
       >
         <View style={styles.sheetBody}>
           <View style={[styles.searchRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
@@ -2165,31 +2846,203 @@ export function CanvasEditor({
             <TextInput
               value={pageSearch}
               onChangeText={setPageSearch}
-              placeholder="Search pages..."
+              placeholder="Search pages (tap to select 1 or many)..."
               placeholderTextColor={theme.textDim}
               style={[styles.searchInput, { color: theme.text }]}
             />
           </View>
           <ScrollView style={{ flex: 1, marginTop: 10 }} keyboardShouldPersistTaps="handled">
-            {filteredPages.map((page) => (
-              <Pressable
-                key={page.id}
-                onPress={() => addFileCard(page)}
-                style={[styles.pickerRow, { borderBottomColor: theme.rowSep }]}
-              >
-                <IconFileText size={15} color={theme.textMuted} />
-                <Text style={[styles.pickerRowText, { color: theme.text }]} numberOfLines={1}>
-                  {page.title || "Untitled"}
-                </Text>
-                <IconPlus size={14} color={theme.accent} />
-              </Pressable>
-            ))}
+            {filteredPages.map((page) => {
+              const checked = pickedPageIds.has(page.id);
+              return (
+                <Pressable
+                  key={page.id}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setPickedPageIds((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(page.id)) next.delete(page.id);
+                      else next.add(page.id);
+                      return next;
+                    });
+                  }}
+                  style={[
+                    styles.pickerRow,
+                    {
+                      borderBottomColor: theme.rowSep,
+                      backgroundColor: checked ? theme.accentBg : "transparent",
+                      borderRadius: checked ? 8 : 0,
+                      paddingHorizontal: 6,
+                    },
+                  ]}
+                >
+                  <IconFileText size={15} color={checked ? theme.accent : theme.textMuted} />
+                  <Text style={[styles.pickerRowText, { color: theme.text }]} numberOfLines={1}>
+                    {page.title || "Untitled"}
+                  </Text>
+                  {checked ? (
+                    <IconCheck size={15} color={theme.accent} />
+                  ) : (
+                    <IconPlus size={14} color={theme.textMuted} />
+                  )}
+                </Pressable>
+              );
+            })}
             {filteredPages.length === 0 ? (
               <Text style={{ color: theme.textMuted, textAlign: "center", padding: 20 }}>
                 No matching pages.
               </Text>
             ) : null}
           </ScrollView>
+        </View>
+      </BottomSheet>
+
+      {/* Unified 70% Swipe-Up Note Sheet (Linked Note Peek + Canvas Page Notes) */}
+      <BottomSheet
+        visible={showNotes}
+        onClose={() => setShowNotes(false)}
+        title={noteSheetTab === "linked" && peekLinkedPage ? peekLinkedPage.title : "Canvas Notes"}
+        heightFraction={0.72}
+        headerRight={
+          noteSheetTab === "linked" && peekLinkedPage ? (
+            <Pressable
+              onPress={() => {
+                setShowNotes(false);
+                onOpenNode(peekLinkedPage);
+              }}
+              style={[styles.sheetPrimaryBtn, { backgroundColor: theme.accent }]}
+            >
+              <Text style={[styles.sheetPrimaryText, { color: theme.accentText }]}>Full Page ↗</Text>
+            </Pressable>
+          ) : undefined
+        }
+      >
+        <View style={[styles.sheetBody, { flex: 1 }]}>
+          <View style={{ flexDirection: "row", gap: 8, marginBottom: 12 }}>
+            {peekLinkedPage ? (
+              <Pressable
+                onPress={() => setNoteSheetTab("linked")}
+                style={[
+                  styles.edgeChip,
+                  {
+                    flex: 1,
+                    alignItems: "center",
+                    backgroundColor: noteSheetTab === "linked" ? theme.accentBg : theme.pillBg,
+                    borderColor: noteSheetTab === "linked" ? theme.accentBorder : theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    fontSize: 12,
+                    fontWeight: "600",
+                    color: noteSheetTab === "linked" ? theme.accent : theme.textSoft,
+                  }}
+                >
+                  📄 {peekLinkedPage.title}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => setNoteSheetTab("notes")}
+              style={[
+                styles.edgeChip,
+                {
+                  flex: 1,
+                  alignItems: "center",
+                  backgroundColor: noteSheetTab === "notes" ? theme.accentBg : theme.pillBg,
+                  borderColor: noteSheetTab === "notes" ? theme.accentBorder : theme.border,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: "600",
+                  color: noteSheetTab === "notes" ? theme.accent : theme.textSoft,
+                }}
+              >
+                📝 Page Notes
+              </Text>
+            </Pressable>
+          </View>
+
+          {noteSheetTab === "linked" && peekLinkedPage ? (
+            <ScrollView style={{ flex: 1 }}>
+              {peekLinkedPage.body_md?.trim() ? (
+                <MarkdownView
+                  text={peekLinkedPage.body_md}
+                  server={server}
+                  onOpenWikilink={(t) => {
+                    const hit = pagesByLowerTitle.get(t.trim().toLowerCase());
+                    if (hit) setPeekLinkedPage(hit);
+                    else {
+                      setShowNotes(false);
+                      onOpenWikilink(t);
+                    }
+                  }}
+                />
+              ) : (
+                <Text style={{ color: theme.textMuted, fontSize: 13 }}>Empty note.</Text>
+              )}
+            </ScrollView>
+          ) : effectiveReadOnly ? (
+            <ScrollView style={{ flex: 1 }}>
+              {prose.trim() ? (
+                <MarkdownView text={prose} server={server} onOpenWikilink={onOpenWikilink} />
+              ) : (
+                <Text style={{ color: theme.textMuted, fontSize: 13 }}>No page notes yet.</Text>
+              )}
+            </ScrollView>
+          ) : (
+            <TextInput
+              value={prose}
+              onChangeText={handleProseChange}
+              placeholder="Write freeform Markdown notes for this canvas..."
+              placeholderTextColor={theme.textDim}
+              multiline
+              style={[
+                styles.notesInput,
+                {
+                  flex: 1,
+                  minHeight: 220,
+                  textAlignVertical: "top",
+                  color: theme.text,
+                  backgroundColor: theme.bgInput,
+                  borderColor: theme.border,
+                },
+              ]}
+            />
+          )}
+        </View>
+      </BottomSheet>
+
+      {/* Tidy Auto-Layout BottomSheet */}
+      <BottomSheet
+        visible={tidySheetOpen}
+        onClose={() => setTidySheetOpen(false)}
+        title="Tidy Auto-Layout"
+      >
+        <View style={[styles.sheetBody, { gap: 10 }]}>
+          <Pressable
+            onPress={() => applyTidyLayout("tree")}
+            style={[styles.pickerRow, { borderBottomColor: theme.rowSep, paddingVertical: 12 }]}
+          >
+            <Text style={[styles.pickerRowText, { color: theme.text }]}>⊤ Tree (Top-Down)</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => applyTidyLayout("flow")}
+            style={[styles.pickerRow, { borderBottomColor: theme.rowSep, paddingVertical: 12 }]}
+          >
+            <Text style={[styles.pickerRowText, { color: theme.text }]}>⊢ Flow (Left-to-Right)</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => applyTidyLayout("grid")}
+            style={[styles.pickerRow, { borderBottomColor: "transparent", paddingVertical: 12 }]}
+          >
+            <Text style={[styles.pickerRowText, { color: theme.text }]}>⊞ Neat Grid</Text>
+          </Pressable>
         </View>
       </BottomSheet>
 
@@ -2315,6 +3168,131 @@ export function CanvasEditor({
                             Apply
                           </Text>
                         </Pressable>
+                      </View>
+                      <View style={styles.edgeStyleRow}>
+                        {(
+                          [
+                            { label: "→", fromEnd: "none" as const, toEnd: "arrow" as const },
+                            { label: "↔", fromEnd: "arrow" as const, toEnd: "arrow" as const },
+                            { label: "—", fromEnd: "none" as const, toEnd: "none" as const },
+                          ] as const
+                        ).map((opt) => {
+                          const active =
+                            (edge.fromEnd ?? "none") === opt.fromEnd &&
+                            (edge.toEnd ?? "arrow") === opt.toEnd;
+                          return (
+                            <Pressable
+                              key={opt.label}
+                              onPress={() =>
+                                updateEdge(edge.id, { fromEnd: opt.fromEnd, toEnd: opt.toEnd })
+                              }
+                              style={[
+                                styles.edgeChip,
+                                {
+                                  backgroundColor: active ? theme.accentBg : theme.pillBg,
+                                  borderColor: active ? theme.accentBorder : theme.border,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.edgeChipText,
+                                  { color: active ? theme.accent : theme.text },
+                                ]}
+                              >
+                                {opt.label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                        <Pressable
+                          onPress={() => commitDoc((prev) => flipMobileEdgeDirection(prev, edge.id))}
+                          style={[
+                            styles.edgeChip,
+                            { backgroundColor: theme.pillBg, borderColor: theme.border },
+                          ]}
+                        >
+                          <Text style={[styles.edgeChipText, { color: theme.text }]}>⇄ Flip</Text>
+                        </Pressable>
+                      </View>
+                      <View style={styles.edgeStyleRow}>
+                        {(["solid", "dashed", "dotted"] as const).map((ls) => {
+                          const active = (edge.lineStyle ?? "solid") === ls;
+                          return (
+                            <Pressable
+                              key={ls}
+                              onPress={() => updateEdge(edge.id, { lineStyle: ls })}
+                              style={[
+                                styles.edgeChip,
+                                {
+                                  backgroundColor: active ? theme.accentBg : theme.pillBg,
+                                  borderColor: active ? theme.accentBorder : theme.border,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.edgeChipText,
+                                  { color: active ? theme.accent : theme.text },
+                                ]}
+                              >
+                                {ls === "solid" ? "━ Solid" : ls === "dashed" ? "╌ Dashed" : "┄ Dotted"}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                      <View style={styles.edgeStyleRow}>
+                        {(["curved", "straight", "orthogonal"] as const).map((rs) => {
+                          const active = (edge.routeStyle ?? "curved") === rs;
+                          return (
+                            <Pressable
+                              key={rs}
+                              onPress={() => updateEdge(edge.id, { routeStyle: rs })}
+                              style={[
+                                styles.edgeChip,
+                                {
+                                  backgroundColor: active ? theme.accentBg : theme.pillBg,
+                                  borderColor: active ? theme.accentBorder : theme.border,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.edgeChipText,
+                                  { color: active ? theme.accent : theme.text },
+                                ]}
+                              >
+                                {rs === "curved" ? "∿ Curve" : rs === "straight" ? "╱ Line" : "┐ Elbow"}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                        {([1, 2, 3] as const).map((sw) => {
+                          const active = (edge.strokeWidth ?? 2) === sw;
+                          return (
+                            <Pressable
+                              key={sw}
+                              onPress={() => updateEdge(edge.id, { strokeWidth: sw })}
+                              style={[
+                                styles.edgeChip,
+                                {
+                                  backgroundColor: active ? theme.accentBg : theme.pillBg,
+                                  borderColor: active ? theme.accentBorder : theme.border,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.edgeChipText,
+                                  { color: active ? theme.accent : theme.text },
+                                ]}
+                              >
+                                {sw}px
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
                       </View>
                       <View style={styles.colorRow}>
                         <Pressable
@@ -2451,11 +3429,36 @@ const styles = StyleSheet.create({
     lineHeight: 17,
   },
   stage: {
-    height: 450,
+    height: 460,
     borderRadius: 13,
     borderWidth: 1,
     overflow: "hidden",
     position: "relative",
+  },
+  cornerResizeHandle: {
+    position: "absolute",
+    right: -6,
+    bottom: -6,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    zIndex: 10,
+  },
+  edgeStyleRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  edgeChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  edgeChipText: {
+    fontSize: 11.5,
+    fontWeight: "600",
   },
   groupCard: {
     position: "absolute",

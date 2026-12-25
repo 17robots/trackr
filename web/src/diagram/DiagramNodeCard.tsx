@@ -7,6 +7,9 @@ import { isInternalPropKey, type TrackrNode } from "../api";
 import {
   canvasFileDisplayTitle,
   cardsInsideGroup,
+  extractMarkdownSubpath,
+  extractSemanticCardSummary,
+  isCanvasImagePath,
   resolveCanvasColor,
   type CanvasNode,
   type CanvasSide,
@@ -162,13 +165,14 @@ function CardMarkdownBody(props: {
   text: string;
   titleSet: Set<string>;
   onOpenWikilink: (target: string, inNewTab?: boolean) => void;
+  onToggleTaskLine?: (lineIndex: number) => void;
 }) {
   const lines = createMemo(() => (props.text || "").split(/\r?\n/));
 
   return (
     <div class="cd-card-md">
       <For each={lines()}>
-        {(line) => {
+        {(line, lineIdx) => {
           const trimmed = line.trim();
           if (!trimmed) return <div class="cd-md-spacer" />;
           const hMatch = line.match(/^(#{1,4})\s+(.*)$/);
@@ -189,7 +193,22 @@ function CardMarkdownBody(props: {
             const done = taskMatch[1].toLowerCase() === "x";
             return (
               <div class={done ? "cd-md-li done" : "cd-md-li"}>
-                <span class="cd-md-check">{done ? <IconCheckSquare size={12} /> : <IconSquare size={12} />}</span>
+                <button
+                  type="button"
+                  class={props.onToggleTaskLine ? "cd-md-check interactive" : "cd-md-check"}
+                  title={props.onToggleTaskLine ? (done ? "Mark incomplete" : "Mark complete") : undefined}
+                  onPointerDown={(e) => {
+                    if (props.onToggleTaskLine) e.stopPropagation();
+                  }}
+                  onClick={(e) => {
+                    if (!props.onToggleTaskLine) return;
+                    e.stopPropagation();
+                    e.preventDefault();
+                    props.onToggleTaskLine(lineIdx());
+                  }}
+                >
+                  {done ? <IconCheckSquare size={13} /> : <IconSquare size={13} />}
+                </button>
                 <span>
                   <InlineTokensView
                     text={taskMatch[2]}
@@ -246,10 +265,37 @@ export interface DiagramNodeCardProps {
   node: CanvasNode;
   state: DiagramState;
   pointer: DiagramPointerHandlers;
+  blobBaseUrl?: string;
   onToggleGroupCollapse?: (groupId: string) => void;
+  onToggleTaskLine?: (nodeId: string, lineIndex: number) => void;
   onSaveLinkedNodeBody?: (node: TrackrNode, nextBody: string) => void;
   onOpenNode?: (node: TrackrNode, inNewTab?: boolean) => void;
+  onOpenInDrawer?: (node: TrackrNode) => void;
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
+}
+
+function linkHostLabel(rawUrl?: string): string {
+  const clean = (rawUrl ?? "").trim();
+  if (!clean) return "Link";
+  try {
+    const u = new URL(clean);
+    return u.hostname.replace(/^www\./i, "") || clean;
+  } catch {
+    return clean;
+  }
+}
+
+function resolveCanvasImageSrc(filePath: string, blobBaseUrl?: string): string | null {
+  const clean = (filePath || "").trim();
+  if (!clean) return null;
+  if (/^https?:\/\//i.test(clean) || /^data:image\//i.test(clean) || clean.startsWith("/")) {
+    return clean;
+  }
+  if (blobBaseUrl) {
+    const base = blobBaseUrl.replace(/\/+$/, "");
+    return `${base}/${clean.replace(/^\/+/, "")}`;
+  }
+  return clean;
 }
 
 export function DiagramNodeCard(props: DiagramNodeCardProps) {
@@ -258,6 +304,9 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
   const isSelected = () => s.selectedNodeIds().has(node.id);
   const isEditing = () => s.editingNodeId() === node.id;
   const isConnectHover = () => s.connectDrag()?.hoverNodeId === node.id;
+  const isLabel = () => node.type === "text" && node.cardStyle === "label";
+  const isSemantic = () => s.semanticZoom() && !isEditing() && !(node.type === "file" && isCanvasImagePath(node.file ?? ""));
+  const isFocusConnected = () => Boolean(!isSelected() && s.connectedFocus()?.nodes.has(node.id));
   const dragOffset = () => s.dragPreview()?.offsets.get(node.id) ?? null;
   const resizeBox = () => {
     const rp = s.resizePreview();
@@ -285,13 +334,78 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
   );
   const [editingLinkedBody, setEditingLinkedBody] = createSignal(false);
   const [linkedBodyDraft, setLinkedBodyDraft] = createSignal("");
-  const stopEditing = () => s.setEditingNodeId(null);
+  const [wikiSuggest, setWikiSuggest] = createSignal<{ start: number; end: number; query: string; idx: number } | null>(null);
+  let textareaRef: HTMLTextAreaElement | undefined;
+  const stopEditing = () => {
+    setWikiSuggest(null);
+    s.setEditingNodeId(null);
+  };
+
+  const wikiCandidates = createMemo(() => {
+    const st = wikiSuggest();
+    if (!st) return [];
+    const q = st.query.toLowerCase();
+    return s
+      .allNodes()
+      .filter((n) => n.id !== s.currentNodeId() && (!q || n.title.toLowerCase().includes(q)))
+      .slice(0, 6);
+  });
+
+  const handleCardWikilinkClick = (targetTitle: string, inNewTab?: boolean) => {
+    if (!inNewTab && props.onOpenInDrawer) {
+      const resolved = s.titleMap().get(targetTitle.trim().toLowerCase());
+      if (resolved) {
+        props.onOpenInDrawer(resolved);
+        return;
+      }
+    }
+    props.onOpenWikilink(targetTitle, inNewTab);
+  };
+
+  function updateWikiSuggestFromCaret(el: HTMLTextAreaElement) {
+    const pos = el.selectionStart ?? 0;
+    const before = el.value.slice(0, pos);
+    const openIdx = before.lastIndexOf("[[");
+    if (openIdx < 0) {
+      setWikiSuggest(null);
+      return;
+    }
+    const afterOpen = before.slice(openIdx + 2);
+    if (afterOpen.includes("]]") || afterOpen.includes("\n")) {
+      setWikiSuggest(null);
+      return;
+    }
+    setWikiSuggest({ start: openIdx, end: pos, query: afterOpen, idx: 0 });
+  }
+
+  function insertWikiCandidate(title: string) {
+    const st = wikiSuggest();
+    if (!st || !textareaRef) return;
+    const val = textareaRef.value;
+    const next = `${val.slice(0, st.start)}[[${title}]]${val.slice(st.end)}`;
+    s.patchNodeLive(node.id, { text: next });
+    setWikiSuggest(null);
+    const caret = st.start + title.length + 4;
+    queueMicrotask(() => {
+      if (textareaRef) {
+        textareaRef.focus();
+        textareaRef.setSelectionRange(caret, caret);
+      }
+    });
+  }
+
+  const semanticSummary = createMemo(() =>
+    extractSemanticCardSummary(node, linkedFileNode()?.title),
+  );
 
   return (
     <div
       class={[
         "cd-node",
         `cd-node-${node.type}`,
+        isLabel() ? "cd-node-label" : "",
+        isSemantic() ? "cd-node-semantic" : "",
+        isFocusConnected() ? "cd-focus-connected" : "",
         isSelected() ? "selected" : "",
         isEditing() ? "editing" : "",
         isConnectHover() ? "connect-hover" : "",
@@ -323,11 +437,34 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
           : {}),
       }}
       onPointerDown={(e) => props.pointer.handleNodePointerDown(node, e)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        s.focusViewport();
+        if (!s.selectedNodeIds().has(node.id)) {
+          s.setSelectedNodeIds(new Set([node.id]));
+          s.setSelectedEdgeId(null);
+        }
+        const w = s.screenToWorld(e.clientX, e.clientY);
+        s.setContextMenu({
+          clientX: e.clientX,
+          clientY: e.clientY,
+          worldX: w.x,
+          worldY: w.y,
+          target: { kind: "node", nodeId: node.id },
+        });
+      }}
       onDblClick={(e) => {
         e.stopPropagation();
         if (node.type === "file" && node.file) {
-          props.onOpenWikilink(canvasFileDisplayTitle(node.file), e.metaKey || e.ctrlKey);
-        } else {
+          if (isCanvasImagePath(node.file)) return;
+          const target = linkedFileNode();
+          if (target && !e.metaKey && !e.ctrlKey && props.onOpenInDrawer) {
+            props.onOpenInDrawer(target);
+          } else {
+            props.onOpenWikilink(canvasFileDisplayTitle(node.file), e.metaKey || e.ctrlKey);
+          }
+        } else if (!s.isReadOnly()) {
           s.setEditingNodeId(node.id);
         }
       }}
@@ -401,26 +538,79 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
             when={isEditing()}
             fallback={
               <Show
-                when={(node.text ?? "").trim().length > 0}
-                fallback={<span class="cd-card-placeholder">Double-click to write…</span>}
+                when={!isSemantic()}
+                fallback={
+                  <div class="cd-semantic-body">
+                    <div class={semanticSummary().struck ? "cd-semantic-title struck" : "cd-semantic-title"}>
+                      {semanticSummary().title}
+                    </div>
+                    <Show when={semanticSummary().subtitle}>
+                      <div class="cd-semantic-sub">{semanticSummary().subtitle}</div>
+                    </Show>
+                  </div>
+                }
               >
-                <CardMarkdownBody
-                  text={node.text ?? ""}
-                  titleSet={s.titleSet()}
-                  onOpenWikilink={props.onOpenWikilink}
-                />
+                <Show
+                  when={(node.text ?? "").trim().length > 0}
+                  fallback={
+                    <span class="cd-card-placeholder">
+                      {isLabel() ? "Floating label…" : "Double-click to write…"}
+                    </span>
+                  }
+                >
+                  <CardMarkdownBody
+                    text={node.text ?? ""}
+                    titleSet={s.titleSet()}
+                    onOpenWikilink={handleCardWikilinkClick}
+                    onToggleTaskLine={
+                      !s.isReadOnly() && props.onToggleTaskLine
+                        ? (idx) => props.onToggleTaskLine!(node.id, idx)
+                        : undefined
+                    }
+                  />
+                </Show>
               </Show>
             }
           >
             <textarea
-              class="cd-card-textarea"
+              class={isLabel() ? "cd-card-textarea cd-label-textarea" : "cd-card-textarea"}
               value={node.text ?? ""}
-              placeholder="Write markdown or [[wikilinks]]…"
-              ref={(el) => queueMicrotask(() => { el.focus(); })}
+              placeholder={isLabel() ? "Section title or annotation…" : "Write markdown or [[wikilinks]]…"}
+              ref={(el) => {
+                textareaRef = el;
+                queueMicrotask(() => { el.focus(); });
+              }}
               onPointerDown={(e) => e.stopPropagation()}
-              onInput={(e) => s.patchNodeLive(node.id, { text: e.currentTarget.value })}
-              onBlur={stopEditing}
+              onInput={(e) => {
+                s.patchNodeLive(node.id, { text: e.currentTarget.value });
+                updateWikiSuggestFromCaret(e.currentTarget);
+              }}
+              onBlur={() => {
+                // Allow click on autocomplete suggestion before closing
+                window.setTimeout(() => {
+                  if (document.activeElement !== textareaRef) stopEditing();
+                }, 110);
+              }}
               onKeyDown={(e) => {
+                const cands = wikiCandidates();
+                const st = wikiSuggest();
+                if (st && cands.length > 0) {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setWikiSuggest({ ...st, idx: (st.idx + 1) % cands.length });
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setWikiSuggest({ ...st, idx: (st.idx - 1 + cands.length) % cands.length });
+                    return;
+                  }
+                  if (e.key === "Enter" || e.key === "Tab") {
+                    e.preventDefault();
+                    insertWikiCandidate(cands[st.idx % cands.length].title);
+                    return;
+                  }
+                }
                 if (e.key === "Escape") {
                   e.preventDefault();
                   stopEditing();
@@ -428,126 +618,182 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
                 }
               }}
             />
+            <Show when={wikiSuggest() && wikiCandidates().length > 0}>
+              <div class="cd-wiki-suggest" onPointerDown={(e) => e.preventDefault()}>
+                <For each={wikiCandidates()}>
+                  {(cand, idx) => (
+                    <button
+                      type="button"
+                      class={
+                        (wikiSuggest()?.idx ?? 0) % wikiCandidates().length === idx()
+                          ? "cd-wiki-suggest-item active"
+                          : "cd-wiki-suggest-item"
+                      }
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        insertWikiCandidate(cand.title);
+                      }}
+                    >
+                      <span class="cd-file-icon">{String(cand.props?.icon ?? "¶")}</span>
+                      <span>{cand.title}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
           </Show>
         </div>
       </Show>
 
-      {/* FILE / LINKED NOTE CARD */}
+      {/* FILE / IMAGE / LINKED NOTE CARD */}
       <Show when={node.type === "file"}>
-        <div class="cd-file-card">
-          <div class="cd-file-card-head">
-            <span class="cd-file-icon">
-              {String(linkedFileNode()?.props?.icon ?? "¶")}
-            </span>
-            <span class="cd-file-title">
-              {canvasFileDisplayTitle(node.file ?? "")}
-            </span>
-            <Show when={linkedFileNode() && props.onSaveLinkedNodeBody}>
-              <button
-                type="button"
-                class="cd-file-open-btn"
-                title={editingLinkedBody() ? "Save & finish editing" : "Quick-edit note right on canvas"}
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const ln = linkedFileNode();
-                  if (!ln) return;
-                  if (editingLinkedBody()) {
-                    props.onSaveLinkedNodeBody?.(ln, linkedBodyDraft());
-                    setEditingLinkedBody(false);
-                  } else {
-                    setLinkedBodyDraft(ln.body_md ?? "");
-                    setEditingLinkedBody(true);
-                  }
-                }}
-              >
-                {editingLinkedBody() ? "✓" : "✎"}
-              </button>
-            </Show>
-            <button
-              type="button"
-              class="cd-file-open-btn"
-              title="Open note (⌘-click for new tab)"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                const target = linkedFileNode();
-                if (target && props.onOpenNode) {
-                  props.onOpenNode(target, e.metaKey || e.ctrlKey);
-                } else {
-                  props.onOpenWikilink(
-                    canvasFileDisplayTitle(node.file ?? ""),
-                    e.metaKey || e.ctrlKey,
-                  );
-                }
-              }}
-            >
-              ↗
-            </button>
-          </div>
-          <Show when={linkedMetaPills().length > 0 && !editingLinkedBody()}>
-            <div style={{ display: "flex", "flex-wrap": "wrap", gap: "4px", padding: "4px 10px 0" }}>
-              <For each={linkedMetaPills()}>
-                {(m) => (
-                  <span
-                    style={{
-                      "font-size": "10px",
-                      padding: "1px 6px",
-                      "border-radius": "999px",
-                      border: "1px solid var(--border)",
-                      background: "var(--surface-2, var(--bg-soft))",
-                      color: "var(--text-muted)",
+        <Show
+          when={isCanvasImagePath(node.file ?? "")}
+          fallback={
+            <div class="cd-file-card">
+              <div class="cd-file-card-head">
+                <span class="cd-file-icon">
+                  {String(linkedFileNode()?.props?.icon ?? "¶")}
+                </span>
+                <span class="cd-file-title">
+                  {canvasFileDisplayTitle(node.file ?? "")}
+                </span>
+                <Show when={node.subpath}>
+                  <span class="cd-file-subpath" title={`Section ${node.subpath}`}>
+                    {node.subpath}
+                  </span>
+                </Show>
+                <Show when={!s.isReadOnly() && linkedFileNode() && props.onSaveLinkedNodeBody}>
+                  <button
+                    type="button"
+                    class="cd-file-open-btn"
+                    title={editingLinkedBody() ? "Save & finish editing" : "Quick-edit note right on canvas"}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const ln = linkedFileNode();
+                      if (!ln) return;
+                      if (editingLinkedBody()) {
+                        props.onSaveLinkedNodeBody?.(ln, linkedBodyDraft());
+                        setEditingLinkedBody(false);
+                      } else {
+                        setLinkedBodyDraft(ln.body_md ?? "");
+                        setEditingLinkedBody(true);
+                      }
                     }}
                   >
-                    {m.key}: {m.val}
-                  </span>
-                )}
-              </For>
-            </div>
-          </Show>
-          <div class="cd-file-card-body">
-            <Show
-              when={!editingLinkedBody()}
-              fallback={
-                <textarea
-                  class="cd-card-textarea"
-                  value={linkedBodyDraft()}
-                  ref={(el) => queueMicrotask(() => el.focus())}
+                    {editingLinkedBody() ? "✓" : "✎"}
+                  </button>
+                </Show>
+                <button
+                  type="button"
+                  class="cd-file-open-btn"
+                  title="Open note (⌘-click for new tab)"
                   onPointerDown={(e) => e.stopPropagation()}
-                  onInput={(e) => setLinkedBodyDraft(e.currentTarget.value)}
-                  onBlur={() => {
-                    const ln = linkedFileNode();
-                    if (ln && linkedBodyDraft() !== (ln.body_md ?? "")) {
-                      props.onSaveLinkedNodeBody?.(ln, linkedBodyDraft());
-                    }
-                    setEditingLinkedBody(false);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      setEditingLinkedBody(false);
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const target = linkedFileNode();
+                    if (target && props.onOpenNode) {
+                      props.onOpenNode(target, e.metaKey || e.ctrlKey);
+                    } else {
+                      props.onOpenWikilink(
+                        canvasFileDisplayTitle(node.file ?? ""),
+                        e.metaKey || e.ctrlKey,
+                      );
                     }
                   }}
-                />
-              }
-            >
-              <Show
-                when={linkedFileNode()?.body_md?.trim()}
-                fallback={
-                  <span class="cd-card-placeholder">
-                    {linkedFileNode() ? "Empty note" : "Click ↗ to create this note"}
-                  </span>
-                }
-              >
-                <CardMarkdownBody
-                  text={(linkedFileNode()?.body_md ?? "").slice(0, 900)}
-                  titleSet={s.titleSet()}
-                  onOpenWikilink={props.onOpenWikilink}
-                />
+                >
+                  ↗
+                </button>
+              </div>
+              <Show when={linkedMetaPills().length > 0 && !editingLinkedBody()}>
+                <div style={{ display: "flex", "flex-wrap": "wrap", gap: "4px", padding: "4px 10px 0" }}>
+                  <For each={linkedMetaPills()}>
+                    {(m) => (
+                      <span
+                        style={{
+                          "font-size": "10px",
+                          padding: "1px 6px",
+                          "border-radius": "999px",
+                          border: "1px solid var(--border)",
+                          background: "var(--surface-2, var(--bg-soft))",
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        {m.key}: {m.val}
+                      </span>
+                    )}
+                  </For>
+                </div>
               </Show>
-            </Show>
+              <div class="cd-file-card-body">
+                <Show
+                  when={!editingLinkedBody()}
+                  fallback={
+                    <textarea
+                      class="cd-card-textarea"
+                      value={linkedBodyDraft()}
+                      ref={(el) => queueMicrotask(() => el.focus())}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onInput={(e) => setLinkedBodyDraft(e.currentTarget.value)}
+                      onBlur={() => {
+                        const ln = linkedFileNode();
+                        if (ln && linkedBodyDraft() !== (ln.body_md ?? "")) {
+                          props.onSaveLinkedNodeBody?.(ln, linkedBodyDraft());
+                        }
+                        setEditingLinkedBody(false);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          setEditingLinkedBody(false);
+                        }
+                      }}
+                    />
+                  }
+                >
+                  <Show
+                    when={!isSemantic()}
+                    fallback={
+                      <div class="cd-semantic-body">
+                        <div class="cd-semantic-title">{semanticSummary().title}</div>
+                        <Show when={semanticSummary().subtitle}>
+                          <div class="cd-semantic-sub">{semanticSummary().subtitle}</div>
+                        </Show>
+                      </div>
+                    }
+                  >
+                    <Show
+                      when={linkedFileNode()?.body_md?.trim()}
+                      fallback={
+                        <span class="cd-card-placeholder">
+                          {linkedFileNode() ? "Empty note" : "Click ↗ to create this note"}
+                        </span>
+                      }
+                    >
+                      <CardMarkdownBody
+                        text={extractMarkdownSubpath(linkedFileNode()?.body_md ?? "", node.subpath)}
+                        titleSet={s.titleSet()}
+                        onOpenWikilink={handleCardWikilinkClick}
+                      />
+                    </Show>
+                  </Show>
+                </Show>
+              </div>
+            </div>
+          }
+        >
+          <div class="cd-image-card">
+            <img
+              class="cd-image-card-img"
+              src={resolveCanvasImageSrc(node.file ?? "", props.blobBaseUrl) ?? ""}
+              alt={canvasFileDisplayTitle(node.file ?? "")}
+              draggable={false}
+            />
+            <div class="cd-image-card-caption">{canvasFileDisplayTitle(node.file ?? "")}</div>
           </div>
-        </div>
+        </Show>
       </Show>
 
       {/* LINK CARD */}
@@ -555,7 +801,7 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
         <div class="cd-link-card">
           <div class="cd-file-card-head">
             <span class="cd-file-icon">↗</span>
-            <span class="cd-file-title">{node.url || "Link"}</span>
+            <span class="cd-file-title">{linkHostLabel(node.url)}</span>
           </div>
           <Show
             when={isEditing()}
@@ -598,7 +844,7 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
       </Show>
 
       {/* 4 Connection Port Handles (top, right, bottom, left) */}
-      <Show when={!isEditing()}>
+      <Show when={!isEditing() && !s.isReadOnly()}>
         <For each={["top", "right", "bottom", "left"] as CanvasSide[]}>
           {(side) => (
             <button
@@ -616,7 +862,7 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
       </Show>
 
       {/* Resize Handles when selected */}
-      <Show when={isSelected() && !isEditing()}>
+      <Show when={isSelected() && !isEditing() && !s.isReadOnly()}>
         <For each={["nw", "n", "ne", "e", "se", "s", "sw", "w"] as ResizeHandle[]}>
           {(dir) => (
             <div

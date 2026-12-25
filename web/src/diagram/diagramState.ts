@@ -13,6 +13,7 @@ import {
   type CanvasDocument,
   type CanvasNode,
   type CanvasSide,
+  type SnapGuide,
 } from "../canvasDiagram";
 
 export interface DiagramDeps {
@@ -24,6 +25,21 @@ export interface DiagramDeps {
   title?: () => string;
   /** The page's whole text holding this diagram's JSON (default: the JSON is the text). */
   bodyFor?: (json: string, targetNodeId?: number) => string;
+  /** External lock (e.g., page locked). */
+  readOnly?: () => boolean;
+  /** Compact embedded mode inside a normal Markdown page (scroll-safe until activated). */
+  inline?: () => boolean;
+}
+
+export interface ContextMenuState {
+  clientX: number;
+  clientY: number;
+  worldX: number;
+  worldY: number;
+  target:
+    | { kind: "canvas" }
+    | { kind: "node"; nodeId: string }
+    | { kind: "edge"; edgeId: string };
 }
 
 export type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
@@ -95,6 +111,8 @@ export function createDiagramState(deps: DiagramDeps) {
   const [zoom, setZoom] = createSignal(1);
   const [snapToGrid, setSnapToGrid] = createSignal(true);
   const [spaceDown, setSpaceDown] = createSignal(false);
+  const [canvasLocked, setCanvasLocked] = createSignal(false);
+  const isReadOnly = () => Boolean(deps.readOnly?.()) || canvasLocked();
 
   const [selectedNodeIds, setSelectedNodeIds] = createSignal<Set<string>>(new Set());
   const [selectedEdgeId, setSelectedEdgeId] = createSignal<string | null>(null);
@@ -106,11 +124,55 @@ export function createDiagramState(deps: DiagramDeps) {
   const [marquee, setMarquee] = createSignal<MarqueeState | null>(null);
   const [dragPreview, setDragPreview] = createSignal<DragPreviewState | null>(null);
   const [resizePreview, setResizePreview] = createSignal<ResizePreviewState | null>(null);
+  const [snapGuides, setSnapGuides] = createSignal<SnapGuide[]>([]);
 
   const [notePickerOpen, setNotePickerOpen] = createSignal(false);
   const [noteQuery, setNoteQuery] = createSignal("");
   const [linkPromptOpen, setLinkPromptOpen] = createSignal(false);
   const [linkUrlDraft, setLinkUrlDraft] = createSignal("");
+  const [minimapOpen, setMinimapOpen] = createSignal(true);
+  const [searchOpen, setSearchOpen] = createSignal(false);
+  const [searchQuery, setSearchQuery] = createSignal("");
+  const [searchMatchIdx, setSearchMatchIdx] = createSignal(0);
+  const [contextMenu, setContextMenu] = createSignal<ContextMenuState | null>(null);
+  const [exportMenuOpen, setExportMenuOpen] = createSignal(false);
+  const [alignMenuOpen, setAlignMenuOpen] = createSignal(false);
+  const [layoutMenuOpen, setLayoutMenuOpen] = createSignal(false);
+  const [activeFrameIdx, setActiveFrameIdx] = createSignal(0);
+  const [drawerNodeId, setDrawerNodeId] = createSignal<number | null>(null);
+  const [aiBusy, setAiBusy] = createSignal(false);
+  const [inlineInteractive, setInlineInteractive] = createSignal(false);
+  const [viewportSize, setViewportSize] = createSignal({ width: 800, height: 600 });
+
+  const semanticZoom = () => zoom() <= 0.45;
+  const isInline = () => Boolean(deps.inline?.());
+
+  const drawerNode = createMemo(() => {
+    const id = drawerNodeId();
+    if (id === null) return null;
+    return deps.allNodes().find((n) => n.id === id) ?? null;
+  });
+
+  const groupFrames = createMemo(() =>
+    doc()
+      .nodes.filter((n) => n.type === "group")
+      .sort((a, b) => (Math.abs(a.y - b.y) > 80 ? a.y - b.y : a.x - b.x)),
+  );
+
+  const connectedFocus = createMemo(() => {
+    const sel = selectedNodeIds();
+    if (sel.size === 0) return null;
+    const edges = new Set<string>();
+    const nodes = new Set<string>(sel);
+    for (const e of doc().edges) {
+      if (sel.has(e.fromNode) || sel.has(e.toNode)) {
+        edges.add(e.id);
+        nodes.add(e.fromNode);
+        nodes.add(e.toNode);
+      }
+    }
+    return { edges, nodes };
+  });
 
   let lastSerialized = deps.bodyMd();
   let lastLoadedNodeId = deps.nodeId();
@@ -153,6 +215,18 @@ export function createDiagramState(deps: DiagramDeps) {
 
   function attachViewport(el: HTMLDivElement) {
     viewportEl = el;
+    const measure = () => {
+      if (!el.isConnected) return;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        setViewportSize({ width: r.width, height: r.height });
+      }
+    };
+    measure();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+    }
   }
 
   function viewport(): HTMLDivElement | undefined {
@@ -344,11 +418,11 @@ export function createDiagramState(deps: DiagramDeps) {
     };
   }
 
-  function zoomToFit() {
+  function zoomToFit(targetNodes?: CanvasNode[]) {
     if (!viewportEl) return;
     const rect = viewportEl.getBoundingClientRect();
     if (rect.width < 20 || rect.height < 20) return;
-    const bounds = computeCanvasBounds(doc().nodes);
+    const bounds = computeCanvasBounds(targetNodes && targetNodes.length > 0 ? targetNodes : doc().nodes);
     if (!bounds) {
       setZoom(1);
       setTx(rect.width / 2);
@@ -363,6 +437,27 @@ export function createDiagramState(deps: DiagramDeps) {
     setTx(rect.width / 2 - bounds.cx * nextZoom);
     setTy(rect.height / 2 - bounds.cy * nextZoom);
   }
+
+  function panToNode(node: CanvasNode) {
+    if (!viewportEl) return;
+    const rect = viewportEl.getBoundingClientRect();
+    const z = Math.max(zoom(), 0.75);
+    setZoom(z);
+    setTx(rect.width / 2 - (node.x + node.width / 2) * z);
+    setTy(rect.height / 2 - (node.y + node.height / 2) * z);
+  }
+
+  const searchMatches = createMemo(() => {
+    const q = searchQuery().trim().toLowerCase();
+    if (!q) return [] as CanvasNode[];
+    return doc().nodes.filter((n) => {
+      if (n.type === "text" && (n.text ?? "").toLowerCase().includes(q)) return true;
+      if (n.type === "file" && (n.file ?? "").toLowerCase().includes(q)) return true;
+      if (n.type === "group" && (n.label ?? "").toLowerCase().includes(q)) return true;
+      if (n.type === "link" && (n.url ?? "").toLowerCase().includes(q)) return true;
+      return false;
+    });
+  });
 
   function zoomByFactor(factor: number, clientX?: number, clientY?: number) {
     if (!viewportEl) return;
@@ -392,19 +487,28 @@ export function createDiagramState(deps: DiagramDeps) {
 
   return {
     doc, tx, setTx, ty, setTy, zoom, snapToGrid, setSnapToGrid, spaceDown, setSpaceDown,
+    canvasLocked, setCanvasLocked, isReadOnly,
     selectedNodeIds, setSelectedNodeIds, selectedEdgeId, setSelectedEdgeId,
     editingNodeId, setEditingNodeId, editingEdgeId, setEditingEdgeId,
     edgeLabelDraft, setEdgeLabelDraft,
     connectDrag, setConnectDrag, marquee, setMarquee,
-    dragPreview, setDragPreview, resizePreview, setResizePreview, liveNodeBox,
+    dragPreview, setDragPreview, resizePreview, setResizePreview, snapGuides, setSnapGuides, liveNodeBox,
     notePickerOpen, setNotePickerOpen, noteQuery, setNoteQuery,
     linkPromptOpen, setLinkPromptOpen, linkUrlDraft, setLinkUrlDraft,
+    minimapOpen, setMinimapOpen,
+    searchOpen, setSearchOpen, searchQuery, setSearchQuery, searchMatchIdx, setSearchMatchIdx, searchMatches,
+    contextMenu, setContextMenu, exportMenuOpen, setExportMenuOpen, alignMenuOpen, setAlignMenuOpen,
+    layoutMenuOpen, setLayoutMenuOpen, activeFrameIdx, setActiveFrameIdx, groupFrames,
+    drawerNodeId, setDrawerNodeId, drawerNode, aiBusy, setAiBusy,
+    semanticZoom, isInline, inlineInteractive, setInlineInteractive, connectedFocus,
+    allNodes: deps.allNodes, currentNodeId: deps.nodeId,
+    viewportSize,
     canUndo, canRedo,
     titleSet, titleMap, nodeById, orderedNodes, pickerNodes,
     attachViewport, viewport, focusViewport,
     flushSaveNow, pushUndo, commitDoc, updateDocLive, patchNodeLive,
     handleUndo, handleRedo, syncFromProps,
-    screenToWorld, viewportCenterWorld, zoomToFit, zoomByFactor, resetZoom,
+    screenToWorld, viewportCenterWorld, zoomToFit, panToNode, zoomByFactor, resetZoom,
   };
 }
 

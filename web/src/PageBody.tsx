@@ -9,7 +9,7 @@ import { createEffect, createMemo, createSignal, flush as flushSignals, For, laz
 import { Portal, type JSX } from "@solidjs/web";
 import { computeAnchoredPopoverStyle } from "./anchoredPopover";
 import { MobileSheetPortal } from "./MobileSheetPortal";
-import { IconPaperclip } from "./Icons";
+import { IconChevronDown, IconPaperclip } from "./Icons";
 import { safeMediaUrl } from "./urlSafety";
 import {
   appendRelationTarget,
@@ -2172,7 +2172,8 @@ export function createPageBody(props: PageBodyProps) {
               setNoteModeMenuOpen(!noteModeMenuOpen());
             }}
           >
-            {noteMode() === "live" ? "Live" : noteMode() === "source" ? "Source" : "Read"} ▾
+            {noteMode() === "live" ? "Live" : noteMode() === "source" ? "Source" : "Read"}
+            <IconChevronDown size={11} />
           </button>
           <Show when={noteModeMenuOpen()}>
             <Portal>

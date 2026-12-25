@@ -1,4 +1,5 @@
 import { isInternalPropKey, isTemplateNode, isTrashedNode, parseMultiValue, type TrackrNode } from "./api";
+import { extractCanvasSearchableText, isCanvasPageNode } from "./canvasDiagram";
 import { isBlockMarkerLine } from "./docEmbeds";
 import { pageViewOf, type PageView } from "./pageView";
 
@@ -56,9 +57,23 @@ const BODY_LOW_SINGLE_MAX_CHARS = 256 * 1024;
 const bodyLowCache = new Map<string, string>();
 let bodyLowCacheChars = 0;
 
+const canvasTextCache = new WeakMap<TrackrNode, { raw: string; text: string }>();
+
+/** Returns human-readable searchable text for a node (strips JSON boilerplate from Canvas pages). */
+function searchableBodyOf(node: TrackrNode): string {
+  const body = node.body_md;
+  if (!body) return "";
+  if (!isCanvasPageNode(node)) return body;
+  const hit = canvasTextCache.get(node);
+  if (hit && hit.raw === body) return hit.text;
+  const text = extractCanvasSearchableText(body);
+  canvasTextCache.set(node, { raw: body, text });
+  return text;
+}
+
 /** Lazily lowercases a node's markdown body into a true LRU cache (refreshed on hit, bounded by count and chars). */
 function getBodyLow(node: TrackrNode, populateCache = true): string {
-  const body = node.body_md;
+  const body = searchableBodyOf(node);
   if (!body) return "";
   const hit = bodyLowCache.get(body);
   if (hit !== undefined) {
@@ -110,7 +125,7 @@ function entryContainsTermCaseSensitive(entry: IndexedNodeEntry, term: string): 
   for (let i = 0; i < models.length; i++) {
     if (models[i].includes(term)) return true;
   }
-  return (entry.node.body_md ?? "").includes(term);
+  return searchableBodyOf(entry.node).includes(term);
 }
 
 export interface WorkspaceSearchIndex {
@@ -194,7 +209,7 @@ export function getSearchIndex(nodes: TrackrNode[]): WorkspaceSearchIndex {
       }
     }
 
-    const body = n.body_md ?? "";
+    const body = searchableBodyOf(n);
     if (body.includes("#")) {
       INLINE_TAG_RE.lastIndex = 0;
       let m: RegExpExecArray | null;
@@ -423,7 +438,7 @@ export function searchWorkspaceMatches(
       }
       if (
         caseSensitive
-          ? activeTerms.some((t) => (entry.node.body_md ?? "").includes(t))
+          ? activeTerms.some((t) => searchableBodyOf(entry.node).includes(t))
           : termsLow.some((t) => getBodyLow(entry.node, populateCacheInScan).includes(t))
       ) {
         score += 70;
@@ -521,10 +536,11 @@ export function searchWorkspaceMatches(
     }
 
     // 3. Body line-by-line matches (only split if body actually contains at least one term!)
-    const bodyCheck = caseSensitive ? (n.body_md ?? "") : getBodyLow(n);
+    const rawSearchBody = searchableBodyOf(n);
+    const bodyCheck = caseSensitive ? rawSearchBody : getBodyLow(n);
     const bodyHasAny = parsed.terms.some((t) => bodyCheck.includes(t));
-    if (n.body_md && bodyHasAny) {
-      const lines = n.body_md.split(/\r?\n/);
+    if (rawSearchBody && bodyHasAny) {
+      const lines = rawSearchBody.split(/\r?\n/);
       let currentHeading = "";
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
