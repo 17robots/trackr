@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, lazy, Loading, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Loading, onCleanup, Show } from "solid-js";
 import {
   isSidebarHidden,
   isTemplateNode,
@@ -7,6 +7,8 @@ import {
   type Workspace,
 } from "./api";
 import { IconChevron, IconPlus } from "./Icons";
+import { hotkeyHint } from "./hotkeys";
+import { extractDocumentHeadings, stripInlineColorMarkup } from "./markdownHelpers";
 import type { AccountsTab } from "./modals/ServerAccountsModal";
 
 const VaultSwitcherPopover = lazy(() => import("./modals/VaultSwitcherPopover"), {
@@ -15,9 +17,14 @@ const VaultSwitcherPopover = lazy(() => import("./modals/VaultSwitcherPopover"),
 import { createKeySelector, shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, isDragLeavingElement, readDraggedNodeIds } from "./dragTransfer";
 import {
+  bookmarkMatchesKey,
+  BOOKMARKS_CHANGE_EVENT,
   loadBookmarkFolders,
+  loadRootBookmarks,
   saveBookmarkFolders,
+  saveRootBookmarks,
   type BookmarkFolder,
+  type BookmarkFolderItem,
   type ContainerTab,
   type SavedWorkspaceLayout,
 } from "./workspacePrefs";
@@ -66,6 +73,7 @@ export interface SidebarProps {
   isPinned: (id: number) => boolean;
   onOpenNode: (node: TrackrNode) => void;
   onOpenNodeNewTab: (node: TrackrNode) => void;
+  onOpenBookmarkTarget?: (node: TrackrNode, subpath?: string, inNewTab?: boolean) => void;
   onTogglePin: (id: number, title: string) => void;
   onDismissRecent: (id: number) => void;
   onToggleExpanded: (id: number) => void;
@@ -93,6 +101,7 @@ export interface SidebarProps {
   onResetWidth?: () => void;
   onResizingChange?: (active: boolean) => void;
   onCollapseAll?: () => void;
+  onExpandAll?: () => void;
   onRevealActive?: () => void;
   askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
@@ -134,12 +143,38 @@ export function Sidebar(props: SidebarProps) {
   };
   const sortedRootPages = createMemo(() => sortPages(props.rootPages));
   const [bookmarkFolders, setBookmarkFolders] = createSignal<BookmarkFolder[]>(loadBookmarkFolders());
+  const [rootBookmarks, setRootBookmarks] = createSignal<BookmarkFolderItem[]>(loadRootBookmarks());
   const [addingFolder, setAddingFolder] = createSignal(false);
   const [folderDraft, setFolderDraft] = createSignal("");
+  const [renamingFolderId, setRenamingFolderId] = createSignal<string | null>(null);
+  const [renameFolderDraft, setRenameFolderDraft] = createSignal("");
+  const [addBookmarkTarget, setAddBookmarkTarget] = createSignal<string | "root" | null>(null);
+  const [addBookmarkKind, setAddBookmarkKind] = createSignal<"node" | "heading" | "block" | "search">("heading");
+  const [addBookmarkValue, setAddBookmarkValue] = createSignal("");
+  const [addBookmarkLabel, setAddBookmarkLabel] = createSignal("");
+  const [dragBookmark, setDragBookmark] = createSignal<{ sourceFolderId: string | null; item: BookmarkFolderItem } | null>(null);
+  const [dropFolderId, setDropFolderId] = createSignal<string | null>(null);
   const [workspacesOpen, setWorkspacesOpen] = createSignal(false);
   const [savingWs, setSavingWs] = createSignal(false);
   const [wsDraft, setWsDraft] = createSignal("");
   let asideEl: HTMLElement | undefined;
+
+  if (typeof window !== "undefined") {
+    const syncBookmarks = () => {
+      setBookmarkFolders(loadBookmarkFolders());
+      setRootBookmarks(loadRootBookmarks());
+    };
+    window.addEventListener(BOOKMARKS_CHANGE_EVENT, syncBookmarks);
+    onCleanup(() => window.removeEventListener(BOOKMARKS_CHANGE_EVENT, syncBookmarks));
+  }
+
+  createEffect(
+    () => [props.workspace?.id, props.activeUrl] as const,
+    () => {
+      setBookmarkFolders(loadBookmarkFolders());
+      setRootBookmarks(loadRootBookmarks());
+    },
+  );
 
   function startSidebarResize(e: PointerEvent) {
     if (!props.onResizeWidth || e.button !== 0) return;
@@ -167,6 +202,15 @@ export function Sidebar(props: SidebarProps) {
     saveBookmarkFolders(next);
   }
 
+  function commitRootBookmarks(next: BookmarkFolderItem[]) {
+    setRootBookmarks(next);
+    saveRootBookmarks(next);
+  }
+
+  function makeBookmarkId() {
+    return `bi_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
   function createBookmarkFolder() {
     const name = folderDraft().trim();
     if (!name) return;
@@ -178,23 +222,59 @@ export function Sidebar(props: SidebarProps) {
     setAddingFolder(false);
   }
 
-  function addCurrentPageToFolder(folderId: string) {
-    const curId = props.currentPageId;
-    if (!curId) return;
+  function commitRenameBookmarkFolder(folderId: string) {
+    const nextName = renameFolderDraft().trim();
+    setRenamingFolderId(null);
+    if (!nextName) return;
+    commitFolders(
+      bookmarkFolders().map((f) => (f.id === folderId ? { ...f, name: nextName } : f)),
+    );
+  }
+
+  function addItemToBookmarkTarget(
+    target: string | "root",
+    cand: Omit<BookmarkFolderItem, "id">,
+  ) {
+    const newItem: BookmarkFolderItem = { ...cand, id: makeBookmarkId() };
+    if (target === "root") {
+      if (rootBookmarks().some((it) => bookmarkMatchesKey(it, cand))) return;
+      commitRootBookmarks([...rootBookmarks(), newItem]);
+      return;
+    }
     commitFolders(
       bookmarkFolders().map((f) => {
-        if (f.id !== folderId) return f;
-        if (f.items.some((it) => it.kind === "page" && it.nodeId === curId)) return f;
-        return {
-          ...f,
-          collapsed: false,
-          items: [
-            ...f.items,
-            { id: `bi_${Date.now().toString(36)}`, kind: "page", nodeId: curId },
-          ],
-        };
+        if (f.id !== target) return f;
+        if (f.items.some((it) => bookmarkMatchesKey(it, cand))) return { ...f, collapsed: false };
+        return { ...f, collapsed: false, items: [...f.items, newItem] };
       }),
     );
+  }
+
+  function moveBookmarkToFolder(
+    sourceFolderId: string | null,
+    item: BookmarkFolderItem,
+    targetFolderId: string,
+  ) {
+    if (sourceFolderId === targetFolderId) return;
+    if (sourceFolderId === null) {
+      commitRootBookmarks(rootBookmarks().filter((i) => i.id !== item.id));
+    }
+    commitFolders(
+      bookmarkFolders().map((f) => {
+        if (f.id === sourceFolderId) {
+          return { ...f, items: f.items.filter((i) => i.id !== item.id) };
+        }
+        if (f.id === targetFolderId) {
+          if (f.items.some((it) => bookmarkMatchesKey(it, item))) return { ...f, collapsed: false };
+          return { ...f, collapsed: false, items: [...f.items, item] };
+        }
+        return f;
+      }),
+    );
+  }
+
+  function addNodeToFolder(folderId: string, nodeId: number) {
+    addItemToBookmarkTarget(folderId, { kind: "node", nodeId });
   }
 
   function removeBookmarkFolderItem(folderId: string, itemId: string) {
@@ -203,6 +283,10 @@ export function Sidebar(props: SidebarProps) {
         f.id === folderId ? { ...f, items: f.items.filter((i) => i.id !== itemId) } : f,
       ),
     );
+  }
+
+  function removeRootBookmarkItem(itemId: string) {
+    commitRootBookmarks(rootBookmarks().filter((i) => i.id !== itemId));
   }
 
   function toggleBookmarkFolder(folderId: string) {
@@ -215,6 +299,83 @@ export function Sidebar(props: SidebarProps) {
 
   function deleteBookmarkFolder(folderId: string) {
     commitFolders(bookmarkFolders().filter((f) => f.id !== folderId));
+  }
+
+  const currentActiveNode = createMemo(() =>
+    props.currentPageId ? nodesById().get(props.currentPageId) ?? null : null,
+  );
+  const currentHeadings = createMemo(() => {
+    const n = currentActiveNode();
+    return n ? extractDocumentHeadings(n.body_md || "") : [];
+  });
+  const currentBlockIds = createMemo(() => {
+    const body = currentActiveNode()?.body_md ?? "";
+    if (!body) return [] as Array<{ id: string; snippet: string }>;
+    const out: Array<{ id: string; snippet: string }> = [];
+    const seen = new Set<string>();
+    for (const line of body.split(/\r?\n/)) {
+      const m = line.match(/\s\^([a-zA-Z0-9-]+)\s*$/);
+      if (m && !seen.has(m[1])) {
+        seen.add(m[1]);
+        const snip = line.slice(0, m.index).trim().slice(0, 44);
+        out.push({ id: m[1], snippet: snip || `^${m[1]}` });
+      }
+    }
+    return out;
+  });
+
+  function openBookmarkItem(item: BookmarkFolderItem, targetNode: TrackrNode | undefined, e: MouseEvent) {
+    if (item.kind === "search" && item.query) {
+      props.onRunSavedSearch?.(item.query);
+      return;
+    }
+    if (!targetNode) return;
+    if ((item.kind === "heading" || item.kind === "block") && item.subpath && props.onOpenBookmarkTarget) {
+      props.onOpenBookmarkTarget(targetNode, item.subpath, e.metaKey || e.ctrlKey);
+      return;
+    }
+    openFromClick(targetNode, e);
+  }
+
+  function submitTypedBookmark(target: string | "root") {
+    const kind = addBookmarkKind();
+    const cur = currentActiveNode();
+    if (kind === "node") {
+      if (!cur) return;
+      addItemToBookmarkTarget(target, { kind: "node", nodeId: cur.id });
+    } else if (kind === "heading") {
+      if (!cur) return;
+      const raw = addBookmarkValue().trim() || currentHeadings()[0]?.text || "";
+      if (!raw) return;
+      const clean = raw.replace(/^#+/, "").trim();
+      addItemToBookmarkTarget(target, {
+        kind: "heading",
+        nodeId: cur.id,
+        subpath: `#${clean}`,
+        label: addBookmarkLabel().trim() || stripInlineColorMarkup(clean),
+      });
+    } else if (kind === "block") {
+      if (!cur) return;
+      const raw = addBookmarkValue().trim().replace(/^#?\^?/, "");
+      if (!raw) return;
+      addItemToBookmarkTarget(target, {
+        kind: "block",
+        nodeId: cur.id,
+        subpath: `#^${raw}`,
+        label: addBookmarkLabel().trim() || `^${raw}`,
+      });
+    } else if (kind === "search") {
+      const q = addBookmarkValue().trim();
+      if (!q) return;
+      addItemToBookmarkTarget(target, {
+        kind: "search",
+        query: q,
+        label: addBookmarkLabel().trim() || q,
+      });
+    }
+    setAddBookmarkValue("");
+    setAddBookmarkLabel("");
+    setAddBookmarkTarget(null);
   }
   const [sidebarDragId, setSidebarDragId] = createSignal<number | null>(null);
   const [sidebarDropTarget, setSidebarDropTarget] = createSignal<{
@@ -522,6 +683,256 @@ export function Sidebar(props: SidebarProps) {
   // Filtering shows every matching page (fuzzy ranked), collection rows included, in one list.
   const filterHits = createMemo(() => rankSidebarFilterHits(props.nodes, treeFilter(), 50));
 
+  const hasCollapsedBranch = createMemo(() => {
+    const exp = props.expanded;
+    for (const n of props.nodes) {
+      if (props.childPages(n.id).length > 0 && !exp[n.id]) return true;
+    }
+    return false;
+  });
+
+  function renderBookmarkAdder(target: string | "root") {
+    const cur = () => currentActiveNode();
+    return (
+      <form
+        class="bookmark-add-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submitTypedBookmark(target);
+        }}
+      >
+        <div class="bookmark-kind-tabs">
+          <Show when={cur()}>
+            <button
+              type="button"
+              class={addBookmarkKind() === "node" ? "bookmark-kind-pill active" : "bookmark-kind-pill"}
+              onClick={() => {
+                setAddBookmarkKind("node");
+                setAddBookmarkValue("");
+              }}
+            >
+              Note
+            </button>
+            <button
+              type="button"
+              class={addBookmarkKind() === "heading" ? "bookmark-kind-pill active" : "bookmark-kind-pill"}
+              onClick={() => {
+                setAddBookmarkKind("heading");
+                setAddBookmarkValue(currentHeadings()[0]?.text ?? "");
+              }}
+            >
+              # Heading
+            </button>
+            <button
+              type="button"
+              class={addBookmarkKind() === "block" ? "bookmark-kind-pill active" : "bookmark-kind-pill"}
+              onClick={() => {
+                setAddBookmarkKind("block");
+                setAddBookmarkValue(currentBlockIds()[0]?.id ?? "");
+              }}
+            >
+              ^ Block
+            </button>
+          </Show>
+          <button
+            type="button"
+            class={addBookmarkKind() === "search" ? "bookmark-kind-pill active" : "bookmark-kind-pill"}
+            onClick={() => {
+              setAddBookmarkKind("search");
+              setAddBookmarkValue("");
+            }}
+          >
+            ⌕ Search
+          </button>
+        </div>
+
+        <Show when={addBookmarkKind() === "node" && cur()}>
+          <div class="bookmark-add-preview">
+            {pageIcon(cur()!)} {cur()!.title}
+          </div>
+        </Show>
+
+        <Show when={addBookmarkKind() === "heading"}>
+          <Show
+            when={currentHeadings().length > 0}
+            fallback={
+              <input
+                type="text"
+                class="input compact"
+                placeholder="Heading text…"
+                value={addBookmarkValue()}
+                onInput={(e) => setAddBookmarkValue(e.currentTarget.value)}
+              />
+            }
+          >
+            <select
+              class="input compact"
+              value={addBookmarkValue()}
+              onChange={(e) => setAddBookmarkValue(e.currentTarget.value)}
+            >
+              <For each={currentHeadings()}>
+                {(h) => (
+                  <option value={h.text}>
+                    {"#".repeat(h.level)} {stripInlineColorMarkup(h.text)}
+                  </option>
+                )}
+              </For>
+            </select>
+          </Show>
+        </Show>
+
+        <Show when={addBookmarkKind() === "block"}>
+          <Show when={currentBlockIds().length > 0}>
+            <select
+              class="input compact"
+              value={addBookmarkValue()}
+              onChange={(e) => setAddBookmarkValue(e.currentTarget.value)}
+            >
+              <For each={currentBlockIds()}>
+                {(blk) => (
+                  <option value={blk.id}>
+                    ^{blk.id} — {blk.snippet}
+                  </option>
+                )}
+              </For>
+            </select>
+          </Show>
+          <input
+            type="text"
+            class="input compact"
+            placeholder="Block ID (e.g. abc123)…"
+            value={addBookmarkValue()}
+            onInput={(e) => setAddBookmarkValue(e.currentTarget.value)}
+          />
+        </Show>
+
+        <Show when={addBookmarkKind() === "search"}>
+          <input
+            type="text"
+            class="input compact"
+            placeholder="Search query (e.g. task-todo: #work)…"
+            value={addBookmarkValue()}
+            onInput={(e) => setAddBookmarkValue(e.currentTarget.value)}
+          />
+        </Show>
+
+        <div class="row" style="gap: 4px; margin-top: 2px">
+          <button type="submit" class="btn compact primary" style="flex: 1">
+            Add
+          </button>
+          <button
+            type="button"
+            class="btn compact"
+            onClick={() => setAddBookmarkTarget(null)}
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
+  }
+
+  function renderTypedBookmarkRow(
+    item: BookmarkFolderItem,
+    sourceFolderId: string | null,
+    onRemove: () => void,
+  ) {
+    const targetNode = () =>
+      item.kind !== "search" && item.nodeId
+        ? nodesById().get(item.nodeId)
+        : undefined;
+    const icon = () => {
+      if (item.kind === "search") return "⌕";
+      if (item.kind === "heading") return "#";
+      if (item.kind === "block") return "^";
+      return (targetNode() ? sidebarIconOf(targetNode()!) : "") || "·";
+    };
+    const label = () => {
+      if (item.kind === "search") return item.label || item.query || "Search";
+      if (item.kind === "heading") {
+        return item.label || (item.subpath ?? "").replace(/^#/, "") || targetNode()?.title || "Heading";
+      }
+      if (item.kind === "block") {
+        return item.label || (item.subpath ?? "").replace(/^#/, "") || targetNode()?.title || "Block";
+      }
+      return item.label || targetNode()?.title || "Note";
+    };
+    const subHint = () =>
+      (item.kind === "heading" || item.kind === "block") && targetNode()
+        ? targetNode()!.title
+        : undefined;
+    return (
+      <Show when={item.kind === "search" || targetNode()}>
+        <div
+          class={
+            item.kind !== "search" &&
+            item.kind !== "heading" &&
+            item.kind !== "block" &&
+            targetNode() &&
+            isActivePage(targetNode()!.id)
+              ? "tree-item active"
+              : "tree-item"
+          }
+          role="button"
+          tabindex={0}
+          draggable="true"
+          title={
+            item.kind === "search"
+              ? `Run search: ${item.query}`
+              : subHint()
+                ? `${label()} in ${subHint()} · Drag to a bookmark folder`
+                : `${label()} · Drag to a bookmark folder`
+          }
+          onDragStart={(e) => {
+            setDragBookmark({ sourceFolderId, item });
+            e.dataTransfer?.setData("text/x-trackr-bookmark", item.id);
+          }}
+          onDragEnd={() => {
+            setDragBookmark(null);
+            setDropFolderId(null);
+          }}
+          onClick={(e) => openBookmarkItem(item, targetNode(), e)}
+        >
+          <span class="tree-icon">
+            <span>{icon()}</span>
+          </span>
+          <span class="tree-label">
+            {label()}
+            <Show when={subHint()}>
+              {(sh) => <span class="bookmark-sub-hint"> · {sh()}</span>}
+            </Show>
+          </span>
+          <span class="tree-actions">
+            <Show when={sourceFolderId === null && bookmarkFolders().length > 0}>
+              <button
+                type="button"
+                class="tree-action"
+                title={`Move to folder "${bookmarkFolders()[0].name}"`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  moveBookmarkToFolder(null, item, bookmarkFolders()[0].id);
+                }}
+              >
+                ↳
+              </button>
+            </Show>
+            <button
+              type="button"
+              class="tree-action"
+              title="Remove bookmark"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove();
+              }}
+            >
+              ×
+            </button>
+          </span>
+        </div>
+      </Show>
+    );
+  }
+
   return (
     <aside
       ref={(el) => {
@@ -577,19 +988,41 @@ export function Sidebar(props: SidebarProps) {
       </div>
 
       <div class="sidebar-scroll">
-        {/* Bookmarks / Favorites + Bookmark Folders */}
-        <Show when={!filterTerm() && (pinnedNodes().length > 0 || bookmarkFolders().length > 0 || addingFolder())}>
+        {/* Bookmarks / Favorites + Bookmark Folders (Notes, Headings, Blocks, Searches) */}
+        <Show when={!filterTerm() && (pinnedNodes().length > 0 || bookmarkFolders().length > 0 || rootBookmarks().length > 0 || addingFolder() || addBookmarkTarget() !== null)}>
           <div class="sidebar-section">
             <div class="sidebar-heading sidebar-heading-row">
               <span>Bookmarks</span>
-              <button
-                type="button"
-                class="sidebar-mini-btn"
-                title="New bookmark folder"
-                onClick={() => setAddingFolder((v) => !v)}
-              >
-                + Folder
-              </button>
+              <span class="row" style="gap: 2px">
+                <button
+                  type="button"
+                  class="sidebar-mini-btn"
+                  title="Bookmark a heading, block, note, or search"
+                  onClick={() => {
+                    if (addBookmarkTarget() === "root") {
+                      setAddBookmarkTarget(null);
+                    } else {
+                      setAddingFolder(false);
+                      setAddBookmarkKind(currentActiveNode() ? "heading" : "search");
+                      setAddBookmarkValue(currentHeadings()[0]?.text ?? "");
+                      setAddBookmarkTarget("root");
+                    }
+                  }}
+                >
+                  + Bookmark
+                </button>
+                <button
+                  type="button"
+                  class="sidebar-mini-btn"
+                  title="New bookmark folder"
+                  onClick={() => {
+                    setAddBookmarkTarget(null);
+                    setAddingFolder((v) => !v);
+                  }}
+                >
+                  + Folder
+                </button>
+              </span>
             </div>
             <Show when={addingFolder()}>
               <form
@@ -611,103 +1044,159 @@ export function Sidebar(props: SidebarProps) {
                 </button>
               </form>
             </Show>
+            <Show when={addBookmarkTarget() === "root"}>
+              {renderBookmarkAdder("root")}
+            </Show>
             <For each={bookmarkFolders()}>
-              {(folder) => (
+              {(folder) => {
+                const isRenaming = () => renamingFolderId() === folder.id;
+                const isDropOver = () => dropFolderId() === folder.id;
+                return (
                 <div class="bookmark-folder">
-                  <div class="tree-item bookmark-folder-row">
-                    <button
-                      type="button"
-                      class="bookmark-folder-toggle"
-                      onClick={() => toggleBookmarkFolder(folder.id)}
+                  <div
+                    class={isDropOver() ? "tree-item bookmark-folder-row tree-drop-inside" : "tree-item bookmark-folder-row"}
+                    onDragOver={(e) => {
+                      if (dragBookmark() || sidebarDragId() !== null) {
+                        e.preventDefault();
+                        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                        setDropFolderId(folder.id);
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (isDragLeavingElement(e) && dropFolderId() === folder.id) {
+                        setDropFolderId(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      const bm = dragBookmark();
+                      const draggedNodeId = sidebarDragId();
+                      setDropFolderId(null);
+                      if (bm) {
+                        e.preventDefault();
+                        setDragBookmark(null);
+                        moveBookmarkToFolder(bm.sourceFolderId, bm.item, folder.id);
+                        return;
+                      }
+                      if (draggedNodeId !== null) {
+                        e.preventDefault();
+                        setSidebarDragId(null);
+                        addNodeToFolder(folder.id, draggedNodeId);
+                      }
+                    }}
+                  >
+                    <Show
+                      when={!isRenaming()}
+                      fallback={
+                        <input
+                          class="tree-rename-input"
+                          ref={(el) => {
+                            queueMicrotask(() => {
+                              el.focus();
+                              el.select();
+                            });
+                          }}
+                          value={renameFolderDraft()}
+                          onClick={(e) => e.stopPropagation()}
+                          onInput={(e) => setRenameFolderDraft(e.currentTarget.value)}
+                          onBlur={() => commitRenameBookmarkFolder(folder.id)}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitRenameBookmarkFolder(folder.id);
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              setRenamingFolderId(null);
+                            }
+                          }}
+                        />
+                      }
                     >
-                      <span>{folder.collapsed ? "▸" : "▾"}</span>
-                      <span class="tree-label">{folder.name}</span>
-                      <span class="muted" style="font-size: 10.5px">{folder.items.length}</span>
-                    </button>
-                    <span class="tree-actions">
-                      <Show when={props.currentPageId}>
+                      <button
+                        type="button"
+                        class="bookmark-folder-toggle"
+                        onClick={() => toggleBookmarkFolder(folder.id)}
+                        onDblClick={(e) => {
+                          e.stopPropagation();
+                          setRenamingFolderId(folder.id);
+                          setRenameFolderDraft(folder.name);
+                        }}
+                      >
+                        <span>{folder.collapsed ? "▸" : "▾"}</span>
+                        <span class="tree-label">{folder.name}</span>
+                        <span class="muted" style="font-size: 10.5px">{folder.items.length}</span>
+                      </button>
+                      <span class="tree-actions">
                         <button
                           type="button"
                           class="tree-action"
-                          title="Add current page to folder"
+                          title="Add note, heading, block, or search to folder"
                           onClick={(e) => {
                             e.stopPropagation();
-                            addCurrentPageToFolder(folder.id);
+                            if (addBookmarkTarget() === folder.id) {
+                              setAddBookmarkTarget(null);
+                            } else {
+                              setAddBookmarkKind(currentActiveNode() ? "node" : "search");
+                              setAddBookmarkValue(currentHeadings()[0]?.text ?? "");
+                              setAddBookmarkTarget(folder.id);
+                            }
                           }}
                         >
                           +
                         </button>
-                      </Show>
-                      <button
-                        type="button"
-                        class="tree-action danger-hover"
-                        title="Delete folder"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          deleteBookmarkFolder(folder.id);
-                        }}
-                      >
-                        ×
-                      </button>
-                    </span>
+                        <button
+                          type="button"
+                          class="tree-action"
+                          title="Rename folder"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRenamingFolderId(folder.id);
+                            setRenameFolderDraft(folder.name);
+                          }}
+                        >
+                          ✎
+                        </button>
+                        <button
+                          type="button"
+                          class="tree-action danger-hover"
+                          title="Delete folder"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteBookmarkFolder(folder.id);
+                          }}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    </Show>
                   </div>
+                  <Show when={addBookmarkTarget() === folder.id}>
+                    <div class="bookmark-folder-items">
+                      {renderBookmarkAdder(folder.id)}
+                    </div>
+                  </Show>
                   <Show when={!folder.collapsed}>
                     <div class="bookmark-folder-items">
                       <For each={folder.items}>
-                        {(item) => {
-                          const targetNode = () =>
-                            item.kind === "page" && item.nodeId
-                              ? props.nodes.find((n) => n.id === item.nodeId)
-                              : undefined;
-                          return (
-                            <Show when={item.kind === "search" || targetNode()}>
-                              <div
-                                class={
-                                  targetNode() && isActivePage(targetNode()!.id)
-                                    ? "tree-item active"
-                                    : "tree-item"
-                                }
-                                role="button"
-                                tabindex={0}
-                                onClick={(e) => {
-                                  if (item.kind === "search" && item.query) {
-                                    props.onRunSavedSearch?.(item.query);
-                                  } else if (targetNode()) {
-                                    openFromClick(targetNode()!, e);
-                                  }
-                                }}
-                              >
-                                <span class="tree-icon">
-                                  <span>{item.kind === "search" ? "⌕" : sidebarIconOf(targetNode()!) || "·"}</span>
-                                </span>
-                                <span class="tree-label">
-                                  {item.kind === "search" ? item.label || item.query : targetNode()!.title}
-                                </span>
-                                <span class="tree-actions">
-                                  <button
-                                    type="button"
-                                    class="tree-action"
-                                    title="Remove from folder"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      removeBookmarkFolderItem(folder.id, item.id);
-                                    }}
-                                  >
-                                    ×
-                                  </button>
-                                </span>
-                              </div>
-                            </Show>
-                          );
-                        }}
+                        {(item) =>
+                          renderTypedBookmarkRow(item, folder.id, () =>
+                            removeBookmarkFolderItem(folder.id, item.id),
+                          )
+                        }
                       </For>
-                      <Show when={folder.items.length === 0}>
-                        <div class="bookmark-folder-empty">Click + to bookmark current page</div>
+                      <Show when={folder.items.length === 0 && addBookmarkTarget() !== folder.id}>
+                        <div class="bookmark-folder-empty">Drag pages here or click +</div>
                       </Show>
                     </div>
                   </Show>
                 </div>
-              )}
+                );
+              }}
+            </For>
+            <For each={rootBookmarks()}>
+              {(item) =>
+                renderTypedBookmarkRow(item, null, () => removeRootBookmarkItem(item.id))
+              }
             </For>
             <For each={pinnedNodes()}>
               {(fav) => {
@@ -718,6 +1207,15 @@ export function Sidebar(props: SidebarProps) {
                     class={isAct() ? "tree-item active" : "tree-item"}
                     role="button"
                     tabindex={0}
+                    draggable="true"
+                    onDragStart={(e) => {
+                      setSidebarDragId(fav.id);
+                      e.dataTransfer?.setData("text/plain", String(fav.id));
+                    }}
+                    onDragEnd={() => {
+                      setSidebarDragId(null);
+                      setDropFolderId(null);
+                    }}
                     onClick={(e) => openFromClick(fav, e)}
                     onAuxClick={(e) => {
                       if (e.button === 1) {
@@ -735,6 +1233,19 @@ export function Sidebar(props: SidebarProps) {
                     </Show>
                     <span class="tree-label">{fav.title}</span>
                     <span class="tree-actions">
+                      <Show when={bookmarkFolders().length > 0}>
+                        <button
+                          type="button"
+                          class="tree-action"
+                          title={`Add to folder "${bookmarkFolders()[0].name}"`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            addNodeToFolder(bookmarkFolders()[0].id, fav.id);
+                          }}
+                        >
+                          ↳
+                        </button>
+                      </Show>
                       <Show when={canEdit()}>
                         <button
                           type="button"
@@ -994,6 +1505,17 @@ export function Sidebar(props: SidebarProps) {
                   >
                     {sidebarSort() === "az" ? "Az" : sidebarSort() === "recent" ? "◷" : "⇅"}
                   </button>
+                  <Show when={props.onExpandAll && hasCollapsedBranch()}>
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      title="Expand all folders"
+                      aria-label="Expand all folders"
+                      onClick={() => props.onExpandAll?.()}
+                    >
+                      ⊞
+                    </button>
+                  </Show>
                   <Show when={props.onCollapseAll && Object.values(props.expanded).some(Boolean)}>
                     <button
                       type="button"
@@ -1087,7 +1609,7 @@ export function Sidebar(props: SidebarProps) {
           <button
             type="button"
             class={hiddenOpen() ? "sidebar-trash-btn active" : "sidebar-trash-btn"}
-            title="Hidden pages & collections (still searchable in ⌘K and usable as Select sources)"
+            title={`Hidden pages & collections (still searchable in ${hotkeyHint("quickOpen")} and usable as Select sources)`}
             onClick={() => setHiddenOpen((v) => !v)}
           >
             <span>{hiddenOpen() ? "▾" : "▸"} ◌ Hidden</span>

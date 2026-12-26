@@ -34,7 +34,13 @@ import {
 import { isCollectionPage, viewSwitchBlocked, type PageView } from "./pageView";
 import { PageHeader } from "./PageHeader";
 import { PageMenu, type PageShareActions } from "./PageMenu";
-import { extractOutlineHeadings, PageOutline } from "./PageOutline";
+import {
+  extractOutlineHeadings,
+  extractPageSections,
+  PageOutline,
+  SectionJumpModal,
+  type PageSectionItem,
+} from "./PageOutline";
 import { createDraftOwner, createPageBody } from "./PageBody";
 import { createBlockSurface, type BlockArrangement, type BlockHandlers, type BlockSurfaceProps } from "./canvas/blockSurface";
 import { createCanvasModel } from "./canvas/canvasModel";
@@ -46,7 +52,8 @@ import {
   savePropsCollapsed,
 } from "./PagePropertiesPanel";
 import type { BodyChangeHow } from "./app/modalState";
-import { EDITOR_COMMAND_EVENT, type EditorCommandDetail } from "./editor/editorCommands";
+import { ACTIVE_HEADING_EVENT, EDITOR_COMMAND_EVENT, type ActiveHeadingDetail, type EditorCommandDetail } from "./editor/editorCommands";
+import { hotkeyHint } from "./hotkeys";
 import { findConflictsForNode } from "./conflicts";
 import { consumeFreshNamedPage, isSameLogicalNode } from "./app/optimisticNodes";
 import { loadPageViewState, savePageViewState } from "./app/viewStateMemory";
@@ -189,7 +196,9 @@ export function NodePageView(props: NodePageViewProps) {
   const [coverPickerTick, setCoverPickerTick] = createSignal(0);
   const [startAddTick, setStartAddTick] = createSignal(0);
   const [outlineOpen, setOutlineOpen] = createSignal(false);
+  const [sectionJumpOpen, setSectionJumpOpen] = createSignal(false);
   const [outlineJumpHeading, setOutlineJumpHeading] = createSignal<string | null>(null);
+  let pendingPageG = 0;
 
   const isEditingTemplate = () => isTemplateNode(props.node);
   const isPageLocked = () => props.node.props._page_locked === "true";
@@ -277,11 +286,28 @@ export function NodePageView(props: NodePageViewProps) {
   const displayBody = body.displayBody;
   const noteMode = body.noteMode;
   const outlineHeadings = createMemo(() => extractOutlineHeadings(displayBody()));
+  const pageSections = createMemo(() =>
+    extractPageSections(displayBody(), props.docBlocks ?? [], props.allNodes),
+  );
 
   function jumpToOutlineHeading(text: string) {
     // Toggle through null so clicking the same heading twice still triggers scroll.
     setOutlineJumpHeading(null);
     queueMicrotask(() => setOutlineJumpHeading(text));
+  }
+
+  function jumpToBlockSection(blockId: number) {
+    setFocusedSlot(notesSlotIdx());
+    body.selectBlock(blockId, "start");
+    requestAnimationFrame(() => {
+      const el = pageRootEl?.querySelector<HTMLElement>(`[data-block-id="${blockId}"]`);
+      el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+
+  function jumpToSection(item: PageSectionItem) {
+    if (item.kind === "heading") jumpToOutlineHeading(item.heading.text);
+    else jumpToBlockSection(item.blockId);
   }
 
   // The title draft belongs to the page it was typed on, as the body's does.
@@ -379,10 +405,114 @@ export function NodePageView(props: NodePageViewProps) {
     },
   );
 
+  // Outline scroll-spy: track the currently visible heading in `.node-page-scroll`
+  // and emit `trackr:active-heading` for the Right Sidebar Outline without causing App re-renders.
+  let scrollSpyRaf = 0;
+  let lastSpyKey = "";
+  function emitActiveHeadingNow() {
+    if (props.paneActive === false || typeof window === "undefined") return;
+    const node = props.node;
+    const headings = outlineHeadings();
+    if (headings.length === 0) {
+      const key = `${node.id}:none`;
+      if (lastSpyKey !== key) {
+        lastSpyKey = key;
+        window.dispatchEvent(
+          new CustomEvent<ActiveHeadingDetail>(ACTIVE_HEADING_EVENT, {
+            detail: { nodeId: node.id, lineIdx: null, text: null, slug: null },
+          }),
+        );
+      }
+      return;
+    }
+    const scroller = pageScroller();
+    const scrollerTop = scroller ? scroller.getBoundingClientRect().top : 0;
+    const thresholdY = scrollerTop + 88;
+    let active: { lineIdx: number; text: string; slug: string } | null = null;
+
+    if (noteMode() === "preview") {
+      const els = pageRootEl?.querySelectorAll<HTMLElement>("[data-heading-slug]");
+      if (els && els.length > 0) {
+        for (const el of Array.from(els)) {
+          const rect = el.getBoundingClientRect();
+          if (rect.top <= thresholdY) {
+            const slug = el.dataset.headingSlug ?? "";
+            const hit = headings.find((h) => h.slug === slug);
+            if (hit) active = hit;
+          } else {
+            break;
+          }
+        }
+      }
+      if (!active) active = headings[0] ?? null;
+    } else {
+      const host = pageRootEl?.querySelector(".obsidian-cm-host");
+      if (host instanceof HTMLElement) {
+        const detail = {
+          thresholdY,
+          headings: headings.map((h) => ({ lineIdx: h.lineIdx, text: h.text, slug: h.slug })),
+          result: null as { lineIdx: number; text: string; slug: string } | null,
+        };
+        host.dispatchEvent(new CustomEvent("trackr:editor-active-heading", { detail }));
+        active = detail.result;
+      }
+      if (!active) active = headings[0] ?? null;
+    }
+
+    const key = `${node.id}:${active?.lineIdx ?? "none"}`;
+    if (lastSpyKey === key) return;
+    lastSpyKey = key;
+    window.dispatchEvent(
+      new CustomEvent<ActiveHeadingDetail>(ACTIVE_HEADING_EVENT, {
+        detail: {
+          nodeId: node.id,
+          lineIdx: active?.lineIdx ?? null,
+          text: active?.text ?? null,
+          slug: active?.slug ?? null,
+        },
+      }),
+    );
+  }
+
+  function scheduleScrollSpy() {
+    if (scrollSpyRaf) return;
+    scrollSpyRaf = requestAnimationFrame(() => {
+      scrollSpyRaf = 0;
+      emitActiveHeadingNow();
+    });
+  }
+
+  createEffect(
+    () => [props.node.id, outlineHeadings().length, props.paneActive, noteMode()] as const,
+    () => {
+      lastSpyKey = "";
+      scheduleScrollSpy();
+    },
+  );
+
+  onSettled(() => {
+    const scroller = pageScroller();
+    if (!scroller) return;
+    const onScroll = () => scheduleScrollSpy();
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    scheduleScrollSpy();
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      if (scrollSpyRaf) {
+        cancelAnimationFrame(scrollSpyRaf);
+        scrollSpyRaf = 0;
+      }
+    };
+  });
+
   onCleanup(() => {
     if (scrollRestoreRaf) {
       cancelAnimationFrame(scrollRestoreRaf);
       scrollRestoreRaf = 0;
+    }
+    if (scrollSpyRaf) {
+      cancelAnimationFrame(scrollSpyRaf);
+      scrollSpyRaf = 0;
     }
     captureCurrentViewState();
     flushTitle(titlePage.last());
@@ -455,6 +585,9 @@ export function NodePageView(props: NodePageViewProps) {
   }
 
   function enterTextSegment(edge: "start" | "end" = "start", vimInsert?: "i" | "a" | "o", attempts = 4) {
+    if (isCollectionPage(props.node) && !showCollectionNotes()) {
+      setCollectionNotesOpen(true);
+    }
     setFocusedSlot(notesSlotIdx());
     body.focus(edge, vimInsert, attempts);
   }
@@ -577,13 +710,36 @@ export function NodePageView(props: NodePageViewProps) {
       return;
     }
 
-    // Ctrl/⌘+Shift+O: toggle Document Outline.
+    // Ctrl/⌘+Shift+O: open Quick Jump to Section (headings + embedded blocks/collections).
     if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === "o") {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      setOutlineOpen(!outlineOpen());
+      setSectionJumpOpen((v) => !v);
       return;
+    }
+
+    // Half-page jump (Ctrl+U / PageUp / PageDown) when outside typing inputs.
+    if (!typing && !e.altKey && !e.shiftKey) {
+      if ((e.key === "PageDown" || e.key === "PageUp") && !mod) {
+        const scroller = pageScroller();
+        if (scroller && !t?.closest(".calendar-view")) {
+          e.preventDefault();
+          const step = Math.max(240, Math.round(scroller.clientHeight * 0.72));
+          scroller.scrollBy({ top: e.key === "PageDown" ? step : -step, behavior: "smooth" });
+          return;
+        }
+      }
+      if (e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "u") {
+        const scroller = pageScroller();
+        if (scroller) {
+          e.preventDefault();
+          e.stopPropagation();
+          const step = Math.max(200, Math.round(scroller.clientHeight * 0.5));
+          scroller.scrollBy({ top: -step, behavior: "smooth" });
+          return;
+        }
+      }
     }
 
     // Ctrl/⌘+Shift+Enter: open this page in its own new tab.
@@ -616,6 +772,22 @@ export function NodePageView(props: NodePageViewProps) {
     }
 
     if (typing) return;
+
+    // `gs` (go section) opens Quick Jump to Section even from an embed slot or page surface.
+    if (!e.shiftKey && e.key.toLowerCase() === "g" && !t?.closest(".base-wrap")) {
+      pendingPageG = Date.now();
+    } else if (!e.shiftKey && e.key.toLowerCase() === "s" && Date.now() - pendingPageG < 700) {
+      pendingPageG = 0;
+      if (pageSections().length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setSectionJumpOpen(true);
+        return;
+      }
+    } else {
+      pendingPageG = 0;
+    }
 
     // A canvas page's diagram owns the keys while it has focus; around it the page keys apply.
     if (isCanvasPageNode(props.node)) {
@@ -798,9 +970,10 @@ export function NodePageView(props: NodePageViewProps) {
 
   // n: a child page. A text or canvas page links to it at the end of its text, so it
   // is found where it was made. A collection page's new child is a row, named in
-  // place on its New line.
-  async function newChildPage() {
-    if (isCollectionPage(props.node)) {
+  // place on its New line. When invoked via Ctrl/⌘+N (`inNewTab`), always open the
+  // new document in a fresh tab instead of overwriting the current tab.
+  async function newChildPage(inNewTab = false) {
+    if (isCollectionPage(props.node) && !inNewTab) {
       collectionRoot()?.dispatchEvent(new CustomEvent("trackr:collection-add", { detail: { mode: "quick" } }));
       return;
     }
@@ -808,16 +981,18 @@ export function NodePageView(props: NodePageViewProps) {
     const parent = props.node;
     const made = await props.onNewChildPage?.(parent);
     if (!made) return;
-    if (parent.id === props.node.id) body.appendLine(`[[${made.title}]]`);
-    props.onOpenNode(made);
+    if (!isCollectionPage(parent) && parent.id === props.node.id) body.appendLine(`[[${made.title}]]`);
+    if (inNewTab && props.onOpenNodeNewTab) props.onOpenNodeNewTab(made);
+    else props.onOpenNode(made);
   }
   onSettled(() => {
-    // Alt+N (app/keyboard.ts): the page on screen makes the child page, as with n.
+    // Ctrl/⌘+N / Alt+N (app/keyboard.ts): create a new document in a new tab without overwriting the current one.
     const onNewChildRequest = (e: Event) => {
       if (e.defaultPrevented || (!props.onNewChildPage && !isCollectionPage(props.node))) return;
       if (props.paneActive === false || document.querySelector(".peek-backdrop")) return;
       e.preventDefault();
-      void newChildPage();
+      const inNewTab = Boolean((e as CustomEvent<{ inNewTab?: boolean }>).detail?.inNewTab);
+      void newChildPage(inNewTab);
     };
     const onPageEditorCommand = (ev: Event) => {
       const detail = (ev as CustomEvent<EditorCommandDetail>).detail;
@@ -852,13 +1027,19 @@ export function NodePageView(props: NodePageViewProps) {
         }
       }
     };
+    const onOpenSectionJump = () => {
+      if (props.paneActive === false || document.querySelector(".peek-backdrop, .modal-backdrop")) return;
+      if (pageSections().length > 0) setSectionJumpOpen(true);
+    };
     const rootEl = pageRootEl;
     rootEl?.addEventListener(EDITOR_COMMAND_EVENT, onPageEditorCommand);
     window.addEventListener("keydown", onPageKeyDown);
     window.addEventListener("trackr:new-child-page", onNewChildRequest);
+    window.addEventListener("trackr:open-section-jump", onOpenSectionJump);
     return () => {
       rootEl?.removeEventListener(EDITOR_COMMAND_EVENT, onPageEditorCommand);
       window.removeEventListener("trackr:new-child-page", onNewChildRequest);
+      window.removeEventListener("trackr:open-section-jump", onOpenSectionJump);
       window.removeEventListener("keydown", onPageKeyDown);
     };
   });
@@ -948,6 +1129,7 @@ export function NodePageView(props: NodePageViewProps) {
   const [canvasNotesOpen, setCanvasNotesOpen] = createSignal(false);
   const [canvasPropsOpen, setCanvasPropsOpen] = createSignal(false);
   const [canvasBacklinksOpen, setCanvasBacklinksOpen] = createSignal(false);
+  const [collectionNotesOpen, setCollectionNotesOpen] = createSignal(false);
 
   createEffect(
     () => props.node.id,
@@ -955,11 +1137,13 @@ export function NodePageView(props: NodePageViewProps) {
       setCanvasNotesOpen(false);
       setCanvasPropsOpen(false);
       setCanvasBacklinksOpen(false);
+      setCollectionNotesOpen(false);
     },
   );
 
   const showCanvasNotes = () => canvasNotesOpen() || canvasProseText().length > 0;
   const showCanvasProps = () => canvasPropsOpen() || visiblePropCount() > 0;
+  const showCollectionNotes = () => collectionNotesOpen() || body.hasProse();
 
   // The diagram saves its JSON; the page's stored text goes with it. The
   // diagram pushes its own undo steps, so the save is "typed".
@@ -1184,7 +1368,7 @@ export function NodePageView(props: NodePageViewProps) {
         <button
           type="button"
           class="ghost-tool toolbar-truncate-btn edit-only"
-          title="Move or assign to a Collection (⌘M)"
+          title={`Move or assign to a Collection (${hotkeyHint("movePage")})`}
           onClick={() => {
             flushDrafts();
             props.onMoveToCollection?.(props.node);
@@ -1202,14 +1386,28 @@ export function NodePageView(props: NodePageViewProps) {
   function renderBarRight() {
     return (
       <>
-        <Show when={outlineHeadings().length >= 2 || outlineOpen()}>
+        <Show when={isCollectionPage(props.node)}>
           <button
             type="button"
-            class={outlineOpen() ? "ghost-tool active" : "ghost-tool"}
-            title="Toggle Document Outline (Ctrl+Shift+O)"
-            onClick={() => setOutlineOpen(!outlineOpen())}
+            class={showCollectionNotes() ? "ghost-tool active" : "ghost-tool"}
+            title="Toggle description notes above this collection"
+            onClick={() => {
+              const next = !showCollectionNotes();
+              setCollectionNotesOpen(next);
+              if (next) queueMicrotask(() => enterTextSegment("start"));
+            }}
           >
-            ≡ Outline
+            Notes{body.hasProse() ? " ●" : ""}
+          </button>
+        </Show>
+        <Show when={pageSections().length >= 2 || outlineOpen()}>
+          <button
+            type="button"
+            class={sectionJumpOpen() ? "ghost-tool active" : "ghost-tool"}
+            title="Jump to heading or section (Ctrl+Shift+O · gs)"
+            onClick={() => setSectionJumpOpen(true)}
+          >
+            ≡ Jump
           </button>
         </Show>
         <body.EmbedMenu />
@@ -1632,6 +1830,7 @@ export function NodePageView(props: NodePageViewProps) {
                   }}
                   onOpenWikilink={props.onOpenWikilink}
                   onSaveLinkedNodeBody={props.onUpdateBody}
+                  onHydrateNode={props.blockHandlers?.onHydrateNode}
                 />
               </Loading>
               <Show when={showCanvasNotes()}>
@@ -1665,7 +1864,13 @@ export function NodePageView(props: NodePageViewProps) {
           </div>
         }
       >
-      <div class="node-page-scroll">
+      <div
+        class={
+          isCollectionPage(props.node)
+            ? "node-page-scroll node-page-scroll-fullpage-db"
+            : "node-page-scroll"
+        }
+      >
         <div
           class={[
             "node-page-inner",
@@ -1754,11 +1959,15 @@ export function NodePageView(props: NodePageViewProps) {
           <Show when={outlineOpen()}>
             <PageOutline
               headings={outlineHeadings()}
+              sections={pageSections()}
               onJump={(h) => jumpToOutlineHeading(h.text)}
+              onJumpBlock={(id) => jumpToBlockSection(id)}
               onClose={() => setOutlineOpen(false)}
             />
           </Show>
-          <body.View />
+          <Show when={!isCollectionPage(props.node) || showCollectionNotes()}>
+            <body.View />
+          </Show>
           <Show when={isCollectionPage(props.node)}>
             {renderCollection()}
             <body.Links />
@@ -1767,6 +1976,13 @@ export function NodePageView(props: NodePageViewProps) {
       </div>
       </Show>
 
+      <Show when={sectionJumpOpen()}>
+        <SectionJumpModal
+          sections={pageSections()}
+          onJump={jumpToSection}
+          onClose={() => setSectionJumpOpen(false)}
+        />
+      </Show>
       {collectionSurface && isCollectionPage(props.node) ? <collectionSurface.Menu /> : null}
       <body.Overlays />
     </div>

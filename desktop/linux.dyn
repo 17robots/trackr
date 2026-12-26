@@ -11,6 +11,7 @@ use "std/time"
 use vaultname "../core/vaultname"
 
 #link("gtk-3")
+#link("gdk-3")
 #link("gobject-2.0")
 #link("glib-2.0")
 #link("webkit2gtk-4.1")
@@ -88,6 +89,8 @@ extern fn web_view_get_zoom_level "webkit_web_view_get_zoom_level"(view: rawptr)
 extern fn web_view_set_zoom_level "webkit_web_view_set_zoom_level"(view: rawptr, zoom_level: f64)
 extern fn web_view_settings "webkit_web_view_get_settings"(view: rawptr) rawptr
 extern fn web_view_set_background_color "webkit_web_view_set_background_color"(view: rawptr, rgba: *const GdkRGBA)
+extern fn event_get_button "gdk_event_get_button"(event: rawptr, button: *u32) c.int
+extern fn web_view_eval_js "webkit_web_view_evaluate_javascript"(view: rawptr, script: cstr, length: isize, world_name: cstr, source_uri: cstr, cancellable: rawptr, callback: rawptr, user_data: rawptr)
 extern fn web_context_get_default "webkit_web_context_get_default"() rawptr
 extern fn web_context_set_cache_model "webkit_web_context_set_cache_model"(ctx: rawptr, model: c.int)
 extern fn web_context_get_cookie_manager "webkit_web_context_get_cookie_manager"(ctx: rawptr) rawptr
@@ -715,6 +718,22 @@ fn on_window_key_press(window: rawptr, event: *GdkEventKey, user_data: rawptr) c
   return 0
 }
 
+fn on_web_view_button_press(view: rawptr, event: rawptr, user_data: rawptr) c.int {
+  _ = user_data
+  if view == nil || event == nil { return 0 }
+  btn: u32 = 0
+  if event_get_button(event, &btn) == 0 { return 0 }
+  if btn == 8 {
+    web_view_eval_js(view, "window.dispatchEvent(new CustomEvent('trackr:mouse-nav',{detail:'back'}))", -1, nil, nil, nil, nil, nil)
+    return 1
+  }
+  if btn == 9 {
+    web_view_eval_js(view, "window.dispatchEvent(new CustomEvent('trackr:mouse-nav',{detail:'forward'}))", -1, nil, nil, nil, nil, nil)
+    return 1
+  }
+  return 0
+}
+
 fn on_decide_policy(view: rawptr, decision: rawptr, decision_type: c.int, user_data: rawptr) c.int {
   _ = view
   if decision == nil { return 0 }
@@ -828,6 +847,8 @@ fn create_trackr_window(url: str, problem: str, restore_maximized: bool) rawptr 
     window_set_default_size(window, saved_win_w, saved_win_h)
     view := web_view_new()
     _ = signal_connect_data(view, "notify::title", #cast(rawptr, on_title_changed), window, nil, 0)
+    // Route mouse Back (button 8) and Forward (button 9) to the SPA's history arrows instead of WebKitGTK's page history.
+    _ = signal_connect_data(view, "button-press-event", #cast(rawptr, on_web_view_button_press), nil, nil, 0)
     // Restrict in-WebView navigations to Trackr's own origin; open external http(s) links in the OS browser.
     _ = signal_connect_data(view, "decide-policy", #cast(rawptr, on_decide_policy), window, nil, 0)
     // Pop out same-origin windows natively; open external target="_blank" links in the OS browser.

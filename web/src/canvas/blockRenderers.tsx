@@ -465,6 +465,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
                         else props.onOpenNode(n);
                       }}
                       onOpenWikilink={props.onOpenWikilink}
+                      onHydrateNode={props.onHydrateNode}
                     />
                   </Loading>
                   <div

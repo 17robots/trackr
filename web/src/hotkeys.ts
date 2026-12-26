@@ -1,3 +1,5 @@
+import { createSignal } from "solid-js";
+
 // Rebindable global keyboard shortcuts registry (persisted in localStorage).
 
 export type HotkeyActionId =
@@ -88,9 +90,57 @@ export function saveCustomHotkeys(next: CustomHotkeysMap): void {
   } catch {
     // ignore storage errors
   }
+  syncLiveCustomHotkeys(cleaned);
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent<CustomHotkeysMap>(HOTKEYS_CHANGE_EVENT, { detail: cleaned }));
   }
+}
+
+let currentCustomHotkeys: CustomHotkeysMap = loadCustomHotkeys();
+const [hotkeyVersion, setHotkeyVersion] = createSignal(0);
+
+function syncLiveCustomHotkeys(next: CustomHotkeysMap): void {
+  currentCustomHotkeys = next;
+  setHotkeyVersion((v) => v + 1);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener(HOTKEYS_CHANGE_EVENT, (ev: Event) => {
+    const detail = (ev as CustomEvent<CustomHotkeysMap>).detail;
+    syncLiveCustomHotkeys(detail && typeof detail === "object" ? detail : loadCustomHotkeys());
+  });
+  window.addEventListener("storage", (ev: StorageEvent) => {
+    if (ev.key === HOTKEYS_STORAGE_KEY) {
+      syncLiveCustomHotkeys(loadCustomHotkeys());
+    }
+  });
+}
+
+/** Reactive formatted hotkey label (e.g. `⌘O`) that updates live whenever a hotkey is rebound. */
+export function hotkeyHint(id: HotkeyActionId): string {
+  hotkeyVersion();
+  return formatHotkeyDisplay(effectiveCombo(id, currentCustomHotkeys));
+}
+
+/** Pure helper returning the formatted hotkey label for a given custom map. */
+export function hotkeyHintFrom(id: HotkeyActionId, custom: CustomHotkeysMap): string {
+  return formatHotkeyDisplay(effectiveCombo(id, custom));
+}
+
+/** Reactive key cap segments (e.g. `["⌘", "⇧", "F"]`) for ShortcutsModal display. */
+export function hotkeyKeyCaps(id: HotkeyActionId): string[] {
+  hotkeyVersion();
+  const combo = effectiveCombo(id, currentCustomHotkeys);
+  if (!combo) return [];
+  return combo.split("+").map((part) => {
+    if (part === "Mod") return "⌘";
+    if (part === "Shift") return "⇧";
+    if (part === "ArrowLeft") return "←";
+    if (part === "ArrowRight") return "→";
+    if (part === "ArrowUp") return "↑";
+    if (part === "ArrowDown") return "↓";
+    return part;
+  });
 }
 
 function normalizeEventKey(e: KeyboardEvent): string | null {

@@ -1,3 +1,4 @@
+import { Directory, File, Paths } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import { StatusBar } from "expo-status-bar";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -54,6 +55,15 @@ import {
   IconZap,
 } from "./Icons";
 import { MobileNavBar } from "./MobileNavBar";
+import { slugifyHeading } from "./MarkdownView";
+import {
+  formatMonthlyTitle,
+  formatWeeklyTitle,
+  mergeNotesContent,
+  parseAliases,
+  parseWikilinkTarget,
+  rewriteIncomingWikilinks,
+} from "./obsidianUtils";
 import { KnowledgeGraphModal } from "./PageExtrasModals";
 import { PageScreen } from "./PageScreen";
 import { PageSettingsModal, type PageSettingsTab } from "./PageSettingsModal";
@@ -79,10 +89,14 @@ import { ThemeProvider, useTheme } from "./theme";
 import { TrashModal } from "./TrashModal";
 import {
   ActivityFeedModal,
+  BookmarksModal,
   CommandPaletteModal,
   ConflictDiffModal,
+  normalizeBookmarks,
   VaultHealthModal,
   WorkspaceAutomationsModal,
+  type BookmarkItem,
+  type LegacyOrTypedBookmark,
 } from "./WorkspaceToolsModals";
 import {
   automationNeedsInputs,
@@ -116,6 +130,91 @@ function metaScopeKey(serverId: string, vault: string): string {
   return `${serverId}::${vault}`;
 }
 
+const BOOKMARKS_META_FILE = "bookmarks_v1.json";
+
+function getBookmarksFile(): File {
+  const dir = new Directory(Paths.document, "trackr-meta");
+  if (!dir.exists) {
+    dir.create({ intermediates: true, idempotent: true });
+  }
+  return new File(dir, BOOKMARKS_META_FILE);
+}
+
+async function loadScopedBookmarks(scopeKey: string): Promise<LegacyOrTypedBookmark[]> {
+  try {
+    const file = getBookmarksFile();
+    if (!file.exists) return [];
+    const raw = await file.text();
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, LegacyOrTypedBookmark[]>;
+    const list = parsed?.[scopeKey];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveScopedBookmarks(scopeKey: string, items: BookmarkItem[]): Promise<void> {
+  try {
+    const file = getBookmarksFile();
+    let all: Record<string, BookmarkItem[]> = {};
+    if (file.exists) {
+      const raw = await file.text().catch(() => "");
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, BookmarkItem[]>;
+        if (parsed && typeof parsed === "object") all = parsed;
+      }
+    }
+    all[scopeKey] = items;
+    file.write(JSON.stringify(all));
+  } catch {
+    // Non-fatal persistence error
+  }
+}
+
+function escapeRegExpForLink(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function maskNonProseForMentionLink(body: string): string {
+  if (!body) return "";
+  const blank = (m: string) => " ".repeat(m.length);
+  return body
+    .replace(/```[\s\S]*?```/g, blank)
+    .replace(/`[^`\n]+`/g, blank)
+    .replace(/!?\[\[[^\]]+\]\]/g, blank)
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, blank)
+    .replace(/\[[^\]]+\]\([^)]+\)/g, blank)
+    .replace(/https?:\/\/\S+/gi, blank);
+}
+
+function linkFirstUnlinkedOccurrence(
+  body: string,
+  matchedText: string,
+  targetTitle: string,
+): { body: string; changed: boolean } {
+  const cleanMatch = (matchedText || "").trim();
+  const cleanTarget = (targetTitle || "").trim();
+  if (!body || !cleanMatch || !cleanTarget) return { body, changed: false };
+  const masked = maskNonProseForMentionLink(body);
+  const esc = escapeRegExpForLink(cleanMatch);
+  const startsWord = /^[A-Za-z0-9_]/.test(cleanMatch);
+  const endsWord = /[A-Za-z0-9_]$/.test(cleanMatch);
+  const pre = startsWord ? "(?<![A-Za-z0-9_])" : "";
+  const post = endsWord ? "(?![A-Za-z0-9_])" : "";
+  const re = new RegExp(`${pre}${esc}${post}`, "i");
+  const hit = re.exec(masked);
+  if (!hit) return { body, changed: false };
+  const origSlice = body.slice(hit.index, hit.index + hit[0].length);
+  const wikilink =
+    origSlice.trim().toLowerCase() === cleanTarget.toLowerCase()
+      ? `[[${cleanTarget}]]`
+      : `[[${cleanTarget}|${origSlice}]]`;
+  const nextBody =
+    body.slice(0, hit.index) + wikilink + body.slice(hit.index + hit[0].length);
+  return { body: nextBody, changed: true };
+}
+
 function isNetworkOrTransientError(err: unknown): boolean {
   if (err instanceof TrackrHttpError) {
     // Only queue offline on transient server/timeout/rate-limit errors, NOT 400/401/403/404/409/422
@@ -135,7 +234,7 @@ function createInitialTab(nodeId: number | null = null): MobileTab {
 }
 
 function TrackrMobileInner() {
-  const { theme } = useTheme();
+  const { theme, dailyNotesEnabled } = useTheme();
   const [booting, setBooting] = useState(true);
   const [servers, setServers] = useState<SavedServer[]>([]);
   const [activeServerId, setActiveServerId] = useState<string | null>(null);
@@ -178,6 +277,14 @@ function TrackrMobileInner() {
   const [pageSettingsNodeId, setPageSettingsNodeId] = useState<number | null>(null);
   const [pageSettingsInitialTab, setPageSettingsInitialTab] = useState<PageSettingsTab>("general");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
+  const [activeHeadingSlug, setActiveHeadingSlug] = useState<string>("");
+  const [scrollToHeadingReq, setScrollToHeadingReq] = useState<{
+    slug: string;
+    text: string;
+    nonce: number;
+  } | null>(null);
   const [graphOpen, setGraphOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [vaultHealthOpen, setVaultHealthOpen] = useState(false);
@@ -214,6 +321,21 @@ function TrackrMobileInner() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const modalTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fetchingBodyIdsRef = useRef<Set<number>>(new Set());
+  const hydratingPromisesRef = useRef<Map<number, Promise<TrackrNode | null>>>(new Map());
+
+  const requestScrollToHeading = useCallback(
+    (headingOrSubpath: string, explicitSlug?: string) => {
+      const clean = (headingOrSubpath || "").replace(/^#/, "").trim();
+      if (!clean && !explicitSlug) return;
+      const slug = explicitSlug || slugifyHeading(clean) || clean.toLowerCase();
+      setScrollToHeadingReq({
+        slug,
+        text: clean || slug,
+        nonce: Date.now() + Math.random(),
+      });
+    },
+    [],
+  );
 
   const deferAfterModalClose = useCallback((fn: () => void, delayMs = 260) => {
     if (modalTransitionTimerRef.current) clearTimeout(modalTransitionTimerRef.current);
@@ -724,6 +846,7 @@ function TrackrMobileInner() {
         setCollectionRowsByBlockId({});
         setFavoriteIds([]);
         setRecentIds([]);
+        setBookmarks([]);
       }
 
       if (!opts?.silent) setRefreshing(true);
@@ -734,6 +857,9 @@ function TrackrMobileInner() {
       });
       void loadRecentIds(scopeKey).then((ids) => {
         if (!isStale()) setRecentIds(ids);
+      });
+      void loadScopedBookmarks(scopeKey).then((raw) => {
+        if (!isStale()) setBookmarks(normalizeBookmarks(raw));
       });
 
       // MOB-BUG-01: Resolve persisted lastWorkspaceId when wsId is omitted on cold boot
@@ -1104,34 +1230,52 @@ function TrackrMobileInner() {
     [activeServer, activeWsId],
   );
 
-  const handleEnsureNodeBody = useCallback(
-    (nodeId: number) => {
-      if (!activeServer || activeWsId <= 0) return;
-      if (fetchingBodyIdsRef.current.has(nodeId)) return;
+  const hydrateNodeBody = useCallback(
+    async (nodeId: number): Promise<TrackrNode | null> => {
+      const existing = nodesRef.current.find((n) => n.id === nodeId);
+      if (existing && !existing.body_omitted) return existing;
+      const srv = activeServerRef.current;
+      const wsId = activeWsIdRef.current;
+      if (!srv || wsId <= 0) return existing ?? null;
+      const inFlight = hydratingPromisesRef.current.get(nodeId);
+      if (inFlight) return inFlight;
+
       const epoch = scopeEpochRef.current;
       fetchingBodyIdsRef.current.add(nodeId);
-      void trackrApi
-        .getNode(activeServer, activeWsId, nodeId)
+      const promise = trackrApi
+        .getNode(srv, wsId, nodeId)
         .then((fresh) => {
-          if (epoch !== scopeEpochRef.current) return;
-          bodiesCacheRef.current[String(fresh.id)] = fresh.body_md;
+          if (epoch !== scopeEpochRef.current) return null;
+          const hydrated: TrackrNode = { ...fresh, body_omitted: false };
+          bodiesCacheRef.current[String(hydrated.id)] = hydrated.body_md;
           setNodes((prev) =>
-            prev.map((n) => (n.id === fresh.id ? { ...fresh, body_omitted: false } : n)),
+            prev.map((n) => (n.id === hydrated.id ? hydrated : n)),
           );
           void updateCachedNodeBody(
-            activeServer.id,
-            activeServer.activeVault,
-            activeWsId,
-            fresh,
-            activeServer.username,
+            srv.id,
+            srv.activeVault,
+            wsId,
+            hydrated,
+            srv.username,
           );
+          return hydrated;
         })
-        .catch(() => {})
+        .catch(() => null)
         .finally(() => {
           fetchingBodyIdsRef.current.delete(nodeId);
+          hydratingPromisesRef.current.delete(nodeId);
         });
+      hydratingPromisesRef.current.set(nodeId, promise);
+      return promise;
     },
-    [activeServer, activeWsId],
+    [],
+  );
+
+  const handleEnsureNodeBody = useCallback(
+    (nodeId: number) => {
+      void hydrateNodeBody(nodeId);
+    },
+    [hydrateNodeBody],
   );
 
   const executeAutomation = useCallback(
@@ -1373,6 +1517,62 @@ function TrackrMobileInner() {
               }
               return changed ? next : prev;
             });
+
+            // Auto-update incoming [[wikilinks]] across loaded notes when a page is renamed
+            const oldTitle = (existingNodeBefore?.title || "").trim();
+            const newTitle = (patch.title ?? "").trim();
+            if (patch.title !== undefined && oldTitle && newTitle && oldTitle !== newTitle) {
+              void (async () => {
+                const candidates = nodesRef.current.filter(
+                  (other) =>
+                    other.id !== nodeId &&
+                    !isTrashedNode(other) &&
+                    !isBackingList(other) &&
+                    !other.body_omitted &&
+                    typeof other.body_md === "string" &&
+                    other.body_md.includes("[["),
+                );
+                const updates: Array<{ id: number; body_md: string }> = [];
+                for (const other of candidates) {
+                  const res = rewriteIncomingWikilinks(other.body_md, oldTitle, newTitle);
+                  if (res.changed) {
+                    updates.push({ id: other.id, body_md: res.body });
+                  }
+                }
+                if (updates.length === 0 || epoch !== scopeEpochRef.current) return;
+                let updatedCount = 0;
+                for (const u of updates) {
+                  try {
+                    const savedOther = await trackrApi.updateNode(srv, wsId, u.id, {
+                      body_md: u.body_md,
+                    });
+                    if (epoch !== scopeEpochRef.current) return;
+                    bodiesCacheRef.current[String(savedOther.id)] = savedOther.body_md;
+                    void updateCachedNodeBody(
+                      srv.id,
+                      srv.activeVault,
+                      wsId,
+                      savedOther,
+                      srv.username,
+                    );
+                    setNodes((prev) =>
+                      prev.map((n) =>
+                        n.id === savedOther.id ? { ...savedOther, body_omitted: false } : n,
+                      ),
+                    );
+                    updatedCount += 1;
+                  } catch {
+                    // Continue updating remaining referencing notes
+                  }
+                }
+                if (updatedCount > 0 && epoch === scopeEpochRef.current) {
+                  showToast(
+                    `Updated links in ${updatedCount} ${updatedCount === 1 ? "note" : "notes"}`,
+                    "ok",
+                  );
+                }
+              })();
+            }
           } catch (err) {
             // MOB-BUG-06: Only enqueue offline mutation on network / transient 5xx / 408 / 429 errors
             if (isNetworkOrTransientError(err)) {
@@ -1936,39 +2136,77 @@ function TrackrMobileInner() {
     [activeServer, activeWsId, showToast],
   );
 
-  const handleOpenOrCreateToday = useCallback(async () => {
-    closeDrawer();
-    const today = todayIso();
-    const existing = nodes.find(
-      (n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n) && n.title.trim() === today,
-    );
-    if (existing) {
-      void Haptics.selectionAsync();
-      openNodeInCurrentTab(existing.id);
-      return;
-    }
-    if (isViewer) {
-      showToast(`No daily note for ${today} (read-only access)`, "info");
-      return;
-    }
-    if (dailyNoteInFlightRef.current) return;
-    dailyNoteInFlightRef.current = true;
-    try {
-      const created = await handleCreatePage({
-        title: today,
-        body_md: `## ${today}\n\n- [ ] `,
-        props: { date: today },
-      });
-      if (created) {
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        openNodeInCurrentTab(created.id);
+  const handleOpenOrCreatePeriodicNote = useCallback(
+    async (
+      noteTitle: string,
+      opts?: { body_md?: string; props?: Record<string, PropValue> },
+    ) => {
+      closeDrawer();
+      const targetTitle = noteTitle.trim();
+      if (!targetTitle) return;
+      const existing = nodesRef.current.find(
+        (n) =>
+          !isTrashedNode(n) &&
+          !isTemplateNode(n) &&
+          !isBackingList(n) &&
+          n.title.trim() === targetTitle,
+      );
+      if (existing) {
+        void Haptics.selectionAsync();
+        openNodeInCurrentTab(existing.id);
+        return;
       }
-    } catch (err) {
-      Alert.alert("Could not create Daily Note", err instanceof Error ? err.message : "Error");
-    } finally {
-      dailyNoteInFlightRef.current = false;
-    }
-  }, [closeDrawer, nodes, isViewer, showToast, handleCreatePage, openNodeInCurrentTab]);
+      if (isViewer) {
+        showToast(`No note for ${targetTitle} (read-only access)`, "info");
+        return;
+      }
+      if (dailyNoteInFlightRef.current) return;
+      dailyNoteInFlightRef.current = true;
+      try {
+        const created = await handleCreatePage({
+          title: targetTitle,
+          body_md: opts?.body_md ?? `## ${targetTitle}\n\n- [ ] `,
+          props: opts?.props,
+        });
+        if (created) {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          openNodeInCurrentTab(created.id);
+        }
+      } catch (err) {
+        Alert.alert(
+          `Could not create "${targetTitle}"`,
+          err instanceof Error ? err.message : "Error",
+        );
+      } finally {
+        dailyNoteInFlightRef.current = false;
+      }
+    },
+    [closeDrawer, isViewer, showToast, handleCreatePage, openNodeInCurrentTab],
+  );
+
+  const handleOpenOrCreateToday = useCallback(async () => {
+    const today = todayIso();
+    await handleOpenOrCreatePeriodicNote(today, {
+      body_md: `## ${today}\n\n- [ ] `,
+      props: { date: today },
+    });
+  }, [handleOpenOrCreatePeriodicNote]);
+
+  const handleOpenWeeklyNote = useCallback(async () => {
+    const weekly = formatWeeklyTitle(new Date());
+    await handleOpenOrCreatePeriodicNote(weekly, {
+      body_md: `## ${weekly}\n\n### Goals\n- [ ] \n\n### Review\n`,
+      props: { period: "weekly" },
+    });
+  }, [handleOpenOrCreatePeriodicNote]);
+
+  const handleOpenMonthlyNote = useCallback(async () => {
+    const monthly = formatMonthlyTitle(new Date());
+    await handleOpenOrCreatePeriodicNote(monthly, {
+      body_md: `## ${monthly}\n\n### Focus\n- [ ] \n\n### Notes\n`,
+      props: { period: "monthly" },
+    });
+  }, [handleOpenOrCreatePeriodicNote]);
 
   const handleRunButtonBlock = useCallback(
     (blk: PageBlock) => {
@@ -2016,35 +2254,55 @@ function TrackrMobileInner() {
   );
 
   const handleOpenWikilink = useCallback(
-    (target: string) => {
-      const clean = target.split("#")[0].trim().toLowerCase();
-      if (!clean) return;
+    (raw: string) => {
+      const parsed = parseWikilinkTarget(raw);
+
+      // Same-page anchor: [[#Heading]] or [[#^blockid]]
+      if (!parsed.page && parsed.subpath) {
+        requestScrollToHeading(parsed.subpath);
+        return;
+      }
+
+      const targetTitle = parsed.page.trim();
+      if (!targetTitle) return;
+      const cleanLower = targetTitle.toLowerCase();
+
       const found =
         nodes.find(
-          (n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n) && n.title.trim().toLowerCase() === clean,
+          (n) =>
+            !isTrashedNode(n) &&
+            !isTemplateNode(n) &&
+            !isBackingList(n) &&
+            n.title.trim().toLowerCase() === cleanLower,
         ) ??
         nodes.find(
           (n) =>
             !isTrashedNode(n) &&
             !isTemplateNode(n) &&
             !isBackingList(n) &&
-            parseNodeAliases(n).some((a) => a.toLowerCase() === clean),
+            (parseAliases(n.props).some((a) => a.toLowerCase() === cleanLower) ||
+              parseNodeAliases(n).some((a) => a.toLowerCase() === cleanLower)),
         );
+
       if (found) {
         openNodeInCurrentTab(found.id);
+        if (parsed.subpath) {
+          requestScrollToHeading(parsed.subpath);
+        }
         return;
       }
+
       if (isViewer) {
-        showToast(`Page "${target.trim()}" not found`, "info");
+        showToast(`Page "${targetTitle}" not found`, "info");
         return;
       }
-      Alert.alert("Page Not Found", `Create a new page titled "${target.trim()}"?`, [
+      Alert.alert("Page Not Found", `Create a new page titled "${targetTitle}"?`, [
         { text: "Cancel", style: "cancel" },
         {
           text: "Create",
           onPress: () => {
             void handleCreatePage({
-              title: target.trim(),
+              title: targetTitle,
               parent_id: selectedNode?.parent_id ?? null,
             }).catch((err) => {
               showToast(err instanceof Error ? err.message : "Could not create page", "error");
@@ -2053,8 +2311,247 @@ function TrackrMobileInner() {
         },
       ]);
     },
-    [nodes, isViewer, showToast, handleCreatePage, selectedNode?.parent_id, openNodeInCurrentTab],
+    [
+      nodes,
+      isViewer,
+      showToast,
+      handleCreatePage,
+      selectedNode?.parent_id,
+      openNodeInCurrentTab,
+      requestScrollToHeading,
+    ],
   );
+
+  // Note Composer: create extracted note without hijacking active tab
+  const handleCreateExtractedNote = useCallback(
+    async (
+      title: string,
+      bodyMd: string,
+      parentId: number | null,
+    ): Promise<TrackrNode | null> => {
+      if (!activeServer || activeWsId <= 0 || isViewer) return null;
+      const srv = activeServer;
+      const wsId = activeWsId;
+      const epoch = scopeEpochRef.current;
+      const made = await trackrApi.createPage(srv, wsId, {
+        title: title.trim() || "Untitled",
+        body_md: bodyMd,
+        parent_id: parentId,
+      });
+      void updateCachedNodeBody(srv.id, srv.activeVault, wsId, made.node, srv.username);
+      if (epoch !== scopeEpochRef.current) return made.node;
+      const createdList = [made.node, ...made.pages];
+      for (const n of createdList) {
+        bodiesCacheRef.current[String(n.id)] = n.body_md;
+      }
+      setNodes((prev) => {
+        const ids = new Set(createdList.map((x) => x.id));
+        return [...prev.filter((x) => !ids.has(x.id)), ...createdList];
+      });
+      showToast(`Extracted to "[[${made.node.title}]]"`, "ok");
+      return made.node;
+    },
+    [activeServer, activeWsId, isViewer, showToast],
+  );
+
+  // Note Composer: merge source note into target note + rewrite incoming wikilinks + navigate
+  const handleMergeIntoTarget = useCallback(
+    async (sourceNode: TrackrNode, targetNode: TrackrNode) => {
+      if (!activeServer || activeWsId <= 0 || isViewer) return;
+      let targetBody = targetNode.body_md || "";
+      if (targetNode.body_omitted) {
+        const hydrated = await hydrateNodeBody(targetNode.id);
+        if (hydrated) targetBody = hydrated.body_md || "";
+      }
+      const mergedBody = mergeNotesContent(
+        sourceNode.title || "",
+        sourceNode.body_md || "",
+        targetBody,
+      );
+      await handleSavePatch(targetNode.id, { body_md: mergedBody });
+
+      let rewrittenCount = 0;
+      const srcTitle = (sourceNode.title || "").trim();
+      const dstTitle = (targetNode.title || "").trim();
+      if (srcTitle && dstTitle && srcTitle.toLowerCase() !== dstTitle.toLowerCase()) {
+        for (const other of nodesRef.current) {
+          if (
+            other.id === sourceNode.id ||
+            other.id === targetNode.id ||
+            isTrashedNode(other) ||
+            isBackingList(other) ||
+            other.body_omitted ||
+            !other.body_md ||
+            !other.body_md.includes("[[")
+          ) {
+            continue;
+          }
+          const res = rewriteIncomingWikilinks(other.body_md, srcTitle, dstTitle);
+          if (res.changed) {
+            try {
+              await handleSavePatch(other.id, { body_md: res.body });
+              rewrittenCount += 1;
+            } catch {
+              // continue
+            }
+          }
+        }
+      }
+
+      openNodeInCurrentTab(targetNode.id);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      showToast(
+        rewrittenCount > 0
+          ? `Merged into "${dstTitle}" · updated ${rewrittenCount} ${rewrittenCount === 1 ? "note" : "notes"}`
+          : `Merged "${srcTitle}" into "${dstTitle}"`,
+        "ok",
+      );
+    },
+    [
+      activeServer,
+      activeWsId,
+      isViewer,
+      hydrateNodeBody,
+      handleSavePatch,
+      openNodeInCurrentTab,
+      showToast,
+    ],
+  );
+
+  // Canvas Linked Note Sheet save callback
+  const handleSaveLinkedNode = useCallback(
+    async (nodeId: number, patch: { title?: string; body?: string }) => {
+      await handleSavePatch(nodeId, {
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.body !== undefined ? { body_md: patch.body } : {}),
+      });
+    },
+    [handleSavePatch],
+  );
+
+  // RightInspectorDrawer mention linking & tag callbacks
+  const handleLinkMention = useCallback(
+    async (sourceNode: TrackrNode, matchedText: string, targetTitle: string) => {
+      if (isViewer) return;
+      let body = sourceNode.body_md || "";
+      if (sourceNode.body_omitted) {
+        const hydrated = await hydrateNodeBody(sourceNode.id);
+        if (hydrated) body = hydrated.body_md || "";
+      }
+      const res = linkFirstUnlinkedOccurrence(body, matchedText, targetTitle);
+      if (!res.changed) {
+        showToast("No unlinked occurrence found", "info");
+        return;
+      }
+      await handleSavePatch(sourceNode.id, { body_md: res.body });
+      showToast(`Linked mention in "${sourceNode.title || "Untitled"}"`, "ok");
+    },
+    [isViewer, hydrateNodeBody, handleSavePatch, showToast],
+  );
+
+  const handleLinkAllMentions = useCallback(
+    async (
+      mentions: Array<{ sourceNode: TrackrNode; matchedText: string }>,
+      targetTitle: string,
+    ) => {
+      if (isViewer || mentions.length === 0) return;
+      const byNodeId = new Map<number, { node: TrackrNode; terms: string[] }>();
+      for (const m of mentions) {
+        const entry = byNodeId.get(m.sourceNode.id) ?? { node: m.sourceNode, terms: [] };
+        entry.terms.push(m.matchedText);
+        byNodeId.set(m.sourceNode.id, entry);
+      }
+      let linkedNotes = 0;
+      for (const { node: srcNode, terms } of byNodeId.values()) {
+        let body = srcNode.body_md || "";
+        if (srcNode.body_omitted) {
+          const hydrated = await hydrateNodeBody(srcNode.id);
+          if (hydrated) body = hydrated.body_md || "";
+        }
+        let changedAny = false;
+        for (const term of terms) {
+          // Link all occurrences of this term in the note
+          let safety = 0;
+          while (safety < 25) {
+            safety += 1;
+            const res = linkFirstUnlinkedOccurrence(body, term, targetTitle);
+            if (!res.changed) break;
+            body = res.body;
+            changedAny = true;
+          }
+        }
+        if (changedAny) {
+          await handleSavePatch(srcNode.id, { body_md: body });
+          linkedNotes += 1;
+        }
+      }
+      if (linkedNotes > 0) {
+        showToast(
+          `Linked mentions in ${linkedNotes} ${linkedNotes === 1 ? "note" : "notes"}`,
+          "ok",
+        );
+      }
+    },
+    [isViewer, hydrateNodeBody, handleSavePatch, showToast],
+  );
+
+  const handleLinkOutgoingMention = useCallback(
+    async (targetTitle: string, matchedText: string) => {
+      if (isViewer || !selectedNode) return;
+      const body = selectedNode.body_md || "";
+      const res = linkFirstUnlinkedOccurrence(body, matchedText, targetTitle);
+      if (!res.changed) {
+        showToast("No unlinked occurrence found", "info");
+        return;
+      }
+      await handleSavePatch(selectedNode.id, { body_md: res.body });
+      showToast(`Linked [[${targetTitle}]]`, "ok");
+    },
+    [isViewer, selectedNode, handleSavePatch, showToast],
+  );
+
+  const handleChangeBookmarks = useCallback(
+    (next: BookmarkItem[]) => {
+      setBookmarks(next);
+      if (activeServer) {
+        const scopeKey = metaScopeKey(activeServer.id, activeServer.activeVault);
+        void saveScopedBookmarks(scopeKey, next);
+      }
+    },
+    [activeServer],
+  );
+
+  const handleExpandAllFolders = useCallback(() => {
+    const parentIds = new Set<number>();
+    for (const n of nodesRef.current) {
+      if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
+      if (n.parent_id !== null) parentIds.add(n.parent_id);
+    }
+    const next: Record<number, boolean> = {};
+    for (const pid of parentIds) next[pid] = true;
+    setExpandedIds(next);
+  }, []);
+
+  const handleRevealActivePage = useCallback(() => {
+    if (!selectedNode) return;
+    const ancestors: number[] = [];
+    let walkId = selectedNode.parent_id;
+    let guard = 0;
+    while (walkId !== null && guard < 32) {
+      const anc = nodesById.get(walkId);
+      if (!anc) break;
+      ancestors.push(anc.id);
+      walkId = anc.parent_id;
+      guard += 1;
+    }
+    if (ancestors.length > 0) {
+      setExpandedIds((prev) => {
+        const next = { ...prev };
+        for (const id of ancestors) next[id] = true;
+        return next;
+      });
+    }
+  }, [selectedNode, nodesById]);
 
   const handleTrashNode = useCallback(
     async (node: TrackrNode) => {
@@ -2290,6 +2787,7 @@ function TrackrMobileInner() {
       bodiesCacheRef.current = {};
       lastBootstrapRef.current = null;
       fetchingBodyIdsRef.current.clear();
+      hydratingPromisesRef.current.clear();
       setLoadingBodyId(null);
       setConflictQueue([]);
       setNodes([]);
@@ -2299,6 +2797,7 @@ function TrackrMobileInner() {
       setCollectionRowsByBlockId({});
       setFavoriteIds([]);
       setRecentIds([]);
+      setBookmarks([]);
       setWorkspaces([]);
       setActiveWsId(0);
       setInitialEventSeq(0);
@@ -2789,6 +3288,14 @@ function TrackrMobileInner() {
             onAddCollectionItem={handleAddCollectionItemCb}
             onLoadCollectionRows={handleLoadCollectionRows}
             onEnsureNodeBody={handleEnsureNodeBody}
+            onHydrateNode={hydrateNodeBody}
+            onSaveLinkedNode={handleSaveLinkedNode}
+            onOpenInspector={snapRightDrawerOpen}
+            scrollToHeadingRequest={scrollToHeadingReq}
+            onActiveHeadingChange={setActiveHeadingSlug}
+            onOpenOrCreatePeriodicNote={handleOpenOrCreatePeriodicNote}
+            onCreateExtractedNote={handleCreateExtractedNote}
+            onMergeIntoTarget={handleMergeIntoTarget}
             onRunButtonBlock={handleRunButtonBlock}
             onRunRowAutomation={handleRunRowAutoCb}
             onRunBulkAutomation={triggerBulkAutomation}
@@ -2853,16 +3360,18 @@ function TrackrMobileInner() {
                     </Pressable>
                   )}
 
-                  <Pressable
-                    style={[
-                      styles.outlineBtn,
-                      { borderColor: theme.borderStrong, backgroundColor: theme.bgCard },
-                    ]}
-                    onPress={() => void handleOpenOrCreateToday()}
-                  >
-                    <IconCalendar size={15} color={theme.text} />
-                    <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Daily</Text>
-                  </Pressable>
+                  {dailyNotesEnabled && (
+                    <Pressable
+                      style={[
+                        styles.outlineBtn,
+                        { borderColor: theme.borderStrong, backgroundColor: theme.bgCard },
+                      ]}
+                      onPress={() => void handleOpenOrCreateToday()}
+                    >
+                      <IconCalendar size={15} color={theme.text} />
+                      <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Daily</Text>
+                    </Pressable>
+                  )}
 
                   <Pressable
                     style={[
@@ -3130,7 +3639,7 @@ function TrackrMobileInner() {
           setCaptureInitialProps(null);
           setCaptureOpen(true);
         }}
-        onOpenDaily={() => void handleOpenOrCreateToday()}
+        onOpenDaily={dailyNotesEnabled ? () => void handleOpenOrCreateToday() : undefined}
         onOpenVault={() => {
           closeDrawer();
           setVaultSheetOpen(true);
@@ -3152,17 +3661,31 @@ function TrackrMobileInner() {
         }}
       />
 
-      {/* Obsidian Right-Edge Slide-Over Inspector Drawer (Outline, Backlinks, Links, Comments) */}
+      {/* Obsidian Right-Edge Slide-Over Inspector Drawer (Outline, Backlinks, Links, Tags, Graph, AI, Comments, Props) */}
       <RightInspectorDrawer
         visible={rightDrawerOpen || rightDrawerDragging}
         anim={rightDrawerAnim}
         currentNode={selectedNode}
         allNodes={nodes}
         username={activeServer?.username}
+        activeHeading={activeHeadingSlug}
         onClose={closeRightDrawer}
         onSnapOpen={snapRightDrawerOpen}
         onOpenNode={(n) => openNodeInCurrentTab(n.id)}
         onOpenWikilink={handleOpenWikilink}
+        onJumpToHeading={(heading) => {
+          closeRightDrawer();
+          requestScrollToHeading(heading.text, heading.slug);
+        }}
+        onLinkMention={isViewer ? undefined : handleLinkMention}
+        onLinkAllMentions={isViewer ? undefined : handleLinkAllMentions}
+        onLinkOutgoingMention={isViewer ? undefined : handleLinkOutgoingMention}
+        onSelectTag={(tag) => {
+          closeRightDrawer();
+          const clean = tag.replace(/^#/, "");
+          setSearchInitialQuery(`#${clean}`);
+          setSearchOpen(true);
+        }}
         onSaveComments={
           isViewer
             ? undefined
@@ -3197,6 +3720,8 @@ function TrackrMobileInner() {
         activeServer={activeServer}
         activeWorkspace={activeWorkspace}
         isViewer={isViewer}
+        dailyNotesEnabled={dailyNotesEnabled}
+        bookmarksCount={bookmarks.filter((b) => b.kind !== "folder").length}
         onClose={closeDrawer}
         onSnapOpen={snapDrawerOpen}
         onOpenNode={(n) => openNodeInCurrentTab(n.id)}
@@ -3206,7 +3731,13 @@ function TrackrMobileInner() {
         onToggleExpanded={(id) =>
           setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
         }
+        onExpandAll={handleExpandAllFolders}
         onCollapseAll={() => setExpandedIds({})}
+        onRevealActivePage={handleRevealActivePage}
+        onOpenDailyNote={() => void handleOpenOrCreateToday()}
+        onOpenWeeklyNote={() => void handleOpenWeeklyNote()}
+        onOpenMonthlyNote={() => void handleOpenMonthlyNote()}
+        onOpenBookmarks={() => setBookmarksOpen(true)}
         onNewPage={(parent) => {
           setCaptureBlock(null);
           setCaptureParentId(parent?.id ?? null);
@@ -3367,11 +3898,16 @@ function TrackrMobileInner() {
           blocks={blocks}
           automations={allAutomations}
           activeNodeId={selectedNodeId}
+          activeNode={selectedNode}
           vaultTitle={navVaultLabel}
           isViewer={isViewer}
           onOpenNode={(n, inNewTab) =>
             inNewTab ? openNodeInNewTab(n.id) : openNodeInCurrentTab(n.id)
           }
+          onOpenNodeHeading={(nodeId, heading) => {
+            openNodeInCurrentTab(nodeId);
+            if (heading) requestScrollToHeading(heading);
+          }}
           onNewPage={() =>
             deferAfterModalClose(() => {
               if (selectedNode && isCollectionPage(selectedNode)) {
@@ -3401,13 +3937,25 @@ function TrackrMobileInner() {
                   })
               : undefined
           }
+          onCreateFromLink={
+            !isViewer
+              ? (title) =>
+                  void handleCreatePage({
+                    title,
+                    parent_id: selectedNode?.parent_id ?? null,
+                    body_md: "",
+                  }).catch((err) => {
+                    showToast(err instanceof Error ? err.message : "Could not create page", "error");
+                  })
+              : undefined
+          }
           onFullTextSearch={(q) =>
             deferAfterModalClose(() => {
               setSearchInitialQuery(q);
               setSearchOpen(true);
             })
           }
-          onDailyNote={() => void handleOpenOrCreateToday()}
+          onDailyNote={dailyNotesEnabled ? () => void handleOpenOrCreateToday() : undefined}
           onPageSettings={
             selectedNode
               ? () => {
@@ -3420,6 +3968,7 @@ function TrackrMobileInner() {
               : undefined
           }
           onOpenGraph={() => deferAfterModalClose(() => setGraphOpen(true))}
+          onOpenBookmarks={() => deferAfterModalClose(() => setBookmarksOpen(true))}
           onOpenActivity={() => deferAfterModalClose(() => setActivityOpen(true))}
           onOpenVaultHealth={() => deferAfterModalClose(() => setVaultHealthOpen(true))}
           onOpenAutomations={() => deferAfterModalClose(() => setWorkspaceAutomationsOpen(true))}
@@ -3485,6 +4034,29 @@ function TrackrMobileInner() {
         />
       )}
 
+      {bookmarksOpen && (
+        <BookmarksModal
+          visible={bookmarksOpen}
+          onClose={() => setBookmarksOpen(false)}
+          bookmarks={bookmarks}
+          onChangeBookmarks={handleChangeBookmarks}
+          nodes={nodes}
+          activeNode={selectedNode}
+          isViewer={isViewer}
+          onOpenNode={(n) => openNodeInCurrentTab(n.id)}
+          onOpenBookmarkHeading={(nodeId, subpath) => {
+            openNodeInCurrentTab(nodeId);
+            if (subpath) requestScrollToHeading(subpath);
+          }}
+          onOpenBookmarkSearch={(query) => {
+            deferAfterModalClose(() => {
+              setSearchInitialQuery(query);
+              setSearchOpen(true);
+            });
+          }}
+        />
+      )}
+
       {graphOpen && (
         <KnowledgeGraphModal
           visible={graphOpen}
@@ -3492,6 +4064,10 @@ function TrackrMobileInner() {
           allNodes={nodes}
           currentNodeId={selectedNodeId}
           onOpenNode={(n) => openNodeInCurrentTab(n.id)}
+          onOpenWikilink={(target) => {
+            setGraphOpen(false);
+            deferAfterModalClose(() => handleOpenWikilink(target));
+          }}
         />
       )}
 
@@ -3526,6 +4102,7 @@ function TrackrMobileInner() {
         !searchOpen &&
         pageSettingsNodeId === null &&
         !paletteOpen &&
+        !bookmarksOpen &&
         !workspaceAutomationsOpen &&
         runReportBlock === null &&
         !graphOpen &&

@@ -1,7 +1,9 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   computeBacklinks,
   computeIncomingRelations,
+  computeOutgoingUnlinkedMentions,
+  linkOutgoingUnlinkedMentions,
   type AiAskVaultInput,
   type AiProvidersResponse,
   type AiResponse,
@@ -13,7 +15,9 @@ import {
 } from "./api";
 import { AskVaultPanel } from "./AskVaultPanel";
 import { canEdit, currentUser } from "./app/access";
+import { ACTIVE_HEADING_EVENT, type ActiveHeadingDetail } from "./editor/editorCommands";
 import { collectVaultTags } from "./editor/inlineSuggest";
+import { hotkeyHint } from "./hotkeys";
 import { extractDocumentHeadings, stripInlineColorMarkup } from "./markdownHelpers";
 import {
   addPageComment,
@@ -31,10 +35,38 @@ import {
 import { pageIcon } from "./pageView";
 import { collectVaultPropertyUsage, planVaultPropertyRename } from "./vaultRefactor";
 import {
+  buildNestedTagTree,
+  buildWorkspaceGraph,
+  extractLocalSubgraph,
   extractOutgoingLinks,
   findUnlinkedMentions,
   linkUnlinkedMentionInBody,
+  type NestedTagNode,
 } from "./vaultGraph";
+export { buildNestedTagTree, type NestedTagNode } from "./vaultGraph";
+import {
+  bookmarkMatchesKey,
+  BOOKMARKS_CHANGE_EVENT,
+  loadRootBookmarks,
+  toggleRootBookmark,
+  type BookmarkFolderItem,
+} from "./workspacePrefs";
+
+function renderSnippetHighlight(snippet: string, matchText?: string) {
+  if (!matchText) return snippet;
+  const idx = snippet.toLowerCase().indexOf(matchText.toLowerCase());
+  if (idx < 0) return snippet;
+  const before = snippet.slice(0, idx);
+  const hit = snippet.slice(idx, idx + matchText.length);
+  const after = snippet.slice(idx + matchText.length);
+  return (
+    <>
+      {before}
+      <mark class="right-link-mark">{hit}</mark>
+      {after}
+    </>
+  );
+}
 
 export type RightSidebarTab =
   | "outline"
@@ -63,6 +95,9 @@ export interface RightSidebarProps {
   onJumpToHeading: (heading: string) => void;
   onClickTag: (tag: string) => void;
   onLinkUnlinkedMention: (sourceNode: TrackrNode, nextBody: string) => void;
+  onLinkOutgoingMentions?: (node: TrackrNode, nextBody: string, count: number) => void;
+  activeHeadingLine?: number | null;
+  activeHeadingSlug?: string | null;
   onLinkRelationItem?: (group: IncomingRelationGroup, item: TrackrNode) => void;
   onUnlinkRelationItem?: (group: IncomingRelationGroup, item: TrackrNode) => void;
   onCreateRelationItem?: (group: IncomingRelationGroup, title: string) => Promise<void> | void;
@@ -158,7 +193,14 @@ function renderInspectorIcon(id: RightSidebarTab) {
 
 export function RightSidebar(props: RightSidebarProps) {
   const [showUnlinked, setShowUnlinked] = createSignal(false);
+  const [showOutgoingUnlinked, setShowOutgoingUnlinked] = createSignal(false);
   const [showRelations, setShowRelations] = createSignal(true);
+  const [collapsedBacklinks, setCollapsedBacklinks] = createSignal<Set<string>>(new Set());
+  const [outlineFilter, setOutlineFilter] = createSignal("");
+  const [spyHeading, setSpyHeading] = createSignal<{ lineIdx: number | null; slug: string | null } | null>(null);
+  const [collapsedTags, setCollapsedTags] = createSignal<Set<string>>(new Set());
+  const [localGraphDepth, setLocalGraphDepth] = createSignal<1 | 2 | 3 | 4>(1);
+  const [rootBookmarks, setRootBookmarks] = createSignal<BookmarkFolderItem[]>(loadRootBookmarks());
   const [relGroupFilter, setRelGroupFilter] = createSignal<Record<string, string>>({});
   const [relGroupLimit, setRelGroupLimit] = createSignal<Record<string, number>>({});
   const [relAttachingKey, setRelAttachingKey] = createSignal<string | null>(null);
@@ -199,10 +241,35 @@ export function RightSidebar(props: RightSidebarProps) {
     },
   );
 
+  if (typeof window !== "undefined") {
+    const onActiveHeading = (ev: Event) => {
+      const detail = (ev as CustomEvent<ActiveHeadingDetail>).detail;
+      if (!detail || detail.nodeId !== props.currentNode?.id) return;
+      setSpyHeading({ lineIdx: detail.lineIdx, slug: detail.slug });
+    };
+    const onBookmarksChange = () => setRootBookmarks(loadRootBookmarks());
+    window.addEventListener(ACTIVE_HEADING_EVENT, onActiveHeading);
+    window.addEventListener(BOOKMARKS_CHANGE_EVENT, onBookmarksChange);
+    onCleanup(() => {
+      window.removeEventListener(ACTIVE_HEADING_EVENT, onActiveHeading);
+      window.removeEventListener(BOOKMARKS_CHANGE_EVENT, onBookmarksChange);
+    });
+  }
+
   const headings = createMemo(() => {
     const n = props.currentNode;
     return n ? extractDocumentHeadings(n.body_md || "") : [];
   });
+  const filteredHeadings = createMemo(() => {
+    const q = outlineFilter().trim().toLowerCase();
+    const list = headings();
+    if (!q) return list;
+    return list.filter((h) => stripInlineColorMarkup(h.text).toLowerCase().includes(q));
+  });
+  const effectiveActiveHeadingLine = () =>
+    props.activeHeadingLine !== undefined ? props.activeHeadingLine : (spyHeading()?.lineIdx ?? null);
+  const effectiveActiveHeadingSlug = () =>
+    props.activeHeadingSlug !== undefined ? props.activeHeadingSlug : (spyHeading()?.slug ?? null);
   const minHeadingLevel = createMemo(() =>
     headings().length > 0 ? Math.min(...headings().map((h) => h.level)) : 1,
   );
@@ -236,6 +303,9 @@ export function RightSidebar(props: RightSidebarProps) {
       setBacklinksLimit(40);
       setBacklinksFilter("");
       setOutgoingFilter("");
+      setOutlineFilter("");
+      setSpyHeading(null);
+      setCollapsedBacklinks(new Set<string>());
       setRelGroupFilter({});
       setRelGroupLimit({});
       setRelAttachingKey(null);
@@ -281,6 +351,56 @@ export function RightSidebar(props: RightSidebarProps) {
     return findUnlinkedMentions(n, props.allNodes).slice(0, 30);
   });
 
+  const outgoingUnlinkedMentions = createMemo(() => {
+    const n = props.currentNode;
+    if (!n || !props.open || props.tab !== "outgoing" || !showOutgoingUnlinked()) return [];
+    return computeOutgoingUnlinkedMentions(n, props.allNodes, 40);
+  });
+
+  function linkAllIncomingUnlinked() {
+    const target = props.currentNode;
+    if (!target || !canEdit()) return;
+    const list = unlinkedMentions();
+    if (list.length === 0) return;
+    for (const um of list) {
+      const next = linkUnlinkedMentionInBody(um.node.body_md, um, target.title);
+      if (next !== um.node.body_md) {
+        props.onLinkUnlinkedMention(um.node, next);
+      }
+    }
+  }
+
+  function applyOutgoingLinks(mentions: ReturnType<typeof computeOutgoingUnlinkedMentions>) {
+    const cur = props.currentNode;
+    if (!cur || !canEdit() || mentions.length === 0) return;
+    const next = linkOutgoingUnlinkedMentions(cur.body_md || "", mentions);
+    if (next === (cur.body_md || "")) return;
+    if (props.onLinkOutgoingMentions) {
+      props.onLinkOutgoingMentions(cur, next, mentions.length);
+    } else {
+      props.onLinkUnlinkedMention(cur, next);
+    }
+  }
+
+  function toggleBacklinkCollapsed(key: string) {
+    setCollapsedBacklinks((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function toggleTagCollapsed(fullTag: string) {
+    setCollapsedTags((prev) => {
+      const next = new Set(prev);
+      const low = fullTag.toLowerCase();
+      if (next.has(low)) next.delete(low);
+      else next.add(low);
+      return next;
+    });
+  }
+
   const outgoingLinks = createMemo(() => {
     const n = props.currentNode;
     if (!n || !props.open) return { resolved: [], unresolved: [] } as ReturnType<typeof extractOutgoingLinks>;
@@ -303,9 +423,11 @@ export function RightSidebar(props: RightSidebarProps) {
 
   const vaultTags = createMemo(() => {
     if (!props.open || props.tab !== "tags") return [];
-    const q = tagFilter().trim().toLowerCase();
+    const q = tagFilter().trim().toLowerCase().replace(/^#/, "");
     return collectVaultTags(props.allNodes).filter((t) => !q || t.tag.toLowerCase().includes(q));
   });
+
+  const nestedTagTree = createMemo(() => buildNestedTagTree(vaultTags()));
 
   const vaultProperties = createMemo(() => {
     if (!props.open || props.tab !== "properties") return [];
@@ -334,37 +456,102 @@ export function RightSidebar(props: RightSidebarProps) {
     }
   }
 
-  // Mini radial SVG neighborhood for Local Graph tab
+  // Mini concentric SVG neighborhood for Local Graph tab (1–4 hop depth)
   const localGraphLayout = createMemo(() => {
     const center = props.currentNode;
     if (!center || !props.open || props.tab !== "graph") {
-      return { neighbors: [] as Array<{ node: TrackrNode; x: number; y: number; kind: "in" | "out" | "both" }> };
+      return {
+        nodes: [] as Array<{ id: number; node: TrackrNode; x: number; y: number; hop: number; kind: "in" | "out" | "both" | "hop" }>,
+        edges: [] as Array<{ x1: number; y1: number; x2: number; y2: number; hop: number; kind: string }>,
+      };
     }
-    const map = new Map<number, { node: TrackrNode; kind: "in" | "out" | "both" }>();
-    for (const bl of backlinks()) {
-      if (bl.node.id === center.id) continue;
-      map.set(bl.node.id, { node: bl.node, kind: "in" });
+    const depth = localGraphDepth();
+    const full = buildWorkspaceGraph(props.allNodes, props.formsByModel);
+    const sub = extractLocalSubgraph(full, center.id, depth);
+    const nodeById = new Map(props.allNodes.map((n) => [n.id, n]));
+
+    // BFS hop distances from center
+    const hopMap = new Map<number, number>([[center.id, 0]]);
+    const adj = new Map<number, number[]>();
+    for (const e of sub.edges) {
+      if (!adj.has(e.source)) adj.set(e.source, []);
+      if (!adj.has(e.target)) adj.set(e.target, []);
+      adj.get(e.source)!.push(e.target);
+      adj.get(e.target)!.push(e.source);
     }
-    for (const ol of outgoingLinks().resolved) {
-      if (ol.node.id === center.id) continue;
-      const existing = map.get(ol.node.id);
-      if (existing) existing.kind = "both";
-      else map.set(ol.node.id, { node: ol.node, kind: "out" });
+    const queue = [center.id];
+    for (let i = 0; i < queue.length; i++) {
+      const cur = queue[i];
+      const curHop = hopMap.get(cur) ?? 0;
+      for (const nb of adj.get(cur) ?? []) {
+        if (!hopMap.has(nb)) {
+          hopMap.set(nb, curHop + 1);
+          queue.push(nb);
+        }
+      }
     }
-    const list = Array.from(map.values()).slice(0, 14);
+
+    const inIds = new Set(backlinks().map((b) => b.node.id));
+    const outIds = new Set(outgoingLinks().resolved.map((o) => o.node.id));
+
     const cx = 120;
     const cy = 104;
-    const rx = 86;
-    const ry = 74;
-    const neighbors = list.map((item, idx) => {
-      const angle = (idx / Math.max(1, list.length)) * Math.PI * 2 - Math.PI / 2;
-      return {
-        ...item,
-        x: Math.round(cx + Math.cos(angle) * rx),
-        y: Math.round(cy + Math.sin(angle) * ry),
-      };
-    });
-    return { neighbors };
+    const posMap = new Map<number, { x: number; y: number }>([[center.id, { x: cx, y: cy }]]);
+    const layoutNodes: Array<{ id: number; node: TrackrNode; x: number; y: number; hop: number; kind: "in" | "out" | "both" | "hop" }> = [];
+
+    const byHop = new Map<number, TrackrNode[]>();
+    for (const v of sub.vertices) {
+      if (v.id === center.id) continue;
+      const nd = nodeById.get(v.id);
+      if (!nd) continue;
+      const hop = hopMap.get(v.id) ?? 1;
+      const bucket = byHop.get(hop) ?? [];
+      bucket.push(nd);
+      byHop.set(hop, bucket);
+    }
+
+    const maxHopPresent = Math.max(1, ...Array.from(byHop.keys()));
+    let remainingBudget = 28;
+    for (let h = 1; h <= depth && remainingBudget > 0; h++) {
+      const ring = (byHop.get(h) ?? []).slice(0, Math.min(remainingBudget, h === 1 ? 12 : 10));
+      remainingBudget -= ring.length;
+      const frac = maxHopPresent === 1 ? 1 : 0.48 + ((h - 1) / Math.max(1, maxHopPresent - 1)) * 0.48;
+      const rx = Math.round(88 * frac);
+      const ry = Math.round(76 * frac);
+      const angleOffset = (h - 1) * 0.42;
+      ring.forEach((nd, idx) => {
+        const angle = (idx / Math.max(1, ring.length)) * Math.PI * 2 - Math.PI / 2 + angleOffset;
+        const x = Math.round(cx + Math.cos(angle) * rx);
+        const y = Math.round(cy + Math.sin(angle) * ry);
+        posMap.set(nd.id, { x, y });
+        const isIn = inIds.has(nd.id);
+        const isOut = outIds.has(nd.id);
+        const kind: "in" | "out" | "both" | "hop" =
+          h > 1 ? "hop" : isIn && isOut ? "both" : isIn ? "in" : "out";
+        layoutNodes.push({ id: nd.id, node: nd, x, y, hop: h, kind });
+      });
+    }
+
+    const layoutEdges: Array<{ x1: number; y1: number; x2: number; y2: number; hop: number; kind: string }> = [];
+    for (const e of sub.edges) {
+      const p1 = posMap.get(e.source);
+      const p2 = posMap.get(e.target);
+      if (!p1 || !p2) continue;
+      const maxH = Math.max(hopMap.get(e.source) ?? 1, hopMap.get(e.target) ?? 1);
+      const isDirectBoth =
+        (e.source === center.id && inIds.has(e.target) && outIds.has(e.target)) ||
+        (e.target === center.id && inIds.has(e.source) && outIds.has(e.source));
+      layoutEdges.push({
+        x1: p1.x,
+        y1: p1.y,
+        x2: p2.x,
+        y2: p2.y,
+        hop: maxH,
+        kind: isDirectBoth ? "both" : maxH > 1 ? "hop" : "direct",
+      });
+    }
+
+    return { nodes: layoutNodes, edges: layoutEdges };
   });
 
   function startResize(e: PointerEvent) {
@@ -445,7 +632,7 @@ export function RightSidebar(props: RightSidebarProps) {
           <button
             type="button"
             class="right-sidebar-tab right-sidebar-close"
-            title="Close right sidebar (⌘⇧\)"
+            title={`Close right sidebar (${hotkeyHint("toggleRightSidebar")})`}
             aria-label="Close right sidebar"
             onClick={() => props.onClose()}
           >
@@ -462,24 +649,79 @@ export function RightSidebar(props: RightSidebarProps) {
             <div class="right-sidebar-section-title">
               Outline {headings().length > 0 ? `(${headings().length})` : ""}
             </div>
+            <Show when={headings().length > 0}>
+              <input
+                type="search"
+                class="input compact right-sidebar-filter"
+                placeholder="Filter headings…"
+                aria-label="Filter outline headings"
+                value={outlineFilter()}
+                onInput={(e) => setOutlineFilter(e.currentTarget.value)}
+              />
+            </Show>
             <Show
-              when={headings().length > 0}
-              fallback={<div class="right-sidebar-empty">No headings in this note yet.</div>}
+              when={filteredHeadings().length > 0}
+              fallback={
+                <div class="right-sidebar-empty">
+                  {outlineFilter().trim() ? "No matching headings." : "No headings in this note yet."}
+                </div>
+              }
             >
               <div class="right-sidebar-list">
-                <For each={headings()}>
-                  {(h) => (
-                    <button
-                      type="button"
-                      class="right-outline-item"
-                      style={{
-                        "padding-left": `${Math.max(0, h.level - minHeadingLevel()) * 12 + 8}px`,
-                      }}
-                      onClick={() => props.onJumpToHeading(h.text)}
-                    >
-                      {stripInlineColorMarkup(h.text)}
-                    </button>
-                  )}
+                <For each={filteredHeadings()}>
+                  {(h) => {
+                    const cleanText = () => stripInlineColorMarkup(h.text);
+                    const isActive = () => {
+                      const actLine = effectiveActiveHeadingLine();
+                      if (actLine !== null) return actLine === h.lineIdx;
+                      const actSlug = effectiveActiveHeadingSlug();
+                      return actSlug !== null && actSlug === h.slug;
+                    };
+                    const isBookmarked = () => {
+                      const nid = props.currentNode?.id;
+                      if (!nid) return false;
+                      const subpath = `#${h.text.trim()}`;
+                      return rootBookmarks().some((b) =>
+                        bookmarkMatchesKey(b, { kind: "heading", nodeId: nid, subpath }),
+                      );
+                    };
+                    return (
+                      <div class={isActive() ? "right-outline-row is-active" : "right-outline-row"}>
+                        <button
+                          type="button"
+                          class={isActive() ? "right-outline-item is-active" : "right-outline-item"}
+                          style={{
+                            "padding-left": `${Math.max(0, h.level - minHeadingLevel()) * 12 + 8}px`,
+                          }}
+                          aria-current={isActive() ? "location" : undefined}
+                          onClick={() => props.onJumpToHeading(h.text)}
+                        >
+                          {cleanText()}
+                        </button>
+                        <Show when={props.currentNode}>
+                          {(cur) => (
+                            <button
+                              type="button"
+                              class={isBookmarked() ? "right-outline-bm active" : "right-outline-bm"}
+                              title={isBookmarked() ? "Remove heading bookmark" : "Bookmark this heading"}
+                              aria-label={isBookmarked() ? `Remove bookmark for ${cleanText()}` : `Bookmark heading ${cleanText()}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleRootBookmark({
+                                  kind: "heading",
+                                  nodeId: cur().id,
+                                  subpath: `#${h.text.trim()}`,
+                                  label: cleanText(),
+                                });
+                              }}
+                            >
+                              {isBookmarked() ? "★" : "☆"}
+                            </button>
+                          )}
+                        </Show>
+                      </div>
+                    );
+                  }}
                 </For>
               </div>
             </Show>
@@ -713,25 +955,73 @@ export function RightSidebar(props: RightSidebarProps) {
             >
               <div class="right-sidebar-list">
                 <For each={filteredBacklinks().slice(0, backlinksLimit())}>
-                  {(bl) => (
-                    <button
-                      type="button"
-                      class="right-link-card"
-                      data-preview-node-id={bl.node.id}
-                      onClick={(e) => {
-                        if (e.metaKey || e.ctrlKey) props.onOpenNodeNewTab(bl.node);
-                        else props.onOpenNode(bl.node);
-                      }}
-                    >
-                      <div class="right-link-head">
-                        <span>{pageIcon(bl.node)}</span>
-                        <span class="right-link-title">{bl.node.title}</span>
+                  {(bl) => {
+                    const cardKey = `${bl.node.id}:${bl.via}:${bl.detail}`;
+                    const snippetList = () => {
+                      if (bl.snippets && bl.snippets.length > 0) return bl.snippets;
+                      if (bl.snippet) return [{ snippet: bl.snippet, line: 0, matchedText: bl.detail }];
+                      return [];
+                    };
+                    const isCollapsed = () => collapsedBacklinks().has(cardKey);
+                    return (
+                      <div class="right-link-card is-backlink" data-preview-node-id={bl.node.id}>
+                        <div class="right-link-head">
+                          <Show when={snippetList().length > 0}>
+                            <button
+                              type="button"
+                              class="right-link-caret"
+                              aria-label={isCollapsed() ? "Expand mentions" : "Collapse mentions"}
+                              aria-expanded={!isCollapsed() ? "true" : "false"}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleBacklinkCollapsed(cardKey);
+                              }}
+                            >
+                              {isCollapsed() ? "▸" : "▾"}
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            class="right-link-title-btn"
+                            onClick={(e) => {
+                              if (e.metaKey || e.ctrlKey) props.onOpenNodeNewTab(bl.node);
+                              else props.onOpenNode(bl.node);
+                            }}
+                          >
+                            <span>{pageIcon(bl.node)}</span>{" "}
+                            <span>{bl.node.title}</span>
+                          </button>
+                          <Show when={snippetList().length > 1}>
+                            <span class="right-tag-count">{snippetList().length}</span>
+                          </Show>
+                        </div>
+                        <Show when={snippetList().length > 0 && !isCollapsed()}>
+                          <div class="right-link-snippets">
+                            <For each={snippetList().slice(0, 5)}>
+                              {(sn) => (
+                                <button
+                                  type="button"
+                                  class="right-link-snippet-btn"
+                                  onClick={(e) => {
+                                    if (e.metaKey || e.ctrlKey) props.onOpenNodeNewTab(bl.node);
+                                    else props.onOpenNode(bl.node);
+                                  }}
+                                >
+                                  {renderSnippetHighlight(sn.snippet, sn.matchedText)}
+                                </button>
+                              )}
+                            </For>
+                            <Show when={snippetList().length > 5}>
+                              <div class="right-link-sub">+{snippetList().length - 5} more in this note</div>
+                            </Show>
+                          </div>
+                        </Show>
+                        <Show when={snippetList().length === 0 && bl.detail}>
+                          <div class="right-link-sub">{bl.detail}</div>
+                        </Show>
                       </div>
-                      <Show when={bl.detail}>
-                        <div class="right-link-sub">{bl.detail}</div>
-                      </Show>
-                    </button>
-                  )}
+                    );
+                  }}
                 </For>
               </div>
               <Show when={filteredBacklinks().length > backlinksLimit()}>
@@ -745,14 +1035,27 @@ export function RightSidebar(props: RightSidebarProps) {
               </Show>
             </Show>
 
-            <button
-              type="button"
-              class="right-sidebar-section-toggle"
-              onClick={() => setShowUnlinked((v) => !v)}
-            >
-              <span>{showUnlinked() ? "▾" : "▸"}</span>
-              <span>Unlinked mentions{showUnlinked() ? ` (${unlinkedMentions().length})` : ""}</span>
-            </button>
+            <div class="right-sidebar-section-head" style="margin-top: 6px; margin-bottom: 2px">
+              <button
+                type="button"
+                class="right-sidebar-section-toggle"
+                style="margin-top: 0; padding: 4px 2px"
+                onClick={() => setShowUnlinked((v) => !v)}
+              >
+                <span>{showUnlinked() ? "▾" : "▸"}</span>
+                <span>Unlinked mentions{showUnlinked() ? ` (${unlinkedMentions().length})` : ""}</span>
+              </button>
+              <Show when={showUnlinked() && canEdit() && unlinkedMentions().length > 0}>
+                <button
+                  type="button"
+                  class="ghost-pill"
+                  title="Link all unlinked mentions to this page"
+                  onClick={linkAllIncomingUnlinked}
+                >
+                  Link all
+                </button>
+              </Show>
+            </div>
             <Show when={showUnlinked()}>
               <Show
                 when={unlinkedMentions().length > 0}
@@ -792,7 +1095,9 @@ export function RightSidebar(props: RightSidebarProps) {
                           </Show>
                         </div>
                         <Show when={um.snippet}>
-                          <div class="right-link-sub">{um.snippet}</div>
+                          <div class="right-link-sub">
+                            {renderSnippetHighlight(um.snippet, um.matchText)}
+                          </div>
                         </Show>
                       </div>
                     )}
@@ -860,21 +1165,110 @@ export function RightSidebar(props: RightSidebarProps) {
                 </For>
               </div>
             </Show>
+
+            {/* Outgoing Unlinked Mentions */}
+            <div class="right-sidebar-section-head" style="margin-top: 8px; margin-bottom: 2px">
+              <button
+                type="button"
+                class="right-sidebar-section-toggle"
+                style="margin-top: 0; padding: 4px 2px"
+                onClick={() => setShowOutgoingUnlinked((v) => !v)}
+              >
+                <span>{showOutgoingUnlinked() ? "▾" : "▸"}</span>
+                <span>
+                  Unlinked mentions
+                  {showOutgoingUnlinked() ? ` (${outgoingUnlinkedMentions().length})` : ""}
+                </span>
+              </button>
+              <Show when={showOutgoingUnlinked() && canEdit() && outgoingUnlinkedMentions().length > 0}>
+                <button
+                  type="button"
+                  class="ghost-pill"
+                  title="Convert all outgoing unlinked mentions in this note into [[wikilinks]]"
+                  onClick={() => applyOutgoingLinks(outgoingUnlinkedMentions())}
+                >
+                  Link all
+                </button>
+              </Show>
+            </div>
+            <Show when={showOutgoingUnlinked()}>
+              <Show
+                when={outgoingUnlinkedMentions().length > 0}
+                fallback={
+                  <div class="right-sidebar-empty">
+                    No unlinked mentions of other notes in this page.
+                  </div>
+                }
+              >
+                <div class="right-sidebar-list">
+                  <For each={outgoingUnlinkedMentions()}>
+                    {(om) => (
+                      <div class="right-link-card is-unlinked">
+                        <div class="right-link-head">
+                          <button
+                            type="button"
+                            class="right-link-title-btn"
+                            data-preview-node-id={om.targetNode.id}
+                            onClick={(e) => {
+                              if (e.metaKey || e.ctrlKey) props.onOpenNodeNewTab(om.targetNode);
+                              else props.onOpenNode(om.targetNode);
+                            }}
+                          >
+                            {pageIcon(om.targetNode)} {om.targetNode.title}
+                          </button>
+                          <Show when={canEdit()}>
+                            <button
+                              type="button"
+                              class="ghost-pill"
+                              title={`Link "${om.matchedText}" to [[${om.targetNode.title}]]`}
+                              onClick={() => applyOutgoingLinks([om])}
+                            >
+                              Link
+                            </button>
+                          </Show>
+                        </div>
+                        <Show when={om.snippet}>
+                          <div class="right-link-sub">
+                            {renderSnippetHighlight(om.snippet, om.matchedText)}
+                          </div>
+                        </Show>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </Show>
           </Show>
 
           {/* 4. LOCAL GRAPH */}
           <Show when={props.tab === "graph"}>
             <div class="right-sidebar-section-head">
               <span class="right-sidebar-section-title" style="margin: 0">Local graph</span>
-              <Show when={props.onOpenFullGraph}>
-                <button
-                  type="button"
-                  class="ghost-pill"
-                  onClick={() => props.onOpenFullGraph?.(props.currentNode)}
-                >
-                  Expand ↗
-                </button>
-              </Show>
+              <div class="row" style="gap: 4px; align-items: center">
+                <div class="right-graph-depth" role="group" aria-label="Local graph depth">
+                  <For each={[1, 2, 3, 4] as const}>
+                    {(d) => (
+                      <button
+                        type="button"
+                        class={localGraphDepth() === d ? "right-depth-btn active" : "right-depth-btn"}
+                        title={`${d} ${d === 1 ? "hop" : "hops"}`}
+                        onClick={() => setLocalGraphDepth(d)}
+                      >
+                        {d}
+                      </button>
+                    )}
+                  </For>
+                </div>
+                <Show when={props.onOpenFullGraph}>
+                  <button
+                    type="button"
+                    class="ghost-pill"
+                    onClick={() => props.onOpenFullGraph?.(props.currentNode)}
+                  >
+                    Expand ↗
+                  </button>
+                </Show>
+              </div>
             </div>
             <Show
               when={props.currentNode}
@@ -883,18 +1277,19 @@ export function RightSidebar(props: RightSidebarProps) {
               {(center) => (
                 <div class="right-local-graph-wrap">
                   <svg class="right-local-graph-svg" viewBox="0 0 240 208">
-                    <For each={localGraphLayout().neighbors}>
-                      {(nb) => (
+                    <For each={localGraphLayout().edges}>
+                      {(edge) => (
                         <line
-                          x1="120"
-                          y1="104"
-                          x2={nb.x}
-                          y2={nb.y}
-                          class={`right-graph-edge kind-${nb.kind}`}
+                          x1={edge.x1}
+                          y1={edge.y1}
+                          x2={edge.x2}
+                          y2={edge.y2}
+                          class={`right-graph-edge kind-${edge.kind}`}
+                          style={edge.hop > 1 ? { opacity: Math.max(0.28, 0.72 - edge.hop * 0.14) } : undefined}
                         />
                       )}
                     </For>
-                    <For each={localGraphLayout().neighbors}>
+                    <For each={localGraphLayout().nodes}>
                       {(nb) => (
                         <g
                           class="right-graph-node"
@@ -903,10 +1298,18 @@ export function RightSidebar(props: RightSidebarProps) {
                             else props.onOpenNode(nb.node);
                           }}
                         >
-                          <circle cx={nb.x} cy={nb.y} r="6" class={`right-graph-dot kind-${nb.kind}`} />
-                          <text x={nb.x} y={nb.y + 15} text-anchor="middle" class="right-graph-label">
-                            {nb.node.title.length > 14 ? `${nb.node.title.slice(0, 13)}…` : nb.node.title}
-                          </text>
+                          <circle
+                            cx={nb.x}
+                            cy={nb.y}
+                            r={nb.hop === 1 ? 6 : Math.max(3.5, 6 - nb.hop * 0.8)}
+                            class={`right-graph-dot kind-${nb.kind}`}
+                            style={nb.hop > 1 ? { opacity: Math.max(0.48, 1 - nb.hop * 0.15) } : undefined}
+                          />
+                          <Show when={nb.hop <= 2 || localGraphLayout().nodes.length <= 16}>
+                            <text x={nb.x} y={nb.y + 14} text-anchor="middle" class="right-graph-label">
+                              {nb.node.title.length > 13 ? `${nb.node.title.slice(0, 12)}…` : nb.node.title}
+                            </text>
+                          </Show>
                         </g>
                       )}
                     </For>
@@ -918,8 +1321,8 @@ export function RightSidebar(props: RightSidebarProps) {
                     </g>
                   </svg>
                   <div class="right-graph-legend">
-                    <span>● Current</span>
-                    <span class="muted">{localGraphLayout().neighbors.length} connected</span>
+                    <span>● Current · {localGraphDepth()} {localGraphDepth() === 1 ? "hop" : "hops"}</span>
+                    <span class="muted">{localGraphLayout().nodes.length} connected</span>
                   </div>
                 </div>
               )}
@@ -1049,7 +1452,7 @@ export function RightSidebar(props: RightSidebarProps) {
             </Show>
           </Show>
 
-          {/* 6. VAULT TAGS */}
+          {/* 6. VAULT TAGS (Nested #parent/child tree) */}
           <Show when={props.tab === "tags"}>
             <div class="right-sidebar-section-title">Tags ({vaultTags().length})</div>
             <input
@@ -1061,23 +1464,66 @@ export function RightSidebar(props: RightSidebarProps) {
               onInput={(e) => setTagFilter(e.currentTarget.value)}
             />
             <Show
-              when={vaultTags().length > 0}
+              when={nestedTagTree().length > 0}
               fallback={<div class="right-sidebar-empty">No #tags in this vault yet.</div>}
             >
-              <div class="right-sidebar-list">
-                <For each={vaultTags()}>
-                  {(t) => (
-                    <button
-                      type="button"
-                      class="right-tag-row"
-                      onClick={() => props.onClickTag(t.tag)}
-                    >
-                      <span>#{t.tag}</span>
-                      <span class="right-tag-count">{t.count}</span>
-                    </button>
-                  )}
-                </For>
-              </div>
+              {(() => {
+                const renderTagNode = (node: NestedTagNode, depth: number) => {
+                  const hasChildren = node.children.length > 0;
+                  const isFiltering = () => tagFilter().trim().length > 0;
+                  const isCollapsed = () =>
+                    !isFiltering() && collapsedTags().has(node.fullTag.toLowerCase());
+                  return (
+                    <div class="right-tag-branch">
+                      <div
+                        class="right-tag-tree-row"
+                        style={{ "padding-left": `${depth * 12 + 2}px` }}
+                      >
+                        <Show
+                          when={hasChildren}
+                          fallback={<span class="right-tag-caret-spacer" aria-hidden="true" />}
+                        >
+                          <button
+                            type="button"
+                            class="right-tag-caret"
+                            aria-label={isCollapsed() ? `Expand #${node.fullTag}` : `Collapse #${node.fullTag}`}
+                            aria-expanded={!isCollapsed() ? "true" : "false"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleTagCollapsed(node.fullTag);
+                            }}
+                          >
+                            {isCollapsed() ? "▸" : "▾"}
+                          </button>
+                        </Show>
+                        <button
+                          type="button"
+                          class="right-tag-row"
+                          title={`Search #${node.fullTag}${hasChildren ? ` (${node.totalCount} total)` : ""}`}
+                          onClick={() => props.onClickTag(node.fullTag)}
+                        >
+                          <span class="right-tag-name">
+                            {depth === 0 ? `#${node.segment}` : node.segment}
+                          </span>
+                          <span class="right-tag-count">{node.totalCount}</span>
+                        </button>
+                      </div>
+                      <Show when={hasChildren && !isCollapsed()}>
+                        <div class="right-tag-children">
+                          <For each={node.children}>
+                            {(child) => renderTagNode(child, depth + 1)}
+                          </For>
+                        </div>
+                      </Show>
+                    </div>
+                  );
+                };
+                return (
+                  <div class="right-sidebar-list right-tag-tree">
+                    <For each={nestedTagTree()}>{(node) => renderTagNode(node, 0)}</For>
+                  </div>
+                );
+              })()}
             </Show>
           </Show>
 

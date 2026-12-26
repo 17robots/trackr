@@ -19,6 +19,7 @@ import {
 import { isNarrowViewport } from "../app/mobile";
 import { pageIcon } from "../pageView";
 import { SelectPillLabel } from "../WikilinkText";
+import { createPointerHoverGuard } from "../pointerHoverGuard";
 
 interface SelectOptionState {
   type: "select" | "multiselect";
@@ -58,6 +59,7 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
   const [editingOptName, setEditingOptName] = createSignal<string | null>(null);
   const [editingOptDraft, setEditingOptDraft] = createSignal("");
   const [optActiveIdx, setOptActiveIdx] = createSignal(0);
+  const hoverGuard = createPointerHoverGuard();
 
   const isMulti = () => Boolean(props.field && isMultiSelectField(props.field));
 
@@ -283,6 +285,7 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
           }}
           value={optionSearch()}
           onInput={(e) => {
+            hoverGuard.lock();
             setOptionSearch(e.currentTarget.value);
             setOptActiveIdx(0);
           }}
@@ -291,12 +294,14 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
             if (e.key === "ArrowDown") {
               e.preventDefault();
               e.stopPropagation();
+              hoverGuard.lock();
               if (opts.length > 0) setOptActiveIdx((safeOptIdx() + 1) % opts.length);
               return;
             }
             if (e.key === "ArrowUp") {
               e.preventDefault();
               e.stopPropagation();
+              hoverGuard.lock();
               if (opts.length > 0) {
                 setOptActiveIdx((safeOptIdx() - 1 + opts.length) % opts.length);
               }
@@ -371,7 +376,7 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
                   ]
                     .filter(Boolean)
                     .join(" ")}
-                  onMouseEnter={() => setOptActiveIdx(optIdx())}
+                  onMouseMove={(e) => hoverGuard.onMove(e, () => setOptActiveIdx(optIdx()))}
                 >
                   <button
                     type="button"

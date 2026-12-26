@@ -25,6 +25,7 @@ import {
   IconExternalLink,
   IconFileText,
   IconFolderPlus,
+  IconMapPin,
   IconMoreHorizontal,
   IconPlus,
   IconSearch,
@@ -88,7 +89,15 @@ export interface SidebarDrawerProps {
   onToggleFavorite: (nodeId: number) => void;
   onDismissRecent: (nodeId: number) => void;
   onToggleExpanded: (nodeId: number) => void;
+  onExpandAll?: () => void;
   onCollapseAll?: () => void;
+  onRevealActivePage?: () => void;
+  dailyNotesEnabled?: boolean;
+  onOpenDailyNote?: () => void;
+  onOpenWeeklyNote?: () => void;
+  onOpenMonthlyNote?: () => void;
+  onOpenBookmarks?: () => void;
+  bookmarksCount?: number;
   onNewPage: (parent: TrackrNode | null) => void;
   onOpenPageSettings: (node: TrackrNode) => void;
   onRenamePage: (node: TrackrNode, nextTitle: string) => Promise<void>;
@@ -117,7 +126,15 @@ export function SidebarDrawer({
   onToggleFavorite,
   onDismissRecent,
   onToggleExpanded,
+  onExpandAll,
   onCollapseAll,
+  onRevealActivePage,
+  dailyNotesEnabled = true,
+  onOpenDailyNote,
+  onOpenWeeklyNote,
+  onOpenMonthlyNote,
+  onOpenBookmarks,
+  bookmarksCount = 0,
   onNewPage,
   onOpenPageSettings,
   onRenamePage,
@@ -137,6 +154,8 @@ export function SidebarDrawer({
   const [renameNode, setRenameNode] = useState<TrackrNode | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const deferTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flatListRef = useRef<FlatList<SidebarRow> | null>(null);
+  const pendingRevealRef = useRef(false);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
 
@@ -354,6 +373,32 @@ export function SidebarDrawer({
     return out;
   }, [visible, nodes, filterTerm, favoriteIds, recentIds, recentCollapsed, hiddenCollapsed, expandedIds, sidebarSort]);
 
+  const hasParentFolders = useMemo(
+    () => rows.some((r) => r.kind === "tree" && r.hasChildren),
+    [rows],
+  );
+  const hasCollapsedFolders = useMemo(
+    () => rows.some((r) => r.kind === "tree" && r.hasChildren && !r.expanded),
+    [rows],
+  );
+
+  // Scroll to active page row once Reveal Active Page finishes expanding ancestors
+  useEffect(() => {
+    if (!pendingRevealRef.current || !visible || currentPageId === null) return;
+    const idx = rows.findIndex((r) => r.kind === "tree" && r.node.id === currentPageId);
+    if (idx >= 0) {
+      pendingRevealRef.current = false;
+      const timer = setTimeout(() => {
+        try {
+          flatListRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.35 });
+        } catch {
+          flatListRef.current?.scrollToOffset({ offset: Math.max(0, idx * 40 - 80), animated: true });
+        }
+      }, 40);
+      return () => clearTimeout(timer);
+    }
+  }, [rows, visible, currentPageId]);
+
   const renderNodeIcon = (node: TrackrNode, active: boolean) => {
     const color = active ? theme.accent : theme.textMuted;
     if (isCollectionPage(node)) return <IconDatabase size={14} color={color} />;
@@ -428,13 +473,89 @@ export function SidebarDrawer({
           </View>
         </View>
 
+        {/* Periodic Notes Quick Strip (Daily / Weekly / Monthly) */}
+        {!filterTerm &&
+          dailyNotesEnabled &&
+          (onOpenDailyNote || onOpenWeeklyNote || onOpenMonthlyNote) && (
+            <View style={[styles.periodicBar, { borderBottomColor: theme.border }]}>
+              {onOpenDailyNote && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Open daily note"
+                  style={({ pressed }) => [
+                    styles.periodicChip,
+                    {
+                      backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onClose();
+                    onOpenDailyNote();
+                  }}
+                >
+                  <IconCalendar size={12} color={theme.accent} />
+                  <Text style={[styles.periodicChipTxt, { color: theme.textSoft }]}>Daily</Text>
+                </Pressable>
+              )}
+              {onOpenWeeklyNote && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Open weekly note"
+                  style={({ pressed }) => [
+                    styles.periodicChip,
+                    {
+                      backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onClose();
+                    onOpenWeeklyNote();
+                  }}
+                >
+                  <Text style={[styles.periodicChipTxt, { color: theme.textSoft }]}>Weekly</Text>
+                </Pressable>
+              )}
+              {onOpenMonthlyNote && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Open monthly note"
+                  style={({ pressed }) => [
+                    styles.periodicChip,
+                    {
+                      backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onClose();
+                    onOpenMonthlyNote();
+                  }}
+                >
+                  <Text style={[styles.periodicChipTxt, { color: theme.textSoft }]}>Monthly</Text>
+                </Pressable>
+              )}
+            </View>
+          )}
+
         {/* Scrollable Sections & Virtualized Tree */}
         <FlatList
+          ref={flatListRef}
           data={rows}
           keyExtractor={(item) => item.key}
           style={{ flex: 1 }}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.listContent}
+          onScrollToIndexFailed={(info) => {
+            flatListRef.current?.scrollToOffset({
+              offset: Math.max(0, info.averageItemLength * info.index - 80),
+              animated: true,
+            });
+          }}
           renderItem={({ item }) => {
             if (item.kind === "fav-head") {
               return (
@@ -677,6 +798,29 @@ export function SidebarDrawer({
                         {sortLabel}
                       </Text>
                     </Pressable>
+                    {onExpandAll && hasParentFolders && hasCollapsedFolders && (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Expand all folders"
+                        hitSlop={6}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          onExpandAll();
+                        }}
+                        style={{
+                          paddingHorizontal: 5,
+                          paddingVertical: 2,
+                          borderRadius: 5,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: theme.border,
+                          backgroundColor: theme.bgInput,
+                        }}
+                      >
+                        <Text style={{ fontSize: 10.5, fontWeight: "600", color: theme.textMuted }}>
+                          Expand
+                        </Text>
+                      </Pressable>
+                    )}
                     {onCollapseAll && hasExpanded && (
                       <Pressable
                         accessibilityRole="button"
@@ -698,6 +842,52 @@ export function SidebarDrawer({
                         <Text style={{ fontSize: 10.5, fontWeight: "600", color: theme.textMuted }}>
                           Collapse
                         </Text>
+                      </Pressable>
+                    )}
+                    {onRevealActivePage && currentPageId !== null && (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Reveal active page"
+                        hitSlop={6}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          pendingRevealRef.current = true;
+                          onRevealActivePage();
+                          // Also scroll immediately if active page is already visible in rows
+                          const idx = rows.findIndex(
+                            (r) => r.kind === "tree" && r.node.id === currentPageId,
+                          );
+                          if (idx >= 0) {
+                            pendingRevealRef.current = false;
+                            setTimeout(() => {
+                              try {
+                                flatListRef.current?.scrollToIndex({
+                                  index: idx,
+                                  animated: true,
+                                  viewPosition: 0.35,
+                                });
+                              } catch {
+                                flatListRef.current?.scrollToOffset({
+                                  offset: Math.max(0, idx * 40 - 80),
+                                  animated: true,
+                                });
+                              }
+                            }, 40);
+                          }
+                        }}
+                        style={{
+                          paddingHorizontal: 5,
+                          paddingVertical: 2,
+                          borderRadius: 5,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: theme.border,
+                          backgroundColor: theme.bgInput,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 3,
+                        }}
+                      >
+                        <IconMapPin size={10} color={theme.accent} />
                       </Pressable>
                     )}
                     {!isViewer && (
@@ -866,8 +1056,33 @@ export function SidebarDrawer({
           }}
         />
 
-        {/* Pinned Trash Bar */}
+        {/* Pinned Bookmarks & Trash Bar */}
         <View style={[styles.trashBar, { borderTopColor: theme.border }]}>
+          {onOpenBookmarks && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open bookmarks"
+              style={({ pressed }) => [
+                styles.trashBtn,
+                pressed && { backgroundColor: theme.surfaceHover },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onClose();
+                onOpenBookmarks();
+              }}
+            >
+              <IconStar size={14} color={theme.accent} />
+              <Text style={[styles.trashTxt, { color: theme.textSoft }]}>Bookmarks</Text>
+              {bookmarksCount > 0 && (
+                <View style={[styles.trashBadge, { backgroundColor: theme.pillBg }]}>
+                  <Text style={[styles.trashBadgeTxt, { color: theme.textMuted }]}>
+                    {bookmarksCount}
+                  </Text>
+                </View>
+              )}
+            </Pressable>
+          )}
           <Pressable
             style={({ pressed }) => [styles.trashBtn, pressed && { backgroundColor: theme.surfaceHover }]}
             onPress={() => {
@@ -1130,6 +1345,29 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 14,
     paddingVertical: 0,
+  },
+  periodicBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  periodicChip: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    paddingVertical: 5,
+    paddingHorizontal: 6,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  periodicChipTxt: {
+    fontSize: 11.5,
+    fontWeight: "600",
   },
   listContent: {
     paddingVertical: 6,

@@ -1,7 +1,12 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "../api";
-import { getSearchIndex } from "../searchEngine";
-import { buildWorkspaceGraph, extractLocalSubgraph, type GraphVertex } from "../vaultGraph";
+import { entryMatchesQuery, getSearchIndex, parseSearchQuery } from "../searchEngine";
+import {
+  buildWorkspaceGraph,
+  extractVaultUnresolvedLinks,
+  type GraphVertex,
+  type UnresolvedLinkReport,
+} from "../vaultGraph";
 
 export interface GraphModalProps {
   allNodes: TrackrNode[];
@@ -10,8 +15,208 @@ export interface GraphModalProps {
   paneActive?: boolean;
   onClose: () => void;
   onOpenNode: (node: TrackrNode, inNewTab?: boolean) => void;
+  onCreateNode?: (title: string, sourceNodeId?: number | null) => void;
   onOpenInSplit?: (focusNodeId: number | null) => void;
   onOpenInNewTab?: (focusNodeId: number | null) => void;
+}
+
+export interface GraphColorGroup {
+  id: string;
+  query: string;
+  color: string;
+}
+
+export interface GraphForceSettings {
+  centerForce: number;
+  repelForce: number;
+  linkForce: number;
+  linkDistance: number;
+}
+
+export interface GraphSettings {
+  showArrows: boolean;
+  showOrphans: boolean;
+  showUnresolved: boolean;
+  showTags: boolean;
+  colorGroups: GraphColorGroup[];
+  forces: GraphForceSettings;
+}
+
+const GRAPH_SETTINGS_KEY = "trackr:graph-settings";
+
+const DEFAULT_GRAPH_FORCES: GraphForceSettings = {
+  centerForce: 0.008,
+  repelForce: 2200,
+  linkForce: 0.032,
+  linkDistance: 78,
+};
+
+const DEFAULT_GRAPH_SETTINGS: GraphSettings = {
+  showArrows: false,
+  showOrphans: false,
+  showUnresolved: false,
+  showTags: false,
+  colorGroups: [],
+  forces: { ...DEFAULT_GRAPH_FORCES },
+};
+
+const COLOR_SWATCHES = [
+  "#f43f5e",
+  "#f97316",
+  "#eab308",
+  "#22c55e",
+  "#14b8a6",
+  "#38bdf8",
+  "#6366f1",
+  "#a855f7",
+] as const;
+
+function clampNum(v: unknown, fallback: number, min: number, max: number): number {
+  if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
+  return Math.max(min, Math.min(max, v));
+}
+
+function loadGraphSettings(): GraphSettings {
+  try {
+    const raw = localStorage.getItem(GRAPH_SETTINGS_KEY);
+    if (!raw) {
+      return {
+        ...DEFAULT_GRAPH_SETTINGS,
+        colorGroups: [],
+        forces: { ...DEFAULT_GRAPH_FORCES },
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<GraphSettings> | null;
+    if (!parsed || typeof parsed !== "object") {
+      return {
+        ...DEFAULT_GRAPH_SETTINGS,
+        colorGroups: [],
+        forces: { ...DEFAULT_GRAPH_FORCES },
+      };
+    }
+    const colorGroups: GraphColorGroup[] = Array.isArray(parsed.colorGroups)
+      ? parsed.colorGroups
+          .filter(
+            (g): g is GraphColorGroup =>
+              Boolean(g) &&
+              typeof g === "object" &&
+              typeof g.id === "string" &&
+              typeof g.query === "string" &&
+              typeof g.color === "string",
+          )
+          .slice(0, 24)
+      : [];
+    const f = parsed.forces ?? ({} as Partial<GraphForceSettings>);
+    return {
+      showArrows: Boolean(parsed.showArrows),
+      showOrphans: Boolean(parsed.showOrphans),
+      showUnresolved: Boolean(parsed.showUnresolved),
+      showTags: Boolean(parsed.showTags),
+      colorGroups,
+      forces: {
+        centerForce: clampNum(f.centerForce, DEFAULT_GRAPH_FORCES.centerForce, 0, 0.05),
+        repelForce: clampNum(f.repelForce, DEFAULT_GRAPH_FORCES.repelForce, 300, 5000),
+        linkForce: clampNum(f.linkForce, DEFAULT_GRAPH_FORCES.linkForce, 0.005, 0.12),
+        linkDistance: clampNum(f.linkDistance, DEFAULT_GRAPH_FORCES.linkDistance, 25, 220),
+      },
+    };
+  } catch {
+    return {
+      ...DEFAULT_GRAPH_SETTINGS,
+      colorGroups: [],
+      forces: { ...DEFAULT_GRAPH_FORCES },
+    };
+  }
+}
+
+function saveGraphSettings(settings: GraphSettings): void {
+  try {
+    localStorage.setItem(GRAPH_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+type ExtendedVertexKind = "node" | "unresolved" | "tag";
+type ExtendedEdgeKind = "wikilink" | "prop" | "unresolved" | "tag";
+
+interface ExtendedGraphVertex extends GraphVertex {
+  vertexKind: ExtendedVertexKind;
+  tagName?: string;
+  unresolvedReport?: UnresolvedLinkReport;
+}
+
+interface ExtendedGraphEdge {
+  source: number;
+  target: number;
+  kind: ExtendedEdgeKind;
+}
+
+interface ExtendedGraph {
+  vertices: ExtendedGraphVertex[];
+  edges: ExtendedGraphEdge[];
+  byId: Map<number, ExtendedGraphVertex>;
+}
+
+function extractLocalSubgraphHops(
+  graph: ExtendedGraph,
+  centerId: number,
+  depth: 1 | 2 | 3 | 4,
+): ExtendedGraph {
+  if (!graph.byId.has(centerId)) {
+    return { vertices: [], edges: [], byId: new Map() };
+  }
+  const adj = new Map<number, number[]>();
+  for (const e of graph.edges) {
+    let sList = adj.get(e.source);
+    if (!sList) {
+      sList = [];
+      adj.set(e.source, sList);
+    }
+    let tList = adj.get(e.target);
+    if (!tList) {
+      tList = [];
+      adj.set(e.target, tList);
+    }
+    sList.push(e.target);
+    tList.push(e.source);
+  }
+
+  const visited = new Set<number>([centerId]);
+  let frontier = [centerId];
+  for (let d = 0; d < depth; d++) {
+    const next: number[] = [];
+    for (const cur of frontier) {
+      for (const nb of adj.get(cur) ?? []) {
+        if (!visited.has(nb)) {
+          visited.add(nb);
+          next.push(nb);
+        }
+      }
+    }
+    if (next.length === 0) break;
+    frontier = next;
+  }
+
+  const byId = new Map<number, ExtendedGraphVertex>();
+  const vertices: ExtendedGraphVertex[] = [];
+  for (const id of visited) {
+    const v = graph.byId.get(id);
+    if (v) {
+      const copy: ExtendedGraphVertex = { ...v, degree: 0 };
+      byId.set(id, copy);
+      vertices.push(copy);
+    }
+  }
+  const edges: ExtendedGraphEdge[] = [];
+  for (const e of graph.edges) {
+    if (visited.has(e.source) && visited.has(e.target)) {
+      edges.push(e);
+      byId.get(e.source)!.degree += 1;
+      byId.get(e.target)!.degree += 1;
+    }
+  }
+  return { vertices, edges, byId };
 }
 
 const TYPE_COLORS: Record<string, string> = {
@@ -31,6 +236,8 @@ const TYPE_COLORS: Record<string, string> = {
   clipping: "#10b981",
   note: "#94a3b8",
   layout: "#cbd5e1",
+  tag: "#10b981",
+  unresolved: "#94a3b8",
 };
 
 function colorForType(t: string): string {
@@ -39,7 +246,7 @@ function colorForType(t: string): string {
 
 interface SimNode {
   id: number;
-  v: GraphVertex;
+  v: ExtendedGraphVertex;
   x: number;
   y: number;
   vx: number;
@@ -51,24 +258,199 @@ export function GraphModal(props: GraphModalProps) {
   const [scope, setScope] = createSignal<"global" | "local">(
     props.initialFocusNodeId ? "local" : "global",
   );
-  const [depth, setDepth] = createSignal<1 | 2>(1);
+  const [depth, setDepth] = createSignal<1 | 2 | 3 | 4>(1);
   const [query, setQuery] = createSignal("");
-  const [hideOrphans, setHideOrphans] = createSignal(true);
+  const [settings, setSettings] = createSignal<GraphSettings>(loadGraphSettings());
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [hiddenTypes, setHiddenTypes] = createSignal<Set<string>>(new Set());
   const [activeTag, setActiveTag] = createSignal<string>("");
-  const [hovered, setHovered] = createSignal<{ v: GraphVertex; x: number; y: number } | null>(null);
+  const [hovered, setHovered] = createSignal<{ v: ExtendedGraphVertex; x: number; y: number } | null>(null);
   const [selectedId, setSelectedId] = createSignal<number | null>(props.initialFocusNodeId ?? null);
+  const [unresolvedPrompt, setUnresolvedPrompt] = createSignal<UnresolvedLinkReport | null>(null);
+  const [copiedPhantom, setCopiedPhantom] = createSignal(false);
 
   let canvasEl: HTMLCanvasElement | undefined;
   let stageEl: HTMLDivElement | undefined;
 
-  const fullGraph = createMemo(() => buildWorkspaceGraph(props.allNodes));
+  function updateSettings(updater: (prev: GraphSettings) => GraphSettings, reheat = false) {
+    setSettings((prev) => {
+      const next = updater(prev);
+      saveGraphSettings(next);
+      return next;
+    });
+    if (reheat) {
+      alpha = Math.max(alpha, 0.55);
+      kickRender();
+    }
+  }
+
+  function updateForce<K extends keyof GraphForceSettings>(key: K, value: number) {
+    updateSettings(
+      (prev) => ({
+        ...prev,
+        forces: { ...prev.forces, [key]: value },
+      }),
+      true,
+    );
+  }
+
+  function addColorGroup() {
+    const nextColor = COLOR_SWATCHES[settings().colorGroups.length % COLOR_SWATCHES.length];
+    const id = `cg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    updateSettings((prev) => ({
+      ...prev,
+      colorGroups: [...prev.colorGroups, { id, query: "", color: nextColor }],
+    }));
+  }
+
+  function patchColorGroup(id: string, patch: Partial<Pick<GraphColorGroup, "query" | "color">>) {
+    updateSettings((prev) => ({
+      ...prev,
+      colorGroups: prev.colorGroups.map((g) => (g.id === id ? { ...g, ...patch } : g)),
+    }));
+    kickRender();
+  }
+
+  function removeColorGroup(id: string) {
+    updateSettings((prev) => ({
+      ...prev,
+      colorGroups: prev.colorGroups.filter((g) => g.id !== id),
+    }));
+    kickRender();
+  }
+
+  function resetGraphDefaults() {
+    updateSettings(
+      (prev) => ({
+        ...DEFAULT_GRAPH_SETTINGS,
+        colorGroups: prev.colorGroups,
+        forces: { ...DEFAULT_GRAPH_FORCES },
+      }),
+      true,
+    );
+  }
+
+  const baseWorkspaceGraph = createMemo(() => buildWorkspaceGraph(props.allNodes));
   const searchIndex = createMemo(() => getSearchIndex(props.allNodes));
   const topTags = createMemo(() => searchIndex().topTags.slice(0, 10));
 
+  // Augment base graph with optional Unresolved/Phantom nodes and #tag nodes
+  const fullGraph = createMemo<ExtendedGraph>(() => {
+    const raw = baseWorkspaceGraph();
+    const s = settings();
+    const byId = new Map<number, ExtendedGraphVertex>();
+    const vertices: ExtendedGraphVertex[] = [];
+    for (const v of raw.vertices) {
+      const ext: ExtendedGraphVertex = { ...v, vertexKind: "node" };
+      byId.set(ext.id, ext);
+      vertices.push(ext);
+    }
+    const edges: ExtendedGraphEdge[] = raw.edges.map((e) => ({
+      source: e.source,
+      target: e.target,
+      kind: e.kind,
+    }));
+
+    if (s.showUnresolved) {
+      const unresolvedReports = extractVaultUnresolvedLinks(props.allNodes);
+      for (let i = 0; i < unresolvedReports.length; i++) {
+        const rep = unresolvedReports[i];
+        const validSources = rep.sources.filter((src) => byId.has(src.nodeId));
+        if (validSources.length === 0) continue;
+        const phantomId = -(i + 1);
+        const phantomVertex: ExtendedGraphVertex = {
+          id: phantomId,
+          title: rep.target,
+          kind: "page",
+          type: "unresolved",
+          status: "",
+          parentId: null,
+          degree: validSources.length,
+          vertexKind: "unresolved",
+          unresolvedReport: rep,
+        };
+        byId.set(phantomId, phantomVertex);
+        vertices.push(phantomVertex);
+        for (const src of validSources) {
+          edges.push({ source: src.nodeId, target: phantomId, kind: "unresolved" });
+          const srcV = byId.get(src.nodeId);
+          if (srcV) srcV.degree += 1;
+        }
+      }
+    }
+
+    if (s.showTags) {
+      const idx = searchIndex();
+      const tagToNodeIds = new Map<string, number[]>();
+      for (const entry of idx.entries) {
+        if (!byId.has(entry.node.id)) continue;
+        for (const tag of entry.tagsLow) {
+          let list = tagToNodeIds.get(tag);
+          if (!list) {
+            list = [];
+            tagToNodeIds.set(tag, list);
+          }
+          list.push(entry.node.id);
+        }
+      }
+      let tagIdx = 0;
+      for (const [tag, nodeIds] of tagToNodeIds.entries()) {
+        if (nodeIds.length === 0) continue;
+        tagIdx += 1;
+        const tagId = -(1_000_000 + tagIdx);
+        const tagVertex: ExtendedGraphVertex = {
+          id: tagId,
+          title: `#${tag}`,
+          kind: "page",
+          type: "tag",
+          status: "",
+          parentId: null,
+          degree: nodeIds.length,
+          vertexKind: "tag",
+          tagName: tag,
+        };
+        byId.set(tagId, tagVertex);
+        vertices.push(tagVertex);
+        for (const nid of nodeIds) {
+          edges.push({ source: nid, target: tagId, kind: "tag" });
+          const nv = byId.get(nid);
+          if (nv) nv.degree += 1;
+        }
+      }
+    }
+
+    return { vertices, edges, byId };
+  });
+
+  // Evaluate custom Color Groups (first matching group wins)
+  const colorGroupEval = createMemo(() => {
+    const groups = settings().colorGroups;
+    const nodeColors = new Map<number, string>();
+    const groupCounts = new Map<string, number>();
+    if (groups.length === 0) return { nodeColors, groupCounts };
+
+    const compiled = groups
+      .map((g) => ({
+        group: g,
+        parsed: g.query.trim() ? parseSearchQuery(g.query.trim(), false) : null,
+      }))
+      .filter((item) => item.parsed !== null && item.parsed.regexErrors.length === 0);
+
+    for (const entry of searchIndex().entries) {
+      for (const item of compiled) {
+        if (entryMatchesQuery(entry, item.parsed!, false, true)) {
+          nodeColors.set(entry.node.id, item.group.color);
+          groupCounts.set(item.group.id, (groupCounts.get(item.group.id) ?? 0) + 1);
+          break;
+        }
+      }
+    }
+    return { nodeColors, groupCounts };
+  });
+
   const allTypes = createMemo(() => {
     const counts = new Map<string, number>();
-    for (const v of fullGraph().vertices) {
+    for (const v of baseWorkspaceGraph().vertices) {
       const t = v.type || "other";
       counts.set(t, (counts.get(t) ?? 0) + 1);
     }
@@ -80,28 +462,41 @@ export function GraphModal(props: GraphModalProps) {
   const activeGraph = createMemo(() => {
     const base =
       scope() === "local" && selectedId() !== null
-        ? extractLocalSubgraph(fullGraph(), selectedId()!, depth())
+        ? extractLocalSubgraphHops(fullGraph(), selectedId()!, depth())
         : fullGraph();
-    const q = query().trim().toLowerCase();
+    const rawQ = query().trim();
+    const q = rawQ.toLowerCase();
+    const parsedQ = rawQ ? parseSearchQuery(rawQ, false) : null;
     const hidden = hiddenTypes();
     const tagFilter = activeTag().trim().toLowerCase();
     const idxById = searchIndex().byId;
-    const dropOrphans = scope() === "global" && hideOrphans();
+    const dropOrphans = scope() === "global" && !settings().showOrphans;
 
     const keptIds = new Set<number>();
     for (const v of base.vertices) {
       const tKey = v.type || "other";
-      if (hidden.has(tKey)) continue;
+      if (v.vertexKind === "node" && hidden.has(tKey)) continue;
       if (dropOrphans && v.degree === 0) continue;
+
+      if (v.vertexKind === "tag") {
+        if (tagFilter && v.tagName !== tagFilter) continue;
+        if (q && !v.title.toLowerCase().includes(q)) continue;
+        keptIds.add(v.id);
+        continue;
+      }
+
+      if (v.vertexKind === "unresolved") {
+        if (tagFilter) continue;
+        if (q && !v.title.toLowerCase().includes(q)) continue;
+        keptIds.add(v.id);
+        continue;
+      }
+
       const idxEntry = idxById.get(v.id);
       if (tagFilter && (!idxEntry || !idxEntry.tagsLow.has(tagFilter))) continue;
-      if (q) {
-        if (q.startsWith("#")) {
-          const wantTag = q.slice(1);
-          if (!idxEntry || !Array.from(idxEntry.tagsLow).some((t) => t.includes(wantTag))) continue;
-        } else if (q.startsWith("model:")) {
-          const wantModel = q.slice(6);
-          if (!idxEntry || !idxEntry.modelsLow.some((m) => m.includes(wantModel))) continue;
+      if (rawQ) {
+        if (parsedQ && idxEntry && parsedQ.regexErrors.length === 0) {
+          if (!entryMatchesQuery(idxEntry, parsedQ, false, true) && !tKey.includes(q)) continue;
         } else if (!v.title.toLowerCase().includes(q) && !tKey.includes(q)) {
           continue;
         }
@@ -136,7 +531,7 @@ export function GraphModal(props: GraphModalProps) {
   let camScale = 1;
   let simNodes: SimNode[] = [];
   let simById = new Map<number, SimNode>();
-  let simEdges: { a: SimNode; b: SimNode; kind: "wikilink" | "prop" }[] = [];
+  let simEdges: { a: SimNode; b: SimNode; kind: ExtendedEdgeKind }[] = [];
   let dragNode: SimNode | null = null;
   let panning = false;
   let panStartX = 0;
@@ -238,10 +633,11 @@ export function GraphModal(props: GraphModalProps) {
   function stepPhysics() {
     if (alpha < 0.015 && !dragNode) return;
     const nLen = simNodes.length;
-    const repulse = nLen > 120 ? 1500 : 2200;
-    const springLen = nLen > 120 ? 58 : 78;
-    const springK = 0.032;
-    const centerK = 0.008;
+    const forces = settings().forces;
+    const repulse = forces.repelForce;
+    const springLen = forces.linkDistance;
+    const springK = forces.linkForce;
+    const centerK = forces.centerForce;
 
     // Pairwise repulsion: spatial hash grid cutoff for large graphs (>300 nodes) so force
     // scales ~O(N) instead of O(N^2), exact pairwise loop for smaller graphs.
@@ -310,6 +706,32 @@ export function GraphModal(props: GraphModalProps) {
     alpha *= 0.986;
   }
 
+  function traceArrowhead(
+    ctx: CanvasRenderingContext2D,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    targetRadius: number,
+    headLen: number,
+  ) {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const d = Math.hypot(dx, dy);
+    if (d < targetRadius + headLen + 4) return;
+    const ux = dx / d;
+    const uy = dy / d;
+    const tipX = bx - ux * (targetRadius + 2 / camScale);
+    const tipY = by - uy * (targetRadius + 2 / camScale);
+    const wing = headLen * 0.48;
+    const baseX = tipX - ux * headLen;
+    const baseY = tipY - uy * headLen;
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(baseX - uy * wing, baseY + ux * wing);
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(baseX + uy * wing, baseY - ux * wing);
+  }
+
   function drawFrame() {
     rafId = 0;
     if (disposed || !canvasEl || !stageEl) return;
@@ -334,6 +756,9 @@ export function GraphModal(props: GraphModalProps) {
     ctx.scale(camScale, camScale);
     ctx.translate(camX, camY);
 
+    const curSettings = settings();
+    const showArrows = curSettings.showArrows;
+    const arrowLen = Math.max(4.2, Math.min(8.5, 6.5 / Math.sqrt(camScale)));
     const hovId = hovered()?.v.id ?? null;
     const selId = selectedId();
     const activeSet = new Set<number>();
@@ -345,7 +770,7 @@ export function GraphModal(props: GraphModalProps) {
       }
     }
 
-    // Batched edges (2 stroke calls instead of O(E) individual draw calls)
+    // Batched edges
     if (hovId !== null) {
       ctx.beginPath();
       for (const e of simEdges) {
@@ -362,40 +787,119 @@ export function GraphModal(props: GraphModalProps) {
         if (e.a.id !== hovId && e.b.id !== hovId) continue;
         ctx.moveTo(e.a.x, e.a.y);
         ctx.lineTo(e.b.x, e.b.y);
+        if (showArrows && e.kind !== "tag") {
+          traceArrowhead(ctx, e.a.x, e.a.y, e.b.x, e.b.y, e.b.radius, arrowLen);
+        }
       }
       ctx.lineWidth = 1.6 / camScale;
-      ctx.strokeStyle = "rgba(96, 165, 250, 0.78)";
+      ctx.strokeStyle = "rgba(96, 165, 250, 0.82)";
       ctx.stroke();
     } else {
       ctx.lineWidth = 0.9 / camScale;
+
+      // Standard wikilink edges
       ctx.beginPath();
       for (const e of simEdges) {
-        if (e.kind === "prop") continue;
+        if (e.kind !== "wikilink") continue;
         ctx.moveTo(e.a.x, e.a.y);
         ctx.lineTo(e.b.x, e.b.y);
+        if (showArrows) {
+          traceArrowhead(ctx, e.a.x, e.a.y, e.b.x, e.b.y, e.b.radius, arrowLen);
+        }
       }
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.20)";
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
       ctx.stroke();
 
+      // Property edges
       ctx.beginPath();
       for (const e of simEdges) {
         if (e.kind !== "prop") continue;
         ctx.moveTo(e.a.x, e.a.y);
         ctx.lineTo(e.b.x, e.b.y);
+        if (showArrows) {
+          traceArrowhead(ctx, e.a.x, e.a.y, e.b.x, e.b.y, e.b.radius, arrowLen);
+        }
       }
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.26)";
       ctx.stroke();
+
+      // Tag edges
+      ctx.beginPath();
+      for (const e of simEdges) {
+        if (e.kind !== "tag") continue;
+        ctx.moveTo(e.a.x, e.a.y);
+        ctx.lineTo(e.b.x, e.b.y);
+      }
+      ctx.strokeStyle = "rgba(16, 185, 129, 0.22)";
+      ctx.stroke();
+
+      // Unresolved / phantom edges (dashed)
+      ctx.save();
+      ctx.setLineDash([3.5 / camScale, 3 / camScale]);
+      ctx.beginPath();
+      for (const e of simEdges) {
+        if (e.kind !== "unresolved") continue;
+        ctx.moveTo(e.a.x, e.a.y);
+        ctx.lineTo(e.b.x, e.b.y);
+      }
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.28)";
+      ctx.stroke();
+      ctx.restore();
+
+      if (showArrows) {
+        ctx.beginPath();
+        for (const e of simEdges) {
+          if (e.kind !== "unresolved") continue;
+          traceArrowhead(ctx, e.a.x, e.a.y, e.b.x, e.b.y, e.b.radius, arrowLen);
+        }
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.36)";
+        ctx.stroke();
+      }
     }
 
     // Nodes
     const q = query().trim().toLowerCase();
+    const colorOverrides = colorGroupEval().nodeColors;
     for (const n of simNodes) {
       const isLit = hovId === null || activeSet.has(n.id);
       const isSel = selId === n.id;
       const isMatch = q.length > 0 && n.v.title.toLowerCase().includes(q);
+
+      if (n.v.vertexKind === "unresolved") {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(148, 163, 184, 0.14)";
+        ctx.globalAlpha = isLit ? 0.9 : 0.18;
+        ctx.fill();
+        ctx.setLineDash([2.8 / camScale, 2.2 / camScale]);
+        ctx.lineWidth = (isSel || hovId === n.id ? 2 : 1.35) / camScale;
+        ctx.strokeStyle = isSel || hovId === n.id ? "#ffffff" : "rgba(148, 163, 184, 0.78)";
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      if (n.v.vertexKind === "tag") {
+        const r = Math.max(4.8, n.radius * 0.95);
+        ctx.beginPath();
+        ctx.moveTo(n.x, n.y - r);
+        ctx.lineTo(n.x + r, n.y);
+        ctx.lineTo(n.x, n.y + r);
+        ctx.lineTo(n.x - r, n.y);
+        ctx.closePath();
+        ctx.fillStyle = "#10b981";
+        ctx.globalAlpha = isLit ? 0.92 : 0.18;
+        ctx.fill();
+        ctx.lineWidth = (isSel || isMatch || hovId === n.id ? 2 : 1.1) / camScale;
+        ctx.strokeStyle = isSel || isMatch || hovId === n.id ? "#ffffff" : "rgba(255, 255, 255, 0.45)";
+        ctx.stroke();
+        continue;
+      }
+
       ctx.beginPath();
       ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
-      ctx.fillStyle = colorForType(n.v.type);
+      ctx.fillStyle = colorOverrides.get(n.id) ?? colorForType(n.v.type);
       ctx.globalAlpha = isLit ? 0.95 : 0.18;
       ctx.fill();
       if (isSel || isMatch || hovId === n.id) {
@@ -421,7 +925,13 @@ export function GraphModal(props: GraphModalProps) {
         n.v.degree >= 5;
       if (!showAllLabels && !isKey) continue;
       if (hovId !== null && !activeSet.has(n.id)) continue;
-      ctx.fillStyle = n.id === hovId || n.id === selId ? "#ffffff" : "rgba(226, 232, 240, 0.85)";
+      if (n.v.vertexKind === "unresolved") {
+        ctx.fillStyle = n.id === hovId ? "#e2e8f0" : "rgba(148, 163, 184, 0.76)";
+      } else if (n.v.vertexKind === "tag") {
+        ctx.fillStyle = n.id === hovId || n.id === selId ? "#ffffff" : "rgba(110, 231, 183, 0.9)";
+      } else {
+        ctx.fillStyle = n.id === hovId || n.id === selId ? "#ffffff" : "rgba(226, 232, 240, 0.85)";
+      }
       const label = n.v.title.length > 26 ? `${n.v.title.slice(0, 24)}…` : n.v.title;
       ctx.fillText(label, n.x, n.y + n.radius + 3);
     }
@@ -454,7 +964,7 @@ export function GraphModal(props: GraphModalProps) {
 
   // Redraw on demand when visual-only signals change while physics is settled.
   createEffect(
-    () => [query(), selectedId(), hovered()?.v.id ?? null] as const,
+    () => [query(), selectedId(), hovered()?.v.id ?? null, settings().showArrows, colorGroupEval()] as const,
     () => {
       kickRender();
     },
@@ -495,6 +1005,18 @@ export function GraphModal(props: GraphModalProps) {
         if (inInput && t) {
           e.preventDefault();
           t.blur();
+          return;
+        }
+        if (unresolvedPrompt()) {
+          e.preventDefault();
+          e.stopPropagation();
+          setUnresolvedPrompt(null);
+          return;
+        }
+        if (settingsOpen()) {
+          e.preventDefault();
+          e.stopPropagation();
+          setSettingsOpen(false);
           return;
         }
         e.preventDefault();
@@ -576,6 +1098,22 @@ export function GraphModal(props: GraphModalProps) {
     panning = false;
     kickRender();
     if (clickedNode && !movedDuringDrag) {
+      if (clickedNode.v.vertexKind === "unresolved") {
+        if (clickedNode.v.unresolvedReport) {
+          setCopiedPhantom(false);
+          setUnresolvedPrompt(clickedNode.v.unresolvedReport);
+        }
+        return;
+      }
+      if (clickedNode.v.vertexKind === "tag" && clickedNode.v.tagName) {
+        if (e.shiftKey) {
+          setSelectedId(clickedNode.id);
+          setScope("local");
+        } else {
+          setActiveTag((prev) => (prev === clickedNode.v.tagName ? "" : clickedNode.v.tagName!));
+        }
+        return;
+      }
       const target = props.allNodes.find((n) => n.id === clickedNode.id);
       if (target) {
         if (e.shiftKey) {
@@ -666,27 +1204,28 @@ export function GraphModal(props: GraphModalProps) {
             </button>
           </div>
           <Show when={scope() === "local"}>
-            <div class="seg-toggle">
-              <button
-                type="button"
-                class={depth() === 1 ? "seg-btn active" : "seg-btn"}
-                onClick={() => setDepth(1)}
-              >
-                1-hop
-              </button>
-              <button
-                type="button"
-                class={depth() === 2 ? "seg-btn active" : "seg-btn"}
-                onClick={() => setDepth(2)}
-              >
-                2-hop
-              </button>
+            <div class="row" style="gap: 4px; align-items: center">
+              <span class="muted" style="font-size: 11px">Depth</span>
+              <div class="seg-toggle">
+                <For each={[1, 2, 3, 4] as const}>
+                  {(d) => (
+                    <button
+                      type="button"
+                      class={depth() === d ? "seg-btn active" : "seg-btn"}
+                      title={`Show nodes within ${d} ${d === 1 ? "hop" : "hops"}`}
+                      onClick={() => setDepth(d)}
+                    >
+                      {d}
+                    </button>
+                  )}
+                </For>
+              </div>
             </div>
           </Show>
           <input
             class="input compact"
-            style="width: 190px"
-            placeholder="Filter pages, #tag, model:…"
+            style="width: 195px"
+            placeholder="Filter pages, #tag, path:, -…"
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
           />
@@ -694,10 +1233,13 @@ export function GraphModal(props: GraphModalProps) {
             <label class="row muted" style="gap: 5px; font-size: 12px; cursor: pointer">
               <input
                 type="checkbox"
-                checked={hideOrphans()}
-                onChange={(e) => setHideOrphans(e.currentTarget.checked)}
+                checked={settings().showOrphans}
+                onChange={(e) => {
+                  const checked = e.currentTarget.checked;
+                  updateSettings((prev) => ({ ...prev, showOrphans: checked }));
+                }}
               />
-              Connected only
+              Orphans
             </label>
           </Show>
         </div>
@@ -705,6 +1247,15 @@ export function GraphModal(props: GraphModalProps) {
           <span class="muted" style="font-size: 11.5px">
             {activeGraph().vertices.length} nodes · {activeGraph().edges.length} links
           </span>
+          <button
+            type="button"
+            class={settingsOpen() ? "ghost-tool active" : "ghost-tool"}
+            title="Graph settings (color groups, display & forces)"
+            aria-expanded={settingsOpen() ? "true" : "false"}
+            onClick={() => setSettingsOpen((v) => !v)}
+          >
+            ⚙ Settings
+          </button>
           <button
             type="button"
             class="ghost-tool"
@@ -797,6 +1348,344 @@ export function GraphModal(props: GraphModalProps) {
           onTouchCancel={handleTouchEnd}
           onWheel={handleWheel}
         />
+
+        {/* Collapsible Obsidian-style Graph Settings Panel */}
+        <Show when={settingsOpen()}>
+          <aside
+            aria-label="Graph settings"
+            style="position: absolute; top: 10px; right: 10px; z-index: 10; width: 276px; max-height: calc(100% - 20px); overflow-y: auto; border-radius: 10px; border: 1px solid var(--border-strong, var(--border)); background: var(--surface-elevated, var(--surface)); box-shadow: 0 10px 28px var(--shadow); padding: 11px 12px; display: flex; flex-direction: column; gap: 12px; font-size: 12px"
+          >
+            <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); padding-bottom: 7px">
+              <span style="font-weight: 600; font-size: 12.5px; color: var(--text)">Graph settings</span>
+              <button
+                type="button"
+                class="ghost-tool"
+                style="padding: 1px 6px; font-size: 12px"
+                title="Close settings"
+                onClick={() => setSettingsOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+
+            {/* Display Toggles */}
+            <div style="display: flex; flex-direction: column; gap: 6px">
+              <div class="muted" style="font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em">
+                Display
+              </div>
+              <label style="display: flex; align-items: center; justify-content: space-between; cursor: pointer">
+                <span>Arrows</span>
+                <input
+                  type="checkbox"
+                  checked={settings().showArrows}
+                  onChange={(e) => {
+                    const checked = e.currentTarget.checked;
+                    updateSettings((prev) => ({ ...prev, showArrows: checked }));
+                    kickRender();
+                  }}
+                />
+              </label>
+              <label style="display: flex; align-items: center; justify-content: space-between; cursor: pointer">
+                <span>Orphans</span>
+                <input
+                  type="checkbox"
+                  checked={settings().showOrphans}
+                  onChange={(e) => {
+                    const checked = e.currentTarget.checked;
+                    updateSettings((prev) => ({ ...prev, showOrphans: checked }));
+                  }}
+                />
+              </label>
+              <label style="display: flex; align-items: center; justify-content: space-between; cursor: pointer">
+                <span>Unresolved / Phantom</span>
+                <input
+                  type="checkbox"
+                  checked={settings().showUnresolved}
+                  onChange={(e) => {
+                    const checked = e.currentTarget.checked;
+                    updateSettings((prev) => ({ ...prev, showUnresolved: checked }));
+                  }}
+                />
+              </label>
+              <label style="display: flex; align-items: center; justify-content: space-between; cursor: pointer">
+                <span>Tags</span>
+                <input
+                  type="checkbox"
+                  checked={settings().showTags}
+                  onChange={(e) => {
+                    const checked = e.currentTarget.checked;
+                    updateSettings((prev) => ({ ...prev, showTags: checked }));
+                  }}
+                />
+              </label>
+            </div>
+
+            {/* Local Depth 1-4 Slider */}
+            <Show when={scope() === "local"}>
+              <div style="display: flex; flex-direction: column; gap: 5px; border-top: 1px solid var(--border); padding-top: 9px">
+                <div style="display: flex; align-items: center; justify-content: space-between">
+                  <span class="muted" style="font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em">
+                    Local Depth
+                  </span>
+                  <span class="muted" style="font-size: 11px">
+                    {depth()} {depth() === 1 ? "hop" : "hops"}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={4}
+                  step={1}
+                  value={depth()}
+                  onInput={(e) => setDepth(Number(e.currentTarget.value) as 1 | 2 | 3 | 4)}
+                />
+              </div>
+            </Show>
+
+            {/* Color Groups */}
+            <div style="display: flex; flex-direction: column; gap: 7px; border-top: 1px solid var(--border); padding-top: 9px">
+              <div style="display: flex; align-items: center; justify-content: space-between">
+                <span class="muted" style="font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em">
+                  Groups
+                </span>
+                <button
+                  type="button"
+                  class="ghost-tool"
+                  style="font-size: 11px; padding: 1px 7px"
+                  onClick={addColorGroup}
+                >
+                  + Add group
+                </button>
+              </div>
+              <Show
+                when={settings().colorGroups.length > 0}
+                fallback={
+                  <div class="muted" style="font-size: 11px">
+                    Color nodes by query (e.g. <code>#urgent</code>, <code>path:Work</code>, <code>task-todo:</code>).
+                  </div>
+                }
+              >
+                <div style="display: flex; flex-direction: column; gap: 7px">
+                  <For each={settings().colorGroups}>
+                    {(group) => {
+                      const count = () => colorGroupEval().groupCounts.get(group.id) ?? 0;
+                      return (
+                        <div style="display: flex; flex-direction: column; gap: 4px; padding: 6px 7px; border-radius: 7px; border: 1px solid var(--border); background: var(--subtle-bg, var(--bg))">
+                          <div style="display: flex; align-items: center; gap: 5px">
+                            <input
+                              type="color"
+                              value={group.color}
+                              title="Pick group color"
+                              style="width: 22px; height: 22px; padding: 0; border: none; background: transparent; cursor: pointer; flex-shrink: 0"
+                              onInput={(e) => patchColorGroup(group.id, { color: e.currentTarget.value })}
+                            />
+                            <input
+                              type="text"
+                              class="input compact"
+                              style="flex: 1; min-width: 0; font-size: 11.5px; padding: 2px 6px"
+                              placeholder="#tag, path:Folder…"
+                              value={group.query}
+                              onInput={(e) => patchColorGroup(group.id, { query: e.currentTarget.value })}
+                            />
+                            <Show when={group.query.trim().length > 0}>
+                              <span class="muted" style="font-size: 10.5px; flex-shrink: 0" title="Matching nodes">
+                                {count()}
+                              </span>
+                            </Show>
+                            <button
+                              type="button"
+                              class="ghost-tool"
+                              style="padding: 1px 5px; font-size: 11px"
+                              title="Remove color group"
+                              onClick={() => removeColorGroup(group.id)}
+                            >
+                              ×
+                            </button>
+                          </div>
+                          <div style="display: flex; align-items: center; gap: 4px; padding-left: 2px">
+                            <For each={COLOR_SWATCHES}>
+                              {(sw) => (
+                                <button
+                                  type="button"
+                                  title={sw}
+                                  style={`width: 13px; height: 13px; border-radius: 50%; background: ${sw}; border: ${
+                                    group.color.toLowerCase() === sw ? "2px solid var(--text)" : "1px solid transparent"
+                                  }; padding: 0; cursor: pointer`}
+                                  onClick={() => patchColorGroup(group.id, { color: sw })}
+                                />
+                              )}
+                            </For>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+            </div>
+
+            {/* Forces Sliders */}
+            <div style="display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 9px">
+              <div style="display: flex; align-items: center; justify-content: space-between">
+                <span class="muted" style="font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em">
+                  Forces
+                </span>
+                <button
+                  type="button"
+                  class="ghost-tool"
+                  style="font-size: 11px; padding: 1px 7px"
+                  title="Reset forces and display toggles to defaults"
+                  onClick={resetGraphDefaults}
+                >
+                  Reset defaults
+                </button>
+              </div>
+
+              <label style="display: flex; flex-direction: column; gap: 2px">
+                <span style="display: flex; justify-content: space-between; font-size: 11.5px">
+                  <span>Center force</span>
+                  <span class="muted">{settings().forces.centerForce.toFixed(3)}</span>
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={0.05}
+                  step={0.001}
+                  value={settings().forces.centerForce}
+                  onInput={(e) => updateForce("centerForce", Number(e.currentTarget.value))}
+                />
+              </label>
+
+              <label style="display: flex; flex-direction: column; gap: 2px">
+                <span style="display: flex; justify-content: space-between; font-size: 11.5px">
+                  <span>Repel force</span>
+                  <span class="muted">{Math.round(settings().forces.repelForce)}</span>
+                </span>
+                <input
+                  type="range"
+                  min={300}
+                  max={5000}
+                  step={100}
+                  value={settings().forces.repelForce}
+                  onInput={(e) => updateForce("repelForce", Number(e.currentTarget.value))}
+                />
+              </label>
+
+              <label style="display: flex; flex-direction: column; gap: 2px">
+                <span style="display: flex; justify-content: space-between; font-size: 11.5px">
+                  <span>Link force</span>
+                  <span class="muted">{settings().forces.linkForce.toFixed(3)}</span>
+                </span>
+                <input
+                  type="range"
+                  min={0.005}
+                  max={0.12}
+                  step={0.002}
+                  value={settings().forces.linkForce}
+                  onInput={(e) => updateForce("linkForce", Number(e.currentTarget.value))}
+                />
+              </label>
+
+              <label style="display: flex; flex-direction: column; gap: 2px">
+                <span style="display: flex; justify-content: space-between; font-size: 11.5px">
+                  <span>Link distance</span>
+                  <span class="muted">{Math.round(settings().forces.linkDistance)}</span>
+                </span>
+                <input
+                  type="range"
+                  min={25}
+                  max={220}
+                  step={4}
+                  value={settings().forces.linkDistance}
+                  onInput={(e) => updateForce("linkDistance", Number(e.currentTarget.value))}
+                />
+              </label>
+            </div>
+          </aside>
+        </Show>
+
+        {/* Unresolved / Phantom node action prompt */}
+        <Show when={unresolvedPrompt()}>
+          {(rep) => (
+            <div
+              role="dialog"
+              aria-label="Unresolved note"
+              style="position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 11; width: min(360px, calc(100% - 28px)); border-radius: 10px; border: 1px solid var(--border-strong, var(--border)); background: var(--surface-elevated, var(--surface)); box-shadow: 0 10px 28px var(--shadow); padding: 11px 13px; display: flex; flex-direction: column; gap: 8px; font-size: 12px"
+            >
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+                <div style="font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                  ◌ [[{rep().target}]]
+                </div>
+                <button
+                  type="button"
+                  class="ghost-tool"
+                  style="padding: 1px 6px"
+                  onClick={() => setUnresolvedPrompt(null)}
+                >
+                  ×
+                </button>
+              </div>
+              <div class="muted" style="font-size: 11.5px">
+                Unresolved link referenced {rep().count} {rep().count === 1 ? "time" : "times"} across{" "}
+                {rep().sources.length} {rep().sources.length === 1 ? "note" : "notes"}.
+              </div>
+              <div style="display: flex; flex-wrap: wrap; gap: 6px">
+                <Show when={props.onCreateNode}>
+                  <button
+                    type="button"
+                    class="btn primary compact"
+                    onClick={() => {
+                      const targetTitle = rep().target;
+                      const srcId = rep().sources[0]?.nodeId ?? null;
+                      setUnresolvedPrompt(null);
+                      props.onCreateNode?.(targetTitle, srcId);
+                    }}
+                  >
+                    + Create "{rep().target}"
+                  </button>
+                </Show>
+                <button
+                  type="button"
+                  class="ghost-tool"
+                  onClick={() => {
+                    try {
+                      void navigator.clipboard?.writeText(`[[${rep().target}]]`);
+                      setCopiedPhantom(true);
+                    } catch {
+                      // ignore clipboard errors
+                    }
+                  }}
+                >
+                  {copiedPhantom() ? "✓ Copied wikilink" : "Copy [[link]]"}
+                </button>
+              </div>
+              <Show when={rep().sources.length > 0}>
+                <div style="display: flex; flex-direction: column; gap: 3px; border-top: 1px solid var(--border); padding-top: 6px; max-height: 110px; overflow-y: auto">
+                  <span class="muted" style="font-size: 10.5px">Referenced from:</span>
+                  <For each={rep().sources.slice(0, 6)}>
+                    {(src) => (
+                      <button
+                        type="button"
+                        class="ghost-tool"
+                        style="justify-content: flex-start; text-align: left; font-size: 11.5px; padding: 3px 6px"
+                        onClick={() => {
+                          const node = props.allNodes.find((n) => n.id === src.nodeId);
+                          if (node) {
+                            setUnresolvedPrompt(null);
+                            props.onOpenNode(node);
+                          }
+                        }}
+                      >
+                        ↗ {src.title}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </div>
+          )}
+        </Show>
+
         <Show when={hovered()}>
           {(h) => (
             <div
@@ -805,7 +1694,13 @@ export function GraphModal(props: GraphModalProps) {
             >
               <div class="graph-tooltip-title">{h().v.title}</div>
               <div class="graph-tooltip-meta">
-                <span>{h().v.type || h().v.kind}</span>
+                <span>
+                  {h().v.vertexKind === "unresolved"
+                    ? "unresolved"
+                    : h().v.vertexKind === "tag"
+                      ? "tag"
+                      : h().v.type || h().v.kind}
+                </span>
                 <Show when={h().v.status}>
                   <span>· {h().v.status}</span>
                 </Show>
@@ -813,7 +1708,13 @@ export function GraphModal(props: GraphModalProps) {
                   · {h().v.degree} {h().v.degree === 1 ? "link" : "links"}
                 </span>
               </div>
-              <div class="graph-tooltip-hint">Click open · ⌘-click new tab · Shift-click focus local</div>
+              <div class="graph-tooltip-hint">
+                {h().v.vertexKind === "unresolved"
+                  ? "Click to create or inspect references"
+                  : h().v.vertexKind === "tag"
+                    ? "Click filter by tag · Shift-click focus local"
+                    : "Click open · ⌘-click new tab · Shift-click focus local"}
+              </div>
             </div>
           )}
         </Show>

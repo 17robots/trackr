@@ -27,6 +27,7 @@ export interface SplitViewProps {
   onOpenNode: (node: TrackrNode) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenWikilink?: (target: string, inNewTab?: boolean) => void;
+  onHydrateNode?: (nodeId: number) => void;
   onUpdateBody?: (node: TrackrNode, body: string) => void;
   onQuickRename?: (node: TrackrNode, title: string) => void;
   onQuickCreate?: (title: string, initialProps?: Record<string, PropValue>) => Promise<void>;
@@ -55,6 +56,18 @@ export function SplitView(props: SplitViewProps) {
     }
     return props.nodes[0] ?? null;
   });
+
+  // Lazily hydrate the active item's full body immediately on initial mount and on switch,
+  // because bootstrap / collection queries omit bodies for performance.
+  createEffect(
+    () => {
+      const cur = activeNode();
+      return cur?.body_omitted ? cur.id : null;
+    },
+    (nodeId) => {
+      if (nodeId !== null) props.onHydrateNode?.(nodeId);
+    },
+  );
 
   function flushDraft() {
     if (saveTimer) {
@@ -361,22 +374,27 @@ export function SplitView(props: SplitViewProps) {
                 <Show
                   when={editingBody()}
                   fallback={
-                    <MarkdownPreview
-                      value={node().body_md || ""}
-                      readOnly={!props.onUpdateBody}
-                      allNodes={props.allNodes ?? props.nodes}
-                      blobBaseUrl={props.blobBaseUrl}
-                      onModeChange={() => startBodyEdit(node())}
-                      onOpenWikilink={props.onOpenWikilink}
-                      onJumpToHeading={() => {}}
-                      onOpenLightbox={() => {}}
-                      onToggleTask={(lineIdx) => {
-                        if (!props.onUpdateBody) return;
-                        const next = toggleMarkdownTaskLine(node().body_md || "", lineIdx);
-                        if (next !== node().body_md) props.onUpdateBody(node(), next);
-                      }}
-                      onToggleCalloutFold={() => {}}
-                    />
+                    <Show
+                      when={!node().body_omitted || (node().body_md || "").length > 0}
+                      fallback={<div class="muted" style="padding: 12px 0; font-size: 13px">Loading page…</div>}
+                    >
+                      <MarkdownPreview
+                        value={node().body_md || ""}
+                        readOnly={!props.onUpdateBody}
+                        allNodes={props.allNodes ?? props.nodes}
+                        blobBaseUrl={props.blobBaseUrl}
+                        onModeChange={() => startBodyEdit(node())}
+                        onOpenWikilink={props.onOpenWikilink}
+                        onJumpToHeading={() => {}}
+                        onOpenLightbox={() => {}}
+                        onToggleTask={(lineIdx) => {
+                          if (!props.onUpdateBody) return;
+                          const next = toggleMarkdownTaskLine(node().body_md || "", lineIdx);
+                          if (next !== node().body_md) props.onUpdateBody(node(), next);
+                        }}
+                        onToggleCalloutFold={() => {}}
+                      />
+                    </Show>
                   }
                 >
                   <textarea

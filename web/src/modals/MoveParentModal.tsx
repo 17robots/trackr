@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
 import { pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
+import { createPointerHoverGuard } from "../pointerHoverGuard";
 
 interface MoveParentOption {
   id: string;
@@ -41,6 +42,7 @@ export function MoveParentModal(props: MoveParentModalProps) {
   const [query, setQuery] = createSignal("");
   const [activeIdx, setActiveIdx] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
+  const hoverGuard = createPointerHoverGuard();
 
   const nodesById = createMemo(() => {
     const m = new Map<number, TrackrNode>();
@@ -99,11 +101,13 @@ export function MoveParentModal(props: MoveParentModalProps) {
     }
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      hoverGuard.lock();
       if (list.length > 0) setActiveIdx((activeIdx() + 1) % list.length);
       return;
     }
     if (e.key === "ArrowUp") {
       e.preventDefault();
+      hoverGuard.lock();
       if (list.length > 0) setActiveIdx((activeIdx() - 1 + list.length) % list.length);
       return;
     }
@@ -134,6 +138,7 @@ export function MoveParentModal(props: MoveParentModalProps) {
             autofocus
             value={query()}
             onInput={(e) => {
+              hoverGuard.lock();
               setQuery(e.currentTarget.value);
               setActiveIdx(0);
             }}
@@ -168,7 +173,7 @@ export function MoveParentModal(props: MoveParentModalProps) {
                   type="button"
                   class={activeIdx() === idx() ? "cmd-item active" : "cmd-item"}
                   disabled={busy()}
-                  onMouseEnter={() => setActiveIdx(idx())}
+                  onMouseMove={(e) => hoverGuard.onMove(e, () => setActiveIdx(idx()))}
                   onClick={() => void pick(opt)}
                 >
                   <span class="cmd-item-icon">{opt.icon}</span>

@@ -23,6 +23,15 @@ export function toggleWrapSelection(view: EditorView, marker: string): boolean {
     return true;
   }
 
+  if (selected.length >= mLen * 2 && selected.startsWith(marker) && selected.endsWith(marker)) {
+    const unwrapped = selected.slice(mLen, selected.length - mLen);
+    view.dispatch({
+      changes: { from, to, insert: unwrapped },
+      selection: { anchor: from, head: from + unwrapped.length },
+    });
+    return true;
+  }
+
   view.dispatch({
     changes: { from, to, insert: `${marker}${selected}${marker}` },
     selection: { anchor: from + mLen, head: to + mLen },
@@ -99,27 +108,97 @@ export function handleSmartEnter(view: EditorView): boolean {
   return false;
 }
 
+function selectedLineRange(view: EditorView): { startNum: number; endNum: number } {
+  const { doc, selection } = view.state;
+  const main = selection.main;
+  const startLine = doc.lineAt(main.from);
+  const endPos =
+    !main.empty && main.to > main.from && doc.lineAt(main.to).from === main.to
+      ? main.to - 1
+      : main.to;
+  const endLine = doc.lineAt(endPos);
+  return { startNum: startLine.number, endNum: endLine.number };
+}
+
 export function indentListLine(view: EditorView, outdent: boolean): boolean {
-  const { main } = view.state.selection;
-  const line = view.state.doc.lineAt(main.head);
+  const { doc, selection } = view.state;
+  const main = selection.main;
+  const { startNum, endNum } = selectedLineRange(view);
+  const reversed = main.anchor > main.head;
+
   if (!outdent) {
+    const changes: { from: number; to: number; insert: string }[] = [];
+    let totalAdded = 0;
+    for (let n = startNum; n <= endNum; n++) {
+      const line = doc.line(n);
+      changes.push({ from: line.from, to: line.from, insert: "  " });
+      totalAdded += 2;
+    }
+    const startLine = doc.line(startNum);
+    let newFrom: number;
+    let newTo: number;
+    if (main.empty) {
+      newFrom = main.from + 2;
+      newTo = main.to + 2;
+    } else {
+      const keepStartAtLineEdge = startNum < endNum && main.from === startLine.from;
+      newFrom = keepStartAtLineEdge ? main.from : main.from + 2;
+      newTo = main.to + totalAdded;
+    }
     view.dispatch({
-      changes: { from: line.from, to: line.from, insert: "  " },
-      selection: { anchor: main.anchor + 2, head: main.head + 2 },
+      changes,
+      selection: {
+        anchor: reversed ? newTo : newFrom,
+        head: reversed ? newFrom : newTo,
+      },
     });
     return true;
   }
-  const m = line.text.match(/^ {1,2}/);
-  if (!m) return true;
-  const rm = m[0].length;
+
+  const changes: { from: number; to: number; insert: string }[] = [];
+  const removedByLine = new Map<number, number>();
+  let totalRemoved = 0;
+  for (let n = startNum; n <= endNum; n++) {
+    const line = doc.line(n);
+    const m = line.text.match(/^(?:\t| {1,2})/);
+    if (!m) continue;
+    const rm = m[0].length;
+    changes.push({ from: line.from, to: line.from + rm, insert: "" });
+    removedByLine.set(n, rm);
+    totalRemoved += rm;
+  }
+  if (changes.length === 0) return true;
+
+  const mapPos = (pos: number): number => {
+    const ln = doc.lineAt(pos);
+    let removedBefore = 0;
+    for (let n = startNum; n < ln.number; n++) {
+      removedBefore += removedByLine.get(n) ?? 0;
+    }
+    const rmOnLine = removedByLine.get(ln.number) ?? 0;
+    const col = pos - ln.from;
+    return ln.from - removedBefore + Math.max(0, col - rmOnLine);
+  };
+
+  const newFrom = mapPos(main.from);
+  const newTo = main.empty
+    ? newFrom
+    : doc.lineAt(main.to).number > endNum
+      ? main.to - totalRemoved
+      : mapPos(main.to);
+
   view.dispatch({
-    changes: { from: line.from, to: line.from + rm, insert: "" },
+    changes,
     selection: {
-      anchor: Math.max(line.from, main.anchor - rm),
-      head: Math.max(line.from, main.head - rm),
+      anchor: reversed ? newTo : newFrom,
+      head: reversed ? newFrom : newTo,
     },
   });
   return true;
+}
+
+export function outdentListLine(view: EditorView): boolean {
+  return indentListLine(view, true);
 }
 
 export function wrapAsLink(view: EditorView): boolean {
@@ -173,28 +252,199 @@ export function toggleLinePrefix(view: EditorView, prefix: string): boolean {
 }
 
 export function toggleTaskLine(view: EditorView): boolean {
-  const { main } = view.state.selection;
-  const line = view.state.doc.lineAt(main.head);
-  const taskMatch = line.text.match(/^(\s*[-*]\s+)\[([ xX])\](\s)/);
-  if (taskMatch) {
-    const bracketPos = line.from + taskMatch[1].length;
-    const next = taskMatch[2].toLowerCase() === "x" ? "[ ]" : "[x]";
+  const { doc } = view.state;
+  const { startNum, endNum } = selectedLineRange(view);
+
+  if (startNum === endNum) {
+    const line = doc.line(startNum);
+    const taskMatch = line.text.match(/^(\s*[-*+]\s+)\[([ xX])\](\s|$)/);
+    if (taskMatch) {
+      const bracketPos = line.from + taskMatch[1].length;
+      const next = taskMatch[2].toLowerCase() === "x" ? "[ ]" : "[x]";
+      view.dispatch({
+        changes: { from: bracketPos, to: bracketPos + 3, insert: next },
+      });
+      return true;
+    }
+    const bulletMatch = line.text.match(/^(\s*[-*+]\s+)/);
+    if (bulletMatch) {
+      const insertPos = line.from + bulletMatch[1].length;
+      view.dispatch({
+        changes: { from: insertPos, to: insertPos, insert: "[ ] " },
+      });
+      return true;
+    }
+    const indent = line.text.match(/^(\s*)/)?.[1] ?? "";
     view.dispatch({
-      changes: { from: bracketPos, to: bracketPos + 3, insert: next },
+      changes: { from: line.from + indent.length, to: line.from + indent.length, insert: "- [ ] " },
     });
     return true;
   }
-  const bulletMatch = line.text.match(/^(\s*[-*]\s+)/);
-  if (bulletMatch) {
-    const insertPos = line.from + bulletMatch[1].length;
+
+  const lines = [];
+  for (let n = startNum; n <= endNum; n++) lines.push(doc.line(n));
+  const nonBlank = lines.filter((l) => l.text.trim().length > 0);
+  const targets = nonBlank.length > 0 ? nonBlank : lines;
+
+  const taskRe = /^(\s*[-*+]\s+)\[([ xX])\](\s|$)/;
+  const bulletRe = /^(\s*[-*+]\s+)/;
+  const parsed = targets.map((line) => ({
+    line,
+    task: line.text.match(taskRe),
+    bullet: line.text.match(bulletRe),
+  }));
+
+  const allTasks = parsed.every((p) => p.task !== null);
+  const allChecked = allTasks && parsed.every((p) => p.task![2].toLowerCase() === "x");
+  const changes: { from: number; to: number; insert: string }[] = [];
+
+  if (allTasks) {
+    const nextBox = allChecked ? "[ ]" : "[x]";
+    for (const p of parsed) {
+      const bracketPos = p.line.from + p.task![1].length;
+      changes.push({ from: bracketPos, to: bracketPos + 3, insert: nextBox });
+    }
+  } else {
+    for (const p of parsed) {
+      if (p.task) continue;
+      if (p.bullet) {
+        const insertPos = p.line.from + p.bullet[1].length;
+        changes.push({ from: insertPos, to: insertPos, insert: "[ ] " });
+      } else {
+        const indent = p.line.text.match(/^(\s*)/)?.[1] ?? "";
+        changes.push({
+          from: p.line.from + indent.length,
+          to: p.line.from + indent.length,
+          insert: "- [ ] ",
+        });
+      }
+    }
+  }
+
+  if (changes.length > 0) {
+    view.dispatch({ changes });
+  }
+  return true;
+}
+
+const LINE_COMMENT_RE = /^(\s*)%%\s?(.*?)\s?%%(\s*)$/;
+
+/**
+ * Toggles Obsidian `%% ... %%` comments:
+ * - Single-line non-empty selection: wraps/unwraps the selected range.
+ * - Multi-line selection: wraps/unwraps every non-blank selected line.
+ * - Empty selection (cursor only): wraps/unwraps the current line.
+ */
+export function toggleCommentLine(view: EditorView): boolean {
+  const { doc, selection } = view.state;
+  const main = selection.main;
+  const { startNum, endNum } = selectedLineRange(view);
+
+  // 1. Single-line non-empty selection: inline wrap/unwrap
+  if (!main.empty && startNum === endNum) {
+    const { from, to } = main;
+    const selected = doc.sliceString(from, to);
+    const innerMatch = selected.match(/^%%\s?([\s\S]*?)\s?%%$/);
+    if (innerMatch) {
+      const unwrapped = innerMatch[1];
+      view.dispatch({
+        changes: { from, to, insert: unwrapped },
+        selection: { anchor: from, head: from + unwrapped.length },
+      });
+      return true;
+    }
+    const before3 = from >= 3 ? doc.sliceString(from - 3, from) : "";
+    const after3 = to + 3 <= doc.length ? doc.sliceString(to, to + 3) : "";
+    if (before3 === "%% " && after3 === " %%") {
+      view.dispatch({
+        changes: [
+          { from: from - 3, to: from, insert: "" },
+          { from: to, to: to + 3, insert: "" },
+        ],
+        selection: { anchor: from - 3, head: to - 3 },
+      });
+      return true;
+    }
+    const before2 = from >= 2 ? doc.sliceString(from - 2, from) : "";
+    const after2 = to + 2 <= doc.length ? doc.sliceString(to, to + 2) : "";
+    if (before2 === "%%" && after2 === "%%") {
+      view.dispatch({
+        changes: [
+          { from: from - 2, to: from, insert: "" },
+          { from: to, to: to + 2, insert: "" },
+        ],
+        selection: { anchor: from - 2, head: to - 2 },
+      });
+      return true;
+    }
     view.dispatch({
-      changes: { from: insertPos, to: insertPos, insert: "[ ] " },
+      changes: { from, to, insert: `%% ${selected} %%` },
+      selection: { anchor: from + 3, head: to + 3 },
     });
     return true;
   }
-  view.dispatch({
-    changes: { from: line.from, to: line.from, insert: "- [ ] " },
-  });
+
+  // 2. Empty selection (cursor on single line)
+  if (main.empty) {
+    const line = doc.line(startNum);
+    if (line.text.trim().length === 0) {
+      const indent = line.text;
+      view.dispatch({
+        changes: { from: line.from, to: line.to, insert: `${indent}%%  %%` },
+        selection: { anchor: line.from + indent.length + 3 },
+      });
+      return true;
+    }
+    const cm = line.text.match(LINE_COMMENT_RE);
+    if (cm) {
+      const unwrapped = `${cm[1]}${cm[2]}${cm[3]}`;
+      const prefixRemoved = line.text.indexOf("%%") >= 0
+        ? (line.text.slice(cm[1].length).startsWith("%% ") ? 3 : 2)
+        : 0;
+      const nextPos = Math.max(
+        line.from + cm[1].length,
+        Math.min(line.from + unwrapped.length, main.head - prefixRemoved),
+      );
+      view.dispatch({
+        changes: { from: line.from, to: line.to, insert: unwrapped },
+        selection: { anchor: nextPos },
+      });
+      return true;
+    }
+    const indent = line.text.match(/^(\s*)/)?.[1] ?? "";
+    const body = line.text.slice(indent.length);
+    const wrapped = `${indent}%% ${body} %%`;
+    const nextPos = main.head >= line.from + indent.length ? main.head + 3 : main.head;
+    view.dispatch({
+      changes: { from: line.from, to: line.to, insert: wrapped },
+      selection: { anchor: nextPos },
+    });
+    return true;
+  }
+
+  // 3. Multi-line selection
+  const lines = [];
+  for (let n = startNum; n <= endNum; n++) lines.push(doc.line(n));
+  const nonBlank = lines.filter((l) => l.text.trim().length > 0);
+  const targets = nonBlank.length > 0 ? nonBlank : lines;
+  const allCommented = targets.every((l) => LINE_COMMENT_RE.test(l.text));
+
+  const changes: { from: number; to: number; insert: string }[] = [];
+  for (const line of targets) {
+    if (allCommented) {
+      const cm = line.text.match(LINE_COMMENT_RE);
+      if (cm) {
+        changes.push({ from: line.from, to: line.to, insert: `${cm[1]}${cm[2]}${cm[3]}` });
+      }
+    } else if (!LINE_COMMENT_RE.test(line.text)) {
+      const indent = line.text.match(/^(\s*)/)?.[1] ?? "";
+      const body = line.text.slice(indent.length);
+      changes.push({ from: line.from, to: line.to, insert: `${indent}%% ${body} %%` });
+    }
+  }
+  if (changes.length > 0) {
+    view.dispatch({ changes });
+  }
   return true;
 }
 

@@ -152,7 +152,7 @@ export function useDialogA11y(
     return () => {
       document.removeEventListener("keydown", onKeyDown, true);
       if (opts?.restoreFocus !== false && previouslyFocused && previouslyFocused.isConnected) {
-        previouslyFocused.focus();
+        previouslyFocused.focus({ preventScroll: true });
       }
     };
   });

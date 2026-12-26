@@ -1,4 +1,4 @@
-import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
+import { isTemplateNode, isTrashedNode, resolveBlobUrl, type TrackrNode } from "../api";
 import { getNodeTitleMap } from "../api/graph";
 import { isCanvasPageNode, parseCanvasDocument } from "../canvasDiagram";
 import { stripAllEmbedMarkers } from "../docEmbeds";
@@ -10,6 +10,98 @@ export const SAVE_TRANSCLUDED_NODE_EVENT = "trackr:save-transcluded-node";
 export interface SaveTranscludedNodeDetail {
   node: TrackrNode;
   nextBody: string;
+}
+
+export const WIKI_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i;
+const WIKI_IMAGE_DIM_RE = /^(\d{1,4})(?:x(\d{1,4}))?$/i;
+
+export interface ParsedWikiImageEmbed {
+  /** Raw target path/URL before any `|` modifiers. */
+  rawSrc: string;
+  /** URL resolved via `resolveBlobUrl` ready for `<img src>`. */
+  src: string;
+  /** Display alt text (defaults to filename when no explicit alt is given). */
+  alt: string;
+  /** Optional width in px parsed from `|300`, `|300x200`, or `|Alt|400`. */
+  width: number | null;
+  /** Optional height in px parsed from `|300x200` or `|Alt|400x250`. */
+  height: number | null;
+}
+
+/** True when a wikilink target points to an image file extension (ignoring query/hash). */
+export function isWikiImageTarget(target: string): boolean {
+  const trimmed = (target || "").trim();
+  if (!trimmed || trimmed.startsWith("#")) return false;
+  const pathPart = trimmed.split(/[?#]/)[0] ?? "";
+  return WIKI_IMAGE_EXT_RE.test(pathPart);
+}
+
+function defaultImageAltFromTarget(target: string): string {
+  const pathPart = (target.split(/[?#]/)[0] ?? target).trim();
+  const segments = pathPart.split("/").filter(Boolean);
+  return segments[segments.length - 1] || pathPart || "Image";
+}
+
+function parseDimNumber(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 16 || n > 4000) return null;
+  return Math.round(n);
+}
+
+/**
+ * Parses Obsidian wiki-image embed syntax from pre-split `target` + `alias`
+ * (e.g. `![[img.png]]`, `![[img.png|300]]`, `![[img.png|300x200]]`,
+ * `![[path/to/photo.webp|Alt text|400]]`, `![[https://...|300]]`,
+ * `![[/api/files/...|300]]`). Returns null if `target` is not an image.
+ */
+export function parseWikiImageEmbed(
+  target: string,
+  alias?: string,
+  blobBaseUrl?: string,
+): ParsedWikiImageEmbed | null {
+  const rawSrc = (target || "").trim();
+  if (!isWikiImageTarget(rawSrc)) return null;
+
+  let width: number | null = null;
+  let height: number | null = null;
+  let alt = "";
+
+  const cleanAlias = alias !== undefined ? alias.trim() : "";
+  if (cleanAlias && cleanAlias !== rawSrc) {
+    const parts = cleanAlias.split("|").map((p) => p.trim());
+    const last = parts[parts.length - 1] ?? "";
+    const dimMatch = last.match(WIKI_IMAGE_DIM_RE);
+    if (dimMatch) {
+      const w = parseDimNumber(dimMatch[1]);
+      const h = parseDimNumber(dimMatch[2]);
+      if (w !== null && (dimMatch[2] === undefined || h !== null)) {
+        width = w;
+        height = h;
+        parts.pop();
+      }
+    }
+    alt = parts.filter(Boolean).join(" | ").trim();
+  }
+
+  return {
+    rawSrc,
+    src: resolveBlobUrl(blobBaseUrl, rawSrc),
+    alt: alt || defaultImageAltFromTarget(rawSrc),
+    width,
+    height,
+  };
+}
+
+/** Parses the raw inner content of `![[...]]` as a wiki-image embed, or null for non-images. */
+export function parseWikiImageEmbedInner(
+  inner: string,
+  blobBaseUrl?: string,
+): ParsedWikiImageEmbed | null {
+  const pipe = inner.indexOf("|");
+  const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
+  const alias = pipe >= 0 ? inner.slice(pipe + 1) : undefined;
+  return parseWikiImageEmbed(target, alias, blobBaseUrl);
 }
 
 export interface TransclusionData {

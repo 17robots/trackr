@@ -24,6 +24,7 @@ import { isCanvasPageNode } from "./canvasDiagram";
 import { TemplatePicker } from "./modals/TemplatePicker";
 import { IconCamera, IconCheckSquare, IconChevronDown, IconClock, IconPencil, IconSquare } from "./Icons";
 import { pageIcon, pageViewOf, viewIcon, VIEW_NAMES, type PageView } from "./pageView";
+import { createPointerHoverGuard } from "./pointerHoverGuard";
 import {
   parseQuickCaptureInput,
   type CaptureCollectionTarget,
@@ -201,11 +202,13 @@ export function QuickCaptureModal(props: {
   const [destPickerOpen, setDestPickerOpen] = createSignal(false);
   const [destQuery, setDestQuery] = createSignal("");
   const [destIdx, setDestIdx] = createSignal(0);
+  const destHoverGuard = createPointerHoverGuard();
 
   const [savingTpl, setSavingTpl] = createSignal(false);
 
   // Live @mention autocomplete inside title
   const [atActiveIdx, setAtActiveIdx] = createSignal(0);
+  const atHoverGuard = createPointerHoverGuard();
 
   // Inline property overrides for targeted Collection's real fields
   const [fieldOverrides, setFieldOverrides] = createSignal<Record<string, PropValue>>({});
@@ -708,6 +711,7 @@ export function QuickCaptureModal(props: {
                   class="qc-dest-search"
                   value={destQuery()}
                   onInput={(e) => {
+                    destHoverGuard.lock();
                     setDestQuery(e.currentTarget.value);
                     setDestIdx(0);
                   }}
@@ -715,9 +719,11 @@ export function QuickCaptureModal(props: {
                     const list = destPickerOptions();
                     if (e.key === "ArrowDown") {
                       e.preventDefault();
+                      destHoverGuard.lock();
                       if (list.length > 0) setDestIdx((destIdx() + 1) % list.length);
                     } else if (e.key === "ArrowUp") {
                       e.preventDefault();
+                      destHoverGuard.lock();
                       if (list.length > 0) setDestIdx((destIdx() - 1 + list.length) % list.length);
                     } else if (e.key === "Enter") {
                       e.preventDefault();
@@ -742,7 +748,7 @@ export function QuickCaptureModal(props: {
                         <button
                           type="button"
                           class={destIdx() === idx() ? "qc-dest-item active" : "qc-dest-item"}
-                          onMouseEnter={() => setDestIdx(idx())}
+                          onMouseMove={(e) => destHoverGuard.onMove(e, () => setDestIdx(idx()))}
                           onClick={() => selectDestination(opt)}
                         >
                           <span class="qc-dest-icon">
@@ -865,6 +871,7 @@ export function QuickCaptureModal(props: {
             autofocus={!isNarrowViewport()}
             value={input()}
             onInput={(e) => {
+              atHoverGuard.lock();
               setInput(e.currentTarget.value);
               setAtActiveIdx(0);
             }}
@@ -873,11 +880,13 @@ export function QuickCaptureModal(props: {
               if (opts.length > 0) {
                 if (e.key === "ArrowDown") {
                   e.preventDefault();
+                  atHoverGuard.lock();
                   setAtActiveIdx((atActiveIdx() + 1) % opts.length);
                   return;
                 }
                 if (e.key === "ArrowUp") {
                   e.preventDefault();
+                  atHoverGuard.lock();
                   setAtActiveIdx((atActiveIdx() - 1 + opts.length) % opts.length);
                   return;
                 }
@@ -908,7 +917,7 @@ export function QuickCaptureModal(props: {
                   <button
                     type="button"
                     class={atActiveIdx() === idx() ? "qc-dest-item active" : "qc-dest-item"}
-                    onMouseEnter={() => setAtActiveIdx(idx())}
+                    onMouseMove={(e) => atHoverGuard.onMove(e, () => setAtActiveIdx(idx()))}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       selectDestination(opt, true);
@@ -1384,6 +1393,7 @@ export function MovePageModal(props: {
   const [query, setQuery] = createSignal("");
   const [activeIdx, setActiveIdx] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
+  const hoverGuard = createPointerHoverGuard();
 
   const titleById = createMemo(() => new Map(props.pages.map((n) => [n.id, n.title])));
 
@@ -1453,11 +1463,13 @@ export function MovePageModal(props: {
     }
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      hoverGuard.lock();
       if (list.length > 0) setActiveIdx((activeIdx() + 1) % list.length);
       return;
     }
     if (e.key === "ArrowUp") {
       e.preventDefault();
+      hoverGuard.lock();
       if (list.length > 0) setActiveIdx((activeIdx() - 1 + list.length) % list.length);
       return;
     }
@@ -1488,6 +1500,7 @@ export function MovePageModal(props: {
             autofocus
             value={query()}
             onInput={(e) => {
+              hoverGuard.lock();
               setQuery(e.currentTarget.value);
               setActiveIdx(0);
             }}
@@ -1510,7 +1523,7 @@ export function MovePageModal(props: {
                 <button
                   type="button"
                   class={activeIdx() === idx() ? "cmd-item active" : "cmd-item"}
-                  onMouseEnter={() => setActiveIdx(idx())}
+                  onMouseMove={(e) => hoverGuard.onMove(e, () => setActiveIdx(idx()))}
                   onClick={() => void pick(opt)}
                 >
                   <span class="cmd-item-icon">

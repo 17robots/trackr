@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { inputDefaults, matchPickOptions, type Automation, type AutomationInput } from "./model";
 import type { Pair } from "./editorState";
+import { createPointerHoverGuard } from "../pointerHoverGuard";
 
 // Form controls shared by the automation editor, run prompt, form view and list.
 
@@ -149,6 +150,7 @@ export function SearchSelect(props: { label: string; value: string; options: Pic
   const [query, setQuery] = createSignal("");
   const [open, setOpen] = createSignal(false);
   const [active, setActive] = createSignal(0);
+  const hoverGuard = createPointerHoverGuard();
   const selected = () => props.options.find((o) => o.value === props.value);
   const matches = createMemo(() => matchPickOptions(props.options, query()));
   const choose = (o: PickOption) => {
@@ -168,11 +170,13 @@ export function SearchSelect(props: { label: string; value: string; options: Pic
         value={open() ? query() : (selected()?.label ?? "")}
         placeholder={selected()?.label ?? props.placeholder}
         onFocus={() => {
+          hoverGuard.lock();
           setQuery("");
           setActive(0);
           setOpen(true);
         }}
         onInput={(e) => {
+          hoverGuard.lock();
           setQuery(e.currentTarget.value);
           setActive(0);
           setOpen(true);
@@ -181,9 +185,11 @@ export function SearchSelect(props: { label: string; value: string; options: Pic
         onKeyDown={(e) => {
           if (e.key === "ArrowDown") {
             e.preventDefault();
+            hoverGuard.lock();
             setActive((i) => Math.min(i + 1, matches().length - 1));
           } else if (e.key === "ArrowUp") {
             e.preventDefault();
+            hoverGuard.lock();
             setActive((i) => Math.max(i - 1, 0));
           } else if (e.key === "Enter") {
             const o = matches()[active()];
@@ -209,7 +215,7 @@ export function SearchSelect(props: { label: string; value: string; options: Pic
                 role="option"
                 aria-selected={i() === active() ? "true" : "false"}
                 class={i() === active() ? "auto-search-option active" : "auto-search-option"}
-                onMouseEnter={() => void setActive(i())}
+                onMouseMove={(e) => hoverGuard.onMove(e, () => void setActive(i()))}
                 onMouseDown={(e) => {
                   // Before the input's blur closes the list.
                   e.preventDefault();

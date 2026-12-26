@@ -1,7 +1,7 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import React, { memo, useMemo, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import React, { memo, useEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Svg, {
   Circle,
   G,
@@ -11,6 +11,7 @@ import Svg, {
   Rect,
   Text as SvgText,
 } from "react-native-svg";
+import { authenticatedImageSource, trackrApi } from "./api";
 import {
   IconAlertCircle,
   IconCheck,
@@ -21,8 +22,10 @@ import {
   IconCopy,
   IconEye,
   IconFileText,
+  IconImage,
   IconLayers,
   IconShield,
+  IconX,
   IconZap,
 } from "./Icons";
 import { useTheme } from "./theme";
@@ -31,6 +34,8 @@ import {
   isInternalPropKey,
   isTemplateNode,
   isTrashedNode,
+  parseNodeAliases,
+  type SavedServer,
   type TrackrNode,
 } from "./types";
 
@@ -40,12 +45,19 @@ import {
 
 export type CalloutKind =
   | "note"
-  | "tip"
-  | "important"
-  | "warning"
-  | "caution"
+  | "abstract"
   | "info"
   | "todo"
+  | "tip"
+  | "important"
+  | "success"
+  | "question"
+  | "warning"
+  | "caution"
+  | "failure"
+  | "danger"
+  | "bug"
+  | "example"
   | "quote";
 
 export interface CalloutBlockProps {
@@ -57,33 +69,48 @@ export interface CalloutBlockProps {
   children?: React.ReactNode;
 }
 
-function normalizeCalloutKind(raw: string): CalloutKind {
+export function normalizeCalloutKind(raw: string): CalloutKind {
   const k = (raw || "note").trim().toLowerCase();
   switch (k) {
-    case "tip":
-    case "hint":
-    case "success":
-    case "check":
-      return "tip";
-    case "important":
+    case "note":
+      return "note";
     case "abstract":
     case "summary":
-      return "important";
-    case "warning":
-    case "attention":
-    case "caution-warn":
-      return "warning";
-    case "caution":
-    case "danger":
-    case "error":
-    case "bug":
-    case "failure":
-      return "caution";
+    case "tldr":
+      return "abstract";
     case "info":
       return "info";
     case "todo":
     case "task":
       return "todo";
+    case "tip":
+    case "hint":
+      return "tip";
+    case "important":
+      return "important";
+    case "success":
+    case "check":
+    case "done":
+      return "success";
+    case "question":
+    case "help":
+    case "faq":
+      return "question";
+    case "warning":
+    case "caution":
+    case "attention":
+      return "warning";
+    case "failure":
+    case "fail":
+    case "missing":
+      return "failure";
+    case "danger":
+    case "error":
+      return "danger";
+    case "bug":
+      return "bug";
+    case "example":
+      return "example";
     case "quote":
     case "cite":
       return "quote";
@@ -125,12 +152,21 @@ export const CalloutBlock = memo(function CalloutBlock({
   const palette = useMemo(() => {
     switch (norm) {
       case "tip":
+        return { border: "#22b8cf", bg: "rgba(34, 184, 207, 0.14)", fg: "#22b8cf" };
+      case "success":
         return { border: theme.ok, bg: theme.okBg, fg: theme.ok };
+      case "abstract":
+        return { border: "#38bdf8", bg: "rgba(56, 189, 248, 0.14)", fg: "#38bdf8" };
+      case "question":
       case "warning":
-        return { border: theme.warn, bg: theme.warnBg, fg: theme.warn };
       case "caution":
+        return { border: theme.warn, bg: theme.warnBg, fg: theme.warn };
+      case "failure":
+      case "danger":
+      case "bug":
         return { border: theme.err, bg: theme.errBg, fg: theme.err };
       case "important":
+      case "example":
         return { border: "#9b6fe0", bg: "rgba(155, 111, 224, 0.14)", fg: "#b491f2" };
       case "info":
       case "note":
@@ -146,12 +182,23 @@ export const CalloutBlock = memo(function CalloutBlock({
     switch (norm) {
       case "tip":
         return <IconZap size={14} color={palette.fg} />;
+      case "success":
+        return <IconCheck size={14} color={palette.fg} />;
+      case "abstract":
+        return <IconLayers size={14} color={palette.fg} />;
+      case "question":
       case "warning":
-        return <IconAlertCircle size={14} color={palette.fg} />;
       case "caution":
+      case "bug":
+        return <IconAlertCircle size={14} color={palette.fg} />;
+      case "failure":
+        return <IconX size={14} color={palette.fg} />;
+      case "danger":
         return <IconShield size={14} color={palette.fg} />;
       case "important":
         return <IconLayers size={14} color={palette.fg} />;
+      case "example":
+        return <IconCode size={14} color={palette.fg} />;
       case "todo":
         return <IconCheckSquare size={14} color={palette.fg} />;
       case "quote":
@@ -161,7 +208,14 @@ export const CalloutBlock = memo(function CalloutBlock({
     }
   };
 
-  const displayTitle = (title || norm.charAt(0).toUpperCase() + norm.slice(1)).trim();
+  const rawLabel = (kind || norm).trim();
+  const defaultTitle =
+    rawLabel.toLowerCase() === "tldr"
+      ? "TL;DR"
+      : rawLabel.toLowerCase() === "faq"
+        ? "FAQ"
+        : rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1).toLowerCase();
+  const displayTitle = (title || defaultTitle).trim();
   const hasBody = Boolean(children || (body && body.trim()));
 
   return (
@@ -1402,11 +1456,86 @@ export const MermaidBlock = memo(function MermaidBlock({ code }: MermaidBlockPro
 // 4. TransclusionCard (![[Target Page]] Inline Embed)
 // ============================================================================
 
+export interface WikiImageEmbedInfo {
+  rawPath: string;
+  alt: string;
+  width?: number;
+  height?: number;
+}
+
+const WIKI_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|avif|bmp)(?:[?#].*)?$/i;
+
+export function parseWikiImageEmbed(target: string): WikiImageEmbedInfo | null {
+  const parts = (target || "")
+    .split("|")
+    .map((p) => p.trim())
+    .filter((p, idx) => idx === 0 || p.length > 0);
+  if (parts.length === 0 || !parts[0]) return null;
+  const rawPath = parts[0].split("#")[0].trim();
+  if (!rawPath) return null;
+  if (!WIKI_IMAGE_EXT_RE.test(rawPath) && !/^data:image\//i.test(rawPath)) {
+    return null;
+  }
+
+  let width: number | undefined;
+  let height: number | undefined;
+  const altParts: string[] = [];
+
+  for (let i = 1; i < parts.length; i += 1) {
+    const seg = parts[i];
+    const dimMatch = /^(\d{2,4})(?:x(\d{2,4}))?$/i.exec(seg);
+    if (dimMatch && width === undefined) {
+      width = Math.max(48, Math.min(360, Number(dimMatch[1])));
+      if (dimMatch[2]) {
+        height = Math.max(48, Math.min(420, Number(dimMatch[2])));
+      }
+    } else {
+      altParts.push(seg);
+    }
+  }
+
+  const fileName = rawPath.split("/").pop() || rawPath;
+  const alt = altParts.join(" | ").trim() || fileName;
+  return { rawPath, alt, width, height };
+}
+
+function resolveWikiImageSource(
+  rawPath: string,
+  server?: SavedServer | null,
+): { uri: string; headers?: Record<string, string> } | null {
+  const trimmed = (rawPath || "").trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
+  if (/^data:image\//i.test(trimmed)) return { uri: trimmed };
+  if (/^https?:\/\//i.test(trimmed)) {
+    return server ? authenticatedImageSource(server, trimmed) : { uri: trimmed };
+  }
+  if (!server) return null;
+  if (trimmed.startsWith("/")) {
+    return authenticatedImageSource(server, trimmed);
+  }
+  const encoded = trimmed
+    .replace(/^\.\/+/, "")
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  if (!encoded) return null;
+  return authenticatedImageSource(server, `/api/v1/blobs/${encoded}`);
+}
+
 export interface TransclusionCardProps {
   target: string;
   allNodes: TrackrNode[];
+  currentNode?: TrackrNode | null;
+  currentBodyMd?: string;
+  server?: SavedServer | null;
   onOpenNode?: (node: TrackrNode) => void;
   onOpenWikilink?: (target: string) => void;
+  onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null>;
+  onZoomImage?: (
+    source: { uri: string; headers?: Record<string, string> },
+    alt: string,
+  ) => void;
 }
 
 function stripMarkdownToExcerpt(md: string): string {
@@ -1416,64 +1545,309 @@ function stripMarkdownToExcerpt(md: string): string {
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, a: string, b?: string) => b || a)
     .replace(/^#{1,6}\s+/gm, "")
+    .replace(/(?:^|\s)\^[A-Za-z0-9_-]+\s*$/gm, "")
     .replace(/[*_~`>]/g, "")
     .replace(/\n{2,}/g, "\n")
     .trim();
 }
 
-function extractHeadingSection(md: string, heading: string): string {
+function normalizeHeadingMatchKey(text: string): string {
+  return (text || "")
+    .toLowerCase()
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, a) => (a || t).trim())
+    .replace(/[*_~`]/g, "")
+    .replace(/[^\p{L}\p{M}\p{N}\s-]/gu, "")
+    .trim()
+    .replace(/\s+/g, "-");
+}
+
+export function extractHeadingSection(md: string, heading: string): string | null {
   const targetLower = heading.trim().toLowerCase();
+  const targetSlug = normalizeHeadingMatchKey(heading);
   if (!targetLower) return md;
   const lines = (md || "").replace(/\r\n/g, "\n").split("\n");
   let start = -1;
   let startLevel = 7;
+  let inFence = false;
   for (let i = 0; i < lines.length; i += 1) {
-    const m = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/.exec(lines[i].trim());
-    if (m && m[2].trim().toLowerCase() === targetLower) {
-      start = i + 1;
-      startLevel = m[1].length;
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/.exec(trimmed);
+    if (m) {
+      const hText = m[2].trim();
+      if (
+        hText.toLowerCase() === targetLower ||
+        (targetSlug && normalizeHeadingMatchKey(hText) === targetSlug)
+      ) {
+        start = i + 1;
+        startLevel = m[1].length;
+        break;
+      }
+    }
+  }
+  if (start < 0) return null;
+  const buf: string[] = [];
+  inFence = false;
+  for (let i = start; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith("```")) inFence = !inFence;
+    if (!inFence) {
+      const m = /^(#{1,6})\s+/.exec(trimmed);
+      if (m && m[1].length <= startLevel) break;
+    }
+    buf.push(lines[i]);
+  }
+  return buf.join("\n").trim();
+}
+
+/** Extracts the specific paragraph, list item (with subtasks), quote, or preceding block ending with `^blockId`. */
+export function extractBlockSection(md: string, rawBlockId: string): string | null {
+  const targetId = (rawBlockId || "").trim().replace(/^\^/, "").toLowerCase();
+  if (!targetId) return null;
+  const lines = (md || "").replace(/\r\n/g, "\n").split("\n");
+  const idRe = /(?:^|\s)\^([A-Za-z0-9_-]+)\s*$/;
+  let inFence = false;
+  let hitIdx = -1;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = idRe.exec(lines[i]);
+    if (m && m[1].toLowerCase() === targetId) {
+      hitIdx = i;
       break;
     }
   }
-  if (start < 0) return md;
-  const buf: string[] = [];
-  for (let i = start; i < lines.length; i += 1) {
-    const m = /^(#{1,6})\s+/.exec(lines[i].trim());
-    if (m && m[1].length <= startLevel) break;
-    buf.push(lines[i]);
+  if (hitIdx < 0) return null;
+
+  const hitLine = lines[hitIdx];
+  const strippedHit = hitLine.replace(idRe, "").trimEnd();
+
+  // Case 1: standalone ^blockid line referring to the preceding block
+  if (!strippedHit.trim()) {
+    let end = hitIdx - 1;
+    while (end >= 0 && !lines[end].trim()) end -= 1;
+    if (end < 0) return null;
+    if (lines[end].trim().startsWith("```")) {
+      let start = end - 1;
+      while (start >= 0 && !lines[start].trim().startsWith("```")) start -= 1;
+      return lines.slice(Math.max(0, start), end + 1).join("\n").trim();
+    }
+    let start = end;
+    while (start > 0 && lines[start - 1].trim() !== "") start -= 1;
+    return lines.slice(start, end + 1).join("\n").trim();
   }
-  return buf.join("\n").trim() || md;
+
+  // Case 2: list item (include deeper nested children)
+  const listMatch = /^(\s*)(?:[-*+]|\d+[.)])\s+/.exec(hitLine);
+  if (listMatch) {
+    const baseIndent = listMatch[1].replace(/\t/g, "  ").length;
+    const buf = [strippedHit];
+    for (let j = hitIdx + 1; j < lines.length; j += 1) {
+      const nxt = lines[j];
+      if (!nxt.trim()) break;
+      const lm = /^(\s*)(?:[-*+]|\d+[.)])\s+/.exec(nxt);
+      if (lm) {
+        const ind = lm[1].replace(/\t/g, "  ").length;
+        if (ind > baseIndent) {
+          buf.push(nxt);
+          continue;
+        }
+        break;
+      }
+      const leading = /^(\s*)/.exec(nxt)?.[1].replace(/\t/g, "  ").length ?? 0;
+      if (leading > baseIndent) {
+        buf.push(nxt);
+      } else {
+        break;
+      }
+    }
+    return buf.join("\n").trim();
+  }
+
+  // Case 3: blockquote / callout
+  if (hitLine.trim().startsWith(">")) {
+    let start = hitIdx;
+    while (start > 0 && lines[start - 1].trim().startsWith(">")) start -= 1;
+    const out = lines.slice(start, hitIdx + 1);
+    out[out.length - 1] = strippedHit;
+    return out.join("\n").trim();
+  }
+
+  // Case 4: heading line with ^blockid
+  if (/^#{1,6}\s+/.test(hitLine.trim())) {
+    return strippedHit.trim();
+  }
+
+  // Case 5: paragraph block bounded by blank lines or other block openers
+  let start = hitIdx;
+  while (
+    start > 0 &&
+    lines[start - 1].trim() !== "" &&
+    !/^(#{1,6}\s+|```|>|\s*(?:[-*+]|\d+[.)])\s+)/.test(lines[start - 1])
+  ) {
+    start -= 1;
+  }
+  const out = lines.slice(start, hitIdx + 1);
+  out[out.length - 1] = strippedHit;
+  return out.join("\n").trim();
 }
 
 export const TransclusionCard = memo(function TransclusionCard({
   target,
   allNodes,
+  currentNode,
+  currentBodyMd,
+  server,
   onOpenNode,
   onOpenWikilink,
+  onHydrateNode,
+  onZoomImage,
 }: TransclusionCardProps) {
   const { theme } = useTheme();
+  const [imgFailed, setImgFailed] = useState(false);
+  const [hydratedNode, setHydratedNode] = useState<TrackrNode | null>(null);
+  const [hydrating, setHydrating] = useState(false);
+  const attemptedHydrateIdsRef = useRef<Set<number>>(new Set());
 
-  const { pageName, subpath, matched } = useMemo(() => {
+  const imageEmbed = useMemo(() => parseWikiImageEmbed(target), [target]);
+
+  const { pageName, subpath, isSamePage, matched } = useMemo(() => {
+    if (imageEmbed) {
+      return { pageName: "", subpath: "", isSamePage: false, matched: null as TrackrNode | null };
+    }
     const cleaned = (target || "").split("|")[0].trim();
     const hashIdx = cleaned.indexOf("#");
     const name = (hashIdx >= 0 ? cleaned.slice(0, hashIdx) : cleaned).trim();
     const sub = hashIdx >= 0 ? cleaned.slice(hashIdx + 1).trim() : "";
+
+    if (!name && sub) {
+      return {
+        pageName: "",
+        subpath: sub,
+        isSamePage: true,
+        matched: currentNode ?? null,
+      };
+    }
+
     const lower = name.toLowerCase();
     const numericId = /^\d+$/.test(name) ? Number(name) : -1;
 
     const found =
-      allNodes.find(
-        (n) =>
-          !isTrashedNode(n) &&
-          !isTemplateNode(n) &&
-          !isBackingList(n) &&
-          (n.title.trim().toLowerCase() === lower || (numericId > 0 && n.id === numericId)),
-      ) ?? null;
+      allNodes.find((n) => {
+        if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
+        if (n.title.trim().toLowerCase() === lower) return true;
+        if (numericId > 0 && n.id === numericId) return true;
+        const aliases = parseNodeAliases(n);
+        return aliases.some((a) => a.trim().toLowerCase() === lower);
+      }) ?? null;
 
-    return { pageName: name, subpath: sub, matched: found };
-  }, [allNodes, target]);
+    return { pageName: name, subpath: sub, isSamePage: false, matched: found };
+  }, [allNodes, currentNode, imageEmbed, target]);
 
-  if (!matched) {
+  const effectiveNode =
+    hydratedNode && matched && hydratedNode.id === matched.id ? hydratedNode : matched;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [target]);
+
+  useEffect(() => {
+    if (imageEmbed || isSamePage || !matched) return;
+    if (!matched.body_omitted || (matched.body_md && matched.body_md.length > 0)) return;
+    if (hydratedNode && hydratedNode.id === matched.id && !hydratedNode.body_omitted) return;
+    if (attemptedHydrateIdsRef.current.has(matched.id)) return;
+    if (!onHydrateNode && !server) return;
+
+    attemptedHydrateIdsRef.current.add(matched.id);
+    let alive = true;
+    setHydrating(true);
+    const loader = onHydrateNode
+      ? onHydrateNode(matched.id)
+      : server
+        ? trackrApi.getNode(server, matched.workspace_id, matched.id).catch(() => null)
+        : Promise.resolve(null);
+
+    void loader
+      .then((res) => {
+        if (alive && res) {
+          setHydratedNode(res);
+        }
+      })
+      .catch(() => {
+        // leave fallback state cleanly
+      })
+      .finally(() => {
+        if (alive) setHydrating(false);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [imageEmbed, isSamePage, matched, hydratedNode, onHydrateNode, server]);
+
+  // 1. Wiki-image embed: ![[img.png]], ![[img.png|300]], ![[img.png|300x200]]
+  if (imageEmbed) {
+    const imgSource = resolveWikiImageSource(imageEmbed.rawPath, server);
+    if (!imgSource || imgFailed) {
+      return (
+        <View
+          style={[
+            styles.unresolvedCard,
+            { backgroundColor: theme.bgCard, borderColor: theme.borderStrong },
+          ]}
+        >
+          <IconImage size={14} color={theme.textMuted} />
+          <Text style={{ fontSize: 13, color: theme.textMuted, flex: 1 }} numberOfLines={1}>
+            Image: {imageEmbed.alt}
+          </Text>
+        </View>
+      );
+    }
+    const imgStyle = [
+      styles.wikiEmbedImage,
+      imageEmbed.width ? { width: imageEmbed.width } : null,
+      imageEmbed.height ? { height: imageEmbed.height } : null,
+    ];
+    return (
+      <Pressable
+        disabled={!onZoomImage}
+        onPress={() => onZoomImage?.(imgSource, imageEmbed.alt)}
+        style={[
+          styles.wikiImageWrap,
+          { borderColor: theme.border, backgroundColor: theme.bgCard },
+          imageEmbed.width ? { maxWidth: imageEmbed.width, alignSelf: "flex-start" as const } : null,
+        ]}
+      >
+        <Image
+          source={imgSource}
+          style={imgStyle}
+          resizeMode="contain"
+          onError={() => setImgFailed(true)}
+        />
+        {imageEmbed.alt ? (
+          <Text style={[styles.wikiImageCaption, { color: theme.textMuted }]} numberOfLines={1}>
+            {imageEmbed.alt}
+          </Text>
+        ) : null}
+      </Pressable>
+    );
+  }
+
+  // 2. Same-page embed (![[#Heading]] or ![[#^blockid]]) without a TrackrNode object
+  const sourceBody = isSamePage
+    ? (currentBodyMd ?? effectiveNode?.body_md ?? "")
+    : (effectiveNode?.body_md ?? "");
+
+  if (!isSamePage && !effectiveNode) {
     return (
       <Pressable
         onPress={() => {
@@ -1494,20 +1868,46 @@ export const TransclusionCard = memo(function TransclusionCard({
     );
   }
 
-  const propEntries = Object.entries(matched.props || {})
-    .filter(([k, v]) => !isInternalPropKey(k) && v !== undefined && v !== null && String(v).trim() !== "")
-    .slice(0, 4);
+  const propEntries =
+    !isSamePage && effectiveNode
+      ? Object.entries(effectiveNode.props || {})
+          .filter(([k, v]) => !isInternalPropKey(k) && v !== undefined && v !== null && String(v).trim() !== "")
+          .slice(0, 4)
+      : [];
 
-  const rawBody = subpath ? extractHeadingSection(matched.body_md || "", subpath) : matched.body_md || "";
-  const excerpt = stripMarkdownToExcerpt(rawBody);
-  const pageIcon = typeof matched.props?.icon === "string" ? matched.props.icon.trim() : "";
+  const isBlockRef = subpath.startsWith("^");
+  let extractedBody: string | null = sourceBody;
+  let missingSubpathLabel = "";
+  if (subpath && !hydrating) {
+    if (isBlockRef) {
+      extractedBody = extractBlockSection(sourceBody, subpath);
+      if (extractedBody === null) missingSubpathLabel = `Block ${subpath} not found`;
+    } else {
+      extractedBody = extractHeadingSection(sourceBody, subpath);
+      if (extractedBody === null) missingSubpathLabel = `Heading #${subpath} not found`;
+    }
+  }
+
+  const excerpt = extractedBody ? stripMarkdownToExcerpt(extractedBody) : "";
+  const pageIcon =
+    effectiveNode && typeof effectiveNode.props?.icon === "string"
+      ? effectiveNode.props.icon.trim()
+      : "";
+  const headerTitle = isSamePage
+    ? effectiveNode?.title || "This page"
+    : effectiveNode?.title || "Untitled";
 
   return (
     <Pressable
+      disabled={isSamePage && !effectiveNode}
       onPress={() => {
         void Haptics.selectionAsync();
-        if (onOpenNode) onOpenNode(matched);
-        else onOpenWikilink?.(matched.title);
+        if (effectiveNode && !isSamePage) {
+          if (onOpenNode) onOpenNode(effectiveNode);
+          else onOpenWikilink?.(effectiveNode.title);
+        } else if (subpath && !isBlockRef) {
+          onOpenWikilink?.(`#${subpath}`);
+        }
       }}
       style={[
         styles.transclusionCard,
@@ -1529,16 +1929,16 @@ export const TransclusionCard = memo(function TransclusionCard({
           <IconFileText size={14} color={theme.accent} />
         )}
         <Text style={[styles.transclusionTitle, { color: theme.text }]} numberOfLines={1}>
-          {matched.title || "Untitled"}
+          {headerTitle}
         </Text>
         {subpath ? (
           <View style={[styles.subpathPill, { backgroundColor: theme.pillBg }]}>
             <Text style={{ fontSize: 10.5, fontWeight: "600", color: theme.textMuted }} numberOfLines={1}>
-              #{subpath}
+              {isBlockRef ? subpath : `#${subpath}`}
             </Text>
           </View>
         ) : null}
-        <IconChevronRight size={14} color={theme.textDim} />
+        {!isSamePage ? <IconChevronRight size={14} color={theme.textDim} /> : null}
       </View>
 
       {propEntries.length > 0 ? (
@@ -1560,9 +1960,22 @@ export const TransclusionCard = memo(function TransclusionCard({
         </View>
       ) : null}
 
-      {excerpt ? (
-        <Text style={[styles.transclusionExcerpt, { color: theme.textSoft }]} numberOfLines={4}>
+      {hydrating ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 }}>
+          <ActivityIndicator size="small" color={theme.accent} />
+          <Text style={{ fontSize: 12.5, color: theme.textMuted }}>Loading embed…</Text>
+        </View>
+      ) : missingSubpathLabel ? (
+        <Text style={{ fontSize: 12.5, color: theme.textMuted, fontStyle: "italic" }}>
+          {missingSubpathLabel}
+        </Text>
+      ) : excerpt ? (
+        <Text style={[styles.transclusionExcerpt, { color: theme.textSoft }]} numberOfLines={5}>
           {excerpt}
+        </Text>
+      ) : effectiveNode?.body_omitted ? (
+        <Text style={{ fontSize: 12.5, color: theme.textDim, fontStyle: "italic" }}>
+          Tap to open full note
         </Text>
       ) : (
         <Text style={{ fontSize: 12.5, color: theme.textDim, fontStyle: "italic" }}>
@@ -1719,5 +2132,20 @@ const styles = StyleSheet.create({
   transclusionExcerpt: {
     fontSize: 13.5,
     lineHeight: 19.5,
+  },
+  wikiImageWrap: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+    overflow: "hidden",
+  },
+  wikiEmbedImage: {
+    width: "100%",
+    height: 210,
+  },
+  wikiImageCaption: {
+    fontSize: 11.5,
+    textAlign: "center",
+    paddingVertical: 5,
+    paddingHorizontal: 10,
   },
 });

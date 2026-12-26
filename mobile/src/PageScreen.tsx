@@ -20,6 +20,8 @@ import {
   TextInput,
   useWindowDimensions,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -102,12 +104,36 @@ import {
   IconSearch,
   IconSettings,
   IconShare,
+  IconSidebar,
+  IconSplit,
   IconSquare,
   IconStar,
   IconTrash,
   IconX,
 } from "./Icons";
 import { MarkdownView, slugifyHeading, toggleTaskCheckboxInMarkdown } from "./MarkdownView";
+import {
+  applySmartUrlPaste,
+  continueListOnEnter,
+  expandTemplateContent,
+  extractHeadingSectionToNote,
+  extractNestedTagTree,
+  extractNoteHeadings,
+  extractSelectionToNote,
+  extractTemplatePrompts,
+  getAdjacentDailyTitles,
+  getSlashFilterContext,
+  getTagAutocompleteContext,
+  indentLines,
+  insertCalloutAtCursor,
+  mergeTemplateProperties,
+  moveLines,
+  parseDailyTitle,
+  toggleCheckboxLines,
+  wrapSelectionMarkdown,
+  type TagTreeNode,
+  type TemplatePrompt,
+} from "./obsidianUtils";
 import {
   COVER_GRADIENTS,
   CoverGradientSvg,
@@ -177,21 +203,45 @@ interface PropRowSpec {
   computedField?: FormField;
 }
 
-const SLASH_COMMANDS: { id: string; label: string; desc: string; kind: "snippet" | "row"; snippet?: string; cols?: number; rows?: number }[] = [
+const SLASH_COMMANDS: {
+  id: string;
+  label: string;
+  desc: string;
+  kind: "snippet" | "row" | "template" | "callout";
+  snippet?: string;
+  cols?: number;
+  rows?: number;
+}[] = [
+  { id: "callout", label: "/callout", desc: "Obsidian callout block", kind: "callout" },
+  { id: "template", label: "/template", desc: "Insert template with tokens", kind: "template" },
+  { id: "heading", label: "/heading", desc: "Section heading (##)", kind: "snippet", snippet: "\n## " },
+  { id: "todo", label: "/todo", desc: "Checklist item", kind: "snippet", snippet: "\n- [ ] " },
+  { id: "bullet", label: "/bullet", desc: "Bullet list item", kind: "snippet", snippet: "\n- " },
+  { id: "quote", label: "/quote", desc: "Blockquote", kind: "snippet", snippet: "\n> " },
   { id: "2col", label: "/2col", desc: "2-column side-by-side text layout", kind: "row", cols: 2, rows: 1 },
   { id: "3col", label: "/3col", desc: "3-column side-by-side text layout", kind: "row", cols: 3, rows: 1 },
   { id: "grid", label: "/grid", desc: "2×2 multi-row text grid", kind: "row", cols: 2, rows: 2 },
-  { id: "callout", label: "/callout", desc: "Collapsible info callout", kind: "snippet", snippet: "\n> [!note]+ Title\n> Details here\n" },
   { id: "toggle", label: "/toggle", desc: "Lightweight toggle list", kind: "snippet", snippet: "\n<details open>\n<summary>Toggle title</summary>\n\nDetails here\n</details>\n" },
   { id: "toc", label: "/toc", desc: "Table of contents", kind: "snippet", snippet: "\n[[_TOC_]]\n" },
   { id: "table", label: "/table", desc: "Markdown table", kind: "snippet", snippet: "\n| Column 1 | Column 2 |\n| --- | --- |\n| Value 1 | Value 2 |\n" },
-  { id: "todo", label: "/todo", desc: "Checklist item", kind: "snippet", snippet: "\n- [ ] " },
   { id: "code", label: "/code", desc: "Code block", kind: "snippet", snippet: "\n```\n\n```\n" },
   { id: "embed", label: "/embed", desc: "YouTube, Spotify, Figma, or web embed", kind: "snippet", snippet: "\n![embed](https://)\n" },
   { id: "bookmark", label: "/bookmark", desc: "Rich Web Bookmark link card", kind: "snippet", snippet: "\n![bookmark](https://)\n" },
   { id: "math", label: "/math", desc: "LaTeX math block", kind: "snippet", snippet: "\n$$\nE = mc^2\n$$\n" },
   { id: "divider", label: "/divider", desc: "Horizontal rule", kind: "snippet", snippet: "\n---\n" },
 ];
+
+function flattenTagTree(nodes: TagTreeNode[]): Array<{ fullTag: string; totalCount: number }> {
+  const out: Array<{ fullTag: string; totalCount: number }> = [];
+  const walk = (list: TagTreeNode[]) => {
+    for (const item of list) {
+      out.push({ fullTag: item.fullTag, totalCount: item.totalCount });
+      if (item.children.length > 0) walk(item.children);
+    }
+  };
+  walk(nodes);
+  return out;
+}
 
 const CLIENT_PRESENCE_ID = `mob_${Math.random().toString(36).slice(2, 10)}`;
 
@@ -364,6 +414,21 @@ export interface PageScreenProps {
   ) => void;
   onLoadCollectionRows: (blockId: number) => void;
   onEnsureNodeBody: (nodeId: number) => void;
+  onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null>;
+  onSaveLinkedNode?: (nodeId: number, patch: { title?: string; body?: string }) => Promise<void>;
+  onOpenInspector?: () => void;
+  scrollToHeadingRequest?: { slug: string; text: string; nonce: number } | null;
+  onActiveHeadingChange?: (slug: string) => void;
+  onOpenOrCreatePeriodicNote?: (
+    title: string,
+    opts?: { body_md?: string; props?: Record<string, PropValue> },
+  ) => Promise<void>;
+  onCreateExtractedNote?: (
+    title: string,
+    bodyMd: string,
+    parentId: number | null,
+  ) => Promise<TrackrNode | null>;
+  onMergeIntoTarget?: (sourceNode: TrackrNode, targetNode: TrackrNode) => Promise<void>;
   onRunButtonBlock: (block: PageBlock) => void;
   onRunRowAutomation: (automationId: number, rowNode: TrackrNode) => void;
   onRunBulkAutomation?: (automationId: number, rowIds: number[]) => void;
@@ -417,6 +482,14 @@ const PageScreenInner = function PageScreen({
   onAddCollectionItem,
   onLoadCollectionRows,
   onEnsureNodeBody,
+  onHydrateNode,
+  onSaveLinkedNode,
+  onOpenInspector,
+  scrollToHeadingRequest,
+  onActiveHeadingChange,
+  onOpenOrCreatePeriodicNote,
+  onCreateExtractedNote,
+  onMergeIntoTarget,
   onRunButtonBlock,
   onRunRowAutomation,
   onRunBulkAutomation,
@@ -474,10 +547,35 @@ const PageScreenInner = function PageScreen({
   const [redoDepth, setRedoDepth] = useState(0);
   const undoStackRef = useRef<string[]>([]);
   const redoStackRef = useRef<string[]>([]);
+  const undoBurstActiveRef = useRef(false);
+  const undoBurstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const headingYMapRef = useRef<Record<string, number>>({});
+  const segmentHeadingsRef = useRef<Record<number, Record<string, number>>>({});
   const bodyContainerYRef = useRef<number>(0);
   const segmentYMapRef = useRef<Record<number, number>>({});
+  const lastReportedActiveHeadingRef = useRef<string>("");
+  const handledHeadingNonceRef = useRef<number>(0);
+  const pendingHeadingReqRef = useRef<{ slug: string; text: string; nonce: number } | null>(null);
+  const pendingTemplateCursorRef = useRef<number | null>(null);
+  const prevSelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [templatePromptModal, setTemplatePromptModal] = useState<{
+    tpl: TrackrNode;
+    tplBody: string;
+    prompts: TemplatePrompt[];
+    values: Record<string, string>;
+    insertCursor: number | null;
+  } | null>(null);
+  const [extractModal, setExtractModal] = useState<{
+    mode: "selection" | "heading";
+    selStart: number;
+    selEnd: number;
+    headingLineIndex: number;
+    title: string;
+    preview: string;
+  } | null>(null);
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [mergeSearch, setMergeSearch] = useState("");
   const deferredActionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const descDraftRef = useRef<string>(
     typeof node.props?.description === "string" ? node.props.description : "",
@@ -666,13 +764,25 @@ const PageScreenInner = function PageScreen({
       savedDescRef.current = nextDesc;
       undoStackRef.current = [];
       redoStackRef.current = [];
+      undoBurstActiveRef.current = false;
+      if (undoBurstTimerRef.current) {
+        clearTimeout(undoBurstTimerRef.current);
+        undoBurstTimerRef.current = null;
+      }
       headingYMapRef.current = {};
+      segmentHeadingsRef.current = {};
       segmentYMapRef.current = {};
+      lastReportedActiveHeadingRef.current = "";
+      onActiveHeadingChange?.("");
       setCanvasGestureActive(false);
       setUndoDepth(0);
       setRedoDepth(0);
       setEditing(false);
       setInlineBlockEdit(null);
+      setTemplatePromptModal(null);
+      setExtractModal(null);
+      setMergeModalOpen(false);
+      setMergeSearch("");
       onEditingChange?.(false);
       setTitleDraft(node.title);
       setBodyDraft(node.body_md);
@@ -758,6 +868,10 @@ const PageScreenInner = function PageScreen({
       if (deferredActionTimerRef.current) {
         clearTimeout(deferredActionTimerRef.current);
         deferredActionTimerRef.current = null;
+      }
+      if (undoBurstTimerRef.current) {
+        clearTimeout(undoBurstTimerRef.current);
+        undoBurstTimerRef.current = null;
       }
       flushPendingDraftsSync();
       onEditingChange?.(false);
@@ -853,7 +967,106 @@ const PageScreenInner = function PageScreen({
     [allNodes, node.id],
   );
 
-  const isDailyNote = /^\d{4}-\d{2}-\d{2}$/.test((node.title || "").trim());
+  const isDailyNote = parseDailyTitle(displayTitle) !== null;
+  const adjacentDailyTitles = useMemo(
+    () => getAdjacentDailyTitles(displayTitle),
+    [displayTitle],
+  );
+
+  // Word / character / reading-time stats for quiet inline status pill
+  const wordStats = useMemo(() => {
+    const clean = stripAllEmbedMarkers(displayBody || "");
+    const chars = clean.length;
+    const trimmed = clean.trim();
+    const words = trimmed ? trimmed.split(/\s+/).length : 0;
+    const readMins = words > 0 ? Math.max(1, Math.ceil(words / 225)) : 0;
+    return { words, chars, readMins };
+  }, [displayBody]);
+
+  // Compute merged absolute Y positions for all measured headings across prose segments
+  const getMeasuredHeadingsAbs = useCallback((): Array<{ slug: string; y: number }> => {
+    const combined = new Map<string, number>();
+    for (const [segIdxStr, map] of Object.entries(segmentHeadingsRef.current)) {
+      const segIdx = Number(segIdxStr);
+      const segOffset = bodyContainerYRef.current + (segmentYMapRef.current[segIdx] ?? 0);
+      for (const [slug, relY] of Object.entries(map)) {
+        const absY = segOffset + relY;
+        combined.set(slug, absY);
+        headingYMapRef.current[slug] = absY;
+      }
+    }
+    return Array.from(combined.entries())
+      .map(([slug, y]) => ({ slug, y }))
+      .sort((a, b) => a.y - b.y);
+  }, []);
+
+  const tryScrollToHeadingTarget = useCallback(
+    (req: { slug: string; text: string; nonce: number }): boolean => {
+      const entries = getMeasuredHeadingsAbs();
+      if (entries.length === 0) return false;
+      const candidates = [
+        req.slug,
+        slugifyHeading(req.text),
+        req.text.replace(/^#/, "").trim().toLowerCase(),
+      ].filter(Boolean);
+      let match = entries.find((e) => candidates.includes(e.slug));
+      if (!match) {
+        match = entries.find((e) =>
+          candidates.some((c) => e.slug.includes(c) || c.includes(e.slug)),
+        );
+      }
+      if (!match) return false;
+      handledHeadingNonceRef.current = req.nonce;
+      pendingHeadingReqRef.current = null;
+      scrollViewRef.current?.scrollTo({ y: Math.max(0, match.y - 12), animated: true });
+      return true;
+    },
+    [getMeasuredHeadingsAbs],
+  );
+
+  // Fulfill cross-page or RightInspectorDrawer scroll-to-heading requests
+  useEffect(() => {
+    if (!scrollToHeadingRequest) return;
+    if (handledHeadingNonceRef.current === scrollToHeadingRequest.nonce) return;
+    pendingHeadingReqRef.current = scrollToHeadingRequest;
+    if (tryScrollToHeadingTarget(scrollToHeadingRequest)) return;
+    const t1 = setTimeout(() => {
+      if (pendingHeadingReqRef.current?.nonce === scrollToHeadingRequest.nonce) {
+        tryScrollToHeadingTarget(scrollToHeadingRequest);
+      }
+    }, 140);
+    const t2 = setTimeout(() => {
+      if (pendingHeadingReqRef.current?.nonce === scrollToHeadingRequest.nonce) {
+        tryScrollToHeadingTarget(scrollToHeadingRequest);
+      }
+    }, 420);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [scrollToHeadingRequest, node.id, displayBody, loadingBody, tryScrollToHeadingTarget]);
+
+  const handlePageScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (!onActiveHeadingChange) return;
+      const entries = getMeasuredHeadingsAbs();
+      if (entries.length === 0) return;
+      const scrollY = e.nativeEvent.contentOffset.y;
+      let activeSlug = entries[0].slug;
+      for (const entry of entries) {
+        if (entry.y <= scrollY + 48) {
+          activeSlug = entry.slug;
+        } else {
+          break;
+        }
+      }
+      if (activeSlug !== lastReportedActiveHeadingRef.current) {
+        lastReportedActiveHeadingRef.current = activeSlug;
+        onActiveHeadingChange(activeSlug);
+      }
+    },
+    [getMeasuredHeadingsAbs, onActiveHeadingChange],
+  );
 
   const dailyAgendaItems = useMemo(() => {
     if (!isDailyNote) return [];
@@ -1140,14 +1353,55 @@ const PageScreenInner = function PageScreen({
   );
 
   const applyBodyChange = useCallback(
-    (nextBody: string, recordUndo = true) => {
+    (
+      nextBody: string,
+      recordUndoOrOpts: boolean | { recordUndo?: boolean; immediate?: boolean } = true,
+    ) => {
       if (bodyUnavailable) return;
+      const recordUndo =
+        typeof recordUndoOrOpts === "boolean"
+          ? recordUndoOrOpts
+          : (recordUndoOrOpts.recordUndo ?? true);
+      const immediate =
+        typeof recordUndoOrOpts === "boolean"
+          ? true
+          : (recordUndoOrOpts.immediate ?? true);
+
       if (recordUndo && nextBody !== bodyDraft) {
         const stack = undoStackRef.current;
-        if (stack[stack.length - 1] !== bodyDraft) {
-          stack.push(bodyDraft);
-          if (stack.length > 40) stack.shift();
+        const delta = Math.abs(nextBody.length - bodyDraft.length);
+        const isBoundary =
+          immediate ||
+          delta > 1 ||
+          (nextBody.length === bodyDraft.length + 1 && nextBody.includes("\n") &&
+            nextBody.split("\n").length !== bodyDraft.split("\n").length);
+
+        if (isBoundary) {
+          if (undoBurstTimerRef.current) {
+            clearTimeout(undoBurstTimerRef.current);
+            undoBurstTimerRef.current = null;
+          }
+          undoBurstActiveRef.current = false;
+          if (stack[stack.length - 1] !== bodyDraft) {
+            stack.push(bodyDraft);
+            if (stack.length > 80) stack.shift();
+          }
+        } else {
+          // Coalesce consecutive single-character typing bursts (~700ms window)
+          if (!undoBurstActiveRef.current) {
+            if (stack[stack.length - 1] !== bodyDraft) {
+              stack.push(bodyDraft);
+              if (stack.length > 80) stack.shift();
+            }
+            undoBurstActiveRef.current = true;
+          }
+          if (undoBurstTimerRef.current) clearTimeout(undoBurstTimerRef.current);
+          undoBurstTimerRef.current = setTimeout(() => {
+            undoBurstTimerRef.current = null;
+            undoBurstActiveRef.current = false;
+          }, 700);
         }
+
         redoStackRef.current = [];
         setUndoDepth(stack.length);
         setRedoDepth(0);
@@ -1161,6 +1415,11 @@ const PageScreenInner = function PageScreen({
   const handleUndo = () => {
     const prev = undoStackRef.current.pop();
     if (prev === undefined) return;
+    if (undoBurstTimerRef.current) {
+      clearTimeout(undoBurstTimerRef.current);
+      undoBurstTimerRef.current = null;
+    }
+    undoBurstActiveRef.current = false;
     redoStackRef.current.push(bodyDraft);
     setUndoDepth(undoStackRef.current.length);
     setRedoDepth(redoStackRef.current.length);
@@ -1171,6 +1430,11 @@ const PageScreenInner = function PageScreen({
   const handleRedo = () => {
     const next = redoStackRef.current.pop();
     if (next === undefined) return;
+    if (undoBurstTimerRef.current) {
+      clearTimeout(undoBurstTimerRef.current);
+      undoBurstTimerRef.current = null;
+    }
+    undoBurstActiveRef.current = false;
     undoStackRef.current.push(bodyDraft);
     setUndoDepth(undoStackRef.current.length);
     setRedoDepth(redoStackRef.current.length);
@@ -1219,6 +1483,11 @@ const PageScreenInner = function PageScreen({
     onEditingChange?.(false);
   };
 
+  const updateEditorSelection = useCallback((nextSel: { start: number; end: number }) => {
+    prevSelectionRef.current = nextSel;
+    setSelection(nextSel);
+  }, []);
+
   const insertSnippet = (before: string, after = "") => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const start = Math.min(selection.start, bodyDraft.length);
@@ -1226,19 +1495,224 @@ const PageScreenInner = function PageScreen({
     const selected = bodyDraft.slice(start, end);
     const next =
       bodyDraft.slice(0, start) + before + selected + after + bodyDraft.slice(end);
-    applyBodyChange(next);
+    applyBodyChange(next, { immediate: true });
+    const nextCursor = start + before.length + selected.length;
+    updateEditorSelection({ start: nextCursor, end: nextCursor });
   };
+
+  const applySelectionTransform = (
+    res: { text: string; selStart: number; selEnd: number },
+  ) => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    applyBodyChange(res.text, { immediate: true });
+    updateEditorSelection({ start: res.selStart, end: res.selEnd });
+  };
+
+  // Live `/command` filter context at cursor
+  const slashFilterCtx = useMemo(
+    () => (editing ? getSlashFilterContext(bodyDraft, selection.start) : null),
+    [editing, bodyDraft, selection.start],
+  );
+
+  const filteredSlashCommands = useMemo(() => {
+    const q = (slashFilterCtx?.query ?? "").trim().toLowerCase();
+    if (!q) return SLASH_COMMANDS;
+    return SLASH_COMMANDS.filter(
+      (cmd) =>
+        cmd.id.toLowerCase().includes(q) ||
+        cmd.label.toLowerCase().includes(q) ||
+        cmd.desc.toLowerCase().includes(q),
+    );
+  }, [slashFilterCtx?.query]);
+
+  // Live `#tag` autocomplete context & suggestions from vault nested tag tree
+  const tagAutocompleteCtx = useMemo(
+    () => (editing ? getTagAutocompleteContext(bodyDraft, selection.start) : null),
+    [editing, bodyDraft, selection.start],
+  );
+
+  const allVaultTags = useMemo(() => {
+    if (!editing) return [];
+    const activeNodes = allNodes.filter(
+      (n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n),
+    );
+    return flattenTagTree(extractNestedTagTree(activeNodes)).sort(
+      (a, b) => b.totalCount - a.totalCount || a.fullTag.localeCompare(b.fullTag),
+    );
+  }, [editing, allNodes]);
+
+  const tagSuggestions = useMemo(() => {
+    if (!tagAutocompleteCtx) return [];
+    const q = tagAutocompleteCtx.query.trim().toLowerCase();
+    return allVaultTags
+      .filter((t) => !q || t.fullTag.toLowerCase().includes(q))
+      .slice(0, 16);
+  }, [tagAutocompleteCtx, allVaultTags]);
+
+  const applyExpandedTemplate = useCallback(
+    async (
+      tpl: TrackrNode,
+      tplBody: string,
+      promptValues: Record<string, string>,
+      insertCursor: number | null,
+    ) => {
+      const expanded = expandTemplateContent(tplBody, {
+        title: titleDraft || node.title,
+        promptValues,
+      });
+
+      let nextBody: string;
+      let nextCursor: number | null = null;
+      if (insertCursor !== null) {
+        const pos = Math.max(0, Math.min(bodyDraft.length, insertCursor));
+        nextBody = bodyDraft.slice(0, pos) + expanded.body + bodyDraft.slice(pos);
+        nextCursor = pos + expanded.body.length;
+      } else if (editing) {
+        const start = Math.max(0, Math.min(bodyDraft.length, selection.start));
+        const end = Math.max(start, Math.min(bodyDraft.length, selection.end));
+        nextBody = bodyDraft.slice(0, start) + expanded.body + bodyDraft.slice(end);
+        nextCursor = start + expanded.body.length;
+      } else {
+        const base = (bodyDraft || "").trimEnd();
+        nextBody = base ? `${base}\n\n${expanded.body}` : expanded.body;
+      }
+
+      applyBodyChange(nextBody, { immediate: true });
+      if (nextCursor !== null) {
+        updateEditorSelection({ start: nextCursor, end: nextCursor });
+      }
+
+      // Merge extracted frontmatter properties without clobbering populated existing values
+      const existingProps = (node.props ?? {}) as Record<string, unknown>;
+      const mergedProps = mergeTemplateProperties(existingProps, expanded.props);
+      const propsDelta: Record<string, PropValue | null> = {};
+      for (const [k, v] of Object.entries(mergedProps)) {
+        if (existingProps[k] !== v) {
+          if (Array.isArray(v)) {
+            propsDelta[k] = v.map((item) => String(item)).join(", ");
+          } else if (
+            typeof v === "string" ||
+            typeof v === "number" ||
+            typeof v === "boolean"
+          ) {
+            propsDelta[k] = v;
+          } else if (v !== null && v !== undefined) {
+            propsDelta[k] = String(v);
+          }
+        }
+      }
+
+      const patchPayload: {
+        body_md: string;
+        props?: Record<string, PropValue | null>;
+      } = { body_md: nextBody };
+      if (Object.keys(propsDelta).length > 0) {
+        patchPayload.props = propsDelta;
+      }
+
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      try {
+        await onSavePatch(node.id, patchPayload);
+        dirtyRef.current = false;
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        onNotify?.(`Inserted template "${tpl.title || "Template"}"`);
+      } catch (err) {
+        Alert.alert("Template failed", err instanceof Error ? err.message : String(err));
+      }
+    },
+    [
+      titleDraft,
+      node.id,
+      node.title,
+      node.props,
+      bodyDraft,
+      editing,
+      selection.start,
+      selection.end,
+      applyBodyChange,
+      updateEditorSelection,
+      onSavePatch,
+      onNotify,
+    ],
+  );
+
+  const handleSelectTemplate = useCallback(
+    async (tpl: TrackrNode) => {
+      setTemplatePickerOpen(false);
+      void Haptics.selectionAsync();
+      const insertCursor = pendingTemplateCursorRef.current;
+      pendingTemplateCursorRef.current = null;
+
+      let tplBody = tpl.body_md || "";
+      if (tpl.body_omitted && onHydrateNode) {
+        const hydrated = await onHydrateNode(tpl.id).catch(() => null);
+        if (hydrated && typeof hydrated.body_md === "string") {
+          tplBody = hydrated.body_md;
+        }
+      }
+
+      // If template has no body text at all, fall back to server-side structural template insertion
+      if (!tplBody.trim() && onInsertTemplate) {
+        if (dirtyRef.current) {
+          await flushSave(
+            latestDraftRef.current.title,
+            latestDraftRef.current.body,
+            node.id,
+            draftVersionRef.current,
+          );
+        }
+        await onInsertTemplate(node, tpl.id);
+        return;
+      }
+
+      const prompts = extractTemplatePrompts(tplBody);
+      if (prompts.length > 0) {
+        const defaults: Record<string, string> = {};
+        for (const p of prompts) defaults[p.key] = p.defaultValue;
+        setTemplatePromptModal({
+          tpl,
+          tplBody,
+          prompts,
+          values: defaults,
+          insertCursor,
+        });
+        return;
+      }
+
+      await applyExpandedTemplate(tpl, tplBody, {}, insertCursor);
+    },
+    [onHydrateNode, onInsertTemplate, flushSave, node, applyExpandedTemplate],
+  );
 
   const executeSlashCommand = (cmd: (typeof SLASH_COMMANDS)[number]) => {
     setSlashMenuOpen(false);
-    // Remove trailing "/" trigger before cursor if present
     const curPos = Math.min(selection.start, bodyDraft.length);
-    const beforeCursor = bodyDraft.slice(0, curPos);
-    const slashMatch = /(?:^|\n)(\/[a-z0-9]*)$/i.exec(beforeCursor);
-    const insertAt = slashMatch ? beforeCursor.length - slashMatch[1].length : curPos;
-    const baseBody = slashMatch
-      ? beforeCursor.slice(0, insertAt) + bodyDraft.slice(curPos)
+    const ctx = getSlashFilterContext(bodyDraft, curPos);
+    const insertAt = ctx ? ctx.start : curPos;
+    const baseBody = ctx
+      ? bodyDraft.slice(0, ctx.start) + bodyDraft.slice(ctx.end)
       : bodyDraft;
+
+    if (cmd.kind === "template") {
+      if (ctx) {
+        applyBodyChange(baseBody, { immediate: true });
+        updateEditorSelection({ start: insertAt, end: insertAt });
+      }
+      pendingTemplateCursorRef.current = insertAt;
+      setTemplatePickerOpen(true);
+      return;
+    }
+
+    if (cmd.kind === "callout") {
+      const res = insertCalloutAtCursor(baseBody, insertAt, "note");
+      applyBodyChange(res.text, { immediate: true });
+      updateEditorSelection({ start: res.cursor, end: res.cursor });
+      return;
+    }
+
     if (cmd.kind === "row") {
       const atLine = baseBody.slice(0, insertAt).split("\n").length - 1;
       const res = insertTextRow(
@@ -1248,13 +1722,118 @@ const PageScreenInner = function PageScreen({
         atLine,
         (id) => pageFlow.blocksById.has(id),
       );
-      applyBodyChange(res.body);
+      applyBodyChange(res.body, { immediate: true });
       onNotify?.(`Inserted ${cmd.label} layout`);
     } else if (cmd.snippet) {
       const next = baseBody.slice(0, insertAt) + cmd.snippet + baseBody.slice(insertAt);
-      applyBodyChange(next);
+      applyBodyChange(next, { immediate: true });
+      const nextPos = insertAt + cmd.snippet.length;
+      updateEditorSelection({ start: nextPos, end: nextPos });
     }
   };
+
+  // Note Composer: open Extract to New Note modal (selection or current heading section)
+  const openExtractComposer = useCallback(() => {
+    const start = Math.max(0, Math.min(bodyDraft.length, Math.min(selection.start, selection.end)));
+    const end = Math.max(0, Math.min(bodyDraft.length, Math.max(selection.start, selection.end)));
+    const selectedText = bodyDraft.slice(start, end).trim();
+
+    if (editing && end > start && selectedText.length > 0) {
+      const firstLine = selectedText
+        .split("\n")[0]
+        .replace(/^#+\s*/, "")
+        .replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, "")
+        .trim()
+        .slice(0, 60);
+      setExtractModal({
+        mode: "selection",
+        selStart: start,
+        selEnd: end,
+        headingLineIndex: -1,
+        title: firstLine || "Extracted Note",
+        preview: selectedText.slice(0, 200),
+      });
+      return;
+    }
+
+    const headings = extractNoteHeadings(bodyDraft);
+    if (headings.length === 0) {
+      Alert.alert(
+        "Nothing to Extract",
+        "Select text while editing or add a Markdown heading (# Section) to extract into a new note.",
+      );
+      return;
+    }
+
+    // Default to heading at or immediately preceding current cursor line
+    const cursorLine = editing ? bodyDraft.slice(0, start).split("\n").length - 1 : 0;
+    let chosen = headings[0];
+    for (const h of headings) {
+      if (h.lineIndex <= cursorLine) chosen = h;
+      else break;
+    }
+    const secPreview =
+      extractHeadingSectionToNote(bodyDraft, chosen.lineIndex, chosen.text)?.extractedBody ?? "";
+    setExtractModal({
+      mode: "heading",
+      selStart: 0,
+      selEnd: 0,
+      headingLineIndex: chosen.lineIndex,
+      title: chosen.text,
+      preview: secPreview.slice(0, 200),
+    });
+  }, [bodyDraft, editing, selection.start, selection.end]);
+
+  const handleConfirmExtract = useCallback(async () => {
+    if (!extractModal || !onCreateExtractedNote) return;
+    const cleanTitle = extractModal.title.trim();
+    if (!cleanTitle) {
+      Alert.alert("Title required", "Enter a title for the new note.");
+      return;
+    }
+
+    let updatedSourceBody = bodyDraft;
+    let extractedBody = "";
+    if (extractModal.mode === "selection") {
+      const res = extractSelectionToNote(
+        bodyDraft,
+        extractModal.selStart,
+        extractModal.selEnd,
+        cleanTitle,
+      );
+      updatedSourceBody = res.updatedSourceBody;
+      extractedBody = res.extractedBody;
+    } else {
+      const res = extractHeadingSectionToNote(
+        bodyDraft,
+        extractModal.headingLineIndex,
+        cleanTitle,
+      );
+      if (!res) {
+        Alert.alert("Extract failed", "Could not locate that heading section.");
+        return;
+      }
+      updatedSourceBody = res.updatedSourceBody;
+      extractedBody = res.extractedBody;
+    }
+
+    setExtractModal(null);
+    try {
+      const created = await onCreateExtractedNote(cleanTitle, extractedBody, node.parent_id);
+      if (created) {
+        applyBodyChange(updatedSourceBody, { immediate: true });
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        await onSavePatch(node.id, { body_md: updatedSourceBody });
+        dirtyRef.current = false;
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+    } catch (err) {
+      Alert.alert("Extract failed", err instanceof Error ? err.message : String(err));
+    }
+  }, [extractModal, onCreateExtractedNote, bodyDraft, node.id, node.parent_id, applyBodyChange, onSavePatch]);
 
   // Detect active `[[query` autocomplete at cursor while editing
   const wikilinkQuery = useMemo(() => {
@@ -1964,6 +2543,7 @@ const PageScreenInner = function PageScreen({
           onUpdateBlock={onUpdateBlock}
           onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
           onTrashRow={onTrashNode}
+          onEnsureNodeBody={onEnsureNodeBody}
           onAddItem={onAddCollectionItem}
         />
       );
@@ -2123,6 +2703,8 @@ const PageScreenInner = function PageScreen({
                             text={item.text}
                             server={server}
                             allNodes={allNodes}
+                            currentNode={node}
+                            onHydrateNode={onHydrateNode}
                             sourceLines={item.sourceLines}
                             onToggleTask={
                               !pageLocked && !bodyUnavailable ? handleToggleTask : undefined
@@ -2442,8 +3024,19 @@ const PageScreenInner = function PageScreen({
         ref={scrollViewRef}
         style={{ flex: 1 }}
         scrollEnabled={!canvasGestureActive}
+        onScroll={handlePageScroll}
+        scrollEventThrottle={120}
         contentContainerStyle={[
           styles.pageScroll,
+          winWidth >= 768 &&
+            !isFullCollection &&
+            !isCanvas &&
+            node.props?.full_width !== true &&
+            node.props?.full_width !== "true" && {
+              maxWidth: 740,
+              alignSelf: "center",
+              width: "100%",
+            },
           editing && { paddingBottom: Math.max(36, insets.bottom + 24) },
         ]}
         keyboardShouldPersistTaps="handled"
@@ -2556,6 +3149,23 @@ const PageScreenInner = function PageScreen({
               />
             </Pressable>
 
+            {onOpenInspector && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open inspector"
+                hitSlop={8}
+                style={styles.ghostIcon}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onOpenInspector();
+                }}
+              >
+                <View style={{ transform: [{ scaleX: -1 }] }}>
+                  <IconSidebar size={16} color={theme.textSoft} />
+                </View>
+              </Pressable>
+            )}
+
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Page menu"
@@ -2570,6 +3180,52 @@ const PageScreenInner = function PageScreen({
             </Pressable>
           </View>
         </View>
+
+        {/* Quiet Borderless Daily Note Prev / Next Bar */}
+        {adjacentDailyTitles && onOpenOrCreatePeriodicNote && (
+          <View style={styles.dailyNavRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Open yesterday ${adjacentDailyTitles.yesterday}`}
+              hitSlop={8}
+              style={styles.dailyNavBtn}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                void onOpenOrCreatePeriodicNote(adjacentDailyTitles.yesterday, {
+                  body_md: `## ${adjacentDailyTitles.yesterday}\n\n- [ ] `,
+                  props: { date: adjacentDailyTitles.yesterday },
+                });
+              }}
+            >
+              <Text style={[styles.dailyNavTxt, { color: theme.textMuted }]}>
+                ← Yesterday
+              </Text>
+              <Text style={[styles.dailyNavDate, { color: theme.textDim }]}>
+                {adjacentDailyTitles.yesterday}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Open tomorrow ${adjacentDailyTitles.tomorrow}`}
+              hitSlop={8}
+              style={styles.dailyNavBtn}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                void onOpenOrCreatePeriodicNote(adjacentDailyTitles.tomorrow, {
+                  body_md: `## ${adjacentDailyTitles.tomorrow}\n\n- [ ] `,
+                  props: { date: adjacentDailyTitles.tomorrow },
+                });
+              }}
+            >
+              <Text style={[styles.dailyNavDate, { color: theme.textDim }]}>
+                {adjacentDailyTitles.tomorrow}
+              </Text>
+              <Text style={[styles.dailyNavTxt, { color: theme.textMuted }]}>
+                Tomorrow →
+              </Text>
+            </Pressable>
+          </View>
+        )}
 
         {/* Page Cover Banner & Optional Icon Badge */}
         {(() => {
@@ -2736,6 +3392,16 @@ const PageScreenInner = function PageScreen({
                   </Pressable>
                 )}
               </View>
+
+              {/* Quiet Inline Word Count & Reading Time Pill */}
+              {!isFullCollection && !isCanvas && (wordStats.chars > 0 || displayEditing) && (
+                <View style={styles.wordStatsRow}>
+                  <Text style={[styles.wordStatsTxt, { color: theme.textDim }]}>
+                    {wordStats.words} {wordStats.words === 1 ? "word" : "words"} · {wordStats.chars} chars
+                    {wordStats.readMins > 0 ? ` · ~${wordStats.readMins} min read` : ""}
+                  </Text>
+                </View>
+              )}
             </>
           );
         })()}
@@ -2899,6 +3565,7 @@ const PageScreenInner = function PageScreen({
               primaryCollectionBlock && !pageLocked ? (b) => setEditingBlock(b) : undefined
             }
             onTrashRow={onTrashNode}
+            onEnsureNodeBody={onEnsureNodeBody}
             onAddItem={onAddCollectionItem}
           />
         ) : bodyPendingLoad ? (
@@ -2933,6 +3600,7 @@ const PageScreenInner = function PageScreen({
         ) : isCanvas ? (
           <CanvasEditor
             nodeId={node.id}
+            wsId={workspaceId}
             body={displayBody}
             allNodes={allNodes}
             server={server}
@@ -2940,8 +3608,11 @@ const PageScreenInner = function PageScreen({
             onGestureActiveChange={setCanvasGestureActive}
             onOpenNode={onSelectNode}
             onOpenWikilink={onOpenWikilink}
+            onEnsureNodeBody={onEnsureNodeBody}
+            onHydrateNode={onHydrateNode}
+            onSaveLinkedNode={onSaveLinkedNode}
             onSaveBody={(nextBody) => {
-              applyBodyChange(nextBody);
+              applyBodyChange(nextBody, { immediate: true });
             }}
           />
         ) : displayEditing ? (
@@ -2960,16 +3631,59 @@ const PageScreenInner = function PageScreen({
                 lineHeight: Math.round(15 * lineHeightMult),
               },
             ]}
-            placeholder="Write in Markdown... (type / for blocks or [[ to link)"
+            placeholder="Write in Markdown... (type / for blocks, # for tags, or [[ to link)"
             placeholderTextColor={theme.textDim}
             value={displayBody}
             onChangeText={(t) => {
-              applyBodyChange(t);
-              if (/(?:^|\n)\/$/.test(t.slice(0, selection.start + 1))) {
-                setSlashMenuOpen(true);
+              const prevText = bodyDraft;
+              const prevSel = prevSelectionRef.current;
+
+              // 1. Smart URL paste over non-empty selection → [selected](url)
+              if (prevSel.end > prevSel.start && prevSel.end <= prevText.length) {
+                const prefix = prevText.slice(0, prevSel.start);
+                const suffix = prevText.slice(prevSel.end);
+                if (
+                  t.startsWith(prefix) &&
+                  t.endsWith(suffix) &&
+                  t.length >= prefix.length + suffix.length
+                ) {
+                  const pasted = t.slice(prefix.length, t.length - suffix.length);
+                  const smart = applySmartUrlPaste(prevText, prevSel.start, prevSel.end, pasted);
+                  if (smart) {
+                    applyBodyChange(smart.text, { immediate: true });
+                    updateEditorSelection({ start: smart.selStart, end: smart.selEnd });
+                    return;
+                  }
+                }
               }
+
+              // 2. Smart list continuation on single Enter (\n)
+              if (t.length === prevText.length + 1) {
+                let insIdx = 0;
+                while (insIdx < prevText.length && prevText[insIdx] === t[insIdx]) {
+                  insIdx += 1;
+                }
+                if (
+                  t[insIdx] === "\n" &&
+                  prevText.slice(insIdx) === t.slice(insIdx + 1)
+                ) {
+                  const cont = continueListOnEnter(prevText, insIdx);
+                  if (cont) {
+                    applyBodyChange(cont.text, { immediate: true });
+                    updateEditorSelection({ start: cont.cursor, end: cont.cursor });
+                    return;
+                  }
+                }
+              }
+
+              // 3. Coalesced typing undo snapshot
+              applyBodyChange(t, { immediate: false });
             }}
-            onSelectionChange={(e) => setSelection(e.nativeEvent.selection)}
+            onSelectionChange={(e) => {
+              const sel = e.nativeEvent.selection;
+              prevSelectionRef.current = sel;
+              setSelection(sel);
+            }}
             multiline
             textAlignVertical="top"
             autoCapitalize="sentences"
@@ -3074,6 +3788,8 @@ const PageScreenInner = function PageScreen({
                       text={seg.text}
                       server={server}
                       allNodes={allNodes}
+                      currentNode={node}
+                      onHydrateNode={onHydrateNode}
                       sourceLines={seg.sourceLines}
                       pageFont={pageFont}
                       smallText={smallText}
@@ -3095,12 +3811,31 @@ const PageScreenInner = function PageScreen({
                       onOpenWikilink={onOpenWikilink}
                       onOpenTag={onOpenTag}
                       onHeadingLayout={(slug, relY) => {
+                        const segMap = segmentHeadingsRef.current[idx] ?? {};
+                        segMap[slug] = relY;
+                        segmentHeadingsRef.current[idx] = segMap;
                         const absY =
                           bodyContainerYRef.current + (segmentYMapRef.current[idx] ?? 0) + relY;
                         headingYMapRef.current[slug] = absY;
+                        if (pendingHeadingReqRef.current) {
+                          tryScrollToHeadingTarget(pendingHeadingReqRef.current);
+                        }
+                      }}
+                      onHeadingsMeasured={(positions) => {
+                        segmentHeadingsRef.current[idx] = { ...positions };
+                        const segOffset =
+                          bodyContainerYRef.current + (segmentYMapRef.current[idx] ?? 0);
+                        for (const [slug, relY] of Object.entries(positions)) {
+                          headingYMapRef.current[slug] = segOffset + relY;
+                        }
+                        if (pendingHeadingReqRef.current) {
+                          tryScrollToHeadingTarget(pendingHeadingReqRef.current);
+                        }
                       }}
                       onJumpToHeading={(slug) => {
-                        const y = headingYMapRef.current[slug];
+                        const entries = getMeasuredHeadingsAbs();
+                        const hit = entries.find((e) => e.slug === slug);
+                        const y = hit?.y ?? headingYMapRef.current[slug];
                         if (typeof y === "number") {
                           scrollViewRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
                         }
@@ -3305,8 +4040,60 @@ const PageScreenInner = function PageScreen({
         </View>
       )}
 
-      {/* / Slash Command Strip while editing */}
-      {editing && slashMenuOpen && (
+      {/* #tag Autocomplete Strip while editing */}
+      {editing && tagAutocompleteCtx !== null && tagSuggestions.length > 0 && (
+        <View
+          style={{
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: theme.borderStrong,
+            backgroundColor: theme.bgElevated,
+            paddingHorizontal: 10,
+            paddingVertical: 6,
+          }}
+        >
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="always"
+            contentContainerStyle={{ gap: 6 }}
+          >
+            {tagSuggestions.map((tag) => (
+              <Pressable
+                key={tag.fullTag}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  borderRadius: 999,
+                  backgroundColor: theme.accentBg,
+                  borderWidth: 1,
+                  borderColor: theme.accentBorder,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                }}
+                onPress={() => {
+                  const ctx = tagAutocompleteCtx;
+                  const inserted = `#${tag.fullTag} `;
+                  const next =
+                    bodyDraft.slice(0, ctx.start) + inserted + bodyDraft.slice(ctx.end);
+                  applyBodyChange(next, { immediate: true });
+                  const nextPos = ctx.start + inserted.length;
+                  updateEditorSelection({ start: nextPos, end: nextPos });
+                  void Haptics.selectionAsync();
+                }}
+              >
+                <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.accent }}>
+                  #{tag.fullTag}
+                </Text>
+                <Text style={{ fontSize: 10.5, color: theme.textMuted }}>{tag.totalCount}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      )}
+
+      {/* / Slash Command Strip (with live /query filtering) while editing */}
+      {editing && (slashMenuOpen || (slashFilterCtx !== null && filteredSlashCommands.length > 0)) && (
         <View
           style={{
             borderTopWidth: StyleSheet.hairlineWidth,
@@ -3319,30 +4106,38 @@ const PageScreenInner = function PageScreen({
         >
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
             <Text style={{ fontSize: 11, fontWeight: "700", color: theme.textMuted }}>
-              SLASH COMMANDS
+              {slashFilterCtx?.query
+                ? `SLASH COMMANDS · /${slashFilterCtx.query}`
+                : "SLASH COMMANDS"}
             </Text>
             <Pressable onPress={() => setSlashMenuOpen(false)} hitSlop={8}>
               <IconX size={14} color={theme.textMuted} />
             </Pressable>
           </View>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={{ gap: 6 }}>
-            {SLASH_COMMANDS.map((cmd) => (
-              <Pressable
-                key={cmd.id}
-                style={{
-                  paddingHorizontal: 10,
-                  paddingVertical: 6,
-                  borderRadius: 8,
-                  borderWidth: 1,
-                  borderColor: theme.border,
-                  backgroundColor: theme.bgCard,
-                }}
-                onPress={() => executeSlashCommand(cmd)}
-              >
-                <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.accent }}>{cmd.label}</Text>
-                <Text style={{ fontSize: 10.5, color: theme.textMuted }}>{cmd.desc}</Text>
-              </Pressable>
-            ))}
+            {filteredSlashCommands.length === 0 ? (
+              <Text style={{ fontSize: 12, color: theme.textMuted, paddingVertical: 4 }}>
+                No matching slash commands
+              </Text>
+            ) : (
+              filteredSlashCommands.map((cmd) => (
+                <Pressable
+                  key={cmd.id}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                    backgroundColor: theme.bgCard,
+                  }}
+                  onPress={() => executeSlashCommand(cmd)}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.accent }}>{cmd.label}</Text>
+                  <Text style={{ fontSize: 10.5, color: theme.textMuted }}>{cmd.desc}</Text>
+                </Pressable>
+              ))
+            )}
           </ScrollView>
         </View>
       )}
@@ -3365,13 +4160,13 @@ const PageScreenInner = function PageScreen({
               style={[
                 styles.fmtBtn,
                 {
-                  borderColor: slashMenuOpen ? theme.accent : theme.border,
-                  backgroundColor: slashMenuOpen ? theme.accentBg : theme.bg,
+                  borderColor: slashMenuOpen || slashFilterCtx !== null ? theme.accent : theme.border,
+                  backgroundColor: slashMenuOpen || slashFilterCtx !== null ? theme.accentBg : theme.bg,
                 },
               ]}
               onPress={() => setSlashMenuOpen((v) => !v)}
             >
-              <Text style={[styles.fmtBold, { color: slashMenuOpen ? theme.accent : theme.text }]}>/</Text>
+              <Text style={[styles.fmtBold, { color: slashMenuOpen || slashFilterCtx !== null ? theme.accent : theme.text }]}>/</Text>
             </Pressable>
             <Pressable
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg, opacity: undoDepth > 0 ? 1 : 0.4 }]}
@@ -3408,22 +4203,112 @@ const PageScreenInner = function PageScreen({
             </Pressable>
             <Pressable
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() => insertSnippet("**", "**")}
+              onPress={() =>
+                applySelectionTransform(
+                  wrapSelectionMarkdown(bodyDraft, selection.start, selection.end, "**"),
+                )
+              }
             >
               <Text style={[styles.fmtBold, { color: theme.text }]}>B</Text>
             </Pressable>
             <Pressable
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() => insertSnippet("*", "*")}
+              onPress={() =>
+                applySelectionTransform(
+                  wrapSelectionMarkdown(bodyDraft, selection.start, selection.end, "*"),
+                )
+              }
             >
               <Text style={[styles.fmtItalic, { color: theme.text }]}>I</Text>
             </Pressable>
             <Pressable
+              accessibilityLabel="Highlight"
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() => insertSnippet("- [ ] ")}
+              onPress={() =>
+                applySelectionTransform(
+                  wrapSelectionMarkdown(bodyDraft, selection.start, selection.end, "=="),
+                )
+              }
+            >
+              <Text style={[styles.fmtTxt, { color: theme.text, fontWeight: "700" }]}>==</Text>
+            </Pressable>
+            <Pressable
+              accessibilityLabel="Strikethrough"
+              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+              onPress={() =>
+                applySelectionTransform(
+                  wrapSelectionMarkdown(bodyDraft, selection.start, selection.end, "~~"),
+                )
+              }
+            >
+              <Text style={[styles.fmtTxt, { color: theme.text, textDecorationLine: "line-through" }]}>S</Text>
+            </Pressable>
+            <Pressable
+              accessibilityLabel="Inline code"
+              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+              onPress={() =>
+                applySelectionTransform(
+                  wrapSelectionMarkdown(bodyDraft, selection.start, selection.end, "`"),
+                )
+              }
+            >
+              <Text style={[styles.fmtMono, { color: theme.text }]}>`Code`</Text>
+            </Pressable>
+            <Pressable
+              accessibilityLabel="Toggle checkbox"
+              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+              onPress={() =>
+                applySelectionTransform(
+                  toggleCheckboxLines(bodyDraft, selection.start, selection.end),
+                )
+              }
             >
               <IconCheckSquare size={14} color={theme.text} />
               <Text style={[styles.fmtTxt, { color: theme.text }]}>Task</Text>
+            </Pressable>
+            <Pressable
+              accessibilityLabel="Indent lines"
+              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+              onPress={() =>
+                applySelectionTransform(
+                  indentLines(bodyDraft, selection.start, selection.end, "indent"),
+                )
+              }
+            >
+              <Text style={[styles.fmtTxt, { color: theme.text }]}>Indent</Text>
+            </Pressable>
+            <Pressable
+              accessibilityLabel="Outdent lines"
+              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+              onPress={() =>
+                applySelectionTransform(
+                  indentLines(bodyDraft, selection.start, selection.end, "outdent"),
+                )
+              }
+            >
+              <Text style={[styles.fmtTxt, { color: theme.text }]}>Outdent</Text>
+            </Pressable>
+            <Pressable
+              accessibilityLabel="Move line up"
+              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+              onPress={() =>
+                applySelectionTransform(
+                  moveLines(bodyDraft, selection.start, selection.end, "up"),
+                )
+              }
+            >
+              <Text style={[styles.fmtTxt, { color: theme.text }]}>Move ↑</Text>
+            </Pressable>
+            <Pressable
+              accessibilityLabel="Move line down"
+              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+              onPress={() =>
+                applySelectionTransform(
+                  moveLines(bodyDraft, selection.start, selection.end, "down"),
+                )
+              }
+            >
+              <Text style={[styles.fmtTxt, { color: theme.text }]}>Move ↓</Text>
             </Pressable>
             <Pressable
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
@@ -3437,6 +4322,30 @@ const PageScreenInner = function PageScreen({
               onPress={() => insertSnippet("[[", "]]")}
             >
               <Text style={[styles.fmtMono, { color: theme.text }]}>[[Link]]</Text>
+            </Pressable>
+            <Pressable
+              accessibilityLabel="Insert callout"
+              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+              onPress={() => {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                const res = insertCalloutAtCursor(bodyDraft, selection.start, "note");
+                applyBodyChange(res.text, { immediate: true });
+                updateEditorSelection({ start: res.cursor, end: res.cursor });
+              }}
+            >
+              <Text style={[styles.fmtTxt, { color: theme.text }]}>Callout</Text>
+            </Pressable>
+            <Pressable
+              accessibilityLabel="Insert template"
+              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                pendingTemplateCursorRef.current = selection.start;
+                setTemplatePickerOpen(true);
+              }}
+            >
+              <IconLayers size={13} color={theme.accent} />
+              <Text style={[styles.fmtTxt, { color: theme.text }]}>Template</Text>
             </Pressable>
             <Pressable
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
@@ -4174,10 +5083,42 @@ const PageScreenInner = function PageScreen({
           {!isFullCollection && !isCanvas && !pageLocked && (
             <Pressable
               style={styles.sheetRow}
-              onPress={() => closeActionsThen(() => setTemplatePickerOpen(true))}
+              onPress={() =>
+                closeActionsThen(() => {
+                  pendingTemplateCursorRef.current = editing ? selection.start : null;
+                  setTemplatePickerOpen(true);
+                })
+              }
             >
               <IconFileText size={16} color={theme.accent} />
               <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Insert template…</Text>
+            </Pressable>
+          )}
+
+          {!isFullCollection && !isCanvas && !pageLocked && !isViewer && onCreateExtractedNote && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => closeActionsThen(() => openExtractComposer())}
+            >
+              <IconSplit size={16} color={theme.textSoft} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                Extract to new note…
+              </Text>
+            </Pressable>
+          )}
+
+          {!isFullCollection && !isCanvas && !pageLocked && !isViewer && onMergeIntoTarget && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() =>
+                closeActionsThen(() => {
+                  setMergeSearch("");
+                  setMergeModalOpen(true);
+                })
+              }
+            >
+              <IconLayers size={16} color={theme.textSoft} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Merge note into…</Text>
             </Pressable>
           )}
 
@@ -4486,10 +5427,7 @@ const PageScreenInner = function PageScreen({
         onSelectHeading={(h) => {
           setOutlineOpen(false);
           const slug = h.slug || slugifyHeading(h.text);
-          const y = headingYMapRef.current[slug];
-          if (typeof y === "number") {
-            scrollViewRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
-          }
+          tryScrollToHeadingTarget({ slug, text: h.text, nonce: Date.now() + Math.random() });
         }}
       />
 
@@ -4591,10 +5529,13 @@ const PageScreenInner = function PageScreen({
         onNotify={onNotify}
       />
 
-      {/* Insert Template Bottom Sheet (`POST /nodes/:id/insert-template`) */}
+      {/* Insert Template Bottom Sheet (with Token Expansion, Prompts, Cursor Insert & Property Merge) */}
       <BottomSheet
         visible={templatePickerOpen}
-        onClose={() => setTemplatePickerOpen(false)}
+        onClose={() => {
+          setTemplatePickerOpen(false);
+          pendingTemplateCursorRef.current = null;
+        }}
         title="Insert Template"
       >
         <ScrollView contentContainerStyle={styles.sheetList}>
@@ -4611,34 +5552,7 @@ const PageScreenInner = function PageScreen({
               <Pressable
                 key={tpl.id}
                 style={styles.sheetRow}
-                onPress={() => {
-                  setTemplatePickerOpen(false);
-                  void Haptics.selectionAsync();
-                  void (async () => {
-                    if (dirtyRef.current) {
-                      await flushSave(
-                        latestDraftRef.current.title,
-                        latestDraftRef.current.body,
-                        node.id,
-                        draftVersionRef.current,
-                      );
-                    }
-                    if (onInsertTemplate) {
-                      await onInsertTemplate(node, tpl.id);
-                    } else {
-                      try {
-                        await trackrApi.insertTemplate(server, workspaceId, node.id, tpl.id);
-                        onNotify?.(`Inserted template "${tpl.title}"`);
-                        onRefresh();
-                      } catch (err) {
-                        Alert.alert(
-                          "Template failed",
-                          err instanceof Error ? err.message : String(err),
-                        );
-                      }
-                    }
-                  })();
-                }}
+                onPress={() => void handleSelectTemplate(tpl)}
               >
                 <IconLayers size={15} color={theme.accent} />
                 <Text style={[styles.sheetRowTxt, { color: theme.text }]} numberOfLines={1}>
@@ -4648,6 +5562,278 @@ const PageScreenInner = function PageScreen({
             ));
           })()}
         </ScrollView>
+      </BottomSheet>
+
+      {/* Template Prompt Values Sheet */}
+      <BottomSheet
+        visible={templatePromptModal !== null}
+        onClose={() => setTemplatePromptModal(null)}
+        title={templatePromptModal?.tpl.title || "Template Variables"}
+      >
+        {templatePromptModal && (
+          <ScrollView contentContainerStyle={{ padding: 14, gap: 12 }} keyboardShouldPersistTaps="handled">
+            {templatePromptModal.prompts.map((p) => (
+              <View key={p.key} style={{ gap: 4 }}>
+                <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.textSoft }}>
+                  {p.label}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.customChoiceInput,
+                    {
+                      borderColor: theme.borderStrong,
+                      backgroundColor: theme.bgInput,
+                      color: theme.text,
+                    },
+                  ]}
+                  value={templatePromptModal.values[p.key] ?? ""}
+                  placeholder={p.defaultValue || `Enter ${p.label}...`}
+                  placeholderTextColor={theme.textDim}
+                  onChangeText={(val) =>
+                    setTemplatePromptModal((cur) =>
+                      cur ? { ...cur, values: { ...cur.values, [p.key]: val } } : null,
+                    )
+                  }
+                />
+              </View>
+            ))}
+            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+              <Pressable
+                style={[styles.shareDangerBtn, { borderColor: theme.border }]}
+                onPress={() => setTemplatePromptModal(null)}
+              >
+                <Text style={{ color: theme.textSoft, fontWeight: "600" }}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.sharePrimaryBtn, { backgroundColor: theme.accent }]}
+                onPress={() => {
+                  const modal = templatePromptModal;
+                  setTemplatePromptModal(null);
+                  void applyExpandedTemplate(
+                    modal.tpl,
+                    modal.tplBody,
+                    modal.values,
+                    modal.insertCursor,
+                  );
+                }}
+              >
+                <Text style={{ color: theme.accentText, fontWeight: "600" }}>Insert Template</Text>
+              </Pressable>
+            </View>
+          </ScrollView>
+        )}
+      </BottomSheet>
+
+      {/* Note Composer: Extract to New Note Sheet */}
+      <BottomSheet
+        visible={extractModal !== null}
+        onClose={() => setExtractModal(null)}
+        title="Extract to New Note"
+      >
+        {extractModal && (
+          <ScrollView contentContainerStyle={{ padding: 14, gap: 12 }} keyboardShouldPersistTaps="handled">
+            {extractModal.mode === "heading" && (() => {
+              const headings = extractNoteHeadings(bodyDraft);
+              if (headings.length <= 1) return null;
+              return (
+                <View style={{ gap: 6 }}>
+                  <Text style={{ fontSize: 12, fontWeight: "600", color: theme.textMuted }}>
+                    Heading section to extract
+                  </Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                    {headings.map((h) => {
+                      const active = extractModal.headingLineIndex === h.lineIndex;
+                      return (
+                        <Pressable
+                          key={`${h.lineIndex}-${h.slug}`}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: active ? theme.accent : theme.border,
+                            backgroundColor: active ? theme.accentBg : theme.bgCard,
+                          }}
+                          onPress={() => {
+                            const sec = extractHeadingSectionToNote(bodyDraft, h.lineIndex, h.text);
+                            setExtractModal((cur) =>
+                              cur
+                                ? {
+                                    ...cur,
+                                    headingLineIndex: h.lineIndex,
+                                    title: h.text,
+                                    preview: (sec?.extractedBody ?? "").slice(0, 200),
+                                  }
+                                : null,
+                            );
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 12.5,
+                              fontWeight: "600",
+                              color: active ? theme.accent : theme.textSoft,
+                            }}
+                          >
+                            {"#".repeat(h.level)} {h.text}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              );
+            })()}
+
+            <View style={{ gap: 4 }}>
+              <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.textSoft }}>
+                New note title
+              </Text>
+              <TextInput
+                style={[
+                  styles.customChoiceInput,
+                  {
+                    borderColor: theme.borderStrong,
+                    backgroundColor: theme.bgInput,
+                    color: theme.text,
+                  },
+                ]}
+                value={extractModal.title}
+                onChangeText={(val) =>
+                  setExtractModal((cur) => (cur ? { ...cur, title: val } : null))
+                }
+                placeholder="Note title..."
+                placeholderTextColor={theme.textDim}
+                autoFocus
+                returnKeyType="done"
+                onSubmitEditing={() => void handleConfirmExtract()}
+              />
+            </View>
+
+            {extractModal.preview ? (
+              <View
+                style={{
+                  padding: 10,
+                  borderRadius: 8,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.border,
+                  backgroundColor: theme.bgCard,
+                }}
+              >
+                <Text style={{ fontSize: 11.5, color: theme.textMuted }} numberOfLines={4}>
+                  {extractModal.preview}
+                </Text>
+              </View>
+            ) : null}
+
+            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+              <Pressable
+                style={[styles.shareDangerBtn, { borderColor: theme.border }]}
+                onPress={() => setExtractModal(null)}
+              >
+                <Text style={{ color: theme.textSoft, fontWeight: "600" }}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.sharePrimaryBtn, { backgroundColor: theme.accent }]}
+                onPress={() => void handleConfirmExtract()}
+              >
+                <Text style={{ color: theme.accentText, fontWeight: "600" }}>Extract</Text>
+              </Pressable>
+            </View>
+          </ScrollView>
+        )}
+      </BottomSheet>
+
+      {/* Note Composer: Merge Note Into… Sheet */}
+      <BottomSheet
+        visible={mergeModalOpen}
+        onClose={() => setMergeModalOpen(false)}
+        title="Merge Note Into…"
+        maxHeightFraction={0.75}
+      >
+        <View style={{ padding: 12, gap: 10 }}>
+          <TextInput
+            style={[
+              styles.customChoiceInput,
+              {
+                borderColor: theme.borderStrong,
+                backgroundColor: theme.bgInput,
+                color: theme.text,
+                flex: 0,
+              },
+            ]}
+            value={mergeSearch}
+            onChangeText={setMergeSearch}
+            placeholder="Filter target note..."
+            placeholderTextColor={theme.textDim}
+            autoCorrect={false}
+          />
+          <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={styles.sheetList} keyboardShouldPersistTaps="handled">
+            {(() => {
+              const q = mergeSearch.trim().toLowerCase();
+              const targets = allNodes
+                .filter(
+                  (n) =>
+                    n.id !== node.id &&
+                    !isTrashedNode(n) &&
+                    !isTemplateNode(n) &&
+                    !isBackingList(n) &&
+                    !isCollectionPage(n) &&
+                    (!q || (n.title || "").toLowerCase().includes(q)),
+                )
+                .slice(0, 50);
+              if (targets.length === 0) {
+                return (
+                  <Text style={{ fontSize: 13, color: theme.textMuted, padding: 12 }}>
+                    No matching notes.
+                  </Text>
+                );
+              }
+              return targets.map((target) => (
+                <Pressable
+                  key={target.id}
+                  style={styles.sheetRow}
+                  onPress={() => {
+                    setMergeModalOpen(false);
+                    Alert.alert(
+                      "Merge Note",
+                      `Append "${titleDraft || node.title || "Untitled"}" into "${target.title || "Untitled"}" and update incoming links?`,
+                      [
+                        { text: "Cancel", style: "cancel" },
+                        {
+                          text: "Merge",
+                          onPress: () => {
+                            void (async () => {
+                              if (dirtyRef.current) {
+                                await flushSave(
+                                  latestDraftRef.current.title,
+                                  latestDraftRef.current.body,
+                                  node.id,
+                                  draftVersionRef.current,
+                                );
+                              }
+                              const latestSource: TrackrNode = {
+                                ...node,
+                                title: titleDraft || node.title,
+                                body_md: bodyDraft,
+                              };
+                              await onMergeIntoTarget?.(latestSource, target);
+                            })();
+                          },
+                        },
+                      ],
+                    );
+                  }}
+                >
+                  <IconFileText size={15} color={theme.textMuted} />
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]} numberOfLines={1}>
+                    {target.title || "Untitled"}
+                  </Text>
+                </Pressable>
+              ));
+            })()}
+          </ScrollView>
+        </View>
       </BottomSheet>
 
       {/* Multi-Column Text Cell Editor Bottom Sheet */}
@@ -5178,5 +6364,35 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     paddingHorizontal: 10,
     fontSize: 14,
+  },
+  dailyNavRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 2,
+    marginBottom: 2,
+  },
+  dailyNavBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingVertical: 3,
+  },
+  dailyNavTxt: {
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  dailyNavDate: {
+    fontSize: 11,
+    fontVariant: ["tabular-nums"],
+  },
+  wordStatsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginTop: 2,
+  },
+  wordStatsTxt: {
+    fontSize: 11,
+    fontVariant: ["tabular-nums"],
   },
 });

@@ -930,6 +930,21 @@ export function createPageBody(props: PageBodyProps) {
       const r = rowOfBlock(b.id);
       if (r) save(equalizeRow(editorText(), r.lead));
     },
+    setColumnWidth: (b, targetUnits) => {
+      const r = rowOfBlock(b.id);
+      if (!r || r.row.length < 2) return;
+      const colIdx = r.row.findIndex((c) => c.ids.includes(b.id));
+      if (colIdx < 0) return;
+      const pairIdx = colIdx < r.row.length - 1 ? colIdx : colIdx - 1;
+      const leftCol = r.row[pairIdx];
+      const rightCol = r.row[pairIdx + 1];
+      if (!leftCol || !rightCol) return;
+      const pairSum = leftCol.w + rightCol.w;
+      const clamped = Math.max(2, Math.min(pairSum - 2, Math.round(targetUnits)));
+      const nextLeft = colIdx === pairIdx ? clamped : pairSum - clamped;
+      const nextRight = pairSum - nextLeft;
+      save(resizeRowColumns(editorText(), r.lead, pairIdx, nextLeft, nextRight));
+    },
     remove: deleteItem,
     mergeTile: (b, target) => flattenEmbeddedNodeBlock(b.id, target),
   };
@@ -2242,6 +2257,7 @@ export function createPageBody(props: PageBodyProps) {
     displayBody,
     flush,
     focus,
+    selectBlock,
     addChecklistLine,
     appendLine,
     clearText,

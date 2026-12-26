@@ -1,6 +1,26 @@
 import { createSignal, For, Show } from "solid-js";
 import { VIEW_TYPES } from "../collectionEngine";
+import { hotkeyKeyCaps, type HotkeyActionId } from "../hotkeys";
 import { SHORTCUT_GROUPS } from "../shortcuts";
+
+const DEFAULT_KEYS_TO_HOTKEY_ID: Record<string, HotkeyActionId> = {
+  "⌘+O": "quickOpen",
+  "⌘+P": "commandPalette",
+  "⌘+J": "quickCapture",
+  "⌘+N": "newPage",
+  "⌘+D": "dailyNote",
+  "⌘+M": "movePage",
+  "⌘+\\": "toggleSidebar",
+  "⌘+⇧+\\": "toggleRightSidebar",
+  "Alt+Z": "zenMode",
+  "⌘+T": "newTab",
+  "⌘+W": "closeTab",
+  "⌘+⇧+S": "splitView",
+  "⌘+⇧+,": "appSettings",
+  "⌘+⇧+F": "globalSearch",
+  "⌘+⇧+H": "vaultReplace",
+  "⌘+⇧+G": "graph",
+};
 
 const DEPTH_LADDER = [
   {
@@ -96,11 +116,16 @@ export function ShortcutsModal(props: {
                   </div>
                   <div class="shortcut-list">
                     <For each={group.items}>
-                      {(item) => (
+                      {(item) => {
+                        const effectiveKeys = () => {
+                          const actionId = DEFAULT_KEYS_TO_HOTKEY_ID[item.keys.join("+")];
+                          return actionId ? hotkeyKeyCaps(actionId) : item.keys;
+                        };
+                        return (
                         <div class="shortcut-row">
                           <span>{item.desc}</span>
                           <span class="shortcut-keys">
-                            <For each={item.keys}>
+                            <For each={effectiveKeys()}>
                               {(k) =>
                                 k === "–" ? (
                                   <span class="muted">–</span>
@@ -111,7 +136,8 @@ export function ShortcutsModal(props: {
                             </For>
                           </span>
                         </div>
-                      )}
+                        );
+                      }}
                     </For>
                   </div>
                 </div>

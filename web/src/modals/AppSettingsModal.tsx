@@ -26,12 +26,17 @@ import {
 } from "../servers";
 import {
   loadAppearancePrefs,
+  loadDailyNotesEnabled,
   loadHoverPreviewMode,
+  loadReadableLineLength,
   loadShowPageFooterLinks,
   loadSpellcheckEnabled,
   loadTypewriterScrollEnabled,
+  READABLE_LINE_LENGTH_CHANGE_EVENT,
   saveAppearancePrefs,
+  saveDailyNotesEnabled,
   saveHoverPreviewMode,
+  saveReadableLineLength,
   saveShowPageFooterLinks,
   saveSpellcheckEnabled,
   saveTypewriterScrollEnabled,
@@ -48,6 +53,7 @@ import {
   findHotkeyConflicts,
   formatHotkeyDisplay,
   HOTKEY_ACTIONS,
+  hotkeyHint,
   loadCustomHotkeys,
   saveCustomHotkeys,
   serializeHotkeyEvent,
@@ -348,7 +354,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           <div>
             <h3 id={titleId}>Trackr Settings</h3>
             <div class="muted" style="margin-top: 2px; font-size: 12px">
-              Organized by area — or search any setting instantly (Ctrl+Shift+,)
+              Organized by area — or search any setting instantly ({hotkeyHint("appSettings")})
               <Show when={currentClientVersion()}>
                 <span> · v{currentClientVersion()}</span>
               </Show>
@@ -734,6 +740,53 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
         })()}
         </Show>
 
+        <Show when={showItem("general", "readable line length width measure narrow wide editor layout")}>
+        {(() => {
+          const [readableOn, setReadableOn] = createSignal(loadReadableLineLength());
+          onSettled(() => {
+            const onChange = (ev: Event) => {
+              const next = (ev as CustomEvent<boolean>).detail;
+              setReadableOn(typeof next === "boolean" ? next : loadReadableLineLength());
+            };
+            window.addEventListener(READABLE_LINE_LENGTH_CHANGE_EVENT, onChange);
+            return () => window.removeEventListener(READABLE_LINE_LENGTH_CHANGE_EVENT, onChange);
+          });
+          const setReadable = (next: boolean) => {
+            saveReadableLineLength(next);
+            setReadableOn(next);
+          };
+          return (
+            <div class="field">
+              <label>
+                <span>Readable Line Length</span>
+                <span class="muted">{readableOn() ? "Readable (~740px)" : "Full width"}</span>
+              </label>
+              <div class="segmented" style="width: 100%; justify-content: space-between">
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={readableOn() ? "active" : ""}
+                  onClick={() => setReadable(true)}
+                >
+                  Readable
+                </button>
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={!readableOn() ? "active" : ""}
+                  onClick={() => setReadable(false)}
+                >
+                  Full Width
+                </button>
+              </div>
+              <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                Constrains notes and reading views to a comfortable ~740px centered measure. Turn off to use the full width of the pane.
+              </div>
+            </div>
+          );
+        })()}
+        </Show>
+
         <Show when={showItem("general", "typewriter scroll center writing focus editor")}>
         {(() => {
           const [twOn, setTwOn] = createSignal(loadTypewriterScrollEnabled());
@@ -855,6 +908,45 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
               </div>
               <div class="muted" style="font-size: 11.5px; margin-top: 4px">
                 Keeps Backlinks, Outgoing Links, Unlinked Mentions, Linked Relations, and Comments in the Right Sidebar Inspector for cleaner, faster scrolling.
+              </div>
+            </div>
+          );
+        })()}
+        </Show>
+
+        <Show when={showItem("general", "daily notes journal periodic today shortcut disable")}>
+        {(() => {
+          const [dailyOn, setDailyOn] = createSignal(loadDailyNotesEnabled());
+          const setDaily = (next: boolean) => {
+            saveDailyNotesEnabled(next);
+            setDailyOn(next);
+          };
+          return (
+            <div class="field">
+              <label>
+                <span>Daily &amp; Periodic Notes</span>
+                <span class="muted">{dailyOn() ? "Enabled" : "Disabled"}</span>
+              </label>
+              <div class="segmented" style="width: 100%; justify-content: space-between">
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={dailyOn() ? "active" : ""}
+                  onClick={() => setDaily(true)}
+                >
+                  On
+                </button>
+                <button
+                  type="button"
+                  style="flex: 1"
+                  class={!dailyOn() ? "active" : ""}
+                  onClick={() => setDaily(false)}
+                >
+                  Off
+                </button>
+              </div>
+              <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                Turn off to disable Daily Note shortcuts ({hotkeyHint("dailyNote")}), command palette actions, and new-tab quick actions so you never create daily notes by accident.
               </div>
             </div>
           );

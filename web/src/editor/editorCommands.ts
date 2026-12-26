@@ -15,6 +15,8 @@ export type EditorCommand =
   | "mode:preview"
   | "fold:all"
   | "unfold:all"
+  | "fold:more"
+  | "fold:less"
   | "fold:toggle-current"
   | "jump:next-task"
   | "jump:heading"
@@ -49,7 +51,32 @@ export interface EditorCommandDetail {
 }
 
 export const EDITOR_COMMAND_EVENT = "trackr:editor-command";
+export const EDITOR_FOLD_EVENT = "trackr:editor-fold";
+export const CURSOR_POS_EVENT = "trackr:cursor-pos";
+export const ACTIVE_HEADING_EVENT = "trackr:active-heading";
 export const OPEN_EXTRACT_EVENT = "trackr:open-extract";
+
+export type EditorFoldAction = "more" | "less" | "all" | "unfoldAll" | "toggle";
+
+export interface EditorFoldDetail {
+  action: EditorFoldAction;
+  handled?: boolean;
+  message?: string;
+}
+
+export interface CursorPosDetail {
+  line: number;
+  col: number;
+  nodeId?: number | null;
+  vimMode?: string | null;
+}
+
+export interface ActiveHeadingDetail {
+  nodeId: number;
+  lineIdx: number | null;
+  text: string | null;
+  slug: string | null;
+}
 
 export interface OpenExtractDetail {
   nodeId: number;

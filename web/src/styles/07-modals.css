@@ -2385,6 +2385,26 @@
   color: var(--accent);
 }
 
+.cmd-item.is-unresolved .cmd-item-label {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.cmd-item.is-unresolved:hover .cmd-item-label,
+.cmd-item.is-unresolved.active .cmd-item-label {
+  color: var(--text-soft);
+}
+
+.cmd-item.is-unresolved .cmd-item-icon {
+  opacity: 0.65;
+}
+
+.cmd-item.is-unresolved .cmd-item-badge {
+  border-style: dashed;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+
 .cmd-item-actions {
   display: inline-flex;
   align-items: center;

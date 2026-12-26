@@ -1,13 +1,19 @@
-// Folding a Markdown heading: a ▾ in the left margin beside each heading line
-// folds everything up to the next heading of the same or a higher level (rows
-// and blocks included), as lang-markdown's own heading fold reads it. Only
-// headings get a toggle; Ctrl+Shift+[ and ] fold and unfold at the cursor.
-// The page's own editor has it (the foldHeadings prop). The toggle is
-// positioned outside the line, so the text and its measured heights stay as
-// they were.
+// Folding Markdown headings and nested lists: a ▾ in the left margin beside
+// each foldable heading or parent list item folds its section or indented
+// children. Ctrl+Shift+[ and ] (or Vim za/zo/zc/zM/zR) fold and unfold at the
+// cursor. The toggle is positioned outside the line, so text and measured
+// heights stay as they were.
 
-import { codeFolding, foldable, foldEffect, foldedRanges, foldKeymap, unfoldEffect } from "@codemirror/language";
-import { RangeSetBuilder, type EditorState } from "@codemirror/state";
+import {
+  codeFolding,
+  foldable,
+  foldEffect,
+  foldedRanges,
+  foldKeymap,
+  foldService,
+  unfoldEffect,
+} from "@codemirror/language";
+import { RangeSetBuilder, type EditorState, type Extension, type Text } from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -18,9 +24,170 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 
-const HEADING = /^#{1,6}\s/;
+const HEADING_RE = /^(#{1,6})\s/;
+const LIST_ITEM_RE = /^(\s*)(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)/;
+const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 
-/** The fold that starts at the end of a heading line, if it is folded. */
+function indentWidth(leading: string): number {
+  let cols = 0;
+  for (let i = 0; i < leading.length; i++) {
+    cols += leading.charCodeAt(i) === 9 ? 2 : 1;
+  }
+  return cols;
+}
+
+function leadingIndentWidth(text: string): number {
+  const m = text.match(/^(\s*)/);
+  return m ? indentWidth(m[1]) : 0;
+}
+
+/** Returns true when 1-based `targetLine` sits inside a fenced code block. */
+function isLineInCodeFence(doc: Text, targetLine: number): boolean {
+  let inFence = false;
+  let fenceChar = "";
+  for (let i = 1; i <= targetLine && i <= doc.lines; i++) {
+    const fm = doc.line(i).text.match(FENCE_RE);
+    if (fm) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fm[1][0];
+      } else if (fm[1][0] === fenceChar) {
+        inFence = false;
+        fenceChar = "";
+      }
+      if (i === targetLine) return true;
+    }
+  }
+  return inFence;
+}
+
+/**
+ * Computes the fold range for a Markdown heading on 1-based `lineNumber`
+ * (folding through the last non-blank line before the next heading of the
+ * same or higher level, respecting fenced code blocks).
+ */
+export function computeHeadingFoldRange(
+  doc: Text,
+  lineNumber: number,
+): { from: number; to: number } | null {
+  if (lineNumber < 1 || lineNumber >= doc.lines) return null;
+  const line = doc.line(lineNumber);
+  const hm = line.text.match(HEADING_RE);
+  if (!hm) return null;
+  if (isLineInCodeFence(doc, lineNumber)) return null;
+
+  const level = hm[1].length;
+  let inFence = false;
+  let fenceChar = "";
+  let lastContentLine = lineNumber;
+
+  for (let i = lineNumber + 1; i <= doc.lines; i++) {
+    const cur = doc.line(i);
+    const fm = cur.text.match(FENCE_RE);
+    if (fm) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fm[1][0];
+      } else if (fm[1][0] === fenceChar) {
+        inFence = false;
+        fenceChar = "";
+      }
+      lastContentLine = i;
+      continue;
+    }
+    if (!inFence) {
+      const nextH = cur.text.match(HEADING_RE);
+      if (nextH && nextH[1].length <= level) break;
+    }
+    if (cur.text.trim().length > 0 || inFence) {
+      lastContentLine = i;
+    }
+  }
+
+  if (lastContentLine <= lineNumber) return null;
+  return { from: line.to, to: doc.line(lastContentLine).to };
+}
+
+/**
+ * Computes the fold range for a Markdown list item (bullet, numbered, or task)
+ * on 1-based `lineNumber` that has more-indented child lines beneath it.
+ */
+export function computeListFoldRange(
+  doc: Text,
+  lineNumber: number,
+): { from: number; to: number } | null {
+  if (lineNumber < 1 || lineNumber >= doc.lines) return null;
+  const line = doc.line(lineNumber);
+  const lm = line.text.match(LIST_ITEM_RE);
+  if (!lm) return null;
+  if (isLineInCodeFence(doc, lineNumber)) return null;
+
+  const baseIndent = indentWidth(lm[1]);
+  let inFence = false;
+  let fenceChar = "";
+  let lastChildLine = lineNumber;
+
+  for (let i = lineNumber + 1; i <= doc.lines; i++) {
+    const cur = doc.line(i);
+    const text = cur.text;
+    const trimmed = text.trim();
+
+    if (inFence) {
+      const fm = text.match(FENCE_RE);
+      if (fm && fm[1][0] === fenceChar) {
+        inFence = false;
+        fenceChar = "";
+      }
+      lastChildLine = i;
+      continue;
+    }
+
+    if (trimmed.length === 0) {
+      // Blank lines only remain inside the fold if followed by a more-indented child line.
+      continue;
+    }
+
+    if (HEADING_RE.test(text)) break;
+    const nextIndent = leadingIndentWidth(text);
+    if (nextIndent <= baseIndent) break;
+
+    const fm = text.match(FENCE_RE);
+    if (fm) {
+      inFence = true;
+      fenceChar = fm[1][0];
+    }
+    lastChildLine = i;
+  }
+
+  if (lastChildLine <= lineNumber) return null;
+  return { from: line.to, to: doc.line(lastChildLine).to };
+}
+
+const markdownFoldService = foldService.of((state, lineStart) => {
+  const line = state.doc.lineAt(lineStart);
+  if (HEADING_RE.test(line.text)) {
+    return computeHeadingFoldRange(state.doc, line.number);
+  }
+  if (LIST_ITEM_RE.test(line.text)) {
+    return computeListFoldRange(state.doc, line.number);
+  }
+  return null;
+});
+
+function isFoldableAnchorText(text: string): boolean {
+  return HEADING_RE.test(text) || LIST_ITEM_RE.test(text);
+}
+
+/** Fold depth for incremental foldMore / foldLess (headings: 1..6, lists: 7 + indent). */
+function foldDepthOfLine(text: string): number | null {
+  const hm = text.match(HEADING_RE);
+  if (hm) return hm[1].length;
+  const lm = text.match(LIST_ITEM_RE);
+  if (lm) return 7 + Math.floor(indentWidth(lm[1]) / 2);
+  return null;
+}
+
+/** The fold that starts at the end of a line, if it is folded. */
 function foldedAt(state: EditorState, lineTo: number): { from: number; to: number } | null {
   let found: { from: number; to: number } | null = null;
   foldedRanges(state).between(lineTo, lineTo, (from, to) => {
@@ -36,28 +203,33 @@ function foldedAt(state: EditorState, lineTo: number): { from: number; to: numbe
 export function foldedHeadingEndLine(state: EditorState, lineNumber: number): number | null {
   if (lineNumber < 1 || lineNumber > state.doc.lines) return null;
   const line = state.doc.line(lineNumber);
-  if (!HEADING.test(line.text)) return null;
+  if (!HEADING_RE.test(line.text)) return null;
   const folded = foldedAt(state, line.to);
   if (!folded || folded.to <= line.to) return null;
   return state.doc.lineAt(folded.to).number - 1;
 }
 
 class FoldToggle extends WidgetType {
-  constructor(readonly open: boolean, readonly lineFrom: number) {
+  constructor(
+    readonly open: boolean,
+    readonly lineFrom: number,
+    readonly kind: "heading" | "list",
+  ) {
     super();
   }
   eq(other: FoldToggle) {
-    return other.open === this.open && other.lineFrom === this.lineFrom;
+    return other.open === this.open && other.lineFrom === this.lineFrom && other.kind === this.kind;
   }
   toDOM(view: EditorView) {
     const el = document.createElement("span");
     el.className = this.open ? "cm-heading-fold" : "cm-heading-fold folded";
-    el.title = this.open ? "Fold this heading" : "Unfold this heading";
+    const noun = this.kind === "heading" ? "heading" : "list";
+    el.title = this.open ? `Fold this ${noun}` : `Unfold this ${noun}`;
     el.setAttribute("aria-hidden", "true");
     el.addEventListener("mousedown", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      toggleHeading(view, this.lineFrom);
+      toggleFoldLine(view, this.lineFrom);
     });
     return el;
   }
@@ -66,11 +238,11 @@ class FoldToggle extends WidgetType {
   }
 }
 
-/** Folds or unfolds the heading on the line starting at `lineFrom`. */
-function toggleHeading(view: EditorView, lineFrom: number): boolean {
+/** Folds or unfolds the heading or list item on the line starting at `lineFrom`. */
+function toggleFoldLine(view: EditorView, lineFrom: number): boolean {
   const state = view.state;
   const line = state.doc.lineAt(lineFrom);
-  if (!HEADING.test(line.text)) return false;
+  if (!isFoldableAnchorText(line.text)) return false;
   const folded = foldedAt(state, line.to);
   if (folded) {
     view.dispatch({ effects: unfoldEffect.of(folded) });
@@ -78,11 +250,109 @@ function toggleHeading(view: EditorView, lineFrom: number): boolean {
   }
   const range = foldable(state, line.from, line.to);
   if (!range) return false;
-  view.dispatch({ effects: foldEffect.of(range) });
+  const head = state.selection.main.head;
+  view.dispatch({
+    effects: foldEffect.of(range),
+    ...(head > range.from && head <= range.to ? { selection: { anchor: line.to } } : {}),
+  });
   return true;
 }
 
-const FENCE_RE = /^\s*(`{3,}|~{3,})/;
+/**
+ * Finds the 1-based line number of the nearest foldable target at or enclosing
+ * the cursor (current line if foldable/folded, otherwise enclosing parent list
+ * item or heading).
+ */
+function findTargetFoldLineAtCursor(state: EditorState): number | null {
+  const doc = state.doc;
+  const curLineNum = doc.lineAt(state.selection.main.head).number;
+  const curLine = doc.line(curLineNum);
+
+  if (foldedAt(state, curLine.to) || foldable(state, curLine.from, curLine.to)) {
+    return curLineNum;
+  }
+
+  // Walk upward to find the nearest enclosing list parent or heading whose range contains curLine.
+  const curIndent = leadingIndentWidth(curLine.text);
+  for (let i = curLineNum - 1; i >= 1; i--) {
+    const line = doc.line(i);
+    if (LIST_ITEM_RE.test(line.text)) {
+      const m = line.text.match(LIST_ITEM_RE);
+      if (m && indentWidth(m[1]) < curIndent) {
+        const range = foldedAt(state, line.to) ?? foldable(state, line.from, line.to);
+        if (range && range.to >= curLine.from) return i;
+      }
+    }
+    if (HEADING_RE.test(line.text)) {
+      const range = foldedAt(state, line.to) ?? foldable(state, line.from, line.to);
+      if (range && range.to >= curLine.from) return i;
+    }
+  }
+  return null;
+}
+
+/**
+ * Folds or unfolds the heading or list item at or enclosing the current cursor line.
+ * Moves the cursor to the fold line end if folding collapses the cursor's current line.
+ */
+export function toggleFoldAtCursor(view: EditorView): "folded" | "unfolded" | null {
+  const state = view.state;
+  const targetLineNum = findTargetFoldLineAtCursor(state);
+  if (targetLineNum === null) return null;
+  const line = state.doc.line(targetLineNum);
+  const folded = foldedAt(state, line.to);
+  if (folded) {
+    view.dispatch({ effects: unfoldEffect.of(folded) });
+    return "unfolded";
+  }
+  const range = foldable(state, line.from, line.to);
+  if (!range) return null;
+  const head = state.selection.main.head;
+  view.dispatch({
+    effects: foldEffect.of(range),
+    ...(head > range.from && head <= range.to ? { selection: { anchor: line.to } } : {}),
+  });
+  return "folded";
+}
+
+/** Opens the fold at or enclosing the cursor (`zo` in Vim). Returns true if unfolded. */
+export function openFoldAtCursor(view: EditorView): boolean {
+  const state = view.state;
+  const curLine = state.doc.lineAt(state.selection.main.head);
+  const direct = foldedAt(state, curLine.to);
+  if (direct) {
+    view.dispatch({ effects: unfoldEffect.of(direct) });
+    return true;
+  }
+  let enclosing: { from: number; to: number } | null = null;
+  foldedRanges(state).between(0, state.doc.length, (from, to) => {
+    if (curLine.from >= from && curLine.from <= to) {
+      enclosing = { from, to };
+    }
+  });
+  if (enclosing) {
+    view.dispatch({ effects: unfoldEffect.of(enclosing) });
+    return true;
+  }
+  return false;
+}
+
+/** Closes the fold at or enclosing the cursor (`zc` in Vim). Returns true if folded. */
+export function closeFoldAtCursor(view: EditorView): boolean {
+  const state = view.state;
+  const targetLineNum = findTargetFoldLineAtCursor(state);
+  if (targetLineNum === null) return false;
+  const line = state.doc.line(targetLineNum);
+  if (foldedAt(state, line.to)) return false;
+  const range = foldable(state, line.from, line.to);
+  if (!range) return false;
+  const head = state.selection.main.head;
+  view.dispatch({
+    effects: foldEffect.of(range),
+    ...(head > range.from && head <= range.to ? { selection: { anchor: line.to } } : {}),
+  });
+  return true;
+}
 
 /**
  * Folds or unfolds the Markdown heading at or enclosing the current cursor line
@@ -109,7 +379,7 @@ export function toggleCurrentHeadingFold(view: EditorView): "folded" | "unfolded
       }
       continue;
     }
-    if (!inFence && HEADING.test(text)) {
+    if (!inFence && HEADING_RE.test(text)) {
       headingLineNum = i;
     }
   }
@@ -136,7 +406,7 @@ export function foldAllHeadings(view: EditorView): number {
   const effects = [];
   for (let i = 1; i <= state.doc.lines; i++) {
     const line = state.doc.line(i);
-    if (!HEADING.test(line.text)) continue;
+    if (!HEADING_RE.test(line.text)) continue;
     if (foldedAt(state, line.to)) continue;
     const range = foldable(state, line.from, line.to);
     if (range) effects.push(foldEffect.of(range));
@@ -151,7 +421,7 @@ export function unfoldAllHeadings(view: EditorView): number {
   const effects = [];
   for (let i = 1; i <= state.doc.lines; i++) {
     const line = state.doc.line(i);
-    if (!HEADING.test(line.text)) continue;
+    if (!HEADING_RE.test(line.text)) continue;
     const folded = foldedAt(state, line.to);
     if (folded) effects.push(unfoldEffect.of(folded));
   }
@@ -159,7 +429,181 @@ export function unfoldAllHeadings(view: EditorView): number {
   return effects.length;
 }
 
-/** Toggles for the heading lines in view. */
+/** Folds every foldable heading and list block in the document (`zM` in Vim). */
+export function foldAll(view: EditorView): number {
+  const state = view.state;
+  const effects = [];
+  for (let i = 1; i <= state.doc.lines; i++) {
+    const line = state.doc.line(i);
+    if (!isFoldableAnchorText(line.text)) continue;
+    if (foldedAt(state, line.to)) continue;
+    const range = foldable(state, line.from, line.to);
+    if (range) effects.push(foldEffect.of(range));
+  }
+  if (effects.length > 0) view.dispatch({ effects });
+  return effects.length;
+}
+
+/** Unfolds every folded range in the document (`zR` in Vim). */
+export function unfoldAll(view: EditorView): number {
+  const state = view.state;
+  const effects: ReturnType<typeof unfoldEffect.of>[] = [];
+  foldedRanges(state).between(0, state.doc.length, (from, to) => {
+    effects.push(unfoldEffect.of({ from, to }));
+  });
+  if (effects.length > 0) view.dispatch({ effects });
+  return effects.length;
+}
+
+/**
+ * Incrementally folds one level deeper: finds the deepest currently-unfolded
+ * heading/list depth across the document and folds all foldable lines at that depth.
+ */
+export function foldMore(view: EditorView): number {
+  const state = view.state;
+  const candidates: Array<{ depth: number; range: { from: number; to: number } }> = [];
+  let maxDepth = -1;
+
+  for (let i = 1; i <= state.doc.lines; i++) {
+    const line = state.doc.line(i);
+    const depth = foldDepthOfLine(line.text);
+    if (depth === null) continue;
+    if (foldedAt(state, line.to)) continue;
+    const range = foldable(state, line.from, line.to);
+    if (!range) continue;
+    candidates.push({ depth, range });
+    if (depth > maxDepth) maxDepth = depth;
+  }
+
+  if (maxDepth < 0) return 0;
+  const effects = candidates
+    .filter((c) => c.depth === maxDepth)
+    .map((c) => foldEffect.of(c.range));
+  if (effects.length > 0) view.dispatch({ effects });
+  return effects.length;
+}
+
+/**
+ * Incrementally unfolds one level shallower: finds the shallowest currently-folded
+ * heading/list depth across the document and unfolds all folded lines at that depth.
+ */
+export function foldLess(view: EditorView): number {
+  const state = view.state;
+  const candidates: Array<{ depth: number; range: { from: number; to: number } }> = [];
+  let minDepth = Infinity;
+
+  foldedRanges(state).between(0, state.doc.length, (from, to) => {
+    const line = state.doc.lineAt(from);
+    const depth = foldDepthOfLine(line.text) ?? 99;
+    candidates.push({ depth, range: { from, to } });
+    if (depth < minDepth) minDepth = depth;
+  });
+
+  if (!Number.isFinite(minDepth)) return 0;
+  const effects = candidates
+    .filter((c) => c.depth === minDepth)
+    .map((c) => unfoldEffect.of(c.range));
+  if (effects.length > 0) view.dispatch({ effects });
+  return effects.length;
+}
+
+/* ============================================================================
+ * Persisted Fold State (`localStorage` keyed by node ID)
+ * ============================================================================ */
+
+export const FOLD_STATE_STORAGE_PREFIX = "trackr:folds:";
+
+function foldStorageKey(nodeId: string | number): string {
+  return `${FOLD_STATE_STORAGE_PREFIX}${nodeId}`;
+}
+
+/** Persists folded 1-based line numbers for `nodeId` in `localStorage`. */
+export function saveFoldState(nodeId: string | number, foldedLines: number[]): void {
+  if (typeof localStorage === "undefined") return;
+  const clean = Array.from(
+    new Set(foldedLines.filter((n) => Number.isInteger(n) && n >= 1)),
+  ).sort((a, b) => a - b);
+  try {
+    const key = foldStorageKey(nodeId);
+    if (clean.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(clean));
+    }
+  } catch {
+    // ignore storage quota / privacy errors
+  }
+}
+
+/** Loads persisted folded 1-based line numbers for `nodeId` from `localStorage`. */
+export function loadFoldState(nodeId: string | number): number[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(foldStorageKey(nodeId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(parsed.filter((n): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1)),
+    ).sort((a, b) => a - b);
+  } catch {
+    return [];
+  }
+}
+
+/** Returns sorted unique 1-based line numbers of all currently folded ranges in `state`. */
+export function getFoldedLineNumbers(state: EditorState): number[] {
+  const lines = new Set<number>();
+  foldedRanges(state).between(0, state.doc.length, (from) => {
+    lines.add(state.doc.lineAt(from).number);
+  });
+  return Array.from(lines).sort((a, b) => a - b);
+}
+
+/**
+ * CodeMirror extension that restores persisted folds for `nodeId` on mount
+ * and persists fold/unfold changes back to `localStorage`.
+ */
+export function createPersistedFoldExtension(nodeId: string | number): Extension {
+  if (nodeId === undefined || nodeId === null || nodeId === "") return [];
+  return ViewPlugin.fromClass(
+    class {
+      private destroyed = false;
+      constructor(view: EditorView) {
+        const saved = loadFoldState(nodeId);
+        if (saved.length === 0) return;
+        queueMicrotask(() => {
+          if (this.destroyed) return;
+          const state = view.state;
+          const effects = [];
+          for (const lineNum of saved) {
+            if (lineNum < 1 || lineNum > state.doc.lines) continue;
+            const line = state.doc.line(lineNum);
+            if (foldedAt(state, line.to)) continue;
+            const range = foldable(state, line.from, line.to);
+            if (range) effects.push(foldEffect.of(range));
+          }
+          if (effects.length > 0) {
+            view.dispatch({ effects });
+          }
+        });
+      }
+      update(u: ViewUpdate) {
+        const hasFoldChange = u.transactions.some((t) =>
+          t.effects.some((e) => e.is(foldEffect) || e.is(unfoldEffect)),
+        );
+        if (hasFoldChange) {
+          saveFoldState(nodeId, getFoldedLineNumbers(u.state));
+        }
+      }
+      destroy() {
+        this.destroyed = true;
+      }
+    },
+  );
+}
+
+/** Toggles for the foldable heading and list lines in view. */
 function toggles(view: EditorView): DecorationSet {
   const state = view.state;
   const b = new RangeSetBuilder<Decoration>();
@@ -167,10 +611,19 @@ function toggles(view: EditorView): DecorationSet {
     let pos = from;
     while (pos <= to) {
       const line = state.doc.lineAt(pos);
-      if (HEADING.test(line.text)) {
+      const isHeading = HEADING_RE.test(line.text);
+      const isList = !isHeading && LIST_ITEM_RE.test(line.text);
+      if (isHeading || isList) {
         const open = !foldedAt(state, line.to);
         if (!open || foldable(state, line.from, line.to)) {
-          b.add(line.from, line.from, Decoration.widget({ widget: new FoldToggle(open, line.from), side: -1 }));
+          b.add(
+            line.from,
+            line.from,
+            Decoration.widget({
+              widget: new FoldToggle(open, line.from, isHeading ? "heading" : "list"),
+              side: -1,
+            }),
+          );
         }
       }
       if (line.to + 1 > to) break;
@@ -197,6 +650,7 @@ const togglePlugin = ViewPlugin.fromClass(
 export function headingFolding() {
   return [
     codeFolding({ placeholderText: "…" }),
+    markdownFoldService,
     togglePlugin,
     keymap.of(foldKeymap),
     EditorView.baseTheme({

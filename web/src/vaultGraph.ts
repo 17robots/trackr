@@ -1,4 +1,4 @@
-import { isBackingList, isTemplateNode, isTrashedNode, parseMultiValue, type ModelForm, type TrackrNode } from "./api";
+import { isBackingList, isTemplateNode, isTrashedNode, parseNodeAliases, type ModelForm, type TrackrNode } from "./api";
 import { extractCanvasLinkedTitles, isCanvasPageNode } from "./canvasDiagram";
 import { isBlockMarkerLine, stripAllEmbedMarkers } from "./docEmbeds";
 import { isCollectionPage, isRow } from "./pageView";
@@ -11,15 +11,17 @@ export interface GraphVertex {
   status: string;
   parentId: number | null;
   degree: number;
+  /** True for phantom/unresolved `[[link]]` vertices when `includeUnresolved` is enabled. */
+  unresolved?: boolean;
 }
 
-interface GraphEdge {
+export interface GraphEdge {
   source: number;
   target: number;
   kind: "wikilink" | "prop";
 }
 
-interface WorkspaceGraph {
+export interface WorkspaceGraph {
   vertices: GraphVertex[];
   edges: GraphEdge[];
   byId: Map<number, GraphVertex>;
@@ -31,7 +33,7 @@ export interface UnresolvedLinkReport {
   sources: { nodeId: number; title: string; snippet: string }[];
 }
 
-interface VaultHealthReport {
+export interface VaultHealthReport {
   totalArticles: number;
   unresolvedLinks: UnresolvedLinkReport[];
   orphans: TrackrNode[];
@@ -39,7 +41,7 @@ interface VaultHealthReport {
   typeCounts: Record<string, number>;
 }
 
-interface UnlinkedMention {
+export interface UnlinkedMention {
   node: TrackrNode;
   matchText: string;
   snippet: string;
@@ -48,7 +50,7 @@ interface UnlinkedMention {
 }
 
 const WIKILINK_RE = /\[\[([^\]|#\n]+)(?:#[^\]|\n]+)?(?:\|[^\]\n]+)?\]\]/g;
-const IGNORED_LINK_EXT_RE = /\.(base|canvas|png|jpe?g|gif|webp|svg|pdf|mp3|wav|mp4|webm)$/i;
+const IGNORED_LINK_EXT_RE = /\.(base|canvas|png|jpe?g|gif|webp|svg|avif|bmp|ico|pdf|mp3|wav|mp4|webm)$/i;
 const MENTION_EXCLUDED_RE =
   /```[\s\S]*?```|`[^`\n]+`|\[\[[^\]\n]+\]\]|https?:\/\/\S+|:::trackr-(?:embed|row)\b[^\n]*:::/g;
 
@@ -60,7 +62,7 @@ interface NodeLinkCacheEntry {
 }
 
 interface NodeAliasCacheEntry {
-  rawAliases: unknown;
+  props: TrackrNode["props"];
   aliases: string[];
 }
 
@@ -107,16 +109,11 @@ function getNodeWikilinkCache(node: TrackrNode): NodeLinkCacheEntry {
 }
 
 function getNodeAliases(node: TrackrNode): string[] {
-  const rawAliases = node.props?.aliases;
+  const props = node.props;
   const hit = nodeAliasCache.get(node);
-  if (hit && hit.rawAliases === rawAliases) return hit.aliases;
-  const aliases =
-    rawAliases && typeof rawAliases !== "boolean"
-      ? parseMultiValue(rawAliases)
-          .map((a) => a.trim())
-          .filter(Boolean)
-      : [];
-  nodeAliasCache.set(node, { rawAliases, aliases });
+  if (hit && hit.props === props) return hit.aliases;
+  const aliases = parseNodeAliases(node);
+  nodeAliasCache.set(node, { props, aliases });
   return aliases;
 }
 
@@ -179,6 +176,7 @@ function relationFieldsForNode(
 export function buildWorkspaceGraph(
   allNodes: TrackrNode[],
   formsByModel?: Record<string, ModelForm>,
+  opts?: { includeUnresolved?: boolean },
 ): WorkspaceGraph {
   const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
   const titleIdx = buildTitleIndex(active);
@@ -211,18 +209,50 @@ export function buildWorkspaceGraph(
     byId.get(toId)!.degree += 1;
   };
 
+  const phantomByKey = new Map<string, number>();
+  let nextPhantomId = -1;
+  const ensurePhantomVertex = (targetTitle: string): number | null => {
+    if (!opts?.includeUnresolved || !isValidWikilinkStubTitle(targetTitle)) return null;
+    const key = targetTitle.trim().toLowerCase();
+    const existing = phantomByKey.get(key);
+    if (existing !== undefined) return existing;
+    const id = nextPhantomId--;
+    phantomByKey.set(key, id);
+    byId.set(id, {
+      id,
+      title: targetTitle.trim(),
+      kind: "page",
+      type: "unresolved",
+      status: "",
+      parentId: null,
+      degree: 0,
+      unresolved: true,
+    });
+    return id;
+  };
+
   for (const n of active) {
     const linkCache = getNodeWikilinkCache(n);
     // 1. Body wikilinks
     for (const target of linkCache.bodyTargets) {
       const hit = titleIdx.get(target.toLowerCase());
-      if (hit) pushEdge(n.id, hit.id, "wikilink");
+      if (hit) {
+        pushEdge(n.id, hit.id, "wikilink");
+      } else {
+        const phantomId = ensurePhantomVertex(target);
+        if (phantomId !== null) pushEdge(n.id, phantomId, "wikilink");
+      }
     }
     // 2. Property wikilinks & schema-typed relation IDs (never treat arbitrary numeric fields as node IDs)
     for (const entry of linkCache.propTargets) {
       for (const target of entry.targets) {
         const hit = titleIdx.get(target.toLowerCase());
-        if (hit) pushEdge(n.id, hit.id, "prop");
+        if (hit) {
+          pushEdge(n.id, hit.id, "prop");
+        } else {
+          const phantomId = ensurePhantomVertex(target);
+          if (phantomId !== null) pushEdge(n.id, phantomId, "prop");
+        }
       }
     }
     const relationFields = relationFieldsForNode(n, formsByModel);
@@ -253,7 +283,7 @@ export function buildWorkspaceGraph(
 export function extractLocalSubgraph(
   graph: WorkspaceGraph,
   centerId: number,
-  depth: 1 | 2 = 1,
+  depth: 1 | 2 | 3 | 4 = 1,
 ): WorkspaceGraph {
   if (!graph.byId.has(centerId)) {
     return { vertices: [], edges: [], byId: new Map() };
@@ -415,6 +445,9 @@ export function extractVaultUnresolvedLinks(allNodes: TrackrNode[]): UnresolvedL
     .map((v) => ({ target: v.display, count: v.count, sources: v.sources }))
     .sort((a, b) => b.count - a.count || a.target.localeCompare(b.target));
 }
+
+/** Alias for `extractVaultUnresolvedLinks` for Quick Switcher and Graph consumers. */
+export const extractUnresolvedLinks = extractVaultUnresolvedLinks;
 
 /** True when `target` matches any active page's title or alias (case-insensitive). */
 export function hasMatchingVaultTitle(target: string, allNodes: TrackrNode[]): boolean {
@@ -670,4 +703,74 @@ export function extractVaultOpenTasks(allNodes: TrackrNode[]): VaultOpenTask[] {
     }
   }
   return out;
+}
+
+export interface NestedTagNode {
+  segment: string;
+  fullTag: string;
+  directCount: number;
+  totalCount: number;
+  children: NestedTagNode[];
+}
+
+/**
+ * Organizes flat `#parent/child` tags into a sorted hierarchical tree with
+ * direct leaf counts and aggregate counts on every parent branch.
+ */
+export function buildNestedTagTree(
+  tags: ReadonlyArray<{ tag: string; count: number }>,
+): NestedTagNode[] {
+  interface MutableNode {
+    segment: string;
+    fullTag: string;
+    directCount: number;
+    children: Map<string, MutableNode>;
+  }
+  const roots = new Map<string, MutableNode>();
+
+  for (const item of tags) {
+    const clean = item.tag.replace(/^#/, "").trim();
+    if (!clean) continue;
+    const parts = clean.split("/").map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 0) continue;
+    let map = roots;
+    let prefix = "";
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i];
+      prefix = prefix ? `${prefix}/${seg}` : seg;
+      const key = seg.toLowerCase();
+      let node = map.get(key);
+      if (!node) {
+        node = { segment: seg, fullTag: prefix, directCount: 0, children: new Map() };
+        map.set(key, node);
+      }
+      if (i === parts.length - 1) {
+        node.directCount += item.count;
+      }
+      map = node.children;
+    }
+  }
+
+  const finalize = (map: Map<string, MutableNode>): NestedTagNode[] => {
+    const out: NestedTagNode[] = [];
+    for (const node of map.values()) {
+      const children = finalize(node.children);
+      const childSum = children.reduce((acc, c) => acc + c.totalCount, 0);
+      out.push({
+        segment: node.segment,
+        fullTag: node.fullTag,
+        directCount: node.directCount,
+        totalCount: node.directCount + childSum,
+        children,
+      });
+    }
+    out.sort(
+      (a, b) =>
+        b.totalCount - a.totalCount ||
+        a.segment.localeCompare(b.segment, undefined, { sensitivity: "base" }),
+    );
+    return out;
+  };
+
+  return finalize(roots);
 }

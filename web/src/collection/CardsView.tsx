@@ -1,4 +1,4 @@
-import { createMemo, For, Show, type Element as SolidElement } from "solid-js";
+import { createEffect, createMemo, For, Show, type Element as SolidElement } from "solid-js";
 import type { TrackrNode } from "../api";
 import type { Automation } from "../automations/model";
 import { stripAllEmbedMarkers } from "../docEmbeds";
@@ -39,6 +39,7 @@ export interface CardsViewProps {
   highlightClassFor?: (id: number) => string;
   rowActionsForNode?: (node: TrackrNode) => Automation[];
   onRunRowAction?: (automation: Automation, node: TrackrNode) => void;
+  onHydrateNode?: (nodeId: number) => void;
 }
 
 export function CardsView(props: CardsViewProps) {
@@ -73,6 +74,19 @@ export function CardsView(props: CardsViewProps) {
     },
   );
 
+  createEffect(
+    () =>
+      props.showExcerpt
+        ? virtualCardsWindow()
+            .items.filter((n) => n.body_omitted)
+            .map((n) => n.id)
+        : [],
+    (ids) => {
+      if (!props.onHydrateNode || ids.length === 0) return;
+      for (const id of ids) props.onHydrateNode(id);
+    },
+  );
+
   return (
     <div
       class={props.cardSize === "lg" ? "cards-view large" : "cards-view"}
@@ -92,7 +106,7 @@ export function CardsView(props: CardsViewProps) {
             props.onRunRowAction ? (props.rowActionsForNode?.(n) ?? []) : [],
           );
           const excerpt = createMemo(() => {
-            if (!props.showExcerpt) return "";
+            if (!props.showExcerpt || n.body_omitted) return "";
             const stripped = stripAllEmbedMarkers(n.body_md);
             return stripped ? stripped.replace(/^#+\s*/gm, "").trim().slice(0, 120) : "";
           });

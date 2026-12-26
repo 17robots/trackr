@@ -95,17 +95,24 @@ import {
   formatAttachmentMarkdown,
 } from "./editor/editorHelpers";
 import {
-  foldAllHeadings,
+  createPersistedFoldExtension,
+  foldAll,
   foldedHeadingEndLine,
+  foldLess,
+  foldMore,
   headingFolding,
-  toggleCurrentHeadingFold,
-  unfoldAllHeadings,
+  toggleFoldAtCursor,
+  unfoldAll,
 } from "./editor/headingFold";
 import {
+  CURSOR_POS_EVENT,
   EDITOR_COMMAND_EVENT,
+  EDITOR_FOLD_EVENT,
   insertTemplateIntoView,
   OPEN_EXTRACT_EVENT,
+  type CursorPosDetail,
   type EditorCommandDetail,
+  type EditorFoldDetail,
   type OpenExtractDetail,
 } from "./editor/editorCommands";
 import { planHeadingExtractSafe, planSelectionExtractSafe } from "./editor/noteComposer";
@@ -159,6 +166,11 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   const embedCompartment = new Compartment();
   const vimCompartment = new Compartment();
   const selectionCompartment = new Compartment();
+  const persistedFoldCompartment = new Compartment();
+  const persistedFoldExtensionFor = (nodeId: number | null | undefined) =>
+    props.foldHeadings && !props.compact && nodeId !== undefined && nodeId !== null
+      ? createPersistedFoldExtension(nodeId)
+      : [];
   // On touch-only mobile browsers (iOS Safari / Android), CodeMirror's synthetic
   // drawSelection() cursor layer flickers during autocorrect/IME & viewport pan.
   // Letting the OS draw the native hardware-composited caret eliminates flicker
@@ -192,6 +204,28 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   let focusBlurTimer: number | undefined;
   let popupBlurTimer: number | undefined;
   let focusAcRaf = 0;
+  let cursorPosRaf = 0;
+  const scheduleCursorPosEmit = (view: EditorView | undefined = cmView, vimOverride?: string) => {
+    if (props.compact || !view || typeof window === "undefined") return;
+    if (cursorPosRaf) return;
+    cursorPosRaf = window.requestAnimationFrame(() => {
+      cursorPosRaf = 0;
+      const v = cmView;
+      if (!v) return;
+      const head = v.state.selection.main.head;
+      const ln = v.state.doc.lineAt(head);
+      window.dispatchEvent(
+        new CustomEvent<CursorPosDetail>(CURSOR_POS_EVENT, {
+          detail: {
+            line: ln.number,
+            col: head - ln.from + 1,
+            nodeId: currentNodeId() ?? null,
+            vimMode: props.vimMode ? (vimOverride ?? readLiveVimMode(v)) : null,
+          },
+        }),
+      );
+    });
+  };
   const cancelPopupBlur = () => {
     if (popupBlurTimer !== undefined) {
       window.clearTimeout(popupBlurTimer);
@@ -216,10 +250,25 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     if (focusBlurTimer !== undefined) window.clearTimeout(focusBlurTimer);
     cancelPopupBlur();
     if (focusAcRaf) window.cancelAnimationFrame(focusAcRaf);
+    if (cursorPosRaf) window.cancelAnimationFrame(cursorPosRaf);
   });
 
   // In-page Find & Replace bar state (Ctrl+F / Ctrl+H)
   const find = createFindReplace(props, () => cmView);
+
+  function isVimNormalLive(view: EditorView | undefined = cmView): boolean {
+    if (!props.vimMode) return false;
+    const runtime = getLoadedVim();
+    // While the async Vim runtime is still loading, treat the editor as NORMAL
+    // so Vim motions can never leak literal letters into the document.
+    if (!runtime || !view) return true;
+    const cm = runtime.getCM(view);
+    const v = cm?.state?.vim as
+      | { insertMode?: boolean; mode?: string }
+      | undefined;
+    if (!v) return true;
+    return !v.insertMode && v.mode !== "replace";
+  }
 
   function readLiveVimMode(view: EditorView | undefined): string {
     if (!view) return vimStatus();
@@ -245,6 +294,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   function emitVimStatus(mode?: string) {
     const resolved = mode ?? readLiveVimMode(cmView);
     if (resolved !== vimStatus()) setVimStatus(resolved);
+    scheduleCursorPosEmit(cmView, resolved);
     if (!props.onVimStatusChange) return;
     let line = 1;
     let col = 1;
@@ -939,6 +989,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
     const customKeys = createEditorKeymap(props, {
       vimStatus,
+      isVimNormal: isVimNormalLive,
       embeds,
       ac,
       find,
@@ -963,6 +1014,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         historyCompartment.of(historyExtension()),
         markdown(),
         props.foldHeadings ? headingFolding() : [],
+        persistedFoldCompartment.of(persistedFoldExtensionFor(currentNodeId())),
         selectionCompartment.of(selectionExtension()),
         EditorView.lineWrapping,
         cmPlaceholder(
@@ -983,12 +1035,26 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         readOnlyCompartment.of(readOnlyExtension()),
         spellcheckCompartment.of(spellcheckExtension(loadSpellcheckEnabled())),
         // Guard CodeMirror & Vim from reacting to DOM events originating inside an inline
-        // embed slot (while still letting SolidJS's document-level event delegation run).
+        // embed slot (while still letting SolidJS's document-level event delegation run),
+        // and block stray browser text insertion while Vim is in Normal/Visual mode or loading.
         Prec.highest(
           EditorView.domEventHandlers({
             keydown: (e) => inOwnSlot(e.target),
             keypress: (e) => inOwnSlot(e.target),
-            beforeinput: (e) => inOwnSlot(e.target),
+            beforeinput: (e, view) => {
+              if (inOwnSlot(e.target)) return true;
+              if (
+                props.vimMode &&
+                isVimNormalLive(view) &&
+                (e.inputType === "insertText" ||
+                  e.inputType === "insertCompositionText" ||
+                  e.inputType === "insertLineBreak")
+              ) {
+                e.preventDefault();
+                return true;
+              }
+              return false;
+            },
           }),
         ),
         customKeys,
@@ -1012,6 +1078,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           if (update.docChanged || update.selectionSet || (update.focusChanged && update.view.hasFocus)) {
             detectAutocompleteInView(update.view);
             if (props.vimMode) emitVimStatus();
+            else scheduleCursorPosEmit(update.view);
             if (!props.compact && props.expanded && props.linkPanels !== false) {
               const sel = update.state.selection.main;
               const nextSel = sel.empty ? "" : update.state.sliceDoc(sel.from, sel.to);
@@ -1269,6 +1336,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     if (props.vimMode && getLoadedVim()) ensureVimExCommands();
     cmView = new EditorView({ state, parent: hostEl });
     syncEmbedMounts();
+    scheduleCursorPosEmit(cmView);
     if (props.vimMode) {
       if (getLoadedVim()) {
         setVimStatus("NORMAL");
@@ -1400,6 +1468,31 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       if (detail?.cursorHead === undefined || !cmView) return;
       const clamped = Math.max(0, Math.min(cmView.state.doc.length, detail.cursorHead));
       cmView.dispatch({ selection: { anchor: clamped } });
+    };
+    const onQueryActiveHeading = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          thresholdY: number;
+          headings: Array<{ lineIdx: number; text: string; slug: string }>;
+          result: { lineIdx: number; text: string; slug: string } | null;
+        }>
+      ).detail;
+      if (!detail || !cmView || detail.headings.length === 0) return;
+      const doc = cmView.state.doc;
+      let active: { lineIdx: number; text: string; slug: string } | null = null;
+      for (const h of detail.headings) {
+        const lineNum = h.lineIdx + 1;
+        if (lineNum < 1 || lineNum > doc.lines) continue;
+        const line = doc.line(lineNum);
+        const box = cmView.lineBlockAt(line.from);
+        const absTop = cmView.documentTop + box.top;
+        if (absTop <= detail.thresholdY) {
+          active = h;
+        } else {
+          break;
+        }
+      }
+      detail.result = active ?? detail.headings[0] ?? null;
     };
     let pendingVimG = 0;
     // Whether Vim is partway through a command (an operator, a motion or a count).
@@ -1683,11 +1776,13 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     host?.addEventListener("trackr:editor-focus-line", onFocusLine);
     host?.addEventListener("trackr:editor-get-state", onGetCursorState);
     host?.addEventListener("trackr:editor-restore-state", onRestoreCursorState);
+    host?.addEventListener("trackr:editor-active-heading", onQueryActiveHeading);
     return () => {
       unregisterDrop();
       host?.removeEventListener("trackr:editor-focus-line", onFocusLine);
       host?.removeEventListener("trackr:editor-get-state", onGetCursorState);
       host?.removeEventListener("trackr:editor-restore-state", onRestoreCursorState);
+      host?.removeEventListener("trackr:editor-active-heading", onQueryActiveHeading);
       window.removeEventListener("pointerdown", onDocPointerDown, { capture: true });
       wrap?.removeEventListener("keydown", onCaptureKeyDown, { capture: true });
       host?.removeEventListener("trackr:editor-focus-edge", onFocusEdge);
@@ -1822,16 +1917,23 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
           cmView.dispatch({
             changes: { from: head, to: cur.length - tail, insert: nextVal.slice(head, nextVal.length - tail) },
             annotations: Transaction.addToHistory.of(false),
+            ...(!samePage
+              ? { effects: persistedFoldCompartment.reconfigure(persistedFoldExtensionFor(valueNodeId)) }
+              : {}),
           });
         } finally {
           applyingExternalValue = false;
         }
+      } else if (!isSameLogicalNode(lastNodeId, valueNodeId)) {
+        cmView.dispatch({
+          effects: persistedFoldCompartment.reconfigure(persistedFoldExtensionFor(valueNodeId)),
+        });
       }
     },
     { defer: true },
   );
 
-  // Reset Vim back to NORMAL mode ONLY when the user actually switches to a different node ID
+  // Reset Vim back to NORMAL mode & sync persisted fold state ONLY when switching to a different node ID
   let lastVimNodeId: number | null = props.currentNode?.id ?? null;
   createEffect(
     () => props.currentNode?.id ?? null,
@@ -1841,7 +1943,12 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
         return;
       }
       lastVimNodeId = nextId;
-      if (!cmView || !props.vimMode) return;
+      if (!cmView) return;
+      cmView.dispatch({
+        effects: persistedFoldCompartment.reconfigure(persistedFoldExtensionFor(nextId)),
+      });
+      scheduleCursorPosEmit(cmView);
+      if (!props.vimMode) return;
       exitVimInsertIfLoaded(cmView);
       setVimStatus("NORMAL");
       emitVimStatus("NORMAL");
@@ -1925,31 +2032,66 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   onSettled(() => {
     const el = wrapEl;
     if (!el || props.compact) return;
+    const runFoldAction = (action: EditorFoldDetail["action"]): string | undefined => {
+      if (!cmView) return undefined;
+      if (action === "all") {
+        const n = foldAll(cmView);
+        return n > 0 ? `Folded ${n} section${n === 1 ? "" : "s"}` : "No open sections to fold";
+      }
+      if (action === "unfoldAll") {
+        const n = unfoldAll(cmView);
+        return n > 0 ? `Unfolded ${n} section${n === 1 ? "" : "s"}` : "No folded sections to unfold";
+      }
+      if (action === "more") {
+        const n = foldMore(cmView);
+        return n > 0 ? `Folded ${n} deeper section${n === 1 ? "" : "s"}` : "Already fully folded";
+      }
+      if (action === "less") {
+        const n = foldLess(cmView);
+        return n > 0 ? `Unfolded ${n} section${n === 1 ? "" : "s"}` : "Already fully unfolded";
+      }
+      const res = toggleFoldAtCursor(cmView);
+      return res === "folded"
+        ? "Folded section"
+        : res === "unfolded"
+          ? "Unfolded section"
+          : "No foldable heading or list at cursor";
+    };
+    const onFoldEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<EditorFoldDetail>).detail;
+      if (!detail || detail.handled || !cmView) return;
+      const activePaneEl = document.querySelector(".canvas-primary-pane.pane-active, .canvas-split-pane.pane-active");
+      if (activePaneEl && !activePaneEl.contains(el)) return;
+      detail.handled = true;
+      detail.message = runFoldAction(detail.action);
+    };
     const onCmd = (ev: Event) => {
       const detail = (ev as CustomEvent<EditorCommandDetail>).detail;
       if (!detail || detail.handled) return;
       if (detail.command === "fold:all") {
         if (cmView) {
-          const n = foldAllHeadings(cmView);
           detail.handled = true;
-          detail.message = n > 0 ? `Folded ${n} heading${n === 1 ? "" : "s"}` : "No open headings to fold";
+          detail.message = runFoldAction("all");
         }
       } else if (detail.command === "unfold:all") {
         if (cmView) {
-          const n = unfoldAllHeadings(cmView);
           detail.handled = true;
-          detail.message = n > 0 ? `Unfolded ${n} heading${n === 1 ? "" : "s"}` : "No folded headings to unfold";
+          detail.message = runFoldAction("unfoldAll");
+        }
+      } else if (detail.command === "fold:more") {
+        if (cmView) {
+          detail.handled = true;
+          detail.message = runFoldAction("more");
+        }
+      } else if (detail.command === "fold:less") {
+        if (cmView) {
+          detail.handled = true;
+          detail.message = runFoldAction("less");
         }
       } else if (detail.command === "fold:toggle-current") {
         if (cmView) {
-          const res = toggleCurrentHeadingFold(cmView);
           detail.handled = true;
-          detail.message =
-            res === "folded"
-              ? "Folded heading"
-              : res === "unfolded"
-                ? "Unfolded heading"
-                : "No foldable heading at cursor";
+          detail.message = runFoldAction("toggle");
         }
       } else if (detail.command === "insert:date" || detail.command === "insert:time") {
         if (cmView && canEdit()) {
@@ -2032,7 +2174,11 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
       }
     };
     el.addEventListener(EDITOR_COMMAND_EVENT, onCmd);
-    return () => el.removeEventListener(EDITOR_COMMAND_EVENT, onCmd);
+    window.addEventListener(EDITOR_FOLD_EVENT, onFoldEvent);
+    return () => {
+      el.removeEventListener(EDITOR_COMMAND_EVENT, onCmd);
+      window.removeEventListener(EDITOR_FOLD_EVENT, onFoldEvent);
+    };
   });
 
   return (

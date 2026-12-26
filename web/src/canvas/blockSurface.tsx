@@ -146,6 +146,7 @@ export interface BlockSurfaceProps {
   onCreateSourceCollection?: (opts: { title: string; visibility: "private" | "visible" }) => Promise<PageBlock | null>;
   onSurfaceCollection?: (page: TrackrNode, mode: "here" | "root" | "private") => void;
   onDiscardUnusedBackingList?: (sourceBlockId: number) => void;
+  onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null> | void;
 }
 
 /** The block handlers the app gives every page; each page view adds its page, blocks and navigation. */
@@ -175,6 +176,8 @@ export interface BlockArrangement {
   moveHorizontal: (b: PageBlock, dir: -1 | 1) => void;
   makeFullWidth: (b: PageBlock) => void;
   equalizeRow: (b: PageBlock) => void;
+  /** Resizes the block's column to `targetUnits` out of 12, adjusting its adjacent neighbor. */
+  setColumnWidth?: (b: PageBlock, targetUnits: number) => void;
   /** Deletes a block from the page (the menu's Remove from page, the Delete key). */
   remove: (blockId: number) => void;
   /** Puts a page tile's text into the page in its place (text pages). */

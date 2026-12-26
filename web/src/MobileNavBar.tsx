@@ -9,7 +9,7 @@ export interface MobileNavBarProps {
   onToggleDrawer: () => void;
   onOpenSearch: () => void;
   onOpenCapture: () => void;
-  onOpenDaily: () => void;
+  onOpenDaily?: () => void;
   onOpenVault: () => void;
   onFlushOffline?: () => void;
 }
@@ -81,23 +81,25 @@ export function MobileNavBar(props: MobileNavBarProps) {
           <span class="mobile-nav-label">Capture</span>
         </button>
 
-        <button
-          type="button"
-          class="mobile-nav-btn"
-          aria-label="Daily Note"
-          onClick={() => props.onOpenDaily()}
-        >
-          <span class="mobile-nav-icon" aria-hidden="true">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3.5" y="5" width="17" height="15.5" rx="2.5" />
-              <line x1="8" y1="3" x2="8" y2="6.5" />
-              <line x1="16" y1="3" x2="16" y2="6.5" />
-              <line x1="3.5" y1="10" x2="20.5" y2="10" />
-              <circle cx="12" cy="15" r="1.4" fill="currentColor" stroke="none" />
-            </svg>
-          </span>
-          <span class="mobile-nav-label">Daily</span>
-        </button>
+        <Show when={props.onOpenDaily}>
+          <button
+            type="button"
+            class="mobile-nav-btn"
+            aria-label="Daily Note"
+            onClick={() => props.onOpenDaily?.()}
+          >
+            <span class="mobile-nav-icon" aria-hidden="true">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3.5" y="5" width="17" height="15.5" rx="2.5" />
+                <line x1="8" y1="3" x2="8" y2="6.5" />
+                <line x1="16" y1="3" x2="16" y2="6.5" />
+                <line x1="3.5" y1="10" x2="20.5" y2="10" />
+                <circle cx="12" cy="15" r="1.4" fill="currentColor" stroke="none" />
+              </svg>
+            </span>
+            <span class="mobile-nav-label">Daily</span>
+          </button>
+        </Show>
 
         <button
           type="button"

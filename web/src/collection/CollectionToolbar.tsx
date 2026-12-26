@@ -750,16 +750,18 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                   e.stopPropagation();
                   const matches = visibleNodes();
                   const first = matches[0] ?? null;
-                  if (searchQuery().trim().length > 0 && first) {
+                  if ((e.ctrlKey || e.metaKey) && searchQuery().trim().length > 0 && first) {
                     e.currentTarget.blur();
-                    if ((e.ctrlKey || e.metaKey) && e.shiftKey && props.onOpenNodeNewTab) {
+                    if (e.shiftKey && props.onOpenNodeNewTab) {
                       props.onOpenNodeNewTab(first);
                     } else {
                       props.onOpenNode(first);
                     }
                     return;
                   }
-                  setSearchOpen(false);
+                  if (!searchQuery().trim()) {
+                    setSearchOpen(false);
+                  }
                   if (first) {
                     setFocusedNodeId(first.id);
                     setFocusedColIdx(0);
@@ -792,7 +794,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                   refocusCollection();
                 }
               }}
-              placeholder="Search… (↵ open · ↓ browse)"
+              placeholder="Search… (↵ browse · Esc clear)"
             />
             <Show when={searchQuery().length > 0}>
               <button

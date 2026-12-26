@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
+import { createPointerHoverGuard } from "../pointerHoverGuard";
 
 export interface TabPickerCandidate {
   key: string;
@@ -18,6 +19,7 @@ export interface TabPickerPopoverProps<T extends TabPickerCandidate> {
 export function TabPickerPopover<T extends TabPickerCandidate>(props: TabPickerPopoverProps<T>) {
   const [query, setQuery] = createSignal("");
   const [activeIdx, setActiveIdx] = createSignal(0);
+  const hoverGuard = createPointerHoverGuard();
 
   const candidates = () => props.getCandidates(query());
   const safeIdx = () => {
@@ -67,6 +69,7 @@ export function TabPickerPopover<T extends TabPickerCandidate>(props: TabPickerP
         autofocus
         value={query()}
         onInput={(e) => {
+          hoverGuard.lock();
           setQuery(e.currentTarget.value);
           setActiveIdx(0);
         }}
@@ -75,6 +78,7 @@ export function TabPickerPopover<T extends TabPickerCandidate>(props: TabPickerP
           if (e.key === "ArrowDown") {
             e.preventDefault();
             e.stopPropagation();
+            hoverGuard.lock();
             if (cands.length > 0) {
               setActiveIdx((safeIdx() + 1) % cands.length);
               scrollActive();
@@ -82,6 +86,7 @@ export function TabPickerPopover<T extends TabPickerCandidate>(props: TabPickerP
           } else if (e.key === "ArrowUp") {
             e.preventDefault();
             e.stopPropagation();
+            hoverGuard.lock();
             if (cands.length > 0) {
               setActiveIdx((safeIdx() - 1 + cands.length) % cands.length);
               scrollActive();
@@ -125,7 +130,7 @@ export function TabPickerPopover<T extends TabPickerCandidate>(props: TabPickerP
                   <button
                     type="button"
                     class={safeIdx() === idx() ? "popover-item active" : "popover-item"}
-                    onMouseEnter={() => setActiveIdx(idx())}
+                    onMouseMove={(e) => hoverGuard.onMove(e, () => setActiveIdx(idx()))}
                     onClick={(e) => props.onSelect(cand, e.shiftKey)}
                   >
                     <span class="base-view-icon">{cand.icon}</span>
@@ -140,7 +145,7 @@ export function TabPickerPopover<T extends TabPickerCandidate>(props: TabPickerP
                       ? "popover-item active new-tab-row"
                       : "popover-item new-tab-row"
                   }
-                  onMouseEnter={() => setActiveIdx(idx())}
+                  onMouseMove={(e) => hoverGuard.onMove(e, () => setActiveIdx(idx()))}
                   onClick={(e) => {
                     if (e.shiftKey) props.onSelectSplit?.(cand);
                     else props.onSelect(cand, false);

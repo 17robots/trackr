@@ -27,6 +27,7 @@ static BOOL is_safe_http_url(NSURL *u) {
 @property(nonatomic, assign) void *checkCtx;
 @property(nonatomic, assign) int exitCode;
 @property(nonatomic, strong) NSTimer *watchTimer;
+@property(nonatomic, strong) id mouseNavMonitor;
 @end
 
 static void post_wakeup_event(void) {
@@ -87,6 +88,10 @@ static void post_wakeup_event(void) {
 
 - (void)windowWillClose:(NSNotification *)notification {
   (void)notification;
+  if (self.mouseNavMonitor) {
+    [NSEvent removeMonitor:self.mouseNavMonitor];
+    self.mouseNavMonitor = nil;
+  }
   @try {
     [self.webView removeObserver:self forKeyPath:@"title"];
   } @catch (__unused NSException *e) {}
@@ -329,6 +334,27 @@ int trackr_macos_run_window(
     [view setNavigationDelegate:delegate];
     [window setDelegate:delegate];
     [NSApp setDelegate:delegate];
+
+    // Forward mouse Back/Forward side buttons (button 3 / button 4) to the SPA's history stack
+    // instead of WKWebView's native navigation, matching desktop/linux.dyn.
+    __weak TrackrAppDelegate *weakDelegate = delegate;
+    delegate.mouseNavMonitor = [NSEvent
+        addLocalMonitorForEventsMatchingMask:(NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp)
+                                     handler:^NSEvent *(NSEvent *event) {
+                                       TrackrAppDelegate *strong = weakDelegate;
+                                       if (!strong || !strong.webView || event.window != strong.window) {
+                                         return event;
+                                       }
+                                       NSInteger btn = [event buttonNumber];
+                                       if (btn != 3 && btn != 4) return event;
+                                       if (event.type == NSEventTypeOtherMouseDown) {
+                                         NSString *js = btn == 3
+                                             ? @"window.dispatchEvent(new CustomEvent('trackr:mouse-nav',{detail:'back'}))"
+                                             : @"window.dispatchEvent(new CustomEvent('trackr:mouse-nav',{detail:'forward'}))";
+                                         [strong.webView evaluateJavaScript:js completionHandler:nil];
+                                       }
+                                       return nil;
+                                     }];
 
     if (html && html[0] != '\0') {
       NSString *s = [NSString stringWithUTF8String:html];

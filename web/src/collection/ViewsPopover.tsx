@@ -6,6 +6,7 @@ import { CHART_KINDS, descriptionForViewType, iconForViewType, makeViewId, VIEW_
 import { HIGHLIGHT_COLORS, HIGHLIGHT_OPS, highlightOpNeedsValue } from "./highlightRules";
 import { buildPresetPatch, recommendViewsForCollection, VIEW_PRESETS, type RecommendedView } from "./viewPresets";
 import { IconChevronDown, IconGripVertical } from "../Icons";
+import { createPointerHoverGuard } from "../pointerHoverGuard";
 
 export interface ViewsPopoverProps {
   /** Open straight on the New View form (Alt+V). */
@@ -80,6 +81,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
   const [highlightedIdx, setHighlightedIdx] = createSignal(
     Math.max(0, props.viewsList.findIndex((v) => v.id === props.activeView.id)),
   );
+  const hoverGuard = createPointerHoverGuard();
   const [dragViewId, setDragViewId] = createSignal<string | null>(null);
   const [dragOver, setDragOver] = createSignal<{ id: string; pos: "before" | "after" } | null>(null);
 
@@ -324,10 +326,12 @@ export function ViewsPopover(props: ViewsPopoverProps) {
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
         e.stopPropagation();
+        hoverGuard.lock();
         setHighlightedIdx((i) => (i + 1) % list.length);
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         e.stopPropagation();
+        hoverGuard.lock();
         setHighlightedIdx((i) => (i - 1 + list.length) % list.length);
       } else if (e.key === "Enter") {
         const picked = list[highlightedIdx()];
@@ -431,7 +435,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                     .join(" ")}
                   data-drop={dropPos()}
                   draggable={props.viewsList.length > 1 ? "true" : "false"}
-                  onMouseEnter={() => setHighlightedIdx(idx())}
+                  onMouseMove={(e) => hoverGuard.onMove(e, () => setHighlightedIdx(idx()))}
                   onDragStart={(e) => {
                     if (props.viewsList.length <= 1) return;
                     setDragViewId(v.id);

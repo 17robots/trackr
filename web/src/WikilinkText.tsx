@@ -10,6 +10,7 @@ import {
 } from "./api";
 import { parseHttpUrl } from "./collectionEngine";
 import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
+import { createPointerHoverGuard } from "./pointerHoverGuard";
 
 type WikilinkSegment =
   | { type: "text"; text: string }
@@ -223,6 +224,7 @@ export function WikilinkInput(props: {
   const [cursorPos, setCursorPos] = createSignal(props.value.length);
   const [dismissedAt, setDismissedAt] = createSignal<number | null>(null);
   const [activeIdx, setActiveIdx] = createSignal(0);
+  const hoverGuard = createPointerHoverGuard();
   const [anchorRect, setAnchorRect] = createSignal<{ left: number; top: number; width: number } | null>(null);
 
   createEffect(
@@ -384,6 +386,7 @@ export function WikilinkInput(props: {
         onKeyUp={() => syncCursorAndRect()}
         onInput={(e) => {
           const val = e.currentTarget.value;
+          hoverGuard.lock();
           setDraft(val);
           setDismissedAt(null);
           setActiveIdx(0);
@@ -400,12 +403,14 @@ export function WikilinkInput(props: {
             if (e.key === "ArrowDown") {
               e.preventDefault();
               e.stopPropagation();
+              hoverGuard.lock();
               setActiveIdx((safeIdx() + 1) % list.length);
               return;
             }
             if (e.key === "ArrowUp") {
               e.preventDefault();
               e.stopPropagation();
+              hoverGuard.lock();
               setActiveIdx((safeIdx() - 1 + list.length) % list.length);
               return;
             }
@@ -476,7 +481,7 @@ export function WikilinkInput(props: {
                   <button
                     type="button"
                     class={safeIdx() === idx() ? "popover-item active" : "popover-item"}
-                    onMouseEnter={() => setActiveIdx(idx())}
+                    onMouseMove={(e) => hoverGuard.onMove(e, () => setActiveIdx(idx()))}
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();

@@ -26,6 +26,7 @@ export interface FeedViewProps {
   onOpenNode: (node: TrackrNode) => void;
   onOpenWikilink?: (target: string, inNewTab?: boolean) => void;
   onUpdateBody?: (node: TrackrNode, body: string) => void;
+  onHydrateNode?: (nodeId: number) => void;
   onQuickCreate?: (title: string, initialProps?: Record<string, PropValue>) => Promise<void>;
   onDeleteNode?: (node: TrackrNode) => void;
   renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
@@ -46,6 +47,17 @@ export function FeedView(props: FeedViewProps) {
 
   const visibleFeedNodes = createMemo(() => props.nodes.slice(0, visibleCount()));
   const remainingCount = () => Math.max(0, props.nodes.length - visibleFeedNodes().length);
+
+  createEffect(
+    () =>
+      visibleFeedNodes()
+        .filter((n) => n.body_omitted)
+        .map((n) => n.id),
+    (ids) => {
+      if (!props.onHydrateNode || ids.length === 0) return;
+      for (const id of ids) props.onHydrateNode(id);
+    },
+  );
 
   function loadMoreFeed() {
     setVisibleCount((prev) => Math.min(props.nodes.length, prev + FEED_BATCH_STEP));
@@ -263,8 +275,12 @@ export function FeedView(props: FeedViewProps) {
                   </header>
 
                   <Show
-                    when={(n.body_md || "").trim().length > 0}
-                    fallback={<div class="feed-card-empty muted">No body text yet.</div>}
+                    when={!n.body_omitted && (n.body_md || "").trim().length > 0}
+                    fallback={
+                      <div class="feed-card-empty muted">
+                        {n.body_omitted ? "Loading note…" : "No body text yet."}
+                      </div>
+                    }
                   >
                     <div class={expanded() || !isLong() ? "feed-card-body" : "feed-card-body clamped"}>
                       <MarkdownPreview

@@ -16,7 +16,7 @@ import {
 } from "../api";
 import { writeClipboardText } from "../clipboardText";
 import { shiftIsoDay, todayIso } from "../dates";
-import { buildNodeHash } from "../workspacePrefs";
+import { buildNodeHash, loadDailyNotesEnabled } from "../workspacePrefs";
 import { isRow } from "../pageView";
 import { PAGE_TILE } from "../pageTile";
 import type { ImportedEntry } from "../reports";
@@ -151,14 +151,26 @@ export function createQuickActions(deps: QuickActionDeps) {
   }
 
   async function openDailyNote(targetIso?: string) {
+    if (!loadDailyNotesEnabled()) {
+      showToast("Daily Notes are disabled in Settings");
+      return;
+    }
     await openPeriodicNote("daily", targetIso);
   }
 
   async function openWeeklyNote(targetKey?: string) {
+    if (!loadDailyNotesEnabled()) {
+      showToast("Daily Notes are disabled in Settings");
+      return;
+    }
     await openPeriodicNote("weekly", targetKey);
   }
 
   async function openMonthlyNote(targetKey?: string) {
+    if (!loadDailyNotesEnabled()) {
+      showToast("Daily Notes are disabled in Settings");
+      return;
+    }
     await openPeriodicNote("monthly", targetKey);
   }
 

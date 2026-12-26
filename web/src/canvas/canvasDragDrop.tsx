@@ -55,6 +55,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
 
   // Live column widths while a divider is dragged, keyed by each column's first block.
   const [widthOverrides, setWidthOverrides] = createSignal<Record<number, number>>({});
+  const [resizingPairKey, setResizingPairKey] = createSignal<number | null>(null);
   const isBlockDragging = createKeySelector(draggingBlockId);
 
   function clearDragState() {
@@ -87,6 +88,8 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     const pairSum = origLeft + origRight;
     const leftKey = left.ids[0];
     const rightKey = right.ids[0];
+    setResizingPairKey(leftKey);
+    setWidthOverrides({ [leftKey]: origLeft, [rightKey]: origRight });
 
     const onMove = (e: PointerEvent) => {
       const deltaUnits = Math.round((e.clientX - startX) / unitPx);
@@ -98,6 +101,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      setResizingPairKey(null);
       cleanupColResize = null;
     };
 
@@ -432,18 +436,37 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                 </div>
 
                 <Show when={colIdx() < columns().length - 1}>
-                  <div
-                    class={props.editMode ? "notion-col-divider" : "notion-col-divider locked"}
-                    title={`Drag to resize (${widthForCol(col())}/12 · ${widthForCol(columns()[colIdx() + 1])}/12) · Double-click to equalize`}
-                    onPointerDown={(e) => {
-                      const c = colIdx();
-                      startColResize(e, rowEl ?? null, col(), columns()[c + 1], (l, r) => ops.resize(c, l, r));
-                    }}
-                    onDblClick={(e) => {
-                      e.stopPropagation();
-                      if (props.editMode) ops.equalize();
-                    }}
-                  />
+                  {(() => {
+                    const isResizing = () => resizingPairKey() === colKey;
+                    const leftPct = () => Math.round((widthForCol(col()) / 12) * 100);
+                    const rightPct = () => Math.round((widthForCol(columns()[colIdx() + 1]) / 12) * 100);
+                    return (
+                      <div
+                        class={
+                          !props.editMode
+                            ? "notion-col-divider locked"
+                            : isResizing()
+                              ? "notion-col-divider is-resizing"
+                              : "notion-col-divider"
+                        }
+                        title={`Drag to resize columns (${leftPct()}% / ${rightPct()}%) · Double-click to equalize 50/50`}
+                        onPointerDown={(e) => {
+                          const c = colIdx();
+                          startColResize(e, rowEl ?? null, col(), columns()[c + 1], (l, r) => ops.resize(c, l, r));
+                        }}
+                        onDblClick={(e) => {
+                          e.stopPropagation();
+                          if (props.editMode) ops.equalize();
+                        }}
+                      >
+                        <Show when={props.editMode}>
+                          <span class="notion-col-divider-badge" aria-hidden="true">
+                            {leftPct()}% · {rightPct()}%
+                          </span>
+                        </Show>
+                      </div>
+                    );
+                  })()}
                 </Show>
               </>
             );

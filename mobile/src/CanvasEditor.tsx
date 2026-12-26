@@ -1,6 +1,7 @@
 import * as Haptics from "expo-haptics";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Animated,
   Linking,
   PanResponder,
@@ -37,8 +38,13 @@ import {
   toggleMobileGroupCollapsed,
   type MobileLayoutMode,
 } from "./canvasHelpers";
-import { openSafeExternalUrl } from "./api";
+import { openSafeExternalUrl, trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
+import {
+  extractMarkdownSubpath,
+  parseAliases,
+  parseWikilinkTarget,
+} from "./obsidianUtils";
 import {
   IconAlertCircle,
   IconCanvas,
@@ -985,9 +991,31 @@ const DraggableCard = React.memo(function DraggableCard({
               >
                 Page
               </Text>
+              {node.subpath ? (
+                <View
+                  style={[
+                    styles.subpathPill,
+                    {
+                      backgroundColor: theme.accentBg,
+                      borderColor: theme.accentBorder,
+                    },
+                  ]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      fontSize: Math.max(7.5, Math.round(9.5 * fontScale)),
+                      fontWeight: "600",
+                      color: theme.accent,
+                    }}
+                  >
+                    {node.subpath}
+                  </Text>
+                </View>
+              ) : null}
             </View>
             <Text
-              numberOfLines={3}
+              numberOfLines={node.subpath ? 2 : 3}
               style={{
                 fontSize: Math.max(10, Math.round(13 * fontScale)),
                 fontWeight: "600",
@@ -999,14 +1027,16 @@ const DraggableCard = React.memo(function DraggableCard({
             </Text>
             {linkedPage?.body_md ? (
               <Text
-                numberOfLines={3}
+                numberOfLines={node.subpath ? 4 : 3}
                 style={{
                   fontSize: Math.max(9, Math.round(11 * fontScale)),
                   color: theme.textMuted,
                   lineHeight: Math.max(12, Math.round(14 * fontScale)),
                 }}
               >
-                {linkedPage.body_md.replace(/[#*_`>\[\]]/g, "").trim()}
+                {extractMarkdownSubpath(linkedPage.body_md, node.subpath)
+                  .replace(/[#*_`>\[\]]/g, "")
+                  .trim()}
               </Text>
             ) : null}
           </View>
@@ -1155,12 +1185,21 @@ const DraggableCard = React.memo(function DraggableCard({
 export interface CanvasEditorProps {
   /** Optional current page ID so camera auto-fits when switching between canvas pages. */
   nodeId?: number;
+  /** Optional workspace ID so built-in AI Brief, hydration, and linked note saves can call vault APIs directly. */
+  wsId?: number;
   body: string;
   allNodes: TrackrNode[];
   server: SavedServer;
   onOpenNode: (node: TrackrNode) => void;
   onOpenWikilink: (target: string) => void;
   onSaveBody: (nextBodyMd: string) => void;
+  onEnsureNodeBody?: (nodeId: number) => void;
+  /** Optional async hydration callback for `body_omitted` linked notes. */
+  onHydrateNode?: (id: number) => Promise<TrackrNode | null>;
+  /** Optional callback to save edits made inside the Linked Note slide-up sheet. */
+  onSaveLinkedNode?: (nodeId: number, patch: { title?: string; body?: string }) => Promise<void>;
+  /** Optional callback for generating an AI Brief card on the canvas. */
+  onAiBrief?: (prompt: string, context: string) => Promise<string | null>;
   readOnly?: boolean;
   /** Optional callback fired on canvas pan/drag gesture start/end so an outer ScrollView can pause scrolling. */
   onGestureActiveChange?: (active: boolean) => void;
@@ -1168,12 +1207,17 @@ export interface CanvasEditorProps {
 
 export function CanvasEditor({
   nodeId,
+  wsId,
   body,
   allNodes,
   server,
   onOpenNode,
   onOpenWikilink,
   onSaveBody,
+  onEnsureNodeBody,
+  onHydrateNode,
+  onSaveLinkedNode,
+  onAiBrief,
   readOnly = false,
   onGestureActiveChange,
 }: CanvasEditorProps) {
@@ -1240,6 +1284,7 @@ export function CanvasEditor({
   // Modals / BottomSheets
   const [editNodeId, setEditNodeId] = useState<string | null>(null);
   const [editFieldText, setEditFieldText] = useState("");
+  const [editSubpathDraft, setEditSubpathDraft] = useState("");
   const [pagePickerOpen, setPagePickerOpen] = useState(false);
   const [pageSearch, setPageSearch] = useState("");
   const [pickedPageIds, setPickedPageIds] = useState<Set<number>>(() => new Set());
@@ -1251,15 +1296,47 @@ export function CanvasEditor({
   const [tidySheetOpen, setTidySheetOpen] = useState(false);
   const [noteSheetTab, setNoteSheetTab] = useState<"linked" | "notes">("notes");
   const [peekLinkedPage, setPeekLinkedPage] = useState<TrackrNode | null>(null);
+  const [peekSubpath, setPeekSubpath] = useState<string | undefined>(undefined);
+  const [peekShowFull, setPeekShowFull] = useState(false);
+  const [linkedEditMode, setLinkedEditMode] = useState(false);
+  const [linkedTitleDraft, setLinkedTitleDraft] = useState("");
+  const [linkedBodyDraft, setLinkedBodyDraft] = useState("");
+  const [savingLinkedNote, setSavingLinkedNote] = useState(false);
+  const [hydratingLinkedId, setHydratingLinkedId] = useState<number | null>(null);
+  const [hydratedPagesById, setHydratedPagesById] = useState<Record<number, TrackrNode>>({});
   const [activeFrameIdx, setActiveFrameIdx] = useState(0);
+  const [localLocked, setLocalLocked] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [pullBusy, setPullBusy] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTapRef = useRef<{ id: string; at: number } | null>(null);
+
+  const showStatusNotice = useCallback((msg: string) => {
+    setStatusNotice(msg);
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => {
+      setStatusNotice(null);
+      statusTimerRef.current = null;
+    }, 2800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    };
+  }, []);
 
   const hasParseError = Boolean(doc.parseError);
-  const effectiveReadOnly = readOnly || hasParseError;
+  const effectiveReadOnly = readOnly || localLocked || hasParseError;
 
-  // Lookup helpers for linked pages
+  // Lookup helpers for linked pages (merging locally hydrated copies so bodies stay fresh)
   const activePages = useMemo(
-    () => allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n)),
-    [allNodes],
+    () =>
+      allNodes
+        .filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n))
+        .map((n) => hydratedPagesById[n.id] ?? n),
+    [allNodes, hydratedPagesById],
   );
 
   const pagesById = useMemo(
@@ -1272,8 +1349,72 @@ export function CanvasEditor({
     for (const n of activePages) {
       map.set(n.title.trim().toLowerCase(), n);
     }
+    for (const n of activePages) {
+      for (const alias of parseAliases(n.props)) {
+        const key = alias.toLowerCase();
+        if (key && !map.has(key)) map.set(key, n);
+      }
+    }
     return map;
   }, [activePages]);
+
+  const hydrateNodeById = useCallback(
+    async (targetId: number): Promise<TrackrNode | null> => {
+      const existing = pagesById.get(targetId) ?? null;
+      if (existing && !existing.body_omitted) return existing;
+      if (onHydrateNode) {
+        try {
+          const loaded = await onHydrateNode(targetId);
+          if (loaded) {
+            setHydratedPagesById((prev) => ({ ...prev, [loaded.id]: loaded }));
+            return loaded;
+          }
+        } catch {
+          // fall through
+        }
+      }
+      if (wsId && server?.activeUrl) {
+        try {
+          const loaded = await trackrApi.getNode(server, wsId, targetId);
+          if (loaded) {
+            setHydratedPagesById((prev) => ({ ...prev, [loaded.id]: loaded }));
+            return loaded;
+          }
+        } catch {
+          // fall through
+        }
+      }
+      onEnsureNodeBody?.(targetId);
+      return existing;
+    },
+    [pagesById, onHydrateNode, wsId, server, onEnsureNodeBody],
+  );
+
+  const livePeekLinkedPage = useMemo(
+    () => (peekLinkedPage ? (pagesById.get(peekLinkedPage.id) ?? peekLinkedPage) : null),
+    [peekLinkedPage, pagesById],
+  );
+
+  useEffect(() => {
+    if (showNotes && noteSheetTab === "linked" && livePeekLinkedPage?.body_omitted) {
+      let cancelled = false;
+      setHydratingLinkedId(livePeekLinkedPage.id);
+      void hydrateNodeById(livePeekLinkedPage.id).finally(() => {
+        if (!cancelled) setHydratingLinkedId(null);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    return undefined;
+  }, [showNotes, noteSheetTab, livePeekLinkedPage?.id, livePeekLinkedPage?.body_omitted, hydrateNodeById]);
+
+  useEffect(() => {
+    if (livePeekLinkedPage && !livePeekLinkedPage.body_omitted && linkedEditMode) {
+      setLinkedTitleDraft((cur) => (cur ? cur : livePeekLinkedPage.title || ""));
+      setLinkedBodyDraft((cur) => (cur ? cur : livePeekLinkedPage.body_md || ""));
+    }
+  }, [livePeekLinkedPage, linkedEditMode]);
 
   const resolveLinkedPage = useCallback(
     (node: CanvasNode): TrackrNode | null => {
@@ -1293,19 +1434,19 @@ export function CanvasEditor({
   // Persist helper — blocked whenever read-only or raw canvas JSON failed to parse so we never wipe corrupted diagrams
   const emitSave = useCallback(
     (nextDoc: CanvasDocument, nextProse: string) => {
-      if (readOnly || docRef.current.parseError || nextDoc.parseError) return;
+      if (effectiveReadOnly || docRef.current.parseError || nextDoc.parseError) return;
       const json = serializeCanvasDocument(nextDoc);
       const nextBody = joinCanvasBody(nextProse, json);
       lastEmittedRef.current = nextBody;
       onSaveBody(nextBody);
     },
-    [onSaveBody, readOnly],
+    [onSaveBody, effectiveReadOnly],
   );
 
   // Keep emitSave outside React state updater functions so side effects never run during render/commit
   const commitDoc = useCallback(
     (updater: (prev: CanvasDocument) => CanvasDocument) => {
-      if (readOnly || docRef.current.parseError) return;
+      if (effectiveReadOnly || docRef.current.parseError) return;
       const prev = docRef.current;
       const next = updater(prev);
       if (next === prev) return;
@@ -1318,11 +1459,11 @@ export function CanvasEditor({
       setDoc(next);
       emitSave(next, proseRef.current);
     },
-    [emitSave, readOnly],
+    [emitSave, effectiveReadOnly],
   );
 
   const handleUndo = useCallback(() => {
-    if (readOnly || docRef.current.parseError) return;
+    if (effectiveReadOnly || docRef.current.parseError) return;
     const stack = undoStackRef.current;
     if (stack.length === 0) return;
     const prev = stack[stack.length - 1];
@@ -1336,10 +1477,10 @@ export function CanvasEditor({
     setDoc(prev);
     emitSave(prev, proseRef.current);
     void Haptics.selectionAsync();
-  }, [emitSave, readOnly]);
+  }, [emitSave, effectiveReadOnly]);
 
   const handleRedo = useCallback(() => {
-    if (readOnly || docRef.current.parseError) return;
+    if (effectiveReadOnly || docRef.current.parseError) return;
     const stack = redoStackRef.current;
     if (stack.length === 0) return;
     const next = stack[stack.length - 1];
@@ -1353,16 +1494,16 @@ export function CanvasEditor({
     setDoc(next);
     emitSave(next, proseRef.current);
     void Haptics.selectionAsync();
-  }, [emitSave, readOnly]);
+  }, [emitSave, effectiveReadOnly]);
 
   const handleProseChange = useCallback(
     (nextProse: string) => {
-      if (readOnly || docRef.current.parseError) return;
+      if (effectiveReadOnly || docRef.current.parseError) return;
       proseRef.current = nextProse;
       setProse(nextProse);
       emitSave(docRef.current, nextProse);
     },
-    [emitSave, readOnly],
+    [emitSave, effectiveReadOnly],
   );
 
   // Fit viewport to all cards
@@ -1731,7 +1872,449 @@ export function CanvasEditor({
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
-  // Card selection & connect workflow
+  const openLinkedNoteSheet = useCallback(
+    (page: TrackrNode, opts?: { subpath?: string; startEditing?: boolean }) => {
+      setPeekLinkedPage(page);
+      setPeekSubpath(opts?.subpath);
+      setPeekShowFull(false);
+      setLinkedEditMode(Boolean(opts?.startEditing && !effectiveReadOnly));
+      setLinkedTitleDraft(page.title || "");
+      setLinkedBodyDraft(page.body_md || "");
+      setNoteSheetTab("linked");
+      setShowNotes(true);
+    },
+    [effectiveReadOnly],
+  );
+
+  const handleSaveLinkedNote = useCallback(async () => {
+    if (!livePeekLinkedPage || effectiveReadOnly || savingLinkedNote) return;
+    const nextTitle = linkedTitleDraft.trim() || livePeekLinkedPage.title || "Untitled";
+    const nextBody = linkedBodyDraft;
+    setSavingLinkedNote(true);
+    try {
+      if (onSaveLinkedNode) {
+        await onSaveLinkedNode(livePeekLinkedPage.id, {
+          title: nextTitle,
+          body: nextBody,
+        });
+      } else if (wsId && server?.activeUrl) {
+        await trackrApi.updateNode(server, wsId, livePeekLinkedPage.id, {
+          title: nextTitle,
+          body_md: nextBody,
+        });
+      }
+      const updatedNode: TrackrNode = {
+        ...livePeekLinkedPage,
+        title: nextTitle,
+        body_md: nextBody,
+        body_omitted: false,
+      };
+      setHydratedPagesById((prev) => ({ ...prev, [updatedNode.id]: updatedNode }));
+      setPeekLinkedPage(updatedNode);
+
+      // Keep matching canvas file card path synced if title changed
+      if (nextTitle !== livePeekLinkedPage.title) {
+        const oldLower = livePeekLinkedPage.title.trim().toLowerCase();
+        commitDoc((prev) => ({
+          ...prev,
+          nodes: prev.nodes.map((n) => {
+            if (n.type !== "file") return n;
+            const matchesId = n.nodeId === livePeekLinkedPage.id;
+            const matchesTitle =
+              n.file && canvasFileDisplayTitle(n.file).toLowerCase() === oldLower;
+            if (!matchesId && !matchesTitle) return n;
+            return { ...n, file: `${nextTitle}.md` };
+          }),
+        }));
+      }
+
+      setLinkedEditMode(false);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      showStatusNotice(`Saved "${nextTitle}"`);
+    } catch (err) {
+      showStatusNotice(err instanceof Error ? err.message : "Could not save note");
+    } finally {
+      setSavingLinkedNote(false);
+    }
+  }, [
+    livePeekLinkedPage,
+    effectiveReadOnly,
+    savingLinkedNote,
+    linkedTitleDraft,
+    linkedBodyDraft,
+    onSaveLinkedNode,
+    wsId,
+    server,
+    commitDoc,
+    showStatusNotice,
+  ]);
+
+  const handlePullLinkedNotes = useCallback(
+    async (anchor: CanvasNode) => {
+      if (effectiveReadOnly || pullBusy) return;
+      setPullBusy(true);
+      try {
+        const currentDoc = docRef.current;
+        const existingTitles = new Set<string>();
+        const existingNodeIds = new Set<number>();
+        for (const cn of currentDoc.nodes) {
+          if (cn.type === "file") {
+            if (cn.nodeId) existingNodeIds.add(cn.nodeId);
+            if (cn.file) existingTitles.add(canvasFileDisplayTitle(cn.file).toLowerCase());
+          }
+        }
+
+        const extractLinkPages = (rawBody: string): string[] => {
+          const out: string[] = [];
+          const re = /!?\[\[([^\[\]\n]+)\]\]/g;
+          let m: RegExpExecArray | null;
+          while ((m = re.exec(rawBody)) !== null) {
+            const parsed = parseWikilinkTarget(m[1]);
+            if (parsed.page) out.push(parsed.page);
+          }
+          return out;
+        };
+
+        const discovered = new Map<
+          number,
+          { vaultNode: TrackrNode; direction: "outgoing" | "backlink" }
+        >();
+        const anchorLookupKeys = new Set<string>();
+
+        if (anchor.type === "file") {
+          let linked = resolveLinkedPage(anchor);
+          if (linked?.body_omitted) {
+            linked = (await hydrateNodeById(linked.id)) ?? linked;
+          }
+          const anchorTitle = linked?.title || canvasFileDisplayTitle(anchor.file || "");
+          if (anchorTitle) anchorLookupKeys.add(anchorTitle.toLowerCase());
+          if (linked) {
+            for (const al of parseAliases(linked.props)) {
+              anchorLookupKeys.add(al.toLowerCase());
+            }
+          }
+          if (linked?.body_md) {
+            for (const refTitle of extractLinkPages(linked.body_md)) {
+              const hit = pagesByLowerTitle.get(refTitle.toLowerCase());
+              if (
+                hit &&
+                hit.id !== nodeId &&
+                hit.id !== linked.id &&
+                !existingNodeIds.has(hit.id) &&
+                !existingTitles.has(hit.title.trim().toLowerCase()) &&
+                !discovered.has(hit.id)
+              ) {
+                discovered.set(hit.id, { vaultNode: hit, direction: "outgoing" });
+              }
+            }
+          }
+        } else if (anchor.type === "text" && anchor.text) {
+          for (const refTitle of extractLinkPages(anchor.text)) {
+            anchorLookupKeys.add(refTitle.toLowerCase());
+            const hit = pagesByLowerTitle.get(refTitle.toLowerCase());
+            if (
+              hit &&
+              hit.id !== nodeId &&
+              !existingNodeIds.has(hit.id) &&
+              !existingTitles.has(hit.title.trim().toLowerCase()) &&
+              !discovered.has(hit.id)
+            ) {
+              discovered.set(hit.id, { vaultNode: hit, direction: "outgoing" });
+            }
+          }
+        }
+
+        // Backlinks: vault pages whose body references anchor title/aliases
+        if (anchorLookupKeys.size > 0) {
+          for (const candidate of activePages) {
+            if (candidate.id === nodeId || !candidate.body_md) continue;
+            if (existingNodeIds.has(candidate.id)) continue;
+            const cLower = candidate.title.trim().toLowerCase();
+            if (existingTitles.has(cLower) || anchorLookupKeys.has(cLower)) continue;
+            if (discovered.has(candidate.id)) continue;
+            const refs = extractLinkPages(candidate.body_md);
+            if (refs.some((r) => anchorLookupKeys.has(r.toLowerCase()))) {
+              discovered.set(candidate.id, { vaultNode: candidate, direction: "backlink" });
+            }
+          }
+        }
+
+        const list = Array.from(discovered.values()).slice(0, 12);
+        if (list.length === 0) {
+          showStatusNotice("No new linked notes found for this card");
+          return;
+        }
+
+        const cardW = 230;
+        const cardH = 130;
+        const acx = anchor.x + anchor.width / 2;
+        const acy = anchor.y + anchor.height / 2;
+        const radius = Math.max(290, 210 + list.length * 24);
+        // Fan out cleanly on the right arc for <= 5 items, full radial ring for larger clusters
+        const spread = list.length <= 5 ? Math.min(Math.PI * 0.82, Math.max(0.55, (list.length - 1) * 0.36)) : Math.PI * 2;
+        const startAngle = list.length <= 5 ? -spread / 2 : -Math.PI / 2;
+
+        const newNodes: CanvasNode[] = [];
+        const newEdges: CanvasEdge[] = [];
+
+        list.forEach((item, idx) => {
+          const angle =
+            list.length === 1
+              ? 0
+              : list.length <= 5
+                ? startAngle + (spread * idx) / (list.length - 1)
+                : startAngle + (spread * idx) / list.length;
+          const nx = Math.round((acx + Math.cos(angle) * radius - cardW / 2) / 20) * 20;
+          const ny = Math.round((acy + Math.sin(angle) * radius - cardH / 2) / 20) * 20;
+          const newCard: CanvasNode = {
+            id: generateCanvasId(),
+            type: "file",
+            file: `${item.vaultNode.title}.md`,
+            nodeId: item.vaultNode.id,
+            x: nx,
+            y: ny,
+            width: cardW,
+            height: cardH,
+          };
+          newNodes.push(newCard);
+          newEdges.push({
+            id: generateCanvasId(),
+            fromNode: item.direction === "outgoing" ? anchor.id : newCard.id,
+            toNode: item.direction === "outgoing" ? newCard.id : anchor.id,
+            toEnd: "arrow",
+            lineStyle: item.direction === "backlink" ? "dashed" : "solid",
+          });
+        });
+
+        commitDoc((prev) => ({
+          ...prev,
+          nodes: [...prev.nodes, ...newNodes],
+          edges: [...prev.edges, ...newEdges],
+        }));
+        setSelectedNodeId(newNodes[0].id);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        showStatusNotice(
+          `Pulled ${newNodes.length} linked ${newNodes.length === 1 ? "note" : "notes"}`,
+        );
+      } finally {
+        setPullBusy(false);
+      }
+    },
+    [
+      effectiveReadOnly,
+      pullBusy,
+      resolveLinkedPage,
+      hydrateNodeById,
+      pagesByLowerTitle,
+      nodeId,
+      activePages,
+      commitDoc,
+      showStatusNotice,
+    ],
+  );
+
+  const handleAiBrief = useCallback(async () => {
+    if (effectiveReadOnly || aiBusy || docRef.current.nodes.length === 0) return;
+    setAiBusy(true);
+    try {
+      const currentDoc = docRef.current;
+      const sel = selectedNodeId
+        ? currentDoc.nodes.find((n) => n.id === selectedNodeId) ?? null
+        : null;
+
+      // Determine cluster: selected group contents, or selected card + direct neighbors, or whole canvas
+      let scopeNodes: CanvasNode[] = currentDoc.nodes;
+      if (sel) {
+        if (sel.type === "group") {
+          const kids = new Set(cardsInsideMobileGroup(sel, currentDoc.nodes));
+          const subset = currentDoc.nodes.filter((n) => n.id === sel.id || kids.has(n.id));
+          if (subset.length > 1) scopeNodes = subset;
+        } else {
+          const neighborIds = new Set<string>([sel.id]);
+          for (const e of currentDoc.edges) {
+            if (e.fromNode === sel.id) neighborIds.add(e.toNode);
+            if (e.toNode === sel.id) neighborIds.add(e.fromNode);
+          }
+          if (neighborIds.size > 1) {
+            scopeNodes = currentDoc.nodes.filter((n) => neighborIds.has(n.id));
+          }
+        }
+      }
+
+      // Hydrate any body_omitted linked file cards in scope
+      const resolvedBodies = new Map<string, { title: string; content: string }>();
+      for (const n of scopeNodes) {
+        if (n.type === "file") {
+          let linked = resolveLinkedPage(n);
+          if (linked?.body_omitted) {
+            linked = (await hydrateNodeById(linked.id)) ?? linked;
+          }
+          const title = linked?.title || canvasFileDisplayTitle(n.file || "");
+          const rawBody = linked?.body_md || "";
+          const content = n.subpath ? extractMarkdownSubpath(rawBody, n.subpath) : rawBody;
+          resolvedBodies.set(n.id, {
+            title: n.subpath ? `${title} ${n.subpath}` : title,
+            content: content.slice(0, 900),
+          });
+        }
+      }
+
+      const scopeIds = new Set(scopeNodes.map((n) => n.id));
+      const scopeEdges = currentDoc.edges.filter(
+        (e) => scopeIds.has(e.fromNode) && scopeIds.has(e.toNode),
+      );
+
+      const labelFor = (id: string): string => {
+        const hit = resolvedBodies.get(id);
+        if (hit) return hit.title;
+        const n = currentDoc.nodes.find((x) => x.id === id);
+        if (!n) return id;
+        if (n.type === "group") return n.label || "Group";
+        if (n.type === "link") return n.url || "Link";
+        if (n.type === "file") return canvasFileDisplayTitle(n.file || "");
+        return (n.text || "").split("\n")[0].replace(/^#+\s*/, "").trim().slice(0, 40) || "Card";
+      };
+
+      const contextParts: string[] = [];
+      for (const n of scopeNodes) {
+        if (n.type === "group") {
+          contextParts.push(`[Group] ${n.label || "Untitled Group"}`);
+        } else if (n.type === "file") {
+          const info = resolvedBodies.get(n.id);
+          contextParts.push(
+            `[Page] ${info?.title || canvasFileDisplayTitle(n.file || "")}\n${info?.content || "(empty)"}`,
+          );
+        } else if (n.type === "link") {
+          contextParts.push(`[Link] ${n.url || ""}`);
+        } else {
+          contextParts.push(`[Card]\n${(n.text || "").slice(0, 800)}`);
+        }
+      }
+      if (scopeEdges.length > 0) {
+        contextParts.push(
+          "[Connections]\n" +
+            scopeEdges
+              .map(
+                (e) =>
+                  `- ${labelFor(e.fromNode)} -> ${labelFor(e.toNode)}${e.label ? ` (${e.label})` : ""}`,
+              )
+              .join("\n"),
+        );
+      }
+
+      const context = contextParts.join("\n\n");
+      const prompt =
+        "Synthesize this canvas into a concise, structured Markdown brief with a short title heading, key themes, connections, and next steps.";
+
+      let briefText: string | null = null;
+      if (onAiBrief) {
+        try {
+          briefText = await onAiBrief(prompt, context);
+        } catch {
+          briefText = null;
+        }
+      } else if (wsId && server?.activeUrl) {
+        try {
+          const res = await trackrApi.aiComplete(server, wsId, {
+            prompt,
+            context,
+            mode: "canvas_brief",
+          });
+          briefText = (res.text || res.answer || "").trim() || null;
+        } catch {
+          briefText = null;
+        }
+      }
+
+      // Clean local outline fallback when AI is unavailable or unconfigured
+      if (!briefText || !briefText.trim()) {
+        const groups = scopeNodes.filter((n) => n.type === "group");
+        const cards = scopeNodes.filter((n) => n.type !== "group");
+        const lines: string[] = ["## Canvas Brief"];
+        if (groups.length > 0) {
+          lines.push(
+            `**Groups (${groups.length}):** ${groups.map((g) => g.label || "Group").join(", ")}`,
+          );
+        }
+        lines.push(`**Cards (${cards.length}):**`);
+        for (const c of cards.slice(0, 8)) {
+          const summary = labelFor(c.id);
+          const snippet =
+            c.type === "file"
+              ? (resolvedBodies.get(c.id)?.content || "")
+                  .replace(/\s+/g, " ")
+                  .trim()
+                  .slice(0, 80)
+              : c.type === "text"
+                ? (c.text || "")
+                    .split("\n")
+                    .slice(1)
+                    .join(" ")
+                    .replace(/\s+/g, " ")
+                    .trim()
+                    .slice(0, 80)
+                : "";
+          lines.push(snippet ? `- **${summary}** — ${snippet}` : `- **${summary}**`);
+        }
+        if (cards.length > 8) {
+          lines.push(`- _+${cards.length - 8} more cards_`);
+        }
+        if (scopeEdges.length > 0) {
+          lines.push(`**Links (${scopeEdges.length}):**`);
+          for (const e of scopeEdges.slice(0, 5)) {
+            lines.push(
+              `- ${labelFor(e.fromNode)} → ${labelFor(e.toNode)}${e.label ? ` (${e.label})` : ""}`,
+            );
+          }
+        }
+        briefText = lines.join("\n");
+      }
+
+      // Place brief card cleanly to the right of scope bounds
+      let maxX = -Infinity;
+      let minY = Infinity;
+      for (const n of scopeNodes) {
+        if (n.x + n.width > maxX) maxX = n.x + n.width;
+        if (n.y < minY) minY = n.y;
+      }
+      const center = viewportCenterWorld();
+      const briefW = 300;
+      const briefH = 220;
+      const bx = Number.isFinite(maxX) ? Math.round((maxX + 60) / 20) * 20 : center.x - briefW / 2;
+      const by = Number.isFinite(minY) ? Math.round(minY / 20) * 20 : center.y - briefH / 2;
+
+      const briefNode: CanvasNode = {
+        id: generateCanvasId(),
+        type: "text",
+        color: "6",
+        x: bx,
+        y: by,
+        width: briefW,
+        height: briefH,
+        text: briefText.trim(),
+      };
+      commitDoc((prev) => ({ ...prev, nodes: [...prev.nodes, briefNode] }));
+      setSelectedNodeId(briefNode.id);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      showStatusNotice("Added AI Brief card to canvas");
+    } finally {
+      setAiBusy(false);
+    }
+  }, [
+    effectiveReadOnly,
+    aiBusy,
+    selectedNodeId,
+    resolveLinkedPage,
+    hydrateNodeById,
+    onAiBrief,
+    wsId,
+    server,
+    viewportCenterWorld,
+    commitDoc,
+    showStatusNotice,
+  ]);
+
+  // Card selection, double-tap linked note sheet & connect workflow
   const handleSelectCard = useCallback(
     (id: string) => {
       void Haptics.selectionAsync();
@@ -1763,9 +2346,36 @@ export function CanvasEditor({
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         return;
       }
+
+      const now = Date.now();
+      const prevTap = lastTapRef.current;
+      lastTapRef.current = { id, at: now };
+      if (prevTap && prevTap.id === id && now - prevTap.at < 340) {
+        lastTapRef.current = null;
+        const tappedNode = docRef.current.nodes.find((n) => n.id === id) ?? null;
+        if (tappedNode?.type === "file") {
+          const linked = resolveLinkedPage(tappedNode);
+          if (linked) {
+            setSelectedNodeId(id);
+            openLinkedNoteSheet(linked, {
+              subpath: tappedNode.subpath,
+              startEditing: !effectiveReadOnly,
+            });
+            return;
+          }
+        }
+      }
+
       setSelectedNodeId((prev) => (prev === id ? null : id));
     },
-    [commitDoc, connectFromId, connectMode],
+    [
+      commitDoc,
+      connectFromId,
+      connectMode,
+      resolveLinkedPage,
+      openLinkedNoteSheet,
+      effectiveReadOnly,
+    ],
   );
 
   // Throttle live edge preview updates via requestAnimationFrame; card itself moves via Animated.ValueXY
@@ -1870,7 +2480,10 @@ export function CanvasEditor({
     if (selectedNode.type === "text") setEditFieldText(selectedNode.text ?? "");
     else if (selectedNode.type === "group") setEditFieldText(selectedNode.label ?? "");
     else if (selectedNode.type === "link") setEditFieldText(selectedNode.url ?? "");
-    else if (selectedNode.type === "file") setEditFieldText(selectedNode.file ?? "");
+    else if (selectedNode.type === "file") {
+      setEditFieldText(selectedNode.file ?? "");
+      setEditSubpathDraft(selectedNode.subpath ?? "");
+    }
   };
 
   const saveEditNode = () => {
@@ -1882,11 +2495,20 @@ export function CanvasEditor({
         if (n.type === "text") return { ...n, text: editFieldText };
         if (n.type === "group") return { ...n, label: editFieldText.trim() || undefined };
         if (n.type === "link") return { ...n, url: editFieldText.trim() };
-        if (n.type === "file") return { ...n, file: editFieldText.trim() };
+        if (n.type === "file") {
+          const cleanSub = editSubpathDraft.trim();
+          const normalizedSub = cleanSub
+            ? cleanSub.startsWith("#")
+              ? cleanSub
+              : `#${cleanSub}`
+            : undefined;
+          return { ...n, file: editFieldText.trim(), subpath: normalizedSub };
+        }
         return n;
       }),
     }));
     setEditNodeId(null);
+    setEditSubpathDraft("");
   };
 
   const setNodeColor = (id: string, color?: string) => {
@@ -2222,6 +2844,81 @@ export function CanvasEditor({
           </Pressable>
         ) : null}
 
+        {!effectiveReadOnly &&
+        selectedNode &&
+        (selectedNode.type === "file" || selectedNode.type === "text") ? (
+          <Pressable
+            disabled={pullBusy}
+            onPress={() => void handlePullLinkedNotes(selectedNode)}
+            style={[
+              styles.toolBtn,
+              {
+                backgroundColor: theme.accentBg,
+                borderColor: theme.accentBorder,
+                opacity: pullBusy ? 0.6 : 1,
+              },
+            ]}
+          >
+            <Text style={[styles.toolBtnText, { color: theme.accent }]}>
+              {pullBusy ? "✦ Pulling…" : "✦ Pull Links"}
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {!effectiveReadOnly && doc.nodes.length > 0 ? (
+          <Pressable
+            disabled={aiBusy}
+            onPress={() => void handleAiBrief()}
+            style={[
+              styles.toolBtn,
+              {
+                backgroundColor: theme.accentBg,
+                borderColor: theme.accentBorder,
+                opacity: aiBusy ? 0.6 : 1,
+              },
+            ]}
+          >
+            {aiBusy ? (
+              <ActivityIndicator size={11} color={theme.accent} />
+            ) : null}
+            <Text style={[styles.toolBtnText, { color: theme.accent }]}>
+              {aiBusy ? "✧ Thinking…" : "✧ AI Brief"}
+            </Text>
+          </Pressable>
+        ) : null}
+
+        <Pressable
+          disabled={readOnly}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setLocalLocked((prev) => {
+              const next = !prev;
+              if (next) {
+                setConnectMode(false);
+                setConnectFromId(null);
+                setEditNodeId(null);
+              }
+              return next;
+            });
+          }}
+          style={[
+            styles.toolBtn,
+            {
+              backgroundColor: effectiveReadOnly ? theme.warnBg : theme.pillBg,
+              borderColor: effectiveReadOnly ? theme.warn : theme.border,
+            },
+          ]}
+        >
+          <Text
+            style={[
+              styles.toolBtnText,
+              { color: effectiveReadOnly ? theme.warn : theme.textSoft },
+            ]}
+          >
+            {effectiveReadOnly ? "🔒 Read-only" : "🔓 Lock"}
+          </Text>
+        </Pressable>
+
         <Pressable
           onPress={() => {
             setNoteSheetTab("notes");
@@ -2300,6 +2997,23 @@ export function CanvasEditor({
             📝 {prose.trim()}
           </Text>
         </Pressable>
+      ) : null}
+
+      {/* Status feedback banner (Pull Links / AI Brief / Linked Note Save) */}
+      {statusNotice ? (
+        <View
+          style={[
+            styles.statusNoticeBanner,
+            { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+          ]}
+        >
+          <Text style={[styles.connectBannerText, { color: theme.accent }]} numberOfLines={2}>
+            {statusNotice}
+          </Text>
+          <Pressable onPress={() => setStatusNotice(null)} hitSlop={8}>
+            <IconX size={14} color={theme.accent} />
+          </Pressable>
+        </View>
       ) : null}
 
       {/* Connect mode banner */}
@@ -2559,20 +3273,23 @@ export function CanvasEditor({
               {selectedNode.type.toUpperCase()} · {Math.round(selectedNode.width)}x
               {Math.round(selectedNode.height)}
             </Text>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
               {(() => {
                 const linkedTarget = resolveFirstWikilinkPage(selectedNode);
                 return linkedTarget ? (
                   <Pressable
-                    onPress={() => {
-                      setPeekLinkedPage(linkedTarget);
-                      setNoteSheetTab("linked");
-                      setShowNotes(true);
-                    }}
+                    onPress={() =>
+                      openLinkedNoteSheet(linkedTarget, {
+                        subpath: selectedNode.type === "file" ? selectedNode.subpath : undefined,
+                        startEditing: selectedNode.type === "file" && !effectiveReadOnly,
+                      })
+                    }
                     style={[styles.inspBtn, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
                   >
                     <IconFileText size={12} color={theme.accent} />
-                    <Text style={[styles.inspBtnTxt, { color: theme.accent }]}>Peek</Text>
+                    <Text style={[styles.inspBtnTxt, { color: theme.accent }]}>
+                      {selectedNode.type === "file" && !effectiveReadOnly ? "Edit Note" : "Peek"}
+                    </Text>
                   </Pressable>
                 ) : null;
               })()}
@@ -2590,6 +3307,43 @@ export function CanvasEditor({
                 >
                   <IconExternalLink size={12} color={theme.text} />
                   <Text style={[styles.inspBtnTxt, { color: theme.text }]}>Open</Text>
+                </Pressable>
+              ) : null}
+              {!effectiveReadOnly &&
+              (selectedNode.type === "file" || selectedNode.type === "text") ? (
+                <Pressable
+                  disabled={pullBusy}
+                  onPress={() => void handlePullLinkedNotes(selectedNode)}
+                  style={[
+                    styles.inspBtn,
+                    {
+                      backgroundColor: theme.accentBg,
+                      borderColor: theme.accentBorder,
+                      opacity: pullBusy ? 0.6 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.inspBtnTxt, { color: theme.accent }]}>
+                    {pullBusy ? "✦…" : "✦ Pull Links"}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {!effectiveReadOnly ? (
+                <Pressable
+                  disabled={aiBusy}
+                  onPress={() => void handleAiBrief()}
+                  style={[
+                    styles.inspBtn,
+                    {
+                      backgroundColor: theme.pillBg,
+                      borderColor: theme.border,
+                      opacity: aiBusy ? 0.6 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.inspBtnTxt, { color: theme.accent }]}>
+                    {aiBusy ? "✧…" : "✧ AI Brief"}
+                  </Text>
                 </Pressable>
               ) : null}
               {!effectiveReadOnly && selectedNode.type === "text" ? (
@@ -2812,6 +3566,25 @@ export function CanvasEditor({
               { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
             ]}
           />
+          {editingNode?.type === "file" ? (
+            <View style={{ gap: 5 }}>
+              <Text style={{ fontSize: 12, fontWeight: "600", color: theme.textMuted }}>
+                Section / Block Subpath (optional)
+              </Text>
+              <TextInput
+                value={editSubpathDraft}
+                onChangeText={setEditSubpathDraft}
+                placeholder="#Heading or #^block-id"
+                placeholderTextColor={theme.textDim}
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={[
+                  styles.sheetInput,
+                  { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                ]}
+              />
+            </View>
+          ) : null}
         </View>
       </BottomSheet>
 
@@ -2901,14 +3674,14 @@ export function CanvasEditor({
       <BottomSheet
         visible={showNotes}
         onClose={() => setShowNotes(false)}
-        title={noteSheetTab === "linked" && peekLinkedPage ? peekLinkedPage.title : "Canvas Notes"}
+        title={noteSheetTab === "linked" && livePeekLinkedPage ? livePeekLinkedPage.title : "Canvas Notes"}
         heightFraction={0.72}
         headerRight={
-          noteSheetTab === "linked" && peekLinkedPage ? (
+          noteSheetTab === "linked" && livePeekLinkedPage ? (
             <Pressable
               onPress={() => {
                 setShowNotes(false);
-                onOpenNode(peekLinkedPage);
+                onOpenNode(livePeekLinkedPage);
               }}
               style={[styles.sheetPrimaryBtn, { backgroundColor: theme.accent }]}
             >
@@ -2919,7 +3692,7 @@ export function CanvasEditor({
       >
         <View style={[styles.sheetBody, { flex: 1 }]}>
           <View style={{ flexDirection: "row", gap: 8, marginBottom: 12 }}>
-            {peekLinkedPage ? (
+            {livePeekLinkedPage ? (
               <Pressable
                 onPress={() => setNoteSheetTab("linked")}
                 style={[
@@ -2940,7 +3713,7 @@ export function CanvasEditor({
                     color: noteSheetTab === "linked" ? theme.accent : theme.textSoft,
                   }}
                 >
-                  📄 {peekLinkedPage.title}
+                  📄 {livePeekLinkedPage.title}
                 </Text>
               </Pressable>
             ) : null}
@@ -2968,25 +3741,160 @@ export function CanvasEditor({
             </Pressable>
           </View>
 
-          {noteSheetTab === "linked" && peekLinkedPage ? (
-            <ScrollView style={{ flex: 1 }}>
-              {peekLinkedPage.body_md?.trim() ? (
-                <MarkdownView
-                  text={peekLinkedPage.body_md}
-                  server={server}
-                  onOpenWikilink={(t) => {
-                    const hit = pagesByLowerTitle.get(t.trim().toLowerCase());
-                    if (hit) setPeekLinkedPage(hit);
-                    else {
-                      setShowNotes(false);
-                      onOpenWikilink(t);
-                    }
-                  }}
-                />
+          {noteSheetTab === "linked" && livePeekLinkedPage ? (
+            <View style={{ flex: 1, gap: 10 }}>
+              {/* Subpath pill + Read/Edit mode controls */}
+              <View style={styles.linkedEditHeader}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+                  {peekSubpath ? (
+                    <Pressable
+                      onPress={() => setPeekShowFull((v) => !v)}
+                      style={[
+                        styles.edgeChip,
+                        {
+                          backgroundColor: !peekShowFull ? theme.accentBg : theme.pillBg,
+                          borderColor: !peekShowFull ? theme.accentBorder : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: "600",
+                          color: !peekShowFull ? theme.accent : theme.textSoft,
+                        }}
+                      >
+                        {peekShowFull ? `Full Note (show ${peekSubpath})` : peekSubpath}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                {!effectiveReadOnly ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Pressable
+                      onPress={() => {
+                        if (!linkedEditMode) {
+                          setLinkedTitleDraft(livePeekLinkedPage.title || "");
+                          setLinkedBodyDraft(livePeekLinkedPage.body_md || "");
+                        }
+                        setLinkedEditMode((v) => !v);
+                      }}
+                      style={[
+                        styles.edgeChip,
+                        {
+                          backgroundColor: linkedEditMode ? theme.accentBg : theme.pillBg,
+                          borderColor: linkedEditMode ? theme.accentBorder : theme.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: "600",
+                          color: linkedEditMode ? theme.accent : theme.textSoft,
+                        }}
+                      >
+                        {linkedEditMode ? "Preview" : "Edit Note"}
+                      </Text>
+                    </Pressable>
+                    {linkedEditMode ? (
+                      <Pressable
+                        disabled={savingLinkedNote || livePeekLinkedPage.body_omitted}
+                        onPress={() => void handleSaveLinkedNote()}
+                        style={[
+                          styles.sheetPrimaryBtn,
+                          {
+                            backgroundColor: theme.accent,
+                            opacity: savingLinkedNote || livePeekLinkedPage.body_omitted ? 0.5 : 1,
+                          },
+                        ]}
+                      >
+                        {savingLinkedNote ? (
+                          <ActivityIndicator size={12} color={theme.accentText} />
+                        ) : (
+                          <Text style={[styles.sheetPrimaryText, { color: theme.accentText }]}>
+                            Save
+                          </Text>
+                        )}
+                      </Pressable>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+
+              {livePeekLinkedPage.body_omitted || hydratingLinkedId === livePeekLinkedPage.id ? (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 14 }}>
+                  <ActivityIndicator size="small" color={theme.accent} />
+                  <Text style={{ color: theme.textMuted, fontSize: 13 }}>Hydrating note…</Text>
+                </View>
+              ) : linkedEditMode && !effectiveReadOnly ? (
+                <View style={{ flex: 1, gap: 8 }}>
+                  <TextInput
+                    value={linkedTitleDraft}
+                    onChangeText={setLinkedTitleDraft}
+                    placeholder="Note title"
+                    placeholderTextColor={theme.textDim}
+                    style={[
+                      styles.linkedTitleInput,
+                      {
+                        color: theme.text,
+                        backgroundColor: theme.bgInput,
+                        borderColor: theme.border,
+                      },
+                    ]}
+                  />
+                  <TextInput
+                    value={linkedBodyDraft}
+                    onChangeText={setLinkedBodyDraft}
+                    placeholder="Write Markdown content..."
+                    placeholderTextColor={theme.textDim}
+                    multiline
+                    style={[
+                      styles.notesInput,
+                      {
+                        flex: 1,
+                        minHeight: 200,
+                        textAlignVertical: "top",
+                        color: theme.text,
+                        backgroundColor: theme.bgInput,
+                        borderColor: theme.border,
+                      },
+                    ]}
+                  />
+                </View>
               ) : (
-                <Text style={{ color: theme.textMuted, fontSize: 13 }}>Empty note.</Text>
+                <ScrollView style={{ flex: 1 }}>
+                  {livePeekLinkedPage.body_md?.trim() ? (
+                    <MarkdownView
+                      text={
+                        peekSubpath && !peekShowFull
+                          ? extractMarkdownSubpath(livePeekLinkedPage.body_md, peekSubpath)
+                          : livePeekLinkedPage.body_md
+                      }
+                      server={server}
+                      onOpenWikilink={(t) => {
+                        const parsed = parseWikilinkTarget(t);
+                        const lookup = (parsed.page || t).trim().toLowerCase();
+                        const hit = pagesByLowerTitle.get(lookup);
+                        if (hit) {
+                          openLinkedNoteSheet(hit, {
+                            subpath: parsed.subpath || undefined,
+                            startEditing: false,
+                          });
+                        } else {
+                          setShowNotes(false);
+                          onOpenWikilink(parsed.page || t);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <Text style={{ color: theme.textMuted, fontSize: 13 }}>Empty note.</Text>
+                  )}
+                </ScrollView>
               )}
-            </ScrollView>
+            </View>
           ) : effectiveReadOnly ? (
             <ScrollView style={{ flex: 1 }}>
               {prose.trim() ? (
@@ -3494,6 +4402,38 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
+    flexWrap: "nowrap",
+  },
+  subpathPill: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: "70%",
+  },
+  statusNoticeBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 9,
+    borderWidth: 1,
+  },
+  linkedEditHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  linkedTitleInput: {
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 15,
+    fontWeight: "700",
   },
   edgeHitPill: {
     position: "absolute",

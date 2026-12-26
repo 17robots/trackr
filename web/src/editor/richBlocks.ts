@@ -29,8 +29,10 @@ import { appendSafeInlineDom, type LivePreviewCallbacks } from "./inlineWidgets"
 import { MarkdownTableWidget } from "./tableWidget";
 import {
   applyTranscludedBodyEdit,
+  parseWikiImageEmbedInner,
   resolveRichTransclusionData,
   SAVE_TRANSCLUDED_NODE_EVENT,
+  type ParsedWikiImageEmbed,
   type SaveTranscludedNodeDetail,
 } from "./transclusion";
 import { exportCanvasToSvg, isCanvasPageNode, parseCanvasDocument } from "../canvasDiagram";
@@ -631,6 +633,70 @@ class TocBlockWidget extends WidgetType {
   }
 }
 
+class WikiImageBlockWidget extends WidgetType {
+  constructor(
+    readonly image: ParsedWikiImageEmbed,
+    readonly opts: LivePreviewCallbacks,
+  ) {
+    super();
+  }
+  eq(other: WikiImageBlockWidget) {
+    return (
+      other.image.src === this.image.src &&
+      other.image.alt === this.image.alt &&
+      other.image.width === this.image.width &&
+      other.image.height === this.image.height
+    );
+  }
+  toDOM(view: EditorView) {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-md-image-wrap cm-wiki-image-block";
+    const safeSrc = safeMediaUrl(this.image.src, "image");
+    if (!safeSrc) {
+      const span = document.createElement("span");
+      span.className = "muted";
+      span.textContent = this.image.alt || "Blocked image";
+      wrap.appendChild(span);
+      return blockGap(wrap);
+    }
+    const img = document.createElement("img");
+    img.className = "cm-md-image";
+    img.src = safeSrc;
+    img.alt = this.image.alt || "Image";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.draggable = false;
+    if (this.image.width) img.style.width = `${this.image.width}px`;
+    if (this.image.height) img.style.height = `${this.image.height}px`;
+    img.title = `${this.image.alt || "Image"} · Click to zoom · Alt-click to edit markdown`;
+    const root = blockGap(wrap);
+    img.addEventListener("mousedown", (e) => {
+      if (e.altKey) {
+        e.preventDefault();
+        const base = view.posAtDOM(root);
+        view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, base + 3) } });
+        view.focus();
+        return;
+      }
+      e.stopPropagation();
+    });
+    img.addEventListener("click", (e) => {
+      if (e.altKey) {
+        e.preventDefault();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      this.opts.onOpenLightbox(safeSrc, this.image.alt);
+    });
+    wrap.appendChild(img);
+    return root;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
 class TransclusionWidget extends WidgetType {
   constructor(
     readonly target: string,
@@ -1117,10 +1183,21 @@ function buildRichBlockDecorations(
       }
     }
 
-    // 3. Standalone note transclusion (![[Page]], ![[Page#Heading]], or ![[Page#^blockId]])
+    // 3. Standalone wiki-image embed (![[img.png|300]]) or note transclusion (![[Page]], ![[Page#Heading]], ![[Page#^blockId]])
     const transM = trimmed.match(/^!\[\[([^\]]+)\]\]$/);
     if (transM && !touches(line.from, line.to)) {
       const inner = transM[1];
+      const wikiImg = parseWikiImageEmbedInner(inner, opts.getBlobBaseUrl?.());
+      if (wikiImg) {
+        decos.push(
+          Decoration.replace({
+            widget: new WikiImageBlockWidget(wikiImg, opts),
+            block: true,
+          }).range(line.from, line.to),
+        );
+        ln++;
+        continue;
+      }
       const pipe = inner.indexOf("|");
       const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
       const alias = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim() || target;

@@ -933,6 +933,7 @@ export function PageTileBlock({
           onUpdateBlock={onUpdateBlock}
           onEditBlock={canEditTile ? onEditBlock : undefined}
           onTrashRow={onTrashNode}
+          onEnsureNodeBody={onEnsureNodeBody}
           onAddItem={onAddCollectionItem}
         />
         {renderTileMenuSheet()}

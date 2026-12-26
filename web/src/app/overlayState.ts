@@ -183,6 +183,8 @@ export function createOverlayState(deps: OverlayStateDeps) {
   const [peekState, setPeekState] = createSignal<PeekState | null>(null);
 
   let peekReturnFocusEl: HTMLElement | null = null;
+  let peekReturnScrollEl: HTMLElement | null = null;
+  let peekReturnScrollTop = 0;
   let lastPeekFocusState: readonly [number | null, number | null] = [null, currentPageId()];
   createEffect(
     () => [peekState()?.nodeId ?? null, currentPageId()] as const,
@@ -194,16 +196,24 @@ export function createOverlayState(deps: OverlayStateDeps) {
       const leftPage = prevPageId !== null && pageId !== prevPageId;
       if (closedPeek && !leftPage) {
         const ret = peekReturnFocusEl;
+        const scroller = peekReturnScrollEl;
+        const savedTop = peekReturnScrollTop;
         peekReturnFocusEl = null;
-        if (ret && ret.isConnected) {
-          queueMicrotask(() => {
-            if (!document.querySelector(".peek-backdrop, .modal-backdrop")) {
-              ret.focus({ preventScroll: true });
-            }
-          });
-        }
+        peekReturnScrollEl = null;
+        const restoreScrollAndFocus = () => {
+          if (document.querySelector(".peek-backdrop, .modal-backdrop")) return;
+          if (ret && ret.isConnected) {
+            ret.focus({ preventScroll: true });
+          }
+          if (scroller && scroller.isConnected) {
+            scroller.scrollTop = savedTop;
+          }
+        };
+        queueMicrotask(restoreScrollAndFocus);
+        requestAnimationFrame(restoreScrollAndFocus);
       } else if (peekId === null) {
         peekReturnFocusEl = null;
+        peekReturnScrollEl = null;
       }
       if (closedPeek || leftPage) {
         queueMicrotask(() => {
@@ -285,6 +295,11 @@ export function createOverlayState(deps: OverlayStateDeps) {
     onDocPointerDown,
     setPeekReturnFocusEl: (el: HTMLElement | null) => {
       peekReturnFocusEl = el;
+      const scroller =
+        (el?.closest(".node-page-scroll") as HTMLElement | null) ??
+        (document.querySelector(".canvas-primary-pane.pane-active .node-page-scroll, .canvas-split-pane.pane-active .node-page-scroll, .node-page-scroll") as HTMLElement | null);
+      peekReturnScrollEl = scroller;
+      peekReturnScrollTop = scroller ? scroller.scrollTop : 0;
     },
     setCreateFocusNodeId: (id: number | null) => {
       createFocusNodeId = id;

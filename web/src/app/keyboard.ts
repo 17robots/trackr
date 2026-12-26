@@ -93,6 +93,7 @@ export interface AppKeyDeps {
   moveParentTarget: Accessor<MoveParentTarget | null>;
   setMoveParentTarget: Setter<MoveParentTarget | null>;
   openDailyNote: () => Promise<void>;
+  dailyNotesEnabled?: Accessor<boolean>;
   nodeSettingsId: Accessor<number | null>;
   setNodeSettingsId: Setter<number | null>;
   setSettingsSection: Setter<PageSettingsTab>;
@@ -160,7 +161,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     activatePrimaryTabByIndex, stepOpenTab, swapSplitPanes, toggleActivePaneFocus,
     toggleSplitView, openGraphView, closeGraphView, handleReopenClosedTab, setQuickCaptureOpen,
     quickCaptureOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
-    openDailyNote,
+    openDailyNote, dailyNotesEnabled,
     nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
     runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
     setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
@@ -196,13 +197,37 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
   }
 
   function runExCommand(cmd: string) {
-    if (cmd === "") return;
-    if (cmd === "w" || cmd === "write") {
+    const clean = cmd.trim();
+    if (clean === "") return;
+    if (clean === "w" || clean === "write") {
       runVimWrite();
       showToast("Saved");
       return;
     }
-    showToast(`Not an editor command: ${cmd}`);
+    if (clean === "q" || clean === "quit") {
+      if (splitTabId() && activePane() === "split") {
+        closeSplitPane();
+      } else {
+        const curTab = activeTab();
+        if (curTab) closeTab(curTab.id);
+      }
+      return;
+    }
+    if (clean === "wq" || clean === "x") {
+      runVimWrite();
+      if (splitTabId() && activePane() === "split") {
+        closeSplitPane();
+      } else {
+        const curTab = activeTab();
+        if (curTab) closeTab(curTab.id);
+      }
+      return;
+    }
+    if (clean === "sp" || clean === "split" || clean === "vsp" || clean === "vsplit") {
+      toggleSplitView();
+      return;
+    }
+    showToast(`Not an editor command: ${clean}`);
   }
 
   let customHotkeys: CustomHotkeysMap = loadCustomHotkeys();
@@ -236,6 +261,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         setQuickCaptureOpen(!quickCaptureOpen());
         return true;
       case "dailyNote":
+        if (dailyNotesEnabled && !dailyNotesEnabled()) return false;
         if (!canEdit()) {
           showToast(VIEW_ONLY_MESSAGE);
           return true;
@@ -454,8 +480,16 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       setGlobalSearchOpen(!globalSearchOpen());
       return;
     }
-    // Ctrl/⌘+Shift+H -> Vault-Wide Find & Replace
+    // Ctrl/⌘+Shift+H -> Highlight (==...==) inside CodeMirror editor; Vault-Wide Find & Replace outside editor
     if (mod && e.shiftKey && !e.altKey && (low === "h" || e.code === "KeyH")) {
+      const t =
+        typeof HTMLElement !== "undefined" && e.target instanceof HTMLElement ? e.target : null;
+      const inEditorText = Boolean(
+        (t?.closest(".cm-editor") && !t.closest(".cm-embed-slot")) || t?.closest(".cm-content"),
+      );
+      if (inEditorText && !hasOpenModal()) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       setPaletteOpen(false);
@@ -653,7 +687,8 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       newChildPageOnScreen();
       return;
     }
-    // Ctrl/⌘+D and Alt+D -> Open Today's Daily Note (works anywhere; preserves Vim Ctrl+D half-page scroll inside editor)
+    // Ctrl/⌘+D and Alt+D -> Open Today's Daily Note (when Daily Notes are enabled;
+    // preserves Vim Ctrl+D half-page scroll inside editor or when Daily Notes are off).
     if (
       ((mod && !e.altKey) || (e.altKey && !mod)) &&
       !e.shiftKey &&
@@ -668,6 +703,20 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         !e.metaKey &&
         !e.altKey &&
         Boolean(t?.closest(".cm-editor") && !t.closest(".cm-embed-slot"));
+      if (dailyNotesEnabled && !dailyNotesEnabled()) {
+        // When Daily Notes are disabled, let Ctrl+D scroll half-page down on non-typing page surfaces.
+        if (e.ctrlKey && !e.metaKey && !e.altKey && !isTypingTarget(t)) {
+          const scroller = document.querySelector<HTMLElement>(
+            ".canvas-primary-pane.pane-active .node-page-scroll, .canvas-split-pane.pane-active .node-page-scroll, .node-page-scroll",
+          );
+          if (scroller) {
+            e.preventDefault();
+            e.stopPropagation();
+            scroller.scrollBy({ top: Math.max(200, Math.round(scroller.clientHeight * 0.5)), behavior: "smooth" });
+          }
+        }
+        return;
+      }
       if (!vimUsesCtrlD) {
         e.preventDefault();
         e.stopPropagation();

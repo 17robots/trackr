@@ -170,7 +170,7 @@ export function createEmbedSlots(
             }
           }
           pendingSlotZ = 0;
-          // Vim `gg` -> top of document; `G` -> bottom of document (last embed or last line)
+          // Vim `gg` -> top of document; `gs` -> Jump to section; `G` -> bottom of document
           if (e.key === "g" && !e.shiftKey) {
             e.preventDefault();
             e.stopPropagation();
@@ -186,6 +186,13 @@ export function createEmbedSlots(
             } else {
               pendingSlotG = Date.now();
             }
+            return;
+          }
+          if (e.key === "s" && !e.shiftKey && Date.now() - pendingSlotG < 700) {
+            pendingSlotG = 0;
+            e.preventDefault();
+            e.stopPropagation();
+            window.dispatchEvent(new CustomEvent("trackr:open-section-jump"));
             return;
           }
           pendingSlotG = 0;
@@ -249,6 +256,22 @@ export function createEmbedSlots(
           // Swallow any remaining printable character while the outer embed card itself
           // is selected so it can never leak into the parent contenteditable CodeMirror doc.
           if (e.key.length === 1) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        } else if (!mod && !e.altKey && e.key.length === 1) {
+          // Guard non-typing children inside an embed slot (e.g. collapsed bars, fold buttons)
+          // from letting printable Vim keys bubble into the outer contenteditable `.cm-content`.
+          const t = e.target instanceof HTMLElement ? e.target : null;
+          const isEditableChild = Boolean(
+            t &&
+              (t.tagName === "INPUT" ||
+                t.tagName === "TEXTAREA" ||
+                t.tagName === "SELECT" ||
+                t.isContentEditable ||
+                t.closest("input, textarea, select, .base-wrap, .row-text-cell .cm-editor")),
+          );
+          if (!isEditableChild) {
             e.preventDefault();
             e.stopPropagation();
           }

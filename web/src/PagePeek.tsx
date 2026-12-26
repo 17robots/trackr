@@ -3,12 +3,13 @@
 // short read-only preview of the body. Enter or ⤢ opens the full page, where
 // the body is edited.
 
-import { createEffect, createMemo, createSignal, For, lazy, Loading, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Loading, Match, merge, onCleanup, onSettled, Show, Switch } from "solid-js";
 import {
   isCanvasBlock,
   isComputedField,
   isImageMime,
   isTemplateNode,
+  parseFlatDcf,
   type Attachment,
   type CollectionFieldSpec,
   type PageBlock,
@@ -17,6 +18,14 @@ import {
   type PropValue,
   type TrackrNode,
 } from "./api";
+import {
+  createBlockSurface,
+  type BlockArrangement,
+  type BlockHandlers,
+  type BlockSurfaceProps,
+} from "./canvas/blockSurface";
+import { createCanvasModel } from "./canvas/canvasModel";
+import { isPageTile, pageTileTargetId } from "./pageTile";
 import { downloadCanvasFile, parseCanvasDocument } from "./canvasDiagram";
 import { bodyRows, normalizeBlockMarkers, stripAllEmbedMarkers } from "./docEmbeds";
 import { PageHeader } from "./PageHeader";
@@ -31,7 +40,7 @@ import {
   savePropsCollapsed,
 } from "./PagePropertiesPanel";
 import { peekBlockItem, peekCanvasSummary, peekCollectionRows } from "./pagePeekPreview";
-import { viewSwitchBlocked, type PageView } from "./pageView";
+import { isCollectionPage, viewSwitchBlocked, type PageView } from "./pageView";
 import { EDITOR_COMMAND_EVENT, type EditorCommandDetail } from "./editor/editorCommands";
 import { canEdit } from "./app/access";
 
@@ -49,6 +58,7 @@ export interface PagePeekProps {
   allNodes: TrackrNode[];
   allBlocks?: PageBlock[];
   docBlocks?: PageBlock[];
+  blockHandlers?: BlockHandlers;
   formsByModel: Record<string, ModelForm>;
   availableModels?: Model[];
   collectionFields?: CollectionFieldSpec[];
@@ -222,7 +232,7 @@ export function PagePeek(props: PagePeekProps) {
   }
 
   // n: a child page. A text page links to it at the end of its text, as on its full page.
-  async function newChildPage() {
+  async function newChildPage(inNewTab = false) {
     flushTitle();
     const host = node();
     const made = await props.onNewChildPage?.(host);
@@ -232,7 +242,8 @@ export function PagePeek(props: PagePeekProps) {
       const cur = host.body_md;
       props.onUpdateBody(host, cur.trim() ? `${cur.trimEnd()}\n\n${link}\n` : `${link}\n`);
     }
-    props.onOpenNode(made);
+    if (inNewTab && props.onOpenNodeNewTab) props.onOpenNodeNewTab(made);
+    else props.onOpenNode(made);
   }
 
   // The page keys (pageKeys.ts) as a peek does them: the body is edited on the full
@@ -366,11 +377,12 @@ export function PagePeek(props: PagePeekProps) {
         openFull();
       }
     };
-    // Alt+N (app/keyboard.ts) makes a child page of the page in the peek.
+    // Ctrl/⌘+N / Alt+N (app/keyboard.ts) makes a child page of the page in the peek.
     const onNewChildRequest = (e: Event) => {
       if (e.defaultPrevented || !props.onNewChildPage) return;
       e.preventDefault();
-      void newChildPage();
+      const inNewTab = Boolean((e as CustomEvent<{ inNewTab?: boolean }>).detail?.inNewTab);
+      void newChildPage(inNewTab);
     };
     const measure = () => {
       if (previewBox && previewInner) setCut(previewInner.scrollHeight > previewBox.clientHeight + 2);
@@ -428,7 +440,42 @@ export function PagePeek(props: PagePeekProps) {
   );
   const canvasSummary = createMemo(() => peekCanvasSummary(node().body_md));
 
-  // A row of blocks shows as one chip per block, and its text cells as their text, in reading order.
+  const peekBlockModel = createCanvasModel({
+    get blocks() { return props.docBlocks ?? pageBlocks(); },
+    get allBlocks() { return props.allBlocks ?? []; },
+    get allNodes() { return props.allNodes; },
+  });
+  const peekNoArrangement: BlockArrangement = {
+    place: () => null,
+    dropOnBlock: () => {},
+    moveVertical: () => {},
+    moveHorizontal: () => {},
+    makeFullWidth: () => {},
+    equalizeRow: () => {},
+    remove: (blockId) => props.blockHandlers?.onDeleteBlock(blockId),
+  };
+  const peekSurface = props.blockHandlers
+    ? createBlockSurface({
+        props: merge(props.blockHandlers, {
+          get page() { return node(); },
+          get blocks() { return props.docBlocks ?? pageBlocks(); },
+          editMode: canEdit(),
+          paneActive: true,
+          onExpandBlock: () => openFull(),
+          onOpenNode: (target: TrackrNode) => props.onOpenNode(target),
+        }) as BlockSurfaceProps,
+        model: peekBlockModel,
+        arrangement: peekNoArrangement,
+        isBlockFocused: () => false,
+        setFocusedBlockId: () => {},
+        isFullPageDb: () => false,
+        expandedBlock: () => null,
+        blockExit: () => undefined,
+      })
+    : null;
+
+  // Embedded collections (and linked collection page tiles) render live inside Peek so
+  // inline tables (like a Gifts table inside a Calendar event) work without leaving the popup.
   function embedChips(lead: number) {
     const row = bodyRows(textBody()).find((r) => r.lead === lead);
     const ids = row ? row.row.flatMap((c) => c.ids) : [lead];
@@ -448,6 +495,37 @@ export function PagePeek(props: PagePeekProps) {
           }
           const blk = (props.allBlocks ?? []).find((b) => b.id === blockId);
           if (!blk) return null;
+          if (peekSurface) {
+            if (blk.kind === "collection") {
+              return (
+                <div
+                  class="page-peek-live-embed"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {peekSurface.renderCollectionBase(blk, false)}
+                </div>
+              );
+            }
+            if (isPageTile(blk)) {
+              const targetId = pageTileTargetId(parseFlatDcf(blk.config_dcf));
+              const targetNode = targetId > 0 ? props.allNodes.find((n) => n.id === targetId) : undefined;
+              if (targetNode && isCollectionPage(targetNode)) {
+                const linkedCol = (props.allBlocks ?? []).find(
+                  (b) => b.container_id === targetNode.id && b.kind === "collection",
+                );
+                if (linkedCol) {
+                  return (
+                    <div
+                      class="page-peek-live-embed"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {peekSurface.renderCollectionBase(linkedCol, false, blk)}
+                    </div>
+                  );
+                }
+              }
+            }
+          }
           const item = peekBlockItem(blk, props.allNodes, props.allBlocks ?? []);
           return (
             <div class="page-peek-item page-peek-embed">
@@ -673,7 +751,7 @@ export function PagePeek(props: PagePeekProps) {
           onClick={(e) => {
             if (inlineEditing()) return;
             const t = e.target as HTMLElement | null;
-            if (t?.closest("a, button, input, textarea, .md-wikilink, .md-tag, .cm-editor")) return;
+            if (t?.closest("a, button, input, textarea, .md-wikilink, .md-tag, .cm-editor, .page-peek-live-embed, .base-wrap")) return;
             if (canInlineEditBody()) startInlineEdit();
             else openFull(props.view === "text" ? "i" : undefined);
           }}
@@ -933,6 +1011,7 @@ export function PagePeek(props: PagePeekProps) {
               : "⤢ Open full page"}
         </button>
       </section>
+      {peekSurface ? <peekSurface.Menu /> : null}
     </div>
   );
 }

@@ -59,6 +59,7 @@ import {
   isInternalPropKey,
   isTemplateNode,
   isTrashedNode,
+  parseNodeAliases,
   type CollectionFieldSpec,
   type SavedServer,
   type TrackrNode,
@@ -1231,6 +1232,9 @@ export function PageBacklinksSheet({
     if (!visible) return { backlinks: [], unlinkedMentions: [] };
     const titleTrim = (node.title || "").trim();
     const titleLower = titleTrim.toLowerCase();
+    const matchNames = new Set<string>(
+      [titleTrim, ...parseNodeAliases(node)].map((s) => s.trim().toLowerCase()).filter(Boolean),
+    );
     const idStr = String(node.id);
     const out: BacklinkEntry[] = [];
     const unlinked: BacklinkEntry[] = [];
@@ -1244,7 +1248,7 @@ export function PageBacklinksSheet({
       let matchedBody = false;
       for (const link of links) {
         const t = link.target.toLowerCase();
-        if ((titleLower && t === titleLower) || t === idStr || t === `#${idStr}`) {
+        if (matchNames.has(t) || t === idStr || t === `#${idStr}`) {
           const body = other.body_md || "";
           const start = Math.max(0, link.index - 45);
           const end = Math.min(body.length, link.index + link.raw.length + 65);
@@ -1278,7 +1282,7 @@ export function PageBacklinksSheet({
             )
             .filter(Boolean);
           const matchesProp = tokens.some(
-            (tok) => (titleLower && tok === titleLower) || tok === idStr,
+            (tok) => matchNames.has(tok) || tok === idStr,
           );
           if (matchesProp) {
             out.push({
@@ -1293,23 +1297,28 @@ export function PageBacklinksSheet({
         }
       }
 
-      // 3. Unlinked Mentions (plain-text mentions of page title >= 3 chars not already linked)
-      if (!linkedIds.has(other.id) && titleLower.length >= 3 && other.body_md) {
-        const idx = other.body_md.toLowerCase().indexOf(titleLower);
-        if (idx >= 0) {
-          const start = Math.max(0, idx - 45);
-          const end = Math.min(other.body_md.length, idx + titleTrim.length + 65);
-          const snippet =
-            (start > 0 ? "..." : "") +
-            other.body_md.slice(start, end).replace(/\s+/g, " ").trim() +
-            (end < other.body_md.length ? "..." : "");
-          unlinked.push({ source: other, kind: "wikilink", snippet });
+      // 3. Unlinked Mentions (plain-text mentions of page title or alias >= 3 chars not already linked)
+      if (!linkedIds.has(other.id) && other.body_md) {
+        const candidates = [titleTrim, ...parseNodeAliases(node)].filter((s) => s.trim().length >= 3);
+        const bodyLow = other.body_md.toLowerCase();
+        for (const cand of candidates) {
+          const idx = bodyLow.indexOf(cand.trim().toLowerCase());
+          if (idx >= 0) {
+            const start = Math.max(0, idx - 45);
+            const end = Math.min(other.body_md.length, idx + cand.trim().length + 65);
+            const snippet =
+              (start > 0 ? "..." : "") +
+              other.body_md.slice(start, end).replace(/\s+/g, " ").trim() +
+              (end < other.body_md.length ? "..." : "");
+            unlinked.push({ source: other, kind: "wikilink", snippet });
+            break;
+          }
         }
       }
     }
 
     return { backlinks: out, unlinkedMentions: unlinked.slice(0, 30) };
-  }, [visible, allNodes, node.id, node.title]);
+  }, [visible, allNodes, node]);
 
   return (
     <BottomSheet
@@ -1704,57 +1713,207 @@ export function PageExportSheet({
 }
 
 // ============================================================================
-// 6. KnowledgeGraphModal (Full-Screen Interactive Vault Knowledge Graph)
+// 6. KnowledgeGraphModal & Reusable LocalGraphCanvas
 // ============================================================================
 
-interface GraphNodePos {
-  node: TrackrNode;
+export type GraphHopDepth = 1 | 2 | 3;
+
+export interface GraphNodeItem {
+  id: number;
+  title: string;
+  isPhantom?: boolean;
+  isCollection?: boolean;
+  node?: TrackrNode;
+}
+
+export interface GraphNodePos {
+  item: GraphNodeItem;
   x: number;
   y: number;
   degree: number;
   r: number;
 }
 
-interface GraphEdge {
+export interface GraphEdge {
   from: number;
   to: number;
-  kind: "link" | "parent";
+  kind: "link" | "parent" | "unresolved";
 }
 
-export interface KnowledgeGraphModalProps {
-  visible: boolean;
-  onClose: () => void;
-  allNodes: TrackrNode[];
-  currentNodeId?: number | null;
-  onOpenNode: (node: TrackrNode) => void;
+const IMAGE_TARGET_RE = /\.(png|jpe?g|gif|webp|svg|avif|bmp)(?:[?#].*)?$/i;
+
+/** Collects all node IDs within `depth` (1–3) undirected hops of `startId`. */
+export function collectNHopNeighborhood(
+  startId: number,
+  edges: GraphEdge[],
+  depth: GraphHopDepth,
+): Set<number> {
+  const visited = new Set<number>([startId]);
+  let frontier = new Set<number>([startId]);
+  const hops = Math.max(1, Math.min(3, depth));
+
+  for (let step = 0; step < hops; step += 1) {
+    const next = new Set<number>();
+    for (const e of edges) {
+      if (frontier.has(e.from) && !visited.has(e.to)) {
+        visited.add(e.to);
+        next.add(e.to);
+      }
+      if (frontier.has(e.to) && !visited.has(e.from)) {
+        visited.add(e.from);
+        next.add(e.from);
+      }
+    }
+    if (next.size === 0) break;
+    frontier = next;
+  }
+  return visited;
+}
+
+/** Builds graph nodes and edges with alias resolution, optional phantom unresolved nodes, orphan filtering, and 1–3 hop scoping. */
+export function buildGraphData(
+  allNodes: TrackrNode[],
+  opts: {
+    localNodeId?: number | null;
+    hopDepth?: GraphHopDepth;
+    showOrphans?: boolean;
+    showUnresolved?: boolean;
+    maxNodes?: number;
+  } = {},
+): { nodes: GraphNodeItem[]; edges: GraphEdge[] } {
+  const activeNodes = allNodes.filter(
+    (n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n),
+  );
+  if (activeNodes.length === 0) return { nodes: [], edges: [] };
+
+  const byId = new Map<number, TrackrNode>();
+  const byKey = new Map<string, TrackrNode>();
+  for (const n of activeNodes) {
+    byId.set(n.id, n);
+    const tl = (n.title || "").trim().toLowerCase();
+    if (tl && !byKey.has(tl)) byKey.set(tl, n);
+    for (const al of parseNodeAliases(n)) {
+      const ak = al.trim().toLowerCase();
+      if (ak && !byKey.has(ak)) byKey.set(ak, n);
+    }
+  }
+
+  const items: GraphNodeItem[] = activeNodes.map((n) => ({
+    id: n.id,
+    title: n.title || "Untitled",
+    isCollection: isCollectionPage(n),
+    node: n,
+  }));
+  const itemById = new Map<number, GraphNodeItem>(items.map((it) => [it.id, it]));
+
+  const phantomByKey = new Map<string, GraphNodeItem>();
+  let nextPhantomId = -1;
+
+  const edgeSet = new Set<string>();
+  const allEdges: GraphEdge[] = [];
+  const pushEdge = (from: number, to: number, kind: GraphEdge["kind"]) => {
+    if (from === to || !itemById.has(from) || !itemById.has(to)) return;
+    const a = Math.min(from, to);
+    const b = Math.max(from, to);
+    const key = `${a}-${b}-${kind}`;
+    if (edgeSet.has(key)) return;
+    edgeSet.add(key);
+    allEdges.push({ from, to, kind });
+  };
+
+  for (const n of activeNodes) {
+    if (n.parent_id && byId.has(n.parent_id)) {
+      pushEdge(n.parent_id, n.id, "parent");
+    }
+    const links = extractWikilinkTargets(n.body_md || "");
+    for (const l of links) {
+      const rawTarget = l.target.split("^")[0].trim();
+      if (!rawTarget || rawTarget.startsWith("#") || IMAGE_TARGET_RE.test(rawTarget)) continue;
+      const lower = rawTarget.toLowerCase();
+      const target =
+        byKey.get(lower) ?? (/^\d+$/.test(rawTarget) ? byId.get(Number(rawTarget)) : undefined);
+      if (target) {
+        pushEdge(n.id, target.id, "link");
+      } else if (opts.showUnresolved) {
+        let phantom = phantomByKey.get(lower);
+        if (!phantom) {
+          phantom = { id: nextPhantomId, title: rawTarget, isPhantom: true };
+          nextPhantomId -= 1;
+          phantomByKey.set(lower, phantom);
+          items.push(phantom);
+          itemById.set(phantom.id, phantom);
+        }
+        pushEdge(n.id, phantom.id, "unresolved");
+      }
+    }
+  }
+
+  let pool = items;
+  const focusId = opts.localNodeId ?? null;
+  if (focusId !== null && itemById.has(focusId)) {
+    const allowed = collectNHopNeighborhood(focusId, allEdges, opts.hopDepth ?? 1);
+    pool = items.filter((it) => allowed.has(it.id));
+  }
+
+  if (opts.showOrphans === false) {
+    const connected = new Set<number>();
+    const poolIds = new Set(pool.map((it) => it.id));
+    for (const e of allEdges) {
+      if (poolIds.has(e.from) && poolIds.has(e.to)) {
+        connected.add(e.from);
+        connected.add(e.to);
+      }
+    }
+    pool = pool.filter((it) => connected.has(it.id) || it.id === focusId);
+  }
+
+  const maxNodes = opts.maxNodes ?? 120;
+  if (pool.length > maxNodes) {
+    const deg = new Map<number, number>();
+    for (const e of allEdges) {
+      deg.set(e.from, (deg.get(e.from) ?? 0) + 1);
+      deg.set(e.to, (deg.get(e.to) ?? 0) + 1);
+    }
+    pool = [...pool]
+      .sort((a, b) => {
+        const aBoost = a.id === focusId ? 10000 : a.isPhantom ? -50 : 0;
+        const bBoost = b.id === focusId ? 10000 : b.isPhantom ? -50 : 0;
+        return bBoost + (deg.get(b.id) ?? 0) - (aBoost + (deg.get(a.id) ?? 0));
+      })
+      .slice(0, maxNodes);
+  }
+
+  const finalIds = new Set(pool.map((it) => it.id));
+  const edges = allEdges.filter((e) => finalIds.has(e.from) && finalIds.has(e.to));
+  return { nodes: pool, edges };
 }
 
 function buildGraphLayout(
-  nodes: TrackrNode[],
+  items: GraphNodeItem[],
   edges: GraphEdge[],
   currentNodeId?: number | null,
 ): Map<number, GraphNodePos> {
-  const n = nodes.length;
+  const n = items.length;
   const posMap = new Map<number, GraphNodePos>();
   if (n === 0) return posMap;
 
   const degree = new Map<number, number>();
-  for (const nd of nodes) degree.set(nd.id, 0);
+  for (const it of items) degree.set(it.id, 0);
   for (const e of edges) {
     degree.set(e.from, (degree.get(e.from) ?? 0) + 1);
     degree.set(e.to, (degree.get(e.to) ?? 0) + 1);
   }
 
   // Deterministic initial placement in a golden-angle spiral
-  const pts: Array<{ id: number; x: number; y: number; vx: number; vy: number }> = nodes.map(
-    (nd, idx) => {
-      if (nd.id === currentNodeId) {
-        return { id: nd.id, x: 0, y: 0, vx: 0, vy: 0 };
+  const pts: Array<{ id: number; x: number; y: number; vx: number; vy: number }> = items.map(
+    (it, idx) => {
+      if (it.id === currentNodeId) {
+        return { id: it.id, x: 0, y: 0, vx: 0, vy: 0 };
       }
       const angle = idx * 2.3999632;
       const radius = 36 + Math.sqrt(idx + 1) * 44;
       return {
-        id: nd.id,
+        id: it.id,
         x: Math.cos(angle) * radius,
         y: Math.sin(angle) * radius,
         vx: 0,
@@ -1766,7 +1925,7 @@ function buildGraphLayout(
 
   // Lightweight Fruchterman-Reingold iterations (fast even for 120 nodes)
   const iters = n <= 60 ? 55 : 34;
-  const k = Math.max(68, Math.min(130, 620 / Math.sqrt(Math.max(4, n))));
+  const k = Math.max(64, Math.min(130, 580 / Math.sqrt(Math.max(4, n))));
   const k2 = k * k;
 
   for (let step = 0; step < iters; step += 1) {
@@ -1803,7 +1962,7 @@ function buildGraphLayout(
       const dx = a.x - b.x;
       const dy = a.y - b.y;
       const dist = Math.sqrt(dx * dx + dy * dy) + 0.01;
-      const weight = e.kind === "link" ? 1.0 : 0.72;
+      const weight = e.kind === "link" ? 1.0 : e.kind === "unresolved" ? 0.65 : 0.72;
       const force = ((dist * dist) / k) * weight;
       const fx = (dx / dist) * force;
       const fy = (dy / dist) * force;
@@ -1824,132 +1983,53 @@ function buildGraphLayout(
     }
   }
 
-  for (const nd of nodes) {
-    const p = ptById.get(nd.id)!;
-    const deg = degree.get(nd.id) ?? 0;
-    const r = Math.min(20, 7 + Math.sqrt(deg) * 3.1 + (nd.id === currentNodeId ? 3 : 0));
-    posMap.set(nd.id, { node: nd, x: p.x, y: p.y, degree: deg, r });
+  for (const it of items) {
+    const p = ptById.get(it.id)!;
+    const deg = degree.get(it.id) ?? 0;
+    const r = it.isPhantom
+      ? 6.5
+      : Math.min(20, 7 + Math.sqrt(deg) * 3.1 + (it.id === currentNodeId ? 3 : 0));
+    posMap.set(it.id, { item: it, x: p.x, y: p.y, degree: deg, r });
   }
   return posMap;
 }
 
-export function KnowledgeGraphModal({
-  visible,
-  onClose,
-  allNodes,
+interface InteractiveGraphStageProps {
+  visibleNodes: GraphNodeItem[];
+  visibleEdges: GraphEdge[];
+  layoutMap: Map<number, GraphNodePos>;
+  currentNodeId?: number | null;
+  selectedId: number | null;
+  matchedIds?: Set<number>;
+  hasSearch?: boolean;
+  zoom: number;
+  pan: { x: number; y: number };
+  onZoomChange: (next: number) => void;
+  onPanChange: (next: { x: number; y: number }) => void;
+  onSelectId: (id: number | null) => void;
+  onResetView: () => void;
+  height?: number;
+}
+
+function InteractiveGraphStage({
+  visibleNodes,
+  visibleEdges,
+  layoutMap,
   currentNodeId,
-  onOpenNode,
-}: KnowledgeGraphModalProps) {
+  selectedId,
+  matchedIds,
+  hasSearch = false,
+  zoom,
+  pan,
+  onZoomChange,
+  onPanChange,
+  onSelectId,
+  onResetView,
+  height,
+}: InteractiveGraphStageProps) {
   const { theme } = useTheme();
-  const insets = useSafeAreaInsets();
-  const [search, setSearch] = useState("");
-  const [localOnly, setLocalOnly] = useState(false);
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [stageSize, setStageSize] = useState({ width: 360, height: 480 });
-  const [selectedId, setSelectedId] = useState<number | null>(currentNodeId ?? null);
+  const [stageSize, setStageSize] = useState({ width: 320, height: height ?? 420 });
 
-  useEffect(() => {
-    if (visible) {
-      setSelectedId(currentNodeId ?? null);
-      setZoom(1);
-      setPan({ x: 0, y: 0 });
-    }
-  }, [visible, currentNodeId]);
-
-  const activeNodes = useMemo(
-    () =>
-      visible
-        ? allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n))
-        : [],
-    [visible, allNodes],
-  );
-
-  // Full graph edges across activeNodes
-  const allEdges = useMemo<GraphEdge[]>(() => {
-    if (!visible || activeNodes.length === 0) return [];
-    const byId = new Map(activeNodes.map((n) => [n.id, n]));
-    const byLowerTitle = new Map<string, TrackrNode>();
-    for (const n of activeNodes) {
-      byLowerTitle.set(n.title.trim().toLowerCase(), n);
-    }
-    const edgeSet = new Set<string>();
-    const out: GraphEdge[] = [];
-
-    const pushEdge = (from: number, to: number, kind: "link" | "parent") => {
-      if (from === to || !byId.has(from) || !byId.has(to)) return;
-      const a = Math.min(from, to);
-      const b = Math.max(from, to);
-      const key = `${a}-${b}-${kind}`;
-      if (edgeSet.has(key)) return;
-      edgeSet.add(key);
-      out.push({ from, to, kind });
-    };
-
-    for (const n of activeNodes) {
-      if (n.parent_id && byId.has(n.parent_id)) {
-        pushEdge(n.parent_id, n.id, "parent");
-      }
-      const links = extractWikilinkTargets(n.body_md || "");
-      for (const l of links) {
-        const target = byLowerTitle.get(l.target.toLowerCase());
-        if (target) pushEdge(n.id, target.id, "link");
-      }
-    }
-    return out;
-  }, [visible, activeNodes]);
-
-  // Filter nodes by local 1-hop neighborhood and cap at 120 nodes (independent of search so
-  // typing in the filter box never re-runs the O(N^2) force layout).
-  const { visibleNodes, visibleEdges } = useMemo(() => {
-    if (!visible) return { visibleNodes: [], visibleEdges: [] };
-
-    let pool = activeNodes;
-    if (localOnly && currentNodeId) {
-      const neighbors = new Set<number>([currentNodeId]);
-      for (const e of allEdges) {
-        if (e.from === currentNodeId) neighbors.add(e.to);
-        if (e.to === currentNodeId) neighbors.add(e.from);
-      }
-      pool = activeNodes.filter((n) => neighbors.has(n.id));
-    }
-
-    if (pool.length > 120) {
-      const deg = new Map<number, number>();
-      for (const e of allEdges) {
-        deg.set(e.from, (deg.get(e.from) ?? 0) + 1);
-        deg.set(e.to, (deg.get(e.to) ?? 0) + 1);
-      }
-      pool = [...pool]
-        .sort((a, b) => {
-          const aBoost = a.id === currentNodeId ? 1000 : 0;
-          const bBoost = b.id === currentNodeId ? 1000 : 0;
-          return bBoost + (deg.get(b.id) ?? 0) - (aBoost + (deg.get(a.id) ?? 0));
-        })
-        .slice(0, 120);
-    }
-
-    const poolIds = new Set(pool.map((n) => n.id));
-    const edges = allEdges.filter((e) => poolIds.has(e.from) && poolIds.has(e.to));
-    return { visibleNodes: pool, visibleEdges: edges };
-  }, [visible, activeNodes, allEdges, currentNodeId, localOnly]);
-
-  const matchedIds = useMemo(() => {
-    const matched = new Set<number>();
-    const q = search.trim().toLowerCase();
-    if (!visible || !q) return matched;
-    for (const n of visibleNodes) {
-      if ((n.title || "").toLowerCase().includes(q)) matched.add(n.id);
-    }
-    return matched;
-  }, [visible, visibleNodes, search]);
-
-  const layoutMap = useMemo(
-    () => (visible ? buildGraphLayout(visibleNodes, visibleEdges, currentNodeId) : new Map()),
-    [visible, visibleNodes, visibleEdges, currentNodeId],
-  );
-
-  // Refs for pan + tap hit-testing
   const panRef = useRef(pan);
   panRef.current = pan;
   const zoomRef = useRef(zoom);
@@ -1958,28 +2038,103 @@ export function KnowledgeGraphModal({
   stageRef.current = stageSize;
   const layoutRef = useRef(layoutMap);
   layoutRef.current = layoutMap;
+  const onZoomRef = useRef(onZoomChange);
+  onZoomRef.current = onZoomChange;
+  const onPanRef = useRef(onPanChange);
+  onPanRef.current = onPanChange;
+  const onSelectRef = useRef(onSelectId);
+  onSelectRef.current = onSelectId;
+
   const panStartRef = useRef({ x: 0, y: 0 });
+  const panGestureOriginRef = useRef({ dx: 0, dy: 0 });
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartZoomRef = useRef(1);
+  const pinchStartPanRef = useRef({ x: 0, y: 0 });
+  const pinchStartMidRef = useRef({ x: 0, y: 0 });
   const movedRef = useRef(false);
 
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: (_evt, g) => Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3,
-      onPanResponderGrant: () => {
+      onMoveShouldSetPanResponder: (evt, g) =>
+        evt.nativeEvent.touches.length >= 2 || Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (evt) => {
         panStartRef.current = { ...panRef.current };
+        panGestureOriginRef.current = { dx: 0, dy: 0 };
         movedRef.current = false;
-      },
-      onPanResponderMove: (_evt, g) => {
-        if (Math.hypot(g.dx, g.dy) >= 5) {
+        const touches = evt.nativeEvent.touches;
+        if (touches.length >= 2) {
+          const [t1, t2] = touches;
+          pinchStartDistRef.current = Math.max(
+            12,
+            Math.hypot(t1.pageX - t2.pageX, t1.pageY - t2.pageY),
+          );
+          pinchStartZoomRef.current = zoomRef.current;
+          pinchStartPanRef.current = { ...panRef.current };
+          pinchStartMidRef.current = {
+            x: (t1.pageX + t2.pageX) / 2,
+            y: (t1.pageY + t2.pageY) / 2,
+          };
           movedRef.current = true;
-          setPan({
-            x: Math.round(panStartRef.current.x + g.dx),
-            y: Math.round(panStartRef.current.y + g.dy),
+        } else {
+          pinchStartDistRef.current = null;
+        }
+      },
+      onPanResponderMove: (evt, g) => {
+        const touches = evt.nativeEvent.touches;
+        if (touches.length >= 2) {
+          const [t1, t2] = touches;
+          const dist = Math.max(12, Math.hypot(t1.pageX - t2.pageX, t1.pageY - t2.pageY));
+          const midX = (t1.pageX + t2.pageX) / 2;
+          const midY = (t1.pageY + t2.pageY) / 2;
+
+          if (pinchStartDistRef.current === null) {
+            pinchStartDistRef.current = dist;
+            pinchStartZoomRef.current = zoomRef.current;
+            pinchStartPanRef.current = { ...panRef.current };
+            pinchStartMidRef.current = { x: midX, y: midY };
+            movedRef.current = true;
+            return;
+          }
+
+          movedRef.current = true;
+          const ratio = dist / pinchStartDistRef.current;
+          const nextZoom = Number(
+            Math.max(0.3, Math.min(3.4, pinchStartZoomRef.current * ratio)).toFixed(3),
+          );
+          const dMidX = midX - pinchStartMidRef.current.x;
+          const dMidY = midY - pinchStartMidRef.current.y;
+          onZoomRef.current(nextZoom);
+          onPanRef.current({
+            x: Math.round(pinchStartPanRef.current.x + dMidX),
+            y: Math.round(pinchStartPanRef.current.y + dMidY),
+          });
+          return;
+        }
+
+        // Transitioning smoothly from pinch back to 1 finger without jumping
+        if (pinchStartDistRef.current !== null) {
+          pinchStartDistRef.current = null;
+          panStartRef.current = { ...panRef.current };
+          panGestureOriginRef.current = { dx: g.dx, dy: g.dy };
+          return;
+        }
+
+        const relDx = g.dx - panGestureOriginRef.current.dx;
+        const relDy = g.dy - panGestureOriginRef.current.dy;
+        if (Math.hypot(relDx, relDy) >= 5) {
+          movedRef.current = true;
+          onPanRef.current({
+            x: Math.round(panStartRef.current.x + relDx),
+            y: Math.round(panStartRef.current.y + relDy),
           });
         }
       },
       onPanResponderRelease: (evt) => {
-        if (movedRef.current) return;
+        const wasPinchOrDrag = movedRef.current || pinchStartDistRef.current !== null;
+        pinchStartDistRef.current = null;
+        if (wasPinchOrDrag) return;
         const { locationX, locationY } = evt.nativeEvent;
         const s = stageRef.current;
         const z = zoomRef.current;
@@ -1990,42 +2145,459 @@ export function KnowledgeGraphModal({
         let closestDist = Infinity;
         layoutRef.current.forEach((gp, id) => {
           const d = Math.hypot(gp.x - wx, gp.y - wy);
-          if (d <= gp.r + 12 / z && d < closestDist) {
+          if (d <= gp.r + 14 / z && d < closestDist) {
             closestDist = d;
             closestId = id;
           }
         });
         void Haptics.selectionAsync();
-        setSelectedId(closestId);
+        onSelectRef.current(closestId);
+      },
+      onPanResponderTerminate: () => {
+        pinchStartDistRef.current = null;
       },
     }),
   ).current;
 
-  const selectedPos = selectedId ? layoutMap.get(selectedId) ?? null : null;
+  const onGraphLayout = (e: LayoutChangeEvent) => {
+    const { width, height: h } = e.nativeEvent.layout;
+    if (width > 0 && h > 0) setStageSize({ width, height: h });
+  };
+
+  const cx = stageSize.width / 2 + pan.x;
+  const cy = stageSize.height / 2 + pan.y;
+
+  return (
+    <View
+      onLayout={onGraphLayout}
+      {...panResponder.panHandlers}
+      style={[
+        { position: "relative", overflow: "hidden" },
+        height ? { height } : { flex: 1 },
+      ]}
+    >
+      <Svg width={stageSize.width} height={stageSize.height} pointerEvents="none">
+        <G transform={`translate(${cx}, ${cy}) scale(${zoom})`}>
+          {/* Edges */}
+          {visibleEdges.map((edge, idx) => {
+            const a = layoutMap.get(edge.from);
+            const b = layoutMap.get(edge.to);
+            if (!a || !b) return null;
+            const touchesSelected =
+              selectedId !== null && (edge.from === selectedId || edge.to === selectedId);
+            const dimmed =
+              (hasSearch &&
+                matchedIds &&
+                !matchedIds.has(edge.from) &&
+                !matchedIds.has(edge.to)) ||
+              (selectedId !== null && !touchesSelected);
+            return (
+              <Line
+                key={`${edge.from}-${edge.to}-${idx}`}
+                x1={a.x}
+                y1={a.y}
+                x2={b.x}
+                y2={b.y}
+                stroke={
+                  touchesSelected
+                    ? theme.accent
+                    : edge.kind === "link"
+                      ? theme.ok
+                      : edge.kind === "unresolved"
+                        ? theme.textDim
+                        : theme.borderStrong
+                }
+                strokeWidth={touchesSelected ? 2 / zoom : 1.2 / zoom}
+                strokeOpacity={dimmed ? 0.16 : touchesSelected ? 0.9 : 0.55}
+                strokeDasharray={
+                  edge.kind === "parent"
+                    ? "4,4"
+                    : edge.kind === "unresolved"
+                      ? "2,3"
+                      : undefined
+                }
+              />
+            );
+          })}
+
+          {/* Nodes */}
+          {Array.from(layoutMap.values()).map((gp) => {
+            const isCurrent = gp.item.id === currentNodeId;
+            const isSelected = gp.item.id === selectedId;
+            const isMatched = !hasSearch || !matchedIds || matchedIds.has(gp.item.id);
+            const isPhantom = Boolean(gp.item.isPhantom);
+            const fill = isPhantom
+              ? theme.bg
+              : isSelected
+                ? theme.accent
+                : isCurrent
+                  ? theme.ok
+                  : gp.item.isCollection
+                    ? theme.warn
+                    : theme.textSoft;
+            const showLabel =
+              isSelected ||
+              isCurrent ||
+              (hasSearch && isMatched) ||
+              zoom >= 1.15 ||
+              gp.degree >= 2 ||
+              visibleNodes.length <= 24;
+
+            return (
+              <G key={gp.item.id} opacity={isMatched ? (isPhantom ? 0.78 : 1) : 0.22}>
+                {isSelected || isCurrent ? (
+                  <Circle
+                    cx={gp.x}
+                    cy={gp.y}
+                    r={gp.r + 4.5 / zoom}
+                    fill="none"
+                    stroke={isSelected ? theme.accent : theme.ok}
+                    strokeWidth={1.6 / zoom}
+                    strokeOpacity={0.7}
+                  />
+                ) : null}
+                <Circle
+                  cx={gp.x}
+                  cy={gp.y}
+                  r={gp.r}
+                  fill={fill}
+                  stroke={isPhantom ? (isSelected ? theme.accent : theme.textMuted) : theme.bg}
+                  strokeWidth={isPhantom ? 1.4 / zoom : 1.5 / zoom}
+                  strokeDasharray={isPhantom ? "3,2" : undefined}
+                />
+                {showLabel ? (
+                  <SvgText
+                    x={gp.x}
+                    y={gp.y + gp.r + 12 / zoom}
+                    fontSize={10.5 / Math.sqrt(zoom)}
+                    fontWeight={isSelected || isCurrent ? "700" : "500"}
+                    fill={isSelected ? theme.text : isPhantom ? theme.textMuted : theme.textSoft}
+                    textAnchor="middle"
+                  >
+                    {(gp.item.title || "Untitled").slice(0, 22)}
+                  </SvgText>
+                ) : null}
+              </G>
+            );
+          })}
+        </G>
+      </Svg>
+
+      {/* Floating Zoom HUD */}
+      <View
+        style={[
+          styles.graphZoomHud,
+          { backgroundColor: theme.surface, borderColor: theme.borderStrong },
+        ]}
+      >
+        <Pressable
+          onPress={() => onZoomChange(Number(Math.max(0.3, zoom - 0.25).toFixed(2)))}
+          style={styles.graphZoomBtn}
+        >
+          <Text style={{ fontSize: 16, fontWeight: "700", color: theme.text }}>-</Text>
+        </Pressable>
+        <Pressable onPress={onResetView} style={styles.graphZoomReset}>
+          <Text style={{ fontSize: 11, fontWeight: "600", color: theme.textSoft }}>
+            {Math.round(zoom * 100)}%
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => onZoomChange(Number(Math.min(3.4, zoom + 0.25).toFixed(2)))}
+          style={styles.graphZoomBtn}
+        >
+          <Text style={{ fontSize: 16, fontWeight: "700", color: theme.text }}>+</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+export interface LocalGraphCanvasProps {
+  allNodes: TrackrNode[];
+  currentNodeId: number | null;
+  onOpenNode?: (node: TrackrNode) => void;
+  onOpenWikilink?: (target: string) => void;
+  initialDepth?: GraphHopDepth;
+  height?: number;
+  compact?: boolean;
+  showUnresolvedDefault?: boolean;
+}
+
+/** Reusable interactive local graph view (embeddable inside RightInspectorDrawer or custom panels). */
+export function LocalGraphCanvas({
+  allNodes,
+  currentNodeId,
+  onOpenNode,
+  onOpenWikilink,
+  initialDepth = 1,
+  height = 300,
+  compact = false,
+  showUnresolvedDefault = false,
+}: LocalGraphCanvasProps) {
+  const { theme } = useTheme();
+  const [hopDepth, setHopDepth] = useState<GraphHopDepth>(initialDepth);
+  const [showUnresolved, setShowUnresolved] = useState(showUnresolvedDefault);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [selectedId, setSelectedId] = useState<number | null>(currentNodeId);
+
+  useEffect(() => {
+    setSelectedId(currentNodeId);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, [currentNodeId]);
+
+  const { nodes: visibleNodes, edges: visibleEdges } = useMemo(
+    () =>
+      currentNodeId
+        ? buildGraphData(allNodes, {
+            localNodeId: currentNodeId,
+            hopDepth,
+            showOrphans: true,
+            showUnresolved,
+            maxNodes: compact ? 64 : 100,
+          })
+        : { nodes: [], edges: [] },
+    [allNodes, currentNodeId, hopDepth, showUnresolved, compact],
+  );
+
+  const layoutMap = useMemo(
+    () => buildGraphLayout(visibleNodes, visibleEdges, currentNodeId),
+    [visibleNodes, visibleEdges, currentNodeId],
+  );
+
+  const selectedPos = selectedId !== null ? layoutMap.get(selectedId) ?? null : null;
+
+  if (!currentNodeId) {
+    return (
+      <View
+        style={[
+          styles.localGraphEmpty,
+          { borderColor: theme.border, backgroundColor: theme.bgElevated },
+        ]}
+      >
+        <IconGraph size={20} color={theme.textDim} />
+        <Text style={{ fontSize: 12.5, color: theme.textMuted, textAlign: "center" }}>
+          Open a note to inspect its local graph.
+        </Text>
+      </View>
+    );
+  }
+
+  return (
+    <View
+      style={[
+        styles.localGraphWrap,
+        { borderColor: theme.border, backgroundColor: theme.bgCard },
+      ]}
+    >
+      {/* Depth & Unresolved Controls */}
+      <View style={[styles.localGraphBar, { borderBottomColor: theme.border }]}>
+        <View style={{ flexDirection: "row", gap: 4 }}>
+          {([1, 2, 3] as GraphHopDepth[]).map((d) => {
+            const active = hopDepth === d;
+            return (
+              <Pressable
+                key={d}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setHopDepth(d);
+                  setPan({ x: 0, y: 0 });
+                  setZoom(1);
+                }}
+                style={[
+                  styles.hopPill,
+                  {
+                    backgroundColor: active ? theme.accentBg : theme.pillBg,
+                    borderColor: active ? theme.accentBorder : theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: "600",
+                    color: active ? theme.accent : theme.textSoft,
+                  }}
+                >
+                  {d} {d === 1 ? "hop" : "hops"}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Pressable
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setShowUnresolved((v) => !v);
+          }}
+          style={[
+            styles.hopPill,
+            {
+              backgroundColor: showUnresolved ? theme.accentBg : theme.pillBg,
+              borderColor: showUnresolved ? theme.accentBorder : theme.border,
+            },
+          ]}
+        >
+          <Text
+            style={{
+              fontSize: 11,
+              fontWeight: "600",
+              color: showUnresolved ? theme.accent : theme.textMuted,
+            }}
+          >
+            Unresolved
+          </Text>
+        </Pressable>
+      </View>
+
+      <InteractiveGraphStage
+        visibleNodes={visibleNodes}
+        visibleEdges={visibleEdges}
+        layoutMap={layoutMap}
+        currentNodeId={currentNodeId}
+        selectedId={selectedId}
+        zoom={zoom}
+        pan={pan}
+        onZoomChange={setZoom}
+        onPanChange={setPan}
+        onSelectId={(nextId) => {
+          if (nextId !== null && nextId === selectedId && nextId !== currentNodeId) {
+            const target = layoutMap.get(nextId)?.item;
+            if (target?.node) onOpenNode?.(target.node);
+            else if (target?.isPhantom) onOpenWikilink?.(target.title);
+            return;
+          }
+          setSelectedId(nextId);
+        }}
+        onResetView={() => {
+          setZoom(1);
+          setPan({ x: 0, y: 0 });
+        }}
+        height={height}
+      />
+
+      {/* Footer Info / Open Action */}
+      <View style={[styles.localGraphFooter, { borderTopColor: theme.border }]}>
+        {selectedPos ? (
+          <>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.text }} numberOfLines={1}>
+                {selectedPos.item.isPhantom ? `◌ ${selectedPos.item.title}` : selectedPos.item.title}
+              </Text>
+              <Text style={{ fontSize: 11, color: theme.textMuted }}>
+                {selectedPos.degree} {selectedPos.degree === 1 ? "link" : "links"}
+                {selectedPos.item.isPhantom ? " · Unresolved" : ""}
+              </Text>
+            </View>
+            {selectedPos.item.id !== currentNodeId ? (
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  if (selectedPos.item.node) onOpenNode?.(selectedPos.item.node);
+                  else if (selectedPos.item.isPhantom) onOpenWikilink?.(selectedPos.item.title);
+                }}
+                style={[styles.hopPill, { backgroundColor: theme.accent, borderColor: theme.accent }]}
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: "700", color: theme.accentText }}>
+                  {selectedPos.item.isPhantom ? "Create" : "Open"}
+                </Text>
+              </Pressable>
+            ) : null}
+          </>
+        ) : (
+          <Text style={{ fontSize: 11, color: theme.textMuted }}>
+            {visibleNodes.length} nodes · {visibleEdges.length} edges · Pinch to zoom
+          </Text>
+        )}
+      </View>
+    </View>
+  );
+}
+
+export interface KnowledgeGraphModalProps {
+  visible: boolean;
+  onClose: () => void;
+  allNodes: TrackrNode[];
+  currentNodeId?: number | null;
+  onOpenNode: (node: TrackrNode) => void;
+  onOpenWikilink?: (target: string) => void;
+}
+
+export function KnowledgeGraphModal({
+  visible,
+  onClose,
+  allNodes,
+  currentNodeId,
+  onOpenNode,
+  onOpenWikilink,
+}: KnowledgeGraphModalProps) {
+  const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
+  const [search, setSearch] = useState("");
+  const [localOnly, setLocalOnly] = useState(false);
+  const [hopDepth, setHopDepth] = useState<GraphHopDepth>(1);
+  const [showOrphans, setShowOrphans] = useState(true);
+  const [showUnresolved, setShowUnresolved] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [selectedId, setSelectedId] = useState<number | null>(currentNodeId ?? null);
+
+  useEffect(() => {
+    if (visible) {
+      setSelectedId(currentNodeId ?? null);
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+    }
+  }, [visible, currentNodeId]);
+
+  const { nodes: visibleNodes, edges: visibleEdges } = useMemo(
+    () =>
+      visible
+        ? buildGraphData(allNodes, {
+            localNodeId: localOnly && currentNodeId ? currentNodeId : null,
+            hopDepth,
+            showOrphans,
+            showUnresolved,
+            maxNodes: 120,
+          })
+        : { nodes: [], edges: [] },
+    [visible, allNodes, localOnly, currentNodeId, hopDepth, showOrphans, showUnresolved],
+  );
+
+  const matchedIds = useMemo(() => {
+    const matched = new Set<number>();
+    const q = search.trim().toLowerCase();
+    if (!visible || !q) return matched;
+    for (const it of visibleNodes) {
+      if ((it.title || "").toLowerCase().includes(q)) matched.add(it.id);
+    }
+    return matched;
+  }, [visible, visibleNodes, search]);
+
+  const layoutMap = useMemo(
+    () => (visible ? buildGraphLayout(visibleNodes, visibleEdges, currentNodeId) : new Map()),
+    [visible, visibleNodes, visibleEdges, currentNodeId],
+  );
+
+  const selectedPos = selectedId !== null ? layoutMap.get(selectedId) ?? null : null;
 
   const selectedNeighbors = useMemo(() => {
-    if (!selectedId) return [];
+    if (selectedId === null) return [];
     const seen = new Set<number>();
-    const list: TrackrNode[] = [];
+    const list: GraphNodeItem[] = [];
     for (const e of visibleEdges) {
-      const otherId = e.from === selectedId ? e.to : e.to === selectedId ? e.from : 0;
-      if (otherId && !seen.has(otherId)) {
+      const otherId = e.from === selectedId ? e.to : e.to === selectedId ? e.from : null;
+      if (otherId !== null && !seen.has(otherId)) {
         seen.add(otherId);
-        const nd = layoutMap.get(otherId)?.node;
-        if (nd) list.push(nd);
+        const it = layoutMap.get(otherId)?.item;
+        if (it) list.push(it);
       }
     }
     return list;
   }, [layoutMap, selectedId, visibleEdges]);
 
-  const onGraphLayout = (e: LayoutChangeEvent) => {
-    const { width, height } = e.nativeEvent.layout;
-    if (width > 0 && height > 0) setStageSize({ width, height });
-  };
-
   const hasSearch = search.trim().length > 0;
-  const cx = stageSize.width / 2 + pan.x;
-  const cy = stageSize.height / 2 + pan.y;
 
   return (
     <Modal
@@ -2061,173 +2633,155 @@ export function KnowledgeGraphModal({
         </View>
 
         {/* Search + Scope Controls */}
-        <View style={[styles.graphControls, { borderBottomColor: theme.border, backgroundColor: theme.surface }]}>
-          <View style={[styles.graphSearchBox, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
-            <IconSearch size={14} color={theme.textMuted} />
-            <TextInput
-              value={search}
-              onChangeText={setSearch}
-              placeholder="Filter nodes..."
-              placeholderTextColor={theme.textDim}
-              style={{ flex: 1, color: theme.text, fontSize: 13.5, paddingVertical: 6 }}
-            />
-            {search ? (
-              <Pressable onPress={() => setSearch("")} hitSlop={6}>
-                <IconX size={13} color={theme.textMuted} />
+        <View style={[styles.graphControlsCol, { borderBottomColor: theme.border, backgroundColor: theme.surface }]}>
+          <View style={styles.graphControlsRow}>
+            <View style={[styles.graphSearchBox, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+              <IconSearch size={14} color={theme.textMuted} />
+              <TextInput
+                value={search}
+                onChangeText={setSearch}
+                placeholder="Filter nodes..."
+                placeholderTextColor={theme.textDim}
+                style={{ flex: 1, color: theme.text, fontSize: 13.5, paddingVertical: 6 }}
+              />
+              {search ? (
+                <Pressable onPress={() => setSearch("")} hitSlop={6}>
+                  <IconX size={13} color={theme.textMuted} />
+                </Pressable>
+              ) : null}
+            </View>
+            {currentNodeId ? (
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setLocalOnly((v) => !v);
+                  setPan({ x: 0, y: 0 });
+                  setZoom(1);
+                }}
+                style={[
+                  styles.segChip,
+                  {
+                    backgroundColor: localOnly ? theme.accentBg : theme.pillBg,
+                    borderColor: localOnly ? theme.accentBorder : theme.border,
+                  },
+                ]}
+              >
+                <Text style={{ fontSize: 12, fontWeight: "600", color: localOnly ? theme.accent : theme.textSoft }}>
+                  {localOnly ? "Local" : "Whole Vault"}
+                </Text>
               </Pressable>
             ) : null}
           </View>
-          {currentNodeId ? (
+
+          {/* Depth (1-3 hops) + Display Toggles */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.graphOptionsRow}
+          >
+            {localOnly && currentNodeId ? (
+              ([1, 2, 3] as GraphHopDepth[]).map((d) => {
+                const active = hopDepth === d;
+                return (
+                  <Pressable
+                    key={`hop-${d}`}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setHopDepth(d);
+                      setPan({ x: 0, y: 0 });
+                      setZoom(1);
+                    }}
+                    style={[
+                      styles.hopPill,
+                      {
+                        backgroundColor: active ? theme.accentBg : theme.pillBg,
+                        borderColor: active ? theme.accentBorder : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: "600",
+                        color: active ? theme.accent : theme.textSoft,
+                      }}
+                    >
+                      {d} {d === 1 ? "hop" : "hops"}
+                    </Text>
+                  </Pressable>
+                );
+              })
+            ) : null}
+
             <Pressable
               onPress={() => {
                 void Haptics.selectionAsync();
-                setLocalOnly((v) => !v);
-                setPan({ x: 0, y: 0 });
-                setZoom(1);
+                setShowOrphans((v) => !v);
               }}
               style={[
-                styles.segChip,
+                styles.hopPill,
                 {
-                  backgroundColor: localOnly ? theme.accentBg : theme.pillBg,
-                  borderColor: localOnly ? theme.accentBorder : theme.border,
+                  backgroundColor: showOrphans ? theme.accentBg : theme.pillBg,
+                  borderColor: showOrphans ? theme.accentBorder : theme.border,
                 },
               ]}
             >
-              <Text style={{ fontSize: 12, fontWeight: "600", color: localOnly ? theme.accent : theme.textSoft }}>
-                {localOnly ? "Local 1-hop" : "Whole Vault"}
+              <Text
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: "600",
+                  color: showOrphans ? theme.accent : theme.textMuted,
+                }}
+              >
+                {showOrphans ? "Orphans: On" : "Orphans: Off"}
               </Text>
             </Pressable>
-          ) : null}
-        </View>
 
-        {/* Interactive SVG Graph Stage */}
-        <View
-          onLayout={onGraphLayout}
-          {...panResponder.panHandlers}
-          style={{ flex: 1, position: "relative", overflow: "hidden" }}
-        >
-          <Svg width={stageSize.width} height={stageSize.height} pointerEvents="none">
-            <G transform={`translate(${cx}, ${cy}) scale(${zoom})`}>
-              {/* Edges */}
-              {visibleEdges.map((edge, idx) => {
-                const a = layoutMap.get(edge.from);
-                const b = layoutMap.get(edge.to);
-                if (!a || !b) return null;
-                const touchesSelected =
-                  selectedId !== null && (edge.from === selectedId || edge.to === selectedId);
-                const dimmed =
-                  (hasSearch && !matchedIds.has(edge.from) && !matchedIds.has(edge.to)) ||
-                  (selectedId !== null && !touchesSelected);
-                return (
-                  <Line
-                    key={`${edge.from}-${edge.to}-${idx}`}
-                    x1={a.x}
-                    y1={a.y}
-                    x2={b.x}
-                    y2={b.y}
-                    stroke={
-                      touchesSelected
-                        ? theme.accent
-                        : edge.kind === "link"
-                          ? theme.ok
-                          : theme.borderStrong
-                    }
-                    strokeWidth={touchesSelected ? 2 / zoom : 1.2 / zoom}
-                    strokeOpacity={dimmed ? 0.16 : touchesSelected ? 0.9 : 0.55}
-                    strokeDasharray={edge.kind === "parent" ? "4,4" : undefined}
-                  />
-                );
-              })}
-
-              {/* Nodes */}
-              {Array.from(layoutMap.values()).map((gp) => {
-                const isCurrent = gp.node.id === currentNodeId;
-                const isSelected = gp.node.id === selectedId;
-                const isMatched = !hasSearch || matchedIds.has(gp.node.id);
-                const fill = isSelected
-                  ? theme.accent
-                  : isCurrent
-                    ? theme.ok
-                    : isCollectionPage(gp.node)
-                      ? theme.warn
-                      : theme.textSoft;
-                const showLabel =
-                  isSelected ||
-                  isCurrent ||
-                  (hasSearch && isMatched) ||
-                  zoom >= 1.15 ||
-                  gp.degree >= 2 ||
-                  visibleNodes.length <= 24;
-
-                return (
-                  <G key={gp.node.id} opacity={isMatched ? 1 : 0.22}>
-                    {isSelected || isCurrent ? (
-                      <Circle
-                        cx={gp.x}
-                        cy={gp.y}
-                        r={gp.r + 4.5 / zoom}
-                        fill="none"
-                        stroke={isSelected ? theme.accent : theme.ok}
-                        strokeWidth={1.6 / zoom}
-                        strokeOpacity={0.7}
-                      />
-                    ) : null}
-                    <Circle
-                      cx={gp.x}
-                      cy={gp.y}
-                      r={gp.r}
-                      fill={fill}
-                      stroke={theme.bg}
-                      strokeWidth={1.5 / zoom}
-                    />
-                    {showLabel ? (
-                      <SvgText
-                        x={gp.x}
-                        y={gp.y + gp.r + 12 / zoom}
-                        fontSize={10.5 / Math.sqrt(zoom)}
-                        fontWeight={isSelected || isCurrent ? "700" : "500"}
-                        fill={isSelected ? theme.text : theme.textSoft}
-                        textAnchor="middle"
-                      >
-                        {(gp.node.title || "Untitled").slice(0, 22)}
-                      </SvgText>
-                    ) : null}
-                  </G>
-                );
-              })}
-            </G>
-          </Svg>
-
-          {/* Floating Zoom HUD */}
-          <View
-            style={[
-              styles.graphZoomHud,
-              { backgroundColor: theme.surface, borderColor: theme.borderStrong },
-            ]}
-          >
-            <Pressable
-              onPress={() => setZoom((z) => Number(Math.max(0.35, z - 0.2).toFixed(2)))}
-              style={styles.graphZoomBtn}
-            >
-              <Text style={{ fontSize: 16, fontWeight: "700", color: theme.text }}>-</Text>
-            </Pressable>
             <Pressable
               onPress={() => {
-                setZoom(1);
-                setPan({ x: 0, y: 0 });
+                void Haptics.selectionAsync();
+                setShowUnresolved((v) => !v);
               }}
-              style={styles.graphZoomReset}
+              style={[
+                styles.hopPill,
+                {
+                  backgroundColor: showUnresolved ? theme.accentBg : theme.pillBg,
+                  borderColor: showUnresolved ? theme.accentBorder : theme.border,
+                },
+              ]}
             >
-              <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.textSoft }}>Reset</Text>
+              <Text
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: "600",
+                  color: showUnresolved ? theme.accent : theme.textMuted,
+                }}
+              >
+                {showUnresolved ? "Unresolved: On" : "Unresolved: Off"}
+              </Text>
             </Pressable>
-            <Pressable
-              onPress={() => setZoom((z) => Number(Math.min(2.6, z + 0.2).toFixed(2)))}
-              style={styles.graphZoomBtn}
-            >
-              <Text style={{ fontSize: 16, fontWeight: "700", color: theme.text }}>+</Text>
-            </Pressable>
-          </View>
+          </ScrollView>
         </View>
+
+        {/* Interactive Pinch-to-Zoom SVG Graph Stage */}
+        <InteractiveGraphStage
+          visibleNodes={visibleNodes}
+          visibleEdges={visibleEdges}
+          layoutMap={layoutMap}
+          currentNodeId={currentNodeId}
+          selectedId={selectedId}
+          matchedIds={matchedIds}
+          hasSearch={hasSearch}
+          zoom={zoom}
+          pan={pan}
+          onZoomChange={setZoom}
+          onPanChange={setPan}
+          onSelectId={setSelectedId}
+          onResetView={() => {
+            setZoom(1);
+            setPan({ x: 0, y: 0 });
+          }}
+        />
 
         {/* Bottom Node Inspector */}
         {selectedPos ? (
@@ -2240,25 +2794,43 @@ export function KnowledgeGraphModal({
             <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={{ fontSize: 15, fontWeight: "700", color: theme.text }} numberOfLines={1}>
-                  {selectedPos.node.title || "Untitled"}
+                  {selectedPos.item.isPhantom
+                    ? `◌ ${selectedPos.item.title}`
+                    : selectedPos.item.title || "Untitled"}
                 </Text>
                 <Text style={{ fontSize: 12, color: theme.textMuted }}>
                   {selectedNeighbors.length}{" "}
                   {selectedNeighbors.length === 1 ? "connection" : "connections"} ·{" "}
-                  {selectedPos.node.view_mode || "text"}
+                  {selectedPos.item.isPhantom
+                    ? "unresolved note"
+                    : selectedPos.item.node?.view_mode || "text"}
                 </Text>
               </View>
-              <Pressable
-                onPress={() => {
-                  onOpenNode(selectedPos.node);
-                  onClose();
-                }}
-                style={[styles.primaryPillBtn, { backgroundColor: theme.accent }]}
-              >
-                <Text style={[styles.primaryPillText, { color: theme.accentText }]}>
-                  Open Page
-                </Text>
-              </Pressable>
+              {selectedPos.item.node ? (
+                <Pressable
+                  onPress={() => {
+                    onOpenNode(selectedPos.item.node!);
+                    onClose();
+                  }}
+                  style={[styles.primaryPillBtn, { backgroundColor: theme.accent }]}
+                >
+                  <Text style={[styles.primaryPillText, { color: theme.accentText }]}>
+                    Open Page
+                  </Text>
+                </Pressable>
+              ) : onOpenWikilink ? (
+                <Pressable
+                  onPress={() => {
+                    onOpenWikilink(selectedPos.item.title);
+                    onClose();
+                  }}
+                  style={[styles.primaryPillBtn, { backgroundColor: theme.accent }]}
+                >
+                  <Text style={[styles.primaryPillText, { color: theme.accentText }]}>
+                    Create Page
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
             {selectedNeighbors.length > 0 ? (
               <ScrollView
@@ -2278,8 +2850,11 @@ export function KnowledgeGraphModal({
                       { backgroundColor: theme.pillBg, borderColor: theme.border },
                     ]}
                   >
-                    <IconHash size={11} color={theme.accent} />
-                    <Text style={{ fontSize: 12, color: theme.textSoft }} numberOfLines={1}>
+                    <IconHash size={11} color={nb.isPhantom ? theme.textMuted : theme.accent} />
+                    <Text
+                      style={{ fontSize: 12, color: nb.isPhantom ? theme.textMuted : theme.textSoft }}
+                      numberOfLines={1}
+                    >
                       {nb.title || "Untitled"}
                     </Text>
                   </Pressable>
@@ -2295,7 +2870,7 @@ export function KnowledgeGraphModal({
             ]}
           >
             <Text style={{ fontSize: 12, color: theme.textMuted }}>
-              Drag to pan · Tap any node to inspect connections and jump to page
+              Pinch to zoom · Drag to pan · Tap any node to inspect connections
             </Text>
           </View>
         )}
@@ -2648,13 +3223,57 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
   },
-  graphControls: {
+  graphControlsCol: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  graphControlsRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+  },
+  graphOptionsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  hopPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4.5,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  localGraphWrap: {
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: "hidden",
+  },
+  localGraphBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 8,
+    paddingVertical: 7,
     borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+  },
+  localGraphFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  localGraphEmpty: {
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 20,
+    alignItems: "center",
+    gap: 8,
   },
   graphSearchBox: {
     flex: 1,

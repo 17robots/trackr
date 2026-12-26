@@ -118,6 +118,8 @@ export function SettingsModal({
     setEditorFont,
     editorLineHeight,
     setEditorLineHeight,
+    dailyNotesEnabled,
+    setDailyNotesEnabled,
   } = useTheme();
   const [pinging, setPinging] = useState(false);
   const [pingNote, setPingNote] = useState("");
@@ -487,6 +489,45 @@ export function SettingsModal({
                 </Pressable>
               );
             })}
+          </View>
+        </View>
+        )}
+
+        {/* Daily Notes Feature Toggle */}
+        {settingsTab === "appearance" && (
+        <View style={styles.section}>
+          <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>FEATURES</Text>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              paddingHorizontal: 14,
+              paddingVertical: 12,
+              borderRadius: 12,
+              borderWidth: 1,
+              backgroundColor: theme.bgCard,
+              borderColor: theme.border,
+            }}
+          >
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ fontSize: 14, fontWeight: "600", color: theme.text }}>
+                Daily Notes
+              </Text>
+              <Text style={{ fontSize: 12, color: theme.textMuted, marginTop: 2 }}>
+                Show Daily note buttons in the bottom bar, new tab screen, and command palette.
+              </Text>
+            </View>
+            <Switch
+              value={dailyNotesEnabled}
+              onValueChange={(next) => {
+                void Haptics.selectionAsync();
+                setDailyNotesEnabled(next);
+              }}
+              trackColor={{ false: theme.borderStrong, true: theme.accent }}
+              thumbColor={Platform.OS === "android" ? "#ffffff" : undefined}
+            />
           </View>
         </View>
         )}

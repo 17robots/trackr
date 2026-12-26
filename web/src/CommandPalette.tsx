@@ -15,16 +15,21 @@ import { isCanvasPageNode } from "./canvasDiagram";
 import { backdropCloser, useDialogA11y } from "./modals/backdropCloser";
 import { isCollectionPage } from "./pageView";
 import { COMMAND_SHORTCUTS } from "./shortcuts";
+import { hotkeyHint } from "./hotkeys";
 import {
   loadFocusModeEnabled,
+  loadReadableLineLength,
   loadSpellcheckEnabled,
   loadTypewriterScrollEnabled,
   saveFocusModeEnabled,
+  saveReadableLineLength,
   saveSpellcheckEnabled,
   saveTypewriterScrollEnabled,
 } from "./workspacePrefs";
+import { extractUnresolvedLinks } from "./vaultGraph";
 import type { EditorCommand } from "./editor/editorCommands";
 import { renderUiIcon } from "./Icons";
+import { createPointerHoverGuard } from "./pointerHoverGuard";
 import {
   fuzzyMatch,
   loadRecentCommandIds,
@@ -63,6 +68,7 @@ interface PaletteEntry {
   parentName?: string;
   modelNames?: string[];
   isOpenInTab?: boolean;
+  unresolved?: boolean;
   matchIndices?: number[];
   score?: number;
   danger?: boolean;
@@ -230,6 +236,8 @@ export function CommandPaletteModal(props: {
   onDeleteActiveNode?: () => void;
   vimMode?: boolean;
   onToggleVimMode?: () => void;
+  readableLineLength?: boolean;
+  onToggleReadableLineLength?: () => void;
   onOpenGlobalSearch?: (initialQuery?: string) => void;
   onOpenGlobalReplace?: () => void;
   onOpenPropertiesExplorer?: () => void;
@@ -309,6 +317,8 @@ export function CommandPaletteModal(props: {
       (n) => !isTemplateNode(n) && !isTrashedNode(n),
     ),
   );
+
+  const unresolvedLinks = createMemo(() => extractUnresolvedLinks(props.nodes));
 
   const filterCounts = createMemo(() => {
     const nodes = visibleNodes();
@@ -482,7 +492,25 @@ export function CommandPaletteModal(props: {
             ]
           : [];
 
-      return [...pinned, ...recents, ...colEntries, ...restNodes, ...workspacePlaces];
+      const phantomEntries: PaletteEntry[] =
+        scope === "all" || scope === "pages"
+          ? unresolvedLinks()
+              .slice(0, 4)
+              .map((u) => ({
+                id: `unresolved:${u.target.toLowerCase()}`,
+                group: "Unresolved links",
+                icon: "◌",
+                label: u.target,
+                hint: `${u.count} ${u.count === 1 ? "ref" : "refs"}`,
+                badge: "+ Create",
+                unresolved: true,
+                run: () => props.onInstantNewDoc(u.target, "current"),
+                runNewTab: () => props.onInstantNewDoc(u.target, "newTab"),
+                runSplit: () => props.onInstantNewDoc(u.target, "split"),
+              }))
+          : [];
+
+      return [...pinned, ...recents, ...colEntries, ...restNodes, ...phantomEntries, ...workspacePlaces];
     }
 
     // Quick Switcher `Page#Heading` jump (non-empty page query before `#`, no leading space before `#`)
@@ -682,6 +710,32 @@ export function CommandPaletteModal(props: {
       });
     }
 
+    // Matching phantom / unresolved `[[links]]` (create & navigate immediately on select)
+    if (!hasStructured && (scope === "all" || scope === "pages") && joinedTerms) {
+      const phantoms = unresolvedLinks();
+      let phantomAdded = 0;
+      for (const u of phantoms) {
+        const hit = fuzzyMatch(joinedTerms, u.target);
+        if (!hit) continue;
+        scoredEntries.push({
+          id: `unresolved:${u.target.toLowerCase()}`,
+          group: "Unresolved links",
+          icon: "◌",
+          label: u.target,
+          hint: `${u.count} ${u.count === 1 ? "ref" : "refs"}`,
+          badge: "+ Create",
+          unresolved: true,
+          matchIndices: hit.indices,
+          score: Math.max(10, hit.score - 25),
+          run: () => props.onInstantNewDoc(u.target, "current"),
+          runNewTab: () => props.onInstantNewDoc(u.target, "newTab"),
+          runSplit: () => props.onInstantNewDoc(u.target, "split"),
+        });
+        phantomAdded++;
+        if (phantomAdded >= 8) break;
+      }
+    }
+
     scoredEntries.sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || a.label.localeCompare(b.label));
     const matched = scoredEntries.slice(0, 22);
 
@@ -712,7 +766,7 @@ export function CommandPaletteModal(props: {
           group: "Create",
           icon: "¶",
           label: `New Page "${rawQ}"`,
-          shortcut: "⌘N",
+          shortcut: hotkeyHint("newPage"),
           run: () => props.onInstantNewDoc(rawQ, "current"),
           runNewTab: () => props.onInstantNewDoc(rawQ, "newTab"),
           runSplit: () => props.onInstantNewDoc(rawQ, "split"),
@@ -743,7 +797,7 @@ export function CommandPaletteModal(props: {
         group: "Create",
         icon: "+",
         label: "Quick Capture / New Page…",
-        shortcut: COMMAND_SHORTCUTS.capture,
+        shortcut: hotkeyHint("quickCapture"),
         keywords: "inbox task capture add new rapid page template create",
         run: props.onOpenQuickCapture,
       });
@@ -755,7 +809,7 @@ export function CommandPaletteModal(props: {
         icon: "⊞",
         label: "Move current page…",
         hint: props.activeNodeTitle || undefined,
-        shortcut: COMMAND_SHORTCUTS.move,
+        shortcut: hotkeyHint("movePage"),
         keywords: "move assign file parent folder collection base table organize current page note active",
         run: props.onMoveActiveNode,
       });
@@ -826,7 +880,7 @@ export function CommandPaletteModal(props: {
         group: "Actions",
         icon: "◷",
         label: "Open Today's Daily Note",
-        shortcut: COMMAND_SHORTCUTS.daily,
+        shortcut: hotkeyHint("dailyNote"),
         keywords: "today daily journal periodic note",
         run: props.onOpenDailyNote,
       });
@@ -950,27 +1004,43 @@ export function CommandPaletteModal(props: {
           run: () => runEd("mode:preview"),
         },
         {
+          id: "cmd:fold-more",
+          group: "Editor",
+          icon: "▸",
+          label: "Fold More",
+          keywords: "fold more collapse deeper level heading list outline section",
+          run: () => runEd("fold:more"),
+        },
+        {
+          id: "cmd:fold-less",
+          group: "Editor",
+          icon: "▾",
+          label: "Fold Less",
+          keywords: "fold less unfold expand shallower level heading list outline section",
+          run: () => runEd("fold:less"),
+        },
+        {
           id: "cmd:fold-all",
           group: "Editor",
           icon: "▸",
-          label: "Fold All Headings",
-          keywords: "fold collapse all headings sections outline",
+          label: "Fold All",
+          keywords: "fold collapse all headings lists sections outline",
           run: () => runEd("fold:all"),
         },
         {
           id: "cmd:unfold-all",
           group: "Editor",
           icon: "▾",
-          label: "Unfold All Headings",
-          keywords: "unfold expand all headings sections outline",
+          label: "Unfold All",
+          keywords: "unfold expand all headings lists sections outline",
           run: () => runEd("unfold:all"),
         },
         {
           id: "cmd:fold-toggle-current",
           group: "Editor",
           icon: "▸",
-          label: "Toggle Fold on Current Heading",
-          keywords: "fold unfold toggle collapse expand current heading section",
+          label: "Toggle Fold on Current Heading / List",
+          keywords: "fold unfold toggle collapse expand current heading list section",
           run: () => runEd("fold:toggle-current"),
         },
         {
@@ -1106,7 +1176,7 @@ export function CommandPaletteModal(props: {
         group: "Navigation",
         icon: "◫",
         label: "Toggle Split View",
-        shortcut: COMMAND_SHORTCUTS.split,
+        shortcut: hotkeyHint("splitView"),
         keywords: "split pane side by side",
         run: props.onToggleSplitView,
       });
@@ -1139,7 +1209,7 @@ export function CommandPaletteModal(props: {
         group: "Navigation",
         icon: "+",
         label: "New Blank Tab",
-        shortcut: COMMAND_SHORTCUTS.newTab,
+        shortcut: hotkeyHint("newTab"),
         keywords: "tab open new blank",
         run: props.onNewBlankTab,
       });
@@ -1160,7 +1230,7 @@ export function CommandPaletteModal(props: {
         group: "Navigation",
         icon: "×",
         label: "Close Active Tab",
-        shortcut: COMMAND_SHORTCUTS.closeTab,
+        shortcut: hotkeyHint("closeTab"),
         keywords: "tab close remove",
         run: props.onCloseActiveTab,
       });
@@ -1191,7 +1261,7 @@ export function CommandPaletteModal(props: {
         group: "Navigation",
         icon: "↺",
         label: "Reopen Closed Tab",
-        shortcut: COMMAND_SHORTCUTS.reopenTab,
+        shortcut: hotkeyHint("reopenTab"),
         keywords: "tab reopen undo restore closed",
         run: props.onReopenClosedTab,
       });
@@ -1290,7 +1360,7 @@ export function CommandPaletteModal(props: {
         group: "Create",
         icon: "¶",
         label: "New child page",
-        shortcut: COMMAND_SHORTCUTS.newChildPage,
+        shortcut: hotkeyHint("newPage"),
         keywords: "doc page note write sub child",
         run: props.onNewChildPage,
       });
@@ -1443,7 +1513,7 @@ export function CommandPaletteModal(props: {
         group: "Workspace",
         icon: props.sidebarCollapsed ? "»" : "«",
         label: props.sidebarCollapsed ? "Show Left Sidebar" : "Hide Left Sidebar",
-        shortcut: COMMAND_SHORTCUTS.toggleSidebar,
+        shortcut: hotkeyHint("toggleSidebar"),
         keywords: "sidebar left explorer toggle",
         run: props.onToggleSidebar,
       },
@@ -1454,7 +1524,7 @@ export function CommandPaletteModal(props: {
               group: "Workspace",
               icon: props.rightSidebarOpen ? "»" : "«",
               label: props.rightSidebarOpen ? "Hide Right Sidebar" : "Show Right Sidebar",
-              shortcut: COMMAND_SHORTCUTS.toggleRightSidebar,
+              shortcut: hotkeyHint("toggleRightSidebar"),
               keywords:
                 "right sidebar inspector outline backlinks relations outgoing graph comments tags properties toggle",
               run: props.onToggleRightSidebar,
@@ -1468,7 +1538,7 @@ export function CommandPaletteModal(props: {
               group: "Workspace",
               icon: props.zenMode ? "⤢" : "◎",
               label: props.zenMode ? "Exit Focus / Zen Mode" : "Enter Focus / Zen Mode",
-              shortcut: COMMAND_SHORTCUTS.toggleZenMode,
+              shortcut: hotkeyHint("zenMode"),
               keywords:
                 "focus zen mode distraction free fullscreen quiet minimal chrome writing",
               run: props.onToggleZenMode,
@@ -1482,7 +1552,7 @@ export function CommandPaletteModal(props: {
               group: "Workspace",
               icon: "settings",
               label: "Trackr Settings, Backups & Export",
-              shortcut: COMMAND_SHORTCUTS.appSettings,
+              shortcut: hotkeyHint("appSettings"),
               keywords: "settings preferences backups snapshot zip export theme",
               run: props.onOpenSettings,
             },
@@ -1495,7 +1565,7 @@ export function CommandPaletteModal(props: {
               group: "Workspace",
               icon: "⌕",
               label: "Full-Text Search Workspace",
-              shortcut: COMMAND_SHORTCUTS.globalSearch,
+              shortcut: hotkeyHint("globalSearch"),
               keywords: "search find grep full text all notes",
               run: props.onOpenGlobalSearch,
             },
@@ -1508,7 +1578,7 @@ export function CommandPaletteModal(props: {
               group: "Workspace",
               icon: "◈",
               label: "Knowledge Graph (Global)",
-              shortcut: COMMAND_SHORTCUTS.graph,
+              shortcut: hotkeyHint("graph"),
               keywords: "graph network links map connections visual web global",
               run: props.onOpenGraph,
             },
@@ -1622,6 +1692,18 @@ export function CommandPaletteModal(props: {
         run: () => saveTypewriterScrollEnabled(!loadTypewriterScrollEnabled()),
       },
       {
+        id: "cmd:readable-line-length",
+        group: "View",
+        icon: "↔",
+        label: "Toggle Readable Line Length",
+        hint: (props.readableLineLength ?? loadReadableLineLength()) ? "ON" : "OFF",
+        keywords: "readable line length width narrow wide measure editor layout global",
+        run: () => {
+          if (props.onToggleReadableLineLength) props.onToggleReadableLineLength();
+          else saveReadableLineLength(!loadReadableLineLength());
+        },
+      },
+      {
         id: "cmd:focus-spotlight",
         group: "Workspace",
         icon: "◉",
@@ -1639,7 +1721,7 @@ export function CommandPaletteModal(props: {
               group: "Workspace",
               icon: "⇄",
               label: "Find & Replace Across Vault",
-              shortcut: "⌘⇧H",
+              shortcut: hotkeyHint("vaultReplace"),
               keywords: "find replace refactor bulk rename text across vault",
               run: props.onOpenGlobalReplace,
             },
@@ -1921,11 +2003,12 @@ export function CommandPaletteModal(props: {
       e.stopPropagation();
       const rawQ = query().trim();
       props.onClose();
-      props.onInstantNewDoc(rawQ || undefined, e.shiftKey ? "newTab" : "current");
+      props.onInstantNewDoc(rawQ || undefined, "newTab");
       return;
     }
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      lockPointerSelection();
       if (list.length > 0) {
         setActiveIdx((activeIdx() + 1) % list.length);
         scrollActiveIntoView();
@@ -1934,6 +2017,7 @@ export function CommandPaletteModal(props: {
     }
     if (e.key === "ArrowUp") {
       e.preventDefault();
+      lockPointerSelection();
       if (list.length > 0) {
         setActiveIdx((activeIdx() - 1 + list.length) % list.length);
         scrollActiveIntoView();
@@ -1977,6 +2061,17 @@ export function CommandPaletteModal(props: {
   }
 
   let dialogRef: HTMLDivElement | undefined;
+  const hoverGuard = createPointerHoverGuard();
+
+  function lockPointerSelection() {
+    hoverGuard.lock();
+  }
+
+  function handleItemPointerMove(e: MouseEvent, flatIdx: number) {
+    hoverGuard.onMove(e, () => {
+      if (activeIdx() !== flatIdx) setActiveIdx(flatIdx);
+    });
+  }
 
   useDialogA11y(() => dialogRef);
 
@@ -2005,6 +2100,7 @@ export function CommandPaletteModal(props: {
             value={query()}
             onInput={(e) => {
               const v = e.currentTarget.value;
+              lockPointerSelection();
               if (mode() === "open" && v.startsWith(">")) {
                 setMode("commands");
                 setQuery(v.slice(1).trimStart());
@@ -2028,7 +2124,9 @@ export function CommandPaletteModal(props: {
               setActiveIdx(0);
             }}
           >
-            {mode() === "open" ? "Open · ⌘O" : "Commands · ⌘P"}
+            {mode() === "open"
+              ? `Open · ${hotkeyHint("quickOpen")}`
+              : `Commands · ${hotkeyHint("commandPalette")}`}
           </button>
         </div>
 
@@ -2072,7 +2170,7 @@ export function CommandPaletteModal(props: {
                 type="button"
                 class="cmd-quick-chip"
                 style="margin-left: auto"
-                title="Search inside all page bodies & jump to headings (Ctrl+Shift+F)"
+                title={`Search inside all page bodies & jump to headings (${hotkeyHint("globalSearch")})`}
                 onClick={() => {
                   const q = query().trim();
                   props.onClose();
@@ -2151,10 +2249,10 @@ export function CommandPaletteModal(props: {
                   <For each={g.items}>
                     {(entry) => (
                       <div
-                        class={`cmd-item${activeIdx() === entry.flatIdx ? " active" : ""}${entry.cmd.danger ? " danger" : ""}`}
+                        class={`cmd-item${activeIdx() === entry.flatIdx ? " active" : ""}${entry.cmd.danger ? " danger" : ""}${entry.cmd.unresolved ? " is-unresolved" : ""}`}
                         role="option"
                         aria-selected={activeIdx() === entry.flatIdx ? "true" : "false"}
-                        onMouseEnter={() => setActiveIdx(entry.flatIdx)}
+                        onMouseMove={(e) => handleItemPointerMove(e, entry.flatIdx)}
                         onClick={(e) =>
                           runEntry(entry.cmd, {
                             newTab: e.metaKey || e.ctrlKey,
@@ -2247,14 +2345,16 @@ export function CommandPaletteModal(props: {
                 <span>↵ Run</span>
                 <span>Tab Quick Open</span>
                 <span>↑↓ Navigate</span>
-                <span class="cmd-footer-right">⌘P Commands · ⌘O Open</span>
+                <span class="cmd-footer-right">
+                  {hotkeyHint("commandPalette")} Commands · {hotkeyHint("quickOpen")} Open
+                </span>
               </>
             }
           >
             <span>↵ Open</span>
             <span>⌘↵ New tab</span>
             <span>⇧↵ Split</span>
-            <span>⌘N Create</span>
+            <span>{hotkeyHint("newPage")} Create</span>
             <span>Alt+1–4 Filter</span>
             <span class="cmd-footer-right">Tab Commands</span>
           </Show>

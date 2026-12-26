@@ -12,12 +12,15 @@ import {
 import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
 import {
+  IconCheckSquare,
+  IconChevronDown,
   IconChevronRight,
   IconDatabase,
   IconExternalLink,
   IconFileText,
   IconPlus,
   IconSearch,
+  IconSquare,
   IconX,
 } from "./Icons";
 import { useTheme } from "./theme";
@@ -47,47 +50,526 @@ export interface SearchModalProps {
 
 type FilterTab = "all" | "pages" | "collections";
 
+export interface SearchRegexFilter {
+  source: string;
+  flags: string;
+  negated: boolean;
+}
+
+export interface SearchTaskFilter {
+  mode: "any" | "todo" | "done";
+  term: string;
+}
+
 export interface ParsedSearchQuery {
   modelFilters: string[];
+  negatedModelFilters: string[];
   tagFilters: string[];
+  negatedTagFilters: string[];
+  pathFilters: string[];
+  negatedPathFilters: string[];
+  taskFilter: SearchTaskFilter | null;
+  regexFilters: SearchRegexFilter[];
+  regexError?: string;
+  positiveTerms: string[];
+  negatedTerms: string[];
   freeText: string;
   remoteQuery: string;
+  hasOperators: boolean;
+}
+
+export interface SearchMatchLine {
+  lineIndex: number;
+  text: string;
+  matchStart: number;
+  matchEnd: number;
+  isTask?: boolean;
+  taskDone?: boolean;
+}
+
+export interface SearchResultGroup {
+  node: TrackrNode;
+  matches: SearchMatchLine[];
+  titleMatch?: { start: number; end: number };
+}
+
+function tokenizeSearchInput(raw: string): string[] {
+  const tokens: string[] = [];
+  let i = 0;
+  const len = raw.length;
+
+  while (i < len) {
+    while (i < len && /\s/.test(raw[i])) i += 1;
+    if (i >= len) break;
+
+    let tok = "";
+    // Regex literal: /pattern/flags or -/pattern/flags
+    if (raw[i] === "/" || (raw[i] === "-" && raw[i + 1] === "/")) {
+      const start = i;
+      if (raw[i] === "-") i += 1;
+      i += 1; // opening /
+      let escaped = false;
+      let closed = false;
+      while (i < len) {
+        const ch = raw[i];
+        if (escaped) {
+          escaped = false;
+          i += 1;
+          continue;
+        }
+        if (ch === "\\") {
+          escaped = true;
+          i += 1;
+          continue;
+        }
+        if (ch === "/") {
+          closed = true;
+          i += 1;
+          while (i < len && /[a-z]/i.test(raw[i])) i += 1;
+          break;
+        }
+        i += 1;
+      }
+      if (closed) {
+        tokens.push(raw.slice(start, i));
+        continue;
+      }
+      // Unclosed slash: rewind and read as normal token
+      i = start;
+    }
+
+    let inQuote = false;
+    while (i < len) {
+      const ch = raw[i];
+      if (ch === '"') {
+        inQuote = !inQuote;
+        tok += ch;
+        i += 1;
+        continue;
+      }
+      if (!inQuote && /\s/.test(ch)) break;
+      tok += ch;
+      i += 1;
+    }
+    if (tok) tokens.push(tok);
+  }
+  return tokens;
+}
+
+function unquote(s: string): string {
+  const t = s.trim();
+  if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) {
+    return t.slice(1, -1);
+  }
+  return t;
 }
 
 export function parseSearchQuery(rawInput: string): ParsedSearchQuery {
   const raw = rawInput.trim();
-  if (!raw) return { modelFilters: [], tagFilters: [], freeText: "", remoteQuery: "" };
+  const empty: ParsedSearchQuery = {
+    modelFilters: [],
+    negatedModelFilters: [],
+    tagFilters: [],
+    negatedTagFilters: [],
+    pathFilters: [],
+    negatedPathFilters: [],
+    taskFilter: null,
+    regexFilters: [],
+    positiveTerms: [],
+    negatedTerms: [],
+    freeText: "",
+    remoteQuery: "",
+    hasOperators: false,
+  };
+  if (!raw) return empty;
+
   const modelFilters: string[] = [];
+  const negatedModelFilters: string[] = [];
   const tagFilters: string[] = [];
-  const textParts: string[] = [];
-  for (const tok of raw.split(/\s+/)) {
-    if (tok.toLowerCase().startsWith("model:") && tok.length > 6) {
-      modelFilters.push(tok.slice(6).toLowerCase());
-    } else if (tok.startsWith("#") && tok.length > 1) {
-      tagFilters.push(tok.slice(1).toLowerCase());
+  const negatedTagFilters: string[] = [];
+  const pathFilters: string[] = [];
+  const negatedPathFilters: string[] = [];
+  let taskFilter: SearchTaskFilter | null = null;
+  const regexFilters: SearchRegexFilter[] = [];
+  let regexError: string | undefined;
+  const positiveTerms: string[] = [];
+  const negatedTerms: string[] = [];
+  let hasOperators = false;
+
+  const tokens = tokenizeSearchInput(raw);
+  for (const rawTok of tokens) {
+    if (!rawTok) continue;
+    const negated = rawTok.startsWith("-") && rawTok.length > 1;
+    const tok = negated ? rawTok.slice(1) : rawTok;
+    const lower = tok.toLowerCase();
+
+    // Regex literal: /pattern/flags
+    const regexMatch = /^\/(.+)\/([gimsuy]*)$/.exec(tok);
+    if (regexMatch) {
+      hasOperators = true;
+      const source = regexMatch[1];
+      const flags = regexMatch[2] || "i";
+      try {
+        // Validate regex compilation up-front
+        new RegExp(source, flags.replace(/g/g, ""));
+        regexFilters.push({ source, flags: flags.replace(/g/g, ""), negated });
+      } catch (err) {
+        regexError = err instanceof Error ? err.message : "Invalid regex";
+      }
+      continue;
+    }
+
+    // model:Name
+    if (lower.startsWith("model:") && tok.length > 6) {
+      hasOperators = true;
+      const val = unquote(tok.slice(6)).toLowerCase();
+      if (val) {
+        if (negated) negatedModelFilters.push(val);
+        else modelFilters.push(val);
+      }
+      continue;
+    }
+
+    // path:Folder
+    if (lower.startsWith("path:") && tok.length > 5) {
+      hasOperators = true;
+      const val = unquote(tok.slice(5)).toLowerCase();
+      if (val) {
+        if (negated) negatedPathFilters.push(val);
+        else pathFilters.push(val);
+      }
+      continue;
+    }
+
+    // task:, task-todo:, task-done:
+    if (
+      !negated &&
+      (lower.startsWith("task:") || lower.startsWith("task-todo:") || lower.startsWith("task-done:"))
+    ) {
+      hasOperators = true;
+      if (lower.startsWith("task-todo:")) {
+        taskFilter = { mode: "todo", term: unquote(tok.slice(10)).toLowerCase() };
+      } else if (lower.startsWith("task-done:")) {
+        taskFilter = { mode: "done", term: unquote(tok.slice(10)).toLowerCase() };
+      } else {
+        taskFilter = { mode: "any", term: unquote(tok.slice(5)).toLowerCase() };
+      }
+      continue;
+    }
+
+    // #tag or tag:#tag
+    if (tok.startsWith("#") && tok.length > 1) {
+      hasOperators = true;
+      const val = tok.slice(1).toLowerCase();
+      if (negated) negatedTagFilters.push(val);
+      else tagFilters.push(val);
+      continue;
+    }
+    if (lower.startsWith("tag:") && tok.length > 4) {
+      hasOperators = true;
+      const val = unquote(tok.slice(4)).replace(/^#+/, "").toLowerCase();
+      if (val) {
+        if (negated) negatedTagFilters.push(val);
+        else tagFilters.push(val);
+      }
+      continue;
+    }
+
+    const cleaned = unquote(tok);
+    if (!cleaned) continue;
+    if (negated) {
+      hasOperators = true;
+      negatedTerms.push(cleaned.toLowerCase());
     } else {
-      textParts.push(tok);
+      positiveTerms.push(cleaned);
     }
   }
-  const freeText = textParts.join(" ").toLowerCase();
-  // Strip client-side operators (e.g. model:Task) before querying server FTS5 search;
-  // when only #tag operators are provided, send the tag term(s) so body_omitted pages still match.
-  const remoteQuery = textParts.join(" ").trim() || tagFilters.join(" ").trim();
-  return { modelFilters, tagFilters, freeText, remoteQuery };
+
+  const freeText = positiveTerms.join(" ").toLowerCase();
+  const remoteQuery =
+    positiveTerms.join(" ").trim() ||
+    (taskFilter?.term ? taskFilter.term : "") ||
+    tagFilters.join(" ").trim();
+
+  return {
+    modelFilters,
+    negatedModelFilters,
+    tagFilters,
+    negatedTagFilters,
+    pathFilters,
+    negatedPathFilters,
+    taskFilter,
+    regexFilters,
+    regexError,
+    positiveTerms,
+    negatedTerms,
+    freeText,
+    remoteQuery,
+    hasOperators,
+  };
 }
 
-function extractSnippet(body: string, q: string): string {
-  const clean = (body || "")
-    .replace(/:::trackr-[^:\n]+:::/g, " ")
-    .replace(/[#*_`>\[\]]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!clean) return "";
-  const idx = clean.toLowerCase().indexOf(q.toLowerCase());
-  if (idx < 0) return clean.slice(0, 110);
-  const start = Math.max(0, idx - 32);
-  const end = Math.min(clean.length, idx + q.length + 72);
-  return `${start > 0 ? "..." : ""}${clean.slice(start, end)}${end < clean.length ? "..." : ""}`;
+export function buildNodePath(node: TrackrNode, nodesById: Map<number, TrackrNode>): string {
+  const segs: string[] = [node.title || "Untitled"];
+  const seen = new Set<number>([node.id]);
+  let cur = node.parent_id;
+  let guard = 0;
+  while (cur !== null && cur !== undefined && !seen.has(cur) && guard < 32) {
+    seen.add(cur);
+    const parent = nodesById.get(cur);
+    if (!parent) break;
+    segs.unshift(parent.title || "Untitled");
+    cur = parent.parent_id;
+    guard += 1;
+  }
+  return segs.join(" / ");
+}
+
+function findFirstHighlightRange(
+  line: string,
+  positiveRegexes: RegExp[],
+  terms: string[],
+  tags: string[],
+): { start: number; end: number } | null {
+  for (const re of positiveRegexes) {
+    const m = re.exec(line);
+    if (m && m[0].length > 0) {
+      return { start: m.index, end: m.index + m[0].length };
+    }
+  }
+  const low = line.toLowerCase();
+  for (const t of terms) {
+    const idx = low.indexOf(t.toLowerCase());
+    if (idx >= 0) return { start: idx, end: idx + t.length };
+  }
+  for (const tg of tags) {
+    const needle = `#${tg}`;
+    const idx = low.indexOf(needle);
+    if (idx >= 0) return { start: idx, end: idx + needle.length };
+  }
+  return null;
+}
+
+function trimLineAroundMatch(
+  rawLine: string,
+  matchStart: number,
+  matchEnd: number,
+): { text: string; matchStart: number; matchEnd: number } {
+  const line = rawLine.replace(/\t/g, " ").trim();
+  const leadingTrim = rawLine.length - rawLine.trimStart().length;
+  let s = Math.max(0, matchStart - leadingTrim);
+  let e = Math.max(s, Math.min(line.length, matchEnd - leadingTrim));
+
+  if (line.length <= 120) {
+    return { text: line, matchStart: s, matchEnd: e };
+  }
+  const winStart = Math.max(0, s - 34);
+  const winEnd = Math.min(line.length, Math.max(e + 64, winStart + 116));
+  const prefix = winStart > 0 ? "…" : "";
+  const suffix = winEnd < line.length ? "…" : "";
+  return {
+    text: `${prefix}${line.slice(winStart, winEnd)}${suffix}`,
+    matchStart: prefix.length + Math.max(0, s - winStart),
+    matchEnd: prefix.length + Math.max(0, e - winStart),
+  };
+}
+
+function nodeHasTag(node: TrackrNode, tagLower: string): boolean {
+  const bodyLow = (node.body_md || "").toLowerCase();
+  if (bodyLow.includes(`#${tagLower}`)) return true;
+  const tagsProp = String(node.props?.tags ?? node.props?.Tags ?? "").toLowerCase();
+  return tagsProp.includes(tagLower);
+}
+
+/** Evaluates a node against a parsed Obsidian search query, returning highlighted line matches if it matches or null otherwise. */
+export function evaluateNodeSearch(
+  node: TrackrNode,
+  parsed: ParsedSearchQuery,
+  nodePath: string,
+): SearchResultGroup | null {
+  const lowerModels = (node.models ?? []).map((m) => m.toLowerCase());
+  for (const mf of parsed.modelFilters) {
+    if (!lowerModels.some((m) => m.includes(mf))) return null;
+  }
+  for (const nmf of parsed.negatedModelFilters) {
+    if (lowerModels.some((m) => m.includes(nmf))) return null;
+  }
+
+  for (const tf of parsed.tagFilters) {
+    if (!nodeHasTag(node, tf)) return null;
+  }
+  for (const ntf of parsed.negatedTagFilters) {
+    if (nodeHasTag(node, ntf)) return null;
+  }
+
+  const pathLow = nodePath.toLowerCase();
+  for (const pf of parsed.pathFilters) {
+    if (!pathLow.includes(pf)) return null;
+  }
+  for (const npf of parsed.negatedPathFilters) {
+    if (pathLow.includes(npf)) return null;
+  }
+
+  const title = node.title || "";
+  const body = node.body_md || "";
+  const aliases = parseNodeAliases(node);
+  const propValues: string[] = [];
+  for (const [k, v] of Object.entries(node.props ?? {})) {
+    if (isInternalPropKey(k) || v === undefined || v === null) continue;
+    propValues.push(String(v));
+  }
+  const haystack = `${title}\n${aliases.join(" ")}\n${body}\n${propValues.join(" ")}`;
+  const haystackLow = haystack.toLowerCase();
+
+  for (const nt of parsed.negatedTerms) {
+    if (haystackLow.includes(nt)) return null;
+  }
+
+  const positiveRegexes: RegExp[] = [];
+  for (const rf of parsed.regexFilters) {
+    let re: RegExp;
+    try {
+      re = new RegExp(rf.source, rf.flags);
+    } catch {
+      continue;
+    }
+    if (rf.negated) {
+      if (re.test(haystack)) return null;
+    } else {
+      positiveRegexes.push(re);
+    }
+  }
+
+  // Task operator mode
+  if (parsed.taskFilter) {
+    const taskLines: SearchMatchLine[] = [];
+    const lines = body.replace(/\r\n/g, "\n").split("\n");
+    let inFence = false;
+    const taskLineRe = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+)(.*)$/;
+    const termsForTask = [
+      ...(parsed.taskFilter.term ? [parsed.taskFilter.term] : []),
+      ...parsed.positiveTerms.map((t) => t.toLowerCase()),
+    ];
+
+    for (let li = 0; li < lines.length; li += 1) {
+      const rawLine = lines[li];
+      if (rawLine.trim().startsWith("```")) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const tm = taskLineRe.exec(rawLine);
+      if (!tm) continue;
+      const done = tm[2].toLowerCase() === "x";
+      if (parsed.taskFilter.mode === "todo" && done) continue;
+      if (parsed.taskFilter.mode === "done" && !done) continue;
+
+      const taskText = tm[4];
+      const taskLow = taskText.toLowerCase();
+      if (termsForTask.some((t) => !taskLow.includes(t))) continue;
+      if (positiveRegexes.some((re) => !re.test(taskText))) continue;
+
+      const hit = findFirstHighlightRange(taskText, positiveRegexes, termsForTask, parsed.tagFilters);
+      const trimmed = hit
+        ? trimLineAroundMatch(taskText, hit.start, hit.end)
+        : { text: taskText.trim().slice(0, 120), matchStart: 0, matchEnd: 0 };
+      taskLines.push({
+        lineIndex: li,
+        text: trimmed.text,
+        matchStart: trimmed.matchStart,
+        matchEnd: trimmed.matchEnd,
+        isTask: true,
+        taskDone: done,
+      });
+      if (taskLines.length >= 25) break;
+    }
+    if (taskLines.length === 0) return null;
+    return { node, matches: taskLines };
+  }
+
+  // Positive terms & positive regexes must all match somewhere in the note
+  for (const pt of parsed.positiveTerms) {
+    if (!haystackLow.includes(pt.toLowerCase())) return null;
+  }
+  for (const re of positiveRegexes) {
+    if (!re.test(haystack)) return null;
+  }
+
+  // Collect highlighted line matches in body
+  const titleMatch =
+    findFirstHighlightRange(title, positiveRegexes, parsed.positiveTerms, parsed.tagFilters) ??
+    undefined;
+
+  const matches: SearchMatchLine[] = [];
+  const hasLineHighlighters =
+    positiveRegexes.length > 0 || parsed.positiveTerms.length > 0 || parsed.tagFilters.length > 0;
+  if (hasLineHighlighters && body) {
+    const lines = body.replace(/\r\n/g, "\n").split("\n");
+    for (let li = 0; li < lines.length; li += 1) {
+      const rawLine = lines[li];
+      if (!rawLine.trim()) continue;
+      const hit = findFirstHighlightRange(
+        rawLine,
+        positiveRegexes,
+        parsed.positiveTerms,
+        parsed.tagFilters,
+      );
+      if (hit) {
+        const trimmed = trimLineAroundMatch(rawLine, hit.start, hit.end);
+        matches.push({
+          lineIndex: li,
+          text: trimmed.text,
+          matchStart: trimmed.matchStart,
+          matchEnd: trimmed.matchEnd,
+        });
+        if (matches.length >= 20) break;
+      }
+    }
+  }
+
+  return { node, matches, titleMatch };
+}
+
+function HighlightedText({
+  text,
+  start,
+  end,
+  baseStyle,
+  highlightBg,
+  highlightColor,
+  numberOfLines,
+}: {
+  text: string;
+  start: number;
+  end: number;
+  baseStyle: object | object[];
+  highlightBg: string;
+  highlightColor: string;
+  numberOfLines?: number;
+}) {
+  if (end <= start || start < 0 || start >= text.length) {
+    return (
+      <Text style={baseStyle} numberOfLines={numberOfLines}>
+        {text}
+      </Text>
+    );
+  }
+  const safeEnd = Math.min(text.length, end);
+  return (
+    <Text style={baseStyle} numberOfLines={numberOfLines}>
+      {text.slice(0, start)}
+      <Text
+        style={{
+          backgroundColor: highlightBg,
+          color: highlightColor,
+          fontWeight: "700",
+        }}
+      >
+        {text.slice(start, safeEnd)}
+      </Text>
+      {text.slice(safeEnd)}
+    </Text>
+  );
 }
 
 export function SearchModal({
@@ -106,15 +588,21 @@ export function SearchModal({
   const [tab, setTab] = useState<FilterTab>("all");
   const [remoteResults, setRemoteResults] = useState<TrackrNode[]>([]);
   const [searching, setSearching] = useState(false);
+  const [allCollapsed, setAllCollapsed] = useState(false);
+  const [groupCollapsedOverrides, setGroupCollapsedOverrides] = useState<Record<number, boolean>>({});
 
   useEffect(() => {
     if (!visible) {
       setQuery("");
       setTab("all");
       setRemoteResults([]);
+      setAllCollapsed(false);
+      setGroupCollapsedOverrides({});
       return;
     }
     setTab("all");
+    setAllCollapsed(false);
+    setGroupCollapsedOverrides({});
     if (initialQuery) {
       setQuery(initialQuery);
     }
@@ -161,11 +649,10 @@ export function SearchModal({
     [visible, nodes],
   );
 
-  const combinedResults = useMemo(() => {
+  const combinedResults = useMemo<SearchResultGroup[]>(() => {
     // MOB-PERF-01: Skip search indexing when closed
     if (!visible) return [];
-    const rawQ = query.trim().toLowerCase();
-    const { modelFilters, tagFilters, freeText } = parsedSearch;
+    const rawQ = query.trim();
     const active = nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n));
 
     const matchTab = (n: TrackrNode) => {
@@ -174,68 +661,59 @@ export function SearchModal({
       return true;
     };
 
-    const matchOperators = (n: TrackrNode): boolean => {
-      if (modelFilters.length > 0) {
-        const lowerModels = (n.models ?? []).map((m) => m.toLowerCase());
-        for (const mf of modelFilters) {
-          if (!lowerModels.some((m) => m.includes(mf))) return false;
-        }
-      }
-      if (tagFilters.length > 0) {
-        const bodyLow = (n.body_md || "").toLowerCase();
-        const tagsProp = String(n.props?.tags ?? n.props?.Tags ?? "").toLowerCase();
-        for (const tf of tagFilters) {
-          if (!bodyLow.includes(`#${tf}`) && !tagsProp.includes(tf)) return false;
-        }
-      }
-      return true;
-    };
-
     if (!rawQ) {
       return active
         .filter(matchTab)
         .sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""))
-        .slice(0, 30);
+        .slice(0, 30)
+        .map((node) => ({ node, matches: [] }));
     }
 
     const seen = new Set<number>();
-    const out: TrackrNode[] = [];
+    const out: SearchResultGroup[] = [];
 
     for (const n of active) {
-      if (!matchTab(n) || !matchOperators(n)) continue;
-      if (!freeText) {
+      if (!matchTab(n)) continue;
+      const pathStr = buildNodePath(n, nodesById);
+      const res = evaluateNodeSearch(n, parsedSearch, pathStr);
+      if (res) {
         seen.add(n.id);
-        out.push(n);
-        continue;
-      }
-      const inTitle = (n.title || "").toLowerCase().includes(freeText);
-      const inAlias = !inTitle && parseNodeAliases(n).some((a) => a.toLowerCase().includes(freeText));
-      const inBody = (n.body_md || "").toLowerCase().includes(freeText);
-      let inProps = false;
-      if (!inTitle && !inAlias && !inBody) {
-        for (const [k, v] of Object.entries(n.props ?? {})) {
-          if (isInternalPropKey(k)) continue;
-          if (String(v ?? "").toLowerCase().includes(freeText)) {
-            inProps = true;
-            break;
-          }
-        }
-      }
-      if (inTitle || inAlias || inBody || inProps) {
-        seen.add(n.id);
-        out.push(n);
+        out.push(res);
       }
     }
 
     for (const r of remoteResults) {
       if (seen.has(r.id) || isTrashedNode(r) || isTemplateNode(r) || isBackingList(r)) continue;
-      if (!matchTab(r) || !matchOperators(r)) continue;
-      seen.add(r.id);
-      out.push(r);
+      if (!matchTab(r)) continue;
+      const pathStr = buildNodePath(r, nodesById);
+      const res = evaluateNodeSearch(r, parsedSearch, pathStr);
+      if (res) {
+        seen.add(r.id);
+        out.push(res);
+      } else if (!parsedSearch.taskFilter && parsedSearch.regexFilters.length === 0 && parsedSearch.negatedTerms.length === 0) {
+        // Remote FTS5 match on a body_omitted page
+        seen.add(r.id);
+        out.push({ node: r, matches: [] });
+      }
     }
 
     return out;
-  }, [visible, nodes, remoteResults, query, parsedSearch, tab]);
+  }, [visible, nodes, nodesById, remoteResults, query, parsedSearch, tab]);
+
+  const totalMatchCount = useMemo(
+    () => combinedResults.reduce((acc, g) => acc + g.matches.length, 0),
+    [combinedResults],
+  );
+  const hasCollapsibleGroups = useMemo(
+    () => combinedResults.some((g) => g.matches.length > 0),
+    [combinedResults],
+  );
+  const canCreateFromQuery = Boolean(
+    onCreatePage && query.trim() && !parsedSearch.hasOperators && !parsedSearch.regexError,
+  );
+  const highlightBg =
+    theme.mode === "light" ? "rgba(250, 204, 21, 0.36)" : "rgba(122, 162, 227, 0.28)";
+  const highlightFg = theme.mode === "light" ? theme.text : theme.accent;
 
   return (
     <BottomSheet visible={visible} onClose={onClose} heightFraction={0.84}>
@@ -251,7 +729,7 @@ export function SearchModal({
             <IconSearch size={15} color={theme.textMuted} />
             <TextInput
               style={[styles.input, { color: theme.text }]}
-              placeholder="Search pages, #tag, model:Task..."
+              placeholder="Search, #tag, path:, task:, /regex/, -not"
               placeholderTextColor={theme.textMuted}
               value={query}
               onChangeText={setQuery}
@@ -260,13 +738,8 @@ export function SearchModal({
               onSubmitEditing={() => {
                 if (combinedResults.length > 0) {
                   onClose();
-                  onSelectNode(combinedResults[0]);
-                } else if (
-                  onCreatePage &&
-                  query.trim() &&
-                  !query.trim().startsWith("#") &&
-                  !query.trim().startsWith("model:")
-                ) {
+                  onSelectNode(combinedResults[0].node);
+                } else if (canCreateFromQuery && onCreatePage) {
                   const title = query.trim();
                   onClose();
                   onCreatePage(title);
@@ -286,47 +759,84 @@ export function SearchModal({
           </Pressable>
         </View>
 
-        {/* Filter Chips */}
+        {/* Filter Chips & Collapse/Expand All */}
         <View style={[styles.tabsRow, { borderBottomColor: theme.border }]}>
-          {(
-            [
-              { id: "all", label: "All" },
-              { id: "pages", label: "Pages" },
-              { id: "collections", label: "Collections" },
-            ] as const
-          ).map((t) => {
-            const active = tab === t.id;
-            return (
-              <Pressable
-                key={t.id}
-                style={[
-                  styles.tabChip,
-                  {
-                    borderColor: active ? theme.accentBorder : theme.border,
-                    backgroundColor: active ? theme.accentBg : theme.bg,
-                  },
-                ]}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setTab(t.id);
-                }}
-              >
-                <Text
+          <View style={{ flexDirection: "row", gap: 6, flex: 1 }}>
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "pages", label: "Pages" },
+                { id: "collections", label: "Collections" },
+              ] as const
+            ).map((t) => {
+              const active = tab === t.id;
+              return (
+                <Pressable
+                  key={t.id}
                   style={[
-                    styles.tabChipTxt,
-                    { color: active ? theme.accent : theme.textSoft },
+                    styles.tabChip,
+                    {
+                      borderColor: active ? theme.accentBorder : theme.border,
+                      backgroundColor: active ? theme.accentBg : theme.bg,
+                    },
                   ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setTab(t.id);
+                  }}
                 >
-                  {t.label}
-                </Text>
-              </Pressable>
-            );
-          })}
+                  <Text
+                    style={[
+                      styles.tabChipTxt,
+                      { color: active ? theme.accent : theme.textSoft },
+                    ]}
+                  >
+                    {t.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {hasCollapsibleGroups ? (
+            <Pressable
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setAllCollapsed((v) => !v);
+                setGroupCollapsedOverrides({});
+              }}
+              style={[
+                styles.tabChip,
+                { borderColor: theme.border, backgroundColor: theme.bgElevated },
+              ]}
+            >
+              <Text style={[styles.tabChipTxt, { color: theme.textSoft }]}>
+                {allCollapsed ? "Expand all" : "Collapse all"}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
+
+        {/* Regex Error or Summary Strip */}
+        {parsedSearch.regexError ? (
+          <View style={[styles.statusBar, { backgroundColor: theme.errBg, borderBottomColor: theme.border }]}>
+            <Text style={{ fontSize: 11.5, color: theme.err }} numberOfLines={1}>
+              Invalid regex: {parsedSearch.regexError}
+            </Text>
+          </View>
+        ) : query.trim() ? (
+          <View style={[styles.statusBar, { backgroundColor: theme.bgElevated, borderBottomColor: theme.border }]}>
+            <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
+              {combinedResults.length} {combinedResults.length === 1 ? "note" : "notes"}
+              {totalMatchCount > 0
+                ? ` · ${totalMatchCount} ${totalMatchCount === 1 ? "match" : "matches"}`
+                : ""}
+            </Text>
+          </View>
+        ) : null}
 
         <FlatList
           data={combinedResults}
-          keyExtractor={(item) => String(item.id)}
+          keyExtractor={(item) => String(item.node.id)}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.listContent}
           ListEmptyComponent={
@@ -334,7 +844,7 @@ export function SearchModal({
               <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>
                 {query.trim() ? "No matching pages found." : "No pages in this workspace."}
               </Text>
-              {onCreatePage && query.trim() && !query.trim().startsWith("#") && !query.trim().startsWith("model:") ? (
+              {canCreateFromQuery && onCreatePage ? (
                 <Pressable
                   style={{
                     marginTop: 12,
@@ -361,12 +871,12 @@ export function SearchModal({
             </View>
           }
           ListFooterComponent={
+            canCreateFromQuery &&
             onCreatePage &&
             combinedResults.length > 0 &&
-            query.trim() &&
-            !query.trim().startsWith("#") &&
-            !query.trim().startsWith("model:") &&
-            !combinedResults.some((n) => (n.title || "").toLowerCase() === query.trim().toLowerCase()) ? (
+            !combinedResults.some(
+              (g) => (g.node.title || "").toLowerCase() === query.trim().toLowerCase(),
+            ) ? (
               <Pressable
                 style={{
                   marginHorizontal: 14,
@@ -394,62 +904,149 @@ export function SearchModal({
               </Pressable>
             ) : undefined
           }
-          renderItem={({ item }) => {
-            const parent = item.parent_id ? nodesById.get(item.parent_id) : null;
-            const snippetTerm =
-              parsedSearch.freeText ||
-              (parsedSearch.tagFilters[0] ? `#${parsedSearch.tagFilters[0]}` : "");
-            const snippet = snippetTerm ? extractSnippet(item.body_md, snippetTerm) : "";
+          renderItem={({ item: group }) => {
+            const node = group.node;
+            const parent = node.parent_id ? nodesById.get(node.parent_id) : null;
+            const hasMatches = group.matches.length > 0;
+            const isCollapsed = groupCollapsedOverrides[node.id] ?? allCollapsed;
+            const visibleMatches = group.matches.slice(0, 6);
+            const extraCount = Math.max(0, group.matches.length - visibleMatches.length);
+
             return (
-              <View style={[styles.resultRow, { borderBottomColor: theme.rowSep }]}>
-                <Pressable
-                  style={styles.resultMain}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    onSelectNode(item);
-                    onClose();
-                  }}
-                >
-                  <View style={styles.resultIcon}>
-                    {isCollectionPage(item) ? (
-                      <IconDatabase size={15} color={theme.accent} />
-                    ) : (
-                      <IconFileText size={15} color={theme.textMuted} />
-                    )}
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text style={[styles.resultTitle, { color: theme.text }]} numberOfLines={1}>
-                      {item.title || "Untitled"}
-                    </Text>
-                    {snippet ? (
-                      <Text
-                        style={[styles.resultSnippet, { color: theme.textSoft }]}
-                        numberOfLines={2}
-                      >
-                        {snippet}
-                      </Text>
-                    ) : null}
-                    <Text style={[styles.resultMeta, { color: theme.textMuted }]} numberOfLines={1}>
-                      {parent ? `${parent.title} · ` : ""}
-                      {formatRelativeDate(item.updated_at)}
-                    </Text>
-                  </View>
-                </Pressable>
-                {onOpenNodeNewTab ? (
+              <View style={[styles.resultGroup, { borderBottomColor: theme.rowSep }]}>
+                <View style={styles.resultRow}>
+                  {hasMatches ? (
+                    <Pressable
+                      hitSlop={8}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setGroupCollapsedOverrides((prev) => ({
+                          ...prev,
+                          [node.id]: !isCollapsed,
+                        }));
+                      }}
+                      style={styles.groupChevronBtn}
+                    >
+                      {isCollapsed ? (
+                        <IconChevronRight size={14} color={theme.textMuted} />
+                      ) : (
+                        <IconChevronDown size={14} color={theme.textMuted} />
+                      )}
+                    </Pressable>
+                  ) : null}
                   <Pressable
-                    hitSlop={8}
-                    style={styles.newTabIcon}
+                    style={styles.resultMain}
                     onPress={() => {
                       void Haptics.selectionAsync();
-                      onOpenNodeNewTab(item);
+                      onSelectNode(node);
                       onClose();
                     }}
                   >
-                    <IconExternalLink size={15} color={theme.textMuted} />
+                    <View style={styles.resultIcon}>
+                      {isCollectionPage(node) ? (
+                        <IconDatabase size={15} color={theme.accent} />
+                      ) : (
+                        <IconFileText size={15} color={theme.textMuted} />
+                      )}
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          {group.titleMatch ? (
+                            <HighlightedText
+                              text={node.title || "Untitled"}
+                              start={group.titleMatch.start}
+                              end={group.titleMatch.end}
+                              baseStyle={[styles.resultTitle, { color: theme.text }]}
+                              highlightBg={highlightBg}
+                              highlightColor={highlightFg}
+                              numberOfLines={1}
+                            />
+                          ) : (
+                            <Text
+                              style={[styles.resultTitle, { color: theme.text }]}
+                              numberOfLines={1}
+                            >
+                              {node.title || "Untitled"}
+                            </Text>
+                          )}
+                        </View>
+                        {hasMatches ? (
+                          <View style={[styles.matchCountPill, { backgroundColor: theme.pillBg }]}>
+                            <Text style={[styles.matchCountTxt, { color: theme.textMuted }]}>
+                              {group.matches.length}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                      <Text style={[styles.resultMeta, { color: theme.textMuted }]} numberOfLines={1}>
+                        {parent ? `${parent.title} · ` : ""}
+                        {formatRelativeDate(node.updated_at)}
+                      </Text>
+                    </View>
                   </Pressable>
-                ) : (
-                  <IconChevronRight size={15} color={theme.textDim} />
-                )}
+                  {onOpenNodeNewTab ? (
+                    <Pressable
+                      hitSlop={8}
+                      style={styles.newTabIcon}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        onOpenNodeNewTab(node);
+                        onClose();
+                      }}
+                    >
+                      <IconExternalLink size={15} color={theme.textMuted} />
+                    </Pressable>
+                  ) : (
+                    <IconChevronRight size={15} color={theme.textDim} />
+                  )}
+                </View>
+
+                {/* Collapsible Highlighted Match Snippets */}
+                {hasMatches && !isCollapsed ? (
+                  <View style={styles.matchListWrap}>
+                    {visibleMatches.map((m, mi) => (
+                      <Pressable
+                        key={`${node.id}-m-${m.lineIndex}-${mi}`}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          onSelectNode(node);
+                          onClose();
+                        }}
+                        style={[
+                          styles.matchLineCard,
+                          { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                        ]}
+                      >
+                        {m.isTask ? (
+                          <View style={{ paddingTop: 2 }}>
+                            {m.taskDone ? (
+                              <IconCheckSquare size={13} color={theme.ok} />
+                            ) : (
+                              <IconSquare size={13} color={theme.textMuted} />
+                            )}
+                          </View>
+                        ) : null}
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <HighlightedText
+                            text={m.text}
+                            start={m.matchStart}
+                            end={m.matchEnd}
+                            baseStyle={[styles.resultSnippet, { color: theme.textSoft }]}
+                            highlightBg={highlightBg}
+                            highlightColor={highlightFg}
+                            numberOfLines={2}
+                          />
+                        </View>
+                      </Pressable>
+                    ))}
+                    {extraCount > 0 ? (
+                      <Text style={{ fontSize: 11, color: theme.textMuted, paddingLeft: 4 }}>
+                        +{extraCount} more {extraCount === 1 ? "match" : "matches"}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : null}
               </View>
             );
           }}
@@ -484,9 +1081,15 @@ const styles = StyleSheet.create({
   cancelTxt: { fontSize: 14, fontWeight: "500" },
   tabsRow: {
     flexDirection: "row",
+    alignItems: "center",
     gap: 6,
     paddingHorizontal: 14,
     paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  statusBar: {
+    paddingHorizontal: 14,
+    paddingVertical: 5,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   tabChip: {
@@ -497,11 +1100,44 @@ const styles = StyleSheet.create({
   },
   tabChipTxt: { fontSize: 12, fontWeight: "500" },
   listContent: { paddingBottom: 20 },
+  resultGroup: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   resultRow: {
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  groupChevronBtn: {
+    width: 22,
+    height: 32,
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: -4,
+  },
+  matchCountPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 999,
+  },
+  matchCountTxt: {
+    fontSize: 10.5,
+    fontWeight: "700",
+  },
+  matchListWrap: {
+    paddingLeft: 38,
+    paddingRight: 14,
+    paddingBottom: 10,
+    gap: 5,
+  },
+  matchLineCard: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5.5,
   },
   resultMain: {
     flex: 1,

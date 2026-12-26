@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "sol
 import { Portal } from "@solidjs/web";
 import type { TrackrNode } from "./api";
 import { isDragLeavingElement } from "./dragTransfer";
+import { hotkeyHint } from "./hotkeys";
 import { IconChevronDown, IconPlus, IconSearch, IconSidebar } from "./Icons";
 import { TabPickerPopover, type TabPickerCandidate } from "./modals/TabPickerPopover";
 import { pageIcon } from "./pageView";
@@ -202,7 +203,11 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
         type="button"
         class="tabbar-sidebar-btn"
         aria-label={props.sidebarCollapsed ? "Open Sidebar" : "Collapse Sidebar"}
-        title={props.sidebarCollapsed ? "Open Sidebar (⌘\\)" : "Collapse Sidebar (⌘\\)"}
+        title={
+          props.sidebarCollapsed
+            ? `Open Sidebar (${hotkeyHint("toggleSidebar")})`
+            : `Collapse Sidebar (${hotkeyHint("toggleSidebar")})`
+        }
         onClick={() => props.onToggleSidebar()}
       >
         <IconSidebar size={15} />
@@ -367,7 +372,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                 title={
                   t.pinned
                     ? `${info().title} (Pinned) · Right-click to unpin · Links open in adjacent tab`
-                    : `${info().title} · Drag to reorder · Right-click for options · Middle-click or ⌘W to close`
+                    : `${info().title} · Drag to reorder · Right-click for options · Middle-click or ${hotkeyHint("closeTab")} to close`
                 }
               >
                 <Show when={info().icon && info().icon !== "¶"}>
@@ -399,7 +404,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                   <button
                     type="button"
                     class="ws-tab-close"
-                    title="Close tab (⌘W)"
+                    title={`Close tab (${hotkeyHint("closeTab")})`}
                     aria-label={`Close tab ${info().title}`}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -423,7 +428,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           type="button"
           class={props.newTabPickerOpen ? "tab-new-btn active" : "tab-new-btn"}
           aria-label="New tab"
-          title="New tab (⌘T · Shift+click for quick picker)"
+          title={`New tab (${hotkeyHint("newTab")} · Shift+click for quick picker)`}
           onClick={(e) => {
             if (e.shiftKey) props.onToggleNewTabPicker();
             else props.onNewBlankTab();
@@ -530,7 +535,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
               >
                 <span>×</span>
                 <span class="popover-item-label">Close Tab</span>
-                <span class="muted" style="font-size: 10.5px">⌘W</span>
+                <span class="muted" style="font-size: 10.5px">{hotkeyHint("closeTab")}</span>
               </button>
             </Show>
             <Show when={props.onCloseOtherTabs && props.tabs.length > 1}>
@@ -571,7 +576,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
               >
                 <span>↺</span>
                 <span class="popover-item-label">Reopen Closed Tab</span>
-                <span class="muted" style="font-size: 10.5px">⌘⇧T</span>
+                <span class="muted" style="font-size: 10.5px">{hotkeyHint("reopenTab")}</span>
               </button>
             </Show>
           </div>
@@ -726,7 +731,11 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
         <button
           type="button"
           class={props.splitTabId ? "tabbar-icon-btn tabbar-desktop-only active" : "tabbar-icon-btn tabbar-desktop-only"}
-          title={props.splitTabId ? "Close Split View (⌘⇧S)" : "Split View Side-by-Side (⌘⇧S)"}
+          title={
+            props.splitTabId
+              ? `Close Split View (${hotkeyHint("splitView")})`
+              : `Split View Side-by-Side (${hotkeyHint("splitView")})`
+          }
           aria-label="Toggle split view"
           onClick={() => props.onToggleSplitView()}
         >
@@ -740,7 +749,11 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           <button
             type="button"
             class={props.rightSidebarOpen ? "tabbar-icon-btn tabbar-desktop-only active" : "tabbar-icon-btn tabbar-desktop-only"}
-            title={props.rightSidebarOpen ? "Hide Right Inspector (⌘⇧\\)" : "Show Right Inspector (⌘⇧\\)"}
+            title={
+              props.rightSidebarOpen
+                ? `Hide Right Inspector (${hotkeyHint("toggleRightSidebar")})`
+                : `Show Right Inspector (${hotkeyHint("toggleRightSidebar")})`
+            }
             aria-label="Toggle right sidebar inspector"
             onClick={() => props.onToggleRightSidebar?.()}
           >
@@ -754,11 +767,11 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
         <button
           type="button"
           class="tabbar-pill tabbar-desktop-only"
-          title="Quick Open (⌘O · ⌘P for commands · ⌘J to capture)"
+          title={`Quick Open (${hotkeyHint("quickOpen")} · ${hotkeyHint("commandPalette")} for commands · ${hotkeyHint("quickCapture")} to capture)`}
           onClick={() => props.onOpenQuickOpen()}
         >
           <IconSearch size={13} />
-          <span class="kbd" style="font-size: 10px; padding: 0 4px">⌘O</span>
+          <span class="kbd" style="font-size: 10px; padding: 0 4px">{hotkeyHint("quickOpen")}</span>
         </button>
 
         <button

@@ -448,6 +448,67 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
                     <span class="muted" style="margin-left: auto; font-size: 11px">Alt+→</span>
                   </button>
                 </Show>
+                <Show when={props.arrangement.setColumnWidth}>
+                  <div class="block-menu-open-in" style="padding-top: 4px">
+                    <div class="popover-label" style="padding: 0 2px">
+                      Column width
+                    </div>
+                    <div class="doc-mode-pills" style="width: 100%">
+                      <button
+                        type="button"
+                        style="flex: 1"
+                        class="ghost-pill"
+                        title="Narrow column (1/3 width)"
+                        onClick={() => {
+                          const target = b();
+                          props.onClose();
+                          props.arrangement.setColumnWidth?.(target, 4);
+                        }}
+                      >
+                        1/3
+                      </button>
+                      <button
+                        type="button"
+                        style="flex: 1"
+                        class="ghost-pill"
+                        title="Half column (50/50 split)"
+                        onClick={() => {
+                          const target = b();
+                          props.onClose();
+                          props.arrangement.setColumnWidth?.(target, 6);
+                        }}
+                      >
+                        1/2
+                      </button>
+                      <button
+                        type="button"
+                        style="flex: 1"
+                        class="ghost-pill"
+                        title="Wide column (2/3 width)"
+                        onClick={() => {
+                          const target = b();
+                          props.onClose();
+                          props.arrangement.setColumnWidth?.(target, 8);
+                        }}
+                      >
+                        2/3
+                      </button>
+                      <button
+                        type="button"
+                        style="flex: 1"
+                        class="ghost-pill"
+                        title="Equalize all columns in this row"
+                        onClick={() => {
+                          const target = b();
+                          props.onClose();
+                          props.arrangement.equalizeRow(target);
+                        }}
+                      >
+                        Equal
+                      </button>
+                    </div>
+                  </div>
+                </Show>
                 <button
                   type="button"
                   class="popover-item"

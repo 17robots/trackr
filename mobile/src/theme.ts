@@ -394,6 +394,8 @@ interface ThemeCtxValue {
   setEditorLineHeight: (lh: MobileLineHeight) => void;
   sidebarSort: MobileSidebarSort;
   setSidebarSort: (sort: MobileSidebarSort) => void;
+  dailyNotesEnabled: boolean;
+  setDailyNotesEnabled: (enabled: boolean) => void;
 }
 
 const ThemeCtx = createContext<ThemeCtxValue>({
@@ -410,6 +412,8 @@ const ThemeCtx = createContext<ThemeCtxValue>({
   setEditorLineHeight: () => {},
   sidebarSort: "manual",
   setSidebarSort: () => {},
+  dailyNotesEnabled: true,
+  setDailyNotesEnabled: () => {},
 });
 
 interface InitialUiPrefs {
@@ -418,6 +422,7 @@ interface InitialUiPrefs {
   editorFont: MobileEditorFont;
   editorLineHeight: MobileLineHeight;
   sidebarSort: MobileSidebarSort;
+  dailyNotesEnabled: boolean;
   found: boolean;
 }
 
@@ -431,6 +436,7 @@ function readInitialUiPrefsSync(): InitialUiPrefs {
         editorFont?: string;
         editorLineHeight?: string;
         sidebarSort?: string;
+        dailyNotesEnabled?: boolean;
       };
       return {
         themeId: resolveThemeId(parsed?.themeId),
@@ -438,6 +444,7 @@ function readInitialUiPrefsSync(): InitialUiPrefs {
         editorFont: resolveEditorFont(parsed?.editorFont),
         editorLineHeight: resolveLineHeight(parsed?.editorLineHeight),
         sidebarSort: resolveSidebarSort(parsed?.sidebarSort),
+        dailyNotesEnabled: parsed?.dailyNotesEnabled !== false,
         found: true,
       };
     }
@@ -450,6 +457,7 @@ function readInitialUiPrefsSync(): InitialUiPrefs {
     editorFont: "sans",
     editorLineHeight: "normal",
     sidebarSort: "manual",
+    dailyNotesEnabled: true,
     found: false,
   };
 }
@@ -463,6 +471,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     initialPrefs.editorLineHeight,
   );
   const [sidebarSort, setSidebarSortState] = useState<MobileSidebarSort>(initialPrefs.sidebarSort);
+  const [dailyNotesEnabled, setDailyNotesEnabledState] = useState<boolean>(
+    initialPrefs.dailyNotesEnabled,
+  );
 
   useEffect(() => {
     if (initialPrefs.found) return;
@@ -476,6 +487,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
             editorFont?: string;
             editorLineHeight?: string;
             sidebarSort?: string;
+            dailyNotesEnabled?: boolean;
           };
           if (parsed?.themeId) setThemeIdState(resolveThemeId(parsed.themeId));
           if (parsed?.uiScale) setUiScaleState(resolveUiScale(parsed.uiScale));
@@ -484,6 +496,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
             setEditorLineHeightState(resolveLineHeight(parsed.editorLineHeight));
           }
           if (parsed?.sidebarSort) setSidebarSortState(resolveSidebarSort(parsed.sidebarSort));
+          if (typeof parsed?.dailyNotesEnabled === "boolean") {
+            setDailyNotesEnabledState(parsed.dailyNotesEnabled);
+          }
           return;
         }
         const savedV2 = await SecureStore.getItemAsync(LEGACY_THEME_KEY).catch(() => null);
@@ -499,6 +514,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
                 editorFont: "sans",
                 editorLineHeight: "normal",
                 sidebarSort: "manual",
+                dailyNotesEnabled: true,
               }),
             );
           } catch {
@@ -517,6 +533,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     editorFont: MobileEditorFont;
     editorLineHeight: MobileLineHeight;
     sidebarSort: MobileSidebarSort;
+    dailyNotesEnabled: boolean;
   }) => {
     try {
       prefsFile().write(JSON.stringify(next));
@@ -527,27 +544,32 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   const setThemeId = (id: MobileThemeId) => {
     setThemeIdState(id);
-    persist({ themeId: id, uiScale, editorFont, editorLineHeight, sidebarSort });
+    persist({ themeId: id, uiScale, editorFont, editorLineHeight, sidebarSort, dailyNotesEnabled });
   };
 
   const setUiScale = (scale: MobileUiScale) => {
     setUiScaleState(scale);
-    persist({ themeId, uiScale: scale, editorFont, editorLineHeight, sidebarSort });
+    persist({ themeId, uiScale: scale, editorFont, editorLineHeight, sidebarSort, dailyNotesEnabled });
   };
 
   const setEditorFont = (font: MobileEditorFont) => {
     setEditorFontState(font);
-    persist({ themeId, uiScale, editorFont: font, editorLineHeight, sidebarSort });
+    persist({ themeId, uiScale, editorFont: font, editorLineHeight, sidebarSort, dailyNotesEnabled });
   };
 
   const setEditorLineHeight = (lh: MobileLineHeight) => {
     setEditorLineHeightState(lh);
-    persist({ themeId, uiScale, editorFont, editorLineHeight: lh, sidebarSort });
+    persist({ themeId, uiScale, editorFont, editorLineHeight: lh, sidebarSort, dailyNotesEnabled });
   };
 
   const setSidebarSort = (sort: MobileSidebarSort) => {
     setSidebarSortState(sort);
-    persist({ themeId, uiScale, editorFont, editorLineHeight, sidebarSort: sort });
+    persist({ themeId, uiScale, editorFont, editorLineHeight, sidebarSort: sort, dailyNotesEnabled });
+  };
+
+  const setDailyNotesEnabled = (enabled: boolean) => {
+    setDailyNotesEnabledState(enabled);
+    persist({ themeId, uiScale, editorFont, editorLineHeight, sidebarSort, dailyNotesEnabled: enabled });
   };
 
   return React.createElement(
@@ -567,6 +589,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         setEditorLineHeight,
         sidebarSort,
         setSidebarSort,
+        dailyNotesEnabled,
+        setDailyNotesEnabled,
       },
     },
     children,

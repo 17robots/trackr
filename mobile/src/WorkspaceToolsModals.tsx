@@ -17,6 +17,8 @@ import {
   IconAlertCircle,
   IconCalendar,
   IconCheck,
+  IconChevronDown,
+  IconChevronRight,
   IconClock,
   IconDatabase,
   IconEdit,
@@ -37,10 +39,17 @@ import {
   IconSettings,
   IconShield,
   IconSliders,
+  IconStar,
   IconTrash,
   IconX,
   IconZap,
 } from "./Icons";
+import {
+  extractNoteBlocks,
+  extractNoteHeadings,
+  extractUnresolvedLinks,
+  parseAliases,
+} from "./obsidianUtils";
 import {
   fetchRecentEvents,
   loadMutationQueue,
@@ -75,15 +84,21 @@ export interface CommandPaletteModalProps {
   blocks?: PageBlock[];
   automations?: Automation[];
   activeNodeId?: number | null;
+  activeNode?: TrackrNode | null;
+  initialMode?: "all" | "sections";
   vaultTitle?: string;
   onOpenNode: (node: TrackrNode, inNewTab?: boolean) => void;
+  onSelectNode?: (nodeId: number) => void;
+  onOpenNodeHeading?: (nodeId: number, heading: string) => void;
   onNewPage: () => void;
   onCreatePage?: (title: string) => void;
+  onCreateFromLink?: (title: string) => void;
   onFullTextSearch?: (query: string) => void;
-  onDailyNote: () => void;
+  onDailyNote?: () => void;
   onPageSettings?: () => void;
   onAddBlock?: () => void;
   onOpenGraph?: () => void;
+  onOpenBookmarks?: () => void;
   onOpenActivity?: () => void;
   onOpenVaultHealth?: () => void;
   onOpenAutomations?: () => void;
@@ -110,6 +125,27 @@ interface PalettePageItem {
   key: string;
   node: TrackrNode;
   parentTitle: string;
+  matchedAlias?: string;
+  score: number;
+}
+
+interface PaletteUnresolvedItem {
+  kind: "unresolved";
+  key: string;
+  title: string;
+  count: number;
+  sources: string[];
+  score: number;
+}
+
+interface PaletteSectionItem {
+  kind: "section";
+  key: string;
+  node: TrackrNode;
+  heading: string;
+  subpath: string;
+  level: number;
+  isBlock: boolean;
   score: number;
 }
 
@@ -120,7 +156,12 @@ interface PaletteHeaderItem {
   count: number;
 }
 
-type PaletteRow = PaletteHeaderItem | PaletteActionItem | PalettePageItem;
+type PaletteRow =
+  | PaletteHeaderItem
+  | PaletteActionItem
+  | PalettePageItem
+  | PaletteUnresolvedItem
+  | PaletteSectionItem;
 
 function scoreTextMatch(query: string, title: string, secondary?: string): number {
   if (!query) return 1;
@@ -135,6 +176,41 @@ function scoreTextMatch(query: string, title: string, secondary?: string): numbe
   return 0;
 }
 
+function scoreNodeWithAliases(
+  query: string,
+  node: TrackrNode,
+  parentTitle: string,
+): { score: number; matchedAlias?: string } {
+  const title = node.title || "Untitled";
+  const aliases = parseAliases(node.props);
+  if (!query) {
+    return { score: 1, matchedAlias: aliases[0] };
+  }
+
+  let bestScore = scoreTextMatch(
+    query,
+    title,
+    `${parentTitle} ${(node.body_md || "").slice(0, 240)}`,
+  );
+  let matchedAlias: string | undefined;
+
+  for (const alias of aliases) {
+    const al = alias.toLowerCase();
+    let aliasScore = 0;
+    if (al === query) aliasScore = 95;
+    else if (al.startsWith(query)) aliasScore = 76;
+    else if (al.includes(query)) aliasScore = 52;
+    if (aliasScore > bestScore) {
+      bestScore = aliasScore;
+      matchedAlias = alias;
+    } else if (aliasScore > 0 && !matchedAlias) {
+      matchedAlias = alias;
+    }
+  }
+
+  return { score: bestScore, matchedAlias };
+}
+
 export function CommandPaletteModal({
   visible,
   onClose,
@@ -142,15 +218,21 @@ export function CommandPaletteModal({
   blocks = [],
   automations,
   activeNodeId,
+  activeNode,
+  initialMode = "all",
   vaultTitle,
   onOpenNode,
+  onSelectNode,
+  onOpenNodeHeading,
   onNewPage,
   onCreatePage,
+  onCreateFromLink,
   onFullTextSearch,
   onDailyNote,
   onPageSettings,
   onAddBlock,
   onOpenGraph,
+  onOpenBookmarks,
   onOpenActivity,
   onOpenVaultHealth,
   onOpenAutomations,
@@ -163,18 +245,20 @@ export function CommandPaletteModal({
 }: CommandPaletteModalProps) {
   const { theme } = useTheme();
   const [query, setQuery] = useState("");
+  const [paletteMode, setPaletteMode] = useState<"all" | "sections">(initialMode);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   useEffect(() => {
     if (visible) {
       setQuery("");
+      setPaletteMode(initialMode);
       const timer = setTimeout(() => {
         inputRef.current?.focus();
       }, 120);
       return () => clearTimeout(timer);
     }
     return undefined;
-  }, [visible]);
+  }, [visible, initialMode]);
 
   const activeNodes = useMemo(
     () => nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n)),
@@ -186,6 +270,52 @@ export function CommandPaletteModal({
     for (const n of activeNodes) map.set(n.id, n);
     return map;
   }, [activeNodes]);
+
+  const resolvedActiveNode = useMemo<TrackrNode | null>(() => {
+    if (activeNode) return activeNode;
+    if (typeof activeNodeId === "number") return nodesById.get(activeNodeId) ?? null;
+    return null;
+  }, [activeNode, activeNodeId, nodesById]);
+
+  const unresolvedLinks = useMemo(
+    () => (visible ? extractUnresolvedLinks(activeNodes) : []),
+    [visible, activeNodes],
+  );
+
+  const openNodeSafe = useCallback(
+    (node: TrackrNode, inNewTab = false) => {
+      onClose();
+      if (onOpenNode) onOpenNode(node, inNewTab);
+      else onSelectNode?.(node.id);
+    },
+    [onClose, onOpenNode, onSelectNode],
+  );
+
+  const openHeadingSafe = useCallback(
+    (node: TrackrNode, headingOrSubpath: string) => {
+      onClose();
+      if (onOpenNodeHeading) {
+        onOpenNodeHeading(node.id, headingOrSubpath);
+      } else if (onOpenNode) {
+        onOpenNode(node, false);
+      } else {
+        onSelectNode?.(node.id);
+      }
+    },
+    [onClose, onOpenNodeHeading, onOpenNode, onSelectNode],
+  );
+
+  const createFromLinkSafe = useCallback(
+    (title: string) => {
+      onClose();
+      if (onCreateFromLink) {
+        onCreateFromLink(title);
+      } else if (onCreatePage) {
+        onCreatePage(title);
+      }
+    },
+    [onClose, onCreateFromLink, onCreatePage],
+  );
 
   const manualAutomations = useMemo(() => {
     const source =
@@ -203,17 +333,17 @@ export function CommandPaletteModal({
     };
     const list: PaletteActionItem[] = [];
     if (!isViewer) {
-      list.push(
-        {
-          kind: "action",
-          key: "act_new_page",
-          label: "New page",
-          subtitle: "Create a blank page in this workspace",
-          keywords: "create add note document new page",
-          icon: (c) => <IconPlus size={16} color={c} />,
-          onPress: wrap(onNewPage),
-        },
-        {
+      list.push({
+        kind: "action",
+        key: "act_new_page",
+        label: "New page",
+        subtitle: "Create a blank page in this workspace",
+        keywords: "create add note document new page",
+        icon: (c) => <IconPlus size={16} color={c} />,
+        onPress: wrap(onNewPage),
+      });
+      if (onDailyNote) {
+        list.push({
           kind: "action",
           key: "act_daily",
           label: "Daily note",
@@ -221,10 +351,21 @@ export function CommandPaletteModal({
           keywords: "today journal calendar daily note",
           icon: (c) => <IconCalendar size={16} color={c} />,
           onPress: wrap(onDailyNote),
-        },
-      );
+        });
+      }
     }
 
+    if (onOpenBookmarks) {
+      list.push({
+        kind: "action",
+        key: "act_bookmarks",
+        label: "Bookmarks & Folders",
+        subtitle: "Saved pages, headings, blocks & searches",
+        keywords: "bookmarks stars favorites folders saved searches",
+        icon: (c) => <IconStar size={16} color={c} />,
+        onPress: wrap(onOpenBookmarks),
+      });
+    }
     if (onPageSettings) {
       list.push({
         kind: "action",
@@ -356,6 +497,7 @@ export function CommandPaletteModal({
     onClose,
     onNewPage,
     onDailyNote,
+    onOpenBookmarks,
     onPageSettings,
     onAddBlock,
     onOpenGraph,
@@ -372,8 +514,140 @@ export function CommandPaletteModal({
   ]);
 
   const rows = useMemo<PaletteRow[]>(() => {
-    const q = query.trim().toLowerCase();
+    const rawQ = query.trim();
+    const q = rawQ.toLowerCase();
 
+    // 1. Section Jump mode (`#Heading` prefix OR `paletteMode === "sections"`)
+    const isSectionJump = paletteMode === "sections" || rawQ.startsWith("#");
+    if (isSectionJump) {
+      if (!resolvedActiveNode) return [];
+      const filterText = (rawQ.startsWith("#") ? rawQ.slice(1) : rawQ).trim().toLowerCase();
+      const body = resolvedActiveNode.body_md || "";
+      const headings = extractNoteHeadings(body);
+      const blocksInNote = extractNoteBlocks(body);
+
+      const sectionRows: PaletteSectionItem[] = [];
+      for (const h of headings) {
+        const sc = filterText ? scoreTextMatch(filterText, h.text) : 1;
+        if (sc > 0) {
+          sectionRows.push({
+            kind: "section",
+            key: `sec_h_${resolvedActiveNode.id}_${h.lineIndex}`,
+            node: resolvedActiveNode,
+            heading: h.text,
+            subpath: `#${h.text}`,
+            level: h.level,
+            isBlock: false,
+            score: sc,
+          });
+        }
+      }
+      for (const b of blocksInNote) {
+        const cleanFilter = filterText.startsWith("^") ? filterText.slice(1) : filterText;
+        const sc = cleanFilter ? scoreTextMatch(cleanFilter, b.id, b.text) : 1;
+        if (sc > 0) {
+          sectionRows.push({
+            kind: "section",
+            key: `sec_b_${resolvedActiveNode.id}_${b.lineIndex}_${b.id}`,
+            node: resolvedActiveNode,
+            heading: b.text,
+            subpath: `#^${b.id}`,
+            level: 0,
+            isBlock: true,
+            score: sc,
+          });
+        }
+      }
+
+      if (filterText) {
+        sectionRows.sort((a, b) => b.score - a.score);
+      }
+
+      const out: PaletteRow[] = [];
+      if (sectionRows.length > 0) {
+        out.push({
+          kind: "header",
+          key: "hdr_sections",
+          title: `SECTIONS IN ${resolvedActiveNode.title || "CURRENT NOTE"}`.toUpperCase(),
+          count: sectionRows.length,
+        });
+        out.push(...sectionRows);
+      }
+      return out;
+    }
+
+    // 2. Cross-page `Page#Heading` / `Page#^block` navigation
+    const hashIdx = rawQ.indexOf("#");
+    if (hashIdx > 0) {
+      const pageQ = rawQ.slice(0, hashIdx).trim().toLowerCase();
+      const headingQ = rawQ.slice(hashIdx + 1).trim().toLowerCase();
+      const blockMode = headingQ.startsWith("^");
+      const cleanSubQ = blockMode ? headingQ.slice(1) : headingQ;
+
+      const candidatePages = activeNodes
+        .map((node) => {
+          const parentTitle = node.parent_id ? nodesById.get(node.parent_id)?.title || "" : "";
+          const { score } = scoreNodeWithAliases(pageQ, node, parentTitle);
+          return { node, score };
+        })
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 8);
+
+      const sectionRows: PaletteSectionItem[] = [];
+      for (const { node, score: pageScore } of candidatePages) {
+        const body = node.body_md || "";
+        if (!blockMode) {
+          for (const h of extractNoteHeadings(body)) {
+            const hScore = cleanSubQ ? scoreTextMatch(cleanSubQ, h.text) : 1;
+            if (hScore > 0) {
+              sectionRows.push({
+                kind: "section",
+                key: `xsec_h_${node.id}_${h.lineIndex}`,
+                node,
+                heading: h.text,
+                subpath: `#${h.text}`,
+                level: h.level,
+                isBlock: false,
+                score: pageScore + hScore,
+              });
+            }
+          }
+        }
+        if (blockMode || cleanSubQ.length > 0) {
+          for (const b of extractNoteBlocks(body)) {
+            const bScore = cleanSubQ ? scoreTextMatch(cleanSubQ, b.id, b.text) : 1;
+            if (bScore > 0) {
+              sectionRows.push({
+                kind: "section",
+                key: `xsec_b_${node.id}_${b.lineIndex}_${b.id}`,
+                node,
+                heading: b.text,
+                subpath: `#^${b.id}`,
+                level: 0,
+                isBlock: true,
+                score: pageScore + bScore,
+              });
+            }
+          }
+        }
+      }
+
+      sectionRows.sort((a, b) => b.score - a.score);
+      const out: PaletteRow[] = [];
+      if (sectionRows.length > 0) {
+        out.push({
+          kind: "header",
+          key: "hdr_page_headings",
+          title: "PAGE HEADINGS & BLOCKS",
+          count: Math.min(40, sectionRows.length),
+        });
+        out.push(...sectionRows.slice(0, 40));
+      }
+      return out;
+    }
+
+    // 3. Standard mode: Pages (with alias matching), Unresolved [[links]], Quick actions, Actions
     const matchedActions = actions
       .map((a) => ({
         item: a,
@@ -385,18 +659,16 @@ export function CommandPaletteModal({
 
     const matchedPages: PalettePageItem[] = activeNodes
       .map((node) => {
-        const title = node.title || "Untitled";
         const parentTitle = node.parent_id
           ? nodesById.get(node.parent_id)?.title || ""
           : "";
-        const score = q
-          ? scoreTextMatch(q, title, `${parentTitle} ${(node.body_md || "").slice(0, 240)}`)
-          : 1;
+        const { score, matchedAlias } = scoreNodeWithAliases(q, node, parentTitle);
         return {
           kind: "page" as const,
           key: `page_${node.id}`,
           node,
           parentTitle,
+          matchedAlias: q ? matchedAlias : undefined,
           score,
         };
       })
@@ -407,18 +679,49 @@ export function CommandPaletteModal({
       })
       .slice(0, q ? 50 : 25);
 
-    const rawQ = query.trim();
+    const matchedUnresolved: PaletteUnresolvedItem[] =
+      !rawQ.startsWith("model:") && unresolvedLinks.length > 0
+        ? unresolvedLinks
+            .map((entry) => ({
+              kind: "unresolved" as const,
+              key: `unres_${entry.title.toLowerCase()}`,
+              title: entry.title,
+              count: entry.count,
+              sources: entry.sources,
+              score: q
+                ? scoreTextMatch(q, entry.title, entry.sources.join(" "))
+                : 1,
+            }))
+            .filter((x) => x.score > 0)
+            .sort((a, b) => b.score - a.score || b.count - a.count)
+            .slice(0, q ? 12 : 6)
+        : [];
+
     const out: PaletteRow[] = [];
     if (matchedPages.length > 0 && q.length > 0) {
       out.push({ kind: "header", key: "hdr_pages", title: "PAGES", count: matchedPages.length });
       out.push(...matchedPages);
     }
+    if (matchedUnresolved.length > 0 && q.length > 0) {
+      out.push({
+        kind: "header",
+        key: "hdr_unresolved",
+        title: "UNRESOLVED LINKS",
+        count: matchedUnresolved.length,
+      });
+      out.push(...matchedUnresolved);
+    }
     if (rawQ.length > 0) {
       const quickItems: PaletteActionItem[] = [];
-      const hasExactPage = activeNodes.some((n) => (n.title || "").trim().toLowerCase() === q);
+      const hasExactPage = activeNodes.some(
+        (n) =>
+          (n.title || "").trim().toLowerCase() === q ||
+          parseAliases(n.props).some((a) => a.toLowerCase() === q),
+      );
+      const createHandler = onCreateFromLink ?? onCreatePage;
       if (
         !isViewer &&
-        onCreatePage &&
+        createHandler &&
         !hasExactPage &&
         !rawQ.startsWith("#") &&
         !rawQ.startsWith("model:")
@@ -432,7 +735,7 @@ export function CommandPaletteModal({
           icon: (c) => <IconPlus size={16} color={c} />,
           onPress: () => {
             onClose();
-            onCreatePage(rawQ);
+            createHandler(rawQ);
           },
         });
       }
@@ -473,8 +776,30 @@ export function CommandPaletteModal({
       out.push({ kind: "header", key: "hdr_pages", title: "RECENT PAGES", count: matchedPages.length });
       out.push(...matchedPages);
     }
+    if (matchedUnresolved.length > 0 && q.length === 0) {
+      out.push({
+        kind: "header",
+        key: "hdr_unresolved",
+        title: "UNRESOLVED LINKS",
+        count: matchedUnresolved.length,
+      });
+      out.push(...matchedUnresolved);
+    }
     return out;
-  }, [query, actions, activeNodes, nodesById, isViewer, onCreatePage, onFullTextSearch, onClose]);
+  }, [
+    query,
+    paletteMode,
+    resolvedActiveNode,
+    actions,
+    activeNodes,
+    nodesById,
+    unresolvedLinks,
+    isViewer,
+    onCreateFromLink,
+    onCreatePage,
+    onFullTextSearch,
+    onClose,
+  ]);
 
   const handleSubmit = useCallback(() => {
     const first = rows.find((r) => r.kind !== "header");
@@ -482,10 +807,13 @@ export function CommandPaletteModal({
     if (first.kind === "action") {
       first.onPress();
     } else if (first.kind === "page") {
-      onClose();
-      onOpenNode(first.node, false);
+      openNodeSafe(first.node, false);
+    } else if (first.kind === "section") {
+      openHeadingSafe(first.node, first.subpath);
+    } else if (first.kind === "unresolved") {
+      if (!isViewer) createFromLinkSafe(first.title);
     }
-  }, [rows, onClose, onOpenNode]);
+  }, [rows, openNodeSafe, openHeadingSafe, createFromLinkSafe, isViewer]);
 
   return (
     <BottomSheet
@@ -501,7 +829,11 @@ export function CommandPaletteModal({
           value={query}
           onChangeText={setQuery}
           onSubmitEditing={handleSubmit}
-          placeholder="Jump to page or run action..."
+          placeholder={
+            paletteMode === "sections"
+              ? "Jump to heading or ^block in this note..."
+              : "Jump to page, Page#Heading, #section, or action..."
+          }
           placeholderTextColor={theme.textDim}
           returnKeyType="go"
           autoCapitalize="none"
@@ -527,6 +859,74 @@ export function CommandPaletteModal({
         )}
       </View>
 
+      {resolvedActiveNode ? (
+        <View style={[styles.paletteModeStrip, { borderBottomColor: theme.border }]}>
+          <Pressable
+            onPress={() => setPaletteMode("all")}
+            style={[
+              styles.paletteModeChip,
+              {
+                backgroundColor:
+                  paletteMode === "all" && !query.trim().startsWith("#")
+                    ? theme.accentBg
+                    : theme.pillBg,
+                borderColor:
+                  paletteMode === "all" && !query.trim().startsWith("#")
+                    ? theme.accentBorder
+                    : "transparent",
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.paletteModeChipText,
+                {
+                  color:
+                    paletteMode === "all" && !query.trim().startsWith("#")
+                      ? theme.accent
+                      : theme.textSoft,
+                },
+              ]}
+            >
+              Quick Switcher
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setPaletteMode("sections")}
+            style={[
+              styles.paletteModeChip,
+              {
+                backgroundColor:
+                  paletteMode === "sections" || query.trim().startsWith("#")
+                    ? theme.accentBg
+                    : theme.pillBg,
+                borderColor:
+                  paletteMode === "sections" || query.trim().startsWith("#")
+                    ? theme.accentBorder
+                    : "transparent",
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.paletteModeChipText,
+                {
+                  color:
+                    paletteMode === "sections" || query.trim().startsWith("#")
+                      ? theme.accent
+                      : theme.textSoft,
+                },
+              ]}
+            >
+              # Sections
+            </Text>
+          </Pressable>
+          <Text style={[styles.paletteHintText, { color: theme.textDim }]} numberOfLines={1}>
+            Tip: Page#Heading
+          </Text>
+        </View>
+      ) : null}
+
       <FlatList
         data={rows}
         keyExtractor={(item) => item.key}
@@ -536,10 +936,14 @@ export function CommandPaletteModal({
           <View style={styles.emptyBox}>
             <IconSearch size={24} color={theme.textDim} />
             <Text style={[styles.emptyTitle, { color: theme.textSoft }]}>
-              No matching pages or actions
+              {paletteMode === "sections" || query.trim().startsWith("#")
+                ? "No matching headings or blocks"
+                : "No matching pages or actions"}
             </Text>
             <Text style={[styles.emptySub, { color: theme.textMuted }]}>
-              Try a different keyword or clear the search filter.
+              {paletteMode === "sections" || query.trim().startsWith("#")
+                ? "Add Markdown # headings or ^block-ids to jump straight to sections."
+                : "Try a different keyword, alias, Page#Heading, or clear the search filter."}
             </Text>
           </View>
         }
@@ -594,14 +998,100 @@ export function CommandPaletteModal({
             );
           }
 
+          if (item.kind === "section") {
+            const indent = item.isBlock ? 0 : Math.max(0, item.level - 1) * 10;
+            const badgeText = item.isBlock ? "^blk" : `H${item.level}`;
+            return (
+              <Pressable
+                onPress={() => openHeadingSafe(item.node, item.subpath)}
+                style={({ pressed }) => [
+                  styles.paletteRow,
+                  {
+                    paddingLeft: 10 + indent,
+                    backgroundColor: pressed ? theme.surfaceHover : "transparent",
+                    borderColor: theme.border,
+                  },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.paletteIconBox,
+                    { backgroundColor: item.isBlock ? theme.warnBg : theme.accentBg },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: "700",
+                      color: item.isBlock ? theme.warn : theme.accent,
+                    }}
+                  >
+                    {badgeText}
+                  </Text>
+                </View>
+                <View style={styles.flex1}>
+                  <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
+                    {item.heading}
+                  </Text>
+                  <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={1}>
+                    {item.node.title || "Untitled"} {item.subpath}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          }
+
+          if (item.kind === "unresolved") {
+            const canCreate = !isViewer && Boolean(onCreateFromLink || onCreatePage);
+            return (
+              <Pressable
+                disabled={!canCreate}
+                onPress={() => createFromLinkSafe(item.title)}
+                style={({ pressed }) => [
+                  styles.paletteRow,
+                  {
+                    backgroundColor: pressed && canCreate ? theme.surfaceHover : "transparent",
+                    borderColor: theme.border,
+                  },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.paletteIconBox,
+                    { backgroundColor: theme.pillBg },
+                  ]}
+                >
+                  <IconLink size={15} color={theme.textMuted} />
+                </View>
+                <View style={styles.flex1}>
+                  <Text style={[styles.rowTitle, { color: theme.textSoft }]} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                  <Text style={[styles.rowSub, { color: theme.textDim }]} numberOfLines={1}>
+                    {item.count} {item.count === 1 ? "link" : "links"} · {item.sources.slice(0, 2).join(", ")}
+                  </Text>
+                </View>
+                {canCreate ? (
+                  <View
+                    style={[
+                      styles.createPillBadge,
+                      { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                    ]}
+                  >
+                    <Text style={[styles.createPillBadgeText, { color: theme.accent }]}>
+                      + Create
+                    </Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            );
+          }
+
           const isCurrent = activeNodeId === item.node.id;
           const isCol = isCollectionPage(item.node);
           return (
             <Pressable
-              onPress={() => {
-                onClose();
-                onOpenNode(item.node, false);
-              }}
+              onPress={() => openNodeSafe(item.node, false)}
               style={({ pressed }) => [
                 styles.paletteRow,
                 {
@@ -627,9 +1117,25 @@ export function CommandPaletteModal({
                 )}
               </View>
               <View style={styles.flex1}>
-                <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
-                  {item.node.title || "Untitled"}
-                </Text>
+                <View style={styles.pageTitleAliasRow}>
+                  <Text
+                    style={[styles.rowTitle, { color: theme.text, flexShrink: 1 }]}
+                    numberOfLines={1}
+                  >
+                    {item.node.title || "Untitled"}
+                  </Text>
+                  {item.matchedAlias ? (
+                    <Text
+                      style={[
+                        styles.aliasPill,
+                        { color: theme.textMuted, backgroundColor: theme.pillBg },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.matchedAlias}
+                    </Text>
+                  ) : null}
+                </View>
                 <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={1}>
                   {[
                     item.parentTitle ? item.parentTitle : null,
@@ -643,8 +1149,7 @@ export function CommandPaletteModal({
               <Pressable
                 onPress={(e) => {
                   e.stopPropagation();
-                  onClose();
-                  onOpenNode(item.node, true);
+                  openNodeSafe(item.node, true);
                 }}
                 hitSlop={8}
                 accessibilityLabel="Open in new tab"
@@ -985,26 +1490,6 @@ function makeSnippet(text: string, idx: number): string {
   return line.length > 96 ? `${line.slice(0, 93)}...` : line;
 }
 
-function parseAliases(raw: unknown): string[] {
-  if (typeof raw !== "string") return [];
-  const trimmed = raw.trim();
-  if (!trimmed) return [];
-  if (trimmed.startsWith("[")) {
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (Array.isArray(parsed)) {
-        return parsed.map((v) => String(v).trim()).filter(Boolean);
-      }
-    } catch {
-      // fall back to csv
-    }
-  }
-  return trimmed
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
 export function VaultHealthModal({
   visible,
   onClose,
@@ -1048,7 +1533,7 @@ export function VaultHealthModal({
       }
     }
     for (const n of active) {
-      for (const alias of parseAliases(n.props?.aliases)) {
+      for (const alias of parseAliases(n.props)) {
         const key = alias.toLowerCase();
         if (key && !titleIdx.has(key)) titleIdx.set(key, n);
       }
@@ -2211,8 +2696,976 @@ export function WorkspaceAutomationsModal({
   );
 }
 
+// ---------------------------------------------------------------------------
+// 6. BookmarksModal (Bookmark Folders & Typed Bookmarks)
+// ---------------------------------------------------------------------------
+
+export type BookmarkItemKind = "node" | "heading" | "block" | "search" | "folder";
+
+export interface BookmarkItem {
+  id: string;
+  kind: BookmarkItemKind;
+  title: string;
+  nodeId?: number;
+  subpath?: string;
+  query?: string;
+  folderId?: string | null;
+  collapsed?: boolean;
+}
+
+export type LegacyOrTypedBookmark = string | number | BookmarkItem;
+
+/**
+ * Normalizes mixed legacy string/number node-ID bookmarks and structured `BookmarkItem`
+ * records into a clean, deduplicated `BookmarkItem[]` list.
+ */
+export function normalizeBookmarks(
+  input: ReadonlyArray<LegacyOrTypedBookmark> | undefined,
+  nodesById?: ReadonlyMap<number, TrackrNode>,
+): BookmarkItem[] {
+  if (!Array.isArray(input)) return [];
+  const out: BookmarkItem[] = [];
+  const seenIds = new Set<string>();
+
+  for (const raw of input) {
+    if (typeof raw === "number" || typeof raw === "string") {
+      const numId = typeof raw === "number" ? raw : Number(String(raw).trim());
+      if (!Number.isFinite(numId) || numId <= 0) continue;
+      const id = `bm_node_${numId}`;
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      const node = nodesById?.get(numId);
+      out.push({
+        id,
+        kind: "node",
+        title: node?.title || `Page #${numId}`,
+        nodeId: numId,
+        folderId: null,
+      });
+      continue;
+    }
+
+    if (!raw || typeof raw !== "object" || typeof raw.id !== "string") continue;
+    if (seenIds.has(raw.id)) continue;
+    const validKind: BookmarkItemKind =
+      raw.kind === "node" ||
+      raw.kind === "heading" ||
+      raw.kind === "block" ||
+      raw.kind === "search" ||
+      raw.kind === "folder"
+        ? raw.kind
+        : "node";
+    seenIds.add(raw.id);
+    const resolvedTitle =
+      raw.title?.trim() ||
+      (raw.nodeId !== undefined ? nodesById?.get(raw.nodeId)?.title : "") ||
+      (raw.query ? `search: ${raw.query}` : "Bookmark");
+    out.push({
+      id: raw.id,
+      kind: validKind,
+      title: resolvedTitle,
+      nodeId: raw.nodeId,
+      subpath: raw.subpath,
+      query: raw.query,
+      folderId: validKind === "folder" ? null : (raw.folderId ?? null),
+      collapsed: validKind === "folder" ? Boolean(raw.collapsed) : undefined,
+    });
+  }
+
+  return out;
+}
+
+function makeBookmarkId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export interface BookmarksModalProps {
+  visible: boolean;
+  onClose: () => void;
+  bookmarks?: ReadonlyArray<LegacyOrTypedBookmark>;
+  onChangeBookmarks?: (next: BookmarkItem[]) => void;
+  nodes: TrackrNode[];
+  activeNode?: TrackrNode | null;
+  onOpenNode?: (node: TrackrNode) => void;
+  onOpenBookmarkHeading?: (nodeId: number, subpath: string) => void;
+  onOpenBookmarkSearch?: (query: string) => void;
+  isViewer?: boolean;
+}
+
+export function BookmarksModal({
+  visible,
+  onClose,
+  bookmarks,
+  onChangeBookmarks,
+  nodes,
+  activeNode = null,
+  onOpenNode,
+  onOpenBookmarkHeading,
+  onOpenBookmarkSearch,
+  isViewer = false,
+}: BookmarksModalProps) {
+  const { theme } = useTheme();
+  const [localItems, setLocalItems] = useState<BookmarkItem[]>([]);
+  const [addPanel, setAddPanel] = useState<"none" | "folder" | "search" | "section">("none");
+  const [folderDraft, setFolderDraft] = useState("");
+  const [searchQueryDraft, setSearchQueryDraft] = useState("");
+  const [searchTitleDraft, setSearchTitleDraft] = useState("");
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [movingItemId, setMovingItemId] = useState<string | null>(null);
+
+  const nodesById = useMemo(() => {
+    const map = new Map<number, TrackrNode>();
+    for (const n of nodes) {
+      if (!isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n)) {
+        map.set(n.id, n);
+      }
+    }
+    return map;
+  }, [nodes]);
+
+  const normalizedExternal = useMemo(
+    () => normalizeBookmarks(bookmarks, nodesById),
+    [bookmarks, nodesById],
+  );
+
+  const items = onChangeBookmarks ? normalizedExternal : localItems;
+
+  useEffect(() => {
+    if (visible && !onChangeBookmarks) {
+      setLocalItems(normalizedExternal);
+    }
+    if (!visible) {
+      setAddPanel("none");
+      setRenamingFolderId(null);
+      setMovingItemId(null);
+    }
+  }, [visible, onChangeBookmarks, normalizedExternal]);
+
+  const commit = useCallback(
+    (updater: (prev: BookmarkItem[]) => BookmarkItem[]) => {
+      const next = updater(items);
+      if (onChangeBookmarks) {
+        onChangeBookmarks(next);
+      } else {
+        setLocalItems(next);
+      }
+    },
+    [items, onChangeBookmarks],
+  );
+
+  const folders = useMemo(
+    () => items.filter((b) => b.kind === "folder"),
+    [items],
+  );
+
+  const folderIdsSet = useMemo(
+    () => new Set(folders.map((f) => f.id)),
+    [folders],
+  );
+
+  const rootBookmarks = useMemo(
+    () =>
+      items.filter(
+        (b) => b.kind !== "folder" && (!b.folderId || !folderIdsSet.has(b.folderId)),
+      ),
+    [items, folderIdsSet],
+  );
+
+  const bookmarksByFolder = useMemo(() => {
+    const map = new Map<string, BookmarkItem[]>();
+    for (const f of folders) map.set(f.id, []);
+    for (const b of items) {
+      if (b.kind !== "folder" && b.folderId && map.has(b.folderId)) {
+        map.get(b.folderId)!.push(b);
+      }
+    }
+    return map;
+  }, [items, folders]);
+
+  const activeSections = useMemo(() => {
+    if (!visible || !activeNode) return { headings: [], blocks: [] };
+    const body = activeNode.body_md || "";
+    return {
+      headings: extractNoteHeadings(body),
+      blocks: extractNoteBlocks(body),
+    };
+  }, [visible, activeNode]);
+
+  const activePageAlreadyBookmarked = useMemo(
+    () =>
+      Boolean(
+        activeNode &&
+          items.some((b) => b.kind === "node" && b.nodeId === activeNode.id),
+      ),
+    [activeNode, items],
+  );
+
+  const handleAddFolder = () => {
+    const name = folderDraft.trim();
+    if (!name) return;
+    commit((prev) => [
+      ...prev,
+      { id: makeBookmarkId("bm_dir"), kind: "folder", title: name, folderId: null, collapsed: false },
+    ]);
+    setFolderDraft("");
+    setAddPanel("none");
+  };
+
+  const handleRenameFolder = (folderId: string) => {
+    const nextName = renameDraft.trim();
+    if (!nextName) {
+      setRenamingFolderId(null);
+      return;
+    }
+    commit((prev) =>
+      prev.map((b) => (b.id === folderId ? { ...b, title: nextName } : b)),
+    );
+    setRenamingFolderId(null);
+    setRenameDraft("");
+  };
+
+  const handleDeleteFolder = (folderId: string) => {
+    commit((prev) =>
+      prev
+        .filter((b) => b.id !== folderId)
+        .map((b) => (b.folderId === folderId ? { ...b, folderId: null } : b)),
+    );
+  };
+
+  const handleToggleFolderCollapse = (folderId: string) => {
+    commit((prev) =>
+      prev.map((b) => (b.id === folderId ? { ...b, collapsed: !b.collapsed } : b)),
+    );
+  };
+
+  const handleBookmarkActivePage = () => {
+    if (!activeNode || activePageAlreadyBookmarked) return;
+    commit((prev) => [
+      ...prev,
+      {
+        id: makeBookmarkId("bm_node"),
+        kind: "node",
+        title: activeNode.title || "Untitled",
+        nodeId: activeNode.id,
+        folderId: null,
+      },
+    ]);
+  };
+
+  const handleBookmarkSection = (kind: "heading" | "block", label: string, subpath: string) => {
+    if (!activeNode) return;
+    const dup = items.some(
+      (b) => b.kind === kind && b.nodeId === activeNode.id && b.subpath === subpath,
+    );
+    if (dup) {
+      setAddPanel("none");
+      return;
+    }
+    commit((prev) => [
+      ...prev,
+      {
+        id: makeBookmarkId(kind === "block" ? "bm_blk" : "bm_hdg"),
+        kind,
+        title: `${activeNode.title || "Untitled"}${subpath}`,
+        nodeId: activeNode.id,
+        subpath,
+        query: label,
+        folderId: null,
+      },
+    ]);
+    setAddPanel("none");
+  };
+
+  const handleBookmarkSearch = () => {
+    const q = searchQueryDraft.trim();
+    if (!q) return;
+    const title = searchTitleDraft.trim() || `search: ${q}`;
+    commit((prev) => [
+      ...prev,
+      {
+        id: makeBookmarkId("bm_srch"),
+        kind: "search",
+        title,
+        query: q,
+        folderId: null,
+      },
+    ]);
+    setSearchQueryDraft("");
+    setSearchTitleDraft("");
+    setAddPanel("none");
+  };
+
+  const handleMoveBookmark = (itemId: string, targetFolderId: string | null) => {
+    commit((prev) =>
+      prev.map((b) => (b.id === itemId ? { ...b, folderId: targetFolderId } : b)),
+    );
+    setMovingItemId(null);
+  };
+
+  const handleDeleteBookmark = (itemId: string) => {
+    commit((prev) => prev.filter((b) => b.id !== itemId));
+    if (movingItemId === itemId) setMovingItemId(null);
+  };
+
+  const handleOpenBookmark = (bm: BookmarkItem) => {
+    if (bm.kind === "search") {
+      if (bm.query) {
+        onClose();
+        onOpenBookmarkSearch?.(bm.query);
+      }
+      return;
+    }
+    if ((bm.kind === "heading" || bm.kind === "block") && bm.nodeId !== undefined) {
+      onClose();
+      if (onOpenBookmarkHeading && bm.subpath) {
+        onOpenBookmarkHeading(bm.nodeId, bm.subpath);
+      } else {
+        const target = nodesById.get(bm.nodeId);
+        if (target) onOpenNode?.(target);
+      }
+      return;
+    }
+    if (bm.kind === "node" && bm.nodeId !== undefined) {
+      const target = nodesById.get(bm.nodeId);
+      if (target) {
+        onClose();
+        onOpenNode?.(target);
+      }
+    }
+  };
+
+  const renderBookmarkRow = (bm: BookmarkItem, indented = false) => {
+    const isMoving = movingItemId === bm.id;
+    const targetNode = bm.nodeId !== undefined ? nodesById.get(bm.nodeId) : undefined;
+    const subtitle =
+      bm.kind === "search"
+        ? `search: ${bm.query || ""}`
+        : bm.kind === "heading"
+          ? `${targetNode?.title || "Page"}${bm.subpath || ""}`
+          : bm.kind === "block"
+            ? `${targetNode?.title || "Page"}${bm.subpath || ""}`
+            : targetNode
+              ? "Page"
+              : "Missing page";
+
+    const badge =
+      bm.kind === "search"
+        ? "Search"
+        : bm.kind === "heading"
+          ? "#Heading"
+          : bm.kind === "block"
+            ? "^Block"
+            : null;
+
+    return (
+      <View key={bm.id} style={{ marginLeft: indented ? 14 : 0 }}>
+        <Pressable
+          onPress={() => handleOpenBookmark(bm)}
+          style={({ pressed }) => [
+            styles.paletteRow,
+            {
+              backgroundColor: pressed ? theme.surfaceHover : "transparent",
+              borderColor: theme.border,
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.paletteIconBox,
+              {
+                backgroundColor:
+                  bm.kind === "search"
+                    ? theme.accentBg
+                    : bm.kind === "heading" || bm.kind === "block"
+                      ? theme.warnBg
+                      : theme.pillBg,
+              },
+            ]}
+          >
+            {bm.kind === "search" ? (
+              <IconSearch size={14} color={theme.accent} />
+            ) : bm.kind === "heading" ? (
+              <Text style={{ fontSize: 12, fontWeight: "700", color: theme.warn }}>#</Text>
+            ) : bm.kind === "block" ? (
+              <Text style={{ fontSize: 12, fontWeight: "700", color: theme.warn }}>^</Text>
+            ) : (
+              <IconStar size={14} color={theme.warn} filled />
+            )}
+          </View>
+          <View style={styles.flex1}>
+            <View style={styles.pageTitleAliasRow}>
+              <Text
+                style={[styles.rowTitle, { color: theme.text, flexShrink: 1 }]}
+                numberOfLines={1}
+              >
+                {bm.title}
+              </Text>
+              {badge ? (
+                <Text
+                  style={[
+                    styles.aliasPill,
+                    { color: theme.textMuted, backgroundColor: theme.pillBg },
+                  ]}
+                >
+                  {badge}
+                </Text>
+              ) : null}
+            </View>
+            <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={1}>
+              {subtitle}
+            </Text>
+          </View>
+          {!isViewer ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              {folders.length > 0 ? (
+                <Pressable
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    setMovingItemId(isMoving ? null : bm.id);
+                  }}
+                  hitSlop={6}
+                  style={[
+                    styles.iconBtnSmall,
+                    { backgroundColor: isMoving ? theme.accentBg : theme.pillBg },
+                  ]}
+                >
+                  <IconFolder size={13} color={isMoving ? theme.accent : theme.textSoft} />
+                </Pressable>
+              ) : null}
+              <Pressable
+                onPress={(e) => {
+                  e.stopPropagation();
+                  handleDeleteBookmark(bm.id);
+                }}
+                hitSlop={6}
+                style={[styles.iconBtnSmall, { backgroundColor: theme.errBg }]}
+              >
+                <IconTrash size={13} color={theme.err} />
+              </Pressable>
+            </View>
+          ) : null}
+        </Pressable>
+
+        {isMoving ? (
+          <View
+            style={[
+              styles.movePickerBox,
+              { backgroundColor: theme.bgElevated, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.movePickerLabel, { color: theme.textMuted }]}>
+              Move to folder:
+            </Text>
+            <View style={styles.movePickerChips}>
+              <Pressable
+                onPress={() => handleMoveBookmark(bm.id, null)}
+                style={[
+                  styles.paletteModeChip,
+                  {
+                    backgroundColor: !bm.folderId ? theme.accentBg : theme.pillBg,
+                    borderColor: !bm.folderId ? theme.accentBorder : theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.paletteModeChipText,
+                    { color: !bm.folderId ? theme.accent : theme.textSoft },
+                  ]}
+                >
+                  Root
+                </Text>
+              </Pressable>
+              {folders.map((f) => {
+                const active = bm.folderId === f.id;
+                return (
+                  <Pressable
+                    key={f.id}
+                    onPress={() => handleMoveBookmark(bm.id, f.id)}
+                    style={[
+                      styles.paletteModeChip,
+                      {
+                        backgroundColor: active ? theme.accentBg : theme.pillBg,
+                        borderColor: active ? theme.accentBorder : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.paletteModeChipText,
+                        { color: active ? theme.accent : theme.textSoft },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {f.title}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+      </View>
+    );
+  };
+
+  return (
+    <BottomSheet
+      visible={visible}
+      onClose={onClose}
+      title="Bookmarks"
+      heightFraction={0.82}
+      avoidKeyboard
+      headerRight={
+        <Pressable
+          onPress={onClose}
+          hitSlop={8}
+          style={[styles.iconBtnSmall, { backgroundColor: theme.pillBg }]}
+        >
+          <IconX size={15} color={theme.textSoft} />
+        </Pressable>
+      }
+    >
+      {!isViewer ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={[styles.tabScroll, { borderBottomColor: theme.border }]}
+          contentContainerStyle={styles.tabRow}
+        >
+          <Pressable
+            onPress={() => setAddPanel(addPanel === "folder" ? "none" : "folder")}
+            style={[
+              styles.tabPill,
+              {
+                backgroundColor: addPanel === "folder" ? theme.accentBg : theme.pillBg,
+                borderColor: addPanel === "folder" ? theme.accentBorder : "transparent",
+              },
+            ]}
+          >
+            <IconFolder size={13} color={addPanel === "folder" ? theme.accent : theme.textSoft} />
+            <Text
+              style={[
+                styles.tabPillText,
+                { color: addPanel === "folder" ? theme.accent : theme.textSoft },
+              ]}
+            >
+              + Folder
+            </Text>
+          </Pressable>
+
+          {activeNode ? (
+            <Pressable
+              disabled={activePageAlreadyBookmarked}
+              onPress={handleBookmarkActivePage}
+              style={[
+                styles.tabPill,
+                {
+                  backgroundColor: activePageAlreadyBookmarked ? theme.okBg : theme.pillBg,
+                  borderColor: activePageAlreadyBookmarked ? theme.ok : "transparent",
+                },
+              ]}
+            >
+              <IconStar
+                size={13}
+                color={activePageAlreadyBookmarked ? theme.ok : theme.warn}
+                filled={activePageAlreadyBookmarked}
+              />
+              <Text
+                style={[
+                  styles.tabPillText,
+                  { color: activePageAlreadyBookmarked ? theme.ok : theme.textSoft },
+                ]}
+              >
+                {activePageAlreadyBookmarked ? "Page Bookmarked" : "+ This Page"}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          {activeNode && (activeSections.headings.length > 0 || activeSections.blocks.length > 0) ? (
+            <Pressable
+              onPress={() => setAddPanel(addPanel === "section" ? "none" : "section")}
+              style={[
+                styles.tabPill,
+                {
+                  backgroundColor: addPanel === "section" ? theme.accentBg : theme.pillBg,
+                  borderColor: addPanel === "section" ? theme.accentBorder : "transparent",
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.tabPillText,
+                  { color: addPanel === "section" ? theme.accent : theme.textSoft },
+                ]}
+              >
+                + Heading / Block
+              </Text>
+            </Pressable>
+          ) : null}
+
+          <Pressable
+            onPress={() => setAddPanel(addPanel === "search" ? "none" : "search")}
+            style={[
+              styles.tabPill,
+              {
+                backgroundColor: addPanel === "search" ? theme.accentBg : theme.pillBg,
+                borderColor: addPanel === "search" ? theme.accentBorder : "transparent",
+              },
+            ]}
+          >
+            <IconSearch size={13} color={addPanel === "search" ? theme.accent : theme.textSoft} />
+            <Text
+              style={[
+                styles.tabPillText,
+                { color: addPanel === "search" ? theme.accent : theme.textSoft },
+              ]}
+            >
+              + Search
+            </Text>
+          </Pressable>
+        </ScrollView>
+      ) : null}
+
+      {/* Inline Add Folder Form */}
+      {addPanel === "folder" ? (
+        <View style={[styles.bookmarkFormCard, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
+          <TextInput
+            value={folderDraft}
+            onChangeText={setFolderDraft}
+            onSubmitEditing={handleAddFolder}
+            placeholder="New folder name..."
+            placeholderTextColor={theme.textDim}
+            autoFocus
+            style={[styles.bookmarkFormInput, { color: theme.text, backgroundColor: theme.bgInput, borderColor: theme.border }]}
+          />
+          <Pressable
+            onPress={handleAddFolder}
+            style={[styles.createStubBtn, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
+          >
+            <Text style={[styles.createStubText, { color: theme.accent }]}>Create</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* Inline Add Search Bookmark Form */}
+      {addPanel === "search" ? (
+        <View style={[styles.bookmarkFormCardCol, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
+          <TextInput
+            value={searchQueryDraft}
+            onChangeText={setSearchQueryDraft}
+            placeholder="Search query (e.g. #work status:open)..."
+            placeholderTextColor={theme.textDim}
+            autoFocus
+            autoCapitalize="none"
+            style={[styles.bookmarkFormInput, { color: theme.text, backgroundColor: theme.bgInput, borderColor: theme.border }]}
+          />
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <TextInput
+              value={searchTitleDraft}
+              onChangeText={setSearchTitleDraft}
+              onSubmitEditing={handleBookmarkSearch}
+              placeholder="Optional label..."
+              placeholderTextColor={theme.textDim}
+              style={[styles.bookmarkFormInput, { flex: 1, color: theme.text, backgroundColor: theme.bgInput, borderColor: theme.border }]}
+            />
+            <Pressable
+              onPress={handleBookmarkSearch}
+              style={[styles.createStubBtn, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
+            >
+              <Text style={[styles.createStubText, { color: theme.accent }]}>Save</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
+      {/* Inline Add Heading / Block Picker */}
+      {addPanel === "section" && activeNode ? (
+        <View style={[styles.bookmarkFormCardCol, { backgroundColor: theme.bgElevated, borderColor: theme.border, maxHeight: 200 }]}>
+          <Text style={[styles.movePickerLabel, { color: theme.textMuted }]}>
+            Pick a heading or block in {activeNode.title || "current note"}:
+          </Text>
+          <ScrollView keyboardShouldPersistTaps="handled">
+            {activeSections.headings.map((h) => (
+              <Pressable
+                key={`bmh_${h.lineIndex}`}
+                onPress={() => handleBookmarkSection("heading", h.text, `#${h.text}`)}
+                style={[styles.sourceRow, { backgroundColor: theme.bgCard, marginBottom: 4 }]}
+              >
+                <Text style={{ fontSize: 11, fontWeight: "700", color: theme.accent }}>
+                  H{h.level}
+                </Text>
+                <Text style={[styles.sourceTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                  {h.text}
+                </Text>
+                <IconPlus size={13} color={theme.accent} />
+              </Pressable>
+            ))}
+            {activeSections.blocks.map((b) => (
+              <Pressable
+                key={`bmb_${b.lineIndex}_${b.id}`}
+                onPress={() => handleBookmarkSection("block", b.text, `#^${b.id}`)}
+                style={[styles.sourceRow, { backgroundColor: theme.bgCard, marginBottom: 4 }]}
+              >
+                <Text style={{ fontSize: 11, fontWeight: "700", color: theme.warn }}>
+                  ^{b.id}
+                </Text>
+                <Text style={[styles.sourceTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                  {b.text}
+                </Text>
+                <IconPlus size={13} color={theme.accent} />
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      ) : null}
+
+      <ScrollView contentContainerStyle={styles.listPad} keyboardShouldPersistTaps="handled">
+        {folders.length === 0 && rootBookmarks.length === 0 ? (
+          <View style={styles.emptyBox}>
+            <IconStar size={24} color={theme.textDim} />
+            <Text style={[styles.emptyTitle, { color: theme.textSoft }]}>
+              No bookmarks yet
+            </Text>
+            <Text style={[styles.emptySub, { color: theme.textMuted }]}>
+              Organize favorite pages, headings, ^blocks, and saved searches into folders.
+            </Text>
+          </View>
+        ) : (
+          <>
+            {folders.map((folder) => {
+              const children = bookmarksByFolder.get(folder.id) ?? [];
+              const isRenaming = renamingFolderId === folder.id;
+              return (
+                <View
+                  key={folder.id}
+                  style={[
+                    styles.bookmarkFolderCard,
+                    { backgroundColor: theme.bgCard, borderColor: theme.border },
+                  ]}
+                >
+                  <View style={styles.bookmarkFolderHeader}>
+                    <Pressable
+                      onPress={() => handleToggleFolderCollapse(folder.id)}
+                      style={styles.bookmarkFolderTitleBtn}
+                    >
+                      {folder.collapsed ? (
+                        <IconChevronRight size={14} color={theme.textMuted} />
+                      ) : (
+                        <IconChevronDown size={14} color={theme.textMuted} />
+                      )}
+                      <IconFolder size={15} color={theme.accent} />
+                      {isRenaming ? (
+                        <TextInput
+                          value={renameDraft}
+                          onChangeText={setRenameDraft}
+                          onSubmitEditing={() => handleRenameFolder(folder.id)}
+                          autoFocus
+                          style={[
+                            styles.bookmarkRenameInput,
+                            { color: theme.text, backgroundColor: theme.bgInput, borderColor: theme.border },
+                          ]}
+                        />
+                      ) : (
+                        <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                          {folder.title}
+                        </Text>
+                      )}
+                      <Text style={[styles.sectionCount, { color: theme.textDim }]}>
+                        {children.length}
+                      </Text>
+                    </Pressable>
+
+                    {!isViewer ? (
+                      <View style={{ flexDirection: "row", gap: 5 }}>
+                        {isRenaming ? (
+                          <Pressable
+                            onPress={() => handleRenameFolder(folder.id)}
+                            style={[styles.iconBtnSmall, { backgroundColor: theme.okBg }]}
+                          >
+                            <IconCheck size={13} color={theme.ok} />
+                          </Pressable>
+                        ) : (
+                          <Pressable
+                            onPress={() => {
+                              setRenamingFolderId(folder.id);
+                              setRenameDraft(folder.title);
+                            }}
+                            style={[styles.iconBtnSmall, { backgroundColor: theme.pillBg }]}
+                          >
+                            <IconEdit size={13} color={theme.textSoft} />
+                          </Pressable>
+                        )}
+                        <Pressable
+                          onPress={() => handleDeleteFolder(folder.id)}
+                          style={[styles.iconBtnSmall, { backgroundColor: theme.errBg }]}
+                        >
+                          <IconTrash size={13} color={theme.err} />
+                        </Pressable>
+                      </View>
+                    ) : null}
+                  </View>
+
+                  {!folder.collapsed ? (
+                    children.length > 0 ? (
+                      <View style={{ marginTop: 4 }}>
+                        {children.map((child) => renderBookmarkRow(child, true))}
+                      </View>
+                    ) : (
+                      <Text style={[styles.emptyFolderHint, { color: theme.textDim }]}>
+                        Empty folder — tap the folder icon on any bookmark to move it here.
+                      </Text>
+                    )
+                  ) : null}
+                </View>
+              );
+            })}
+
+            {rootBookmarks.length > 0 ? (
+              <View style={{ marginTop: folders.length > 0 ? 6 : 0 }}>
+                {folders.length > 0 ? (
+                  <View style={styles.sectionHeaderRow}>
+                    <Text style={[styles.sectionHeaderText, { color: theme.textMuted }]}>
+                      UNFILED BOOKMARKS
+                    </Text>
+                    <Text style={[styles.sectionCount, { color: theme.textDim }]}>
+                      {rootBookmarks.length}
+                    </Text>
+                  </View>
+                ) : null}
+                {rootBookmarks.map((bm) => renderBookmarkRow(bm, false))}
+              </View>
+            ) : null}
+          </>
+        )}
+      </ScrollView>
+    </BottomSheet>
+  );
+}
+
 const styles = StyleSheet.create({
   flex1: { flex: 1 },
+  paletteModeStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  paletteModeChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  paletteModeChipText: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  paletteHintText: {
+    fontSize: 11.5,
+    marginLeft: "auto",
+  },
+  pageTitleAliasRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  aliasPill: {
+    fontSize: 11,
+    fontWeight: "600",
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+    overflow: "hidden",
+    maxWidth: 120,
+  },
+  createPillBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  createPillBadgeText: {
+    fontSize: 11.5,
+    fontWeight: "700",
+  },
+  bookmarkFormCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginHorizontal: 14,
+    marginTop: 10,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  bookmarkFormCardCol: {
+    gap: 8,
+    marginHorizontal: 14,
+    marginTop: 10,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  bookmarkFormInput: {
+    flex: 1,
+    fontSize: 13.5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  bookmarkFolderCard: {
+    borderRadius: 11,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 9,
+    marginBottom: 8,
+  },
+  bookmarkFolderHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  bookmarkFolderTitleBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingVertical: 3,
+  },
+  bookmarkRenameInput: {
+    flex: 1,
+    fontSize: 13.5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  emptyFolderHint: {
+    fontSize: 12,
+    paddingLeft: 24,
+    paddingVertical: 6,
+  },
+  movePickerBox: {
+    marginBottom: 6,
+    marginHorizontal: 6,
+    padding: 8,
+    borderRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+  },
+  movePickerLabel: {
+    fontSize: 11.5,
+    fontWeight: "600",
+  },
+  movePickerChips: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
   searchBarWrap: {
     flexDirection: "row",
     alignItems: "center",

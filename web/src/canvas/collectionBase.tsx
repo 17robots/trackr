@@ -531,6 +531,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         }}
         onOpenNodeNewTab={props.onOpenNodeNewTab}
         onOpenWikilink={props.onOpenWikilink}
+        onHydrateNode={props.onHydrateNode}
         onDuplicateNode={
           canCreateHere() ? props.onDuplicateNode : undefined
         }

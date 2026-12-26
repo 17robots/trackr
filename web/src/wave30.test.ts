@@ -1,4 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { encodeFlatDcf } from "./api";
+import { extractPageSections } from "./pageOutlineParser";
+import { createPointerHoverGuard } from "./pointerHoverGuard";
+import { loadDailyNotesEnabled, saveDailyNotesEnabled } from "./workspacePrefs";
 import {
   alignCanvasNodes,
   cardsInsideGroup,
@@ -222,5 +226,72 @@ describe("v0.30 Starter Automation Recipes", () => {
     expect(recipes).toHaveLength(1);
     expect(recipes[0].name).toBe("Summarize via OpenRouterKey");
     expect(recipes[0].draft.steps[0].connection).toBe("OpenRouterKey");
+  });
+});
+
+describe("v0.30.3 UX & Keyboard Polish", () => {
+  it("extractPageSections returns headings and embedded blocks in document order", () => {
+    const body = [
+      "# Overview",
+      ":::trackr-row 6:10 6:11:::",
+      "## Notes",
+      ":::trackr-embed 12:::",
+    ].join("\n");
+    const blocks = [
+      { id: 10, container_id: 1, kind: "collection", config_dcf: encodeFlatDcf({ title: "Tasks" }), x: 0, y: 0, w: 6, h: 1 },
+      { id: 11, container_id: 1, kind: "collection", config_dcf: encodeFlatDcf({ title: "Schedule" }), x: 6, y: 0, w: 6, h: 1 },
+      { id: 12, container_id: 1, kind: "collection", config_dcf: encodeFlatDcf({ title: "Inbox" }), x: 0, y: 1, w: 12, h: 1 },
+    ] as unknown as Parameters<typeof extractPageSections>[1];
+    const sections = extractPageSections(body, blocks, []);
+    expect(sections.map((s) => s.label)).toEqual(["Overview", "Tasks", "Schedule", "Notes", "Inbox"]);
+    expect(sections.map((s) => s.kind)).toEqual(["heading", "block", "block", "heading", "block"]);
+  });
+
+  it("loadDailyNotesEnabled and saveDailyNotesEnabled persist preference cleanly", () => {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as Record<string, unknown>).localStorage;
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+    try {
+      expect(loadDailyNotesEnabled()).toBe(true);
+      saveDailyNotesEnabled(false);
+      expect(loadDailyNotesEnabled()).toBe(false);
+      saveDailyNotesEnabled(true);
+      expect(loadDailyNotesEnabled()).toBe(true);
+    } finally {
+      (globalThis as Record<string, unknown>).localStorage = prevStorage;
+    }
+  });
+
+  it("createPointerHoverGuard ignores stationary or sub-threshold pointer events until real movement", () => {
+    const guard = createPointerHoverGuard(3);
+    const hits: number[] = [];
+
+    // First synthetic mousemove under a newly rendered/scrolled list only records baseline.
+    guard.onMove({ clientX: 120, clientY: 200 }, () => hits.push(1));
+    // Sub-threshold jitter or identical coordinates remain ignored.
+    guard.onMove({ clientX: 121, clientY: 201 }, () => hits.push(2));
+    expect(hits).toEqual([]);
+
+    // Real pointer movement (>= 3px) unlocks hover selection.
+    guard.onMove({ clientX: 126, clientY: 200 }, () => hits.push(3));
+    expect(hits).toEqual([3]);
+
+    // Subsequent movements continue updating selection while unlocked.
+    guard.onMove({ clientX: 127, clientY: 200 }, () => hits.push(4));
+    expect(hits).toEqual([3, 4]);
+
+    // Locking (e.g. on ArrowDown or query change) suppresses stationary events again.
+    guard.lock();
+    guard.onMove({ clientX: 127, clientY: 200 }, () => hits.push(5));
+    guard.onMove({ clientX: 128, clientY: 200 }, () => hits.push(6));
+    expect(hits).toEqual([3, 4]);
+
+    // Moving >= 3px unlocks again.
+    guard.onMove({ clientX: 135, clientY: 200 }, () => hits.push(7));
+    expect(hits).toEqual([3, 4, 7]);
   });
 });

@@ -86,6 +86,7 @@ export interface ExtraViewProps {
   onUpdateRowProps: (node: TrackrNode, patch: Record<string, PropValue | null>) => void;
   onPatchActiveView?: (patch: Partial<SavedBaseView>) => void;
   onAddItem?: (block?: PageBlock | null, initialProps?: Record<string, PropValue>) => void;
+  onEnsureNodeBody?: (nodeId: number) => void;
   renderRowActionPills?: (node: TrackrNode) => React.ReactNode;
 }
 
@@ -231,11 +232,18 @@ function SplitCollectionView({
   server,
   onOpenRow,
   onOpenActionMenu,
+  onEnsureNodeBody,
   renderRowActionPills,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const [selectedId, setSelectedId] = useState<number | null>(rows[0]?.id ?? null);
   const selected = rows.find((r) => r.id === selectedId) ?? rows[0] ?? null;
+
+  useEffect(() => {
+    if (selected?.body_omitted) {
+      onEnsureNodeBody?.(selected.id);
+    }
+  }, [selected?.id, selected?.body_omitted, onEnsureNodeBody]);
 
   return (
     <View style={{ gap: 10 }}>
@@ -337,7 +345,9 @@ function SplitCollectionView({
           {renderRowActionPills?.(selected)}
 
           {/* Markdown preview */}
-          {selected.body_md?.trim() ? (
+          {selected.body_omitted ? (
+            <Text style={[styles.emptySmall, { color: theme.textDim }]}>Loading page…</Text>
+          ) : selected.body_md?.trim() ? (
             <View style={[styles.detailBody, { borderTopColor: theme.rowSep }]}>
               <MarkdownView
                 text={selected.body_md.split("\n").slice(0, 24).join("\n")}

@@ -19,6 +19,30 @@
 #ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
 #define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
 #endif
+#ifndef WM_XBUTTONDOWN
+#define WM_XBUTTONDOWN 0x020B
+#endif
+#ifndef XBUTTON1
+#define XBUTTON1 0x0001
+#endif
+#ifndef XBUTTON2
+#define XBUTTON2 0x0002
+#endif
+#ifndef WM_APPCOMMAND
+#define WM_APPCOMMAND 0x0319
+#endif
+#ifndef APPCOMMAND_BROWSER_BACKWARD
+#define APPCOMMAND_BROWSER_BACKWARD 1
+#endif
+#ifndef APPCOMMAND_BROWSER_FORWARD
+#define APPCOMMAND_BROWSER_FORWARD 2
+#endif
+#ifndef FAPPCOMMAND_MASK
+#define FAPPCOMMAND_MASK 0xF000
+#endif
+#ifndef GET_APPCOMMAND_LPARAM
+#define GET_APPCOMMAND_LPARAM(lParam) ((short)(HIWORD(lParam) & ~FAPPCOMMAND_MASK))
+#endif
 
 typedef int (*trackr_check_exit_fn)(void *ctx);
 
@@ -585,8 +609,44 @@ static HRESULT STDMETHODCALLTYPE env_invoke(void *self, HRESULT hr, ICoreWebView
 
 static const EnvHandlerVtbl kEnvVtbl = {env_qi, env_addref, env_release, env_invoke};
 
+static void dispatch_mouse_nav(int forward) {
+  if (!g_ctrl || !g_ctrl->controller) return;
+  ICoreWebView2 *wv = NULL;
+  if (SUCCEEDED(g_ctrl->controller->lpVtbl->get_CoreWebView2(g_ctrl->controller, &wv)) && wv) {
+    const wchar_t *js = forward
+        ? L"window.dispatchEvent(new CustomEvent('trackr:mouse-nav',{detail:'forward'}))"
+        : L"window.dispatchEvent(new CustomEvent('trackr:mouse-nav',{detail:'back'}))";
+    wv->lpVtbl->ExecuteScript(wv, js, NULL);
+    wv->lpVtbl->Release(wv);
+  }
+}
+
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
+    case WM_XBUTTONDOWN: {
+      WORD btn = HIWORD(wp);
+      if (btn == XBUTTON1) {
+        dispatch_mouse_nav(0);
+        return TRUE;
+      }
+      if (btn == XBUTTON2) {
+        dispatch_mouse_nav(1);
+        return TRUE;
+      }
+      break;
+    }
+    case WM_APPCOMMAND: {
+      short cmd = GET_APPCOMMAND_LPARAM(lp);
+      if (cmd == APPCOMMAND_BROWSER_BACKWARD) {
+        dispatch_mouse_nav(0);
+        return TRUE;
+      }
+      if (cmd == APPCOMMAND_BROWSER_FORWARD) {
+        dispatch_mouse_nav(1);
+        return TRUE;
+      }
+      break;
+    }
     case WM_SIZE:
       if (g_ctrl && g_ctrl->controller) {
         RECT rc;

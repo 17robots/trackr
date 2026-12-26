@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "./api";
 import { pageIcon } from "./pageView";
 import { fuzzyMatch } from "./paletteHelpers";
+import { createPointerHoverGuard } from "./pointerHoverGuard";
 
 export interface EmptyTabViewProps {
   allNodes?: TrackrNode[];
@@ -18,13 +19,14 @@ export interface EmptyTabViewProps {
   onNewCanvasPage?: () => void;
   onOpenPlayground?: () => void;
   onOpenNewPageModal: () => void;
-  onOpenDailyNote: () => void;
+  onOpenDailyNote?: () => void;
   onOpenGraph: () => void;
 }
 
 export function EmptyTabView(props: EmptyTabViewProps) {
   const [query, setQuery] = createSignal("");
   const [activeIdx, setActiveIdx] = createSignal(0);
+  const hoverGuard = createPointerHoverGuard();
 
   const searchableNodes = createMemo(() => {
     const src = props.allNodes ?? [...(props.pinnedNodes ?? []), ...props.recentNodes, ...props.rootPages];
@@ -104,6 +106,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
                 });
               }}
               onInput={(e) => {
+                hoverGuard.lock();
                 setQuery(e.currentTarget.value);
                 setActiveIdx(0);
               }}
@@ -129,11 +132,13 @@ export function EmptyTabView(props: EmptyTabViewProps) {
                 const count = totalResults();
                 if (e.key === "ArrowDown" && count > 0) {
                   e.preventDefault();
+                  hoverGuard.lock();
                   setActiveIdx((activeIdx() + 1) % count);
                   return;
                 }
                 if (e.key === "ArrowUp" && count > 0) {
                   e.preventDefault();
+                  hoverGuard.lock();
                   setActiveIdx((activeIdx() - 1 + count) % count);
                   return;
                 }
@@ -167,7 +172,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
                     role="option"
                     aria-selected={activeIdx() === idx() ? "true" : "false"}
                     class={activeIdx() === idx() ? "empty-tab-search-item active" : "empty-tab-search-item"}
-                    onMouseEnter={() => setActiveIdx(idx())}
+                    onMouseMove={(e) => hoverGuard.onMove(e, () => setActiveIdx(idx()))}
                     onClick={(e) => handleNodeClick(n, e)}
                   >
                     <span class="empty-tab-link-icon">{props.nodeIconOf(n, pageIcon(n))}</span>
@@ -182,7 +187,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
                   role="option"
                   aria-selected={activeIdx() === quickHits().length ? "true" : "false"}
                   class={activeIdx() === quickHits().length ? "empty-tab-search-item is-create active" : "empty-tab-search-item is-create"}
-                  onMouseEnter={() => setActiveIdx(quickHits().length)}
+                  onMouseMove={(e) => hoverGuard.onMove(e, () => setActiveIdx(quickHits().length))}
                   onClick={(e) => props.onCreatePageWithTitle?.(query().trim(), e.metaKey || e.ctrlKey)}
                 >
                   <span class="empty-tab-link-icon">+</span>
@@ -278,14 +283,16 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             <span class="empty-tab-action-label">New page, choosing view or template</span>
             <span class="kbd">C</span>
           </button>
-          <button
-            type="button"
-            class="empty-tab-action"
-            onClick={() => props.onOpenDailyNote()}
-          >
-            <span class="empty-tab-action-label">Today's daily note</span>
-            <span class="kbd">⌘D</span>
-          </button>
+          <Show when={props.onOpenDailyNote}>
+            <button
+              type="button"
+              class="empty-tab-action"
+              onClick={() => props.onOpenDailyNote?.()}
+            >
+              <span class="empty-tab-action-label">Today's daily note</span>
+              <span class="kbd">⌘D</span>
+            </button>
+          </Show>
           <button
             type="button"
             class="empty-tab-action"

@@ -4,6 +4,7 @@ import {
   type DecorationSet,
   EditorView,
   ViewPlugin,
+  WidgetType,
   type ViewUpdate,
 } from "@codemirror/view";
 import { getNodeTitleSet, resolveBlobUrl } from "../api";
@@ -25,6 +26,8 @@ import {
   type CalloutTone,
   type FootnoteDef,
 } from "../markdownHelpers";
+import { safeMediaUrl } from "../urlSafety";
+import { parseWikiImageEmbedInner, type ParsedWikiImageEmbed } from "./transclusion";
 import {
   BulletWidget,
   CalloutHeaderWidget,
@@ -67,6 +70,68 @@ type LineCheckpoints = Map<number, LineState>;
 function dropCheckpointsFrom(points: LineCheckpoints, firstChangedLine: number) {
   for (const ln of points.keys()) {
     if (ln >= firstChangedLine) points.delete(ln);
+  }
+}
+
+class WikiImageInlineWidget extends WidgetType {
+  constructor(
+    readonly image: ParsedWikiImageEmbed,
+    readonly onOpenLightbox: (src: string, alt: string) => void,
+  ) {
+    super();
+  }
+  eq(other: WikiImageInlineWidget) {
+    return (
+      other.image.src === this.image.src &&
+      other.image.alt === this.image.alt &&
+      other.image.width === this.image.width &&
+      other.image.height === this.image.height
+    );
+  }
+  toDOM(view: EditorView) {
+    const wrap = document.createElement("span");
+    wrap.className = "cm-md-image-wrap cm-wiki-image-inline";
+    const safeSrc = safeMediaUrl(this.image.src, "image");
+    if (!safeSrc) {
+      const span = document.createElement("span");
+      span.textContent = this.image.alt || "Blocked image";
+      wrap.appendChild(span);
+      return wrap;
+    }
+    const img = document.createElement("img");
+    img.className = "cm-md-image";
+    img.src = safeSrc;
+    img.alt = this.image.alt || "Image";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.draggable = false;
+    if (this.image.width) img.style.width = `${this.image.width}px`;
+    if (this.image.height) img.style.height = `${this.image.height}px`;
+    img.title = `${this.image.alt || "Image"} · Click to zoom · Alt-click to edit markdown`;
+    img.addEventListener("mousedown", (e) => {
+      if (e.altKey) {
+        e.preventDefault();
+        const pos = view.posAtDOM(wrap);
+        view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, pos + 3) } });
+        view.focus();
+        return;
+      }
+      e.stopPropagation();
+    });
+    img.addEventListener("click", (e) => {
+      if (e.altKey) {
+        e.preventDefault();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      this.onOpenLightbox(safeSrc, this.image.alt);
+    });
+    wrap.appendChild(img);
+    return wrap;
+  }
+  ignoreEvent() {
+    return true;
   }
 }
 
@@ -546,25 +611,40 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           }
         } else if (raw.startsWith("![[")) {
           const inner = raw.slice(3, -2);
-          const pipe = inner.indexOf("|");
-          const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
-          const label = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim() || target;
-          if (!active) {
-            out.push(
-              Decoration.replace({
-                widget: new WikilinkWidget(
-                  target,
-                  `¶ ${label}`,
-                  targetExists(target),
-                  from,
-                  openLinkOrHeading,
-                ),
-              }).range(from, to),
-            );
+          const wikiImg = parseWikiImageEmbedInner(inner, opts.getBlobBaseUrl());
+          if (wikiImg) {
+            if (!active) {
+              out.push(
+                Decoration.replace({
+                  widget: new WikiImageInlineWidget(wikiImg, opts.onOpenLightbox),
+                }).range(from, to),
+              );
+            } else {
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 3));
+              out.push(Decoration.mark({ class: "cm-md-link" }).range(from + 3, to - 2));
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+            }
           } else {
-            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 3));
-            out.push(Decoration.mark({ class: "cm-md-wikilink-edit" }).range(from + 3, to - 2));
-            out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+            const pipe = inner.indexOf("|");
+            const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
+            const label = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim() || target;
+            if (!active) {
+              out.push(
+                Decoration.replace({
+                  widget: new WikilinkWidget(
+                    target,
+                    `¶ ${label}`,
+                    targetExists(target),
+                    from,
+                    openLinkOrHeading,
+                  ),
+                }).range(from, to),
+              );
+            } else {
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(from, from + 3));
+              out.push(Decoration.mark({ class: "cm-md-wikilink-edit" }).range(from + 3, to - 2));
+              out.push(Decoration.mark({ class: "cm-md-syntax" }).range(to - 2, to));
+            }
           }
         } else if (raw.startsWith("[[")) {
           const inner = raw.slice(2, -2);

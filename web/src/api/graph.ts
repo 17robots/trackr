@@ -792,7 +792,7 @@ export interface UnresolvedWikilinkEntry {
 }
 
 const UNRESOLVED_IGNORED_EXT_RE =
-  /\.(png|jpe?g|gif|webp|svg|pdf|mp3|wav|mp4|webm|mov|csv|json|zip)$/i;
+  /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico|pdf|mp3|wav|mp4|webm|mov|csv|json|zip)$/i;
 
 const unresolvedWikilinksCache = new WeakMap<
   readonly TrackrNode[],
@@ -864,10 +864,33 @@ export function getUnresolvedWikilinkTargets(
   return result;
 }
 
+export interface BacklinkSnippet {
+  snippet: string;
+  /** 1-based line number in the source node's body (0 for property links). */
+  line: number;
+  matchedText: string;
+}
+
 export interface BacklinkEntry {
   node: TrackrNode;
   via: "wikilink" | "relation";
   detail: string;
+  /** Context snippet around the first occurrence of the link in the source node. */
+  snippet?: string;
+  /** All context snippets for every link occurrence in the source node. */
+  snippets?: BacklinkSnippet[];
+  /** Canonical title or alias that was matched by the wikilink. */
+  matchedTarget?: string;
+}
+
+export interface OutgoingUnlinkedMention {
+  targetNode: TrackrNode;
+  matchedText: string;
+  snippet: string;
+  /** 1-based line number in `node.body_md`. */
+  line: number;
+  /** 0-based character offset in `node.body_md`. */
+  offset: number;
 }
 
 const nodeTitleSetCache = new WeakMap<readonly TrackrNode[], Set<string>>();
@@ -895,7 +918,10 @@ export function parseNodeAliases(node: TrackrNode): string[] {
     node.props?.alias ??
     node.props?.Aliases ??
     node.props?.Alias;
-  if (raw === undefined || raw === null) return [];
+  if (raw === undefined || raw === null || typeof raw === "boolean") return [];
+  if (Array.isArray(raw)) {
+    return raw.map((v) => String(v).trim()).filter(Boolean);
+  }
   const text = String(raw).trim();
   if (!text) return [];
   if (text.startsWith("[") && text.endsWith("]")) {
@@ -1107,6 +1133,53 @@ function getRelationBacklinkIndex(
   return index;
 }
 
+function clipLineSnippet(text: string, offset: number, matchLen: number, maxLen = 150): string {
+  const lineStart = text.lastIndexOf("\n", offset) + 1;
+  const rawEnd = text.indexOf("\n", offset);
+  const lineEnd = rawEnd < 0 ? text.length : rawEnd;
+  const line = text.slice(lineStart, lineEnd);
+  const trimmed = line.trim();
+  if (trimmed.length <= maxLen) return trimmed;
+  const rel = Math.max(0, offset - lineStart);
+  const half = Math.floor((maxLen - matchLen) / 2);
+  let sliceStart = Math.max(0, rel - half);
+  let sliceEnd = Math.min(line.length, sliceStart + maxLen);
+  if (sliceEnd - sliceStart < maxLen) {
+    sliceStart = Math.max(0, sliceEnd - maxLen);
+  }
+  const prefix = sliceStart > 0 ? "…" : "";
+  const suffix = sliceEnd < line.length ? "…" : "";
+  return `${prefix}${line.slice(sliceStart, sliceEnd).trim()}${suffix}`;
+}
+
+function lineNumberAtOffset(text: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset && i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) line++;
+  }
+  return line;
+}
+
+function extractBodyBacklinkSnippets(
+  bodyMd: string | undefined,
+  matchKeys: ReadonlySet<string>,
+): BacklinkSnippet[] {
+  if (!bodyMd || !bodyMd.includes("[[")) return [];
+  const out: BacklinkSnippet[] = [];
+  const regex = /\[\[([^\[\]|\n]+)(?:\|[^\]\n]*)?\]\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(bodyMd)) !== null) {
+    const page = parseWikilinkRef(m[1]).page;
+    if (!page || !matchKeys.has(page.toLowerCase())) continue;
+    out.push({
+      snippet: clipLineSnippet(bodyMd, m.index, m[0].length),
+      line: lineNumberAtOffset(bodyMd, m.index),
+      matchedText: m[0],
+    });
+  }
+  return out;
+}
+
 export function computeBacklinks(
   target: TrackrNode,
   allNodes: TrackrNode[],
@@ -1115,37 +1188,99 @@ export function computeBacklinks(
   const out: BacklinkEntry[] = [];
   const targetTitleLower = target.title.trim().toLowerCase();
 
-  // 1. O(1) lookup of body & property wikilink mentions from structurally-cached reverse index
-  //    plus incremental overlay for any nodes whose body changed since the structural snapshot.
+  // Build lookup set of canonical title + unambiguous aliases for `target`.
+  // Canonical titles of other active pages always take precedence over aliases.
+  const matchKeys = new Map<string, string>(); // lowerKey -> display label
   if (targetTitleLower) {
+    matchKeys.set(targetTitleLower, target.title.trim());
+  }
+  const aliases = parseNodeAliases(target);
+  if (aliases.length > 0) {
+    const titleMap = getNodeTitleMap(allNodes);
+    for (const alias of aliases) {
+      const low = alias.toLowerCase();
+      if (!low || matchKeys.has(low)) continue;
+      const owner = titleMap.get(low);
+      if (!owner || owner.id === target.id) {
+        matchKeys.set(low, alias);
+      }
+    }
+  }
+
+  // 1. O(1) lookup of body & property wikilink mentions (matching title AND aliases)
+  //    from structurally-cached reverse index plus incremental overlay for bodyDiff.
+  if (matchKeys.size > 0) {
+    const matchKeySet = new Set(matchKeys.keys());
     const link = structuralLinkMap.get(allNodes);
     const baseKey = link ? link.structural : allNodes;
     const baseIndex = getWikilinkBacklinkIndex(baseKey);
     const bodyDiff = link?.bodyDiff;
-    const hits = baseIndex.get(targetTitleLower);
-    if (hits) {
+
+    const seenWikilinkSources = new Set<string>();
+    const addWikilinkHit = (srcNode: TrackrNode, propKey: string | null, matchedLow: string) => {
+      if (srcNode.id === target.id) return;
+      const dedupeKey = `${srcNode.id}:${propKey ?? ""}`;
+      if (seenWikilinkSources.has(dedupeKey)) return;
+      seenWikilinkSources.add(dedupeKey);
+
+      const matchedLabel = matchKeys.get(matchedLow) ?? target.title;
+      const isAliasMatch = matchedLow !== targetTitleLower;
+      const linkDisplay = isAliasMatch ? `[[${matchedLabel}]]` : `[[${target.title}]]`;
+
+      if (propKey) {
+        const rawProp = String(srcNode.props?.[propKey] ?? "");
+        const propSnippet = `${propKey}: ${rawProp}`.trim();
+        out.push({
+          node: srcNode,
+          via: "wikilink",
+          detail: `${propKey}: ${linkDisplay}`,
+          snippet: propSnippet,
+          snippets: [{ snippet: propSnippet, line: 0, matchedText: linkDisplay }],
+          matchedTarget: matchedLabel,
+        });
+        return;
+      }
+
+      const snippets = extractBodyBacklinkSnippets(srcNode.body_md, matchKeySet);
+      out.push({
+        node: srcNode,
+        via: "wikilink",
+        detail: linkDisplay,
+        snippet: snippets[0]?.snippet,
+        snippets: snippets.length > 0 ? snippets : undefined,
+        matchedTarget: matchedLabel,
+      });
+    };
+
+    for (const key of matchKeys.keys()) {
+      const hits = baseIndex.get(key);
+      if (!hits) continue;
       for (const h of hits) {
         if (h.node.id === target.id) continue;
         if (bodyDiff && bodyDiff.has(h.node.id)) continue;
-        out.push({
-          node: h.node,
-          via: "wikilink",
-          detail: h.propKey ? `${h.propKey}: [[${target.title}]]` : `[[${target.title}]]`,
-        });
+        addWikilinkHit(h.node, h.propKey, key);
       }
     }
+
     if (bodyDiff && bodyDiff.size > 0) {
       for (const fresh of bodyDiff.values()) {
         if (fresh.id === target.id) continue;
-        if (bodyWikilinksFor(fresh).includes(targetTitleLower)) {
-          out.push({ node: fresh, via: "wikilink", detail: `[[${target.title}]]` });
+        for (const low of bodyWikilinksFor(fresh)) {
+          if (matchKeySet.has(low)) {
+            addWikilinkHit(fresh, null, low);
+            break;
+          }
         }
         const propsObj = fresh.props;
         if (propsObj) {
           for (const [k, v] of Object.entries(propsObj)) {
             if (k.startsWith("_") || typeof v !== "string" || !v.includes("[[")) continue;
-            if (extractWikilinks(v).some((l) => l.toLowerCase() === targetTitleLower)) {
-              out.push({ node: fresh, via: "wikilink", detail: `${k}: [[${target.title}]]` });
+            for (const l of extractWikilinks(v)) {
+              const low = l.toLowerCase();
+              if (matchKeySet.has(low)) {
+                addWikilinkHit(fresh, k, low);
+                break;
+              }
             }
           }
         }
@@ -1163,6 +1298,145 @@ export function computeBacklinks(
   }
 
   return out;
+}
+
+const OUTGOING_MENTION_EXCLUDED_RE =
+  /^(?:---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$))|```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|%%[\s\S]*?%%|!?\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\([^)\n]+\)|https?:\/\/\S+|:::trackr-(?:embed|row)\b[^\n]*:::|^:::trackr-row\b[^\n]*$|^:::$|^\s*::block\[\d+\]\s*$/gm;
+
+function escapeMentionRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isWordChar(ch: string | undefined): boolean {
+  return Boolean(ch && /[A-Za-z0-9_]/.test(ch));
+}
+
+/**
+ * Finds plain-text occurrences of OTHER active nodes' titles or aliases inside
+ * `node.body_md` that are NOT already inside `[[...]]`, markdown links/images,
+ * code blocks, inline code, comments, URLs, embed markers, or YAML frontmatter.
+ */
+export function computeOutgoingUnlinkedMentions(
+  node: TrackrNode,
+  allNodes: readonly TrackrNode[],
+  limit = 100,
+): OutgoingUnlinkedMention[] {
+  const body = node.body_md;
+  if (!body || body.length < 3 || explicitView(node) === "canvas") return [];
+  const lowerBody = body.toLowerCase();
+
+  // Map lowercased term -> targetNode (canonical titles take precedence over aliases).
+  const termToNode = new Map<string, { term: string; node: TrackrNode }>();
+  for (const cand of allNodes) {
+    if (
+      cand.id === node.id ||
+      isTrashedNode(cand) ||
+      isTemplateNode(cand) ||
+      isBackingList(cand)
+    ) {
+      continue;
+    }
+    const title = cand.title.trim();
+    if (title.length >= 3) {
+      const low = title.toLowerCase();
+      if (lowerBody.includes(low) && !termToNode.has(low)) {
+        termToNode.set(low, { term: title, node: cand });
+      }
+    }
+  }
+  for (const cand of allNodes) {
+    if (
+      cand.id === node.id ||
+      isTrashedNode(cand) ||
+      isTemplateNode(cand) ||
+      isBackingList(cand)
+    ) {
+      continue;
+    }
+    for (const alias of parseNodeAliases(cand)) {
+      if (alias.length < 3) continue;
+      const low = alias.toLowerCase();
+      if (lowerBody.includes(low) && !termToNode.has(low)) {
+        termToNode.set(low, { term: alias, node: cand });
+      }
+    }
+  }
+
+  if (termToNode.size === 0) return [];
+
+  // Longest terms first so multi-word titles win over shorter prefixes/substrings.
+  const sortedTerms = Array.from(termToNode.values())
+    .map((entry) => entry.term)
+    .sort((a, b) => b.length - a.length);
+
+  // Collect excluded spans (frontmatter, code blocks, inline code, links, comments, URLs, embeds).
+  const excluded: [number, number][] = [];
+  const fmMatch = body.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
+  if (fmMatch) excluded.push([0, fmMatch[0].length]);
+  OUTGOING_MENTION_EXCLUDED_RE.lastIndex = 0;
+  let ex: RegExpExecArray | null;
+  while ((ex = OUTGOING_MENTION_EXCLUDED_RE.exec(body)) !== null) {
+    excluded.push([ex.index, ex.index + ex[0].length]);
+  }
+  const isExcluded = (start: number, end: number) =>
+    excluded.some(([a, b]) => start < b && end > a);
+
+  const pattern = new RegExp(`(${sortedTerms.map(escapeMentionRegExp).join("|")})`, "gi");
+  const results: OutgoingUnlinkedMention[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = pattern.exec(body)) !== null) {
+    const start = m.index;
+    const matchedText = m[0];
+    const end = start + matchedText.length;
+    if (isExcluded(start, end)) continue;
+
+    // Respect word boundaries for alphanumeric edges while still matching punctuation titles (e.g. C++, Node.js).
+    const firstCh = matchedText[0];
+    const lastCh = matchedText[matchedText.length - 1];
+    if (isWordChar(firstCh) && isWordChar(body[start - 1])) continue;
+    if (isWordChar(lastCh) && isWordChar(body[end])) continue;
+
+    const entry = termToNode.get(matchedText.toLowerCase());
+    if (!entry) continue;
+
+    results.push({
+      targetNode: entry.node,
+      matchedText,
+      snippet: clipLineSnippet(body, start, matchedText.length),
+      line: lineNumberAtOffset(body, start),
+      offset: start,
+    });
+    if (results.length >= limit) break;
+  }
+
+  return results;
+}
+
+/**
+ * Replaces one or more outgoing unlinked mentions in `body` with `[[Target]]`
+ * (or `[[Target|matchedText]]` when matched text differs from canonical title),
+ * applying edits from highest offset to lowest so indices stay valid.
+ */
+export function linkOutgoingUnlinkedMentions(
+  body: string,
+  mentions: ReadonlyArray<Pick<OutgoingUnlinkedMention, "offset" | "matchedText" | "targetNode">>,
+): string {
+  if (!body || mentions.length === 0) return body;
+  const sorted = [...mentions].sort((a, b) => b.offset - a.offset);
+  let next = body;
+  let lastStart = Infinity;
+  for (const m of sorted) {
+    const end = m.offset + m.matchedText.length;
+    if (m.offset < 0 || end > next.length || end > lastStart) continue;
+    const actual = next.slice(m.offset, end);
+    if (actual.toLowerCase() !== m.matchedText.toLowerCase()) continue;
+    const canonical = m.targetNode.title.trim();
+    const replacement =
+      actual === canonical ? `[[${canonical}]]` : `[[${canonical}|${actual}]]`;
+    next = `${next.slice(0, m.offset)}${replacement}${next.slice(end)}`;
+    lastStart = m.offset;
+  }
+  return next;
 }
 
 // --- Reverse / Two-Way Relations ---

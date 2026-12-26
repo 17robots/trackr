@@ -34,9 +34,9 @@ const INTERACTIVE_INNER_SELECTOR =
 
 /** Surfaces where floating hover previews should never appear. */
 const SUPPRESS_HOST_SELECTOR =
-  ".wikilink-hover-card, .base-popover, .page-context-menu, .modal-backdrop, .cm-tooltip";
+  ".wikilink-hover-card, .base-popover, .page-context-menu, .modal-backdrop, .cm-tooltip, .cmd-palette, .tab-picker-popover";
 const SUPPRESS_NESTED_SELECTOR =
-  ".wikilink-hover-card.nested, .base-popover, .page-context-menu, .modal-backdrop, .cm-tooltip";
+  ".wikilink-hover-card.nested, .base-popover, .page-context-menu, .modal-backdrop, .cm-tooltip, .cmd-palette, .tab-picker-popover";
 
 function parseNumericId(raw: string | undefined): number {
   if (!raw) return 0;

@@ -1,4 +1,11 @@
 import type { EditorView } from "@codemirror/view";
+import {
+  closeFoldAtCursor,
+  foldAll,
+  openFoldAtCursor,
+  toggleFoldAtCursor,
+  unfoldAll,
+} from "./headingFold";
 import { runVimWrite } from "./vimWrite";
 
 export { setActiveVimWriteHandler } from "./vimWrite";
@@ -11,9 +18,27 @@ export { setActiveVimWriteHandler } from "./vimWrite";
 
 export type VimRuntime = typeof import("@replit/codemirror-vim");
 
+export const VIM_EX_EVENT = "trackr:vim-ex";
+
+export type VimExCommandName = "q" | "wq" | "sp" | "vsp";
+
+export interface VimExEventDetail {
+  command: VimExCommandName;
+  args?: string[];
+}
+
+export function dispatchVimExEvent(command: VimExCommandName, args?: string[]) {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<VimExEventDetail>(VIM_EX_EVENT, {
+      detail: { command, ...(args && args.length > 0 ? { args } : {}) },
+    }),
+  );
+}
+
 let cachedVim: VimRuntime | null = null;
 let loadingVim: Promise<VimRuntime> | null = null;
-let vimExRegistered = false;
+const registeredVimObjects = new WeakSet<object>();
 
 export function getLoadedVim(): VimRuntime | null {
   return cachedVim;
@@ -21,11 +46,63 @@ export function getLoadedVim(): VimRuntime | null {
 
 export function ensureVimExCommands(mod?: VimRuntime | null) {
   const runtime = mod ?? cachedVim;
-  if (!runtime || vimExRegistered) return;
-  vimExRegistered = true;
+  if (!runtime || registeredVimObjects.has(runtime.Vim)) return;
+  registeredVimObjects.add(runtime.Vim);
+
+  // Ex commands: :w, :q, :wq, :x, :sp, :vsp
   runtime.Vim.defineEx("write", "w", () => {
     runVimWrite();
   });
+  runtime.Vim.defineEx("quit", "q", (_cm, params) => {
+    dispatchVimExEvent("q", params?.args);
+  });
+  runtime.Vim.defineEx("wq", "wq", (_cm, params) => {
+    runVimWrite();
+    dispatchVimExEvent("wq", params?.args);
+  });
+  runtime.Vim.defineEx("x", "x", (_cm, params) => {
+    runVimWrite();
+    dispatchVimExEvent("wq", params?.args);
+  });
+  runtime.Vim.defineEx("split", "sp", (_cm, params) => {
+    dispatchVimExEvent("sp", params?.args);
+  });
+  runtime.Vim.defineEx("vsplit", "vsp", (_cm, params) => {
+    dispatchVimExEvent("vsp", params?.args);
+  });
+
+  // Normal-mode fold motions: za, zo, zc, zM, zR
+  if (
+    typeof runtime.Vim.defineAction === "function" &&
+    typeof runtime.Vim.mapCommand === "function"
+  ) {
+    runtime.Vim.defineAction("trackrFoldToggle", (cm) => {
+      const view = cm?.cm6 as EditorView | undefined;
+      if (view) toggleFoldAtCursor(view);
+    });
+    runtime.Vim.defineAction("trackrFoldOpen", (cm) => {
+      const view = cm?.cm6 as EditorView | undefined;
+      if (view) openFoldAtCursor(view);
+    });
+    runtime.Vim.defineAction("trackrFoldClose", (cm) => {
+      const view = cm?.cm6 as EditorView | undefined;
+      if (view) closeFoldAtCursor(view);
+    });
+    runtime.Vim.defineAction("trackrFoldAll", (cm) => {
+      const view = cm?.cm6 as EditorView | undefined;
+      if (view) foldAll(view);
+    });
+    runtime.Vim.defineAction("trackrUnfoldAll", (cm) => {
+      const view = cm?.cm6 as EditorView | undefined;
+      if (view) unfoldAll(view);
+    });
+
+    runtime.Vim.mapCommand("za", "action", "trackrFoldToggle", {}, { context: "normal" });
+    runtime.Vim.mapCommand("zo", "action", "trackrFoldOpen", {}, { context: "normal" });
+    runtime.Vim.mapCommand("zc", "action", "trackrFoldClose", {}, { context: "normal" });
+    runtime.Vim.mapCommand("zM", "action", "trackrFoldAll", {}, { context: "normal" });
+    runtime.Vim.mapCommand("zR", "action", "trackrUnfoldAll", {}, { context: "normal" });
+  }
 }
 
 export function loadVimRuntime(): Promise<VimRuntime> {

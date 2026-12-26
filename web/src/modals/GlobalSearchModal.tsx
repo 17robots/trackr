@@ -6,6 +6,7 @@ import {
   clearRecentSearches,
   getSearchIndex,
   loadRecentSearches,
+  parseSearchQuery,
   recordRecentSearch,
   searchWorkspaceMatches,
   type SearchMatchLine,
@@ -17,6 +18,14 @@ import {
 } from "../vaultRefactor";
 import { pageIcon, type PageView } from "../pageView";
 import { NodePreviewPane } from "../NodePreviewPane";
+import { createPointerHoverGuard } from "../pointerHoverGuard";
+import {
+  bookmarkMatchesKey,
+  BOOKMARKS_CHANGE_EVENT,
+  loadRootBookmarks,
+  toggleRootBookmark,
+  type BookmarkFolderItem,
+} from "../workspacePrefs";
 
 export interface GlobalSearchModalProps {
   nodes: TrackrNode[];
@@ -36,19 +45,51 @@ export interface GlobalSearchModalProps {
   onHydrateNode?: (nodeId: number) => void;
 }
 
-function HighlightedSnippet(props: { text: string; start: number; end: number }) {
-  const before = () => props.text.slice(0, Math.max(0, props.start));
-  const hit = () =>
-    props.text.slice(Math.max(0, props.start), Math.max(props.start, props.end));
-  const after = () => props.text.slice(Math.max(props.start, props.end));
+function HighlightedSnippet(props: {
+  text: string;
+  start: number;
+  end: number;
+  ranges?: Array<[number, number]>;
+}) {
+  const segments = createMemo(() => {
+    const text = props.text;
+    const rawRanges: Array<[number, number]> =
+      props.ranges && props.ranges.length > 0
+        ? props.ranges
+        : props.end > props.start
+          ? [[Math.max(0, props.start), Math.min(text.length, props.end)]]
+          : [];
+    if (rawRanges.length === 0) return [{ text, mark: false }];
+    const out: Array<{ text: string; mark: boolean }> = [];
+    let cursor = 0;
+    for (const [s, e] of rawRanges) {
+      const start = Math.max(cursor, Math.min(text.length, s));
+      const end = Math.max(start, Math.min(text.length, e));
+      if (start > cursor) out.push({ text: text.slice(cursor, start), mark: false });
+      if (end > start) out.push({ text: text.slice(start, end), mark: true });
+      cursor = end;
+    }
+    if (cursor < text.length) out.push({ text: text.slice(cursor), mark: false });
+    return out;
+  });
+
   return (
     <span class="gsearch-snippet">
-      <span>{before()}</span>
-      <mark class="gsearch-mark">{hit()}</mark>
-      <span>{after()}</span>
+      <For each={segments()}>
+        {(seg) => (seg.mark ? <mark class="gsearch-mark">{seg.text}</mark> : <span>{seg.text}</span>)}
+      </For>
     </span>
   );
 }
+
+const SEARCH_OPERATOR_CHIPS = [
+  { label: "path:", insert: "path:", caretOffset: 0, title: "Filter by folder/ancestor path (e.g. path:\"Work/2026\")" },
+  { label: "task:", insert: "task:", caretOffset: 0, title: "Match notes with any markdown task" },
+  { label: "task-todo:", insert: "task-todo:", caretOffset: 0, title: "Match notes with open [ ] tasks" },
+  { label: "task-done:", insert: "task-done:", caretOffset: 0, title: "Match notes with completed [x] tasks" },
+  { label: "/regex/", insert: "//i", caretOffset: -2, title: "Match using a regular expression (e.g. /todo|fixme/i)" },
+  { label: "-exclude", insert: "-", caretOffset: 0, title: "Exclude matching notes (-word, -#tag, -path:foo, -task:)" },
+] as const;
 
 export function GlobalSearchModal(props: GlobalSearchModalProps) {
   let inputEl: HTMLInputElement | undefined;
@@ -72,13 +113,18 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   const [modelFilter, setModelFilter] = createSignal("");
   const [recentSearches, setRecentSearches] = createSignal<string[]>(loadRecentSearches());
   const [activeHitIdx, setActiveHitIdx] = createSignal(0);
+  const [collapsedNodeIds, setCollapsedNodeIds] = createSignal<Set<number>>(new Set());
+  const [showOperatorHelp, setShowOperatorHelp] = createSignal(false);
+  const hoverGuard = createPointerHoverGuard();
   const [debouncedQuery, setDebouncedQuery] = createSignal(props.initialQuery ?? "");
   const [ftsRankMap, setFtsRankMap] = createSignal<Map<number, number>>(new Map());
   const [ftsExtraNodes, setFtsExtraNodes] = createSignal<TrackrNode[]>([]);
   const [serverSearchError, setServerSearchError] = createSignal("");
+  const [bookmarkedSearches, setBookmarkedSearches] = createSignal<BookmarkFolderItem[]>(loadRootBookmarks());
   let ftsTimer: number | undefined;
   let localTimer: number | undefined;
   const topTags = createMemo(() => getSearchIndex(props.nodes).topTags.slice(0, 8));
+  const parsedQuery = createMemo(() => parseSearchQuery(debouncedQuery(), caseSensitive()));
 
   useDialogA11y(() => dialogRef, {
     initialFocus: () => (modalTab() === "replace" ? replaceFindEl ?? inputEl : inputEl),
@@ -274,7 +320,12 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const onBmChange = () => setBookmarkedSearches(loadRootBookmarks());
+    window.addEventListener(BOOKMARKS_CHANGE_EVENT, onBmChange);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener(BOOKMARKS_CHANGE_EVENT, onBmChange);
+    };
   });
 
   function openMatch(node: TrackrNode, m?: SearchMatchLine, inNewTab?: boolean) {
@@ -301,6 +352,44 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
     setQuery(next);
     setActiveHitIdx(0);
     inputEl?.focus();
+  }
+
+  function insertOperatorToken(insert: string, caretOffset = 0) {
+    const cur = query();
+    const needsSpace = cur.length > 0 && !/\s$/.test(cur);
+    const next = `${cur}${needsSpace ? " " : ""}${insert}`;
+    setQuery(next);
+    setActiveHitIdx(0);
+    queueMicrotask(() => {
+      if (!inputEl) return;
+      inputEl.focus();
+      const pos = Math.max(0, next.length + caretOffset);
+      inputEl.setSelectionRange(pos, pos);
+    });
+  }
+
+  function toggleNodeCollapsed(nodeId: number) {
+    setCollapsedNodeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+  }
+
+  const allGroupsCollapsed = createMemo(() => {
+    const list = hits();
+    if (list.length === 0) return false;
+    const collapsed = collapsedNodeIds();
+    return list.every((h) => collapsed.has(h.node.id));
+  });
+
+  function toggleCollapseAll() {
+    if (allGroupsCollapsed()) {
+      setCollapsedNodeIds(new Set<number>());
+    } else {
+      setCollapsedNodeIds(new Set(hits().map((h) => h.node.id)));
+    }
   }
 
   return (
@@ -357,17 +446,20 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
               }}
               class="gsearch-input"
               value={query()}
-              placeholder="Search titles, notes, #tag, model:Name, status:done…"
+              placeholder='Search notes, path:"Work", task-todo:, /regex/i, -exclude…'
               onInput={(e) => {
+                hoverGuard.lock();
                 setQuery(e.currentTarget.value);
                 setActiveHitIdx(0);
               }}
               onKeyDown={(e) => {
                 if (e.key === "ArrowDown" && hits().length > 0) {
                   e.preventDefault();
+                  hoverGuard.lock();
                   setActiveHitIdx((idx) => (idx + 1) % hits().length);
                 } else if (e.key === "ArrowUp" && hits().length > 0) {
                   e.preventDefault();
+                  hoverGuard.lock();
                   setActiveHitIdx((idx) => (idx - 1 + hits().length) % hits().length);
                 } else if (e.key === "Enter" && hits().length > 0) {
                   e.preventDefault();
@@ -376,6 +468,33 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                 }
               }}
             />
+            <Show when={query().trim().length > 0}>
+              {(() => {
+                const isBookmarked = () =>
+                  bookmarkedSearches().some((b) =>
+                    bookmarkMatchesKey(b, { kind: "search", query: query().trim() }),
+                  );
+                return (
+                  <button
+                    type="button"
+                    class={isBookmarked() ? "ghost-tool active" : "ghost-tool"}
+                    title={isBookmarked() ? "Remove search bookmark" : "Bookmark this search in Sidebar Bookmarks"}
+                    onClick={() => {
+                      const q = query().trim();
+                      if (!q) return;
+                      const res = toggleRootBookmark({ kind: "search", query: q, label: q });
+                      props.onToast?.(
+                        res.added
+                          ? `Bookmarked search "${q}"`
+                          : `Removed search bookmark "${q}"`,
+                      );
+                    }}
+                  >
+                    {isBookmarked() ? "★ Bookmarked" : "☆ Bookmark"}
+                  </button>
+                );
+              })()}
+            </Show>
             <Show when={props.onSaveSearch && query().trim().length > 0}>
               {(() => {
                 const isSaved = () =>
@@ -440,13 +559,77 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                 </For>
               </select>
             </Show>
-            <span class="muted" style="margin-left: auto; font-size: 11.5px">
+            <span class="muted" style="margin-left: auto; font-size: 11.5px; display: inline-flex; align-items: center; gap: 6px">
               <Show when={query().trim().length > 0}>
-                {totalMatchCount()} {totalMatchCount() === 1 ? "match" : "matches"} in{" "}
-                {hits().length} {hits().length === 1 ? "page" : "pages"}
+                <span>
+                  {totalMatchCount()} {totalMatchCount() === 1 ? "match" : "matches"} in{" "}
+                  {hits().length} {hits().length === 1 ? "page" : "pages"}
+                </span>
+              </Show>
+              <Show when={hits().length > 0}>
+                <button
+                  type="button"
+                  class="ghost-tool"
+                  style="font-size: 11px; padding: 2px 7px"
+                  title={allGroupsCollapsed() ? "Expand all result groups" : "Collapse all result groups"}
+                  onClick={toggleCollapseAll}
+                >
+                  {allGroupsCollapsed() ? "▸ Expand all" : "▾ Collapse all"}
+                </button>
               </Show>
             </span>
           </div>
+
+          <div
+            class="gsearch-chip-strip"
+            style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap"
+          >
+            <span class="muted" style="font-size: 10.5px; letter-spacing: 0.02em; margin-right: 2px">
+              Operators:
+            </span>
+            <For each={SEARCH_OPERATOR_CHIPS}>
+              {(op) => (
+                <button
+                  type="button"
+                  class="ghost-pill"
+                  style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; padding: 1px 7px"
+                  title={op.title}
+                  onClick={() => insertOperatorToken(op.insert, op.caretOffset)}
+                >
+                  {op.label}
+                </button>
+              )}
+            </For>
+            <button
+              type="button"
+              class={showOperatorHelp() ? "ghost-pill active" : "ghost-pill"}
+              style="margin-left: auto; font-size: 11px; padding: 1px 7px"
+              title="Toggle search operator reference"
+              aria-expanded={showOperatorHelp() ? "true" : "false"}
+              onClick={() => setShowOperatorHelp((v) => !v)}
+            >
+              {showOperatorHelp() ? "Hide help" : "? Syntax"}
+            </button>
+          </div>
+
+          <Show when={showOperatorHelp()}>
+            <div
+              style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 4px 12px; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--subtle-bg, var(--bg)); font-size: 11px; color: var(--muted)"
+            >
+              <div><code>path:"Work/2026"</code> — ancestor or path match</div>
+              <div><code>task:</code> / <code>task-todo:</code> / <code>task-done:</code> — tasks</div>
+              <div><code>/pattern/i</code> — regex in title, props &amp; body</div>
+              <div><code>-word</code> · <code>-#tag</code> · <code>-path:</code> — exclude</div>
+              <div><code>#tag</code> · <code>tag:name</code> — filter by tag</div>
+              <div><code>model:Name</code> · <code>status:done</code> · <code>"phrase"</code></div>
+            </div>
+          </Show>
+
+          <Show when={parsedQuery().regexErrors.length > 0}>
+            <div role="status" style="font-size: 11.5px; color: var(--danger)">
+              Invalid regular expression: <code>{parsedQuery().regexErrors[0]}</code>
+            </div>
+          </Show>
 
           <Show when={topTags().length > 0}>
             <div class="gsearch-chip-strip">
@@ -636,7 +819,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                   Instant search across every title, property, tag, and note line.
                 </div>
                 <div style="margin-top: 6px; font-size: 11.5px">
-                  Filters: <code>#tag</code> · <code>model:Name</code> · <code>status:done</code> · <code>"exact phrase"</code> · ↑/↓ + Enter
+                  Operators: <code>path:Folder</code> · <code>task-todo:</code> · <code>task-done:</code> · <code>/regex/i</code> · <code>-exclude</code> · <code>#tag</code> · <code>"exact phrase"</code> · ↑/↓ + Enter
                 </div>
               </div>
             }
@@ -650,55 +833,83 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
               }
             >
               <For each={hits()}>
-                {(hit, hitIdx) => (
-                  <div
-                    class={activeHitIdx() === hitIdx() ? "gsearch-group active" : "gsearch-group"}
-                    onMouseEnter={() => setActiveHitIdx(hitIdx())}
-                  >
-                    <button
-                      type="button"
-                      class="gsearch-group-head"
-                      onClick={(e) => openMatch(hit.node, hit.matches[0], e.metaKey || e.ctrlKey)}
+                {(hit, hitIdx) => {
+                  const isCollapsed = () => collapsedNodeIds().has(hit.node.id);
+                  return (
+                    <div
+                      class={activeHitIdx() === hitIdx() ? "gsearch-group active" : "gsearch-group"}
+                      onMouseMove={(e) => hoverGuard.onMove(e, () => setActiveHitIdx(hitIdx()))}
                     >
-                      <span class="gsearch-node-icon">
-                        {pageIcon(hit.node)}
-                      </span>
-                      <span class="gsearch-node-title">{hit.node.title}</span>
-                      <Show when={hit.breadcrumb}>
-                        <span class="gsearch-breadcrumb">{hit.breadcrumb}</span>
-                      </Show>
-                      <span class="gsearch-count-badge">{hit.totalMatches}</span>
-                    </button>
+                      <div
+                        class="gsearch-group-head"
+                        style={
+                          isCollapsed()
+                            ? "padding: 0; gap: 0; border-bottom: none"
+                            : "padding: 0; gap: 0"
+                        }
+                      >
+                        <button
+                          type="button"
+                          aria-label={isCollapsed() ? `Expand matches in ${hit.node.title}` : `Collapse matches in ${hit.node.title}`}
+                          aria-expanded={isCollapsed() ? "false" : "true"}
+                          title={isCollapsed() ? "Expand matches" : "Collapse matches"}
+                          style="display: inline-flex; align-items: center; justify-content: center; width: 26px; align-self: stretch; flex-shrink: 0; background: transparent; border: none; color: var(--muted); cursor: pointer; font-size: 11px; padding: 0"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleNodeCollapsed(hit.node.id);
+                          }}
+                        >
+                          {isCollapsed() ? "▸" : "▾"}
+                        </button>
+                        <button
+                          type="button"
+                          style="display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; padding: 7px 10px 7px 2px; background: transparent; border: none; color: inherit; font: inherit; text-align: left; cursor: pointer"
+                          onClick={(e) => openMatch(hit.node, hit.matches[0], e.metaKey || e.ctrlKey)}
+                        >
+                          <span class="gsearch-node-icon">
+                            {pageIcon(hit.node)}
+                          </span>
+                          <span class="gsearch-node-title">{hit.node.title}</span>
+                          <Show when={hit.breadcrumb}>
+                            <span class="gsearch-breadcrumb">{hit.breadcrumb}</span>
+                          </Show>
+                          <span class="gsearch-count-badge">{hit.totalMatches}</span>
+                        </button>
+                      </div>
 
-                    <div class="gsearch-match-list">
-                      <For each={hit.matches}>
-                        {(m) => (
-                          <button
-                            type="button"
-                            class="gsearch-match-row"
-                            onClick={(e) => openMatch(hit.node, m, e.metaKey || e.ctrlKey)}
-                          >
-                            <span class="gsearch-match-loc">
-                              {m.kind === "title"
-                                ? "title"
-                                : m.kind === "prop"
-                                  ? m.propKey
-                                  : `L${m.lineNum}`}
-                            </span>
-                            <HighlightedSnippet
-                              text={m.text}
-                              start={m.matchStart}
-                              end={m.matchEnd}
-                            />
-                            <Show when={m.headingContext}>
-                              <span class="gsearch-heading-ctx">§ {m.headingContext}</span>
-                            </Show>
-                          </button>
-                        )}
-                      </For>
+                      <Show when={!isCollapsed()}>
+                        <div class="gsearch-match-list">
+                          <For each={hit.matches}>
+                            {(m) => (
+                              <button
+                                type="button"
+                                class="gsearch-match-row"
+                                onClick={(e) => openMatch(hit.node, m, e.metaKey || e.ctrlKey)}
+                              >
+                                <span class="gsearch-match-loc">
+                                  {m.kind === "title"
+                                    ? "title"
+                                    : m.kind === "prop"
+                                      ? m.propKey
+                                      : `L${m.lineNum}`}
+                                </span>
+                                <HighlightedSnippet
+                                  text={m.text}
+                                  start={m.matchStart}
+                                  end={m.matchEnd}
+                                  ranges={m.ranges}
+                                />
+                                <Show when={m.headingContext}>
+                                  <span class="gsearch-heading-ctx">§ {m.headingContext}</span>
+                                </Show>
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
                     </div>
-                  </div>
-                )}
+                  );
+                }}
               </For>
             </Show>
           </Show>

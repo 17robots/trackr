@@ -183,8 +183,19 @@ export function createNavigationActions(deps: NavigationDeps) {
       openNode(node);
       return;
     }
-    if (peekState() === null && document.activeElement instanceof HTMLElement) {
-      setPeekReturnFocusEl(document.activeElement);
+    if (peekState() === null) {
+      // Prefer the inline collection wrapper for `block.id` when opening from a collection
+      // so closing Peek via Escape returns focus cleanly to that table/view instead of jumping
+      // back to `.cm-content` or the top of the page.
+      const colWrap = document.querySelector<HTMLElement>(
+        `.base-wrap[data-collection-block-id="${block.id}"]`,
+      );
+      const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const retEl =
+        (activeEl && colWrap && colWrap.contains(activeEl) ? activeEl : null) ??
+        colWrap ??
+        activeEl;
+      if (retEl) setPeekReturnFocusEl(retEl);
     }
     setPeekState({ nodeId: node.id, mode, sourceBlockId: block.id, rowOrder });
   }

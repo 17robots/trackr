@@ -201,6 +201,7 @@ export interface CollectionViewProps {
   onUpdateBlock?: (block: PageBlock) => Promise<void> | void;
   onEditBlock?: (block: PageBlock) => void;
   onTrashRow?: (node: TrackrNode) => void;
+  onEnsureNodeBody?: (nodeId: number) => void;
   onAddItem: (
     block?: PageBlock | null,
     initialProps?: Record<string, PropValue>,
@@ -728,6 +729,7 @@ export function CollectionView({
   onUpdateBlock,
   onEditBlock,
   onTrashRow,
+  onEnsureNodeBody,
   onAddItem,
 }: CollectionViewProps) {
   const { theme } = useTheme();
@@ -1861,6 +1863,15 @@ export function CollectionView({
     [filteredAndSortedRows, renderedRowLimit],
   );
 
+  // Hydrate visible omitted bodies in Feed and Cards views so excerpts/previews aren't blank.
+  useEffect(() => {
+    if (!onEnsureNodeBody) return;
+    if (viewMode !== "feed" && viewMode !== "cards") return;
+    for (const row of displayedRows) {
+      if (row.body_omitted) onEnsureNodeBody(row.id);
+    }
+  }, [viewMode, displayedRows, onEnsureNodeBody]);
+
   // Non-board groupBy sections for List / Cards / Table when activeSavedView.groupBy is explicitly configured
   const explicitGroupFieldName = (activeSavedView?.groupBy || "").trim();
   const explicitGroups = useMemo(() => {
@@ -2160,7 +2171,7 @@ export function CollectionView({
       ? parseCheckboxValue(node.props?.[primaryCheckboxField])
       : false;
     const pills = getRowPills(node, 4);
-    const snippet = showSnippet ? extractBodySnippet(node.body_md) : "";
+    const snippet = showSnippet && !node.body_omitted ? extractBodySnippet(node.body_md) : "";
     const actionsEl = renderRowActionPills(node);
 
     const hlStyle = highlightStyleFor(node);
@@ -4477,6 +4488,7 @@ export function CollectionView({
           onUpdateRowProps={safeUpdateRowProps}
           onPatchActiveView={persistPatchActiveView}
           onAddItem={canCreateRow ? onAddItem : undefined}
+          onEnsureNodeBody={onEnsureNodeBody}
           renderRowActionPills={renderRowActionPills}
         />
       ) : (
@@ -4547,7 +4559,11 @@ export function CollectionView({
 
                 {renderRowActionPills(node)}
 
-                {previewMd ? (
+                {node.body_omitted ? (
+                  <View style={[styles.feedBody, { borderTopColor: theme.rowSep }]}>
+                    <Text style={{ fontSize: 12.5, color: theme.textMuted }}>Loading note…</Text>
+                  </View>
+                ) : previewMd ? (
                   <View style={[styles.feedBody, { borderTopColor: theme.rowSep }]}>
                     <MarkdownView text={previewMd} server={server} />
                   </View>

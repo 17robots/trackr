@@ -14,7 +14,7 @@ export interface MobileNavBarProps {
   onToggleDrawer: () => void;
   onOpenSearch: () => void;
   onOpenCapture: () => void;
-  onOpenDaily: () => void;
+  onOpenDaily?: () => void;
   onOpenVault: () => void;
   onRetrySync?: () => void;
   isViewer?: boolean;
@@ -175,22 +175,24 @@ export function MobileNavBar({
         )}
 
         {/* 4. Daily */}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Daily Note"
-          style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            onOpenDaily();
-          }}
-        >
-          <View style={styles.iconSlot}>
-            <IconDailyNav size={19} color={theme.textMuted} strokeWidth={1.9} />
-          </View>
-          <Text style={[styles.label, { color: theme.textMuted }]} numberOfLines={1}>
-            Daily
-          </Text>
-        </Pressable>
+        {Boolean(onOpenDaily) && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Daily Note"
+            style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onOpenDaily?.();
+            }}
+          >
+            <View style={styles.iconSlot}>
+              <IconDailyNav size={19} color={theme.textMuted} strokeWidth={1.9} />
+            </View>
+            <Text style={[styles.label, { color: theme.textMuted }]} numberOfLines={1}>
+              Daily
+            </Text>
+          </Pressable>
+        )}
 
         {/* 5. Vault / Workspace */}
         <Pressable

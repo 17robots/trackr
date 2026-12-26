@@ -14,6 +14,12 @@ import {
 import { utf8Offset } from "../docEmbeds";
 import { extractDocumentBlockIds, extractDocumentHeadings } from "../markdownHelpers";
 import { insertTemplateIntoView } from "./editorCommands";
+import {
+  applyTemplatePromptValues,
+  OPEN_INSERT_TEMPLATE_EVENT,
+  resolveTemplateForSlashInsert,
+  type OpenInsertTemplateDetail,
+} from "./templateInsert";
 import { BASE_SLASH_COMMANDS, type SlashCommandItem } from "./slashCommands";
 import { setPendingTableFocus } from "./tableWidget";
 import {
@@ -26,6 +32,7 @@ import {
 import type { InlineAiMode } from "./AiPromptPopover";
 import type { ObsidianEditorProps } from "./types";
 import { pageIcon } from "../pageView";
+import { createPointerHoverGuard } from "../pointerHoverGuard";
 
 /**
  * Caret-anchored popups that follow typing: the `[[wikilink]]` suggestions,
@@ -38,6 +45,7 @@ export function createEditorAutocomplete(
   props: Pick<
     ObsidianEditorProps,
     | "allNodes"
+    | "currentNode"
     | "mode"
     | "pageTemplates"
     | "onInsertTemplate"
@@ -67,7 +75,12 @@ export function createEditorAutocomplete(
     maxHeight?: number;
     hasCoords?: boolean;
   } | null>(null);
-  const [wikiIdx, setWikiIdx] = createSignal(0);
+  const [wikiIdx, setWikiIdxRaw] = createSignal(0);
+  const wikiHoverGuard = createPointerHoverGuard();
+  const setWikiIdx: typeof setWikiIdxRaw = ((v: Parameters<typeof setWikiIdxRaw>[0]) => {
+    wikiHoverGuard.lock();
+    return setWikiIdxRaw(v);
+  }) as typeof setWikiIdxRaw;
 
   // Floating `/` Notion-style slash command menu (anchored to cursor coordinates!)
   const [slashSuggest, setSlashSuggest] = createSignal<{
@@ -80,7 +93,12 @@ export function createEditorAutocomplete(
     maxHeight?: number;
     hasCoords?: boolean;
   } | null>(null);
-  const [slashIdx, setSlashIdx] = createSignal(0);
+  const [slashIdx, setSlashIdxRaw] = createSignal(0);
+  const slashHoverGuard = createPointerHoverGuard();
+  const setSlashIdx: typeof setSlashIdxRaw = ((v: Parameters<typeof setSlashIdxRaw>[0]) => {
+    slashHoverGuard.lock();
+    return setSlashIdxRaw(v);
+  }) as typeof setSlashIdxRaw;
   let slashMenuEl: HTMLDivElement | undefined;
 
   // Floating inline token autocomplete (`#tag`, `@date`/`@mention`, `!priority`)
@@ -95,7 +113,12 @@ export function createEditorAutocomplete(
     maxHeight?: number;
     hasCoords?: boolean;
   } | null>(null);
-  const [tokenIdx, setTokenIdx] = createSignal(0);
+  const [tokenIdx, setTokenIdxRaw] = createSignal(0);
+  const tokenHoverGuard = createPointerHoverGuard();
+  const setTokenIdx: typeof setTokenIdxRaw = ((v: Parameters<typeof setTokenIdxRaw>[0]) => {
+    tokenHoverGuard.lock();
+    return setTokenIdxRaw(v);
+  }) as typeof setTokenIdxRaw;
 
   const vaultTags = createMemo(() => collectVaultTags(props.allNodes ?? []));
   const tokenMatches = createMemo((): InlineTokenSuggestion[] => {
@@ -670,7 +693,47 @@ export function createEditorAutocomplete(
     const view = getView();
     if (!cur || !view || !props.onInsertTemplate) return;
     view.dispatch({ changes: { from: cur.startIdx, to: cur.cursorIdx, insert: "" }, selection: { anchor: cur.startIdx } });
-    insertTemplateIntoView(view, t, cur.startIdx, props.onInsertTemplate);
+
+    const pageTitle = props.currentNode?.title ?? "";
+    const resolved = resolveTemplateForSlashInsert(t, { title: pageTitle });
+
+    // If the template contains interactive prompts, give the app modal a chance to handle it first.
+    if (resolved.prompts.length > 0 && typeof window !== "undefined") {
+      const ev = new CustomEvent<OpenInsertTemplateDetail>(OPEN_INSERT_TEMPLATE_EVENT, {
+        detail: { template: t, targetNode: props.currentNode, handled: false },
+      });
+      window.dispatchEvent(ev);
+      if (ev.detail.handled) {
+        return;
+      }
+    }
+
+    const onInsert = props.onInsertTemplate;
+    // If a server-backed template with embedded blocks still contains `{{...}}` tokens,
+    // expand any remaining placeholders in the live editor view after server insertion lands.
+    const needsPostExpand = Boolean(resolved.template.nodeId && resolved.changed);
+    const wrappedInsert = needsPostExpand
+      ? async (tpl: PageTemplate, place: BlockPlace) => {
+          const ok = await onInsert(tpl, place);
+          if (ok) {
+            window.setTimeout(() => {
+              const liveView = getView();
+              if (!liveView) return;
+              const rawDoc = liveView.state.doc.toString();
+              if (!rawDoc.includes("{{")) return;
+              const nextDoc = applyTemplatePromptValues(rawDoc, {}, { title: pageTitle });
+              if (nextDoc !== rawDoc) {
+                liveView.dispatch({
+                  changes: { from: 0, to: rawDoc.length, insert: nextDoc },
+                });
+              }
+            }, 250);
+          }
+          return ok;
+        }
+      : onInsert;
+
+    insertTemplateIntoView(view, resolved.template, cur.startIdx, wrappedInsert);
     focusViewWithoutScroll(view);
   }
 
@@ -902,14 +965,17 @@ export function createEditorAutocomplete(
     setWikiSuggest,
     wikiIdx,
     setWikiIdx,
+    onWikiHoverMove: (e: MouseEvent, idx: number) => wikiHoverGuard.onMove(e, () => setWikiIdxRaw(idx)),
     slashSuggest,
     setSlashSuggest,
     slashIdx,
     setSlashIdx,
+    onSlashHoverMove: (e: MouseEvent, idx: number) => slashHoverGuard.onMove(e, () => setSlashIdxRaw(idx)),
     tokenSuggest,
     setTokenSuggest,
     tokenIdx,
     setTokenIdx,
+    onTokenHoverMove: (e: MouseEvent, idx: number) => tokenHoverGuard.onMove(e, () => setTokenIdxRaw(idx)),
     selectionBar,
     setSelectionBar,
     setSlashMenuEl: (el: HTMLDivElement) => {
@@ -930,7 +996,7 @@ export function createEditorAutocomplete(
 export type EditorAutocomplete = ReturnType<typeof createEditorAutocomplete>;
 
 export function WikilinkSuggestMenu(props: { ac: EditorAutocomplete }) {
-  const { wikiSuggest, wikiIdx, setWikiIdx, wikiMatches, insertWikilink, insertWikilinkTitle } =
+  const { wikiSuggest, wikiIdx, onWikiHoverMove, wikiMatches, insertWikilink, insertWikilinkTitle } =
     props.ac;
   return (
     <Show
@@ -965,7 +1031,7 @@ export function WikilinkSuggestMenu(props: { ac: EditorAutocomplete }) {
                   <button
                     type="button"
                     class={wikiIdx() === idx() ? "popover-item active" : "popover-item"}
-                    onMouseEnter={() => setWikiIdx(idx())}
+                    onMouseMove={(e) => onWikiHoverMove(e, idx())}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       insertWikilink(item);
@@ -1004,7 +1070,7 @@ export function SlashMenu(props: { ac: EditorAutocomplete }) {
     slashSuggest,
     setSlashSuggest,
     slashIdx,
-    setSlashIdx,
+    onSlashHoverMove,
     slashMatches,
     insertSlashCommand,
     setSlashMenuEl,
@@ -1066,7 +1132,7 @@ export function SlashMenu(props: { ac: EditorAutocomplete }) {
                         <button
                           type="button"
                           class={slashIdx() === idx() ? "slash-item active" : "slash-item"}
-                          onMouseEnter={() => setSlashIdx(idx())}
+                          onMouseMove={(e) => onSlashHoverMove(e, idx())}
                           onMouseDown={(e) => {
                             e.preventDefault();
                             insertSlashCommand(cmd);
@@ -1090,7 +1156,7 @@ export function SlashMenu(props: { ac: EditorAutocomplete }) {
 }
 
 export function TokenSuggestMenu(props: { ac: EditorAutocomplete }) {
-  const { tokenSuggest, tokenIdx, setTokenIdx, tokenMatches, insertTokenSuggestion } = props.ac;
+  const { tokenSuggest, tokenIdx, onTokenHoverMove, tokenMatches, insertTokenSuggestion } = props.ac;
   const heading = () => {
     const k = tokenSuggest()?.kind;
     if (k === "tag") return "Tags · ↵";
@@ -1120,7 +1186,7 @@ export function TokenSuggestMenu(props: { ac: EditorAutocomplete }) {
               <button
                 type="button"
                 class={tokenIdx() === idx() ? "popover-item active" : "popover-item"}
-                onMouseEnter={() => setTokenIdx(idx())}
+                onMouseMove={(e) => onTokenHoverMove(e, idx())}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   insertTokenSuggestion(item);

@@ -6,6 +6,8 @@ const THEME_STORAGE_KEY = "trackr.theme.v2";
 const SCALE_STORAGE_KEY = "trackr.scale.v1";
 export const SIDEBAR_STORAGE_KEY = "trackr.sidebar.v1";
 export const VIM_STORAGE_KEY = "trackr_vim_mode";
+export const DAILY_NOTES_STORAGE_KEY = "trackr.dailyNotes.v1";
+export const DAILY_NOTES_CHANGE_EVENT = "trackr:daily-notes-change";
 const TABS_STORAGE_KEY = "trackr.tabs.v1";
 
 export type ContainerTab = "page" | "automations" | "graph" | "health" | "empty";
@@ -135,6 +137,25 @@ export function saveVimMode(on: boolean) {
     localStorage.setItem(VIM_STORAGE_KEY, on ? "1" : "0");
   } catch {
     // ignore
+  }
+}
+
+export function loadDailyNotesEnabled(): boolean {
+  try {
+    return localStorage.getItem(DAILY_NOTES_STORAGE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function saveDailyNotesEnabled(enabled: boolean) {
+  try {
+    localStorage.setItem(DAILY_NOTES_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(DAILY_NOTES_CHANGE_EVENT, { detail: enabled }));
   }
 }
 
@@ -577,6 +598,40 @@ export function saveTypewriterScrollEnabled(enabled: boolean): void {
 const FOCUS_MODE_STORAGE_KEY = "trackr:editor-focus-mode";
 export const FOCUS_MODE_CHANGE_EVENT = "trackr:focus-mode-change";
 
+const READABLE_LINE_LENGTH_STORAGE_KEY = "trackr:readable-line-length";
+export const READABLE_LINE_LENGTH_CHANGE_EVENT = "trackr:readable-line-length-change";
+
+/** Global readable line length (~740px centered measure when ON, full width when OFF). */
+export function loadReadableLineLength(): boolean {
+  try {
+    const raw = localStorage.getItem(READABLE_LINE_LENGTH_STORAGE_KEY);
+    if (raw === "0" || raw === "false") return false;
+    if (raw === "1" || raw === "true") return true;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+export function applyReadableLineLength(enabled: boolean): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.readableWidth = enabled ? "on" : "off";
+}
+
+export function saveReadableLineLength(enabled: boolean): void {
+  try {
+    localStorage.setItem(READABLE_LINE_LENGTH_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+  applyReadableLineLength(enabled);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent<boolean>(READABLE_LINE_LENGTH_CHANGE_EVENT, { detail: enabled }),
+    );
+  }
+}
+
 /** Active paragraph spotlight: gently dims surrounding paragraphs while writing. */
 export function loadFocusModeEnabled(): boolean {
   try {
@@ -713,13 +768,17 @@ export function saveAppearancePrefs(prefs: AppearancePrefs): void {
 }
 
 /* ============================================================================
- * Obsidian Bookmark Folders & Saved Workspace Layouts
+ * Obsidian Bookmark Folders, Typed Bookmarks & Saved Workspace Layouts
  * ============================================================================ */
+
+export type BookmarkItemKind = "node" | "page" | "heading" | "block" | "search";
 
 export interface BookmarkFolderItem {
   id: string;
-  kind: "page" | "search";
+  kind: BookmarkItemKind;
   nodeId?: number;
+  /** Optional heading (`#Heading`) or block (`#^block-id`) subpath within `nodeId`. */
+  subpath?: string;
   query?: string;
   label?: string;
 }
@@ -732,6 +791,32 @@ export interface BookmarkFolder {
 }
 
 const BOOKMARK_FOLDERS_KEY = "trackr.bookmarkFolders.v1";
+const BOOKMARK_ITEMS_KEY = "trackr.bookmarkItems.v1";
+export const BOOKMARKS_CHANGE_EVENT = "trackr:bookmarks-change";
+
+const VALID_BOOKMARK_KINDS = new Set<string>(["node", "page", "heading", "block", "search"]);
+
+function normalizeBookmarkItem(raw: unknown): BookmarkFolderItem | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== "string" || !r.id || typeof r.kind !== "string" || !VALID_BOOKMARK_KINDS.has(r.kind)) {
+    return null;
+  }
+  return {
+    id: r.id,
+    kind: r.kind as BookmarkItemKind,
+    nodeId: typeof r.nodeId === "number" ? r.nodeId : undefined,
+    subpath: typeof r.subpath === "string" && r.subpath.trim() ? r.subpath.trim() : undefined,
+    query: typeof r.query === "string" && r.query.trim() ? r.query.trim() : undefined,
+    label: typeof r.label === "string" && r.label.trim() ? r.label.trim() : undefined,
+  };
+}
+
+function dispatchBookmarksChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(BOOKMARKS_CHANGE_EVENT));
+  }
+}
 
 export function loadBookmarkFolders(): BookmarkFolder[] {
   try {
@@ -739,10 +824,20 @@ export function loadBookmarkFolders(): BookmarkFolder[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (f): f is BookmarkFolder =>
-        Boolean(f && typeof f === "object" && typeof f.id === "string" && typeof f.name === "string" && Array.isArray(f.items)),
-    );
+    const out: BookmarkFolder[] = [];
+    for (const f of parsed) {
+      if (!f || typeof f !== "object" || typeof f.id !== "string" || typeof f.name !== "string" || !Array.isArray(f.items)) {
+        continue;
+      }
+      const items = f.items.map(normalizeBookmarkItem).filter((x: BookmarkFolderItem | null): x is BookmarkFolderItem => x !== null);
+      out.push({
+        id: f.id,
+        name: f.name,
+        collapsed: Boolean(f.collapsed),
+        items,
+      });
+    }
+    return out;
   } catch {
     return [];
   }
@@ -750,6 +845,65 @@ export function loadBookmarkFolders(): BookmarkFolder[] {
 
 export function saveBookmarkFolders(folders: BookmarkFolder[]): void {
   saveVaultItem(BOOKMARK_FOLDERS_KEY, JSON.stringify(folders));
+  dispatchBookmarksChanged();
+}
+
+export function loadRootBookmarks(): BookmarkFolderItem[] {
+  try {
+    const raw = loadVaultItem(BOOKMARK_ITEMS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map(normalizeBookmarkItem).filter((x): x is BookmarkFolderItem => x !== null);
+  } catch {
+    return [];
+  }
+}
+
+export function saveRootBookmarks(items: BookmarkFolderItem[]): void {
+  saveVaultItem(BOOKMARK_ITEMS_KEY, JSON.stringify(items));
+  dispatchBookmarksChanged();
+}
+
+export function bookmarkMatchesKey(
+  item: BookmarkFolderItem,
+  cand: Omit<BookmarkFolderItem, "id">,
+): boolean {
+  const normKind = (k: BookmarkItemKind) => (k === "page" ? "node" : k);
+  if (normKind(item.kind) !== normKind(cand.kind)) return false;
+  if (cand.kind === "search") {
+    return (item.query ?? "").toLowerCase() === (cand.query ?? "").toLowerCase();
+  }
+  return (
+    item.nodeId === cand.nodeId &&
+    (item.subpath ?? "").toLowerCase() === (cand.subpath ?? "").toLowerCase()
+  );
+}
+
+export function addRootBookmark(cand: Omit<BookmarkFolderItem, "id">): BookmarkFolderItem[] {
+  const cur = loadRootBookmarks();
+  if (cur.some((it) => bookmarkMatchesKey(it, cand))) return cur;
+  const next: BookmarkFolderItem[] = [
+    ...cur,
+    {
+      ...cand,
+      id: `bm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    },
+  ];
+  saveRootBookmarks(next);
+  return next;
+}
+
+export function toggleRootBookmark(cand: Omit<BookmarkFolderItem, "id">): { added: boolean; items: BookmarkFolderItem[] } {
+  const cur = loadRootBookmarks();
+  const existing = cur.find((it) => bookmarkMatchesKey(it, cand));
+  if (existing) {
+    const next = cur.filter((it) => it.id !== existing.id);
+    saveRootBookmarks(next);
+    return { added: false, items: next };
+  }
+  const next = addRootBookmark(cand);
+  return { added: true, items: next };
 }
 
 export interface SavedWorkspaceLayout {

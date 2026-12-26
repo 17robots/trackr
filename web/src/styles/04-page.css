@@ -1040,9 +1040,16 @@
   flex-direction: column;
 }
 
+.node-page-scroll.node-page-scroll-fullpage-db {
+  padding: 6px 16px 10px;
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
 .node-page-inner {
   max-width: 740px;
   width: 100%;
+  min-width: 0;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -1051,6 +1058,29 @@
 
 .node-page-inner.full-width {
   max-width: 100%;
+}
+
+/* Global Readable Line Length toggle (`trackr:readable-line-length` -> data-readable-width="on|off") */
+:root[data-readable-width="off"] .node-page-inner:not(.notion-fullpage-db),
+:root[data-readable-width="off"] .md-preview.expanded,
+:root[data-readable-width="off"] .backlinks-panel {
+  max-width: 100%;
+}
+
+.node-page-inner.notion-fullpage-db {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  overflow: hidden;
+  gap: 2px;
+}
+
+.node-page-inner.notion-fullpage-db > .page-header {
+  padding-bottom: 2px;
+  margin-bottom: 0;
 }
 
 .hidden-children-banner {
@@ -3540,8 +3570,21 @@ table.md-table tbody tr:hover td {
   overflow: hidden;
 }
 
+.page-peek-preview-box:has(.page-peek-live-embed) {
+  max-height: none;
+  overflow: visible;
+}
+
+.page-peek-preview.cut:has(.page-peek-live-embed) .page-peek-preview-box::after {
+  display: none;
+}
+
 .peek-panel.side .page-peek-preview-box {
   max-height: 40vh;
+}
+
+.peek-panel.side .page-peek-preview-box:has(.page-peek-live-embed) {
+  max-height: none;
 }
 
 .page-peek-preview.cut .page-peek-preview-box::after {
@@ -3632,6 +3675,22 @@ table.md-table tbody tr:hover td {
 .page-peek-embed {
   border: 1px solid var(--border-subtle, var(--border));
   background: var(--subtle-bg);
+}
+
+.page-peek-live-embed {
+  margin: 6px 0;
+  border: 1px solid var(--border-subtle, var(--border));
+  border-radius: 8px;
+  padding: 6px 10px 8px;
+  background: var(--card-bg, var(--surface));
+  overflow-x: auto;
+}
+
+.page-peek-live-embed .base-wrap {
+  min-width: 0;
+  width: 100%;
+  background: transparent;
+  border: none;
 }
 
 .page-peek-rows {

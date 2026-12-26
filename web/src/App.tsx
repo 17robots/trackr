@@ -78,8 +78,10 @@ import {
   startServiceWorkerUpdateWatcher,
 } from "./app/versionWatcher";
 import { initNativeBridge } from "./app/nativeBridge";
-import { loadVimRuntime } from "./editor/vim";
+import { loadVimRuntime, VIM_EX_EVENT, type VimExEventDetail } from "./editor/vim";
+import { hotkeyHint } from "./hotkeys";
 import { MobileNavBar } from "./MobileNavBar";
+import { StatusBar } from "./StatusBar";
 import { AppModals, type AppModalsCtx } from "./AppModals";
 const PageHoverPreview = lazy(() => import("./PageHoverPreview"), {
   export: "PageHoverPreview",
@@ -139,6 +141,9 @@ import {
   normalizeVaultUrl,
   pageVaultPrefix,
   VAULTS_STORAGE_KEY,
+  DAILY_NOTES_CHANGE_EVENT,
+  DAILY_NOTES_STORAGE_KEY,
+  loadDailyNotesEnabled,
   type WorkspaceTab,
   VIM_STORAGE_KEY,
 } from "./workspacePrefs";
@@ -158,6 +163,8 @@ export function App() {
     selectTheme,
     scale,
     selectScale,
+    readableLineLength,
+    toggleReadableLineLength,
   } = createDisplayPrefs();
   const { isMobile, touchOnly, isOnline, offlineQueue, pushOfflineCapture, replaceOfflineQueue } =
     createMobileEnv();
@@ -666,6 +673,7 @@ export function App() {
     pruneNodeIdsFromHistory,
   } = createWorkspaceSettingsActions({ workspace, setWorkspace, sidebarOrder, setSidebarOrderRaw, client, showToast, pageTemplates });
   const effectiveVimMode = () => vimMode() && !touchOnly();
+  const [dailyNotesEnabled, setDailyNotesEnabled] = createSignal(loadDailyNotesEnabled());
   // Preload Vim chunk on desktop when enabled so frame-0 activation stays synchronous,
   // while touch phones never download or parse the 424 kB Vim runtime at all.
   createEffect(
@@ -724,7 +732,9 @@ export function App() {
       setCapturePrefill(prefill);
       setQuickCaptureOpen(true);
     },
-    onDailyHash: () => void openDailyNote(),
+    onDailyHash: () => {
+      if (dailyNotesEnabled()) void openDailyNote();
+    },
     onSearchHash: () => setGlobalSearchOpen(true),
     onAdminHash: () => {
       const origin = serverOrigin(activeUrl());
@@ -1032,26 +1042,27 @@ export function App() {
   // Lazy-body hydration & bounded LRU body cache: when bootstrap/reload omits bodies on large vaults,
   // fetch the full body_md on demand as soon as a page is opened in the primary pane, split pane, or peek,
   // and evict cold non-dirty hydrated bodies beyond the 80-page cap so long sessions stay bounded in RAM.
-  const inflightBodyFetches = new Set<string>();
+  const inflightBodyFetches = new Map<string, Promise<TrackrNode | null>>();
   const hydratedBodyLru = new Set<number>();
   let lastBodyLruWsId: number | null = null;
   const touchHydratedBodyLru = (id: number) => {
     hydratedBodyLru.delete(id);
     hydratedBodyLru.add(id);
   };
-  const hydrateNodeBody = (nodeId: number, extraPinnedIds?: number[]) => {
+  const hydrateNodeBody = (nodeId: number, extraPinnedIds?: number[]): Promise<TrackrNode | null> => {
     const ws = workspace();
-    if (!ws || !connected() || nodeId <= 0) return;
+    if (!ws || !connected() || nodeId <= 0) return Promise.resolve(null);
     const existing = nodesById().get(nodeId);
-    if (!existing || !existing.body_omitted) return;
+    if (!existing) return Promise.resolve(null);
+    if (!existing.body_omitted) return Promise.resolve(existing);
     const wsId = ws.id;
     const key = `${wsId}:${nodeId}`;
-    if (inflightBodyFetches.has(key)) return;
-    inflightBodyFetches.add(key);
-    void client()
+    const existingPromise = inflightBodyFetches.get(key);
+    if (existingPromise) return existingPromise;
+    const req = client()
       .getNode(wsId, nodeId)
       .then((full) => {
-        if (workspace()?.id !== wsId) return;
+        if (workspace()?.id !== wsId) return null;
         touchHydratedBodyLru(full.id);
         setRawNodes((prev) => {
           const updated = prev.map((n) =>
@@ -1077,11 +1088,14 @@ export function App() {
           }
           return evictColdBodies(updated, hydratedBodyLru, pinned, isBodyDirty);
         });
+        return full;
       })
-      .catch(() => {})
+      .catch(() => null)
       .finally(() => {
         inflightBodyFetches.delete(key);
       });
+    inflightBodyFetches.set(key, req);
+    return req;
   };
   createEffect(
     () => {
@@ -1721,7 +1735,7 @@ export function App() {
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
-    instantCreateDoc, instantCreateCollectionPage, instantCreateCanvasDiagram, openPlayground, setNewPageModal, openDailyNote,
+    instantCreateDoc, instantCreateCollectionPage, instantCreateCanvasDiagram, openPlayground, setNewPageModal, openDailyNote, dailyNotesEnabled,
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
     handleQuickInsertBlock, handleSaveDocBlock, commitBlocks,
     addExtraFieldToBlock, handlePromoteCollectionToModel, handleCreatePresetModel, handleCopyNodes,
@@ -1729,6 +1743,7 @@ export function App() {
     handlePromoteCollectionBlock, createChildPage,
     handleCreateSourceCollection, handleSurfaceCollection, discardUnusedBackingList,
     revealNodeInSidebar,
+    hydrateNodeBody,
   });
 
   const onKeyDown = createAppKeyHandler({
@@ -1743,7 +1758,7 @@ export function App() {
     activatePrimaryTabByIndex, stepOpenTab, swapSplitPanes, toggleActivePaneFocus,
     toggleSplitView, openGraphView, closeGraphView, handleReopenClosedTab, setQuickCaptureOpen,
     quickCaptureOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
-    openDailyNote, nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
+    openDailyNote, dailyNotesEnabled, nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
     setAutoModal, runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
     setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
     setGlobalSearchOpen, setGlobalSearchInitialTab, globalSearchOpen, openTabInNewWindow, navJumpBack, navJumpForward, vimMode: effectiveVimMode,
@@ -1759,20 +1774,90 @@ export function App() {
     const onStorageSync = (e: StorageEvent) => {
       if (e.key === VIM_STORAGE_KEY) {
         setVimMode(e.newValue === "1");
+      } else if (e.key === DAILY_NOTES_STORAGE_KEY) {
+        setDailyNotesEnabled(e.newValue !== "0");
       }
     };
+    const onDailyNotesChange = (e: Event) => {
+      const next = (e as CustomEvent<boolean>).detail;
+      setDailyNotesEnabled(typeof next === "boolean" ? next : loadDailyNotesEnabled());
+    };
 
+    let lastMouseNavAt = 0;
+    const triggerMouseNav = (dir: "back" | "forward") => {
+      const now = Date.now();
+      if (now - lastMouseNavAt < 80) return;
+      lastMouseNavAt = now;
+      if (dir === "back") navJumpBack();
+      else navJumpForward();
+    };
+    const onMouseNavDown = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      if (hasOpenModal()) return;
+      e.preventDefault();
+    };
     const onMouseNav = (e: MouseEvent) => {
       if (e.button !== 3 && e.button !== 4) return;
       if (hasOpenModal()) return;
       e.preventDefault();
-      if (e.button === 3) navJumpBack();
-      else navJumpForward();
+      triggerMouseNav(e.button === 3 ? "back" : "forward");
+    };
+    const onNativeMouseNav = (e: Event) => {
+      if (hasOpenModal()) return;
+      const dir = (e as CustomEvent<string>).detail;
+      if (dir === "back" || dir === "forward") triggerMouseNav(dir);
+    };
+    const closeActiveSurface = () => {
+      if (peekState()) {
+        setPeekState(null);
+        return;
+      }
+      if (splitTabId() && activePane() === "split") {
+        closeSplitPane();
+        return;
+      }
+      const curTab = activeTab();
+      if (curTab) {
+        const closed = closeTab(curTab.id);
+        if (!closed) showToast("Pinned tab is protected — right-click to unpin");
+      }
+    };
+    const onVimEx = (e: Event) => {
+      const detail = (e as CustomEvent<VimExEventDetail>).detail;
+      if (!detail) return;
+      if (detail.command === "q") {
+        closeActiveSurface();
+        return;
+      }
+      if (detail.command === "wq") {
+        window.dispatchEvent(new CustomEvent("trackr:flush-text"));
+        if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".cm-editor")) {
+          document.activeElement.blur();
+        }
+        queueMicrotask(() => closeActiveSurface());
+        return;
+      }
+      if (detail.command === "sp" || detail.command === "vsp") {
+        setSplitOrientation(detail.command === "sp" ? "horizontal" : "vertical");
+        const argTitle = detail.args?.join(" ").trim();
+        const targetNode = argTitle
+          ? nonTemplateNodes().find((n) => n.title.trim().toLowerCase() === argTitle.toLowerCase()) ?? currentPage()
+          : currentPage();
+        if (targetNode) {
+          openNodeInSplit(targetNode, false);
+        } else {
+          toggleSplitView();
+        }
+      }
     };
 
     window.addEventListener("storage", onStorageSync);
+    window.addEventListener(DAILY_NOTES_CHANGE_EVENT, onDailyNotesChange);
+    window.addEventListener(VIM_EX_EVENT, onVimEx);
     window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("mousedown", onMouseNavDown, true);
     window.addEventListener("mouseup", onMouseNav);
+    window.addEventListener("trackr:mouse-nav", onNativeMouseNav);
     window.addEventListener("pointerdown", onDocPointerDown);
     const bootConnect = async () => {
       let startUrl = activeUrl();
@@ -1892,7 +1977,7 @@ export function App() {
     const stopNativeBridge = initNativeBridge({
       onDeepLink: (action) => {
         if (action.kind === "daily") {
-          void openDailyNote();
+          if (dailyNotesEnabled()) void openDailyNote();
         } else if (action.kind === "search") {
           setGlobalSearchOpen(true);
         } else if (action.kind === "capture") {
@@ -2019,8 +2104,12 @@ export function App() {
       stopUpdateWatch();
       stopNativeBridge();
       window.removeEventListener("storage", onStorageSync);
+      window.removeEventListener(DAILY_NOTES_CHANGE_EVENT, onDailyNotesChange);
+      window.removeEventListener(VIM_EX_EVENT, onVimEx);
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("mousedown", onMouseNavDown, true);
       window.removeEventListener("mouseup", onMouseNav);
+      window.removeEventListener("trackr:mouse-nav", onNativeMouseNav);
       window.removeEventListener("pointerdown", onDocPointerDown);
     };
   });
@@ -2059,7 +2148,7 @@ export function App() {
     if (!nextHidden) expandAncestorsInSidebar(page.parent_id);
     showToast(
       nextHidden
-        ? `Hidden "${page.title || "Untitled"}" from sidebar (still in ◌ Hidden & ⌘K)`
+        ? `Hidden "${page.title || "Untitled"}" from sidebar (still in ◌ Hidden & ${hotkeyHint("quickOpen")})`
         : `Restored "${page.title || "Untitled"}" to sidebar`,
     );
   }
@@ -2098,7 +2187,7 @@ export function App() {
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
     openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
-    currentPage, sidebarCollapsed, rightSidebarOpen, setRightSidebarOpen, zenMode, setZenMode, toggleZenMode, theme, scale, setPaletteOpen, openNodeInSplit,
+    currentPage, sidebarCollapsed, rightSidebarOpen, setRightSidebarOpen, zenMode, setZenMode, toggleZenMode, theme, scale, readableLineLength, toggleReadableLineLength, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     openModelCollection, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, openPlayground, setNodes,
@@ -2107,7 +2196,7 @@ export function App() {
     openBlankTab, activeTab, primaryTabs, closeTab, duplicateTab, closeOtherTabs, closeTabsToRight,
     canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, swapSplitPanes, openBlueprint, setImportModalSource,
-    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, openWeeklyNote, openMonthlyNote, openYesterdayDailyNote, openTomorrowDailyNote,
+    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, dailyNotesEnabled, openWeeklyNote, openMonthlyNote, openYesterdayDailyNote, openTomorrowDailyNote,
     stepDailyNote, openRandomNote, revealNodeInSidebar, toggleSplitView, hydrateNodeBody,
     composerModal, setComposerModal, openTasksOpen, setOpenTasksOpen,
     unresolvedLinksOpen, setUnresolvedLinksOpen, createStubNotes, createStubFromCursor,
@@ -2349,6 +2438,19 @@ export function App() {
           openNodeInNewTab(n);
           if (isMobile()) setSidebarCollapsed(true);
         }}
+        onOpenBookmarkTarget={(n, subpath, inNewTab) => {
+          const cleanHeading = subpath ? subpath.replace(/^#/, "").trim() : "";
+          if (inNewTab) {
+            openNodeInNewTab(n);
+          } else {
+            openNode(n);
+          }
+          if (cleanHeading) {
+            setPendingHeadingTarget(null);
+            queueMicrotask(() => setPendingHeadingTarget({ nodeId: n.id, heading: cleanHeading }));
+          }
+          if (isMobile()) setSidebarCollapsed(true);
+        }}
         onTogglePin={togglePin}
         onDismissRecent={dismissRecent}
         onToggleExpanded={(id) => setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))}
@@ -2424,6 +2526,13 @@ export function App() {
           showToast(`Renamed vault to "${newTitle}"`);
         }}
         onCollapseAll={() => setExpanded({})}
+        onExpandAll={() => {
+          const next: Record<number, boolean> = {};
+          for (const n of treePages()) {
+            if (childPages(n.id).length > 0) next[n.id] = true;
+          }
+          setExpanded(next);
+        }}
         onRevealActive={() => {
           const cur = currentPage();
           if (cur) revealNodeInSidebar(cur);
@@ -2751,12 +2860,19 @@ export function App() {
               onOpenWikilink={(target, inNewTab) => void openWikilink(target, inNewTab)}
               onJumpToHeading={(heading) => {
                 const cur = currentPage();
-                if (cur) setPendingHeadingTarget({ nodeId: cur.id, heading });
+                if (cur) {
+                  setPendingHeadingTarget(null);
+                  queueMicrotask(() => setPendingHeadingTarget({ nodeId: cur.id, heading }));
+                }
               }}
               onClickTag={(tag) => openTagSearch(tag)}
               onLinkUnlinkedMention={(srcNode, nextBody) => {
                 handleQuickBodyChange(srcNode, nextBody);
                 showToast(`Linked mention in "${srcNode.title}"`);
+              }}
+              onLinkOutgoingMentions={(nd, nextBody, count) => {
+                handleQuickBodyChange(nd, nextBody);
+                showToast(`Linked ${count} outgoing ${count === 1 ? "mention" : "mentions"}`);
               }}
               onLinkRelationItem={(group, item) => {
                 const cur = currentPage();
@@ -2825,6 +2941,30 @@ export function App() {
           </Loading>
         </Show>
         </div>
+        <Show when={!zenMode()}>
+          <StatusBar
+            currentNode={currentPage() ?? null}
+            allNodes={nodes()}
+            formsByModel={formsByModel()}
+            rightSidebarOpen={rightSidebarOpen()}
+            rightSidebarTab={rightSidebarTab()}
+            onToggleBacklinks={() => {
+              if (rightSidebarOpen() && rightSidebarTab() === "backlinks") {
+                setRightSidebarOpen(false);
+              } else {
+                setRightSidebarTab("backlinks");
+                setRightSidebarOpen(true);
+              }
+            }}
+            readableLineLength={readableLineLength()}
+            onToggleReadableLineLength={() => {
+              const next = !readableLineLength();
+              toggleReadableLineLength();
+              showToast(next ? "Readable line length on" : "Full width on");
+            }}
+            vimMode={effectiveVimMode()}
+          />
+        </Show>
       </div>
 
       <MobileNavBar
@@ -2842,10 +2982,14 @@ export function App() {
           if (!sidebarCollapsed()) setSidebarCollapsed(true);
           setQuickCaptureOpen(true);
         }}
-        onOpenDaily={() => {
-          if (!sidebarCollapsed()) setSidebarCollapsed(true);
-          void openDailyNote();
-        }}
+        onOpenDaily={
+          dailyNotesEnabled()
+            ? () => {
+                if (!sidebarCollapsed()) setSidebarCollapsed(true);
+                void openDailyNote();
+              }
+            : undefined
+        }
         onOpenVault={() => {
           if (sidebarCollapsed()) {
             setSidebarCollapsed(false);
@@ -2902,14 +3046,14 @@ export function App() {
         <button
           type="button"
           class="zen-exit-pill"
-          title="Exit Focus / Zen Mode (Alt+Z)"
+          title={`Exit Focus / Zen Mode (${hotkeyHint("zenMode")})`}
           onClick={() => {
             setZenMode(false);
             showToast("Focus Mode off");
           }}
         >
           <span>Exit Focus</span>
-          <span class="zen-exit-kbd">Alt+Z</span>
+          <span class="zen-exit-kbd">{hotkeyHint("zenMode")}</span>
         </button>
       </Show>
 

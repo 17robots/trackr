@@ -1,6 +1,6 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import React, { memo, useEffect, useMemo, useState } from "react";
+import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Image,
   Modal,
@@ -18,7 +18,16 @@ import {
   type MobileExternalEmbedInfo,
   type UnfurlResult,
 } from "./externalEmbeds";
-import { IconCheck, IconCheckSquare, IconCopy, IconExternalLink, IconSquare, IconX } from "./Icons";
+import {
+  IconCheck,
+  IconCheckSquare,
+  IconChevronDown,
+  IconChevronRight,
+  IconCopy,
+  IconExternalLink,
+  IconSquare,
+  IconX,
+} from "./Icons";
 import {
   CalloutBlock,
   formatLatexMath,
@@ -27,7 +36,14 @@ import {
   TransclusionCard,
 } from "./RichMarkdownExtras";
 import { useTheme } from "./theme";
-import type { SavedServer, TrackrNode } from "./types";
+import {
+  isBackingList,
+  isTemplateNode,
+  isTrashedNode,
+  parseNodeAliases,
+  type SavedServer,
+  type TrackrNode,
+} from "./types";
 
 type ListItem = {
   lineIndex: number;
@@ -37,9 +53,7 @@ type ListItem = {
   task?: { checked: boolean };
 };
 
-type CalloutKind = "note" | "tip" | "important" | "warning" | "caution" | "info" | "todo" | "quote";
-
-type MdBlock =
+export type MdBlock =
   | { type: "code"; lang?: string; text: string; startLine?: number; endLine?: number }
   | { type: "math"; latex: string; startLine?: number; endLine?: number }
   | { type: "transclusion"; target: string; startLine?: number; endLine?: number }
@@ -47,7 +61,7 @@ type MdBlock =
   | { type: "toc"; startLine?: number; endLine?: number }
   | { type: "table"; headers: string[]; rows: string[][]; startLine?: number; endLine?: number }
   | { type: "heading"; level: number; text: string; slug: string; startLine?: number; endLine?: number }
-  | { type: "callout"; kind: CalloutKind; title: string; text: string; collapsible: boolean; defaultCollapsed: boolean; startLine?: number; endLine?: number }
+  | { type: "callout"; kind: string; title: string; text: string; collapsible: boolean; defaultCollapsed: boolean; startLine?: number; endLine?: number }
   | { type: "quote"; text: string; startLine?: number; endLine?: number }
   | { type: "hr"; startLine?: number; endLine?: number }
   | { type: "list"; items: ListItem[]; startLine?: number; endLine?: number }
@@ -86,8 +100,73 @@ const TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/;
 const EMBED_LINE_RE = /^:::trackr-embed\s+(\d+):::$/;
 const ROW_LINE_RE = /^:::trackr-row\s+(.+?)(:::)?$/;
 const TASK_RE = /^\[([ xX])\]\s+(.*)$/;
-const CALLOUT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|TODO|QUOTE)\]([+-])?(?:\s+(.*))?$/i;
+/** Matches all Obsidian callout types & aliases (and custom `[!word]` callouts), plus optional +/- fold marker. */
+export const CALLOUT_RE = /^\[!([a-zA-Z0-9_-]+)\]([+-])?(?:\s+(.*))?$/;
 const FOOTNOTE_DEF_RE = /^\[\^([^\]]+)\]:\s*(.*)$/;
+
+/** Builds a lowercase lookup set of all resolvable note titles, IDs, and aliases. */
+export function buildResolvedLinkSet(allNodes?: TrackrNode[]): Set<string> {
+  const set = new Set<string>();
+  if (!allNodes) return set;
+  for (const n of allNodes) {
+    if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
+    const t = (n.title || "").trim().toLowerCase();
+    if (t) set.add(t);
+    set.add(String(n.id));
+    for (const al of parseNodeAliases(n)) {
+      const k = al.trim().toLowerCase();
+      if (k) set.add(k);
+    }
+  }
+  return set;
+}
+
+/** Checks whether a `[[wikilink]]` target resolves to an existing note (by title, alias, or numeric id). */
+export function isWikilinkResolved(target: string, resolvedSet: Set<string>): boolean {
+  const trimmed = (target || "").trim();
+  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("^")) return true;
+  const pagePart = trimmed.split("#")[0].split("^")[0].trim().toLowerCase();
+  if (!pagePart) return true;
+  return resolvedSet.has(pagePart);
+}
+
+/** Computes visible block indices and which heading indices own collapsible following blocks. */
+export function computeHeadingFoldState(
+  blocks: MdBlock[],
+  collapsedHeadings: Record<number, boolean>,
+): { visibleIndices: Set<number>; foldableHeadings: Set<number> } {
+  const visibleIndices = new Set<number>();
+  const foldableHeadings = new Set<number>();
+
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i];
+    if (b.type === "heading") {
+      const next = blocks[i + 1];
+      if (next && !(next.type === "heading" && next.level <= b.level)) {
+        foldableHeadings.add(i);
+      }
+    }
+  }
+
+  let hiddenUntilLevel: number | null = null;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i];
+    if (b.type === "heading") {
+      if (hiddenUntilLevel !== null && b.level <= hiddenUntilLevel) {
+        hiddenUntilLevel = null;
+      }
+      if (hiddenUntilLevel !== null) continue;
+      visibleIndices.add(i);
+      if (collapsedHeadings[i]) {
+        hiddenUntilLevel = b.level;
+      }
+    } else if (hiddenUntilLevel === null) {
+      visibleIndices.add(i);
+    }
+  }
+
+  return { visibleIndices, foldableHeadings };
+}
 
 export function slugifyHeading(text: string): string {
   return (text || "")
@@ -191,7 +270,7 @@ function extractRowBlockIds(spec: string): number[] {
   return ids;
 }
 
-function parseBlocksAndFootnotes(raw: string): {
+export function parseBlocksAndFootnotes(raw: string): {
   blocks: MdBlock[];
   footnotes: { id: string; text: string }[];
 } {
@@ -406,9 +485,9 @@ function parseBlocksAndFootnotes(raw: string): {
       const first = qLines[0] ?? "";
       const cMatch = CALLOUT_RE.exec(first.trim());
       if (cMatch) {
-        const kind = cMatch[1].toLowerCase() as CalloutKind;
+        const kind = cMatch[1].toLowerCase();
         const foldFlag = cMatch[2];
-        const title = (cMatch[3] || cMatch[1]).trim();
+        const title = (cMatch[3] || "").trim();
         blocks.push({
           type: "callout",
           kind,
@@ -713,11 +792,14 @@ export interface MarkdownViewProps {
   text: string;
   server?: SavedServer | null;
   allNodes?: TrackrNode[];
+  currentNode?: TrackrNode | null;
   onOpenNode?: (node: TrackrNode) => void;
   onOpenWikilink?: (target: string) => void;
   onOpenTag?: (tag: string) => void;
   onJumpToHeading?: (slug: string) => void;
   onHeadingLayout?: (slug: string, y: number) => void;
+  onHeadingsMeasured?: (positions: Record<string, number>) => void;
+  onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null>;
   onToggleTask?: (lineIndex: number, nextChecked: boolean) => void;
   /** Optional mapping from 0-based line index in `text` to original 0-based line index in `bodyMd` (-1 for synthetic lines). */
   sourceLines?: number[];
@@ -732,11 +814,14 @@ export const MarkdownView = memo(function MarkdownView({
   text,
   server,
   allNodes,
+  currentNode,
   onOpenNode,
   onOpenWikilink,
   onOpenTag,
   onJumpToHeading,
   onHeadingLayout,
+  onHeadingsMeasured,
+  onHydrateNode,
   onToggleTask,
   sourceLines,
   onRenderEmbedBlock,
@@ -748,10 +833,23 @@ export const MarkdownView = memo(function MarkdownView({
   const effectiveFont = pageFont ?? editorFont;
   const { blocks, footnotes } = useMemo(() => parseBlocksAndFootnotes(text || ""), [text]);
   const [toggleOpenMap, setToggleOpenMap] = useState<Record<number, boolean>>({});
+  const [collapsedHeadings, setCollapsedHeadings] = useState<Record<number, boolean>>({});
+  const headingPositionsRef = useRef<Record<string, number>>({});
   const [zoomImage, setZoomImage] = useState<{
     source: { uri: string; headers?: Record<string, string> };
     alt: string;
   } | null>(null);
+
+  useEffect(() => {
+    headingPositionsRef.current = {};
+  }, [text]);
+
+  const resolvedLinkSet = useMemo(() => buildResolvedLinkSet(allNodes), [allNodes]);
+  const hasNodeIndex = Boolean(allNodes && allNodes.length > 0);
+  const { visibleIndices, foldableHeadings } = useMemo(
+    () => computeHeadingFoldState(blocks, collapsedHeadings),
+    [blocks, collapsedHeadings],
+  );
 
   const fontFamilyStyle =
     effectiveFont === "serif"
@@ -866,12 +964,15 @@ export const MarkdownView = memo(function MarkdownView({
       if (wikiMatch) {
         const target = wikiMatch[1].trim();
         const label = (wikiMatch[2] || wikiMatch[1]).trim();
+        const resolved = !hasNodeIndex || isWikilinkResolved(target, resolvedLinkSet);
         return (
           <Text
             key={idx}
             style={[
               styles.wikilink,
-              { color: theme.accent },
+              resolved
+                ? { color: theme.accent }
+                : [styles.unresolvedWikilink, { color: theme.textMuted }],
             ]}
             onPress={() => {
               void Haptics.selectionAsync();
@@ -1029,6 +1130,7 @@ export const MarkdownView = memo(function MarkdownView({
   return (
     <View style={styles.root}>
       {blocks.map((block, bIdx) => {
+        if (!visibleIndices.has(bIdx)) return null;
         switch (block.type) {
           case "embed": {
             const rendered = onRenderEmbedBlock?.(block.blockId);
@@ -1050,37 +1152,85 @@ export const MarkdownView = memo(function MarkdownView({
                         : 12.5;
             const fontSize = smallText ? Math.max(12, baseFontSize - 2) : baseFontSize;
             const range = mapBlockRange(block.startLine, block.endLine);
+            const isFoldable = foldableHeadings.has(bIdx);
+            const isCollapsed = Boolean(collapsedHeadings[bIdx]);
+            const toggleFold = () => {
+              void Haptics.selectionAsync();
+              setCollapsedHeadings((prev) => ({ ...prev, [bIdx]: !prev[bIdx] }));
+            };
             return (
-              <Pressable
+              <View
                 key={bIdx}
-                disabled={!onTapBlock || !range}
-                onPress={() => {
-                  if (onTapBlock && range) onTapBlock(range[0], range[1]);
-                }}
+                style={[
+                  styles.headingRow,
+                  { marginTop: bIdx === 0 ? 0 : block.level >= 5 ? 8 : 12 },
+                ]}
                 onLayout={
-                  onHeadingLayout
-                    ? (e) => onHeadingLayout(block.slug, e.nativeEvent.layout.y)
+                  onHeadingLayout || onHeadingsMeasured
+                    ? (e) => {
+                        const y = e.nativeEvent.layout.y;
+                        onHeadingLayout?.(block.slug, y);
+                        if (onHeadingsMeasured) {
+                          headingPositionsRef.current[block.slug] = y;
+                          onHeadingsMeasured({ ...headingPositionsRef.current });
+                        }
+                      }
                     : undefined
                 }
               >
-                <Text
-                  selectable={!onTapBlock}
+                <Pressable
+                  onPress={toggleFold}
+                  hitSlop={8}
+                  disabled={!isFoldable}
+                  accessibilityRole="button"
+                  accessibilityLabel={isCollapsed ? `Expand ${block.text}` : `Collapse ${block.text}`}
                   style={[
-                    styles.heading,
-                    fontFamilyStyle,
-                    {
-                      fontSize,
-                      lineHeight: Math.round(fontSize * 1.35),
-                      color: block.level >= 6 ? theme.textMuted : theme.text,
-                      marginTop: bIdx === 0 ? 0 : block.level >= 5 ? 8 : 12,
-                      letterSpacing: block.level >= 6 ? 0.3 : -0.3,
-                      textTransform: block.level >= 6 ? "uppercase" : "none",
-                    },
+                    styles.headingFoldBtn,
+                    { opacity: isFoldable ? 0.72 : 0.16 },
                   ]}
                 >
-                  {renderInline(block.text)}
-                </Text>
-              </Pressable>
+                  {isCollapsed ? (
+                    <IconChevronRight size={14} color={theme.textMuted} />
+                  ) : (
+                    <IconChevronDown size={14} color={theme.textMuted} />
+                  )}
+                </Pressable>
+                <Pressable
+                  style={{ flex: 1, minWidth: 0 }}
+                  disabled={!onTapBlock || !range}
+                  onPress={() => {
+                    if (onTapBlock && range) onTapBlock(range[0], range[1]);
+                  }}
+                >
+                  <Text
+                    selectable={!onTapBlock}
+                    style={[
+                      styles.heading,
+                      fontFamilyStyle,
+                      {
+                        fontSize,
+                        lineHeight: Math.round(fontSize * 1.35),
+                        color: block.level >= 6 ? theme.textMuted : theme.text,
+                        letterSpacing: block.level >= 6 ? 0.3 : -0.3,
+                        textTransform: block.level >= 6 ? "uppercase" : "none",
+                      },
+                    ]}
+                  >
+                    {renderInline(block.text)}
+                  </Text>
+                </Pressable>
+                {isCollapsed ? (
+                  <Pressable
+                    onPress={toggleFold}
+                    hitSlop={6}
+                    style={[styles.foldedPill, { backgroundColor: theme.pillBg }]}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: "700", color: theme.textMuted }}>
+                      ⋯
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
             );
           }
 
@@ -1201,8 +1351,13 @@ export const MarkdownView = memo(function MarkdownView({
                 key={bIdx}
                 target={block.target}
                 allNodes={allNodes ?? []}
+                currentNode={currentNode}
+                currentBodyMd={text}
+                server={server}
                 onOpenNode={onOpenNode}
                 onOpenWikilink={onOpenWikilink}
+                onHydrateNode={onHydrateNode}
+                onZoomImage={(source, alt) => setZoomImage({ source, alt })}
               />
             );
 
@@ -1451,6 +1606,24 @@ export const MarkdownView = memo(function MarkdownView({
 
 const styles = StyleSheet.create({
   root: { gap: 10 },
+  headingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  headingFoldBtn: {
+    width: 20,
+    height: 22,
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: -4,
+  },
+  foldedPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+    marginLeft: 4,
+  },
   heading: { fontWeight: "700", letterSpacing: -0.3 },
   paragraph: { fontSize: 15, lineHeight: 23 },
   bold: { fontWeight: "700" },
@@ -1473,6 +1646,10 @@ const styles = StyleSheet.create({
   wikilink: {
     fontWeight: "500",
     textDecorationLine: "underline",
+  },
+  unresolvedWikilink: {
+    opacity: 0.68,
+    textDecorationStyle: "dashed",
   },
   inlineCode: {
     fontFamily: "monospace",

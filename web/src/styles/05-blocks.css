@@ -219,11 +219,12 @@
 
 /* Subtle Draggable Column Divider between Side-by-Side Notion Columns */
 .notion-col-divider {
-  width: 24px;
-  flex: 0 0 24px;
+  width: 16px;
+  flex: 0 0 16px;
   align-self: stretch;
   position: relative;
   cursor: col-resize;
+  touch-action: none;
 }
 
 .notion-col-divider.locked {
@@ -234,17 +235,50 @@
 .notion-col-divider::after {
   content: "";
   position: absolute;
-  top: 6px;
-  bottom: 6px;
-  left: 11px;
+  top: 4px;
+  bottom: 4px;
+  left: 7px;
   width: 2px;
   border-radius: 999px;
   background: transparent;
-  transition: background 120ms ease;
+  transition: background 120ms ease, width 120ms ease, left 120ms ease;
 }
 
-.notion-col-divider:hover::after {
-  background: var(--accent);
+.notion-row.multi-col:hover .notion-col-divider:not(.locked)::after {
+  background: color-mix(in srgb, var(--border-strong) 70%, transparent);
+}
+
+.notion-col-divider:hover::after,
+.notion-col-divider.is-resizing::after {
+  background: var(--accent) !important;
+  width: 3px;
+  left: 6px;
+}
+
+.notion-col-divider-badge {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--popover);
+  border: 1px solid var(--accent);
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 30;
+  box-shadow: 0 4px 12px var(--shadow);
+  transition: opacity 110ms ease;
+}
+
+.notion-col-divider:hover .notion-col-divider-badge,
+.notion-col-divider.is-resizing .notion-col-divider-badge {
+  opacity: 1;
 }
 
 /* Frameless Inline Obsidian-Bases Database (NO outer card box!) */

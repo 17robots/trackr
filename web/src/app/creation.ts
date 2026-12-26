@@ -150,15 +150,20 @@ export function createCreationActions(deps: CreationDeps) {
     return id ? (pageTemplates().find((t) => t.id === id) ?? null) : null;
   }
 
-  // n from outside the page (Alt+N, the palette): the page on screen makes the child
-  // page, so a text page links to it (NodePageView listens for
-  // trackr:new-child-page); with no page on screen, a new top-level page.
-  function newChildPageOnScreen() {
-    const ev = new CustomEvent("trackr:new-child-page", { cancelable: true });
+  // Ctrl/⌘+N (or Alt+N): always create a fresh document and open it in a new tab,
+  // never overwriting the current tab (Ctrl+N -> new tab, Ctrl+N -> another new tab).
+  function newChildPageOnScreen(opts?: { inNewTab?: boolean }) {
+    const inNewTab = opts?.inNewTab !== false;
+    const ev = new CustomEvent("trackr:new-child-page", {
+      cancelable: true,
+      detail: { inNewTab },
+    });
     window.dispatchEvent(ev);
     if (ev.defaultPrevented) return;
     void createChildPage(null).then((made) => {
-      if (made) openNode(made);
+      if (!made) return;
+      if (inNewTab && openNodeInNewTab) openNodeInNewTab(made);
+      else openNode(made);
     });
   }
 

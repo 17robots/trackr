@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { createPointerHoverGuard } from "../pointerHoverGuard";
 
 interface SortRule {
   field: string;
@@ -23,6 +24,7 @@ export interface SortPopoverProps {
 }
 
 export function SortPopover(props: SortPopoverProps) {
+  const hoverGuard = createPointerHoverGuard();
   const allSortableFields = () => ["title", "updated_at", ...props.allColumns];
   const availableSortFields = () => {
     const used = new Set(props.activeSorts.map((s) => s.field));
@@ -58,6 +60,7 @@ export function SortPopover(props: SortPopoverProps) {
         if (e.key === "ArrowDown" || (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "j")) {
           e.preventDefault();
           e.stopPropagation();
+          hoverGuard.lock();
           const next = items[(idx + 1 + items.length) % Math.max(1, items.length)];
           if (next?.dataset.sortKey) props.onFocusSortKey(next.dataset.sortKey);
           return;
@@ -65,6 +68,7 @@ export function SortPopover(props: SortPopoverProps) {
         if (e.key === "ArrowUp" || (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "k")) {
           e.preventDefault();
           e.stopPropagation();
+          hoverGuard.lock();
           const prev = items[(idx - 1 + items.length) % Math.max(1, items.length)];
           if (prev?.dataset.sortKey) props.onFocusSortKey(prev.dataset.sortKey);
           return;
@@ -128,7 +132,7 @@ export function SortPopover(props: SortPopoverProps) {
                     : "popover-item active sort-rule-row"
                 }
                 onFocus={() => props.onSetSortFocusKey(key())}
-                onMouseEnter={() => props.onSetSortFocusKey(key())}
+                onMouseMove={(e) => hoverGuard.onMove(e, () => props.onSetSortFocusKey(key()))}
                 onClick={() => props.onToggleSortRuleDir(field)}
               >
                 <span class="sort-rank-pill">{idx() === 0 ? "1" : `${idx() + 1}`}</span>
@@ -199,7 +203,7 @@ export function SortPopover(props: SortPopoverProps) {
                       : "popover-item sort-add-row"
                   }
                   onFocus={() => props.onSetSortFocusKey(key())}
-                  onMouseEnter={() => props.onSetSortFocusKey(key())}
+                  onMouseMove={(e) => hoverGuard.onMove(e, () => props.onSetSortFocusKey(key()))}
                   onClick={(e) => {
                     if (e.shiftKey) props.onSetPrimarySort(field, "asc");
                     else props.onAddNestedSort(field, "asc");

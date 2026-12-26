@@ -58,8 +58,11 @@ import { parseWikilinkRef } from "./markdownHelpers";
 import {
   applyTemplatePromptValues,
   insertableTemplatesForNode,
+  OPEN_INSERT_TEMPLATE_EVENT,
   planTemplateFieldMerge,
+  type OpenInsertTemplateDetail,
 } from "./editor/templateInsert";
+import { hotkeyHint } from "./hotkeys";
 import type { InsertTemplateModalState } from "./modals/InsertTemplateModal";
 import type { NoteComposerState } from "./modals/NoteComposerModal";
 import { pageModelFields } from "./PagePropertiesPanel";
@@ -249,6 +252,8 @@ export interface AppModalsCtx {
   toggleZenMode: () => void;
   theme: Accessor<ThemeId>;
   scale: Accessor<ScaleId>;
+  readableLineLength: Accessor<boolean>;
+  toggleReadableLineLength: () => void;
   setPaletteOpen: (open: boolean) => void;
   openNodeInSplit: (n: TrackrNode, replaceCurrentSplit?: boolean) => void;
   openCollectionInCurrentTab: (blk: PageBlock) => void;
@@ -293,6 +298,7 @@ export interface AppModalsCtx {
   capturePrefill: Accessor<{ title: string; body: string } | null>;
   setCapturePrefill: Setter<{ title: string; body: string } | null>;
   openDailyNote: (targetIso?: string) => Promise<void>;
+  dailyNotesEnabled?: Accessor<boolean>;
   openWeeklyNote: (targetKey?: string) => Promise<void>;
   openMonthlyNote: (targetKey?: string) => Promise<void>;
   openYesterdayDailyNote: () => Promise<void>;
@@ -434,7 +440,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     paletteInitialQuery, vimMode, toggleVimMode, focusedTab,
     openVaultHealthView, activityFeedOpen, setActivityFeedOpen, trashedNodes, orphanedNodesList, setTrashOpen,
     confirmAndEmptyTrash, navJumpBack, navJumpForward, recentIds, pinnedIds, tabs, pageTemplates,
-    currentPage, sidebarCollapsed, rightSidebarOpen, setRightSidebarOpen, zenMode, setZenMode, toggleZenMode, theme, scale, setPaletteOpen, openNodeInSplit,
+    currentPage, sidebarCollapsed, rightSidebarOpen, setRightSidebarOpen, zenMode, setZenMode, toggleZenMode, theme, scale, readableLineLength, toggleReadableLineLength, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     openModelCollection, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
     instantCreateCanvasDiagram, instantCreateItem, openPlayground, setNodes,
@@ -443,7 +449,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     openBlankTab, activeTab, primaryTabs, closeTab, duplicateTab, closeOtherTabs, closeTabsToRight,
     canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, swapSplitPanes, openBlueprint, setImportModalSource,
-    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, openWeeklyNote, openMonthlyNote, openYesterdayDailyNote, openTomorrowDailyNote,
+    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, dailyNotesEnabled, openWeeklyNote, openMonthlyNote, openYesterdayDailyNote, openTomorrowDailyNote,
     stepDailyNote, openRandomNote, revealNodeInSidebar, toggleSplitView, hydrateNodeBody,
     composerModal, setComposerModal, openTasksOpen, setOpenTasksOpen,
     unresolvedLinksOpen, setUnresolvedLinksOpen, createStubNotes, createStubFromCursor,
@@ -468,6 +474,25 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
 
   // How the peeked page would show in full, which its preview follows.
   const [insertTemplateModal, setInsertTemplateModal] = createSignal<InsertTemplateModalState | null>(null);
+
+  if (typeof window !== "undefined") {
+    const onOpenInsertTemplate = (ev: Event) => {
+      const detail = (ev as CustomEvent<OpenInsertTemplateDetail>).detail;
+      if (!detail?.template || detail.handled) return;
+      const targetNode = detail.targetNode ?? peekNode() ?? currentPage();
+      if (!targetNode) return;
+      detail.handled = true;
+      ev.preventDefault();
+      const pk = peekNode();
+      setInsertTemplateModal({
+        targetNode,
+        fromPeek: Boolean(pk && pk.id === targetNode.id),
+        initialTemplateId: detail.template.id,
+      });
+    };
+    window.addEventListener(OPEN_INSERT_TEMPLATE_EVENT, onOpenInsertTemplate);
+    onCleanup(() => window.removeEventListener(OPEN_INSERT_TEMPLATE_EVENT, onOpenInsertTemplate));
+  }
 
   const schemaFieldNamesForNode = (node: TrackrNode): Set<string> =>
     new Set(
@@ -636,7 +661,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
       <Show when={peekState() && peekNode()}>
         {(() => {
           let peekPanelRef: HTMLDivElement | undefined;
-          useDialogA11y(() => peekPanelRef);
+          useDialogA11y(() => peekPanelRef, { restoreFocus: false });
           return (
         <div
           class={peekState()!.mode === "side" ? "peek-backdrop side" : "peek-backdrop center"}
@@ -962,6 +987,12 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           initialQuery={paletteInitialQuery()}
           vimMode={vimMode()}
           onToggleVimMode={toggleVimMode}
+          readableLineLength={readableLineLength()}
+          onToggleReadableLineLength={() => {
+            const next = !readableLineLength();
+            toggleReadableLineLength();
+            showToast(next ? "Readable line length on" : "Full width on");
+          }}
           onOpenGlobalSearch={(q) => {
             setGlobalSearchInitialQuery(q ?? "");
             setGlobalSearchInitialTab("search");
@@ -1232,7 +1263,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onToggleZenMode={() => {
             const next = !zenMode();
             toggleZenMode();
-            showToast(next ? "Focus Mode on (Alt+Z to exit)" : "Focus Mode off");
+            showToast(next ? `Focus Mode on (${hotkeyHint("zenMode")} to exit)` : "Focus Mode off");
           }}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onOpenSettings={() => {
@@ -1275,12 +1306,12 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           onSelectTheme={(id) => selectTheme(id as ThemeId)}
           onSelectScale={(id) => selectScale(id as ScaleId)}
           onOpenQuickCapture={() => setQuickCaptureOpen(true)}
-          onOpenDailyNote={() => void openDailyNote()}
-          onOpenWeeklyNote={() => void openWeeklyNote()}
-          onOpenMonthlyNote={() => void openMonthlyNote()}
-          onOpenYesterdayDailyNote={() => void openYesterdayDailyNote()}
-          onOpenTomorrowDailyNote={() => void openTomorrowDailyNote()}
-          onStepDailyNote={(dir) => void stepDailyNote(dir)}
+          onOpenDailyNote={dailyNotesEnabled?.() === false ? undefined : () => void openDailyNote()}
+          onOpenWeeklyNote={dailyNotesEnabled?.() === false ? undefined : () => void openWeeklyNote()}
+          onOpenMonthlyNote={dailyNotesEnabled?.() === false ? undefined : () => void openMonthlyNote()}
+          onOpenYesterdayDailyNote={dailyNotesEnabled?.() === false ? undefined : () => void openYesterdayDailyNote()}
+          onOpenTomorrowDailyNote={dailyNotesEnabled?.() === false ? undefined : () => void openTomorrowDailyNote()}
+          onStepDailyNote={dailyNotesEnabled?.() === false ? undefined : (dir) => void stepDailyNote(dir)}
           onRunEditorCommand={(() => {
             const t = activePaletteTarget();
             if (!t?.isTextPage) return undefined;

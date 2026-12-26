@@ -7,6 +7,7 @@ import {
   handleSmartEnter,
   indentListLine,
   moveLinesVertically,
+  toggleCommentLine,
   toggleTaskLine,
   toggleWrapSelection,
   wrapAsLink,
@@ -43,6 +44,7 @@ export function createEditorKeymap(
   >,
   deps: {
     vimStatus: () => string;
+    isVimNormal?: (view: EditorView) => boolean;
     embeds: Pick<
       ReturnType<typeof createEmbedSlots>,
       "enterEmbedSlot" | "focusAroundEmbed" | "focusAtBottomOfEditor"
@@ -56,6 +58,13 @@ export function createEditorKeymap(
   },
 ) {
   const { vimStatus, find, cancelPendingSave, markClean } = deps;
+  const isNormal = (view: EditorView) =>
+    props.vimMode
+      ? deps.isVimNormal
+        ? deps.isVimNormal(view)
+        : vimStatus() === "NORMAL"
+      : false;
+  const isInsert = (view: EditorView) => !props.vimMode || !isNormal(view);
   // The rows in the text, and the one starting at, ending at or holding a line (1-based).
   const rowsIn = (view: EditorView) => docRows(view.state.doc, props.embedBlockIds ?? []);
   const leadStarting = (view: EditorView, ln: number) => rowStartingAt(rowsIn(view), ln)?.lead ?? null;
@@ -65,7 +74,7 @@ export function createEditorKeymap(
   const rowSpan = (view: EditorView) => (ln: number) => rowAtLine(rowsIn(view), ln);
   function moveTextSideways(view: EditorView, dir: -1 | 1, requireNormal = false): boolean {
     if (!props.onMoveTextSideways || props.mode === "preview") return false;
-    if (requireNormal && props.vimMode && vimStatus() === "INSERT") return false;
+    if (requireNormal && props.vimMode && !isNormal(view)) return false;
     const sel = view.state.selection.main;
     const doc = view.state.doc;
     let line0: number;
@@ -91,7 +100,7 @@ export function createEditorKeymap(
     return moved !== false;
   }
   function moveTextVertically(view: EditorView, dir: -1 | 1, requireNormal = false): boolean {
-    if (requireNormal && props.vimMode && vimStatus() === "INSERT") return false;
+    if (requireNormal && props.vimMode && !isNormal(view)) return false;
     if (moveLinesVertically(view, dir, rowSpan(view))) return true;
     if (!props.onMoveTextVertically || props.mode === "preview") return false;
     const head = view.state.selection.main.head;
@@ -166,7 +175,7 @@ export function createEditorKeymap(
       {
         key: "j",
         run: (view) => {
-          if (!props.vimMode || vimStatus() !== "NORMAL" || props.mode !== "live") return false;
+          if (!props.vimMode || !isNormal(view) || props.mode !== "live") return false;
           const sel = view.state.selection.main;
           if (!sel.empty) return false;
           const doc = view.state.doc;
@@ -189,7 +198,7 @@ export function createEditorKeymap(
       {
         key: "k",
         run: (view) => {
-          if (!props.vimMode || vimStatus() !== "NORMAL" || props.mode !== "live") return false;
+          if (!props.vimMode || !isNormal(view) || props.mode !== "live") return false;
           const sel = view.state.selection.main;
           if (!sel.empty) return false;
           const doc = view.state.doc;
@@ -205,6 +214,34 @@ export function createEditorKeymap(
               enterEmbedSlot(em, "end");
               return true;
             }
+          }
+          return false;
+        },
+      },
+      {
+        key: "h",
+        run: (view) => {
+          if (!props.vimMode || !isNormal(view) || props.mode !== "live") return false;
+          const sel = view.state.selection.main;
+          if (!sel.empty) return false;
+          const curEm = leadAt(view, view.state.doc.lineAt(sel.head).number);
+          if (curEm !== null) {
+            enterEmbedSlot(curEm, "start");
+            return true;
+          }
+          return false;
+        },
+      },
+      {
+        key: "l",
+        run: (view) => {
+          if (!props.vimMode || !isNormal(view) || props.mode !== "live") return false;
+          const sel = view.state.selection.main;
+          if (!sel.empty) return false;
+          const curEm = leadAt(view, view.state.doc.lineAt(sel.head).number);
+          if (curEm !== null) {
+            enterEmbedSlot(curEm, "start");
+            return true;
           }
           return false;
         },
@@ -314,14 +351,14 @@ export function createEditorKeymap(
             insertTokenSuggestion(tm[tokenIdx()] ?? tm[0]);
             return true;
           }
-          if (props.vimMode && vimStatus() !== "INSERT") return false;
+          if (!isInsert(view)) return false;
           return handleSmartEnter(view);
         },
       },
       {
         key: "Backspace",
         run: (view) => {
-          if (props.vimMode && vimStatus() !== "INSERT") return false;
+          if (!isInsert(view)) return false;
           const sel = view.state.selection.main;
           if (sel.empty && props.mode === "live") {
             const doc = view.state.doc;
@@ -380,14 +417,14 @@ export function createEditorKeymap(
             insertTokenSuggestion(tm[tokenIdx()] ?? tm[0]);
             return true;
           }
-          if (props.vimMode && vimStatus() !== "INSERT") return false;
+          if (!isInsert(view)) return false;
           return indentListLine(view, false);
         },
       },
       {
         key: "Shift-Tab",
         run: (view) => {
-          if (props.vimMode && vimStatus() !== "INSERT") return false;
+          if (!isInsert(view)) return false;
           return indentListLine(view, true);
         },
       },
@@ -413,7 +450,7 @@ export function createEditorKeymap(
           // In Vim mode, let @replit/codemirror-vim handle Escape in Insert/Visual mode;
           // pressing Escape while already in Normal mode cleanly exits the editor so Page shortcuts work.
           if (props.vimMode) {
-            if (vimStatus() !== "NORMAL" || !view.state.selection.main.empty) return false;
+            if (!isNormal(view) || !view.state.selection.main.empty) return false;
           }
           view.contentDOM.blur();
           props.onBlur?.();
@@ -458,6 +495,21 @@ export function createEditorKeymap(
           find.openFindBar(true);
           return true;
         },
+      },
+      {
+        key: "Mod-Alt-f",
+        run: () => {
+          find.openFindBar(true);
+          return true;
+        },
+      },
+      {
+        key: "Mod-l",
+        run: (view) => toggleTaskLine(view),
+      },
+      {
+        key: "Mod-/",
+        run: (view) => toggleCommentLine(view),
       },
       {
         key: "Alt-ArrowUp",

@@ -4,6 +4,7 @@ import { isValidMergeTarget, type ExtractPlan } from "../editor/noteComposer";
 import { fuzzyMatch } from "../paletteHelpers";
 import { pageIcon } from "../pageView";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
+import { createPointerHoverGuard } from "../pointerHoverGuard";
 
 export type NoteComposerState =
   | { mode: "extract"; sourceNode: TrackrNode; plan: ExtractPlan; fromPeek?: boolean }
@@ -33,6 +34,7 @@ export interface NoteComposerModalProps {
 export function NoteComposerModal(props: NoteComposerModalProps) {
   let dialogRef: HTMLDivElement | undefined;
   let primaryInputEl: HTMLInputElement | undefined;
+  const hoverGuard = createPointerHoverGuard();
 
   const isExtract = () => props.state.mode === "extract";
   const initialTitle = () =>
@@ -176,6 +178,7 @@ export function NoteComposerModal(props: NoteComposerModalProps) {
                   placeholder="Search target page…"
                   value={query()}
                   onInput={(e) => {
+                    hoverGuard.lock();
                     setQuery(e.currentTarget.value);
                     setSelectedIdx(0);
                   }}
@@ -183,9 +186,11 @@ export function NoteComposerModal(props: NoteComposerModalProps) {
                     const list = mergeCandidates();
                     if (e.key === "ArrowDown") {
                       e.preventDefault();
+                      hoverGuard.lock();
                       setSelectedIdx((i) => Math.min(list.length - 1, i + 1));
                     } else if (e.key === "ArrowUp") {
                       e.preventDefault();
+                      hoverGuard.lock();
                       setSelectedIdx((i) => Math.max(0, i - 1));
                     } else if (e.key === "Enter" && list[selectedIdx()]) {
                       e.preventDefault();
@@ -233,7 +238,7 @@ export function NoteComposerModal(props: NoteComposerModalProps) {
                           aria-selected={idx() === selectedIdx() ? "true" : "false"}
                           class={idx() === selectedIdx() ? "composer-item active" : "composer-item"}
                           disabled={busy()}
-                          onMouseEnter={() => setSelectedIdx(idx())}
+                          onMouseMove={(e) => hoverGuard.onMove(e, () => setSelectedIdx(idx()))}
                           onClick={() => void submitMerge(n)}
                         >
                           <span class="base-view-icon">{pageIcon(n)}</span>

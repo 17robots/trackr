@@ -25,7 +25,7 @@ import {
   type ExternalEmbedInfo,
 } from "../mediaEmbeds";
 import { isSafeEmbedPdfUrl, safeMediaUrl, safeUrl } from "../urlSafety";
-import { resolveRichTransclusionData } from "./transclusion";
+import { parseWikiImageEmbed, resolveRichTransclusionData } from "./transclusion";
 import { exportCanvasToSvg, isCanvasPageNode, parseCanvasDocument } from "../canvasDiagram";
 import { IconMusic } from "../Icons";
 
@@ -301,6 +301,31 @@ function InlineRich(props: {
           );
         }
         if (tok.kind === "wikilink" || tok.kind === "transclusion") {
+          if (tok.kind === "transclusion") {
+            const wikiImg = parseWikiImageEmbed(tok.target, tok.alias, props.blobBaseUrl);
+            if (wikiImg) {
+              const src = safeMediaUrl(wikiImg.src, "image");
+              if (!src) return <span>{wikiImg.alt || "Image"}</span>;
+              const imgStyle: Record<string, string> = {};
+              if (wikiImg.width) imgStyle.width = `${wikiImg.width}px`;
+              if (wikiImg.height) imgStyle.height = `${wikiImg.height}px`;
+              return (
+                <img
+                  class="md-preview-img"
+                  src={src}
+                  alt={wikiImg.alt || "Image"}
+                  style={Object.keys(imgStyle).length > 0 ? imgStyle : undefined}
+                  loading="lazy"
+                  decoding="async"
+                  title="Click to zoom"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onOpenLightbox?.(src, wikiImg.alt);
+                  }}
+                />
+              );
+            }
+          }
           const target = tok.target;
           const label = tok.kind === "transclusion" ? `¶ ${tok.alias}` : tok.label;
           const exists = () => targetExists(target);
@@ -754,6 +779,31 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
               );
             }
             if (blk.kind === "transclusion") {
+              const wikiImg = parseWikiImageEmbed(blk.target, blk.alias, props.blobBaseUrl);
+              if (wikiImg) {
+                const src = safeMediaUrl(wikiImg.src, "image");
+                if (!src) return <div class="muted">{wikiImg.alt || "Image"}</div>;
+                const imgStyle: Record<string, string> = {};
+                if (wikiImg.width) imgStyle.width = `${wikiImg.width}px`;
+                if (wikiImg.height) imgStyle.height = `${wikiImg.height}px`;
+                return (
+                  <div class="md-wiki-image-block" onClick={(e) => e.stopPropagation()}>
+                    <img
+                      class="md-preview-img"
+                      src={src}
+                      alt={wikiImg.alt || "Image"}
+                      style={Object.keys(imgStyle).length > 0 ? imgStyle : undefined}
+                      loading="lazy"
+                      decoding="async"
+                      title="Click to zoom"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onOpenLightbox(src, wikiImg.alt);
+                      }}
+                    />
+                  </div>
+                );
+              }
               const resolved = resolveRichTransclusionData(
                 blk.target,
                 blk.alias,

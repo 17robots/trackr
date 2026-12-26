@@ -145,6 +145,7 @@ export interface PagePropsDeps {
   openPlayground: () => Promise<void>;
   setNewPageModal: Setter<NewPageModalState | null>;
   openDailyNote: () => Promise<void>;
+  dailyNotesEnabled?: Accessor<boolean>;
   openCollectionInNewTab: (blk: PageBlock) => void;
   openDocTileAsPage: (b: PageBlock, inNewTab?: boolean) => Promise<void>;
   openWikilink: (targetTitle: string, inNewTab?: boolean) => Promise<void>;
@@ -175,6 +176,7 @@ export interface PagePropsDeps {
   ) => Promise<void>;
   discardUnusedBackingList: (sourceBlockId: number) => Promise<void>;
   revealNodeInSidebar?: (node: TrackrNode) => void;
+  hydrateNodeBody?: (nodeId: number) => Promise<TrackrNode | null> | void;
 }
 
 export function createPageProps(deps: PagePropsDeps) {
@@ -200,7 +202,7 @@ export function createPageProps(deps: PagePropsDeps) {
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
-    instantCreateDoc, instantCreateCollectionPage, instantCreateCanvasDiagram, openPlayground, setNewPageModal, openDailyNote,
+    instantCreateDoc, instantCreateCollectionPage, instantCreateCanvasDiagram, openPlayground, setNewPageModal, openDailyNote, dailyNotesEnabled,
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
     handleQuickInsertBlock, handleSaveDocBlock, commitBlocks,
     addExtraFieldToBlock, handlePromoteCollectionToModel, handleCreatePresetModel, handleCopyNodes,
@@ -465,7 +467,9 @@ export function createPageProps(deps: PagePropsDeps) {
         setModalError("");
         setNewPageModal({ parentId: null, parentLabel: "" });
       },
-      onOpenDailyNote: () => void openDailyNote(),
+      get onOpenDailyNote() {
+        return dailyNotesEnabled && !dailyNotesEnabled() ? undefined : () => void openDailyNote();
+      },
     };
   }
 
@@ -545,6 +549,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onCreateSourceCollection: (opts) => handleCreateSourceCollection(host(), opts),
       onSurfaceCollection: (page, mode) => void handleSurfaceCollection(page, mode),
       onDiscardUnusedBackingList: (blockId) => void discardUnusedBackingList(blockId),
+      onHydrateNode: deps.hydrateNodeBody,
     } satisfies BlockHandlers;
   }
 

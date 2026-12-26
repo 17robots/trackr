@@ -115,6 +115,7 @@ export interface CollectionProps {
   onOpenNode: (node: TrackrNode, rowOrder?: number[]) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
+  onHydrateNode?: (nodeId: number) => void;
   onDuplicateNode?: (node: TrackrNode) => void;
   onCopyNodes?: (nodes: TrackrNode[], mode?: "copy" | "cut") => void;
   onPasteNodes?: (overrideProps?: Record<string, PropValue>) => Promise<TrackrNode[]>;
@@ -480,6 +481,7 @@ export function CollectionViews(rawProps: CollectionProps) {
             highlightClassFor={highlightClassFor}
             rowActionsForNode={ctx.rowActionsForItem}
             onRunRowAction={props.onRunRowAction}
+            onHydrateNode={props.onHydrateNode}
           />
         </Show>
 
@@ -760,6 +762,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               onOpenNode={props.onOpenNode}
               onOpenNodeNewTab={props.onOpenNodeNewTab}
               onOpenWikilink={props.onOpenWikilink}
+              onHydrateNode={props.onHydrateNode}
               onUpdateBody={props.onUpdateBody}
               onQuickRename={props.onQuickRename}
               onQuickCreate={props.onQuickCreate}
@@ -788,6 +791,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               onOpenNode={props.onOpenNode}
               onOpenWikilink={props.onOpenWikilink}
               onUpdateBody={props.onUpdateBody}
+              onHydrateNode={props.onHydrateNode}
               onQuickCreate={props.onQuickCreate}
               onDeleteNode={props.onDeleteNode}
               renderPropBadge={(n, col) => renderCompactPropBadge(n, col, false)}

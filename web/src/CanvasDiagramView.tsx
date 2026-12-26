@@ -38,6 +38,7 @@ export interface CanvasDiagramViewProps {
   onOpenNode?: (node: TrackrNode, inNewTab?: boolean) => void;
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
   onSaveLinkedNodeBody?: (node: TrackrNode, nextBody: string) => void;
+  onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null> | void;
 }
 
 export function CanvasDiagramView(props: CanvasDiagramViewProps) {
@@ -103,9 +104,22 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
 
   const [drawerDraft, setDrawerDraft] = createSignal<string | null>(null);
   createEffect(
-    () => state.drawerNode(),
-    (dn) => {
-      setDrawerDraft(dn ? dn.body_md ?? "" : null);
+    () => {
+      const dn = state.drawerNode();
+      return dn ? ([dn.id, Boolean(dn.body_omitted), dn.body_md] as const) : null;
+    },
+    (info) => {
+      if (!info) {
+        setDrawerDraft(null);
+        return;
+      }
+      const [id, omitted, bodyMd] = info;
+      if (omitted) {
+        setDrawerDraft(null);
+        void props.onHydrateNode?.(id);
+        return;
+      }
+      setDrawerDraft(bodyMd ?? "");
     },
   );
 
@@ -124,7 +138,13 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
   function flushDrawerSave() {
     const dn = state.drawerNode();
     const draft = drawerDraft();
-    if (dn && draft !== null && draft !== (dn.body_md ?? "") && props.onSaveLinkedNodeBody) {
+    if (
+      dn &&
+      !dn.body_omitted &&
+      draft !== null &&
+      draft !== (dn.body_md ?? "") &&
+      props.onSaveLinkedNodeBody
+    ) {
       props.onSaveLinkedNodeBody(dn, draft);
     }
   }
@@ -135,6 +155,27 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
     const sel = state.selectedNodeIds();
     const picked = doc().nodes.filter((n) => sel.has(n.id) && n.type !== "group");
     if (picked.length === 0) return;
+    const hydratedBodies = new Map<number, string>();
+    if (props.onHydrateNode) {
+      const toHydrate: TrackrNode[] = [];
+      for (const n of picked) {
+        if (n.type === "file" && n.file && !isCanvasImagePath(n.file)) {
+          const t = canvasFileDisplayTitle(n.file);
+          const vn = state.titleMap().get(t.toLowerCase());
+          if (vn && vn.body_omitted) toHydrate.push(vn);
+        }
+      }
+      if (toHydrate.length > 0) {
+        const results = await Promise.all(
+          toHydrate.map((vn) => Promise.resolve(props.onHydrateNode!(vn.id))),
+        );
+        for (const full of results) {
+          if (full && typeof full.body_md === "string") {
+            hydratedBodies.set(full.id, full.body_md);
+          }
+        }
+      }
+    }
     const snippets: string[] = [];
     for (const n of picked) {
       if (n.type === "text" && n.text?.trim()) {
@@ -142,7 +183,8 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
       } else if (n.type === "file" && n.file && !isCanvasImagePath(n.file)) {
         const t = canvasFileDisplayTitle(n.file);
         const vn = state.titleMap().get(t.toLowerCase());
-        snippets.push(`- Page [[${t}]]:\n${(vn?.body_md ?? "").slice(0, 800)}`);
+        const body = vn ? (hydratedBodies.get(vn.id) ?? vn.body_md ?? "") : "";
+        snippets.push(`- Page [[${t}]]:\n${body.slice(0, 800)}`);
       } else if (n.type === "link" && n.url) {
         snippets.push(`- Link: ${n.url}`);
       }
@@ -440,10 +482,13 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
             <div class="cd-note-drawer-body">
               <textarea
                 class="cd-note-drawer-editor"
-                readonly={state.isReadOnly() || !props.onSaveLinkedNodeBody}
-                value={drawerDraft() ?? ""}
-                placeholder="Write Markdown notes…"
-                onInput={(e) => setDrawerDraft(e.currentTarget.value)}
+                readonly={state.isReadOnly() || !props.onSaveLinkedNodeBody || Boolean(dn().body_omitted)}
+                value={dn().body_omitted ? "" : (drawerDraft() ?? "")}
+                placeholder={dn().body_omitted ? "Loading note…" : "Write Markdown notes…"}
+                onInput={(e) => {
+                  if (dn().body_omitted) return;
+                  setDrawerDraft(e.currentTarget.value);
+                }}
                 onBlur={flushDrawerSave}
               />
             </div>
