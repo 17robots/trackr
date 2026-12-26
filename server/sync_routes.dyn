@@ -188,8 +188,10 @@ fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *Serve
     last_try: i64 = 0
     last_error: str = ""
     conflicts: i64 = 0
+    rejected: i64 = 0
     refused := false
     devices: []core.SyncDevice
+    mirrors: []core.MirrorStatus
     acc_buf: [64]u8
     acc_len: usize = 0
     err_buf: [512]u8
@@ -201,9 +203,11 @@ fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *Serve
       if me.device > 0 {
         role = "device"
         pending = core.pending_count(app.engine)
+        rejected = core.rejected_count(app.engine)
       } else {
         devices = core.list_devices(app.engine) catch []
       }
+      mirrors = core.list_mirror_statuses(app.engine)
     }
     {
       sync.lock(&app.lock)
@@ -222,15 +226,16 @@ fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *Serve
       access = #cast(str, acc_buf[..acc_len])
     }
     last_error = #cast(str, err_buf[..err_len])
-    out := strings.make_builder(512 + devices.len * 128)
+    out := strings.make_builder(512 + devices.len * 128 + mirrors.len * 160)
     strings.push_format(
       &out,
-      "{{\"role\":{},\"device\":{},\"name\":{},\"remote\":{},\"pending\":{},\"last_ok\":{},\"last_try\":{},\"last_error\":{},\"conflicts\":{},\"refused\":{},\"access\":{},\"login_required\":{},\"devices\":[",
+      "{{\"role\":{},\"device\":{},\"name\":{},\"remote\":{},\"pending\":{},\"rejected\":{},\"last_ok\":{},\"last_try\":{},\"last_error\":{},\"conflicts\":{},\"refused\":{},\"access\":{},\"login_required\":{},\"devices\":[",
       json.write_string(role),
       me.device,
       json.write_string(me.name),
       json.write_string(me.remote),
       pending,
+      rejected,
       last_ok,
       last_try,
       json.write_string(last_error),
@@ -253,6 +258,20 @@ fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *Serve
           d.revoked != 0,
         )
       }
+    }
+    strings.push(&out, "],\"mirrors\":[")
+    for i in 0..mirrors.len {
+      m := mirrors[i]
+      if i > 0 { strings.push(&out, ",") }
+      strings.push_format(
+        &out,
+        "{{\"workspace_id\":{},\"dir_path\":{},\"last_ok\":{},\"last_error\":{},\"last_error_at\":{}}}",
+        m.workspace_id,
+        json.write_string(m.dir_path),
+        m.last_ok,
+        json.write_string(m.last_error),
+        m.last_error_at,
+      )
     }
     strings.push(&out, "]}")
     try send_json(res, 200, strings.text(&out))
@@ -648,17 +667,26 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
   }
 
   // Push local changes, with the files their attachments need.
+  // On 400/403 push rejection, isolate and quarantine the offending row(s) in
+  // sync_rejected so valid rows still push and pulls are never wedged.
+  push_problem: str = ""
+  single_row_mode := false
   for round in 0..50 {
     _ = round
     if !sends { break }
     done := false
+    retry_single := false
+    stop_push := false
     region sync_push_scratch(block: 64 * 1024) {
       batch: core.PushBatch
       hashes: []str
+      pending_rows: i64 = 0
       {
         sq.checkout(&app.db_gate)
         defer sq.checkin(&app.db_gate)
+        pending_rows = core.pending_count(app.engine)
         limit := PushLimit
+        if single_row_mode { limit = 1 }
         batch = core.push_batch(app.engine, limit) catch { return round_problem("could not read local changes") }
         for batch.json.len > PushMaxBytes && limit > 1 {
           limit = limit / 8
@@ -685,25 +713,52 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
         reply := home_call(&me, "POST", "/api/v1/sync/push", batch.json) catch err {
           in dst { return round_problem(strings.format("can't reach home ({})", err)) }
         }
-        if reply.status != 200 {
-          in dst { return round_problem(reply_error("sending changes", &reply)) }
+        if reply.status == 401 {
+          in dst { return .{ problem: reply_error("home refused this copy", &reply), refused: true } }
         }
-        answer := json.parse_borrowed_bytes(reply.body) catch { return round_problem("home sent a reply that is not JSON") }
-        {
-          sq.checkout(&app.db_gate)
-          defer sq.checkin(&app.db_gate)
-          core.apply_home_rows(app.engine, json.object_get(answer, "results"), true) catch { return round_problem("could not take home's merged rows") }
-          core.set_events_pushed(app.engine, batch.last_event) catch {}
-        }
-        added_conflicts := json.get<i64>(answer, "conflicts") catch 0
-        if added_conflicts != 0 {
-          sync.lock(&app.lock)
-          app.sync.conflicts += added_conflicts
-          sync.unlock(&app.lock)
+        if reply.status == 400 || reply.status == 403 {
+          err_str := reply_error("sending changes", &reply)
+          if !single_row_mode && pending_rows > 1 {
+            single_row_mode = true
+            retry_single = true
+          } else {
+            in dst {
+              if push_problem.len == 0 { push_problem = #clone(err_str) }
+            }
+            sq.checkout(&app.db_gate)
+            quarantined := core.quarantine_first_pending_row(app.engine, #cast(i64, reply.status), err_str) catch false
+            if !quarantined {
+              // No sync_log row remained (rejected events only): advance events cursor so we don't wedge.
+              core.set_events_pushed(app.engine, batch.last_event) catch {}
+              stop_push = true
+            }
+            sq.checkin(&app.db_gate)
+          }
+        } else if reply.status != 200 {
+          err_str := reply_error("sending changes", &reply)
+          in dst {
+            if push_problem.len == 0 { push_problem = #clone(err_str) }
+          }
+          stop_push = true
+        } else {
+          answer := json.parse_borrowed_bytes(reply.body) catch { return round_problem("home sent a reply that is not JSON") }
+          {
+            sq.checkout(&app.db_gate)
+            defer sq.checkin(&app.db_gate)
+            core.apply_home_rows(app.engine, json.object_get(answer, "results"), true) catch { return round_problem("could not take home's merged rows") }
+            core.set_events_pushed(app.engine, batch.last_event) catch {}
+          }
+          added_conflicts := json.get<i64>(answer, "conflicts") catch 0
+          if added_conflicts != 0 {
+            sync.lock(&app.lock)
+            app.sync.conflicts += added_conflicts
+            sync.unlock(&app.lock)
+          }
         }
       }
     }
-    if done { break }
+    if retry_single { continue }
+    if done || stop_push { break }
   }
 
   // Pull everything home has that this device has not seen.
@@ -727,7 +782,9 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
       {
         sq.checkout(&app.db_gate)
         defer sq.checkin(&app.db_gate)
-        core.apply_home_rows(app.engine, json.object_get(doc, "changes"), false) catch { return round_problem("could not take home's changes") }
+        // For downgraded viewer copies (sends = false), overwrite stale local
+        // sync_log rows (quarantining them) instead of skipping home's updates.
+        core.apply_home_rows_opts(app.engine, json.object_get(doc, "changes"), false, !sends) catch { return round_problem("could not take home's changes") }
         core.set_pulled_seq(app.engine, json.get<i64>(doc, "seq") catch since) catch {}
       }
       more = json.get<bool>(doc, "more") catch false
@@ -736,20 +793,46 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
   }
 
   // Fetch files the vault refers to that are not here yet.
+  blob_now := time.realtime_now().seconds
   missing: []str
   {
     sq.checkout(&app.db_gate)
     defer sq.checkin(&app.db_gate)
-    missing = core.missing_blobs(app.engine, 20)
+    missing = core.missing_blobs_due(app.engine, 20, blob_now)
   }
   for h in missing {
     region sync_missing_blob_scratch(block: 64 * 1024) {
-      reply := home_call(&me, "GET", strings.format("/api/v1/blobs/{}", h), "") catch { continue }
-      if reply.status != 200 { continue }
+      reply := home_call(&me, "GET", strings.format("/api/v1/blobs/{}", h), "") catch err {
+        sq.checkout(&app.db_gate)
+        core.record_blob_fetch_failure(app.engine, h, blob_now, false, strings.format("fetch failed ({})", err))
+        sq.checkin(&app.db_gate)
+        continue
+      }
+      if reply.status == 404 || reply.status == 410 {
+        sq.checkout(&app.db_gate)
+        core.record_blob_fetch_failure(app.engine, h, blob_now, true, strings.format("HTTP {}", reply.status))
+        sq.checkin(&app.db_gate)
+        continue
+      }
+      if reply.status != 200 {
+        sq.checkout(&app.db_gate)
+        core.record_blob_fetch_failure(app.engine, h, blob_now, false, strings.format("HTTP {}", reply.status))
+        sq.checkin(&app.db_gate)
+        continue
+      }
       sq.checkout(&app.db_gate)
-      core.store_blob_bytes(app.engine, h, reply.body) catch {}
+      stored := true
+      core.store_blob_bytes(app.engine, h, reply.body) catch {
+        stored = false
+      }
+      if !stored {
+        core.record_blob_fetch_failure(app.engine, h, blob_now, true, "blob hash mismatch")
+      }
       sq.checkin(&app.db_gate)
     }
+  }
+  if push_problem.len > 0 {
+    return round_problem(push_problem)
   }
   if !sends {
     pending: i64 = 0

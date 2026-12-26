@@ -1,5 +1,6 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import type { AiCompleteInput, AiProviderConnection, AiProvidersResponse, AiResponse } from "../api";
+import { resolveSelectedAiConnection } from "../askVaultHelpers";
 
 export type InlineAiMode = NonNullable<AiCompleteInput["mode"]>;
 
@@ -9,7 +10,7 @@ export interface AiPromptPopoverProps {
   selectedText: string;
   surroundingContext: string;
   onLoadProviders: () => Promise<AiProvidersResponse>;
-  onRunAi: (input: AiCompleteInput) => Promise<AiResponse>;
+  onRunAi: (input: AiCompleteInput & { signal?: AbortSignal }) => Promise<AiResponse>;
   onInsert: (text: string, replaceSelection: boolean) => void;
   onOpenAiSettings?: () => void;
   onClose: () => void;
@@ -34,11 +35,27 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   let inputRef: HTMLInputElement | undefined;
+  let abortCtrl: AbortController | null = null;
+
+  const stopRun = () => {
+    if (!abortCtrl) return;
+    abortCtrl.abort();
+    abortCtrl = null;
+    setBusy(false);
+  };
+
+  onCleanup(() => {
+    abortCtrl?.abort();
+    abortCtrl = null;
+  });
 
   createEffect(
     () => props.open,
     (isOpen) => {
-      if (!isOpen) return;
+      if (!isOpen) {
+        stopRun();
+        return;
+      }
       setMode(props.initialMode ?? "");
       setResult("");
       setError("");
@@ -48,9 +65,10 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
         try {
           const res = await props.onLoadProviders();
           setProviders(res.connections ?? []);
-          if (!connection()) setConnection(res.default_connection || res.connections?.[0]?.name || "");
+          setConnection(resolveSelectedAiConnection(connection(), res));
         } catch {
           setProviders([]);
+          setConnection("");
         }
       })();
     },
@@ -61,6 +79,9 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
     const p = (overridePrompt ?? prompt()).trim();
     const ctx = props.selectedText.trim() || props.surroundingContext.trim();
     if (!p && !m) return;
+    abortCtrl?.abort();
+    const ctrl = new AbortController();
+    abortCtrl = ctrl;
     setBusy(true);
     setError("");
     try {
@@ -69,7 +90,9 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
         mode: m,
         prompt: p || AI_PRESETS.find((x) => x.mode === m)?.prompt || "",
         context: ctx,
+        signal: ctrl.signal,
       });
+      if (ctrl.signal.aborted) return;
       if (!res.ok) {
         setError(res.error || "AI request failed");
       } else {
@@ -77,9 +100,20 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
         setResultModel(res.model || "");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not reach AI provider");
+      const aborted =
+        ctrl.signal.aborted ||
+        (typeof DOMException !== "undefined" && err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError");
+      if (aborted) {
+        setError("Generation cancelled");
+      } else {
+        setError(err instanceof Error ? err.message : "Could not reach AI provider");
+      }
     } finally {
-      setBusy(false);
+      if (abortCtrl === ctrl) {
+        abortCtrl = null;
+        setBusy(false);
+      }
     }
   };
 
@@ -172,9 +206,18 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
               }
               onInput={(e) => setPrompt(e.currentTarget.value)}
             />
-            <button type="submit" class="btn-primary xs" disabled={busy() || (!prompt().trim() && !mode())}>
-              {busy() ? "Generating…" : "Run"}
-            </button>
+            <Show
+              when={busy()}
+              fallback={
+                <button type="submit" class="btn-primary xs" disabled={!prompt().trim() && !mode()}>
+                  Run
+                </button>
+              }
+            >
+              <button type="button" class="btn-ghost xs" onClick={stopRun} title="Cancel AI generation">
+                Stop
+              </button>
+            </Show>
           </form>
 
           <div style={{ display: "flex", "flex-wrap": "wrap", gap: "4px" }}>

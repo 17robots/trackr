@@ -3,6 +3,9 @@
 // files, and imports external edits or newly added files back into SQLite.
 
 use "core/bytes"
+use "core/crypto/sha256"
+use "core/encoding/hex"
+use json "core/encoding/json"
 use "core/io"
 use "core/parse"
 use "core/strings"
@@ -11,6 +14,54 @@ use "std/process"
 use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
+
+pub struct MirrorStatus {
+  workspace_id: i64,
+  dir_path: str,
+  last_ok: i64,
+  last_error: str,
+  last_error_at: i64,
+}
+
+fn ensure_mirror_status_table(db: *const orm.Db) in region {
+  _ = orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS mirror_status (workspace_id INTEGER PRIMARY KEY, dir_path TEXT NOT NULL DEFAULT '', last_ok INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', last_error_at INTEGER NOT NULL DEFAULT 0)",
+  ) catch 0
+}
+
+pub fn record_mirror_status(
+  eng: *Engine,
+  workspace_id: i64,
+  dir_path: str,
+  last_ok: i64,
+  last_error: str,
+  last_error_at: i64,
+) in region {
+  ensure_mirror_status_table(&eng.db)
+  _ = orm.exec_sql(
+    &eng.db,
+    "INSERT OR REPLACE INTO mirror_status (workspace_id, dir_path, last_ok, last_error, last_error_at) VALUES ({}, {}, {}, {}, {})",
+    workspace_id,
+    dir_path,
+    last_ok,
+    last_error,
+    last_error_at,
+  ) catch 0
+}
+
+pub fn clear_mirror_status(eng: *Engine, workspace_id: i64) in region {
+  ensure_mirror_status_table(&eng.db)
+  _ = orm.exec_sql(&eng.db, "DELETE FROM mirror_status WHERE workspace_id = {}", workspace_id) catch 0
+}
+
+pub fn list_mirror_statuses(eng: *const Engine) []MirrorStatus in region {
+  ensure_mirror_status_table(&eng.db)
+  return orm.query_sql<MirrorStatus>(
+    &eng.db,
+    "SELECT workspace_id, dir_path, last_ok, last_error, last_error_at FROM mirror_status ORDER BY workspace_id ASC",
+  ) catch []
+}
 
 pub struct SyncReport {
   models_synced: i64,
@@ -69,6 +120,212 @@ fn name_reserved(parent_id: i64, lower: str) bool {
   return lower == "_container.dcf" || lower == "_page"
 }
 
+// Basic NFC composition for common ASCII base letter + UTF-8 combining
+// diacritic pairs (as emitted by macOS HFS+/APFS NFD filenames).
+fn compose_ascii_combining(base: u8, comb_b2: u8) u8 {
+  // Combining marks under 0xCC: 0x80=grave, 0x81=acute, 0x82=circumflex,
+  // 0x83=tilde, 0x88=diaeresis, 0x8A=ring, 0xA7=cedilla.
+  // Returns the second byte of the 0xC3 XX Latin-1 UTF-8 sequence, or 0 if none.
+  case comb_b2 {
+    0x80 => {
+      case base {
+        'A' => { return 0x80 }
+        'E' => { return 0x88 }
+        'I' => { return 0x8C }
+        'O' => { return 0x92 }
+        'U' => { return 0x99 }
+        'a' => { return 0xA0 }
+        'e' => { return 0xA8 }
+        'i' => { return 0xAC }
+        'o' => { return 0xB2 }
+        'u' => { return 0xB9 }
+        _ => { return 0 }
+      }
+    }
+    0x81 => {
+      case base {
+        'A' => { return 0x81 }
+        'E' => { return 0x89 }
+        'I' => { return 0x8D }
+        'O' => { return 0x93 }
+        'U' => { return 0x9A }
+        'Y' => { return 0x9D }
+        'a' => { return 0xA1 }
+        'e' => { return 0xA9 }
+        'i' => { return 0xAD }
+        'o' => { return 0xB3 }
+        'u' => { return 0xBA }
+        'y' => { return 0xBD }
+        _ => { return 0 }
+      }
+    }
+    0x82 => {
+      case base {
+        'A' => { return 0x82 }
+        'E' => { return 0x8A }
+        'I' => { return 0x8E }
+        'O' => { return 0x94 }
+        'U' => { return 0x9B }
+        'a' => { return 0xA2 }
+        'e' => { return 0xAA }
+        'i' => { return 0xAE }
+        'o' => { return 0xB4 }
+        'u' => { return 0xBB }
+        _ => { return 0 }
+      }
+    }
+    0x83 => {
+      case base {
+        'A' => { return 0x83 }
+        'N' => { return 0x91 }
+        'O' => { return 0x95 }
+        'a' => { return 0xA3 }
+        'n' => { return 0xB1 }
+        'o' => { return 0xB5 }
+        _ => { return 0 }
+      }
+    }
+    0x88 => {
+      case base {
+        'A' => { return 0x84 }
+        'E' => { return 0x8B }
+        'I' => { return 0x8F }
+        'O' => { return 0x96 }
+        'U' => { return 0x9C }
+        'a' => { return 0xA4 }
+        'e' => { return 0xAB }
+        'i' => { return 0xAF }
+        'o' => { return 0xB6 }
+        'u' => { return 0xBC }
+        'y' => { return 0xBF }
+        _ => { return 0 }
+      }
+    }
+    0x8A => {
+      case base {
+        'A' => { return 0x85 }
+        'a' => { return 0xA5 }
+        _ => { return 0 }
+      }
+    }
+    0xA7 => {
+      case base {
+        'C' => { return 0x87 }
+        'c' => { return 0xA7 }
+        _ => { return 0 }
+      }
+    }
+    _ => { return 0 }
+  }
+}
+
+pub fn normalize_nfc_basic(s: str) str in region {
+  has_cc := false
+  for i in 0..s.len {
+    if s[i] == 0xCC {
+      has_cc = true
+      break
+    }
+  }
+  if !has_cc { return s }
+  b := strings.make_builder(s.len)
+  i: usize = 0
+  for i < s.len {
+    if i + 2 < s.len && s[i] < 0x80 && s[i + 1] == 0xCC {
+      comp := compose_ascii_combining(s[i], s[i + 2])
+      if comp != 0 {
+        strings.push_byte(&b, 0xC3)
+        strings.push_byte(&b, comp)
+        i += 3
+        continue
+      }
+    }
+    strings.push_byte(&b, s[i])
+    i += 1
+  }
+  return strings.text(&b)
+}
+
+// Case-folds ASCII, Latin-1 Supplement, Latin Extended-A, Greek, and Cyrillic
+// after basic NFC normalization so case-folding filesystems (APFS/NTFS) never
+// collide on non-ASCII sibling names like "Über" vs "über".
+pub fn unicode_fold_key(raw: str) str in region {
+  s := normalize_nfc_basic(raw)
+  b := strings.make_builder(s.len)
+  i: usize = 0
+  for i < s.len {
+    c := s[i]
+    if c >= 'A' && c <= 'Z' {
+      strings.push_byte(&b, c + 32)
+      i += 1
+      continue
+    }
+    if i + 1 < s.len {
+      n := s[i + 1]
+      if c == 0xC3 && n >= 0x80 && n <= 0x9E && n != 0x97 {
+        strings.push_byte(&b, 0xC3)
+        strings.push_byte(&b, n + 0x20)
+        i += 2
+        continue
+      }
+      if c == 0xC4 {
+        if (n >= 0x80 && n <= 0xB7 && (n & 1) == 0) || (n >= 0xB9 && n <= 0xBE && (n & 1) == 1) {
+          strings.push_byte(&b, 0xC4)
+          strings.push_byte(&b, n + 1)
+          i += 2
+          continue
+        }
+      }
+      if c == 0xC5 {
+        if (n >= 0x81 && n <= 0x87 && (n & 1) == 1) || (n >= 0x8A && n <= 0xB7 && (n & 1) == 0) || (n >= 0xB9 && n <= 0xBD && (n & 1) == 1) {
+          strings.push_byte(&b, 0xC5)
+          strings.push_byte(&b, n + 1)
+          i += 2
+          continue
+        }
+      }
+      if c == 0xCE && n >= 0x91 && n <= 0x9F {
+        strings.push_byte(&b, 0xCE)
+        strings.push_byte(&b, n + 0x20)
+        i += 2
+        continue
+      }
+      if c == 0xCE && n >= 0xA0 && n <= 0xA9 && n != 0xA2 {
+        strings.push_byte(&b, 0xCF)
+        strings.push_byte(&b, n - 0x20)
+        i += 2
+        continue
+      }
+      if c == 0xD0 && n >= 0x90 && n <= 0x9F {
+        strings.push_byte(&b, 0xD0)
+        strings.push_byte(&b, n + 0x20)
+        i += 2
+        continue
+      }
+      if c == 0xD0 && n >= 0xA0 && n <= 0xAF {
+        strings.push_byte(&b, 0xD1)
+        strings.push_byte(&b, n - 0x20)
+        i += 2
+        continue
+      }
+      if c == 0xD0 && n == 0x81 {
+        strings.push_byte(&b, 0xD1)
+        strings.push_byte(&b, 0x91)
+        i += 2
+        continue
+      }
+    }
+    strings.push_byte(&b, c)
+    i += 1
+  }
+  return strings.text(&b)
+}
+
+fn titles_match_normalized(a: str, b: str) bool in region {
+  if a == b { return true }
+  return normalize_nfc_basic(a) == normalize_nfc_basic(b)
+}
+
 fn build_export_names(nodes: []const Node) ExportNames in region dst {
   names := ExportNames{
     segments: #alloc([]str, nodes.len),
@@ -93,7 +350,7 @@ fn build_export_names(nodes: []const Node) ExportNames in region dst {
         } else if attempt > 1 {
           cand = strings.format("{} ({}-{})", base, n.id, attempt)
         }
-        lower := strings.ascii_lower(cand)
+        lower := unicode_fold_key(cand)
         key := strings.format("{}/{}", parent, lower)
         if !name_reserved(parent, lower) && !(key in used) {
           in dst {
@@ -388,6 +645,249 @@ fn safe_write_all_under(root_dir: str, path: str, data: []const u8) bool!io.IoEr
   return true
 }
 
+fn files_match_bytes(a_path: str, b_path: str) bool {
+  ia := fs.metadata(a_path) catch { return false }
+  ib := fs.metadata(b_path) catch { return false }
+  if fs.is_directory(ia) || fs.is_directory(ib) { return false }
+  if ia.size != ib.size { return false }
+  fa := fs.open(a_path) catch { return false }
+  defer fs.close(&fa)
+  fb := fs.open(b_path) catch { return false }
+  defer fs.close(&fb)
+  ba: [8192]u8
+  bb: [8192]u8
+  for {
+    na := fs.read(&fa, ba[..]) catch { return false }
+    if na == 0 {
+      nb := fs.read(&fb, bb[..1]) catch { return false }
+      return nb == 0
+    }
+    got_b: usize = 0
+    for got_b < na {
+      nb := fs.read(&fb, bb[got_b..na]) catch { return false }
+      if nb == 0 { return false }
+      got_b += nb
+    }
+    if !bytes.equal(ba[..na], bb[..na]) { return false }
+  }
+}
+
+// Streaming file copy (no 16 MB in-memory cap) with byte-content equality skip
+// and atomic temp-file swap.
+fn safe_copy_file_under(root_dir: str, src_path: str, dest_path: str) bool!io.IoErr in region {
+  try reject_symlink_under(root_dir, dest_path)
+  if fs.exists(dest_path) && files_match_bytes(src_path, dest_path) { return false }
+  pdir := parent_dir_of(dest_path)
+  if pdir.len > 0 { try safe_mkdir_under(root_dir, pdir) }
+  tmp_path := strings.format("{}/.trackr-copy-{}.tmp", pdir, random_token() catch "t")
+  moved := false
+  defer {
+    if !moved { fs.remove(tmp_path) catch {} }
+  }
+  src_f := try fs.open(src_path)
+  defer fs.close(&src_f)
+  dst_f := try fs.create_private(tmp_path)
+  closed_dst := false
+  defer {
+    if !closed_dst { fs.close(&dst_f) }
+  }
+  buf: [65536]u8
+  for {
+    n := try fs.read(&src_f, buf[..])
+    if n == 0 { break }
+    try fs.write(&dst_f, buf[..n])
+  }
+  fs.close(&dst_f)
+  closed_dst = true
+  try fs.rename(tmp_path, dest_path)
+  moved = true
+  return true
+}
+
+fn sync_sha256_hex(s: str) str in region {
+  digest: [32]u8
+  return hex.encode_str(sha256.sum(digest[..], s))
+}
+
+fn is_safe_manifest_rel(rel: str) bool {
+  if rel.len == 0 || rel[0] == '/' { return false }
+  if rel == ".trackr" || rel == ".trackr/sync.dcf" || rel == ".trackr/workspace.dcf" || rel == ".trackr/folders.dcf" || rel == ".trackr/mirror_manifest.json" {
+    return false
+  }
+  pos: usize = 0
+  for pos < rel.len {
+    end := pos
+    for end < rel.len && rel[end] != '/' { end += 1 }
+    seg := rel[pos..end]
+    if seg.len == 0 || seg == "." || seg == ".." { return false }
+    pos = end + 1
+  }
+  return true
+}
+
+fn is_fingerprinted_rel(rel: str) bool {
+  if rel.len == 0 { return false }
+  if strings.starts_with(rel, ".trackr/models/") {
+    return strings.ends_with(rel, ".schema.dcf")
+  }
+  if rel[0] == '.' { return false }
+  if strings.starts_with(rel, "assets/") {
+    rest := rel[7..]
+    return rest.len > 0 && rest[0] != '.' && !strings.contains(rest, "/")
+  }
+  return strings.ends_with(rel, ".md") || strings.ends_with(rel, ".dcf") || strings.ends_with(rel, ".canvas")
+}
+
+fn fingerprinted_file_fp(rel: str, full_path: str) u64 {
+  if !is_fingerprinted_rel(rel) { return 0 }
+  if is_symlink_path(full_path) { return 0 }
+  info := fs.metadata(full_path) catch { return 0 }
+  if fs.is_directory(info) { return 0 }
+  fh: u64 = 14695981039346656037
+  fh = fnv1a_str(fh, rel)
+  fh = fnv1a_i64(fh, #cast(i64, info.size))
+  fh = fnv1a_i64(fh, info.modified_seconds)
+  fh = fnv1a_i64(fh, info.modified_nanoseconds)
+  return fh
+}
+
+fn load_mirror_manifest_hashes(root_dir: str) map[str]str in region dst {
+  out: map[str]str
+  dot_dir := strings.format("{}/.trackr", root_dir)
+  path := strings.format("{}/mirror_manifest.json", dot_dir)
+  if !fs.exists(path) || is_symlink_path(dot_dir) || is_symlink_path(path) { return #take(&out) }
+  raw := fs.read_text_bounded(path, 8 * (1024 * 1024)) catch { return #take(&out) }
+  doc := json.parse_borrowed(raw) catch &json.Nil
+  files := json.object_get(doc, "files")
+  if json.kind(files) != .Object { return #take(&out) }
+  m := files.first
+  for m != nil {
+    h := json.as<str>(m) catch ""
+    if m.key.len > 0 && h.len > 0 {
+      in dst { out[#clone(m.key)] = #clone(h) }
+    }
+    m = m.next
+  }
+  return #take(&out)
+}
+
+fn try_remove_empty_ancestor_dirs(root_dir: str, rel: str, keep_dirs: *const map[str]bool) in region {
+  cur := parent_dir_of(rel)
+  guard: i32 = 0
+  for cur.len > 0 && guard < 32 {
+    if cur == ".trackr" || cur == ".trackr/models" || strings.starts_with(cur, ".trackr/") { break }
+    if cur in keep_dirs.* { break }
+    full := strings.format("{}/{}", root_dir, cur)
+    if is_symlink_path(full) { break }
+    entries := fs.list(full) catch { break }
+    if entries.len > 0 { break }
+    fs.remove_directory(full) catch { break }
+    cur = parent_dir_of(cur)
+    guard += 1
+  }
+}
+
+fn prune_stale_mirror_entries(
+  root_dir: str,
+  keep_files: *const map[str]str,
+  keep_dirs: *const map[str]bool,
+  fp_delta: *u64,
+) in region {
+  dot_dir := strings.format("{}/.trackr", root_dir)
+  path := strings.format("{}/mirror_manifest.json", dot_dir)
+  if !fs.exists(path) || is_symlink_path(dot_dir) || is_symlink_path(path) { return }
+  raw := fs.read_text_bounded(path, 8 * (1024 * 1024)) catch { return }
+  doc := json.parse_borrowed(raw) catch &json.Nil
+  files := json.object_get(doc, "files")
+  if json.kind(files) == .Object {
+    m := files.first
+    for m != nil {
+      old_rel := m.key
+      m = m.next
+      if (old_rel in keep_files.*) || !is_safe_manifest_rel(old_rel) { continue }
+      region scratch(label: "core.sync_prune_file", limit: 256 * 1024) {
+        full := strings.format("{}/{}", root_dir, old_rel)
+        reject_symlink_under(root_dir, full) catch { continue }
+        if fs.exists(full) {
+          old_fp := fingerprinted_file_fp(old_rel, full)
+          fs.remove(full) catch { continue }
+          if fp_delta != nil { fp_delta.* ^= old_fp }
+          try_remove_empty_ancestor_dirs(root_dir, old_rel, keep_dirs)
+        }
+      }
+    }
+  }
+  dirs := json.object_get(doc, "dirs")
+  n_dirs := json.count(dirs)
+  if n_dirs > 0 {
+    // Collect and sort deepest-first by byte length so child dirs remove before parents.
+    dlist: [..]str
+    #reserve(&dlist, n_dirs)
+    for i in 0..n_dirs {
+      d := json.as<str>(json.at(dirs, i)) catch ""
+      if d.len > 0 && !(d in keep_dirs.*) && is_safe_manifest_rel(d) && !strings.starts_with(d, ".trackr") {
+        #push(&dlist, d)
+      }
+    }
+    // Simple insertion sort descending by length (mirror dir counts are modest).
+    for i in 1..dlist.len {
+      key := dlist[i]
+      j := i
+      for j > 0 && dlist[j - 1].len < key.len {
+        dlist[j] = dlist[j - 1]
+        j -= 1
+      }
+      dlist[j] = key
+    }
+    for old_dir in dlist[..] {
+      region scratch(label: "core.sync_prune_dir", limit: 128 * 1024) {
+        full := strings.format("{}/{}", root_dir, old_dir)
+        reject_symlink_under(root_dir, full) catch { continue }
+        if !fs.exists(full) { continue }
+        entries := fs.list(full) catch { continue }
+        if entries.len == 0 {
+          fs.remove_directory(full) catch {}
+        }
+      }
+    }
+  }
+}
+
+fn write_mirror_manifest(
+  root_dir: str,
+  file_order: []const str,
+  file_hashes: *const map[str]str,
+  dir_order: []const str,
+) !io.IoErr in region {
+  b := strings.make_builder(512 + file_order.len * 96 + dir_order.len * 40)
+  strings.push(&b, "{\"files\":{")
+  wrote_f: usize = 0
+  for rel in file_order {
+    h := file_hashes.*[rel] catch ""
+    if wrote_f > 0 { strings.push(&b, ",") }
+    wrote_f += 1
+    strings.push_format(&b, "{}:{}", json.write_string(rel), json.write_string(h))
+  }
+  strings.push(&b, "},\"dirs\":[")
+  for i in 0..dir_order.len {
+    if i > 0 { strings.push(&b, ",") }
+    strings.push(&b, json.write_string(dir_order[i]))
+  }
+  strings.push(&b, "]}\n")
+  mpath := strings.format("{}/.trackr/mirror_manifest.json", root_dir)
+  _ = try safe_write_text_under(root_dir, mpath, strings.text(&b))
+}
+
+fn node_has_models(all_models: []const NodeModelRow, node_id: i64) bool {
+  mi := lower_bound_models(all_models, node_id)
+  return mi < all_models.len && all_models[mi].node_id == node_id
+}
+
+fn node_has_props(all_props: []const NodeProp, node_id: i64) bool {
+  pi := lower_bound_props(all_props, node_id)
+  return pi < all_props.len && all_props[pi].node_id == node_id
+}
+
 struct EmbeddedColFolder {
   host_id: i64,
   block_id: i64,
@@ -561,7 +1061,7 @@ pub fn export_workspace_dir(
   workspace_id: i64,
   dir_path: str,
 ) SyncReport!io.IoErr {
-  return try export_workspace_dir_opt(eng, nil, workspace_id, dir_path)
+  return try export_workspace_dir_opt(eng, nil, workspace_id, dir_path, nil, nil)
 }
 
 pub fn export_workspace_dir_gated(
@@ -570,7 +1070,24 @@ pub fn export_workspace_dir_gated(
   workspace_id: i64,
   dir_path: str,
 ) SyncReport!io.IoErr {
-  return try export_workspace_dir_opt(eng, gate, workspace_id, dir_path)
+  return try export_workspace_dir_opt(eng, gate, workspace_id, dir_path, nil, nil)
+}
+
+fn export_write_tracked_text(
+  dir_path: str,
+  rel: str,
+  full_path: str,
+  text: str,
+  fp_delta: *u64,
+  report: *SyncReport,
+) !io.IoErr {
+  old_fp := fingerprinted_file_fp(rel, full_path)
+  if try safe_write_text_under(dir_path, full_path, text) {
+    report.files_written += 1
+    if fp_delta != nil {
+      fp_delta.* ^= old_fp ^ fingerprinted_file_fp(rel, full_path)
+    }
+  }
 }
 
 fn export_workspace_dir_opt(
@@ -578,11 +1095,15 @@ fn export_workspace_dir_opt(
   gate: *sq.Gate,
   workspace_id: i64,
   dir_path: str,
+  out_snap_seq: *i64,
+  out_fp_delta: *u64,
 ) SyncReport!io.IoErr {
+  if out_fp_delta != nil { out_fp_delta.* = 0 }
   region work {
     // Snapshot all DB state into `work` before doing any disk I/O so `gate`
     // is never held across filesystem writes.
     if gate != nil { sq.checkout(gate) }
+    snap_seq := latest_event_seq(eng, workspace_id) catch 0
     bp := export_blueprint_dcf(eng, workspace_id) catch err {
       if gate != nil { sq.checkin(gate) }
       fail err
@@ -605,6 +1126,7 @@ fn export_workspace_dir_opt(
     all_blocks := list_all_blocks(eng, workspace_id) catch []
     atts := list_attachments(eng, workspace_id, orm.none<i64>()) catch []
     if gate != nil { sq.checkin(gate) }
+    if out_snap_seq != nil { out_snap_seq.* = snap_seq }
 
     if is_symlink_path(dir_path) { fail .PermissionDenied }
     try fs.make_directory_all(dir_path)
@@ -614,6 +1136,12 @@ fn export_workspace_dir_opt(
     try safe_mkdir_under(dir_path, models_dir)
 
     report := SyncReport{}
+    exported_files: map[str]str
+    exported_file_order: [..]str
+    exported_dirs: map[str]bool
+    exported_dir_order: [..]str
+    #reserve(&exported_files, nodes.len + models.len + atts.len + 4)
+    #reserve(&exported_dirs, nodes.len + 4)
 
     // 1. Export hidden metadata into .trackr/ (zero visible plumbing files in user folders!)
     region scratch(from: &work) {
@@ -631,9 +1159,13 @@ fn export_workspace_dir_opt(
     // 2. Export DCF 0.6 Model schemas into .trackr/models/<name>.schema.dcf
     for m in models {
       region scratch(from: &work) {
-        mpath := strings.format("{}/{}.schema.dcf", models_dir, sanitize_filename(m.name))
-        if try safe_write_text_under(dir_path, mpath, m.schema_dcf) {
-          report.files_written += 1
+        mrel := strings.format(".trackr/models/{}.schema.dcf", sanitize_filename(m.name))
+        mpath := strings.format("{}/{}", dir_path, mrel)
+        try export_write_tracked_text(dir_path, mrel, mpath, m.schema_dcf, out_fp_delta, &report)
+        mh := sync_sha256_hex(m.schema_dcf)
+        in work {
+          if !(mrel in exported_files) { #push(&exported_file_order, #clone(mrel)) }
+          exported_files[#clone(mrel)] = #clone(mh)
         }
         report.models_synced += 1
       }
@@ -663,7 +1195,7 @@ fn export_workspace_dir_opt(
       pid: i64 = 0
       if n.parent_id.valid { pid = n.parent_id.value }
       region scratch(from: &work) {
-        k := strings.format("{}/{}", pid, strings.ascii_lower(names.segments[i]))
+        k := strings.format("{}/{}", pid, unicode_fold_key(names.segments[i]))
         in work { used_col_seg[#clone(k)] = true }
       }
     }
@@ -694,7 +1226,7 @@ fn export_workspace_dir_opt(
             } else if attempt > 1 {
               cand = strings.format("{} ({}-{})", base, blk.id, attempt)
             }
-            k := strings.format("{}/{}", host.id, strings.ascii_lower(cand))
+            k := strings.format("{}/{}", host.id, unicode_fold_key(cand))
             if !(k in used_col_seg) {
               in work {
                 used_col_seg[#clone(k)] = true
@@ -723,7 +1255,7 @@ fn export_workspace_dir_opt(
     // 4. Write clean, self-describing files:
     //    - Regular pages & items  -> <Name>.md (+ <Name>/ folder if it has sub-pages/collections)
     //    - Collection pages       -> <Name>.collection.dcf + <Name>/ folder
-    //    - Canvas pages           -> <Name>.canvas (JSON Canvas 1.0; + <Name>.md only if it also has prose/props)
+    //    - Canvas pages           -> <Name>.canvas (JSON Canvas 1.0; + <Name>.md if it has prose, props, or models)
     //    - Embedded collections   -> <Host>/<ColName>.collection.dcf + <Host>/<ColName>/ folder
     fb := strings.make_builder(512)
     strings.push(&fb, "folders = [\n")
@@ -742,36 +1274,51 @@ fn export_workspace_dir_opt(
 
         if n.view_mode == "collection" {
           col_cfg := find_primary_collection_config(all_blocks, n.id)
-          col_path := strings.format("{}/{}.collection.dcf", target_dir, names.segments[i])
-          if try safe_write_text_under(
-            dir_path,
-            col_path,
-            format_collection_dcf(n.id, n.title, "collection", 0, 0, "", col_cfg, n.body_md),
-          ) {
-            report.files_written += 1
+          col_rel := strings.format("{}.collection.dcf", node_rel)
+          col_path := strings.format("{}/{}", dir_path, col_rel)
+          col_text := format_collection_dcf(n.id, n.title, "collection", 0, 0, "", col_cfg, n.body_md)
+          try export_write_tracked_text(dir_path, col_rel, col_path, col_text, out_fp_delta, &report)
+          ch := sync_sha256_hex(col_text)
+          in work {
+            if !(col_rel in exported_files) { #push(&exported_file_order, #clone(col_rel)) }
+            exported_files[#clone(col_rel)] = #clone(ch)
           }
           report.nodes_exported += 1
         } else if n.view_mode == "canvas" {
           sp := split_canvas_body(n.body_md)
           diag := sp.diagram
           if diag.len == 0 { diag = "{\n\t\"nodes\": [],\n\t\"edges\": []\n}\n" }
-          cpath := strings.format("{}/{}.canvas", target_dir, names.segments[i])
-          if try safe_write_text_under(dir_path, cpath, diag) {
-            report.files_written += 1
+          crel := strings.format("{}.canvas", node_rel)
+          cpath := strings.format("{}/{}", dir_path, crel)
+          try export_write_tracked_text(dir_path, crel, cpath, diag, out_fp_delta, &report)
+          dh := sync_sha256_hex(diag)
+          in work {
+            if !(crel in exported_files) { #push(&exported_file_order, #clone(crel)) }
+            exported_files[#clone(crel)] = #clone(dh)
           }
-          if sp.prose.len > 0 {
+          if sp.prose.len > 0 || node_has_models(all_models, n.id) || node_has_props(all_props, n.id) {
             n_prose := n
             n_prose.body_md = sp.prose
-            fname := strings.format("{}/{}.md", target_dir, names.segments[i])
-            if try safe_write_text_under(dir_path, fname, format_node_markdown(n_prose, all_models, all_props)) {
-              report.files_written += 1
+            mrel := strings.format("{}.md", node_rel)
+            fname := strings.format("{}/{}", dir_path, mrel)
+            md_text := format_node_markdown(n_prose, all_models, all_props)
+            try export_write_tracked_text(dir_path, mrel, fname, md_text, out_fp_delta, &report)
+            mh := sync_sha256_hex(md_text)
+            in work {
+              if !(mrel in exported_files) { #push(&exported_file_order, #clone(mrel)) }
+              exported_files[#clone(mrel)] = #clone(mh)
             }
           }
           report.nodes_exported += 1
         } else {
-          fname := strings.format("{}/{}.md", target_dir, names.segments[i])
-          if try safe_write_text_under(dir_path, fname, format_node_markdown(n, all_models, all_props)) {
-            report.files_written += 1
+          mrel := strings.format("{}.md", node_rel)
+          fname := strings.format("{}/{}", dir_path, mrel)
+          md_text := format_node_markdown(n, all_models, all_props)
+          try export_write_tracked_text(dir_path, mrel, fname, md_text, out_fp_delta, &report)
+          mh := sync_sha256_hex(md_text)
+          in work {
+            if !(mrel in exported_files) { #push(&exported_file_order, #clone(mrel)) }
+            exported_files[#clone(mrel)] = #clone(mh)
           }
           report.nodes_exported += 1
         }
@@ -786,7 +1333,13 @@ fn export_workspace_dir_opt(
             dcf_str_lit(n.title),
             dcf_str_lit(n.view_mode),
           )
-          in work { strings.push(&fb, entry_line) }
+          in work {
+            strings.push(&fb, entry_line)
+            if !(node_rel in exported_dirs) {
+              exported_dirs[#clone(node_rel)] = true
+              #push(&exported_dir_order, #clone(node_rel))
+            }
+          }
         }
       }
     }
@@ -801,14 +1354,11 @@ fn export_workspace_dir_opt(
         col_rel := strings.format("{}/{}", h_rel, c.segment)
         col_dir := strings.format("{}/{}", dir_path, col_rel)
         try safe_mkdir_under(dir_path, col_dir)
-        col_dcf_path := strings.format("{}/{}.collection.dcf", dir_path, col_rel)
-        if try safe_write_text_under(
-          dir_path,
-          col_dcf_path,
-          format_collection_dcf(0, c.title, "", c.host_id, c.block_id, c.tag, c.config_dcf, ""),
-        ) {
-          report.files_written += 1
-        }
+        col_dcf_rel := strings.format("{}.collection.dcf", col_rel)
+        col_dcf_path := strings.format("{}/{}", dir_path, col_dcf_rel)
+        col_text := format_collection_dcf(0, c.title, "", c.host_id, c.block_id, c.tag, c.config_dcf, "")
+        try export_write_tracked_text(dir_path, col_dcf_rel, col_dcf_path, col_text, out_fp_delta, &report)
+        ch := sync_sha256_hex(col_text)
         entry_line := strings.format(
           "  {{ path = {}, host_id = {}, collection_tag = {}, title = {} }},\n",
           dcf_str_lit(col_rel),
@@ -816,7 +1366,15 @@ fn export_workspace_dir_opt(
           dcf_str_lit(c.tag),
           dcf_str_lit(c.title),
         )
-        in work { strings.push(&fb, entry_line) }
+        in work {
+          strings.push(&fb, entry_line)
+          if !(col_dcf_rel in exported_files) { #push(&exported_file_order, #clone(col_dcf_rel)) }
+          exported_files[#clone(col_dcf_rel)] = #clone(ch)
+          if !(col_rel in exported_dirs) {
+            exported_dirs[#clone(col_rel)] = true
+            #push(&exported_dir_order, #clone(col_rel))
+          }
+        }
       }
     }
 
@@ -825,38 +1383,51 @@ fn export_workspace_dir_opt(
       report.files_written += 1
     }
 
-    // 5. Mirror uploaded attachments into assets/ (skipping unchanged files by byte size).
+    // 5. Mirror uploaded attachments into assets/ using byte-content equality
+    //    and streaming copy (handles same-size replacements and blobs > 16 MB).
     if atts.len > 0 {
       assets_dir := strings.format("{}/assets", dir_path)
       try safe_mkdir_under(dir_path, assets_dir)
+      if !("assets" in exported_dirs) {
+        exported_dirs["assets"] = true
+        #push(&exported_dir_order, "assets")
+      }
       used_asset: map[str]bool
       #reserve(&used_asset, atts.len)
       for att in atts {
-        region scratch(label: "core.sync_export_asset", limit: 24 * 1024 * 1024) {
+        region scratch(label: "core.sync_export_asset", limit: 2 * 1024 * 1024) {
           src_path := blob_file_path(eng, att.hash) catch { continue }
           if !fs.exists(src_path) { continue }
           base_name := sanitize_filename(att.filename)
           fname := base_name
-          if strings.ascii_lower(fname) in used_asset {
+          if unicode_fold_key(fname) in used_asset {
             fname = strings.format("{}-{}", att.id, base_name)
           }
-          lower_fname := strings.ascii_lower(fname)
+          lower_fname := unicode_fold_key(fname)
           in work { used_asset[#clone(lower_fname)] = true }
-          dest_path := strings.format("{}/{}", assets_dir, fname)
+          arel := strings.format("assets/{}", fname)
+          dest_path := strings.format("{}/{}", dir_path, arel)
           if is_symlink_path(dest_path) { continue }
-          skip_copy := false
-          if fs.exists(dest_path) {
-            dinfo := fs.metadata(dest_path) catch .{}
-            if #cast(i64, dinfo.size) == att.size_bytes { skip_copy = true }
-          }
-          if !skip_copy {
-            raw := fs.read_all(src_path, 16 * (1024 * 1024)) catch { continue }
-            if safe_write_all_under(dir_path, dest_path, raw) catch false {
-              report.files_written += 1
+          old_fp := fingerprinted_file_fp(arel, dest_path)
+          if safe_copy_file_under(dir_path, src_path, dest_path) catch false {
+            report.files_written += 1
+            if out_fp_delta != nil {
+              out_fp_delta.* ^= old_fp ^ fingerprinted_file_fp(arel, dest_path)
             }
+          }
+          in work {
+            if !(arel in exported_files) { #push(&exported_file_order, #clone(arel)) }
+            exported_files[#clone(arel)] = #clone(att.hash)
           }
         }
       }
+    }
+
+    // 6. Prune stale files/empty dirs from the previous manifest (renames, moves,
+    //    deletions) and save the updated manifest.
+    region manifest_scratch(from: &work) {
+      prune_stale_mirror_entries(dir_path, &exported_files, &exported_dirs, out_fp_delta)
+      write_mirror_manifest(dir_path, exported_file_order[..], &exported_files, exported_dir_order[..]) catch {}
     }
 
     return report
@@ -907,10 +1478,74 @@ fn parse_prop_value(key: str, raw_val: str) PropInput {
   return .{ key: key, val_type: .Int, val_text: v, val_num: orm.some<f64>(#cast(f64, parsed_int)), val_dcf: v }
 }
 
+fn is_preserved_text_prop_type(t: str) bool {
+  return t == "duration" || t == "size" || t == "list" || t == "dcf"
+}
+
 fn prop_matches_existing(cur_props: []const NodeProp, p: PropInput) bool {
   want_type := prop_type_str(p.val_type)
   for cp in cur_props {
-    if cp.key == p.key { return cp.val_type == want_type && cp.val_text == p.val_text }
+    if cp.key == p.key {
+      if cp.val_type == want_type && cp.val_text == p.val_text { return true }
+      // Preserve Duration/Size/List/Dcf typed props when their text matches.
+      if want_type == "string" && is_preserved_text_prop_type(cp.val_type) && cp.val_text == p.val_text {
+        return true
+      }
+      return false
+    }
+  }
+  return false
+}
+
+fn resolve_prop_against_existing(cur_props: []const NodeProp, p: PropInput) PropInput {
+  if p.val_type != .String { return p }
+  for cp in cur_props {
+    if cp.key != p.key { continue }
+    if cp.val_type == "duration" {
+      return .{ key: p.key, val_type: .Duration, val_text: p.val_text, val_dcf: p.val_text }
+    }
+    if cp.val_type == "size" {
+      return .{ key: p.key, val_type: .Size, val_text: p.val_text, val_dcf: p.val_text }
+    }
+    if cp.val_type == "list" {
+      return .{ key: p.key, val_type: .List, val_text: p.val_text, val_dcf: p.val_text }
+    }
+    if cp.val_type == "dcf" {
+      return .{ key: p.key, val_type: .Dcf, val_text: p.val_text, val_dcf: p.val_text }
+    }
+    break
+  }
+  return p
+}
+
+fn same_null_i64(a: orm.Null<i64>, b: orm.Null<i64>) bool {
+  if a.valid != b.valid { return false }
+  if !a.valid { return true }
+  return a.value == b.value
+}
+
+fn would_create_parent_cycle(eng: *const Engine, workspace_id: i64, node_id: i64, new_parent: orm.Null<i64>) bool in region {
+  if !new_parent.valid || node_id <= 0 { return false }
+  cur_id := new_parent.value
+  for _ in 0..64 {
+    if cur_id == node_id { return true }
+    p := get_node(eng, workspace_id, cur_id) catch { return false }
+    if !p.parent_id.valid { return false }
+    cur_id = p.parent_id.value
+  }
+  return true
+}
+
+fn disk_file_matches_manifest(manifest_hashes: *const map[str]str, rel_path: str, raw_content: str) bool in region {
+  if manifest_hashes == nil || rel_path.len == 0 { return false }
+  prev := manifest_hashes.*[rel_path] catch ""
+  if prev.len == 0 { return false }
+  return prev == sync_sha256_hex(raw_content)
+}
+
+fn prop_list_has_key(props: []const PropInput, key: str) bool {
+  for p in props {
+    if p.key == key { return true }
   }
   return false
 }
@@ -946,8 +1581,10 @@ fn import_markdown_file(
   folder_page_id: i64,
   fallback_title: str,
   raw_content: str,
+  rel_path: str,
   forced_collection_tag: str,
   skip_ids: *const map[i64]bool,
+  manifest_hashes: *const map[str]str,
   report: *SyncReport,
 ) !io.IoErr in region {
   content := normalize_line_endings(raw_content)
@@ -1084,13 +1721,14 @@ fn import_markdown_file(
     node_id = folder_page_id
   } else if node_id > 0 {
     existing := get_node(eng, workspace_id, node_id) catch (.{})
-    if existing.id == 0 || (!trust_ids && existing.title != title) {
+    if existing.id == 0 || (!trust_ids && !titles_match_normalized(existing.title, title)) {
       node_id = 0
     }
   }
   // When importing from another machine/database whose internal SQLite IDs
   // differ, match an existing sibling page in the same folder by exact title
-  // so repeated pulls update in place instead of creating duplicate pages.
+  // (with basic NFC normalization) so repeated pulls update in place instead of
+  // creating duplicate pages.
   if node_id == 0 {
     siblings := query_collection(eng, .{
       workspace_id: workspace_id,
@@ -1099,7 +1737,7 @@ fn import_markdown_file(
       limit: NoLimit,
     }) catch []
     for s in siblings {
-      if s.title == title {
+      if titles_match_normalized(s.title, title) {
         node_id = s.id
         break
       }
@@ -1124,24 +1762,50 @@ fn import_markdown_file(
   }
 
   if node_id > 0 {
-    if should_skip_node(skip_ids, node_id) { return }
     cur := get_node(eng, workspace_id, node_id) catch (.{})
-    cur_props := list_props(eng, node_id) catch []
-    cur_models := list_node_models(eng, node_id) catch []
-    changed := false
-
     // format_node_markdown appends a single trailing '\n' when body_md had none;
     // compare accurately so unchanged re-imports don't emit event storms (BUG-04).
     body_same := cur.body_md == body
     if !body_same && cur.body_md.len > 0 && cur.body_md[cur.body_md.len - 1] != '\n' && body.len == cur.body_md.len + 1 && body[body.len - 1] == '\n' && body[..cur.body_md.len] == cur.body_md {
       body_same = true
     }
-    if cur.title != title || !body_same {
+    if should_skip_node(skip_ids, node_id) {
+      // DB edited this node since last tick. If the disk file is unchanged since
+      // the last export, let the DB edit win cleanly without conflict; otherwise
+      // both DB and disk edited this node — preserve the disk edit as a
+      // conflicted copy instead of silently overwriting it on export.
+      if disk_file_matches_manifest(manifest_hashes, rel_path, raw_content) {
+        return
+      }
+      if titles_match_normalized(cur.title, title) && body_same {
+        return
+      }
+      conflict_title := strings.format("{} (conflicted copy from disk)", title)
+      _ = try create_page(eng, .{
+        workspace_id: workspace_id,
+        parent_id: cur.parent_id,
+        title: conflict_title,
+        body_md: body,
+        models: models[..],
+        props: props[..],
+        actor: "sync",
+      })
+      report.nodes_created += 1
+      return
+    }
+    cur_props := list_props(eng, node_id) catch []
+    cur_models := list_node_models(eng, node_id) catch []
+    changed := false
+    parent_changed := !same_null_i64(cur.parent_id, parent_container_id) && !would_create_parent_cycle(eng, workspace_id, node_id, parent_container_id)
+
+    if !titles_match_normalized(cur.title, title) || !body_same || parent_changed {
       _ = try update_node(eng, .{
         workspace_id: workspace_id,
         id: node_id,
         title: orm.some<str>(title),
         body_md: orm.some<str>(body),
+        set_parent: parent_changed,
+        parent_id: parent_container_id,
         actor: "sync",
       })
       changed = true
@@ -1152,8 +1816,17 @@ fn import_markdown_file(
     }
     for p in props[..] {
       if !prop_matches_existing(cur_props, p) {
-        set_prop(eng, workspace_id, node_id, p, "sync") catch {}
+        resolved_p := resolve_prop_against_existing(cur_props, p)
+        set_prop(eng, workspace_id, node_id, resolved_p, "sync") catch {}
         changed = true
+      }
+    }
+    if has_frontmatter {
+      for cp in cur_props {
+        if !prop_list_has_key(props[..], cp.key) {
+          delete_prop(eng, workspace_id, node_id, cp.key, "sync") catch {}
+          changed = true
+        }
       }
     }
     if changed {
@@ -1188,7 +1861,7 @@ fn ensure_container_by_title(
     limit: NoLimit,
   })
   for n in siblings {
-    if n.title == title { return n }
+    if titles_match_normalized(n.title, title) { return n }
   }
   created := try create_page(eng, .{
     workspace_id: workspace_id,
@@ -1271,12 +1944,26 @@ fn import_container(
   parent_id: orm.Null<i64>,
   dir_name: str,
   meta: ContainerMeta,
+  skip_ids: *const map[i64]bool,
   report: *SyncReport,
 ) Node!io.IoErr in region {
   if meta.id > 0 {
     existing := get_node(eng, workspace_id, meta.id) catch (.{})
-    same := trust_ids || existing.title == meta.title
-    if existing.id > 0 && same { return existing }
+    same := trust_ids || titles_match_normalized(existing.title, meta.title)
+    if existing.id > 0 && same {
+      if !should_skip_node(skip_ids, existing.id) && !same_null_i64(existing.parent_id, parent_id) && !would_create_parent_cycle(eng, workspace_id, existing.id, parent_id) {
+        updated := update_node(eng, .{
+          workspace_id: workspace_id,
+          id: existing.id,
+          set_parent: true,
+          parent_id: parent_id,
+          actor: "sync",
+        }) catch existing
+        report.nodes_updated += 1
+        return updated
+      }
+      return existing
+    }
   }
   title := dir_name
   if strings.trim(meta.title).len > 0 { title = meta.title }
@@ -1364,15 +2051,20 @@ fn import_canvas_file(
   stem: str,
   canvas_json: str,
   sibling_md_raw: str,
+  rel_canvas: str,
+  rel_md: str,
   forced_collection_tag: str,
   skip_ids: *const map[i64]bool,
+  manifest_hashes: *const map[str]str,
   report: *SyncReport,
 ) !io.IoErr in region {
   // Parse optional sibling .md frontmatter + prose if present.
   title := stem
   prose: str = ""
   node_id: i64 = 0
+  models: [..]str
   props: [..]PropInput
+  has_frontmatter := false
   if sibling_md_raw.len > 0 {
     norm_md := normalize_line_endings(sibling_md_raw)
     prose = norm_md
@@ -1382,7 +2074,7 @@ fn import_canvas_file(
       found_end := false
       i: usize = 0
       for i < rest.len {
-        if i == 0 && strings.starts_with(rest, "---\n") {
+        if i == 0 && (strings.starts_with(rest, "---\n") || rest == "---") {
           end_idx = 0
           found_end = true
           break
@@ -1397,9 +2089,10 @@ fn import_canvas_file(
         i += 1
       }
       if found_end {
+        has_frontmatter = true
         fm := rest[..end_idx]
         body_start := end_idx + 5
-        if end_idx == 0 && strings.starts_with(rest, "---\n") { body_start = 4 }
+        if end_idx == 0 && (strings.starts_with(rest, "---\n") || rest == "---") { body_start = 4 }
         if body_start <= rest.len { prose = rest[body_start..] } else { prose = "" }
         pos: usize = 0
         for pos < fm.len {
@@ -1407,9 +2100,20 @@ fn import_canvas_file(
           for nl < fm.len && fm[nl] != '\n' { nl += 1 }
           line := strings.trim(fm[pos..nl])
           pos = nl + 1
+          if line.len == 0 { continue }
           colon: usize = 0
           has_colon := false
-          for j in 0..line.len {
+          key_start: usize = 0
+          if line[0] == '"' {
+            key_start = 1
+            for key_start < line.len && line[key_start] != '"' {
+              if line[key_start] == '\\' { key_start += 1 }
+              key_start += 1
+            }
+            key_start += 1
+            if key_start > line.len { key_start = line.len }
+          }
+          for j in key_start..line.len {
             if line[j] == ':' {
               colon = j
               has_colon = true
@@ -1425,8 +2129,17 @@ fn import_canvas_file(
             node_id = parse.value<i64>(v) catch 0
           } else if !kq && k == "title" && v.len > 0 {
             title = v
-          } else if !kq && (k == "kind" || k == "models") {
-            // handled separately
+          } else if !kq && k == "kind" {
+            // ignored
+          } else if !kq && k == "models" {
+            mp: usize = 0
+            for mp < v.len {
+              cm := mp
+              for cm < v.len && v[cm] != ',' { cm += 1 }
+              mname := strings.trim(v[mp..cm])
+              if mname.len > 0 { #push(&models, mname) }
+              mp = cm + 1
+            }
           } else if k.len > 0 {
             if vq {
               #push(&props, .{ key: k, val_type: .String, val_text: v })
@@ -1439,13 +2152,15 @@ fn import_canvas_file(
     }
   }
   if forced_collection_tag.len > 0 {
-    #push(&props, .{ key: "_collection", val_type: .String, val_text: forced_collection_tag })
+    if !prop_list_has_key(props[..], "_collection") {
+      #push(&props, .{ key: "_collection", val_type: .String, val_text: forced_collection_tag })
+    }
   }
 
   full_body := join_canvas_body(prose, canvas_json)
   if node_id > 0 {
     existing := get_node(eng, workspace_id, node_id) catch (.{})
-    if existing.id == 0 || (!trust_ids && existing.title != title) {
+    if existing.id == 0 || (!trust_ids && !titles_match_normalized(existing.title, title)) {
       node_id = 0
     }
   }
@@ -1457,7 +2172,7 @@ fn import_canvas_file(
       limit: NoLimit,
     }) catch []
     for s in siblings {
-      if s.title == title {
+      if titles_match_normalized(s.title, title) {
         node_id = s.id
         break
       }
@@ -1465,25 +2180,60 @@ fn import_canvas_file(
   }
 
   if node_id > 0 {
-    if should_skip_node(skip_ids, node_id) { return }
     cur := get_node(eng, workspace_id, node_id) catch (.{})
+    if should_skip_node(skip_ids, node_id) {
+      canvas_unchanged := disk_file_matches_manifest(manifest_hashes, rel_canvas, canvas_json)
+      md_unchanged := sibling_md_raw.len == 0 || disk_file_matches_manifest(manifest_hashes, rel_md, sibling_md_raw)
+      if canvas_unchanged && md_unchanged { return }
+      if titles_match_normalized(cur.title, title) && cur.body_md == full_body { return }
+      conflict_title := strings.format("{} (conflicted copy from disk)", title)
+      _ = try create_page(eng, .{
+        workspace_id: workspace_id,
+        parent_id: cur.parent_id,
+        title: conflict_title,
+        view: "canvas",
+        body_md: full_body,
+        models: models[..],
+        props: props[..],
+        actor: "sync",
+      })
+      report.nodes_created += 1
+      return
+    }
     cur_props := list_props(eng, node_id) catch []
+    cur_models := list_node_models(eng, node_id) catch []
     changed := false
-    if cur.title != title || cur.body_md != full_body || cur.view_mode != "canvas" {
+    parent_changed := !same_null_i64(cur.parent_id, parent_container_id) && !would_create_parent_cycle(eng, workspace_id, node_id, parent_container_id)
+    if !titles_match_normalized(cur.title, title) || cur.body_md != full_body || cur.view_mode != "canvas" || parent_changed {
       _ = try update_node(eng, .{
         workspace_id: workspace_id,
         id: node_id,
         title: orm.some<str>(title),
         body_md: orm.some<str>(full_body),
         view_mode: orm.some<str>("canvas"),
+        set_parent: parent_changed,
+        parent_id: parent_container_id,
         actor: "sync",
       })
       changed = true
     }
+    if has_frontmatter && !string_sets_equal(models[..], cur_models) {
+      set_node_models(eng, workspace_id, node_id, models[..]) catch {}
+      changed = true
+    }
     for p in props[..] {
       if !prop_matches_existing(cur_props, p) {
-        set_prop(eng, workspace_id, node_id, p, "sync") catch {}
+        resolved_p := resolve_prop_against_existing(cur_props, p)
+        set_prop(eng, workspace_id, node_id, resolved_p, "sync") catch {}
         changed = true
+      }
+    }
+    if has_frontmatter {
+      for cp in cur_props {
+        if !prop_list_has_key(props[..], cp.key) {
+          delete_prop(eng, workspace_id, node_id, cp.key, "sync") catch {}
+          changed = true
+        }
       }
     }
     if changed { report.nodes_updated += 1 }
@@ -1494,6 +2244,7 @@ fn import_canvas_file(
       title: title,
       view: "canvas",
       body_md: full_body,
+      models: models[..],
       props: props[..],
       actor: "sync",
     })
@@ -1512,6 +2263,7 @@ fn walk_import_dir(
   parent_container_id: orm.Null<i64>,
   forced_collection_tag: str,
   skip_ids: *const map[i64]bool,
+  manifest_hashes: *const map[str]str,
   is_root: bool,
   depth: i32,
   report: *SyncReport,
@@ -1540,7 +2292,7 @@ fn walk_import_dir(
         col_dcf_path := strings.format("{}/{}.collection.dcf", dir_path, name)
         col_meta := read_collection_dcf_file(col_dcf_path)
         if col_meta.found {
-          lower_name := strings.ascii_lower(name)
+          lower_name := unicode_fold_key(name)
           in dir_reg { handled_col[#clone(lower_name)] = true }
         }
 
@@ -1591,6 +2343,7 @@ fn walk_import_dir(
             parent_container_id,
             meta.collection_tag,
             skip_ids,
+            manifest_hashes,
             false,
             depth + 1,
             report,
@@ -1599,16 +2352,19 @@ fn walk_import_dir(
         }
 
         page_raw := ""
+        page_rel := ""
         if has_sibling_md {
-          lower_name := strings.ascii_lower(name)
+          lower_name := unicode_fold_key(name)
           in dir_reg { handled_md[#clone(lower_name)] = true }
           page_raw = read_md_or_empty(sibling_md_path)
+          page_rel = strings.format("{}.md", rel)
         } else {
           page_raw = read_folder_page(full)
+          page_rel = strings.format("{}/_page.md", rel)
         }
 
         if gate != nil { sq.checkout(gate) }
-        cont := import_container(eng, workspace_id, trust_ids, parent_container_id, name, meta, report) catch err {
+        cont := import_container(eng, workspace_id, trust_ids, parent_container_id, name, meta, skip_ids, report) catch err {
           if gate != nil { sq.checkin(gate) }
           fail err
         }
@@ -1638,8 +2394,10 @@ fn walk_import_dir(
             cont.id,
             cont.title,
             page_raw,
+            page_rel,
             forced_collection_tag,
             skip_ids,
+            manifest_hashes,
             report,
           ) catch err {
             if gate != nil { sq.checkin(gate) }
@@ -1659,6 +2417,7 @@ fn walk_import_dir(
           orm.some<i64>(cont.id),
           "",
           skip_ids,
+          manifest_hashes,
           false,
           depth + 1,
           report,
@@ -1675,7 +2434,7 @@ fn walk_import_dir(
       if !strings.ends_with(name, ".collection.dcf") { continue }
       stem := name[..name.len - 15]
       region scratch(label: "core.sync_import_col", limit: 8 * 1024 * 1024) {
-        if strings.ascii_lower(stem) in handled_col { continue }
+        if unicode_fold_key(stem) in handled_col { continue }
         full := strings.format("{}/{}", dir_path, name)
         if is_symlink_path(full) { continue }
         info := fs.metadata(full) catch { continue }
@@ -1703,11 +2462,11 @@ fn walk_import_dir(
           view: col_meta.view,
         }
         if meta.view.len == 0 { meta.view = "collection" }
-        cont := import_container(eng, workspace_id, trust_ids, parent_container_id, stem, meta, report) catch err {
+        cont := import_container(eng, workspace_id, trust_ids, parent_container_id, stem, meta, skip_ids, report) catch err {
           if gate != nil { sq.checkin(gate) }
           fail err
         }
-        if col_meta.body_md.len > 0 && cont.body_md != col_meta.body_md {
+        if col_meta.body_md.len > 0 && cont.body_md != col_meta.body_md && !should_skip_node(skip_ids, cont.id) {
           _ = update_node(eng, .{
             workspace_id: workspace_id,
             id: cont.id,
@@ -1719,7 +2478,7 @@ fn walk_import_dir(
           }
           report.nodes_updated += 1
         }
-        if col_meta.config_dcf.len > 0 {
+        if col_meta.config_dcf.len > 0 && !should_skip_node(skip_ids, cont.id) {
           ensure_collection_block_config(eng, workspace_id, cont.id, "", col_meta.config_dcf)
         }
         if gate != nil { sq.checkin(gate) }
@@ -1739,10 +2498,16 @@ fn walk_import_dir(
         info := fs.metadata(full) catch { continue }
         if fs.is_directory(info) { continue }
         canvas_raw := fs.read_text_bounded(full, 4 * (1024 * 1024)) catch { continue }
+        rel_canvas := name
+        rel_md := strings.format("{}.md", stem)
+        if rel_prefix.len > 0 {
+          rel_canvas = strings.format("{}/{}", rel_prefix, name)
+          rel_md = strings.format("{}/{}.md", rel_prefix, stem)
+        }
         sibling_md_path := strings.format("{}/{}.md", dir_path, stem)
         sibling_md_raw := ""
         if fs.exists(sibling_md_path) && !is_symlink_path(sibling_md_path) {
-          lower_stem := strings.ascii_lower(stem)
+          lower_stem := unicode_fold_key(stem)
           in dir_reg { handled_md[#clone(lower_stem)] = true }
           sibling_md_raw = read_md_or_empty(sibling_md_path)
         }
@@ -1755,8 +2520,11 @@ fn walk_import_dir(
           stem,
           canvas_raw,
           sibling_md_raw,
+          rel_canvas,
+          rel_md,
           forced_collection_tag,
           skip_ids,
+          manifest_hashes,
           report,
         ) catch err {
           if gate != nil { sq.checkin(gate) }
@@ -1775,12 +2543,14 @@ fn walk_import_dir(
       if !is_root && name == "_page.md" { continue }
       stem := name[..name.len - 3]
       region scratch(label: "core.sync_import_md", limit: 8 * 1024 * 1024) {
-        if strings.ascii_lower(stem) in handled_md { continue }
+        if unicode_fold_key(stem) in handled_md { continue }
         full := strings.format("{}/{}", dir_path, name)
         if is_symlink_path(full) { continue }
         info := fs.metadata(full) catch { continue }
         if fs.is_directory(info) { continue }
         raw := fs.read_text_bounded(full, 4 * (1024 * 1024)) catch { continue }
+        rel_md := name
+        if rel_prefix.len > 0 { rel_md = strings.format("{}/{}", rel_prefix, name) }
         if gate != nil { sq.checkout(gate) }
         import_markdown_file(
           eng,
@@ -1790,8 +2560,10 @@ fn walk_import_dir(
           0,
           stem,
           raw,
+          rel_md,
           forced_collection_tag,
           skip_ids,
+          manifest_hashes,
           report,
         ) catch err {
           if gate != nil { sq.checkin(gate) }
@@ -1799,6 +2571,35 @@ fn walk_import_dir(
         }
         if gate != nil { sq.checkin(gate) }
       }
+    }
+  }
+}
+
+fn import_assets_from_dir(eng: *Engine, gate: *sq.Gate, workspace_id: i64, assets_dir: str) in region {
+  if !fs.exists(assets_dir) || is_symlink_path(assets_dir) { return }
+  entries := fs.list(assets_dir) catch []
+  for e in entries {
+    if e.name.len == 0 || e.name[0] == '.' || e.kind == .Symlink { continue }
+    region scratch(label: "core.sync_import_asset", limit: 72 * 1024 * 1024) {
+      full := strings.format("{}/{}", assets_dir, e.name)
+      if is_symlink_path(full) { continue }
+      info := fs.metadata(full) catch { continue }
+      if fs.is_directory(info) || info.size == 0 || info.size > 64 * 1024 * 1024 { continue }
+      data := fs.read_all(full, 64 * (1024 * 1024)) catch { continue }
+      if data.len == 0 { continue }
+      digest: [32]u8
+      hash_hex := hex.encode_str(sha256.sum(digest[..], data))
+      if gate != nil { sq.checkout(gate) }
+      existing := orm.query_sql<IdRow>(
+        &eng.db,
+        "SELECT id FROM attachments WHERE workspace_id = {} AND hash = {} LIMIT 1",
+        workspace_id,
+        hash_hex,
+      ) catch []
+      if existing.len == 0 {
+        _ = save_blob(eng, workspace_id, orm.none<i64>(), e.name, "", data) catch (.{})
+      }
+      if gate != nil { sq.checkin(gate) }
     }
   }
 }
@@ -1870,6 +2671,8 @@ fn import_workspace_dir_opt(
   trust_ids := origin.len > 0 && origin == marker
   folders_meta := load_folders_meta_map(dir_path)
   defer #clear(&folders_meta)
+  manifest_hashes := load_mirror_manifest_hashes(dir_path)
+  defer #clear(&manifest_hashes)
   try walk_import_dir(
     eng,
     gate,
@@ -1881,10 +2684,14 @@ fn import_workspace_dir_opt(
     orm.none<i64>(),
     "",
     skip_ids,
+    &manifest_hashes,
     true,
     0,
     &report,
   )
+
+  // 3. Import new files placed into root assets/ (skips hashes already stored).
+  import_assets_from_dir(eng, gate, workspace_id, strings.format("{}/assets", dir_path))
   return report
 }
 
@@ -2078,14 +2885,8 @@ fn walk_dir_fingerprint(dir_path: str, prefix: str, depth: i32) u64 {
         info := fs.metadata(full) catch { continue }
         if fs.is_directory(info) {
           acc ^= walk_dir_fingerprint(full, rel, depth + 1)
-        } else if strings.ends_with(name, ".md") || strings.ends_with(name, ".dcf") || strings.ends_with(name, ".canvas") {
-          // Order-independent hash of relative path + file size + modification timestamp.
-          fh: u64 = 14695981039346656037
-          fh = fnv1a_str(fh, rel)
-          fh = fnv1a_i64(fh, #cast(i64, info.size))
-          fh = fnv1a_i64(fh, info.modified_seconds)
-          fh = fnv1a_i64(fh, info.modified_nanoseconds)
-          acc ^= fh
+        } else if is_fingerprinted_rel(rel) {
+          acc ^= fingerprinted_file_fp(rel, full)
         }
       }
     }
@@ -2093,16 +2894,40 @@ fn walk_dir_fingerprint(dir_path: str, prefix: str, depth: i32) u64 {
   }
 }
 
-// Fast metadata-only fingerprint of every .md / .dcf file in a synced folder.
+// Fast metadata-only fingerprint of every .md / .dcf / .canvas file,
+// .trackr/models/*.schema.dcf, and assets/* in a synced folder.
 pub fn sync_dir_fingerprint(dir_path: str) u64 {
-  return walk_dir_fingerprint(dir_path, "", 0)
+  acc := walk_dir_fingerprint(dir_path, "", 0)
+  region models_fp_reg(label: "core.sync_models_fingerprint", limit: 256 * 1024) {
+    dot_dir := strings.format("{}/.trackr", dir_path)
+    models_dir := strings.format("{}/models", dot_dir)
+    if !is_symlink_path(dot_dir) && fs.exists(models_dir) && !is_symlink_path(models_dir) {
+      acc ^= walk_dir_fingerprint(models_dir, ".trackr/models", 1)
+    }
+  }
+  return acc
+}
+
+fn min_non_sync_event_seq(eng: *const Engine, workspace_id: i64, after_seq: i64) i64 in region {
+  rows := orm.query_sql<IdRow>(
+    &eng.db,
+    "SELECT COALESCE(MIN(seq), 0) AS id FROM events_log WHERE workspace_id = {} AND seq > {} AND actor != 'sync'",
+    workspace_id,
+    after_seq,
+  ) catch []
+  if rows.len == 0 { return 0 }
+  return rows[0].id
 }
 
 // Runs one bidirectional watch cycle:
 // - If both SQLite and disk changed since the last tick, imports disk edits first
-//   so external edits are reconciled instead of overwritten, then exports (BUG-04).
-// - If only SQLite advanced since `last_seq`, exports Trackr -> folder.
-// - If only the folder fingerprint changed since `last_fp`, imports folder -> Trackr.
+//   (preserving same-node conflicts as conflicted copies), then exports.
+// - If only SQLite advanced since `last_seq`, exports Trackr -> folder and
+//   updates `last_fp` using the exact XOR delta of files modified by export so
+//   concurrent disk edits during export are never swallowed.
+// - If only the folder fingerprint changed since `last_fp`, imports folder -> Trackr
+//   and advances `last_seq` only up to any concurrent non-sync DB edit while
+//   keeping `last_fp = cur_fp` so mid-import edits on either side are preserved.
 pub fn sync_watch_step(
   eng: *Engine,
   workspace_id: i64,
@@ -2119,23 +2944,32 @@ pub fn sync_watch_step(
     touched := load_db_touched_nodes(eng, workspace_id, last_seq.*)
     defer #clear(&touched)
     imp := try import_workspace_dir_opt(eng, nil, workspace_id, dir_path, &touched)
-    exp := try export_workspace_dir(eng, workspace_id, dir_path)
+    snap_seq: i64 = cur_seq
+    fp_delta: u64 = 0
+    exp := try export_workspace_dir_opt(eng, nil, workspace_id, dir_path, &snap_seq, &fp_delta)
     exp.nodes_updated += imp.nodes_updated
     exp.nodes_created += imp.nodes_created
-    last_seq.* = latest_event_seq(eng, workspace_id) catch cur_seq
-    last_fp.* = sync_dir_fingerprint(dir_path)
+    last_seq.* = snap_seq
+    last_fp.* = cur_fp ^ fp_delta
     return .{ action: .Exported, report: exp }
   }
   if db_changed {
-    rep := try export_workspace_dir(eng, workspace_id, dir_path)
-    last_seq.* = cur_seq
-    last_fp.* = sync_dir_fingerprint(dir_path)
+    snap_seq: i64 = cur_seq
+    fp_delta: u64 = 0
+    rep := try export_workspace_dir_opt(eng, nil, workspace_id, dir_path, &snap_seq, &fp_delta)
+    last_seq.* = snap_seq
+    last_fp.* = cur_fp ^ fp_delta
     return .{ action: .Exported, report: rep }
   }
   if disk_changed {
     rep := try import_workspace_dir(eng, workspace_id, dir_path)
-    last_seq.* = latest_event_seq(eng, workspace_id) catch cur_seq
-    last_fp.* = sync_dir_fingerprint(dir_path)
+    min_ns := min_non_sync_event_seq(eng, workspace_id, cur_seq)
+    if min_ns > 0 {
+      last_seq.* = min_ns - 1
+    } else {
+      last_seq.* = latest_event_seq(eng, workspace_id) catch cur_seq
+    }
+    last_fp.* = cur_fp
     return .{ action: .Imported, report: rep }
   }
   return .{ action: .Noop }
@@ -2168,29 +3002,35 @@ pub fn sync_watch_step_gated(
     sq.checkin(gate)
     defer #clear(&touched)
     imp := try import_workspace_dir_opt(eng, gate, workspace_id, dir_path, &touched)
-    exp := try export_workspace_dir_gated(eng, gate, workspace_id, dir_path)
+    snap_seq: i64 = cur_seq
+    fp_delta: u64 = 0
+    exp := try export_workspace_dir_opt(eng, gate, workspace_id, dir_path, &snap_seq, &fp_delta)
     exp.nodes_updated += imp.nodes_updated
     exp.nodes_created += imp.nodes_created
-    sq.checkout(gate)
-    next_seq := latest_event_seq(eng, workspace_id) catch cur_seq
-    sq.checkin(gate)
-    last_seq.* = next_seq
-    last_fp.* = sync_dir_fingerprint(dir_path)
+    last_seq.* = snap_seq
+    last_fp.* = cur_fp ^ fp_delta
     return .{ action: .Exported, report: exp }
   }
   if db_changed {
-    rep := try export_workspace_dir_gated(eng, gate, workspace_id, dir_path)
-    last_seq.* = cur_seq
-    last_fp.* = sync_dir_fingerprint(dir_path)
+    snap_seq: i64 = cur_seq
+    fp_delta: u64 = 0
+    rep := try export_workspace_dir_opt(eng, gate, workspace_id, dir_path, &snap_seq, &fp_delta)
+    last_seq.* = snap_seq
+    last_fp.* = cur_fp ^ fp_delta
     return .{ action: .Exported, report: rep }
   }
   if disk_changed {
     rep := try import_workspace_dir_gated(eng, gate, workspace_id, dir_path)
     sq.checkout(gate)
+    min_ns := min_non_sync_event_seq(eng, workspace_id, cur_seq)
     next_seq := latest_event_seq(eng, workspace_id) catch cur_seq
     sq.checkin(gate)
-    last_seq.* = next_seq
-    last_fp.* = sync_dir_fingerprint(dir_path)
+    if min_ns > 0 {
+      last_seq.* = min_ns - 1
+    } else {
+      last_seq.* = next_seq
+    }
+    last_fp.* = cur_fp
     return .{ action: .Imported, report: rep }
   }
   return .{ action: .Noop }
@@ -2209,12 +3049,15 @@ pub fn sync_mirror_init(
 ) !io.IoErr in region {
   if is_symlink_path(dir_path) { fail .PermissionDenied }
   try fs.make_directory_all(dir_path)
-  if sync_dir_fingerprint(dir_path) != 0 {
+  pre_fp := sync_dir_fingerprint(dir_path)
+  if pre_fp != 0 {
     _ = try import_workspace_dir(eng, workspace_id, dir_path)
   }
-  _ = try export_workspace_dir(eng, workspace_id, dir_path)
-  last_seq.* = latest_event_seq(eng, workspace_id) catch 0
-  last_fp.* = sync_dir_fingerprint(dir_path)
+  snap_seq: i64 = 0
+  fp_delta: u64 = 0
+  _ = try export_workspace_dir_opt(eng, nil, workspace_id, dir_path, &snap_seq, &fp_delta)
+  last_seq.* = snap_seq
+  last_fp.* = pre_fp ^ fp_delta
 }
 
 pub fn sync_mirror_init_gated(
@@ -2227,13 +3070,13 @@ pub fn sync_mirror_init_gated(
 ) !io.IoErr in region {
   if is_symlink_path(dir_path) { fail .PermissionDenied }
   try fs.make_directory_all(dir_path)
-  if sync_dir_fingerprint(dir_path) != 0 {
+  pre_fp := sync_dir_fingerprint(dir_path)
+  if pre_fp != 0 {
     _ = try import_workspace_dir_gated(eng, gate, workspace_id, dir_path)
   }
-  _ = try export_workspace_dir_gated(eng, gate, workspace_id, dir_path)
-  sq.checkout(gate)
-  seq := latest_event_seq(eng, workspace_id) catch 0
-  sq.checkin(gate)
-  last_seq.* = seq
-  last_fp.* = sync_dir_fingerprint(dir_path)
+  snap_seq: i64 = 0
+  fp_delta: u64 = 0
+  _ = try export_workspace_dir_opt(eng, gate, workspace_id, dir_path, &snap_seq, &fp_delta)
+  last_seq.* = snap_seq
+  last_fp.* = pre_fp ^ fp_delta
 }

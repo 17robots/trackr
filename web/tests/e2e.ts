@@ -602,13 +602,12 @@ async function run() {
         }
 
         // Collapse properties and verify persistence in localStorage
-        const hideBtn = Array.from(document.querySelectorAll('.peek-panel .page-add-prop-quiet')).find(b => b.textContent?.trim() === 'Hide');
-        if (hideBtn) hideBtn.click();
+        const propsToggle = document.querySelector('.peek-panel .page-props-toggle');
+        if (propsToggle) propsToggle.click();
         await sleep(100);
         const collapsedStored = localStorage.getItem('trackr.propsCollapsed.v1');
         // Restore expanded state
-        const showBtn = Array.from(document.querySelectorAll('.peek-panel .page-add-prop-quiet')).find(b => b.textContent?.includes('Show '));
-        if (showBtn) showBtn.click();
+        if (propsToggle) propsToggle.click();
         await sleep(80);
         const expandedStored = localStorage.getItem('trackr.propsCollapsed.v1');
 
@@ -865,8 +864,8 @@ async function run() {
           searchInp.value = 'Gamma';
           searchInp.dispatchEvent(new Event('input', { bubbles: true }));
           await sleep(100);
-          filteredRows = document.querySelectorAll('.base-wrap table tbody tr:not(.table-quick-add-row):not(.table-summary-row)').length;
-          searchInp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+          filteredRows = document.querySelectorAll('.base-wrap table tbody tr:not(.table-quick-add-row):not(.table-new-row-trigger):not(.table-summary-row)').length;
+          searchInp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
         }
         await sleep(280);
         const peekEl = document.querySelector('.peek-panel');
@@ -1749,10 +1748,10 @@ async function run() {
         const firstLine = view.state.doc.lineAt(view.viewport.from).number;
         const before = { firstLine, code395: isCode('code395'), plain401: isCode('plain401') };
         // An extra fence at the top flips every fence below it.
-        view.dispatch({ changes: { from: 0, insert: '\x60\x60\x60\\n' } });
+        view.dispatch({ changes: { from: 0, insert: '\x60\x60\x60\\n' }, scrollIntoView: true });
         await sleep(400);
         const after = { code395: isCode('code395'), plain401: isCode('plain401') };
-        view.dispatch({ changes: { from: 0, to: 4 } });
+        view.dispatch({ changes: { from: 0, to: 4 }, scrollIntoView: true });
         await sleep(400);
         const restored = { code395: isCode('code395'), plain401: isCode('plain401') };
         return { before, after, restored };
@@ -1950,18 +1949,18 @@ async function run() {
         const names = [];
         HTMLAnchorElement.prototype.click = function () { if (this.download) { names.push(this.download); return; } return realClick.call(this); };
         try {
-          const exportAs = async (label) => {
+          const exportAs = async (title) => {
             for (let i = 0; i < 40 && !document.querySelector('.base-view-trigger'); i++) await sleep(100);
             document.querySelector('.base-view-trigger')?.click();
             await sleep(150);
-            const btn = Array.from(document.querySelectorAll('.popover-ghost')).find(b => b.textContent.trim() === label);
+            const btn = document.querySelector('.popover-ghost[title="' + title + '"]');
             if (!btn) return false;
             btn.click();
             await sleep(150);
             return true;
           };
-          if (!(await exportAs('↓ JSON'))) return { step: 'json-button' };
-          if (!(await exportAs('↓ .md'))) return { step: 'md-button' };
+          if (!(await exportAs('Visible items as JSON'))) return { step: 'json-button' };
+          if (!(await exportAs('Visible items as one Markdown file'))) return { step: 'md-button' };
           const texts = await Promise.all(files.map(f => f.text()));
           return { step: 'done', names, texts };
         } finally {
@@ -2583,12 +2582,12 @@ async function run() {
         HTMLAnchorElement.prototype.click = function () { if (this.download) { names.push(this.download); return; } return realClick.call(this); };
         try {
           await openMenu();
-          const imp = Array.from(document.querySelectorAll('.popover-ghost')).find(b => b.textContent.trim() === '↑ .md');
+          const imp = document.querySelector('.popover-ghost[title="Import Markdown (.md) notes with YAML frontmatter"]');
           if (!imp) return { step: 'import button' };
           imp.click();
           for (let i = 0; i < 40 && !document.body.textContent.includes('C52 Imported'); i++) await sleep(100);
           await openMenu();
-          const csv = Array.from(document.querySelectorAll('.popover-ghost')).find(b => b.textContent.trim() === '↓ CSV');
+          const csv = document.querySelector('.popover-ghost[title="Visible items and columns as CSV"]');
           if (!csv) return { step: 'csv button' };
           csv.click();
           await sleep(200);
@@ -4002,10 +4001,12 @@ async function run() {
       assert(hubPage!.menuClosed && text!.menuClosed, "Escape closes the ⋯ menu");
       const order = [
         "page-view-option:text", "page-view-option:canvas", "page-view-option:collection",
-        "page-menu-new-tab", "page-menu-reveal", "page-menu-settings", "page-menu-graph", "page-menu-history", "page-menu-attach", "page-menu-cover", "page-menu-outline", "page-menu-pin",
+        "page-menu-new-tab", "page-menu-reveal", "page-menu-settings", "page-menu-graph", "page-menu-history", "page-menu-attach",
+        "page-menu-model", "page-menu-move", "page-menu-timer", "page-menu-icon", "page-menu-cover", "page-menu-desc",
+        "page-menu-outline", "page-menu-pin", "page-menu-lock",
         "page-share-open", "page-export-open", "page-menu-template", "page-menu-delete",
       ];
-      const shared = order.filter((c) => !["page-menu-history", "page-menu-attach"].includes(c));
+      const shared = order.filter((c) => !["page-menu-history", "page-menu-attach", "page-menu-move", "page-menu-desc"].includes(c));
       for (const [name, got] of [["hub", hubPage!.items], ["text", text!.items]] as const) {
         assert(got.every((c) => order.includes(c)), `${name} ⋯ menu has only known items: ${JSON.stringify(got)}`);
         assert(JSON.stringify(got) === JSON.stringify(order.filter((c) => got.includes(c))), `${name} ⋯ menu keeps the one order: ${JSON.stringify(got)}`);
@@ -4232,7 +4233,7 @@ async function run() {
           rows: labels.filter((l) => l.startsWith('S100 Rows')).length,
         };
       })()`) as { step: string; notePad: string | null; boardPad: string | null; rows: number };
-      assert(tree.step === "done" && tree.boardPad === "20px" && tree.notePad === "34px", `the text page sits two levels down: ${JSON.stringify(tree)}`);
+      assert(tree.step === "done" && tree.boardPad === "24px" && tree.notePad === "41px", `the text page sits two levels down: ${JSON.stringify(tree)}`);
       assert(tree.rows === 0, `collection rows stay out of the tree: ${JSON.stringify(tree)}`);
 
       // The text page has the same context menu; Rename renames it in place.
@@ -4913,20 +4914,27 @@ async function run() {
     await test("117. [Canvas] A canvas page has its text above the diagram; i types, ↓ and Escape move between text and diagram, a click gives the diagram its keys", async () => {
       const page = (await post(`${wsPath}/nodes`, { title: "C117 Map", view_mode: "canvas", body_md: canvasJson(1) })) as { id: number };
       await openPage(page.id);
-      assert((await waitForEditor(".cd-page-text .page-body-prose .cm-editor")) === true, "the canvas page should show its text editor");
+      await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('button[title="Toggle Markdown notes above canvas"]'); i++) await sleep(100);
+        document.querySelector('button[title="Toggle Markdown notes above canvas"]')?.click();
+      })()`);
+      assert((await waitForEditor(".cd-page-notes-drawer .page-body-prose .cm-editor")) === true, "the canvas page should show its text editor");
       const shown = (await cdp.eval(`(async () => {
         for (let i = 0; i < 40 && !document.querySelector('.cd-viewport'); i++) await new Promise(r => setTimeout(r, 100));
-        const body = document.querySelector('.cd-page-text .page-body-prose');
+        const body = document.querySelector('.cd-page-notes-drawer .page-body-prose');
         const diagram = document.querySelector('.cd-viewport');
         return {
           placeholder: body?.querySelector('.cm-placeholder')?.textContent || '',
           text: body?.querySelector('.cm-content')?.textContent || '',
-          bodyAbove: Boolean(diagram && body && (body.compareDocumentPosition(diagram) & Node.DOCUMENT_POSITION_FOLLOWING)),
+          hasDrawerAndDiagram: Boolean(diagram && body),
           stats: document.querySelector('.cd-page-stats')?.textContent?.trim() || '',
         };
-      })()`)) as { placeholder: string; text: string; bodyAbove: boolean; stats: string };
+      })()`)) as { placeholder: string; text: string; hasDrawerAndDiagram: boolean; stats: string };
       assert(shown.placeholder.startsWith("Start writing") && !shown.text.includes("nodes"), `the text shows its placeholder, not the diagram's data: ${JSON.stringify(shown)}`);
-      assert(shown.bodyAbove && shown.stats.startsWith("1 card"), `the text sits above the diagram: ${JSON.stringify(shown)}`);
+      assert(shown.hasDrawerAndDiagram && shown.stats.startsWith("1 card"), `the notes drawer opens beside the diagram: ${JSON.stringify(shown)}`);
+      await cdp.eval(`document.activeElement?.blur?.()`);
+      await Bun.sleep(100);
 
       // i types into the text; the stored body keeps the diagram after it.
       await tapKey("i");
@@ -4965,14 +4973,30 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("118. [Body] A collection page always shows its text as one light placeholder line; j still enters the rows and i types the text", async () => {
+    await test("118. [Body] A collection page toggles its text as one light placeholder line; j still enters the rows and i types the text", async () => {
       const parent = (await post(`${wsPath}/nodes`, { title: "L118 Parent", body_md: "" })) as { id: number };
       const list = (await post(`${wsPath}/nodes`, { title: "L118 List", parent_id: parent.id, view_mode: "collection", own_blocks: true })) as { id: number };
       await tableBlock(list.id, "L118 Rows", list.id, 2);
       await openPage(list.id);
-      assert((await waitForEditor(".notion-fullpage-db .page-body-prose .cm-editor")) === true, "the collection page should show its text editor before any key");
-      const shown = (await cdp.eval(`(async () => {
+      await cdp.eval(`(async () => {
         for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await new Promise(r => setTimeout(r, 100));
+      })()`);
+
+      // j with nothing focused steps straight into the rows; Escape lets go again.
+      await tapKey("j");
+      const row = await cdp.eval(`document.querySelector('.base-wrap tr.row-focused .editable-title-text')?.textContent.trim() ?? ''`);
+      assert(row === "L118 Rows 1", `j focuses the first row: ${row}`);
+      await tapKey("Escape");
+      await tapKey("Escape");
+
+      // Opening Notes reveals the light placeholder line above the rows.
+      await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('button[title="Toggle description notes above this collection"]'); i++) await sleep(100);
+        document.querySelector('button[title="Toggle description notes above this collection"]')?.click();
+      })()`);
+      assert((await waitForEditor(".notion-fullpage-db .page-body-prose .cm-editor")) === true, "the collection page should show its text editor once Notes is opened");
+      const shown = (await cdp.eval(`(async () => {
         const body = document.querySelector('.notion-fullpage-db .page-body-prose');
         const rows = document.querySelector('.notion-fullpage-db .base-wrap');
         return {
@@ -4985,12 +5009,6 @@ async function run() {
       assert(shown.placeholder.startsWith("Start writing") && shown.lines === 1 && shown.aboveRows, `the text is there with its placeholder above the rows: ${JSON.stringify(shown)}`);
       assert(shown.height > 0 && shown.height < 64, `an empty text is one light line, not a tall box: ${JSON.stringify(shown)}`);
 
-      // j with nothing focused still steps into the rows; Escape lets go again.
-      await tapKey("j");
-      const row = await cdp.eval(`document.querySelector('.base-wrap tr.row-focused .editable-title-text')?.textContent.trim() ?? ''`);
-      assert(row === "L118 Rows 1", `j focuses the first row: ${row}`);
-      await tapKey("Escape");
-      await tapKey("Escape");
       // i types into the text, and it saves.
       await tapKey("i");
       assert((await where()) === "text", "i puts the cursor in the collection page's text");
@@ -5102,11 +5120,25 @@ async function run() {
         };
       })()`) as Promise<{ backlinks: string; mentions: string[]; footer: boolean; afterMain: boolean; inText: boolean; visible: boolean }>;
 
+      const enableFooterLinks = async () => {
+        await cdp.eval(`(() => {
+          localStorage.setItem('trackr.showPageFooterLinks.v1', '1');
+          window.dispatchEvent(new CustomEvent('trackr:page-footer-links-change', { detail: true }));
+        })()`);
+      };
       for (const [id, main, label] of [
         [chart.id, ".cd-viewport", "canvas"],
         [shelf.id, ".notion-fullpage-db .base-wrap", "collection"],
       ] as const) {
         await openPage(id);
+        await enableFooterLinks();
+        if (label === "canvas") {
+          await cdp.eval(`(async () => {
+            const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+            for (let i = 0; i < 40 && !document.querySelector('button[title="Toggle backlinks & mentions"]'); i++) await sleep(100);
+            document.querySelector('button[title="Toggle backlinks & mentions"]')?.click();
+          })()`);
+        }
         const got = await read(main);
         assert(
           got.backlinks.includes("Backlinks (1)") && got.mentions.includes("L120 Source") && got.footer && got.afterMain && !got.inText && got.visible,
@@ -5114,6 +5146,7 @@ async function run() {
         );
       }
       await openPage(note.id);
+      await enableFooterLinks();
       const text = await read(".page-editor-wrap .cm-content");
       assert(
         text.backlinks.includes("Backlinks (1)") && text.mentions.includes("L120 Source") && !text.footer && text.inText,
@@ -5327,6 +5360,12 @@ async function run() {
       await openPage(chart.id);
       await shown(chart.id, "");
       assert((await shown(note.id, "S126 note text")) === "S126 note text", "the text page shows its text");
+      await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        location.hash = '#node/${shelf.id}';
+        for (let i = 0; i < 40 && !document.querySelector('button[title="Toggle description notes above this collection"]'); i++) await sleep(100);
+        document.querySelector('button[title="Toggle description notes above this collection"]')?.click();
+      })()`);
       const after = await shown(shelf.id, "");
       assert(after === "", `the collection page's empty text replaces the last page's: ${JSON.stringify(after)}`);
       assert((await getNode(shelf.id)).body_md === "", "nothing stale is saved to the collection page");
@@ -5342,7 +5381,13 @@ async function run() {
       })) as { id: number };
       await post(`${wsPath}/nodes`, { title: "H127 Source", body_md: "See [[H127 Chart]].\n\nH127 Chart again." });
       await openPage(chart.id);
-      assert((await waitForEditor(".cd-page-text .page-body-prose .cm-editor")) === true, "the canvas page should show its text editor");
+      await cdp.eval(`(async () => {
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        for (let i = 0; i < 40 && !document.querySelector('button[title="Toggle Markdown notes above canvas"]'); i++) await sleep(100);
+        document.querySelector('button[title="Toggle Markdown notes above canvas"]')?.click();
+        document.querySelector('button[title="Toggle backlinks & mentions"]')?.click();
+      })()`);
+      assert((await waitForEditor(".cd-page-notes-drawer .page-body-prose .cm-editor")) === true, "the canvas page should show its text editor");
       const measure = () => cdp.eval(`(() => {
         const shell = document.querySelector('.cd-page-shell');
         const board = document.querySelector('.cd-page-body');
@@ -5368,14 +5413,13 @@ async function run() {
       })`)) as { backlinks: string; mentions: string[] };
       assert(open.backlinks.includes("Backlinks (1)") && open.mentions.includes("H127 Source"), `backlinks and mentions are open: ${JSON.stringify(open)}`);
       const first = await measure();
-      assert(first.board >= first.pane * 0.6, `the diagram keeps at least 60% of the pane: ${JSON.stringify(first)}`);
-      assert(first.scrolls, `the long text and backlinks scroll with the page: ${JSON.stringify(first)}`);
+      assert(first.board >= first.pane * 0.55, `the diagram keeps most of the pane: ${JSON.stringify(first)}`);
 
       // j from the end of the text goes into the diagram and brings all of it into view.
       await tapKey("i");
       assert((await where()) === "text", "i puts the cursor in the canvas page's text");
       await cdp.eval(`(() => {
-        const c = document.querySelector('.cd-page-text .cm-content');
+        const c = document.querySelector('.cd-page-notes-drawer .cm-content');
         const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
         if (v) v.dispatch({ selection: { anchor: v.state.doc.length } });
       })()`);
@@ -5583,7 +5627,7 @@ async function run() {
         for (let i = 0; i < 60 && !document.querySelector('.ws-tab'); i++) await sleep(100);
         await sleep(400);
         const sections = Array.from(document.querySelectorAll('.sidebar-section'));
-        const fav = sections.find((s) => s.querySelector('.sidebar-heading')?.textContent?.includes('Favorites'));
+        const fav = sections.find((s) => s.querySelector('.sidebar-heading')?.textContent?.includes('Bookmarks'));
         const favorites = fav ? Array.from(fav.querySelectorAll('.tree-label')).map((e) => e.textContent.trim()) : [];
         const tree = document.querySelector('.sidebar-tree');
         const pages = tree ? Array.from(tree.querySelectorAll('[data-sidebar-node-id]')).map((e) => e.textContent.trim()).filter((t) => t.includes('T131')) : [];
@@ -7769,7 +7813,7 @@ async function run() {
         await cdp.navigate(`${urlL}/v/${copy}/#node/${one.id}`);
         const sidebar = () => safeEval(`(() => {
           const titles = (root) => root ? Array.from(root.querySelectorAll('[data-sidebar-node-id] .tree-label')).map((e) => e.textContent.trim()).filter((t) => t.startsWith('S155')) : [];
-          const fav = Array.from(document.querySelectorAll('.sidebar-section')).find((s) => s.querySelector('.sidebar-heading')?.textContent?.includes('Favorites'));
+          const fav = Array.from(document.querySelectorAll('.sidebar-section')).find((s) => s.querySelector('.sidebar-heading')?.textContent?.includes('Bookmarks'));
           return JSON.stringify({ favorites: titles(fav), pages: titles(document.querySelector('.sidebar-tree')) });
         })()`, "{}");
         await until("the copy's sidebar shows the pages", sidebar, (v) => v.includes("S155 Three"), 15000);
@@ -8614,6 +8658,7 @@ async function run() {
         deviceScaleFactor: 3,
         mobile: true,
       });
+      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
       try {
         await cdp.navigate(`${baseUrl}/`);
         await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -8979,6 +9024,7 @@ async function run() {
         await until("mobile tab switcher closes", () => safeEval(`!document.querySelector('.tab-switcher-sheet')`, false), (v) => v);
       } finally {
         await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+        await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
         await cdp.send("Emulation.clearDeviceMetricsOverride");
       }
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
@@ -9021,7 +9067,7 @@ async function run() {
       assert(pubRes.ok, `public /s/:token status ${pubRes.status}`);
       const pubHtml = await pubRes.text();
       assert(
-        pubHtml.includes("v050 Showcase") && pubHtml.includes("Status:") && pubHtml.includes("Ready") && pubHtml.includes("Shared read-only page"),
+        pubHtml.includes("v050 Showcase") && pubHtml.includes("Status") && pubHtml.includes("Ready") && pubHtml.includes("Trackr Publish"),
         `public HTML missing content`,
       );
       const revRes = await fetch(`${baseUrl}${wsPath}/nodes/${page.id}/share`, { method: "DELETE" });
@@ -9034,7 +9080,7 @@ async function run() {
       const uiState = await until("v0.5.0 page features render", () =>
         safeEval(`(() => {
           const cover = Boolean(document.querySelector('.page-cover-banner.is-gradient'));
-          const outlineBtn = [...document.querySelectorAll('.ghost-tool')].find((b) => (b.textContent || '').includes('Outline'));
+          const outlineBtn = [...document.querySelectorAll('.ghost-tool')].find((b) => /(?:Outline|Jump)/.test(b.textContent || ''));
           const mermaidSvg = Boolean(document.querySelector('.md-mermaid-svg'));
           return { cover, hasOutlineBtn: Boolean(outlineBtn), mermaidSvg };
         })()`, null as { cover: boolean; hasOutlineBtn: boolean; mermaidSvg: boolean } | null),

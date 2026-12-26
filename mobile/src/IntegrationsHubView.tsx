@@ -1,4 +1,7 @@
+import * as Clipboard from "expo-clipboard";
+import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
+import * as Sharing from "expo-sharing";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -13,6 +16,7 @@ import {
   View,
 } from "react-native";
 import { trackrApi } from "./api";
+import { cleanupTempExportFile, writeTempExportFile } from "./cache";
 import {
   inputKindsForProvider,
   outputKindsForProvider,
@@ -77,6 +81,326 @@ const STARTER_CUSTOM_MANIFEST = JSON.stringify(
   2,
 );
 
+const NATIVE_FORK_TEMPLATES: Record<
+  string,
+  { inputs: Array<Record<string, unknown>>; outputs: Array<Record<string, unknown>> }
+> = {
+  outlook: {
+    inputs: [
+      {
+        id: "outlook_mail_custom",
+        label: "Outlook Inbox Mail",
+        short_label: "mail",
+        summary: "Polls recent messages from Microsoft Graph Mail.",
+        transport_label: "poll",
+        default_name: "Outlook Inbox",
+        default_config: { pollInterval: 15 },
+        fields: [
+          {
+            key: "pollInterval",
+            label: "poll_every",
+            icon: "◷",
+            kind: "select",
+            options: [
+              { value: "5", label: "5 minutes" },
+              { value: "15", label: "15 minutes" },
+              { value: "60", label: "1 hour" },
+            ],
+          },
+        ],
+        request: {
+          method: "GET",
+          url: "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=20&$select=id,subject,from,receivedDateTime,bodyPreview,webLink",
+        },
+        items_path: "value",
+        id_field: "id",
+        variables: [
+          { name: "Subject", type: "text", sample: "Weekly Sync", path: "subject" },
+          { name: "From", type: "text", sample: "alex@example.com", path: "from.emailAddress.address" },
+          { name: "Preview", type: "markdown", sample: "See notes…", path: "bodyPreview" },
+          { name: "URL", type: "url", sample: "https://outlook.office.com/…", path: "webLink" },
+        ],
+      },
+    ],
+    outputs: [
+      {
+        id: "outlook_send_mail_custom",
+        label: "Send Outlook Email",
+        short_label: "send mail",
+        summary: "Sends an email via Microsoft Graph.",
+        default_name: "Send Outlook Email",
+        preview_kind: "email",
+        body_label: "Message Body",
+        body_mode: "markdown",
+        default_config: { to: "{{param.to}}", subject: "{{param.subject}}", body: "{{param.body}}" },
+        fields: [
+          { key: "to", label: "to", icon: "@", kind: "text", placeholder: "{{param.to}}" },
+          { key: "subject", label: "subject", icon: "T", kind: "text", placeholder: "{{param.subject}}" },
+        ],
+        request: {
+          method: "POST",
+          url: "https://graph.microsoft.com/v1.0/me/sendMail",
+          body_template:
+            '{"message":{"subject":{{json.config.subject}},"body":{"contentType":"Text","content":{{json.config.body}}},"toRecipients":[{"emailAddress":{"address":{{json.config.to}}}}]}}',
+        },
+        returns: [{ name: "Status", type: "number", sample: "202" }],
+      },
+    ],
+  },
+  github: {
+    inputs: [
+      {
+        id: "github_issues_custom",
+        label: "Repository Issues",
+        short_label: "issues",
+        summary: "Polls open issues assigned to you on GitHub.",
+        transport_label: "poll",
+        default_name: "GitHub Issues",
+        default_config: { pollInterval: 10 },
+        fields: [
+          {
+            key: "pollInterval",
+            label: "poll_every",
+            icon: "◷",
+            kind: "select",
+            options: [
+              { value: "5", label: "5 minutes" },
+              { value: "10", label: "10 minutes" },
+              { value: "30", label: "30 minutes" },
+            ],
+          },
+        ],
+        request: { method: "GET", url: "https://api.github.com/issues?filter=assigned&state=open" },
+        items_path: "",
+        id_field: "id",
+        variables: [
+          { name: "Title", type: "text", sample: "Fix login flow", path: "title" },
+          { name: "Body", type: "markdown", sample: "Details…", path: "body" },
+          { name: "URL", type: "url", sample: "https://github.com/…", path: "html_url" },
+        ],
+      },
+    ],
+    outputs: [
+      {
+        id: "github_create_issue_custom",
+        label: "Create GitHub Issue",
+        short_label: "create issue",
+        summary: "Opens a new issue in a GitHub repository.",
+        default_name: "Create GitHub Issue",
+        preview_kind: "issue",
+        body_label: "Body (Markdown)",
+        body_mode: "markdown",
+        default_config: { repo: "owner/repo", title: "{{param.title}}", body: "{{param.body}}" },
+        fields: [
+          { key: "repo", label: "repo", icon: "▤", kind: "text", placeholder: "owner/repo" },
+          { key: "title", label: "title", icon: "T", kind: "text", placeholder: "{{param.title}}" },
+        ],
+        request: {
+          method: "POST",
+          url: "https://api.github.com/repos/{{config.repo}}/issues",
+          body_template: '{"title":{{json.config.title}},"body":{{json.config.body}}}',
+        },
+        returns: [
+          { name: "Issue Number", type: "number", sample: "42", path: "number" },
+          { name: "Issue URL", type: "url", sample: "https://github.com/…", path: "html_url" },
+        ],
+      },
+    ],
+  },
+  google: {
+    inputs: [
+      {
+        id: "google_calendar_custom",
+        label: "Google Calendar Events",
+        short_label: "events",
+        summary: "Polls events from your primary Google Calendar.",
+        transport_label: "poll",
+        default_name: "Google Calendar Events",
+        default_config: { calendarId: "primary", pollInterval: 15 },
+        fields: [
+          { key: "calendarId", label: "calendar", icon: "▤", kind: "text", placeholder: "primary" },
+          {
+            key: "pollInterval",
+            label: "poll_every",
+            icon: "◷",
+            kind: "select",
+            options: [
+              { value: "5", label: "5 minutes" },
+              { value: "15", label: "15 minutes" },
+              { value: "60", label: "1 hour" },
+            ],
+          },
+        ],
+        request: {
+          method: "GET",
+          url: "https://www.googleapis.com/calendar/v3/calendars/{{urlencode.config.calendarId}}/events?singleEvents=true&maxResults=30",
+        },
+        items_path: "items",
+        id_field: "id",
+        variables: [
+          { name: "Summary", type: "text", sample: "Design Review", path: "summary" },
+          { name: "Start", type: "date", sample: "2026-12-27T10:00:00Z", path: "start.dateTime" },
+          { name: "URL", type: "url", sample: "https://calendar.google.com/…", path: "htmlLink" },
+        ],
+      },
+    ],
+    outputs: [
+      {
+        id: "google_create_event_custom",
+        label: "Create Calendar Event",
+        short_label: "create event",
+        summary: "Creates a new event on Google Calendar.",
+        default_name: "Create Google Event",
+        preview_kind: "event",
+        body_label: "Description",
+        body_mode: "markdown",
+        default_config: {
+          calendarId: "primary",
+          summary: "{{param.title}}",
+          start: "{{param.start}}",
+          end: "{{param.end}}",
+          body: "{{param.notes}}",
+        },
+        fields: [
+          { key: "calendarId", label: "calendar", icon: "▤", kind: "text", placeholder: "primary" },
+          { key: "summary", label: "summary", icon: "T", kind: "text", placeholder: "{{param.title}}" },
+          { key: "start", label: "start", icon: "◷", kind: "text", placeholder: "2026-12-27T10:00:00Z" },
+          { key: "end", label: "end", icon: "◷", kind: "text", placeholder: "2026-12-27T11:00:00Z" },
+        ],
+        request: {
+          method: "POST",
+          url: "https://www.googleapis.com/calendar/v3/calendars/{{urlencode.config.calendarId}}/events",
+          body_template:
+            '{"summary":{{json.config.summary}},"description":{{json.config.body}},"start":{"dateTime":{{json.config.start}}},"end":{"dateTime":{{json.config.end}}}}',
+        },
+        returns: [
+          { name: "Event ID", type: "id", sample: "evt_123", path: "id" },
+          { name: "Event URL", type: "url", sample: "https://calendar.google.com/…", path: "htmlLink" },
+        ],
+      },
+    ],
+  },
+  slack: {
+    inputs: [
+      {
+        id: "slack_channel_messages_custom",
+        label: "Slack Channel Messages",
+        short_label: "messages",
+        summary: "Polls recent messages from a Slack channel.",
+        transport_label: "poll",
+        default_name: "Slack Channel Feed",
+        default_config: { channel: "", pollInterval: 10 },
+        fields: [
+          { key: "channel", label: "channel", icon: "#", kind: "text", placeholder: "C01234567" },
+          {
+            key: "pollInterval",
+            label: "poll_every",
+            icon: "◷",
+            kind: "select",
+            options: [
+              { value: "5", label: "5 minutes" },
+              { value: "10", label: "10 minutes" },
+              { value: "30", label: "30 minutes" },
+            ],
+          },
+        ],
+        request: {
+          method: "GET",
+          url: "https://slack.com/api/conversations.history?channel={{urlencode.config.channel}}&limit=25",
+        },
+        items_path: "messages",
+        id_field: "ts",
+        variables: [
+          { name: "Text", type: "markdown", sample: "Shipped v2!", path: "text" },
+          { name: "Timestamp", type: "text", sample: "1700000000.000100", path: "ts" },
+        ],
+      },
+    ],
+    outputs: [
+      {
+        id: "slack_post_message_custom",
+        label: "Post Slack Message",
+        short_label: "post",
+        summary: "Posts a message to a Slack channel.",
+        default_name: "Post to Slack",
+        preview_kind: "chat",
+        body_label: "Message",
+        body_mode: "markdown",
+        default_config: { channel: "", body: "{{param.message}}" },
+        fields: [
+          { key: "channel", label: "channel", icon: "#", kind: "text", placeholder: "C01234567" },
+        ],
+        request: {
+          method: "POST",
+          url: "https://slack.com/api/chat.postMessage",
+          body_template: '{"channel":{{json.config.channel}},"text":{{json.config.body}}}',
+        },
+        returns: [{ name: "Timestamp", type: "text", sample: "1700000000.000100", path: "ts" }],
+      },
+    ],
+  },
+};
+
+/**
+ * Forks an official/community integration pack into a working custom declarative manifest.
+ * For native packs (`outlook`, `github`, `google`, `slack`) whose manifest `inputs`/`outputs`
+ * are empty, populates functional declarative templates instead of leaving an empty broken shell.
+ */
+export function buildForkedPackManifest(p: IntegrationPackInfo): IntegrationPackManifest {
+  const base = JSON.parse(JSON.stringify(p.manifest ?? {})) as IntegrationPackManifest;
+  const nativeProv = (base.native_provider || "").trim().toLowerCase();
+  const hasInputs = Array.isArray(base.inputs) && base.inputs.length > 0;
+  const hasOutputs = Array.isArray(base.outputs) && base.outputs.length > 0;
+
+  const cloned: IntegrationPackManifest = {
+    ...base,
+    id: `${p.id}_custom`,
+    name: `${p.name} (Custom)`,
+    tier: "custom",
+  };
+  delete cloned.native_provider;
+
+  if (nativeProv && !hasInputs && !hasOutputs) {
+    const tpl = NATIVE_FORK_TEMPLATES[nativeProv];
+    if (tpl) {
+      cloned.inputs = JSON.parse(JSON.stringify(tpl.inputs)) as Array<Record<string, unknown>>;
+      cloned.outputs = JSON.parse(JSON.stringify(tpl.outputs)) as Array<Record<string, unknown>>;
+    } else {
+      const host = cloned.allowed_hosts?.[0] || "api.example.com";
+      cloned.inputs = [
+        {
+          id: `${p.id}_custom_items`,
+          label: `${p.name} Items`,
+          short_label: "items",
+          summary: `Poll items from ${p.name}.`,
+          transport_label: "poll",
+          default_name: `${p.name} Items`,
+          default_config: { pollInterval: 15 },
+          fields: [
+            {
+              key: "pollInterval",
+              label: "poll_every",
+              icon: "◷",
+              kind: "select",
+              options: [
+                { value: "5", label: "5 minutes" },
+                { value: "15", label: "15 minutes" },
+                { value: "60", label: "1 hour" },
+              ],
+            },
+          ],
+          request: { method: "GET", url: `https://${host}/` },
+          items_path: "items",
+          id_field: "id",
+          variables: [{ name: "Title", type: "text", sample: "Sample item", path: "title" }],
+        },
+      ];
+      cloned.outputs = [];
+    }
+  }
+  return cloned;
+}
+
 function packCounts(p: IntegrationPackInfo): { inputs: number; outputs: number } {
   if (p.manifest?.native_provider) {
     const ins = inputKindsForProvider(p.manifest.native_provider).filter((k) => k.provider !== "any").length;
@@ -113,6 +437,7 @@ export function IntegrationsHubView({
   // Community state
   const [commLoading, setCommLoading] = useState(false);
   const [commData, setCommData] = useState<CommunityRegistryResponse | null>(null);
+  const [registryUrlInput, setRegistryUrlInput] = useState("");
   const [installUrl, setInstallUrl] = useState("");
   const [previewPack, setPreviewPack] = useState<{
     source_url: string;
@@ -144,14 +469,18 @@ export function IntegrationsHubView({
     void loadPacks();
   }, [server.id, workspaceId]);
 
-  const loadCommunity = async () => {
+  const loadCommunity = async (customUrl?: string) => {
     if (!workspaceId) return;
     setCommLoading(true);
     try {
-      const res = await trackrApi.listCommunityIntegrations(server, workspaceId);
+      const urlArg = (customUrl !== undefined ? customUrl : registryUrlInput).trim() || undefined;
+      const res = await trackrApi.listCommunityIntegrations(server, workspaceId, urlArg);
       setCommData(res);
+      if (!registryUrlInput && res.registry_url) {
+        setRegistryUrlInput(res.registry_url);
+      }
     } catch {
-      setCommData({ ok: false, offline: true, registry_url: "", entries: [] });
+      setCommData({ ok: false, offline: true, registry_url: registryUrlInput.trim(), entries: [] });
     } finally {
       setCommLoading(false);
     }
@@ -267,16 +596,69 @@ export function IntegrationsHubView({
   };
 
   const forkToCustom = (p: IntegrationPackInfo) => {
-    const cloned: IntegrationPackManifest = {
-      ...p.manifest,
-      id: `${p.id}_custom`,
-      name: `${p.name} (Custom)`,
-      tier: "custom",
-    };
-    delete cloned.native_provider;
+    const cloned = buildForkedPackManifest(p);
     setCustomJson(JSON.stringify(cloned, null, 2));
     setCustomErr("");
+    setStatusMsg(
+      p.manifest?.native_provider
+        ? `Forked “${p.name}” with declarative starter endpoints — customize and Save.`
+        : `Forked “${p.name}” to Custom JSON — edit and Save.`,
+    );
     setTab("custom");
+  };
+
+  const handleExportPackJson = async (id: string, manifestObj: unknown) => {
+    const jsonText = JSON.stringify(manifestObj, null, 2);
+    const filename = `${(id || "integration").replace(/[^a-zA-Z0-9_.-]+/g, "_")}.trackr-integration.json`;
+    let out: File | null = null;
+    try {
+      if (await Sharing.isAvailableAsync()) {
+        out = await writeTempExportFile("pack", filename, jsonText);
+        await Sharing.shareAsync(out.uri, {
+          mimeType: "application/json",
+          dialogTitle: `Export ${filename}`,
+        });
+        setStatusMsg(`Exported ${filename}.`);
+      } else {
+        await Clipboard.setStringAsync(jsonText);
+        setStatusMsg(`Copied ${filename} JSON to clipboard.`);
+      }
+      void Haptics.selectionAsync();
+    } catch (err) {
+      await Clipboard.setStringAsync(jsonText);
+      setStatusMsg(
+        err instanceof Error
+          ? `Copied JSON to clipboard (share unavailable: ${err.message}).`
+          : "Copied integration JSON to clipboard.",
+      );
+    } finally {
+      cleanupTempExportFile(out);
+    }
+  };
+
+  const handleImportJsonFromClipboard = async () => {
+    try {
+      const raw = (await Clipboard.getStringAsync()).trim();
+      if (!raw) {
+        setCustomErr("Clipboard is empty — copy a .trackr-integration.json manifest first.");
+        return;
+      }
+      const parsed = JSON.parse(raw) as IntegrationPackManifest;
+      if (!parsed || typeof parsed !== "object") {
+        setCustomErr("Clipboard JSON must be an integration manifest object.");
+        return;
+      }
+      setCustomJson(JSON.stringify(parsed, null, 2));
+      setCustomErr("");
+      setStatusMsg(
+        `Imported “${parsed.name || parsed.id || "pack"}” from clipboard — review allowed_hosts and tap Save.`,
+      );
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (e) {
+      setCustomErr(
+        `Clipboard does not contain valid JSON: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
   };
 
   const handleSaveCustom = async () => {
@@ -478,6 +860,9 @@ export function IntegrationsHubView({
                           <Text style={[styles.linkTxt, { color: theme.accent }]}>Edit</Text>
                         </Pressable>
                       ) : null}
+                      <Pressable onPress={() => void handleExportPackJson(p.id, p.manifest)}>
+                        <Text style={[styles.linkTxt, { color: theme.textSoft }]}>Export</Text>
+                      </Pressable>
                       <Pressable
                         onPress={() =>
                           p.tier === "official" ? void handleToggleOfficial(p) : handleUninstall(p)
@@ -576,15 +961,47 @@ export function IntegrationsHubView({
             </View>
           )}
 
-          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-            <Text style={[styles.boxTitle, { color: theme.text }]}>
-              Community Directory ({communityEntries.length})
-            </Text>
-            <Pressable onPress={() => void loadCommunity()} hitSlop={8}>
-              <Text style={[styles.linkTxt, { color: theme.accent }]}>
-                {commLoading ? "Loading…" : "↻ Refresh"}
+          <View style={[styles.box, { borderColor: theme.border, backgroundColor: theme.bgInput }]}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+              <Text style={[styles.boxTitle, { color: theme.text }]}>
+                Community Directory ({communityEntries.length})
               </Text>
-            </Pressable>
+              <Pressable onPress={() => void loadCommunity(registryUrlInput)} hitSlop={8}>
+                <Text style={[styles.linkTxt, { color: theme.accent }]}>
+                  {commLoading ? "Loading…" : "↻ Refresh"}
+                </Text>
+              </Pressable>
+            </View>
+            <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+              <TextInput
+                style={[
+                  styles.searchInput,
+                  {
+                    flex: 1,
+                    backgroundColor: theme.bgCard,
+                    borderColor: theme.border,
+                    color: theme.text,
+                    fontFamily: MONO_FONT,
+                    fontSize: 11.5,
+                  },
+                ]}
+                value={registryUrlInput}
+                onChangeText={setRegistryUrlInput}
+                placeholder="Custom registry URL (https://…/registry.json)"
+                placeholderTextColor={theme.textDim}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="go"
+                onSubmitEditing={() => void loadCommunity(registryUrlInput)}
+              />
+              <Pressable
+                style={[styles.outlineBtn, { borderColor: theme.accentBorder, backgroundColor: theme.accentBg }]}
+                disabled={commLoading}
+                onPress={() => void loadCommunity(registryUrlInput)}
+              >
+                <Text style={[styles.outlineBtnTxt, { color: theme.accent }]}>Load</Text>
+              </Pressable>
+            </View>
           </View>
 
           {communityEntries.length === 0 ? (
@@ -637,7 +1054,26 @@ export function IntegrationsHubView({
             value={customJson}
             onChangeText={setCustomJson}
           />
-          <View style={{ flexDirection: "row", gap: 8 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            <Pressable
+              style={[styles.outlineBtn, { borderColor: theme.border }]}
+              onPress={() => void handleImportJsonFromClipboard()}
+            >
+              <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Import JSON</Text>
+            </Pressable>
+            <Pressable
+              style={[styles.outlineBtn, { borderColor: theme.border }]}
+              onPress={() => {
+                try {
+                  const parsed = JSON.parse(customJson) as { id?: string };
+                  void handleExportPackJson(parsed?.id || "custom_pack", parsed);
+                } catch (e) {
+                  setCustomErr(`Cannot export invalid JSON: ${e instanceof Error ? e.message : String(e)}`);
+                }
+              }}
+            >
+              <Text style={[styles.outlineBtnTxt, { color: theme.textSoft }]}>Export JSON</Text>
+            </Pressable>
             <Pressable
               style={[styles.outlineBtn, { borderColor: theme.border }]}
               onPress={() => {

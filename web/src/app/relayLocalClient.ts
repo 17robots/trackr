@@ -30,11 +30,15 @@ import { sealEnvelopeB64 } from "./relayCrypto";
 import {
   allocDeviceId,
   apiValueToPropRow,
+  cacheRelayBlobObjectUrl,
   createEmptyLocalRelayState,
   deleteLocalRelayVaultData,
   exportFullStateBatchJson,
+  getIdbRevStorageKey,
+  getStoredRelayStateRev,
   hydrateNode,
   hydrateNodes,
+  hydrateRelayBlobUrls,
   listAttachmentsFromState,
   listBlocksFromState,
   listModelsFromState,
@@ -44,11 +48,13 @@ import {
   putLocalRelayKeys,
   readLocalRelayState,
   recordPendingChange,
+  relayBlobUrl,
   removeRelayProfile,
   resolveLocalRelayKeys,
   saveRelayProfile,
   sha256Hex,
   syncLocalRelayState,
+  uncacheRelayBlobObjectUrl,
   vaultUidFromRelayUrl,
   writeLocalRelayState,
   type LocalRelayVaultState,
@@ -64,28 +70,114 @@ const MAX_OBJECT_URLS = 100;
 export class RelayLocalClient extends TrackrClient {
   readonly vaultUid: string;
   protected statePromise: Promise<LocalRelayVaultState> | null = null;
+  protected stateRevLoaded = 0;
+  private stateDirty = false;
   private syncInFlight: Promise<void> | null = null;
   private lastHeadPollMs = 0;
   private objectUrls = new Map<string, string>();
+  private readonly tabId = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  private syncChannel: BroadcastChannel | null = null;
+  private storageListener: ((ev: StorageEvent) => void) | null = null;
 
   constructor(relayVaultUrl: string) {
     super(relayVaultUrl);
     this.vaultUid = vaultUidFromRelayUrl(relayVaultUrl);
+    this.attachCrossTabSync();
   }
 
-  private createTrackedObjectUrl(key: string, blob: Blob): string {
+  protected get storageVaultUid(): string {
+    return this.vaultUid;
+  }
+
+  private attachCrossTabSync(): void {
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        const ch = new BroadcastChannel("trackr-live-sync");
+        ch.addEventListener("message", (ev: MessageEvent) => {
+          const msg = ev.data as {
+            type?: string;
+            vaultUid?: string;
+            url?: string;
+            sender?: string;
+          } | null;
+          if (!msg || msg.sender === this.tabId) return;
+          if (
+            msg.vaultUid === this.storageVaultUid ||
+            (msg.url && msg.url.replace(/\/+$/, "") === this.baseUrl)
+          ) {
+            this.invalidateStateCache();
+          }
+        });
+        this.syncChannel = ch;
+      } catch {
+        this.syncChannel = null;
+      }
+    }
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      const onStorage = (ev: StorageEvent) => {
+        if (ev.key === getIdbRevStorageKey(this.storageVaultUid)) {
+          this.invalidateStateCache();
+        }
+      };
+      window.addEventListener("storage", onStorage);
+      this.storageListener = onStorage;
+    }
+  }
+
+  /** Invalidates the in-memory vault cache so the next read/write reloads fresh IndexedDB state. */
+  invalidateStateCache(): void {
+    this.stateDirty = true;
+    this.statePromise = null;
+  }
+
+  dispose(): void {
+    this.revokeObjectUrls();
+    if (this.syncChannel) {
+      try {
+        this.syncChannel.close();
+      } catch {
+        // ignore close errors
+      }
+      this.syncChannel = null;
+    }
+    if (this.storageListener && typeof window !== "undefined") {
+      window.removeEventListener("storage", this.storageListener);
+      this.storageListener = null;
+    }
+  }
+
+  private broadcastStateUpdate(state: LocalRelayVaultState): void {
+    if (!this.syncChannel) return;
+    try {
+      this.syncChannel.postMessage({
+        type: "relay-state-updated",
+        vaultUid: state.profile.vaultUid,
+        url: this.baseUrl,
+        rev: state.rev ?? 0,
+        sender: this.tabId,
+      });
+    } catch {
+      // ignore closed channel
+    }
+  }
+
+  private createTrackedObjectUrl(key: string, blob: Blob, hash?: string, vaultUid?: string): string {
     const existing = this.objectUrls.get(key);
     if (existing) {
       this.objectUrls.delete(key);
       this.objectUrls.set(key, existing);
+      if (hash && vaultUid) cacheRelayBlobObjectUrl(vaultUid, hash, existing);
       return existing;
     }
     const url = URL.createObjectURL(blob);
     this.objectUrls.set(key, url);
+    if (hash && vaultUid) cacheRelayBlobObjectUrl(vaultUid, hash, url);
     while (this.objectUrls.size > MAX_OBJECT_URLS) {
       const oldest = this.objectUrls.entries().next().value as [string, string] | undefined;
       if (!oldest) break;
       this.objectUrls.delete(oldest[0]);
+      const oldestHash = oldest[0].split(":")[0];
+      if (oldestHash) uncacheRelayBlobObjectUrl(this.storageVaultUid, oldestHash);
       try {
         URL.revokeObjectURL(oldest[1]);
       } catch {
@@ -104,19 +196,29 @@ export class RelayLocalClient extends TrackrClient {
       }
     }
     this.objectUrls.clear();
+    uncacheRelayBlobObjectUrl(this.storageVaultUid);
   }
 
   protected async getState(): Promise<LocalRelayVaultState> {
+    const storedRev = getStoredRelayStateRev(this.storageVaultUid);
+    if (this.stateDirty || (storedRev > 0 && storedRev > this.stateRevLoaded)) {
+      this.stateDirty = false;
+      this.statePromise = null;
+    }
     if (!this.statePromise) {
       this.statePromise = (async () => {
         const existing = await readLocalRelayState(this.vaultUid);
-        if (existing) return existing;
+        if (existing) {
+          this.stateRevLoaded = Math.max(existing.rev ?? 0, getStoredRelayStateRev(this.storageVaultUid));
+          return existing;
+        }
         const prof = loadRelayProfiles().find((p) => p.vaultUid === this.vaultUid);
         if (!prof) {
           throw new Error(`No local E2EE Relay profile found for vault ${this.vaultUid}`);
         }
         const fresh = createEmptyLocalRelayState(prof);
         await writeLocalRelayState(fresh);
+        this.stateRevLoaded = fresh.rev ?? 0;
         return fresh;
       })();
     }
@@ -126,6 +228,10 @@ export class RelayLocalClient extends TrackrClient {
   protected scheduleSync(state: LocalRelayVaultState): void {
     if (this.syncInFlight) return;
     this.syncInFlight = syncLocalRelayState(state)
+      .then(() => {
+        this.stateRevLoaded = Math.max(this.stateRevLoaded, state.rev ?? 0);
+        this.broadcastStateUpdate(state);
+      })
       .catch(() => undefined)
       .finally(() => {
         this.syncInFlight = null;
@@ -134,6 +240,8 @@ export class RelayLocalClient extends TrackrClient {
 
   private async persistAndSync(state: LocalRelayVaultState): Promise<void> {
     await writeLocalRelayState(state);
+    this.stateRevLoaded = state.rev ?? this.stateRevLoaded;
+    this.broadcastStateUpdate(state);
     this.scheduleSync(state);
   }
 
@@ -156,6 +264,7 @@ export class RelayLocalClient extends TrackrClient {
   ): Promise<WorkspaceBootstrapResponse> {
     const metaRes = await this.meta();
     const state = await this.getState();
+    void hydrateRelayBlobUrls(state);
     const targetWs =
       (wsId !== undefined && wsId > 0
         ? metaRes.workspaces.find((w) => w.id === wsId)
@@ -719,6 +828,11 @@ export class RelayLocalClient extends TrackrClient {
     deleted_ids?: number[];
   }> {
     const state = await this.getState();
+    const now = Date.now();
+    if (now - this.lastHeadPollMs >= 2000) {
+      this.lastHeadPollMs = now;
+      this.scheduleSync(state);
+    }
     if (state.eventSeq <= since) {
       return { seq: state.eventSeq, mode: "noop" };
     }
@@ -762,12 +876,15 @@ export class RelayLocalClient extends TrackrClient {
     state.attachments[String(id)] = raw;
     recordPendingChange(state, "attachments", [id], raw as unknown as Record<string, unknown>, null, true);
     await this.persistAndSync(state);
-    const url = this.createTrackedObjectUrl(`${hash}:${mime}`, new Blob([bytes], { type: mime }));
-    return { attachment: { ...raw, url } };
+    // Warm the tracked browser Object URL cache for instant render while returning the
+    // stable `relay-blob://<uid>/<hash>` URL so Markdown survives reloads, sync, and promotion.
+    this.createTrackedObjectUrl(`${hash}:${mime}`, new Blob([bytes], { type: mime }), hash, state.profile.vaultUid);
+    return { attachment: { ...raw, url: relayBlobUrl(state.profile.vaultUid, hash) } };
   }
 
   override async listAttachments(wsId: number, nodeId?: number | null): Promise<{ attachments: Attachment[] }> {
     const state = await this.getState();
+    void hydrateRelayBlobUrls(state);
     return { attachments: listAttachmentsFromState(state, wsId, nodeId) };
   }
 
@@ -792,7 +909,7 @@ export class RelayLocalClient extends TrackrClient {
   }
 
   override async disconnectRelay(): Promise<RelaySyncStatus> {
-    this.revokeObjectUrls();
+    this.dispose();
     this.statePromise = null;
     removeRelayProfile(this.vaultUid);
     await deleteLocalRelayVaultData(this.vaultUid);

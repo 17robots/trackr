@@ -1,5 +1,6 @@
 // Running a saved report: its params bar and the preview / download modal.
 import {
+  createEffect,
   createMemo,
   createSignal,
   For,
@@ -16,6 +17,12 @@ import {
   type ReportDocSpec,
   type ReportRuntimeParams,
 } from "../reportStudio";
+import {
+  collectReportOmittedBodyIds,
+  getNodeBodyFetcher,
+  hydrateReportNodes,
+  mergeHydratedNodeBodies,
+} from "../reportStudio/evaluate";
 import { attachPreviewIframeKeyBridge, backdropCloser, createCopyFlash } from "./studioHelpers";
 
 export function ParameterControlsBar(props: {
@@ -104,19 +111,83 @@ export function RunReportModal(props: {
   onClose: () => void;
   onEditInStudio?: () => void;
   onDownloadPdf?: (params: ReportRuntimeParams) => Promise<void>;
+  onFetchNodeBodies?: (ids: readonly number[]) => Promise<Map<number, string>>;
   onNotify?: (msg: string) => void;
 }) {
   const [params, setParams] = createSignal<ReportRuntimeParams>(
     resolveDefaultRuntimeParams(props.output.docSpec),
   );
   const [downloadingPdf, setDownloadingPdf] = createSignal(false);
+  const [hydratedBodies, setHydratedBodies] = createSignal<Map<number, string>>(new Map());
+  const requestedBodyIds = new Set<number>();
   const { copied, copy } = createCopyFlash();
+
+  const effectiveNodes = createMemo(() => mergeHydratedNodeBodies(props.allNodes, hydratedBodies()));
+
+  const resolveBodyLoader = () => {
+    if (props.onFetchNodeBodies) return props.onFetchNodeBodies;
+    const fetcher = getNodeBodyFetcher();
+    if (fetcher && props.container.workspace_id > 0) {
+      return (ids: readonly number[]) => fetcher(props.container.workspace_id, ids);
+    }
+    return null;
+  };
+
+  createEffect(
+    () =>
+      collectReportOmittedBodyIds(
+        props.output.docSpec,
+        props.container,
+        effectiveNodes(),
+        props.allBlocks,
+        props.formsByModel,
+      ),
+    (omittedIds) => {
+      const pending = omittedIds.filter((id) => !requestedBodyIds.has(id));
+      if (pending.length === 0) return;
+      const loader = resolveBodyLoader();
+      if (!loader) return;
+      for (const id of pending) requestedBodyIds.add(id);
+      void loader(pending)
+        .then((map) => {
+          if (map.size === 0) return;
+          setHydratedBodies((prev) => {
+            const next = new Map(prev);
+            for (const [id, body] of map) next.set(id, body);
+            return next;
+          });
+        })
+        .catch(() => {
+          for (const id of pending) requestedBodyIds.delete(id);
+        });
+    },
+  );
+
+  const runClientExport = async () => {
+    const hydrated = await hydrateReportNodes(
+      props.output.docSpec,
+      props.container,
+      effectiveNodes(),
+      props.allBlocks,
+      resolveBodyLoader(),
+      props.formsByModel,
+    );
+    const res = executeDocumentReport(
+      props.output,
+      props.container,
+      hydrated,
+      props.allBlocks,
+      params(),
+      props.formsByModel,
+    );
+    props.onNotify?.(res.detail);
+  };
 
   const rendered = createMemo(() =>
     renderReportDocument(
       props.output,
       props.container,
-      props.allNodes,
+      effectiveNodes(),
       props.allBlocks,
       params(),
       props.formsByModel,
@@ -162,17 +233,7 @@ export function RunReportModal(props: {
                 <button
                   type="button"
                   class="btn compact primary"
-                  onClick={() => {
-                    const res = executeDocumentReport(
-                      props.output,
-                      props.container,
-                      props.allNodes,
-                      props.allBlocks,
-                      params(),
-                      props.formsByModel,
-                    );
-                    props.onNotify?.(res.detail);
-                  }}
+                  onClick={() => void runClientExport()}
                 >
                   {props.output.kind === "pdf"
                     ? "↓ Print / Save as PDF"
@@ -184,17 +245,7 @@ export function RunReportModal(props: {
                 <button
                   type="button"
                   class="btn compact"
-                  onClick={() => {
-                    const res = executeDocumentReport(
-                      props.output,
-                      props.container,
-                      props.allNodes,
-                      props.allBlocks,
-                      params(),
-                      props.formsByModel,
-                    );
-                    props.onNotify?.(res.detail);
-                  }}
+                  onClick={() => void runClientExport()}
                 >
                   Print
                 </button>

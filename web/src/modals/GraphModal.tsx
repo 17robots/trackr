@@ -71,6 +71,21 @@ const COLOR_SWATCHES = [
   "#a855f7",
 ] as const;
 
+import {
+  computeGraphSpatialCellSize,
+  computeGraphSpread,
+  computeGraphViewportBounds,
+  isEdgeInViewport,
+  isNodeInViewport,
+} from "../collectionViewsEngine";
+export {
+  computeGraphSpatialCellSize,
+  computeGraphSpread,
+  computeGraphViewportBounds,
+  isEdgeInViewport,
+  isNodeInViewport,
+};
+
 function clampNum(v: unknown, fallback: number, min: number, max: number): number {
   if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
   return Math.max(min, Math.min(max, v));
@@ -532,6 +547,10 @@ export function GraphModal(props: GraphModalProps) {
   let simNodes: SimNode[] = [];
   let simById = new Map<number, SimNode>();
   let simEdges: { a: SimNode; b: SimNode; kind: ExtendedEdgeKind }[] = [];
+  let hitGrid = new Map<number, SimNode[]>();
+  const HIT_CELL_SIZE = 80;
+  let hitGridDirty = true;
+  const gridCellKey = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
   let dragNode: SimNode | null = null;
   let panning = false;
   let panStartX = 0;
@@ -562,12 +581,57 @@ export function GraphModal(props: GraphModalProps) {
     };
   }
 
+  function ensureHitGrid() {
+    if (!hitGridDirty) return;
+    hitGrid = new Map<number, SimNode[]>();
+    for (let i = 0; i < simNodes.length; i++) {
+      const n = simNodes[i];
+      const cx = Math.floor(n.x / HIT_CELL_SIZE);
+      const cy = Math.floor(n.y / HIT_CELL_SIZE);
+      const k = gridCellKey(cx, cy);
+      let bucket = hitGrid.get(k);
+      if (!bucket) {
+        bucket = [];
+        hitGrid.set(k, bucket);
+      }
+      bucket.push(n);
+    }
+    hitGridDirty = false;
+  }
+
   function findNodeAt(sx: number, sy: number): SimNode | null {
     if (!canvasEl) return null;
     const rect = canvasEl.getBoundingClientRect();
     const pt = screenToWorld(sx - rect.left, sy - rect.top, rect.width, rect.height);
+    const maxHitR = Math.max(24, 13 / Math.max(0.05, camScale));
+    const cellSpan = Math.ceil(maxHitR / HIT_CELL_SIZE);
     let best: SimNode | null = null;
     let bestDist = Infinity;
+
+    if (simNodes.length > 120 && cellSpan <= 4) {
+      ensureHitGrid();
+      const cx = Math.floor(pt.x / HIT_CELL_SIZE);
+      const cy = Math.floor(pt.y / HIT_CELL_SIZE);
+      for (let ox = -cellSpan; ox <= cellSpan; ox++) {
+        for (let oy = -cellSpan; oy <= cellSpan; oy++) {
+          const bucket = hitGrid.get(gridCellKey(cx + ox, cy + oy));
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const n = bucket[i];
+            const hitR = Math.max(n.radius + 9, 13 / camScale);
+            const dx = n.x - pt.x;
+            const dy = n.y - pt.y;
+            const d = Math.hypot(dx, dy);
+            if (d <= hitR && d < bestDist) {
+              best = n;
+              bestDist = d;
+            }
+          }
+        }
+      }
+      return best;
+    }
+
     for (const n of simNodes) {
       const hitR = Math.max(n.radius + 9, 13 / camScale);
       const dx = n.x - pt.x;
@@ -585,12 +649,17 @@ export function GraphModal(props: GraphModalProps) {
     const g = activeGraph();
     const prevPos = new Map(simNodes.map((n) => [n.id, { x: n.x, y: n.y }]));
     const count = Math.max(1, g.vertices.length);
-    const spread = Math.min(340, 80 + Math.sqrt(count) * 26);
+    const spread = computeGraphSpread(count);
 
     simNodes = g.vertices.map((v, i) => {
       const old = prevPos.get(v.id);
-      const angle = (i / count) * Math.PI * 2;
-      const r = v.id === selectedId() ? 0 : spread * (0.45 + 0.55 * ((i * 7) % 11) / 11);
+      const angle = count > 30 ? i * 2.399963229728653 : (i / count) * Math.PI * 2;
+      const r =
+        v.id === selectedId()
+          ? 0
+          : count > 30
+            ? spread * Math.sqrt((i + 0.5) / count)
+            : spread * (0.45 + (0.55 * ((i * 7) % 11)) / 11);
       return {
         id: v.id,
         v,
@@ -610,16 +679,18 @@ export function GraphModal(props: GraphModalProps) {
     }
     camX = 0;
     camY = 0;
-    camScale = count > 120 ? 0.78 : count > 40 ? 0.95 : 1.15;
+    camScale =
+      count > 2000 ? 0.25 : count > 500 ? 0.45 : count > 120 ? 0.78 : count > 40 ? 0.95 : 1.15;
     alpha = 1;
+    hitGridDirty = true;
     kickRender();
   }
 
-  function applyRepulsionPair(a: SimNode, b: SimNode, repulse: number) {
+  function applyRepulsionPair(a: SimNode, b: SimNode, repulse: number, cutoffDist2: number) {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
     const d2 = dx * dx + dy * dy + 0.01;
-    if (d2 > 140_000) return;
+    if (d2 > cutoffDist2) return;
     const f = (repulse / d2) * alpha;
     const d = Math.sqrt(d2);
     dx /= d;
@@ -637,19 +708,18 @@ export function GraphModal(props: GraphModalProps) {
     const repulse = forces.repelForce;
     const springLen = forces.linkDistance;
     const springK = forces.linkForce;
-    const centerK = forces.centerForce;
+    const centerK = nLen > 500 ? forces.centerForce / Math.sqrt(nLen / 200) : forces.centerForce;
+    const { cellSize, cutoffDist2 } = computeGraphSpatialCellSize(nLen);
 
     // Pairwise repulsion: spatial hash grid cutoff for large graphs (>300 nodes) so force
     // scales ~O(N) instead of O(N^2), exact pairwise loop for smaller graphs.
     if (nLen > 300) {
-      const cellSize = 380; // >= sqrt(140_000) ≈ 374 cutoff radius
       const grid = new Map<number, number[]>();
-      const cellKey = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
       for (let i = 0; i < nLen; i++) {
         const n = simNodes[i];
         const cx = Math.floor(n.x / cellSize);
         const cy = Math.floor(n.y / cellSize);
-        const k = cellKey(cx, cy);
+        const k = gridCellKey(cx, cy);
         let bucket = grid.get(k);
         if (!bucket) {
           bucket = [];
@@ -663,11 +733,11 @@ export function GraphModal(props: GraphModalProps) {
         const cy = Math.floor(a.y / cellSize);
         for (let ox = -1; ox <= 1; ox++) {
           for (let oy = -1; oy <= 1; oy++) {
-            const bucket = grid.get(cellKey(cx + ox, cy + oy));
+            const bucket = grid.get(gridCellKey(cx + ox, cy + oy));
             if (!bucket) continue;
             for (let bi = 0; bi < bucket.length; bi++) {
               const j = bucket[bi];
-              if (j > i) applyRepulsionPair(a, simNodes[j], repulse);
+              if (j > i) applyRepulsionPair(a, simNodes[j], repulse, cutoffDist2);
             }
           }
         }
@@ -676,7 +746,7 @@ export function GraphModal(props: GraphModalProps) {
       for (let i = 0; i < nLen; i++) {
         const a = simNodes[i];
         for (let j = i + 1; j < nLen; j++) {
-          applyRepulsionPair(a, simNodes[j], repulse);
+          applyRepulsionPair(a, simNodes[j], repulse, cutoffDist2);
         }
       }
     }
@@ -703,6 +773,7 @@ export function GraphModal(props: GraphModalProps) {
       n.x += Math.max(-18, Math.min(18, n.vx));
       n.y += Math.max(-18, Math.min(18, n.vy));
     }
+    hitGridDirty = true;
     alpha *= 0.986;
   }
 
@@ -757,6 +828,7 @@ export function GraphModal(props: GraphModalProps) {
     ctx.translate(camX, camY);
 
     const curSettings = settings();
+    const viewBounds = computeGraphViewportBounds(camX, camY, camScale, w, h);
     const showArrows = curSettings.showArrows;
     const arrowLen = Math.max(4.2, Math.min(8.5, 6.5 / Math.sqrt(camScale)));
     const hovId = hovered()?.v.id ?? null;
@@ -770,11 +842,12 @@ export function GraphModal(props: GraphModalProps) {
       }
     }
 
-    // Batched edges
+    // Batched edges (frustum-culled to visible viewport)
     if (hovId !== null) {
       ctx.beginPath();
       for (const e of simEdges) {
         if (e.a.id === hovId || e.b.id === hovId) continue;
+        if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
         ctx.moveTo(e.a.x, e.a.y);
         ctx.lineTo(e.b.x, e.b.y);
       }
@@ -785,6 +858,7 @@ export function GraphModal(props: GraphModalProps) {
       ctx.beginPath();
       for (const e of simEdges) {
         if (e.a.id !== hovId && e.b.id !== hovId) continue;
+        if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
         ctx.moveTo(e.a.x, e.a.y);
         ctx.lineTo(e.b.x, e.b.y);
         if (showArrows && e.kind !== "tag") {
@@ -801,6 +875,7 @@ export function GraphModal(props: GraphModalProps) {
       ctx.beginPath();
       for (const e of simEdges) {
         if (e.kind !== "wikilink") continue;
+        if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
         ctx.moveTo(e.a.x, e.a.y);
         ctx.lineTo(e.b.x, e.b.y);
         if (showArrows) {
@@ -814,6 +889,7 @@ export function GraphModal(props: GraphModalProps) {
       ctx.beginPath();
       for (const e of simEdges) {
         if (e.kind !== "prop") continue;
+        if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
         ctx.moveTo(e.a.x, e.a.y);
         ctx.lineTo(e.b.x, e.b.y);
         if (showArrows) {
@@ -827,6 +903,7 @@ export function GraphModal(props: GraphModalProps) {
       ctx.beginPath();
       for (const e of simEdges) {
         if (e.kind !== "tag") continue;
+        if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
         ctx.moveTo(e.a.x, e.a.y);
         ctx.lineTo(e.b.x, e.b.y);
       }
@@ -839,6 +916,7 @@ export function GraphModal(props: GraphModalProps) {
       ctx.beginPath();
       for (const e of simEdges) {
         if (e.kind !== "unresolved") continue;
+        if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
         ctx.moveTo(e.a.x, e.a.y);
         ctx.lineTo(e.b.x, e.b.y);
       }
@@ -850,6 +928,7 @@ export function GraphModal(props: GraphModalProps) {
         ctx.beginPath();
         for (const e of simEdges) {
           if (e.kind !== "unresolved") continue;
+          if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
           traceArrowhead(ctx, e.a.x, e.a.y, e.b.x, e.b.y, e.b.radius, arrowLen);
         }
         ctx.strokeStyle = "rgba(148, 163, 184, 0.36)";
@@ -857,10 +936,11 @@ export function GraphModal(props: GraphModalProps) {
       }
     }
 
-    // Nodes
+    // Nodes (frustum-culled to visible viewport)
     const q = query().trim().toLowerCase();
     const colorOverrides = colorGroupEval().nodeColors;
     for (const n of simNodes) {
+      if (!isNodeInViewport(n.x, n.y, n.radius, viewBounds)) continue;
       const isLit = hovId === null || activeSet.has(n.id);
       const isSel = selId === n.id;
       const isMatch = q.length > 0 && n.v.title.toLowerCase().includes(q);
@@ -909,7 +989,7 @@ export function GraphModal(props: GraphModalProps) {
       }
     }
 
-    // Labels (always show when zoomed in, hovered, selected, matched, or high-degree)
+    // Labels (always show when zoomed in, hovered, selected, matched, or high-degree; frustum-culled)
     ctx.globalAlpha = 1;
     const fontSize = Math.max(9.5, Math.min(12, 11 / Math.sqrt(camScale)));
     ctx.font = `500 ${fontSize}px system-ui, -apple-system, sans-serif`;
@@ -917,6 +997,7 @@ export function GraphModal(props: GraphModalProps) {
     ctx.textBaseline = "top";
     const showAllLabels = simNodes.length <= 45 || camScale >= 1.15;
     for (const n of simNodes) {
+      if (!isNodeInViewport(n.x, n.y, n.radius + 48, viewBounds)) continue;
       const isKey =
         n.id === hovId ||
         n.id === selId ||
@@ -1071,6 +1152,7 @@ export function GraphModal(props: GraphModalProps) {
       dragNode.y = pt.y;
       dragNode.vx = 0;
       dragNode.vy = 0;
+      hitGridDirty = true;
       setHovered({ v: dragNode.v, x: e.clientX - rect.left, y: e.clientY - rect.top });
       kickRender();
       return;

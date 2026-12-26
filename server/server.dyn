@@ -27,7 +27,7 @@ use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.30.4"
+pub const Version: str = "0.31.0"
 
 const MaxPresence: usize = 64
 
@@ -156,10 +156,11 @@ fn reset_vault_caller() {
 
 // Hot paths sit at the front of the linear route table so polling and editor
 // saves match in the first few comparisons instead of scanning 60+ routes.
-routes: [120]http.Route<ServerApp> = [
+routes: [124]http.Route<ServerApp> = [
   http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
   http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
   http.post("/api/v1/workspaces/:ws/presence", handle_presence),
+  http.post("/api/v1/workspaces/:ws/nodes/bodies", handle_batch_node_bodies),
   http.get("/api/v1/workspaces/:ws/nodes/:id", handle_get_node),
   http.patch("/api/v1/workspaces/:ws/nodes/:id", handle_update_node),
   http.get("/api/v1/bootstrap", handle_bootstrap),
@@ -230,7 +231,9 @@ routes: [120]http.Route<ServerApp> = [
   http.get("/api/v1/backups/:name", handle_download_backup),
   http.post("/api/v1/workspaces/:ws/hooks/:id", handle_inbound_hook),
   http.post("/api/v1/workspaces/:ws/automations/preview", handle_preview_matches),
+  http.get("/api/v1/workspaces/:ws/automations/delta-state", handle_list_delta_states),
   http.post("/api/v1/workspaces/:ws/automations/:id/run", handle_run_automation),
+  http.post("/api/v1/workspaces/:ws/automations/:id/reset-delta", handle_reset_automation_delta),
   http.post("/api/v1/workspaces/:ws/reports/:id/render", handle_render_report),
   http.get("/api/v1/workspaces/:ws/secrets", handle_list_secrets),
   http.put("/api/v1/workspaces/:ws/secrets/:name", handle_set_secret),
@@ -239,6 +242,7 @@ routes: [120]http.Route<ServerApp> = [
   http.put("/api/v1/workspaces/:ws/connections/:name", handle_upsert_connection),
   http.delete("/api/v1/workspaces/:ws/connections/:name", handle_delete_connection),
   http.post("/api/v1/workspaces/:ws/connections/:name/refresh", handle_refresh_connection),
+  http.post("/api/v1/workspaces/:ws/connections/:name/test", handle_test_connection),
   http.get("/api/v1/workspaces/:ws/connections/:name/resources", handle_connection_resources),
   http.get("/api/v1/workspaces/:ws/connections/:name/oauth/start", handle_connection_oauth_start),
   http.post("/api/v1/workspaces/:ws/connections/:name/oauth/start", handle_connection_oauth_start_post),
@@ -1574,6 +1578,79 @@ fn encode_made_page(eng: *const core.Engine, made: core.MadePage) str in region 
   return encode_made_page_preloaded(preload_made_page(eng, made))
 }
 
+const MaxBatchBodyIds: usize = 200
+
+fn parse_batch_body_ids(ids_val: *const json.Value) []i64 in region {
+  raw_len := json.count(ids_val)
+  ids: [..]i64
+  cap := raw_len
+  if cap > MaxBatchBodyIds { cap = MaxBatchBodyIds }
+  #reserve(&ids, cap)
+  seen: map[i64]bool
+  #reserve(&seen, cap)
+  for i in 0..raw_len {
+    if ids.len >= MaxBatchBodyIds { break }
+    nid := json.as<i64>(json.at(ids_val, i)) catch 0
+    if nid <= 0 || (nid in seen) { continue }
+    seen[nid] = true
+    #push(&ids, nid)
+  }
+  return ids[..]
+}
+
+fn encode_node_bodies_json(rows: []const core.NodeBodyRow) str in region {
+  size: usize = 64
+  for r in rows {
+    size += 32 + jsize(r.body_md)
+  }
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.key(&w, "bodies")
+  json.object_begin(&w)
+  for r in rows {
+    json.field(&w, strings.format("{}", r.id), r.body_md)
+  }
+  json.object_end(&w)
+  json.object_end(&w)
+  return finish_or_fail(&w)
+}
+
+fn handle_batch_node_bodies(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.batch_node_bodies", limit: 64 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    ids_val := json.object_get(doc, "ids")
+    if !json.is_array(ids_val) {
+      try send_json(res, 400, encode_error("ids array is required"))
+      return
+    }
+    ids := parse_batch_body_ids(ids_val)
+    rows: []const core.NodeBodyRow
+    ok := true
+    if ids.len > 0 {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        rows = core.list_node_bodies_by_ids(app.engine, ws_id, ids) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to load node bodies"))
+      return
+    }
+    try send_json(res, 200, encode_node_bodies_json(rows))
+  }
+}
+
 fn handle_get_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region req_reg(label: "server.get_node", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
@@ -1973,29 +2050,30 @@ fn handle_collection_rows(res: *http.Response, req: *const http.Request, app: *S
       try send_json(res, 400, encode_error("invalid block id"))
       return
     }
-    nodes: []const core.Node
-    all_models: []const core.NodeModelRow
-    all_props: []const core.NodeProp
+    obuf := #alloc([]u8, 32)
+    omit_param := http.query_or(req, "omit_body", obuf, "0") catch "0"
+    body_mode := query_include_bodies_mode(req)
+    omit_body := omit_param == "1" || omit_param == "true" || body_mode == "0" || body_mode == "false"
+
+    res_rows := core.CollectionRowsPreloaded{}
     found := true
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       for _ in 0..1 {
-        nodes = core.collection_rows(app.engine, ws_id, bid) catch {
+        res_rows = core.collection_rows_preloaded(app.engine, ws_id, bid, omit_body) catch {
           found = false
           break
         }
-      }
-      if found && nodes.len > 0 {
-        all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
-        all_props = core.list_props_for_nodes(app.engine, ws_id, nodes) catch []
       }
     }
     if !found {
       try send_json(res, 404, encode_error("collection not found"))
       return
     }
-    try send_json(res, 200, encode_nodes_preloaded_opts(nodes, all_models, all_props, -1))
+    max_body_bytes: i64 = -1
+    if omit_body { max_body_bytes = 0 }
+    try send_json(res, 200, encode_nodes_preloaded_with_omitted(res_rows.nodes, res_rows.models, res_rows.props, max_body_bytes, res_rows.body_omitted))
   }
 }
 

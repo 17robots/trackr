@@ -23,6 +23,7 @@ use "core/io"
 use json "core/encoding/json"
 use "core/strings"
 use "std/fs"
+use "std/time"
 use "core/crypto/sha256"
 use "core/encoding/hex"
 use orm "../deps/dyn_orm/orm"
@@ -51,7 +52,7 @@ const synced_tables: [8]SyncedTable = [
 // Tables a device never gets: secrets, OAuth connections, relay E2EE keys,
 // share links, tokens and device records stay on home, and automation state
 // stays on home because only home runs automations.
-const home_only_tables: [18]str = [
+const home_only_tables: [22]str = [
   "secrets",
   "connections",
   "connection_inputs",
@@ -59,6 +60,10 @@ const home_only_tables: [18]str = [
   "connection_resources",
   "integration_packs",
   "relay_sync",
+  "relay_peer_devices",
+  "mirror_status",
+  "sync_blob_failures",
+  "sync_rejected",
   "automation_delta_state",
   "automation_runs",
   "page_shares",
@@ -182,6 +187,14 @@ pub fn ensure_sync_tables(db: *const orm.Db) !io.IoErr in region {
   _ = try orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS sync_devices (device INTEGER PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_seen TEXT NOT NULL DEFAULT '', revoked INTEGER NOT NULL DEFAULT 0, account_id INTEGER NOT NULL DEFAULT 0)",
+  )
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS sync_blob_failures (hash TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_retry_at INTEGER NOT NULL DEFAULT 0, permanent INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')",
+  )
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS sync_rejected (id INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, pk TEXT NOT NULL, row_json TEXT NOT NULL DEFAULT '', base_json TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', rejected_at TEXT NOT NULL)",
   )
   // Vaults from before copies made with an account: the account behind a
   // device (0 for an access token), and a copy's role on home.
@@ -565,8 +578,14 @@ pub fn list_devices(eng: *const Engine) []SyncDevice!io.IoErr in region {
 pub fn device_name(eng: *const Engine, device: i64) str in region {
   if device == 0 { return "home" }
   rows := orm.query_sql<TextRow>(&eng.db, "SELECT name AS t FROM sync_devices WHERE device = {}", device) catch []
-  if rows.len == 0 { return strings.format("device {}", device) }
-  return rows[0].t
+  if rows.len > 0 && strings.trim(rows[0].t).len > 0 { return rows[0].t }
+  rrows := orm.query_sql<TextRow>(&eng.db, "SELECT name AS t FROM relay_peer_devices WHERE device_id = {}", device) catch []
+  if rrows.len > 0 && strings.trim(rrows[0].t).len > 0 { return rrows[0].t }
+  if device == eng.device {
+    me := sync_self(eng)
+    if strings.trim(me.name).len > 0 { return me.name }
+  }
+  return strings.format("device {}", device)
 }
 
 pub fn revoke_device(eng: *Engine, device: i64) !io.IoErr in region {
@@ -877,15 +896,41 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
   has_theirs := json.kind(theirs) == .Object
   has_base := json.kind(base) == .Object && !is_new
 
+  our_at := home_change_at(eng, table, pk)
   if !has_base {
-    // Made on the device (or its start was lost): new rows go in; a key
-    // that home also made merges field by field with the newer side winning.
+    // Made on the device (or snapshot hydration): new rows go in; a key that
+    // already exists locally merges carefully without creating spurious conflicts
+    // when this relay device has no pending local edit to the row.
     if !has_theirs { return false }
     if ours_text.len == 0 {
       try upsert_row_cached(&eng.db, cache, table, value_json(theirs))
       return false
     }
+    if eng.device > 0 && our_at == 0 {
+      // Relay device has no local unpushed edit for this row (e.g. snapshot hydration
+      // after compaction): adopt the remote row cleanly with zero false conflicts.
+      if !same_json_row(ours_text, theirs, cache.cols[u]) {
+        try upsert_row_cached(&eng.db, cache, table, value_json(theirs))
+      }
+      return false
+    }
     base = &json.Nil
+    if eng.device > 0 && our_at > 0 {
+      // Use our own pre-edit sync_base as the common ancestor when merging a
+      // compacted snapshot against a local unpushed edit.
+      sb_rows := orm.query_sql<TextRow>(
+        &eng.db,
+        "SELECT COALESCE(body, '') AS t FROM sync_base WHERE tbl = {} AND pk = json({}) LIMIT 1",
+        table,
+        pk,
+      ) catch []
+      if sb_rows.len > 0 && sb_rows[0].t.len > 0 {
+        parsed_sb := json.parse_borrowed(sb_rows[0].t) catch &json.Nil
+        if json.kind(parsed_sb) == .Object {
+          base = parsed_sb
+        }
+      }
+    }
   } else if !has_theirs {
     // Deleted on the device: delete here too unless home changed it since.
     if ours_text.len == 0 { return false }
@@ -896,17 +941,35 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
       if !same_value(member, json.object_get(base, member.key)) { unchanged = false }
       member = member.next
     }
-    if unchanged { try delete_row_cached(&eng.db, cache, table, pk) }
+    if unchanged {
+      try delete_row_cached(&eng.db, cache, table, pk)
+      if eng.device > 0 {
+        _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch 0
+        _ = orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk) catch 0
+      }
+    } else if eng.device > 0 {
+      // Local edit beats remote delete: mark sync_base NULL so pushing recreates the row on peers.
+      _ = orm.exec_sql(&eng.db, "INSERT OR REPLACE INTO sync_base (tbl, pk, body) VALUES ({}, json({}), NULL)", table, pk) catch 0
+      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch 0
+      _ = orm.exec_sql(&eng.db, strings.format("INSERT INTO sync_log (tbl, pk, at) VALUES ({{}}, json({{}}), {})", NowMs), table, pk) catch 0
+    }
     return false
   } else if ours_text.len == 0 {
-    // Deleted at home but edited on the device: the edit wins.
+    // Deleted locally but edited on remote: the edit wins.
     try upsert_row_cached(&eng.db, cache, table, value_json(theirs))
+    if eng.device > 0 {
+      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch 0
+      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk) catch 0
+    }
     return false
   }
 
   ours := json.parse_borrowed(ours_text) catch { fail .InvalidInput }
-  our_at := home_change_at(eng, table, pk)
   theirs_newer := their_at >= our_at
+  our_label: str = "home"
+  if eng.device > 0 {
+    our_label = device_name(eng, eng.device)
+  }
   conflicted := false
   out := strings.make_builder(ours_text.len + 256)
   strings.push(&out, "{")
@@ -931,7 +994,7 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
         conflicted = true
         if theirs_newer {
           picked = value_json(t)
-          try save_conflicted_copy(eng, ours, our_text, "home")
+          try save_conflicted_copy(eng, ours, our_text, our_label)
         } else {
           try save_conflicted_copy(eng, ours, their_text, device_label)
         }
@@ -945,23 +1008,36 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
   }
   strings.push(&out, "}")
   merged_json := strings.text(&out)
-  // On a relay-synced device applying remote changes, record non-trivial merges
-  // (where the reconciled row differs from what the remote device sent) into
-  // sync_log so the merged result propagates back to other devices (BUG-05).
-  was_applying: i64 = 0
-  if eng.device > 0 && !same_json_row(merged_json, theirs, cache.cols[u]) {
-    ap := orm.query_sql<NumRow>(&eng.db, "SELECT applying AS seq FROM sync_self WHERE one = 1") catch []
-    if ap.len > 0 && ap[0].seq != 0 {
-      was_applying = ap[0].seq
-      _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 0")
-    }
-  }
-  defer {
-    if was_applying != 0 {
-      _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = {}", was_applying) catch 0
-    }
-  }
   try upsert_row_cached(&eng.db, cache, table, merged_json)
+  // On a relay-synced device applying remote changes:
+  // - If the reconciled row differs from what the remote peer sent, record it in
+  //   sync_log with sync_base = theirs (INSERT OR REPLACE) so pushing the
+  //   resolution converges cleanly on the remote peer instead of echoing a
+  //   second duplicate conflicted copy.
+  // - If remote's row won identically on every column, clear any stale local
+  //   sync_log/sync_base entry for this row.
+  if eng.device > 0 {
+    if !same_json_row(merged_json, theirs, cache.cols[u]) {
+      theirs_json := value_json(theirs)
+      _ = try orm.exec_sql(
+        &eng.db,
+        "INSERT OR REPLACE INTO sync_base (tbl, pk, body) VALUES ({}, json({}), {})",
+        table,
+        pk,
+        theirs_json,
+      )
+      _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
+      _ = try orm.exec_sql(
+        &eng.db,
+        strings.format("INSERT INTO sync_log (tbl, pk, at) VALUES ({{}}, json({{}}), {})", NowMs),
+        table,
+        pk,
+      )
+    } else {
+      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch 0
+      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk) catch 0
+    }
+  }
   return conflicted
 }
 
@@ -1033,10 +1109,47 @@ fn batch_node_parent(changes: *const json.Value, n_changes: usize, target_nid: i
   return orm.none<i64>()
 }
 
+struct PushPermCtxEntry {
+  ws_id: i64,
+  ctx: WorkspacePermCtx,
+}
+
+fn check_push_edit_node_perms(
+  eng: *const Engine,
+  perm_ctxs: []const PushPermCtxEntry,
+  ws_id: i64,
+  node_id: i64,
+  patch_props: []const PropInput,
+  delete_keys: []const str,
+  moving_parent: bool,
+  role: str,
+  username: str,
+  is_admin: bool,
+) str in region {
+  for i in 0..perm_ctxs.len {
+    if perm_ctxs[i].ws_id == ws_id {
+      return check_edit_node_collections_with_ctx(
+        eng,
+        ws_id,
+        &perm_ctxs[i].ctx,
+        node_id,
+        patch_props,
+        delete_keys,
+        moving_parent,
+        role,
+        username,
+        is_admin,
+      )
+    }
+  }
+  return check_edit_node_collections(eng, ws_id, node_id, patch_props, delete_keys, moving_parent, role, username, is_admin)
+}
+
 // Enforces vault/collection/policy permissions on a single replica push change
 // when pushed by a non-owner account (e.g. an editor's offline copy).
 fn check_push_change_perms(
   eng: *const Engine,
+  perm_ctxs: []const PushPermCtxEntry,
   changes: *const json.Value,
   n_changes: usize,
   change: *const json.Value,
@@ -1103,7 +1216,7 @@ fn check_push_change_perms(
     if nid <= 0 { fail .PermissionDenied }
     existing_ws := orm.query_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM nodes WHERE id = {}", nid) catch []
     if existing_ws.len > 0 {
-      if check_edit_node_collections(eng, existing_ws[0].seq, nid, [], [], false, role, username, is_admin).len > 0 {
+      if check_push_edit_node_perms(eng, perm_ctxs, existing_ws[0].seq, nid, [], [], false, role, username, is_admin).len > 0 {
         fail .PermissionDenied
       }
       return
@@ -1125,7 +1238,7 @@ fn check_push_change_perms(
       if existing_rows.len > 0 {
         ex := existing_rows[0]
         if ex.node_id.valid {
-          if check_edit_node_collections(eng, ex.workspace_id, ex.node_id.value, [], [], false, role, username, is_admin).len > 0 {
+          if check_push_edit_node_perms(eng, perm_ctxs, ex.workspace_id, ex.node_id.value, [], [], false, role, username, is_admin).len > 0 {
             fail .PermissionDenied
           }
         }
@@ -1140,7 +1253,7 @@ fn check_push_change_perms(
       ex := existing_rows[0]
       if ex.workspace_id != ws_id { fail .PermissionDenied }
       if ex.node_id.valid {
-        if check_edit_node_collections(eng, ex.workspace_id, ex.node_id.value, [], [], false, role, username, is_admin).len > 0 {
+        if check_push_edit_node_perms(eng, perm_ctxs, ex.workspace_id, ex.node_id.value, [], [], false, role, username, is_admin).len > 0 {
           fail .PermissionDenied
         }
       }
@@ -1152,7 +1265,7 @@ fn check_push_change_perms(
       nws := orm.query_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM nodes WHERE id = {}", nid) catch []
       if nws.len > 0 {
         if nws[0].seq != ws_id { fail .PermissionDenied }
-        if check_edit_node_collections(eng, ws_id, nid, [], [], false, role, username, is_admin).len > 0 {
+        if check_push_edit_node_perms(eng, perm_ctxs, ws_id, nid, [], [], false, role, username, is_admin).len > 0 {
           fail .PermissionDenied
         }
       } else {
@@ -1197,12 +1310,12 @@ fn check_push_change_perms(
     if existing_node.id > 0 {
       if !has_theirs {
         dels: [1]str = [key]
-        if check_edit_node_collections(eng, ws_id, nid, [], dels[..], false, role, username, is_admin).len > 0 {
+        if check_push_edit_node_perms(eng, perm_ctxs, ws_id, nid, [], dels[..], false, role, username, is_admin).len > 0 {
           fail .PermissionDenied
         }
       } else {
         pin: [1]PropInput = [prop_input_from_row(key, theirs)]
-        if check_edit_node_collections(eng, ws_id, nid, pin[..], [], false, role, username, is_admin).len > 0 {
+        if check_push_edit_node_perms(eng, perm_ctxs, ws_id, nid, pin[..], [], false, role, username, is_admin).len > 0 {
           fail .PermissionDenied
         }
         if strings.equal_ascii_fold(key, "_collection") {
@@ -1251,7 +1364,7 @@ fn check_push_change_perms(
           fail .PermissionDenied
         }
       }
-      if check_edit_node_collections(eng, existing.workspace_id, nid, batch_props, [], moving_parent, role, username, is_admin).len > 0 {
+      if check_push_edit_node_perms(eng, perm_ctxs, existing.workspace_id, nid, batch_props, [], moving_parent, role, username, is_admin).len > 0 {
         fail .PermissionDenied
       }
     } else if has_theirs {
@@ -1305,10 +1418,20 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
   authorized_nodes: map[i64]bool
   #reserve(&authorized_nodes, n_changes)
   defer #clear(&authorized_nodes)
+  // Hoist per-workspace permission context outside the push loop so non-owner
+  // sync pushes load collection blocks & policy flags once per workspace instead of N times.
+  perm_ctxs: [..]PushPermCtxEntry
+  if !is_privileged && n_changes > 0 {
+    ws_rows := orm.query_sql<IdRow>(&eng.db, "SELECT id FROM workspaces ORDER BY id") catch []
+    #reserve(&perm_ctxs, ws_rows.len)
+    for w in ws_rows {
+      #push(&perm_ctxs, .{ ws_id: w.id, ctx: load_workspace_perm_ctx(eng, w.id) })
+    }
+  }
   for i in 0..n_changes {
     ch := json.at(changes, i)
     region perm_scratch(label: "core.replica_push_perm", limit: 1 * 1024 * 1024) {
-      try check_push_change_perms(eng, changes, n_changes, ch, role, username, is_admin)
+      try check_push_change_perms(eng, perm_ctxs[..], changes, n_changes, ch, role, username, is_admin)
     }
     tbl := json.get<str>(ch, "tbl") catch ""
     pk := json.object_get(ch, "pk")
@@ -1524,7 +1647,88 @@ pub const PulledEvent: str = "sync.pulled"
 // changed again after it was sent; from a pull a row with a local change
 // waiting is left alone, since home merges it on the next push. When any
 // row ends up different, each workspace gets a PulledEvent.
+fn ensure_sync_rejected_table(db: *const orm.Db) in region {
+  _ = orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS sync_rejected (id INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, pk TEXT NOT NULL, row_json TEXT NOT NULL DEFAULT '', base_json TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', rejected_at TEXT NOT NULL)",
+  ) catch 0
+}
+
+fn ensure_sync_blob_failures_table(db: *const orm.Db) in region {
+  _ = orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS sync_blob_failures (hash TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_retry_at INTEGER NOT NULL DEFAULT 0, permanent INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')",
+  ) catch 0
+}
+
+fn quarantine_row_in_tx(
+  eng: *Engine,
+  cache: *SyncSchemaCache,
+  table: str,
+  pk: str,
+  status: i64,
+  err_msg: str,
+) !io.IoErr in region {
+  ensure_sync_rejected_table(&eng.db)
+  cur_row := row_json_cached(&eng.db, cache, table, pk)
+  base_rows := orm.query_sql<TextRow>(
+    &eng.db,
+    "SELECT COALESCE(body, '') AS t FROM sync_base WHERE tbl = {} AND pk = json({}) LIMIT 1",
+    table,
+    pk,
+  ) catch []
+  base_str: str = ""
+  if base_rows.len > 0 { base_str = base_rows[0].t }
+  _ = try orm.exec_sql(
+    &eng.db,
+    "INSERT INTO sync_rejected (tbl, pk, row_json, base_json, status, error, rejected_at) VALUES ({}, json({}), {}, {}, {}, {}, {})",
+    table,
+    pk,
+    cur_row,
+    base_str,
+    status,
+    err_msg,
+    now_iso(),
+  )
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk)
+}
+
+// Quarantines the oldest pending sync_log row into sync_rejected so a single
+// 400/403 push rejection never wedges subsequent pushes or pulls.
+pub fn quarantine_first_pending_row(eng: *Engine, status: i64, err_msg: str) bool!io.IoErr in region {
+  rows := orm.query_sql<LogRow>(
+    &eng.db,
+    "SELECT seq, tbl, pk, at FROM sync_log ORDER BY seq LIMIT 1",
+  ) catch []
+  if rows.len == 0 { return false }
+  cache := SyncSchemaCache{}
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
+  try quarantine_row_in_tx(eng, &cache, rows[0].tbl, rows[0].pk, status, err_msg)
+  try orm.commit(&tx)
+  return true
+}
+
+pub fn rejected_count(eng: *const Engine) i64 in region {
+  rows := orm.query_sql<NumRow>(&eng.db, "SELECT COUNT(*) AS seq FROM sync_rejected") catch []
+  if rows.len == 0 { return 0 }
+  return rows[0].seq
+}
+
 pub fn apply_home_rows(eng: *Engine, items: *const json.Value, pushed: bool) !io.IoErr in region {
+  try apply_home_rows_opts(eng, items, pushed, false)
+}
+
+// Like apply_home_rows, with force_overwrite_local for downgraded viewer copies
+// (sends = false) so stale local sync_log rows never cause home updates to be
+// permanently skipped while pulled_seq advances.
+pub fn apply_home_rows_opts(
+  eng: *Engine,
+  items: *const json.Value,
+  pushed: bool,
+  force_overwrite_local: bool,
+) !io.IoErr in region {
   cache := SyncSchemaCache{}
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
@@ -1548,7 +1752,10 @@ pub fn apply_home_rows(eng: *Engine, items: *const json.Value, pushed: bool) !io
         if local.len > 0 && local[0].seq > sent { continue }
         _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
         _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk)
-      } else if local.len > 0 { continue }
+      } else if local.len > 0 {
+        if !force_overwrite_local { continue }
+        try quarantine_row_in_tx(eng, &cache, table, pk, 403, "overwritten by home while view-only")
+      }
       was := row_json_cached(&eng.db, &cache, table, pk)
       row := json.object_get(item, "row")
       if json.kind(row) == .Object {
@@ -1617,12 +1824,77 @@ pub fn become_device(eng: *Engine, device: i64, remote: str, token: str, name: s
   eng.blobs_dirty = true
 }
 
-// Blob hashes the vault's attachments use that have no file here.
-// Short-circuits in O(1) when a previous scan verified all blobs exist on disk
-// and no attachment/sync changes have occurred since.
-pub fn missing_blobs(eng: *Engine, limit: usize) []str in region {
+// Records a blob fetch failure with exponential backoff (and marks permanent
+// 404/corrupt failures after 3 attempts) so broken blobs never starve blob #21+
+// or defeat the idle /head short-circuit.
+pub fn record_blob_fetch_failure(
+  eng: *Engine,
+  hash: str,
+  now_sec: i64,
+  permanent_err: bool,
+  err_msg: str,
+) in region {
+  if !is_valid_blob_hash(hash) { return }
+  ensure_sync_blob_failures_table(&eng.db)
+  prev := orm.query_sql<NumRow>(
+    &eng.db,
+    "SELECT attempts AS seq FROM sync_blob_failures WHERE hash = {} LIMIT 1",
+    hash,
+  ) catch []
+  attempts: i64 = 1
+  if prev.len > 0 { attempts = prev[0].seq + 1 }
+  delay: i64 = 30
+  perm_flag: i64 = 0
+  if permanent_err {
+    if attempts == 1 {
+      delay = 300
+    } else if attempts == 2 {
+      delay = 1800
+    } else {
+      delay = 86400
+      perm_flag = 1
+    }
+  } else {
+    if attempts == 1 {
+      delay = 30
+    } else if attempts == 2 {
+      delay = 60
+    } else if attempts == 3 {
+      delay = 120
+    } else if attempts == 4 {
+      delay = 240
+    } else if attempts == 5 {
+      delay = 600
+    } else {
+      delay = 1800
+    }
+  }
+  _ = orm.exec_sql(
+    &eng.db,
+    "INSERT OR REPLACE INTO sync_blob_failures (hash, attempts, next_retry_at, permanent, last_error) VALUES ({}, {}, {}, {}, {})",
+    hash,
+    attempts,
+    now_sec + delay,
+    perm_flag,
+    err_msg,
+  ) catch 0
+}
+
+pub fn clear_blob_fetch_failure(eng: *const Engine, hash: str) in region {
+  if !is_valid_blob_hash(hash) { return }
+  _ = orm.exec_sql(&eng.db, "DELETE FROM sync_blob_failures WHERE hash = {}", hash) catch 0
+}
+
+// Blob hashes the vault's attachments use that have no file here and are due
+// for fetch at `now_sec` (skipping backed-off and permanently failed hashes).
+pub fn missing_blobs_due(eng: *Engine, limit: usize, now_sec: i64) []str in region {
   if !eng.blobs_dirty { return [] }
-  rows := orm.query_sql<TextRow>(&eng.db, "SELECT DISTINCT hash AS t FROM attachments ORDER BY hash") catch []
+  ensure_sync_blob_failures_table(&eng.db)
+  rows := orm.query_sql<TextRow>(
+    &eng.db,
+    "SELECT DISTINCT a.hash AS t FROM attachments a LEFT JOIN sync_blob_failures f ON f.hash = a.hash WHERE f.hash IS NULL OR (f.permanent = 0 AND f.next_retry_at <= {}) ORDER BY a.hash",
+    now_sec,
+  ) catch []
   out: [..]str
   cap := rows.len
   if limit < cap { cap = limit }
@@ -1639,9 +1911,24 @@ pub fn missing_blobs(eng: *Engine, limit: usize) []str in region {
     if missing { #push(&out, r.t) }
   }
   if out.len == 0 {
-    eng.blobs_dirty = false
+    // Only clear blobs_dirty when no deferred transient retries remain pending.
+    deferred := orm.query_sql<NumRow>(
+      &eng.db,
+      "SELECT COUNT(*) AS seq FROM sync_blob_failures WHERE permanent = 0 AND next_retry_at > {}",
+      now_sec,
+    ) catch []
+    if deferred.len == 0 || deferred[0].seq == 0 {
+      eng.blobs_dirty = false
+    }
   }
   return out[..]
+}
+
+// Blob hashes the vault's attachments use that have no file here.
+// Short-circuits in O(1) when a previous scan verified all blobs exist on disk
+// and no attachment/sync changes have occurred since.
+pub fn missing_blobs(eng: *Engine, limit: usize) []str in region {
+  return missing_blobs_due(eng, limit, time.realtime_now().seconds)
 }
 
 // Stores bytes as the blob named hash, if they hash to it.
@@ -1652,7 +1939,10 @@ pub fn store_blob_bytes(eng: *const Engine, hash: str, data: []const u8) !io.IoE
   dir := blobs_dir(eng)
   if !fs.exists(dir) { try fs.make_directory_all(dir) }
   path := strings.format("{}/{}", dir, hash)
-  if fs.exists(path) { return }
+  if fs.exists(path) {
+    clear_blob_fetch_failure(eng, hash)
+    return
+  }
   tmp_path := strings.format("{}/.{}.tmp-{}", dir, hash, random_token() catch "t")
   moved := false
   defer {
@@ -1663,6 +1953,7 @@ pub fn store_blob_bytes(eng: *const Engine, hash: str, data: []const u8) !io.IoE
   try fs.write_all(tmp_path, data)
   try fs.rename(tmp_path, path)
   moved = true
+  clear_blob_fetch_failure(eng, hash)
 }
 
 // Files of attachments with changes waiting to be pushed, so home has them

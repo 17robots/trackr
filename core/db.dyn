@@ -4,14 +4,18 @@ use "core/io"
 use orm "../deps/dyn_orm/orm"
 
 pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
-  const VaultSchemaStamp: i64 = 1820
+  const VaultSchemaStamp: i64 = 1821
   if db.dialect == .Sqlite {
     _ = try orm.exec_sql(db, "PRAGMA foreign_keys = ON")
     _ = try orm.exec_sql(db, "PRAGMA journal_mode = WAL")
     _ = try orm.exec_sql(db, "PRAGMA synchronous = NORMAL")
     _ = try orm.exec_sql(db, "PRAGMA busy_timeout = 5000")
-    _ = try orm.exec_sql(db, "PRAGMA cache_size = -2000")
+    // 32 MiB SQLite page cache to avoid thrashing on 10k+ node vaults;
+    // idle memory is still released periodically via PRAGMA shrink_memory.
+    _ = try orm.exec_sql(db, "PRAGMA cache_size = -32000")
     _ = try orm.exec_sql(db, "PRAGMA temp_store = MEMORY")
+    // Keep mmap_size = 0 for cross-platform safety (avoids Windows/macOS/network-FS
+    // SIGBUS/truncation hazards and allows PRAGMA shrink_memory to reclaim cache cleanly).
     _ = orm.exec_sql(db, "PRAGMA mmap_size = 0") catch 0
 
     // Fast-path: vaults already stamped at VaultSchemaStamp skip all redundant
@@ -211,7 +215,9 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     try ensure_relay_sync_table(db)
     try ensure_sync_tables(db)
     try ensure_prop_time_triggers(db)
-    _ = orm.exec_sql(db, "PRAGMA user_version = 1820") catch 0
+    _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('block_templates')") catch 0
+    _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('columns_blocks')") catch 0
+    _ = orm.exec_sql(db, "PRAGMA user_version = 1821") catch 0
     try orm.commit(&tx)
   }
 }

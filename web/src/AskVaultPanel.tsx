@@ -1,14 +1,31 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, Switch, Match, type Element as SolidElement } from "solid-js";
 import type {
-  AiChatMessage,
+  AiAskVaultInput,
   AiCitation,
   AiProviderConnection,
   AiProvidersResponse,
   AiResponse,
   TrackrNode,
 } from "./api";
+import {
+  buildAskVaultHistory,
+  parseAskVaultInline,
+  parseAskVaultMarkdown,
+  resolveSelectedAiConnection,
+  type AskInlineToken,
+  type AskMarkdownBlock,
+} from "./askVaultHelpers";
 
-interface ChatTurn {
+export {
+  buildAskVaultHistory,
+  parseAskVaultInline,
+  parseAskVaultMarkdown,
+  resolveSelectedAiConnection,
+  type AskInlineToken,
+  type AskMarkdownBlock,
+};
+
+export interface ChatTurn {
   id: number;
   role: "user" | "assistant";
   content: string;
@@ -22,13 +39,7 @@ export interface AskVaultPanelProps {
   currentNode: TrackrNode | null;
   allNodes: TrackrNode[];
   onLoadProviders: () => Promise<AiProvidersResponse>;
-  onAskVault: (input: {
-    connection?: string;
-    model?: string;
-    question: string;
-    active_node_id?: number;
-    history?: AiChatMessage[];
-  }) => Promise<AiResponse>;
+  onAskVault: (input: AiAskVaultInput & { signal?: AbortSignal }) => Promise<AiResponse>;
   onOpenNode: (node: TrackrNode) => void;
   onOpenWikilink: (target: string, inNewTab?: boolean) => void;
   onInsertIntoNote?: (markdown: string) => void;
@@ -36,21 +47,10 @@ export interface AskVaultPanelProps {
   onOpenAiSettings?: () => void;
 }
 
-/** Splits answer text into plain segments and clickable [[Page Title]] wikilink tokens. */
-function splitWikilinkSegments(text: string): Array<{ kind: "text" | "link"; value: string; target?: string }> {
-  const out: Array<{ kind: "text" | "link"; value: string; target?: string }> = [];
-  const re = /\[\[([^\[\]|]+)(?:\|([^\[\]]+))?\]\]/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) out.push({ kind: "text", value: text.slice(last, m.index) });
-    const target = (m[1] ?? "").trim();
-    const label = (m[2] ?? target).trim();
-    out.push({ kind: "link", value: label, target });
-    last = m.index + m[0].length;
-  }
-  if (last < text.length) out.push({ kind: "text", value: text.slice(last) });
-  return out;
+function isAbortErr(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (typeof DOMException !== "undefined" && err instanceof DOMException && err.name === "AbortError") return true;
+  return err instanceof Error && err.name === "AbortError";
 }
 
 export function AskVaultPanel(props: AskVaultPanelProps) {
@@ -64,6 +64,12 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
   const [loadingProviders, setLoadingProviders] = createSignal(false);
   const [copiedId, setCopiedId] = createSignal<number | null>(null);
   let nextTurnId = 1;
+  let abortCtrl: AbortController | null = null;
+
+  onCleanup(() => {
+    abortCtrl?.abort();
+    abortCtrl = null;
+  });
 
   const loadProviders = async () => {
     setLoadingProviders(true);
@@ -71,11 +77,14 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
       const res = await props.onLoadProviders();
       const conns = res.connections ?? [];
       setProviders(conns);
-      if (!selectedConn()) {
-        setSelectedConn(res.default_connection || conns[0]?.name || "");
+      const next = resolveSelectedAiConnection(selectedConn(), res);
+      if (next !== selectedConn()) {
+        setSelectedConn(next);
+        setModelOverride("");
       }
     } catch {
       setProviders([]);
+      setSelectedConn("");
     } finally {
       setLoadingProviders(false);
     }
@@ -114,17 +123,24 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
     props.onOpenWikilink(target, newTab);
   };
 
+  const cancelAsk = () => {
+    if (!abortCtrl) return;
+    abortCtrl.abort();
+    abortCtrl = null;
+    setBusy(false);
+  };
+
   const ask = async (rawPrompt?: string) => {
     const q = (rawPrompt ?? question()).trim();
     if (!q || busy()) return;
     if (!rawPrompt) setQuestion("");
-    const priorHistory: AiChatMessage[] = turns()
-      .filter((t) => !t.error && t.content.trim().length > 0)
-      .slice(-8)
-      .map((t) => ({ role: t.role, content: t.content }));
+    const priorHistory = buildAskVaultHistory(turns(), 8);
 
     const userTurn: ChatTurn = { id: nextTurnId++, role: "user", content: q };
     setTurns((prev) => [...prev, userTurn]);
+    abortCtrl?.abort();
+    const ctrl = new AbortController();
+    abortCtrl = ctrl;
     setBusy(true);
     try {
       const res = await props.onAskVault({
@@ -133,7 +149,9 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
         question: q,
         active_node_id: includeCurrentPage() && props.currentNode ? props.currentNode.id : undefined,
         history: priorHistory,
+        signal: ctrl.signal,
       });
+      if (ctrl.signal.aborted) return;
       if (!res.ok) {
         setTurns((prev) => [
           ...prev,
@@ -153,11 +171,261 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
         ]);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not reach AI provider";
-      setTurns((prev) => [...prev, { id: nextTurnId++, role: "assistant", content: "", error: msg }]);
+      if (isAbortErr(err, ctrl.signal)) {
+        setTurns((prev) => [...prev, { id: nextTurnId++, role: "assistant", content: "", error: "Cancelled" }]);
+      } else {
+        const msg = err instanceof Error ? err.message : "Could not reach AI provider";
+        setTurns((prev) => [...prev, { id: nextTurnId++, role: "assistant", content: "", error: msg }]);
+      }
     } finally {
-      setBusy(false);
+      if (abortCtrl === ctrl) {
+        abortCtrl = null;
+        setBusy(false);
+      }
     }
+  };
+
+  const renderInlineTokens = (tokens: AskInlineToken[]): SolidElement => (
+    <For each={tokens}>
+      {(tok) => (
+        <Switch>
+          <Match when={tok.kind === "text"}>
+            <span>{(tok as Extract<AskInlineToken, { kind: "text" }>).value}</span>
+          </Match>
+          <Match when={tok.kind === "code"}>
+            <code
+              style={{
+                padding: "1px 4px",
+                "border-radius": "4px",
+                background: "var(--surface-2, var(--bg-soft))",
+                border: "1px solid var(--border)",
+                "font-size": "11.5px",
+                "font-family": "var(--font-mono, ui-monospace, SFMono-Regular, monospace)",
+              }}
+            >
+              {(tok as Extract<AskInlineToken, { kind: "code" }>).value}
+            </code>
+          </Match>
+          <Match when={tok.kind === "wikilink"}>
+            {(() => {
+              const wl = tok as Extract<AskInlineToken, { kind: "wikilink" }>;
+              return (
+                <button
+                  type="button"
+                  class="ask-vault-cite-link"
+                  style={{
+                    display: "inline",
+                    padding: "1px 5px",
+                    margin: "0 1px",
+                    border: "1px solid var(--border)",
+                    "border-radius": "4px",
+                    background: "var(--accent-soft, rgba(99,102,241,0.12))",
+                    color: "var(--accent)",
+                    "font-size": "11.5px",
+                    cursor: "pointer",
+                  }}
+                  onClick={(e) => openCitation(wl.target || wl.label, undefined, e.metaKey || e.ctrlKey)}
+                  title={`Open [[${wl.target || wl.label}]]`}
+                >
+                  [[{wl.label}]]
+                </button>
+              );
+            })()}
+          </Match>
+          <Match when={tok.kind === "link"}>
+            {(() => {
+              const lk = tok as Extract<AskInlineToken, { kind: "link" }>;
+              return (
+                <a
+                  href={lk.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: "var(--accent)", "text-decoration": "underline" }}
+                >
+                  {lk.label}
+                </a>
+              );
+            })()}
+          </Match>
+          <Match when={tok.kind === "bold"}>
+            <strong>{renderInlineTokens((tok as Extract<AskInlineToken, { kind: "bold" }>).children)}</strong>
+          </Match>
+          <Match when={tok.kind === "italic"}>
+            <em>{renderInlineTokens((tok as Extract<AskInlineToken, { kind: "italic" }>).children)}</em>
+          </Match>
+          <Match when={tok.kind === "boldItalic"}>
+            <strong>
+              <em>{renderInlineTokens((tok as Extract<AskInlineToken, { kind: "boldItalic" }>).children)}</em>
+            </strong>
+          </Match>
+          <Match when={tok.kind === "strike"}>
+            <del>{renderInlineTokens((tok as Extract<AskInlineToken, { kind: "strike" }>).children)}</del>
+          </Match>
+        </Switch>
+      )}
+    </For>
+  );
+
+  const renderInlineWithBreaks = (text: string): SolidElement => {
+    const lines = text.split("\n");
+    return (
+      <For each={lines}>
+        {(line, idx) => (
+          <>
+            <Show when={idx() > 0}>
+              <br />
+            </Show>
+            {renderInlineTokens(parseAskVaultInline(line))}
+          </>
+        )}
+      </For>
+    );
+  };
+
+  const renderMarkdownContent = (md: string): SolidElement => {
+    const blocks = parseAskVaultMarkdown(md);
+    const headingSizes: Record<number, string> = {
+      1: "15px",
+      2: "14px",
+      3: "13px",
+      4: "12.5px",
+      5: "12px",
+      6: "11.5px",
+    };
+    return (
+      <div
+        class="ask-vault-md"
+        style={{ display: "flex", "flex-direction": "column", gap: "6px", "word-break": "break-word" }}
+      >
+        <For each={blocks}>
+          {(blk) => (
+            <Switch>
+              <Match when={blk.kind === "heading"}>
+                {(() => {
+                  const h = blk as Extract<AskMarkdownBlock, { kind: "heading" }>;
+                  return (
+                    <div
+                      role="heading"
+                      aria-level={h.level}
+                      style={{
+                        "font-size": headingSizes[h.level] ?? "13px",
+                        "font-weight": 650,
+                        "line-height": 1.35,
+                        "margin-top": "2px",
+                      }}
+                    >
+                      {renderInlineTokens(parseAskVaultInline(h.text))}
+                    </div>
+                  );
+                })()}
+              </Match>
+              <Match when={blk.kind === "code"}>
+                {(() => {
+                  const cb = blk as Extract<AskMarkdownBlock, { kind: "code" }>;
+                  return (
+                    <div
+                      style={{
+                        "border-radius": "6px",
+                        border: "1px solid var(--border)",
+                        background: "var(--surface-2, var(--bg-soft))",
+                        overflow: "hidden",
+                      }}
+                    >
+                      <Show when={cb.lang}>
+                        <div
+                          class="muted"
+                          style={{
+                            "font-size": "10px",
+                            padding: "2px 8px",
+                            "border-bottom": "1px solid var(--border)",
+                            "font-family": "var(--font-mono, ui-monospace, SFMono-Regular, monospace)",
+                          }}
+                        >
+                          {cb.lang}
+                        </div>
+                      </Show>
+                      <pre
+                        style={{
+                          margin: 0,
+                          padding: "8px",
+                          "overflow-x": "auto",
+                          "font-size": "11.5px",
+                          "line-height": 1.45,
+                          "font-family": "var(--font-mono, ui-monospace, SFMono-Regular, monospace)",
+                        }}
+                      >
+                        <code>{cb.code}</code>
+                      </pre>
+                    </div>
+                  );
+                })()}
+              </Match>
+              <Match when={blk.kind === "blockquote"}>
+                {(() => {
+                  const bq = blk as Extract<AskMarkdownBlock, { kind: "blockquote" }>;
+                  return (
+                    <blockquote
+                      style={{
+                        margin: 0,
+                        padding: "4px 8px",
+                        "border-left": "3px solid var(--accent)",
+                        background: "var(--surface-2, var(--bg-soft))",
+                        "border-radius": "0 4px 4px 0",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      {renderInlineWithBreaks(bq.text)}
+                    </blockquote>
+                  );
+                })()}
+              </Match>
+              <Match when={blk.kind === "ul"}>
+                {(() => {
+                  const ul = blk as Extract<AskMarkdownBlock, { kind: "ul" }>;
+                  return (
+                    <ul style={{ margin: 0, "padding-left": "18px", display: "flex", "flex-direction": "column", gap: "3px" }}>
+                      <For each={ul.items}>
+                        {(item) => (
+                          <li style={{ "list-style-type": item.checked !== undefined ? "none" : "disc" }}>
+                            <Show when={item.checked !== undefined}>
+                              <span style={{ "margin-right": "5px" }}>{item.checked ? "☑" : "☐"}</span>
+                            </Show>
+                            {renderInlineTokens(parseAskVaultInline(item.text))}
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  );
+                })()}
+              </Match>
+              <Match when={blk.kind === "ol"}>
+                {(() => {
+                  const ol = blk as Extract<AskMarkdownBlock, { kind: "ol" }>;
+                  return (
+                    <ol
+                      start={ol.start}
+                      style={{ margin: 0, "padding-left": "20px", display: "flex", "flex-direction": "column", gap: "3px" }}
+                    >
+                      <For each={ol.items}>
+                        {(item) => <li>{renderInlineTokens(parseAskVaultInline(item))}</li>}
+                      </For>
+                    </ol>
+                  );
+                })()}
+              </Match>
+              <Match when={blk.kind === "hr"}>
+                <hr style={{ border: "none", "border-top": "1px solid var(--border)", margin: "4px 0" }} />
+              </Match>
+              <Match when={blk.kind === "paragraph"}>
+                <p style={{ margin: 0 }}>
+                  {renderInlineWithBreaks((blk as Extract<AskMarkdownBlock, { kind: "paragraph" }>).text)}
+                </p>
+              </Match>
+            </Switch>
+          )}
+        </For>
+      </div>
+    );
   };
 
   const copyTurn = async (t: ChatTurn) => {
@@ -364,35 +632,16 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
                     <div style={{ color: "var(--danger, #dc2626)", "font-size": "12px" }}>{turn.error}</div>
                   }
                 >
-                  <div style={{ "white-space": "pre-wrap", "word-break": "break-word" }}>
-                    <For each={splitWikilinkSegments(turn.content)}>
-                      {(seg) =>
-                        seg.kind === "link" ? (
-                          <button
-                            type="button"
-                            class="ask-vault-cite-link"
-                            style={{
-                              display: "inline",
-                              padding: "1px 5px",
-                              margin: "0 1px",
-                              border: "1px solid var(--border)",
-                              "border-radius": "4px",
-                              background: "var(--accent-soft, rgba(99,102,241,0.12))",
-                              color: "var(--accent)",
-                              "font-size": "11.5px",
-                              cursor: "pointer",
-                            }}
-                            onClick={(e) => openCitation(seg.target || seg.value, undefined, e.metaKey || e.ctrlKey)}
-                            title={`Open [[${seg.target || seg.value}]]`}
-                          >
-                            [[{seg.value}]]
-                          </button>
-                        ) : (
-                          <span>{seg.value}</span>
-                        )
-                      }
-                    </For>
-                  </div>
+                  <Show
+                    when={turn.role === "assistant"}
+                    fallback={
+                      <div style={{ "white-space": "pre-wrap", "word-break": "break-word" }}>
+                        {renderInlineWithBreaks(turn.content)}
+                      </div>
+                    }
+                  >
+                    {renderMarkdownContent(turn.content)}
+                  </Show>
 
                   <Show when={turn.role === "assistant" && (turn.citations?.length ?? 0) > 0}>
                     <div style={{ "margin-top": "8px", "padding-top": "6px", "border-top": "1px solid var(--border)" }}>
@@ -459,8 +708,21 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
         </Show>
 
         <Show when={busy()}>
-          <div class="muted" style={{ "font-size": "12px", padding: "6px 8px" }}>
-            ✦ Searching vault & thinking…
+          <div
+            class="muted"
+            style={{
+              "font-size": "12px",
+              padding: "6px 8px",
+              display: "flex",
+              "align-items": "center",
+              "justify-content": "space-between",
+              gap: "8px",
+            }}
+          >
+            <span>✦ Searching vault &amp; thinking…</span>
+            <button type="button" class="btn-ghost xs" onClick={cancelAsk} title="Cancel AI request">
+              Stop
+            </button>
           </div>
         </Show>
       </div>
@@ -495,13 +757,20 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
           <span class="muted" style={{ "font-size": "10.5px" }}>
             {activeConn()?.allow_local ? "Local-first · private" : activeConn() ? `BYOK · ${activeConn()!.provider}` : ""}
           </span>
-          <button
-            type="submit"
-            class="btn-primary xs"
-            disabled={busy() || providers().length === 0 || !question().trim()}
-          >
-            {busy() ? "Thinking…" : "Ask Vault"}
-          </button>
+          <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
+            <Show when={busy()}>
+              <button type="button" class="btn-ghost xs" onClick={cancelAsk} title="Stop generation">
+                Stop
+              </button>
+            </Show>
+            <button
+              type="submit"
+              class="btn-primary xs"
+              disabled={busy() || providers().length === 0 || !question().trim()}
+            >
+              {busy() ? "Thinking…" : "Ask Vault"}
+            </button>
+          </div>
         </div>
       </form>
     </div>

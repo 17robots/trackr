@@ -544,13 +544,30 @@ pub fn json_value_text(v: *const json.Value) str in region {
   }
 }
 
-// Follows a dotted path ("user.login", "items.0.id") from v.
+// Follows a dotted path ("user.login", "items.0.id", "properties.*.title.0.plain_text") from v.
 pub fn json_path(v: *const json.Value, path: str) *const json.Value {
   cur := v
   rest := strings.trim(path)
   for rest.len > 0 {
     dot := strings.find_byte(rest, '.') catch rest.len
     part := rest[..dot]
+    tail := ""
+    if dot < rest.len { tail = rest[dot + 1..] }
+    if part == "*" && json.is_object(cur) {
+      ch := cur.first
+      for ch != nil {
+        candidate: *const json.Value = ch
+        if tail.len > 0 { candidate = json_path(ch, tail) }
+        k := json.kind(candidate)
+        if k != .Missing && k != .Null {
+          if k != .String || candidate.text.len > 0 {
+            return candidate
+          }
+        }
+        ch = ch.next
+      }
+      return &json.Nil
+    }
     if json.is_array(cur) {
       idx := parse.value<usize>(part) catch { return json.object_get(cur, part) }
       cur = json.at(cur, idx)
@@ -558,7 +575,7 @@ pub fn json_path(v: *const json.Value, path: str) *const json.Value {
       cur = json.object_get(cur, part)
     }
     if dot >= rest.len { break }
-    rest = rest[dot + 1..]
+    rest = tail
   }
   return cur
 }
@@ -605,8 +622,10 @@ fn item_field(item: *const ItemView, field: str) str in region {
   if field == "id" { return strings.format("{}", item.id) }
   if field == "title" { return item.title }
   if field == "body" { return item.body }
+  key := field
+  if strings.starts_with(key, "prop.") { key = key[5..] }
   for p in item.props {
-    if p.key == field { return p.val_text }
+    if p.key == key { return p.val_text }
   }
   return ""
 }
@@ -626,12 +645,15 @@ fn response_field(resp: *const HttpResponseView, field: str) str in region {
   if strings.starts_with(field, "response.") {
     return json_value_text(json_path(resp.doc, field[9..]))
   }
+  if strings.starts_with(field, "json.") {
+    return json_value_text(json_path(resp.doc, field[5..]))
+  }
   return json_value_text(json_path(resp.doc, field))
 }
 
 fn template_value(scope: *const TemplateScope, expr: str) str in region {
   if expr == "automation" { return scope.automation }
-  if expr == "user" { return scope.user }
+  if expr == "user" || expr == "actor" { return scope.user }
   if expr == "today" { return scope.today }
   if expr == "now" { return scope.now }
   if strings.starts_with(expr, "input.") {
@@ -645,8 +667,9 @@ fn template_value(scope: *const TemplateScope, expr: str) str in region {
   if expr == "change.key" { return scope.change_key }
   if expr == "change.from" { return scope.change_from }
   if expr == "change.to" { return scope.change_to }
-  if strings.starts_with(expr, "steps.") {
+  if strings.starts_with(expr, "steps.") || strings.starts_with(expr, "step.") {
     rest := expr[6..]
+    if strings.starts_with(expr, "step.") { rest = expr[5..] }
     dot := strings.find_byte(rest, '.') catch rest.len
     if dot >= rest.len { return "" }
     n := parse.value<usize>(rest[..dot]) catch 0
@@ -790,12 +813,20 @@ fn inside_container(eng: *const Engine, workspace_id: i64, node: Node, container
   return false
 }
 
-// Whether a page event falls inside a trigger's scope (parent page,
-// collection, model). Every page counts the same; only saved templates are
-// left out, since they are patterns rather than pages anyone works on.
+// Whether a page event falls inside a trigger's scope (collectionBlock,
+// parent page, collection, model). Every page counts the same; only saved
+// templates are left out, since they are patterns rather than pages anyone works on.
 pub fn item_in_scope(eng: *const Engine, workspace_id: i64, trigger: *const json.Value, node_id: i64) bool in region {
   node := get_node(eng, workspace_id, node_id) catch { return false }
   if is_template_page(eng, node.id) { return false }
+  collection_block := json.get<i64>(trigger, "collectionBlock") catch 0
+  if collection_block > 0 {
+    g := load_graph_opts(eng, workspace_id, false, false) catch { return false }
+    defer clear_graph(&g)
+    members := collection_members(&g, collection_block)
+    defer #clear(&members)
+    if !(node.id in members) { return false }
+  }
   container_id := json.get<i64>(trigger, "containerId") catch 0
   if container_id > 0 {
     if json.get<bool>(trigger, "directChildren") catch false {
@@ -834,6 +865,22 @@ fn parse_hhmm(text: str) [2]u8 {
 
 const day_keys: [7]str = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 
+fn contains_ascii_ci(haystack: str, needle: str) bool {
+  if needle.len == 0 { return true }
+  if haystack.len < needle.len { return false }
+  for i in 0..(haystack.len - needle.len + 1) {
+    matched := true
+    for j in 0..needle.len {
+      if ascii_lower_byte(haystack[i + j]) != ascii_lower_byte(needle[j]) {
+        matched = false
+        break
+      }
+    }
+    if matched { return true }
+  }
+  return false
+}
+
 // The latest moment at or before now (unix seconds) when the schedule should
 // have run, or -1 when it has none (for example a week schedule with no days).
 pub fn latest_schedule_slot(trigger: *const json.Value, tz: *const zone.Zone, now_unix: i64, last_run: i64) i64 {
@@ -859,19 +906,27 @@ pub fn latest_schedule_slot(trigger: *const json.Value, tz: *const zone.Zone, no
     dt.second = 0
     dt.nanosecond = 0
     slot := zone.instant_of_local(tz, &dt).seconds
-    if slot > now_unix { slot -= 3600 }
+    if slot > now_unix {
+      prev_dt := zone.local(tz, .{ seconds: now_unix - 3600 }).value
+      prev_dt.minute = minute
+      prev_dt.second = 0
+      prev_dt.nanosecond = 0
+      slot = zone.instant_of_local(tz, &prev_dt).seconds
+      if slot > now_unix { slot -= 3600 }
+    }
     return slot
   }
   days := json.get<str>(trigger, "days") catch ""
+  today_days := time.days_from_civil(local_now.value.year, local_now.value.month, local_now.value.day)
   for back in 0..8 {
-    day := time.date_time(.{ seconds: now_unix - #cast(i64, back) * 86400 }, local_now.offset)
+    day := time.civil_from_days(today_days - #cast(i64, back))
     day.hour = hm[0]
     day.minute = hm[1]
     day.second = 0
     day.nanosecond = 0
     if every == "week" {
       wd := #cast(usize, time.weekday(&day))
-      if !strings.contains(days, day_keys[wd]) { continue }
+      if !contains_ascii_ci(days, day_keys[wd]) { continue }
     }
     slot := zone.instant_of_local(tz, &day).seconds
     if slot <= now_unix { return slot }
@@ -1092,6 +1147,12 @@ fn step_create_item(r: *Runner, step: *const json.Value) in region {
   body := tpl(r, json.get<str>(step, "body") catch "")
   view := normalize_view(json.get<str>(step, "view") catch "")
   explicit_props := rendered_props(r, step)
+  for i in 0..explicit_props.len {
+    resolved := resolve_date_value(&r.clock, explicit_props[i].val_text)
+    if resolved != explicit_props[i].val_text {
+      explicit_props[i] = prop_from_text(explicit_props[i].key, resolved)
+    }
+  }
   props: [..]PropInput
   if copy_props && r.scope.item.valid {
     for src in r.scope.item.props {
@@ -1247,10 +1308,22 @@ fn capped_note(r: *Runner, limit_hit: bool) str {
   return " (capped: more pages matched)"
 }
 
+fn refresh_runner_item_views(r: *Runner, fresh: ItemView) {
+  if !fresh.valid { return }
+  if r.scope.item.valid && r.scope.item.id == fresh.id { r.scope.item = fresh }
+  if r.scope.created.valid && r.scope.created.id == fresh.id { r.scope.created = fresh }
+  for i in 0..r.step_items.len {
+    if r.step_items[i].valid && r.step_items[i].id == fresh.id {
+      r.step_items[i] = fresh
+    }
+  }
+}
+
 fn step_update_item(r: *Runner, step: *const json.Value) in region {
   targets := page_targets(r, step, "update_item")
   if !targets.ok { return }
   title_tpl := json.get<str>(step, "title") catch ""
+  body_tpl := json.get<str>(step, "body") catch ""
   props := rendered_props(r, step)
   for i in 0..props.len {
     resolved := resolve_date_value(&r.clock, props[i].val_text)
@@ -1258,6 +1331,10 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
   }
   new_title := ""
   if strings.trim(title_tpl).len > 0 { new_title = strings.trim(tpl(r, title_tpl)) }
+  body_opt := orm.none<str>()
+  if strings.trim(body_tpl).len > 0 {
+    body_opt = orm.some<str>(tpl(r, body_tpl))
+  }
 
   set_props: [..]PropInput
   del_keys: [..]str
@@ -1282,13 +1359,14 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
   for id in targets.ids {
     sq.checkout(r.gate)
     patch_ok := true
-    if new_title.len > 0 || set_props.len > 0 || del_keys.len > 0 {
+    if new_title.len > 0 || body_opt.valid || set_props.len > 0 || del_keys.len > 0 {
       for _ in 0..1 {
         _ = patch_node(r.eng, .{
           update: .{
             workspace_id: r.req.workspace_id,
             id: id,
             title: title_opt,
+            body_md: body_opt,
             actor: r.actor,
           },
           props: set_props[..],
@@ -1301,10 +1379,11 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
     }
     if patch_ok {
       if new_title.len > 0 { changed += 1 }
+      if body_opt.valid { changed += 1 }
       changed += #cast(i64, props.len)
     } else {
       err_len = slice.copy(err_buf[..], last_error(r.eng))
-      if set_props.len == 1 && new_title.len == 0 {
+      if set_props.len == 1 && new_title.len == 0 && !body_opt.valid {
         failed_what = set_props[0].key
       } else {
         // Identify the specific field that caused validation failure without
@@ -1348,7 +1427,13 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
           }
         }
         if failed_what.len == 0 {
-          if new_title.len > 0 { failed_what = "the title" } else { failed_what = "the item" }
+          if new_title.len > 0 {
+            failed_what = "the title"
+          } else if body_opt.valid {
+            failed_what = "the body"
+          } else {
+            failed_what = "the item"
+          }
         }
       }
     }
@@ -1357,8 +1442,7 @@ fn step_update_item(r: *Runner, step: *const json.Value) in region {
     last_title = fresh.title
     if failed_what.len > 0 && failed_title.len == 0 { failed_title = fresh.title }
     #push(&touched, id)
-    if targets.single == "created" { r.scope.created = fresh }
-    if targets.single == "item" { r.scope.item = fresh }
+    refresh_runner_item_views(r, fresh)
     if failed_what.len > 0 { break }
   }
   if failed_what.len > 0 {
@@ -1443,7 +1527,22 @@ fn step_move_item(r: *Runner, step: *const json.Value) in region {
       n := get_node(r.eng, r.req.workspace_id, to.page) catch (.{})
       where = n.title
     }
-    if targets.single == "item" { r.scope.item = item_view(r.eng, r.req.workspace_id, targets.ids[0]) }
+    if targets.ids.len > 0 {
+      for id in targets.ids {
+        needs_refresh := (r.scope.item.valid && r.scope.item.id == id) || (r.scope.created.valid && r.scope.created.id == id)
+        if !needs_refresh {
+          for si in r.step_items[..] {
+            if si.valid && si.id == id {
+              needs_refresh = true
+              break
+            }
+          }
+        }
+        if needs_refresh {
+          refresh_runner_item_views(r, item_view(r.eng, r.req.workspace_id, id))
+        }
+      }
+    }
   }
   sq.checkin(r.gate)
   if !move_ok {
@@ -1453,14 +1552,23 @@ fn step_move_item(r: *Runner, step: *const json.Value) in region {
   log_items_step(r, "move_item", true, strings.format("Moved {} to {}{}", plural_pages(r, targets.ids.len), where, capped_note(r, r.capped)), targets.ids)
 }
 
-fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool, auth_token: str) []http.Header!io.IoErr in region {
+fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool, auth_token: str, pack_doc: *const json.Value) []http.Header!io.IoErr in region {
   out: [..]http.Header
   if json_body { #push(&out, .{ name: "Content-Type", value: "application/json" }) }
   #push(&out, .{ name: "Accept", value: "application/json" })
   #push(&out, .{ name: "User-Agent", value: "trackr" })
   if auth_token.len > 0 {
     if !header_value_safe(auth_token) { fail .InvalidInput }
-    #push(&out, .{ name: "Authorization", value: strings.format("Bearer {}", auth_token) })
+    if json.is_object(pack_doc) {
+      #push(&out, integration_auth_header(pack_doc, auth_token))
+    } else {
+      #push(&out, .{ name: "Authorization", value: strings.format("Bearer {}", auth_token) })
+    }
+  }
+  if json.is_object(pack_doc) {
+    for eh in integration_extra_headers(pack_doc) {
+      #push(&out, .{ name: eh.name, value: eh.value })
+    }
   }
   hs := json.object_get(step, "headers")
   if json.is_array(hs) {
@@ -1498,7 +1606,21 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
   }
   conn_name := strings.trim(json.get<str>(step, "connection") catch "")
   auth_token := ""
+  pack_doc: *const json.Value = &json.Nil
+  allow_local := false
   if conn_name.len > 0 {
+    sq.checkout(r.gate)
+    conn_row := get_connection(r.eng, r.req.workspace_id, conn_name) catch (.{})
+    pack_mj := ""
+    if conn_row.provider.len > 0 {
+      pack_mj = get_integration_pack_manifest(r.eng, r.req.workspace_id, conn_row.provider)
+    }
+    sq.checkin(r.gate)
+    if pack_mj.len > 2 {
+      pack_doc = json.parse_borrowed(pack_mj) catch &json.Nil
+      allow_local = integration_allow_local(pack_doc)
+    }
+    if conn_row.provider == "ollama" { allow_local = true }
     tok := resolve_connection_token(r.eng, r.gate, r.req.workspace_id, conn_name, r.clock.now)
     if !tok.ok {
       log_step(r, "send_webhook", false, tok.error)
@@ -1529,11 +1651,11 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
       }
     }
   }
-  headers := rendered_headers(r, step, body.len > 0, auth_token) catch {
+  headers := rendered_headers(r, step, body.len > 0, auth_token, pack_doc) catch {
     log_step(r, "send_webhook", false, "Invalid HTTP header name or value")
     return
   }
-  resp := safe_http_request(url, method, headers, body, false) catch err {
+  resp := safe_http_request(url, method, headers, body, allow_local) catch err {
     if err == .PermissionDenied {
       log_step(r, "send_webhook", false, strings.format("Blocked private or disallowed URL host {}", host_of(url)))
     } else if err == .InvalidInput {
@@ -1602,7 +1724,7 @@ fn step_ai_prompt(r: *Runner, step: *const json.Value) in region {
     return
   }
 
-  est: usize = res.text.len * 2 + res.model.len * 2 + res.connection.len * 2 + res.provider.len * 2 + 128
+  est: usize = res.text.len * 6 + res.model.len * 6 + res.connection.len * 6 + res.provider.len * 6 + 256
   w := json.writer(#alloc([]u8, est))
   json.object_begin(&w)
   json.field(&w, "text", res.text)
@@ -1753,7 +1875,7 @@ struct SourceRow {
 fn existing_imported(r: *Runner, container_id: i64, key: str) i64 in region {
   row := orm.one_sql<SourceRow>(
     &r.eng.db,
-    "SELECT p.node_id AS node_id FROM node_props p JOIN nodes n ON n.id = p.node_id WHERE p.workspace_id = {} AND p.key = '_source_key' AND p.val_text = {} AND n.parent_id = {} LIMIT 1",
+    "SELECT p.node_id AS node_id FROM node_props p JOIN nodes n ON n.id = p.node_id WHERE p.workspace_id = {} AND p.key = '_source_key' AND p.val_text = {} AND n.parent_id = {} AND NOT EXISTS (SELECT 1 FROM node_props tp WHERE tp.node_id = n.id AND tp.key = '_trashed' AND tp.val_text IN ('true', '1')) LIMIT 1",
     r.req.workspace_id,
     key,
     container_id,
@@ -1769,7 +1891,21 @@ fn step_import_url(r: *Runner, step: *const json.Value) in region {
   }
   conn_name := strings.trim(json.get<str>(step, "connection") catch "")
   auth_token := ""
+  pack_doc: *const json.Value = &json.Nil
+  allow_local := false
   if conn_name.len > 0 {
+    sq.checkout(r.gate)
+    conn_row := get_connection(r.eng, r.req.workspace_id, conn_name) catch (.{})
+    pack_mj := ""
+    if conn_row.provider.len > 0 {
+      pack_mj = get_integration_pack_manifest(r.eng, r.req.workspace_id, conn_row.provider)
+    }
+    sq.checkin(r.gate)
+    if pack_mj.len > 2 {
+      pack_doc = json.parse_borrowed(pack_mj) catch &json.Nil
+      allow_local = integration_allow_local(pack_doc)
+    }
+    if conn_row.provider == "ollama" { allow_local = true }
     tok := resolve_connection_token(r.eng, r.gate, r.req.workspace_id, conn_name, r.clock.now)
     if !tok.ok {
       log_step(r, "import_url", false, tok.error)
@@ -1777,11 +1913,11 @@ fn step_import_url(r: *Runner, step: *const json.Value) in region {
     }
     auth_token = tok.token
   }
-  headers := rendered_headers(r, step, false, auth_token) catch {
+  headers := rendered_headers(r, step, false, auth_token, pack_doc) catch {
     log_step(r, "import_url", false, "Invalid HTTP header name or value")
     return
   }
-  resp := safe_http_request(url, "GET", headers, "", false) catch err {
+  resp := safe_http_request(url, "GET", headers, "", allow_local) catch err {
     if err == .PermissionDenied {
       log_step(r, "import_url", false, strings.format("Blocked private or disallowed URL host {}", host_of(url)))
     } else if err == .InvalidInput {
@@ -2034,16 +2170,18 @@ pub fn run_automation(eng: *Engine, gate: *sq.Gate, req: RunRequest) AutomationR
     status = "capped"
   }
   summary: str = ""
-  if r.notices.len > 0 {
-    summary = r.notices[r.notices.len - 1]
-  } else if r.logs.len > 0 {
-    summary = r.logs[r.logs.len - 1].message
+  if r.failed {
+    summary = "Step failed"
     for l in r.logs[..] {
       if !l.ok {
         summary = l.message
         break
       }
     }
+  } else if r.notices.len > 0 {
+    summary = r.notices[r.notices.len - 1]
+  } else if r.logs.len > 0 {
+    summary = r.logs[r.logs.len - 1].message
   } else {
     summary = "No steps to run"
   }

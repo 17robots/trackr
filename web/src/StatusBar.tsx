@@ -121,17 +121,15 @@ export function StatusBar(props: StatusBarProps) {
               <span class="status-bar-sep" aria-hidden="true">·</span>
               <span
                 class="status-bar-item status-bar-mono"
-                title={`${st().words.toLocaleString()} words, ${st().chars.toLocaleString()} characters`}
+                title={
+                  st().readingMinutes > 0
+                    ? `${st().words.toLocaleString()} words · ${st().chars.toLocaleString()} characters · ~${st().readingMinutes} min read`
+                    : `${st().words.toLocaleString()} words · ${st().chars.toLocaleString()} characters`
+                }
               >
                 {st().words.toLocaleString()} {st().words === 1 ? "word" : "words"} ·{" "}
                 {st().chars.toLocaleString()} {st().chars === 1 ? "char" : "chars"}
               </span>
-              <Show when={st().readingMinutes > 0}>
-                <span class="status-bar-sep" aria-hidden="true">·</span>
-                <span class="status-bar-item" title="Estimated reading time (~200 wpm)">
-                  ~{st().readingMinutes} min read
-                </span>
-              </Show>
             </>
           )}
         </Show>
@@ -140,6 +138,7 @@ export function StatusBar(props: StatusBarProps) {
         <button
           type="button"
           class={props.readableLineLength ? "status-bar-btn active" : "status-bar-btn"}
+          aria-label={props.readableLineLength ? "Readable line length" : "Full width"}
           title={
             props.readableLineLength
               ? "Readable line length ON (~740px) — click for full width"
@@ -164,7 +163,6 @@ export function StatusBar(props: StatusBarProps) {
             <line x1="5" y1="8" x2="11" y2="8" />
             <line x1="5" y1="10.5" x2="9.5" y2="10.5" />
           </svg>
-          <span>{props.readableLineLength ? "Readable width" : "Full width"}</span>
         </button>
       </div>
     </footer>

@@ -9,6 +9,7 @@
 use "core/io"
 use json "core/encoding/json"
 use "core/strings"
+use "std/net/dns"
 use http "std/net/http"
 use "std/time"
 use sq "vendor/sqlite"
@@ -63,6 +64,7 @@ pub struct AiProviderConfig {
   base_url: str,
   default_model: str,
   allow_local: bool,
+  custom_base_url: bool,
   manifest_json: str,
 }
 
@@ -119,9 +121,12 @@ pub fn resolve_ai_provider_config(eng: *const Engine, workspace_id: i64, conn: *
     }
   }
 
-  // Custom Base URL can be stored on the connection's token_url field (e.g. LM Studio http://127.0.0.1:1234/v1)
+  // Custom Base URL can be stored on the connection's token_url field (e.g. LM Studio http://127.0.0.1:1234/v1,
+  // OpenRouter https://openrouter.ai/api/v1, Groq, Azure OpenAI, or internal gateways).
+  custom_base_url := false
   if conn.token_url.len > 0 && parse_url_origin(conn.token_url).valid {
     base_url = strings.trim(conn.token_url)
+    custom_base_url = true
   }
   // Custom default model can be stored on the connection's scopes field when non-empty and not OAuth space-list
   conn_model := strings.trim(conn.scopes)
@@ -134,6 +139,7 @@ pub fn resolve_ai_provider_config(eng: *const Engine, workspace_id: i64, conn: *
     base_url: trim_trailing_slash(base_url),
     default_model: def_model,
     allow_local: allow_local,
+    custom_base_url: custom_base_url,
     manifest_json: mj,
   }
 }
@@ -195,6 +201,38 @@ fn format_temp(temp_pct: i64) str in region {
   return strings.format("{}.{}", whole, frac)
 }
 
+// Normalizes conversation turns for APIs that require strict role alternation
+// (Anthropic & Gemini): skips blank turns, optionally drops leading non-user turns,
+// and coalesces consecutive same-role turns (e.g. an orphaned user turn after a
+// failed assistant response) so providers never reject the conversation with HTTP 400.
+fn normalize_alternating_messages(
+  history: []const AiMessage,
+  user_text: str,
+  assistant_role: str,
+  require_user_first: bool,
+) []AiMessage in region {
+  out: [..]AiMessage
+  for m in history {
+    if strings.trim(m.content).len == 0 { continue }
+    role := "user"
+    if m.role == "assistant" || m.role == "model" { role = assistant_role }
+    if require_user_first && out.len == 0 && role != "user" { continue }
+    if out.len > 0 && out[out.len - 1].role == role {
+      out[out.len - 1].content = strings.format("{}\n\n{}", out[out.len - 1].content, m.content)
+    } else {
+      #push(&out, .{ role: role, content: m.content })
+    }
+  }
+  if strings.trim(user_text).len > 0 {
+    if out.len > 0 && out[out.len - 1].role == "user" {
+      out[out.len - 1].content = strings.format("{}\n\n{}", out[out.len - 1].content, user_text)
+    } else {
+      #push(&out, .{ role: "user", content: user_text })
+    }
+  }
+  return out[..]
+}
+
 pub fn ai_build_request_spec(
   cfg: *const AiProviderConfig,
   token: str,
@@ -234,8 +272,12 @@ pub fn ai_build_request_spec(
 
   if cfg.protocol == "anthropic" {
     url = strings.format("{}/messages", cfg.base_url)
-    est: usize = 512 + sys.len * 2 + user_text.len * 2 + model.len * 2
-    for m in req.history { est += m.content.len * 2 + 64 }
+    msgs := normalize_alternating_messages(req.history, user_text, "assistant", true)
+    if msgs.len == 0 {
+      return .{ ok: false, error: "Prompt cannot be empty" }
+    }
+    est: usize = 1024 + sys.len * 6 + model.len * 6
+    for m in msgs { est += m.content.len * 6 + 96 }
     w := json.writer(#alloc([]u8, est))
     json.object_begin(&w)
     json.field(&w, "model", model)
@@ -247,28 +289,25 @@ pub fn ai_build_request_spec(
     }
     json.key(&w, "messages")
     json.array_begin(&w)
-    for m in req.history {
-      role := m.role
-      if role != "assistant" { role = "user" }
-      if strings.trim(m.content).len == 0 { continue }
+    for m in msgs {
       json.object_begin(&w)
-      json.field(&w, "role", role)
+      json.field(&w, "role", m.role)
       json.field(&w, "content", m.content)
-      json.object_end(&w)
-    }
-    if user_text.len > 0 {
-      json.object_begin(&w)
-      json.field(&w, "role", "user")
-      json.field(&w, "content", user_text)
       json.object_end(&w)
     }
     json.array_end(&w)
     json.object_end(&w)
-    body = json.finish(&w) catch "{}"
+    body = json.finish(&w) catch {
+      return .{ ok: false, error: "AI request payload exceeded serialization buffer" }
+    }
   } else if cfg.protocol == "gemini" {
     url = strings.format("{}/models/{}:generateContent", cfg.base_url, conn_url_encode(model))
-    est: usize = 512 + sys.len * 2 + user_text.len * 2
-    for m in req.history { est += m.content.len * 2 + 64 }
+    msgs := normalize_alternating_messages(req.history, user_text, "model", true)
+    if msgs.len == 0 {
+      return .{ ok: false, error: "Prompt cannot be empty" }
+    }
+    est: usize = 1024 + sys.len * 6
+    for m in msgs { est += m.content.len * 6 + 128 }
     w := json.writer(#alloc([]u8, est))
     json.object_begin(&w)
     if sys.len > 0 {
@@ -284,27 +323,13 @@ pub fn ai_build_request_spec(
     }
     json.key(&w, "contents")
     json.array_begin(&w)
-    for m in req.history {
-      if strings.trim(m.content).len == 0 { continue }
-      role := "user"
-      if m.role == "assistant" || m.role == "model" { role = "model" }
+    for m in msgs {
       json.object_begin(&w)
-      json.field(&w, "role", role)
+      json.field(&w, "role", m.role)
       json.key(&w, "parts")
       json.array_begin(&w)
       json.object_begin(&w)
       json.field(&w, "text", m.content)
-      json.object_end(&w)
-      json.array_end(&w)
-      json.object_end(&w)
-    }
-    if user_text.len > 0 {
-      json.object_begin(&w)
-      json.field(&w, "role", "user")
-      json.key(&w, "parts")
-      json.array_begin(&w)
-      json.object_begin(&w)
-      json.field(&w, "text", user_text)
       json.object_end(&w)
       json.array_end(&w)
       json.object_end(&w)
@@ -319,12 +344,14 @@ pub fn ai_build_request_spec(
     }
     json.object_end(&w)
     json.object_end(&w)
-    body = json.finish(&w) catch "{}"
+    body = json.finish(&w) catch {
+      return .{ ok: false, error: "AI request payload exceeded serialization buffer" }
+    }
   } else {
     // OpenAI-compatible (Ollama, LM Studio, OpenAI, OpenRouter, vLLM, etc.)
     url = strings.format("{}/chat/completions", cfg.base_url)
-    est: usize = 512 + sys.len * 2 + user_text.len * 2 + model.len * 2
-    for m in req.history { est += m.content.len * 2 + 64 }
+    est: usize = 1024 + sys.len * 6 + user_text.len * 6 + model.len * 6
+    for m in req.history { est += m.content.len * 6 + 96 }
     w := json.writer(#alloc([]u8, est))
     json.object_begin(&w)
     json.field(&w, "model", model)
@@ -358,13 +385,25 @@ pub fn ai_build_request_spec(
     }
     json.array_end(&w)
     json.object_end(&w)
-    body = json.finish(&w) catch "{}"
+    body = json.finish(&w) catch {
+      return .{ ok: false, error: "AI request payload exceeded serialization buffer" }
+    }
   }
 
   manifest_doc := json.parse_borrowed(cfg.manifest_json) catch &json.Nil
-  host_err := integration_url_check(manifest_doc, url)
-  if host_err.len > 0 {
-    return .{ ok: false, error: host_err }
+  if cfg.custom_base_url {
+    origin := parse_url_origin(url)
+    if !origin.valid {
+      return .{ ok: false, error: "Invalid AI endpoint URL" }
+    }
+    if origin.scheme != "https" && !(cfg.allow_local && origin.scheme == "http") {
+      return .{ ok: false, error: "Custom AI endpoint URL must use https:// (use Local AI / Ollama for http://)" }
+    }
+  } else {
+    host_err := integration_url_check(manifest_doc, url)
+    if host_err.len > 0 {
+      return .{ ok: false, error: host_err }
+    }
   }
 
   hdrs: [..]http.Header
@@ -458,6 +497,33 @@ fn ai_extract_error_message(raw_body: str, status: i64) str in region {
   return strings.format("AI provider returned HTTP {}", status)
 }
 
+pub fn is_local_ai_endpoint(provider: str, url: str) bool {
+  p := strings.trim(provider)
+  if strings.equal_ascii_fold(p, "ollama") || strings.equal_ascii_fold(p, "lmstudio") || strings.equal_ascii_fold(p, "local_ai") {
+    return true
+  }
+  origin := parse_url_origin(url)
+  if !origin.valid { return false }
+  h := origin.host
+  if is_blocked_hostname(h) { return true }
+  for _ in 0..1 {
+    v4 := dns.parse_ipv4_literal(h) catch { break }
+    return is_private_ipv4(v4)
+  }
+  for _ in 0..1 {
+    v6 := dns.parse_ipv6_literal(h) catch { break }
+    return is_private_ipv6(v6)
+  }
+  return false
+}
+
+fn ai_network_error_message(provider: str, url: str) str in region {
+  if is_local_ai_endpoint(provider, url) {
+    return strings.format("Could not reach local AI endpoint at {} (is Ollama/LM Studio running?)", host_of(url))
+  }
+  return strings.format("Could not reach AI provider at {} (network error or request timed out)", host_of(url))
+}
+
 // Runs an AI completion against a workspace AI connection. Caller must NOT hold gate.
 pub fn ai_complete(
   eng: *Engine,
@@ -500,7 +566,7 @@ pub fn ai_complete(
     } else if err == .InvalidInput {
       msg = "Invalid AI endpoint URL"
     } else {
-      msg = strings.format("Could not reach AI endpoint at {} (is Ollama/LM Studio running?)", host_of(spec.url))
+      msg = ai_network_error_message(conn.provider, spec.url)
     }
     return .{ ok: false, connection: conn_name, provider: conn.provider, model: spec.model, error: msg }
   }
@@ -541,27 +607,58 @@ pub fn ai_complete(
 
 // --- Ask Vault Retrieval & Citations ---
 
+// Returns the longest valid UTF-8 prefix of s whose byte length is <= max_bytes.
+pub fn utf8_safe_prefix(s: str, max_bytes: usize) str {
+  if s.len <= max_bytes { return s }
+  end := max_bytes
+  for end > 0 && (s[end] & 0xC0) == 0x80 {
+    end -= 1
+  }
+  return s[..end]
+}
+
+fn utf8_char_len(lead: u8) usize {
+  if lead < 0x80 { return 1 }
+  if (lead & 0xE0) == 0xC0 { return 2 }
+  if (lead & 0xF0) == 0xE0 { return 3 }
+  if (lead & 0xF8) == 0xF0 { return 4 }
+  return 1
+}
+
 fn compact_snippet(body: str, max_len: usize) str in region {
   b := strings.make_builder(max_len + 16)
   written: usize = 0
   prev_space := false
-  for c in body {
-    if written >= max_len { break }
-    is_ws := c == ' ' || c == '\t' || c == '\n' || c == '\r'
+  truncated := false
+  i: usize = 0
+  for i < body.len {
+    c := body[i]
+    clen := utf8_char_len(c)
+    if i + clen > body.len { clen = body.len - i }
+    is_ws := clen == 1 && (c == ' ' || c == '\t' || c == '\n' || c == '\r')
     if is_ws {
       if written > 0 && !prev_space {
+        if written + 1 > max_len {
+          truncated = true
+          break
+        }
         strings.push_byte(&b, ' ')
         written += 1
         prev_space = true
       }
     } else {
-      strings.push_byte(&b, c)
-      written += 1
+      if written + clen > max_len {
+        truncated = true
+        break
+      }
+      strings.push(&b, body[i..i + clen])
+      written += clen
       prev_space = false
     }
+    i += clen
   }
   out := strings.trim(strings.text(&b))
-  if body.len > max_len && out.len > 0 {
+  if truncated && out.len > 0 {
     return strings.format("{}…", out)
   }
   return out
@@ -570,7 +667,7 @@ fn compact_snippet(body: str, max_len: usize) str in region {
 fn trim_note_for_prompt(body: str, max_len: usize) str in region {
   trimmed := strings.trim(body)
   if trimmed.len <= max_len { return trimmed }
-  return strings.format("{}\n…[truncated]", trimmed[..max_len])
+  return strings.format("{}\n…[truncated]", utf8_safe_prefix(trimmed, max_len))
 }
 
 fn citation_already_present(list: []const AiCitation, id: i64) bool {
@@ -589,7 +686,7 @@ fn extract_search_keywords(question: str) str in region {
   for i in 0..question.len + 1 {
     c: u8 = 0
     if i < question.len { c = question[i] }
-    alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+    alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c >= 0x80
     if alnum {
       if !in_tok {
         tok_start = i

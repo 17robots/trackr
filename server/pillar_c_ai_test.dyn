@@ -1,0 +1,95 @@
+// Server-layer regression tests for Wave 3A Pillar C (Connections, Test endpoint, Delta state, Studio errors).
+
+use json "core/encoding/json"
+use "core/strings"
+use "std/testing"
+use "std/time"
+use core "../core"
+use sq "vendor/sqlite"
+
+fn test_server_pillar_c_connection_health_and_error_snippets() {
+  region {
+    eng := core.open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer core.close_engine(eng)
+    gate := sq.gate()
+    ws := core.ensure_workspace(eng, "p3srv", "P3 Server") catch (.{})
+
+    // 1. Missing connection returns 404
+    miss := core.probe_connection_health(eng, &gate, ws.id, "nope", time.realtime_now().seconds)
+    testing.expect(!miss.ok && miss.status == 404, "missing connection test returns 404")
+
+    // 2. Custom connection with token and no health endpoint returns ok: true (looked up by name AND by numeric ID)
+    saved := core.upsert_connection(eng, ws.id, .{
+      name: "my-webhook",
+      provider: "custom",
+      auth_kind: "bearer",
+      access_token: "tok-123",
+    }) catch {
+      testing.expect(false, "upsert custom failed")
+      return
+    }
+    ok_by_name := core.probe_connection_health(eng, &gate, ws.id, "my-webhook", time.realtime_now().seconds)
+    testing.expect(ok_by_name.ok && ok_by_name.status == 200, "custom connection test succeeds by name")
+    ok_by_id := core.probe_connection_health(eng, &gate, ws.id, strings.format("{}", saved.id), time.realtime_now().seconds)
+    testing.expect(ok_by_id.ok && ok_by_id.status == 200, "custom connection test succeeds by numeric id")
+
+    // 3. Disconnected API-key connection fails with 401
+    _ = core.upsert_connection(eng, ws.id, .{
+      name: "empty-openai",
+      provider: "openai",
+      auth_kind: "bearer",
+    }) catch (.{})
+    unauth := core.probe_connection_health(eng, &gate, ws.id, "empty-openai", time.realtime_now().seconds)
+    testing.expect(!unauth.ok && unauth.status == 401, "disconnected openai connection returns 401")
+
+    // 4. Non-local provider pointing at loopback/private IP is blocked by SSRF guard (403 or 400)
+    _ = core.upsert_connection(eng, ws.id, .{
+      name: "ssrf-openai",
+      provider: "openai",
+      auth_kind: "bearer",
+      token_url: "https://127.0.0.1:9999/v1",
+      access_token: "sk-test",
+    }) catch (.{})
+    blocked := core.probe_connection_health(eng, &gate, ws.id, "ssrf-openai", time.realtime_now().seconds)
+    testing.expect(!blocked.ok && blocked.status == 403, strings.format("non-local provider targeting loopback blocked: status={} msg={}", blocked.status, blocked.message))
+
+    // 5. extract_http_error_snippet extracts clean provider error message from JSON and plain text
+    s1 := core.extract_http_error_snippet("{\"error\":{\"message\":\"Invalid API key provided\"}}")
+    testing.expect(s1 == "Invalid API key provided", strings.format("nested error.message extracted: {}", s1))
+    s2 := core.extract_http_error_snippet("{\"detail\":\"Bad request\"}")
+    testing.expect(s2 == "Bad request", strings.format("detail extracted: {}", s2))
+    s3 := core.extract_http_error_snippet("Bad Gateway\nUpstream down")
+    testing.expect(s3 == "Bad Gateway Upstream down", strings.format("plain text compacted: {}", s3))
+
+    // 6. Verify new routes are registered in server route table
+    found_test := false
+    found_delta := false
+    found_reset := false
+    for r in routes {
+      if r.pattern == "/api/v1/workspaces/:ws/connections/:name/test" { found_test = true }
+      if r.pattern == "/api/v1/workspaces/:ws/automations/delta-state" { found_delta = true }
+      if r.pattern == "/api/v1/workspaces/:ws/automations/:id/reset-delta" { found_reset = true }
+    }
+    testing.expect(found_test, "connection test route registered")
+    testing.expect(found_delta, "automation delta-state route registered")
+    testing.expect(found_reset, "automation reset-delta route registered")
+
+    // 7. Verify upsert_connection returns InvalidInput on bad URL (mapped to HTTP 400 in handle_upsert_connection)
+    got_invalid := false
+    for _ in 0..1 {
+      _ = core.upsert_connection(eng, ws.id, .{
+        name: "bad-conn",
+        provider: "custom",
+        auth_kind: "bearer",
+        token_url: "ftp://invalid.scheme/api",
+      }) catch err {
+        if err == .InvalidInput { got_invalid = true }
+        break
+      }
+    }
+    testing.expect(got_invalid, "invalid URL yields InvalidInput for HTTP 400 mapping")
+  }
+}

@@ -1497,7 +1497,9 @@ export function computeIncomingRelations(
   allNodes: TrackrNode[],
   formsByModel: Record<string, ModelForm>,
   allBlocks: PageBlock[] = [],
+  opts?: { sortCandidates?: boolean },
 ): IncomingRelationGroup[] {
+  const sortCandidates = opts?.sortCandidates ?? true;
   if (isTrashedNode(target) || isTemplateNode(target)) return [];
   const groups: IncomingRelationGroup[] = [];
   const coveredModelFields = new Set<string>();
@@ -1547,7 +1549,9 @@ export function computeIncomingRelations(
         coveredModelFields.add(`${sourceModel.toLowerCase()}::${fieldName.toLowerCase()}`);
       }
       items.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
-      candidates.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
+      if (sortCandidates) {
+        candidates.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
+      }
       groups.push({
         key: `col:${blk.id}:${fieldName}`,
         sourceLabel,
@@ -1586,7 +1590,9 @@ export function computeIncomingRelations(
       if (items.length === 0 && !matchesSchema) continue;
 
       items.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
-      candidates.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
+      if (sortCandidates) {
+        candidates.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
+      }
       groups.push({
         key: `model:${modelName}:${field.name}`,
         sourceLabel: modelName,

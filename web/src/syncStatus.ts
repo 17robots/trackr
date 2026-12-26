@@ -4,8 +4,17 @@
 // status also carries the page's access to the vault, which sets canEdit.
 
 import { createEffect, createSignal } from "solid-js";
+import type { RelaySyncStatus, TrackrClient } from "./api";
 import { setVaultAccess } from "./app/access";
 import { foreignBearerFor, isForeignUrl } from "./servers";
+
+export interface MirrorStatus {
+  workspace_id: number;
+  dir_path: string;
+  last_ok: number;
+  last_error: string;
+  last_error_at: number;
+}
 
 export interface SyncStatus {
   role: "home" | "device";
@@ -13,6 +22,7 @@ export interface SyncStatus {
   name: string;
   remote: string;
   pending: number;
+  rejected?: number;
   last_ok: number;
   last_try: number;
   last_error: string;
@@ -22,6 +32,8 @@ export interface SyncStatus {
   /** "owner", "editor", "viewer", or "" (no accounts). */
   access?: string;
   login_required: boolean;
+  /** Live folder mirror status per workspace reported by the server. */
+  mirrors?: MirrorStatus[];
 }
 
 /** An offline copy's sync state as a local server lists it. */
@@ -97,6 +109,66 @@ export function syncPillState(st: SyncStatus | null, nowMs: number = Date.now())
   return { ...state, label, title: `Synced as "${st.name}". ${state.title}` };
 }
 
+/** Returns true only for HTTP(S) vault URLs that can serve `/api/v1/sync/status`. */
+export function isHttpSyncUrl(url: string): boolean {
+  const trimmed = (url || "").trim().toLowerCase();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("local://") || trimmed.startsWith("relay://")) return false;
+  return true;
+}
+
+/** What the sidebar footer says for an E2EE Relay Sync vault; null when relay sync is disabled. */
+export function relayPillState(
+  st: RelaySyncStatus | null,
+  nowMs: number = Date.now(),
+): SyncPillState | null {
+  if (!st || !st.enabled) return null;
+  const host = st.relay_url ? homeHost(st.relay_url) : "relay";
+  const where = `E2EE Relay Sync (${host}). Last sync ${ago(st.last_ok, nowMs)}.`;
+  if (st.last_error) {
+    return {
+      label: st.pending > 0 ? `⇅ E2EE error · ${st.pending}` : "⇅ E2EE error",
+      title: `${where}\n${st.last_error}${
+        st.pending > 0 ? `\n${st.pending} pending change${st.pending === 1 ? "" : "s"}.` : ""
+      }`,
+      tone: "error",
+    };
+  }
+  if (st.pending > 0) {
+    return {
+      label: `⇅ E2EE · ${st.pending}`,
+      title: `${where}\n${st.pending} encrypted change${st.pending === 1 ? "" : "s"} waiting to sync.`,
+      tone: "busy",
+    };
+  }
+  return {
+    label: "⇅ E2EE Synced",
+    title: `${where}\nSeq #${st.pulled_seq} · Device #${st.device_id}.`,
+    tone: "quiet",
+  };
+}
+
+/**
+ * Combines replica copy sync status and E2EE Relay Sync status into one sidebar pill,
+ * prioritizing errors over pending work over quiet synced states.
+ */
+export function combinedSyncPillState(
+  replica: SyncStatus | null,
+  relay: RelaySyncStatus | null,
+  nowMs: number = Date.now(),
+): SyncPillState | null {
+  const r = syncPillState(replica, nowMs);
+  const e = relayPillState(relay, nowMs);
+  if (!r) return e;
+  if (!e) return r;
+  const rank = (tone: SyncPillState["tone"]) => (tone === "error" ? 2 : tone === "busy" ? 1 : 0);
+  const primary = rank(e.tone) >= rank(r.tone) ? e : r;
+  return {
+    ...primary,
+    title: `${r.title}\n\n${e.title}`,
+  };
+}
+
 /** Polls the sync status of the vault at baseUrl() every few seconds. */
 export function createSyncStatus(baseUrl: () => string, everyMs = 4000) {
   const [status, setStatus] = createSignal<SyncStatus | null>(null);
@@ -106,7 +178,7 @@ export function createSyncStatus(baseUrl: () => string, everyMs = 4000) {
       let stopped = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       setStatus(null);
-      if (!url) return;
+      if (!isHttpSyncUrl(url)) return;
       async function poll() {
         if (stopped) return;
         if (typeof document !== "undefined" && document.visibilityState === "hidden") {
@@ -144,4 +216,53 @@ export function createSyncStatus(baseUrl: () => string, everyMs = 4000) {
     },
   );
   return status;
+}
+
+/**
+ * Polls E2EE Relay Sync status for `relay://` vaults (in-memory/IDB) and connected
+ * HTTP servers that have Relay Sync enabled. Never polls `local://` vaults.
+ */
+export function createRelaySyncStatus(
+  baseUrl: () => string,
+  getClient: () => TrackrClient,
+  connected: () => boolean,
+  everyMs = 4000,
+) {
+  const [relayStatus, setRelayStatus] = createSignal<RelaySyncStatus | null>(null);
+  createEffect(
+    () => [baseUrl().replace(/\/+$/, ""), connected()] as const,
+    ([url, isConn]) => {
+      let stopped = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      setRelayStatus(null);
+      const lower = url.toLowerCase();
+      if (!url || lower.startsWith("local://")) return;
+      const isDirectRelay = lower.startsWith("relay://");
+      if (!isDirectRelay && !isConn) return;
+
+      async function poll() {
+        if (stopped) return;
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          timer = setTimeout(poll, everyMs);
+          return;
+        }
+        let again = isDirectRelay;
+        try {
+          const st = await getClient().getRelayStatus();
+          if (stopped) return;
+          setRelayStatus(st?.enabled ? st : null);
+          if (st?.enabled) again = true;
+        } catch {
+          if (!stopped && !isDirectRelay) setRelayStatus(null);
+        }
+        if (!stopped && again) timer = setTimeout(poll, everyMs);
+      }
+      void poll();
+      return () => {
+        stopped = true;
+        if (timer) clearTimeout(timer);
+      };
+    },
+  );
+  return relayStatus;
 }

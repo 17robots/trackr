@@ -289,7 +289,7 @@ pub fn list_attachments(
   }
   return try orm.query_sql<Attachment>(
     &eng.db,
-    "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} ORDER BY id DESC LIMIT 500",
+    "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} ORDER BY id DESC",
     workspace_id,
   )
 }

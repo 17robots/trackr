@@ -1,12 +1,11 @@
 import { createEffect, createMemo, createSignal, For, lazy, Loading, onCleanup, Show } from "solid-js";
 import {
   isSidebarHidden,
-  isTemplateNode,
   type TrackrNode,
   type VaultConnection,
   type Workspace,
 } from "./api";
-import { IconChevron, IconPlus } from "./Icons";
+import { IconChevron, IconPlus, IconTrash } from "./Icons";
 import { hotkeyHint } from "./hotkeys";
 import { extractDocumentHeadings, stripInlineColorMarkup } from "./markdownHelpers";
 import type { AccountsTab } from "./modals/ServerAccountsModal";
@@ -42,7 +41,6 @@ export interface SidebarProps {
   /** Pages and collections hidden from the main sidebar tree (`_sidebar_hidden`). */
   hiddenPages?: TrackrNode[];
   pinnedIds: number[];
-  recentIds: number[];
   savedSearches?: SavedSearch[];
   onRunSavedSearch?: (query: string) => void;
   onRemoveSavedSearch?: (id: string) => void;
@@ -65,8 +63,10 @@ export interface SidebarProps {
   workspace: Workspace | null;
   serverWorkspaces: Workspace[];
   serverVersion: string;
-  /** The open vault's sync state when it is a synced copy, else null. */
+  /** The open vault's sync state when it is a synced copy or E2EE relay vault, else null. */
   syncState: SyncPillState | null;
+  /** True only when the open vault is a home-server replica offline copy. */
+  isOfflineCopy?: boolean;
   /** A page's child pages in the tree (collection rows and templates left out). */
   childPages: (parentId: number) => TrackrNode[];
   nodeIconOf: (node: TrackrNode, fallback: string) => string;
@@ -75,7 +75,6 @@ export interface SidebarProps {
   onOpenNodeNewTab: (node: TrackrNode) => void;
   onOpenBookmarkTarget?: (node: TrackrNode, subpath?: string, inNewTab?: boolean) => void;
   onTogglePin: (id: number, title: string) => void;
-  onDismissRecent: (id: number) => void;
   onToggleExpanded: (id: number) => void;
   onStartRename: (id: number, title: string) => void;
   onRenameDraftChange: (val: string) => void;
@@ -107,7 +106,6 @@ export interface SidebarProps {
 }
 
 export function Sidebar(props: SidebarProps) {
-  const [recentCollapsed, setRecentCollapsed] = createSignal(true);
   const [hiddenOpen, setHiddenOpen] = createSignal(false);
   const [treeFilter, setTreeFilter] = createSignal("");
   const [sidebarSort, setSidebarSortRaw] = createSignal<"manual" | "az" | "recent">(
@@ -176,9 +174,16 @@ export function Sidebar(props: SidebarProps) {
     },
   );
 
+  let activeResizeCleanup: (() => void) | null = null;
+  onCleanup(() => {
+    activeResizeCleanup?.();
+    activeResizeCleanup = null;
+  });
+
   function startSidebarResize(e: PointerEvent) {
     if (!props.onResizeWidth || e.button !== 0) return;
     e.preventDefault();
+    activeResizeCleanup?.();
     const startX = e.clientX;
     const startW = asideEl?.getBoundingClientRect().width ?? 256;
     props.onResizingChange?.(true);
@@ -186,12 +191,15 @@ export function Sidebar(props: SidebarProps) {
       const next = Math.max(180, Math.min(440, Math.round(startW + (ev.clientX - startX))));
       props.onResizeWidth?.(next);
     };
-    const onUp = () => {
+    const cleanup = () => {
       props.onResizingChange?.(false);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      if (activeResizeCleanup === cleanup) activeResizeCleanup = null;
     };
+    const onUp = () => cleanup();
+    activeResizeCleanup = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
@@ -405,24 +413,6 @@ export function Sidebar(props: SidebarProps) {
     { equals: shallowArrayEqual },
   );
 
-  const recentNodes = createMemo(
-    () => {
-      const byId = nodesById();
-      const pinnedSet = new Set(props.pinnedIds);
-      const out: TrackrNode[] = [];
-      for (const id of props.recentIds) {
-        if (pinnedSet.has(id)) continue;
-        const n = byId.get(id);
-        if (n && !isTemplateNode(n)) {
-          out.push(n);
-          if (out.length >= 5) break;
-        }
-      }
-      return out;
-    },
-    { equals: shallowArrayEqual },
-  );
-
   const isActivePage = createKeySelector(() => props.currentPageId);
   const isRenamingId = createKeySelector(() => props.sidebarRenameId);
   const isDropTargetId = createKeySelector(() => sidebarDropTarget()?.id ?? null);
@@ -451,10 +441,131 @@ export function Sidebar(props: SidebarProps) {
     }
   }
 
-  function renderPageBranch(page: TrackrNode, depth: number) {
-    const kids = () => sortPages(props.childPages(page.id));
-    const hasChildren = () => kids().length > 0;
-    const isExp = () => Boolean(props.expanded[page.id]);
+  interface FlatSidebarTreeRow {
+    page: TrackrNode;
+    depth: number;
+    hasChildren: boolean;
+    expanded: boolean;
+  }
+
+  const SIDEBAR_VIRTUAL_MIN_ROWS = 80;
+  const SIDEBAR_VIRTUAL_OVERSCAN = 12;
+
+  const [sidebarScrollEl, setSidebarScrollEl] = createSignal<HTMLDivElement | null>(null);
+  const [treeContainerEl, setTreeContainerEl] = createSignal<HTMLDivElement | null>(null);
+  const [treeScrollTop, setTreeScrollTop] = createSignal(0);
+  const [treeViewportH, setTreeViewportH] = createSignal(640);
+  const [treeRowHeight, setTreeRowHeight] = createSignal(28);
+
+  // Flatten the visible expanded page tree once per structural/expand/sort change so each parent's
+  // children are sorted once and large trees (>80 visible rows) render only the visible window.
+  const flatTreeRows = createMemo<FlatSidebarTreeRow[]>(() => {
+    const exp = props.expanded;
+    const out: FlatSidebarTreeRow[] = [];
+    const visited = new Set<number>();
+    const visit = (list: TrackrNode[], depth: number) => {
+      for (let i = 0; i < list.length; i++) {
+        const page = list[i];
+        if (visited.has(page.id)) continue;
+        visited.add(page.id);
+        const rawKids = props.childPages(page.id);
+        const hasChildren = rawKids.length > 0;
+        const isExp = hasChildren && Boolean(exp[page.id]);
+        out.push({ page, depth, hasChildren, expanded: isExp });
+        if (isExp && depth < 32) {
+          visit(sortPages(rawKids), depth + 1);
+        }
+      }
+    };
+    visit(sortedRootPages(), 0);
+    return out;
+  });
+
+  createEffect(
+    () => ({
+      scrollEl: sidebarScrollEl(),
+      enabled: flatTreeRows().length > SIDEBAR_VIRTUAL_MIN_ROWS,
+    }),
+    ({ scrollEl, enabled }) => {
+      if (!scrollEl || !enabled) return;
+      let rafId = 0;
+      const syncMetrics = () => {
+        rafId = 0;
+        setTreeScrollTop(scrollEl.scrollTop);
+        if (scrollEl.clientHeight > 0) setTreeViewportH(scrollEl.clientHeight);
+        const firstItem = treeContainerEl()?.querySelector<HTMLElement>(".tree-item");
+        if (firstItem && firstItem.offsetHeight >= 20) {
+          setTreeRowHeight(firstItem.offsetHeight + 1);
+        }
+      };
+      const onScroll = () => {
+        if (rafId) return;
+        rafId = requestAnimationFrame(syncMetrics);
+      };
+      syncMetrics();
+      scrollEl.addEventListener("scroll", onScroll, { passive: true });
+      let ro: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== "undefined") {
+        ro = new ResizeObserver(onScroll);
+        ro.observe(scrollEl);
+      }
+      onCleanup(() => {
+        if (rafId) cancelAnimationFrame(rafId);
+        scrollEl.removeEventListener("scroll", onScroll);
+        ro?.disconnect();
+      });
+    },
+  );
+
+  // When renaming a row in a virtualized tree, scroll it into view so the rename input mounts.
+  createEffect(
+    () => props.sidebarRenameId,
+    (renameId) => {
+      if (renameId === null) return;
+      const rows = flatTreeRows();
+      if (rows.length <= SIDEBAR_VIRTUAL_MIN_ROWS) return;
+      const idx = rows.findIndex((r) => r.page.id === renameId);
+      const scrollEl = sidebarScrollEl();
+      const treeEl = treeContainerEl();
+      if (idx < 0 || !scrollEl) return;
+      const rowH = Math.max(20, treeRowHeight());
+      const offsetTop = treeEl ? Math.max(0, treeEl.offsetTop - scrollEl.offsetTop) : 0;
+      const targetY = offsetTop + idx * rowH;
+      if (targetY < scrollEl.scrollTop || targetY + rowH > scrollEl.scrollTop + scrollEl.clientHeight) {
+        scrollEl.scrollTop = Math.max(0, targetY - scrollEl.clientHeight / 3);
+        setTreeScrollTop(scrollEl.scrollTop);
+      }
+    },
+  );
+
+  const virtualTreeWindow = createMemo(() => {
+    const rows = flatTreeRows();
+    if (rows.length <= SIDEBAR_VIRTUAL_MIN_ROWS) {
+      return { items: rows, topPad: 0, bottomPad: 0 };
+    }
+    const rowH = Math.max(20, treeRowHeight());
+    const scrollEl = sidebarScrollEl();
+    const treeEl = treeContainerEl();
+    const treeOffsetTop =
+      scrollEl && treeEl ? Math.max(0, treeEl.offsetTop - scrollEl.offsetTop) : 0;
+    const relTop = Math.max(0, treeScrollTop() - treeOffsetTop);
+    const vpH = Math.max(240, treeViewportH());
+    const startIdx = Math.max(0, Math.floor(relTop / rowH) - SIDEBAR_VIRTUAL_OVERSCAN);
+    const endIdx = Math.min(
+      rows.length,
+      Math.ceil((relTop + vpH) / rowH) + SIDEBAR_VIRTUAL_OVERSCAN,
+    );
+    return {
+      items: rows.slice(startIdx, endIdx),
+      topPad: startIdx * rowH,
+      bottomPad: Math.max(0, (rows.length - endIdx) * rowH),
+    };
+  });
+
+  function renderFlatTreeRow(row: FlatSidebarTreeRow) {
+    const page = row.page;
+    const hasChildren = row.hasChildren;
+    const isExp = row.expanded;
     const isActive = () =>
       isActivePage(page.id) &&
       props.containerTab === "page" &&
@@ -465,231 +576,225 @@ export function Sidebar(props: SidebarProps) {
       isDropTargetId(page.id) ? (sidebarDropTarget()?.pos ?? null) : null;
 
     return (
-      <>
-        <div
-          class={[
-            "tree-item",
-            isActive() ? "active" : "",
-            dropPos() === "before" ? "tree-drop-before" : "",
-            dropPos() === "inside" ? "tree-drop-inside" : "",
-            dropPos() === "after" ? "tree-drop-after" : "",
-          ]
-            .filter(Boolean)
-            .join(" ")}
-          data-sidebar-node-id={page.id}
-          data-parent-id={page.parent_id ?? ""}
-          role="treeitem"
-          aria-expanded={hasChildren() ? (isExp() ? "true" : "false") : undefined}
-          tabindex={0}
-          draggable={isRenaming() || !canEdit() ? "false" : "true"}
-          title="Click to open · Double-click to rename · Drag to reorder · Right-click for options"
-          onDragStart={(e) => {
-            setSidebarDragId(page.id);
-            e.dataTransfer?.setData("text/plain", String(page.id));
-          }}
-          onDragOver={(e) => {
-            const nodeDrag = activeNodeDrag();
-            if (nodeDrag && nodeDrag.nodeIds.length > 0 && props.onDropNodesToPage) {
-              if (!nodeDrag.nodeIds.includes(page.id)) {
-                e.preventDefault();
-                if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                updateSidebarDropTarget({ id: page.id, pos: "inside" });
-              }
-              return;
-            }
-            if (sidebarDragId() === null || sidebarDragId() === page.id) return;
-            e.preventDefault();
-            const rect = e.currentTarget.getBoundingClientRect();
-            const relY = (e.clientY - rect.top) / Math.max(rect.height, 1);
-            const pos: "before" | "inside" | "after" =
-              relY < 0.28 ? "before" : relY > 0.72 ? "after" : "inside";
-            updateSidebarDropTarget({ id: page.id, pos });
-          }}
-          onDragLeave={(e) => {
-            if (isDragLeavingElement(e) && sidebarDropTarget()?.id === page.id) {
-              updateSidebarDropTarget(null);
-            }
-          }}
-          onDrop={(e) => {
-            const draggedIds = readDraggedNodeIds(e);
-            if (draggedIds.length > 0 && props.onDropNodesToPage && sidebarDragId() === null) {
+      <div
+        class={[
+          "tree-item",
+          isActive() ? "active" : "",
+          dropPos() === "before" ? "tree-drop-before" : "",
+          dropPos() === "inside" ? "tree-drop-inside" : "",
+          dropPos() === "after" ? "tree-drop-after" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        style={row.depth > 0 ? `padding-left: ${7 + row.depth * 17}px` : undefined}
+        data-sidebar-node-id={page.id}
+        data-parent-id={page.parent_id ?? ""}
+        data-depth={row.depth}
+        role="treeitem"
+        aria-level={row.depth + 1}
+        aria-expanded={hasChildren ? (isExp ? "true" : "false") : undefined}
+        tabindex={0}
+        draggable={isRenaming() || !canEdit() ? "false" : "true"}
+        title="Click to open · Double-click to rename · Drag to reorder · Right-click for options"
+        onDragStart={(e) => {
+          setSidebarDragId(page.id);
+          e.dataTransfer?.setData("text/plain", String(page.id));
+        }}
+        onDragOver={(e) => {
+          const nodeDrag = activeNodeDrag();
+          if (nodeDrag && nodeDrag.nodeIds.length > 0 && props.onDropNodesToPage) {
+            if (!nodeDrag.nodeIds.includes(page.id)) {
               e.preventDefault();
-              updateSidebarDropTarget(null);
-              clearNodeDrag();
-              props.onDropNodesToPage(draggedIds, page);
-              return;
+              if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+              updateSidebarDropTarget({ id: page.id, pos: "inside" });
             }
-            e.preventDefault();
-            const src = sidebarDragId();
-            const dt = sidebarDropTarget();
-            setSidebarDragId(null);
+            return;
+          }
+          if (sidebarDragId() === null || sidebarDragId() === page.id) return;
+          e.preventDefault();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relY = (e.clientY - rect.top) / Math.max(rect.height, 1);
+          const pos: "before" | "inside" | "after" =
+            relY < 0.28 ? "before" : relY > 0.72 ? "after" : "inside";
+          updateSidebarDropTarget({ id: page.id, pos });
+        }}
+        onDragLeave={(e) => {
+          if (isDragLeavingElement(e) && sidebarDropTarget()?.id === page.id) {
             updateSidebarDropTarget(null);
-            if (src !== null && dt) {
-              props.onPageDrop(src, dt.id, dt.pos);
-            }
-          }}
-          onDragEnd={() => {
-            setSidebarDragId(null);
-            updateSidebarDropTarget(null);
-          }}
-          onContextMenu={(e) => {
+          }
+        }}
+        onDrop={(e) => {
+          const draggedIds = readDraggedNodeIds(e);
+          if (draggedIds.length > 0 && props.onDropNodesToPage && sidebarDragId() === null) {
             e.preventDefault();
-            e.stopPropagation();
-            props.onOpenContextMenu(
-              page,
-              Math.min(e.clientX, window.innerWidth - 200),
-              Math.min(e.clientY, window.innerHeight - 240),
-            );
-          }}
+            updateSidebarDropTarget(null);
+            clearNodeDrag();
+            props.onDropNodesToPage(draggedIds, page);
+            return;
+          }
+          e.preventDefault();
+          const src = sidebarDragId();
+          const dt = sidebarDropTarget();
+          setSidebarDragId(null);
+          updateSidebarDropTarget(null);
+          if (src !== null && dt) {
+            props.onPageDrop(src, dt.id, dt.pos);
+          }
+        }}
+        onDragEnd={() => {
+          setSidebarDragId(null);
+          updateSidebarDropTarget(null);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onOpenContextMenu(
+            page,
+            Math.min(e.clientX, window.innerWidth - 200),
+            Math.min(e.clientY, window.innerHeight - 240),
+          );
+        }}
+        onClick={(e) => {
+          if (isRenaming()) return;
+          openFromClick(page, e);
+        }}
+        onDblClick={(e) => {
+          e.stopPropagation();
+          if (canEdit()) props.onStartRename(page.id, page.title);
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            props.onOpenNodeNewTab(page);
+          }
+        }}
+      >
+        <span
+          class="tree-chevron"
           onClick={(e) => {
-            if (isRenaming()) return;
-            openFromClick(page, e);
-          }}
-          onDblClick={(e) => {
+            if (!hasChildren) return;
             e.stopPropagation();
-            if (canEdit()) props.onStartRename(page.id, page.title);
-          }}
-          onAuxClick={(e) => {
-            if (e.button === 1) {
-              e.preventDefault();
-              props.onOpenNodeNewTab(page);
-            }
+            props.onToggleExpanded(page.id);
           }}
         >
-          <span
-            class="tree-chevron"
-            onClick={(e) => {
-              if (!hasChildren()) return;
-              e.stopPropagation();
-              props.onToggleExpanded(page.id);
-            }}
-          >
-            <Show when={hasChildren()}>
-              <IconChevron size={11} open={isExp()} />
-            </Show>
-          </span>
-          <Show when={sidebarIconOf(page)}>
-            {(ic) => (
-              <span class="tree-icon">
-                <span>{ic()}</span>
-              </span>
-            )}
+          <Show when={hasChildren}>
+            <IconChevron size={11} open={isExp} />
           </Show>
-          <Show
-            when={isRenaming()}
-            fallback={<span class="tree-label">{page.title}</span>}
-          >
-            <input
-              class="tree-rename-input"
-              ref={(el) => {
-                queueMicrotask(() => {
-                  el.focus();
-                  el.select();
-                });
-              }}
-              value={props.sidebarRenameDraft}
-              onClick={(e) => e.stopPropagation()}
-              onInput={(e) => props.onRenameDraftChange(e.currentTarget.value)}
-              onBlur={(e) => {
+        </span>
+        <Show when={sidebarIconOf(page)}>
+          {(ic) => (
+            <span class="tree-icon">
+              <span>{ic()}</span>
+            </span>
+          )}
+        </Show>
+        <Show
+          when={isRenaming()}
+          fallback={<span class="tree-label">{page.title}</span>}
+        >
+          <input
+            class="tree-rename-input"
+            ref={(el) => {
+              queueMicrotask(() => {
+                el.focus();
+                el.select();
+              });
+            }}
+            value={props.sidebarRenameDraft}
+            onClick={(e) => e.stopPropagation()}
+            onInput={(e) => props.onRenameDraftChange(e.currentTarget.value)}
+            onBlur={(e) => {
+              const next = e.currentTarget.value.trim();
+              props.onCancelRename();
+              if (next && next !== page.title) {
+                props.onCommitRename(page, next);
+              }
+            }}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Enter") {
+                e.preventDefault();
                 const next = e.currentTarget.value.trim();
                 props.onCancelRename();
                 if (next && next !== page.title) {
                   props.onCommitRename(page, next);
                 }
-              }}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  const next = e.currentTarget.value.trim();
-                  props.onCancelRename();
-                  if (next && next !== page.title) {
-                    props.onCommitRename(page, next);
-                  }
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  props.onCancelRename();
-                }
-              }}
-            />
-          </Show>
-          <Show when={!isRenaming()}>
-            <span class="tree-actions">
-              <Show when={canEdit()}>
-                <button
-                  type="button"
-                  class={props.isPinned(page.id) ? "tree-action pinned edit-only" : "tree-action edit-only"}
-                  title={props.isPinned(page.id) ? "Unpin from Favorites" : "Pin to Favorites"}
-                  aria-label={props.isPinned(page.id) ? `Unpin ${page.title}` : `Pin ${page.title}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onTogglePin(page.id, page.title);
-                  }}
-                >
-                  {props.isPinned(page.id) ? "★" : "☆"}
-                </button>
-                <button
-                  type="button"
-                  class="tree-action edit-only"
-                  title="New child page"
-                  aria-label={`New child page under ${page.title}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onNewPage(page, e.shiftKey);
-                  }}
-                >
-                  <IconPlus size={12} />
-                </button>
-              </Show>
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                props.onCancelRename();
+              }
+            }}
+          />
+        </Show>
+        <Show when={!isRenaming()}>
+          <span class="tree-actions">
+            <Show when={canEdit()}>
               <button
                 type="button"
-                class="tree-action mobile-only-tree-menu"
-                title={`Options for "${page.title}"`}
-                aria-label={`Options for ${page.title}`}
+                class={props.isPinned(page.id) ? "tree-action pinned edit-only" : "tree-action edit-only"}
+                title={props.isPinned(page.id) ? "Unpin from Favorites" : "Pin to Favorites"}
+                aria-label={props.isPinned(page.id) ? `Unpin ${page.title}` : `Pin ${page.title}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  const r = e.currentTarget.getBoundingClientRect();
-                  props.onOpenContextMenu(page, r.left, r.bottom + 4);
+                  props.onTogglePin(page.id, page.title);
                 }}
               >
-                ⋯
+                {props.isPinned(page.id) ? "★" : "☆"}
               </button>
-              <Show when={canEdit()}>
-                <button
-                  type="button"
-                  class="tree-action danger-hover edit-only"
-                  title={`Delete "${page.title}"`}
-                  aria-label={`Delete ${page.title}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onDeletePage(page);
-                  }}
-                >
-                  ×
-                </button>
-              </Show>
-            </span>
-          </Show>
-        </div>
-        <Show when={isExp() && hasChildren()}>
-          <div class="tree-children">
-            <For each={kids()}>{(kid) => renderPageBranch(kid, depth + 1)}</For>
-          </div>
+              <button
+                type="button"
+                class="tree-action edit-only"
+                title="New child page"
+                aria-label={`New child page under ${page.title}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onNewPage(page, e.shiftKey);
+                }}
+              >
+                <IconPlus size={12} />
+              </button>
+            </Show>
+            <button
+              type="button"
+              class="tree-action mobile-only-tree-menu"
+              title={`Options for "${page.title}"`}
+              aria-label={`Options for ${page.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                const r = e.currentTarget.getBoundingClientRect();
+                props.onOpenContextMenu(page, r.left, r.bottom + 4);
+              }}
+            >
+              ⋯
+            </button>
+            <Show when={canEdit()}>
+              <button
+                type="button"
+                class="tree-action danger-hover edit-only"
+                title={`Delete "${page.title}"`}
+                aria-label={`Delete ${page.title}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onDeletePage(page);
+                }}
+              >
+                ×
+              </button>
+            </Show>
+          </span>
         </Show>
-      </>
+      </div>
     );
   }
 
   // Filtering shows every matching page (fuzzy ranked), collection rows included, in one list.
   const filterHits = createMemo(() => rankSidebarFilterHits(props.nodes, treeFilter(), 50));
 
-  const hasCollapsedBranch = createMemo(() => {
-    const exp = props.expanded;
-    for (const n of props.nodes) {
-      if (props.childPages(n.id).length > 0 && !exp[n.id]) return true;
-    }
-    return false;
-  });
+  // If any branch in the vault is collapsed, at least one visible row in flatTreeRows has
+  // children and is collapsed — O(visible rows) instead of scanning all 10k nodes.
+  const hasCollapsedBranch = createMemo(() =>
+    flatTreeRows().some((r) => r.hasChildren && !r.expanded),
+  );
 
   function renderBookmarkAdder(target: string | "root") {
     const cur = () => currentActiveNode();
@@ -987,7 +1092,7 @@ export function Sidebar(props: SidebarProps) {
         </Show>
       </div>
 
-      <div class="sidebar-scroll">
+      <div class="sidebar-scroll" ref={(el) => setSidebarScrollEl(el)}>
         {/* Bookmarks / Favorites + Bookmark Folders (Notes, Headings, Blocks, Searches) */}
         <Show when={!filterTerm() && (pinnedNodes().length > 0 || bookmarkFolders().length > 0 || rootBookmarks().length > 0 || addingFolder() || addBookmarkTarget() !== null)}>
           <div class="sidebar-section">
@@ -1268,8 +1373,8 @@ export function Sidebar(props: SidebarProps) {
           </div>
         </Show>
 
-        {/* Saved Workspaces (Obsidian layout snapshots) */}
-        <Show when={!filterTerm() && props.onSaveWorkspaceLayout}>
+        {/* Saved Workspaces (Obsidian layout snapshots — shown once at least one is saved) */}
+        <Show when={!filterTerm() && props.onSaveWorkspaceLayout && (props.savedWorkspaces?.length ?? 0) > 0}>
           <div class="sidebar-section">
             <div class="sidebar-heading sidebar-heading-row">
               <button
@@ -1400,78 +1505,6 @@ export function Sidebar(props: SidebarProps) {
           </div>
         </Show>
 
-        {/* Recent */}
-        <Show when={!filterTerm() && recentNodes().length > 0}>
-          <div class="sidebar-section">
-            <button
-              type="button"
-              class="sidebar-heading sidebar-heading-btn"
-              onClick={() => setRecentCollapsed(!recentCollapsed())}
-            >
-              <span>{recentCollapsed() ? "▸ Recent" : "▾ Recent"}</span>
-            </button>
-            <Show when={!recentCollapsed()}>
-              <For each={recentNodes()}>
-                {(rec) => (
-                  <div
-                    class="tree-item"
-                    role="button"
-                    tabindex={0}
-                    data-sidebar-node-id={rec.id}
-                    draggable={canEdit() ? "true" : "false"}
-                    onDragStart={(e) => {
-                      setSidebarDragId(rec.id);
-                      e.dataTransfer?.setData("text/plain", String(rec.id));
-                    }}
-                    onDragEnd={() => {
-                      setSidebarDragId(null);
-                      setSidebarDropTarget(null);
-                    }}
-                    onClick={(e) => openFromClick(rec, e)}
-                  >
-                    <Show when={sidebarIconOf(rec)}>
-                      {(ic) => (
-                        <span class="tree-icon">
-                          <span>{ic()}</span>
-                        </span>
-                      )}
-                    </Show>
-                    <span class="tree-label">{rec.title}</span>
-                    <span class="tree-actions">
-                      <Show when={canEdit()}>
-                        <button
-                          type="button"
-                          class={props.isPinned(rec.id) ? "tree-action pinned edit-only" : "tree-action edit-only"}
-                          title={props.isPinned(rec.id) ? "Unpin" : "Pin to Favorites"}
-                          aria-label={props.isPinned(rec.id) ? `Unpin ${rec.title}` : `Pin ${rec.title}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            props.onTogglePin(rec.id, rec.title);
-                          }}
-                        >
-                          {props.isPinned(rec.id) ? "★" : "☆"}
-                        </button>
-                      </Show>
-                      <button
-                        type="button"
-                        class="tree-action"
-                        title="Dismiss from Recent (Del moves the page to Trash)"
-                        aria-label={`Dismiss ${rec.title} from Recent`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          props.onDismissRecent(rec.id);
-                        }}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  </div>
-                )}
-              </For>
-            </Show>
-          </div>
-        </Show>
-
         <Show
           when={filterTerm()}
           fallback={
@@ -1548,8 +1581,25 @@ export function Sidebar(props: SidebarProps) {
                   </div>
                 }
               >
-                <div class="sidebar-tree" role="tree" aria-label="Pages">
-                  <For each={sortedRootPages()}>{(p) => renderPageBranch(p, 0)}</For>
+                <div
+                  class="sidebar-tree"
+                  role="tree"
+                  aria-label="Pages"
+                  ref={(el) => setTreeContainerEl(el)}
+                >
+                  <Show when={virtualTreeWindow().topPad > 0}>
+                    <div
+                      aria-hidden="true"
+                      style={`height: ${virtualTreeWindow().topPad}px; flex-shrink: 0`}
+                    />
+                  </Show>
+                  <For each={virtualTreeWindow().items}>{(row) => renderFlatTreeRow(row)}</For>
+                  <Show when={virtualTreeWindow().bottomPad > 0}>
+                    <div
+                      aria-hidden="true"
+                      style={`height: ${virtualTreeWindow().bottomPad}px; flex-shrink: 0`}
+                    />
+                  </Show>
                 </div>
               </Show>
             </div>
@@ -1648,22 +1698,7 @@ export function Sidebar(props: SidebarProps) {
         </div>
       </Show>
 
-      {/* Trash Trigger */}
-      <div class="sidebar-trash-bar">
-        <button
-          type="button"
-          class={props.trashOpen ? "sidebar-trash-btn active" : "sidebar-trash-btn"}
-          title="View Trash (restore or permanently delete pages)"
-          onClick={() => props.onOpenTrash()}
-        >
-          <span>⊘ Trash</span>
-          <Show when={props.trashCount > 0}>
-            <span class="tool-badge">{props.trashCount}</span>
-          </Show>
-        </button>
-      </div>
-
-      {/* BOTTOM OF SIDEBAR: Workspace / Vault Switcher */}
+      {/* BOTTOM OF SIDEBAR: Workspace / Vault Switcher + Trash */}
       <div class="vault-footer">
         <Show when={props.vaultOpen}>
           <Loading fallback={null}>
@@ -1673,7 +1708,7 @@ export function Sidebar(props: SidebarProps) {
               connected={props.connected}
               workspace={props.workspace}
               serverWorkspaces={props.serverWorkspaces}
-              offlineCopy={props.syncState !== null}
+              offlineCopy={props.isOfflineCopy ?? props.syncState !== null}
               onClose={props.onCloseVault}
               onConnectTo={props.onConnectTo}
               onOpenVaultSettings={props.onOpenVaultSettings}
@@ -1686,39 +1721,58 @@ export function Sidebar(props: SidebarProps) {
           </Loading>
         </Show>
 
-        <button
-          class="vault-trigger"
-          title={[props.activeUrl, props.serverVersion, props.syncState?.title].filter(Boolean).join("\n")}
-          onClick={() => props.onToggleVaultOpen()}
-        >
-          <span class={props.connected ? "status-dot online" : "status-dot"} />
-          <div class="vault-info">
-            <div class="vault-name-row">
-              <div class="vault-name">{props.workspace?.name ?? "Disconnected"}</div>
-              <Show when={!canEdit()}>
-                <span class="vault-view-only" title="Your account can read this vault but not change it">View only</span>
-              </Show>
+        <div class="vault-footer-row">
+          <button
+            class="vault-trigger"
+            title={[props.activeUrl, props.serverVersion, props.syncState?.title].filter(Boolean).join("\n")}
+            onClick={() => props.onToggleVaultOpen()}
+          >
+            <span class={props.connected ? "status-dot online" : "status-dot"} />
+            <div class="vault-info">
+              <div class="vault-name-row">
+                <div class="vault-name">{props.workspace?.name ?? "Disconnected"}</div>
+                <Show when={!canEdit()}>
+                  <span class="vault-view-only" title="Your account can read this vault but not change it">View only</span>
+                </Show>
+              </div>
+              {/* Server · sync state */}
+              <div class="vault-url">
+                <span
+                  class={
+                    isLoopbackOrigin(serverOrigin(props.activeUrl))
+                      ? "vault-server-badge local"
+                      : "vault-server-badge remote"
+                  }
+                  title={serverOrigin(props.activeUrl)}
+                >
+                  {savedServerLabel(props.vaults, serverOrigin(props.activeUrl))}
+                </span>
+                <span class="vault-url-sep">·</span>
+                <span class={`vault-sync-state tone-${props.syncState?.tone ?? (props.connected ? "quiet" : "error")}`}>
+                  {props.syncState?.label ?? (props.connected ? "Saved" : "Offline")}
+                </span>
+              </div>
             </div>
-            {/* Server · sync state */}
-            <div class="vault-url">
-              <span
-                class={
-                  isLoopbackOrigin(serverOrigin(props.activeUrl))
-                    ? "vault-server-badge local"
-                    : "vault-server-badge remote"
-                }
-                title={serverOrigin(props.activeUrl)}
-              >
-                {savedServerLabel(props.vaults, serverOrigin(props.activeUrl))}
-              </span>
-              <span class="vault-url-sep">·</span>
-              <span class={`vault-sync-state tone-${props.syncState?.tone ?? (props.connected ? "quiet" : "error")}`}>
-                {props.syncState?.label ?? (props.connected ? "Saved" : "Offline")}
-              </span>
-            </div>
-          </div>
-          <span class="muted">⇅</span>
-        </button>
+            <span class="muted">⇅</span>
+          </button>
+
+          <button
+            type="button"
+            class={props.trashOpen ? "vault-footer-icon-btn active" : "vault-footer-icon-btn"}
+            title={
+              props.trashCount > 0
+                ? `Trash (${props.trashCount}) — restore or permanently delete pages`
+                : "View Trash (restore or permanently delete pages)"
+            }
+            aria-label={props.trashCount > 0 ? `Trash (${props.trashCount})` : "Trash"}
+            onClick={() => props.onOpenTrash()}
+          >
+            <IconTrash size={14} />
+            <Show when={props.trashCount > 0}>
+              <span class="vault-footer-badge">{props.trashCount}</span>
+            </Show>
+          </button>
+        </div>
       </div>
       <Show when={props.onResizeWidth}>
         <div

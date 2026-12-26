@@ -197,6 +197,7 @@ export interface StudioModalProps {
     def: Omit<ReportDef, "id" | "containerId">,
     existingId?: number,
   ) => Promise<void>;
+  onFetchNodeBodies?: (ids: readonly number[]) => Promise<Map<number, string>>;
   onNotify?: (msg: string) => void;
 }
 

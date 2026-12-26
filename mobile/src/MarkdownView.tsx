@@ -104,13 +104,86 @@ const TASK_RE = /^\[([ xX])\]\s+(.*)$/;
 export const CALLOUT_RE = /^\[!([a-zA-Z0-9_-]+)\]([+-])?(?:\s+(.*))?$/;
 const FOOTNOTE_DEF_RE = /^\[\^([^\]]+)\]:\s*(.*)$/;
 
-/** Builds a lowercase lookup set of all resolvable note titles, IDs, and aliases. */
+interface ResolvedLinkCacheEntry {
+  ids: number[];
+  titles: string[];
+  aliasRaw: unknown[];
+  excluded: Uint8Array;
+  set: Set<string>;
+}
+
+const EMPTY_RESOLVED_LINK_SET = new Set<string>();
+const resolvedLinkSetByArrayRef = new WeakMap<TrackrNode[], Set<string>>();
+let lastResolvedLinkCache: ResolvedLinkCacheEntry | null = null;
+
+function rawAliasProp(n: TrackrNode): unknown {
+  const p = n.props;
+  if (!p) return undefined;
+  return p.aliases ?? p.alias ?? p.Aliases ?? p.Alias;
+}
+
+function sameAliasValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function matchesResolvedLinkCache(
+  allNodes: TrackrNode[],
+  cache: ResolvedLinkCacheEntry,
+): boolean {
+  const len = allNodes.length;
+  if (len !== cache.ids.length) return false;
+  for (let i = 0; i < len; i += 1) {
+    const n = allNodes[i];
+    if (n.id !== cache.ids[i]) return false;
+    if ((n.title || "") !== cache.titles[i]) return false;
+    const excl = isTrashedNode(n) || isTemplateNode(n) || isBackingList(n) ? 1 : 0;
+    if (excl !== cache.excluded[i]) return false;
+    if (!sameAliasValue(rawAliasProp(n), cache.aliasRaw[i])) return false;
+  }
+  return true;
+}
+
+/**
+ * Builds a lowercase lookup set of all resolvable note titles, IDs, and aliases.
+ * Memoized structurally by node IDs, titles, aliases, and exclusion flags (ignoring
+ * `body_md` / `updated_at` changes) so body autosaves reuse the exact same Set instance.
+ */
 export function buildResolvedLinkSet(allNodes?: TrackrNode[]): Set<string> {
+  if (!allNodes || allNodes.length === 0) return EMPTY_RESOLVED_LINK_SET;
+
+  const arrayHit = resolvedLinkSetByArrayRef.get(allNodes);
+  if (arrayHit) return arrayHit;
+
+  if (lastResolvedLinkCache && matchesResolvedLinkCache(allNodes, lastResolvedLinkCache)) {
+    resolvedLinkSetByArrayRef.set(allNodes, lastResolvedLinkCache.set);
+    return lastResolvedLinkCache.set;
+  }
+
+  const len = allNodes.length;
+  const ids = new Array<number>(len);
+  const titles = new Array<string>(len);
+  const aliasRaw = new Array<unknown>(len);
+  const excluded = new Uint8Array(len);
   const set = new Set<string>();
-  if (!allNodes) return set;
-  for (const n of allNodes) {
-    if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
-    const t = (n.title || "").trim().toLowerCase();
+
+  for (let i = 0; i < len; i += 1) {
+    const n = allNodes[i];
+    const title = n.title || "";
+    const excl = isTrashedNode(n) || isTemplateNode(n) || isBackingList(n);
+    ids[i] = n.id;
+    titles[i] = title;
+    aliasRaw[i] = rawAliasProp(n);
+    excluded[i] = excl ? 1 : 0;
+    if (excl) continue;
+    const t = title.trim().toLowerCase();
     if (t) set.add(t);
     set.add(String(n.id));
     for (const al of parseNodeAliases(n)) {
@@ -118,6 +191,9 @@ export function buildResolvedLinkSet(allNodes?: TrackrNode[]): Set<string> {
       if (k) set.add(k);
     }
   }
+
+  lastResolvedLinkCache = { ids, titles, aliasRaw, excluded, set };
+  resolvedLinkSetByArrayRef.set(allNodes, set);
   return set;
 }
 

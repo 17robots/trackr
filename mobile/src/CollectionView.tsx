@@ -5,6 +5,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  FlatList,
   Linking,
   PanResponder,
   Pressable,
@@ -64,6 +65,7 @@ import {
   RichPropertyWidget,
   type ExtendedSavedBaseView,
 } from "./CollectionViewConfigSheet";
+import { resolveCollectionRowsLocal } from "./docBlocks";
 import { matchesSavedFilters, PAGE_VIEW_LABELS } from "./filterEval";
 import {
   compileFilterScript,
@@ -100,6 +102,7 @@ import {
   IconLock,
   IconMapPin,
   IconMatrix,
+  IconMaximize,
   IconMoreHorizontal,
   IconPlay,
   IconPlus,
@@ -118,6 +121,7 @@ import {
   IconX,
 } from "./Icons";
 import { MarkdownView } from "./MarkdownView";
+import { RowPeekSheet } from "./RowPeekSheet";
 import { expandTemplateContent, mergeTemplateProperties } from "./obsidianUtils";
 import { useTheme } from "./theme";
 import {
@@ -188,6 +192,44 @@ export interface NewRowTemplateData {
   view_mode?: string;
 }
 
+export const MAX_COLLECTION_HYDRATION_BATCH = 20;
+
+/**
+ * Selects up to `maxCount` unique positive node IDs whose bodies are omitted,
+ * capping collection hydration bursts so large boards/feeds never fire hundreds
+ * of concurrent HTTP requests.
+ */
+export function selectHydrationTargets(
+  rows: TrackrNode[],
+  maxCount = MAX_COLLECTION_HYDRATION_BATCH,
+): number[] {
+  const limit = Math.max(1, maxCount);
+  const out: number[] = [];
+  const seen = new Set<number>();
+  for (const row of rows) {
+    if (!row || !row.body_omitted || row.id <= 0 || seen.has(row.id)) continue;
+    seen.add(row.id);
+    out.push(row.id);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * Default page size for embedded (non-virtualized) collection views.
+ * Feed mounts heavy `<MarkdownView>` trees so it defaults to 15; compact inline
+ * views default to 25; standard embedded views default to 40.
+ */
+export function defaultCollectionPageSize(
+  viewMode: string,
+  compact?: boolean,
+  configuredLimit?: number,
+): number {
+  if (configuredLimit && configuredLimit > 0) return configuredLimit;
+  if (viewMode === "feed") return 15;
+  return compact ? 25 : 40;
+}
+
 export interface CollectionViewProps {
   title?: string;
   block?: PageBlock | null;
@@ -207,6 +249,10 @@ export interface CollectionViewProps {
   runningAutomationKey?: string | null;
   headerRight?: React.ReactNode;
   onHeaderPress?: () => void;
+  /** Opens an inline/embedded collection in full-screen / full-page mode. */
+  onExpandCollection?: () => void;
+  /** Allows showing "Promote to standalone page" even when rendered in non-compact expanded mode. */
+  canPromoteBlock?: boolean;
   onOpenRow: (node: TrackrNode) => void;
   onOpenRowNewTab?: (node: TrackrNode) => void;
   onUpdateRowProps: (node: TrackrNode, propsPatch: Record<string, PropValue | null>) => void;
@@ -225,7 +271,22 @@ export interface CollectionViewProps {
   onEditBlock?: (block: PageBlock) => void;
   onTrashRow?: (node: TrackrNode) => void;
   onEnsureNodeBody?: (nodeId: number) => void;
+  onEnsureNodeBodies?: (nodeIds: number[]) => void;
   onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null>;
+  /**
+   * When true, CollectionView owns vertical scrolling (not nested inside an outer
+   * vertical ScrollView), enabling FlatList virtualization for List, Cards, Table,
+   * Board, and Feed views without triggering RN's nested-VirtualizedList warning.
+   */
+  primaryScroll?: boolean;
+  rowsForBlock?: (block: PageBlock) => TrackrNode[];
+  hasLoadedCollectionRows?: (blockId: number) => boolean;
+  onLoadCollectionRows?: (blockId: number) => void;
+  resolveModelFormForBlock?: (block: PageBlock) => ModelForm | null;
+  /** Suppress nested Quick Peek sheets when rendered inline inside another Peek. */
+  disablePeek?: boolean;
+  /** Quiet Obsidian Bases-style chrome when embedded inside a Peek note sheet. */
+  peekEmbedded?: boolean;
   onAddItem: (
     block?: PageBlock | null,
     initialProps?: Record<string, PropValue>,
@@ -754,6 +815,8 @@ export function CollectionView({
   runningAutomationKey,
   headerRight,
   onHeaderPress,
+  onExpandCollection,
+  canPromoteBlock,
   onOpenRow,
   onOpenRowNewTab,
   onUpdateRowProps,
@@ -769,7 +832,15 @@ export function CollectionView({
   onEditBlock,
   onTrashRow,
   onEnsureNodeBody,
+  onEnsureNodeBodies,
   onHydrateNode,
+  primaryScroll = false,
+  rowsForBlock,
+  hasLoadedCollectionRows,
+  onLoadCollectionRows,
+  resolveModelFormForBlock,
+  disablePeek = false,
+  peekEmbedded = false,
   onAddItem,
 }: CollectionViewProps) {
   const { theme } = useTheme();
@@ -876,10 +947,12 @@ export function CollectionView({
   const [cellTextDraft, setCellTextDraft] = useState("");
   const [statusOptionQuery, setStatusOptionQuery] = useState("");
   const [peekRowId, setPeekRowId] = useState<number | null>(null);
-  const [peekTitleDraft, setPeekTitleDraft] = useState("");
-  const [peekBodyDraft, setPeekBodyDraft] = useState("");
-  const [peekEditingBody, setPeekEditingBody] = useState(false);
-  const [renderedRowLimit, setRenderedRowLimit] = useState(() => (compact ? 50 : 80));
+  const [renderedRowLimit, setRenderedRowLimit] = useState(() =>
+    defaultCollectionPageSize("list", compact),
+  );
+  const [boardRowLimit, setBoardRowLimit] = useState(() =>
+    defaultCollectionPageSize("board", compact),
+  );
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1022,9 +1095,6 @@ export function CollectionView({
 
   const openPeekRow = (node: TrackrNode) => {
     setPeekRowId(node.id);
-    setPeekTitleDraft(node.title || "");
-    setPeekBodyDraft(node.body_md || "");
-    setPeekEditingBody(false);
     if (node.body_omitted && onEnsureNodeBody) {
       onEnsureNodeBody(node.id);
     }
@@ -1036,7 +1106,7 @@ export function CollectionView({
       return;
     }
     void Haptics.selectionAsync();
-    if (block && rowOpenIn !== "full") {
+    if (!disablePeek && block && rowOpenIn !== "full") {
       openPeekRow(node);
       return;
     }
@@ -1052,6 +1122,14 @@ export function CollectionView({
     for (const n of effectiveAllNodes) m.set(n.id, n);
     return m;
   }, [effectiveAllNodes]);
+
+  const activePeekRow = useMemo(
+    () =>
+      !disablePeek && peekRowId !== null
+        ? (rows.find((r) => r.id === peekRowId) ?? nodesById.get(peekRowId) ?? null)
+        : null,
+    [disablePeek, peekRowId, rows, nodesById],
+  );
 
   const nodesByTitleLower = useMemo(() => {
     const m = new Map<string, TrackrNode>();
@@ -1967,18 +2045,17 @@ export function CollectionView({
     return orderedFields.filter((f) => !hiddenColsSet.has(f.name));
   }, [orderedFields, hiddenColsSet]);
 
-  // PERF-06: Cap initial rendered rows for BOTH inline (50) and full-page (80) collections
+  // PERF-06: Cap initial rendered rows for embedded (non-FlatList) collections
   // so large vaults never render unbounded rows inside a ScrollView; expand incrementally via "Load more".
-  const basePageSize =
-    extActiveView?.pageLimit && extActiveView.pageLimit > 0
-      ? extActiveView.pageLimit
-      : compact
-        ? 50
-        : 80;
+  const basePageSize = defaultCollectionPageSize(viewMode, compact, extActiveView?.pageLimit);
 
   useEffect(() => {
     setRenderedRowLimit(basePageSize);
-  }, [basePageSize, block?.id, extActiveView?.id]);
+  }, [basePageSize, block?.id, extActiveView?.id, viewMode]);
+
+  useEffect(() => {
+    setBoardRowLimit(basePageSize);
+  }, [basePageSize, block?.id, extActiveView?.id, activeBoardGroup?.key]);
 
   const displayedRows = useMemo(
     () =>
@@ -1988,15 +2065,69 @@ export function CollectionView({
     [filteredAndSortedRows, renderedRowLimit],
   );
 
-  // Hydrate visible omitted bodies in Feed, Cards, and Board views so excerpts/previews aren't blank.
+  const activeBoardItems = activeBoardGroup?.items ?? [];
+  const displayedBoardItems = useMemo(
+    () =>
+      activeBoardItems.length > boardRowLimit
+        ? activeBoardItems.slice(0, boardRowLimit)
+        : activeBoardItems,
+    [activeBoardItems, boardRowLimit],
+  );
+
+  const triggerBatchHydration = useCallback(
+    (rowsToCheck: TrackrNode[]) => {
+      if (!onEnsureNodeBodies && !onEnsureNodeBody) return;
+      const ids = selectHydrationTargets(rowsToCheck, MAX_COLLECTION_HYDRATION_BATCH);
+      if (ids.length === 0) return;
+      if (onEnsureNodeBodies) {
+        onEnsureNodeBodies(ids);
+      } else if (onEnsureNodeBody) {
+        for (const id of ids) onEnsureNodeBody(id);
+      }
+    },
+    [onEnsureNodeBodies, onEnsureNodeBody],
+  );
+
+  const triggerBatchHydrationRef = useRef(triggerBatchHydration);
+  triggerBatchHydrationRef.current = triggerBatchHydration;
+
+  const viewabilityConfigRef = useRef({ itemVisiblePercentThreshold: 10 });
+  const onViewableNodeItemsChangedRef = useRef(
+    ({ viewableItems }: { viewableItems: Array<{ item: TrackrNode }> }) => {
+      const visibleNodes: TrackrNode[] = [];
+      for (const token of viewableItems) {
+        if (token.item) visibleNodes.push(token.item);
+      }
+      if (visibleNodes.length > 0) {
+        triggerBatchHydrationRef.current(visibleNodes);
+      }
+    },
+  );
+  const onViewableCardFlatItemsChangedRef = useRef(
+    ({
+      viewableItems,
+    }: {
+      viewableItems: Array<{ item: { kind: "group"; group: unknown } | { kind: "card"; node: TrackrNode } }>;
+    }) => {
+      const visibleNodes: TrackrNode[] = [];
+      for (const token of viewableItems) {
+        if (token.item && token.item.kind === "card") {
+          visibleNodes.push(token.item.node);
+        }
+      }
+      if (visibleNodes.length > 0) {
+        triggerBatchHydrationRef.current(visibleNodes);
+      }
+    },
+  );
+
+  // Hydrate visible omitted bodies in Feed, Cards, and Board views in bounded batches (<=20).
   useEffect(() => {
-    if (!onEnsureNodeBody) return;
+    if (!onEnsureNodeBodies && !onEnsureNodeBody) return;
     if (viewMode !== "feed" && viewMode !== "cards" && viewMode !== "board") return;
-    const targets = viewMode === "board" ? (activeBoardGroup?.items ?? []) : displayedRows;
-    for (const row of targets) {
-      if (row.body_omitted) onEnsureNodeBody(row.id);
-    }
-  }, [viewMode, displayedRows, activeBoardGroup, onEnsureNodeBody]);
+    const targets = viewMode === "board" ? displayedBoardItems : displayedRows;
+    triggerBatchHydration(targets);
+  }, [viewMode, displayedRows, displayedBoardItems, onEnsureNodeBodies, onEnsureNodeBody, triggerBatchHydration]);
 
   // Non-board groupBy sections for List / Cards / Table: group ALL filteredAndSortedRows BEFORE pagination
   // so group counts & group summaries stay 100% accurate, then project visibleItems capped by renderedRowLimit.
@@ -2900,13 +3031,24 @@ export function CollectionView({
     <View
       style={[
         styles.container,
-        compact && {
-          borderWidth: 1,
-          borderColor: theme.border,
-          borderRadius: 12,
-          backgroundColor: theme.bgCard,
-          padding: 10,
-        },
+        primaryScroll && { flex: 1 },
+        peekEmbedded
+          ? {
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: theme.border,
+              borderRadius: 8,
+              backgroundColor:
+                theme.mode === "light" ? theme.bgElevated : "rgba(255, 255, 255, 0.02)",
+              paddingHorizontal: 10,
+              paddingVertical: 8,
+            }
+          : compact && {
+              borderWidth: 1,
+              borderColor: theme.border,
+              borderRadius: 12,
+              backgroundColor: theme.bgCard,
+              padding: 10,
+            },
       ]}
     >
       {/* Top Row: Optional Title (clickable when linked to a Collection page) + count + actions */}
@@ -2938,6 +3080,26 @@ export function CollectionView({
                 {filteredAndSortedRows.length}
               </Text>
             </View>
+          )}
+          {onExpandCollection && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open in full mode"
+              hitSlop={8}
+              style={({ pressed }) => [
+                styles.layoutSwitchBtn,
+                {
+                  backgroundColor: pressed ? theme.surfaceHover : "transparent",
+                  borderColor: "transparent",
+                },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onExpandCollection();
+              }}
+            >
+              <IconMaximize size={14} color={theme.textMuted} />
+            </Pressable>
           )}
           {headerRight}
         </View>
@@ -2990,49 +3152,51 @@ export function CollectionView({
 
         <View style={{ flex: 1 }} />
 
-        <Pressable
-          accessibilityLabel={
-            searchOpen || query.length > 0 || activeFilterVal !== null
-              ? "Hide search"
-              : "Search items"
-          }
-          style={({ pressed }) => [
-            styles.layoutSwitchBtn,
-            {
-              backgroundColor:
-                searchOpen || query.length > 0 || activeFilterVal !== null
-                  ? theme.accentBg
-                  : pressed
-                    ? theme.surfaceHover
-                    : "transparent",
-              borderColor:
-                searchOpen || query.length > 0 || activeFilterVal !== null
-                  ? theme.accentBorder
-                  : "transparent",
-            },
-          ]}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            if (searchOpen && !query && !activeFilterVal) {
-              setSearchOpen(false);
-            } else if (searchOpen) {
-              setQuery("");
-              setActiveFilterVal(null);
-              setSearchOpen(false);
-            } else {
-              setSearchOpen(true);
-            }
-          }}
-        >
-          <IconSearch
-            size={14}
-            color={
+        {(!peekEmbedded || searchOpen || query.length > 0 || activeFilterVal !== null) && (
+          <Pressable
+            accessibilityLabel={
               searchOpen || query.length > 0 || activeFilterVal !== null
-                ? theme.accent
-                : theme.textMuted
+                ? "Hide search"
+                : "Search items"
             }
-          />
-        </Pressable>
+            style={({ pressed }) => [
+              styles.layoutSwitchBtn,
+              {
+                backgroundColor:
+                  searchOpen || query.length > 0 || activeFilterVal !== null
+                    ? theme.accentBg
+                    : pressed
+                      ? theme.surfaceHover
+                      : "transparent",
+                borderColor:
+                  searchOpen || query.length > 0 || activeFilterVal !== null
+                    ? theme.accentBorder
+                    : "transparent",
+              },
+            ]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              if (searchOpen && !query && !activeFilterVal) {
+                setSearchOpen(false);
+              } else if (searchOpen) {
+                setQuery("");
+                setActiveFilterVal(null);
+                setSearchOpen(false);
+              } else {
+                setSearchOpen(true);
+              }
+            }}
+          >
+            <IconSearch
+              size={14}
+              color={
+                searchOpen || query.length > 0 || activeFilterVal !== null
+                  ? theme.accent
+                  : theme.textMuted
+              }
+            />
+          </Pressable>
+        )}
 
         {isViewLocked && (
           <Pressable
@@ -3059,37 +3223,60 @@ export function CollectionView({
           </Pressable>
         )}
 
-        <Pressable
-          accessibilityLabel="Display: filter, sort, columns, and highlights"
-          style={({ pressed }) => [
-            styles.layoutSwitchBtn,
-            {
-              backgroundColor:
-                activeFilterBadgeCount > 0
-                  ? theme.accentBg
-                  : pressed
-                    ? theme.surfaceHover
-                    : "transparent",
-              borderColor:
-                activeFilterBadgeCount > 0 ? theme.accentBorder : "transparent",
-            },
-          ]}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            setConfigInitialTab("filters");
-            setConfigSheetOpen(true);
-          }}
-        >
-          <IconSliders
-            size={14}
-            color={activeFilterBadgeCount > 0 ? theme.accent : theme.textMuted}
-          />
-          {activeFilterBadgeCount > 0 && (
-            <Text style={[styles.filterBadgeTxt, { color: theme.accent }]}>
-              {activeFilterBadgeCount}
-            </Text>
-          )}
-        </Pressable>
+        {(!peekEmbedded || activeFilterBadgeCount > 0) && (
+          <Pressable
+            accessibilityLabel="Display: filter, sort, columns, and highlights"
+            style={({ pressed }) => [
+              styles.layoutSwitchBtn,
+              {
+                backgroundColor:
+                  activeFilterBadgeCount > 0
+                    ? theme.accentBg
+                    : pressed
+                      ? theme.surfaceHover
+                      : "transparent",
+                borderColor:
+                  activeFilterBadgeCount > 0 ? theme.accentBorder : "transparent",
+              },
+            ]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setConfigInitialTab("filters");
+              setConfigSheetOpen(true);
+            }}
+          >
+            <IconSliders
+              size={14}
+              color={activeFilterBadgeCount > 0 ? theme.accent : theme.textMuted}
+            />
+            {activeFilterBadgeCount > 0 && (
+              <Text style={[styles.filterBadgeTxt, { color: theme.accent }]}>
+                {activeFilterBadgeCount}
+              </Text>
+            )}
+          </Pressable>
+        )}
+
+        {!title && onExpandCollection && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Open in full mode"
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.layoutSwitchBtn,
+              {
+                backgroundColor: pressed ? theme.surfaceHover : "transparent",
+                borderColor: "transparent",
+              },
+            ]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onExpandCollection();
+            }}
+          >
+            <IconMaximize size={14} color={theme.textMuted} />
+          </Pressable>
+        )}
 
         <Pressable
           accessibilityLabel="Collection tools"
@@ -3677,6 +3864,8 @@ export function CollectionView({
       {/* VIEW BODY */}
       {viewMode === "calendar" ? (
         /* 5. Trackr Mobile Calendar View: Month Grid with dots + Selected Day Agenda */
+        (() => {
+          const calBody = (
         <View style={styles.calWrap}>
           {/* Calendar Header */}
           <View style={styles.calHeader}>
@@ -4107,6 +4296,15 @@ export function CollectionView({
             </View>
           ) : null}
         </View>
+          );
+          return primaryScroll ? (
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 28 }}>
+              {calBody}
+            </ScrollView>
+          ) : (
+            calBody
+          );
+        })()
       ) : filteredAndSortedRows.length === 0 ? (
         <View style={[styles.emptyBox, { borderColor: theme.border }]}>
           <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>
@@ -4289,6 +4487,135 @@ export function CollectionView({
             );
           };
 
+          const renderListGroupHeader = (
+            g: NonNullable<typeof explicitGroups>[number],
+            isSelectGrp: boolean,
+            grpField: DerivedField | undefined,
+          ) => {
+            const isClosed = Boolean(collapsedGroups[g.key]);
+            const grpSums = computeGroupSummaries(g.items);
+            const pillColors =
+              isSelectGrp && g.key !== "__none__"
+                ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
+                : null;
+            return (
+              <Pressable
+                style={[
+                  styles.groupHeaderBtn,
+                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }));
+                }}
+              >
+                {isClosed ? (
+                  <IconChevronRight size={13} color={theme.textMuted} />
+                ) : (
+                  <IconChevronDown size={13} color={theme.textMuted} />
+                )}
+                {pillColors ? (
+                  <View
+                    style={[
+                      styles.pill,
+                      { backgroundColor: pillColors.bg, borderColor: pillColors.border },
+                    ]}
+                  >
+                    <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
+                      {g.label}
+                    </Text>
+                  </View>
+                ) : (
+                  <Text style={[styles.groupHeaderLabel, { color: theme.text }]} numberOfLines={1}>
+                    {g.label}
+                  </Text>
+                )}
+                <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
+                  {g.items.length}
+                </Text>
+                {grpSums.slice(0, 2).map((gs) => (
+                  <View
+                    key={gs.col}
+                    style={[
+                      styles.groupSummaryChip,
+                      { backgroundColor: theme.bg, borderColor: theme.border },
+                    ]}
+                  >
+                    <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
+                      {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
+                    </Text>
+                  </View>
+                ))}
+                <View style={{ flex: 1 }} />
+                {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
+                  <Pressable
+                    hitSlop={6}
+                    style={styles.groupAddMiniBtn}
+                    onPress={(e) => {
+                      e.stopPropagation();
+                      openGroupQuickAdd(g);
+                    }}
+                  >
+                    <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
+                  </Pressable>
+                )}
+              </Pressable>
+            );
+          };
+
+          if (primaryScroll) {
+            type ListFlatItem =
+              | { kind: "group"; group: NonNullable<typeof explicitGroups>[number] }
+              | { kind: "row"; entry: MobileSubItemRow };
+            const grpField = explicitGroups?.length
+              ? fieldsByName.get(explicitGroupFieldName)
+              : undefined;
+            const isSelectGrp = grpField?.kind === "select";
+            const flatItems: ListFlatItem[] = [];
+            if (explicitGroups && explicitGroups.length > 0) {
+              for (const g of explicitGroups) {
+                flatItems.push({ kind: "group", group: g });
+                if (!collapsedGroups[g.key]) {
+                  for (const entry of buildMobileSubItemTree(
+                    g.items,
+                    activeSubItemField,
+                    expandedSubParents,
+                  )) {
+                    flatItems.push({ kind: "row", entry });
+                  }
+                }
+              }
+            } else {
+              for (const entry of buildMobileSubItemTree(
+                filteredAndSortedRows,
+                activeSubItemField,
+                expandedSubParents,
+              )) {
+                flatItems.push({ kind: "row", entry });
+              }
+            }
+            return (
+              <FlatList
+                data={flatItems}
+                keyExtractor={(item) =>
+                  item.kind === "group" ? `grp-${item.group.key}` : `row-${item.entry.node.id}`
+                }
+                renderItem={({ item }) =>
+                  item.kind === "group"
+                    ? renderListGroupHeader(item.group, isSelectGrp, grpField)
+                    : renderListRow(item.entry.node, item.entry)
+                }
+                initialNumToRender={16}
+                maxToRenderPerBatch={12}
+                windowSize={7}
+                removeClippedSubviews
+                style={[styles.listWrap, { flex: 1 }]}
+                contentContainerStyle={{ paddingBottom: 28 }}
+                keyboardShouldPersistTaps="handled"
+              />
+            );
+          }
+
           if (explicitGroups && explicitGroups.length > 0) {
             const grpField = fieldsByName.get(explicitGroupFieldName);
             const isSelectGrp = grpField?.kind === "select";
@@ -4296,74 +4623,9 @@ export function CollectionView({
               <View style={styles.listWrap}>
                 {explicitGroups.map((g) => {
                   const isClosed = Boolean(collapsedGroups[g.key]);
-                  const grpSums = computeGroupSummaries(g.items);
-                  const pillColors =
-                    isSelectGrp && g.key !== "__none__"
-                      ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
-                      : null;
                   return (
                     <View key={g.key}>
-                      <Pressable
-                        style={[
-                          styles.groupHeaderBtn,
-                          { backgroundColor: theme.bgElevated, borderColor: theme.border },
-                        ]}
-                        onPress={() => {
-                          void Haptics.selectionAsync();
-                          setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }));
-                        }}
-                      >
-                        {isClosed ? (
-                          <IconChevronRight size={13} color={theme.textMuted} />
-                        ) : (
-                          <IconChevronDown size={13} color={theme.textMuted} />
-                        )}
-                        {pillColors ? (
-                          <View
-                            style={[
-                              styles.pill,
-                              { backgroundColor: pillColors.bg, borderColor: pillColors.border },
-                            ]}
-                          >
-                            <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
-                              {g.label}
-                            </Text>
-                          </View>
-                        ) : (
-                          <Text style={[styles.groupHeaderLabel, { color: theme.text }]} numberOfLines={1}>
-                            {g.label}
-                          </Text>
-                        )}
-                        <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
-                          {g.items.length}
-                        </Text>
-                        {grpSums.slice(0, 2).map((gs) => (
-                          <View
-                            key={gs.col}
-                            style={[
-                              styles.groupSummaryChip,
-                              { backgroundColor: theme.bg, borderColor: theme.border },
-                            ]}
-                          >
-                            <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
-                              {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
-                            </Text>
-                          </View>
-                        ))}
-                        <View style={{ flex: 1 }} />
-                        {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
-                          <Pressable
-                            hitSlop={6}
-                            style={styles.groupAddMiniBtn}
-                            onPress={(e) => {
-                              e.stopPropagation();
-                              openGroupQuickAdd(g);
-                            }}
-                          >
-                            <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
-                          </Pressable>
-                        )}
-                      </Pressable>
+                      {renderListGroupHeader(g, isSelectGrp, grpField)}
                       {!isClosed &&
                         buildMobileSubItemTree(g.visibleItems, activeSubItemField, expandedSubParents).map(
                           (entry) => renderListRow(entry.node, entry),
@@ -4439,20 +4701,69 @@ export function CollectionView({
           ];
           const actionColCellStyle = [styles.tableActionCell, { borderRightWidth: 0 }];
 
+          const tableSummaryFooter =
+            (extActiveView?.colSummaries &&
+              Object.values(extActiveView.colSummaries).some((a) => a && a !== "none")) ||
+            (canMutateConfig && !isViewLocked && visibleTableCols.length > 0) ? (
+              <View
+                style={[
+                  styles.tableRow,
+                  {
+                    backgroundColor: theme.bg,
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: theme.border,
+                  },
+                ]}
+              >
+                <View style={titleCellStyle}>
+                  <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>
+                    Count {filteredAndSortedRows.length}
+                  </Text>
+                </View>
+                {visibleTableCols.map((col, colIdx) => {
+                  const label = summaryByCol[col.name] ?? "";
+                  const canPickSummary = Boolean(canMutateConfig && !isViewLocked);
+                  return (
+                    <Pressable
+                      key={`sum-${col.name}`}
+                      disabled={!canPickSummary}
+                      style={propCellStyle(colIdx)}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setSummaryPickerCol(col);
+                      }}
+                    >
+                      {label ? (
+                        <Text style={[styles.tableHeadTxt, { color: theme.textSoft }]} numberOfLines={1}>
+                          {label}
+                        </Text>
+                      ) : canPickSummary ? (
+                        <Text style={[styles.tableHeadTxt, { color: theme.textDim, fontWeight: "400" }]} numberOfLines={1}>
+                          Calculate
+                        </Text>
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+                {canShowAddCol && <View style={addColCellStyle} />}
+                {hasTableRowActions && <View style={actionColCellStyle} />}
+              </View>
+            ) : null;
+
           return (
         <ScrollView
           horizontal
           nestedScrollEnabled
           scrollEnabled={tableNeedsScroll}
           showsHorizontalScrollIndicator={false}
-          style={[styles.tableOuter, { borderColor: theme.border }]}
-          contentContainerStyle={{ minWidth: "100%" }}
+          style={[styles.tableOuter, { borderColor: theme.border }, primaryScroll && { flex: 1 }]}
+          contentContainerStyle={primaryScroll ? { minWidth: "100%", flexGrow: 1 } : { minWidth: "100%" }}
           onLayout={(e) => {
             const w = Math.floor(e.nativeEvent.layout.width);
             if (w > 0 && w !== tableContainerWidth) setTableContainerWidth(w);
           }}
         >
-          <View style={{ minWidth: Math.max(availTableW, totalTableWidth) }}>
+          <View style={[{ minWidth: Math.max(availTableW, totalTableWidth) }, primaryScroll && { flex: 1 }]}>
             {/* Header Row */}
             <View
               style={[
@@ -5010,79 +5321,136 @@ export function CollectionView({
                 );
               };
 
+              const renderTableGroupHeader = (
+                g: NonNullable<typeof explicitGroups>[number],
+                isSelectGrp: boolean,
+                grpField: DerivedField | undefined,
+              ) => {
+                const isClosed = Boolean(collapsedGroups[g.key]);
+                const grpSums = computeGroupSummaries(g.items);
+                const pillColors =
+                  isSelectGrp && g.key !== "__none__"
+                    ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
+                    : null;
+                return (
+                  <Pressable
+                    style={[
+                      styles.tableGroupRow,
+                      { backgroundColor: theme.surfaceHover, borderBottomColor: theme.rowSep },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }));
+                    }}
+                  >
+                    {isClosed ? (
+                      <IconChevronRight size={13} color={theme.textMuted} />
+                    ) : (
+                      <IconChevronDown size={13} color={theme.textMuted} />
+                    )}
+                    {pillColors ? (
+                      <View
+                        style={[
+                          styles.pill,
+                          { backgroundColor: pillColors.bg, borderColor: pillColors.border },
+                        ]}
+                      >
+                        <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
+                          {g.label}
+                        </Text>
+                      </View>
+                    ) : (
+                      <Text style={[styles.groupHeaderLabel, { flex: 0, color: theme.text }]} numberOfLines={1}>
+                        {g.label}
+                      </Text>
+                    )}
+                    <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
+                      {g.items.length}
+                    </Text>
+                    {grpSums.map((gs) => (
+                      <View
+                        key={gs.col}
+                        style={[
+                          styles.groupSummaryChip,
+                          { backgroundColor: theme.bg, borderColor: theme.border },
+                        ]}
+                      >
+                        <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
+                          {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
+                        </Text>
+                      </View>
+                    ))}
+                    {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
+                      <Pressable
+                        hitSlop={6}
+                        accessibilityLabel={`Add item in ${g.label}`}
+                        style={styles.groupAddMiniBtn}
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          openGroupQuickAdd(g);
+                        }}
+                      >
+                        <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
+                      </Pressable>
+                    )}
+                  </Pressable>
+                );
+              };
+
+              if (primaryScroll) {
+                type TableFlatItem =
+                  | { kind: "group"; group: NonNullable<typeof explicitGroups>[number] }
+                  | { kind: "row"; entry: MobileSubItemRow };
+                const grpField = explicitGroups?.length
+                  ? fieldsByName.get(explicitGroupFieldName)
+                  : undefined;
+                const isSelectGrp = grpField?.kind === "select";
+                const flatItems: TableFlatItem[] = [];
+                if (explicitGroups && explicitGroups.length > 0) {
+                  for (const g of explicitGroups) {
+                    flatItems.push({ kind: "group", group: g });
+                    if (!collapsedGroups[g.key]) {
+                      for (const entry of buildSubRows(g.items)) {
+                        flatItems.push({ kind: "row", entry });
+                      }
+                    }
+                  }
+                } else {
+                  for (const entry of buildSubRows(filteredAndSortedRows)) {
+                    flatItems.push({ kind: "row", entry });
+                  }
+                }
+                return (
+                  <FlatList
+                    data={flatItems}
+                    keyExtractor={(item) =>
+                      item.kind === "group" ? `tgrp-${item.group.key}` : `trow-${item.entry.node.id}`
+                    }
+                    renderItem={({ item }) =>
+                      item.kind === "group"
+                        ? renderTableGroupHeader(item.group, isSelectGrp, grpField)
+                        : renderTableDataRow(item.entry.node, item.entry)
+                    }
+                    ListFooterComponent={tableSummaryFooter ?? undefined}
+                    initialNumToRender={18}
+                    maxToRenderPerBatch={14}
+                    windowSize={7}
+                    removeClippedSubviews
+                    style={{ flex: 1 }}
+                    contentContainerStyle={{ paddingBottom: 24 }}
+                    keyboardShouldPersistTaps="handled"
+                  />
+                );
+              }
+
               if (explicitGroups && explicitGroups.length > 0) {
                 const grpField = fieldsByName.get(explicitGroupFieldName);
                 const isSelectGrp = grpField?.kind === "select";
                 return explicitGroups.map((g) => {
                   const isClosed = Boolean(collapsedGroups[g.key]);
-                  const grpSums = computeGroupSummaries(g.items);
-                  const pillColors =
-                    isSelectGrp && g.key !== "__none__"
-                      ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
-                      : null;
                   return (
                     <React.Fragment key={g.key}>
-                      <Pressable
-                        style={[
-                          styles.tableGroupRow,
-                          { backgroundColor: theme.surfaceHover, borderBottomColor: theme.rowSep },
-                        ]}
-                        onPress={() => {
-                          void Haptics.selectionAsync();
-                          setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }));
-                        }}
-                      >
-                        {isClosed ? (
-                          <IconChevronRight size={13} color={theme.textMuted} />
-                        ) : (
-                          <IconChevronDown size={13} color={theme.textMuted} />
-                        )}
-                        {pillColors ? (
-                          <View
-                            style={[
-                              styles.pill,
-                              { backgroundColor: pillColors.bg, borderColor: pillColors.border },
-                            ]}
-                          >
-                            <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
-                              {g.label}
-                            </Text>
-                          </View>
-                        ) : (
-                          <Text style={[styles.groupHeaderLabel, { flex: 0, color: theme.text }]} numberOfLines={1}>
-                            {g.label}
-                          </Text>
-                        )}
-                        <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
-                          {g.items.length}
-                        </Text>
-                        {grpSums.map((gs) => (
-                          <View
-                            key={gs.col}
-                            style={[
-                              styles.groupSummaryChip,
-                              { backgroundColor: theme.bg, borderColor: theme.border },
-                            ]}
-                          >
-                            <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
-                              {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
-                            </Text>
-                          </View>
-                        ))}
-                        {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
-                          <Pressable
-                            hitSlop={6}
-                            accessibilityLabel={`Add item in ${g.label}`}
-                            style={styles.groupAddMiniBtn}
-                            onPress={(e) => {
-                              e.stopPropagation();
-                              openGroupQuickAdd(g);
-                            }}
-                          >
-                            <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
-                          </Pressable>
-                        )}
-                      </Pressable>
+                      {renderTableGroupHeader(g, isSelectGrp, grpField)}
                       {!isClosed &&
                         buildSubRows(g.visibleItems).map((entry) => renderTableDataRow(entry.node, entry))}
                     </React.Fragment>
@@ -5094,155 +5462,199 @@ export function CollectionView({
                 renderTableDataRow(entry.node, entry),
               );
             })()}
-            {/* Tappable Column Summaries Footer Row */}
-            {((extActiveView?.colSummaries &&
-              Object.values(extActiveView.colSummaries).some((a) => a && a !== "none")) ||
-              (canMutateConfig && !isViewLocked && visibleTableCols.length > 0)) && (
-              <View
-                style={[
-                  styles.tableRow,
-                  {
-                    backgroundColor: theme.bg,
-                    borderTopWidth: StyleSheet.hairlineWidth,
-                    borderTopColor: theme.border,
-                  },
-                ]}
-              >
-                <View style={titleCellStyle}>
-                  <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>
-                    Count {filteredAndSortedRows.length}
-                  </Text>
-                </View>
-                {visibleTableCols.map((col, colIdx) => {
-                  const label = summaryByCol[col.name] ?? "";
-                  const canPickSummary = Boolean(canMutateConfig && !isViewLocked);
-                  return (
-                    <Pressable
-                      key={`sum-${col.name}`}
-                      disabled={!canPickSummary}
-                      style={propCellStyle(colIdx)}
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        setSummaryPickerCol(col);
-                      }}
-                    >
-                      {label ? (
-                        <Text style={[styles.tableHeadTxt, { color: theme.textSoft }]} numberOfLines={1}>
-                          {label}
-                        </Text>
-                      ) : canPickSummary ? (
-                        <Text style={[styles.tableHeadTxt, { color: theme.textDim, fontWeight: "400" }]} numberOfLines={1}>
-                          Calculate
-                        </Text>
-                      ) : null}
-                    </Pressable>
-                  );
-                })}
-                {canShowAddCol && <View style={addColCellStyle} />}
-                {hasTableRowActions && <View style={actionColCellStyle} />}
-              </View>
-            )}
+            {/* Tappable Column Summaries Footer Row (inline/embedded mode; primaryScroll renders it as FlatList footer) */}
+            {!primaryScroll && tableSummaryFooter}
           </View>
         </ScrollView>
           );
         })()
       ) : viewMode === "cards" ? (
-        /* 3. Cards View: Windowed mapped View (no nested vertical FlatList inside ScrollView) */
-        explicitGroups && explicitGroups.length > 0 ? (
-          (() => {
-            const grpField = fieldsByName.get(explicitGroupFieldName);
-            const isSelectGrp = grpField?.kind === "select";
+        /* 3. Cards View: FlatList when primaryScroll, windowed mapped View when embedded inside ScrollView */
+        (() => {
+          const grpField = explicitGroups?.length
+            ? fieldsByName.get(explicitGroupFieldName)
+            : undefined;
+          const isSelectGrp = grpField?.kind === "select";
+          const renderCardsGroupHeader = (g: NonNullable<typeof explicitGroups>[number]) => {
+            const isClosed = Boolean(collapsedGroups[g.key]);
+            const grpSums = computeGroupSummaries(g.items);
+            const pillColors =
+              isSelectGrp && g.key !== "__none__"
+                ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
+                : null;
+            return (
+              <Pressable
+                style={[
+                  styles.groupHeaderBtn,
+                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }));
+                }}
+              >
+                {isClosed ? (
+                  <IconChevronRight size={13} color={theme.textMuted} />
+                ) : (
+                  <IconChevronDown size={13} color={theme.textMuted} />
+                )}
+                {pillColors ? (
+                  <View
+                    style={[
+                      styles.pill,
+                      { backgroundColor: pillColors.bg, borderColor: pillColors.border },
+                    ]}
+                  >
+                    <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
+                      {g.label}
+                    </Text>
+                  </View>
+                ) : (
+                  <Text style={[styles.groupHeaderLabel, { color: theme.text }]} numberOfLines={1}>
+                    {g.label}
+                  </Text>
+                )}
+                <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
+                  {g.items.length}
+                </Text>
+                {grpSums.slice(0, 2).map((gs) => (
+                  <View
+                    key={gs.col}
+                    style={[
+                      styles.groupSummaryChip,
+                      { backgroundColor: theme.bg, borderColor: theme.border },
+                    ]}
+                  >
+                    <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
+                      {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
+                    </Text>
+                  </View>
+                ))}
+                <View style={{ flex: 1 }} />
+                {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
+                  <Pressable
+                    hitSlop={6}
+                    accessibilityLabel={`Add item in ${g.label}`}
+                    style={styles.groupAddMiniBtn}
+                    onPress={(e) => {
+                      e.stopPropagation();
+                      openGroupQuickAdd(g);
+                    }}
+                  >
+                    <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
+                  </Pressable>
+                )}
+              </Pressable>
+            );
+          };
+
+          if (primaryScroll) {
+            type CardFlatItem =
+              | { kind: "group"; group: NonNullable<typeof explicitGroups>[number] }
+              | { kind: "card"; node: TrackrNode };
+            const flatItems: CardFlatItem[] = [];
+            if (explicitGroups && explicitGroups.length > 0) {
+              for (const g of explicitGroups) {
+                flatItems.push({ kind: "group", group: g });
+                if (!collapsedGroups[g.key]) {
+                  for (const node of g.items) {
+                    flatItems.push({ kind: "card", node });
+                  }
+                }
+              }
+            } else {
+              for (const node of filteredAndSortedRows) {
+                flatItems.push({ kind: "card", node });
+              }
+            }
+            return (
+              <FlatList
+                data={flatItems}
+                keyExtractor={(item) =>
+                  item.kind === "group" ? `cgrp-${item.group.key}` : `card-${item.node.id}`
+                }
+                renderItem={({ item }) =>
+                  item.kind === "group"
+                    ? renderCardsGroupHeader(item.group)
+                    : renderCard(item.node, true)
+                }
+                initialNumToRender={10}
+                maxToRenderPerBatch={8}
+                windowSize={5}
+                removeClippedSubviews
+                onViewableItemsChanged={onViewableCardFlatItemsChangedRef.current}
+                viewabilityConfig={viewabilityConfigRef.current}
+                style={{ flex: 1 }}
+                contentContainerStyle={[styles.cardsGrid, { paddingBottom: 28 }]}
+                keyboardShouldPersistTaps="handled"
+              />
+            );
+          }
+
+          if (explicitGroups && explicitGroups.length > 0) {
             return (
               <View style={styles.cardsGrid}>
                 {explicitGroups.map((g) => {
                   const isClosed = Boolean(collapsedGroups[g.key]);
-                  const grpSums = computeGroupSummaries(g.items);
-                  const pillColors =
-                    isSelectGrp && g.key !== "__none__"
-                      ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
-                      : null;
                   return (
                     <View key={g.key} style={{ gap: 8 }}>
-                      <Pressable
-                        style={[
-                          styles.groupHeaderBtn,
-                          { backgroundColor: theme.bgElevated, borderColor: theme.border },
-                        ]}
-                        onPress={() => {
-                          void Haptics.selectionAsync();
-                          setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }));
-                        }}
-                      >
-                        {isClosed ? (
-                          <IconChevronRight size={13} color={theme.textMuted} />
-                        ) : (
-                          <IconChevronDown size={13} color={theme.textMuted} />
-                        )}
-                        {pillColors ? (
-                          <View
-                            style={[
-                              styles.pill,
-                              { backgroundColor: pillColors.bg, borderColor: pillColors.border },
-                            ]}
-                          >
-                            <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
-                              {g.label}
-                            </Text>
-                          </View>
-                        ) : (
-                          <Text style={[styles.groupHeaderLabel, { color: theme.text }]} numberOfLines={1}>
-                            {g.label}
-                          </Text>
-                        )}
-                        <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
-                          {g.items.length}
-                        </Text>
-                        {grpSums.slice(0, 2).map((gs) => (
-                          <View
-                            key={gs.col}
-                            style={[
-                              styles.groupSummaryChip,
-                              { backgroundColor: theme.bg, borderColor: theme.border },
-                            ]}
-                          >
-                            <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
-                              {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
-                            </Text>
-                          </View>
-                        ))}
-                        <View style={{ flex: 1 }} />
-                        {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
-                          <Pressable
-                            hitSlop={6}
-                            accessibilityLabel={`Add item in ${g.label}`}
-                            style={styles.groupAddMiniBtn}
-                            onPress={(e) => {
-                              e.stopPropagation();
-                              openGroupQuickAdd(g);
-                            }}
-                          >
-                            <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
-                          </Pressable>
-                        )}
-                      </Pressable>
+                      {renderCardsGroupHeader(g)}
                       {!isClosed && g.visibleItems.map((node) => renderCard(node, true))}
                     </View>
                   );
                 })}
               </View>
             );
-          })()
-        ) : (
-          <View style={styles.cardsGrid}>
-            {displayedRows.map((node) => renderCard(node, true))}
-          </View>
-        )
+          }
+
+          return (
+            <View style={styles.cardsGrid}>
+              {displayedRows.map((node) => renderCard(node, true))}
+            </View>
+          );
+        })()
       ) : viewMode === "board" ? (
-        /* 4. Board View: Status column tabs + cards with 1-tap Move & + New in column */
-        <View style={{ gap: 10 }}>
+        /* 4. Board View: Status column tabs + virtualized/paginated cards with 1-tap Move & + New in column */
+        (() => {
+          const boardAddButton =
+            canCreateRow && activeBoardGroup ? (
+              <Pressable
+                style={[
+                  styles.boardAddInColBtn,
+                  { borderColor: theme.border, backgroundColor: theme.bgElevated },
+                ]}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  if (
+                    canQuickAddInBoardGroup &&
+                    boardGroupField &&
+                    activeBoardGroup.key !== "__none__" &&
+                    activeBoardGroup.key !== "__all__"
+                  ) {
+                    const sampleRaw = activeBoardGroup.items[0]?.props?.[boardGroupField.name];
+                    const prefill: PropValue =
+                      sampleRaw !== undefined && sampleRaw !== null && sampleRaw !== ""
+                        ? sampleRaw
+                        : activeBoardGroup.key;
+                    onAddItem(block, { [boardGroupField.name]: prefill });
+                  } else {
+                    onAddItem(block);
+                  }
+                }}
+              >
+                <IconPlus size={13} color={theme.accent} strokeWidth={2.2} />
+                <Text style={[styles.boardAddInColTxt, { color: theme.accent }]}>
+                  New in {stripWikilinkBrackets(activeBoardGroup.label)}
+                </Text>
+              </Pressable>
+            ) : null;
+
+          return (
+        <View style={[{ gap: 10 }, primaryScroll && { flex: 1 }]}>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
+            style={primaryScroll ? { flexGrow: 0 } : undefined}
             contentContainerStyle={styles.filterChipsRow}
           >
             {boardGroups.map((g) => {
@@ -5278,50 +5690,63 @@ export function CollectionView({
             })}
           </ScrollView>
 
-          <View style={styles.cardsGrid}>
-            {(activeBoardGroup?.items ?? []).length === 0 ? (
-              <View style={[styles.emptyBox, { borderColor: theme.border }]}>
-                <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>
-                  No cards in {stripWikilinkBrackets(activeBoardGroup?.label || "")}.
-                </Text>
-              </View>
-            ) : (
-              (activeBoardGroup?.items ?? []).map((node) => renderCard(node, true, true))
-            )}
-            {canCreateRow && activeBoardGroup && (
-              <Pressable
-                style={[
-                  styles.boardAddInColBtn,
-                  { borderColor: theme.border, backgroundColor: theme.bgElevated },
-                ]}
-                onPress={() => {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  if (
-                    canQuickAddInBoardGroup &&
-                    boardGroupField &&
-                    activeBoardGroup.key !== "__none__" &&
-                    activeBoardGroup.key !== "__all__"
-                  ) {
-                    const sampleRaw = activeBoardGroup.items[0]?.props?.[boardGroupField.name];
-                    const prefill: PropValue =
-                      sampleRaw !== undefined && sampleRaw !== null && sampleRaw !== ""
-                        ? sampleRaw
-                        : activeBoardGroup.key;
-                    onAddItem(block, { [boardGroupField.name]: prefill });
-                  } else {
-                    onAddItem(block);
-                  }
-                }}
-              >
-                <IconPlus size={13} color={theme.accent} strokeWidth={2.2} />
-                <Text style={[styles.boardAddInColTxt, { color: theme.accent }]}>
-                  New in {stripWikilinkBrackets(activeBoardGroup.label)}
-                </Text>
-              </Pressable>
-            )}
-          </View>
+          {primaryScroll ? (
+            <FlatList
+              data={activeBoardItems}
+              keyExtractor={(node) => String(node.id)}
+              renderItem={({ item }) => renderCard(item, true, true)}
+              ListEmptyComponent={
+                <View style={[styles.emptyBox, { borderColor: theme.border }]}>
+                  <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>
+                    No cards in {stripWikilinkBrackets(activeBoardGroup?.label || "")}.
+                  </Text>
+                </View>
+              }
+              ListFooterComponent={boardAddButton ?? undefined}
+              initialNumToRender={10}
+              maxToRenderPerBatch={8}
+              windowSize={5}
+              removeClippedSubviews
+              onViewableItemsChanged={onViewableNodeItemsChangedRef.current}
+              viewabilityConfig={viewabilityConfigRef.current}
+              style={{ flex: 1 }}
+              contentContainerStyle={[styles.cardsGrid, { paddingBottom: 28 }]}
+              keyboardShouldPersistTaps="handled"
+            />
+          ) : (
+            <View style={styles.cardsGrid}>
+              {activeBoardItems.length === 0 ? (
+                <View style={[styles.emptyBox, { borderColor: theme.border }]}>
+                  <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>
+                    No cards in {stripWikilinkBrackets(activeBoardGroup?.label || "")}.
+                  </Text>
+                </View>
+              ) : (
+                displayedBoardItems.map((node) => renderCard(node, true, true))
+              )}
+              {activeBoardItems.length > displayedBoardItems.length && (
+                <Pressable
+                  style={[
+                    styles.emptyBox,
+                    { paddingVertical: 10, borderColor: theme.border, backgroundColor: theme.bgCard },
+                  ]}
+                  onPress={() => setBoardRowLimit((prev) => prev + basePageSize)}
+                >
+                  <Text style={[styles.emptyTxt, { color: theme.accent, fontWeight: "600" }]}>
+                    Load {Math.min(basePageSize, activeBoardItems.length - displayedBoardItems.length)} more (
+                    {displayedBoardItems.length} of {activeBoardItems.length})
+                  </Text>
+                </Pressable>
+              )}
+              {boardAddButton}
+            </View>
+          )}
         </View>
+          );
+        })()
       ) : isExtraViewMode ? (
+        (() => {
+          const extraViewEl = (
         <CollectionExtraView
           mode={viewMode}
           rows={filteredAndSortedRows}
@@ -5356,10 +5781,19 @@ export function CollectionView({
           selectedRowIds={selectedRowIdSet}
           onToggleSelectRow={toggleRowSelected}
         />
+          );
+          return primaryScroll ? (
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 28 }}>
+              {extraViewEl}
+            </ScrollView>
+          ) : (
+            extraViewEl
+          );
+        })()
       ) : (
         /* 6. Feed View: Journal/Feed cards with rendered MarkdownView preview */
-        <View style={{ gap: 10 }}>
-          {displayedRows.map((node) => {
+        (() => {
+          const renderFeedCard = (node: TrackrNode) => {
             const pills = getRowPills(node, 4);
             const previewMd = (node.body_md || "").split("\n").slice(0, 12).join("\n").trim();
             const isSel = selectMode && selectedRowIdSet.has(node.id);
@@ -5449,12 +5883,38 @@ export function CollectionView({
                 ) : null}
               </View>
             );
-          })}
-        </View>
+          };
+
+          if (primaryScroll) {
+            return (
+              <FlatList
+                data={filteredAndSortedRows}
+                keyExtractor={(node) => String(node.id)}
+                renderItem={({ item }) => renderFeedCard(item)}
+                initialNumToRender={6}
+                maxToRenderPerBatch={5}
+                windowSize={5}
+                removeClippedSubviews
+                onViewableItemsChanged={onViewableNodeItemsChangedRef.current}
+                viewabilityConfig={viewabilityConfigRef.current}
+                style={{ flex: 1 }}
+                contentContainerStyle={{ gap: 10, paddingBottom: 28 }}
+                keyboardShouldPersistTaps="handled"
+              />
+            );
+          }
+
+          return (
+            <View style={{ gap: 10 }}>
+              {displayedRows.map((node) => renderFeedCard(node))}
+            </View>
+          );
+        })()
       )}
 
-      {/* Incremental pagination bar for large collections (hidden in calendar, board, and extra views) */}
-      {viewMode !== "calendar" &&
+      {/* Incremental pagination bar for embedded large collections (hidden when FlatList virtualized, calendar, board, or extra views) */}
+      {!primaryScroll &&
+        viewMode !== "calendar" &&
         viewMode !== "board" &&
         !isExtraViewMode &&
         filteredAndSortedRows.length > displayedRows.length && (
@@ -5537,7 +5997,28 @@ export function CollectionView({
         onClose={() => setToolsSheetOpen(false)}
         title="Collection tools"
       >
-        <View style={styles.sheetList}>
+        <ScrollView contentContainerStyle={styles.sheetList}>
+          {onExpandCollection && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setToolsSheetOpen(false);
+                onExpandCollection();
+              }}
+            >
+              <IconMaximize size={16} color={theme.accent} />
+              <View style={styles.sheetRowBody}>
+                <Text style={[styles.sheetRowTitle, { color: theme.text }]}>
+                  Open in full mode
+                </Text>
+                <Text style={[styles.sheetRowSub, { color: theme.textMuted }]}>
+                  Expand this inline collection to fill the screen
+                </Text>
+              </View>
+            </Pressable>
+          )}
+
           {canCreateRow && rowTemplates.length > 0 && (
             <Pressable
               style={styles.sheetRow}
@@ -5550,11 +6031,11 @@ export function CollectionView({
               }}
             >
               <IconPlus size={16} color={theme.accent} strokeWidth={2.2} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+              <View style={styles.sheetRowBody}>
+                <Text style={[styles.sheetRowTitle, { color: theme.text }]}>
                   New from template… ({rowTemplates.length})
                 </Text>
-                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                <Text style={[styles.sheetRowSub, { color: theme.textMuted }]}>
                   Create a new item prefilled from a vault template
                 </Text>
               </View>
@@ -5577,11 +6058,11 @@ export function CollectionView({
                 }}
               >
                 <IconCheckSquare size={16} color={selectMode ? theme.accent : theme.textSoft} />
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.sheetRowTxt, { color: selectMode ? theme.accent : theme.text }]}>
+                <View style={styles.sheetRowBody}>
+                  <Text style={[styles.sheetRowTitle, { color: selectMode ? theme.accent : theme.text }]}>
                     {selectMode ? "Exit bulk select" : "Select multiple items"}
                   </Text>
-                  <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                  <Text style={[styles.sheetRowSub, { color: theme.textMuted }]}>
                     Edit properties, run automations, move, or trash in bulk
                   </Text>
                 </View>
@@ -5597,11 +6078,11 @@ export function CollectionView({
               }}
             >
               <IconLock size={16} color={isViewLocked ? theme.accent : theme.textSoft} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.sheetRowTxt, { color: isViewLocked ? theme.accent : theme.text }]}>
+              <View style={styles.sheetRowBody}>
+                <Text style={[styles.sheetRowTitle, { color: isViewLocked ? theme.accent : theme.text }]}>
                   {isViewLocked ? "Unlock view" : "Lock view"}
                 </Text>
-                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                <Text style={[styles.sheetRowSub, { color: theme.textMuted }]}>
                   {isViewLocked
                     ? "Allow editing filters, sorts, layout, and schema"
                     : "Prevent accidental edits to filters, sorts, or columns"}
@@ -5621,11 +6102,11 @@ export function CollectionView({
             }}
           >
             <IconArrowUpDown size={16} color={theme.textSoft} />
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+            <View style={styles.sheetRowBody}>
+              <Text style={[styles.sheetRowTitle, { color: theme.text }]}>
                 Sort ({sortLabel})
               </Text>
-              <Text style={{ fontSize: 12, color: theme.textMuted }}>
+              <Text style={[styles.sheetRowSub, { color: theme.textMuted }]}>
                 Quick-pick sort order for this view
               </Text>
             </View>
@@ -5643,9 +6124,9 @@ export function CollectionView({
             }}
           >
             <IconSliders size={16} color={theme.textSoft} />
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Properties &amp; Columns</Text>
-              <Text style={{ fontSize: 12, color: theme.textMuted }}>
+            <View style={styles.sheetRowBody}>
+              <Text style={[styles.sheetRowTitle, { color: theme.text }]}>Properties &amp; Columns</Text>
+              <Text style={[styles.sheetRowSub, { color: theme.textMuted }]}>
                 Add, reorder, hide, or save fields as a reusable Model
               </Text>
             </View>
@@ -5663,11 +6144,11 @@ export function CollectionView({
               }}
             >
               <IconDownload size={16} color={theme.textSoft} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+              <View style={styles.sheetRowBody}>
+                <Text style={[styles.sheetRowTitle, { color: theme.text }]}>
                   Export view (CSV / JSON / Markdown)
                 </Text>
-                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                <Text style={[styles.sheetRowSub, { color: theme.textMuted }]}>
                   Share or copy {filteredAndSortedRows.length} visible{" "}
                   {filteredAndSortedRows.length === 1 ? "row" : "rows"}
                 </Text>
@@ -5687,18 +6168,18 @@ export function CollectionView({
               }}
             >
               <IconTag size={16} color={activeStatusLabels.length > 0 ? theme.accent : theme.textSoft} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+              <View style={styles.sheetRowBody}>
+                <Text style={[styles.sheetRowTitle, { color: theme.text }]}>
                   Status labels{activeStatusLabels.length > 0 ? ` (${activeStatusLabels.length})` : ""}
                 </Text>
-                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                <Text style={[styles.sheetRowSub, { color: theme.textMuted }]}>
                   Manual badges or live rule-based status indicators
                 </Text>
               </View>
             </Pressable>
           )}
 
-          {!isViewer && compact && block && onPromoteBlock && (
+          {!isViewer && (canPromoteBlock ?? compact) && block && onPromoteBlock && (
             <Pressable
               style={styles.sheetRow}
               onPress={() => {
@@ -5717,9 +6198,9 @@ export function CollectionView({
               }}
             >
               <IconExternalLink size={16} color={theme.textSoft} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Promote to standalone page</Text>
-                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+              <View style={styles.sheetRowBody}>
+                <Text style={[styles.sheetRowTitle, { color: theme.text }]}>Promote to standalone page</Text>
+                <Text style={[styles.sheetRowSub, { color: theme.textMuted }]}>
                   Give this collection its own page while keeping a link here
                 </Text>
               </View>
@@ -5736,15 +6217,15 @@ export function CollectionView({
               }}
             >
               <IconSettings size={16} color={theme.textSoft} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Collection settings</Text>
-                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+              <View style={styles.sheetRowBody}>
+                <Text style={[styles.sheetRowTitle, { color: theme.text }]}>Collection settings</Text>
+                <Text style={[styles.sheetRowSub, { color: theme.textMuted }]}>
                   Scope, source collections, attached models, and row opening mode
                 </Text>
               </View>
             </Pressable>
           )}
-        </View>
+        </ScrollView>
       </BottomSheet>
 
       {/* Right Sliders Button Sheet: Filters, Multi-Sort, Columns, Summaries, Highlights */}
@@ -7137,11 +7618,13 @@ export function CollectionView({
                 },
               ]}
             >
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={[styles.sheetRowTxt, { color: theme.text, fontWeight: "600" }]}>
+              <View style={styles.sheetRowBody}>
+                <Text style={[styles.sheetRowTitle, { color: theme.text, fontWeight: "600" }]}>
                   {fmt.label}
                 </Text>
-                <Text style={{ fontSize: 11.5, color: theme.textMuted }}>{fmt.desc}</Text>
+                <Text style={[styles.sheetRowSub, { fontSize: 11.5, color: theme.textMuted }]}>
+                  {fmt.desc}
+                </Text>
               </View>
               <Pressable
                 hitSlop={6}
@@ -7187,383 +7670,125 @@ export function CollectionView({
       </BottomSheet>
 
       {/* Database Quick Peek / Quick Edit BottomSheet (open_in: center | side) */}
-      <BottomSheet
-        visible={peekRowId !== null}
-        onClose={() => {
-          setPeekRowId(null);
-          setPeekEditingBody(false);
-        }}
-        title={rowOpenIn === "side" ? "Side Peek" : "Quick Peek"}
-        heightFraction={0.86}
-      >
-        {(() => {
-          const peekRow =
-            peekRowId !== null
-              ? (rows.find((r) => r.id === peekRowId) ??
-                effectiveAllNodes.find((n) => n.id === peekRowId) ??
-                null)
-              : null;
-          if (!peekRow) return null;
-          const canEditPeek = canEditNodeRow(peekRow);
-          const peekFields = orderedFields.filter((f) => !hiddenColsSet.has(f.name)).slice(0, 10);
-          return (
-            <ScrollView
-              style={{ flex: 1 }}
-              contentContainerStyle={{ padding: 14, gap: 14, paddingBottom: 28 }}
-              keyboardShouldPersistTaps="handled"
-            >
-              {/* Header: Editable Title + Open Full Page */}
-              <View style={{ gap: 8 }}>
-                {canEditPeek && onUpdateRow ? (
-                  <TextInput
-                    style={[styles.peekTitleInput, { color: theme.text, borderBottomColor: theme.border }]}
-                    value={peekTitleDraft}
-                    onChangeText={setPeekTitleDraft}
-                    placeholder="Untitled"
-                    placeholderTextColor={theme.textDim}
-                    returnKeyType="done"
-                    onBlur={() => {
-                      const next = peekTitleDraft.trim();
-                      if (next && next !== (peekRow.title || "").trim()) {
-                        void onUpdateRow(peekRow, { title: next });
+      {!disablePeek && (
+        <RowPeekSheet
+          visible={peekRowId !== null}
+          row={activePeekRow}
+          siblingRows={
+            viewMode === "calendar" &&
+            activePeekRow &&
+            selectedDayItems.some((n) => n.id === activePeekRow.id)
+              ? selectedDayItems
+              : filteredAndSortedRows
+          }
+          onSelectSibling={openPeekRow}
+          fields={orderedFields.filter((f) => !hiddenColsSet.has(f.name))}
+          rows={rows}
+          allNodes={effectiveAllNodes}
+          allBlocks={allBlocks}
+          nodesById={nodesById}
+          hostBlockId={block?.id ?? null}
+          server={server}
+          canEdit={Boolean(activePeekRow && canEditNodeRow(activePeekRow))}
+          getComputedResult={(r, f) => getComputedResult(r, f)}
+          onUpdateRowProps={safeUpdateRowProps}
+          onUpdateRow={onUpdateRow}
+          onOpenFull={onOpenRow}
+          onOpenNewTab={onOpenRowNewTab}
+          onOpenNode={onOpenRow}
+          onHydrateNode={onHydrateNode}
+          hasLoadedCollectionRows={hasLoadedCollectionRows}
+          onLoadCollectionRows={onLoadCollectionRows}
+          onClose={() => setPeekRowId(null)}
+          renderInlineCollection={({ live, peekRow, key, closePeek, closePeekAndRun }) => {
+            const targetPage = live.targetPage;
+            const colRows = rowsForBlock
+              ? rowsForBlock(live.block)
+              : resolveCollectionRowsLocal(live.block, effectiveAllNodes, allBlocks ?? []);
+            const colForm = resolveModelFormForBlock
+              ? resolveModelFormForBlock(live.block)
+              : (() => {
+                  const colCfg = parseFlatDcf(live.block.config_dcf);
+                  return colCfg.model ? formsByModel?.[colCfg.model] ?? null : null;
+                })();
+            return (
+              <CollectionView
+                key={key}
+                title={live.title}
+                block={live.block}
+                hostPage={targetPage ?? peekRow}
+                rows={colRows}
+                allNodes={effectiveAllNodes}
+                allBlocks={allBlocks}
+                availableModels={availableModels}
+                modelForm={colForm}
+                formsByModel={formsByModel}
+                server={server}
+                workspaceId={workspaceId}
+                currentUsername={currentUsername}
+                isVaultOwner={isVaultOwner}
+                isViewer={isViewer}
+                compact
+                disablePeek
+                peekEmbedded
+                runningAutomationKey={runningAutomationKey}
+                rowsForBlock={rowsForBlock}
+                hasLoadedCollectionRows={hasLoadedCollectionRows}
+                onLoadCollectionRows={onLoadCollectionRows}
+                resolveModelFormForBlock={resolveModelFormForBlock}
+                onHeaderPress={
+                  targetPage
+                    ? () => {
+                        closePeek();
+                        onOpenRow(targetPage);
                       }
-                    }}
-                    onSubmitEditing={() => {
-                      const next = peekTitleDraft.trim();
-                      if (next && next !== (peekRow.title || "").trim()) {
-                        void onUpdateRow(peekRow, { title: next });
-                      }
-                    }}
-                  />
-                ) : (
-                  <Text style={[styles.peekTitleInput, { color: theme.text }]}>
-                    {peekRow.title || "Untitled"}
-                  </Text>
-                )}
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                  <Pressable
-                    style={[
-                      styles.cellEditorBtn,
-                      {
-                        flex: 1,
-                        flexDirection: "row",
-                        gap: 6,
-                        backgroundColor: theme.accentBg,
-                        borderColor: theme.accentBorder,
-                        paddingVertical: 8,
-                      },
-                    ]}
-                    onPress={() => {
-                      const target = peekRow;
-                      setPeekRowId(null);
-                      setPeekEditingBody(false);
-                      onOpenRow(target);
-                    }}
-                  >
-                    <IconExternalLink size={13} color={theme.accent} />
-                    <Text style={{ fontSize: 13, fontWeight: "700", color: theme.accent }}>
-                      Open Full Page ↗
-                    </Text>
-                  </Pressable>
-                  {onOpenRowNewTab && (
-                    <Pressable
-                      style={[
-                        styles.cellEditorBtn,
-                        {
-                          borderColor: theme.border,
-                          backgroundColor: theme.bgElevated,
-                          paddingVertical: 8,
-                          paddingHorizontal: 12,
-                        },
-                      ]}
-                      onPress={() => {
-                        const target = peekRow;
-                        setPeekRowId(null);
-                        setPeekEditingBody(false);
-                        onOpenRowNewTab(target);
-                      }}
-                    >
-                      <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.textSoft }}>
-                        New Tab
-                      </Text>
-                    </Pressable>
-                  )}
-                </View>
-              </View>
-
-              {/* Inline Editable Properties */}
-              {peekFields.length > 0 && (
-                <View
-                  style={{
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: theme.border,
-                    borderRadius: 10,
-                    backgroundColor: theme.bgCard,
-                    paddingHorizontal: 10,
-                    paddingVertical: 4,
-                  }}
-                >
-                  {peekFields.map((f, fi) => {
-                    const rawVal = peekRow.props?.[f.name];
-                    const isRich =
-                      f.fieldType === "date" ||
-                      f.fieldType === "rating" ||
-                      f.fieldType === "progress" ||
-                      f.fieldType === "currency" ||
-                      f.fieldType === "url" ||
-                      f.fieldType === "email" ||
-                      f.fieldType === "phone" ||
-                      f.fieldType === "relation";
-                    return (
-                      <View
-                        key={f.name}
-                        style={[
-                          styles.peekPropRow,
-                          fi > 0 && {
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            borderTopColor: theme.rowSep,
-                          },
-                        ]}
-                      >
-                        <Text style={[styles.peekPropLabel, { color: theme.textMuted }]} numberOfLines={1}>
-                          {f.name}
-                        </Text>
-                        <View style={styles.peekPropVal}>
-                          {f.computed ? (
-                            (() => {
-                              const comp = getComputedResult(peekRow, f);
-                              const isRollup =
-                                comp?.kind === "rollup" || f.localComputedSpec?.type === "rollup";
-                              return (
-                                <Text
-                                  style={{
-                                    fontSize: 13,
-                                    fontWeight: "600",
-                                    color: comp?.error ? theme.err : theme.accent,
-                                  }}
-                                >
-                                  {isRollup ? "Σ " : "ƒ "}
-                                  {comp?.error ? `! ${comp.error}` : comp?.display || "—"}
-                                </Text>
-                              );
-                            })()
-                          ) : f.kind === "checkbox" ? (
-                            <Pressable
-                              disabled={!canEditPeek}
-                              style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4 }}
-                              onPress={() => {
-                                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                                safeUpdateRowProps(peekRow, { [f.name]: !parseCheckboxValue(rawVal) });
-                              }}
-                            >
-                              {parseCheckboxValue(rawVal) ? (
-                                <IconCheckSquare size={16} color={theme.ok} />
-                              ) : (
-                                <IconSquare size={16} color={theme.textMuted} />
-                              )}
-                              <Text style={{ fontSize: 13, color: theme.textSoft }}>
-                                {parseCheckboxValue(rawVal) ? "Checked" : "Unchecked"}
-                              </Text>
-                            </Pressable>
-                          ) : f.kind === "select" ? (
-                            (() => {
-                              const isMulti = f.fieldType === "multiselect";
-                              const curStr = String(rawVal ?? "").trim();
-                              const curTokens = isMulti
-                                ? curStr.split(",").map((s) => s.trim()).filter(Boolean)
-                                : curStr
-                                  ? [curStr]
-                                  : [];
-                              const allOpts = Array.from(
-                                new Set([
-                                  ...f.choices,
-                                  ...curTokens,
-                                  ...rows.flatMap((x) => {
-                                    const v = String(x.props?.[f.name] ?? "").trim();
-                                    if (!v) return [];
-                                    return isMulti
-                                      ? v.split(",").map((s) => s.trim()).filter(Boolean)
-                                      : [v];
-                                  }),
-                                ]),
-                              );
-                              return (
-                                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
-                                  {allOpts.map((opt) => {
-                                    const active = curTokens.includes(opt);
-                                    const c = pillColorsForOption(opt, theme.mode, f.choiceColors);
-                                    return (
-                                      <Pressable
-                                        key={opt}
-                                        disabled={!canEditPeek}
-                                        style={[
-                                          styles.pill,
-                                          {
-                                            backgroundColor: active ? c.bg : theme.bgElevated,
-                                            borderColor: active ? theme.accent : theme.border,
-                                            opacity: active ? 1 : 0.72,
-                                          },
-                                        ]}
-                                        onPress={() => {
-                                          void Haptics.selectionAsync();
-                                          if (isMulti) {
-                                            const next = active
-                                              ? curTokens.filter((t) => t !== opt)
-                                              : [...curTokens, opt];
-                                            safeUpdateRowProps(peekRow, {
-                                              [f.name]: next.length > 0 ? next.join(", ") : null,
-                                            });
-                                          } else {
-                                            safeUpdateRowProps(peekRow, {
-                                              [f.name]: active ? null : opt,
-                                            });
-                                          }
-                                        }}
-                                      >
-                                        <Text
-                                          style={[
-                                            styles.pillTxt,
-                                            { color: active ? c.fg : theme.textMuted },
-                                          ]}
-                                        >
-                                          {active ? "✓ " : ""}
-                                          {stripWikilinkBrackets(opt)}
-                                        </Text>
-                                      </Pressable>
-                                    );
-                                  })}
-                                </View>
-                              );
-                            })()
-                          ) : isRich ? (
-                            <RichPropertyWidget
-                              field={{
-                                name: f.name,
-                                type: f.fieldType,
-                                relationTarget: f.relationTarget,
-                                currencySymbol: f.currencySymbol,
-                                choices: f.choices,
-                              }}
-                              value={rawVal}
-                              allNodes={effectiveAllNodes}
-                              excludeNodeId={peekRow.id}
-                              readonly={!canEditPeek}
-                              inlineRelationPicker
-                              onChange={(nextVal) => safeUpdateRowProps(peekRow, { [f.name]: nextVal })}
-                              onOpenNode={(n) => {
-                                setPeekRowId(null);
-                                onOpenRow(n);
-                              }}
-                            />
-                          ) : (
-                            <TextInput
-                              key={`peek-${peekRow.id}-${f.name}-${String(rawVal ?? "")}`}
-                              editable={canEditPeek}
-                              style={{ fontSize: 13.5, color: theme.text, paddingVertical: 4 }}
-                              defaultValue={
-                                rawVal !== undefined && rawVal !== null ? String(rawVal) : ""
-                              }
-                              keyboardType={f.kind === "number" ? "numeric" : "default"}
-                              placeholder="Empty"
-                              placeholderTextColor={theme.textDim}
-                              returnKeyType="done"
-                              onEndEditing={(e) => {
-                                const trimmed = e.nativeEvent.text.trim();
-                                const cur = rawVal !== undefined && rawVal !== null ? String(rawVal) : "";
-                                if (trimmed === cur) return;
-                                const typed: PropValue | null = !trimmed
-                                  ? null
-                                  : f.kind === "number" && !Number.isNaN(Number(trimmed))
-                                    ? Number(trimmed)
-                                    : trimmed;
-                                safeUpdateRowProps(peekRow, { [f.name]: typed });
-                              }}
-                            />
-                          )}
-                        </View>
-                      </View>
-                    );
-                  })}
-                </View>
-              )}
-
-              {/* Hydrated Body Preview & Quick Edit */}
-              <View
-                style={{
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: theme.border,
-                  borderRadius: 10,
-                  backgroundColor: theme.bgCard,
-                  padding: 12,
-                  gap: 8,
+                    : undefined
+                }
+                onExpandCollection={() => {
+                  closePeek();
+                  onOpenRow(targetPage ?? peekRow);
                 }}
-              >
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                  <Text style={{ fontSize: 12, fontWeight: "700", color: theme.textMuted }}>
-                    NOTE CONTENT
-                  </Text>
-                  {canEditPeek && onUpdateRow && !peekRow.body_omitted && (
-                    <Pressable
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        if (!peekEditingBody) {
-                          setPeekBodyDraft(peekRow.body_md || "");
-                          setPeekEditingBody(true);
-                        } else {
-                          void onUpdateRow(peekRow, { body_md: peekBodyDraft });
-                          setPeekEditingBody(false);
-                        }
-                      }}
-                    >
-                      <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.accent }}>
-                        {peekEditingBody ? "Save note" : "Edit note"}
-                      </Text>
-                    </Pressable>
-                  )}
-                </View>
-                {peekRow.body_omitted ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8 }}>
-                    <ActivityIndicator size="small" color={theme.accent} />
-                    <Text style={{ fontSize: 13, color: theme.textMuted }}>Loading note…</Text>
-                  </View>
-                ) : peekEditingBody ? (
-                  <TextInput
-                    style={[
-                      styles.peekBodyInput,
-                      {
-                        backgroundColor: theme.bgInput,
-                        borderColor: theme.borderStrong,
-                        color: theme.text,
-                      },
-                    ]}
-                    multiline
-                    textAlignVertical="top"
-                    value={peekBodyDraft}
-                    onChangeText={setPeekBodyDraft}
-                    placeholder="Write markdown notes..."
-                    placeholderTextColor={theme.textDim}
-                    autoFocus
-                  />
-                ) : (peekRow.body_md || "").trim() ? (
-                  <MarkdownView
-                    text={peekRow.body_md || ""}
-                    server={server}
-                    allNodes={effectiveAllNodes}
-                    onOpenNode={(n) => {
-                      setPeekRowId(null);
-                      onOpenRow(n);
-                    }}
-                  />
-                ) : (
-                  <Text style={{ fontSize: 13, color: theme.textDim, fontStyle: "italic" }}>
-                    No note content yet.
-                  </Text>
-                )}
-              </View>
-            </ScrollView>
-          );
-        })()}
-      </BottomSheet>
+                onOpenRow={(n) => {
+                  closePeek();
+                  onOpenRow(n);
+                }}
+                onOpenRowNewTab={
+                  onOpenRowNewTab
+                    ? (n) => {
+                        closePeek();
+                        onOpenRowNewTab(n);
+                      }
+                    : undefined
+                }
+                onUpdateRowProps={onUpdateRowProps}
+                onUpdateRow={onUpdateRow}
+                onBulkUpdateRowProps={onBulkUpdateRowProps}
+                onBulkMoveRows={onBulkMoveRows}
+                onBulkTrashRows={onBulkTrashRows}
+                onSaveSchemaAsModel={onSaveSchemaAsModel}
+                onPromoteBlock={onPromoteBlock}
+                onRunRowAutomation={onRunRowAutomation}
+                onRunBulkAutomation={onRunBulkAutomation}
+                onUpdateBlock={onUpdateBlock}
+                onEditBlock={
+                  onEditBlock ? (b) => closePeekAndRun(() => onEditBlock(b)) : undefined
+                }
+                onTrashRow={onTrashRow}
+                onEnsureNodeBody={onEnsureNodeBody}
+                onEnsureNodeBodies={onEnsureNodeBodies}
+                onHydrateNode={onHydrateNode}
+                onAddItem={(targetBlk, initialProps, templateData) => {
+                  if (templateData) {
+                    onAddItem(targetBlk, initialProps, templateData);
+                  } else {
+                    closePeekAndRun(() => onAddItem(targetBlk, initialProps));
+                  }
+                }}
+              />
+            );
+          }}
+        />
+      )}
     </View>
   );
 }
@@ -8124,6 +8349,20 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     flex: 1,
   },
+  sheetRowBody: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  sheetRowTitle: {
+    fontSize: 14.5,
+    fontWeight: "500",
+    lineHeight: 20,
+  },
+  sheetRowSub: {
+    fontSize: 12,
+    lineHeight: 16,
+  },
   statusLabelsRow: {
     gap: 6,
     paddingVertical: 2,
@@ -8401,34 +8640,5 @@ const styles = StyleSheet.create({
   boardAddInColTxt: {
     fontSize: 13,
     fontWeight: "600",
-  },
-  peekTitleInput: {
-    fontSize: 20,
-    fontWeight: "700",
-    paddingVertical: 6,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  peekPropRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: 7,
-    gap: 10,
-  },
-  peekPropLabel: {
-    width: 96,
-    fontSize: 12.5,
-    fontWeight: "600",
-  },
-  peekPropVal: {
-    flex: 1,
-    minWidth: 0,
-  },
-  peekBodyInput: {
-    minHeight: 140,
-    borderRadius: 8,
-    borderWidth: 1,
-    padding: 10,
-    fontSize: 14,
-    lineHeight: 20,
   },
 });

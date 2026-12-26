@@ -50,6 +50,7 @@ export function RunAutomationModal(props: {
       setError(`Enter the token (the value of secret.${props.automation.trigger.secret})`);
       return;
     }
+    setError("");
     setRunning(true);
     try {
       const payload: Record<string, string> = { ...vals() };
@@ -57,6 +58,8 @@ export function RunAutomationModal(props: {
       if (askFilename() && filename().trim()) payload[RUN_FILENAME_KEY] = filename().trim();
       await props.onRun(payload);
       props.onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to run automation.");
     } finally {
       setRunning(false);
     }
@@ -179,6 +182,8 @@ export function AutomationFormView(props: {
       const run = await props.onSubmit(a, needsToken(a) ? { ...vals(), [RUN_TOKEN_KEY]: token().trim() } : vals());
       if (run) setResult(run);
       else setError("The form could not be sent. Try again.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The form could not be sent. Try again.");
     } finally {
       setSubmitting(false);
     }

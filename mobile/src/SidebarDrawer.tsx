@@ -26,7 +26,6 @@ import {
   IconFileText,
   IconFolderPlus,
   IconMapPin,
-  IconMoreHorizontal,
   IconPlus,
   IconSearch,
   IconSettings,
@@ -52,8 +51,6 @@ export const DRAWER_WIDTH = Math.min(320, Math.round(Dimensions.get("window").wi
 type SidebarRow =
   | { kind: "fav-head"; key: string }
   | { kind: "fav"; key: string; node: TrackrNode }
-  | { kind: "recent-head"; key: string; collapsed: boolean }
-  | { kind: "recent"; key: string; node: TrackrNode }
   | { kind: "pages-head"; key: string }
   | { kind: "empty-pages"; key: string }
   | {
@@ -76,7 +73,6 @@ export interface SidebarDrawerProps {
   nodes: TrackrNode[];
   currentPageId: number | null;
   favoriteIds: number[];
-  recentIds: number[];
   expandedIds: Record<number, boolean>;
   trashCount: number;
   connected: boolean;
@@ -87,15 +83,10 @@ export interface SidebarDrawerProps {
   onOpenNode: (node: TrackrNode) => void;
   onOpenNodeNewTab: (node: TrackrNode) => void;
   onToggleFavorite: (nodeId: number) => void;
-  onDismissRecent: (nodeId: number) => void;
   onToggleExpanded: (nodeId: number) => void;
   onExpandAll?: () => void;
   onCollapseAll?: () => void;
   onRevealActivePage?: () => void;
-  dailyNotesEnabled?: boolean;
-  onOpenDailyNote?: () => void;
-  onOpenWeeklyNote?: () => void;
-  onOpenMonthlyNote?: () => void;
   onOpenBookmarks?: () => void;
   bookmarksCount?: number;
   onNewPage: (parent: TrackrNode | null) => void;
@@ -113,7 +104,6 @@ export function SidebarDrawer({
   nodes,
   currentPageId,
   favoriteIds,
-  recentIds,
   expandedIds,
   trashCount,
   connected,
@@ -124,15 +114,10 @@ export function SidebarDrawer({
   onOpenNode,
   onOpenNodeNewTab,
   onToggleFavorite,
-  onDismissRecent,
   onToggleExpanded,
   onExpandAll,
   onCollapseAll,
   onRevealActivePage,
-  dailyNotesEnabled = true,
-  onOpenDailyNote,
-  onOpenWeeklyNote,
-  onOpenMonthlyNote,
   onOpenBookmarks,
   bookmarksCount = 0,
   onNewPage,
@@ -148,7 +133,6 @@ export function SidebarDrawer({
   const { width: winWidth } = useWindowDimensions();
   const drawerWidth = Math.min(320, Math.round(winWidth * 0.85));
   const [filterText, setFilterText] = useState("");
-  const [recentCollapsed, setRecentCollapsed] = useState(false);
   const [hiddenCollapsed, setHiddenCollapsed] = useState(true);
   const [menuNode, setMenuNode] = useState<TrackrNode | null>(null);
   const [renameNode, setRenameNode] = useState<TrackrNode | null>(null);
@@ -261,21 +245,7 @@ export function SidebarDrawer({
       }
     }
 
-    // 2. Recent (up to 5)
-    const recNodes = recentIds
-      .map((id) => byId.get(id))
-      .filter((x): x is TrackrNode => x !== undefined && !isBackingList(x))
-      .slice(0, 5);
-    if (recNodes.length > 0) {
-      out.push({ kind: "recent-head", key: "recent-head", collapsed: recentCollapsed });
-      if (!recentCollapsed) {
-        for (const r of recNodes) {
-          out.push({ kind: "recent", key: `rec-${r.id}`, node: r });
-        }
-      }
-    }
-
-    // 3. Hierarchical Page Tree (excludes collection rows, sidebar-hidden pages, and private backing lists)
+    // 2. Hierarchical Page Tree (excludes collection rows, sidebar-hidden pages, and private backing lists)
     const isTreeExcluded = (n: TrackrNode) =>
       isCollectionRow(n) || isSidebarHidden(n) || isBackingList(n);
     const treeChildren = new Map<number | null, TrackrNode[]>();
@@ -371,7 +341,7 @@ export function SidebarDrawer({
     }
 
     return out;
-  }, [visible, nodes, filterTerm, favoriteIds, recentIds, recentCollapsed, hiddenCollapsed, expandedIds, sidebarSort]);
+  }, [visible, nodes, filterTerm, favoriteIds, hiddenCollapsed, expandedIds, sidebarSort]);
 
   const hasParentFolders = useMemo(
     () => rows.some((r) => r.kind === "tree" && r.hasChildren),
@@ -420,7 +390,6 @@ export function SidebarDrawer({
 
   const vaultDisplayName =
     activeWorkspace?.name || activeServer.activeVaultTitle || activeServer.name;
-  const serverLabel = activeServer.name;
 
   if (!visible) return null;
 
@@ -472,75 +441,6 @@ export function SidebarDrawer({
             ) : null}
           </View>
         </View>
-
-        {/* Periodic Notes Quick Strip (Daily / Weekly / Monthly) */}
-        {!filterTerm &&
-          dailyNotesEnabled &&
-          (onOpenDailyNote || onOpenWeeklyNote || onOpenMonthlyNote) && (
-            <View style={[styles.periodicBar, { borderBottomColor: theme.border }]}>
-              {onOpenDailyNote && (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Open daily note"
-                  style={({ pressed }) => [
-                    styles.periodicChip,
-                    {
-                      backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
-                      borderColor: theme.border,
-                    },
-                  ]}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    onClose();
-                    onOpenDailyNote();
-                  }}
-                >
-                  <IconCalendar size={12} color={theme.accent} />
-                  <Text style={[styles.periodicChipTxt, { color: theme.textSoft }]}>Daily</Text>
-                </Pressable>
-              )}
-              {onOpenWeeklyNote && (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Open weekly note"
-                  style={({ pressed }) => [
-                    styles.periodicChip,
-                    {
-                      backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
-                      borderColor: theme.border,
-                    },
-                  ]}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    onClose();
-                    onOpenWeeklyNote();
-                  }}
-                >
-                  <Text style={[styles.periodicChipTxt, { color: theme.textSoft }]}>Weekly</Text>
-                </Pressable>
-              )}
-              {onOpenMonthlyNote && (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Open monthly note"
-                  style={({ pressed }) => [
-                    styles.periodicChip,
-                    {
-                      backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
-                      borderColor: theme.border,
-                    },
-                  ]}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    onClose();
-                    onOpenMonthlyNote();
-                  }}
-                >
-                  <Text style={[styles.periodicChipTxt, { color: theme.textSoft }]}>Monthly</Text>
-                </Pressable>
-              )}
-            </View>
-          )}
 
         {/* Scrollable Sections & Virtualized Tree */}
         <FlatList
@@ -603,40 +503,7 @@ export function SidebarDrawer({
                       {item.node.title || "Untitled"}
                     </Text>
                   </Pressable>
-                  <Pressable
-                    hitSlop={8}
-                    style={styles.rowActionBtn}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      onToggleFavorite(item.node.id);
-                    }}
-                  >
-                    <IconStar size={13} color={theme.warn} filled />
-                  </Pressable>
                 </View>
-              );
-            }
-
-            if (item.kind === "recent-head") {
-              return (
-                <Pressable
-                  style={styles.sectionHead}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    setRecentCollapsed((c) => !c);
-                  }}
-                >
-                  <View style={styles.sectionHeadLeft}>
-                    {item.collapsed ? (
-                      <IconChevronRight size={12} color={theme.textMuted} />
-                    ) : (
-                      <IconChevronDown size={12} color={theme.textMuted} />
-                    )}
-                    <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>
-                      Recent
-                    </Text>
-                  </View>
-                </Pressable>
               );
             }
 
@@ -700,68 +567,6 @@ export function SidebarDrawer({
               );
             }
 
-            if (item.kind === "recent") {
-              const active = item.node.id === currentPageId;
-              const pinned = favoriteIds.includes(item.node.id);
-              return (
-                <View
-                  style={[
-                    styles.treeRow,
-                    active && { backgroundColor: theme.surfaceHover },
-                  ]}
-                >
-                  <Pressable
-                    style={styles.treeMainTap}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      onOpenNode(item.node);
-                      onClose();
-                    }}
-                    onLongPress={() => {
-                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                      setMenuNode(item.node);
-                    }}
-                  >
-                    {renderNodeIcon(item.node, active)}
-                    <Text
-                      style={[
-                        styles.treeLabel,
-                        { color: active ? theme.text : theme.textSoft },
-                        active && { fontWeight: "600" },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {item.node.title || "Untitled"}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    hitSlop={6}
-                    style={styles.rowActionBtn}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      onToggleFavorite(item.node.id);
-                    }}
-                  >
-                    <IconStar
-                      size={13}
-                      color={pinned ? theme.warn : theme.textDim}
-                      filled={pinned}
-                    />
-                  </Pressable>
-                  <Pressable
-                    hitSlop={6}
-                    style={styles.rowActionBtn}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      onDismissRecent(item.node.id);
-                    }}
-                  >
-                    <IconX size={13} color={theme.textDim} />
-                  </Pressable>
-                </View>
-              );
-            }
-
             if (item.kind === "pages-head") {
               const sortLabel =
                 sidebarSort === "manual" ? "Manual" : sidebarSort === "alpha" ? "A–Z" : "Recent";
@@ -779,24 +584,21 @@ export function SidebarDrawer({
               return (
                 <View style={styles.sectionHead}>
                   <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>Pages</Text>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <View style={styles.headActions}>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`Sort pages: ${sortLabel}`}
                       hitSlop={6}
                       onPress={cycleSort}
-                      style={{
-                        paddingHorizontal: 6,
-                        paddingVertical: 2,
-                        borderRadius: 5,
-                        borderWidth: StyleSheet.hairlineWidth,
-                        borderColor: theme.border,
-                        backgroundColor: theme.bgInput,
-                      }}
+                      style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                     >
-                      <Text style={{ fontSize: 10.5, fontWeight: "600", color: theme.textSoft }}>
-                        {sortLabel}
-                      </Text>
+                      {sidebarSort === "manual" ? (
+                        <IconChevronsUpDown size={13} color={theme.textDim} />
+                      ) : (
+                        <Text style={[styles.headSortTxt, { color: theme.accent }]}>
+                          {sidebarSort === "alpha" ? "Az" : "◷"}
+                        </Text>
+                      )}
                     </Pressable>
                     {onExpandAll && hasParentFolders && hasCollapsedFolders && (
                       <Pressable
@@ -807,18 +609,9 @@ export function SidebarDrawer({
                           void Haptics.selectionAsync();
                           onExpandAll();
                         }}
-                        style={{
-                          paddingHorizontal: 5,
-                          paddingVertical: 2,
-                          borderRadius: 5,
-                          borderWidth: StyleSheet.hairlineWidth,
-                          borderColor: theme.border,
-                          backgroundColor: theme.bgInput,
-                        }}
+                        style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                       >
-                        <Text style={{ fontSize: 10.5, fontWeight: "600", color: theme.textMuted }}>
-                          Expand
-                        </Text>
+                        <IconChevronDown size={13} color={theme.textDim} />
                       </Pressable>
                     )}
                     {onCollapseAll && hasExpanded && (
@@ -830,18 +623,9 @@ export function SidebarDrawer({
                           void Haptics.selectionAsync();
                           onCollapseAll();
                         }}
-                        style={{
-                          paddingHorizontal: 5,
-                          paddingVertical: 2,
-                          borderRadius: 5,
-                          borderWidth: StyleSheet.hairlineWidth,
-                          borderColor: theme.border,
-                          backgroundColor: theme.bgInput,
-                        }}
+                        style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                       >
-                        <Text style={{ fontSize: 10.5, fontWeight: "600", color: theme.textMuted }}>
-                          Collapse
-                        </Text>
+                        <IconChevronRight size={13} color={theme.textDim} />
                       </Pressable>
                     )}
                     {onRevealActivePage && currentPageId !== null && (
@@ -875,19 +659,9 @@ export function SidebarDrawer({
                             }, 40);
                           }
                         }}
-                        style={{
-                          paddingHorizontal: 5,
-                          paddingVertical: 2,
-                          borderRadius: 5,
-                          borderWidth: StyleSheet.hairlineWidth,
-                          borderColor: theme.border,
-                          backgroundColor: theme.bgInput,
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 3,
-                        }}
+                        style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                       >
-                        <IconMapPin size={10} color={theme.accent} />
+                        <IconMapPin size={12.5} color={theme.textDim} />
                       </Pressable>
                     )}
                     {!isViewer && (
@@ -895,7 +669,7 @@ export function SidebarDrawer({
                         accessibilityRole="button"
                         accessibilityLabel="New page"
                         hitSlop={8}
-                        style={styles.headAddBtn}
+                        style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                         onPress={() => {
                           void Haptics.selectionAsync();
                           onClose();
@@ -969,16 +743,6 @@ export function SidebarDrawer({
                       {item.node.title || "Untitled"}
                     </Text>
                   </Pressable>
-                  <Pressable
-                    hitSlop={6}
-                    style={styles.rowActionBtn}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      setMenuNode(item.node);
-                    }}
-                  >
-                    <IconMoreHorizontal size={15} color={theme.textMuted} />
-                  </Pressable>
                 </View>
               );
             }
@@ -1038,72 +802,16 @@ export function SidebarDrawer({
                     {item.node.title || "Untitled"}
                   </Text>
                 </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Options for ${item.node.title || "Untitled"}`}
-                  hitSlop={6}
-                  style={styles.rowActionBtn}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    setMenuNode(item.node);
-                  }}
-                >
-                  <IconMoreHorizontal size={15} color={theme.textMuted} />
-                </Pressable>
               </View>
             );
           }}
         />
 
-        {/* Pinned Bookmarks & Trash Bar */}
-        <View style={[styles.trashBar, { borderTopColor: theme.border }]}>
-          {onOpenBookmarks && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Open bookmarks"
-              style={({ pressed }) => [
-                styles.trashBtn,
-                pressed && { backgroundColor: theme.surfaceHover },
-              ]}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                onClose();
-                onOpenBookmarks();
-              }}
-            >
-              <IconStar size={14} color={theme.accent} />
-              <Text style={[styles.trashTxt, { color: theme.textSoft }]}>Bookmarks</Text>
-              {bookmarksCount > 0 && (
-                <View style={[styles.trashBadge, { backgroundColor: theme.pillBg }]}>
-                  <Text style={[styles.trashBadgeTxt, { color: theme.textMuted }]}>
-                    {bookmarksCount}
-                  </Text>
-                </View>
-              )}
-            </Pressable>
-          )}
-          <Pressable
-            style={({ pressed }) => [styles.trashBtn, pressed && { backgroundColor: theme.surfaceHover }]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              onClose();
-              onOpenTrash();
-            }}
-          >
-            <IconTrash size={14} color={theme.textMuted} />
-            <Text style={[styles.trashTxt, { color: theme.textSoft }]}>Trash</Text>
-            {trashCount > 0 && (
-              <View style={[styles.trashBadge, { backgroundColor: theme.pillBg }]}>
-                <Text style={[styles.trashBadgeTxt, { color: theme.textMuted }]}>{trashCount}</Text>
-              </View>
-            )}
-          </Pressable>
-        </View>
-
-        {/* Pinned Vault Footer */}
+        {/* Single-Row Obsidian Sidebar Footer (Vault switcher + Bookmarks & Trash icons) */}
         <View style={[styles.vaultFooter, { borderTopColor: theme.border }]}>
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Switch vault (${vaultDisplayName})`}
             style={({ pressed }) => [
               styles.vaultTrigger,
               pressed && { backgroundColor: theme.surfaceHover },
@@ -1117,31 +825,63 @@ export function SidebarDrawer({
             <View
               style={[
                 styles.statusDot,
-                { backgroundColor: connected ? theme.ok : theme.textMuted },
+                { backgroundColor: connected ? theme.ok : theme.err },
               ]}
             />
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={[styles.vaultName, { color: theme.text }]} numberOfLines={1}>
-                {vaultDisplayName}
-              </Text>
-              <View style={styles.vaultSubRow}>
-                <Text style={[styles.vaultServer, { color: theme.textMuted }]} numberOfLines={1}>
-                  {serverLabel}
-                </Text>
-                <Text style={[styles.vaultSep, { color: theme.textDim }]}>·</Text>
-                <Text
-                  style={[
-                    styles.vaultState,
-                    { color: connected ? theme.textMuted : theme.err },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {connected ? "Saved" : "Offline"}
-                </Text>
-              </View>
-            </View>
-            <IconChevronsUpDown size={14} color={theme.textMuted} />
+            <Text style={[styles.vaultName, { color: theme.text }]} numberOfLines={1}>
+              {vaultDisplayName}
+            </Text>
+            <IconChevronsUpDown size={13} color={theme.textDim} />
           </Pressable>
+
+          <View style={styles.footerActions}>
+            {onOpenBookmarks && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  bookmarksCount > 0 ? `Bookmarks (${bookmarksCount})` : "Bookmarks"
+                }
+                hitSlop={6}
+                style={({ pressed }) => [
+                  styles.footerIconBtn,
+                  pressed && { backgroundColor: theme.surfaceHover },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onClose();
+                  onOpenBookmarks();
+                }}
+              >
+                <IconStar size={15} color={bookmarksCount > 0 ? theme.accent : theme.textMuted} />
+                {bookmarksCount > 0 && (
+                  <Text style={[styles.footerCountTxt, { color: theme.textMuted }]}>
+                    {bookmarksCount}
+                  </Text>
+                )}
+              </Pressable>
+            )}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={trashCount > 0 ? `Trash (${trashCount})` : "Trash"}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.footerIconBtn,
+                pressed && { backgroundColor: theme.surfaceHover },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onClose();
+                onOpenTrash();
+              }}
+            >
+              <IconTrash size={15} color={theme.textMuted} />
+              {trashCount > 0 && (
+                <Text style={[styles.footerCountTxt, { color: theme.textMuted }]}>
+                  {trashCount}
+                </Text>
+              )}
+            </Pressable>
+          </View>
         </View>
       </Animated.View>
 
@@ -1346,29 +1086,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     paddingVertical: 0,
   },
-  periodicBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  periodicChip: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 4,
-    paddingVertical: 5,
-    paddingHorizontal: 6,
-    borderRadius: 6,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  periodicChipTxt: {
-    fontSize: 11.5,
-    fontWeight: "600",
-  },
   listContent: {
     paddingVertical: 6,
     paddingBottom: 16,
@@ -1391,12 +1108,21 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     letterSpacing: 0.3,
   },
-  headAddBtn: {
+  headActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+  },
+  headIconBtn: {
     width: 26,
     height: 26,
     borderRadius: 6,
     alignItems: "center",
     justifyContent: "center",
+  },
+  headSortTxt: {
+    fontSize: 11,
+    fontWeight: "700",
   },
   emptyHint: {
     fontSize: 12.5,
@@ -1436,79 +1162,52 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 14,
   },
-  rowActionBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 6,
+  vaultFooter: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-  },
-  trashBar: {
+    gap: 4,
     paddingHorizontal: 8,
     paddingVertical: 6,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  trashBtn: {
+  vaultTrigger: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: 7,
-  },
-  trashTxt: {
-    flex: 1,
-    fontSize: 13.5,
-    fontWeight: "500",
-  },
-  trashBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 1,
-    borderRadius: 999,
-  },
-  trashBadgeTxt: {
-    fontSize: 11,
-    fontWeight: "600",
-    fontVariant: ["tabular-nums"],
-  },
-  vaultFooter: {
     paddingHorizontal: 8,
-    paddingVertical: 8,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  vaultTrigger: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRadius: 8,
   },
   statusDot: {
     width: 7,
     height: 7,
     borderRadius: 4,
+    flexShrink: 0,
   },
   vaultName: {
+    flex: 1,
     fontSize: 13.5,
     fontWeight: "600",
   },
-  vaultSubRow: {
+  footerActions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    marginTop: 1,
+    gap: 2,
   },
-  vaultServer: {
-    fontSize: 11,
-    flexShrink: 1,
+  footerIconBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    height: 32,
+    paddingHorizontal: 8,
+    borderRadius: 7,
   },
-  vaultSep: {
+  footerCountTxt: {
     fontSize: 11,
-  },
-  vaultState: {
-    fontSize: 11,
-    fontWeight: "500",
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
   },
   menuBody: {
     paddingHorizontal: 8,

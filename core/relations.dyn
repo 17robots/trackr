@@ -29,6 +29,24 @@ struct RelationPairRule {
   reverse_block_id: i64,
 }
 
+struct ParsedTwoWayField {
+  block_idx: usize,
+  source_key: str,
+  reverse_field: str,
+  reverse_block_id: i64,
+}
+
+// Preloaded workspace two-way relation rules hoisted outside per-prop write loops.
+pub struct TwoWayRelationCtx {
+  blocks: []RelationBlockRow,
+  fields: []ParsedTwoWayField,
+  source_loaded: bool,
+  source_node_id: i64,
+  source_parent_id: i64,
+  source_col_tag: str,
+  source_models: []str,
+}
+
 pub fn parse_relation_id_list(raw: str) []i64 in region {
   out: [..]i64
   start: usize = 0
@@ -194,37 +212,26 @@ fn resolve_target_reverse_field(
   return fallback_rev
 }
 
-fn collect_two_way_rules_for_key(
-  eng: *const Engine,
-  workspace_id: i64,
-  source_node_id: i64,
-  prop_key: str,
-) []RelationPairRule in region {
-  rules: [..]RelationPairRule
-  clean_key := strings.trim(prop_key)
-  if clean_key.len == 0 || strings.starts_with(clean_key, "_") { return rules[..] }
-
-  source_parent_id := node_parent_id_of(eng, workspace_id, source_node_id)
-  source_col_tag := strings.trim(current_prop_text(eng, source_node_id, "_collection"))
-  source_models := list_node_models(eng, source_node_id) catch []
-
+// Loads only collection blocks mentioning `twoWay` and parses their relation fields once.
+pub fn load_two_way_relation_ctx(eng: *const Engine, workspace_id: i64) TwoWayRelationCtx in region {
   rows := orm.query_sql<RelationBlockRow>(
     &eng.db,
-    "SELECT id, container_id, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'collection' AND trashed = ''",
+    "SELECT id, container_id, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'collection' AND trashed = '' AND config_dcf LIKE '%twoWay%'",
     workspace_id,
   ) catch []
-  for row in rows {
+  if rows.len == 0 { return .{} }
+
+  fields: [..]ParsedTwoWayField
+  for bi in 0..rows.len {
+    row := rows[bi]
     raw_fields := config_text(row.config_dcf, "fields_json")
     if raw_fields.len <= 2 || !strings.contains(raw_fields, "twoWay") { continue }
-    if !node_belongs_to_collection_block(eng, workspace_id, source_node_id, source_parent_id, source_col_tag, source_models, row) {
-      continue
-    }
     arr := json.parse_borrowed(raw_fields) catch &json.Nil
     if !json.is_array(arr) { continue }
     for i in 0..json.count(arr) {
       f := json.at(arr, i)
       fname := strings.trim(json.get<str>(f, "name") catch "")
-      if fname != clean_key { continue }
+      if fname.len == 0 || strings.starts_with(fname, "_") { continue }
       ftype := strings.trim(json.get<str>(f, "type") catch "")
       if ftype != "relation" { continue }
       two_way := json.get<bool>(f, "twoWay") catch false
@@ -232,7 +239,6 @@ fn collect_two_way_rules_for_key(
       rev := strings.trim(json.get<str>(f, "reverseField") catch "")
       rev_block_id := json.get<i64>(f, "reverseBlockId") catch 0
       if rev_block_id > 0 {
-        // Resolve the target collection block when reverseBlockId is declared.
         target_found := false
         target_row: RelationBlockRow = .{}
         for cand in rows {
@@ -242,12 +248,99 @@ fn collect_two_way_rules_for_key(
             break
           }
         }
+        if !target_found {
+          tb := orm.one_sql<RelationBlockRow>(
+            &eng.db,
+            "SELECT id, container_id, config_dcf FROM container_blocks WHERE workspace_id = {} AND id = {} AND kind = 'collection' AND trashed = ''",
+            workspace_id,
+            rev_block_id,
+          ) catch (.{})
+          if tb.id > 0 {
+            target_found = true
+            target_row = tb
+          }
+        }
         if !target_found { continue }
-        rev = resolve_target_reverse_field(target_row, row.id, clean_key, rev)
+        rev = resolve_target_reverse_field(target_row, row.id, fname, rev)
       }
-      if rev.len > 0 && !rule_already_added(rules[..], rev, rev_block_id) {
-        #push(&rules, .{ reverse_field: rev, reverse_block_id: rev_block_id })
+      if rev.len > 0 {
+        #push(&fields, .{
+          block_idx: bi,
+          source_key: fname,
+          reverse_field: rev,
+          reverse_block_id: rev_block_id,
+        })
       }
+    }
+  }
+  return .{
+    blocks: rows,
+    fields: fields[..],
+  }
+}
+
+pub fn two_way_ctx_has_key(ctx: *const TwoWayRelationCtx, prop_key: str) bool {
+  if ctx.fields.len == 0 { return false }
+  clean_key := strings.trim(prop_key)
+  if clean_key.len == 0 || strings.starts_with(clean_key, "_") { return false }
+  for f in ctx.fields {
+    if f.source_key == clean_key { return true }
+  }
+  return false
+}
+
+pub fn two_way_ctx_matches_keys(ctx: *const TwoWayRelationCtx, keys: []const str) bool {
+  if ctx.fields.len == 0 || keys.len == 0 { return false }
+  for k in keys {
+    if two_way_ctx_has_key(ctx, k) { return true }
+  }
+  return false
+}
+
+pub fn two_way_ctx_matches_props(ctx: *const TwoWayRelationCtx, props: []const PropInput) bool {
+  if ctx.fields.len == 0 || props.len == 0 { return false }
+  for p in props {
+    if two_way_ctx_has_key(ctx, p.key) { return true }
+  }
+  return false
+}
+
+pub fn populate_two_way_source(ctx: *TwoWayRelationCtx, eng: *const Engine, workspace_id: i64, source_node_id: i64) in region {
+  ctx.source_node_id = source_node_id
+  ctx.source_parent_id = node_parent_id_of(eng, workspace_id, source_node_id)
+  ctx.source_col_tag = strings.trim(current_prop_text(eng, source_node_id, "_collection"))
+  ctx.source_models = list_node_models(eng, source_node_id) catch []
+  ctx.source_loaded = true
+}
+
+fn collect_two_way_rules_with_ctx(
+  eng: *const Engine,
+  ctx: *const TwoWayRelationCtx,
+  workspace_id: i64,
+  source_node_id: i64,
+  prop_key: str,
+) []RelationPairRule in region {
+  rules: [..]RelationPairRule
+  clean_key := strings.trim(prop_key)
+  if clean_key.len == 0 || strings.starts_with(clean_key, "_") || ctx.fields.len == 0 { return rules[..] }
+
+  source_parent_id := ctx.source_parent_id
+  source_col_tag := ctx.source_col_tag
+  source_models := ctx.source_models
+  if !ctx.source_loaded || ctx.source_node_id != source_node_id {
+    source_parent_id = node_parent_id_of(eng, workspace_id, source_node_id)
+    source_col_tag = strings.trim(current_prop_text(eng, source_node_id, "_collection"))
+    source_models = list_node_models(eng, source_node_id) catch []
+  }
+
+  for f in ctx.fields {
+    if f.source_key != clean_key { continue }
+    row := ctx.blocks[f.block_idx]
+    if !node_belongs_to_collection_block(eng, workspace_id, source_node_id, source_parent_id, source_col_tag, source_models, row) {
+      continue
+    }
+    if !rule_already_added(rules[..], f.reverse_field, f.reverse_block_id) {
+      #push(&rules, .{ reverse_field: f.reverse_field, reverse_block_id: f.reverse_block_id })
     }
   }
   return rules[..]
@@ -319,9 +412,10 @@ fn mirror_target_relation_in_tx(
   try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(target_node_id), actor, prop_event_payload(reverse_field, before, after))
 }
 
-// Synchronizes paired two-way relation properties for a single property mutation inside an open tx.
-pub fn sync_two_way_relations_in_tx(
+// Synchronizes paired two-way relation properties using preloaded workspace rules.
+pub fn sync_two_way_relations_with_ctx(
   eng: *Engine,
+  ctx: *const TwoWayRelationCtx,
   workspace_id: i64,
   source_node_id: i64,
   prop_key: str,
@@ -329,8 +423,9 @@ pub fn sync_two_way_relations_in_tx(
   after_text: str,
   actor: str,
 ) !io.IoErr in region {
-  if before_text == after_text { return }
-  rules := collect_two_way_rules_for_key(eng, workspace_id, source_node_id, prop_key)
+  if before_text == after_text || ctx.fields.len == 0 { return }
+  if !two_way_ctx_has_key(ctx, prop_key) { return }
+  rules := collect_two_way_rules_with_ctx(eng, ctx, workspace_id, source_node_id, prop_key)
   if rules.len == 0 { return }
 
   before_ids := parse_relation_id_list(before_text)
@@ -379,4 +474,23 @@ pub fn sync_two_way_relations_in_tx(
       try mirror_target_relation_in_tx(eng, workspace_id, tid, rule.reverse_field, source_node_id, false, actor)
     }
   }
+}
+
+// Synchronizes paired two-way relation properties for a single property mutation inside an open tx.
+pub fn sync_two_way_relations_in_tx(
+  eng: *Engine,
+  workspace_id: i64,
+  source_node_id: i64,
+  prop_key: str,
+  before_text: str,
+  after_text: str,
+  actor: str,
+) !io.IoErr in region {
+  if before_text == after_text { return }
+  clean_key := strings.trim(prop_key)
+  if clean_key.len == 0 || strings.starts_with(clean_key, "_") { return }
+  ctx := load_two_way_relation_ctx(eng, workspace_id)
+  if !two_way_ctx_has_key(&ctx, clean_key) { return }
+  populate_two_way_source(&ctx, eng, workspace_id, source_node_id)
+  try sync_two_way_relations_with_ctx(eng, &ctx, workspace_id, source_node_id, clean_key, before_text, after_text, actor)
 }

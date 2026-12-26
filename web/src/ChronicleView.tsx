@@ -25,6 +25,10 @@ import {
   type ChronicleCluster,
   type ChronicleItem,
 } from "./chronicleEngine";
+import { getNodeBodyFetcher } from "./reportStudio/evaluate";
+import { matchChronicleSearchItems, resolveNodeWithHydratedBody } from "./chronicleHydration";
+
+export { matchChronicleSearchItems, resolveNodeWithHydratedBody };
 
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 25;
@@ -89,6 +93,7 @@ export interface ChronicleViewProps {
   onOpenNode: (node: TrackrNode) => void;
   onDeleteNode?: (node: TrackrNode) => void;
   onQuickCreate?: (title: string) => Promise<void>;
+  onFetchNodeBodies?: (ids: readonly number[]) => Promise<Map<number, string>>;
   addLabel?: string;
   keyboardActive?: boolean;
   resetTick?: number;
@@ -101,6 +106,7 @@ export function ChronicleView(props: ChronicleViewProps) {
   let stageRef: HTMLDivElement | undefined;
   let scrollerRef: HTMLDivElement | undefined;
   let searchInputRef: HTMLInputElement | undefined;
+  let quickCreateInputRef: HTMLInputElement | undefined;
 
   const [viewportWidth, setViewportWidth] = createSignal(720);
   const [viewportHeight, setViewportHeight] = createSignal(480);
@@ -131,6 +137,50 @@ export function ChronicleView(props: ChronicleViewProps) {
   const [showUnscheduled, setShowUnscheduled] = createSignal(false);
   // Pointer drag-pan state
   const [isDragging, setIsDragging] = createSignal(false);
+  // Quick-create inline state
+  const [quickCreateOpen, setQuickCreateOpen] = createSignal(false);
+  const [quickCreateTitle, setQuickCreateTitle] = createSignal("");
+  const [quickCreating, setQuickCreating] = createSignal(false);
+  // Batched body hydration cache for body_omitted nodes (spotlight excerpts & jump search)
+  const [hydratedBodies, setHydratedBodies] = createSignal<Map<number, string>>(new Map());
+  const requestedBodyIds = new Set<number>();
+
+  async function submitQuickCreate() {
+    const title = quickCreateTitle().trim();
+    if (!title || quickCreating() || !props.onQuickCreate) return;
+    setQuickCreating(true);
+    try {
+      await props.onQuickCreate(title);
+      setQuickCreateTitle("");
+      setQuickCreateOpen(false);
+    } finally {
+      setQuickCreating(false);
+    }
+  }
+
+  function fetchChronicleBodies(ids: readonly number[], wsId: number) {
+    const pending = ids.filter((id) => id > 0 && !requestedBodyIds.has(id) && !hydratedBodies().has(id));
+    if (pending.length === 0) return;
+    const loader =
+      props.onFetchNodeBodies ??
+      (getNodeBodyFetcher() && wsId > 0
+        ? (targetIds: readonly number[]) => getNodeBodyFetcher()!(wsId, targetIds)
+        : null);
+    if (!loader) return;
+    for (const id of pending) requestedBodyIds.add(id);
+    void loader(pending)
+      .then((map) => {
+        if (map.size === 0) return;
+        setHydratedBodies((prev) => {
+          const next = new Map(prev);
+          for (const [id, body] of map) next.set(id, body);
+          return next;
+        });
+      })
+      .catch(() => {
+        for (const id of pending) requestedBodyIds.delete(id);
+      });
+  }
 
   let suppressScrollSync = false;
   let suppressTimer: ReturnType<typeof setTimeout> | null = null;
@@ -229,14 +279,59 @@ export function ChronicleView(props: ChronicleViewProps) {
     return layout().items[0] ?? null;
   });
 
+  // Hydrate active spotlight item (+ adjacent neighbors) when body_omitted
+  createEffect(
+    () => {
+      if (!props.showExcerpt) return { wsId: 0, ids: [] as number[] };
+      const cur = activeItem();
+      if (!cur) return { wsId: 0, ids: [] as number[] };
+      const items = layout().items;
+      const ids: number[] = [];
+      for (let offset = -2; offset <= 2; offset++) {
+        const it = items[cur.index + offset];
+        if (it?.node.body_omitted) ids.push(it.node.id);
+      }
+      const expId = expandedStackNodeId();
+      if (expId !== null) {
+        const exp = itemByNodeId().get(expId);
+        if (exp?.node.body_omitted && !ids.includes(exp.node.id)) ids.push(exp.node.id);
+      }
+      return { wsId: cur.node.workspace_id, ids };
+    },
+    ({ wsId, ids }) => {
+      if (ids.length > 0) fetchChronicleBodies(ids, wsId);
+    },
+  );
+
+  // Hydrate all scheduled body_omitted nodes when inline jump-search opens so body search works
+  createEffect(
+    () => {
+      if (!searchOpen()) return { wsId: 0, ids: [] as number[] };
+      const items = layout().items;
+      const ids: number[] = [];
+      let wsId = 0;
+      for (const it of items) {
+        if (it.node.body_omitted) {
+          ids.push(it.node.id);
+          if (!wsId && it.node.workspace_id > 0) wsId = it.node.workspace_id;
+        }
+      }
+      return { wsId, ids };
+    },
+    ({ wsId, ids }) => {
+      if (ids.length > 0) fetchChronicleBodies(ids, wsId);
+    },
+  );
+
   // Lazy excerpt: only strips markdown for the SINGLE currently spotlighted node!
   const excerptCache = new Map<string, string>();
   function getExcerptForNode(node: TrackrNode): string {
     if (!props.showExcerpt) return "";
-    const key = `${node.id}|${node.updated_at}|${props.summaryField ?? ""}`;
+    const effective = resolveNodeWithHydratedBody(node, hydratedBodies());
+    const key = `${effective.id}|${effective.updated_at}|${props.summaryField ?? ""}|${effective.body_omitted ? "1" : "0"}|${effective.body_md.length}`;
     const hit = excerptCache.get(key);
     if (hit !== undefined) return hit;
-    const val = extractChronicleExcerpt(node, props.summaryField);
+    const val = extractChronicleExcerpt(effective, props.summaryField);
     if (excerptCache.size > 120) excerptCache.clear();
     excerptCache.set(key, val);
     return val;
@@ -254,33 +349,7 @@ export function ChronicleView(props: ChronicleViewProps) {
   // Search matches across all scheduled items (only computed while search dropdown is open)
   const searchMatches = createMemo(() => {
     if (!searchOpen()) return [];
-    const q = searchQuery().trim().toLowerCase();
-    const items = layout().items;
-    if (!q) return items.slice(0, 14);
-    const out: ChronicleItem[] = [];
-    for (const it of items) {
-      const title = (it.node.title || "").toLowerCase();
-      const date = it.dateLabel.toLowerCase();
-      const era = it.era.toLowerCase();
-      let matched = title.includes(q) || date.includes(q) || era.includes(q);
-      if (!matched) {
-        for (const col of props.visibleCols) {
-          const v = it.node.props?.[col];
-          if (v !== undefined && v !== null && String(v).toLowerCase().includes(q)) {
-            matched = true;
-            break;
-          }
-        }
-      }
-      if (!matched && it.node.body_md && it.node.body_md.toLowerCase().includes(q)) {
-        matched = true;
-      }
-      if (matched) {
-        out.push(it);
-        if (out.length >= 20) break;
-      }
-    }
-    return out;
+    return matchChronicleSearchItems(layout().items, searchQuery(), props.visibleCols, hydratedBodies(), 20);
   });
 
   function eraAccentColor(era: string, fallbackIdx = 0): string {
@@ -874,6 +943,67 @@ export function ChronicleView(props: ChronicleViewProps) {
         </div>
 
         <div class="chr-tb-group chr-tb-right">
+          <Show when={props.onQuickCreate}>
+            <Show
+              when={quickCreateOpen()}
+              fallback={
+                <button
+                  type="button"
+                  class="btn compact"
+                  onClick={() => {
+                    setQuickCreateOpen(true);
+                    requestAnimationFrame(() => quickCreateInputRef?.focus());
+                  }}
+                  title={`Add a new ${props.addLabel || "event"}`}
+                >
+                  + New {props.addLabel || "event"}
+                </button>
+              }
+            >
+              <form
+                style={{ display: "inline-flex", "align-items": "center", gap: "4px" }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void submitQuickCreate();
+                }}
+              >
+                <input
+                  ref={quickCreateInputRef}
+                  type="text"
+                  class="input compact"
+                  style={{ width: "170px" }}
+                  placeholder={`New ${props.addLabel || "event"}…`}
+                  value={quickCreateTitle()}
+                  disabled={quickCreating()}
+                  onInput={(e) => setQuickCreateTitle(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setQuickCreateOpen(false);
+                      setQuickCreateTitle("");
+                    }
+                  }}
+                />
+                <button
+                  type="submit"
+                  class="btn compact primary"
+                  disabled={quickCreating() || !quickCreateTitle().trim()}
+                >
+                  {quickCreating() ? "…" : "Add"}
+                </button>
+                <button
+                  type="button"
+                  class="btn compact"
+                  onClick={() => {
+                    setQuickCreateOpen(false);
+                    setQuickCreateTitle("");
+                  }}
+                >
+                  ×
+                </button>
+              </form>
+            </Show>
+          </Show>
           <Show when={layout().items.length > 0}>
             <div class="chr-stepper">
               <button
@@ -948,6 +1078,19 @@ export function ChronicleView(props: ChronicleViewProps) {
               Add pages with dates, years, or fantasy eras (like <code>4E 201</code>,{" "}
               <code>300 BCE</code>, or <code>Session 1</code>) to see them along the chronicle.
             </div>
+            <Show when={props.onQuickCreate}>
+              <button
+                type="button"
+                class="btn compact primary"
+                style={{ "margin-top": "10px" }}
+                onClick={() => {
+                  setQuickCreateOpen(true);
+                  requestAnimationFrame(() => quickCreateInputRef?.focus());
+                }}
+              >
+                + New {props.addLabel || "event"}
+              </button>
+            </Show>
           </div>
         }
       >

@@ -100,18 +100,23 @@ fn upload_encrypted_blobs_for(
   cfg: *const core.RelaySyncConfig,
   keys: *const core.VaultKeys,
   hashes: []const str,
-) !io.IoErr {
+) !io.IoErr in region {
+  seen: map[str]bool
+  #reserve(&seen, hashes.len)
+  defer #clear(&seen)
   for h in hashes {
     if h.len != 64 { continue }
-    region scratch(label: "server.relay_upload_blob", limit: 40 * 1024 * 1024) {
+    if h in seen { continue }
+    seen[h] = true
+    region scratch(label: "server.relay_upload_blob", limit: 160 * 1024 * 1024) {
       fpath: str = ""
       {
         sq.checkout(&app.db_gate)
         defer sq.checkin(&app.db_gate)
         fpath = core.blob_file_path(app.engine, h) catch ""
       }
-      if fpath.len == 0 || !fs.exists(fpath) { continue }
-      plain := fs.read_all(fpath, 16 * (1024 * 1024)) catch { continue }
+      if fpath.len == 0 || !fs.exists(fpath) { fail .NotFound }
+      plain := try fs.read_all(fpath, 64 * (1024 * 1024))
       enc := try core.seal_blob(keys, cfg.vault_uid, h, plain)
       bid := core.blind_blob_id(keys, h)
       path := strings.format("/relay/v1/vaults/{}/blobs/{}", cfg.vault_uid, bid)
@@ -127,23 +132,89 @@ fn download_missing_encrypted_blobs(
   cfg: *const core.RelaySyncConfig,
   keys: *const core.VaultKeys,
 ) in region {
+  now := time.realtime_now().seconds
   miss: []str
   {
     sq.checkout(&app.db_gate)
     defer sq.checkin(&app.db_gate)
-    miss = core.missing_blobs(app.engine, 20)
+    miss = core.missing_blobs_due(app.engine, 20, now)
   }
   for h in miss {
-    region scratch(label: "server.relay_download_blob", limit: 40 * 1024 * 1024) {
+    region scratch(label: "server.relay_download_blob", limit: 160 * 1024 * 1024) {
       bid := core.blind_blob_id(keys, h)
       path := strings.format("/relay/v1/vaults/{}/blobs/{}", cfg.vault_uid, bid)
-      resp := relay_http_call_pooled(pool, cfg.relay_url, cfg.token, "GET", path, "application/octet-stream", "") catch { continue }
-      if resp.status != 200 || resp.body.len == 0 { continue }
-      plain := core.open_blob(keys, cfg.vault_uid, h, resp.body) catch { continue }
+      resp := relay_http_call_pooled(pool, cfg.relay_url, cfg.token, "GET", path, "application/octet-stream", "") catch err {
+        sq.checkout(&app.db_gate)
+        core.record_blob_fetch_failure(app.engine, h, now, false, strings.format("fetch failed ({})", err))
+        sq.checkin(&app.db_gate)
+        continue
+      }
+      if resp.status == 404 || resp.status == 410 {
+        sq.checkout(&app.db_gate)
+        core.record_blob_fetch_failure(app.engine, h, now, true, strings.format("HTTP {}", resp.status))
+        sq.checkin(&app.db_gate)
+        continue
+      }
+      if resp.status != 200 || resp.body.len == 0 {
+        sq.checkout(&app.db_gate)
+        core.record_blob_fetch_failure(app.engine, h, now, false, strings.format("HTTP {}", resp.status))
+        sq.checkin(&app.db_gate)
+        continue
+      }
+      plain := core.open_blob(keys, cfg.vault_uid, h, resp.body) catch {
+        sq.checkout(&app.db_gate)
+        core.record_blob_fetch_failure(app.engine, h, now, true, "blob decryption failed")
+        sq.checkin(&app.db_gate)
+        continue
+      }
       sq.checkout(&app.db_gate)
-      core.store_blob_bytes(app.engine, h, plain) catch {}
+      stored := true
+      core.store_blob_bytes(app.engine, h, plain) catch {
+        stored = false
+      }
+      if !stored {
+        core.record_blob_fetch_failure(app.engine, h, now, true, "blob hash mismatch")
+      }
       sq.checkin(&app.db_gate)
     }
+  }
+}
+
+fn cache_relay_devices_json(app: *ServerApp, body: []const u8) in region {
+  doc := json.parse_borrowed_bytes(body) catch &json.Nil
+  arr := json.object_get(doc, "devices")
+  n := json.count(arr)
+  if n == 0 { return }
+  sq.checkout(&app.db_gate)
+  defer sq.checkin(&app.db_gate)
+  for i in 0..n {
+    d := json.at(arr, i)
+    did := json.get<i64>(d, "device_id") catch 0
+    dname := json.get<str>(d, "name") catch ""
+    if did > 0 && dname.len > 0 {
+      core.cache_relay_device_name(app.engine, did, dname)
+    }
+  }
+}
+
+fn ensure_relay_device_name_cached(
+  app: *ServerApp,
+  pool: *core.SafeHttpPool,
+  cfg: *const core.RelaySyncConfig,
+  device_id: i64,
+) in region {
+  if device_id <= 0 { return }
+  known := false
+  {
+    sq.checkout(&app.db_gate)
+    defer sq.checkin(&app.db_gate)
+    known = core.has_cached_relay_device_name(app.engine, device_id)
+  }
+  if known { return }
+  dpath := strings.format("/relay/v1/vaults/{}/devices", cfg.vault_uid)
+  resp := relay_http_call_pooled(pool, cfg.relay_url, cfg.token, "GET", dpath, "application/json", "") catch { return }
+  if resp.status == 200 && resp.body.len > 0 {
+    cache_relay_devices_json(app, resp.body)
   }
 }
 
@@ -163,8 +234,10 @@ fn relay_hydrate_snapshot(
   cfg: *const core.RelaySyncConfig,
   keys: *const core.VaultKeys,
   pulled: *i64,
+  remote_snap_seq: i64,
+  force: bool,
 ) str in region {
-  if pulled.* != 0 { return "" }
+  if !force && !core.relay_needs_snapshot_hydration(pulled.*, remote_snap_seq) { return "" }
   snap_path := strings.format("/relay/v1/vaults/{}/snapshot", cfg.vault_uid)
   sresp := relay_http_call_pooled(pool, cfg.relay_url, cfg.token, "GET", snap_path, "application/json", "") catch {
     return ""
@@ -174,7 +247,10 @@ fn relay_hydrate_snapshot(
   snap_seq := json.get<i64>(sdoc, "through_seq") catch 0
   snap_dev := json.get<i64>(sdoc, "device_id") catch 0
   snap_env := json.get<str>(sdoc, "envelope_b64") catch ""
-  if snap_env.len == 0 || snap_dev <= 0 { return "" }
+  if snap_env.len == 0 || snap_dev <= 0 || snap_seq <= pulled.* { return "" }
+  if snap_dev != cfg.device_id {
+    ensure_relay_device_name_cached(app, pool, cfg, snap_dev)
+  }
   plain_snap := core.open_envelope_b64(keys, cfg.vault_uid, snap_dev, snap_env) catch {
     return record_relay_sync_err(app, cfg, pulled.*, "snapshot decryption failed (wrong passphrase or corrupted snapshot)")
   }
@@ -184,8 +260,9 @@ fn relay_hydrate_snapshot(
     relay_note_sync_error(app)
     return "failed to apply encrypted checkpoint snapshot"
   }
-  sq.checkin(&app.db_gate)
   if snap_seq > pulled.* { pulled.* = snap_seq }
+  core.update_relay_sync_progress(app.engine, pulled.*, 0, "") catch {}
+  sq.checkin(&app.db_gate)
   return ""
 }
 
@@ -195,9 +272,14 @@ fn relay_pull_deltas(
   cfg: *const core.RelaySyncConfig,
   keys: *const core.VaultKeys,
   pulled: *i64,
+  remote_head: i64,
+  out_complete: *bool,
 ) str in region dst {
+  out_complete.* = false
+  hydrated_gap := false
   for _ in 0..20 {
     done := false
+    retry_after_snap := false
     region page_scratch(label: "server.relay_pull_page", limit: 32 * 1024 * 1024) {
       pull_path := strings.format("/relay/v1/vaults/{}/deltas?after={}&limit=50", cfg.vault_uid, pulled.*)
       resp := relay_http_call_pooled(pool, cfg.relay_url, cfg.token, "GET", pull_path, "application/json", "") catch err {
@@ -207,36 +289,68 @@ fn relay_pull_deltas(
         in dst { return record_relay_sync_err(app, cfg, pulled.*, relay_err_msg("pull failed", &resp)) }
       }
       doc := json.parse_borrowed_bytes(resp.body) catch &json.Nil
+      page_head := json.get<i64>(doc, "head") catch remote_head
+      if remote_head > page_head { page_head = remote_head }
       deltas := json.object_get(doc, "deltas")
       count := json.count(deltas)
-      if count == 0 {
-        done = true
-      } else {
-        for i in 0..count {
-          region delta_scratch(label: "server.relay_pull_delta", limit: 16 * 1024 * 1024) {
-            d := json.at(deltas, i)
-            seq := json.get<i64>(d, "seq") catch 0
-            sender_dev := json.get<i64>(d, "device_id") catch 0
-            env_b64 := json.get<str>(d, "envelope_b64") catch ""
-            if sender_dev != cfg.device_id && env_b64.len > 0 {
-              plain := core.open_envelope_b64(keys, cfg.vault_uid, sender_dev, env_b64) catch {
-                in dst { return record_relay_sync_err(app, cfg, pulled.*, "decryption failed (wrong passphrase or corrupted delta)") }
-              }
-              sq.checkout(&app.db_gate)
-              _ = core.relay_apply_remote_batch(app.engine, sender_dev, plain) catch {
-                sq.checkin(&app.db_gate)
-                relay_note_sync_error(app)
-                return "failed to apply remote delta"
-              }
-              sq.checkin(&app.db_gate)
-            }
-            if seq > pulled.* { pulled.* = seq }
-          }
+      first_seq: i64 = 0
+      if count > 0 {
+        first_seq = json.get<i64>(json.at(deltas, 0), "seq") catch 0
+      }
+      // If deltas between pulled.* and first_seq (or page_head) were compacted away
+      // on the Relay server, hydrate from the latest encrypted snapshot first.
+      if !hydrated_gap && pulled.* > 0 && core.relay_has_delta_gap(pulled.*, first_seq, page_head, count) {
+        hydrated_gap = true
+        before_snap := pulled.*
+        serr := relay_hydrate_snapshot(app, pool, cfg, keys, pulled, page_head, true)
+        if serr.len > 0 {
+          in dst { return #clone(serr) }
         }
-        if count < 50 { done = true }
+        if pulled.* > before_snap {
+          retry_after_snap = true
+        }
+      }
+      if !retry_after_snap {
+        if count == 0 {
+          done = true
+        } else {
+          for i in 0..count {
+            region delta_scratch(label: "server.relay_pull_delta", limit: 16 * 1024 * 1024) {
+              d := json.at(deltas, i)
+              seq := json.get<i64>(d, "seq") catch 0
+              sender_dev := json.get<i64>(d, "device_id") catch 0
+              env_b64 := json.get<str>(d, "envelope_b64") catch ""
+              if sender_dev != cfg.device_id && env_b64.len > 0 {
+                ensure_relay_device_name_cached(app, pool, cfg, sender_dev)
+                plain := core.open_envelope_b64(keys, cfg.vault_uid, sender_dev, env_b64) catch {
+                  in dst { return record_relay_sync_err(app, cfg, pulled.*, "decryption failed (wrong passphrase or corrupted delta)") }
+                }
+                sq.checkout(&app.db_gate)
+                _ = core.relay_apply_remote_batch(app.engine, sender_dev, plain) catch {
+                  sq.checkin(&app.db_gate)
+                  relay_note_sync_error(app)
+                  return "failed to apply remote delta"
+                }
+                if seq > pulled.* { pulled.* = seq }
+                core.update_relay_sync_progress(app.engine, pulled.*, 0, "") catch {}
+                sq.checkin(&app.db_gate)
+              } else if seq > pulled.* {
+                pulled.* = seq
+                sq.checkout(&app.db_gate)
+                core.update_relay_sync_progress(app.engine, pulled.*, 0, "") catch {}
+                sq.checkin(&app.db_gate)
+              }
+            }
+          }
+          if count < 50 { done = true }
+        }
       }
     }
-    if done { break }
+    if retry_after_snap { continue }
+    if done {
+      out_complete.* = true
+      break
+    }
   }
   return ""
 }
@@ -247,6 +361,7 @@ fn relay_push_pending(
   cfg: *const core.RelaySyncConfig,
   keys: *const core.VaultKeys,
   pulled: *i64,
+  pull_complete: bool,
 ) str in region {
   batch: core.RelayPushPayload
   blob_hashes: []str
@@ -281,7 +396,9 @@ fn relay_push_pending(
   }
   pdoc := json.parse_borrowed_bytes(resp.body) catch &json.Nil
   pushed_seq := json.get<i64>(pdoc, "seq") catch 0
-  if pushed_seq > pulled.* { pulled.* = pushed_seq }
+  // Only advance pulled_seq when our push landed immediately after pulled.*
+  // and pull reached the tail; never skip unseen concurrent remote deltas.
+  pulled.* = core.relay_next_pulled_after_push(pulled.*, pushed_seq, pull_complete)
   sq.checkout(&app.db_gate)
   core.relay_ack_push(app.engine, batch.max_log_seq, batch.last_event) catch {}
   sq.checkin(&app.db_gate)
@@ -325,14 +442,17 @@ pub fn run_relay_sync_round_with_pool(app: *ServerApp, pool: *core.SafeHttpPool)
     local_pending = core.pending_count(app.engine)
     local_miss = core.missing_blobs(app.engine, 1).len
   }
+  remote_head: i64 = 0
+  remote_snap_seq: i64 = 0
   head_path := strings.format("/relay/v1/vaults/{}/head", cfg.vault_uid)
   head_resp := relay_http_call_pooled(pool, cfg.relay_url, cfg.token, "GET", head_path, "application/json", "") catch err {
     return record_relay_sync_err(app, &cfg, pulled, strings.format("relay unreachable ({})", err))
   }
   if head_resp.status == 200 {
     hdoc := json.parse_borrowed_bytes(head_resp.body) catch &json.Nil
-    remote_head := json.get<i64>(hdoc, "head") catch 0
-    if remote_head <= pulled && local_pending == 0 && local_miss == 0 {
+    remote_head = json.get<i64>(hdoc, "head") catch 0
+    remote_snap_seq = json.get<i64>(hdoc, "snapshot_seq") catch 0
+    if remote_head <= pulled && remote_snap_seq <= pulled && local_pending == 0 && local_miss == 0 {
       now_idle := time.realtime_now().seconds
       sync.lock(&app.lock)
       app.relay_last_ok = now_idle
@@ -351,19 +471,21 @@ pub fn run_relay_sync_round_with_pool(app: *ServerApp, pool: *core.SafeHttpPool)
     return record_relay_sync_err(app, &cfg, pulled, relay_err_msg("head check failed", &head_resp))
   }
 
-  // 0. Hydrate from compacted encrypted checkpoint snapshot if fresh.
-  snap_err := relay_hydrate_snapshot(app, pool, &cfg, &keys, &pulled)
+  // 0. Hydrate from compacted encrypted checkpoint snapshot if fresh OR if
+  //    server compaction pruned deltas past our pulled_seq cursor.
+  snap_err := relay_hydrate_snapshot(app, pool, &cfg, &keys, &pulled, remote_snap_seq, false)
   if snap_err.len > 0 { return snap_err }
 
   // 1. Pull newer encrypted deltas from Relay.
-  pull_err := relay_pull_deltas(app, pool, &cfg, &keys, &pulled)
+  pull_complete := false
+  pull_err := relay_pull_deltas(app, pool, &cfg, &keys, &pulled, remote_head, &pull_complete)
   if pull_err.len > 0 { return pull_err }
 
   // 2. Fetch any missing encrypted attachments referenced by pulled rows.
   download_missing_encrypted_blobs(app, pool, &cfg, &keys)
 
   // 3. Push local pending changes (encrypted) + any referenced blobs.
-  push_err := relay_push_pending(app, pool, &cfg, &keys, &pulled)
+  push_err := relay_push_pending(app, pool, &cfg, &keys, &pulled, pull_complete)
   if push_err.len > 0 { return push_err }
 
   now := time.realtime_now().seconds
@@ -475,6 +597,9 @@ fn handle_vault_relay_join(
     core.configure_relay_sync(app.engine, join_cfg) catch {
       saved = false
     }
+    if saved && device_name.len > 0 {
+      core.cache_relay_device_name(app.engine, dev_id, device_name)
+    }
   }
   if saved {
     sync.lock(&app.lock)
@@ -577,6 +702,9 @@ fn handle_vault_relay_create(
       saved = false
     }
     if saved {
+      if device_name.len > 0 {
+        core.cache_relay_device_name(app.engine, dev_id, device_name)
+      }
       seed_json = core.relay_export_full_batch(app.engine) catch ""
       ws_list := core.list_workspaces(app.engine) catch []
       for ws in ws_list {
@@ -604,7 +732,17 @@ fn handle_vault_relay_create(
   if seed_hashes.len > 0 {
     sp := core.SafeHttpPool{ pool: .{ timeout_ns: 15 * time.Second } }
     defer core.safe_pool_close(&sp)
-    upload_encrypted_blobs_for(app, &sp, &seed_cfg, &keys, seed_hashes[..]) catch {}
+    blob_ok := true
+    upload_encrypted_blobs_for(app, &sp, &seed_cfg, &keys, seed_hashes[..]) catch {
+      blob_ok = false
+    }
+    if !blob_ok {
+      sq.checkout(&app.db_gate)
+      core.update_relay_sync_progress(app.engine, 0, 0, "failed to upload initial encrypted attachments") catch {}
+      sq.checkin(&app.db_gate)
+      try send_json(res, 502, encode_error("failed to upload initial encrypted attachments; retry sync once relay is reachable"))
+      return
+    }
   }
 
   // Upload encrypted seed snapshot as Delta #1.
@@ -816,6 +954,9 @@ fn handle_vault_relay_devices(res: *http.Response, req: *const http.Request, app
     resp := relay_http_call(cfg.relay_url, cfg.token, "GET", dpath, "application/json", "") catch {
       try send_json(res, 502, encode_error("could not fetch relay devices"))
       return
+    }
+    if resp.status == 200 && resp.body.len > 0 {
+      cache_relay_devices_json(app, resp.body)
     }
     try send_json(res, resp.status, http.response_body_str(&resp))
   }

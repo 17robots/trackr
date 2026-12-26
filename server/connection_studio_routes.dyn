@@ -290,10 +290,12 @@ fn handle_test_connection_input(res: *http.Response, req: *const http.Request, a
         try send_json(res, 400, encode_error(tok.error))
         return
       }
-      if json.is_object(pack_doc) {
-        #push(&hdrs, core.integration_auth_header(pack_doc, tok.token))
-      } else {
-        #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
+      if tok.token.len > 0 {
+        if json.is_object(pack_doc) {
+          #push(&hdrs, core.integration_auth_header(pack_doc, tok.token))
+        } else {
+          #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
+        }
       }
     }
     req_method := spec.method
@@ -307,7 +309,10 @@ fn handle_test_connection_input(res: *http.Response, req: *const http.Request, a
       return
     }
     if reply.status < 200 || reply.status >= 300 {
-      try send_json(res, 502, encode_error(strings.format("Provider answered HTTP {}", reply.status)))
+      snip := core.extract_http_error_snippet(reply.body)
+      msg := strings.format("Provider answered HTTP {}", reply.status)
+      if snip.len > 0 { msg = strings.format("Provider answered HTTP {}: {}", reply.status, snip) }
+      try send_json(res, 502, encode_error(msg))
       return
     }
     doc := json.parse_borrowed_bytes(reply.body) catch &json.Nil
@@ -320,10 +325,10 @@ fn handle_test_connection_input(res: *http.Response, req: *const http.Request, a
       return
     }
 
-    // Collect up to 5 matching samples with extracted variables
+    // Collect up to 5 matching samples with extracted variables (UTF-8 safe field truncation + 512 KB buffer)
     total := json.count(items_val)
     matched_count: i64 = 0
-    w := json.writer(#alloc([]u8, 65536))
+    w := json.writer(#alloc([]u8, 512 * 1024))
     json.object_begin(&w)
     json.field(&w, "ok", true)
     json.field(&w, "url", spec.url)
@@ -342,7 +347,11 @@ fn handle_test_connection_input(res: *http.Response, req: *const http.Request, a
       json.key(&w, "variables")
       json.object_begin(&w)
       for v in vars {
-        json.field(&w, v.name, v.value)
+        val := v.value
+        if val.len > 8192 {
+          val = strings.format("{}…", core.utf8_safe_prefix(val, 8192))
+        }
+        json.field(&w, v.name, val)
       }
       json.object_end(&w)
       json.object_end(&w)
@@ -535,10 +544,12 @@ fn handle_test_connection_output(res: *http.Response, req: *const http.Request, 
         try send_json(res, 400, encode_error(tok.error))
         return
       }
-      if json.is_object(pack_doc) {
-        #push(&hdrs, core.integration_auth_header(pack_doc, tok.token))
-      } else {
-        #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
+      if tok.token.len > 0 {
+        if json.is_object(pack_doc) {
+          #push(&hdrs, core.integration_auth_header(pack_doc, tok.token))
+        } else {
+          #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
+        }
       }
     }
     for h in compiled.headers { #push(&hdrs, .{ name: h.name, value: h.value }) }
@@ -556,13 +567,28 @@ fn handle_test_connection_output(res: *http.Response, req: *const http.Request, 
     if !core.is_native_output_kind(action_kind) && json.is_object(pack_doc) {
       returns = core.extract_pack_output_returns(pack_doc, action_kind, cfg, reply.status, raw_doc)
     }
-    w := json.writer(#alloc([]u8, (compiled.url.len + compiled.body.len) * 6 + returns.len * 160 + 512))
+    is_ok := reply.status >= 200 && reply.status < 300
+    err_msg := ""
+    if !is_ok {
+      snip := core.extract_http_error_snippet(reply.body)
+      if snip.len > 0 {
+        err_msg = strings.format("Provider answered HTTP {}: {}", reply.status, snip)
+      } else {
+        err_msg = strings.format("Provider answered HTTP {}", reply.status)
+      }
+    }
+    ret_bytes: usize = 512 + (compiled.url.len + compiled.body.len + err_msg.len) * 6
+    for r in returns { ret_bytes += (r.name.len + r.value.len) * 6 + 32 }
+    w := json.writer(#alloc([]u8, ret_bytes))
     json.object_begin(&w)
-    json.field(&w, "ok", reply.status >= 200 && reply.status < 300)
+    json.field(&w, "ok", is_ok)
     json.field(&w, "sent", true)
     json.field(&w, "status", reply.status)
     json.field(&w, "method", compiled.method)
     json.field(&w, "url", compiled.url)
+    if err_msg.len > 0 {
+      json.field(&w, "error", err_msg)
+    }
     json.key(&w, "returns")
     json.object_begin(&w)
     for r in returns { json.field(&w, r.name, r.value) }

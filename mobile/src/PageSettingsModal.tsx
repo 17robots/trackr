@@ -19,7 +19,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { openSafeExternalUrl, trackrApi } from "./api";
+import { openSafeExternalUrl, trackrApi, type ConnectionTestResult } from "./api";
 import { AutomationEditorModal, type AutomationDraftV2 } from "./AutomationEditorModal";
 import {
   getMobileStarterRecipesForConnection,
@@ -104,8 +104,21 @@ export type PageSettingsTab =
   | "models"
   | "import"
   | "automations"
+  | "connections"
   | "reports"
   | "permissions";
+
+export function getConnectionBadgeStatus(c: Pick<ConnectionInfo, "status" | "has_token" | "auth_kind">): {
+  kind: "error" | "connected" | "needs_signin";
+  label: string;
+} {
+  if (c.status === "error") return { kind: "error", label: "Error" };
+  const isConnected =
+    c.status === "connected" ||
+    (c.status !== "disconnected" && (Boolean(c.has_token) || c.auth_kind === "none"));
+  if (isConnected) return { kind: "connected", label: "Connected" };
+  return { kind: "needs_signin", label: "Needs sign-in" };
+}
 
 export interface PageSettingsModalProps {
   visible: boolean;
@@ -260,7 +273,9 @@ export function PageSettingsModal({
   }, [isVaultOwner, server.mode, server.vaults, server.activeVault]);
   const canManageOwnerSettings = effectiveIsVaultOwner && !isViewer;
 
-  const [section, setSection] = useState<PageSettingsTab>(initialTab);
+  const [section, setSection] = useState<PageSettingsTab>(
+    initialTab === "connections" ? "automations" : initialTab,
+  );
   const tabScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const bodyScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const tabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
@@ -416,6 +431,10 @@ export function PageSettingsModal({
   );
   const [connAccessToken, setConnAccessToken] = useState("");
   const [savingConn, setSavingConn] = useState(false);
+  const [testingConnName, setTestingConnName] = useState<string | null>(null);
+  const [connTestResults, setConnTestResults] = useState<
+    Record<string, { ok: boolean; text: string }>
+  >({});
 
   // Permissions tab
   const [customPermMode, setCustomPermMode] = useState(false);
@@ -425,19 +444,22 @@ export function PageSettingsModal({
 
   useEffect(() => {
     if (visible) {
-      setSection(initialTab);
+      const targetSec: PageSettingsTab =
+        initialTab === "connections" ? "automations" : initialTab;
+      setSection(targetSec);
       bodyScrollRef.current?.scrollTo({ y: 0, animated: false });
-      centerTab(initialTab, false);
+      centerTab(targetSec, false);
       if (page) setTitleDraft(page.title || "");
       setBulkTargetColId("__root__");
       setBulkStatus("");
-      setAutoSubTab("list");
+      setAutoSubTab(initialTab === "connections" ? "connections" : "list");
       setConnFormOpen(false);
       setActiveConnectionStudioName(null);
       setIntegrationsHubOpen(false);
       setStudioInput({ def: null, open: false });
       setStudioOutput({ def: null, open: false });
       setEditingAutoDraft(null);
+      setConnTestResults({});
     }
   }, [visible, initialTab, page?.id]);
 
@@ -768,7 +790,7 @@ export function PageSettingsModal({
 
   const enabledProviderIds = useMemo(() => {
     if (integrationPacks.length === 0) {
-      return ["outlook", "google", "github", "slack", "custom"];
+      return ["ollama", "anthropic", "openai", "gemini", "outlook", "google", "github", "slack", "custom"];
     }
     const list = integrationPacks
       .filter((p) => (p.tier === "official" ? p.enabled : p.installed))
@@ -785,15 +807,44 @@ export function PageSettingsModal({
       setConnName(cleanName);
       const auth = pack.manifest?.auth;
       const defAuth = auth?.default_kind;
-      if (defAuth === "bearer" || defAuth === "api_key" || defAuth === "oauth2") {
+      if (
+        defAuth === "bearer" ||
+        defAuth === "api_key" ||
+        defAuth === "oauth2" ||
+        defAuth === "none"
+      ) {
         setConnAuthKind(defAuth);
       }
       setConnAuthorizeUrl(auth?.authorize_url || "");
-      setConnTokenUrl(auth?.token_url || "");
-      setConnScopes(auth?.scopes || "");
+      setConnTokenUrl(auth?.token_url || pack.manifest?.ai?.default_base_url || "");
+      setConnScopes(auth?.scopes || pack.manifest?.ai?.default_model || "");
       return;
     }
-    if (prov === "outlook") {
+    if (prov === "ollama") {
+      setConnName("Ollama");
+      setConnAuthKind("none");
+      setConnAuthorizeUrl("");
+      setConnTokenUrl("http://127.0.0.1:11434/v1");
+      setConnScopes("llama3.2");
+    } else if (prov === "anthropic") {
+      setConnName("Claude");
+      setConnAuthKind("api_key");
+      setConnAuthorizeUrl("");
+      setConnTokenUrl("https://api.anthropic.com");
+      setConnScopes("claude-sonnet-4-5");
+    } else if (prov === "openai") {
+      setConnName("OpenAI");
+      setConnAuthKind("bearer");
+      setConnAuthorizeUrl("");
+      setConnTokenUrl("https://api.openai.com/v1");
+      setConnScopes("gpt-4o-mini");
+    } else if (prov === "gemini") {
+      setConnName("Gemini");
+      setConnAuthKind("api_key");
+      setConnAuthorizeUrl("");
+      setConnTokenUrl("https://generativelanguage.googleapis.com");
+      setConnScopes("gemini-2.5-flash");
+    } else if (prov === "outlook") {
       setConnName("Outlook");
       setConnAuthKind("oauth2");
       setConnAuthorizeUrl("https://login.microsoftonline.com/common/oauth2/v2.0/authorize");
@@ -825,6 +876,60 @@ export function PageSettingsModal({
       setConnAuthorizeUrl("");
       setConnTokenUrl("");
       setConnScopes("");
+    }
+  };
+
+  const handleTestConnection = async (conn: ConnectionInfo) => {
+    if (testingConnName) return;
+    setTestingConnName(conn.name);
+    setConnTestResults((prev) => {
+      const next = { ...prev };
+      delete next[conn.name];
+      return next;
+    });
+    try {
+      const res: ConnectionTestResult = await trackrApi.testConnection(
+        server,
+        workspaceId,
+        conn.name,
+      );
+      if (res.ok) {
+        const parts: string[] = [];
+        if (res.message) parts.push(res.message);
+        else parts.push("Connection OK");
+        if (res.model) parts.push(`model: ${res.model}`);
+        else if (res.models && res.models.length > 0) {
+          parts.push(`${res.models.length} model${res.models.length === 1 ? "" : "s"}`);
+        }
+        if (res.account_label) parts.push(res.account_label);
+        if (typeof res.latency_ms === "number" && res.latency_ms >= 0) {
+          parts.push(`${res.latency_ms}ms`);
+        }
+        setConnTestResults((prev) => ({
+          ...prev,
+          [conn.name]: { ok: true, text: parts.join(" · ") },
+        }));
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } else {
+        setConnTestResults((prev) => ({
+          ...prev,
+          [conn.name]: {
+            ok: false,
+            text: res.error || res.message || `Test failed${res.status ? ` (HTTP ${res.status})` : ""}`,
+          },
+        }));
+      }
+      await loadConnections();
+    } catch (err) {
+      setConnTestResults((prev) => ({
+        ...prev,
+        [conn.name]: {
+          ok: false,
+          text: err instanceof Error ? err.message : "Could not test connection.",
+        },
+      }));
+    } finally {
+      setTestingConnName(null);
     }
   };
 
@@ -2382,7 +2487,7 @@ export function PageSettingsModal({
                         placeholderTextColor={theme.textDim}
                       />
                       <View style={styles.rowGap}>
-                        {(["oauth2", "bearer", "api_key"] as ConnectionAuthKind[]).map((ak) => (
+                        {(["oauth2", "bearer", "api_key", "none"] as ConnectionAuthKind[]).map((ak) => (
                           <Pressable
                             key={ak}
                             style={[
@@ -2400,7 +2505,13 @@ export function PageSettingsModal({
                                 { color: connAuthKind === ak ? theme.accent : theme.textSoft },
                               ]}
                             >
-                              {ak === "oauth2" ? "OAuth2" : ak === "bearer" ? "Bearer / PAT" : "API Key"}
+                              {ak === "oauth2"
+                                ? "OAuth2"
+                                : ak === "bearer"
+                                  ? "Bearer / PAT"
+                                  : ak === "api_key"
+                                    ? "API Key"
+                                    : "No Auth (Local AI)"}
                             </Text>
                           </Pressable>
                         ))}
@@ -2490,24 +2601,66 @@ export function PageSettingsModal({
                             autoCapitalize="none"
                           />
                         </>
-                      ) : (
-                        <TextInput
-                          style={[
-                            styles.input,
-                            { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
-                          ]}
-                          value={connAccessToken}
-                          onChangeText={setConnAccessToken}
-                          placeholder={
-                            connAuthKind === "api_key"
-                              ? "API Key"
-                              : "Personal Access Token / Bearer token"
-                          }
-                          placeholderTextColor={theme.textDim}
-                          secureTextEntry
-                          autoCapitalize="none"
-                        />
-                      )}
+                      ) : (() => {
+                        const selPack = integrationPacks.find((p) => p.id === connProvider);
+                        const showAiFields =
+                          Boolean(selPack?.manifest?.ai) ||
+                          connProvider === "ollama" ||
+                          connProvider === "anthropic" ||
+                          connProvider === "openai" ||
+                          connProvider === "gemini" ||
+                          connAuthKind === "none";
+                        return (
+                          <>
+                            {connAuthKind !== "none" ? (
+                              <TextInput
+                                style={[
+                                  styles.input,
+                                  { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                                ]}
+                                value={connAccessToken}
+                                onChangeText={setConnAccessToken}
+                                placeholder={
+                                  connAuthKind === "api_key"
+                                    ? "API Key (kept server-side only)"
+                                    : "Personal Access Token / Bearer token"
+                                }
+                                placeholderTextColor={theme.textDim}
+                                secureTextEntry
+                                autoCapitalize="none"
+                              />
+                            ) : null}
+                            {showAiFields ? (
+                              <>
+                                <TextInput
+                                  style={[
+                                    styles.input,
+                                    { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                                  ]}
+                                  value={connTokenUrl}
+                                  onChangeText={setConnTokenUrl}
+                                  placeholder="Endpoint URL (e.g. http://127.0.0.1:11434/v1)"
+                                  placeholderTextColor={theme.textDim}
+                                  autoCapitalize="none"
+                                  autoCorrect={false}
+                                />
+                                <TextInput
+                                  style={[
+                                    styles.input,
+                                    { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                                  ]}
+                                  value={connScopes}
+                                  onChangeText={setConnScopes}
+                                  placeholder="Default model (e.g. llama3.2, claude-sonnet-4-5, gpt-4o-mini)"
+                                  placeholderTextColor={theme.textDim}
+                                  autoCapitalize="none"
+                                  autoCorrect={false}
+                                />
+                              </>
+                            ) : null}
+                          </>
+                        );
+                      })()}
                       <Pressable
                         disabled={savingConn}
                         style={[styles.primaryBtn, { backgroundColor: theme.accent, alignSelf: "flex-start" }]}
@@ -2532,6 +2685,9 @@ export function PageSettingsModal({
                     connections.map((c) => {
                       const inCount = connectionInputs.filter((i) => i.connection_name === c.name).length;
                       const outCount = connectionOutputs.filter((o) => o.connection_name === c.name).length;
+                      const badge = getConnectionBadgeStatus(c);
+                      const testRes = connTestResults[c.name];
+                      const isTesting = testingConnName === c.name;
                       return (
                       <View
                         key={c.name}
@@ -2563,15 +2719,15 @@ export function PageSettingsModal({
                                 styles.badge,
                                 {
                                   backgroundColor:
-                                    c.status === "error"
+                                    badge.kind === "error"
                                       ? theme.errBg
-                                      : c.has_token
+                                      : badge.kind === "connected"
                                         ? theme.okBg
                                         : theme.bgInput,
                                   borderColor:
-                                    c.status === "error"
+                                    badge.kind === "error"
                                       ? theme.err
-                                      : c.has_token
+                                      : badge.kind === "connected"
                                         ? theme.ok
                                         : theme.border,
                                 },
@@ -2582,19 +2738,15 @@ export function PageSettingsModal({
                                   styles.badgeTxt,
                                   {
                                     color:
-                                      c.status === "error"
+                                      badge.kind === "error"
                                         ? theme.err
-                                        : c.has_token
+                                        : badge.kind === "connected"
                                           ? theme.ok
                                           : theme.textMuted,
                                   },
                                 ]}
                               >
-                                {c.status === "error"
-                                  ? "Error"
-                                  : c.has_token
-                                    ? "Connected"
-                                    : "Needs sign-in"}
+                                {badge.label}
                               </Text>
                             </View>
                             <IconChevronRight size={15} color={theme.textMuted} />
@@ -2604,6 +2756,28 @@ export function PageSettingsModal({
                           <Text style={[styles.hintTxt, { color: theme.err }]} numberOfLines={3}>
                             {c.last_error}
                           </Text>
+                        ) : null}
+                        {testRes ? (
+                          <View
+                            style={{
+                              paddingHorizontal: 9,
+                              paddingVertical: 6,
+                              borderRadius: 7,
+                              borderWidth: StyleSheet.hairlineWidth,
+                              borderColor: testRes.ok ? theme.ok : theme.err,
+                              backgroundColor: testRes.ok ? theme.okBg : theme.errBg,
+                            }}
+                          >
+                            <Text
+                              style={[
+                                styles.hintTxt,
+                                { color: testRes.ok ? theme.ok : theme.err, fontWeight: "600" },
+                              ]}
+                            >
+                              {testRes.ok ? "✓ " : "✕ "}
+                              {testRes.text}
+                            </Text>
+                          </View>
                         ) : null}
                         <View style={styles.rowGap}>
                           <Pressable
@@ -2622,6 +2796,26 @@ export function PageSettingsModal({
                           </Pressable>
                         {canManageOwnerSettings && (
                           <>
+                            <Pressable
+                              disabled={Boolean(testingConnName)}
+                              style={[
+                                styles.outlineBtn,
+                                {
+                                  borderColor: theme.border,
+                                  backgroundColor: theme.bgInput,
+                                  opacity: testingConnName && !isTesting ? 0.55 : 1,
+                                },
+                              ]}
+                              onPress={() => void handleTestConnection(c)}
+                            >
+                              {isTesting ? (
+                                <ActivityIndicator size="small" color={theme.accent} />
+                              ) : (
+                                <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>
+                                  Test
+                                </Text>
+                              )}
+                            </Pressable>
                             {c.auth_kind === "oauth2" ? (
                               <Pressable
                                 style={[

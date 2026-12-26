@@ -3,6 +3,8 @@
 use "std/net/http"
 use "std/testing"
 use "core/strings"
+use core "../core"
+use sq "vendor/sqlite"
 
 fn make_test_req(raw: str) http.Request {
   return .{
@@ -146,5 +148,38 @@ fn test_server_bug16_valid_listen_host_and_oidc_cache() {
     testing.expect(a == "https://idp.example/auth" && t == "https://idp.example/token" && u == "https://idp.example/ui", "cached endpoints match")
     oidc_discovery_invalidate_all()
     testing.expect(!oidc_discovery_lookup("https://idp.example", &a, &t, &u), "discovery cache invalidated")
+  }
+}
+
+fn test_server_pillar_b_mirror_error_surfaced() {
+  region {
+    eng := core.open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer core.close_engine(eng)
+    ws := core.ensure_workspace(eng, "m", "Mirror") catch (.{})
+    ws_bad := ws
+    // Forbidden system path (/etc/trackr-test) fails mirror validation and must be recorded in mirror_status!
+    ws_bad.settings_dcf = "mirror_dir = \"/etc/trackr-test\"\n"
+
+    app := ServerApp{
+      engine: eng,
+      db_gate: sq.gate(),
+    }
+    mirrors: [4]MirrorSlot
+    step_workspace_mirror(&app, &ws_bad, mirrors[..], 1700000123)
+
+    statuses := core.list_mirror_statuses(eng)
+    testing.expect(statuses.len == 1, "mirror error recorded in mirror_status")
+    testing.expect(statuses[0].workspace_id == ws.id, "mirror status tied to workspace")
+    testing.expect(strings.contains(statuses[0].last_error, "mirror path rejected"), "validation error surfaced")
+    testing.expect(statuses[0].last_error_at == 1700000123, "error timestamp recorded")
+
+    // Disabling mirror_dir clears the error status cleanly.
+    ws_off := ws
+    ws_off.settings_dcf = ""
+    step_workspace_mirror(&app, &ws_off, mirrors[..], 1700000200)
+    testing.expect(core.list_mirror_statuses(eng).len == 0, "disabling mirror clears mirror_status")
   }
 }

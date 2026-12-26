@@ -21,6 +21,7 @@ pub struct RelaySyncConfig {
   pulled_seq: i64,
   last_ok: i64,
   last_error: str,
+  initialized: i64,
 }
 
 pub struct RelayPushPayload {
@@ -42,18 +43,72 @@ struct RelaySeqRow {
 pub fn ensure_relay_sync_table(db: *const orm.Db) !io.IoErr in region {
   _ = try orm.exec_sql(
     db,
-    "CREATE TABLE IF NOT EXISTS relay_sync (one INTEGER PRIMARY KEY CHECK (one = 1), enabled INTEGER NOT NULL DEFAULT 0, relay_url TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', vault_uid TEXT NOT NULL DEFAULT '', device_id INTEGER NOT NULL DEFAULT 0, salt_hex TEXT NOT NULL DEFAULT '', key_check_hex TEXT NOT NULL DEFAULT '', master_key_hex TEXT NOT NULL DEFAULT '', pulled_seq INTEGER NOT NULL DEFAULT 0, last_ok INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')",
+    "CREATE TABLE IF NOT EXISTS relay_sync (one INTEGER PRIMARY KEY CHECK (one = 1), enabled INTEGER NOT NULL DEFAULT 0, relay_url TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', vault_uid TEXT NOT NULL DEFAULT '', device_id INTEGER NOT NULL DEFAULT 0, salt_hex TEXT NOT NULL DEFAULT '', key_check_hex TEXT NOT NULL DEFAULT '', master_key_hex TEXT NOT NULL DEFAULT '', pulled_seq INTEGER NOT NULL DEFAULT 0, last_ok INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', initialized INTEGER NOT NULL DEFAULT 0)",
   )
+  _ = orm.exec_sql(db, "ALTER TABLE relay_sync ADD COLUMN initialized INTEGER NOT NULL DEFAULT 0") catch 0
   _ = try orm.exec_sql(db, "INSERT OR IGNORE INTO relay_sync (one) VALUES (1)")
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS relay_peer_devices (device_id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '')",
+  )
 }
 
 pub fn load_relay_sync_config(eng: *const Engine) RelaySyncConfig in region {
   rows := orm.query_sql<RelaySyncConfig>(
     &eng.db,
-    "SELECT enabled, relay_url, token, vault_uid, device_id, salt_hex, key_check_hex, master_key_hex, pulled_seq, last_ok, last_error FROM relay_sync WHERE one = 1 LIMIT 1",
+    "SELECT enabled, relay_url, token, vault_uid, device_id, salt_hex, key_check_hex, master_key_hex, pulled_seq, last_ok, last_error, initialized FROM relay_sync WHERE one = 1 LIMIT 1",
   ) catch []
   if rows.len == 0 { return .{} }
   return rows[0]
+}
+
+// Caches a Relay device's human-readable name locally so conflicted copies
+// show the actual device name instead of "home" or "device N".
+pub fn cache_relay_device_name(eng: *Engine, device_id: i64, name: str) in region {
+  clean := strings.trim(name)
+  if device_id <= 0 || clean.len == 0 { return }
+  _ = ensure_relay_sync_table(&eng.db) catch { return }
+  _ = orm.exec_sql(
+    &eng.db,
+    "INSERT OR REPLACE INTO relay_peer_devices (device_id, name) VALUES ({}, {})",
+    device_id,
+    clean,
+  ) catch 0
+}
+
+pub fn has_cached_relay_device_name(eng: *const Engine, device_id: i64) bool in region {
+  if device_id <= 0 { return true }
+  rows := orm.query_sql<TextRow>(
+    &eng.db,
+    "SELECT name AS t FROM relay_peer_devices WHERE device_id = {} LIMIT 1",
+    device_id,
+  ) catch []
+  return rows.len > 0 && strings.trim(rows[0].t).len > 0
+}
+
+// Pure cursor transition after pushing a local delta: only advance pulled_seq
+// when the push landed immediately after our current cursor (prev_pulled + 1)
+// and the pull phase was not truncated by page caps, so unseen concurrent
+// remote deltas are never permanently skipped.
+pub fn relay_next_pulled_after_push(prev_pulled: i64, pushed_seq: i64, pull_complete: bool) i64 {
+  if pull_complete && pushed_seq == prev_pulled + 1 {
+    return pushed_seq
+  }
+  return prev_pulled
+}
+
+// Whether the Relay has a compacted checkpoint snapshot past our pulled_seq.
+pub fn relay_needs_snapshot_hydration(pulled_seq: i64, remote_snapshot_seq: i64) bool {
+  return remote_snapshot_seq > pulled_seq
+}
+
+// Whether a delta page reveals a compaction gap (earliest seq > pulled_seq + 1,
+// or zero deltas returned while remote_head > pulled_seq).
+pub fn relay_has_delta_gap(pulled_seq: i64, first_delta_seq: i64, remote_head: i64, delta_count: usize) bool {
+  if delta_count > 0 {
+    return first_delta_seq > pulled_seq + 1
+  }
+  return remote_head > pulled_seq
 }
 
 // Activates E2EE Relay Sync on this vault, assigning its unique device_id so
@@ -61,9 +116,11 @@ pub fn load_relay_sync_config(eng: *const Engine) RelaySyncConfig in region {
 pub fn configure_relay_sync(eng: *Engine, cfg: RelaySyncConfig) !io.IoErr in region {
   try ensure_relay_sync_table(&eng.db)
   try ensure_sync_tables(&eng.db)
+  init_flag := cfg.initialized
+  if cfg.pulled_seq > 0 { init_flag = 1 }
   _ = try orm.exec_sql(
     &eng.db,
-    "UPDATE relay_sync SET enabled = {}, relay_url = {}, token = {}, vault_uid = {}, device_id = {}, salt_hex = {}, key_check_hex = {}, master_key_hex = {}, pulled_seq = {}, last_ok = {}, last_error = {} WHERE one = 1",
+    "UPDATE relay_sync SET enabled = {}, relay_url = {}, token = {}, vault_uid = {}, device_id = {}, salt_hex = {}, key_check_hex = {}, master_key_hex = {}, pulled_seq = {}, last_ok = {}, last_error = {}, initialized = {} WHERE one = 1",
     cfg.enabled,
     cfg.relay_url,
     cfg.token,
@@ -75,6 +132,7 @@ pub fn configure_relay_sync(eng: *Engine, cfg: RelaySyncConfig) !io.IoErr in reg
     cfg.pulled_seq,
     cfg.last_ok,
     cfg.last_error,
+    init_flag,
   )
   if cfg.enabled != 0 && cfg.device_id > 0 {
     _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET device = {} WHERE one = 1", cfg.device_id)
@@ -222,16 +280,19 @@ pub fn relay_apply_remote_batch(
   plaintext_json: str,
 ) i64!io.IoErr in region {
   // If joining onto a brand-new empty vault that only has a placeholder workspace
-  // with zero nodes, drop that placeholder before applying the seed batch so
-  // workspace slug uniqueness never collides.
+  // with zero nodes, drop that placeholder ONCE before applying the very first
+  // remote batch so workspace slug uniqueness never collides. Marking
+  // `initialized = 1` immediately prevents delta #2 from wiping workspaces
+  // created by delta #1 when delta #1 had 0 nodes.
   cfg := load_relay_sync_config(eng)
-  if cfg.pulled_seq == 0 {
+  if cfg.pulled_seq == 0 && cfg.initialized == 0 {
     nc := orm.query_sql<RelaySeqRow>(&eng.db, "SELECT COUNT(*) AS seq FROM nodes") catch []
     if nc.len > 0 && nc[0].seq == 0 {
       _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 1") catch 0
       _ = orm.exec_sql(&eng.db, "DELETE FROM workspaces") catch 0
       _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 0") catch 0
     }
+    _ = orm.exec_sql(&eng.db, "UPDATE relay_sync SET initialized = 1 WHERE one = 1") catch 0
   }
 
   _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 1")

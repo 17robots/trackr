@@ -1,0 +1,137 @@
+// Server-layer unit tests for Wave 2A Pillar A performance fixes:
+// 1. POST /api/v1/workspaces/:ws/nodes/bodies (batch body hydration + 200-ID cap + workspace isolation)
+// 2. GET /api/v1/workspaces/:ws/events/delta (>16 events cap raised to 256, block.updated delta payload)
+
+use json "core/encoding/json"
+use "core/strings"
+use "std/testing"
+use core "../core"
+use orm "../deps/dyn_orm/orm"
+
+fn test_server_pillar_a_batch_node_bodies() {
+  region {
+    eng := core.open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer core.close_engine(eng)
+
+    ws1 := core.ensure_workspace(eng, "ws1", "WS 1") catch (.{})
+    ws2 := core.ensure_workspace(eng, "ws2", "WS 2") catch (.{})
+    n1 := core.create_node(eng, .{ workspace_id: ws1.id, title: "A", body_md: "Alpha body" }) catch (.{})
+    n2 := core.create_node(eng, .{ workspace_id: ws1.id, title: "B", body_md: "Beta \"quoted\"\nline2" }) catch (.{})
+    other := core.create_node(eng, .{ workspace_id: ws2.id, title: "Secret", body_md: "Other WS secret" }) catch (.{})
+
+    // Deduplication, invalid ID filtering, and workspace isolation.
+    req_json := strings.format("{{\"ids\":[{}, {}, -5, 0, {}, {}]}}", n1.id, n1.id, n2.id, other.id)
+    doc := json.parse_borrowed(req_json) catch &json.Nil
+    ids := parse_batch_body_ids(json.object_get(doc, "ids"))
+    testing.expect(ids.len == 3, "parse_batch_body_ids deduplicates and ignores non-positive IDs")
+
+    rows := core.list_node_bodies_by_ids(eng, ws1.id, ids) catch []
+    encoded := encode_node_bodies_json(rows)
+    parsed := json.parse_borrowed(encoded) catch &json.Nil
+    bodies := json.object_get(parsed, "bodies")
+    testing.expect(json.is_object(bodies), "response has bodies object")
+    testing.expect((json.get<str>(bodies, strings.format("{}", n1.id)) catch "") == "Alpha body", "n1 body returned")
+    testing.expect((json.get<str>(bodies, strings.format("{}", n2.id)) catch "") == "Beta \"quoted\"\nline2", "n2 body returned")
+    testing.expect(rows.len == 2, "list_node_bodies_by_ids returned only workspace 1 rows")
+    testing.expect(json.count(bodies) == 2 && !json.is_string(json.object_get(bodies, strings.format("{}", other.id))), "cross-workspace node body omitted")
+
+    // Verify 200-ID cap on oversized requests.
+    b := strings.make_builder(2048)
+    strings.push(&b, "{\"ids\":[")
+    for i in 1..251 {
+      if i > 1 { strings.push_byte(&b, ',') }
+      strings.push(&b, strings.format("{}", i))
+    }
+    strings.push(&b, "]}")
+    big_doc := json.parse_borrowed(strings.text(&b)) catch &json.Nil
+    capped := parse_batch_body_ids(json.object_get(big_doc, "ids"))
+    testing.expect(capped.len == MaxBatchBodyIds, "parse_batch_body_ids caps at 200 IDs")
+  }
+}
+
+fn test_server_pillar_a_events_delta_scaling_and_blocks() {
+  region {
+    eng := core.open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer core.close_engine(eng)
+
+    ws := core.ensure_workspace(eng, "default", "Delta Vault") catch (.{})
+    host := core.create_node(eng, .{ workspace_id: ws.id, title: "Home" }) catch (.{})
+    col := core.upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: host.id,
+      kind: "collection",
+      config_dcf: "title = Tasks\nscope = local\n",
+    }, "test") catch (.{})
+
+    since0 := core.latest_event_seq(eng, ws.id) catch 0
+
+    // 1. Updating a collection block (e.g. sort/filter/view change) must NOT trigger full_needed.
+    _ = core.upsert_block(eng, .{
+      id: col.id,
+      workspace_id: ws.id,
+      container_id: host.id,
+      kind: "collection",
+      config_dcf: "title = Tasks Sorted\nscope = local\n",
+    }, "test") catch (.{})
+
+    d_blk := compute_events_delta(eng, ws.id, since0)
+    testing.expect(d_blk.read_err == 0 && !d_blk.full_needed, "block.updated stays in delta mode (no full reload)")
+    testing.expect(d_blk.updated_blocks.len == 1 && d_blk.updated_blocks[0].id == col.id, "updated_blocks contains changed block")
+    blk_json := encode_events_delta_result(&d_blk, since0)
+    blk_doc := json.parse_borrowed(blk_json) catch &json.Nil
+    testing.expect((json.get<str>(blk_doc, "mode") catch "") == "delta", "encoded mode is delta")
+    ub := json.object_get(blk_doc, "updated_blocks")
+    testing.expect(json.is_array(ub) && json.count(ub) == 1, "encoded JSON includes updated_blocks array")
+    testing.expect((json.get<i64>(json.at(ub, 0), "id") catch 0) == col.id, "encoded block id matches")
+
+    // 2. >16 events (e.g. 40 node updates) must stay in delta mode now that cap is 256.
+    since1 := d_blk.latest
+    for i in 0..40 {
+      _ = core.update_node(eng, .{
+        workspace_id: ws.id,
+        id: host.id,
+        title: orm.some<str>(strings.format("Home {}", i)),
+      }) catch (.{})
+    }
+    d_40 := compute_events_delta(eng, ws.id, since1)
+    testing.expect(d_40.read_err == 0 && !d_40.full_needed, "40 events stays in delta mode (old cap was 16)")
+    testing.expect(d_40.changed_nodes.len == 1 && d_40.changed_nodes[0].id == host.id, "deduplicated changed node returned")
+
+    // 3. >256 events falls back to mode: "full".
+    since2 := d_40.latest
+    tx := orm.begin(&eng.db) catch {
+      testing.expect(false, "begin tx failed")
+      return
+    }
+    for _ in 0..260 {
+      _ = orm.exec_sql(
+        &eng.db,
+        "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, 'node.updated', {}, 'test', '{}', '2026-01-01T00:00:00Z')",
+        ws.id,
+        host.id,
+      ) catch 0
+    }
+    orm.commit(&tx) catch {}
+
+    d_260 := compute_events_delta(eng, ws.id, since2)
+    testing.expect(d_260.read_err == 0 && d_260.full_needed, ">256 events triggers full reload")
+    full_doc := json.parse_borrowed(encode_events_delta_result(&d_260, since2)) catch &json.Nil
+    testing.expect((json.get<str>(full_doc, "mode") catch "") == "full", "encoded mode is full when >256 events")
+
+    // 4. Non-node/non-block structural event still triggers full_needed.
+    since3 := d_260.latest
+    _ = orm.exec_sql(
+      &eng.db,
+      "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, 'blob_uploaded', NULL, 'test', 'a.png', '2026-01-01T00:00:00Z')",
+      ws.id,
+    ) catch 0
+    d_struct := compute_events_delta(eng, ws.id, since3)
+    testing.expect(d_struct.read_err == 0 && d_struct.full_needed, "structural/blob events still trigger full_needed")
+  }
+}

@@ -17,6 +17,22 @@ import { writeVaultSnapshot } from "./vaultSnapshotCache";
 
 const STORAGE_KEY = "trackr.offlineEdits.v1";
 const OPS_STORAGE_KEY = "trackr.offlineOps.v1";
+const REJECTED_STORAGE_KEY = "trackr.offlineRejected.v1";
+const MAX_REJECTED_HISTORY = 50;
+
+export interface OfflineRejectedOp {
+  id: string;
+  kind: "create" | "edit" | "delete" | "attachment";
+  url: string;
+  wsId: number;
+  nodeId?: number;
+  parentId?: number | null;
+  title?: string;
+  filename?: string;
+  reason: string;
+  status?: number;
+  at: number;
+}
 
 export interface OfflineNodeEdit {
   url: string;
@@ -67,6 +83,7 @@ export type OfflineStructuralOp = OfflineCreateOp | OfflineDeleteOp;
 
 const listeners = new Set<() => void>();
 let storageErrorHandler: ((err: unknown) => void) | null = null;
+let rejectionHandler: ((rejected: OfflineRejectedOp) => void) | null = null;
 let lastStorageError = "";
 
 function notifyListeners() {
@@ -77,8 +94,81 @@ export function setOfflineStorageErrorHandler(fn: ((err: unknown) => void) | nul
   storageErrorHandler = fn;
 }
 
+export function setOfflineRejectionHandler(fn: ((rejected: OfflineRejectedOp) => void) | null): void {
+  rejectionHandler = fn;
+}
+
 export function getLastOfflineStorageError(): string {
   return lastStorageError;
+}
+
+export function loadRejectedOfflineOps(url?: string): OfflineRejectedOp[] {
+  try {
+    const raw = localStorage.getItem(REJECTED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const list = parsed.filter(
+      (item): item is OfflineRejectedOp =>
+        Boolean(item) && typeof item.id === "string" && typeof item.url === "string" && typeof item.reason === "string",
+    );
+    if (!url) return list;
+    const u = normUrl(url);
+    return list.filter((item) => item.url === u);
+  } catch {
+    return [];
+  }
+}
+
+export function clearRejectedOfflineOps(url?: string): void {
+  try {
+    if (!url) {
+      localStorage.removeItem(REJECTED_STORAGE_KEY);
+    } else {
+      const u = normUrl(url);
+      const next = loadRejectedOfflineOps().filter((item) => item.url !== u);
+      if (next.length === 0) localStorage.removeItem(REJECTED_STORAGE_KEY);
+      else localStorage.setItem(REJECTED_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  notifyListeners();
+}
+
+function errorStatusOf(err: unknown): number | undefined {
+  if (err instanceof HttpError) return err.status;
+  if (err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number") {
+    return (err as { status: number }).status;
+  }
+  return undefined;
+}
+
+export function recordRejectedOfflineOp(
+  entry: Omit<OfflineRejectedOp, "id" | "at"> & { at?: number },
+): OfflineRejectedOp {
+  const full: OfflineRejectedOp = {
+    ...entry,
+    url: normUrl(entry.url),
+    id: `rej_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    at: entry.at ?? Date.now(),
+  };
+  try {
+    const existing = loadRejectedOfflineOps();
+    const next = [full, ...existing].slice(0, MAX_REJECTED_HISTORY);
+    localStorage.setItem(REJECTED_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // best-effort persistence
+  }
+  notifyListeners();
+  if (rejectionHandler) {
+    try {
+      rejectionHandler(full);
+    } catch {
+      // ignore handler errors
+    }
+  }
+  return full;
 }
 
 function reportStorageError(err: unknown): void {
@@ -152,7 +242,7 @@ export function loadOfflineEdits(): OfflineNodeEdit[] {
   }
 }
 
-function saveOfflineEdits(list: OfflineNodeEdit[], preferredUrl?: string): boolean {
+function saveOfflineEdits(list: OfflineNodeEdit[], _preferredUrl?: string): boolean {
   if (list.length === 0) {
     try {
       localStorage.removeItem(STORAGE_KEY);
@@ -167,38 +257,17 @@ function saveOfflineEdits(list: OfflineNodeEdit[], preferredUrl?: string): boole
     }
   }
 
-  const tryWrite = (candidate: OfflineNodeEdit[]): boolean => {
-    const raw = JSON.stringify(candidate);
+  try {
+    const raw = JSON.stringify(list);
     localStorage.setItem(STORAGE_KEY, raw);
     cachedEditsRaw = raw;
-    cachedEditsList = candidate.map((item) => ({ ...item }));
+    cachedEditsList = list.map((item) => ({ ...item }));
     lastStorageError = "";
     notifyListeners();
     return true;
-  };
-
-  try {
-    return tryWrite(list);
   } catch (err) {
-    // On quota exhaustion, attempt to evict the oldest entries from OTHER vaults first
-    // so the active vault's latest unsynced edits can still be saved.
-    if (preferredUrl && list.length > 1) {
-      const otherVaultEntries = list
-        .filter((e) => e.url !== preferredUrl)
-        .sort((a, b) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0));
-      let pruned = list.slice();
-      for (const stale of otherVaultEntries) {
-        pruned = pruned.filter((e) => e !== stale);
-        try {
-          const ok = tryWrite(pruned);
-          reportStorageError(err);
-          return ok;
-        } catch {
-          // keep evicting stale other-vault entries
-        }
-      }
-    }
-    // Do NOT mutate cachedEditsRaw/cachedEditsList or notify listeners when persistence failed.
+    // Never silently evict unsynced edits from other vaults on quota exhaustion;
+    // keep existing stored edits intact and surface the quota error to the user.
     reportStorageError(err);
     return false;
   }
@@ -232,7 +301,7 @@ export function loadOfflineOps(): OfflineStructuralOp[] {
   }
 }
 
-function saveOfflineOps(list: OfflineStructuralOp[], preferredUrl?: string): boolean {
+function saveOfflineOps(list: OfflineStructuralOp[], _preferredUrl?: string): boolean {
   if (list.length === 0) {
     try {
       localStorage.removeItem(OPS_STORAGE_KEY);
@@ -247,35 +316,17 @@ function saveOfflineOps(list: OfflineStructuralOp[], preferredUrl?: string): boo
     }
   }
 
-  const tryWrite = (candidate: OfflineStructuralOp[]): boolean => {
-    const raw = JSON.stringify(candidate);
+  try {
+    const raw = JSON.stringify(list);
     localStorage.setItem(OPS_STORAGE_KEY, raw);
     cachedOpsRaw = raw;
-    cachedOpsList = candidate.map((item) => ({ ...item }));
+    cachedOpsList = list.map((item) => ({ ...item }));
     lastStorageError = "";
     notifyListeners();
     return true;
-  };
-
-  try {
-    return tryWrite(list);
   } catch (err) {
-    if (preferredUrl && list.length > 1) {
-      const otherVaultOps = list
-        .filter((o) => o.url !== preferredUrl)
-        .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
-      let pruned = list.slice();
-      for (const stale of otherVaultOps) {
-        pruned = pruned.filter((o) => o !== stale);
-        try {
-          const ok = tryWrite(pruned);
-          reportStorageError(err);
-          return ok;
-        } catch {
-          // keep evicting stale other-vault ops
-        }
-      }
-    }
+    // Never silently evict unsynced ops from other vaults on quota exhaustion;
+    // keep existing stored ops intact and surface the quota error to the user.
     reportStorageError(err);
     return false;
   }
@@ -569,6 +620,24 @@ export function clearOfflineEditsForOrigin(origin: string): void {
 
 const inFlightEditFlushes = new Map<string, Promise<number>>();
 
+function orderCreatesTopologically(creates: OfflineCreateOp[]): OfflineCreateOp[] {
+  const byTempId = new Map<number, OfflineCreateOp>();
+  for (const op of creates) byTempId.set(op.tempId, op);
+  const visited = new Set<number>();
+  const ordered: OfflineCreateOp[] = [];
+  const visit = (op: OfflineCreateOp) => {
+    if (visited.has(op.tempId)) return;
+    visited.add(op.tempId);
+    if (op.parent_id !== null && op.parent_id < 0) {
+      const parent = byTempId.get(op.parent_id);
+      if (parent) visit(parent);
+    }
+    ordered.push(op);
+  };
+  for (const op of creates) visit(op);
+  return ordered;
+}
+
 export async function flushOfflineEditsFor(
   url: string,
   wsId: number,
@@ -577,6 +646,7 @@ export async function flushOfflineEditsFor(
   onTempIdReplaced?: (tempId: number, created: TrackrNode) => void,
   onConflict?: (conflict: OfflineEditConflict) => void,
   tempIdMapOut?: Map<number, number>,
+  onRejected?: (rejected: OfflineRejectedOp) => void,
 ): Promise<number> {
   const u = normUrl(url);
   const flightKey = `${u}::${wsId}`;
@@ -586,15 +656,44 @@ export async function flushOfflineEditsFor(
   const run = (async () => {
     let flushed = 0;
     const tempIdMap = tempIdMapOut ?? new Map<number, number>();
+    const emitRejection = (entry: Omit<OfflineRejectedOp, "id" | "at">) => {
+      const rec = recordRejectedOfflineOp(entry);
+      onRejected?.(rec);
+    };
 
-    // 1. Flush queued offline creates first (remapping negative temp IDs to real IDs)
+    // 1. Flush queued offline creates first (in parent-first order, remapping negative temp IDs)
     const ops = loadOfflineOps();
-    const myCreates = ops.filter((o): o is OfflineCreateOp => o.kind === "create" && o.url === u && o.wsId === wsId);
+    const myCreates = orderCreatesTopologically(
+      ops.filter((o): o is OfflineCreateOp => o.kind === "create" && o.url === u && o.wsId === wsId),
+    );
     const doneOpIds = new Set<string>();
+    const failedTempIds = new Set<number>();
     let paused = false;
     for (const op of myCreates) {
-      const mappedParent =
-        op.parent_id !== null && op.parent_id < 0 ? (tempIdMap.get(op.parent_id) ?? null) : op.parent_id;
+      let mappedParent: number | null = op.parent_id;
+      if (op.parent_id !== null && op.parent_id < 0) {
+        if (failedTempIds.has(op.parent_id)) {
+          // Parent create permanently failed: do NOT silently reparent child page to root!
+          failedTempIds.add(op.tempId);
+          doneOpIds.add(op.opId);
+          emitRejection({
+            kind: "create",
+            url: u,
+            wsId,
+            nodeId: op.tempId,
+            parentId: op.parent_id,
+            title: op.title,
+            reason: "Parent page creation failed — child page was not moved to root.",
+          });
+          continue;
+        }
+        const resolvedParent = tempIdMap.get(op.parent_id);
+        if (resolvedParent === undefined) {
+          // Parent create has not succeeded yet: skip child without reparenting to null.
+          continue;
+        }
+        mappedParent = resolvedParent;
+      }
       // Merge any queued edits targeting this tempId directly into the create call
       const tempEdit = loadOfflineEdits().find((e) => e.url === u && e.wsId === wsId && e.nodeId === op.tempId);
       try {
@@ -640,7 +739,18 @@ export async function flushOfflineEditsFor(
           paused = true;
           break;
         }
+        failedTempIds.add(op.tempId);
         doneOpIds.add(op.opId);
+        emitRejection({
+          kind: "create",
+          url: u,
+          wsId,
+          nodeId: op.tempId,
+          parentId: op.parent_id,
+          title: tempEdit?.title ?? op.title,
+          reason: err instanceof Error ? err.message : String(err),
+          status: errorStatusOf(err),
+        });
       }
     }
 
@@ -650,6 +760,10 @@ export async function flushOfflineEditsFor(
       const allEdits = loadOfflineEdits();
       const matchingEdits = allEdits.filter((e) => e.url === u && e.wsId === wsId);
       for (const item of matchingEdits) {
+        if (item.nodeId < 0 && failedTempIds.has(item.nodeId)) {
+          succeededEdits.set(item.nodeId, item.updatedAt);
+          continue;
+        }
         const targetId = item.nodeId < 0 ? (tempIdMap.get(item.nodeId) ?? 0) : item.nodeId;
         if (targetId <= 0) continue;
         const patch: { title?: string; body_md?: string; props?: Record<string, PropValue> } = {};
@@ -692,6 +806,15 @@ export async function flushOfflineEditsFor(
             break;
           }
           succeededEdits.set(item.nodeId, item.updatedAt);
+          emitRejection({
+            kind: "edit",
+            url: u,
+            wsId,
+            nodeId: targetId,
+            title: item.title,
+            reason: err instanceof Error ? err.message : String(err),
+            status: errorStatusOf(err),
+          });
         }
       }
     }
@@ -718,6 +841,14 @@ export async function flushOfflineEditsFor(
             break;
           }
           doneOpIds.add(op.opId);
+          emitRejection({
+            kind: "delete",
+            url: u,
+            wsId,
+            nodeId: op.nodeId,
+            reason: err instanceof Error ? err.message : String(err),
+            status: errorStatusOf(err),
+          });
         }
       }
     }

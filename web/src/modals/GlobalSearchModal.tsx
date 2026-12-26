@@ -8,9 +8,10 @@ import {
   loadRecentSearches,
   parseSearchQuery,
   recordRecentSearch,
-  searchWorkspaceMatches,
   type SearchMatchLine,
 } from "../searchEngine";
+import { mergeSearchHitsWithServerFts } from "../app/workspaceData";
+export { mergeSearchHitsWithServerFts };
 import {
   collectVaultTagUsage,
   planVaultTagRefactor,
@@ -90,6 +91,8 @@ const SEARCH_OPERATOR_CHIPS = [
   { label: "/regex/", insert: "//i", caretOffset: -2, title: "Match using a regular expression (e.g. /todo|fixme/i)" },
   { label: "-exclude", insert: "-", caretOffset: 0, title: "Exclude matching notes (-word, -#tag, -path:foo, -task:)" },
 ] as const;
+
+const SEARCH_RESULTS_PAGE_SIZE = 60;
 
 export function GlobalSearchModal(props: GlobalSearchModalProps) {
   let inputEl: HTMLInputElement | undefined;
@@ -200,26 +203,31 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
     },
   );
 
-  const hits = createMemo(() => {
-    const extra = ftsExtraNodes();
-    let searchNodes = props.nodes;
-    if (extra.length > 0 && props.nodes.some((n) => n.body_omitted)) {
-      const byId = new Map(extra.map((n) => [n.id, n]));
-      searchNodes = props.nodes.map((n) => (n.body_omitted && byId.has(n.id) ? byId.get(n.id)! : n));
-    }
-    const local = searchWorkspaceMatches(searchNodes, debouncedQuery(), {
-      caseSensitive: caseSensitive(),
-      viewFilter: viewFilter(),
-      modelFilter: modelFilter(),
-    });
-    const ranks = ftsRankMap();
-    if (ranks.size === 0) return local;
-    return [...local].sort((a, b) => {
-      const ra = ranks.get(a.node.id) ?? 9999;
-      const rb = ranks.get(b.node.id) ?? 9999;
-      return ra - rb;
-    });
-  });
+  const [resultsLimit, setResultsLimit] = createSignal(SEARCH_RESULTS_PAGE_SIZE);
+
+  createEffect(
+    () => debouncedQuery(),
+    () => {
+      setResultsLimit(SEARCH_RESULTS_PAGE_SIZE);
+    },
+  );
+
+  const hits = createMemo(() =>
+    mergeSearchHitsWithServerFts(
+      props.nodes,
+      debouncedQuery(),
+      {
+        caseSensitive: caseSensitive(),
+        viewFilter: viewFilter(),
+        modelFilter: modelFilter(),
+      },
+      ftsExtraNodes(),
+      ftsRankMap(),
+    ),
+  );
+
+  const visibleHits = createMemo(() => hits().slice(0, resultsLimit()));
+  const remainingHitCount = () => Math.max(0, hits().length - visibleHits().length);
 
   const totalMatchCount = createMemo(() =>
     hits().reduce((acc, h) => acc + h.totalMatches, 0),
@@ -228,7 +236,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   const replacePreview = createMemo(() => {
     if (modalTab() !== "replace") return { plans: [], totalMatches: 0 };
     return previewVaultReplace(props.nodes, {
-      query: query(),
+      query: debouncedQuery(),
       replacement: replaceText(),
       caseSensitive: caseSensitive(),
       useRegex: useRegex(),
@@ -832,7 +840,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                 </div>
               }
             >
-              <For each={hits()}>
+              <For each={visibleHits()}>
                 {(hit, hitIdx) => {
                   const isCollapsed = () => collapsedNodeIds().has(hit.node.id);
                   return (
@@ -911,6 +919,17 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                   );
                 }}
               </For>
+              <Show when={remainingHitCount() > 0}>
+                <div style="padding: 10px 12px; text-align: center">
+                  <button
+                    type="button"
+                    class="btn compact"
+                    onClick={() => setResultsLimit((n) => n + SEARCH_RESULTS_PAGE_SIZE)}
+                  >
+                    Show more results ({remainingHitCount()} remaining)
+                  </button>
+                </div>
+              </Show>
             </Show>
           </Show>
         </div>
@@ -1007,6 +1026,17 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                   );
                 }}
               </For>
+              <Show when={remainingHitCount() > 0}>
+                <div style="padding: 10px 12px; text-align: center">
+                  <button
+                    type="button"
+                    class="btn compact"
+                    onClick={() => setResultsLimit((n) => n + SEARCH_RESULTS_PAGE_SIZE)}
+                  >
+                    Show more results ({remainingHitCount()} remaining)
+                  </button>
+                </div>
+              </Show>
             </Show>
           </div>
         </Show>

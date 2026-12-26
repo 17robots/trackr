@@ -95,7 +95,7 @@ export const MOBILE_AUTOMATION_RECIPES: MobileAutomationRecipe[] = [
             props: {
               Status: "Approved",
               "Approved At": "{{today}}",
-              "Approved By": "{{actor}}",
+              "Approved By": "{{user}}",
             },
           },
         ],
@@ -160,8 +160,8 @@ export const MOBILE_AUTOMATION_RECIPES: MobileAutomationRecipe[] = [
               body: JSON.stringify(
                 {
                   subject: "{{item.title}}",
-                  start: { dateTime: "{{item.prop.Date}}", timeZone: "UTC" },
-                  end: { dateTime: "{{item.prop.End}}", timeZone: "UTC" },
+                  start: { dateTime: "{{item.Date}}", timeZone: "UTC" },
+                  end: { dateTime: "{{item.End}}", timeZone: "UTC" },
                 },
                 null,
                 2,
@@ -170,7 +170,7 @@ export const MOBILE_AUTOMATION_RECIPES: MobileAutomationRecipe[] = [
             {
               kind: "update_item",
               target: "item",
-              props: { "Outlook ID": "{{step.1.json.id}}" },
+              props: { "Outlook ID": "{{steps.1.response.id}}" },
             },
           ],
         }),
@@ -387,6 +387,7 @@ export function getMobileStarterRecipesForConnection(
   connName: string,
   provider: string,
   pack?: IntegrationPackInfo,
+  savedInputId?: number,
 ): MobileConnectionStarterRecipe[] {
   const fromManifest = (pack?.manifest?.starter_recipes ?? []).map((r) =>
     manifestStarterToMobile(r, connName),
@@ -560,7 +561,21 @@ export function getMobileStarterRecipesForConnection(
             name: `Meeting Notes from Google Calendar (${connName})`,
             description: "Syncs Google Calendar events into structured meeting notes.",
             enabled: true,
-            trigger: { kind: "connection_event", connection: connName, pollInterval: 15 },
+            trigger: {
+              kind: "connection_event",
+              connection: connName,
+              ...(savedInputId && savedInputId > 0
+                ? { inputId: savedInputId }
+                : {
+                    providerEvent: "google_calendar",
+                    pollUrl:
+                      "https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&maxResults=30",
+                    itemsPath: "items",
+                    idField: "id",
+                    cursorPath: "nextSyncToken",
+                  }),
+              pollInterval: 15,
+            },
             inputs: [],
             steps: [
               {
@@ -568,6 +583,103 @@ export function getMobileStarterRecipesForConnection(
                 title: "Meeting: {{input.Summary}}",
                 body: "## Agenda\n- \n\n## Notes\n\n## Action Items\n- [ ] ",
                 props: { date: "{{input.Start}}", source: "Google Calendar" },
+              },
+            ],
+          },
+        ),
+      ];
+    case "todoist":
+      return [
+        toStarterItem(
+          "todoist_sync_tasks",
+          `Sync Todoist Tasks (${connName})`,
+          "Polls active Todoist tasks and creates Trackr pages automatically.",
+          "Productivity",
+          {
+            name: `Sync Todoist Tasks (${connName})`,
+            description: "Syncs open Todoist tasks into Trackr.",
+            enabled: true,
+            trigger: {
+              kind: "connection_event",
+              connection: connName,
+              ...(savedInputId && savedInputId > 0
+                ? { inputId: savedInputId }
+                : {
+                    providerEvent: "todoist_tasks",
+                    pollUrl: "https://api.todoist.com/rest/v2/tasks",
+                    idField: "id",
+                  }),
+              pollInterval: 10,
+            },
+            inputs: [],
+            steps: [
+              {
+                kind: "create_item",
+                title: "{{input.Content}}",
+                body: "{{input.Description}}\n\nSource: {{input.URL}}",
+                props: { due: "{{input.Due}}", source: "Todoist" },
+              },
+            ],
+          },
+        ),
+      ];
+    case "linear":
+      return [
+        toStarterItem(
+          "linear_sync_issues",
+          `Sync Linear Issues (${connName})`,
+          "Polls Linear team issues and captures them as Trackr pages.",
+          "Developer",
+          {
+            name: `Sync Linear Issues (${connName})`,
+            description: "Syncs recent Linear issues into Trackr.",
+            enabled: true,
+            trigger: {
+              kind: "connection_event",
+              connection: connName,
+              ...(savedInputId && savedInputId > 0
+                ? { inputId: savedInputId }
+                : { providerEvent: "linear_issues" }),
+              pollInterval: 10,
+            },
+            inputs: [],
+            steps: [
+              {
+                kind: "create_item",
+                title: "{{input.Key}} {{input.Title}}",
+                body: "{{input.Description}}\n\nSource: {{input.URL}}",
+                props: { status: "{{input.State}}", source: "Linear", url: "{{input.URL}}" },
+              },
+            ],
+          },
+        ),
+      ];
+    case "rss":
+      return [
+        toStarterItem(
+          "rss_capture_items",
+          `Capture RSS Feed (${connName})`,
+          "Polls an RSS/Atom feed and files new posts as reading notes.",
+          "Content",
+          {
+            name: `Capture RSS Feed (${connName})`,
+            description: "Captures new RSS/Atom feed articles into Trackr.",
+            enabled: true,
+            trigger: {
+              kind: "connection_event",
+              connection: connName,
+              ...(savedInputId && savedInputId > 0
+                ? { inputId: savedInputId }
+                : { providerEvent: "rss_feed" }),
+              pollInterval: 30,
+            },
+            inputs: [],
+            steps: [
+              {
+                kind: "create_item",
+                title: "{{input.Title}}",
+                body: "{{input.Summary}}\n\nLink: {{input.URL}}",
+                props: { source: "RSS", url: "{{input.URL}}" },
               },
             ],
           },
@@ -597,7 +709,26 @@ export function getMobileStarterRecipesForConnection(
           },
         ),
       ];
-    default:
+    default: {
+      const firstInput = pack?.manifest?.inputs?.[0] as
+        | {
+            id?: string;
+            items_path?: string;
+            id_field?: string;
+            request?: { url?: string };
+          }
+        | undefined;
+      const fallbackEvent =
+        (typeof firstInput?.id === "string" && firstInput.id.trim()) ||
+        `${provider || "custom"}_poll`;
+      const rawUrl = typeof firstInput?.request?.url === "string" ? firstInput.request.url : "";
+      const fallbackUrl = rawUrl && !rawUrl.includes("{{config.") ? rawUrl : undefined;
+      const itemsPath =
+        typeof firstInput?.items_path === "string" && firstInput.items_path.trim()
+          ? firstInput.items_path.trim()
+          : undefined;
+      const idField =
+        (typeof firstInput?.id_field === "string" && firstInput.id_field.trim()) || "id";
       return [
         toStarterItem(
           `${provider}_capture_events`,
@@ -608,7 +739,19 @@ export function getMobileStarterRecipesForConnection(
             name: `Capture ${connName} Events to Pages`,
             description: `Automatically logs incoming ${connName} items into Trackr.`,
             enabled: true,
-            trigger: { kind: "connection_event", connection: connName, pollInterval: 15 },
+            trigger: {
+              kind: "connection_event",
+              connection: connName,
+              ...(savedInputId && savedInputId > 0
+                ? { inputId: savedInputId }
+                : {
+                    providerEvent: fallbackEvent,
+                    ...(fallbackUrl ? { pollUrl: fallbackUrl } : {}),
+                    ...(itemsPath ? { itemsPath } : {}),
+                    idField,
+                  }),
+              pollInterval: 15,
+            },
             inputs: [],
             steps: [
               {
@@ -620,5 +763,6 @@ export function getMobileStarterRecipesForConnection(
           },
         ),
       ];
+    }
   }
 }

@@ -363,18 +363,19 @@ describe("Tier 1 & Tier 2 frontend performance and memory fixes", () => {
     expect(colA_v2[0].body_md).toBe("- [x] todo");
   });
 
-  test("evictColdBodies enforces bounded 80-page LRU on >500-node vaults and preserves pinned/dirty pages", () => {
+  test("evictColdBodies enforces bounded LRU on >500-node vaults and preserves pinned/dirty pages", () => {
     const smallVault = Array.from({ length: BODY_LRU_NODE_THRESHOLD }, (_, i) =>
       mkNode(i + 1, `P${i + 1}`, { body_md: "body", body_omitted: false }),
     );
     const smallLru = new Set(smallVault.map((n) => n.id));
     expect(evictColdBodies(smallVault, smallLru, new Set([1]), () => false)).toBe(smallVault);
 
+    const totalHydrated = BODY_LRU_MAX_HYDRATED + 40;
     const largeVault = Array.from({ length: BODY_LRU_NODE_THRESHOLD + 50 }, (_, i) =>
       mkNode(i + 1, `P${i + 1}`, { body_md: `body-${i + 1}`, body_omitted: false }),
     );
     const lru = new Set<number>();
-    for (let i = 1; i <= 120; i++) lru.add(i);
+    for (let i = 1; i <= totalHydrated; i++) lru.add(i);
     const pinned = new Set<number>([1, 2]);
     const isDirty = (id: number) => id === 3;
 
@@ -385,9 +386,9 @@ describe("Tier 1 & Tier 2 frontend performance and memory fixes", () => {
     expect(after.find((n) => n.id === 3)?.body_omitted).toBe(false);
     expect(after.find((n) => n.id === 4)?.body_omitted).toBe(true);
     expect(after.find((n) => n.id === 4)?.body_md).toBe("");
-    // Most recent 80 entries (41..120) remain hydrated
+    // Most recent BODY_LRU_MAX_HYDRATED entries (41..totalHydrated) remain hydrated
     expect(after.find((n) => n.id === 41)?.body_omitted).toBe(false);
-    expect(after.find((n) => n.id === 120)?.body_omitted).toBe(false);
+    expect(after.find((n) => n.id === totalHydrated)?.body_omitted).toBe(false);
   });
 
   test("relayLocalStore indexed hydration matches hydrateNode and strips blobs out of monolithic state", async () => {

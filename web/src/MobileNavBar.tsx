@@ -9,7 +9,6 @@ export interface MobileNavBarProps {
   onToggleDrawer: () => void;
   onOpenSearch: () => void;
   onOpenCapture: () => void;
-  onOpenDaily?: () => void;
   onOpenVault: () => void;
   onFlushOffline?: () => void;
 }
@@ -39,37 +38,38 @@ export function MobileNavBar(props: MobileNavBarProps) {
           type="button"
           class={props.drawerOpen ? "mobile-nav-btn active" : "mobile-nav-btn"}
           aria-label="Pages"
+          title="Pages"
           onClick={() => props.onToggleDrawer()}
         >
           <span class="mobile-nav-icon" aria-hidden="true">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round">
               <line x1="4" y1="6.5" x2="20" y2="6.5" />
               <line x1="4" y1="12" x2="20" y2="12" />
               <line x1="4" y1="17.5" x2="15" y2="17.5" />
             </svg>
           </span>
-          <span class="mobile-nav-label">Pages</span>
         </button>
 
         <button
           type="button"
           class="mobile-nav-btn"
           aria-label="Search"
+          title="Search"
           onClick={() => props.onOpenSearch()}
         >
           <span class="mobile-nav-icon" aria-hidden="true">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round">
               <circle cx="11" cy="11" r="6.5" />
               <line x1="16" y1="16" x2="20.5" y2="20.5" />
             </svg>
           </span>
-          <span class="mobile-nav-label">Search</span>
         </button>
 
         <button
           type="button"
           class="mobile-nav-btn mobile-nav-capture"
           aria-label="Quick Capture"
+          title="Quick Capture"
           onClick={() => props.onOpenCapture()}
         >
           <span class="mobile-nav-capture-pill" aria-hidden="true">
@@ -78,39 +78,22 @@ export function MobileNavBar(props: MobileNavBarProps) {
               <line x1="5" y1="12" x2="19" y2="12" />
             </svg>
           </span>
-          <span class="mobile-nav-label">Capture</span>
         </button>
-
-        <Show when={props.onOpenDaily}>
-          <button
-            type="button"
-            class="mobile-nav-btn"
-            aria-label="Daily Note"
-            onClick={() => props.onOpenDaily?.()}
-          >
-            <span class="mobile-nav-icon" aria-hidden="true">
-              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3.5" y="5" width="17" height="15.5" rx="2.5" />
-                <line x1="8" y1="3" x2="8" y2="6.5" />
-                <line x1="16" y1="3" x2="16" y2="6.5" />
-                <line x1="3.5" y1="10" x2="20.5" y2="10" />
-                <circle cx="12" cy="15" r="1.4" fill="currentColor" stroke="none" />
-              </svg>
-            </span>
-            <span class="mobile-nav-label">Daily</span>
-          </button>
-        </Show>
 
         <button
           type="button"
           class="mobile-nav-btn"
           aria-label="Vaults & Settings"
+          title={props.vaultName ? `${props.vaultName} — Vaults & Settings` : "Vaults & Settings"}
           onClick={() => props.onOpenVault()}
         >
           <span class="mobile-nav-icon" aria-hidden="true">
-            <span class={props.connected && props.isOnline ? "status-dot online" : "status-dot"} />
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <span class={props.connected && props.isOnline ? "mobile-nav-status-dot online" : "mobile-nav-status-dot"} />
           </span>
-          <span class="mobile-nav-label">{props.vaultName || "Vault"}</span>
         </button>
       </nav>
     </div>

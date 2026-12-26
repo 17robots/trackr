@@ -83,7 +83,7 @@ export const AUTOMATION_RECIPES: AutomationRecipe[] = [
             props: {
               Status: "Approved",
               "Approved At": "{{today}}",
-              "Approved By": "{{actor}}",
+              "Approved By": "{{user}}",
             },
           },
         ],
@@ -148,8 +148,8 @@ export const AUTOMATION_RECIPES: AutomationRecipe[] = [
               body: JSON.stringify(
                 {
                   subject: "{{item.title}}",
-                  start: { dateTime: "{{item.prop.Date}}", timeZone: "UTC" },
-                  end: { dateTime: "{{item.prop.End}}", timeZone: "UTC" },
+                  start: { dateTime: "{{item.Date}}", timeZone: "UTC" },
+                  end: { dateTime: "{{item.End}}", timeZone: "UTC" },
                 },
                 null,
                 2,
@@ -159,7 +159,7 @@ export const AUTOMATION_RECIPES: AutomationRecipe[] = [
               kind: "update_item",
               target: "item",
               props: {
-                "Outlook ID": "{{step.1.json.id}}",
+                "Outlook ID": "{{steps.1.response.id}}",
               },
             },
           ],

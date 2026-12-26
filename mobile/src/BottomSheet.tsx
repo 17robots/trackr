@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import {
   Animated,
   KeyboardAvoidingView,
@@ -29,8 +29,63 @@ export interface BottomSheetProps {
   avoidKeyboard?: boolean;
   /** Render inline inside an absolute-fill View instead of a native Modal (avoids iOS stacked-Modal freezes). */
   inline?: boolean;
+  /** Hide the bottom hairline border under the header for seamless note-canvas sheets. */
+  headerBorderless?: boolean;
   contentStyle?: StyleProp<ViewStyle>;
   children: React.ReactNode;
+}
+
+interface OverlayEntry {
+  node: React.ReactNode;
+  onClose: () => void;
+}
+
+class BottomSheetOverlayStore {
+  private map = new Map<string, OverlayEntry>();
+  private listeners = new Set<() => void>();
+
+  set(id: string, entry: OverlayEntry | null) {
+    if (entry === null) {
+      if (!this.map.has(id)) return;
+      this.map.delete(id);
+    } else {
+      this.map.set(id, entry);
+    }
+    for (const fn of this.listeners) fn();
+  }
+
+  entries(): Array<[string, OverlayEntry]> {
+    return Array.from(this.map.entries());
+  }
+
+  topOnClose(): (() => void) | null {
+    let last: OverlayEntry | null = null;
+    for (const entry of this.map.values()) last = entry;
+    return last ? last.onClose : null;
+  }
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+}
+
+const BottomSheetHostContext = createContext<BottomSheetOverlayStore | null>(null);
+
+function BottomSheetOverlayOutlet({ store }: { store: BottomSheetOverlayStore }) {
+  const [, setTick] = useState(0);
+  useEffect(() => store.subscribe(() => setTick((t) => t + 1)), [store]);
+  const entries = store.entries();
+  if (entries.length === 0) return null;
+  return (
+    <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+      {entries.map(([id, entry]) => (
+        <React.Fragment key={id}>{entry.node}</React.Fragment>
+      ))}
+    </View>
+  );
 }
 
 export function BottomSheet({
@@ -43,12 +98,21 @@ export function BottomSheet({
   heightFraction,
   avoidKeyboard = true,
   inline = false,
+  headerBorderless = false,
   contentStyle,
   children,
 }: BottomSheetProps) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
   const { height: screenH } = useWindowDimensions();
+  const parentHost = useContext(BottomSheetHostContext);
+  const overlayId = useId();
+  const localHostRef = useRef<BottomSheetOverlayStore | null>(null);
+  if (!inline && !parentHost && !localHostRef.current) {
+    localHostRef.current = new BottomSheetOverlayStore();
+  }
+  const hostIntoParent = !inline && parentHost !== null;
+  const effectiveInline = inline || hostIntoParent;
   const [rendered, setRendered] = useState(visible);
   const renderedRef = useRef(visible);
   const onCloseRef = useRef(onClose);
@@ -116,8 +180,6 @@ export function BottomSheet({
     }),
   ).current;
 
-  if (!rendered) return null;
-
   const slideTranslate = progress.interpolate({
     inputRange: [0, 1],
     outputRange: [Math.round(screenH * 0.5), 0],
@@ -132,7 +194,7 @@ export function BottomSheet({
   const maxH = Math.round(screenH * maxHeightFraction);
   const fixedH = heightFraction ? Math.round(screenH * heightFraction) : undefined;
 
-  const sheetBody = (
+  const sheetBody = rendered ? (
     <Animated.View
       style={[
         styles.sheet,
@@ -165,7 +227,12 @@ export function BottomSheet({
       {hasHeader && (
         <View
           {...panResponder.panHandlers}
-          style={[styles.header, { borderBottomColor: theme.border }]}
+          style={[
+            styles.header,
+            headerBorderless
+              ? { borderBottomWidth: 0, paddingBottom: 6 }
+              : { borderBottomColor: theme.border },
+          ]}
         >
           {headerLeft ? <View style={styles.headerSide}>{headerLeft}</View> : null}
           {title ? (
@@ -181,10 +248,10 @@ export function BottomSheet({
 
       {children}
     </Animated.View>
-  );
+  ) : null;
 
-  const content = (
-    <View style={inline ? styles.inlineRoot : styles.root}>
+  const content = rendered ? (
+    <View style={effectiveInline ? styles.inlineRoot : styles.root}>
       <Animated.View
         style={[
           styles.backdrop,
@@ -200,7 +267,7 @@ export function BottomSheet({
       {avoidKeyboard ? (
         <KeyboardAvoidingView
           style={styles.kav}
-          behavior={Platform.OS === "ios" ? "padding" : inline ? undefined : "height"}
+          behavior={Platform.OS === "ios" ? "padding" : effectiveInline ? undefined : "height"}
           pointerEvents="box-none"
         >
           {sheetBody}
@@ -211,11 +278,36 @@ export function BottomSheet({
         </View>
       )}
     </View>
-  );
+  ) : null;
+
+  useEffect(() => {
+    if (!hostIntoParent || !parentHost) return;
+    parentHost.set(
+      overlayId,
+      rendered && content
+        ? { node: content, onClose: () => onCloseRef.current() }
+        : null,
+    );
+  });
+
+  useEffect(() => {
+    if (!hostIntoParent || !parentHost) return;
+    return () => {
+      parentHost.set(overlayId, null);
+    };
+  }, [hostIntoParent, parentHost, overlayId]);
+
+  if (!rendered) return null;
+
+  if (hostIntoParent) {
+    return null;
+  }
 
   if (inline) {
     return content;
   }
+
+  const hostStore = localHostRef.current!;
 
   return (
     <Modal
@@ -223,9 +315,19 @@ export function BottomSheet({
       transparent
       animationType="none"
       statusBarTranslucent
-      onRequestClose={onClose}
+      onRequestClose={() => {
+        const nestedClose = hostStore.topOnClose();
+        if (nestedClose) {
+          nestedClose();
+        } else {
+          onCloseRef.current();
+        }
+      }}
     >
-      {content}
+      <BottomSheetHostContext.Provider value={hostStore}>
+        {content}
+        <BottomSheetOverlayOutlet store={hostStore} />
+      </BottomSheetHostContext.Provider>
     </Modal>
   );
 }

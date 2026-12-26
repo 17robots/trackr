@@ -258,7 +258,8 @@ export function RightSidebar(props: RightSidebarProps) {
 
   const headings = createMemo(() => {
     const n = props.currentNode;
-    return n ? extractDocumentHeadings(n.body_md || "") : [];
+    if (!n || !props.open || props.tab !== "outline") return [];
+    return extractDocumentHeadings(n.body_md || "");
   });
   const filteredHeadings = createMemo(() => {
     const q = outlineFilter().trim().toLowerCase();
@@ -277,7 +278,9 @@ export function RightSidebar(props: RightSidebarProps) {
   const incomingRelations = createMemo(() => {
     const n = props.currentNode;
     if (!n || !props.open || props.tab !== "backlinks") return [];
-    return computeIncomingRelations(n, props.allNodes, props.formsByModel, props.allBlocks ?? []);
+    return computeIncomingRelations(n, props.allNodes, props.formsByModel, props.allBlocks ?? [], {
+      sortCandidates: false,
+    });
   });
 
   const totalRelationsCount = createMemo(() =>
@@ -336,7 +339,7 @@ export function RightSidebar(props: RightSidebarProps) {
 
   const pageInfoStats = createMemo(() => {
     const n = props.currentNode;
-    if (!n) return null;
+    if (!n || !props.open) return null;
     const text = (n.body_md || "").replace(/:::trackr-[^:]+:::/g, " ").trim();
     const words = text ? text.split(/\s+/).filter(Boolean).length : 0;
     const chars = text.length;
@@ -554,20 +557,32 @@ export function RightSidebar(props: RightSidebarProps) {
     return { nodes: layoutNodes, edges: layoutEdges };
   });
 
+  let activeResizeCleanup: (() => void) | null = null;
+  onCleanup(() => {
+    activeResizeCleanup?.();
+    activeResizeCleanup = null;
+  });
+
   function startResize(e: PointerEvent) {
     e.preventDefault();
+    activeResizeCleanup?.();
     const startX = e.clientX;
     const startW = props.width;
     const onMove = (ev: PointerEvent) => {
       const next = Math.max(220, Math.min(460, Math.round(startW + (startX - ev.clientX))));
       props.onResizeWidth(next);
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      if (activeResizeCleanup === cleanup) activeResizeCleanup = null;
     };
+    const onUp = () => cleanup();
+    activeResizeCleanup = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   }
 
   function commitComments(next: PageComment[]) {
@@ -754,10 +769,15 @@ export function RightSidebar(props: RightSidebarProps) {
                       const visible = createMemo(() => filtered().slice(0, limit()));
                       const remaining = () => Math.max(0, filtered().length - visible().length);
                       const filteredCandidates = createMemo(() => {
+                        if (relAttachingKey() !== grp.key) return [];
                         const cq = relAttachQuery().trim().toLowerCase();
-                        return cq
-                          ? grp.candidates.filter((c) => (c.title || "").toLowerCase().includes(cq)).slice(0, 10)
-                          : grp.candidates.slice(0, 10);
+                        const matched = cq
+                          ? grp.candidates.filter((c) => (c.title || "").toLowerCase().includes(cq))
+                          : grp.candidates.slice();
+                        matched.sort((a, b) =>
+                          (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }),
+                        );
+                        return matched.slice(0, 10);
                       });
                       return (
                         <div class="right-rel-group">

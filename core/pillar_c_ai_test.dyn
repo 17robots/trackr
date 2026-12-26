@@ -1,0 +1,424 @@
+// Regression tests for Wave 3A — Pillar C Core AI, Automations, Integrations & Connection Studios.
+
+use json "core/encoding/json"
+use "core/strings"
+use "std/testing"
+use "std/time"
+use zone "std/time/zone"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
+
+fn is_valid_utf8(s: str) bool {
+  i: usize = 0
+  for i < s.len {
+    b := s[i]
+    if b < 0x80 {
+      i += 1
+    } else if (b & 0xE0) == 0xC0 {
+      if i + 1 >= s.len || (s[i + 1] & 0xC0) != 0x80 { return false }
+      i += 2
+    } else if (b & 0xF0) == 0xE0 {
+      if i + 2 >= s.len || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80 { return false }
+      i += 3
+    } else if (b & 0xF8) == 0xF0 {
+      if i + 3 >= s.len || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80 { return false }
+      i += 4
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+fn test_pillar_c_ai_history_coalescing_utf8_buffers_custom_url_and_keywords() {
+  region test_reg(label: "test.pillar_c_ai", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "p3ai", "P3 AI") catch (.{})
+
+    // 1. Anthropic & Gemini coalesce consecutive user turns (e.g. orphaned user turn after failed response).
+    hist: [3]AiMessage = [
+      .{ role: "assistant", content: "Leading stray assistant turn" },
+      .{ role: "user", content: "First question that failed" },
+      .{ role: "user", content: "Second consecutive user turn" },
+    ]
+    _ = upsert_connection(eng, ws.id, .{
+      name: "claude-custom",
+      provider: "anthropic",
+      auth_kind: "api_key",
+      token_url: "https://gateway.example.com/anthropic/v1",
+      access_token: "sk-ant-123",
+    }) catch {
+      testing.expect(false, "upsert claude-custom failed")
+      return
+    }
+    c_ant := get_connection(eng, ws.id, "claude-custom") catch (.{})
+    cfg_ant := resolve_ai_provider_config(eng, ws.id, &c_ant)
+    spec_ant := ai_build_request_spec(&cfg_ant, "sk-ant-123", &.{
+      prompt: "Follow-up question",
+      history: hist[..],
+      max_tokens: 512,
+      temperature_pct: -1,
+    })
+    testing.expect(spec_ant.ok, strings.format("anthropic custom https base_url allowed: {}", spec_ant.error))
+    testing.expect(spec_ant.url == "https://gateway.example.com/anthropic/v1/messages", "anthropic uses custom base_url")
+    ant_doc := json.parse_borrowed(spec_ant.body) catch &json.Nil
+    ant_msgs := json.object_get(ant_doc, "messages")
+    testing.expect(json.is_array(ant_msgs) && json.count(ant_msgs) == 1, "anthropic coalesced consecutive user turns and dropped leading assistant turn")
+    testing.expect((json.get<str>(json.at(ant_msgs, 0), "role") catch "") == "user", "single merged user turn")
+    merged_ant := json.get<str>(json.at(ant_msgs, 0), "content") catch ""
+    testing.expect(strings.contains(merged_ant, "First question that failed") && strings.contains(merged_ant, "Follow-up question"), "coalesced content preserved")
+
+    // Gemini consecutive user turns
+    _ = upsert_connection(eng, ws.id, .{
+      name: "gem-test",
+      provider: "gemini",
+      auth_kind: "api_key",
+      access_token: "AIza-123",
+    }) catch (.{})
+    c_gem := get_connection(eng, ws.id, "gem-test") catch (.{})
+    cfg_gem := resolve_ai_provider_config(eng, ws.id, &c_gem)
+    hist_gem: [3]AiMessage = [
+      .{ role: "user", content: "Q1" },
+      .{ role: "assistant", content: "A1" },
+      .{ role: "user", content: "Orphaned Q2" },
+    ]
+    spec_gem := ai_build_request_spec(&cfg_gem, "AIza-123", &.{
+      prompt: "Retry Q2",
+      history: hist_gem[..],
+      max_tokens: 512,
+      temperature_pct: -1,
+    })
+    testing.expect(spec_gem.ok, "gemini spec ok")
+    gem_doc := json.parse_borrowed(spec_gem.body) catch &json.Nil
+    gem_contents := json.object_get(gem_doc, "contents")
+    testing.expect(json.is_array(gem_contents) && json.count(gem_contents) == 3, "gemini has user, model, coalesced user")
+    testing.expect((json.get<str>(json.at(gem_contents, 0), "role") catch "") == "user", "turn 0 user")
+    testing.expect((json.get<str>(json.at(gem_contents, 1), "role") catch "") == "model", "turn 1 model")
+    testing.expect((json.get<str>(json.at(gem_contents, 2), "role") catch "") == "user", "turn 2 coalesced user")
+
+    // 2. OpenAI custom base_url (OpenRouter / Groq) allowed over HTTPS, blocked over plain HTTP
+    _ = upsert_connection(eng, ws.id, .{
+      name: "openrouter",
+      provider: "openai",
+      auth_kind: "bearer",
+      token_url: "https://openrouter.ai/api/v1",
+      access_token: "sk-or-123",
+    }) catch (.{})
+    c_or := get_connection(eng, ws.id, "openrouter") catch (.{})
+    cfg_or := resolve_ai_provider_config(eng, ws.id, &c_or)
+    spec_or := ai_build_request_spec(&cfg_or, "sk-or-123", &.{ prompt: "Hi", max_tokens: 256, temperature_pct: -1 })
+    testing.expect(spec_or.ok && spec_or.url == "https://openrouter.ai/api/v1/chat/completions", "OpenRouter custom URL allowed on openai pack")
+
+    cfg_http_bad := cfg_or
+    cfg_http_bad.base_url = "http://insecure.example.com/v1"
+    spec_http_bad := ai_build_request_spec(&cfg_http_bad, "sk-or-123", &.{ prompt: "Hi", max_tokens: 256, temperature_pct: -1 })
+    testing.expect(!spec_http_bad.ok, "plain http rejected on non-local custom AI endpoint")
+
+    // 3. Dense control-character JSON escaping does not overflow into "{}"
+    ctrl_b := strings.make_builder(1024)
+    for _ in 0..200 {
+      strings.push_byte(&ctrl_b, 0x01)
+      strings.push_byte(&ctrl_b, '"')
+    }
+    ctrl_prompt := strings.text(&ctrl_b)
+    spec_ctrl := ai_build_request_spec(&cfg_or, "sk-or-123", &.{ prompt: ctrl_prompt, max_tokens: 256, temperature_pct: -1 })
+    testing.expect(spec_ctrl.ok && spec_ctrl.body != "{}" && json.valid(spec_ctrl.body), "heavily escaped prompt serializes cleanly with 6x buffer")
+
+    // 4. UTF-8 safe trim_note_for_prompt & compact_snippet
+    utf8_sample := "Hello café — 東京 🚀 world 日本語テスト"
+    for cut in 1..utf8_sample.len {
+      trimmed := trim_note_for_prompt(utf8_sample, cut)
+      testing.expect(is_valid_utf8(trimmed), strings.format("trim_note_for_prompt valid UTF-8 at cut {}", cut))
+      snip := compact_snippet(utf8_sample, cut)
+      testing.expect(is_valid_utf8(snip), strings.format("compact_snippet valid UTF-8 at cut {}", cut))
+    }
+
+    // 5. extract_search_keywords keeps non-ASCII terms (accented, CJK, Cyrillic)
+    kw_fr := extract_search_keywords("What about café résumé notes?")
+    testing.expect(strings.contains(kw_fr, "café") && strings.contains(kw_fr, "résumé"), strings.format("accented keywords kept: {}", kw_fr))
+    kw_cjk := extract_search_keywords("show 東京 計画 notes")
+    testing.expect(strings.contains(kw_cjk, "東京") && strings.contains(kw_cjk, "計画"), strings.format("CJK keywords kept: {}", kw_cjk))
+    kw_cyr := extract_search_keywords("find Привет проект")
+    testing.expect(strings.contains(kw_cyr, "Привет") && strings.contains(kw_cyr, "проект"), strings.format("Cyrillic keywords kept: {}", kw_cyr))
+
+    // 6. Network error message distinguishes local vs cloud AI providers
+    cloud_err := ai_network_error_message("openai", "https://api.openai.com/v1/chat/completions")
+    testing.expect(!strings.contains(cloud_err, "Ollama"), strings.format("cloud error does not blame Ollama: {}", cloud_err))
+    local_err := ai_network_error_message("ollama", "http://127.0.0.1:11434/v1/chat/completions")
+    testing.expect(strings.contains(local_err, "Ollama"), strings.format("local error mentions Ollama: {}", local_err))
+  }
+}
+
+fn test_pillar_c_automations_body_scope_aliases_dates_refresh_and_guards() {
+  region test_reg(label: "test.pillar_c_auto", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    lock := sq.gate()
+    ws := ensure_workspace(eng, "p3auto", "P3 Auto") catch (.{})
+
+    hub := create_node(eng, .{ workspace_id: ws.id, title: "Hub", actor: "web" }) catch (.{})
+    col_a := upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: hub.id,
+      kind: "collection",
+      config_dcf: "title = Tasks\ncollection_tag = tasks\nscope = local\n",
+    }, "web") catch (.{})
+    other_hub := create_node(eng, .{ workspace_id: ws.id, title: "Other Hub", actor: "web" }) catch (.{})
+
+    in_col := create_node(eng, .{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(hub.id),
+      title: "Task One",
+      body_md: "Initial notes",
+      props: [.{ key: "_collection", val_type: .String, val_text: "tasks", val_dcf: "tasks" }, .{ key: "Date", val_type: .String, val_text: "2026-04-10", val_dcf: "2026-04-10" }],
+      actor: "web",
+    }) catch (.{})
+    outside_col := create_node(eng, .{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(other_hub.id),
+      title: "Random Page",
+      actor: "web",
+    }) catch (.{})
+
+    // 1. item_in_scope honors collectionBlock
+    col_trig := json.parse(strings.format("{{\"kind\":\"item_created\",\"collectionBlock\":{}}}", col_a.id)) catch &json.Nil
+    testing.expect(item_in_scope(eng, ws.id, col_trig, in_col.id), "item inside collectionBlock is in scope")
+    testing.expect(!item_in_scope(eng, ws.id, col_trig, outside_col.id), "item outside collectionBlock is NOT in scope")
+
+    // 2. Template aliases: {{actor}}, {{item.prop.X}}, {{step.1.json.id}}
+    resp_doc := json.parse("{\"id\":\"evt-99\",\"meta\":{\"link\":\"https://example.com/99\"}}") catch &json.Nil
+    resps: [1]HttpResponseView = [.{ valid: true, status: 200, body: "{}", doc: resp_doc }]
+    scope := TemplateScope{
+      automation: "Alias Test",
+      user: "alice",
+      item: item_view(eng, ws.id, in_col.id),
+      responses: resps[..],
+    }
+    alias_out := render_template("by={{actor}} date={{item.prop.Date}} id={{step.1.json.id}} link={{steps.1.json.meta.link}}", &scope, false)
+    testing.expect(alias_out == "by=alice date=2026-04-10 id=evt-99 link=https://example.com/99", strings.format("template aliases rendered: {}", alias_out))
+
+    // 3. step_update_item updates body_md (flagship AI summarize recipe fix)
+    upd_auto := add_automation(eng, ws.id, hub.id, "{\"version\":2,\"name\":\"Append Body\",\"enabled\":true,\"trigger\":{\"kind\":\"manual\"},\"steps\":[{\"kind\":\"update_item\",\"target\":\"item\",\"body\":\"{{item.body}}\\n\\n## Summary\\nBy {{actor}}\"}]}")
+    upd_def := parse_automation(upd_auto) catch (.{})
+    upd_run := run_automation(eng, &lock, .{
+      workspace_id: ws.id,
+      def: upd_def,
+      trigger_kind: "manual",
+      item_id: in_col.id,
+      triggered_by: "alice",
+    })
+    testing.expect(upd_run.status == "ok", strings.format("body update run ok: {}", upd_run.summary))
+    updated_node := get_node(eng, ws.id, in_col.id) catch (.{})
+    testing.expect(updated_node.body_md == "Initial notes\n\n## Summary\nBy alice", strings.format("body_md updated: {}", updated_node.body_md))
+
+    // 4. create_item resolves relative dates AND update_item refreshes r.step_items[targetStep - 1]
+    tz := zone.utc()
+    fixed_clk := Clock{ now: 1775001600, tz: &tz } // 2026-04-01 00:00 UTC
+    chain_auto := add_automation(eng, ws.id, hub.id, strings.format("{{\"version\":2,\"name\":\"Create+Update+Read\",\"enabled\":true,\"trigger\":{{\"kind\":\"manual\"}},\"steps\":[{{\"kind\":\"create_item\",\"containerId\":{},\"title\":\"Follow-up\",\"props\":{{\"Due\":\"today + 7 days\",\"Status\":\"Open\"}}}},{{\"kind\":\"update_item\",\"target\":\"step\",\"targetStep\":1,\"props\":{{\"Status\":\"Verified\"}}}},{{\"kind\":\"notify\",\"message\":\"{{{{steps.1.Status}}}}|{{{{steps.1.Due}}}}\"}}]}}", hub.id))
+    chain_def := parse_automation(chain_auto) catch (.{})
+    chain_run := run_automation(eng, &lock, .{
+      workspace_id: ws.id,
+      def: chain_def,
+      trigger_kind: "manual",
+      clock: &fixed_clk,
+    })
+    testing.expect(chain_run.status == "ok", strings.format("chain run ok: {}", chain_run.summary))
+    testing.expect(chain_run.summary == "Verified|2026-04-08", strings.format("relative date resolved & step_items refreshed: {}", chain_run.summary))
+
+    // 5. Failed run summary is NOT masked by an earlier notify step
+    err_auto := add_automation(eng, ws.id, hub.id, "{\"version\":2,\"name\":\"Notify Then Fail\",\"enabled\":true,\"trigger\":{\"kind\":\"manual\"},\"steps\":[{\"kind\":\"notify\",\"message\":\"All good so far\"},{\"kind\":\"unknown_bad_step\"}]}")
+    err_def := parse_automation(err_auto) catch (.{})
+    err_run := run_automation(eng, &lock, .{
+      workspace_id: ws.id,
+      def: err_def,
+      trigger_kind: "manual",
+    })
+    testing.expect(err_run.status == "error", "run failed")
+    testing.expect(strings.contains(err_run.summary, "Unknown step"), strings.format("error summary preserved over earlier notify: {}", err_run.summary))
+
+    // 6. Weekly schedule weekday check is case-insensitive
+    // 2026-04-06 is Monday; 2026-04-06 10:00 UTC = 1775469600
+    mon_trig := json.parse("{\"kind\":\"schedule\",\"every\":\"week\",\"days\":\"Mon,Wed\",\"at\":\"09:00\"}") catch &json.Nil
+    slot := latest_schedule_slot(mon_trig, &tz, 1775469600, 0)
+    testing.expect(slot == 1775466000, strings.format("case-insensitive Mon matched 2026-04-06 09:00 UTC, got {}", slot))
+
+    // 7. existing_imported excludes trashed nodes
+    imp_node := create_node(eng, .{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(hub.id),
+      title: "Imported Item",
+      props: [.{ key: "_source_key", val_type: .String, val_text: "ext-42", val_dcf: "ext-42" }],
+      actor: "web",
+    }) catch (.{})
+    r_stub := Runner{ eng: eng, gate: &lock, req: .{ workspace_id: ws.id } }
+    testing.expect(existing_imported(&r_stub, hub.id, "ext-42") == imp_node.id, "live imported node found")
+    _ = trash_items(eng, ws.id, [imp_node.id], [], "web") catch (.{})
+    testing.expect(existing_imported(&r_stub, hub.id, "ext-42") == 0, "trashed imported node excluded")
+
+    // 8. dispatch_matches cooldown/loop guard stops two toggling automations
+    ping_page := create_node(eng, .{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(other_hub.id),
+      title: "PingPong",
+      props: [.{ key: "State", val_type: .String, val_text: "A", val_dcf: "A" }],
+      actor: "web",
+    }) catch (.{})
+    _ = add_automation(eng, ws.id, other_hub.id, strings.format("{{\"version\":2,\"name\":\"A->B\",\"enabled\":true,\"trigger\":{{\"kind\":\"items_match\",\"containerId\":{},\"runExisting\":true,\"filters\":[{{\"field\":\"State\",\"op\":\"is\",\"value\":\"A\"}}]}},\"steps\":[{{\"kind\":\"update_item\",\"props\":{{\"State\":\"B\"}}}}]}}", other_hub.id))
+    _ = add_automation(eng, ws.id, other_hub.id, strings.format("{{\"version\":2,\"name\":\"B->A\",\"enabled\":true,\"trigger\":{{\"kind\":\"items_match\",\"containerId\":{},\"runExisting\":true,\"filters\":[{{\"field\":\"State\",\"op\":\"is\",\"value\":\"B\"}}]}},\"steps\":[{{\"kind\":\"update_item\",\"props\":{{\"State\":\"A\"}}}}]}}", other_hub.id))
+    _ = ping_page
+    total_fired: i64 = 0
+    for tick in 0..20 {
+      tclk := Clock{ now: fixed_clk.now + #cast(i64, tick), tz: &tz }
+      total_fired += dispatch_matches(eng, &lock, ws.id, &tclk)
+    }
+    testing.expect(total_fired > 0 && total_fired <= MatchLoopMaxRuns * 2, strings.format("loop guard capped toggling automations at {} runs", total_fired))
+  }
+}
+
+fn test_pillar_c_integrations_packs_connections_and_studios() {
+  region test_reg(label: "test.pillar_c_integ", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    lock := sq.gate()
+    ws := ensure_workspace(eng, "p3int", "P3 Int") catch (.{})
+
+    // 1. Disabled packs are skipped by find_pack_manifest_for_kind
+    testing.expect(find_pack_manifest_for_kind(eng, ws.id, "todoist_tasks", false).len == 0, "disabled todoist pack skipped")
+    testing.expect(find_pack_manifest_for_kind(eng, ws.id, "linear_issues", false).len == 0, "disabled linear pack skipped")
+    testing.expect(find_pack_manifest_for_kind(eng, ws.id, "notion_database_query", false).len == 0, "disabled notion pack skipped")
+
+    _ = toggle_official_integration(eng, ws.id, "todoist", true) catch (.{})
+    _ = toggle_official_integration(eng, ws.id, "linear", true) catch (.{})
+    _ = toggle_official_integration(eng, ws.id, "notion", true) catch (.{})
+
+    // 2. Todoist omits empty project_id in query & JSON body, keeps when set
+    td_blank := compile_connection_input_poll_for_ws(eng, ws.id, "todoist_tasks", json.parse("{\"projectId\":\"\"}") catch &json.Nil)
+    testing.expect(td_blank.url == "https://api.todoist.com/rest/v2/tasks", strings.format("blank todoist projectId omitted from URL: {}", td_blank.url))
+    td_set := compile_connection_input_poll_for_ws(eng, ws.id, "todoist_tasks", json.parse("{\"projectId\":\"2299\"}") catch &json.Nil)
+    testing.expect(td_set.url == "https://api.todoist.com/rest/v2/tasks?project_id=2299", strings.format("non-blank todoist projectId preserved: {}", td_set.url))
+
+    empty_scope: TemplateScope = .{}
+    td_out_blank := compile_connection_output_request_for_ws(eng, ws.id, "todoist_create_task", json.parse("{\"content\":\"Buy milk\",\"body\":\"\",\"dueString\":\"\",\"projectId\":\"\"}") catch &json.Nil, &json.Nil, "", "UTC", &empty_scope, false)
+    testing.expect(td_out_blank.ok && json.valid(td_out_blank.body), "todoist create task blank optional fields valid JSON")
+    testing.expect(!strings.contains(td_out_blank.body, "project_id") && !strings.contains(td_out_blank.body, "due_string"), strings.format("empty todoist optional fields omitted: {}", td_out_blank.body))
+
+    td_out_set := compile_connection_output_request_for_ws(eng, ws.id, "todoist_create_task", json.parse("{\"content\":\"Buy milk\",\"body\":\"2%\",\"dueString\":\"today\",\"projectId\":\"2299\"}") catch &json.Nil, &json.Nil, "", "UTC", &empty_scope, false)
+    testing.expect(td_out_set.ok && strings.contains(td_out_set.body, "\"project_id\":\"2299\""), "non-blank todoist project_id preserved")
+
+    // 3. Linear uses GraphQL $variables instead of raw string interpolation
+    lin_spec := compile_connection_input_poll_for_ws(eng, ws.id, "linear_issues", json.parse("{\"teamId\":\"team\\\"inject\"}") catch &json.Nil)
+    testing.expect(lin_spec.host_error.len == 0 && json.valid(lin_spec.body), strings.format("linear GraphQL body valid JSON even with quotes: {}", lin_spec.body))
+    testing.expect(strings.contains(lin_spec.body, "\"variables\"") && strings.contains(lin_spec.body, "$teamId"), "linear uses GraphQL variables")
+
+    // 4. Notion configurable titleProp (defaulting to Name) & database title extraction
+    not_def := compile_connection_output_request_for_ws(eng, ws.id, "notion_create_page", json.parse("{\"databaseId\":\"db-1\",\"titleProp\":\"\",\"title\":\"Hello\"}") catch &json.Nil, &json.Nil, "", "UTC", &empty_scope, false)
+    testing.expect(not_def.ok && json.valid(not_def.body) && strings.contains(not_def.body, "\"Name\":"), strings.format("notion defaults blank titleProp to Name: {}", not_def.body))
+    not_custom := compile_connection_output_request_for_ws(eng, ws.id, "notion_create_page", json.parse("{\"databaseId\":\"db-1\",\"titleProp\":\"Task Name\",\"title\":\"Ship\"}") catch &json.Nil, &json.Nil, "", "UTC", &empty_scope, false)
+    testing.expect(not_custom.ok && json.valid(not_custom.body) && strings.contains(not_custom.body, "\"Task Name\":"), strings.format("notion uses custom titleProp: {}", not_custom.body))
+
+    notion_page := json.parse("{\"id\":\"pg-1\",\"url\":\"https://notion.so/1\",\"last_edited_time\":\"2026-12-24T12:00:00Z\",\"properties\":{\"Status\":{\"type\":\"select\",\"select\":{\"name\":\"Open\"}},\"Project Title\":{\"type\":\"title\",\"title\":[{\"plain_text\":\"Apollo\"}]}}}") catch &json.Nil
+    nvars := extract_input_variables_for_ws(eng, ws.id, "notion_database_query", &json.Nil, notion_page)
+    found_title := ""
+    for v in nvars {
+      if v.name == "Title" { found_title = v.value }
+    }
+    testing.expect(found_title == "Apollo", strings.format("notion extracted dynamic title property: {}", found_title))
+
+    // 5. upsert_connection preserves secrets on non-OAuth2 token_url/scopes edits, invalidates cache, and rejects invalid URL
+    _ = upsert_connection(eng, ws.id, .{
+      name: "my-ai",
+      provider: "openai",
+      auth_kind: "bearer",
+      token_url: "https://api.openai.com/v1",
+      access_token: "sk-live-secret",
+      scopes: "gpt-4o-mini",
+    }) catch {
+      testing.expect(false, "initial openai upsert failed")
+      return
+    }
+    save_cached_connection_resources(eng, ws.id, "my-ai", "{\"ok\":true,\"groups\":[]}")
+    testing.expect(get_cached_connection_resources(eng, ws.id, "my-ai").resources_json.len > 2, "cache seeded")
+
+    _ = upsert_connection(eng, ws.id, .{
+      name: "my-ai",
+      provider: "openai",
+      auth_kind: "bearer",
+      token_url: "https://openrouter.ai/api/v1",
+      scopes: "anthropic/claude-3.7-sonnet",
+    }) catch {
+      testing.expect(false, "update openai token_url failed")
+      return
+    }
+    kept := get_connection(eng, ws.id, "my-ai") catch (.{})
+    testing.expect(kept.access_token == "sk-live-secret", "bearer access_token preserved when updating custom base_url")
+    testing.expect(get_cached_connection_resources(eng, ws.id, "my-ai").resources_json.len == 0, "cached resources invalidated on upsert_connection")
+
+    // Invalid URL returns .InvalidInput
+    bad_url_err := false
+    for _ in 0..1 {
+      _ = upsert_connection(eng, ws.id, .{
+        name: "bad-url",
+        provider: "openai",
+        auth_kind: "bearer",
+        token_url: "not-a-valid-url",
+      }) catch err {
+        if err == .InvalidInput { bad_url_err = true }
+        break
+      }
+    }
+    testing.expect(bad_url_err, "invalid token_url returns InvalidInput")
+
+    // 6. auth_kind == "none" connection reports connected=true in discover_connection_resources & TTL expires cache
+    _ = upsert_connection(eng, ws.id, .{
+      name: "local-ollama",
+      provider: "ollama",
+      auth_kind: "none",
+      token_url: "http://127.0.0.1:11434/v1",
+    }) catch (.{})
+    now := time.realtime_now().seconds
+    res_json := discover_connection_resources(eng, &lock, ws.id, "local-ollama", now, false)
+    res_doc := json.parse_borrowed(res_json) catch &json.Nil
+    testing.expect((json.get<bool>(res_doc, "connected") catch false), strings.format("auth_kind none reports connected=true: {}", res_json))
+
+    // Stale cache (>15 min) is treated as expired
+    stale_row := ConnectionResourcesRow{
+      workspace_id: ws.id,
+      connection_name: "local-ollama",
+      resources_json: "{\"ok\":true,\"groups\":[]}",
+      updated_at: "2020-01-01T00:00:00Z",
+    }
+    testing.expect(!cached_resources_fresh(&stale_row, now), "cache older than 15 min is expired")
+
+    // 7. Delta poll error records a deduplicated failed AutomationRun & reset_delta_state clears it
+    hub := create_node(eng, .{ workspace_id: ws.id, title: "Delta Hub", actor: "web" }) catch (.{})
+    d_auto := add_automation(eng, ws.id, hub.id, "{\"version\":2,\"name\":\"Broken Poll\",\"enabled\":true,\"trigger\":{\"kind\":\"connection_event\",\"connection\":\"missing-conn\",\"pollInterval\":5,\"pollUrl\":\"https://api.example.com/items\"},\"steps\":[]}")
+    _ = dispatch_connection_events(eng, &lock, ws.id, now)
+    st1 := delta_state_for(eng, d_auto.id)
+    testing.expect(strings.contains(st1.last_error, "not found"), strings.format("delta last_error recorded: {}", st1.last_error))
+    runs1 := list_automation_runs(eng, ws.id, d_auto.id, -1, 10) catch []
+    testing.expect(runs1.len == 1 && runs1[0].status == "error", "delta poll error recorded failed AutomationRun")
+
+    // Repeating the same error on the next interval does NOT duplicate the failed run
+    _ = dispatch_connection_events(eng, &lock, ws.id, now + 600)
+    runs2 := list_automation_runs(eng, ws.id, d_auto.id, -1, 10) catch []
+    testing.expect(runs2.len == 1, "identical repeated delta error deduplicated")
+
+    // list_delta_states & reset_delta_state work cleanly
+    dstates := list_delta_states(eng, ws.id) catch []
+    testing.expect(dstates.len == 1 && dstates[0].automation_id == d_auto.id, "list_delta_states returns workspace delta state")
+    reset_delta_state(eng, d_auto.id, false) catch { testing.expect(false, "reset_delta_state failed") }
+    st2 := delta_state_for(eng, d_auto.id)
+    testing.expect(st2.cursor_url == "" && st2.last_error == "" && st2.last_poll == 0, "reset_delta_state cleared cursor/error/last_poll")
+  }
+}

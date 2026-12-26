@@ -366,10 +366,36 @@ pub struct WorkspacePermCtx {
   has_policies: bool,
 }
 
+// Loads only collection blocks that declare explicit permission fields in config_dcf.
+// Used on the zero-policy fast path so vaults without _perm_policy skip loading/parsing
+// every normal collection block on every autosave or write.
+fn list_custom_perm_collection_blocks(eng: *const Engine, ws_id: i64) []ContainerBlock!io.IoErr in region {
+  if eng.db.dialect == .Sqlite {
+    params: [1]orm.Value = [.Int(ws_id)]
+    return try sqlite_scan_blocks(
+      eng,
+      "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = ? AND kind = 'collection' AND trashed = '' AND (config_dcf LIKE '%perm_%' OR config_dcf LIKE '%owner_field%' OR config_dcf LIKE '%lock_field%') ORDER BY container_id ASC, id ASC",
+      params[..],
+    )
+  }
+  return try orm.query_sql<ContainerBlock>(
+    &eng.db,
+    "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'collection' AND trashed = '' AND (config_dcf LIKE '%perm_%' OR config_dcf LIKE '%owner_field%' OR config_dcf LIKE '%lock_field%') ORDER BY container_id ASC, id ASC",
+    ws_id,
+  )
+}
+
 pub fn load_workspace_perm_ctx(eng: *const Engine, ws_id: i64) WorkspacePermCtx in region {
+  has_pol := has_any_perm_policy(eng, ws_id)
+  if !has_pol {
+    return .{
+      collection_blocks: list_custom_perm_collection_blocks(eng, ws_id) catch [],
+      has_policies: false,
+    }
+  }
   return .{
     collection_blocks: list_collection_blocks(eng, ws_id) catch [],
-    has_policies: has_any_perm_policy(eng, ws_id),
+    has_policies: true,
   }
 }
 
@@ -462,14 +488,17 @@ pub fn check_and_prepare_create_in_collection(
   }
   tag := collection_tag_of_inputs(props)
   if tag.len == 0 && !parent_id.valid { return .{ owner_field: owner_field } }
-  blocks := list_collection_blocks(eng, ws_id) catch {
-    return .{ owner_field: owner_field }
-  }
-  if blocks.len == 0 { return .{ owner_field: owner_field } }
   if !has_pol_checked {
     has_pol = has_any_perm_policy(eng, ws_id)
     has_pol_checked = true
   }
+  blocks: []ContainerBlock
+  if has_pol {
+    blocks = list_collection_blocks(eng, ws_id) catch { return .{ owner_field: owner_field } }
+  } else {
+    blocks = list_custom_perm_collection_blocks(eng, ws_id) catch { return .{ owner_field: owner_field } }
+  }
+  if blocks.len == 0 { return .{ owner_field: owner_field } }
   for blk in blocks {
     if blk.id == collection_block { continue }
     if !block_matches_target(&blk, tag, parent_id) { continue }
@@ -534,11 +563,16 @@ pub fn default_owner_field_for_create(
   }
   tag := collection_tag_of_inputs(props)
   if tag.len == 0 && !parent_id.valid { return "" }
-  blocks := list_collection_blocks(eng, ws_id) catch { return "" }
-  if blocks.len == 0 { return "" }
   if !has_pol_checked {
     has_pol = has_any_perm_policy(eng, ws_id)
   }
+  blocks: []ContainerBlock
+  if has_pol {
+    blocks = list_collection_blocks(eng, ws_id) catch { return "" }
+  } else {
+    blocks = list_custom_perm_collection_blocks(eng, ws_id) catch { return "" }
+  }
+  if blocks.len == 0 { return "" }
   for blk in blocks {
     if blk.id == collection_block { continue }
     if !block_matches_target(&blk, tag, parent_id) { continue }

@@ -15,10 +15,12 @@ export interface DocRow {
   ids: number[];
 }
 
+const EMPTY_DOC_ROWS: DocRow[] = [];
 const rowsCache = new WeakMap<Text, { key: string; rows: DocRow[] }>();
 
 /** The rows of the editor's text whose blocks are in `validIds`, read once per text. */
 export function docRows(doc: Text, validIds: readonly number[]): DocRow[] {
+  if (validIds.length === 0) return EMPTY_DOC_ROWS;
   const key = validIds.join(",");
   const hit = rowsCache.get(doc);
   if (hit && hit.key === key) return hit.rows;

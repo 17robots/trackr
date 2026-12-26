@@ -2,8 +2,14 @@
 // the browser/PWA is offline, keeps synchronous metadata in localStorage for
 // instant UI badges, and uploads + rewrites inline markdown URLs on reconnect.
 
-import type { Attachment, TrackrClient, TrackrNode } from "../api";
-import { isPermanentClientRejectError, rewriteOfflineEditUrls } from "./offlineEdits";
+import { HttpError, type Attachment, type TrackrClient, type TrackrNode } from "../api";
+import {
+  isPermanentClientRejectError,
+  recordRejectedOfflineOp,
+  rewriteOfflineEditUrls,
+  type OfflineRejectedOp,
+} from "./offlineEdits";
+import { peekRelayBlobObjectUrl, RELAY_BLOB_SCHEME } from "./relayLocalStore";
 
 const DB_NAME = "trackr-offline-attachments-v1";
 const STORE_NAME = "blobs";
@@ -229,8 +235,11 @@ export async function queueOfflineAttachment(
   };
 }
 
-/** Synchronous lookup of a cached Object URL for `trackr-offline://<id>`. */
+/** Synchronous lookup of a cached Object URL for `trackr-offline://<id>` or `relay-blob://<uid>/<hash>`. */
 export function peekOfflineAttachmentUrl(rawUrl: string): string | null {
+  if (rawUrl.startsWith(RELAY_BLOB_SCHEME)) {
+    return peekRelayBlobObjectUrl(rawUrl);
+  }
   if (!rawUrl.startsWith(OFFLINE_ATTACHMENT_SCHEME)) return null;
   const id = rawUrl.slice(OFFLINE_ATTACHMENT_SCHEME.length);
   return objectUrlCache.get(id) ?? null;
@@ -284,6 +293,8 @@ export async function flushOfflineAttachmentsFor(
   client: TrackrClient,
   onNodeRewritten?: (node: TrackrNode) => void,
   tempIdMap?: Map<number, number>,
+  onPlaceholderRewritten?: (placeholder: string, realUrl: string, targetNodeId: number | null) => void,
+  onRejected?: (rejected: OfflineRejectedOp) => void,
 ): Promise<number> {
   const u = normUrl(url);
   const flightKey = `${u}::${wsId}`;
@@ -302,6 +313,10 @@ export async function flushOfflineAttachmentsFor(
       if (!rec) {
         revokeCachedObjectUrl(meta.id);
         completedIds.add(meta.id);
+        continue;
+      }
+      if (meta.nodeId !== null && meta.nodeId < 0 && !tempIdMap?.has(meta.nodeId)) {
+        // Target offline page hasn't been created on the server yet; wait so we don't orphan it.
         continue;
       }
       const targetNodeId =
@@ -331,8 +346,10 @@ export async function flushOfflineAttachmentsFor(
           }
         }
 
-        // Also rewrite any pending localStorage offline edit via offlineEdits so its cache stays coherent.
+        // Also rewrite any pending localStorage offline edit via offlineEdits so its cache stays coherent,
+        // and notify caller so in-memory conflict drafts update their URLs too.
         rewriteOfflineEditUrls(u, wsId, placeholder, realUrl);
+        onPlaceholderRewritten?.(placeholder, realUrl, targetNodeId);
 
         await deleteRecord(meta.id);
         revokeCachedObjectUrl(meta.id);
@@ -340,7 +357,23 @@ export async function flushOfflineAttachmentsFor(
         uploaded += 1;
       } catch (err) {
         if (!isPermanentClientRejectError(err)) break;
-        // Deterministic permanent server rejection (e.g. 413 too large, 415/422): drop & revoke object URL.
+        // Permanent server rejection (e.g. 413 too large, 415/422): record & surface error instead of silently dropping.
+        const status =
+          err instanceof HttpError
+            ? err.status
+            : err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
+              ? (err as { status: number }).status
+              : undefined;
+        const rejected = recordRejectedOfflineOp({
+          kind: "attachment",
+          url: u,
+          wsId,
+          nodeId: targetNodeId ?? undefined,
+          filename: meta.filename,
+          reason: err instanceof Error ? err.message : String(err),
+          status,
+        });
+        onRejected?.(rejected);
         await deleteRecord(meta.id);
         revokeCachedObjectUrl(meta.id);
         completedIds.add(meta.id);

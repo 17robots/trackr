@@ -21,6 +21,7 @@ export interface MobileTab {
   id: string;
   nodeId: number | null;
   backStack: number[];
+  expandedBlockId?: number | null;
 }
 
 export interface TabBarProps {
@@ -30,6 +31,8 @@ export interface TabBarProps {
   breadcrumbs: TrackrNode[];
   canGoBack: boolean;
   saveStatus: SaveStatus;
+  isPageOpen?: boolean;
+  headerRightControls?: React.ReactNode;
   resolveNode: (nodeId: number | null) => TrackrNode | null;
   onToggleSidebar: () => void;
   onGoBack: () => void;
@@ -47,6 +50,8 @@ export function TabBar({
   breadcrumbs,
   canGoBack,
   saveStatus,
+  isPageOpen = false,
+  headerRightControls,
   resolveNode,
   onToggleSidebar,
   onGoBack,
@@ -88,7 +93,6 @@ export function TabBar({
           styles.bar,
           {
             backgroundColor: theme.bg,
-            borderBottomColor: theme.border,
           },
         ]}
       >
@@ -104,7 +108,7 @@ export function TabBar({
             hitSlop={8}
             style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
           >
-            <IconSidebar size={16} color={theme.textSoft} />
+            <IconSidebar size={17} color={theme.textSoft} />
           </Pressable>
 
           {hasBackOrParent && (
@@ -115,14 +119,15 @@ export function TabBar({
               hitSlop={8}
               style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
             >
-              <IconChevronLeft size={17} color={theme.text} strokeWidth={2.2} />
+              <IconChevronLeft size={18} color={theme.text} strokeWidth={2.1} />
             </Pressable>
           )}
         </View>
 
-        {/* Center: Current tab/page title (tapping shows breadcrumbs if present) */}
+        {/* Center: Quiet parent breadcrumb on open notes (no duplicate title), or title on New tab */}
         <Pressable
           style={styles.centerBtn}
+          disabled={breadcrumbs.length === 0}
           onPress={() => {
             if (breadcrumbs.length > 0) {
               void Haptics.selectionAsync();
@@ -130,17 +135,27 @@ export function TabBar({
             }
           }}
         >
-          <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
-            {activeTitle || "New tab"}
-          </Text>
-          {breadcrumbs.length > 0 && (
-            <Text style={[styles.crumbHint, { color: theme.textMuted }]} numberOfLines={1}>
-              {breadcrumbs.map((b) => b.title || "Untitled").join(" / ")}
-            </Text>
+          {isPageOpen ? (
+            breadcrumbs.length > 0 ? (
+              <Text style={[styles.crumbTitle, { color: theme.textMuted }]} numberOfLines={1}>
+                {breadcrumbs.map((b) => b.title || "Untitled").join(" / ")}
+              </Text>
+            ) : null
+          ) : (
+            <>
+              <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
+                {activeTitle || "New tab"}
+              </Text>
+              {breadcrumbs.length > 0 && (
+                <Text style={[styles.crumbHint, { color: theme.textMuted }]} numberOfLines={1}>
+                  {breadcrumbs.map((b) => b.title || "Untitled").join(" / ")}
+                </Text>
+              )}
+            </>
           )}
         </Pressable>
 
-        {/* Right: Save Status Pill + [N] Mobile Tab Count Box */}
+        {/* Right: Save Status Pill + Page Controls (Edit, Inspector, ⋯) + [N] Mobile Tab Count Box */}
         <View style={styles.rightGroup}>
           {saveStatus !== "idle" && (
             <Pressable
@@ -197,6 +212,8 @@ export function TabBar({
             </Pressable>
           )}
 
+          {headerRightControls}
+
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`Open tabs (${tabs.length})`}
@@ -207,7 +224,7 @@ export function TabBar({
             hitSlop={8}
             style={({ pressed }) => [styles.countBtn, pressed && styles.pressed]}
           >
-            <View style={[styles.countBox, { borderColor: theme.textSoft }]}>
+            <View style={[styles.countBox, { borderColor: theme.textMuted }]}>
               <Text style={[styles.countTxt, { color: theme.textSoft }]}>{tabs.length}</Text>
             </View>
           </Pressable>
@@ -336,7 +353,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingHorizontal: 8,
     gap: 4,
-    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   leftGroup: {
     flexDirection: "row",
@@ -346,7 +362,7 @@ const styles = StyleSheet.create({
   rightGroup: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 2,
   },
   iconBtn: {
     width: 32,
@@ -368,6 +384,10 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 14.5,
     fontWeight: "600",
+  },
+  crumbTitle: {
+    fontSize: 12.5,
+    fontWeight: "500",
   },
   crumbHint: {
     fontSize: 10.5,

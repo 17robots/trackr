@@ -3,11 +3,14 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   For,
+  onCleanup,
   Show,
   type Element as SolidElement,
 } from "solid-js";
 import { type PropValue, type TrackrNode } from "./api";
+import { clearPinnedViewBodyIds, setPinnedViewBodyIds } from "./app/workspaceData";
 import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { MarkdownPreview } from "./editor/ReadingView";
 import { toggleMarkdownTaskLine } from "./markdownHelpers";
@@ -36,6 +39,7 @@ export interface FeedViewProps {
 
 const FEED_INITIAL_BATCH = 30;
 const FEED_BATCH_STEP = 30;
+const FEED_HYDRATE_MAX = 60;
 
 export function FeedView(props: FeedViewProps) {
   const [focusedId, setFocusedId] = createSignal<number | null>(null);
@@ -48,14 +52,28 @@ export function FeedView(props: FeedViewProps) {
   const visibleFeedNodes = createMemo(() => props.nodes.slice(0, visibleCount()));
   const remainingCount = () => Math.max(0, props.nodes.length - visibleFeedNodes().length);
 
+  // Bound feed hydration to the active window of visible cards and pin them against LRU eviction
+  // so infinite-scrolling a large feed never triggers an eviction->refetch storm.
+  const pinScope = `feed:${createUniqueId()}`;
+  onCleanup(() => clearPinnedViewBodyIds(pinScope));
   createEffect(
-    () =>
-      visibleFeedNodes()
-        .filter((n) => n.body_omitted)
-        .map((n) => n.id),
-    (ids) => {
-      if (!props.onHydrateNode || ids.length === 0) return;
-      for (const id of ids) props.onHydrateNode(id);
+    () => {
+      const visible = visibleFeedNodes();
+      const start = Math.max(0, visible.length - FEED_HYDRATE_MAX);
+      const windowSlice = visible.slice(start);
+      const pinnedIds: number[] = [];
+      const fetchIds: number[] = [];
+      for (let i = 0; i < windowSlice.length; i++) {
+        const n = windowSlice[i];
+        pinnedIds.push(n.id);
+        if (n.body_omitted) fetchIds.push(n.id);
+      }
+      return { pinnedIds, fetchIds };
+    },
+    ({ pinnedIds, fetchIds }) => {
+      setPinnedViewBodyIds(pinScope, pinnedIds);
+      if (!props.onHydrateNode || fetchIds.length === 0) return;
+      for (const id of fetchIds) props.onHydrateNode(id);
     },
   );
 

@@ -318,7 +318,10 @@ export function CommandPaletteModal(props: {
     ),
   );
 
-  const unresolvedLinks = createMemo(() => extractUnresolvedLinks(props.nodes));
+  const unresolvedLinks = createMemo(() => {
+    if (mode() === "commands") return [];
+    return extractUnresolvedLinks(props.nodes);
+  });
 
   const filterCounts = createMemo(() => {
     const nodes = visibleNodes();

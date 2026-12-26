@@ -908,6 +908,7 @@ export function PageTileBlock({
           compact={display !== "seamless"}
           runningAutomationKey={runningAutomationKey}
           onHeaderPress={() => onOpenNode(target)}
+          onExpandCollection={() => onOpenNode(target)}
           headerRight={
             <Pressable
               hitSlop={8}
@@ -934,6 +935,10 @@ export function PageTileBlock({
           onEditBlock={canEditTile ? onEditBlock : undefined}
           onTrashRow={onTrashNode}
           onEnsureNodeBody={onEnsureNodeBody}
+          rowsForBlock={rowsForBlock}
+          hasLoadedCollectionRows={hasLoadedCollectionRows}
+          onLoadCollectionRows={onLoadCollectionRows}
+          resolveModelFormForBlock={resolveModelFormForBlock}
           onAddItem={onAddCollectionItem}
         />
         {renderTileMenuSheet()}

@@ -79,7 +79,7 @@ fn official_manifest_slack() str {
 }
 
 fn official_manifest_linear() str {
-  return "{\"schema_version\":1,\"id\":\"linear\",\"name\":\"Linear\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Sync Linear team issues into Trackr pages and create issues or comments via GraphQL.\",\"category\":\"Developer\",\"allowed_hosts\":[\"api.linear.app\",\"linear.app\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"api_key\",\"oauth2\"],\"default_kind\":\"api_key\",\"header_name\":\"Authorization\",\"header_prefix\":\"\",\"authorize_url\":\"https://linear.app/oauth/authorize\",\"token_url\":\"https://api.linear.app/oauth/token\",\"scopes\":\"read,write\"},\"resources\":[{\"key\":\"teams\",\"label\":\"Teams\",\"method\":\"POST\",\"url\":\"https://api.linear.app/graphql\",\"body\":\"{\\\"query\\\":\\\"{ teams { nodes { id name key } } }\\\"}\",\"items_path\":\"data.teams.nodes\",\"id_path\":\"id\",\"label_path\":\"name\"}],\"inputs\":[{\"id\":\"linear_issues\",\"label\":\"Team Issues\",\"short_label\":\"issues\",\"summary\":\"Watches recent issues in a Linear team.\",\"transport_label\":\"graphql poll\",\"default_name\":\"Linear Team Issues\",\"default_config\":{\"teamId\":\"\",\"pollInterval\":10},\"fields\":[{\"key\":\"teamId\",\"label\":\"team\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"teams\",\"placeholder\":\"Team ID\",\"allowCustom\":true},{\"key\":\"pollInterval\",\"label\":\"poll_every\",\"icon\":\"◷\",\"kind\":\"select\",\"options\":[{\"value\":\"5\",\"label\":\"5 minutes\"},{\"value\":\"10\",\"label\":\"10 minutes\"},{\"value\":\"30\",\"label\":\"30 minutes\"}]}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.linear.app/graphql\",\"body_template\":\"{\\\"query\\\":\\\"{ team(id: \\\\\\\"{{config.teamId}}\\\\\\\") { issues(first: 25) { nodes { id identifier title description url priority state { name } assignee { name } } } } }\\\"\"},\"items_path\":\"data.team.issues.nodes\",\"id_field\":\"id\",\"variables\":[{\"name\":\"Key\",\"type\":\"text\",\"sample\":\"ENG-42\",\"path\":\"identifier\"},{\"name\":\"Title\",\"type\":\"text\",\"sample\":\"Ship Integrations Hub\",\"path\":\"title\"},{\"name\":\"State\",\"type\":\"text\",\"sample\":\"In Progress\",\"path\":\"state.name\"},{\"name\":\"Assignee\",\"type\":\"text\",\"sample\":\"Alex\",\"path\":\"assignee.name\"},{\"name\":\"Description\",\"type\":\"markdown\",\"sample\":\"Details…\",\"path\":\"description\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://linear.app/…\",\"path\":\"url\"}]}],\"outputs\":[{\"id\":\"linear_create_issue\",\"label\":\"Create Linear Issue\",\"short_label\":\"create issue\",\"summary\":\"Creates a new issue in a Linear team.\",\"default_name\":\"Create Linear Issue\",\"preview_kind\":\"issue\",\"body_label\":\"Description (Markdown)\",\"body_placeholder\":\"Describe the Linear issue…\",\"body_mode\":\"markdown\",\"default_config\":{\"teamId\":\"\",\"title\":\"{{param.title}}\",\"body\":\"{{param.body}}\"},\"fields\":[{\"key\":\"teamId\",\"label\":\"team\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"teams\",\"placeholder\":\"Team ID\",\"allowCustom\":true},{\"key\":\"title\",\"label\":\"title\",\"icon\":\"T\",\"kind\":\"text\",\"placeholder\":\"{{param.title}}\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.linear.app/graphql\",\"body_template\":\"{\\\"query\\\":\\\"mutation($t:String!,$title:String!,$d:String){ issueCreate(input:{teamId:$t,title:$title,description:$d}){ issue { id identifier url } } }\\\",\\\"variables\\\":{\\\"t\\\":{{json.config.teamId}},\\\"title\\\":{{json.config.title}},\\\"d\\\":{{json.config.body}}}}\"},\"returns\":[{\"name\":\"Key\",\"type\":\"text\",\"sample\":\"ENG-43\",\"path\":\"data.issueCreate.issue.identifier\"},{\"name\":\"Issue ID\",\"type\":\"id\",\"sample\":\"lin_123\",\"path\":\"data.issueCreate.issue.id\"},{\"name\":\"Issue URL\",\"type\":\"url\",\"sample\":\"https://linear.app/…\",\"path\":\"data.issueCreate.issue.url\"}]},{\"id\":\"linear_add_comment\",\"label\":\"Add Issue Comment\",\"short_label\":\"comment\",\"summary\":\"Posts a Markdown comment onto a Linear Issue ID.\",\"default_name\":\"Comment on Linear Issue\",\"preview_kind\":\"issue\",\"body_label\":\"Comment (Markdown)\",\"body_placeholder\":\"Write a comment…\",\"body_mode\":\"markdown\",\"default_config\":{\"issueId\":\"{{param.issue_id}}\",\"body\":\"{{param.comment}}\"},\"fields\":[{\"key\":\"issueId\",\"label\":\"issue_id\",\"icon\":\"#\",\"kind\":\"text\",\"placeholder\":\"{{param.issue_id}}\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.linear.app/graphql\",\"body_template\":\"{\\\"query\\\":\\\"mutation($id:String!,$b:String!){ commentCreate(input:{issueId:$id,body:$b}){ comment { id url } } }\\\",\\\"variables\\\":{\\\"id\\\":{{json.config.issueId}},\\\"b\\\":{{json.config.body}}}}\"},\"returns\":[{\"name\":\"Comment ID\",\"type\":\"id\",\"sample\":\"cmt_123\",\"path\":\"data.commentCreate.comment.id\"},{\"name\":\"Comment URL\",\"type\":\"url\",\"sample\":\"https://linear.app/…\",\"path\":\"data.commentCreate.comment.url\"}]}]}"
+  return "{\"schema_version\":1,\"id\":\"linear\",\"name\":\"Linear\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Sync Linear team issues into Trackr pages and create issues or comments via GraphQL.\",\"category\":\"Developer\",\"allowed_hosts\":[\"api.linear.app\",\"linear.app\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"api_key\",\"oauth2\"],\"default_kind\":\"api_key\",\"header_name\":\"Authorization\",\"header_prefix\":\"\",\"authorize_url\":\"https://linear.app/oauth/authorize\",\"token_url\":\"https://api.linear.app/oauth/token\",\"scopes\":\"read,write\"},\"resources\":[{\"key\":\"teams\",\"label\":\"Teams\",\"method\":\"POST\",\"url\":\"https://api.linear.app/graphql\",\"body\":\"{\\\"query\\\":\\\"{ teams { nodes { id name key } } }\\\"}\",\"items_path\":\"data.teams.nodes\",\"id_path\":\"id\",\"label_path\":\"name\"}],\"inputs\":[{\"id\":\"linear_issues\",\"label\":\"Team Issues\",\"short_label\":\"issues\",\"summary\":\"Watches recent issues in a Linear team.\",\"transport_label\":\"graphql poll\",\"default_name\":\"Linear Team Issues\",\"default_config\":{\"teamId\":\"\",\"pollInterval\":10},\"fields\":[{\"key\":\"teamId\",\"label\":\"team\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"teams\",\"placeholder\":\"Team ID\",\"allowCustom\":true},{\"key\":\"pollInterval\",\"label\":\"poll_every\",\"icon\":\"◷\",\"kind\":\"select\",\"options\":[{\"value\":\"5\",\"label\":\"5 minutes\"},{\"value\":\"10\",\"label\":\"10 minutes\"},{\"value\":\"30\",\"label\":\"30 minutes\"}]}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.linear.app/graphql\",\"body_template\":\"{\\\"query\\\":\\\"query($teamId: String!) { team(id: $teamId) { issues(first: 25) { nodes { id identifier title description url priority state { name } assignee { name } } } } }\\\",\\\"variables\\\":{\\\"teamId\\\":{{json.config.teamId}}}}\"},\"items_path\":\"data.team.issues.nodes\",\"id_field\":\"id\",\"variables\":[{\"name\":\"Key\",\"type\":\"text\",\"sample\":\"ENG-42\",\"path\":\"identifier\"},{\"name\":\"Title\",\"type\":\"text\",\"sample\":\"Ship Integrations Hub\",\"path\":\"title\"},{\"name\":\"State\",\"type\":\"text\",\"sample\":\"In Progress\",\"path\":\"state.name\"},{\"name\":\"Assignee\",\"type\":\"text\",\"sample\":\"Alex\",\"path\":\"assignee.name\"},{\"name\":\"Description\",\"type\":\"markdown\",\"sample\":\"Details…\",\"path\":\"description\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://linear.app/…\",\"path\":\"url\"}]}],\"outputs\":[{\"id\":\"linear_create_issue\",\"label\":\"Create Linear Issue\",\"short_label\":\"create issue\",\"summary\":\"Creates a new issue in a Linear team.\",\"default_name\":\"Create Linear Issue\",\"preview_kind\":\"issue\",\"body_label\":\"Description (Markdown)\",\"body_placeholder\":\"Describe the Linear issue…\",\"body_mode\":\"markdown\",\"default_config\":{\"teamId\":\"\",\"title\":\"{{param.title}}\",\"body\":\"{{param.body}}\"},\"fields\":[{\"key\":\"teamId\",\"label\":\"team\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"teams\",\"placeholder\":\"Team ID\",\"allowCustom\":true},{\"key\":\"title\",\"label\":\"title\",\"icon\":\"T\",\"kind\":\"text\",\"placeholder\":\"{{param.title}}\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.linear.app/graphql\",\"body_template\":\"{\\\"query\\\":\\\"mutation($t:String!,$title:String!,$d:String){ issueCreate(input:{teamId:$t,title:$title,description:$d}){ issue { id identifier url } } }\\\",\\\"variables\\\":{\\\"t\\\":{{json.config.teamId}},\\\"title\\\":{{json.config.title}},\\\"d\\\":{{json.config.body}}}}\"},\"returns\":[{\"name\":\"Key\",\"type\":\"text\",\"sample\":\"ENG-43\",\"path\":\"data.issueCreate.issue.identifier\"},{\"name\":\"Issue ID\",\"type\":\"id\",\"sample\":\"lin_123\",\"path\":\"data.issueCreate.issue.id\"},{\"name\":\"Issue URL\",\"type\":\"url\",\"sample\":\"https://linear.app/…\",\"path\":\"data.issueCreate.issue.url\"}]},{\"id\":\"linear_add_comment\",\"label\":\"Add Issue Comment\",\"short_label\":\"comment\",\"summary\":\"Posts a Markdown comment onto a Linear Issue ID.\",\"default_name\":\"Comment on Linear Issue\",\"preview_kind\":\"issue\",\"body_label\":\"Comment (Markdown)\",\"body_placeholder\":\"Write a comment…\",\"body_mode\":\"markdown\",\"default_config\":{\"issueId\":\"{{param.issue_id}}\",\"body\":\"{{param.comment}}\"},\"fields\":[{\"key\":\"issueId\",\"label\":\"issue_id\",\"icon\":\"#\",\"kind\":\"text\",\"placeholder\":\"{{param.issue_id}}\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.linear.app/graphql\",\"body_template\":\"{\\\"query\\\":\\\"mutation($id:String!,$b:String!){ commentCreate(input:{issueId:$id,body:$b}){ comment { id url } } }\\\",\\\"variables\\\":{\\\"id\\\":{{json.config.issueId}},\\\"b\\\":{{json.config.body}}}}\"},\"returns\":[{\"name\":\"Comment ID\",\"type\":\"id\",\"sample\":\"cmt_123\",\"path\":\"data.commentCreate.comment.id\"},{\"name\":\"Comment URL\",\"type\":\"url\",\"sample\":\"https://linear.app/…\",\"path\":\"data.commentCreate.comment.url\"}]}]}"
 }
 
 fn official_manifest_discord() str {
@@ -87,11 +87,11 @@ fn official_manifest_discord() str {
 }
 
 fn official_manifest_todoist() str {
-  return "{\"schema_version\":1,\"id\":\"todoist\",\"name\":\"Todoist\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Sync Todoist projects and active tasks, and create or complete tasks from Trackr.\",\"category\":\"Productivity\",\"allowed_hosts\":[\"api.todoist.com\",\"todoist.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"bearer\",\"oauth2\"],\"default_kind\":\"bearer\",\"authorize_url\":\"https://todoist.com/oauth/authorize\",\"token_url\":\"https://todoist.com/oauth/access_token\",\"scopes\":\"data:read_write\"},\"resources\":[{\"key\":\"projects\",\"label\":\"Projects\",\"method\":\"GET\",\"url\":\"https://api.todoist.com/rest/v2/projects\",\"items_path\":\"\",\"id_path\":\"id\",\"label_path\":\"name\"}],\"inputs\":[{\"id\":\"todoist_tasks\",\"label\":\"Active Tasks\",\"short_label\":\"tasks\",\"summary\":\"Polls open tasks in Todoist (all or inside a chosen project).\",\"transport_label\":\"poll\",\"default_name\":\"Todoist Active Tasks\",\"default_config\":{\"projectId\":\"\",\"pollInterval\":10},\"fields\":[{\"key\":\"projectId\",\"label\":\"project\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"projects\",\"placeholder\":\"blank = all projects\",\"allowCustom\":true},{\"key\":\"pollInterval\",\"label\":\"poll_every\",\"icon\":\"◷\",\"kind\":\"select\",\"options\":[{\"value\":\"5\",\"label\":\"5 minutes\"},{\"value\":\"10\",\"label\":\"10 minutes\"},{\"value\":\"30\",\"label\":\"30 minutes\"}]}],\"request\":{\"method\":\"GET\",\"url\":\"https://api.todoist.com/rest/v2/tasks?project_id={{urlencode.config.projectId}}\"},\"items_path\":\"\",\"id_field\":\"id\",\"variables\":[{\"name\":\"Content\",\"type\":\"text\",\"sample\":\"Review Q4 roadmap\",\"path\":\"content\"},{\"name\":\"Description\",\"type\":\"markdown\",\"sample\":\"Check metrics…\",\"path\":\"description\"},{\"name\":\"Due\",\"type\":\"date\",\"sample\":\"2026-12-25\",\"path\":\"due.string\"},{\"name\":\"Priority\",\"type\":\"number\",\"sample\":\"4\",\"path\":\"priority\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://todoist.com/app/task/…\",\"path\":\"url\"},{\"name\":\"Task ID\",\"type\":\"id\",\"sample\":\"82736123\",\"path\":\"id\"}]}],\"outputs\":[{\"id\":\"todoist_create_task\",\"label\":\"Create Task\",\"short_label\":\"create task\",\"summary\":\"Creates a task in Todoist with due date and Markdown notes.\",\"default_name\":\"Create Todoist Task\",\"preview_kind\":\"issue\",\"body_label\":\"Description\",\"body_placeholder\":\"Optional notes…\",\"body_mode\":\"markdown\",\"default_config\":{\"projectId\":\"\",\"content\":\"{{param.title}}\",\"dueString\":\"today\",\"body\":\"{{param.notes}}\"},\"fields\":[{\"key\":\"projectId\",\"label\":\"project\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"projects\",\"placeholder\":\"optional · Inbox if blank\",\"allowCustom\":true},{\"key\":\"content\",\"label\":\"task\",\"icon\":\"T\",\"kind\":\"text\",\"placeholder\":\"{{param.title}}\"},{\"key\":\"dueString\",\"label\":\"due\",\"icon\":\"◷\",\"kind\":\"text\",\"placeholder\":\"e.g. tomorrow, every friday\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.todoist.com/rest/v2/tasks\",\"body_template\":\"{\\\"content\\\":{{json.config.content}},\\\"description\\\":{{json.config.body}},\\\"due_string\\\":{{json.config.dueString}},\\\"project_id\\\":{{json.config.projectId}}}\"},\"returns\":[{\"name\":\"Task ID\",\"type\":\"id\",\"sample\":\"82736123\",\"path\":\"id\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://todoist.com/app/task/…\",\"path\":\"url\"}]},{\"id\":\"todoist_complete_task\",\"label\":\"Complete Task\",\"short_label\":\"complete\",\"summary\":\"Marks an existing Todoist Task ID as completed.\",\"default_name\":\"Complete Todoist Task\",\"preview_kind\":\"http\",\"body_mode\":\"none\",\"default_config\":{\"taskId\":\"{{param.task_id}}\"},\"fields\":[{\"key\":\"taskId\",\"label\":\"task_id\",\"icon\":\"#\",\"kind\":\"text\",\"placeholder\":\"{{param.task_id}}\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.todoist.com/rest/v2/tasks/{{urlencode.config.taskId}}/close\",\"body_template\":\"\"},\"returns\":[{\"name\":\"Status\",\"type\":\"number\",\"sample\":\"204\"}]}]}"
+  return "{\"schema_version\":1,\"id\":\"todoist\",\"name\":\"Todoist\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Sync Todoist projects and active tasks, and create or complete tasks from Trackr.\",\"category\":\"Productivity\",\"allowed_hosts\":[\"api.todoist.com\",\"todoist.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"bearer\",\"oauth2\"],\"default_kind\":\"bearer\",\"authorize_url\":\"https://todoist.com/oauth/authorize\",\"token_url\":\"https://todoist.com/oauth/access_token\",\"scopes\":\"data:read_write\"},\"resources\":[{\"key\":\"projects\",\"label\":\"Projects\",\"method\":\"GET\",\"url\":\"https://api.todoist.com/rest/v2/projects\",\"items_path\":\"\",\"id_path\":\"id\",\"label_path\":\"name\"}],\"inputs\":[{\"id\":\"todoist_tasks\",\"label\":\"Active Tasks\",\"short_label\":\"tasks\",\"summary\":\"Polls open tasks in Todoist (all or inside a chosen project).\",\"transport_label\":\"poll\",\"default_name\":\"Todoist Active Tasks\",\"default_config\":{\"projectId\":\"\",\"pollInterval\":10},\"fields\":[{\"key\":\"projectId\",\"label\":\"project\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"projects\",\"placeholder\":\"blank = all projects\",\"allowCustom\":true},{\"key\":\"pollInterval\",\"label\":\"poll_every\",\"icon\":\"◷\",\"kind\":\"select\",\"options\":[{\"value\":\"5\",\"label\":\"5 minutes\"},{\"value\":\"10\",\"label\":\"10 minutes\"},{\"value\":\"30\",\"label\":\"30 minutes\"}]}],\"request\":{\"method\":\"GET\",\"url\":\"https://api.todoist.com/rest/v2/tasks?project_id={{urlencode.config.projectId}}\",\"omit_empty_query\":true},\"items_path\":\"\",\"id_field\":\"id\",\"variables\":[{\"name\":\"Content\",\"type\":\"text\",\"sample\":\"Review Q4 roadmap\",\"path\":\"content\"},{\"name\":\"Description\",\"type\":\"markdown\",\"sample\":\"Check metrics…\",\"path\":\"description\"},{\"name\":\"Due\",\"type\":\"date\",\"sample\":\"2026-12-25\",\"path\":\"due.string\"},{\"name\":\"Priority\",\"type\":\"number\",\"sample\":\"4\",\"path\":\"priority\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://todoist.com/app/task/…\",\"path\":\"url\"},{\"name\":\"Task ID\",\"type\":\"id\",\"sample\":\"82736123\",\"path\":\"id\"}]}],\"outputs\":[{\"id\":\"todoist_create_task\",\"label\":\"Create Task\",\"short_label\":\"create task\",\"summary\":\"Creates a task in Todoist with due date and Markdown notes.\",\"default_name\":\"Create Todoist Task\",\"preview_kind\":\"issue\",\"body_label\":\"Description\",\"body_placeholder\":\"Optional notes…\",\"body_mode\":\"markdown\",\"default_config\":{\"projectId\":\"\",\"content\":\"{{param.title}}\",\"dueString\":\"today\",\"body\":\"{{param.notes}}\"},\"fields\":[{\"key\":\"projectId\",\"label\":\"project\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"projects\",\"placeholder\":\"optional · Inbox if blank\",\"allowCustom\":true},{\"key\":\"content\",\"label\":\"task\",\"icon\":\"T\",\"kind\":\"text\",\"placeholder\":\"{{param.title}}\"},{\"key\":\"dueString\",\"label\":\"due\",\"icon\":\"◷\",\"kind\":\"text\",\"placeholder\":\"e.g. tomorrow, every friday\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.todoist.com/rest/v2/tasks\",\"body_template\":\"{\\\"content\\\":{{json.config.content}},\\\"description\\\":{{json.config.body}},\\\"due_string\\\":{{json.config.dueString}},\\\"project_id\\\":{{json.config.projectId}}}\",\"omit_empty_fields\":[\"project_id\",\"due_string\",\"description\"]},\"returns\":[{\"name\":\"Task ID\",\"type\":\"id\",\"sample\":\"82736123\",\"path\":\"id\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://todoist.com/app/task/…\",\"path\":\"url\"}]},{\"id\":\"todoist_complete_task\",\"label\":\"Complete Task\",\"short_label\":\"complete\",\"summary\":\"Marks an existing Todoist Task ID as completed.\",\"default_name\":\"Complete Todoist Task\",\"preview_kind\":\"http\",\"body_mode\":\"none\",\"default_config\":{\"taskId\":\"{{param.task_id}}\"},\"fields\":[{\"key\":\"taskId\",\"label\":\"task_id\",\"icon\":\"#\",\"kind\":\"text\",\"placeholder\":\"{{param.task_id}}\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.todoist.com/rest/v2/tasks/{{urlencode.config.taskId}}/close\",\"body_template\":\"\"},\"returns\":[{\"name\":\"Status\",\"type\":\"number\",\"sample\":\"204\"}]}]}"
 }
 
 fn official_manifest_notion() str {
-  return "{\"schema_version\":1,\"id\":\"notion\",\"name\":\"Notion\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Query Notion databases and create new database pages using an internal integration token.\",\"category\":\"Knowledge\",\"allowed_hosts\":[\"api.notion.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"bearer\"],\"default_kind\":\"bearer\",\"headers\":[{\"name\":\"Notion-Version\",\"value\":\"2022-06-28\"}]},\"resources\":[{\"key\":\"databases\",\"label\":\"Databases\",\"method\":\"POST\",\"url\":\"https://api.notion.com/v1/search\",\"body\":\"{\\\"filter\\\":{\\\"value\\\":\\\"database\\\",\\\"property\\\":\\\"object\\\"},\\\"page_size\\\":25}\",\"items_path\":\"results\",\"id_path\":\"id\",\"label_path\":\"title.0.plain_text\"}],\"inputs\":[{\"id\":\"notion_database_query\",\"label\":\"Database Pages\",\"short_label\":\"database\",\"summary\":\"Polls recently edited pages from a Notion database.\",\"transport_label\":\"poll\",\"default_name\":\"Notion Database Sync\",\"default_config\":{\"databaseId\":\"\",\"pollInterval\":15},\"fields\":[{\"key\":\"databaseId\",\"label\":\"database\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"databases\",\"placeholder\":\"Notion Database ID\",\"allowCustom\":true},{\"key\":\"pollInterval\",\"label\":\"poll_every\",\"icon\":\"◷\",\"kind\":\"select\",\"options\":[{\"value\":\"5\",\"label\":\"5 minutes\"},{\"value\":\"15\",\"label\":\"15 minutes\"},{\"value\":\"60\",\"label\":\"1 hour\"}]}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.notion.com/v1/databases/{{urlencode.config.databaseId}}/query\",\"body_template\":\"{\\\"page_size\\\":25}\"},\"items_path\":\"results\",\"id_field\":\"id\",\"variables\":[{\"name\":\"Page ID\",\"type\":\"id\",\"sample\":\"1a2b3c…\",\"path\":\"id\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://www.notion.so/…\",\"path\":\"url\"},{\"name\":\"Last Edited\",\"type\":\"date\",\"sample\":\"2026-12-24T12:00:00Z\",\"path\":\"last_edited_time\"}]}],\"outputs\":[{\"id\":\"notion_create_page\",\"label\":\"Create Database Page\",\"short_label\":\"create page\",\"summary\":\"Creates a new page inside a Notion database.\",\"default_name\":\"Create Notion Page\",\"preview_kind\":\"issue\",\"body_mode\":\"none\",\"default_config\":{\"databaseId\":\"\",\"title\":\"{{param.title}}\"},\"fields\":[{\"key\":\"databaseId\",\"label\":\"database\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"databases\",\"placeholder\":\"Notion Database ID\",\"allowCustom\":true},{\"key\":\"title\",\"label\":\"title\",\"icon\":\"T\",\"kind\":\"text\",\"placeholder\":\"{{param.title}}\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.notion.com/v1/pages\",\"body_template\":\"{\\\"parent\\\":{\\\"database_id\\\":{{json.config.databaseId}}},\\\"properties\\\":{\\\"Name\\\":{\\\"title\\\":[{\\\"text\\\":{\\\"content\\\":{{json.config.title}}}}]}}}\"},\"returns\":[{\"name\":\"Page ID\",\"type\":\"id\",\"sample\":\"1a2b3c…\",\"path\":\"id\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://www.notion.so/…\",\"path\":\"url\"}]}]}"
+  return "{\"schema_version\":1,\"id\":\"notion\",\"name\":\"Notion\",\"tier\":\"official\",\"version\":\"1.0.0\",\"author\":\"17robots\",\"description\":\"Query Notion databases and create new database pages using an internal integration token.\",\"category\":\"Knowledge\",\"allowed_hosts\":[\"api.notion.com\"],\"allow_local_network\":false,\"auth\":{\"kinds\":[\"bearer\"],\"default_kind\":\"bearer\",\"headers\":[{\"name\":\"Notion-Version\",\"value\":\"2022-06-28\"}]},\"resources\":[{\"key\":\"databases\",\"label\":\"Databases\",\"method\":\"POST\",\"url\":\"https://api.notion.com/v1/search\",\"body\":\"{\\\"filter\\\":{\\\"value\\\":\\\"database\\\",\\\"property\\\":\\\"object\\\"},\\\"page_size\\\":25}\",\"items_path\":\"results\",\"id_path\":\"id\",\"label_path\":\"title.0.plain_text\"}],\"inputs\":[{\"id\":\"notion_database_query\",\"label\":\"Database Pages\",\"short_label\":\"database\",\"summary\":\"Polls recently edited pages from a Notion database.\",\"transport_label\":\"poll\",\"default_name\":\"Notion Database Sync\",\"default_config\":{\"databaseId\":\"\",\"pollInterval\":15},\"fields\":[{\"key\":\"databaseId\",\"label\":\"database\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"databases\",\"placeholder\":\"Notion Database ID\",\"allowCustom\":true},{\"key\":\"pollInterval\",\"label\":\"poll_every\",\"icon\":\"◷\",\"kind\":\"select\",\"options\":[{\"value\":\"5\",\"label\":\"5 minutes\"},{\"value\":\"15\",\"label\":\"15 minutes\"},{\"value\":\"60\",\"label\":\"1 hour\"}]}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.notion.com/v1/databases/{{urlencode.config.databaseId}}/query\",\"body_template\":\"{\\\"page_size\\\":25}\"},\"items_path\":\"results\",\"id_field\":\"id\",\"variables\":[{\"name\":\"Title\",\"type\":\"text\",\"sample\":\"Launch checklist\",\"path\":\"properties.*.title.0.plain_text\"},{\"name\":\"Page ID\",\"type\":\"id\",\"sample\":\"1a2b3c…\",\"path\":\"id\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://www.notion.so/…\",\"path\":\"url\"},{\"name\":\"Last Edited\",\"type\":\"date\",\"sample\":\"2026-12-24T12:00:00Z\",\"path\":\"last_edited_time\"}]}],\"outputs\":[{\"id\":\"notion_create_page\",\"label\":\"Create Database Page\",\"short_label\":\"create page\",\"summary\":\"Creates a new page inside a Notion database.\",\"default_name\":\"Create Notion Page\",\"preview_kind\":\"issue\",\"body_mode\":\"none\",\"default_config\":{\"databaseId\":\"\",\"titleProp\":\"Name\",\"title\":\"{{param.title}}\"},\"fields\":[{\"key\":\"databaseId\",\"label\":\"database\",\"icon\":\"▤\",\"kind\":\"resource\",\"resourceGroup\":\"databases\",\"placeholder\":\"Notion Database ID\",\"allowCustom\":true},{\"key\":\"titleProp\",\"label\":\"title_property\",\"icon\":\"T\",\"kind\":\"text\",\"placeholder\":\"Name\"},{\"key\":\"title\",\"label\":\"title\",\"icon\":\"T\",\"kind\":\"text\",\"placeholder\":\"{{param.title}}\"}],\"request\":{\"method\":\"POST\",\"url\":\"https://api.notion.com/v1/pages\",\"body_template\":\"{\\\"parent\\\":{\\\"database_id\\\":{{json.config.databaseId}}},\\\"properties\\\":{ {{json.config.titleProp|Name}}:{\\\"title\\\":[{\\\"text\\\":{\\\"content\\\":{{json.config.title}}}}]}}}\"},\"returns\":[{\"name\":\"Page ID\",\"type\":\"id\",\"sample\":\"1a2b3c…\",\"path\":\"id\"},{\"name\":\"URL\",\"type\":\"url\",\"sample\":\"https://www.notion.so/…\",\"path\":\"url\"}]}]}"
 }
 
 fn official_manifest_home_assistant() str {
@@ -250,6 +250,7 @@ pub fn find_pack_manifest_for_kind(eng: *const Engine, workspace_id: i64, kind_i
   arr_key := "inputs"
   if is_output { arr_key = "outputs" }
   for p in packs {
+    if !p.enabled { continue }
     if p.manifest_json.len <= 2 { continue }
     doc := json.parse_borrowed(p.manifest_json) catch &json.Nil
     arr := json.object_get(doc, arr_key)
@@ -440,6 +441,93 @@ pub fn integration_provider_defaults(eng: *const Engine, workspace_id: i64, prov
 
 // --- Declarative Template Renderer for Pack Requests ---
 
+fn pack_config_value(
+  key_spec: str,
+  cfg: *const json.Value,
+  params: *const json.Value,
+  account_email: str,
+  account_tz: str,
+  scope: *const TemplateScope,
+  has_scope: bool,
+) str in region {
+  key := key_spec
+  fallback := ""
+  pipe := strings.find_byte(key_spec, '|') catch key_spec.len
+  if pipe < key_spec.len {
+    key = strings.trim(key_spec[..pipe])
+    fallback = key_spec[pipe + 1..]
+  }
+  raw := cs_render_value(cs_str(cfg, key), params, account_email, account_tz, scope, has_scope)
+  if strings.trim(raw).len == 0 && fallback.len > 0 {
+    return fallback
+  }
+  return raw
+}
+
+fn strip_empty_query_params(url: str) str in region {
+  q := strings.find_byte(url, '?') catch { return url }
+  base := url[..q]
+  rest := url[q + 1..]
+  frag := ""
+  hash := strings.find_byte(rest, '#') catch rest.len
+  if hash < rest.len {
+    frag = rest[hash..]
+    rest = rest[..hash]
+  }
+  b := strings.make_builder(url.len)
+  strings.push(&b, base)
+  kept := 0
+  start: usize = 0
+  for i in 0..rest.len + 1 {
+    if i == rest.len || rest[i] == '&' {
+      part := rest[start..i]
+      start = i + 1
+      if part.len == 0 { continue }
+      eq := strings.find_byte(part, '=') catch part.len
+      if eq < part.len && part[eq + 1..].len == 0 {
+        continue
+      }
+      if kept == 0 {
+        strings.push_byte(&b, '?')
+      } else {
+        strings.push_byte(&b, '&')
+      }
+      strings.push(&b, part)
+      kept += 1
+    }
+  }
+  strings.push(&b, frag)
+  return strings.text(&b)
+}
+
+fn omit_empty_json_object_fields(body: str, fields_arr: *const json.Value) str in region {
+  if body.len == 0 || !json.is_array(fields_arr) || json.count(fields_arr) == 0 { return body }
+  doc := json.parse_borrowed(body) catch { return body }
+  if !json.is_object(doc) { return body }
+  w := json.writer(#alloc([]u8, body.len * 2 + 128))
+  json.object_begin(&w)
+  ch := doc.first
+  for ch != nil {
+    skip := false
+    if json.is_string(ch) && strings.trim(json_value_text(ch)).len == 0 {
+      for i in 0..json.count(fields_arr) {
+        fname := strings.trim(json_value_text(json.at(fields_arr, i)))
+        if fname == ch.key {
+          skip = true
+          break
+        }
+      }
+    }
+    if !skip {
+      json.key(&w, ch.key)
+      write_json_value(&w, ch)
+    }
+    ch = ch.next
+  }
+  json.object_end(&w)
+  return json.finish(&w) catch body
+}
+
 fn pack_render_template(
   tpl: str,
   cfg: *const json.Value,
@@ -466,16 +554,13 @@ fn pack_render_template(
       if found {
         expr := strings.trim(tpl[i + 2..j])
         if strings.starts_with(expr, "json.config.") {
-          key := expr[12..]
-          raw := cs_render_value(cs_str(cfg, key), params, account_email, account_tz, scope, has_scope)
+          raw := pack_config_value(expr[12..], cfg, params, account_email, account_tz, scope, has_scope)
           strings.push(&b, json.write_string(raw))
         } else if strings.starts_with(expr, "urlencode.config.") {
-          key := expr[17..]
-          raw := cs_render_value(cs_str(cfg, key), params, account_email, account_tz, scope, has_scope)
+          raw := pack_config_value(expr[17..], cfg, params, account_email, account_tz, scope, has_scope)
           strings.push(&b, conn_url_encode(raw))
         } else if strings.starts_with(expr, "config.") {
-          key := expr[7..]
-          raw := cs_render_value(cs_str(cfg, key), params, account_email, account_tz, scope, has_scope)
+          raw := pack_config_value(expr[7..], cfg, params, account_email, account_tz, scope, has_scope)
           strings.push(&b, raw)
         } else {
           // Delegate {{param.*}}, {{account.*}}, or automation scope tokens
@@ -528,7 +613,7 @@ pub fn discover_pack_resources(
     if integration_url_check(manifest_doc, url).len > 0 { continue }
 
     hdrs: [..]http.Header
-    #push(&hdrs, auth_hdr)
+    if token.len > 0 { #push(&hdrs, auth_hdr) }
     #push(&hdrs, .{ name: "Accept", value: "application/json" })
     #push(&hdrs, .{ name: "User-Agent", value: "trackr" })
     if body.len > 0 { #push(&hdrs, .{ name: "Content-Type", value: "application/json" }) }
@@ -571,11 +656,15 @@ pub fn compile_pack_input_poll(manifest_doc: *const json.Value, event_kind: str,
   empty_scope: TemplateScope = .{}
   url_tpl := strings.trim(json.get<str>(req, "url") catch "")
   url := pack_render_template(url_tpl, cfg, &json.Nil, "", "UTC", &empty_scope, false)
+  if json.get<bool>(req, "omit_empty_query") catch false {
+    url = strip_empty_query_params(url)
+  }
   method := normalize_http_method(json.get<str>(req, "method") catch "GET")
   body_tpl := json.get<str>(req, "body_template") catch ""
   body := ""
   if body_tpl.len > 0 {
     body = pack_render_template(body_tpl, cfg, &json.Nil, "", "UTC", &empty_scope, false)
+    body = omit_empty_json_object_fields(body, json.object_get(req, "omit_empty_fields"))
   }
   items_path := strings.trim(json.get<str>(entry, "items_path") catch "")
   id_field := strings.trim(json.get<str>(entry, "id_field") catch "id")
@@ -641,6 +730,9 @@ pub fn compile_pack_output_request(
   req := json.object_get(entry, "request")
   url_tpl := strings.trim(json.get<str>(req, "url") catch "")
   url := pack_render_template(url_tpl, cfg, params, account_email, account_tz, scope, has_scope)
+  if json.get<bool>(req, "omit_empty_query") catch false {
+    url = strip_empty_query_params(url)
+  }
   if url.len == 0 { return .{ ok: false, error: "Output request URL is empty" } }
   host_err := integration_url_check(manifest_doc, url)
   if host_err.len > 0 { return .{ ok: false, error: host_err } }
@@ -653,6 +745,7 @@ pub fn compile_pack_output_request(
     body = pack_render_template(raw_tpl, cfg, params, account_email, account_tz, scope, has_scope)
   } else if body_tpl.len > 0 {
     body = pack_render_template(body_tpl, cfg, params, account_email, account_tz, scope, has_scope)
+    body = omit_empty_json_object_fields(body, json.object_get(req, "omit_empty_fields"))
   }
 
   hdrs: [..]CompiledHeader

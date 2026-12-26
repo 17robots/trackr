@@ -133,7 +133,7 @@ import { setActiveVimWriteHandler } from "./editor/vimWrite";
 import { canEdit, currentUser } from "./app/access";
 import type { HistoryEntry } from "./app/modalState";
 import { isSameLogicalNode } from "./app/optimisticNodes";
-import { undoHost, undoKeyOf, type TextFallback } from "./undoHost";
+import { undoHost, undoKeyOf } from "./undoHost";
 
 export type { ObsidianEditorProps, ObsidianMode } from "./editor/types";
 
@@ -758,8 +758,114 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   // (so the cursor and text come back exactly, past changes made outside
   // it); else in the page's text (undoTarget).
   const historyCompartment = new Compartment();
-  // Each step's way back once this editor is gone (undoTarget).
-  const stepFallback = new WeakMap<HistoryEntry, TextFallback>();
+  // Compact patch-based fallback per undo step (stores only `{ from, to, insert, deleted }`
+  // deltas instead of cloning full before/after document strings on every keystroke).
+  interface TextPatch {
+    from: number;
+    to: number;
+    insert: string;
+    deleted: string;
+  }
+  interface UndoPatchStep {
+    pageId: number;
+    bodyFor: (doc: string) => string;
+    txPatches: TextPatch[][];
+    session: UndoPatchSession;
+    index: number;
+  }
+  interface UndoPatchSession {
+    steps: UndoPatchStep[];
+    cursor: number;
+    anchorText: string | null;
+    anchorCursor: number;
+  }
+  const createUndoPatchSession = (): UndoPatchSession => ({
+    steps: [],
+    cursor: 0,
+    anchorText: null,
+    anchorCursor: 0,
+  });
+  const applyTxForward = (text: string, patches: readonly TextPatch[]): string => {
+    let out = text;
+    // Patches from iterChanges are in ascending `from` order; apply right-to-left so offsets stay valid.
+    for (let i = patches.length - 1; i >= 0; i--) {
+      const p = patches[i];
+      out = out.slice(0, p.from) + p.insert + out.slice(p.to);
+    }
+    return out;
+  };
+  const applyTxBackward = (text: string, patches: readonly TextPatch[]): string => {
+    // Forward shifts each subsequent patch's start by the cumulative delta of earlier patches.
+    let delta = 0;
+    const mapped: Array<{ from: number; to: number; deleted: string }> = [];
+    for (let i = 0; i < patches.length; i++) {
+      const p = patches[i];
+      const afterFrom = p.from + delta;
+      const afterTo = afterFrom + p.insert.length;
+      mapped.push({ from: afterFrom, to: afterTo, deleted: p.deleted });
+      delta += p.insert.length - (p.to - p.from);
+    }
+    let out = text;
+    for (let i = mapped.length - 1; i >= 0; i--) {
+      const m = mapped[i];
+      out = out.slice(0, m.from) + m.deleted + out.slice(m.to);
+    }
+    return out;
+  };
+  const applyStepForward = (text: string, step: UndoPatchStep): string => {
+    let cur = text;
+    for (let i = 0; i < step.txPatches.length; i++) {
+      cur = applyTxForward(cur, step.txPatches[i]);
+    }
+    return cur;
+  };
+  const applyStepBackward = (text: string, step: UndoPatchStep): string => {
+    let cur = text;
+    for (let i = step.txPatches.length - 1; i >= 0; i--) {
+      cur = applyTxBackward(cur, step.txPatches[i]);
+    }
+    return cur;
+  };
+  const extractTxPatches = (tr: Transaction): TextPatch[] => {
+    const patches: TextPatch[] = [];
+    tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+      patches.push({
+        from: fromA,
+        to: toA,
+        insert: inserted.toString(),
+        deleted: tr.startState.doc.sliceString(fromA, toA),
+      });
+    });
+    return patches;
+  };
+  const reconstructStepDocs = (step: UndoPatchStep): { before: string; after: string } | null => {
+    const s = step.session;
+    const baseText = s.anchorText ?? (cmView ? cmView.state.doc.toString() : null);
+    if (baseText === null) return null;
+    let cur = baseText;
+    let curIdx = s.anchorText !== null ? s.anchorCursor : s.cursor;
+    while (curIdx > step.index) {
+      curIdx -= 1;
+      cur = applyStepBackward(cur, s.steps[curIdx]);
+    }
+    while (curIdx < step.index) {
+      cur = applyStepForward(cur, s.steps[curIdx]);
+      curIdx += 1;
+    }
+    const before = cur;
+    const after = applyStepForward(before, step);
+    return { before, after };
+  };
+
+  let patchSession = createUndoPatchSession();
+  const finalizePatchSession = (view: EditorView | undefined, snapshotText?: string) => {
+    if (patchSession.steps.length > 0 && patchSession.anchorText === null) {
+      patchSession.anchorText = snapshotText ?? (view ? view.state.doc.toString() : null);
+      patchSession.anchorCursor = patchSession.cursor;
+    }
+    patchSession = createUndoPatchSession();
+  };
+  const stepFallback = new WeakMap<HistoryEntry, UndoPatchStep>();
   // Bumped when the editor starts showing another page or goes: steps from
   // before are no longer this editor's to take back.
   let undoSession = 0;
@@ -778,6 +884,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
 
   /** Ends this editor's undo steps: CodeMirror's history starts afresh. */
   function resetUndoSession(view: EditorView | undefined) {
+    finalizePatchSession(view);
     undoSession += 1;
     lastStep = null;
     if (!view) return;
@@ -792,23 +899,33 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     const target = props.undoTarget;
     for (const tr of transactions) {
       if (!tr.docChanged || tr.isUserEvent("undo") || tr.isUserEvent("redo")) continue;
-      if (tr.annotation(Transaction.addToHistory) === false) continue;
-      const afterDoc = tr.state.doc.toString();
+      if (tr.annotation(Transaction.addToHistory) === false) {
+        // Non-history external change shifts offsets; snapshot prior chain once and start a fresh chain.
+        if (patchSession.steps.length > 0) {
+          finalizePatchSession(view, tr.startState.doc.toString());
+        }
+        continue;
+      }
+      const txPatches = target ? extractTxPatches(tr) : [];
       // CodeMirror joins a composition's later parts without asking (exactly "input.type.compose").
       const joined = lastStep !== null &&
         (tr === joinedTr || (tr.annotation(Transaction.userEvent) === "input.type.compose" && host.isNewest(lastStep)));
       if (joined && lastStep) {
         const fb = stepFallback.get(lastStep);
-        if (fb && target) fb.after = target.bodyFor(afterDoc);
+        if (fb && txPatches.length > 0) fb.txPatches.push(txPatches);
         continue;
       }
       const session = undoSession;
       const alive = () => cmView === view && undoSession === session;
+      const curPatchSession = patchSession;
       const entry: HistoryEntry = {
         label: target?.label ?? "Edit text",
         undo: async () => {
           if (alive()) {
             cmUndo(view);
+            if (curPatchSession === patchSession && patchSession.cursor > 0) {
+              patchSession.cursor -= 1;
+            }
             settleVimAfterStep(view);
             // The page's own fix of the text (rows put at the end for a row
             // line an edit took, dropped again) lands before it is saved.
@@ -817,11 +934,15 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             return;
           }
           const fb = stepFallback.get(entry);
-          if (fb) await host.restoreText(fb.pageId, fb.after, fb.before);
+          const docs = fb ? reconstructStepDocs(fb) : null;
+          if (fb && docs) await host.restoreText(fb.pageId, fb.bodyFor(docs.after), fb.bodyFor(docs.before));
         },
         redo: async () => {
           if (alive()) {
             cmRedo(view);
+            if (curPatchSession === patchSession && patchSession.cursor < patchSession.steps.length) {
+              patchSession.cursor += 1;
+            }
             settleVimAfterStep(view);
             // The page's own fix of the text (rows put at the end for a row
             // line an edit took, dropped again) lands before it is saved.
@@ -830,15 +951,24 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             return;
           }
           const fb = stepFallback.get(entry);
-          if (fb) await host.restoreText(fb.pageId, fb.before, fb.after);
+          const docs = fb ? reconstructStepDocs(fb) : null;
+          if (fb && docs) await host.restoreText(fb.pageId, fb.bodyFor(docs.before), fb.bodyFor(docs.after));
         },
       };
       if (target) {
-        stepFallback.set(entry, {
+        if (curPatchSession.cursor < curPatchSession.steps.length) {
+          curPatchSession.steps.length = curPatchSession.cursor;
+        }
+        const step: UndoPatchStep = {
           pageId: target.pageId,
-          before: target.bodyFor(tr.startState.doc.toString()),
-          after: target.bodyFor(afterDoc),
-        });
+          bodyFor: target.bodyFor,
+          txPatches: [txPatches],
+          session: curPatchSession,
+          index: curPatchSession.steps.length,
+        };
+        curPatchSession.steps.push(step);
+        curPatchSession.cursor = curPatchSession.steps.length;
+        stepFallback.set(entry, step);
       }
       lastStep = entry;
       host.push(entry);
@@ -883,7 +1013,34 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   }
 
   let wrapEl: HTMLDivElement | undefined;
-  const docHeadings = createMemo(() => extractDocumentHeadings(props.value));
+  const [headingsSource, setHeadingsSource] = createSignal(props.value);
+  let headingsDebounceTimer: number | undefined;
+  let lastHeadingsNodeId: number | null | undefined = currentNodeId();
+  createEffect(
+    () => ({ val: props.value, nodeId: currentNodeId(), mode: props.mode }),
+    ({ val, nodeId, mode }) => {
+      if (headingsDebounceTimer !== undefined) {
+        window.clearTimeout(headingsDebounceTimer);
+        headingsDebounceTimer = undefined;
+      }
+      if (!isSameLogicalNode(nodeId, lastHeadingsNodeId) || mode === "preview") {
+        lastHeadingsNodeId = nodeId;
+        setHeadingsSource(val);
+        return;
+      }
+      headingsDebounceTimer = window.setTimeout(() => {
+        headingsDebounceTimer = undefined;
+        setHeadingsSource(val);
+      }, 200);
+    },
+  );
+  onCleanup(() => {
+    if (headingsDebounceTimer !== undefined) {
+      window.clearTimeout(headingsDebounceTimer);
+      headingsDebounceTimer = undefined;
+    }
+  });
+  const docHeadings = createMemo(() => extractDocumentHeadings(headingsSource()));
 
   function jumpToHeading(headingQuery: string, exactLineIdx?: number) {
     const trimmedQuery = headingQuery.trim();
@@ -908,7 +1065,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     const match =
       exactLineIdx !== undefined
         ? { lineIdx: exactLineIdx, slug: wantSlug }
-        : docHeadings().find(
+        : extractDocumentHeadings(props.value).find(
             (h) => h.slug === wantSlug || h.text.trim().toLowerCase() === wantLow,
           );
     if (!match) return;
@@ -1068,7 +1225,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
               props.onChange(next);
               scheduleSave(next);
             }
-            syncEmbedMounts();
+            syncEmbedMounts(update.transactions);
             if (find.findOpen()) find.setDocTick((n) => n + 1);
           }
           if (update.focusChanged) {
@@ -1356,6 +1513,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     detachVimModeListener();
     setEmbedMounts([]);
     clearEmbedDomCache();
+    finalizePatchSession(cmView);
     undoSession += 1;
     lastStep = null;
     if (cmView) {

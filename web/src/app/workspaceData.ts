@@ -27,6 +27,11 @@ import { isRow } from "../pageView";
 import { shallowArrayEqual, shallowRecordEqual } from "../reactive";
 import { isReportBlock } from "../reports";
 import {
+  searchWorkspaceMatches,
+  type GlobalSearchOptions,
+  type SearchNodeHit,
+} from "../searchEngine";
+import {
   collectionBadgeLabelForNode as resolveCollectionBadgeLabel,
   collectionDefaultFullWidthForNode as resolveCollectionDefaultFullWidth,
   collectionFieldsForNode as resolveCollectionFields,
@@ -45,7 +50,173 @@ const EMPTY_DOC_BLOCKS: PageBlock[] = [];
 /** Minimum vault size before lazily-loaded cold page bodies are evicted from JS heap. */
 export const BODY_LRU_NODE_THRESHOLD = 500;
 /** Maximum non-dirty, non-pinned hydrated page bodies retained in JS heap on large vaults. */
-export const BODY_LRU_MAX_HYDRATED = 80;
+export const BODY_LRU_MAX_HYDRATED = 200;
+
+export interface HydratedBodyItem {
+  id: number;
+  body_md: string;
+  updated_at?: string;
+  node?: TrackrNode;
+}
+
+const activeViewPinnedBodies = new Map<string, Set<number>>();
+
+/** Registers the visible/active card IDs for a mounted view so cold-body LRU eviction never evicts them. */
+export function setPinnedViewBodyIds(scope: string, ids: Iterable<number>): void {
+  const next = new Set<number>();
+  for (const id of ids) {
+    if (id > 0) next.add(id);
+  }
+  if (next.size === 0) activeViewPinnedBodies.delete(scope);
+  else activeViewPinnedBodies.set(scope, next);
+}
+
+/** Releases a mounted view's pinned body IDs on unmount or view switch. */
+export function clearPinnedViewBodyIds(scope: string): void {
+  activeViewPinnedBodies.delete(scope);
+}
+
+/** Collects all currently pinned body IDs across active views plus optional caller pins. */
+export function collectPinnedBodyIds(extra?: Iterable<number>): Set<number> {
+  const out = new Set<number>();
+  if (extra) {
+    for (const id of extra) {
+      if (id > 0) out.add(id);
+    }
+  }
+  for (const set of activeViewPinnedBodies.values()) {
+    for (const id of set) out.add(id);
+  }
+  return out;
+}
+
+export interface BatchedBodyHydratorDeps {
+  getWorkspaceId: () => number | null;
+  isConnected: () => boolean;
+  getNodeById: (id: number) => TrackrNode | undefined;
+  fetchBodies: (wsId: number, ids: number[]) => Promise<HydratedBodyItem[]>;
+  applyBatch: (
+    wsId: number,
+    bodies: ReadonlyMap<number, HydratedBodyItem>,
+    extraPinnedIds: ReadonlySet<number>,
+  ) => void;
+  maxBatchSize?: number;
+}
+
+/**
+ * Coalesces same-tick `hydrate(nodeId)` requests into batched `fetchBodies` calls and applies
+ * each batch in a single state update instead of N× full-vault `.map()` sweeps.
+ */
+export function createBatchedBodyHydrator(deps: BatchedBodyHydratorDeps) {
+  const maxBatchSize = Math.max(1, deps.maxBatchSize ?? 100);
+  const inflight = new Map<string, Promise<TrackrNode | null>>();
+  const resolvers = new Map<string, (node: TrackrNode | null) => void>();
+  const pendingByWs = new Map<number, { ids: Set<number>; pinned: Set<number> }>();
+  let flushScheduled = false;
+
+  const scheduleFlush = () => {
+    if (flushScheduled) return;
+    flushScheduled = true;
+    queueMicrotask(() => {
+      flushScheduled = false;
+      const entries = Array.from(pendingByWs.entries());
+      pendingByWs.clear();
+      for (const [wsId, entry] of entries) {
+        const allIds = Array.from(entry.ids);
+        const batchPinned = entry.pinned;
+        for (let offset = 0; offset < allIds.length; offset += maxBatchSize) {
+          const chunk = allIds.slice(offset, offset + maxBatchSize);
+          void runChunk(wsId, chunk, batchPinned);
+        }
+      }
+    });
+  };
+
+  const runChunk = async (wsId: number, chunk: number[], extraPinned: ReadonlySet<number>) => {
+    try {
+      const items = await deps.fetchBodies(wsId, chunk);
+      if (deps.getWorkspaceId() !== wsId) {
+        for (const id of chunk) resolveKey(`${wsId}:${id}`, null);
+        return;
+      }
+      const bodyMap = new Map<number, HydratedBodyItem>();
+      for (const item of items) {
+        if (item && item.id > 0) bodyMap.set(item.id, item);
+      }
+      if (bodyMap.size > 0) {
+        deps.applyBatch(wsId, bodyMap, extraPinned);
+      }
+      for (const id of chunk) {
+        const key = `${wsId}:${id}`;
+        const item = bodyMap.get(id);
+        if (!item) {
+          resolveKey(key, null);
+          continue;
+        }
+        const live = deps.getNodeById(id);
+        const resolvedNode =
+          live ??
+          item.node ??
+          null;
+        resolveKey(key, resolvedNode);
+      }
+    } catch {
+      for (const id of chunk) resolveKey(`${wsId}:${id}`, null);
+    }
+  };
+
+  const resolveKey = (key: string, node: TrackrNode | null) => {
+    const fn = resolvers.get(key);
+    resolvers.delete(key);
+    inflight.delete(key);
+    fn?.(node);
+  };
+
+  function hydrate(nodeId: number, extraPinnedIds?: Iterable<number>): Promise<TrackrNode | null> {
+    const wsId = deps.getWorkspaceId();
+    if (!wsId || !deps.isConnected() || nodeId <= 0) return Promise.resolve(null);
+    const existing = deps.getNodeById(nodeId);
+    if (!existing) return Promise.resolve(null);
+    if (!existing.body_omitted) return Promise.resolve(existing);
+
+    const key = `${wsId}:${nodeId}`;
+    const existingPromise = inflight.get(key);
+    if (existingPromise) {
+      if (extraPinnedIds) {
+        let bucket = pendingByWs.get(wsId);
+        if (bucket) {
+          for (const pid of extraPinnedIds) {
+            if (pid > 0) bucket.pinned.add(pid);
+          }
+        }
+      }
+      return existingPromise;
+    }
+
+    let resolveFn!: (node: TrackrNode | null) => void;
+    const promise = new Promise<TrackrNode | null>((resolve) => {
+      resolveFn = resolve;
+    });
+    inflight.set(key, promise);
+    resolvers.set(key, resolveFn);
+
+    let bucket = pendingByWs.get(wsId);
+    if (!bucket) {
+      bucket = { ids: new Set<number>(), pinned: new Set<number>() };
+      pendingByWs.set(wsId, bucket);
+    }
+    bucket.ids.add(nodeId);
+    if (extraPinnedIds) {
+      for (const pid of extraPinnedIds) {
+        if (pid > 0) bucket.pinned.add(pid);
+      }
+    }
+    scheduleFlush();
+    return promise;
+  }
+
+  return { hydrate };
+}
 
 /**
  * Evicts the coldest hydrated non-dirty, non-pinned page bodies on large vaults (>500 nodes)
@@ -86,6 +257,61 @@ export function evictColdBodies(
     return n;
   });
   return changed ? next : nodes;
+}
+
+/**
+ * Runs local search directly against `nodes` (preserving `searchEngine.ts`'s `WeakMap<TrackrNode[], ...>`
+ * index cache!) and overlays server FTS hits for body-omitted nodes via a tiny separate pass.
+ */
+export function mergeSearchHitsWithServerFts(
+  nodes: TrackrNode[],
+  query: string,
+  opts: GlobalSearchOptions,
+  ftsExtraNodes: TrackrNode[],
+  ftsRankMap: ReadonlyMap<number, number>,
+): SearchNodeHit[] {
+  const local = searchWorkspaceMatches(nodes, query, opts);
+  let merged = local;
+
+  if (ftsExtraNodes.length > 0) {
+    const ftsBodyMap = new Map<number, string>();
+    for (let i = 0; i < ftsExtraNodes.length; i++) {
+      const fn = ftsExtraNodes[i];
+      if (fn.body_md) ftsBodyMap.set(fn.id, fn.body_md);
+    }
+    const ftsHits = searchWorkspaceMatches(ftsExtraNodes, query, opts);
+    if (ftsHits.length > 0) {
+      const ftsById = new Map<number, SearchNodeHit>();
+      for (let i = 0; i < ftsHits.length; i++) ftsById.set(ftsHits[i].node.id, ftsHits[i]);
+      const next: SearchNodeHit[] = [];
+      const seen = new Set<number>();
+      for (let i = 0; i < local.length; i++) {
+        const cur = local[i];
+        seen.add(cur.node.id);
+        const ftsMatch = ftsById.get(cur.node.id);
+        if (cur.node.body_omitted && ftsMatch && ftsMatch.totalMatches >= cur.totalMatches) {
+          next.push(ftsMatch);
+        } else {
+          next.push(cur);
+        }
+      }
+      for (let i = 0; i < ftsHits.length; i++) {
+        const fh = ftsHits[i];
+        if (!seen.has(fh.node.id) && ftsBodyMap.has(fh.node.id)) {
+          seen.add(fh.node.id);
+          next.push(fh);
+        }
+      }
+      merged = next;
+    }
+  }
+
+  if (ftsRankMap.size === 0) return merged;
+  return [...merged].sort((a, b) => {
+    const ra = ftsRankMap.get(a.node.id) ?? 9999;
+    const rb = ftsRankMap.get(b.node.id) ?? 9999;
+    return ra - rb;
+  });
 }
 
 export function createWorkspaceData(deps: WorkspaceDataDeps) {
@@ -159,9 +385,37 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     return prev;
   });
 
-  const nodesById = createMemo(() => {
+  let prevNodesList: TrackrNode[] | null = null;
+  const nodesById = createMemo<Map<number, TrackrNode>>((prevMap) => {
+    const cur = nodes();
+    const prev = prevNodesList;
+    prevNodesList = cur;
+    if (prevMap && prev && prev.length === cur.length) {
+      let changedCount = 0;
+      const changed: TrackrNode[] = [];
+      let structurallySame = true;
+      for (let i = 0; i < cur.length; i++) {
+        if (prev[i] === cur[i]) continue;
+        if (prev[i].id !== cur[i].id) {
+          structurallySame = false;
+          break;
+        }
+        changedCount++;
+        if (changedCount > 128) {
+          structurallySame = false;
+          break;
+        }
+        changed.push(cur[i]);
+      }
+      if (structurallySame) {
+        if (changedCount === 0) return prevMap;
+        const nextMap = new Map(prevMap);
+        for (const n of changed) nextMap.set(n.id, n);
+        return nextMap;
+      }
+    }
     const m = new Map<number, TrackrNode>();
-    for (const n of nodes()) m.set(n.id, n);
+    for (const n of cur) m.set(n.id, n);
     return m;
   });
   const structuralNodesById = createMemo(() => {
@@ -169,6 +423,10 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     for (const n of structuralNodes()) m.set(n.id, n);
     return m;
   });
+  const templateNodeIds = createMemo(
+    () => structuralNodes().filter((n) => isTemplateNode(n)).map((n) => n.id),
+    { equals: shallowArrayEqual },
+  );
   function modelsForScope(scopeNodeId: number | null): Model[] {
     return resolveModelsForScope(models(), scopeNodeId, structuralNodesById());
   }
@@ -192,7 +450,10 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     { equals: shallowArrayEqual },
   );
   const nonTemplateNodes = createMemo(
-    () => nodes().filter((n) => !isTemplateNode(n)),
+    () => {
+      if (templateNodeIds().length === 0) return nodes();
+      return nodes().filter((n) => !isTemplateNode(n));
+    },
     { equals: shallowArrayEqual },
   );
   const orphanedNodesList = createMemo(() =>
@@ -212,11 +473,28 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   // the same tick are not visible through nodes() until the next flush.
   function setNodes(next: NodesUpdate) {
     setRawNodes((prevRaw) => {
-      const hidden = (n: TrackrNode) => isTrashedNode(n) || isOrphanedNode(n);
-      const nextActive = typeof next === "function" ? next(prevRaw.filter((n) => !hidden(n))) : next;
-      const nextIds = new Set(nextActive.map((n) => n.id));
-      const preserved = prevRaw.filter((n) => !nextIds.has(n.id) && hidden(n));
-      return [...nextActive, ...preserved];
+      const prevActive: TrackrNode[] = [];
+      const prevHidden: TrackrNode[] = [];
+      for (let i = 0; i < prevRaw.length; i++) {
+        const n = prevRaw[i];
+        if (isTrashedNode(n) || isOrphanedNode(n)) prevHidden.push(n);
+        else prevActive.push(n);
+      }
+      const nextActive = typeof next === "function" ? next(prevActive) : next;
+      if (prevHidden.length === 0) return nextActive;
+      const hiddenIds = new Set<number>();
+      for (let i = 0; i < prevHidden.length; i++) hiddenIds.add(prevHidden[i].id);
+      for (let i = 0; i < nextActive.length; i++) {
+        const id = nextActive[i].id;
+        if (hiddenIds.has(id)) hiddenIds.delete(id);
+      }
+      if (hiddenIds.size === 0) return nextActive;
+      const out = nextActive.slice();
+      for (let i = 0; i < prevHidden.length; i++) {
+        const h = prevHidden[i];
+        if (hiddenIds.has(h.id)) out.push(h);
+      }
+      return out;
     });
   }
 
@@ -331,7 +609,23 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   }
 
   // Every template, saved and built in: the one list the template pickers show.
-  const pageTemplates = createMemo((): PageTemplate[] => templateList(nodes()));
+  // Reads only the few template IDs via nodesById so editing a regular page's body
+  // never scans 10k nodes or rebuilds pageTemplates.
+  const savedTemplateNodes = createMemo(
+    () => {
+      const ids = templateNodeIds();
+      if (ids.length === 0) return [] as TrackrNode[];
+      const byId = nodesById();
+      const out: TrackrNode[] = [];
+      for (let i = 0; i < ids.length; i++) {
+        const n = byId.get(ids[i]);
+        if (n) out.push(n);
+      }
+      return out;
+    },
+    { equals: shallowArrayEqual },
+  );
+  const pageTemplates = createMemo((): PageTemplate[] => templateList(savedTemplateNodes()));
 
   const owningCollectionsForNode = (node: TrackrNode) =>
     resolveOwningCollections(node, allBlocks());

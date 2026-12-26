@@ -1056,10 +1056,10 @@
 
   .mobile-bottom-bar {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     align-items: center;
     gap: 2px;
-    padding: 6px 8px calc(7px + env(safe-area-inset-bottom, 0px));
+    padding: 4px 10px calc(5px + env(safe-area-inset-bottom, 0px));
     background: var(--sidebar);
     border-top: 1px solid var(--border);
     box-shadow: none;
@@ -1067,12 +1067,10 @@
 
   .mobile-nav-btn {
     display: flex;
-    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
-    min-height: 44px;
-    padding: 3px 2px;
+    min-height: 40px;
+    padding: 4px;
     border: none;
     border-radius: 10px;
     background: transparent;
@@ -1092,22 +1090,28 @@
   }
 
   .mobile-nav-icon {
-    font-size: 17px;
+    position: relative;
     line-height: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    height: 22px;
+    width: 28px;
+    height: 26px;
   }
 
-  .mobile-nav-label {
-    font-size: 10px;
-    font-weight: 500;
-    line-height: 1.1;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .mobile-nav-status-dot {
+    position: absolute;
+    right: 1px;
+    bottom: 1px;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--muted);
+    border: 1.5px solid var(--sidebar);
+  }
+
+  .mobile-nav-status-dot.online {
+    background: var(--ok, #22c55e);
   }
 
   .mobile-nav-capture {
@@ -1118,8 +1122,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 38px;
-    height: 24px;
+    width: 40px;
+    height: 26px;
     border-radius: 999px;
     background: var(--accent);
     color: #fff;
@@ -2270,37 +2274,17 @@
   }
 
   .empty-tab-inner {
-    gap: 16px;
+    gap: 14px;
   }
 
-  .empty-tab-hero {
-    text-align: left;
-    gap: 4px;
-  }
-
-  .empty-tab-title {
-    text-align: left;
-    font-size: 22px;
-  }
-
-  .empty-tab-card {
-    padding: 13px 12px;
-    border-radius: 12px;
-    min-height: 58px;
-  }
-
-  .empty-tab-card .kbd,
   .empty-tab-action .kbd {
     display: none;
   }
 
   .empty-tab-action {
-    min-height: 44px;
-    padding: 10px 12px;
-    border-radius: 10px;
-    background: var(--surface-raised);
-    border: 1px solid var(--border);
-    margin-bottom: 4px;
+    min-height: 42px;
+    padding: 8px 10px;
+    border-radius: 9px;
   }
 
   .empty-tab-link {
@@ -2318,10 +2302,6 @@
 @media (max-width: 460px) {
   .views-popover .layout-pills {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .empty-tab-blocks {
-    grid-template-columns: 1fr;
   }
 }
 

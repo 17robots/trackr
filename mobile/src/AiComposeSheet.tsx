@@ -1,6 +1,6 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -21,14 +21,17 @@ export interface AiComposeSheetProps {
   workspaceId: number;
   noteTitle: string;
   noteBody: string;
+  selectedText?: string;
   isEditing: boolean;
   onClose: () => void;
   onInsertText: (text: string) => void;
   onReplaceBody: (text: string) => void;
+  onReplaceSelection?: (text: string) => void;
+  onOpenAiSettings?: () => void;
   onNotify?: (msg: string) => void;
 }
 
-const AI_PRESETS: Array<{ id: string; label: string; mode: string; prompt: string }> = [
+export const AI_PRESETS: ReadonlyArray<{ id: string; label: string; mode: string; prompt: string }> = [
   {
     id: "summarize",
     label: "Summarize",
@@ -48,12 +51,38 @@ const AI_PRESETS: Array<{ id: string; label: string; mode: string; prompt: strin
     prompt: "Improve clarity, flow, and structure while preserving all facts and Markdown links.",
   },
   {
+    id: "fix_grammar",
+    label: "Fix grammar",
+    mode: "fix_grammar",
+    prompt: "Fix spelling, grammar, and punctuation without changing the voice or Markdown structure.",
+  },
+  {
     id: "tasks",
     label: "Extract tasks",
     mode: "tasks",
     prompt: "Extract concrete next steps and action items as Markdown checkboxes (`- [ ] ...`).",
   },
+  {
+    id: "explain",
+    label: "Explain",
+    mode: "explain",
+    prompt: "Explain this clearly in plain language with concise Markdown formatting.",
+  },
+  {
+    id: "translate",
+    label: "Translate",
+    mode: "translate",
+    prompt: "Translate this cleanly into English (or the requested target language) while preserving Markdown formatting.",
+  },
 ];
+
+function isAbortError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof Error && (err.name === "AbortError" || /aborted/i.test(err.message))) {
+    return true;
+  }
+  return false;
+}
 
 export function AiComposeSheet({
   visible,
@@ -61,10 +90,13 @@ export function AiComposeSheet({
   workspaceId,
   noteTitle,
   noteBody,
+  selectedText,
   isEditing,
   onClose,
   onInsertText,
   onReplaceBody,
+  onReplaceSelection,
+  onOpenAiSettings,
   onNotify,
 }: AiComposeSheetProps) {
   const { theme } = useTheme();
@@ -77,6 +109,25 @@ export function AiComposeSheet({
   const [resultText, setResultText] = useState("");
   const [resultModel, setResultModel] = useState("");
   const [lastRun, setLastRun] = useState<{ prompt: string; mode?: string } | null>(null);
+  const hasSelection = Boolean(selectedText && selectedText.trim().length > 0);
+  const [scope, setScope] = useState<"selection" | "note">(hasSelection ? "selection" : "note");
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (visible) {
+      setScope(selectedText && selectedText.trim().length > 0 ? "selection" : "note");
+    } else {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    }
+  }, [visible, selectedText]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!visible || !workspaceId) return;
@@ -104,21 +155,42 @@ export function AiComposeSheet({
     };
   }, [visible, server.id, workspaceId]);
 
+  const stopGeneration = () => {
+    if (!abortRef.current) return;
+    void Haptics.selectionAsync();
+    abortRef.current.abort();
+    abortRef.current = null;
+    setBusy(false);
+    setError("Generation cancelled.");
+  };
+
   const runPrompt = async (textPrompt: string, mode?: string) => {
     const clean = textPrompt.trim();
     if (!clean || busy) return;
     void Haptics.selectionAsync();
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setBusy(true);
     setError("");
     setLastRun({ prompt: clean, mode });
     try {
-      const context = `Title: ${noteTitle || "Untitled"}\n\n${noteBody || ""}`.slice(0, 12000);
-      const res = await trackrApi.aiComplete(server, workspaceId, {
-        connection: selectedConn || undefined,
-        prompt: clean,
-        context,
-        mode,
-      });
+      const useSelection = hasSelection && scope === "selection";
+      const context = useSelection
+        ? (selectedText || "").trim().slice(0, 12000)
+        : `Title: ${noteTitle || "Untitled"}\n\n${noteBody || ""}`.slice(0, 12000);
+      const res = await trackrApi.aiComplete(
+        server,
+        workspaceId,
+        {
+          connection: selectedConn || undefined,
+          prompt: clean,
+          context,
+          mode,
+        },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
       if (!res.ok) {
         setError(res.error || "AI request failed.");
       } else {
@@ -128,8 +200,15 @@ export function AiComposeSheet({
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not reach AI provider.");
+      if (controller.signal.aborted || isAbortError(err)) {
+        setError("Generation cancelled.");
+      } else {
+        setError(err instanceof Error ? err.message : "Could not reach AI provider.");
+      }
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setBusy(false);
     }
   };
@@ -194,14 +273,80 @@ export function AiComposeSheet({
           <View
             style={[
               styles.infoBox,
-              { backgroundColor: theme.bgElevated, borderColor: theme.border },
+              { backgroundColor: theme.bgElevated, borderColor: theme.border, gap: 8 },
             ]}
           >
             <Text style={{ fontSize: 12.5, color: theme.textMuted, lineHeight: 18 }}>
-              No AI provider connected yet. Connect Ollama/LM Studio (local), Claude, OpenAI, or Gemini in Settings → Connections to enable inline AI.
+              No AI provider connected yet. Connect Ollama/LM Studio (local), Claude, OpenAI, or Gemini to enable inline AI.
             </Text>
+            {onOpenAiSettings ? (
+              <Pressable
+                style={[styles.primaryAction, { backgroundColor: theme.accent, alignSelf: "flex-start" }]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onClose();
+                  onOpenAiSettings();
+                }}
+              >
+                <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.accentText }}>
+                  Connect AI Provider…
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         )}
+
+        {/* Selection vs Full Note Scope Toggle */}
+        {hasSelection ? (
+          <View
+            style={[
+              styles.infoBox,
+              { backgroundColor: theme.bgElevated, borderColor: theme.accentBorder, gap: 6 },
+            ]}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <Text style={{ fontSize: 11.5, fontWeight: "700", color: theme.accent }}>
+                Context scope
+              </Text>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                {(["selection", "note"] as const).map((modeVal) => {
+                  const active = scope === modeVal;
+                  return (
+                    <Pressable
+                      key={modeVal}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: active ? theme.accentBg : theme.bgInput,
+                          borderColor: active ? theme.accentBorder : theme.border,
+                        },
+                      ]}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setScope(modeVal);
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: active ? "700" : "500",
+                          color: active ? theme.accent : theme.textSoft,
+                        }}
+                      >
+                        {modeVal === "selection" ? "Selected text" : "Whole note"}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+            {scope === "selection" ? (
+              <Text style={{ fontSize: 12, color: theme.textMuted }} numberOfLines={2}>
+                “{(selectedText || "").trim()}”
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
 
         {/* Quick Preset Chips */}
         <View style={styles.presetWrap}>
@@ -242,26 +387,47 @@ export function AiComposeSheet({
             ]}
             value={prompt}
             onChangeText={setPrompt}
-            placeholder="Ask AI to write, rewrite, or extract from this note…"
+            placeholder={
+              hasSelection && scope === "selection"
+                ? "Tell AI what to do with the selected text…"
+                : "Ask AI to write, rewrite, or extract from this note…"
+            }
             placeholderTextColor={theme.textDim}
             multiline
             returnKeyType="send"
             onSubmitEditing={() => void runPrompt(prompt)}
           />
-          <Pressable
-            disabled={busy || !prompt.trim()}
-            style={[
-              styles.runBtn,
-              {
-                backgroundColor: prompt.trim() && !busy ? theme.accent : theme.bgElevated,
-                opacity: prompt.trim() && !busy ? 1 : 0.55,
-              },
-            ]}
-            onPress={() => void runPrompt(prompt)}
-          >
-            {busy ? (
-              <ActivityIndicator size="small" color={theme.accentText} />
-            ) : (
+          {busy ? (
+            <Pressable
+              style={[
+                styles.runBtn,
+                {
+                  backgroundColor: theme.errBg,
+                  borderWidth: 1,
+                  borderColor: theme.err,
+                  flexDirection: "row",
+                  gap: 6,
+                },
+              ]}
+              onPress={stopGeneration}
+            >
+              <ActivityIndicator size="small" color={theme.err} />
+              <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.err }}>
+                Stop
+              </Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              disabled={!prompt.trim()}
+              style={[
+                styles.runBtn,
+                {
+                  backgroundColor: prompt.trim() ? theme.accent : theme.bgElevated,
+                  opacity: prompt.trim() ? 1 : 0.55,
+                },
+              ]}
+              onPress={() => void runPrompt(prompt)}
+            >
               <Text
                 style={{
                   fontSize: 13,
@@ -271,8 +437,8 @@ export function AiComposeSheet({
               >
                 Run
               </Text>
-            )}
-          </Pressable>
+            </Pressable>
+          )}
         </View>
 
         {error ? (
@@ -301,15 +467,43 @@ export function AiComposeSheet({
               {resultText}
             </Text>
             <View style={styles.actionRow}>
+              {hasSelection && scope === "selection" && (
+                <Pressable
+                  style={[styles.primaryAction, { backgroundColor: theme.accent }]}
+                  onPress={() => {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    if (onReplaceSelection) onReplaceSelection(resultText);
+                    else onInsertText(resultText);
+                    onClose();
+                  }}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.accentText }}>
+                    Replace selection
+                  </Text>
+                </Pressable>
+              )}
               <Pressable
-                style={[styles.primaryAction, { backgroundColor: theme.accent }]}
+                style={
+                  hasSelection && scope === "selection"
+                    ? [
+                        styles.secondaryAction,
+                        { borderColor: theme.borderStrong, backgroundColor: theme.bg },
+                      ]
+                    : [styles.primaryAction, { backgroundColor: theme.accent }]
+                }
                 onPress={() => {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                   onInsertText(resultText);
                   onClose();
                 }}
               >
-                <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.accentText }}>
+                <Text
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: hasSelection && scope === "selection" ? "600" : "700",
+                    color: hasSelection && scope === "selection" ? theme.text : theme.accentText,
+                  }}
+                >
                   {isEditing ? "Insert at cursor" : "Append to note"}
                 </Text>
               </Pressable>

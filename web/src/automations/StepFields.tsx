@@ -1,12 +1,15 @@
 import { For, Show } from "solid-js";
 import { importPreset, reportParamRows, webhookPreset, type AutomationStep, type HttpMethod, type ReportOption, type ReportSaveTo, type StepTarget } from "./model";
 import { FilterRows, PreviewMatches, ScopePicker } from "./FilterRows";
-import type { ConnectionOutputDef, MatchPreview } from "../api";
+import type { ConnectionInfo, ConnectionOutputDef, IntegrationPackInfo, MatchPreview } from "../api";
 import { extractOutputParamNames, findOutputKind } from "./providerCatalog";
 import { PAGE_VIEWS, VIEW_NAMES, type PageView } from "../pageView";
 import type { ReportParamDef } from "../reportStudio";
 import { PairsEditor, SearchSelect, Select, TextField, type PickOption } from "./fields";
 import type { EditStep } from "./editorState";
+import { filterAiConnections } from "./aiConnectionFilter";
+
+export { filterAiConnections };
 
 export function StepFields(props: {
   step: EditStep;
@@ -18,6 +21,8 @@ export function StepFields(props: {
   collections: PickOption[];
   models: string[];
   connections?: string[];
+  connectionInfos?: ConnectionInfo[];
+  integrationPacks?: IntegrationPackInfo[];
   connectionOutputs?: ConnectionOutputDef[];
   reports: ReportOption[];
   pages: PickOption[];
@@ -560,7 +565,11 @@ export function StepFields(props: {
             value={st().connection ?? ""}
             options={[
               { value: "", label: "Default AI provider (auto)" },
-              ...(props.connections ?? []).map((c) => ({ value: c, label: c })),
+              ...filterAiConnections(props.connections ?? [], {
+                connectionInfos: props.connectionInfos,
+                integrationPacks: props.integrationPacks,
+                currentValue: st().connection,
+              }).map((c) => ({ value: c, label: c })),
             ]}
             onChange={(v) => props.set((s) => void (s.connection = v || undefined))}
           />

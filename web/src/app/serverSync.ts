@@ -10,13 +10,47 @@ import { reconcileBlocksById, reconcileNodesById } from "../reactive";
 import { isTypingTarget } from "../shortcuts";
 import type { SaveStatus } from "../TabBar";
 import { isNarrowViewport } from "./mobile";
-import { isNetworkLikeError } from "./offlineEdits";
+import { applyOfflineOpsToNodes, isNetworkLikeError } from "./offlineEdits";
 
 export const RECONNECT_BACKOFF_MS = [3_000, 5_000, 10_000, 15_000] as const;
 
 export function nextReconnectDelayMs(attempt: number): number {
   const idx = Math.max(0, Math.min(Math.floor(attempt), RECONNECT_BACKOFF_MS.length - 1));
   return RECONNECT_BACKOFF_MS[idx];
+}
+
+/** Merges delta block updates and deletions into the current blocks list without a full re-pull. */
+export function mergeDeltaBlocks(
+  prev: readonly PageBlock[],
+  changedBlocks: readonly PageBlock[],
+  deletedBlockIds: readonly number[],
+): PageBlock[] {
+  if (changedBlocks.length === 0 && deletedBlockIds.length === 0) return prev as PageBlock[];
+  const delSet = new Set(deletedBlockIds);
+  const changedById = new Map<number, PageBlock>();
+  for (let i = 0; i < changedBlocks.length; i++) {
+    changedById.set(changedBlocks[i].id, changedBlocks[i]);
+  }
+  const seen = new Set<number>();
+  const next: PageBlock[] = [];
+  for (let i = 0; i < prev.length; i++) {
+    const existing = prev[i];
+    if (delSet.has(existing.id)) continue;
+    const upd = changedById.get(existing.id);
+    if (upd) {
+      seen.add(existing.id);
+      next.push(upd);
+    } else {
+      next.push(existing);
+    }
+  }
+  for (let i = 0; i < changedBlocks.length; i++) {
+    const upd = changedBlocks[i];
+    if (!seen.has(upd.id) && !delSet.has(upd.id)) {
+      next.push(upd);
+    }
+  }
+  return next;
 }
 
 export interface ServerSyncDeps {
@@ -187,8 +221,13 @@ export function createServerSync(deps: ServerSyncDeps) {
             next.push(upd);
           }
         }
-        return reconcileNodesById(prev, next);
+        return reconcileNodesById(prev, applyOfflineOpsToNodes(originUrl, wsId, next));
       });
+    };
+
+    const applyDeltaBlocks = (changedBlocks: PageBlock[], deletedBlockIds: number[]) => {
+      if (changedBlocks.length === 0 && deletedBlockIds.length === 0) return;
+      setAllBlocks((prev) => reconcileBlocksById(prev, mergeDeltaBlocks(prev, changedBlocks, deletedBlockIds)));
     };
 
     const pullFullWorkspace = async (originUrl: string, wsId: number, c: TrackrClient) => {
@@ -213,7 +252,7 @@ export function createServerSync(deps: ServerSyncDeps) {
           }
           return n;
         });
-        return reconcileNodesById(prev, fresh);
+        return reconcileNodesById(prev, applyOfflineOpsToNodes(originUrl, wsId, fresh));
       });
       setAllBlocks((prev) => reconcileBlocksById(prev, bRes.blocks));
       const fresh = (meta.workspaces ?? []).find((w) => w.id === wsId);
@@ -241,7 +280,16 @@ export function createServerSync(deps: ServerSyncDeps) {
               lastSyncedEventSeq = delta.seq;
               consecutiveNoops = 0;
               if (delta.mode === "delta") {
-                applyDeltaNodes(originUrl, wsId, delta.nodes ?? [], delta.deleted_ids ?? []);
+                const deltaNodes = delta.nodes ?? [];
+                const deltaDeleted = delta.deleted_ids ?? [];
+                if (deltaNodes.length > 0 || deltaDeleted.length > 0) {
+                  applyDeltaNodes(originUrl, wsId, deltaNodes, deltaDeleted);
+                }
+                const deltaBlocks = delta.updated_blocks ?? [];
+                const deltaDeletedBlocks = delta.deleted_block_ids ?? [];
+                if (deltaBlocks.length > 0 || deltaDeletedBlocks.length > 0) {
+                  applyDeltaBlocks(deltaBlocks, deltaDeletedBlocks);
+                }
               } else if (delta.mode === "full") {
                 await pullFullWorkspace(originUrl, wsId, c);
               }
@@ -320,9 +368,20 @@ export function createServerSync(deps: ServerSyncDeps) {
       void pollExternalEvents();
     };
     const onBroadcast = (ev: MessageEvent) => {
-      const msg = ev.data as { url?: string; wsId?: number } | null;
+      const msg = ev.data as { type?: string; vaultUid?: string; url?: string; wsId?: number } | null;
       if (!msg) return;
-      if (msg.url === activeUrl().replace(/\/+$/, "") && msg.wsId === (workspace()?.id ?? 0)) {
+      const curUrl = activeUrl().replace(/\/+$/, "");
+      const curWsId = workspace()?.id ?? 0;
+      const matchesRelayBroadcast =
+        msg.type === "relay-state-updated" &&
+        (msg.url?.replace(/\/+$/, "") === curUrl ||
+          (msg.vaultUid &&
+            (curUrl === `relay://${msg.vaultUid}` ||
+              curUrl === `local://${msg.vaultUid.replace(/^local:/, "")}`)));
+      const matchesWsBroadcast = msg.url?.replace(/\/+$/, "") === curUrl && msg.wsId === curWsId;
+      if (matchesRelayBroadcast || matchesWsBroadcast) {
+        const c = client() as TrackrClient & { invalidateStateCache?: () => void };
+        c.invalidateStateCache?.();
         consecutiveNoops = 0;
         void pollExternalEvents();
       }

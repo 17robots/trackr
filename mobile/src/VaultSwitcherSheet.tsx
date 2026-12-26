@@ -35,6 +35,9 @@ export interface VaultSwitcherSheetProps {
   workspaces: Workspace[];
   activeWsId: number;
   connected: boolean;
+  pendingByVault?: Record<string, number>;
+  totalServerPendingCount?: number;
+  onSyncAllVaults?: () => void;
   onClose: () => void;
   onSwitchVault: (vault: ServerVault) => void;
   onSwitchWorkspace: (wsId: number) => void;
@@ -57,6 +60,9 @@ export function VaultSwitcherSheet({
   workspaces,
   activeWsId,
   connected,
+  pendingByVault = {},
+  totalServerPendingCount = 0,
+  onSyncAllVaults,
   onClose,
   onSwitchVault,
   onSwitchWorkspace,
@@ -194,10 +200,27 @@ export function VaultSwitcherSheet({
         {/* Vaults on Active Server */}
         {activeServer && activeServer.mode === "vaults" && activeServer.vaults.length > 0 && (
           <View style={styles.section}>
-            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>VAULTS</Text>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>VAULTS</Text>
+              {totalServerPendingCount > 0 && onSyncAllVaults && (
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onSyncAllVaults();
+                  }}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4 }}
+                >
+                  <IconRefresh size={12} color={theme.accent} />
+                  <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>
+                    Sync all ({totalServerPendingCount})
+                  </Text>
+                </Pressable>
+              )}
+            </View>
             <View style={{ gap: 4 }}>
               {activeServer.vaults.map((v) => {
                 const active = v.name === activeServer.activeVault;
+                const vaultPending = pendingByVault[(v.name || "").trim()] ?? 0;
                 return (
                   <Pressable
                     key={v.name}
@@ -227,6 +250,20 @@ export function VaultSwitcherSheet({
                         {v.role ? ` · ${v.role}` : ""}
                       </Text>
                     </View>
+                    {vaultPending > 0 && (
+                      <View
+                        style={{
+                          paddingHorizontal: 7,
+                          paddingVertical: 2,
+                          borderRadius: 999,
+                          backgroundColor: theme.warnBg,
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: "700", color: theme.warn }}>
+                          {vaultPending} pending
+                        </Text>
+                      </View>
+                    )}
                     {active && <IconCheck size={15} color={theme.accent} />}
                   </Pressable>
                 );
@@ -386,7 +423,11 @@ export function VaultSwitcherSheet({
               onPress={() => {
                 Alert.alert(
                   "Sign Out",
-                  `Disconnect from ${activeServer.name}?`,
+                  `Disconnect from ${activeServer.name}?${
+                    totalServerPendingCount > 0
+                      ? `\n\nWarning: ${totalServerPendingCount} unsynced offline edit${totalServerPendingCount === 1 ? "" : "s"} will be permanently discarded.`
+                      : ""
+                  }`,
                   [
                     { text: "Cancel", style: "cancel" },
                     {

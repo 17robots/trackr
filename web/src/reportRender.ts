@@ -87,7 +87,12 @@ export function renderReportInput(input: ReportRenderInput): ReportRenderOutput 
   if (!container) return { ok: false, error: "the report's page no longer exists" };
   const params: Record<string, string> = {};
   for (const [k, v] of Object.entries(input.params ?? {})) {
-    if (typeof v === "string" && v.trim() !== "") params[k] = v;
+    if (typeof v === "string") {
+      // Preserve explicit empty-string overrides ("") so cleared select/filter params
+      // (e.g. "All") override defaultValue instead of silently re-applying it.
+      if (v === "") params[k] = "";
+      else if (v.trim() !== "") params[k] = v;
+    }
   }
   const rendered = renderReportDocument(report, container, nodes, input.blocks, params, formsForScope(input, container.id, byId));
   return {

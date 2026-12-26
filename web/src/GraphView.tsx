@@ -54,6 +54,9 @@ function colorHex(name: string): string {
   return NODE_HEX[name] ?? "#3b82f6";
 }
 
+export const GRAPH_SVG_NODE_CAP = 500;
+export const GRAPH_SVG_EDGE_CAP = 1200;
+
 export function GraphView(props: GraphViewProps) {
   const [selectedId, setSelectedId] = createSignal<number | null>(null);
   const [hoverId, setHoverId] = createSignal<number | null>(null);
@@ -63,9 +66,14 @@ export function GraphView(props: GraphViewProps) {
   let rootRef: HTMLDivElement | undefined;
   let svgRef: SVGSVGElement | undefined;
 
+  const isCapped = () => props.nodes.length > GRAPH_SVG_NODE_CAP;
+  const plottedNodes = createMemo(() =>
+    props.nodes.length > GRAPH_SVG_NODE_CAP ? props.nodes.slice(0, GRAPH_SVG_NODE_CAP) : props.nodes,
+  );
+
   const graph = createMemo(() =>
     buildCollectionGraph({
-      nodes: props.nodes,
+      nodes: plottedNodes(),
       edgeField: props.edgeField,
       colorField: props.colorField,
       modelForm: props.modelForm,
@@ -96,6 +104,16 @@ export function GraphView(props: GraphViewProps) {
   });
 
   const activeFocusId = () => hoverId() ?? selectedId();
+
+  const renderedEdges = createMemo(() => {
+    const all = graph().edges;
+    if (all.length <= GRAPH_SVG_EDGE_CAP) return all;
+    const fid = activeFocusId();
+    if (fid === null) return all.slice(0, GRAPH_SVG_EDGE_CAP);
+    const focused = all.filter((e) => e.sourceId === fid || e.targetId === fid);
+    const rest = all.filter((e) => e.sourceId !== fid && e.targetId !== fid);
+    return [...focused, ...rest].slice(0, GRAPH_SVG_EDGE_CAP);
+  });
 
   const connectedSet = createMemo(() => {
     const fid = activeFocusId();
@@ -274,6 +292,9 @@ export function GraphView(props: GraphViewProps) {
       <div class="cgraph-bar">
         <span class="muted" style="font-size: 11.5px">
           <strong>{graph().nodes.length}</strong> nodes · <strong>{graph().edges.length}</strong> links
+          <Show when={isCapped()}>
+            {" "}· showing first {GRAPH_SVG_NODE_CAP} of {props.nodes.length} (filter to narrow)
+          </Show>
           <Show when={props.edgeField}>
             {" "}· by <strong>{props.edgeField}</strong>
           </Show>
@@ -330,7 +351,7 @@ export function GraphView(props: GraphViewProps) {
 
             <g transform={`translate(${pan().x}, ${pan().y}) scale(${zoom()})`}>
               {/* Edges */}
-              <For each={graph().edges}>
+              <For each={renderedEdges()}>
                 {(edge) => {
                   const pts = () => {
                     const s = posMap().get(edge.sourceId);

@@ -108,6 +108,9 @@ export function PagePeek(props: PagePeekProps) {
   const [focusedSlot, setFocusedSlot] = createSignal(-1);
   const [propsCollapsed, setPropsCollapsedRaw] = createSignal(loadPropsCollapsed());
   const [modelPickerTick, setModelPickerTick] = createSignal(0);
+  const [coverPickerTick, setCoverPickerTick] = createSignal(0);
+  const [iconPickerTick, setIconPickerTick] = createSignal(0);
+  const [descEditTick, setDescEditTick] = createSignal(0);
   const [startAddTick, setStartAddTick] = createSignal(0);
   const [cut, setCut] = createSignal(false);
   let titleInputEl: HTMLInputElement | undefined;
@@ -564,6 +567,20 @@ export function PagePeek(props: PagePeekProps) {
         onOpenSettings={props.onOpenNodeSettings ? () => props.onOpenNodeSettings?.(node()) : undefined}
         settingsCount={props.nodeWorkflowCount}
         onOpenGraph={props.onOpenLocalGraph ? () => props.onOpenLocalGraph?.(node()) : undefined}
+        onOpenCoverPicker={() => setCoverPickerTick((n) => n + 1)}
+        hasCover={typeof node().props.cover === "string" && String(node().props.cover).trim().length > 0}
+        onOpenIconPicker={() => setIconPickerTick((n) => n + 1)}
+        hasIcon={typeof node().props.icon === "string" && String(node().props.icon).trim().length > 0}
+        onAddDescription={() => setDescEditTick((n) => n + 1)}
+        hasDescription={typeof node().props.description === "string" && String(node().props.description).trim().length > 0}
+        onOpenModelPicker={props.onUpdateModels ? () => setModelPickerTick((n) => n + 1) : undefined}
+        hasModels={node().models.length > 0}
+        onMoveToCollection={
+          props.onMoveToCollection && !isTemplate()
+            ? () => props.onMoveToCollection?.(node())
+            : undefined
+        }
+        collectionBadgeLabel={props.collectionBadgeLabel}
         isPinned={props.isPinned}
         onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(node()) : undefined}
         fullWidth={isFullWidth()}
@@ -611,7 +628,7 @@ export function PagePeek(props: PagePeekProps) {
             </span>
           </div>
         </Show>
-        <Show when={props.onMoveToCollection && !isTemplate() && canEdit()}>
+        <Show when={props.onMoveToCollection && props.collectionBadgeLabel && !isTemplate() && canEdit()}>
           <button
             type="button"
             class="ghost-tool toolbar-truncate-btn"
@@ -621,7 +638,7 @@ export function PagePeek(props: PagePeekProps) {
               props.onMoveToCollection?.(node());
             }}
           >
-            {props.collectionBadgeLabel ? `⊞ ${props.collectionBadgeLabel}` : "+ Collection"}
+            {`⊞ ${props.collectionBadgeLabel}`}
           </button>
         </Show>
       </>
@@ -710,6 +727,9 @@ export function PagePeek(props: PagePeekProps) {
         onUploadCover={
           props.onUploadFile ? (file) => props.onUploadFile!(file, node().id) : undefined
         }
+        coverPickerTick={coverPickerTick()}
+        iconPickerTick={iconPickerTick()}
+        descEditTick={descEditTick()}
         availableModels={props.availableModels}
         onEditModel={props.onEditModel}
         onUpdateModels={props.onUpdateModels}

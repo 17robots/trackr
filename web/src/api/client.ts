@@ -240,6 +240,7 @@ function scopeQuery(scope_node_id?: number | null): string {
 export class TrackrClient {
   static onMutation: ((state: "start" | "ok" | "error" | "refused") => void) | null = null;
   static onViewOnly: (() => void) | null = null;
+  private static unsupportedBatchBodiesOrigins = new Set<string>();
 
   constructor(public baseUrl: string) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
@@ -255,9 +256,9 @@ export class TrackrClient {
     return { headers };
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+  private async request<T>(path: string, init?: RequestInit, opts?: { readOnly?: boolean }): Promise<T> {
     const method = (init?.method ?? "GET").toUpperCase();
-    const isMutation = method !== "GET" && method !== "HEAD";
+    const isMutation = !opts?.readOnly && method !== "GET" && method !== "HEAD";
     if (isMutation) TrackrClient.onMutation?.("start");
     const headers: Record<string, string> = {};
     if (init?.body !== undefined) {
@@ -527,6 +528,111 @@ export class TrackrClient {
     return this.request<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${id}`);
   }
 
+  /**
+   * Batch-fetches full bodies for multiple node IDs via `POST /nodes/bodies`,
+   * with automatic graceful fallback to capped parallel `getNode` calls on older
+   * servers or `local://` / `relay://` clients.
+   */
+  async getNodeBodies(
+    wsId: number,
+    ids: readonly number[],
+  ): Promise<{ bodies: Array<{ id: number; body_md: string; updated_at?: string; node?: TrackrNode }> }> {
+    const unique: number[] = [];
+    const seen = new Set<number>();
+    for (const id of ids) {
+      if (Number.isInteger(id) && id > 0 && !seen.has(id)) {
+        seen.add(id);
+        unique.push(id);
+      }
+    }
+    if (unique.length === 0) return { bodies: [] };
+
+    const fetchFallback = async (targetIds: number[]) => {
+      const out: Array<{ id: number; body_md: string; updated_at?: string; node?: TrackrNode }> = [];
+      const concurrency = Math.min(6, targetIds.length);
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < targetIds.length) {
+          const id = targetIds[cursor++];
+          try {
+            const full = await this.getNode(wsId, id);
+            if (full) {
+              out.push({
+                id: full.id,
+                body_md: full.body_md,
+                updated_at: full.updated_at,
+                node: full,
+              });
+            }
+          } catch {
+            // Skip failed individual nodes so one missing page doesn't abort the batch.
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      return { bodies: out };
+    };
+
+    const lowBase = this.baseUrl.trim().toLowerCase();
+    if (
+      lowBase.startsWith("local://") ||
+      lowBase.startsWith("relay://") ||
+      TrackrClient.unsupportedBatchBodiesOrigins.has(this.baseUrl)
+    ) {
+      return fetchFallback(unique);
+    }
+
+    const out: Array<{ id: number; body_md: string; updated_at?: string; node?: TrackrNode }> = [];
+    const CHUNK = 100;
+    for (let offset = 0; offset < unique.length; offset += CHUNK) {
+      const chunk = unique.slice(offset, offset + CHUNK);
+      try {
+        const res = await this.request<{
+          bodies?: Array<{ id: number; body_md: string; updated_at?: string }>;
+          nodes?: TrackrNode[];
+        }>(
+          `/api/v1/workspaces/${wsId}/nodes/bodies`,
+          {
+            method: "POST",
+            body: JSON.stringify({ ids: chunk }),
+          },
+          { readOnly: true },
+        );
+        if (Array.isArray(res?.bodies)) {
+          for (const item of res.bodies) {
+            if (item && typeof item.id === "number") {
+              out.push({
+                id: item.id,
+                body_md: typeof item.body_md === "string" ? item.body_md : "",
+                updated_at: item.updated_at,
+              });
+            }
+          }
+        } else if (Array.isArray(res?.nodes)) {
+          for (const n of res.nodes) {
+            if (n && typeof n.id === "number") {
+              out.push({
+                id: n.id,
+                body_md: typeof n.body_md === "string" ? n.body_md : "",
+                updated_at: n.updated_at,
+                node: n,
+              });
+            }
+          }
+        }
+      } catch (err) {
+        if (err instanceof HttpError && (err.status === 404 || err.status === 405 || err.status === 501)) {
+          TrackrClient.unsupportedBatchBodiesOrigins.add(this.baseUrl);
+          const rest = await fetchFallback(unique.slice(offset));
+          out.push(...rest.bodies);
+          break;
+        }
+        throw err;
+      }
+    }
+    return { bodies: out };
+  }
+
   updateNode(
     wsId: number,
     id: number,
@@ -655,6 +761,8 @@ export class TrackrClient {
       mode: "noop" | "delta" | "full";
       nodes?: TrackrNode[];
       deleted_ids?: number[];
+      updated_blocks?: PageBlock[];
+      deleted_block_ids?: number[];
     }>(`/api/v1/workspaces/${wsId}/events/delta?since=${since}`);
   }
 
@@ -859,6 +967,14 @@ export class TrackrClient {
     });
   }
 
+  testConnection(wsId: number, connIdOrName: string | number) {
+    return this.request<{ ok: boolean; status?: string; message?: string; error?: string; latency_ms?: number }>(
+      `/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(String(connIdOrName))}/test`,
+      { method: "POST" },
+      { readOnly: true },
+    );
+  }
+
   connectionOAuthStartUrl(wsId: number, name: string, returnTo = "/") {
     const q = new URLSearchParams({ return_to: returnTo });
     return `${this.baseUrl}/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(name)}/oauth/start?${q}`;
@@ -1003,18 +1119,32 @@ export class TrackrClient {
     return this.request<AiProvidersResponse>(`/api/v1/workspaces/${wsId}/ai/providers`);
   }
 
-  aiComplete(wsId: number, payload: AiCompleteInput) {
-    return this.request<AiResponse>(`/api/v1/workspaces/${wsId}/ai/complete`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+  aiComplete(wsId: number, payload: AiCompleteInput & { signal?: AbortSignal }, opts?: { signal?: AbortSignal }) {
+    const { signal: payloadSignal, ...bodyPayload } = payload;
+    const signal = opts?.signal ?? payloadSignal;
+    return this.request<AiResponse>(
+      `/api/v1/workspaces/${wsId}/ai/complete`,
+      {
+        method: "POST",
+        body: JSON.stringify(bodyPayload),
+        ...(signal ? { signal } : {}),
+      },
+      { readOnly: true },
+    );
   }
 
-  aiAskVault(wsId: number, payload: AiAskVaultInput) {
-    return this.request<AiResponse>(`/api/v1/workspaces/${wsId}/ai/ask-vault`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+  aiAskVault(wsId: number, payload: AiAskVaultInput & { signal?: AbortSignal }, opts?: { signal?: AbortSignal }) {
+    const { signal: payloadSignal, ...bodyPayload } = payload;
+    const signal = opts?.signal ?? payloadSignal;
+    return this.request<AiResponse>(
+      `/api/v1/workspaces/${wsId}/ai/ask-vault`,
+      {
+        method: "POST",
+        body: JSON.stringify(bodyPayload),
+        ...(signal ? { signal } : {}),
+      },
+      { readOnly: true },
+    );
   }
 
   async uploadBlob(

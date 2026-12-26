@@ -12,6 +12,7 @@ import {
   REPORT_KIND_META,
   type ReportDef,
 } from "../reports";
+import { hydrateReportNodes } from "../reportStudio/evaluate";
 import type { AutoModalState } from "./modalState";
 
 export interface ReportDeps {
@@ -115,11 +116,28 @@ export function createReportActions(deps: ReportDeps) {
     const container = nodesById().get(out.containerId) ?? currentPage();
     if (!container) return;
     const { executeDocumentReport } = await import("../reportRunner");
-    if (out.docSpec.params.length > 0) {
+    if (out.docSpec.params.length > 0 || out.kind === "pdf") {
       setRunReportModal({ output: out, container });
       return;
     }
-    showToast(executeDocumentReport(out, container, nodes(), allBlocks(), undefined, formsForScope(container.id)).detail);
+    const ws = workspace();
+    const forms = formsForScope(container.id);
+    const hydratedNodes = await hydrateReportNodes(
+      out.docSpec,
+      container,
+      nodes(),
+      allBlocks(),
+      ws
+        ? async (ids) => {
+            const res = await client().getNodeBodies(ws.id, ids);
+            const map = new Map<number, string>();
+            for (const item of res.bodies) map.set(item.id, item.body_md);
+            return map;
+          }
+        : null,
+      forms,
+    );
+    showToast(executeDocumentReport(out, container, hydratedNodes, allBlocks(), undefined, forms).detail);
   }
 
   return {

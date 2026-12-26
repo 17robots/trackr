@@ -141,6 +141,20 @@ export async function openSafeExternalUrl(raw: string): Promise<boolean> {
   }
 }
 
+export const AI_REQUEST_TIMEOUT_MS = 95_000;
+export const AUTOMATION_RUN_TIMEOUT_MS = 100_000;
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  status?: number;
+  message?: string;
+  error?: string;
+  latency_ms?: number;
+  model?: string;
+  models?: string[];
+  account_label?: string;
+}
+
 async function jsonRequest<T>(
   url: string,
   opts: {
@@ -148,9 +162,19 @@ async function jsonRequest<T>(
     token?: string;
     body?: unknown;
     timeoutMs?: number;
+    signal?: AbortSignal;
   } = {},
 ): Promise<T> {
   const controller = new AbortController();
+  const extSignal = opts.signal;
+  const onExtAbort = () => controller.abort(extSignal?.reason);
+  if (extSignal) {
+    if (extSignal.aborted) {
+      controller.abort(extSignal.reason);
+    } else {
+      extSignal.addEventListener("abort", onExtAbort, { once: true });
+    }
+  }
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 15000);
   const headers = authHeaders(
     opts.token,
@@ -171,6 +195,9 @@ async function jsonRequest<T>(
     return JSON.parse(text) as T;
   } finally {
     clearTimeout(timer);
+    if (extSignal) {
+      extSignal.removeEventListener("abort", onExtAbort);
+    }
   }
 }
 
@@ -232,6 +259,112 @@ export function authenticatedImageSource(
     return { uri: parsed.toString() };
   } catch {
     return null;
+  }
+}
+
+export const MAX_BATCH_BODY_FETCH = 20;
+export const FALLBACK_BODY_FETCH_CONCURRENCY = 4;
+
+export interface BatchNodeBodyResult {
+  id: number;
+  body_md: string;
+  node?: TrackrNode;
+}
+
+/**
+ * Fetches bodies for up to `maxIds` (default 20) nodes in a single batch via
+ * `POST /api/v1/workspaces/:ws/nodes/bodies`. If the server does not implement
+ * the batch endpoint (e.g. 404/405/501), gracefully falls back to bounded
+ * parallel `GET /nodes/:id` fetches (never firing hundreds of concurrent requests).
+ */
+export async function fetchNodeBodies(
+  server: SavedServer,
+  wsId: number,
+  nodeIds: number[],
+  opts?: {
+    maxIds?: number;
+    fallbackConcurrency?: number;
+    postBatch?: (
+      ids: number[],
+    ) => Promise<
+      | { nodes?: TrackrNode[]; bodies?: Record<string, string> }
+      | TrackrNode[]
+    >;
+    fetchSingle?: (id: number) => Promise<TrackrNode>;
+  },
+): Promise<BatchNodeBodyResult[]> {
+  const maxIds = Math.max(1, opts?.maxIds ?? MAX_BATCH_BODY_FETCH);
+  const seen = new Set<number>();
+  const cappedIds: number[] = [];
+  for (const rawId of nodeIds) {
+    if (typeof rawId !== "number" || !Number.isInteger(rawId) || rawId <= 0) continue;
+    if (seen.has(rawId)) continue;
+    seen.add(rawId);
+    cappedIds.push(rawId);
+    if (cappedIds.length >= maxIds) break;
+  }
+  if (cappedIds.length === 0) return [];
+
+  const doPostBatch =
+    opts?.postBatch ??
+    ((ids: number[]) =>
+      jsonRequest<{ nodes?: TrackrNode[]; bodies?: Record<string, string> } | TrackrNode[]>(
+        `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/bodies`,
+        {
+          method: "POST",
+          token: server.token,
+          body: { ids },
+          timeoutMs: 15000,
+        },
+      ));
+
+  try {
+    const res = await doPostBatch(cappedIds);
+    if (Array.isArray(res)) {
+      return res
+        .filter((n): n is TrackrNode => Boolean(n && typeof n.id === "number"))
+        .map((n) => ({ id: n.id, body_md: n.body_md ?? "", node: n }));
+    }
+    if (res && Array.isArray(res.nodes)) {
+      return res.nodes
+        .filter((n): n is TrackrNode => Boolean(n && typeof n.id === "number"))
+        .map((n) => ({ id: n.id, body_md: n.body_md ?? "", node: n }));
+    }
+    if (res && res.bodies && typeof res.bodies === "object") {
+      const out: BatchNodeBodyResult[] = [];
+      for (const [k, v] of Object.entries(res.bodies)) {
+        const id = Number(k);
+        if (Number.isInteger(id) && id > 0 && typeof v === "string") {
+          out.push({ id, body_md: v });
+        }
+      }
+      return out;
+    }
+    return [];
+  } catch (err) {
+    // Do not hammer individual GETs on auth failure
+    if (err instanceof TrackrHttpError && (err.status === 401 || err.status === 403)) {
+      return [];
+    }
+    // Fallback for servers without POST /nodes/bodies: bounded parallel GETs
+    const concurrency = Math.max(1, opts?.fallbackConcurrency ?? FALLBACK_BODY_FETCH_CONCURRENCY);
+    const doFetchSingle =
+      opts?.fetchSingle ?? ((id: number) => trackrApi.getNode(server, wsId, id));
+    const out: BatchNodeBodyResult[] = [];
+    for (let i = 0; i < cappedIds.length; i += concurrency) {
+      const chunk = cappedIds.slice(i, i + concurrency);
+      const settled = await Promise.allSettled(chunk.map((id) => doFetchSingle(id)));
+      for (const item of settled) {
+        if (item.status === "fulfilled" && item.value && typeof item.value.id === "number") {
+          out.push({
+            id: item.value.id,
+            body_md: item.value.body_md ?? "",
+            node: item.value,
+          });
+        }
+      }
+    }
+    return out;
   }
 }
 
@@ -480,6 +613,15 @@ export const trackrApi = {
     );
   },
 
+  fetchNodeBodies(
+    server: SavedServer,
+    wsId: number,
+    nodeIds: number[],
+    opts?: { maxIds?: number; fallbackConcurrency?: number },
+  ): Promise<BatchNodeBodyResult[]> {
+    return fetchNodeBodies(server, wsId, nodeIds, opts);
+  },
+
   async createPage(server: SavedServer, wsId: number, input: NewPageInput): Promise<MadePage> {
     const res = await jsonRequest<
       TrackrNode & { made?: { blocks: PageBlock[]; pages: TrackrNode[] } }
@@ -699,6 +841,7 @@ export const trackrApi = {
     wsId: number,
     automationId: number,
     body: { item_id?: number; inputs?: Record<string, string>; token?: string } = {},
+    opts?: { signal?: AbortSignal },
   ): Promise<AutomationRun> {
     return jsonRequest<AutomationRun>(
       `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/automations/${automationId}/run`,
@@ -706,7 +849,8 @@ export const trackrApi = {
         method: "POST",
         token: server.token,
         body,
-        timeoutMs: 30000,
+        timeoutMs: AUTOMATION_RUN_TIMEOUT_MS,
+        signal: opts?.signal,
       },
     );
   },
@@ -858,6 +1002,23 @@ export const trackrApi = {
       {
         method: "POST",
         token: server.token,
+      },
+    );
+  },
+
+  testConnection(
+    server: SavedServer,
+    wsId: number,
+    connId: string | number,
+    opts?: { signal?: AbortSignal },
+  ): Promise<ConnectionTestResult> {
+    return jsonRequest<ConnectionTestResult>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/connections/${encodeURIComponent(String(connId))}/test`,
+      {
+        method: "POST",
+        token: server.token,
+        timeoutMs: 25_000,
+        signal: opts?.signal,
       },
     );
   },
@@ -1160,10 +1321,17 @@ export const trackrApi = {
       context?: string;
       mode?: string;
     },
+    opts?: { signal?: AbortSignal },
   ): Promise<AiResponse> {
     return jsonRequest<AiResponse>(
       `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/ai/complete`,
-      { method: "POST", token: server.token, body: payload },
+      {
+        method: "POST",
+        token: server.token,
+        body: payload,
+        timeoutMs: AI_REQUEST_TIMEOUT_MS,
+        signal: opts?.signal,
+      },
     );
   },
 
@@ -1177,10 +1345,17 @@ export const trackrApi = {
       active_node_id?: number;
       history?: Array<{ role: "user" | "assistant"; content: string }>;
     },
+    opts?: { signal?: AbortSignal },
   ): Promise<AiResponse> {
     return jsonRequest<AiResponse>(
       `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/ai/ask-vault`,
-      { method: "POST", token: server.token, body: payload },
+      {
+        method: "POST",
+        token: server.token,
+        body: payload,
+        timeoutMs: AI_REQUEST_TIMEOUT_MS,
+        signal: opts?.signal,
+      },
     );
   },
 

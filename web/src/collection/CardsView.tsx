@@ -1,5 +1,6 @@
-import { createEffect, createMemo, For, Show, type Element as SolidElement } from "solid-js";
+import { createEffect, createMemo, createUniqueId, For, onCleanup, Show, type Element as SolidElement } from "solid-js";
 import type { TrackrNode } from "../api";
+import { clearPinnedViewBodyIds, setPinnedViewBodyIds } from "../app/workspaceData";
 import type { Automation } from "../automations/model";
 import { stripAllEmbedMarkers } from "../docEmbeds";
 import {
@@ -120,23 +121,33 @@ export function CardsView(props: CardsViewProps) {
     return undefined;
   }
 
-  // Hydrate body_omitted cards when excerpts are enabled OR when card covers may come from body images!
+  // Hydrate body_omitted cards in the virtualized window (bounded & pinned against LRU eviction)
+  // when excerpts are enabled OR when card covers may come from body images.
+  const CARDS_HYDRATE_MAX = 60;
+  const pinScope = `cards:${createUniqueId()}`;
+  onCleanup(() => clearPinnedViewBodyIds(pinScope));
   createEffect(
     () => {
       const src = previewSource();
       const needsBody = props.showExcerpt || src === "body" || src === "cover";
-      if (!needsBody) return [];
-      return virtualCardsWindow()
-        .items.filter((n) => {
-          if (!n.body_omitted) return false;
-          if (props.showExcerpt || src === "body") return true;
-          return !resolveCoverValue(n.props.cover, props.blobBaseUrl);
-        })
-        .map((n) => n.id);
+      if (!needsBody) return { pinnedIds: [] as number[], fetchIds: [] as number[] };
+      const items = virtualCardsWindow().items;
+      const limit = Math.min(items.length, CARDS_HYDRATE_MAX);
+      const pinnedIds: number[] = [];
+      const fetchIds: number[] = [];
+      for (let i = 0; i < limit; i++) {
+        const n = items[i];
+        if (props.showExcerpt || src === "body" || !resolveCoverValue(n.props.cover, props.blobBaseUrl)) {
+          pinnedIds.push(n.id);
+          if (n.body_omitted) fetchIds.push(n.id);
+        }
+      }
+      return { pinnedIds, fetchIds };
     },
-    (ids) => {
-      if (!props.onHydrateNode || ids.length === 0) return;
-      for (const id of ids) props.onHydrateNode(id);
+    ({ pinnedIds, fetchIds }) => {
+      setPinnedViewBodyIds(pinScope, pinnedIds);
+      if (!props.onHydrateNode || fetchIds.length === 0) return;
+      for (const id of fetchIds) props.onHydrateNode(id);
     },
   );
 

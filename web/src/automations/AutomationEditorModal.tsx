@@ -31,7 +31,7 @@ import { fromEditorState, fromEditStep, slug, syncReportParamsToInputs, toEditor
 import { StepFields } from "./StepFields";
 import { FilterRows, PreviewMatches, ScopePicker } from "./FilterRows";
 import { backdropCloser, isEditableElement } from "../modals/backdropCloser";
-import type { ConnectionInputDef, ConnectionOutputDef, MatchPreview, TrackrNode } from "../api";
+import type { ConnectionInfo, ConnectionInputDef, ConnectionOutputDef, IntegrationPackInfo, MatchPreview, TrackrNode } from "../api";
 import { findInputKind } from "./providerCatalog";
 
 export interface AutomationEditorProps {
@@ -44,6 +44,8 @@ export interface AutomationEditorProps {
   models: string[];
   secrets: string[];
   connections?: string[];
+  connectionInfos?: ConnectionInfo[];
+  integrationPacks?: IntegrationPackInfo[];
   connectionInputs?: ConnectionInputDef[];
   connectionOutputs?: ConnectionOutputDef[];
   /** Reports the generate_report step can render; this page's first. */
@@ -769,6 +771,8 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                   collections={props.collections}
                   models={props.models}
                   connections={props.connections ?? []}
+                  connectionInfos={props.connectionInfos}
+                  integrationPacks={props.integrationPacks}
                   connectionOutputs={props.connectionOutputs ?? []}
                   reports={props.reports}
                   pages={props.pages}

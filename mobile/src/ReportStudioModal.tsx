@@ -41,7 +41,7 @@ import {
   IconTrash,
 } from "./Icons";
 import { useTheme } from "./theme";
-import { expandReportParamTemplate } from "./RunReportModal";
+import { buildRenderParamsPayload, expandReportParamTemplate } from "./RunReportModal";
 import {
   encodeFlatDcf,
   isBackingList,
@@ -305,7 +305,7 @@ function defaultDocStyle(): ReportDocStyle {
   };
 }
 
-function defaultReportSpec(): ReportDocSpec {
+export function defaultReportSpec(): ReportDocSpec {
   return {
     version: 2,
     params: [],
@@ -1994,7 +1994,32 @@ function escapeHtml(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function renderExportOutput(
+/** Returns true if evaluating or exporting this report spec depends on node body text. */
+export function specNeedsNodeBodies(spec: ReportDocSpec): boolean {
+  const isBodyField = (raw?: string) => {
+    const low = (raw || "").trim().toLowerCase();
+    return low === "body" || low === "body_md" || low === "notes";
+  };
+  for (const s of spec.sources) {
+    if (s.filterScript && s.filterScript.trim()) return true;
+    if (isBodyField(s.filterField)) return true;
+    if (s.filterRules?.some((r) => isBodyField(r.field))) return true;
+  }
+  for (const b of spec.blocks) {
+    if (b.kind === "items") {
+      if (b.showBody) return true;
+      if (parseCsvStrings(b.fields).some((f) => isBodyField(f))) return true;
+    } else if (b.kind === "table") {
+      for (const c of b.columns) {
+        if (isBodyField(c.field)) return true;
+        if (c.formula && /\b(body|body_md|notes|has_tag)\b/i.test(c.formula)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function renderExportOutput(
   kind: ReportKind,
   name: string,
   spec: ReportDocSpec,
@@ -2122,94 +2147,259 @@ function renderExportOutput(
     return parts.join("\n");
   }
 
-  // HTML (used for both html and pdf)
-  // MOB-SEC-08: Validate accentColor as strict hex before interpolating into CSS
-  const rawAccent = (spec.style.accentColor || "").trim();
+  // HTML (used for both html and pdf) — applies spec.style (theme, margins, orientation, accent, header/footer)
+  const st = spec.style;
+  const rawAccent = (st.accentColor || "").trim();
   const accent = /^#[0-9a-fA-F]{3,8}$/.test(rawAccent) ? rawAccent : "#1d4ed8";
+  const pageSizeCss = `${st.pageSize === "a4" ? "A4" : st.pageSize === "legal" ? "legal" : "letter"} ${st.orientation === "landscape" ? "landscape" : "portrait"}`;
+  const marginCss = st.margins === "compact" ? "11mm" : st.margins === "wide" ? "24mm" : "17mm";
+  const fontCss =
+    st.fontFamily === "serif"
+      ? '"Georgia", "Times New Roman", serif'
+      : st.fontFamily === "mono"
+        ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+        : '-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif';
+  const fontSizePt = Math.max(7, Math.min(20, Number(st.fontSize) || 10));
+  const maxWidthCss = st.orientation === "landscape" ? "1060px" : "800px";
+  const pageNumbersCss = st.showPageNumbers
+    ? '@bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8.5pt; color: #6b7280; }'
+    : "";
+  const titleSizeCss =
+    st.theme === "invoice" ? "24pt" : st.theme === "executive" ? "21pt" : "19pt";
+  const titleLetterSpacingCss = st.theme === "invoice" ? "0.04em" : "-0.02em";
+  const titleColorCss =
+    st.theme === "minimal" || st.theme === "mono" ? "var(--ink)" : "var(--accent)";
+  const headingTransformCss =
+    st.theme === "invoice" || st.theme === "executive" ? "uppercase" : "none";
+  const headingSpacingCss =
+    st.theme === "invoice" || st.theme === "executive" ? "0.05em" : "-0.01em";
+  const thColorCss = st.theme === "executive" ? "#ffffff" : "var(--ink-soft)";
+  const thBgCss = st.theme === "executive" ? "var(--accent)" : "var(--tint)";
+  const thBorderCss = st.theme === "executive" ? "var(--accent)" : "var(--line-strong)";
+
+  const runningHeaderHtml = st.headerText?.trim()
+    ? `<div class="running-header">${escapeHtml(
+        interpolateText(st.headerText, ctx.vars, ctx.sourcesByName, ctx.currencySymbol),
+      )}</div>`
+    : "";
+  const runningFooterHtml = st.footerText?.trim()
+    ? `<footer class="running-footer">${escapeHtml(
+        interpolateText(st.footerText, ctx.vars, ctx.sourcesByName, ctx.currencySymbol),
+      )}</footer>`
+    : "";
+
   const bodyParts: string[] = [];
   for (const blk of spec.blocks) {
     if (blk.kind === "header") {
+      const title = escapeHtml(interpolateText(blk.title, ctx.vars, ctx.sourcesByName, ctx.currencySymbol));
+      const subtitle = blk.subtitle
+        ? escapeHtml(interpolateText(blk.subtitle, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))
+        : "";
+      const rightTitle = blk.rightTitle
+        ? escapeHtml(interpolateText(blk.rightTitle, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))
+        : "";
+      const rightLines = (blk.rightLines ?? "")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => `<div>${escapeHtml(interpolateText(l, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</div>`)
+        .join("");
+      const alignCls = blk.align === "center" ? "align-center" : blk.align === "left" ? "align-left" : "align-split";
       bodyParts.push(
-        `<header style="border-bottom:2px solid ${escapeHtml(accent)};padding-bottom:12px;margin-bottom:16px"><h1>${escapeHtml(
-          interpolateText(blk.title, ctx.vars, ctx.sourcesByName, ctx.currencySymbol),
-        )}</h1>${
-          blk.subtitle
-            ? `<p style="color:#666">${escapeHtml(interpolateText(blk.subtitle, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</p>`
+        `<header class="doc-header ${alignCls}${blk.showAccentBar ? " has-accent-bar" : ""}"><div class="doc-header-left"><h1 class="doc-title">${title}</h1>${
+          subtitle ? `<div class="doc-subtitle">${subtitle}</div>` : ""
+        }</div>${
+          rightTitle || rightLines
+            ? `<div class="doc-header-right">${rightTitle ? `<div class="doc-brand">${rightTitle}</div>` : ""}${rightLines}</div>`
             : ""
         }</header>`,
       );
     } else if (blk.kind === "meta") {
-      const pairs = [...blk.leftPairs, ...blk.rightPairs]
-        .map(
-          (p) =>
-            `<div><strong>${escapeHtml(p.label)}:</strong> ${escapeHtml(
-              interpolateText(p.value, ctx.vars, ctx.sourcesByName, ctx.currencySymbol),
-            )}</div>`,
-        )
-        .join("");
-      bodyParts.push(`<section style="margin-bottom:16px">${pairs}</section>`);
+      const renderSide = (heading: string | undefined, pairs: ReportMetaPair[]) => {
+        if (!heading && pairs.length === 0) return "";
+        const rows = pairs
+          .filter((p) => p.label.trim() || p.value.trim())
+          .map(
+            (p) =>
+              `<div class="meta-row"><span class="meta-label">${escapeHtml(p.label)}</span><span class="meta-val">${escapeHtml(
+                interpolateText(p.value, ctx.vars, ctx.sourcesByName, ctx.currencySymbol),
+              )}</span></div>`,
+          )
+          .join("");
+        return `<div class="meta-col">${heading ? `<div class="meta-heading">${escapeHtml(heading)}</div>` : ""}${rows}</div>`;
+      };
+      bodyParts.push(
+        `<section class="doc-meta-grid">${renderSide(blk.leftHeading, blk.leftPairs)}${renderSide(blk.rightHeading, blk.rightPairs)}</section>`,
+      );
     } else if (blk.kind === "text") {
       bodyParts.push(
-        `<section style="margin-bottom:16px">${
-          blk.heading ? `<h2>${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</h2>` : ""
-        }<p>${escapeHtml(interpolateText(blk.markdown, ctx.vars, ctx.sourcesByName, ctx.currencySymbol)).replace(/\n/g, "<br/>")}</p></section>`,
+        `<section class="doc-text-block">${
+          blk.heading ? `<h2 class="section-heading">${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</h2>` : ""
+        }<p class="prose">${escapeHtml(interpolateText(blk.markdown, ctx.vars, ctx.sourcesByName, ctx.currencySymbol)).replace(/\n/g, "<br/>")}</p></section>`,
       );
     } else if (blk.kind === "table") {
       const td = evalTableBlock(blk, ctx);
-      const th = td.headers.map((h) => `<th style="text-align:left;padding:6px 8px;border-bottom:2px solid ${escapeHtml(accent)}">${escapeHtml(h)}</th>`).join("");
+      const tblCls = [
+        "studio-table",
+        blk.striped ? "striped" : "",
+        blk.bordered ? "bordered" : "",
+        blk.compact ? "compact" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const th = td.headers
+        .map((h, i) => `<th style="text-align:${blk.columns[i]?.align ?? "left"}">${escapeHtml(h)}</th>`)
+        .join("");
       const trs = td.rows
         .map(
           (r) =>
-            `<tr>${r.cells.map((c) => `<td style="padding:6px 8px;border-bottom:1px solid #e5e7eb">${escapeHtml(c)}</td>`).join("")}</tr>`,
+            `<tr>${r.cells
+              .map((c, ci) => `<td style="text-align:${blk.columns[ci]?.align ?? "left"}">${escapeHtml(c || "—")}</td>`)
+              .join("")}</tr>`,
         )
         .join("");
       const tfoot = td.hasSummary
-        ? `<tfoot><tr>${td.summaries.map((s) => `<td style="padding:6px 8px;font-weight:700">${escapeHtml(s)}</td>`).join("")}</tr></tfoot>`
+        ? `<tfoot><tr>${td.summaries
+            .map((s, ci) => `<td style="text-align:${blk.columns[ci]?.align ?? "left"}">${escapeHtml(s)}</td>`)
+            .join("")}</tr></tfoot>`
         : "";
       bodyParts.push(
-        `<section style="margin-bottom:18px">${
-          blk.heading ? `<h2>${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</h2>` : ""
-        }<table style="width:100%;border-collapse:collapse"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody>${tfoot}</table></section>`,
+        `<section class="doc-table-block">${
+          blk.heading ? `<h2 class="section-heading">${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</h2>` : ""
+        }<table class="${tblCls}"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody>${tfoot}</table></section>`,
       );
     } else if (blk.kind === "calculations") {
-      const rowsHtml = blk.rows
-        .map(
-          (r) =>
-            `<div style="display:flex;justify-content:space-between;padding:4px 0;font-weight:${r.emphasize ? "700" : "400"}"><span>${escapeHtml(
-              r.label,
-            )}</span><span>${escapeHtml(ctx.calcResults[r.id]?.formatted ?? "")}</span></div>`,
-        )
-        .join("");
-      bodyParts.push(
-        `<section style="margin-bottom:16px">${
-          blk.heading ? `<h2>${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</h2>` : ""
-        }${rowsHtml}</section>`,
-      );
+      const heading = blk.heading
+        ? `<h2 class="section-heading">${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</h2>`
+        : "";
+      if (blk.layout === "kpis") {
+        const cards = blk.rows
+          .map(
+            (r) =>
+              `<div class="kpi-card${r.emphasize ? " emph" : ""}"><div class="kpi-label">${escapeHtml(r.label)}</div><div class="kpi-val">${escapeHtml(
+                ctx.calcResults[r.id]?.formatted ?? "",
+              )}</div></div>`,
+          )
+          .join("");
+        bodyParts.push(`<section class="doc-calc-block">${heading}<div class="kpi-grid">${cards}</div></section>`);
+      } else {
+        const rowsHtml = blk.rows
+          .map(
+            (r) =>
+              `<div class="total-row${r.emphasize ? " emph" : ""}"><span>${escapeHtml(r.label)}</span><span>${escapeHtml(
+                ctx.calcResults[r.id]?.formatted ?? "",
+              )}</span></div>`,
+          )
+          .join("");
+        bodyParts.push(`<section class="doc-calc-block">${heading}<div class="totals-box">${rowsHtml}</div></section>`);
+      }
     } else if (blk.kind === "equation") {
       bodyParts.push(
-        `<blockquote style="border-left:3px solid ${escapeHtml(accent)};padding-left:10px;margin:12px 0"><strong>${escapeHtml(
+        `<blockquote class="doc-equation"><strong>${escapeHtml(
           blk.label || "Formula",
         )}:</strong> <code>${escapeHtml(blk.math)}</code></blockquote>`,
       );
     } else if (blk.kind === "divider") {
-      bodyParts.push(`<hr style="border:none;border-top:1px ${blk.style === "dashed" ? "dashed" : "solid"} #d1d5db;margin:16px 0"/>`);
+      if (blk.style === "space") {
+        bodyParts.push(`<div class="doc-spacer"></div>`);
+      } else {
+        bodyParts.push(`<hr class="doc-divider${blk.style === "dashed" ? " dashed" : ""}"/>`);
+      }
     } else if (blk.kind === "items") {
       const items = evalItemsBlock(blk, ctx)
         .map(
           (it) =>
-            `<article style="margin-bottom:12px"><h3>${escapeHtml(it.title)}</h3>${it.fields
-              .map((f) => `<div><strong>${escapeHtml(f.label)}:</strong> ${escapeHtml(f.value)}</div>`)
-              .join("")}${it.body ? `<p>${escapeHtml(it.body)}</p>` : ""}</article>`,
+            `<article class="doc-item${blk.layout === "cards" ? " card" : ""}"><h3>${escapeHtml(it.title)}</h3>${it.fields
+              .map((f) => `<div class="item-field"><strong>${escapeHtml(f.label)}:</strong> ${escapeHtml(f.value)}</div>`)
+              .join("")}${it.body ? `<p class="item-body">${escapeHtml(it.body).replace(/\n/g, "<br/>")}</p>` : ""}</article>`,
         )
         .join("");
       bodyParts.push(
-        `<section style="margin-bottom:16px">${
-          blk.heading ? `<h2>${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</h2>` : ""
-        }${items}</section>`,
+        `<section class="doc-items-block">${
+          blk.heading ? `<h2 class="section-heading">${escapeHtml(interpolateText(blk.heading, ctx.vars, ctx.sourcesByName, ctx.currencySymbol))}</h2>` : ""
+        }<div class="items-wrap${blk.layout === "cards" ? " cards" : ""}">${items}</div></section>`,
       );
     }
   }
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(name)}</title></head><body style="font-family:system-ui,sans-serif;max-width:800px;margin:24px auto;padding:0 16px;color:#111">${bodyParts.join("")}</body></html>`;
+  return `<!doctype html>
+<html data-theme="${escapeHtml(st.theme)}">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtml(name)}</title>
+<style>
+  @page { size: ${pageSizeCss}; margin: ${marginCss}; ${pageNumbersCss} }
+  * { box-sizing: border-box; }
+  :root {
+    --accent: ${escapeHtml(accent)};
+    --ink: #111827;
+    --ink-soft: #374151;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --line-strong: #d1d5db;
+    --tint: #f9fafb;
+  }
+  body {
+    margin: 0;
+    padding: ${st.margins === "compact" ? "16px 20px" : st.margins === "wide" ? "34px 42px" : "24px 30px"};
+    font-family: ${fontCss};
+    font-size: ${fontSizePt}pt;
+    line-height: 1.5;
+    color: var(--ink);
+    background: #ffffff;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  @media print { body { padding: 0; } }
+  .page-sheet { max-width: ${maxWidthCss}; margin: 0 auto; }
+  .running-header { font-size: 8.5pt; color: var(--muted); padding-bottom: 10px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+  .running-footer { font-size: 8.5pt; color: var(--muted); padding-top: 10px; margin-top: 22px; border-top: 1px solid var(--line); }
+  .doc-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; margin-bottom: 18px; padding-bottom: 12px; border-bottom: 1.5px solid var(--line); }
+  .doc-header.has-accent-bar { border-bottom: 3px solid var(--accent); }
+  .doc-header.align-center { flex-direction: column; align-items: center; text-align: center; }
+  .doc-header.align-left { flex-direction: column; align-items: flex-start; }
+  .doc-title { margin: 0; font-size: ${titleSizeCss}; font-weight: 700; letter-spacing: ${titleLetterSpacingCss}; color: ${titleColorCss}; }
+  .doc-subtitle { margin-top: 4px; font-size: 10pt; color: var(--muted); }
+  .doc-header-right { text-align: right; font-size: 9pt; color: var(--ink-soft); }
+  .doc-brand { font-weight: 700; font-size: 11pt; color: var(--ink); margin-bottom: 2px; }
+  .section-heading { margin: 18px 0 8px; font-size: 10.5pt; font-weight: 700; text-transform: ${headingTransformCss}; letter-spacing: ${headingSpacingCss}; color: ${st.theme === "minimal" ? "var(--ink)" : "var(--ink-soft)"}; }
+  .doc-meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; padding: ${st.theme === "minimal" ? "4px 0" : "12px 14px"}; background: ${st.theme === "minimal" ? "transparent" : "var(--tint)"}; border: ${st.theme === "minimal" ? "none" : "1px solid var(--line)"}; border-radius: 6px; }
+  .meta-heading { font-size: 8pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 5px; }
+  .meta-row { display: flex; justify-content: space-between; gap: 10px; font-size: 9.5pt; padding: 2px 0; }
+  .meta-label { color: var(--muted); }
+  .meta-val { font-weight: 600; color: var(--ink); text-align: right; }
+  .studio-table { width: 100%; border-collapse: collapse; margin: 6px 0 16px; font-size: 9.5pt; }
+  .studio-table th { padding: 8px 10px; font-size: 8.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: ${thColorCss}; background: ${thBgCss}; border-bottom: 1.5px solid ${thBorderCss}; }
+  .studio-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .studio-table.compact th, .studio-table.compact td { padding: 5px 8px; }
+  .studio-table.striped tbody tr:nth-child(even) { background: var(--tint); }
+  .studio-table.bordered th, .studio-table.bordered td { border: 1px solid var(--line); }
+  .studio-table tfoot td { font-weight: 700; border-top: 1.5px solid var(--line-strong); }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .kpi-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--tint); }
+  .kpi-card.emph { border-color: var(--accent); }
+  .kpi-label { font-size: 8.5pt; color: var(--muted); }
+  .kpi-val { font-size: 14pt; font-weight: 700; color: var(--ink); margin-top: 2px; }
+  .totals-box { margin-bottom: 16px; }
+  .total-row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .total-row.emph { font-weight: 700; color: var(--accent); border-top: 1.5px solid var(--accent); border-bottom: none; padding-top: 8px; }
+  .doc-equation { border-left: 3px solid var(--accent); padding-left: 10px; margin: 12px 0; }
+  .doc-divider { border: none; border-top: 1px solid var(--line-strong); margin: 16px 0; }
+  .doc-divider.dashed { border-top-style: dashed; }
+  .doc-spacer { height: 18px; }
+  .items-wrap.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .doc-item { margin-bottom: 12px; }
+  .doc-item.card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--tint); margin-bottom: 0; }
+  .doc-item h3 { margin: 0 0 4px; font-size: 11pt; }
+  .item-field { font-size: 9.5pt; }
+  .item-body { margin: 6px 0 0; font-size: 9.5pt; color: var(--ink-soft); }
+</style>
+</head>
+<body>
+<div class="page-sheet">
+${runningHeaderHtml}${bodyParts.join("")}${runningFooterHtml}
+</div>
+</body>
+</html>`;
 }
 
 /* ==================== Component ==================== */
@@ -2240,6 +2430,10 @@ export function ReportStudioModal({
   const [renderingServer, setRenderingServer] = useState(false);
   const [copiedNotice, setCopiedNotice] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [savedSnapshot, setSavedSnapshot] = useState<string>("");
+  const [hydratedBodies, setHydratedBodies] = useState<Record<number, string>>({});
+  const hydratedBodiesRef = useRef(hydratedBodies);
+  hydratedBodiesRef.current = hydratedBodies;
 
   // 3-step Quick Report Wizard state
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -2294,6 +2488,10 @@ export function ReportStudioModal({
     setName(parsed.name);
     setKind(parsed.kind);
     setSpec(parsed.docSpec);
+    setSavedSnapshot(
+      JSON.stringify({ name: parsed.name.trim(), kind: parsed.kind, docSpec: parsed.docSpec }),
+    );
+    setHydratedBodies({});
     setExpandedBlockId(parsed.docSpec.blocks[0]?.id ?? null);
     setError("");
     setSaving(false);
@@ -2329,7 +2527,65 @@ export function ReportStudioModal({
       });
   }, [visible, allBlocks, pageTitleById]);
 
-  const computeEvaluated = () => {
+  const effectiveNodes = useMemo(() => {
+    const keys = Object.keys(hydratedBodies);
+    if (keys.length === 0) return allNodes;
+    return allNodes.map((n) =>
+      Object.prototype.hasOwnProperty.call(hydratedBodies, n.id)
+        ? { ...n, body_md: hydratedBodies[n.id], body_omitted: false }
+        : n,
+    );
+  }, [allNodes, hydratedBodies]);
+
+  const isDirty = useMemo(() => {
+    if (!savedSnapshot) return false;
+    return (
+      JSON.stringify({ name: name.trim(), kind, docSpec: spec }) !== savedSnapshot
+    );
+  }, [name, kind, spec, savedSnapshot]);
+
+  const ensureBodiesHydrated = async (): Promise<TrackrNode[]> => {
+    if (!server || !workspaceId || !specNeedsNodeBodies(spec)) {
+      return effectiveNodes;
+    }
+    const missingIds = allNodes
+      .filter(
+        (n) =>
+          n.body_omitted &&
+          !isTrashedNode(n) &&
+          !isTemplateNode(n) &&
+          !isBackingList(n) &&
+          !Object.prototype.hasOwnProperty.call(hydratedBodiesRef.current, n.id),
+      )
+      .map((n) => n.id);
+    if (missingIds.length === 0) return effectiveNodes;
+    try {
+      const mergedBodies: Record<number, string> = { ...hydratedBodiesRef.current };
+      for (let i = 0; i < missingIds.length; i += 20) {
+        const chunk = missingIds.slice(i, i + 20);
+        const results = await trackrApi.fetchNodeBodies(server, workspaceId, chunk);
+        for (const r of results) {
+          mergedBodies[r.id] = r.body_md;
+        }
+      }
+      setHydratedBodies(mergedBodies);
+      return allNodes.map((n) =>
+        Object.prototype.hasOwnProperty.call(mergedBodies, n.id)
+          ? { ...n, body_md: mergedBodies[n.id], body_omitted: false }
+          : n,
+      );
+    } catch {
+      return effectiveNodes;
+    }
+  };
+
+  useEffect(() => {
+    if (!visible || tab !== "preview") return;
+    if (!server || !workspaceId || !specNeedsNodeBodies(spec)) return;
+    void ensureBodiesHydrated();
+  }, [visible, tab, spec, server?.id, workspaceId]);
+
+  const computeEvaluated = (nodesOverride?: TrackrNode[]) => {
     const merged: Record<string, string> = {};
     const now = new Date();
     for (const p of spec.params) {
@@ -2339,7 +2595,7 @@ export function ReportStudioModal({
           ? expandReportParamTemplate(runtimeParams[p.key], now)
           : def;
     }
-    return evaluateSpec(spec, name || "Report", page, allNodes, allBlocks, merged);
+    return evaluateSpec(spec, name || "Report", page, nodesOverride ?? effectiveNodes, allBlocks, merged);
   };
 
   const evaluated = useMemo(() => {
@@ -2355,7 +2611,7 @@ export function ReportStudioModal({
       };
     }
     return computeEvaluated();
-  }, [visible, tab, spec, name, page, allNodes, allBlocks, runtimeParams]);
+  }, [visible, tab, spec, name, page, effectiveNodes, allBlocks, runtimeParams]);
 
   // MOB-PERF-05: Memoize evaluated preview table blocks so typing doesn't recompute everything
   const previewTableById = useMemo(() => {
@@ -2440,7 +2696,8 @@ export function ReportStudioModal({
   };
 
   const handleCopyOutput = async () => {
-    const ev = tab === "preview" ? evaluated : computeEvaluated();
+    const hydrated = await ensureBodiesHydrated();
+    const ev = computeEvaluated(hydrated);
     const output = renderExportOutput(kind, name || "Report", spec, page, ev, runtimeParams);
     await Clipboard.setStringAsync(output);
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -2449,20 +2706,29 @@ export function ReportStudioModal({
     copiedTimerRef.current = setTimeout(() => setCopiedNotice(false), 1800);
   };
 
-  const handleServerRender = async () => {
+  const executeServerRender = async (saveFirst: boolean) => {
     if (!server || !workspaceId || !existingBlock || renderingServer) return;
     setRenderingServer(true);
     setError("");
     let out: File | null = null;
     try {
-      const now = new Date();
-      const expandedParams: Record<string, string> = {};
-      for (const [k, v] of Object.entries(runtimeParams)) {
-        const exp = expandReportParamTemplate(v.trim(), now).trim();
-        if (exp) expandedParams[k] = exp;
+      if (saveFirst) {
+        const cleanName = name.trim();
+        if (!cleanName) {
+          setError("Give this report a name before saving.");
+          return;
+        }
+        const configDcf = encodeFlatDcf({
+          title: cleanName,
+          report_json: JSON.stringify({ name: cleanName, kind, docSpec: spec }),
+        });
+        await onSave(configDcf, existingBlock);
+        setSavedSnapshot(JSON.stringify({ name: cleanName, kind, docSpec: spec }));
       }
+      const now = new Date();
+      const expandedParams = buildRenderParamsPayload(spec.params, runtimeParams, now);
       const res = await trackrApi.renderReport(server, workspaceId, existingBlock.id, {
-        params: Object.keys(expandedParams).length > 0 ? expandedParams : undefined,
+        params: expandedParams,
       });
       const filename = res.filename || `${name || "report"}.${kind}`;
       out = await writeTempExportFile("studio", filename, res.bytes);
@@ -2493,6 +2759,29 @@ export function ReportStudioModal({
       cleanupTempExportFile(out);
       setRenderingServer(false);
     }
+  };
+
+  const handleServerRender = () => {
+    if (!server || !workspaceId || !existingBlock || renderingServer) return;
+    if (isDirty) {
+      Alert.alert(
+        "Unsaved changes",
+        "You have unsaved edits in Report Studio. Save your changes before rendering on the server?",
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Render Saved Version",
+            onPress: () => void executeServerRender(false),
+          },
+          {
+            text: "Save & Render",
+            onPress: () => void executeServerRender(true),
+          },
+        ],
+      );
+      return;
+    }
+    void executeServerRender(false);
   };
 
   const applyQuickWizard = () => {
@@ -2546,7 +2835,8 @@ export function ReportStudioModal({
   };
 
   const handleShareOutput = async () => {
-    const ev = tab === "preview" ? evaluated : computeEvaluated();
+    const hydrated = await ensureBodiesHydrated();
+    const ev = computeEvaluated(hydrated);
     const output = renderExportOutput(kind, name || "Report", spec, page, ev, runtimeParams);
     try {
       await Share.share({
@@ -4209,7 +4499,11 @@ export function ReportStudioModal({
                       <IconFileText size={15} color={theme.accent} />
                     )}
                     <Text style={[styles.exportBtnTxt, { color: theme.accent }]}>
-                      {renderingServer ? "Rendering on server..." : `Render ${kind.toUpperCase()} on Server`}
+                      {renderingServer
+                        ? "Rendering on server..."
+                        : isDirty
+                          ? `Save & Render ${kind.toUpperCase()} on Server`
+                          : `Render ${kind.toUpperCase()} on Server`}
                     </Text>
                   </Pressable>
                 ) : null}

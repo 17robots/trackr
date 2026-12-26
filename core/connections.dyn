@@ -6,6 +6,7 @@
 // client secrets never leave the server and never sync to client devices.
 
 use "core/io"
+use "core/parse"
 use json "core/encoding/json"
 use "core/strings"
 use http "std/net/http"
@@ -109,6 +110,13 @@ pub struct DeltaPayloadResult {
   items: []str,
 }
 
+pub struct ConnectionTestResult {
+  ok: bool,
+  status: i64,
+  message: str,
+  latency_ms: i64,
+}
+
 pub fn ensure_connection_tables(db: *const orm.Db) !io.IoErr in region {
   _ = try orm.exec_sql(
     db,
@@ -207,6 +215,15 @@ pub fn get_connection(eng: *const Engine, workspace_id: i64, name: str) Connecti
   )
 }
 
+pub fn get_connection_by_id(eng: *const Engine, workspace_id: i64, id: i64) Connection!io.IoErr in region {
+  return try orm.one_sql<Connection>(
+    &eng.db,
+    "SELECT id, workspace_id, name, provider, auth_kind, client_id, client_secret, authorize_url, token_url, scopes, access_token, refresh_token, expires_at, account_label, status, last_error, updated_at FROM connections WHERE workspace_id = {} AND id = {}",
+    workspace_id,
+    id,
+  )
+}
+
 pub fn upsert_connection(eng: *Engine, workspace_id: i64, input: UpsertConnection) ConnectionInfo!io.IoErr in region {
   clean_name := strings.trim(input.name)
   if !valid_connection_name(clean_name) { fail .InvalidInput }
@@ -230,10 +247,14 @@ pub fn upsert_connection(eng: *Engine, workspace_id: i64, input: UpsertConnectio
   if auth_url.len > 0 && !parse_url_origin(auth_url).valid { fail .InvalidInput }
   if tok_url.len > 0 && !parse_url_origin(tok_url).valid { fail .InvalidInput }
 
-  // If the OAuth endpoint or client identity changes on an existing connection,
+  // If an OAuth2 endpoint or client identity changes on an existing connection,
   // never preserve previously stored secrets/tokens so an attacker cannot
-  // redirect stored credentials to a new token_url.
-  endpoint_changed := existing.id > 0 && (
+  // redirect stored OAuth credentials to a new token_url (API-SEC-03).
+  // For non-OAuth2 connections (api_key/bearer/none), editing non-secret fields
+  // such as custom base URL (token_url) or default model (scopes) with blank
+  // secret inputs preserves existing stored credentials.
+  is_oauth := existing.auth_kind == "oauth2" || auth == "oauth2"
+  endpoint_changed := existing.id > 0 && is_oauth && (
     tok_url != existing.token_url ||
       auth_url != existing.authorize_url ||
       cid != existing.client_id
@@ -276,6 +297,7 @@ pub fn upsert_connection(eng: *Engine, workspace_id: i64, input: UpsertConnectio
     status,
     now,
   )
+  invalidate_connection_resources(eng, workspace_id, clean_name)
   saved := try get_connection(eng, workspace_id, clean_name)
   return connection_to_info(saved)
 }
@@ -305,6 +327,7 @@ pub fn save_connection_tokens(
     workspace_id,
     name,
   )
+  invalidate_connection_resources(eng, workspace_id, name)
 }
 
 pub fn mark_connection_error(eng: *Engine, workspace_id: i64, name: str, err: str) in region {
@@ -319,6 +342,7 @@ pub fn mark_connection_error(eng: *Engine, workspace_id: i64, name: str, err: st
 }
 
 pub fn delete_connection(eng: *Engine, workspace_id: i64, name: str) !io.IoErr in region {
+  invalidate_connection_resources(eng, workspace_id, name)
   _ = try orm.exec_sql(&eng.db, "DELETE FROM connections WHERE workspace_id = {} AND name = {}", workspace_id, name)
 }
 
@@ -427,6 +451,240 @@ pub fn resolve_connection_token(
   return .{ ok: true, token: new_access, auth_kind: conn.auth_kind }
 }
 
+// Extracts a concise, single-line, UTF-8 safe error detail from an upstream HTTP error body.
+pub fn extract_http_error_snippet(body: []const u8) str in region {
+  if body.len == 0 { return "" }
+  doc := json.parse_borrowed_bytes(body) catch &json.Nil
+  if json.is_object(doc) {
+    for pth in ["error.message", "error_description", "error", "message", "detail"] {
+      cand := strings.trim(json_value_text(json_path(doc, pth)))
+      if cand.len > 0 && cand[0] != '{' && cand[0] != '[' {
+        return compact_snippet(cand, 220)
+      }
+    }
+  }
+  raw := strings.trim(#cast(str, body))
+  if raw.len == 0 { return "" }
+  return compact_snippet(raw, 220)
+}
+
+fn elapsed_ms_since(start: time.Instant) i64 {
+  end := time.realtime_now()
+  ms := (end.seconds - start.seconds) * 1000 + (#cast(i64, end.nanoseconds) - #cast(i64, start.nanoseconds)) / 1000000
+  if ms < 0 { return 0 }
+  return ms
+}
+
+// Performs a lightweight live health check against the provider configured on a connection.
+// Caller must NOT hold gate.
+pub fn probe_connection_health(
+  eng: *Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  name_or_id: str,
+  now_unix: i64,
+) ConnectionTestResult in region {
+  clean := strings.trim(name_or_id)
+  if clean.len == 0 {
+    return .{ ok: false, status: 400, message: "Connection name is required", latency_ms: 0 }
+  }
+  sq.checkout(gate)
+  conn := get_connection(eng, workspace_id, clean) catch (.{})
+  if conn.id == 0 {
+    num_id := parse.value<i64>(clean) catch 0
+    if num_id > 0 {
+      conn = get_connection_by_id(eng, workspace_id, num_id) catch (.{})
+    }
+  }
+  pack_mj := ""
+  ai_cfg := AiProviderConfig{}
+  if conn.id > 0 {
+    pack_mj = get_integration_pack_manifest(eng, workspace_id, conn.provider)
+    if is_ai_provider_id(conn.provider) || is_ai_manifest(pack_mj) {
+      ai_cfg = resolve_ai_provider_config(eng, workspace_id, &conn)
+    }
+  }
+  sq.checkin(gate)
+
+  if conn.id == 0 {
+    return .{ ok: false, status: 404, message: strings.format("Connection \"{}\" not found", clean), latency_ms: 0 }
+  }
+
+  tok := resolve_connection_token(eng, gate, workspace_id, conn.name, now_unix)
+  if !tok.ok {
+    return .{ ok: false, status: 401, message: tok.error, latency_ms: 0 }
+  }
+
+  pack_doc := json.parse_borrowed(pack_mj) catch &json.Nil
+  allow_local := integration_allow_local(pack_doc)
+  if conn.provider == "ollama" { allow_local = true }
+
+  probe_method := "GET"
+  probe_url := ""
+  probe_body := ""
+  fallback_url := ""
+  check_slack_ok := false
+  check_graphql_errors := false
+  custom_ai_url := false
+
+  case conn.provider {
+    "ollama" => {
+      allow_local = true
+      base := ai_cfg.base_url
+      if base.len == 0 { base = "http://127.0.0.1:11434/v1" }
+      probe_url = strings.format("{}/models", base)
+      if strings.ends_with(base, "/v1") && base.len > 3 {
+        fallback_url = strings.format("{}/api/tags", base[..base.len - 3])
+      } else {
+        fallback_url = strings.format("{}/api/tags", base)
+      }
+      custom_ai_url = ai_cfg.custom_base_url
+    }
+    "openai", "anthropic", "gemini" => {
+      if ai_cfg.base_url.len == 0 {
+        return .{ ok: false, status: 400, message: "No AI endpoint URL configured", latency_ms: 0 }
+      }
+      probe_url = strings.format("{}/models", ai_cfg.base_url)
+      custom_ai_url = ai_cfg.custom_base_url
+    }
+    "github" => { probe_url = "https://api.github.com/user" }
+    "outlook" => { probe_url = "https://graph.microsoft.com/v1.0/me?$select=displayName,mail,userPrincipalName" }
+    "google" => { probe_url = "https://www.googleapis.com/oauth2/v2/userinfo" }
+    "slack" => {
+      probe_url = "https://slack.com/api/auth.test"
+      check_slack_ok = true
+    }
+    "todoist" => { probe_url = "https://api.todoist.com/rest/v2/projects" }
+    "linear" => {
+      probe_method = "POST"
+      probe_url = "https://api.linear.app/graphql"
+      probe_body = "{\"query\":\"{ viewer { id name } }\"}"
+      check_graphql_errors = true
+    }
+    "notion" => { probe_url = "https://api.notion.com/v1/users/me" }
+    "discord" => { probe_url = "https://discord.com/api/v10/users/@me" }
+    "home_assistant" => {
+      allow_local = true
+      if conn.token_url.len > 0 && parse_url_origin(conn.token_url).valid {
+        probe_url = strings.format("{}/api/", trim_trailing_slash(strings.trim(conn.token_url)))
+      } else {
+        return .{ ok: false, status: 400, message: "Set endpoint URL on the Home Assistant connection to test connectivity", latency_ms: 0 }
+      }
+    }
+    _ => {
+      if is_ai_manifest(pack_mj) && ai_cfg.base_url.len > 0 {
+        probe_url = strings.format("{}/models", ai_cfg.base_url)
+        custom_ai_url = ai_cfg.custom_base_url
+      } else if json.is_object(pack_doc) {
+        res_arr := json.object_get(pack_doc, "resources")
+        if json.is_array(res_arr) && json.count(res_arr) > 0 {
+          first_res := json.at(res_arr, 0)
+          probe_url = strings.trim(json.get<str>(first_res, "url") catch "")
+          probe_method = normalize_http_method(json.get<str>(first_res, "method") catch "GET")
+          probe_body = json.get<str>(first_res, "body") catch ""
+        }
+      }
+      if probe_url.len == 0 && conn.auth_kind != "oauth2" && conn.token_url.len > 0 && parse_url_origin(conn.token_url).valid {
+        probe_url = strings.trim(conn.token_url)
+      }
+    }
+  }
+
+  if probe_url.len == 0 {
+    return .{ ok: true, status: 200, message: "Credentials present (no live health endpoint for this custom provider)", latency_ms: 0 }
+  }
+
+  if custom_ai_url {
+    origin := parse_url_origin(probe_url)
+    if !origin.valid || (origin.scheme != "https" && !(allow_local && origin.scheme == "http")) {
+      return .{ ok: false, status: 400, message: "Invalid endpoint URL scheme", latency_ms: 0 }
+    }
+  } else if json.is_object(pack_doc) {
+    herr := integration_url_check(pack_doc, probe_url)
+    if herr.len > 0 {
+      return .{ ok: false, status: 400, message: herr, latency_ms: 0 }
+    }
+  }
+
+  hdrs: [..]http.Header
+  #push(&hdrs, .{ name: "Accept", value: "application/json" })
+  #push(&hdrs, .{ name: "User-Agent", value: "trackr" })
+  if probe_body.len > 0 {
+    #push(&hdrs, .{ name: "Content-Type", value: "application/json" })
+  }
+  if tok.token.len > 0 {
+    if json.is_object(pack_doc) {
+      #push(&hdrs, integration_auth_header(pack_doc, tok.token))
+    } else {
+      #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
+    }
+  }
+  if json.is_object(pack_doc) {
+    for eh in integration_extra_headers(pack_doc) {
+      #push(&hdrs, .{ name: eh.name, value: eh.value })
+    }
+  }
+
+  start := time.realtime_now()
+  resp := safe_http_request(probe_url, probe_method, hdrs[..], probe_body, allow_local) catch err {
+    lat := elapsed_ms_since(start)
+    if err == .PermissionDenied {
+      return .{ ok: false, status: 403, message: strings.format("Blocked host {}", host_of(probe_url)), latency_ms: lat }
+    }
+    if err == .InvalidInput {
+      return .{ ok: false, status: 400, message: "Invalid endpoint URL", latency_ms: lat }
+    }
+    return .{ ok: false, status: 502, message: ai_network_error_message(conn.provider, probe_url), latency_ms: lat }
+  }
+  if resp.status == 404 && fallback_url.len > 0 {
+    fb := safe_http_request(fallback_url, "GET", hdrs[..], "", allow_local) catch resp
+    resp = fb
+  }
+  lat := elapsed_ms_since(start)
+
+  if resp.status < 200 || resp.status >= 300 {
+    snip := extract_http_error_snippet(resp.body)
+    msg := strings.format("Provider returned HTTP {}", resp.status)
+    if snip.len > 0 { msg = strings.format("Provider returned HTTP {}: {}", resp.status, snip) }
+    return .{ ok: false, status: resp.status, message: msg, latency_ms: lat }
+  }
+
+  if check_slack_ok {
+    sdoc := json.parse_borrowed_bytes(resp.body) catch &json.Nil
+    if !(json.get<bool>(sdoc, "ok") catch true) {
+      serr := strings.trim(json.get<str>(sdoc, "error") catch "auth_failed")
+      return .{ ok: false, status: 401, message: strings.format("Slack error: {}", serr), latency_ms: lat }
+    }
+  }
+  if check_graphql_errors {
+    gdoc := json.parse_borrowed_bytes(resp.body) catch &json.Nil
+    gerrs := json.object_get(gdoc, "errors")
+    if json.is_array(gerrs) && json.count(gerrs) > 0 {
+      gmsg := strings.trim(json.get<str>(json.at(gerrs, 0), "message") catch "GraphQL error")
+      return .{ ok: false, status: 400, message: gmsg, latency_ms: lat }
+    }
+  }
+
+  if conn.status == "error" || conn.last_error.len > 0 {
+    sq.checkout(gate)
+    _ = orm.exec_sql(
+      &eng.db,
+      "UPDATE connections SET status = 'connected', last_error = '', updated_at = {} WHERE workspace_id = {} AND name = {}",
+      now_iso(),
+      workspace_id,
+      conn.name,
+    ) catch 0
+    sq.checkin(gate)
+  }
+
+  return .{
+    ok: true,
+    status: resp.status,
+    message: strings.format("Connected ({} ms)", lat),
+    latency_ms: lat,
+  }
+}
+
 // --- Local-first Delta-Sync Trigger Engine ---
 
 pub fn delta_state_for(eng: *const Engine, automation_id: i64) DeltaState in region {
@@ -437,6 +695,63 @@ pub fn delta_state_for(eng: *const Engine, automation_id: i64) DeltaState in reg
   ) catch {
     return .{ automation_id: automation_id, seen_ids_json: "[]" }
   }
+}
+
+pub fn list_delta_states(eng: *const Engine, workspace_id: i64) []DeltaState!io.IoErr in region {
+  return try orm.query_sql<DeltaState>(
+    &eng.db,
+    "SELECT d.automation_id, d.cursor_url, d.seen_ids_json, d.last_poll, d.last_error FROM automation_delta_state d JOIN container_blocks b ON b.id = d.automation_id WHERE b.workspace_id = {} ORDER BY d.automation_id",
+    workspace_id,
+  )
+}
+
+pub fn reset_delta_state(eng: *Engine, automation_id: i64, clear_seen: bool) !io.IoErr in region {
+  if clear_seen {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "INSERT INTO automation_delta_state (automation_id, cursor_url, seen_ids_json, last_poll, last_error) VALUES ({}, '', '[]', 0, '') ON CONFLICT(automation_id) DO UPDATE SET cursor_url = '', seen_ids_json = '[]', last_poll = 0, last_error = ''",
+      automation_id,
+    )
+  } else {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "INSERT INTO automation_delta_state (automation_id, cursor_url, seen_ids_json, last_poll, last_error) VALUES ({}, '', '[]', 0, '') ON CONFLICT(automation_id) DO UPDATE SET cursor_url = '', last_poll = 0, last_error = ''",
+      automation_id,
+    )
+  }
+}
+
+fn record_delta_poll_error(
+  eng: *Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  def: *const AutomationDef,
+  st: *DeltaState,
+  now_unix: i64,
+  err_msg: str,
+) in region {
+  prev_err := st.last_error
+  st.last_poll = now_unix
+  st.last_error = err_msg
+  sq.checkout(gate)
+  save_delta_state(eng, st.*)
+  if err_msg != prev_err {
+    now_str := now_iso()
+    steps: [1]StepLog = [.{ kind: "connection_event", ok: false, message: err_msg }]
+    _ = insert_run(eng, .{
+      workspace_id: workspace_id,
+      automation_id: def.block_id,
+      automation_name: def.name,
+      trigger_kind: "connection_event",
+      status: "error",
+      item_id: orm.none<i64>(),
+      started_at: now_str,
+      finished_at: now_str,
+      summary: err_msg,
+      steps_json: encode_step_logs(steps[..]),
+    }) catch 0
+  }
+  sq.checkin(gate)
 }
 
 pub fn save_delta_state(eng: *Engine, st: DeltaState) in region {
@@ -635,14 +950,13 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
       }
       if st.last_poll > 0 && now_unix - st.last_poll < interval_min * 60 { continue }
       if spec.host_error.len > 0 {
-        st.last_poll = now_unix
-        st.last_error = spec.host_error
-        sq.checkout(gate)
-        save_delta_state(eng, st)
-        sq.checkin(gate)
+        record_delta_poll_error(eng, gate, workspace_id, &def, &st, now_unix, spec.host_error)
         continue
       }
-      if spec.url.len == 0 { continue }
+      if spec.url.len == 0 {
+        record_delta_poll_error(eng, gate, workspace_id, &def, &st, now_unix, "No poll URL or provider input configured")
+        continue
+      }
       fetch_url := spec.url
       has_cursor := false
       if st.cursor_url.len > 0 && same_url_origin(spec.url, st.cursor_url) {
@@ -665,42 +979,37 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
       if conn_name.len > 0 {
         tok := resolve_connection_token(eng, gate, workspace_id, conn_name, now_unix)
         if !tok.ok {
-          st.last_poll = now_unix
-          st.last_error = tok.error
-          sq.checkout(gate)
-          save_delta_state(eng, st)
-          sq.checkin(gate)
+          record_delta_poll_error(eng, gate, workspace_id, &def, &st, now_unix, tok.error)
           continue
         }
-        if json.is_object(pack_doc) {
-          #push(&hdrs, integration_auth_header(pack_doc, tok.token))
-        } else {
-          #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
+        if tok.token.len > 0 {
+          if json.is_object(pack_doc) {
+            #push(&hdrs, integration_auth_header(pack_doc, tok.token))
+          } else {
+            #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", tok.token) })
+          }
         }
       }
 
       req_method := spec.method
       if req_method.len == 0 { req_method = "GET" }
       resp := safe_http_request(fetch_url, req_method, hdrs[..], spec.body, spec.allow_local) catch err {
-        st.last_poll = now_unix
+        err_msg := ""
         if err == .PermissionDenied {
-          st.last_error = strings.format("Blocked private or disallowed poll URL host {}", host_of(fetch_url))
+          err_msg = strings.format("Blocked private or disallowed poll URL host {}", host_of(fetch_url))
         } else {
-          st.last_error = strings.format("Could not reach {}", host_of(fetch_url))
+          err_msg = strings.format("Could not reach {}", host_of(fetch_url))
         }
-        sq.checkout(gate)
-        save_delta_state(eng, st)
-        sq.checkin(gate)
+        record_delta_poll_error(eng, gate, workspace_id, &def, &st, now_unix, err_msg)
         continue
       }
       if resp.status < 200 || resp.status >= 300 {
-        // If a deltaLink expired (410 Gone), reset cursor so next poll re-syncs cleanly.
-        if resp.status == 410 { st.cursor_url = "" }
-        st.last_poll = now_unix
-        st.last_error = strings.format("{} answered {}", host_of(fetch_url), resp.status)
-        sq.checkout(gate)
-        save_delta_state(eng, st)
-        sq.checkin(gate)
+        // If a deltaLink expired or target folder was renamed (400/404/410), reset cursor so next poll re-syncs cleanly.
+        if resp.status == 400 || resp.status == 404 || resp.status == 410 { st.cursor_url = "" }
+        snip := extract_http_error_snippet(resp.body)
+        err_msg := strings.format("{} answered {}", host_of(fetch_url), resp.status)
+        if snip.len > 0 { err_msg = strings.format("{} answered {}: {}", host_of(fetch_url), resp.status, snip) }
+        record_delta_poll_error(eng, gate, workspace_id, &def, &st, now_unix, err_msg)
         continue
       }
 
@@ -709,11 +1018,7 @@ pub fn dispatch_connection_events(eng: *Engine, gate: *sq.Gate, workspace_id: i6
       // Cap per-poll runs to 50 so a huge burst never freezes the worker,
       // without advancing cursor_url or marking items 51..N as seen (BUG-14).
       parsed := process_delta_payload_capped(resp.body, spec, st.seen_ids_json, is_first, run_existing, has_cursor, 50) catch {
-        st.last_poll = now_unix
-        st.last_error = "Unexpected JSON response from provider"
-        sq.checkout(gate)
-        save_delta_state(eng, st)
-        sq.checkin(gate)
+        record_delta_poll_error(eng, gate, workspace_id, &def, &st, now_unix, "Unexpected JSON response from provider")
         continue
       }
 

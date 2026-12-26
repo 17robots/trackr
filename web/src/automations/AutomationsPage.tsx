@@ -54,6 +54,7 @@ export interface AutomationsPageProps {
   onSaveConnection?: (name: string, input: UpsertConnectionInput) => Promise<boolean>;
   onDeleteConnection?: (name: string) => void;
   onRefreshConnection?: (name: string) => void;
+  onTestConnection?: (conn: ConnectionInfo) => Promise<{ ok: boolean; message?: string; error?: string }>;
   connectionOAuthUrl?: (name: string) => string;
   onNotify: (msg: string) => void;
 }
@@ -322,6 +323,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
           onSave={props.onSaveConnection!}
           onDelete={(n) => props.onDeleteConnection?.(n)}
           onRefresh={(n) => props.onRefreshConnection?.(n)}
+          onTest={props.onTestConnection}
           oauthUrl={(n) => props.connectionOAuthUrl?.(n) ?? ""}
           onUseInputInAutomation={props.onCustomizeRecipe}
           onInstallRecipe={props.onInstallRecipe}
@@ -430,6 +432,13 @@ function AutomationRow(props: AutomationsPageProps & { a: Automation; showHome?:
               </div>
             )}
           </Show>
+          <Show when={a().delta_last_error}>
+            {(err) => (
+              <div class="auto-row-last error" title="Connection delta-sync error">
+                ⚠ Sync error: {err()}
+              </div>
+            )}
+          </Show>
         </div>
         <div class="auto-row-actions">
           <Show when={a().trigger.kind === "form"}>
@@ -527,6 +536,7 @@ function RunHistory(props: {
     prop_changed: "property changed",
     schedule: "schedule",
     items_match: "pages matched",
+    connection_event: "Connection event",
   };
 
   return (

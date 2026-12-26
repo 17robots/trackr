@@ -53,6 +53,13 @@ function ObsidianPropField(props: {
   const resOpts = () => resourceOptionsFor(props.resources, props.field.resourceGroup);
   const strVal = () => (props.value === undefined || props.value === null ? "" : String(props.value));
   const boolVal = () => Boolean(props.value);
+  const [customMode, setCustomMode] = createSignal(false);
+  const isCustomInput = () => {
+    if (!props.field.allowCustom) return false;
+    if (customMode()) return true;
+    const v = strVal();
+    return Boolean(v && v.includes("{{"));
+  };
 
   return (
     <div class="obs-prop-row">
@@ -90,28 +97,59 @@ function ObsidianPropField(props: {
 
         <Show when={props.field.kind === "resource"}>
           <Show
-            when={resOpts().length > 0}
+            when={resOpts().length > 0 && !isCustomInput()}
             fallback={
-              <input
-                class="obs-inline-input"
-                value={strVal()}
-                placeholder={props.field.placeholder ?? ""}
-                onInput={(e) => props.onChange(e.currentTarget.value)}
-              />
+              <div style={{ display: "flex", "align-items": "center", gap: "6px", width: "100%" }}>
+                <input
+                  class="obs-inline-input"
+                  style={{ flex: 1, "min-width": 0 }}
+                  value={strVal()}
+                  placeholder={props.field.placeholder ?? "Enter ID or {{param.*}}"}
+                  onInput={(e) => props.onChange(e.currentTarget.value)}
+                />
+                <Show when={props.field.allowCustom && resOpts().length > 0}>
+                  <button
+                    type="button"
+                    class="obs-btn ghost"
+                    style={{ "flex-shrink": 0, padding: "2px 6px", "font-size": "11px" }}
+                    title="Pick from loaded account resources"
+                    onClick={() => setCustomMode(false)}
+                  >
+                    List
+                  </button>
+                </Show>
+              </div>
             }
           >
-            <select
-              class="obs-inline-select"
-              value={strVal()}
-              onChange={(e) => props.onChange(e.currentTarget.value)}
-            >
-              <Show when={!resOpts().some((o) => o.id === strVal())}>
-                <option value={strVal()}>{strVal() || props.field.placeholder || "Default"}</option>
+            <div style={{ display: "flex", "align-items": "center", gap: "6px", width: "100%" }}>
+              <select
+                class="obs-inline-select"
+                style={{ flex: 1, "min-width": 0 }}
+                value={strVal()}
+                onChange={(e) => props.onChange(e.currentTarget.value)}
+              >
+                <Show when={!resOpts().some((o) => o.id === "")}>
+                  <option value="">{props.field.placeholder || "Default (none)"}</option>
+                </Show>
+                <Show when={strVal() !== "" && !resOpts().some((o) => o.id === strVal())}>
+                  <option value={strVal()}>{strVal()}</option>
+                </Show>
+                <For each={resOpts()}>
+                  {(o) => <option value={o.id}>{o.label}</option>}
+                </For>
+              </select>
+              <Show when={props.field.allowCustom}>
+                <button
+                  type="button"
+                  class="obs-btn ghost"
+                  style={{ "flex-shrink": 0, padding: "2px 6px", "font-size": "11px" }}
+                  title="Enter a custom ID or {{param.*}} template"
+                  onClick={() => setCustomMode(true)}
+                >
+                  Custom
+                </button>
               </Show>
-              <For each={resOpts()}>
-                {(o) => <option value={o.id}>{o.label}</option>}
-              </For>
-            </select>
+            </div>
           </Show>
         </Show>
 

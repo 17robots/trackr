@@ -3,19 +3,28 @@ import { migrateServerMetaRecords } from "./hosts";
 import { clearMutationQueue, migrateMutationQueueServerId } from "./syncEngine";
 import type { TrackrNode, WorkspaceBootstrapResponse } from "./types";
 
-const CACHE_DIR_NAME = "trackr-offline-cache";
+const VAULT_CACHE_DIR_NAME = "trackr-vault-cache";
+const LEGACY_CACHE_DIR_NAME = "trackr-offline-cache";
 const HISTORY_DIR_NAME = "trackr-page-history";
 const TEMP_EXPORTS_DIR_NAME = "trackr-temp-exports";
 const MAX_CACHED_BODIES = 250;
 const MAX_PER_NODE_BODY_FILES = 150;
 const MAX_CACHED_BODY_BYTES = 512 * 1024;
+const BODY_READ_BATCH_SIZE = 20;
 
-function cacheDir(): Directory {
-  return new Directory(Paths.cache, CACHE_DIR_NAME);
+export function offlineCacheDir(): Directory {
+  return new Directory(Paths.document, VAULT_CACHE_DIR_NAME);
 }
 
-function legacyCacheDir(): Directory {
-  return new Directory(Paths.document, CACHE_DIR_NAME);
+function cacheDir(): Directory {
+  return offlineCacheDir();
+}
+
+function legacyCacheDirs(): Directory[] {
+  return [
+    new Directory(Paths.cache, LEGACY_CACHE_DIR_NAME),
+    new Directory(Paths.document, LEGACY_CACHE_DIR_NAME),
+  ];
 }
 
 function historyDir(): Directory {
@@ -38,30 +47,46 @@ function ensureTempExportsDir(): Directory {
   return dir;
 }
 
-function writeFileAtomicSync(dir: Directory, name: string, content: string): void {
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => {
+    const ric = (
+      globalThis as {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => unknown;
+      }
+    ).requestIdleCallback;
+    if (typeof ric === "function") {
+      ric(() => resolve(), { timeout: 100 });
+      return;
+    }
+    setTimeout(resolve, 0);
+  });
+}
+
+async function writeFileAtomicAsync(dir: Directory, name: string, content: string): Promise<void> {
   const target = new File(dir, name);
   const tmp = new File(
     dir,
     `${name}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
   );
   try {
-    tmp.writeSync(content);
-    tmp.moveSync(target, { overwrite: true });
+    await tmp.write(content);
+    await tmp.move(target, { overwrite: true });
     return;
-  } catch {
+  } catch (err) {
     try {
       if (tmp.exists) tmp.delete();
     } catch {
       // ignore temp cleanup failure
     }
-  }
-  try {
-    target.writeSync(content);
-  } catch {
     try {
-      void target.write(content);
-    } catch {
-      // non-fatal
+      await target.write(content);
+      return;
+    } catch (fallbackErr) {
+      console.warn(
+        "[Trackr cache] Failed to write cache file:",
+        name,
+        fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr ?? err),
+      );
     }
   }
 }
@@ -183,15 +208,6 @@ function scopeKey(serverId: string, vaultName: string, wsId: number, username?: 
   return `${scopePrefix(serverId, vaultName, username)}__${wsId}`;
 }
 
-function snapshotFile(
-  serverId: string,
-  vaultName: string,
-  wsId: number,
-  username?: string,
-): File {
-  return new File(ensureCacheDir(), `snap_${scopeKey(serverId, vaultName, wsId, username)}.json`);
-}
-
 function bodyFile(
   serverId: string,
   vaultName: string,
@@ -213,22 +229,45 @@ async function overlayPerNodeBodies(
   snap: CachedSnapshot,
 ): Promise<CachedSnapshot> {
   try {
-    const dir = cacheDir();
-    if (!dir.exists) return snap;
     const prefix = `body_${scopeKey(serverId, vaultName, wsId, username)}__`;
     const mergedBodies: Record<string, string> = { ...(snap.bodiesById ?? {}) };
-    for (const entry of dir.list()) {
-      const name = entry.name || "";
-      if (!name.startsWith(prefix) || !name.endsWith(".txt")) continue;
-      const idStr = name.slice(prefix.length, -".txt".length);
-      if (!/^\d+$/.test(idStr)) continue;
-      if (entry instanceof File) {
-        try {
-          const text = await entry.text();
-          mergedBodies[idStr] = text;
-        } catch {
-          // ignore unreadable body file
+    // Read legacy dirs first so primary Paths.document/trackr-vault-cache always wins.
+    const dirsToScan = [...legacyCacheDirs(), cacheDir()];
+    const filesByNodeId = new Map<string, File>();
+    for (const dir of dirsToScan) {
+      if (!dir.exists) continue;
+      for (const entry of dir.list()) {
+        const name = entry.name || "";
+        if (!name.startsWith(prefix) || !name.endsWith(".txt")) continue;
+        const idStr = name.slice(prefix.length, -".txt".length);
+        if (!/^-?\d+$/.test(idStr)) continue;
+        if (entry instanceof File) {
+          filesByNodeId.set(idStr, entry);
         }
+      }
+    }
+    const candidates = Array.from(filesByNodeId.entries());
+    const capped =
+      candidates.length > MAX_PER_NODE_BODY_FILES
+        ? candidates
+            .sort((a, b) => (b[1].lastModified ?? 0) - (a[1].lastModified ?? 0))
+            .slice(0, MAX_PER_NODE_BODY_FILES)
+        : candidates;
+    for (let i = 0; i < capped.length; i += BODY_READ_BATCH_SIZE) {
+      const batch = capped.slice(i, i + BODY_READ_BATCH_SIZE);
+      const results = await Promise.all(
+        batch.map(async ([idStr, file]) => {
+          try {
+            const text = await file.text();
+            return { idStr, text };
+          } catch {
+            // ignore unreadable body file
+            return null;
+          }
+        }),
+      );
+      for (const item of results) {
+        if (item) mergedBodies[item.idStr] = item.text;
       }
     }
     const mergedNodes = snap.bootstrap.nodes.map((n) => {
@@ -246,6 +285,53 @@ async function overlayPerNodeBodies(
   }
 }
 
+async function readSnapshotFromDir(
+  dir: Directory,
+  serverId: string,
+  vaultName: string,
+  wsId?: number,
+  username?: string,
+): Promise<{ snap: CachedSnapshot; file: File; resolvedWsId: number } | null> {
+  if (!dir.exists) return null;
+
+  if (wsId !== undefined && wsId > 0) {
+    const file = new File(dir, `snap_${scopeKey(serverId, vaultName, wsId, username)}.json`);
+    if (!file.exists) return null;
+    const raw = await file.text();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedSnapshot;
+    if (!parsed || !parsed.bootstrap || !Array.isArray(parsed.bootstrap.nodes)) return null;
+    return { snap: parsed, file, resolvedWsId: wsId };
+  }
+
+  // MOB-BUG-01: When wsId is omitted on cold boot, scan for the latest matching snapshot
+  // for (serverId, username, vaultName) instead of missing on wsId === 0.
+  const prefix = `snap_${scopePrefix(serverId, vaultName, username)}__`;
+  let best: { snap: CachedSnapshot; file: File } | null = null;
+  for (const entry of dir.list()) {
+    const name = entry.name || "";
+    if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
+    if (!(entry instanceof File)) continue;
+    try {
+      const raw = await entry.text();
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as CachedSnapshot;
+      if (!parsed || !parsed.bootstrap || !Array.isArray(parsed.bootstrap.nodes)) continue;
+      if (!best || (parsed.savedAt ?? 0) > (best.snap.savedAt ?? 0)) {
+        best = { snap: parsed, file: entry };
+      }
+    } catch {
+      // skip corrupted snapshot
+    }
+  }
+  if (!best) return null;
+  return {
+    snap: best.snap,
+    file: best.file,
+    resolvedWsId: best.snap.bootstrap.workspace_id || 0,
+  };
+}
+
 export async function loadCachedSnapshot(
   serverId: string,
   vaultName: string,
@@ -253,48 +339,220 @@ export async function loadCachedSnapshot(
   username?: string,
 ): Promise<CachedSnapshot | null> {
   try {
-    const dir = cacheDir();
-    if (!dir.exists) return null;
-
-    if (wsId !== undefined && wsId > 0) {
-      const file = snapshotFile(serverId, vaultName, wsId, username);
-      if (!file.exists) return null;
-      const raw = await file.text();
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as CachedSnapshot;
-      if (!parsed || !parsed.bootstrap || !Array.isArray(parsed.bootstrap.nodes)) return null;
-      return overlayPerNodeBodies(serverId, vaultName, wsId, username, parsed);
+    const primary = cacheDir();
+    const primaryHit = await readSnapshotFromDir(primary, serverId, vaultName, wsId, username);
+    if (primaryHit) {
+      return overlayPerNodeBodies(
+        serverId,
+        vaultName,
+        primaryHit.resolvedWsId,
+        username,
+        primaryHit.snap,
+      );
     }
 
-    // MOB-BUG-01: When wsId is omitted on cold boot, scan for the latest matching snapshot
-    // for (serverId, username, vaultName) instead of missing on wsId === 0.
-    const prefix = `snap_${scopePrefix(serverId, vaultName, username)}__`;
-    let best: CachedSnapshot | null = null;
-    for (const entry of dir.list()) {
-      const name = entry.name || "";
-      if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
-      if (!(entry instanceof File)) continue;
+    // Fallback & one-time migration from legacy Paths.cache/trackr-offline-cache (or old Paths.document/trackr-offline-cache)
+    for (const legacyDir of legacyCacheDirs()) {
+      const legacyHit = await readSnapshotFromDir(legacyDir, serverId, vaultName, wsId, username);
+      if (!legacyHit) continue;
+      const hydrated = await overlayPerNodeBodies(
+        serverId,
+        vaultName,
+        legacyHit.resolvedWsId,
+        username,
+        legacyHit.snap,
+      );
       try {
-        const raw = await entry.text();
-        if (!raw) continue;
-        const parsed = JSON.parse(raw) as CachedSnapshot;
-        if (!parsed || !parsed.bootstrap || !Array.isArray(parsed.bootstrap.nodes)) continue;
-        if (!best || (parsed.savedAt ?? 0) > (best.savedAt ?? 0)) {
-          best = parsed;
+        const destDir = ensureCacheDir();
+        const sKey = scopeKey(serverId, vaultName, legacyHit.resolvedWsId, username);
+        await writeFileAtomicAsync(destDir, `snap_${sKey}.json`, JSON.stringify(legacyHit.snap));
+        try {
+          if (legacyHit.file.exists) legacyHit.file.delete();
+        } catch {
+          // ignore legacy cleanup error
+        }
+        // Migrate legacy per-node bodies for this scope into Paths.document
+        const bodyPrefix = `body_${sKey}__`;
+        if (legacyDir.exists) {
+          for (const entry of legacyDir.list()) {
+            if (!(entry instanceof File)) continue;
+            const name = entry.name || "";
+            if (!name.startsWith(bodyPrefix) || !name.endsWith(".txt")) continue;
+            const destBody = new File(destDir, name);
+            try {
+              if (!destBody.exists) {
+                const bodyText = await entry.text();
+                await writeFileAtomicAsync(destDir, name, bodyText);
+              }
+              entry.delete();
+            } catch {
+              // ignore individual body migration error
+            }
+          }
         }
       } catch {
-        // skip corrupted snapshot
+        // Non-fatal: still return the hydrated legacy snapshot
       }
+      return hydrated;
     }
-    if (!best) return null;
-    const resolvedWsId = best.bootstrap.workspace_id || 0;
-    return overlayPerNodeBodies(serverId, vaultName, resolvedWsId, username, best);
+
+    return null;
   } catch {
     return null;
   }
 }
 
-export async function saveCachedSnapshot(
+interface PendingSnapshotWrite {
+  serverId: string;
+  vaultName: string;
+  bootstrap: WorkspaceBootstrapResponse;
+  bodiesById: Record<string, string>;
+  effectiveWsId: number;
+  username?: string;
+  waiters: Array<() => void>;
+}
+
+const inFlightSnapshotWrites = new Set<string>();
+const queuedSnapshotWrites = new Map<string, PendingSnapshotWrite>();
+
+function cancelQueuedSnapshotWrites(predicate?: (key: string) => boolean): void {
+  for (const [key, pending] of queuedSnapshotWrites.entries()) {
+    if (predicate && !predicate(key)) continue;
+    queuedSnapshotWrites.delete(key);
+    for (const resolve of pending.waiters) resolve();
+  }
+}
+
+async function performSnapshotWrite(
+  serverId: string,
+  vaultName: string,
+  bootstrap: WorkspaceBootstrapResponse,
+  bodiesById: Record<string, string>,
+  effectiveWsId: number,
+  username?: string,
+): Promise<void> {
+  const dir = ensureCacheDir();
+  const sKey = scopeKey(serverId, vaultName, effectiveWsId, username);
+
+  const nodes = Array.isArray(bootstrap.nodes) ? bootstrap.nodes : [];
+  const liveNodeIds = new Set<string>(nodes.map((n) => String(n.id)));
+
+  // Sort live nodes by updated_at desc (lexicographic ISO comparison avoids slow localeCompare)
+  const sortedByRecency = [...nodes].sort((a, b) => {
+    const au = a.updated_at || "";
+    const bu = b.updated_at || "";
+    return bu > au ? 1 : bu < au ? -1 : 0;
+  });
+  const dedupBodies: Record<string, string> = {};
+  let keptCount = 0;
+  for (const n of sortedByRecency) {
+    if (keptCount >= MAX_CACHED_BODIES) break;
+    const idStr = String(n.id);
+    const body =
+      bodiesById[idStr] !== undefined
+        ? bodiesById[idStr]
+        : !n.body_omitted && typeof n.body_md === "string"
+          ? n.body_md
+          : undefined;
+    if (body === undefined || body.length > MAX_CACHED_BODY_BYTES) continue;
+    dedupBodies[idStr] = body;
+    keptCount += 1;
+  }
+
+  // Store each body ONCE in bodiesById (strip body_md from bootstrap.nodes to eliminate 2x/3x duplication)
+  const strippedNodes = nodes.map((n) => ({
+    ...n,
+    body_md: "",
+    body_omitted: dedupBodies[String(n.id)] === undefined,
+  }));
+
+  const payload: CachedSnapshot = {
+    savedAt: Date.now(),
+    bootstrap: { ...bootstrap, nodes: strippedNodes },
+    bodiesById: dedupBodies,
+  };
+
+  if (nodes.length > 500) {
+    await yieldToMainThread();
+  }
+  const serialized = JSON.stringify(payload);
+  await writeFileAtomicAsync(dir, `snap_${sKey}.json`, serialized);
+
+  // Prune orphaned or already-folded per-node body_*.txt files for this scope
+  const bodyPrefix = `body_${sKey}__`;
+  for (const entry of dir.list()) {
+    if (!(entry instanceof File)) continue;
+    const name = entry.name || "";
+    if (!name.startsWith(bodyPrefix) || !name.endsWith(".txt")) continue;
+    const idStr = name.slice(bodyPrefix.length, -".txt".length);
+    if (!liveNodeIds.has(idStr) || dedupBodies[idStr] !== undefined) {
+      try {
+        entry.delete();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // Clean up any superseded legacy snapshot/body files for this scope in Paths.cache
+  const snapName = `snap_${sKey}.json`;
+  for (const legacyDir of legacyCacheDirs()) {
+    try {
+      if (!legacyDir.exists) continue;
+      for (const entry of legacyDir.list()) {
+        if (!(entry instanceof File)) continue;
+        const name = entry.name || "";
+        if (name === snapName || (name.startsWith(bodyPrefix) && name.endsWith(".txt"))) {
+          try {
+            entry.delete();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function drainSnapshotWrites(key: string): Promise<void> {
+  if (inFlightSnapshotWrites.has(key)) return;
+  inFlightSnapshotWrites.add(key);
+  try {
+    while (true) {
+      await yieldToMainThread();
+      const next = queuedSnapshotWrites.get(key);
+      if (!next) break;
+      queuedSnapshotWrites.delete(key);
+      const waiters = next.waiters;
+      try {
+        await performSnapshotWrite(
+          next.serverId,
+          next.vaultName,
+          next.bootstrap,
+          next.bodiesById,
+          next.effectiveWsId,
+          next.username,
+        );
+      } catch (err) {
+        console.warn(
+          "[Trackr cache] Failed to persist snapshot:",
+          err instanceof Error ? err.message : String(err),
+        );
+      } finally {
+        for (const resolve of waiters) resolve();
+      }
+    }
+  } finally {
+    inFlightSnapshotWrites.delete(key);
+    if (queuedSnapshotWrites.has(key)) {
+      void drainSnapshotWrites(key);
+    }
+  }
+}
+
+export function saveCachedSnapshot(
   serverId: string,
   vaultName: string,
   bootstrap: WorkspaceBootstrapResponse,
@@ -302,66 +560,22 @@ export async function saveCachedSnapshot(
   wsId?: number,
   username?: string,
 ): Promise<void> {
-  try {
-    const effectiveWsId = wsId && wsId > 0 ? wsId : bootstrap.workspace_id || 0;
-    const dir = ensureCacheDir();
-    const sKey = scopeKey(serverId, vaultName, effectiveWsId, username);
-
-    const nodes = Array.isArray(bootstrap.nodes) ? bootstrap.nodes : [];
-    const liveNodeIds = new Set<string>(nodes.map((n) => String(n.id)));
-
-    // Sort live nodes by updated_at desc so if we hit MAX_CACHED_BODIES we retain the freshest pages
-    const sortedByRecency = [...nodes].sort((a, b) =>
-      (b.updated_at || "").localeCompare(a.updated_at || ""),
-    );
-    const dedupBodies: Record<string, string> = {};
-    let keptCount = 0;
-    for (const n of sortedByRecency) {
-      if (keptCount >= MAX_CACHED_BODIES) break;
-      const idStr = String(n.id);
-      const body =
-        bodiesById[idStr] !== undefined
-          ? bodiesById[idStr]
-          : !n.body_omitted && typeof n.body_md === "string"
-            ? n.body_md
-            : undefined;
-      if (body === undefined || body.length > MAX_CACHED_BODY_BYTES) continue;
-      dedupBodies[idStr] = body;
-      keptCount += 1;
-    }
-
-    // Store each body ONCE in bodiesById (strip body_md from bootstrap.nodes to eliminate 2x/3x duplication)
-    const strippedNodes = nodes.map((n) => ({
-      ...n,
-      body_md: "",
-      body_omitted: dedupBodies[String(n.id)] === undefined,
-    }));
-
-    const payload: CachedSnapshot = {
-      savedAt: Date.now(),
-      bootstrap: { ...bootstrap, nodes: strippedNodes },
-      bodiesById: dedupBodies,
-    };
-    writeFileAtomicSync(dir, `snap_${sKey}.json`, JSON.stringify(payload));
-
-    // Prune orphaned or already-folded per-node body_*.txt files for this scope
-    const bodyPrefix = `body_${sKey}__`;
-    for (const entry of dir.list()) {
-      if (!(entry instanceof File)) continue;
-      const name = entry.name || "";
-      if (!name.startsWith(bodyPrefix) || !name.endsWith(".txt")) continue;
-      const idStr = name.slice(bodyPrefix.length, -".txt".length);
-      if (!liveNodeIds.has(idStr) || dedupBodies[idStr] !== undefined) {
-        try {
-          entry.delete();
-        } catch {
-          // ignore
-        }
-      }
-    }
-  } catch {
-    // Non-fatal: cache write failure should not block UX
-  }
+  const effectiveWsId = wsId && wsId > 0 ? wsId : bootstrap.workspace_id || 0;
+  const key = scopeKey(serverId, vaultName, effectiveWsId, username);
+  return new Promise<void>((resolve) => {
+    const existing = queuedSnapshotWrites.get(key);
+    const waiters = existing ? [...existing.waiters, resolve] : [resolve];
+    queuedSnapshotWrites.set(key, {
+      serverId,
+      vaultName,
+      bootstrap,
+      bodiesById,
+      effectiveWsId,
+      username,
+      waiters,
+    });
+    void drainSnapshotWrites(key);
+  });
 }
 
 const debouncedSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -442,8 +656,18 @@ export function deleteCachedNodeBody(
   username?: string,
 ): void {
   try {
-    const file = bodyFile(serverId, vaultName, wsId, nodeId, username);
-    if (file.exists) file.delete();
+    const fileName = `body_${scopeKey(serverId, vaultName, wsId, username)}__${nodeId}.txt`;
+    for (const dir of [cacheDir(), ...legacyCacheDirs()]) {
+      if (!dir.exists) continue;
+      const file = new File(dir, fileName);
+      if (file.exists) {
+        try {
+          file.delete();
+        } catch {
+          // ignore
+        }
+      }
+    }
   } catch {
     // ignore
   }
@@ -463,16 +687,19 @@ export async function clearServerOfflineData(
   const safeSrv = safeServerKey(serverId);
   const legacySafeSrv = safePart(serverId, 32);
 
-  // Cancel any pending debounced snapshot writes for this server
+  // Cancel any pending debounced or queued snapshot writes for this server
   for (const [key, timer] of debouncedSaveTimers.entries()) {
     if (key.startsWith(`${safeSrv}__`) || key.startsWith(`${legacySafeSrv}__`)) {
       clearTimeout(timer);
       debouncedSaveTimers.delete(key);
     }
   }
+  cancelQueuedSnapshotWrites(
+    (key) => key.startsWith(`${safeSrv}__`) || key.startsWith(`${legacySafeSrv}__`),
+  );
 
-  // Delete snapshot & per-node body files for this server from Paths.cache (and legacy Paths.document)
-  for (const dir of [cacheDir(), legacyCacheDir()]) {
+  // Delete snapshot & per-node body files for this server from Paths.document (and legacy Paths.cache)
+  for (const dir of [cacheDir(), ...legacyCacheDirs()]) {
     try {
       if (!dir.exists) continue;
       for (const item of dir.list()) {
@@ -554,13 +781,16 @@ export async function migrateServerOfflineData(
   const oldLegacySafeSrv = safePart(oldServerId, 32);
   const newSafeSrv = safeServerKey(newServerId);
 
-  // Cancel any pending debounced snapshot writes targeting oldServerId
+  // Cancel any pending debounced or queued snapshot writes targeting oldServerId
   for (const [key, timer] of debouncedSaveTimers.entries()) {
     if (key.startsWith(`${oldSafeSrv}__`) || key.startsWith(`${oldLegacySafeSrv}__`)) {
       clearTimeout(timer);
       debouncedSaveTimers.delete(key);
     }
   }
+  cancelQueuedSnapshotWrites(
+    (key) => key.startsWith(`${oldSafeSrv}__`) || key.startsWith(`${oldLegacySafeSrv}__`),
+  );
 
   // Migrate snapshot & per-node body files into cacheDir() under newSafeSrv
   const targetCacheDir = ensureCacheDir();
@@ -570,7 +800,7 @@ export async function migrateServerOfflineData(
     { from: `snap_${oldLegacySafeSrv}__`, to: `snap_${newSafeSrv}__` },
     { from: `body_${oldLegacySafeSrv}__`, to: `body_${newSafeSrv}__` },
   ];
-  for (const dir of [cacheDir(), legacyCacheDir()]) {
+  for (const dir of [cacheDir(), ...legacyCacheDirs()]) {
     try {
       if (!dir.exists) continue;
       for (const item of dir.list()) {
@@ -590,7 +820,7 @@ export async function migrateServerOfflineData(
         } catch {
           try {
             const content = await item.text();
-            writeFileAtomicSync(targetCacheDir, nextName, content);
+            await writeFileAtomicAsync(targetCacheDir, nextName, content);
             item.delete();
             migrated += 1;
           } catch {
@@ -641,7 +871,7 @@ export async function migrateServerOfflineData(
         } catch {
           try {
             const content = await item.text();
-            writeFileAtomicSync(targetHistDir, nextName, content);
+            await writeFileAtomicAsync(targetHistDir, nextName, content);
             item.delete();
             migrated += 1;
           } catch {
@@ -678,9 +908,10 @@ export async function clearOfflineCache(): Promise<number> {
     clearTimeout(timer);
   }
   debouncedSaveTimers.clear();
+  cancelQueuedSnapshotWrites();
 
   let count = 0;
-  for (const dir of [cacheDir(), legacyCacheDir(), historyDir(), legacyHistoryDir()]) {
+  for (const dir of [cacheDir(), ...legacyCacheDirs(), historyDir(), legacyHistoryDir()]) {
     try {
       if (!dir.exists) continue;
       for (const item of dir.list()) {
@@ -701,9 +932,13 @@ export async function clearOfflineCache(): Promise<number> {
 
 export function getOfflineCacheStats(): { fileCount: number } {
   try {
-    const dir = cacheDir();
-    if (!dir.exists) return { fileCount: 0 };
-    return { fileCount: dir.list().length };
+    let fileCount = 0;
+    for (const dir of [cacheDir(), ...legacyCacheDirs()]) {
+      if (dir.exists) {
+        fileCount += dir.list().length;
+      }
+    }
+    return { fileCount };
   } catch {
     return { fileCount: 0 };
   }

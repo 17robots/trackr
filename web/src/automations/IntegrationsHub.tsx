@@ -6,6 +6,9 @@ import type {
   IntegrationPackManifest,
 } from "../api";
 import { inputKindsForProvider, outputKindsForProvider } from "./providerCatalog";
+import { buildForkedPackManifest } from "./packFork";
+
+export { buildForkedPackManifest };
 
 export interface IntegrationsHubActions {
   listPacks: () => Promise<{ packs: IntegrationPackInfo[]; registry_url: string }>;
@@ -241,15 +244,10 @@ export function IntegrationsHub(props: {
   }
 
   function forkToCustom(p: IntegrationPackInfo) {
-    const cloned: IntegrationPackManifest = {
-      ...p.manifest,
-      id: `${p.id}_custom`,
-      name: `${p.name} (Custom)`,
-      tier: "custom",
-    };
-    delete cloned.native_provider;
-    setCustomJson(JSON.stringify(cloned, null, 2));
+    const { manifest, note } = buildForkedPackManifest(p);
+    setCustomJson(JSON.stringify(manifest, null, 2));
     setCustomError("");
+    setStatusMsg(note);
     setTab("custom");
   }
 

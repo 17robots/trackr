@@ -1,7 +1,24 @@
 // Exact body_md row and embed parser & editor for Trackr Mobile.
 // Ported directly from web/src/docEmbeds.ts (v0.21.1–v0.21.5 pure-text multi-column/multi-row parity).
 
-import { isVisiblePageBlock, parseFlatDcf, type PageBlock } from "./types";
+import {
+  isBackingList,
+  isCollectionBlock,
+  isCollectionPage,
+  isPageTile,
+  isTemplateNode,
+  isTrashedNode,
+  isVisiblePageBlock,
+  pageTileDisplay,
+  pageTileTargetId,
+  parseCheckboxValue,
+  parseCsvIds,
+  parseCsvStrings,
+  parseFlatDcf,
+  type PageBlock,
+  type PropValue,
+  type TrackrNode,
+} from "./types";
 
 const EMBED_RE = /^:::trackr-embed\s+(\d+):::$/;
 const ROW_OPEN = ":::trackr-row";
@@ -860,4 +877,421 @@ export function isCompactMultiColRow(row: BlockRow, blocksById: Map<number, Page
     }
   }
   return true;
+}
+
+const HTML_BLOCK_MARKER_RE = /^\s*<!--\s*block:[\s\S]*?-->\s*$/i;
+
+/**
+ * Merge edited prose back into a page's `body_md` while preserving every
+ * `:::trackr-embed ...:::`, `:::trackr-row ...:::`, and `<!-- block:... -->`
+ * marker from the original body at its relative position (matching web's
+ * `applyTranscludedBodyEditPreservingEmbeds`).
+ */
+export function mergeBodyPreservingEmbedMarkers(
+  originalBodyMd: string,
+  editedProse: string,
+): string {
+  const sourceBody = (originalBodyMd || "").replace(/\r\n/g, "\n");
+  const editedNorm = (editedProse || "").replace(/\r\n/g, "\n");
+  const origLines = sourceBody.split("\n");
+  const parts = parseBody(sourceBody);
+  const preserved: { snippet: string; proseBefore: number }[] = [];
+  let proseCount = 0;
+
+  for (const part of parts) {
+    if (part.kind === "row") {
+      const snippet = origLines.slice(part.start, part.end + 1).join("\n");
+      preserved.push({ snippet, proseBefore: proseCount });
+    } else if (HTML_BLOCK_MARKER_RE.test(part.text)) {
+      preserved.push({ snippet: part.text.trim(), proseBefore: proseCount });
+    } else if (part.text.trim().length > 0) {
+      proseCount += 1;
+    }
+  }
+
+  if (preserved.length === 0) return editedNorm;
+
+  const missing = preserved.filter((item) => !editedNorm.includes(item.snippet));
+  if (missing.length === 0) return editedNorm;
+
+  const totalOrigProse = proseCount;
+  if (!editedNorm.trim()) {
+    return missing.map((m) => m.snippet).join("\n\n");
+  }
+
+  const editedLines = editedNorm.split("\n");
+  const nonBlankLineIndices: number[] = [];
+  for (let i = 0; i < editedLines.length; i += 1) {
+    if (editedLines[i].trim().length > 0) nonBlankLineIndices.push(i);
+  }
+
+  const slots = new Map<number, string[]>();
+  const addToSlot = (idx: number, snippet: string) => {
+    const list = slots.get(idx) ?? [];
+    list.push(snippet);
+    slots.set(idx, list);
+  };
+
+  for (const item of missing) {
+    if (totalOrigProse === 0 || item.proseBefore >= totalOrigProse) {
+      addToSlot(editedLines.length, item.snippet);
+    } else if (item.proseBefore === 0) {
+      addToSlot(0, item.snippet);
+    } else {
+      const ratio = item.proseBefore / totalOrigProse;
+      const targetProseIdx = Math.min(
+        nonBlankLineIndices.length,
+        Math.max(1, Math.round(ratio * nonBlankLineIndices.length)),
+      );
+      const lineIdx =
+        targetProseIdx >= nonBlankLineIndices.length
+          ? editedLines.length
+          : nonBlankLineIndices[targetProseIdx];
+      addToSlot(lineIdx, item.snippet);
+    }
+  }
+
+  const out: string[] = [];
+  const pushSnippets = (snippets: string[] | undefined) => {
+    if (!snippets || snippets.length === 0) return;
+    if (out.length > 0 && out[out.length - 1].trim() !== "") out.push("");
+    for (let i = 0; i < snippets.length; i += 1) {
+      if (i > 0) out.push("");
+      out.push(snippets[i]);
+    }
+    out.push("");
+  };
+
+  for (let i = 0; i < editedLines.length; i += 1) {
+    pushSnippets(slots.get(i));
+    out.push(editedLines[i]);
+  }
+  pushSnippets(slots.get(editedLines.length));
+
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+export interface PeekLiveCollection {
+  block: PageBlock;
+  title: string;
+  targetPage: TrackrNode | null;
+}
+
+/**
+ * Resolves a block embedded on a peeked page into a live collection target when it is
+ * either an inline collection block or a non-link Page Tile targeting a collection page
+ * (matching web's `PagePeek.tsx` live embed resolution). Guards against self-recursion
+ * when `excludeBlockId` matches the resolved collection block ID.
+ */
+export function resolvePeekLiveCollectionBlock(
+  blk: PageBlock,
+  allBlocks: readonly PageBlock[],
+  nodesById: ReadonlyMap<number, TrackrNode>,
+  excludeBlockId?: number | null,
+): PeekLiveCollection | null {
+  const cfg = parseFlatDcf(blk.config_dcf);
+  if (isCollectionBlock(blk)) {
+    if (excludeBlockId != null && blk.id === excludeBlockId) return null;
+    return {
+      block: blk,
+      title: cfg.title || "Collection",
+      targetPage: null,
+    };
+  }
+  if (isPageTile(blk) && pageTileDisplay(cfg) !== "link") {
+    const targetId = pageTileTargetId(cfg);
+    const targetNode = targetId > 0 ? nodesById.get(targetId) ?? null : null;
+    if (targetNode && isCollectionPage(targetNode)) {
+      const linkedCol =
+        allBlocks.find((b) => b.container_id === targetNode.id && isCollectionBlock(b)) ?? null;
+      if (linkedCol && (excludeBlockId == null || linkedCol.id !== excludeBlockId)) {
+        return {
+          block: linkedCol,
+          title: targetNode.title || cfg.title || "Collection",
+          targetPage: targetNode,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns the deduplicated list of live collection block IDs rendered inside a peeked
+ * page (both direct inline collections and linked collection page tiles) so the host
+ * can eagerly trigger `onLoadCollectionRows` for them.
+ */
+export function collectPeekCollectionBlockIds(
+  bodyMd: string,
+  pageId: number,
+  allBlocks: readonly PageBlock[],
+  nodesById: ReadonlyMap<number, TrackrNode>,
+  excludeBlockId?: number | null,
+): number[] {
+  const flow = buildPageRenderFlow(bodyMd || "", allBlocks, pageId);
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const blk of flow.ownedBlocks) {
+    const resolved = resolvePeekLiveCollectionBlock(blk, allBlocks, nodesById, excludeBlockId);
+    if (resolved && !seen.has(resolved.block.id)) {
+      seen.add(resolved.block.id);
+      out.push(resolved.block.id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Local fallback row resolver for a collection block when server-loaded rows
+ * aren't cached yet (matches `PageScreen.tsx` `rowsForBlock` fallback semantics).
+ */
+export function resolveCollectionRowsLocal(
+  blk: PageBlock,
+  allNodes: readonly TrackrNode[],
+  allBlocks: readonly PageBlock[],
+): TrackrNode[] {
+  const pinnedTileNodeIds = new Set<number>();
+  for (const b of allBlocks) {
+    if (!isPageTile(b)) continue;
+    const tid = pageTileTargetId(parseFlatDcf(b.config_dcf));
+    if (tid > 0) pinnedTileNodeIds.add(tid);
+  }
+
+  const cfg = parseFlatDcf(blk.config_dcf);
+  const scope = (cfg.scope || "local").trim();
+  const explicitPages = parseCsvIds(cfg.source_containers || cfg.source_ids);
+  const modelFilter = parseCsvStrings(cfg.models || cfg.model);
+  const tag = (cfg.collection_tag || cfg.tag || "").trim();
+
+  let list: readonly TrackrNode[];
+  if (explicitPages.length > 0) {
+    const pageSet = new Set(explicitPages);
+    list = allNodes.filter((n) => n.parent_id !== null && pageSet.has(n.parent_id));
+  } else if (scope === "global") {
+    list = allNodes;
+  } else if (scope === "subtree") {
+    const descendants = new Set<number>();
+    const queue = [blk.container_id];
+    for (let head = 0; head < queue.length; head++) {
+      const cid = queue[head];
+      for (const n of allNodes) {
+        if (n.parent_id === cid && !descendants.has(n.id)) {
+          descendants.add(n.id);
+          queue.push(n.id);
+        }
+      }
+    }
+    list = allNodes.filter((n) => descendants.has(n.id));
+  } else {
+    list = allNodes.filter((n) => n.parent_id === blk.container_id);
+  }
+
+  return list.filter((n) => {
+    if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
+    if (pinnedTileNodeIds.has(n.id)) return false;
+    if (modelFilter.length > 0 && !modelFilter.some((m) => n.models.includes(m))) return false;
+    if (tag && scope === "local" && explicitPages.length === 0) {
+      return String(n.props?._collection ?? "") === tag;
+    }
+    return true;
+  });
+}
+
+function isPopulatedPeekPropValue(
+  rawVal: PropValue | undefined,
+  kind: "select" | "checkbox" | "date" | "number" | "text",
+): boolean {
+  if (kind === "checkbox") return parseCheckboxValue(rawVal);
+  if (rawVal === undefined || rawVal === null) return false;
+  if (typeof rawVal === "string") return rawVal.trim().length > 0;
+  if (Array.isArray(rawVal)) return rawVal.length > 0;
+  return true;
+}
+
+/**
+ * Splits peek properties into immediately visible (`primary`) and collapsed empty
+ * fields (`hiddenEmpty`) so empty schema columns don't push notes & inline
+ * collections off-screen. If every field is empty, surfaces up to `minVisible`
+ * fields so a brand-new row is still quick to fill in.
+ */
+export function partitionPeekFields<
+  T extends {
+    name: string;
+    kind: "select" | "checkbox" | "date" | "number" | "text";
+    computed?: boolean;
+  },
+>(
+  fields: readonly T[],
+  row: TrackrNode,
+  hasComputedValue?: (field: T) => boolean,
+  minVisible = 3,
+): { primary: T[]; hiddenEmpty: T[] } {
+  const populated: T[] = [];
+  const empty: T[] = [];
+  for (const f of fields) {
+    const filled = f.computed
+      ? Boolean(hasComputedValue?.(f))
+      : isPopulatedPeekPropValue(row.props?.[f.name], f.kind);
+    if (filled) populated.push(f);
+    else empty.push(f);
+  }
+  if (populated.length > 0) {
+    return { primary: populated, hiddenEmpty: empty };
+  }
+  return {
+    primary: empty.slice(0, minVisible),
+    hiddenEmpty: empty.slice(minVisible),
+  };
+}
+
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+function parseIsoDatePart(part: string): {
+  year: number;
+  month: number;
+  day: number;
+  time?: string;
+} | null {
+  const m = part.trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}:\d{2})(?::\d{2})?)?$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return { year, month, day, time: m[4] };
+}
+
+/**
+ * Formats an ISO date or date-range property value into a compact Obsidian-style
+ * single-line string (e.g. `Apr 20, 2026`, `Apr 20, 2026 · 09:30`, `Apr 20 → Apr 22, 2026`).
+ */
+export function formatPeekDateDisplay(raw: string): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+
+  const rangeParts = trimmed.split(/\s*(?:->|\.\.)\s*/);
+  if (rangeParts.length === 2) {
+    const start = parseIsoDatePart(rangeParts[0]);
+    const end = parseIsoDatePart(rangeParts[1]);
+    if (start && end) {
+      const sMon = SHORT_MONTHS[start.month - 1];
+      const eMon = SHORT_MONTHS[end.month - 1];
+      const sameDay =
+        start.year === end.year && start.month === end.month && start.day === end.day;
+      if (sameDay && start.time && end.time) {
+        return `${sMon} ${start.day}, ${start.year} · ${start.time} → ${end.time}`;
+      }
+      const startTxt =
+        start.year === end.year
+          ? `${sMon} ${start.day}${start.time ? ` ${start.time}` : ""}`
+          : `${sMon} ${start.day}, ${start.year}${start.time ? ` ${start.time}` : ""}`;
+      const endTxt = `${eMon} ${end.day}, ${end.year}${end.time ? ` ${end.time}` : ""}`;
+      return `${startTxt} → ${endTxt}`;
+    }
+  }
+
+  const single = parseIsoDatePart(trimmed);
+  if (!single) return trimmed;
+  const mon = SHORT_MONTHS[single.month - 1];
+  return single.time
+    ? `${mon} ${single.day}, ${single.year} · ${single.time}`
+    : `${mon} ${single.day}, ${single.year}`;
+}
+
+/**
+ * Walks parent_id ancestors for an Obsidian-style top-of-note breadcrumb trail
+ * (ordered outermost → immediate parent), skipping hidden backing-list nodes.
+ */
+export function resolvePeekBreadcrumb(
+  row: TrackrNode,
+  nodesById: ReadonlyMap<number, TrackrNode>,
+  maxDepth = 2,
+): TrackrNode[] {
+  const chain: TrackrNode[] = [];
+  const seen = new Set<number>([row.id]);
+  let curParentId = row.parent_id;
+  while (curParentId !== null && curParentId > 0 && chain.length < maxDepth) {
+    if (seen.has(curParentId)) break;
+    seen.add(curParentId);
+    const parent = nodesById.get(curParentId);
+    if (!parent) break;
+    if (!isTrashedNode(parent) && !isBackingList(parent)) {
+      chain.push(parent);
+    }
+    curParentId = parent.parent_id;
+  }
+  return chain.reverse();
+}
+
+export interface PeekBacklinkItem {
+  node: TrackrNode;
+  snippet?: string;
+  via: "wikilink" | "property";
+}
+
+function escapeRegExpStr(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Finds active notes that reference `target` via Obsidian `[[Wikilinks]]` in body
+ * markdown or via wikilinks in frontmatter properties.
+ */
+export function findPeekBacklinks(
+  target: TrackrNode,
+  allNodes: readonly TrackrNode[],
+  limit = 12,
+): PeekBacklinkItem[] {
+  const title = (target.title || "").trim();
+  if (!title) return [];
+  const escaped = escapeRegExpStr(title);
+  const wikiRe = new RegExp(`\\[\\[${escaped}(?:[#|^][^\\]]*)?\\]\\]`, "i");
+
+  const out: PeekBacklinkItem[] = [];
+  for (const n of allNodes) {
+    if (n.id === target.id || isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) {
+      continue;
+    }
+    const body = n.body_md || "";
+    if (body && wikiRe.test(body)) {
+      const lines = body.replace(/\r\n/g, "\n").split("\n");
+      const hitLine = lines.find((ln) => wikiRe.test(ln))?.trim();
+      const snippet = hitLine
+        ? hitLine.replace(/^#+\s*/, "").replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, "").slice(0, 110)
+        : undefined;
+      out.push({ node: n, snippet, via: "wikilink" });
+      if (out.length >= limit) break;
+      continue;
+    }
+
+    const props = n.props;
+    if (props) {
+      let matchedPropKey: string | null = null;
+      for (const [k, v] of Object.entries(props)) {
+        if (k.startsWith("_") || v === null || v === undefined) continue;
+        if (typeof v === "string" && wikiRe.test(v)) {
+          matchedPropKey = k;
+          break;
+        }
+      }
+      if (matchedPropKey) {
+        out.push({ node: n, snippet: `via ${matchedPropKey}`, via: "property" });
+        if (out.length >= limit) break;
+      }
+    }
+  }
+  return out;
 }

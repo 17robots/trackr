@@ -49,7 +49,6 @@ import {
   extractWikilinkTarget,
   parseModelFieldDocAnnotations,
   pillColorsForOption,
-  propertyTypeMeta,
   removeFieldFromSavedViews,
   renameFieldInSavedViews,
   stripWikilinkBrackets,
@@ -67,6 +66,7 @@ import {
   addTextCellBelow,
   buildPageRenderFlow,
   equalizeRow,
+  formatPeekDateDisplay,
   insertTextRow,
   isCompactMultiColRow,
   isPureTextRow,
@@ -80,6 +80,7 @@ import {
 } from "./docBlocks";
 import { evaluateComputedField, evaluateLocalFieldSpec, isComputedField } from "./formulas";
 import {
+  IconArrowLeft,
   IconCalendar,
   IconCanvas,
   IconCheck,
@@ -102,17 +103,18 @@ import {
   IconLayers,
   IconLink,
   IconList,
-  IconMoreHorizontal,
+  IconMinimize,
   IconPlus,
   IconSearch,
   IconSettings,
   IconShare,
-  IconSidebar,
   IconSplit,
   IconSquare,
   IconStar,
+  IconTag,
   IconTrash,
   IconX,
+  IconZap,
 } from "./Icons";
 import { MarkdownView, slugifyHeading, toggleTaskCheckboxInMarkdown } from "./MarkdownView";
 import {
@@ -205,6 +207,82 @@ interface PropRowSpec {
   fieldSpec?: CollectionFieldSpec;
   computedField?: FormField;
   localComputedSpec?: ExtendedCollectionFieldSpec;
+}
+
+function isTagPropKey(name: string): boolean {
+  const low = name.trim().toLowerCase();
+  return low === "tags" || low === "tag";
+}
+
+function parsePageRelationIds(raw: PropValue | undefined): number[] {
+  if (raw === undefined || raw === null) return [];
+  return String(raw)
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isInteger(n) && n > 0);
+}
+
+function formatPageCurrencyInline(raw: PropValue | undefined, symbol = "$"): string {
+  if (raw === undefined || raw === null) return "";
+  const cleaned = String(raw).replace(/^[^\d.-]+/, "").replace(/,/g, "").trim();
+  if (!cleaned) return "";
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return String(raw);
+  return `${num < 0 ? "-" : ""}${symbol}${Math.abs(num).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function renderPagePropIcon(spec: PropRowSpec, color: string) {
+  const size = 13;
+  if (spec.computedField || spec.localComputedSpec) {
+    return <IconZap size={size} color={color} strokeWidth={1.7} />;
+  }
+  switch (spec.widget) {
+    case "date":
+      return <IconCalendar size={size} color={color} strokeWidth={1.7} />;
+    case "select":
+      return <IconTag size={size} color={color} strokeWidth={1.7} />;
+    case "multiselect":
+      return isTagPropKey(spec.key) ? (
+        <IconTag size={size} color={color} strokeWidth={1.7} />
+      ) : (
+        <IconList size={size} color={color} strokeWidth={1.7} />
+      );
+    case "number":
+    case "currency":
+    case "progress":
+      return <IconHash size={size} color={color} strokeWidth={1.7} />;
+    case "rating":
+      return <IconStar size={size} color={color} strokeWidth={1.7} />;
+    case "checkbox":
+      return <IconCheckSquare size={size} color={color} strokeWidth={1.7} />;
+    case "relation":
+    case "url":
+    case "email":
+    case "phone":
+      return <IconLink size={size} color={color} strokeWidth={1.7} />;
+    default:
+      return isTagPropKey(spec.key) ? (
+        <IconTag size={size} color={color} strokeWidth={1.7} />
+      ) : (
+        <IconFileText size={size} color={color} strokeWidth={1.7} />
+      );
+  }
+}
+
+export interface PageHeaderActions {
+  toggleEdit: () => void;
+  openMenu: () => void;
+}
+
+export interface PageHeaderState {
+  canEditToggle: boolean;
+  bodyUnavailable: boolean;
+  uploading: boolean;
+  viewerCount: number;
+  singleViewerName?: string;
 }
 
 const SLASH_COMMANDS: {
@@ -383,6 +461,15 @@ export function clearCompletedMarkdownTasks(md: string): string {
   return out.join("\n");
 }
 
+/** Zero-allocation newline counter (charCode 10) for per-keystroke undo boundary checks. */
+export function countNewlines(s: string): number {
+  let count = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    if (s.charCodeAt(i) === 10) count += 1;
+  }
+  return count;
+}
+
 export interface PageScreenProps {
   server: SavedServer;
   workspaceId: number;
@@ -418,10 +505,10 @@ export interface PageScreenProps {
   ) => void;
   onLoadCollectionRows: (blockId: number) => void;
   onEnsureNodeBody: (nodeId: number) => void;
+  onEnsureNodeBodies?: (nodeIds: number[]) => void;
   onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null>;
   onSaveLinkedNode?: (nodeId: number, patch: { title?: string; body?: string }) => Promise<void>;
   onSaveSyncedBody?: (nodeId: number, nextBody: string) => Promise<void>;
-  onOpenInspector?: () => void;
   scrollToHeadingRequest?: { slug: string; text: string; nonce: number } | null;
   onActiveHeadingChange?: (slug: string) => void;
   onOpenOrCreatePeriodicNote?: (
@@ -442,6 +529,8 @@ export interface PageScreenProps {
   onBulkTrashRows?: (rowIds: number[]) => Promise<void>;
   onSaveSchemaAsModel?: (name: string, schemaDcf: string, scopeNodeId?: number | null) => Promise<void>;
   onPromoteBlock?: (block: PageBlock) => Promise<void>;
+  expandedBlockId?: number | null;
+  onExpandBlock?: (blockId: number | null) => void;
   onCreateCanvasChild?: (parent: TrackrNode, title?: string) => Promise<void>;
   onOpenTag?: (tag: string) => void;
   onUpdateBlock: (block: PageBlock) => Promise<void> | void;
@@ -455,6 +544,8 @@ export interface PageScreenProps {
   onNotify?: (message: string) => void;
   onEditingChange?: (editing: boolean) => void;
   onSaveStatusChange?: (status: SaveStatus) => void;
+  pageHeaderActionsRef?: React.MutableRefObject<PageHeaderActions | null>;
+  onHeaderStateChange?: (state: PageHeaderState) => void;
   autoEdit?: boolean;
   onAutoEditConsumed?: () => void;
 }
@@ -487,10 +578,10 @@ const PageScreenInner = function PageScreen({
   onAddCollectionItem,
   onLoadCollectionRows,
   onEnsureNodeBody,
+  onEnsureNodeBodies,
   onHydrateNode,
   onSaveLinkedNode,
   onSaveSyncedBody,
-  onOpenInspector,
   scrollToHeadingRequest,
   onActiveHeadingChange,
   onOpenOrCreatePeriodicNote,
@@ -504,6 +595,8 @@ const PageScreenInner = function PageScreen({
   onBulkTrashRows,
   onSaveSchemaAsModel,
   onPromoteBlock,
+  expandedBlockId = null,
+  onExpandBlock,
   onCreateCanvasChild,
   onOpenTag,
   onUpdateBlock,
@@ -517,6 +610,8 @@ const PageScreenInner = function PageScreen({
   onNotify,
   onEditingChange,
   onSaveStatusChange,
+  pageHeaderActionsRef,
+  onHeaderStateChange,
   autoEdit = false,
   onAutoEditConsumed,
 }: PageScreenProps) {
@@ -536,6 +631,8 @@ const PageScreenInner = function PageScreen({
   const [descDraft, setDescDraft] = useState(
     typeof node.props?.description === "string" ? node.props.description : "",
   );
+  const [editingDesc, setEditingDesc] = useState(false);
+  const descInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
   const [uploading, setUploading] = useState(false);
   const [downloadingAttId, setDownloadingAttId] = useState<number | null>(null);
 
@@ -556,10 +653,14 @@ const PageScreenInner = function PageScreen({
   const undoBurstActiveRef = useRef(false);
   const undoBurstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const currentScrollYRef = useRef(0);
+  const preExpandScrollYRef = useRef(0);
+  const prevExpandedBlockIdRef = useRef<number | null>(null);
   const headingYMapRef = useRef<Record<string, number>>({});
   const segmentHeadingsRef = useRef<Record<number, Record<string, number>>>({});
   const bodyContainerYRef = useRef<number>(0);
   const segmentYMapRef = useRef<Record<number, number>>({});
+  const measuredHeadingsCacheRef = useRef<Array<{ slug: string; y: number }> | null>(null);
   const lastReportedActiveHeadingRef = useRef<string>("");
   const handledHeadingNonceRef = useRef<number>(0);
   const pendingHeadingReqRef = useRef<{ slug: string; text: string; nonce: number } | null>(null);
@@ -601,6 +702,8 @@ const PageScreenInner = function PageScreen({
 
   // Inline properties panel state
   const [propsExpanded, setPropsExpanded] = useState(true);
+  const [showEmptyProps, setShowEmptyProps] = useState(false);
+  const [richPropEditSpec, setRichPropEditSpec] = useState<PropRowSpec | null>(null);
   const [addingProp, setAddingProp] = useState(false);
   const [addPropMode, setAddPropMode] = useState<"collection" | "custom">("custom");
   const [newPropKey, setNewPropKey] = useState("");
@@ -778,6 +881,7 @@ const PageScreenInner = function PageScreen({
       headingYMapRef.current = {};
       segmentHeadingsRef.current = {};
       segmentYMapRef.current = {};
+      measuredHeadingsCacheRef.current = null;
       lastReportedActiveHeadingRef.current = "";
       onActiveHeadingChange?.("");
       setCanvasGestureActive(false);
@@ -793,6 +897,9 @@ const PageScreenInner = function PageScreen({
       setTitleDraft(node.title);
       setBodyDraft(node.body_md);
       setDescDraft(nextDesc);
+      setEditingDesc(false);
+      setShowEmptyProps(false);
+      setRichPropEditSpec(null);
       setAddingProp(false);
       setPickerSpec(null);
       setEditingPropSpec(null);
@@ -886,6 +993,10 @@ const PageScreenInner = function PageScreen({
 
   // Live Presence heartbeat (every 15s while viewing this page)
   useEffect(() => {
+    if (node.id < 0) {
+      setPresenceViewers([]);
+      return;
+    }
     let cancelled = false;
     const ping = () => {
       void trackrApi
@@ -907,6 +1018,10 @@ const PageScreenInner = function PageScreen({
 
   // Load page attachments list (`GET /workspaces/:ws/blobs?node_id=...`)
   useEffect(() => {
+    if (node.id < 0) {
+      setAttachments([]);
+      return;
+    }
     let cancelled = false;
     void trackrApi
       .listBlobs(server, workspaceId, node.id)
@@ -923,11 +1038,6 @@ const PageScreenInner = function PageScreen({
 
   const nodesById = useMemo(() => new Map(allNodes.map((n) => [n.id, n])), [allNodes]);
 
-  const parentNode = useMemo(
-    () => (node.parent_id ? nodesById.get(node.parent_id) ?? null : null),
-    [nodesById, node.parent_id],
-  );
-
   const pageFlow = useMemo(
     () => buildPageRenderFlow(displayBody, blocks, node.id),
     [displayBody, blocks, node.id],
@@ -937,6 +1047,29 @@ const PageScreenInner = function PageScreen({
     () => pageFlow.ownedBlocks.filter(isCollectionBlock),
     [pageFlow.ownedBlocks],
   );
+
+  const expandedBlock = useMemo(() => {
+    if (expandedBlockId == null) return null;
+    return collectionBlocks.find((b) => b.id === expandedBlockId) ?? null;
+  }, [collectionBlocks, expandedBlockId]);
+
+  useEffect(() => {
+    const prevId = prevExpandedBlockIdRef.current;
+    const nextId = expandedBlock?.id ?? null;
+    prevExpandedBlockIdRef.current = nextId;
+    if (prevId === null && nextId !== null) {
+      preExpandScrollYRef.current = currentScrollYRef.current;
+      setInlineBlockEdit(null);
+      requestAnimationFrame(() => {
+        scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+      });
+    } else if (prevId !== null && nextId === null) {
+      const restoreY = preExpandScrollYRef.current;
+      requestAnimationFrame(() => {
+        scrollViewRef.current?.scrollTo({ y: restoreY, animated: false });
+      });
+    }
+  }, [expandedBlock?.id]);
 
   useEffect(() => {
     for (const blk of collectionBlocks) {
@@ -989,8 +1122,13 @@ const PageScreenInner = function PageScreen({
     return { words, chars, readMins };
   }, [displayBody]);
 
-  // Compute merged absolute Y positions for all measured headings across prose segments
+  // Compute merged absolute Y positions for all measured headings across prose segments.
+  // Cached in measuredHeadingsCacheRef and invalidated ONLY when heading/segment layout changes,
+  // avoiding Map/Array/sort allocations on every scroll frame.
   const getMeasuredHeadingsAbs = useCallback((): Array<{ slug: string; y: number }> => {
+    if (measuredHeadingsCacheRef.current !== null) {
+      return measuredHeadingsCacheRef.current;
+    }
     const combined = new Map<string, number>();
     for (const [segIdxStr, map] of Object.entries(segmentHeadingsRef.current)) {
       const segIdx = Number(segIdxStr);
@@ -1001,9 +1139,11 @@ const PageScreenInner = function PageScreen({
         headingYMapRef.current[slug] = absY;
       }
     }
-    return Array.from(combined.entries())
+    const sorted = Array.from(combined.entries())
       .map(([slug, y]) => ({ slug, y }))
       .sort((a, b) => a.y - b.y);
+    measuredHeadingsCacheRef.current = sorted;
+    return sorted;
   }, []);
 
   const tryScrollToHeadingTarget = useCallback(
@@ -1054,10 +1194,11 @@ const PageScreenInner = function PageScreen({
 
   const handlePageScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (!onActiveHeadingChange) return;
+      const scrollY = e.nativeEvent.contentOffset.y;
+      currentScrollYRef.current = scrollY;
+      if (!onActiveHeadingChange || expandedBlock) return;
       const entries = getMeasuredHeadingsAbs();
       if (entries.length === 0) return;
-      const scrollY = e.nativeEvent.contentOffset.y;
       let activeSlug = entries[0].slug;
       for (const entry of entries) {
         if (entry.y <= scrollY + 48) {
@@ -1071,7 +1212,7 @@ const PageScreenInner = function PageScreen({
         onActiveHeadingChange(activeSlug);
       }
     },
-    [getMeasuredHeadingsAbs, onActiveHeadingChange],
+    [expandedBlock, getMeasuredHeadingsAbs, onActiveHeadingChange],
   );
 
   const dailyAgendaItems = useMemo(() => {
@@ -1386,8 +1527,8 @@ const PageScreenInner = function PageScreen({
         const isBoundary =
           immediate ||
           delta > 1 ||
-          (nextBody.length === bodyDraft.length + 1 && nextBody.includes("\n") &&
-            nextBody.split("\n").length !== bodyDraft.split("\n").length);
+          (nextBody.length === bodyDraft.length + 1 &&
+            countNewlines(nextBody) !== countNewlines(bodyDraft));
 
         if (isBoundary) {
           if (undoBurstTimerRef.current) {
@@ -1544,15 +1685,16 @@ const PageScreenInner = function PageScreen({
     [editing, bodyDraft, selection.start],
   );
 
+  const hasTagAutocomplete = tagAutocompleteCtx !== null;
   const allVaultTags = useMemo(() => {
-    if (!editing) return [];
+    if (!editing || !hasTagAutocomplete) return [];
     const activeNodes = allNodes.filter(
       (n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n),
     );
     return flattenTagTree(extractNestedTagTree(activeNodes)).sort(
       (a, b) => b.totalCount - a.totalCount || a.fullTag.localeCompare(b.fullTag),
     );
-  }, [editing, allNodes]);
+  }, [editing, hasTagAutocomplete, allNodes]);
 
   const tagSuggestions = useMemo(() => {
     if (!tagAutocompleteCtx) return [];
@@ -2026,6 +2168,15 @@ const PageScreenInner = function PageScreen({
       return;
     }
     const targetNodeId = node.id;
+    if (!connected || targetNodeId < 0) {
+      Alert.alert(
+        "Connection required",
+        targetNodeId < 0
+          ? "Wait until this offline page syncs to the server before attaching photos."
+          : "Photo attachments require an active connection to the server.",
+      );
+      return;
+    }
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
       Alert.alert("Permission needed", "Allow photo library access to attach images.");
@@ -2328,6 +2479,70 @@ const PageScreenInner = function PageScreen({
   const currentView = pageViewOf(node);
   const primaryCollectionBlock = collectionBlocks[0] ?? null;
 
+  const toggleEditRef = useRef<() => void>(() => {});
+  toggleEditRef.current = () => {
+    if (editing) void exitEditMode();
+    else enterEditMode();
+  };
+
+  useEffect(() => {
+    if (!pageHeaderActionsRef) return;
+    pageHeaderActionsRef.current = {
+      toggleEdit: () => toggleEditRef.current(),
+      openMenu: () => setActionsOpen(true),
+    };
+    return () => {
+      pageHeaderActionsRef.current = null;
+    };
+  }, [pageHeaderActionsRef]);
+
+  const canEditToggle = !isFullCollection && !isCanvas && !pageLocked && !expandedBlock;
+  const viewerCount = presenceViewers.length;
+  const singleViewerName = viewerCount === 1 ? presenceViewers[0]?.name : undefined;
+
+  useEffect(() => {
+    onHeaderStateChange?.({
+      canEditToggle,
+      bodyUnavailable,
+      uploading,
+      viewerCount,
+      singleViewerName,
+    });
+  }, [
+    onHeaderStateChange,
+    canEditToggle,
+    bodyUnavailable,
+    uploading,
+    viewerCount,
+    singleViewerName,
+  ]);
+
+  const { filledPropRows, emptyPropRows } = useMemo(() => {
+    const filled: PropRowSpec[] = [];
+    const empty: PropRowSpec[] = [];
+    for (const spec of propRows) {
+      if (spec.computedField || spec.localComputedSpec) {
+        filled.push(spec);
+        continue;
+      }
+      const v = node.props?.[spec.key];
+      const hasVal =
+        spec.widget === "checkbox"
+          ? parseCheckboxValue(v)
+          : v !== undefined && v !== null && String(v).trim() !== "";
+      if (hasVal) filled.push(spec);
+      else empty.push(spec);
+    }
+    return { filledPropRows: filled, emptyPropRows: empty };
+  }, [propRows, node.props]);
+
+  const lastPropsInitNodeIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (lastPropsInitNodeIdRef.current === node.id) return;
+    lastPropsInitNodeIdRef.current = node.id;
+    setPropsExpanded(filledPropRows.length > 0);
+  }, [node.id, filledPropRows.length]);
+
   const settingsCount = useMemo(() => {
     const autoCount = blocks.filter(
       (b) => (b.kind === "automation" || b.kind === "report") && b.container_id === node.id,
@@ -2544,6 +2759,7 @@ const PageScreenInner = function PageScreen({
           isViewer={isViewer}
           compact
           runningAutomationKey={runningAutomationKey}
+          onExpandCollection={onExpandBlock ? () => onExpandBlock(blk.id) : undefined}
           onOpenRow={onSelectNode}
           onOpenRowNewTab={onOpenNodeNewTab}
           onUpdateRowProps={(row, patch) => void onSavePatch(row.id, { props: patch })}
@@ -2559,7 +2775,12 @@ const PageScreenInner = function PageScreen({
           onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
           onTrashRow={onTrashNode}
           onEnsureNodeBody={onEnsureNodeBody}
+          onEnsureNodeBodies={onEnsureNodeBodies}
           onHydrateNode={onHydrateNode}
+          rowsForBlock={rowsForBlock}
+          hasLoadedCollectionRows={hasLoadedCollectionRows}
+          onLoadCollectionRows={onLoadCollectionRows}
+          resolveModelFormForBlock={resolveModelFormForBlock}
           onAddItem={onAddCollectionItem}
         />
       );
@@ -2826,328 +3047,537 @@ const PageScreenInner = function PageScreen({
     );
   };
 
-  const renderInlineProperties = () => (
-    <View style={[styles.propsPanel, { borderBottomColor: theme.border }]}>
-      <View style={styles.propsHeaderRow}>
-        <Pressable
-          style={styles.propsHeader}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            setPropsExpanded((v) => !v);
-          }}
-        >
-          {propsExpanded ? (
-            <IconChevronDown size={13} color={theme.textMuted} />
-          ) : (
-            <IconChevronRight size={13} color={theme.textMuted} />
-          )}
-          <Text style={[styles.propsHeaderTxt, { color: theme.textMuted }]}>
-            Properties{propRows.length > 0 ? ` (${propRows.length})` : ""}
-          </Text>
-        </Pressable>
-      </View>
+  const renderInlineProperties = () => {
+    if (propRows.length === 0) return null;
+    const allEmpty = filledPropRows.length === 0;
+    const visibleSpecs =
+      showEmptyProps || allEmpty ? propRows : filledPropRows;
+    const hiddenEmptyCount = showEmptyProps || allEmpty ? 0 : emptyPropRows.length;
 
-      {propsExpanded && (
-        <View style={styles.propsBody}>
-          {propRows.map((spec) => {
-            const rawVal = node.props?.[spec.key];
-            const tMeta = propertyTypeMeta(spec.widget);
-            const canInspect =
-              !pageLocked &&
-              (spec.source === "custom" ||
-                (spec.source === "collection" && Boolean(spec.collectionBlock && onUpdateBlock)) ||
-                (rawVal !== undefined && rawVal !== null && rawVal !== ""));
-            return (
-              <View key={spec.key} style={styles.propRow}>
-                <Pressable
-                  disabled={!canInspect}
-                  style={styles.propKeyCol}
-                  onPress={() => {
-                    if (!canInspect) return;
-                    void Haptics.selectionAsync();
-                    setRenameCustomKeyDraft(spec.key);
-                    setEditingPropSpec(spec);
+    const renderCompactRichValue = (spec: PropRowSpec, rawVal: PropValue | undefined) => {
+      const str = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : "";
+      const openEditor = () => {
+        if (pageLocked) return;
+        void Haptics.selectionAsync();
+        setRichPropEditSpec(spec);
+      };
+
+      if (spec.widget === "date") {
+        const display = str ? formatPeekDateDisplay(str) : "";
+        return (
+          <Pressable disabled={pageLocked} style={styles.propRichValRow} onPress={openEditor}>
+            <Text
+              style={[
+                styles.propRichValTxt,
+                { color: display ? theme.text : theme.textDim },
+              ]}
+              numberOfLines={1}
+            >
+              {display || "Empty"}
+            </Text>
+          </Pressable>
+        );
+      }
+
+      if (spec.widget === "currency") {
+        const display = str ? formatPageCurrencyInline(rawVal, spec.currencySymbol || "$") : "";
+        return (
+          <Pressable disabled={pageLocked} style={styles.propRichValRow} onPress={openEditor}>
+            <Text
+              style={[
+                styles.propRichValTxt,
+                { color: display ? theme.text : theme.textDim },
+              ]}
+              numberOfLines={1}
+            >
+              {display || "Empty"}
+            </Text>
+          </Pressable>
+        );
+      }
+
+      if (spec.widget === "rating") {
+        const n = Math.max(0, Math.min(5, Math.round(Number(rawVal) || 0)));
+        return (
+          <Pressable disabled={pageLocked} style={styles.propRichValRow} onPress={openEditor}>
+            {n > 0 ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+                {[1, 2, 3, 4, 5].map((i) => (
+                  <IconStar
+                    key={i}
+                    size={13}
+                    color={i <= n ? theme.warn : theme.textDim}
+                    filled={i <= n}
+                  />
+                ))}
+              </View>
+            ) : (
+              <Text style={[styles.propPlaceholder, { color: theme.textDim }]}>Empty</Text>
+            )}
+          </Pressable>
+        );
+      }
+
+      if (spec.widget === "progress") {
+        const hasNum = str !== "" && Number.isFinite(Number(rawVal));
+        const pct = hasNum ? Math.max(0, Math.min(100, Math.round(Number(rawVal)))) : null;
+        return (
+          <Pressable disabled={pageLocked} style={styles.propRichValRow} onPress={openEditor}>
+            {pct !== null ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
+                <View
+                  style={{
+                    flex: 1,
+                    maxWidth: 110,
+                    height: 5,
+                    borderRadius: 999,
+                    backgroundColor: theme.bgElevated,
+                    overflow: "hidden",
                   }}
                 >
                   <View
+                    style={{
+                      width: `${pct}%`,
+                      height: "100%",
+                      borderRadius: 999,
+                      backgroundColor: pct >= 100 ? theme.ok : theme.accent,
+                    }}
+                  />
+                </View>
+                <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.textSoft }}>
+                  {pct}%
+                </Text>
+              </View>
+            ) : (
+              <Text style={[styles.propPlaceholder, { color: theme.textDim }]}>Empty</Text>
+            )}
+          </Pressable>
+        );
+      }
+
+      if (spec.widget === "relation") {
+        const ids = parsePageRelationIds(rawVal);
+        const linkedNodes = ids
+          .map((id) => nodesById.get(id))
+          .filter((n): n is TrackrNode => Boolean(n && !isTrashedNode(n)));
+        return (
+          <Pressable disabled={pageLocked} style={styles.propSelectTap} onPress={openEditor}>
+            {linkedNodes.length > 0 ? (
+              <View style={styles.propPillsWrap}>
+                {linkedNodes.map((ln) => (
+                  <Pressable
+                    key={ln.id}
                     style={[
-                      styles.propTypeTag,
-                      { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                      styles.propRelChip,
+                      { backgroundColor: theme.pillBg, borderColor: theme.border },
                     ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onSelectNode(ln);
+                    }}
                   >
-                    <Text style={[styles.propTypeTagTxt, { color: theme.textDim }]}>
-                      {tMeta.glyph}
+                    <Text style={[styles.propRelChipTxt, { color: theme.accent }]} numberOfLines={1}>
+                      ↗ {ln.title || "Untitled"}
                     </Text>
-                  </View>
-                  <Text style={[styles.propKeyTxt, { color: theme.textMuted }]} numberOfLines={1}>
-                    {spec.key}
-                  </Text>
-                </Pressable>
-                <View style={styles.propValCol}>
-                  {spec.computedField || spec.localComputedSpec ? (
-                    (() => {
-                      const comp = spec.computedField
-                        ? evaluateComputedField(
-                            node,
-                            spec.computedField,
-                            allNodes,
-                            formsByModelName,
-                            server.username,
-                          )
-                        : spec.localComputedSpec
-                          ? evaluateLocalFieldSpec(
+                  </Pressable>
+                ))}
+              </View>
+            ) : (
+              <Text style={[styles.propPlaceholder, { color: theme.textDim }]}>Empty</Text>
+            )}
+          </Pressable>
+        );
+      }
+
+      // url / email / phone: clean single-line tap-to-edit (tap link icon to open)
+      const openExternal = () => {
+        if (!str) return;
+        const target =
+          spec.widget === "email"
+            ? `mailto:${str}`
+            : spec.widget === "phone"
+              ? `tel:${str}`
+              : /^https?:\/\//i.test(str)
+                ? str
+                : `https://${str}`;
+        void openSafeExternalUrl(target);
+      };
+      return (
+        <View style={styles.propRichValRow}>
+          <Pressable
+            disabled={pageLocked}
+            style={{ flex: 1, minWidth: 0, paddingVertical: 4 }}
+            onPress={openEditor}
+          >
+            <Text
+              style={[
+                styles.propRichValTxt,
+                { color: str ? theme.accent : theme.textDim },
+              ]}
+              numberOfLines={1}
+            >
+              {str || "Empty"}
+            </Text>
+          </Pressable>
+          {str ? (
+            <Pressable hitSlop={8} onPress={openExternal} style={{ padding: 4 }}>
+              <IconExternalLink size={13} color={theme.textMuted} />
+            </Pressable>
+          ) : null}
+        </View>
+      );
+    };
+
+    return (
+      <View style={[styles.propsPanel, { borderBottomColor: theme.border }]}>
+        <View style={styles.propsHeaderRow}>
+          <Pressable
+            style={styles.propsHeader}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setPropsExpanded((v) => !v);
+            }}
+          >
+            {propsExpanded ? (
+              <IconChevronDown size={13} color={theme.textMuted} />
+            ) : (
+              <IconChevronRight size={13} color={theme.textMuted} />
+            )}
+            <Text style={[styles.propsHeaderTxt, { color: theme.textMuted }]}>
+              Properties
+            </Text>
+            {!propsExpanded && (
+              <Text style={[styles.propsCountHint, { color: theme.textDim }]}>
+                {filledPropRows.length}/{propRows.length}
+              </Text>
+            )}
+          </Pressable>
+        </View>
+
+        {propsExpanded && (
+          <View style={styles.propsBody}>
+            {visibleSpecs.map((spec) => {
+              const rawVal = node.props?.[spec.key];
+              const isTagsField = isTagPropKey(spec.key);
+              const canInspect =
+                !pageLocked &&
+                (spec.source === "custom" ||
+                  (spec.source === "collection" && Boolean(spec.collectionBlock && onUpdateBlock)) ||
+                  (rawVal !== undefined && rawVal !== null && rawVal !== ""));
+              return (
+                <View key={spec.key} style={styles.propRow}>
+                  <Pressable
+                    disabled={!canInspect}
+                    style={styles.propKeyCol}
+                    onPress={() => {
+                      if (!canInspect) return;
+                      void Haptics.selectionAsync();
+                      setRenameCustomKeyDraft(spec.key);
+                      setEditingPropSpec(spec);
+                    }}
+                  >
+                    <View style={styles.propIconSlot}>
+                      {renderPagePropIcon(spec, theme.textDim)}
+                    </View>
+                    <Text style={[styles.propKeyTxt, { color: theme.textMuted }]} numberOfLines={1}>
+                      {spec.key}
+                    </Text>
+                  </Pressable>
+                  <View style={styles.propValCol}>
+                    {spec.computedField || spec.localComputedSpec ? (
+                      (() => {
+                        const comp = spec.computedField
+                          ? evaluateComputedField(
                               node,
-                              spec.localComputedSpec,
+                              spec.computedField,
                               allNodes,
                               formsByModelName,
                               server.username,
                             )
-                          : null;
-                      const isRollup =
-                        comp?.kind === "rollup" || spec.localComputedSpec?.type === "rollup";
-                      const pct =
-                        !comp?.error && typeof comp?.percent === "number" && Number.isFinite(comp.percent)
-                          ? Math.max(0, Math.min(100, Math.round(comp.percent)))
-                          : null;
-                      return (
-                        <View
-                          style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 6,
-                            paddingVertical: 4,
-                            flexWrap: "wrap",
-                          }}
-                        >
+                          : spec.localComputedSpec
+                            ? evaluateLocalFieldSpec(
+                                node,
+                                spec.localComputedSpec,
+                                allNodes,
+                                formsByModelName,
+                                server.username,
+                              )
+                            : null;
+                        const isRollup =
+                          comp?.kind === "rollup" || spec.localComputedSpec?.type === "rollup";
+                        const pct =
+                          !comp?.error && typeof comp?.percent === "number" && Number.isFinite(comp.percent)
+                            ? Math.max(0, Math.min(100, Math.round(comp.percent)))
+                            : null;
+                        return (
                           <View
                             style={{
-                              paddingHorizontal: 5,
-                              paddingVertical: 1,
-                              borderRadius: 4,
-                              backgroundColor: comp?.error ? theme.errBg : theme.accentBg,
-                              borderWidth: StyleSheet.hairlineWidth,
-                              borderColor: comp?.error ? theme.err : theme.accentBorder,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 6,
+                              paddingVertical: 4,
+                              flexWrap: "wrap",
                             }}
                           >
-                            <Text
+                            <View
                               style={{
-                                fontSize: 10.5,
-                                fontWeight: "700",
-                                color: comp?.error ? theme.err : theme.accent,
+                                paddingHorizontal: 5,
+                                paddingVertical: 1,
+                                borderRadius: 4,
+                                backgroundColor: comp?.error ? theme.errBg : theme.accentBg,
+                                borderWidth: StyleSheet.hairlineWidth,
+                                borderColor: comp?.error ? theme.err : theme.accentBorder,
                               }}
                             >
-                              {isRollup ? "Σ" : "ƒ"}
-                            </Text>
-                          </View>
-                          {pct !== null ? (
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 80 }}>
-                              <View
-                                style={{
-                                  flex: 1,
-                                  maxWidth: 110,
-                                  height: 6,
-                                  borderRadius: 999,
-                                  backgroundColor: theme.bgElevated,
-                                  overflow: "hidden",
-                                }}
-                              >
-                                <View
-                                  style={{
-                                    width: `${pct}%`,
-                                    height: "100%",
-                                    borderRadius: 999,
-                                    backgroundColor: pct >= 100 ? theme.ok : theme.accent,
-                                  }}
-                                />
-                              </View>
                               <Text
                                 style={{
-                                  fontSize: 12.5,
-                                  fontWeight: "600",
-                                  color: theme.textSoft,
+                                  fontSize: 10.5,
+                                  fontWeight: "700",
+                                  color: comp?.error ? theme.err : theme.accent,
                                 }}
                               >
-                                {comp?.display || `${pct}%`}
+                                {isRollup ? "Σ" : "ƒ"}
                               </Text>
                             </View>
-                          ) : (
-                            <Text
-                              style={{
-                                fontSize: 13.5,
-                                fontWeight: "600",
-                                color: comp?.error ? theme.err : theme.accent,
-                                flexShrink: 1,
-                              }}
-                            >
-                              {comp?.error ? `! ${comp.error}` : comp?.display || "—"}
-                            </Text>
-                          )}
-                        </View>
-                      );
-                    })()
-                  ) : spec.widget === "checkbox" ? (
-                    <Pressable
-                      disabled={pageLocked}
-                      style={[styles.propCheckTap, pageLocked && { opacity: 0.7 }]}
-                      onPress={() => {
-                        if (pageLocked) return;
-                        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                        handlePropUpdate(spec.key, !parseCheckboxValue(rawVal));
-                      }}
-                    >
-                      {parseCheckboxValue(rawVal) ? (
-                        <IconCheckSquare size={17} color={theme.ok} />
-                      ) : (
-                        <IconSquare size={17} color={theme.textMuted} />
-                      )}
-                      <Text style={[styles.propValTxt, { color: theme.textSoft }]}>
-                        {parseCheckboxValue(rawVal) ? "Checked" : "Unchecked"}
-                      </Text>
-                    </Pressable>
-                  ) : spec.widget === "select" || spec.widget === "multiselect" ? (
-                    <Pressable
-                      disabled={pageLocked}
-                      style={styles.propSelectTap}
-                      onPress={() => {
-                        if (pageLocked) return;
-                        void Haptics.selectionAsync();
-                        setCustomChoiceDraft("");
-                        setPickerSpec(spec);
-                      }}
-                    >
-                      {rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "" ? (
-                        <View style={styles.propPillsWrap}>
-                          {String(rawVal)
-                            .split(",")
-                            .map((s) => s.trim())
-                            .filter(Boolean)
-                            .map((tok) => {
-                              const c = pillColorsForOption(tok, theme.mode, spec.choiceColors);
-                              const linkedTarget = extractWikilinkTarget(tok);
-                              const displayTok = stripWikilinkBrackets(tok);
-                              if (linkedTarget) {
+                            {pct !== null ? (
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 80 }}>
+                                <View
+                                  style={{
+                                    flex: 1,
+                                    maxWidth: 110,
+                                    height: 6,
+                                    borderRadius: 999,
+                                    backgroundColor: theme.bgElevated,
+                                    overflow: "hidden",
+                                  }}
+                                >
+                                  <View
+                                    style={{
+                                      width: `${pct}%`,
+                                      height: "100%",
+                                      borderRadius: 999,
+                                      backgroundColor: pct >= 100 ? theme.ok : theme.accent,
+                                    }}
+                                  />
+                                </View>
+                                <Text
+                                  style={{
+                                    fontSize: 12.5,
+                                    fontWeight: "600",
+                                    color: theme.textSoft,
+                                  }}
+                                >
+                                  {comp?.display || `${pct}%`}
+                                </Text>
+                              </View>
+                            ) : (
+                              <Text
+                                style={{
+                                  fontSize: 13.5,
+                                  fontWeight: "600",
+                                  color: comp?.error ? theme.err : theme.accent,
+                                  flexShrink: 1,
+                                }}
+                              >
+                                {comp?.error ? `! ${comp.error}` : comp?.display || "—"}
+                              </Text>
+                            )}
+                          </View>
+                        );
+                      })()
+                    ) : spec.widget === "checkbox" ? (
+                      <Pressable
+                        disabled={pageLocked}
+                        style={[styles.propCheckTap, pageLocked && { opacity: 0.7 }]}
+                        onPress={() => {
+                          if (pageLocked) return;
+                          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          handlePropUpdate(spec.key, !parseCheckboxValue(rawVal));
+                        }}
+                      >
+                        {parseCheckboxValue(rawVal) ? (
+                          <IconCheckSquare size={17} color={theme.accent} />
+                        ) : (
+                          <IconSquare size={17} color={theme.textMuted} />
+                        )}
+                      </Pressable>
+                    ) : spec.widget === "select" || spec.widget === "multiselect" ? (
+                      <Pressable
+                        disabled={pageLocked}
+                        style={styles.propSelectTap}
+                        onPress={() => {
+                          if (pageLocked) return;
+                          void Haptics.selectionAsync();
+                          setCustomChoiceDraft("");
+                          setPickerSpec(spec);
+                        }}
+                      >
+                        {rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "" ? (
+                          <View style={styles.propPillsWrap}>
+                            {String(rawVal)
+                              .split(",")
+                              .map((s) => s.trim())
+                              .filter(Boolean)
+                              .map((tok) => {
+                                const c = pillColorsForOption(tok, theme.mode, spec.choiceColors);
+                                const linkedTarget = extractWikilinkTarget(tok);
+                                const displayTok = stripWikilinkBrackets(tok);
+                                if (linkedTarget) {
+                                  return (
+                                    <Pressable
+                                      key={tok}
+                                      style={[
+                                        styles.propPill,
+                                        { backgroundColor: c.bg, borderColor: c.border },
+                                      ]}
+                                      onPress={() => {
+                                        const low = linkedTarget.toLowerCase();
+                                        const match = allNodes.find(
+                                          (n) =>
+                                            !isTrashedNode(n) &&
+                                            !isTemplateNode(n) &&
+                                            !isBackingList(n) &&
+                                            (n.title || "").trim().toLowerCase() === low,
+                                        );
+                                        if (match) onSelectNode(match);
+                                        else onOpenWikilink(linkedTarget);
+                                      }}
+                                    >
+                                      <Text style={[styles.propPillTxt, { color: c.fg }]}>
+                                        ↗ {displayTok}
+                                      </Text>
+                                    </Pressable>
+                                  );
+                                }
+                                if (isTagsField) {
+                                  const cleanTag = displayTok.replace(/^#/, "");
+                                  return (
+                                    <View
+                                      key={tok}
+                                      style={[
+                                        styles.propTagPill,
+                                        { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                                      ]}
+                                    >
+                                      <Text style={[styles.propTagPillTxt, { color: theme.accent }]}>
+                                        #{cleanTag}
+                                      </Text>
+                                    </View>
+                                  );
+                                }
                                 return (
-                                  <Pressable
+                                  <View
                                     key={tok}
                                     style={[
                                       styles.propPill,
                                       { backgroundColor: c.bg, borderColor: c.border },
                                     ]}
-                                    onPress={() => {
-                                      const low = linkedTarget.toLowerCase();
-                                      const match = allNodes.find(
-                                        (n) =>
-                                          !isTrashedNode(n) &&
-                                          !isTemplateNode(n) &&
-                                          !isBackingList(n) &&
-                                          (n.title || "").trim().toLowerCase() === low,
-                                      );
-                                      if (match) onSelectNode(match);
-                                      else onOpenWikilink(linkedTarget);
-                                    }}
                                   >
                                     <Text style={[styles.propPillTxt, { color: c.fg }]}>
-                                      ↗ {displayTok}
+                                      {displayTok}
                                     </Text>
-                                  </Pressable>
+                                  </View>
                                 );
-                              }
-                              return (
-                                <View
-                                  key={tok}
-                                  style={[
-                                    styles.propPill,
-                                    { backgroundColor: c.bg, borderColor: c.border },
-                                  ]}
-                                >
-                                  <Text style={[styles.propPillTxt, { color: c.fg }]}>
-                                    {displayTok}
-                                  </Text>
-                                </View>
-                              );
-                            })}
-                        </View>
-                      ) : (
-                        <Text style={[styles.propPlaceholder, { color: theme.textDim }]}>
-                          Empty
-                        </Text>
-                      )}
-                    </Pressable>
-                  ) : spec.widget === "rating" ||
-                    spec.widget === "progress" ||
-                    spec.widget === "currency" ||
-                    spec.widget === "url" ||
-                    spec.widget === "email" ||
-                    spec.widget === "phone" ||
-                    spec.widget === "date" ||
-                    spec.widget === "relation" ? (
-                    <RichPropertyWidget
-                      field={{
-                        name: spec.key,
-                        type: spec.widget,
-                        relationTarget: spec.relationTarget,
-                        currencySymbol: spec.currencySymbol,
-                        choices: spec.choices,
-                      }}
-                      value={rawVal}
-                      allNodes={allNodes}
-                      excludeNodeId={node.id}
-                      readonly={pageLocked}
-                      onChange={(nextVal) => handlePropUpdate(spec.key, nextVal)}
-                      onOpenNode={onSelectNode}
-                    />
-                  ) : (
-                    <TextInput
-                      key={`${node.id}-${spec.key}-${String(rawVal ?? "")}`}
-                      style={[styles.propInlineInput, { color: theme.text }]}
-                      editable={!pageLocked}
-                      defaultValue={rawVal !== undefined && rawVal !== null ? String(rawVal) : ""}
-                      placeholder="Empty"
-                      placeholderTextColor={theme.textDim}
-                      keyboardType={spec.widget === "number" ? "numeric" : "default"}
-                      onEndEditing={(e) => {
-                        if (pageLocked) return;
-                        const next = e.nativeEvent.text.trim();
-                        const prev = rawVal !== undefined && rawVal !== null ? String(rawVal) : "";
-                        if (next !== prev) {
-                          const typedVal: PropValue | null =
-                            !next
-                              ? null
-                              : spec.widget === "number" && !Number.isNaN(Number(next))
-                                ? Number(next)
-                                : next;
-                          handlePropUpdate(spec.key, typedVal);
-                        }
-                      }}
-                    />
-                  )}
+                              })}
+                          </View>
+                        ) : (
+                          <Text style={[styles.propPlaceholder, { color: theme.textDim }]}>
+                            Empty
+                          </Text>
+                        )}
+                      </Pressable>
+                    ) : spec.widget === "rating" ||
+                      spec.widget === "progress" ||
+                      spec.widget === "currency" ||
+                      spec.widget === "url" ||
+                      spec.widget === "email" ||
+                      spec.widget === "phone" ||
+                      spec.widget === "date" ||
+                      spec.widget === "relation" ? (
+                      renderCompactRichValue(spec, rawVal)
+                    ) : (
+                      <TextInput
+                        key={`${node.id}-${spec.key}-${String(rawVal ?? "")}`}
+                        style={[styles.propInlineInput, { color: theme.text }]}
+                        editable={!pageLocked}
+                        defaultValue={rawVal !== undefined && rawVal !== null ? String(rawVal) : ""}
+                        placeholder="Empty"
+                        placeholderTextColor={theme.textDim}
+                        keyboardType={spec.widget === "number" ? "numeric" : "default"}
+                        onEndEditing={(e) => {
+                          if (pageLocked) return;
+                          const next = e.nativeEvent.text.trim();
+                          const prev = rawVal !== undefined && rawVal !== null ? String(rawVal) : "";
+                          if (next !== prev) {
+                            const typedVal: PropValue | null =
+                              !next
+                                ? null
+                                : spec.widget === "number" && !Number.isNaN(Number(next))
+                                  ? Number(next)
+                                  : next;
+                            handlePropUpdate(spec.key, typedVal);
+                          }
+                        }}
+                      />
+                    )}
+                  </View>
                 </View>
-              </View>
-            );
-          })}
+              );
+            })}
 
-          {!pageLocked && (
-            <Pressable
-              style={styles.addPropTrigger}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setAddPropMode(primaryParentCollectionBlock ? "collection" : "custom");
-                setNewPropKey("");
-                setNewPropVal("");
-                setNewPropType("text");
-                setAddingProp(true);
-              }}
-            >
-              <IconPlus size={13} color={theme.textMuted} />
-              <Text style={[styles.addPropTriggerTxt, { color: theme.textMuted }]}>
-                Add property
-              </Text>
-            </Pressable>
-          )}
-        </View>
-      )}
-    </View>
-  );
+            <View style={styles.propsFooterRow}>
+              {!pageLocked && (
+                <Pressable
+                  style={styles.addPropTrigger}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setAddPropMode(primaryParentCollectionBlock ? "collection" : "custom");
+                    setNewPropKey("");
+                    setNewPropVal("");
+                    setNewPropType("text");
+                    setAddingProp(true);
+                  }}
+                >
+                  <IconPlus size={12} color={theme.textDim} />
+                  <Text style={[styles.addPropTriggerTxt, { color: theme.textDim }]}>
+                    Add property
+                  </Text>
+                </Pressable>
+              )}
+
+              {hiddenEmptyCount > 0 && (
+                <Pressable
+                  style={styles.propEmptyToggle}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setShowEmptyProps(true);
+                  }}
+                >
+                  <Text style={[styles.propEmptyToggleTxt, { color: theme.textDim }]}>
+                    +{hiddenEmptyCount} empty
+                  </Text>
+                </Pressable>
+              )}
+
+              {showEmptyProps && emptyPropRows.length > 0 && filledPropRows.length > 0 && (
+                <Pressable
+                  style={styles.propEmptyToggle}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setShowEmptyProps(false);
+                  }}
+                >
+                  <Text style={[styles.propEmptyToggleTxt, { color: theme.textDim }]}>
+                    Hide empty
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          </View>
+        )}
+      </View>
+    );
+  };
 
   return (
     <KeyboardAvoidingView
@@ -3155,6 +3585,99 @@ const PageScreenInner = function PageScreen({
       behavior={Platform.OS === "ios" ? "padding" : undefined}
       keyboardVerticalOffset={Platform.OS === "ios" ? 88 : 0}
     >
+      {expandedBlock ? (
+        <View style={[styles.pageScroll, { flex: 1, paddingBottom: 0 }]}>
+          {/* Expanded Inline Collection Full-Mode Header Bar */}
+          <View style={[styles.pageActionBar, { borderBottomColor: theme.border }]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Back to ${node.title || "page"}`}
+              hitSlop={8}
+              style={({ pressed }) => [styles.expandedBackBtn, pressed && { opacity: 0.7 }]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onExpandBlock?.(null);
+              }}
+            >
+              <IconArrowLeft size={14} color={theme.accent} />
+              <Text style={[styles.expandedBackTxt, { color: theme.accent }]} numberOfLines={1}>
+                Back to {node.title || "Untitled"}
+              </Text>
+            </Pressable>
+
+            <View style={styles.pageActionRight}>
+              {!pageLocked && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Collection settings"
+                  hitSlop={8}
+                  style={styles.ghostIcon}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setEditingBlock(expandedBlock);
+                  }}
+                >
+                  <IconSettings size={15} color={theme.textSoft} />
+                </Pressable>
+              )}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Exit full mode"
+                hitSlop={8}
+                style={styles.ghostIcon}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onExpandBlock?.(null);
+                }}
+              >
+                <IconMinimize size={15} color={theme.textSoft} />
+              </Pressable>
+            </View>
+          </View>
+
+          <CollectionView
+            key={`expanded-${expandedBlock.id}`}
+            block={expandedBlock}
+            hostPage={node}
+            rows={rowsForBlock(expandedBlock)}
+            allNodes={allNodes}
+            allBlocks={blocks}
+            availableModels={scopedModels}
+            modelForm={resolveModelFormForBlock(expandedBlock)}
+            formsByModel={formsByModelName}
+            server={server}
+            workspaceId={workspaceId}
+            currentUsername={server.username}
+            isVaultOwner={isVaultOwner}
+            isViewer={isViewer}
+            primaryScroll
+            runningAutomationKey={runningAutomationKey}
+            onOpenRow={onSelectNode}
+            onOpenRowNewTab={onOpenNodeNewTab}
+            onUpdateRowProps={(row, patch) => void onSavePatch(row.id, { props: patch })}
+            onUpdateRow={(row, patch) => onSavePatch(row.id, patch)}
+            onRunRowAutomation={onRunRowAutomation}
+            onRunBulkAutomation={onRunBulkAutomation}
+            onBulkUpdateRowProps={onBulkUpdateRowProps}
+            onBulkMoveRows={onBulkMoveRows}
+            onBulkTrashRows={onBulkTrashRows}
+            onSaveSchemaAsModel={onSaveSchemaAsModel}
+            onPromoteBlock={onPromoteBlock}
+            canPromoteBlock={!isViewer && Boolean(onPromoteBlock)}
+            onUpdateBlock={onUpdateBlock}
+            onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
+            onTrashRow={onTrashNode}
+            onEnsureNodeBody={onEnsureNodeBody}
+            onEnsureNodeBodies={onEnsureNodeBodies}
+            onHydrateNode={onHydrateNode}
+            rowsForBlock={rowsForBlock}
+            hasLoadedCollectionRows={hasLoadedCollectionRows}
+            onLoadCollectionRows={onLoadCollectionRows}
+            resolveModelFormForBlock={resolveModelFormForBlock}
+            onAddItem={onAddCollectionItem}
+          />
+        </View>
+      ) : (
       <ScrollView
         ref={scrollViewRef}
         style={{ flex: 1 }}
@@ -3183,139 +3706,6 @@ const PageScreenInner = function PageScreen({
           />
         }
       >
-        {/* Compact Trackr Page Header Bar (Breadcrumb + Mode + Star + ⋯) */}
-        <View style={[styles.pageActionBar, { borderBottomColor: theme.border }]}>
-          <View style={styles.pageActionLeft}>
-            {parentNode ? (
-              <Pressable
-                style={styles.parentCrumb}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  onSelectNode(parentNode);
-                }}
-              >
-                <Text style={[styles.parentCrumbTxt, { color: theme.textMuted }]} numberOfLines={1}>
-                  {parentNode.title || "Parent"}
-                </Text>
-                <IconChevronRight size={12} color={theme.textDim} />
-              </Pressable>
-            ) : (
-              <Text style={[styles.updatedHint, { color: theme.textDim }]} numberOfLines={1}>
-                {node.updated_at ? `Edited ${formatRelativeDate(node.updated_at)}` : ""}
-              </Text>
-            )}
-          </View>
-
-          <View style={styles.pageActionRight}>
-            {presenceViewers.length > 0 && (
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 4,
-                  paddingHorizontal: 7,
-                  paddingVertical: 3,
-                  borderRadius: 999,
-                  backgroundColor: theme.okBg,
-                }}
-              >
-                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: theme.ok }} />
-                <Text style={{ fontSize: 11, fontWeight: "600", color: theme.ok }}>
-                  {presenceViewers.length === 1
-                    ? presenceViewers[0].name
-                    : `${presenceViewers.length} viewing`}
-                </Text>
-              </View>
-            )}
-            {uploading && <ActivityIndicator size="small" color={theme.accent} />}
-
-            {!isFullCollection && !isCanvas && !pageLocked && (
-              <Pressable
-                style={[
-                  styles.ghostTool,
-                  editing && { backgroundColor: theme.accentBg },
-                  bodyUnavailable && !editing && { opacity: 0.45 },
-                ]}
-                onPress={() => {
-                  if (editing) void exitEditMode();
-                  else enterEditMode();
-                }}
-              >
-                {editing ? (
-                  <>
-                    <IconEye size={13} color={theme.accent} />
-                    <Text style={[styles.ghostToolTxt, { color: theme.accent }]}>Done</Text>
-                  </>
-                ) : (
-                  <>
-                    <IconEdit size={13} color={theme.textMuted} />
-                    <Text style={[styles.ghostToolTxt, { color: theme.textMuted }]}>Edit</Text>
-                  </>
-                )}
-              </Pressable>
-            )}
-
-            {!isFullCollection && !isCanvas && !pageLocked && (
-              <Pressable
-                accessibilityLabel="Add block"
-                hitSlop={8}
-                style={styles.ghostIcon}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setAddBlockOpen(true);
-                }}
-              >
-                <IconPlus size={16} color={theme.textMuted} />
-              </Pressable>
-            )}
-
-            <Pressable
-              hitSlop={8}
-              style={styles.ghostIcon}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                onToggleFavorite(node.id);
-              }}
-            >
-              <IconStar
-                size={16}
-                color={isFavorite ? theme.warn : theme.textMuted}
-                filled={isFavorite}
-              />
-            </Pressable>
-
-            {onOpenInspector && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Open inspector"
-                hitSlop={8}
-                style={styles.ghostIcon}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  onOpenInspector();
-                }}
-              >
-                <View style={{ transform: [{ scaleX: -1 }] }}>
-                  <IconSidebar size={16} color={theme.textSoft} />
-                </View>
-              </Pressable>
-            )}
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Page menu"
-              hitSlop={8}
-              style={styles.ghostIcon}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setActionsOpen(true);
-              }}
-            >
-              <IconMoreHorizontal size={18} color={theme.textSoft} />
-            </Pressable>
-          </View>
-        </View>
-
         {/* Quiet Borderless Daily Note Prev / Next Bar */}
         {adjacentDailyTitles && onOpenOrCreatePeriodicNote && (
           <View style={styles.dailyNavRow}>
@@ -3453,88 +3843,83 @@ const PageScreenInner = function PageScreen({
                 />
               </View>
 
-              {/* Editable Page Description */}
-              <TextInput
-                style={{
-                  fontSize: 14,
-                  color: theme.textSoft,
-                  paddingVertical: 2,
-                  marginTop: -2,
-                }}
-                value={displayDesc}
-                editable={!pageLocked}
-                placeholder="Add a description..."
-                placeholderTextColor={theme.textDim}
-                onChangeText={(t) => {
-                  descDraftRef.current = t;
-                  setDescDraft(t);
-                }}
-                onEndEditing={() => {
-                  const prev = savedDescRef.current;
-                  const next = descDraft.trim();
-                  if (next !== prev) {
-                    savedDescRef.current = next;
-                    handlePropUpdate("description", next || null);
-                  }
-                }}
-              />
+              {/* Editable Page Description (hidden when empty until triggered from ⋯ menu) */}
+              {(displayDesc.trim().length > 0 || editingDesc) && (
+                <TextInput
+                  ref={descInputRef}
+                  style={{
+                    fontSize: 14,
+                    color: theme.textSoft,
+                    paddingVertical: 2,
+                    marginTop: -2,
+                  }}
+                  value={displayDesc}
+                  editable={!pageLocked}
+                  placeholder="Add a description..."
+                  placeholderTextColor={theme.textDim}
+                  onChangeText={(t) => {
+                    descDraftRef.current = t;
+                    setDescDraft(t);
+                  }}
+                  onEndEditing={() => {
+                    const prev = savedDescRef.current;
+                    const next = descDraft.trim();
+                    if (next !== prev) {
+                      savedDescRef.current = next;
+                      handlePropUpdate("description", next || null);
+                    }
+                    if (!next) setEditingDesc(false);
+                  }}
+                />
+              )}
 
-              {/* Inline Attached Model Chips (+ Attach/Detach Picker) */}
-              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 2 }}>
-                {(node.models ?? []).map((mName) => (
-                  <Pressable
-                    key={mName}
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 4,
-                      paddingHorizontal: 8,
-                      paddingVertical: 3,
-                      borderRadius: 999,
-                      backgroundColor: theme.accentBg,
-                      borderWidth: 1,
-                      borderColor: theme.accentBorder,
-                    }}
-                    onPress={() => {
-                      if (!pageLocked) setModelPickerOpen(true);
-                    }}
-                  >
-                    <IconLayers size={11} color={theme.accent} />
-                    <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>
-                      {mName}
-                    </Text>
-                  </Pressable>
-                ))}
-                {!pageLocked && scopedModels.length > 0 && (
-                  <Pressable
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 3,
-                      paddingHorizontal: 8,
-                      paddingVertical: 3,
-                      borderRadius: 999,
-                      backgroundColor: theme.bgElevated,
-                      borderWidth: 1,
-                      borderColor: theme.border,
-                    }}
-                    onPress={() => setModelPickerOpen(true)}
-                  >
-                    <IconPlus size={11} color={theme.textMuted} />
-                    <Text style={{ fontSize: 11.5, fontWeight: "500", color: theme.textMuted }}>
-                      {(node.models?.length ?? 0) > 0 ? "Models" : "Add model"}
-                    </Text>
-                  </Pressable>
-                )}
-              </View>
-
-              {/* Quiet Inline Word Count & Reading Time Pill */}
-              {!isFullCollection && !isCanvas && (wordStats.chars > 0 || displayEditing) && (
-                <View style={styles.wordStatsRow}>
-                  <Text style={[styles.wordStatsTxt, { color: theme.textDim }]}>
-                    {wordStats.words} {wordStats.words === 1 ? "word" : "words"} · {wordStats.chars} chars
-                    {wordStats.readMins > 0 ? ` · ~${wordStats.readMins} min read` : ""}
-                  </Text>
+              {/* Inline Attached Model Chips (only shown when at least one model is attached) */}
+              {(node.models?.length ?? 0) > 0 && (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 2 }}>
+                  {(node.models ?? []).map((mName) => (
+                    <Pressable
+                      key={mName}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        paddingHorizontal: 8,
+                        paddingVertical: 3,
+                        borderRadius: 999,
+                        backgroundColor: theme.accentBg,
+                        borderWidth: 1,
+                        borderColor: theme.accentBorder,
+                      }}
+                      onPress={() => {
+                        if (!pageLocked) setModelPickerOpen(true);
+                      }}
+                    >
+                      <IconLayers size={11} color={theme.accent} />
+                      <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>
+                        {mName}
+                      </Text>
+                    </Pressable>
+                  ))}
+                  {!pageLocked && scopedModels.length > 0 && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Manage models"
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 3,
+                        paddingHorizontal: 7,
+                        paddingVertical: 3,
+                        borderRadius: 999,
+                        backgroundColor: theme.bgElevated,
+                        borderWidth: 1,
+                        borderColor: theme.border,
+                      }}
+                      onPress={() => setModelPickerOpen(true)}
+                    >
+                      <IconPlus size={11} color={theme.textMuted} />
+                    </Pressable>
+                  )}
                 </View>
               )}
             </>
@@ -3703,7 +4088,12 @@ const PageScreenInner = function PageScreen({
             }
             onTrashRow={onTrashNode}
             onEnsureNodeBody={onEnsureNodeBody}
+            onEnsureNodeBodies={onEnsureNodeBodies}
             onHydrateNode={onHydrateNode}
+            rowsForBlock={rowsForBlock}
+            hasLoadedCollectionRows={hasLoadedCollectionRows}
+            onLoadCollectionRows={onLoadCollectionRows}
+            resolveModelFormForBlock={resolveModelFormForBlock}
             onAddItem={onAddCollectionItem}
           />
         ) : bodyPendingLoad ? (
@@ -3831,7 +4221,11 @@ const PageScreenInner = function PageScreen({
           <View
             style={{ gap: 10 }}
             onLayout={(e) => {
-              bodyContainerYRef.current = e.nativeEvent.layout.y;
+              const nextY = e.nativeEvent.layout.y;
+              if (bodyContainerYRef.current !== nextY) {
+                bodyContainerYRef.current = nextY;
+                measuredHeadingsCacheRef.current = null;
+              }
             }}
           >
             {/* Tap-in-Place Block Editor (Obsidian/Notion Mobile feel: edit a single block without leaving formatted view) */}
@@ -3919,7 +4313,11 @@ const PageScreenInner = function PageScreen({
                     key={`prose-${idx}`}
                     onPress={enterEditMode}
                     onLayout={(e) => {
-                      segmentYMapRef.current[idx] = e.nativeEvent.layout.y;
+                      const nextY = e.nativeEvent.layout.y;
+                      if (segmentYMapRef.current[idx] !== nextY) {
+                        segmentYMapRef.current[idx] = nextY;
+                        measuredHeadingsCacheRef.current = null;
+                      }
                     }}
                   >
                     <MarkdownView
@@ -3951,8 +4349,11 @@ const PageScreenInner = function PageScreen({
                       onSaveSyncedBody={pageLocked || isViewer ? undefined : onSaveSyncedBody}
                       onHeadingLayout={(slug, relY) => {
                         const segMap = segmentHeadingsRef.current[idx] ?? {};
-                        segMap[slug] = relY;
-                        segmentHeadingsRef.current[idx] = segMap;
+                        if (segMap[slug] !== relY) {
+                          segMap[slug] = relY;
+                          segmentHeadingsRef.current[idx] = segMap;
+                          measuredHeadingsCacheRef.current = null;
+                        }
                         const absY =
                           bodyContainerYRef.current + (segmentYMapRef.current[idx] ?? 0) + relY;
                         headingYMapRef.current[slug] = absY;
@@ -3962,6 +4363,7 @@ const PageScreenInner = function PageScreen({
                       }}
                       onHeadingsMeasured={(positions) => {
                         segmentHeadingsRef.current[idx] = { ...positions };
+                        measuredHeadingsCacheRef.current = null;
                         const segOffset =
                           bodyContainerYRef.current + (segmentYMapRef.current[idx] ?? 0);
                         for (const [slug, relY] of Object.entries(positions)) {
@@ -4134,6 +4536,7 @@ const PageScreenInner = function PageScreen({
           </View>
         )}
       </ScrollView>
+      )}
 
       {/* [[ Wikilink Autocomplete Popup while editing */}
       {editing && wikilinkSuggestions.length > 0 && (
@@ -5189,6 +5592,51 @@ const PageScreenInner = function PageScreen({
           {!pageLocked && (
             <Pressable
               style={styles.sheetRow}
+              onPress={() =>
+                closeActionsThen(() => {
+                  setAddPropMode(primaryParentCollectionBlock ? "collection" : "custom");
+                  setNewPropKey("");
+                  setNewPropVal("");
+                  setNewPropType("text");
+                  setAddingProp(true);
+                })
+              }
+            >
+              <IconTag size={16} color={theme.textSoft} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Add property…</Text>
+            </Pressable>
+          )}
+
+          {!pageLocked && scopedModels.length > 0 && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => closeActionsThen(() => setModelPickerOpen(true))}
+            >
+              <IconLayers size={16} color={theme.textSoft} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                {(node.models?.length ?? 0) > 0 ? "Manage models…" : "Attach model…"}
+              </Text>
+            </Pressable>
+          )}
+
+          {!pageLocked && !displayDesc.trim() && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() =>
+                closeActionsThen(() => {
+                  setEditingDesc(true);
+                  setTimeout(() => descInputRef.current?.focus(), 60);
+                })
+              }
+            >
+              <IconFileText size={16} color={theme.textSoft} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Add description</Text>
+            </Pressable>
+          )}
+
+          {!pageLocked && (
+            <Pressable
+              style={styles.sheetRow}
               onPress={() => closeActionsThen(() => setCoverSheetOpen(true))}
             >
               <IconImage size={16} color={theme.textSoft} />
@@ -5379,7 +5827,45 @@ const PageScreenInner = function PageScreen({
               </Pressable>
             </>
           )}
+
+          {!isFullCollection && !isCanvas && wordStats.chars > 0 && (
+            <Text style={[styles.menuWordStats, { color: theme.textDim }]}>
+              {wordStats.words} {wordStats.words === 1 ? "word" : "words"} · {wordStats.chars} chars
+              {wordStats.readMins > 0 ? ` · ~${wordStats.readMins} min read` : ""}
+            </Text>
+          )}
         </ScrollView>
+      </BottomSheet>
+
+      {/* Focused Rich Property Editor Bottom Sheet (Date, Rating, Progress, Currency, URL, Email, Phone, Relation) */}
+      <BottomSheet
+        visible={richPropEditSpec !== null}
+        onClose={() => setRichPropEditSpec(null)}
+        title={richPropEditSpec?.key ?? "Edit property"}
+        maxHeightFraction={0.72}
+      >
+        {richPropEditSpec && (
+          <ScrollView contentContainerStyle={styles.propModalBody} keyboardShouldPersistTaps="handled">
+            <RichPropertyWidget
+              field={{
+                name: richPropEditSpec.key,
+                type: richPropEditSpec.widget,
+                relationTarget: richPropEditSpec.relationTarget,
+                currencySymbol: richPropEditSpec.currencySymbol,
+                choices: richPropEditSpec.choices,
+              }}
+              value={node.props?.[richPropEditSpec.key]}
+              allNodes={allNodes}
+              excludeNodeId={node.id}
+              readonly={pageLocked}
+              onChange={(nextVal) => handlePropUpdate(richPropEditSpec.key, nextVal)}
+              onOpenNode={(target) => {
+                setRichPropEditSpec(null);
+                onSelectNode(target);
+              }}
+            />
+          </ScrollView>
+        )}
       </BottomSheet>
 
       {/* Public Read-Only Share Sheet */}
@@ -6055,42 +6541,23 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 8,
   },
-  pageActionLeft: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
-  },
   pageActionRight: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
   },
-  parentCrumb: {
+  expandedBackBtn: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
-    gap: 3,
-    maxWidth: "100%",
+    gap: 6,
+    paddingVertical: 4,
   },
-  parentCrumbTxt: {
-    fontSize: 12.5,
-    fontWeight: "500",
+  expandedBackTxt: {
+    fontSize: 13.5,
+    fontWeight: "600",
     flexShrink: 1,
-  },
-  updatedHint: {
-    fontSize: 11.5,
-  },
-  ghostTool: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 6,
-  },
-  ghostToolTxt: {
-    fontSize: 12.5,
-    fontWeight: "500",
   },
   ghostIcon: {
     width: 34,
@@ -6151,34 +6618,32 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
   },
+  propsCountHint: {
+    fontSize: 11.5,
+    fontWeight: "500",
+    marginLeft: 2,
+  },
   propsBody: {
-    gap: 2,
+    gap: 1,
   },
   propRow: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: 36,
+    minHeight: 34,
     gap: 8,
-    paddingVertical: 2,
+    paddingVertical: 1,
   },
   propKeyCol: {
-    width: 118,
+    width: 116,
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 7,
     paddingRight: 4,
   },
-  propTypeTag: {
-    width: 22,
-    height: 20,
-    borderRadius: 5,
-    borderWidth: StyleSheet.hairlineWidth,
+  propIconSlot: {
+    width: 16,
     alignItems: "center",
     justifyContent: "center",
-  },
-  propTypeTagTxt: {
-    fontSize: 9.5,
-    fontWeight: "700",
   },
   propKeyTxt: {
     flex: 1,
@@ -6197,6 +6662,15 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   propValTxt: {
+    fontSize: 13.5,
+  },
+  propRichValRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 32,
+    gap: 4,
+  },
+  propRichValTxt: {
     fontSize: 13.5,
   },
   propSelectTap: {
@@ -6218,24 +6692,62 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
   },
+  propTagPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  propTagPillTxt: {
+    fontSize: 12,
+    fontWeight: "500",
+  },
+  propRelChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  propRelChipTxt: {
+    fontSize: 12.5,
+    fontWeight: "500",
+  },
   propPlaceholder: {
     fontSize: 13.5,
   },
   propInlineInput: {
-    fontSize: 14,
+    fontSize: 13.5,
     paddingVertical: 4,
     paddingHorizontal: 0,
+  },
+  propsFooterRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    marginTop: 2,
   },
   addPropTrigger: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingVertical: 6,
-    marginTop: 2,
+    gap: 5,
+    paddingVertical: 5,
   },
   addPropTriggerTxt: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: "500",
+  },
+  propEmptyToggle: {
+    paddingVertical: 5,
+  },
+  propEmptyToggleTxt: {
+    fontSize: 12.5,
+    fontWeight: "500",
+  },
+  menuWordStats: {
+    fontSize: 11.5,
+    textAlign: "center",
+    paddingTop: 10,
+    paddingBottom: 6,
   },
   propModalBody: {
     paddingHorizontal: 16,
@@ -6522,15 +7034,6 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   dailyNavDate: {
-    fontSize: 11,
-    fontVariant: ["tabular-nums"],
-  },
-  wordStatsRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginTop: 2,
-  },
-  wordStatsTxt: {
     fontSize: 11,
     fontVariant: ["tabular-nums"],
   },

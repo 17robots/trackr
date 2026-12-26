@@ -2,7 +2,7 @@ import * as Haptics from "expo-haptics";
 import React, { useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { IconDailyNav, IconPagesNav, IconPlus, IconSearch } from "./Icons";
+import { IconPagesNav, IconPlus, IconSearch, IconSettings } from "./Icons";
 import { useTheme } from "./theme";
 
 export interface MobileNavBarProps {
@@ -14,7 +14,6 @@ export interface MobileNavBarProps {
   onToggleDrawer: () => void;
   onOpenSearch: () => void;
   onOpenCapture: () => void;
-  onOpenDaily?: () => void;
   onOpenVault: () => void;
   onRetrySync?: () => void;
   isViewer?: boolean;
@@ -29,7 +28,6 @@ export function MobileNavBar({
   onToggleDrawer,
   onOpenSearch,
   onOpenCapture,
-  onOpenDaily,
   onOpenVault,
   onRetrySync,
   isViewer = false,
@@ -100,11 +98,11 @@ export function MobileNavBar({
           {
             backgroundColor: theme.sidebar,
             borderTopColor: theme.border,
-            paddingBottom: Math.max(6, insets.bottom),
+            paddingBottom: Math.max(4, insets.bottom),
           },
         ]}
       >
-        {/* 1. Pages */}
+        {/* 1. Pages / Sidebar */}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Pages"
@@ -120,23 +118,14 @@ export function MobileNavBar({
         >
           <View style={styles.iconSlot}>
             <IconPagesNav
-              size={19}
+              size={20}
               color={drawerOpen ? theme.accent : theme.textMuted}
-              strokeWidth={1.9}
+              strokeWidth={1.85}
             />
           </View>
-          <Text
-            style={[
-              styles.label,
-              { color: drawerOpen ? theme.accent : theme.textMuted },
-            ]}
-            numberOfLines={1}
-          >
-            Pages
-          </Text>
         </Pressable>
 
-        {/* 2. Search */}
+        {/* 2. Search / Quick Switcher */}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Search"
@@ -147,11 +136,8 @@ export function MobileNavBar({
           }}
         >
           <View style={styles.iconSlot}>
-            <IconSearch size={19} color={theme.textMuted} strokeWidth={1.9} />
+            <IconSearch size={20} color={theme.textMuted} strokeWidth={1.85} />
           </View>
-          <Text style={[styles.label, { color: theme.textMuted }]} numberOfLines={1}>
-            Search
-          </Text>
         </Pressable>
 
         {/* 3. Capture (center accent pill) */}
@@ -168,36 +154,13 @@ export function MobileNavBar({
             <View style={[styles.capturePill, { backgroundColor: theme.accent }]}>
               <IconPlus size={16} color={theme.accentText} strokeWidth={2.4} />
             </View>
-            <Text style={[styles.label, { color: theme.text }]} numberOfLines={1}>
-              Capture
-            </Text>
           </Pressable>
         )}
 
-        {/* 4. Daily */}
-        {Boolean(onOpenDaily) && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Daily Note"
-            style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              onOpenDaily?.();
-            }}
-          >
-            <View style={styles.iconSlot}>
-              <IconDailyNav size={19} color={theme.textMuted} strokeWidth={1.9} />
-            </View>
-            <Text style={[styles.label, { color: theme.textMuted }]} numberOfLines={1}>
-              Daily
-            </Text>
-          </Pressable>
-        )}
-
-        {/* 5. Vault / Workspace */}
+        {/* 4. Vault & Settings (with live connection indicator dot) */}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Vaults and Settings"
+          accessibilityLabel={vaultName ? `${vaultName} — Vaults and Settings` : "Vaults and Settings"}
           style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
           onPress={() => {
             void Haptics.selectionAsync();
@@ -205,24 +168,17 @@ export function MobileNavBar({
           }}
         >
           <View style={styles.iconSlot}>
+            <IconSettings size={19} color={theme.textMuted} strokeWidth={1.85} />
             <View
               style={[
-                styles.statusDot,
+                styles.statusDotBadge,
                 {
-                  backgroundColor: connected ? theme.ok : theme.textMuted,
-                },
-                connected && {
-                  shadowColor: theme.ok,
-                  shadowOpacity: 0.55,
-                  shadowRadius: 5,
-                  shadowOffset: { width: 0, height: 0 },
+                  backgroundColor: connected ? theme.ok : theme.textDim,
+                  borderColor: theme.sidebar,
                 },
               ]}
             />
           </View>
-          <Text style={[styles.label, { color: theme.textMuted }]} numberOfLines={1}>
-            {vaultName || "Vault"}
-          </Text>
         </Pressable>
       </View>
     </View>
@@ -260,19 +216,16 @@ const styles = StyleSheet.create({
   bar: {
     flexDirection: "row",
     alignItems: "center",
-    paddingTop: 6,
-    paddingHorizontal: 6,
+    paddingTop: 4,
+    paddingHorizontal: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
-    gap: 2,
+    gap: 4,
   },
   navBtn: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    gap: 2,
-    minHeight: 44,
-    paddingVertical: 3,
-    paddingHorizontal: 2,
+    height: 38,
     borderRadius: 10,
     minWidth: 0,
   },
@@ -281,26 +234,26 @@ const styles = StyleSheet.create({
     transform: [{ scale: 0.95 }],
   },
   iconSlot: {
-    height: 24,
+    position: "relative",
+    width: 28,
+    height: 28,
     alignItems: "center",
     justifyContent: "center",
   },
   capturePill: {
-    width: 38,
+    width: 36,
     height: 24,
     borderRadius: 999,
     alignItems: "center",
     justifyContent: "center",
   },
-  label: {
-    fontSize: 10,
-    fontWeight: "500",
-    lineHeight: 12,
-    maxWidth: "100%",
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
+  statusDotBadge: {
+    position: "absolute",
+    top: 3,
+    right: 2,
+    width: 7,
+    height: 7,
     borderRadius: 999,
+    borderWidth: 1.5,
   },
 });

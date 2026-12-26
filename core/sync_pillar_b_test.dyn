@@ -1,0 +1,646 @@
+// Focused unit & regression tests for Wave 1A Pillar B sync, relay, replica,
+// and folder mirror correctness fixes.
+
+use "core/crypto/sha256"
+use "core/encoding/hex"
+use json "core/encoding/json"
+use "core/strings"
+use "std/fs"
+use "std/testing"
+use orm "../deps/dyn_orm/orm"
+
+fn pb_cleanup_dir(dir: str) {
+  fs.remove_tree_in(dir) catch {}
+}
+
+pub fn test_pillar_b_mirror_pruning_and_disk_move() {
+  region {
+    dir := strings.format("/tmp/trackr_pb_prune_{}", random_token() catch "x")
+    pb_cleanup_dir(dir)
+    defer pb_cleanup_dir(dir)
+
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "pb", "PB") catch (.{})
+
+    folder := create_node(eng, .{ workspace_id: ws.id, title: "Projects", body_md: "Folder intro\n", actor: "test" }) catch (.{})
+    child := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(folder.id), title: "Old Title", body_md: "Body v1\n", actor: "test" }) catch (.{})
+    ephemeral := create_node(eng, .{ workspace_id: ws.id, title: "Delete Me", body_md: "Soon gone\n", actor: "test" }) catch (.{})
+    mover := create_node(eng, .{ workspace_id: ws.id, title: "Loose Note", body_md: "Will move\n", actor: "test" }) catch (.{})
+
+    _ = export_workspace_dir(eng, ws.id, dir) catch {
+      testing.expect(false, "initial export failed")
+      return
+    }
+    testing.expect(fs.exists(strings.format("{}/Projects/Old Title.md", dir)), "Old Title.md exported")
+    testing.expect(fs.exists(strings.format("{}/Delete Me.md", dir)), "Delete Me.md exported")
+    testing.expect(fs.exists(strings.format("{}/.trackr/mirror_manifest.json", dir)), "mirror manifest created")
+
+    // 1. Rename child in DB + delete ephemeral in DB -> export prunes stale files!
+    _ = update_node(eng, .{ workspace_id: ws.id, id: child.id, title: orm.some<str>("New Title"), body_md: orm.some<str>("Body v2\n"), actor: "test" }) catch (.{})
+    del_ids: [1]i64 = [ephemeral.id]
+    _ = trash_items(eng, ws.id, del_ids[..], [], "test") catch (.{})
+    _ = purge_trash(eng, ws.id, del_ids[..], [], "test") catch 0
+
+    _ = export_workspace_dir(eng, ws.id, dir) catch {
+      testing.expect(false, "second export failed")
+      return
+    }
+    testing.expect(!fs.exists(strings.format("{}/Projects/Old Title.md", dir)), "stale Old Title.md pruned on rename")
+    testing.expect(fs.exists(strings.format("{}/Projects/New Title.md", dir)), "New Title.md exists")
+    testing.expect(!fs.exists(strings.format("{}/Delete Me.md", dir)), "deleted note pruned from disk")
+
+    // Re-import must NOT revert New Title or resurrect Delete Me!
+    imp1 := import_workspace_dir(eng, ws.id, dir) catch (.{})
+    testing.expect(imp1.nodes_created == 0 && imp1.nodes_updated == 0, "re-import after prune causes 0 zombie creates or reversions")
+    reloaded_child := get_node(eng, ws.id, child.id) catch (.{})
+    testing.expect(reloaded_child.title == "New Title", "renamed title did not revert")
+    gone_check := get_node(eng, ws.id, ephemeral.id) catch (.{})
+    testing.expect(gone_check.id == 0, "deleted page stayed deleted")
+
+    // 2. Move Loose Note.md into Projects/ on disk -> import updates parent_id!
+    old_mover := strings.format("{}/Loose Note.md", dir)
+    new_mover := strings.format("{}/Projects/Loose Note.md", dir)
+    fs.rename(old_mover, new_mover) catch {
+      testing.expect(false, "rename on disk failed")
+      return
+    }
+    imp2 := import_workspace_dir(eng, ws.id, dir) catch (.{})
+    testing.expect(imp2.nodes_updated >= 1, "disk folder move updates node")
+    moved_node := get_node(eng, ws.id, mover.id) catch (.{})
+    testing.expect(moved_node.parent_id.valid && moved_node.parent_id.value == folder.id, "disk move updated parent_id in SQLite")
+  }
+}
+
+pub fn test_pillar_b_mirror_concurrent_same_node_conflict() {
+  region {
+    dir := strings.format("/tmp/trackr_pb_conflict_{}", random_token() catch "x")
+    pb_cleanup_dir(dir)
+    defer pb_cleanup_dir(dir)
+
+    eng := open_memory() catch { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "pb", "PB") catch (.{})
+
+    n_same := create_node(eng, .{ workspace_id: ws.id, title: "Shared", body_md: "Base\n", actor: "test" }) catch (.{})
+    n_db_only := create_node(eng, .{ workspace_id: ws.id, title: "DbOnly", body_md: "Orig B\n", actor: "test" }) catch (.{})
+
+    _ = export_workspace_dir(eng, ws.id, dir) catch { return }
+    last_seq := latest_event_seq(eng, ws.id) catch 0
+    last_fp := sync_dir_fingerprint(dir)
+
+    // Edit BOTH Shared in DB and Shared on disk, plus edit DbOnly ONLY in DB.
+    _ = update_node(eng, .{ workspace_id: ws.id, id: n_same.id, body_md: orm.some<str>("DB version\n"), actor: "user" }) catch (.{})
+    _ = update_node(eng, .{ workspace_id: ws.id, id: n_db_only.id, body_md: orm.some<str>("DB only edit\n"), actor: "user" }) catch (.{})
+    fs.write_text(
+      strings.format("{}/Shared.md", dir),
+      strings.format("---\nid: {}\nkind: page\ntitle: Shared\n---\nDisk version\n", n_same.id),
+    ) catch {}
+
+    step := sync_watch_step(eng, ws.id, dir, &last_seq, &last_fp) catch {
+      testing.expect(false, "sync_watch_step failed")
+      return
+    }
+    testing.expect(step.action == .Exported, "concurrent step exported")
+
+    all := query_collection(eng, .{ workspace_id: ws.id, scope: .Global, limit: NoLimit }) catch []
+    found_shared_db := false
+    found_shared_conflict := false
+    found_dbonly_conflict := false
+    for n in all {
+      if n.id == n_same.id && strings.contains(n.body_md, "DB version") { found_shared_db = true }
+      if n.title == "Shared (conflicted copy from disk)" && strings.contains(n.body_md, "Disk version") {
+        found_shared_conflict = true
+      }
+      if strings.contains(n.title, "DbOnly (conflicted copy") { found_dbonly_conflict = true }
+    }
+    testing.expect(found_shared_db, "DB edit on Shared preserved")
+    testing.expect(found_shared_conflict, "disk edit on Shared preserved as conflicted copy instead of overwritten")
+    testing.expect(!found_dbonly_conflict, "unchanged disk file for DbOnly did NOT create a false conflicted copy")
+  }
+}
+
+pub fn test_pillar_b_mirror_typed_props_delete_and_canvas() {
+  region {
+    dir := strings.format("/tmp/trackr_pb_props_{}", random_token() catch "x")
+    pb_cleanup_dir(dir)
+    defer pb_cleanup_dir(dir)
+
+    eng := open_memory() catch { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "pb", "PB") catch (.{})
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "spec", schema_dcf: "status: draft | live = draft" }) catch (.{})
+
+    props: [5]PropInput = [
+      .{ key: "est", val_type: .Duration, val_text: "30m", val_dcf: "30m" },
+      .{ key: "quota", val_type: .Size, val_text: "10mb", val_dcf: "10mb" },
+      .{ key: "tags", val_type: .List, val_text: "[\"a\",\"b\"]", val_dcf: "[\"a\",\"b\"]" },
+      .{ key: "meta", val_type: .Dcf, val_text: "{ x = 1 }", val_dcf: "{ x = 1 }" },
+      .{ key: "drop_me", val_type: .String, val_text: "bye" },
+    ]
+    n := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Typed Note",
+      body_md: "Hello\n",
+      props: props[..],
+      actor: "test",
+    }) catch (.{})
+
+    // Prose-free canvas page with a model and a colon-containing prop key.
+    c_models: [1]str = ["spec"]
+    c_props: [1]PropInput = [.{ key: "ns:owner", val_type: .String, val_text: "alice" }]
+    canvas_res := create_page(eng, .{
+      workspace_id: ws.id,
+      title: "Board",
+      view: "canvas",
+      body_md: "{\"nodes\":[],\"edges\":[]}",
+      models: c_models[..],
+      props: c_props[..],
+      actor: "test",
+    }) catch {
+      testing.expect(false, "create canvas failed")
+      return
+    }
+    _ = canvas_res
+
+    testing.expect((list_models(eng, ws.id) catch []).len == 1, "eng has 1 model spec")
+    testing.expect((list_node_models(eng, canvas_res.node.id) catch []).len == 1, "eng Board has model spec")
+    _ = export_workspace_dir(eng, ws.id, dir) catch { return }
+    testing.expect(fs.exists(strings.format("{}/.trackr/models/spec.schema.dcf", dir)), "spec.schema.dcf exported")
+    board_md_txt := fs.read_text_bounded(strings.format("{}/Board.md", dir), 64 * 1024) catch ""
+    testing.expect(strings.contains(board_md_txt, "models: spec"), "Board.md contains models: spec")
+
+    // Canvas with props/models must emit a .md sidecar even with empty prose.
+    testing.expect(fs.exists(strings.format("{}/Board.canvas", dir)), "Board.canvas exists")
+    testing.expect(fs.exists(strings.format("{}/Board.md", dir)), "Board.md sidecar written for props/models")
+
+    // Re-importing unchanged preserves Duration/Size/List/Dcf types!
+    imp0 := import_workspace_dir(eng, ws.id, dir) catch (.{})
+    testing.expect(imp0.nodes_updated == 0, "unchanged typed-prop re-import triggers 0 updates")
+    after0 := list_props(eng, n.id) catch []
+    dur_ok := false
+    size_ok := false
+    list_ok := false
+    dcf_ok := false
+    for p in after0 {
+      if p.key == "est" && p.val_type == "duration" && p.val_dcf == "30m" { dur_ok = true }
+      if p.key == "quota" && p.val_type == "size" && p.val_dcf == "10mb" { size_ok = true }
+      if p.key == "tags" && p.val_type == "list" { list_ok = true }
+      if p.key == "meta" && p.val_type == "dcf" { dcf_ok = true }
+    }
+    testing.expect(dur_ok && size_ok && list_ok && dcf_ok, "all typed properties preserved across round-trip")
+
+    // Removing `drop_me` from frontmatter deletes it in SQLite on import.
+    note_path := strings.format("{}/Typed Note.md", dir)
+    md_now := fs.read_text_bounded(note_path, 64 * 1024) catch ""
+    // Strip the drop_me line cleanly.
+    b := strings.make_builder(md_now.len)
+    pos: usize = 0
+    for pos < md_now.len {
+      nl := pos
+      for nl < md_now.len && md_now[nl] != '\n' { nl += 1 }
+      line := md_now[pos..nl]
+      if !strings.starts_with(line, "drop_me:") {
+        strings.push(&b, line)
+        if nl < md_now.len { strings.push_byte(&b, '\n') }
+      }
+      pos = nl + 1
+    }
+    fs.write_text(note_path, strings.text(&b)) catch {}
+    _ = import_workspace_dir(eng, ws.id, dir) catch (.{})
+    after_del := list_props(eng, n.id) catch []
+    has_drop := false
+    for p in after_del {
+      if p.key == "drop_me" { has_drop = true }
+    }
+    testing.expect(!has_drop, "property removed from frontmatter was deleted on import")
+
+    // Importing the folder into a fresh DB preserves canvas models and quoted-key colon props!
+    fs.remove(strings.format("{}/.trackr/sync.dcf", dir)) catch {}
+    eng2 := open_memory() catch { return }
+    defer close_engine(eng2)
+    ws2 := ensure_workspace(eng2, "pb2", "PB2") catch (.{})
+    _ = import_workspace_dir(eng2, ws2.id, dir) catch {
+      testing.expect(false, "import into eng2 failed")
+      return
+    }
+    testing.expect((list_models(eng2, ws2.id) catch []).len == 1, "eng2 imported model spec")
+    all2 := query_collection(eng2, .{ workspace_id: ws2.id, scope: .Global, limit: NoLimit }) catch []
+    testing.expect(all2.len == 2, "eng2 imported 2 nodes")
+    canvas_models_ok := false
+    canvas_prop_ok := false
+    found_board := false
+    for x in all2 {
+      if x.title == "Board" && x.view_mode == "canvas" {
+        found_board = true
+        ms := list_node_models(eng2, x.id) catch []
+        if ms.len == 1 && ms[0] == "spec" { canvas_models_ok = true }
+        ps := list_props(eng2, x.id) catch []
+        for p in ps {
+          if p.key == "ns:owner" && p.val_text == "alice" { canvas_prop_ok = true }
+        }
+      }
+    }
+    testing.expect(found_board, "eng2 found canvas Board")
+    testing.expect(canvas_prop_ok, "canvas quoted-key colon prop imported from sidecar")
+    testing.expect(canvas_models_ok, "canvas models imported from sidecar")
+  }
+}
+
+pub fn test_pillar_b_attachments_cap_content_and_unicode() {
+  region {
+    dir := strings.format("/tmp/trackr_pb_att_{}", random_token() catch "x")
+    pb_cleanup_dir(dir)
+    defer pb_cleanup_dir(dir)
+    db_path := strings.format("{}/vault.trackr", dir)
+    mirror_dir := strings.format("{}/mirror", dir)
+    fs.make_directory_all(dir) catch {}
+
+    eng := open_sqlite(db_path) catch { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "pb", "PB") catch (.{})
+
+    // 1. >500 attachments are NOT capped at 500!
+    att1 := save_blob(eng, ws.id, orm.none<i64>(), "photo.bin", "application/octet-stream", "AAAA") catch {
+      testing.expect(false, "save_blob failed")
+      return
+    }
+    for i in 0..504 {
+      region scratch(label: "test.att505", limit: 64 * 1024) {
+        _ = orm.exec_sql(
+          &eng.db,
+          "INSERT INTO attachments (id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, NULL, {}, {}, 'application/octet-stream', 4, '2026-01-01T00:00:00Z')",
+          #cast(i64, i + 100),
+          ws.id,
+          att1.hash,
+          strings.format("f{}.bin", i),
+        ) catch 0
+      }
+    }
+    all_atts := list_attachments(eng, ws.id, orm.none<i64>()) catch []
+    testing.expect(all_atts.len == 505, "list_attachments returns >500 attachments without truncation")
+
+    // 2. Same-size content replacement in assets/ is detected and overwritten!
+    // Use a separate workspace with 1 attachment + Unicode sibling notes for fast mirror test.
+    ws_u := ensure_workspace(eng, "uni", "Uni") catch (.{})
+    _ = save_blob(eng, ws_u.id, orm.none<i64>(), "sample.bin", "application/octet-stream", "AAAA") catch (.{})
+    _ = create_node(eng, .{ workspace_id: ws_u.id, title: "Über", body_md: "Upper\n", actor: "test" }) catch (.{})
+    _ = create_node(eng, .{ workspace_id: ws_u.id, title: "über", body_md: "Lower\n", actor: "test" }) catch (.{})
+    _ = create_node(eng, .{ workspace_id: ws_u.id, title: "Café", body_md: "NFC\n", actor: "test" }) catch (.{})
+
+    _ = export_workspace_dir(eng, ws_u.id, mirror_dir) catch { return }
+    // Verify Über and über got distinct filenames (disambiguating suffix on collision).
+    md_files: i64 = 0
+    entries := fs.list(mirror_dir) catch []
+    for e in entries {
+      if strings.ends_with(e.name, ".md") { md_files += 1 }
+    }
+    testing.expect(md_files == 3, "Unicode case siblings Über and über exported to distinct files")
+
+    // Overwrite assets/sample.bin with SAME byte length (4 bytes) but DIFFERENT content ("BBBB").
+    asset_path := strings.format("{}/assets/sample.bin", mirror_dir)
+    fs.write_all(asset_path, "BBBB") catch {}
+    _ = export_workspace_dir(eng, ws_u.id, mirror_dir) catch { return }
+    got_asset := fs.read_text_bounded(asset_path, 1024) catch ""
+    testing.expect(got_asset == "AAAA", "same-size modified asset was overwritten with true blob bytes")
+
+    // Dropping a new asset into assets/ changes sync_dir_fingerprint and imports into attachments!
+    fp_before := sync_dir_fingerprint(mirror_dir)
+    fs.write_all(strings.format("{}/assets/dropped.txt", mirror_dir), "NEW_ASSET_BYTES") catch {}
+    fp_after := sync_dir_fingerprint(mirror_dir)
+    testing.expect(fp_before != fp_after, "new file in assets/ changes sync_dir_fingerprint")
+    _ = import_workspace_dir(eng, ws_u.id, mirror_dir) catch (.{})
+    u_atts := list_attachments(eng, ws_u.id, orm.none<i64>()) catch []
+    testing.expect(u_atts.len == 2, "dropped file in assets/ was imported as attachment")
+
+    // NFD title "Cafe\u0301" matches NFC "Café" without creating a duplicate note.
+    nfd_bytes: [6]u8 = ['C', 'a', 'f', 'e', 0xCC, 0x81]
+    nfd_title := #cast(str, nfd_bytes[..])
+    testing.expect(titles_match_normalized(nfd_title, "Café"), "NFD Cafe+combining-acute matches NFC Café")
+    testing.expect(unicode_fold_key("Über") == unicode_fold_key("über"), "unicode_fold_key folds Latin-1 uppercase")
+  }
+}
+
+pub fn test_pillar_b_relay_cursor_compaction_and_fresh_join() {
+  region {
+    // 1. Relay push cursor guard: only advance when pushed_seq == prev_pulled + 1 and pull_complete.
+    testing.expect(relay_next_pulled_after_push(10, 11, true) == 11, "contiguous push advances pulled_seq")
+    testing.expect(relay_next_pulled_after_push(10, 12, true) == 10, "concurrent remote delta #11 prevents jumping pulled_seq to 12")
+    testing.expect(relay_next_pulled_after_push(10, 11, false) == 10, "truncated pull never advances pulled_seq on push")
+
+    // 2. Compaction detection for pulled_seq > 0.
+    testing.expect(relay_needs_snapshot_hydration(0, 50), "fresh device hydrates snapshot")
+    testing.expect(relay_needs_snapshot_hydration(50, 200), "offline device at seq 50 hydrates snapshot compacted through 200")
+    testing.expect(!relay_needs_snapshot_hydration(200, 200), "up-to-date device skips snapshot hydration")
+    testing.expect(relay_has_delta_gap(50, 201, 205, 5), "delta gap detected when first_seq > pulled + 1")
+    testing.expect(relay_has_delta_gap(50, 0, 200, 0), "delta gap detected when 0 deltas returned below remote_head")
+    testing.expect(!relay_has_delta_gap(50, 51, 55, 5), "contiguous delta page has no gap")
+
+    // 3. Fresh join workspace wipe regression: delta #1 creates workspace/model with 0 nodes;
+    //    delta #2 adds a node without pulled_seq persisted in between.
+    dev1 := open_memory() catch { return }
+    defer close_engine(dev1)
+    ws1 := ensure_workspace(dev1, "team", "Team") catch (.{})
+    _ = upsert_model(dev1, .{ workspace_id: ws1.id, name: "task", schema_dcf: "done: bool" }) catch (.{})
+    configure_relay_sync(dev1, .{ enabled: 1, vault_uid: "v1", device_id: 1, pulled_seq: 0 }) catch { return }
+    delta1 := relay_export_full_batch(dev1) catch ""
+    relay_clear_pending(dev1) catch {}
+
+    _ = create_node(dev1, .{ workspace_id: ws1.id, title: "First Task", body_md: "Hello\n", actor: "d1" }) catch (.{})
+    delta2 := (relay_take_push_batch(dev1, 100) catch (.{})).json
+
+    dev2 := open_memory() catch { return }
+    defer close_engine(dev2)
+    _ = ensure_workspace(dev2, "default", "Placeholder") catch (.{})
+    configure_relay_sync(dev2, .{ enabled: 1, vault_uid: "v1", device_id: 2, pulled_seq: 0 }) catch { return }
+
+    // Apply delta #1 (0 nodes) then delta #2 WITHOUT bumping pulled_seq in between.
+    _ = relay_apply_remote_batch(dev2, 1, delta1) catch {
+      testing.expect(false, "apply delta1 failed")
+      return
+    }
+    _ = relay_apply_remote_batch(dev2, 1, delta2) catch {
+      testing.expect(false, "apply delta2 failed")
+      return
+    }
+    ws2s := list_workspaces(dev2) catch []
+    testing.expect(ws2s.len == 1 && ws2s[0].slug == "team", "delta #2 did NOT wipe workspace created by 0-node delta #1")
+    ms2 := list_models(dev2, ws2s[0].id) catch []
+    testing.expect(ms2.len == 1 && ms2[0].name == "task", "model from delta #1 survived delta #2")
+    ns2 := query_collection(dev2, .{ workspace_id: ws2s[0].id, scope: .Global, limit: NoLimit }) catch []
+    testing.expect(ns2.len == 1 && ns2[0].title == "First Task", "node from delta #2 applied cleanly")
+
+    // 4. Compaction hydration with pulled_seq > 0: unedited pages adopt snapshot
+    //    cleanly with ZERO false conflicted copies, while offline edits merge!
+    update_relay_sync_progress(dev2, 2, 100, "") catch {}
+    p_clean := create_node(dev1, .{ workspace_id: ws1.id, title: "Clean", body_md: "v1\n", actor: "d1" }) catch (.{})
+    p_merge := create_node(dev1, .{ workspace_id: ws1.id, title: "Merged", body_md: "top\nmid\nbot\n", actor: "d1" }) catch (.{})
+    seed_two := (relay_take_push_batch(dev1, 100) catch (.{})).json
+    relay_ack_push(dev1, 999999, 0) catch {}
+    _ = relay_apply_remote_batch(dev2, 1, seed_two) catch { return }
+
+    // Now dev2 goes offline: dev1 updates Clean and top line of Merged, then compacts snapshot.
+    // Meanwhile dev2 does NOT touch Clean, and edits bottom line of Merged offline.
+    _ = update_node(dev1, .{ workspace_id: ws1.id, id: p_clean.id, body_md: orm.some<str>("v2 from remote\n"), actor: "d1" }) catch (.{})
+    _ = update_node(dev1, .{ workspace_id: ws1.id, id: p_merge.id, body_md: orm.some<str>("TOP\nmid\nbot\n"), actor: "d1" }) catch (.{})
+    _ = update_node(dev2, .{ workspace_id: ws2s[0].id, id: p_merge.id, body_md: orm.some<str>("top\nmid\nBOT\n"), actor: "d2" }) catch (.{})
+
+    snap_json := relay_export_full_batch(dev1) catch ""
+    snap_conflicts := relay_apply_remote_batch(dev2, 1, snap_json) catch -1
+    testing.expect(snap_conflicts == 0, "compacted snapshot hydration caused 0 false conflicts")
+    c_after := get_node(dev2, ws2s[0].id, p_clean.id) catch (.{})
+    m_after := get_node(dev2, ws2s[0].id, p_merge.id) catch (.{})
+    testing.expect(c_after.body_md == "v2 from remote\n", "unedited page adopted compacted snapshot state cleanly")
+    testing.expect(m_after.body_md == "TOP\nmid\nBOT\n", "offline edit 3-way merged cleanly against compacted snapshot using local sync_base")
+  }
+}
+
+pub fn test_pillar_b_relay_conflict_echo_and_device_names() {
+  region {
+    dev1 := open_memory() catch { return }
+    defer close_engine(dev1)
+    ws1 := ensure_workspace(dev1, "notes", "Notes") catch (.{})
+    doc := create_node(dev1, .{ workspace_id: ws1.id, title: "Spec", body_md: "a\nbase\nc\n", actor: "d1" }) catch (.{})
+    configure_relay_sync(dev1, .{ enabled: 1, vault_uid: "v2", device_id: 1, pulled_seq: 0 }) catch { return }
+    cache_relay_device_name(dev1, 1, "Arch Desktop")
+    cache_relay_device_name(dev1, 2, "MacBook Air")
+    seed := relay_export_full_batch(dev1) catch ""
+    relay_clear_pending(dev1) catch {}
+    update_relay_sync_progress(dev1, 1, 100, "") catch {}
+
+    dev2 := open_memory() catch { return }
+    defer close_engine(dev2)
+    configure_relay_sync(dev2, .{ enabled: 1, vault_uid: "v2", device_id: 2, pulled_seq: 0 }) catch { return }
+    cache_relay_device_name(dev2, 1, "Arch Desktop")
+    cache_relay_device_name(dev2, 2, "MacBook Air")
+    _ = relay_apply_remote_batch(dev2, 1, seed) catch { return }
+    update_relay_sync_progress(dev2, 1, 100, "") catch {}
+
+    // Both devices edit the SAME line concurrently offline!
+    _ = update_node(dev1, .{ workspace_id: ws1.id, id: doc.id, body_md: orm.some<str>("a\nfrom-arch\nc\n"), actor: "d1" }) catch (.{})
+    _ = update_node(dev2, .{ workspace_id: ws1.id, id: doc.id, body_md: orm.some<str>("a\nfrom-mac\nc\n"), actor: "d2" }) catch (.{})
+    // Force dev2's local edit timestamp to be newer so dev2 wins & pushes resolution back to dev1
+    // (the exact scenario that previously triggered conflict echo!).
+    _ = orm.exec_sql(&dev2.db, "UPDATE sync_log SET at = at + 60000 WHERE tbl = 'nodes'") catch 0
+
+    // Device 1 pushes -> Device 2 pulls & resolves conflict locally.
+    p1 := relay_take_push_batch(dev1, 100) catch (.{})
+    relay_ack_push(dev1, p1.max_log_seq, p1.last_event) catch {}
+    c_on_2 := relay_apply_remote_batch(dev2, 1, p1.json) catch -1
+    testing.expect(c_on_2 == 1, "dev2 detected 1 conflict")
+
+    // Verify conflicted copy uses actual Relay device name ("Arch Desktop"), NEVER "home" or "device 1".
+    all2 := query_collection(dev2, .{ workspace_id: ws1.id, scope: .Global, limit: NoLimit }) catch []
+    copies2: i64 = 0
+    has_named_copy := false
+    has_bad_label := false
+    for n in all2 {
+      if strings.contains(n.title, "conflicted copy") {
+        copies2 += 1
+        if strings.contains(n.title, "Arch Desktop") { has_named_copy = true }
+        if strings.contains(n.title, "from home") || strings.contains(n.title, "device 1") { has_bad_label = true }
+      }
+    }
+    testing.expect(copies2 == 1 && has_named_copy && !has_bad_label, "conflicted copy labeled with actual Relay device name")
+
+    // Now Device 2 pushes its resolution + conflicted copy back to Device 1.
+    // Because sync_base was updated to dev1's row (V_A), Device 1 must have 0 conflicts (NO echo)!
+    p2 := relay_take_push_batch(dev2, 100) catch (.{})
+    testing.expect(p2.count >= 2, "dev2 pushes both resolved page and conflicted copy")
+    relay_ack_push(dev2, p2.max_log_seq, p2.last_event) catch {}
+
+    c_on_1 := relay_apply_remote_batch(dev1, 2, p2.json) catch -1
+    testing.expect(c_on_1 == 0, "dev1 converges with 0 conflicts (no conflict echo!)")
+    all1 := query_collection(dev1, .{ workspace_id: ws1.id, scope: .Global, limit: NoLimit }) catch []
+    copies1: i64 = 0
+    for n in all1 {
+      if strings.contains(n.title, "conflicted copy") { copies1 += 1 }
+    }
+    testing.expect(copies1 == 1, "only 1 conflicted copy exists across peers (no duplicate spawned)")
+    d1_final := get_node(dev1, ws1.id, doc.id) catch (.{})
+    d2_final := get_node(dev2, ws1.id, doc.id) catch (.{})
+    testing.expect(d1_final.body_md == d2_final.body_md, "both peers converged to identical page body")
+  }
+}
+
+pub fn test_pillar_b_missing_blobs_backoff_no_starvation() {
+  region {
+    dir := strings.format("/tmp/trackr_pb_blobs_{}", random_token() catch "x")
+    pb_cleanup_dir(dir)
+    defer pb_cleanup_dir(dir)
+    fs.make_directory_all(dir) catch {}
+
+    eng := open_sqlite(strings.format("{}/v.trackr", dir)) catch { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "b", "B") catch (.{})
+
+    // Insert 25 missing blob references (20 broken + 5 good).
+    good_hashes: [5]str
+    good_data: [5]str = ["good-blob-0", "good-blob-1", "good-blob-2", "good-blob-3", "good-blob-4"]
+    for i in 0..20 {
+      region scratch(label: "test.bad_blobs", limit: 64 * 1024) {
+        digest: [32]u8
+        // Prefix hashes with '0' by hashing bad inputs — just store valid 64-hex hashes.
+        h := hex.encode_str(sha256.sum(digest[..], strings.format("missing-404-blob-{}", i)))
+        _ = orm.exec_sql(
+          &eng.db,
+          "INSERT INTO attachments (id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, NULL, {}, 'bad.bin', 'application/octet-stream', 10, '2026-01-01T00:00:00Z')",
+          #cast(i64, i + 1),
+          ws.id,
+          h,
+        ) catch 0
+      }
+    }
+    for i in 0..5 {
+      digest: [32]u8
+      h := hex.encode_str(sha256.sum(digest[..], good_data[i]))
+      good_hashes[i] = h
+      _ = orm.exec_sql(
+        &eng.db,
+        "INSERT INTO attachments (id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, NULL, {}, 'good.bin', 'application/octet-stream', 11, '2026-01-01T00:00:00Z')",
+        #cast(i64, i + 100),
+        ws.id,
+        h,
+      ) catch 0
+    }
+    eng.blobs_dirty = true
+
+    // Round 1: fetch batch of 20; mark any non-good hash as 404 permanent error at t=1000, store good ones.
+    batch1 := missing_blobs_due(eng, 20, 1000)
+    testing.expect(batch1.len == 20, "first batch returns 20 missing hashes")
+    for h in batch1 {
+      stored := false
+      for g in 0..5 {
+        if h == good_hashes[g] {
+          store_blob_bytes(eng, h, good_data[g]) catch {}
+          stored = true
+        }
+      }
+      if !stored {
+        record_blob_fetch_failure(eng, h, 1000, true, "HTTP 404")
+      }
+    }
+
+    // Round 2 at t=1001: backed-off hashes are skipped so remaining blobs (#21..25) are NOT starved!
+    batch2 := missing_blobs_due(eng, 20, 1001)
+    testing.expect(batch2.len == 5, "second batch surfaces remaining 5 blobs without starvation")
+    for h in batch2 {
+      stored := false
+      for g in 0..5 {
+        if h == good_hashes[g] {
+          store_blob_bytes(eng, h, good_data[g]) catch {}
+          stored = true
+        }
+      }
+      if !stored {
+        record_blob_fetch_failure(eng, h, 1001, true, "HTTP 404")
+      }
+    }
+
+    // Round 3 at t=1002: all 5 good blobs stored, all 20 bad blobs backed off -> idle /head short-circuit sees 0 due!
+    due_idle := missing_blobs_due(eng, 1, 1002)
+    testing.expect(due_idle.len == 0, "idle /head check sees 0 due missing blobs while broken blobs are backed off")
+    for g in 0..5 {
+      bp := blob_file_path(eng, good_hashes[g]) catch ""
+      testing.expect(fs.exists(bp), "every good blob beyond #20 was fetched and stored")
+    }
+  }
+}
+
+pub fn test_pillar_b_replica_quarantine_viewer_and_mirror_status() {
+  region {
+    dir := strings.format("/tmp/trackr_pb_rep_{}", random_token() catch "x")
+    pb_cleanup_dir(dir)
+    defer pb_cleanup_dir(dir)
+    fs.make_directory_all(dir) catch {}
+
+    home_path := strings.format("{}/home.trackr", dir)
+    dev_path := strings.format("{}/dev.trackr", dir)
+    home := open_sqlite(home_path) catch { return }
+    defer close_engine(home)
+    ws := ensure_workspace(home, "w", "W") catch (.{})
+    doc := create_node(home, .{ workspace_id: ws.id, title: "Doc", body_md: "v1\n", actor: "owner" }) catch (.{})
+    joined := add_device(home, "ipad", 0) catch (.{})
+
+    // Mirror status persists error & timestamp and is stripped from snapshots!
+    record_mirror_status(home, ws.id, "/tmp/bad-mirror", 100, "mirror watch failed (PermissionDenied)", 200)
+    ms := list_mirror_statuses(home)
+    testing.expect(ms.len == 1 && ms[0].last_error == "mirror watch failed (PermissionDenied)" && ms[0].last_error_at == 200, "mirror status persisted error & timestamp")
+
+    write_snapshot(home, dev_path) catch { return }
+    dev := open_sqlite(dev_path) catch { return }
+    defer close_engine(dev)
+    testing.expect(list_mirror_statuses(dev).len == 0, "mirror_status stripped from replica snapshot")
+    become_device(dev, joined.device, "http://home", joined.token, "ipad", last_seq(home), "editor") catch { return }
+
+    // 1. Quarantine offending pending row (403 push rejection) unblocks remaining pending rows.
+    _ = update_node(dev, .{ workspace_id: ws.id, id: doc.id, body_md: orm.some<str>("bad edit\n"), actor: "dev" }) catch (.{})
+    valid_note := create_node(dev, .{ workspace_id: ws.id, title: "Valid", body_md: "ok\n", actor: "dev" }) catch (.{})
+    testing.expect(pending_count(dev) == 2, "2 pending changes before quarantine")
+    q_ok := quarantine_first_pending_row(dev, 403, "sending changes: PermissionDenied") catch false
+    testing.expect(q_ok, "quarantined first pending row")
+    testing.expect(pending_count(dev) == 1 && rejected_count(dev) == 1, "1 pending row left and 1 rejected row recorded")
+    rem_batch := push_batch(dev, 10) catch (.{})
+    testing.expect(strings.contains(rem_batch.json, valid_note.title), "remaining valid row still ready to push")
+
+    // 2. Downgraded viewer (force_overwrite_local = true): stale local sync_log does NOT skip home updates!
+    _ = update_node(dev, .{ workspace_id: ws.id, id: doc.id, body_md: orm.some<str>("stale viewer edit\n"), actor: "dev" }) catch (.{})
+    _ = update_node(home, .{ workspace_id: ws.id, id: doc.id, body_md: orm.some<str>("authoritative home update\n"), actor: "owner" }) catch (.{})
+    page := pull_page(home, sync_self(dev).pulled_seq, 100) catch (.{})
+    pulled_doc := json.parse(page.json) catch &json.Nil
+    apply_home_rows_opts(dev, json.object_get(pulled_doc, "changes"), false, true) catch {
+      testing.expect(false, "apply_home_rows_opts failed")
+      return
+    }
+    set_pulled_seq(dev, page.seq) catch {}
+    dev_doc := get_node(dev, ws.id, doc.id) catch (.{})
+    testing.expect(dev_doc.body_md == "authoritative home update\n", "downgraded viewer received home update instead of skipping it")
+    testing.expect(rejected_count(dev) == 2, "overwritten stale viewer edit preserved in sync_rejected")
+  }
+}
+
+pub fn test_pillar_b_mirror_cursor_races_and_models_fingerprint() {
+  region {
+    dir := strings.format("/tmp/trackr_pb_cursor_{}", random_token() catch "x")
+    pb_cleanup_dir(dir)
+    defer pb_cleanup_dir(dir)
+
+    eng := open_memory() catch { return }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "cur", "Cur") catch (.{})
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "item", schema_dcf: "score: i64" }) catch (.{})
+    p := create_node(eng, .{ workspace_id: ws.id, title: "Alpha", body_md: "v1\n", actor: "user" }) catch (.{})
+
+    _ = export_workspace_dir(eng, ws.id, dir) catch { return }
+    fp0 := sync_dir_fingerprint(dir)
+
+    // 1. Editing .trackr/models/item.schema.dcf changes sync_dir_fingerprint and imports!
+    mpath := strings.format("{}/.trackr/models/item.schema.dcf", dir)
+    fs.write_text(mpath, "score: i64\nlabel: str\n") catch {}
+    fp1 := sync_dir_fingerprint(dir)
+    testing.expect(fp1 != fp0, ".trackr/models/*.schema.dcf is included in sync_dir_fingerprint")
+
+    // 2. Exact XOR fp_delta preserves untouched files' pre-export fingerprint:
+    //    exporting unchanged DB yields fp_delta == 0 so a concurrent edit on disk is NOT baked into last_fp.
+    last_seq := latest_event_seq(eng, ws.id) catch 0
+    _ = update_node(eng, .{ workspace_id: ws.id, id: p.id, body_md: orm.some<str>("v2\n"), actor: "user" }) catch (.{})
+    snap_seq: i64 = 0
+    fp_delta: u64 = 0
+    pre_fp := sync_dir_fingerprint(dir)
+    _ = export_workspace_dir_opt(eng, nil, ws.id, dir, &snap_seq, &fp_delta) catch { return }
+    post_fp := sync_dir_fingerprint(dir)
+    testing.expect((pre_fp ^ fp_delta) == post_fp, "export XOR fp_delta exactly matches post-export fingerprint when no external edit occurred")
+    testing.expect(snap_seq > last_seq, "snap_seq captured exported DB event seq")
+
+    // 3. min_non_sync_event_seq detects concurrent non-sync UI edits after cur_seq while ignoring actor='sync' events.
+    cur_seq := latest_event_seq(eng, ws.id) catch 0
+    _ = update_node(eng, .{ workspace_id: ws.id, id: p.id, body_md: orm.some<str>("sync edit\n"), actor: "sync" }) catch (.{})
+    testing.expect(min_non_sync_event_seq(eng, ws.id, cur_seq) == 0, "actor='sync' events are ignored by min_non_sync_event_seq")
+    _ = update_node(eng, .{ workspace_id: ws.id, id: p.id, body_md: orm.some<str>("ui edit\n"), actor: "alice" }) catch (.{})
+    min_ns := min_non_sync_event_seq(eng, ws.id, cur_seq)
+    testing.expect(min_ns > cur_seq, "concurrent non-sync UI event is detected so watch step never swallows it")
+  }
+}

@@ -934,8 +934,14 @@ pub fn relay_pull_deltas(
     "SELECT COALESCE(MAX(seq), 0) AS v FROM relay_deltas WHERE vault_uid = {}",
     uid,
   ) catch []
+  srows := orm.query_sql<RelayIntRow>(
+    &st.db,
+    "SELECT COALESCE(through_seq, 0) AS v FROM relay_snapshots WHERE vault_uid = {} LIMIT 1",
+    uid,
+  ) catch []
   head: i64 = 0
   if hrows.len > 0 { head = hrows[0].v }
+  if srows.len > 0 && srows[0].v > head { head = srows[0].v }
   return .{ head: head, deltas: deltas }
 }
 
@@ -1060,5 +1066,5 @@ pub fn relay_get_blob(
   blob_id: str,
 ) []u8!io.IoErr in region {
   fpath := try relay_get_blob_path(st, account_id, uid, blob_id)
-  return try fs.read_all(fpath, 32 * (1024 * 1024))
+  return try fs.read_all(fpath, 64 * (1024 * 1024))
 }

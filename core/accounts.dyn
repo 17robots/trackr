@@ -460,6 +460,7 @@ pub fn role_allows(role: str, method: str, path: str) bool {
   if method == "GET" || method == "HEAD" || method == "OPTIONS" { return true }
   if method == "POST" && path == "/api/v1/sync/join" { return true }
   if method == "POST" && strings.starts_with(path, "/api/v1/workspaces/") && strings.ends_with(path, "/query") { return true }
+  if method == "POST" && strings.starts_with(path, "/api/v1/workspaces/") && strings.ends_with(path, "/nodes/bodies") { return true }
   return method == "POST" && strings.starts_with(path, "/api/v1/workspaces/") && strings.contains(path, "/automations/") && strings.ends_with(path, "/run")
 }
 

@@ -258,6 +258,8 @@ export function createPageBody(props: PageBodyProps) {
   const [attUploading, setAttUploading] = createSignal(false);
   const [attLightbox, setAttLightbox] = createSignal<{ src: string; alt: string } | null>(null);
   const [showFooterLinks, setShowFooterLinks] = createSignal(loadShowPageFooterLinks());
+  const [forceLinks, setForceLinks] = createSignal(false);
+  const footerLinksVisible = () => showFooterLinks() || forceLinks();
   onSettled(() => {
     const onFooterEv = (ev: Event) => setShowFooterLinks(Boolean((ev as CustomEvent<boolean>).detail));
     window.addEventListener(PAGE_FOOTER_LINKS_CHANGE_EVENT, onFooterEv);
@@ -1009,12 +1011,12 @@ export function createPageBody(props: PageBodyProps) {
   };
 
   const incomingRelations = createMemo(() => {
-    if (!showFooterLinks()) return [];
+    if (!footerLinksVisible()) return [];
     return computeIncomingRelations(props.node, props.allNodes, props.formsByModel, props.allBlocks ?? []);
   });
 
   const backlinks = createMemo(() => {
-    if (!showFooterLinks()) return [];
+    if (!footerLinksVisible()) return [];
     const raw = computeBacklinks(props.node, props.allNodes, props.formsByModel);
     const coveredRelIds = new Set<number>();
     for (const g of incomingRelations()) {
@@ -1788,9 +1790,16 @@ export function createPageBody(props: PageBodyProps) {
    * Backlinks and unlinked mentions. A text page has them under its text; every
    * other page draws them after its grid, rows or diagram.
    */
-  function Links(): JSX.Element {
+  function Links(p?: { force?: boolean }): JSX.Element {
+    createEffect(
+      () => Boolean(p?.force),
+      (forced) => {
+        if (forced) setForceLinks(true);
+      },
+    );
+    onCleanup(() => setForceLinks(false));
     return (
-      <Show when={proseOnly() && showFooterLinks()}>
+      <Show when={proseOnly() && (p?.force || showFooterLinks())}>
         <Loading fallback={null}>
         <div class="page-links-footer">
           <BacklinksPanel

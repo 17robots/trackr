@@ -56,6 +56,6 @@ describe("1-click automation recipes", () => {
     expect(drafts[0].trigger.providerEvent).toBe("outlook_calendar");
     expect(drafts[0].steps[0].collectionBlock).toBe(77);
     expect(drafts[1].steps[0].connection).toBe("MyM365");
-    expect(drafts[1].steps[1].props?.["Outlook ID"]).toBe("{{step.1.json.id}}");
+    expect(drafts[1].steps[1].props?.["Outlook ID"]).toBe("{{steps.1.response.id}}");
   });
 });

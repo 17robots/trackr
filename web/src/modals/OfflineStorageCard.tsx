@@ -18,6 +18,7 @@ import {
   downloadVaultForOffline,
   subscribeOfflineEdits,
 } from "../app/offlineEdits";
+import { restoreLocalVaultFromJson } from "../app/localVaultClient";
 import { exportLocalVaultJson, promoteLocalVaultToServer } from "../app/promoteLocalVault";
 import { IconCloud, IconSmartphone } from "../Icons";
 import {
@@ -62,6 +63,8 @@ export function OfflineStorageCard(props: OfflineStorageCardProps) {
   const [promoteName, setPromoteName] = createSignal("");
   const [promoteOrigin, setPromoteOrigin] = createSignal("");
   const [promoting, setPromoting] = createSignal(false);
+  const [restoring, setRestoring] = createSignal(false);
+  let restoreInputEl: HTMLInputElement | undefined;
 
   async function reloadSnapshots() {
     setSnapshots(await listVaultSnapshots());
@@ -147,8 +150,26 @@ export function OfflineStorageCard(props: OfflineStorageCardProps) {
     }
   }
 
+  async function handleRestoreJsonFile(file: File) {
+    setRestoring(true);
+    setStatusMsg(`Restoring "${file.name}"…`);
+    try {
+      const text = await file.text();
+      const res = await restoreLocalVaultFromJson(text);
+      setLocalVaults(loadLocalDeviceVaults());
+      setStatusMsg(
+        `Restored "${res.title}" (${res.nodeCount} pages, ${res.modelCount} models). Opening…`,
+      );
+      props.onConnectTo(res.url);
+    } catch (e) {
+      setStatusMsg(e instanceof Error ? e.message : "Failed to restore local vault JSON backup.");
+    } finally {
+      setRestoring(false);
+      if (restoreInputEl) restoreInputEl.value = "";
+    }
+  }
+
   return (
-    <Show when={snapshots().length > 0 || localVaults().length > 0}>
       <div class="field" style="margin-top: 10px">
         <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
           <span>Offline Storage &amp; Local Vaults</span>
@@ -156,6 +177,16 @@ export function OfflineStorageCard(props: OfflineStorageCardProps) {
             {formatBytes(totalCacheBytes())} cached
           </span>
         </label>
+        <input
+          ref={restoreInputEl}
+          type="file"
+          accept=".json,.trackr.json,application/json"
+          style="display: none"
+          onChange={(e) => {
+            const f = e.currentTarget.files?.[0];
+            if (f) void handleRestoreJsonFile(f);
+          }}
+        />
 
         <Show when={snapshots().length > 0}>
           <div style="display: flex; flex-direction: column; gap: 5px; margin-top: 4px">
@@ -225,11 +256,22 @@ export function OfflineStorageCard(props: OfflineStorageCardProps) {
           </div>
         </Show>
 
-        <Show when={localVaults().length > 0}>
-          <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 8px">
-            <div class="muted" style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em">
+        <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 8px">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+            <span class="muted" style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em">
               On-device vaults (local://)
-            </div>
+            </span>
+            <button
+              type="button"
+              class="btn compact"
+              disabled={restoring()}
+              title="Restore a local vault from an exported .trackr.json backup"
+              onClick={() => restoreInputEl?.click()}
+            >
+              {restoring() ? "Restoring…" : "⤒ Restore JSON backup"}
+            </button>
+          </div>
+          <Show when={localVaults().length > 0}>
             <For each={localVaults()}>
               {(lv) => (
                 <div class="surface-card" style="padding: 8px 10px; gap: 6px; font-size: 12px">
@@ -311,8 +353,8 @@ export function OfflineStorageCard(props: OfflineStorageCardProps) {
                 </div>
               )}
             </For>
-          </div>
-        </Show>
+          </Show>
+        </div>
 
         <Show when={statusMsg()}>
           <div class="muted" style="font-size: 11.5px; margin-top: 5px">
@@ -320,6 +362,5 @@ export function OfflineStorageCard(props: OfflineStorageCardProps) {
           </div>
         </Show>
       </div>
-    </Show>
   );
 }

@@ -47,6 +47,7 @@ export interface SettingsModalProps {
   activeServer: SavedServer | null;
   workspaces?: Workspace[];
   activeWorkspace?: Workspace | null;
+  activeWsId?: number;
   connected: boolean;
   onClose: () => void;
   onSelectServer: (server: SavedServer) => void;
@@ -62,6 +63,9 @@ export interface SettingsModalProps {
   onOpenServerAdmin?: () => void;
   onCacheCleared: () => void;
   pendingOfflineCount?: number;
+  pendingByVault?: Record<string, number>;
+  totalServerPendingCount?: number;
+  onSyncAllVaults?: () => void;
   onPendingEditsCleared?: () => void;
   isViewer?: boolean;
 }
@@ -90,6 +94,7 @@ export function SettingsModal({
   activeServer,
   workspaces = [],
   activeWorkspace,
+  activeWsId,
   connected,
   onClose,
   onSelectServer,
@@ -105,6 +110,9 @@ export function SettingsModal({
   onOpenServerAdmin,
   onCacheCleared,
   pendingOfflineCount = 0,
+  pendingByVault = {},
+  totalServerPendingCount = 0,
+  onSyncAllVaults,
   onPendingEditsCleared,
   isViewer = false,
 }: SettingsModalProps) {
@@ -202,10 +210,18 @@ export function SettingsModal({
   };
 
   const handleDiscardPendingEdits = () => {
-    if (pendingOfflineCount <= 0) return;
+    if (pendingOfflineCount <= 0 || !activeServer) return;
+    const targetWsId =
+      activeWsId && activeWsId > 0
+        ? activeWsId
+        : activeWorkspace?.id && activeWorkspace.id > 0
+          ? activeWorkspace.id
+          : undefined;
+    const scopeLabel =
+      activeWorkspace?.name || activeServer.activeVaultTitle || activeServer.activeVault || activeServer.name;
     Alert.alert(
       `Discard ${pendingOfflineCount} Unsynced Edit${pendingOfflineCount === 1 ? "" : "s"}?`,
-      "These offline changes have not been synced to the server yet and will be permanently lost.",
+      `These offline changes in "${scopeLabel}" have not been synced to the server yet and will be permanently lost. Unsynced edits in other vaults or workspaces will not be affected.`,
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -213,14 +229,16 @@ export function SettingsModal({
           style: "destructive",
           onPress: () => {
             void (async () => {
-              const removed = await clearMutationQueue(
-                activeServer ? { serverId: activeServer.id } : undefined,
-              );
+              const removed = await clearMutationQueue({
+                serverId: activeServer.id,
+                vault: activeServer.activeVault,
+                ...(targetWsId !== undefined ? { wsId: targetWsId } : {}),
+              });
               onPendingEditsCleared?.();
               void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
               Alert.alert(
                 "Unsynced Edits Discarded",
-                `Removed ${removed} pending offline edit${removed === 1 ? "" : "s"}.`,
+                `Removed ${removed} pending offline edit${removed === 1 ? "" : "s"} in "${scopeLabel}".`,
               );
             })();
           },
@@ -812,6 +830,7 @@ export function SettingsModal({
                   <Text style={[styles.subLabel, { color: theme.textMuted }]}>VAULTS</Text>
                   {activeServer.vaults.map((v) => {
                     const active = v.name === activeServer.activeVault;
+                    const vaultPending = pendingByVault[(v.name || "").trim()] ?? 0;
                     return (
                       <Pressable
                         key={v.name}
@@ -841,6 +860,20 @@ export function SettingsModal({
                             {v.role ? ` · ${v.role}` : ""}
                           </Text>
                         </View>
+                        {vaultPending > 0 ? (
+                          <View
+                            style={{
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 999,
+                              backgroundColor: theme.warnBg,
+                            }}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: "700", color: theme.warn }}>
+                              {vaultPending} pending
+                            </Text>
+                          </View>
+                        ) : null}
                         {active ? <IconCheck size={15} color={theme.accent} /> : null}
                       </Pressable>
                     );
@@ -962,7 +995,30 @@ export function SettingsModal({
                     Discard Unsynced Offline Edits ({pendingOfflineCount})
                   </Text>
                   <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                    Permanently remove queued edits that have not synced yet
+                    Only discards queued edits in the active vault &amp; workspace
+                  </Text>
+                </View>
+              </Pressable>
+            )}
+
+            {totalServerPendingCount > pendingOfflineCount && onSyncAllVaults && (
+              <Pressable
+                style={[
+                  styles.listRow,
+                  { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.rowSep },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onSyncAllVaults();
+                }}
+              >
+                <IconRefresh size={15} color={theme.warn} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.rowTxt, { color: theme.text }]}>
+                    Sync Other Vaults ({totalServerPendingCount - pendingOfflineCount} pending)
+                  </Text>
+                  <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                    Flush queued offline edits waiting in other vaults on this server
                   </Text>
                 </View>
               </Pressable>
@@ -972,9 +1028,10 @@ export function SettingsModal({
               <Pressable
                 style={styles.listRow}
                 onPress={() => {
+                  const totalUnsynced = Math.max(pendingOfflineCount, totalServerPendingCount);
                   const unsyncedWarning =
-                    pendingOfflineCount > 0
-                      ? `\n\nWarning: ${pendingOfflineCount} unsynced offline edit${pendingOfflineCount === 1 ? "" : "s"} will be permanently discarded.`
+                    totalUnsynced > 0
+                      ? `\n\nWarning: ${totalUnsynced} unsynced offline edit${totalUnsynced === 1 ? "" : "s"} across this server will be permanently discarded.`
                       : "";
                   Alert.alert(
                     "Sign Out & Remove Server",

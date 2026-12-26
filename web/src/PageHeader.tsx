@@ -14,7 +14,6 @@ import {
   formatTimerClock,
   pausePageTimer,
   resumePageTimer,
-  startPageTimer,
 } from "./app/timeTracker";
 import { COVER_GRADIENTS, resolveCoverValue } from "./pageCovers";
 import { VIEW_NAMES, viewIcon, type PageView } from "./pageView";
@@ -76,6 +75,10 @@ export interface PageHeaderProps {
   onUploadCover?: (file: File) => Promise<Attachment | null>;
   /** Bumped from the PageMenu to open the cover picker popover. */
   coverPickerTick?: number;
+  /** Bumped from the PageMenu to open the icon picker popover. */
+  iconPickerTick?: number;
+  /** Bumped from the PageMenu to focus the page description input. */
+  descEditTick?: number;
 
   /** Models: tags with edit and detach, and "+ Model" to attach one. */
   availableModels?: Model[];
@@ -149,6 +152,28 @@ export function PageHeader(props: PageHeaderProps) {
       lastCoverTick = tick;
       setCoverUrlDraft(typeof props.node.props.cover === "string" && !props.node.props.cover.startsWith("gradient:") ? props.node.props.cover : "");
       setCoverPickerOpen(true);
+    },
+  );
+
+  let lastIconTick = props.iconPickerTick ?? 0;
+  createEffect(
+    () => props.iconPickerTick ?? 0,
+    (tick) => {
+      if (tick === lastIconTick) return;
+      lastIconTick = tick;
+      setCustomIconDraft("");
+      setIconPickerOpen(true);
+    },
+  );
+
+  let lastDescTick = props.descEditTick ?? 0;
+  createEffect(
+    () => props.descEditTick ?? 0,
+    (tick) => {
+      if (tick === lastDescTick) return;
+      lastDescTick = tick;
+      setDescDraft(description());
+      queueMicrotask(() => descInputEl?.focus());
     },
   );
 
@@ -307,15 +332,17 @@ export function PageHeader(props: PageHeaderProps) {
           </For>
           <Show when={props.onUpdateModels}>
             <div class="popover-anchor model-picker-anchor">
-              <button
-                type="button"
-                class="ghost-tool"
-                style="font-size: 12px"
-                title="Attach or create a Model (M)"
-                onClick={() => setModelPickerOpen(!modelPickerOpen())}
-              >
-                + Model
-              </button>
+              <Show when={props.node.models.length > 0}>
+                <button
+                  type="button"
+                  class="ghost-tool"
+                  style="font-size: 12px"
+                  title="Attach or create a Model (M)"
+                  onClick={() => setModelPickerOpen(!modelPickerOpen())}
+                >
+                  + Model
+                </button>
+              </Show>
               <Show when={modelPickerOpen()}>
                 <MobileSheetPortal onClose={() => setModelPickerOpen(false)}>
                   <div class="base-popover" style="left: 0; top: calc(100% + 4px); min-width: 240px; max-width: 290px">
@@ -420,7 +447,7 @@ export function PageHeader(props: PageHeaderProps) {
             </div>
           </Show>
           {props.barRight}
-          <Show when={props.onChangeView && canEdit()}>
+          <Show when={!props.isPeek && props.onChangeView && canEdit()}>
             {(() => {
               let viewBtnEl: HTMLButtonElement | undefined;
               return (
@@ -475,24 +502,7 @@ export function PageHeader(props: PageHeaderProps) {
               const isHere = () => timer()?.nodeId === props.node.id;
               const elapsed = () => elapsedTimerMs(timer(), currentTimerNow());
               return (
-                <Show
-                  when={isHere()}
-                  fallback={
-                    <button
-                      type="button"
-                      class="ghost-tool page-timer-btn"
-                      title={
-                        timer()
-                          ? `Timer running on "${timer()!.nodeTitle}" (${formatTimerClock(elapsed())}) · click to switch timer to this page`
-                          : "Start live time tracker for this page"
-                      }
-                      aria-label="Start focus timer"
-                      onClick={() => startPageTimer(props.node)}
-                    >
-                      ◷{timer() ? ` ${formatTimerClock(elapsed())}` : ""}
-                    </button>
-                  }
-                >
+                <Show when={isHere()}>
                   <div class="page-timer-pill" title="Live focus timer — Log adds elapsed time to Hours">
                     <span class={timer()?.paused ? "page-timer-dot paused" : "page-timer-dot"} />
                     <span class="page-timer-clock">{formatTimerClock(elapsed())}</span>
@@ -529,7 +539,7 @@ export function PageHeader(props: PageHeaderProps) {
               );
             })()}
           </Show>
-          <Show when={props.onTogglePin && canEdit()}>
+          <Show when={!props.isPeek && props.onTogglePin && canEdit()}>
             <button
               type="button"
               class={props.isPinned ? "ghost-tool active page-pin-btn" : "ghost-tool page-pin-btn"}
@@ -758,59 +768,6 @@ export function PageHeader(props: PageHeaderProps) {
               </form>
               </div>
             </MobileSheetPortal>
-          </Show>
-        </div>
-      </Show>
-
-      <Show
-        when={
-          canEdit() &&
-          !props.locked &&
-          (!icon() || !resolvedCover() || (!description() && descDraft() === null))
-        }
-      >
-        <div class="page-header-hover-actions" aria-label="Quick page header actions">
-          <Show when={!icon()}>
-            <button
-              type="button"
-              class="page-header-hover-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                setCustomIconDraft("");
-                setIconPickerOpen(true);
-              }}
-            >
-              <span>☺</span>
-              <span>Add icon</span>
-            </button>
-          </Show>
-          <Show when={!resolvedCover()}>
-            <button
-              type="button"
-              class="page-header-hover-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                setCoverUrlDraft("");
-                setCoverPickerOpen(true);
-              }}
-            >
-              <span>▭</span>
-              <span>Add cover</span>
-            </button>
-          </Show>
-          <Show when={!description() && descDraft() === null}>
-            <button
-              type="button"
-              class="page-header-hover-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                setDescDraft("");
-                queueMicrotask(() => descInputEl?.focus());
-              }}
-            >
-              <span>¶</span>
-              <span>Add description</span>
-            </button>
           </Show>
         </div>
       </Show>

@@ -96,6 +96,8 @@ fn has_i64(items: []const i64, target: i64) bool {
   return false
 }
 
+const DeltaEventsMax: usize = 256
+
 fn is_delta_node_event(ev_type: str) bool {
   return ev_type == "node.created" ||
     ev_type == "node.updated" ||
@@ -103,9 +105,207 @@ fn is_delta_node_event(ev_type: str) bool {
     ev_type == "node.deleted"
 }
 
+fn is_delta_block_upsert_event(ev_type: str) bool {
+  return ev_type == "block.updated" || ev_type == "block.created"
+}
+
+fn event_payload_block_id(payload_json: str) i64 in region {
+  if payload_json.len <= 2 || !strings.contains(payload_json, "block_id") { return 0 }
+  doc := json.parse_borrowed(payload_json) catch { return 0 }
+  bid := json.get<i64>(doc, "block_id") catch 0
+  if bid > 0 { return bid }
+  return 0
+}
+
+fn has_block_id(blocks: []const core.ContainerBlock, target: i64) bool {
+  for b in blocks {
+    if b.id == target { return true }
+  }
+  return false
+}
+
+struct DeltaSyncResult {
+  read_err: i64,
+  latest: i64,
+  full_needed: bool,
+  changed_nodes: []core.Node,
+  deleted_ids: []i64,
+  all_models: []core.NodeModelRow,
+  all_props: []core.NodeProp,
+  updated_blocks: []core.ContainerBlock,
+  deleted_block_ids: []i64,
+}
+
+fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) DeltaSyncResult in region {
+  res := DeltaSyncResult{}
+  for _ in 0..1 {
+    res.latest = core.latest_event_seq(eng, ws_id) catch {
+      res.read_err = 1
+      return res
+    }
+  }
+  if res.latest <= since_seq { return res }
+
+  events: []core.EventRecord
+  for _ in 0..1 {
+    events = core.list_events(eng, ws_id, since_seq, #cast(i64, DeltaEventsMax + 1)) catch {
+      res.read_err = 2
+      return res
+    }
+  }
+  res.full_needed = events.len == 0 || events.len > DeltaEventsMax
+  changed_ids: [..]i64
+  deleted_ids: [..]i64
+  changed_block_ids: [..]i64
+  changed_block_containers: [..]i64
+  deleted_block_ids: [..]i64
+
+  if !res.full_needed {
+    for ev in events {
+      if is_delta_node_event(ev.event_type) {
+        if !ev.node_id.valid || ev.node_id.value <= 0 {
+          res.full_needed = true
+          break
+        }
+        nid := ev.node_id.value
+        if ev.event_type == "node.deleted" {
+          if !has_i64(deleted_ids[..], nid) { #push(&deleted_ids, nid) }
+        } else {
+          if !has_i64(changed_ids[..], nid) { #push(&changed_ids, nid) }
+        }
+      } else if is_delta_block_upsert_event(ev.event_type) {
+        bid := event_payload_block_id(ev.payload_json)
+        if bid > 0 {
+          if !has_i64(changed_block_ids[..], bid) { #push(&changed_block_ids, bid) }
+        } else if ev.node_id.valid && ev.node_id.value > 0 {
+          cid := ev.node_id.value
+          if !has_i64(changed_block_containers[..], cid) { #push(&changed_block_containers, cid) }
+        } else {
+          res.full_needed = true
+          break
+        }
+      } else if ev.event_type == "block.deleted" {
+        bid := event_payload_block_id(ev.payload_json)
+        if bid > 0 {
+          if !has_i64(deleted_block_ids[..], bid) { #push(&deleted_block_ids, bid) }
+        } else {
+          res.full_needed = true
+          break
+        }
+      } else {
+        // Structural workspace, model, schema, or blob events fall back to full reload.
+        res.full_needed = true
+        break
+      }
+    }
+  }
+  if res.full_needed { return res }
+
+  changed_nodes: [..]core.Node
+  #reserve(&changed_nodes, changed_ids.len)
+  for nid in changed_ids[..] {
+    if has_i64(deleted_ids[..], nid) { continue }
+    n := core.get_node(eng, ws_id, nid) catch {
+      if !has_i64(deleted_ids[..], nid) { #push(&deleted_ids, nid) }
+      continue
+    }
+    #push(&changed_nodes, n)
+  }
+  if changed_nodes.len > 0 {
+    res.all_models = core.list_node_models_for_nodes(eng, ws_id, changed_nodes[..]) catch []
+    res.all_props = core.list_props_for_nodes(eng, ws_id, changed_nodes[..]) catch []
+  }
+
+  updated_blocks: [..]core.ContainerBlock
+  for bid in changed_block_ids[..] {
+    if has_i64(deleted_block_ids[..], bid) { continue }
+    blk := core.get_block(eng, ws_id, bid) catch {
+      if !has_i64(deleted_block_ids[..], bid) { #push(&deleted_block_ids, bid) }
+      continue
+    }
+    if !has_block_id(updated_blocks[..], blk.id) { #push(&updated_blocks, blk) }
+  }
+  for cid in changed_block_containers[..] {
+    blks := core.list_blocks(eng, ws_id, cid) catch []
+    for blk in blks {
+      if has_i64(deleted_block_ids[..], blk.id) { continue }
+      if !has_block_id(updated_blocks[..], blk.id) { #push(&updated_blocks, blk) }
+    }
+  }
+
+  res.changed_nodes = changed_nodes[..]
+  res.deleted_ids = deleted_ids[..]
+  res.updated_blocks = updated_blocks[..]
+  res.deleted_block_ids = deleted_block_ids[..]
+  return res
+}
+
+fn encode_events_delta_result(d: *const DeltaSyncResult, since_seq: i64) str in region {
+  if d.latest <= since_seq {
+    w := json.writer(#alloc([]u8, 96))
+    json.object_begin(&w)
+    json.field(&w, "seq", d.latest)
+    json.field(&w, "mode", "noop")
+    json.object_end(&w)
+    return finish_or_fail(&w)
+  }
+  if d.full_needed {
+    w := json.writer(#alloc([]u8, 96))
+    json.object_begin(&w)
+    json.field(&w, "seq", d.latest)
+    json.field(&w, "mode", "full")
+    json.object_end(&w)
+    return finish_or_fail(&w)
+  }
+
+  size: usize = 384 + d.deleted_ids.len * 24 + d.deleted_block_ids.len * 24
+  for n in d.changed_nodes {
+    size += core.node_json_size_opts(n, true)
+  }
+  for m in d.all_models {
+    size += jsize(m.name)
+  }
+  for p in d.all_props {
+    size += core.prop_json_size(p)
+  }
+  for b in d.updated_blocks {
+    size += core.block_json_size(b)
+  }
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.field(&w, "seq", d.latest)
+  json.field(&w, "mode", "delta")
+  json.key(&w, "nodes")
+  json.array_begin(&w)
+  for n in d.changed_nodes {
+    core.write_node_preloaded_opts(&w, n, d.all_models, d.all_props, true)
+  }
+  json.array_end(&w)
+  json.key(&w, "deleted_ids")
+  json.array_begin(&w)
+  for id in d.deleted_ids {
+    json.integer(&w, id)
+  }
+  json.array_end(&w)
+  json.key(&w, "updated_blocks")
+  json.array_begin(&w)
+  for b in d.updated_blocks {
+    core.write_block(&w, b)
+  }
+  json.array_end(&w)
+  json.key(&w, "deleted_block_ids")
+  json.array_begin(&w)
+  for bid in d.deleted_block_ids {
+    json.integer(&w, bid)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return finish_or_fail(&w)
+}
+
 // Fast single-round-trip delta sync: returns `mode: "noop"` when unchanged,
-// `mode: "delta"` with only the <= 16 modified/deleted nodes for normal edits,
-// or `mode: "full"` when blocks, workspace settings, or bulk imports changed.
+// `mode: "delta"` with only the <= 256 modified/deleted nodes & blocks for normal edits,
+// or `mode: "full"` when workspace settings, models, or bulk imports changed.
 fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region req_reg(label: "server.events_delta", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
@@ -117,121 +317,22 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
     since_seq := parse.value<i64>(sstr) catch 0
     if since_seq < 0 { since_seq = 0 }
 
-    latest: i64 = 0
-    read_err: i64 = 0
-    full_needed := false
-    changed_nodes: [..]core.Node
-    deleted_ids: [..]i64
-    all_models: []core.NodeModelRow
-    all_props: []core.NodeProp
+    delta := DeltaSyncResult{}
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      for _ in 0..1 {
-        latest = core.latest_event_seq(app.engine, ws_id) catch {
-          read_err = 1
-          break
-        }
-      }
-      if read_err == 0 && latest > since_seq {
-        events: []core.EventRecord
-        for _ in 0..1 {
-          events = core.list_events(app.engine, ws_id, since_seq, 17) catch {
-            read_err = 2
-            break
-          }
-        }
-        if read_err == 0 {
-          full_needed = events.len == 0 || events.len > 16
-          changed_ids: [..]i64
-          if !full_needed {
-            for ev in events {
-              if !is_delta_node_event(ev.event_type) || !ev.node_id.valid || ev.node_id.value <= 0 {
-                full_needed = true
-                break
-              }
-              nid := ev.node_id.value
-              if ev.event_type == "node.deleted" {
-                if !has_i64(deleted_ids[..], nid) { #push(&deleted_ids, nid) }
-              } else {
-                if !has_i64(changed_ids[..], nid) { #push(&changed_ids, nid) }
-              }
-            }
-          }
-          if !full_needed {
-            #reserve(&changed_nodes, changed_ids.len)
-            for nid in changed_ids[..] {
-              if has_i64(deleted_ids[..], nid) { continue }
-              n := core.get_node(app.engine, ws_id, nid) catch {
-                if !has_i64(deleted_ids[..], nid) { #push(&deleted_ids, nid) }
-                continue
-              }
-              #push(&changed_nodes, n)
-            }
-            if changed_nodes.len > 0 {
-              all_models = core.list_node_models_for_nodes(app.engine, ws_id, changed_nodes[..]) catch []
-              all_props = core.list_props_for_nodes(app.engine, ws_id, changed_nodes[..]) catch []
-            }
-          }
-        }
-      }
+      delta = compute_events_delta(app.engine, ws_id, since_seq)
     }
 
-    if read_err == 1 {
+    if delta.read_err == 1 {
       try send_json(res, 500, encode_error("failed to read event head"))
       return
     }
-    if read_err == 2 {
+    if delta.read_err == 2 {
       try send_json(res, 500, encode_error("failed to read events"))
       return
     }
-    if latest <= since_seq {
-      w := json.writer(#alloc([]u8, 96))
-      json.object_begin(&w)
-      json.field(&w, "seq", latest)
-      json.field(&w, "mode", "noop")
-      json.object_end(&w)
-      try send_json(res, 200, finish_or_fail(&w))
-      return
-    }
-    if full_needed {
-      w := json.writer(#alloc([]u8, 96))
-      json.object_begin(&w)
-      json.field(&w, "seq", latest)
-      json.field(&w, "mode", "full")
-      json.object_end(&w)
-      try send_json(res, 200, finish_or_fail(&w))
-      return
-    }
-
-    size: usize = 256 + deleted_ids.len * 24
-    for n in changed_nodes[..] {
-      size += core.node_json_size_opts(n, true)
-    }
-    for m in all_models {
-      size += jsize(m.name)
-    }
-    for p in all_props {
-      size += core.prop_json_size(p)
-    }
-    w := json.writer(#alloc([]u8, size))
-    json.object_begin(&w)
-    json.field(&w, "seq", latest)
-    json.field(&w, "mode", "delta")
-    json.key(&w, "nodes")
-    json.array_begin(&w)
-    for n in changed_nodes[..] {
-      core.write_node_preloaded_opts(&w, n, all_models, all_props, true)
-    }
-    json.array_end(&w)
-    json.key(&w, "deleted_ids")
-    json.array_begin(&w)
-    for id in deleted_ids[..] {
-      json.integer(&w, id)
-    }
-    json.array_end(&w)
-    json.object_end(&w)
-    try send_json(res, 200, finish_or_fail(&w))
+    try send_json(res, 200, encode_events_delta_result(&delta, since_seq))
   }
 }
 

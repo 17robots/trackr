@@ -700,3 +700,122 @@ export function evalItemsBlockData(
 function stripEmbedLines(md: string): string {
   return stripAllEmbedMarkers(md);
 }
+
+/* ---------------- Batched Body Hydration for Large Vaults ---------------- */
+
+export type BatchBodyFetcher = (wsId: number, ids: readonly number[]) => Promise<Map<number, string>>;
+
+let registeredBodyFetcher: BatchBodyFetcher | null = null;
+
+/** Registers the workspace batched node-body loader (using `client.getNodeBodies`) for Report Studio & Chronicle. */
+export function setNodeBodyFetcher(fn: BatchBodyFetcher | null): void {
+  registeredBodyFetcher = fn;
+}
+
+export function getNodeBodyFetcher(): BatchBodyFetcher | null {
+  return registeredBodyFetcher;
+}
+
+const BODY_FIELD_RE = /^(?:body|body_md)$/i;
+const BODY_EXPR_RE = /\bbody(?:_md)?\b/i;
+
+/** Whether a Report Studio spec reads page bodies (Items showBody, body/body_md columns, or body filters/formulas). */
+export function reportSpecNeedsBodies(spec: ReportDocSpec): boolean {
+  for (const blk of spec.blocks) {
+    if (blk.kind === "items" && (blk.showBody || BODY_EXPR_RE.test(blk.fields ?? ""))) {
+      return true;
+    }
+    if (
+      blk.kind === "table" &&
+      blk.columns.some((c) => BODY_FIELD_RE.test((c.field ?? "").trim()) || BODY_EXPR_RE.test(c.formula ?? ""))
+    ) {
+      return true;
+    }
+    if (blk.kind === "calculations" && blk.rows.some((r) => BODY_EXPR_RE.test(r.expr ?? ""))) {
+      return true;
+    }
+    if (blk.kind === "equation" && BODY_EXPR_RE.test(blk.evalExpr ?? "")) {
+      return true;
+    }
+  }
+  for (const src of spec.sources) {
+    if (src.filterScript && BODY_EXPR_RE.test(src.filterScript)) return true;
+    if (src.filterField && BODY_FIELD_RE.test(src.filterField.trim())) return true;
+    if ((src.filterRules ?? []).some((r) => BODY_FIELD_RE.test((r.field ?? "").trim()))) return true;
+  }
+  return false;
+}
+
+/** Collects unique node IDs across a report's candidate sources whose `body_omitted` flag is set. */
+export function collectReportOmittedBodyIds(
+  spec: ReportDocSpec,
+  container: TrackrNode,
+  allNodes: TrackrNode[],
+  allBlocks: PageBlock[],
+  formsByModel?: Record<string, ModelForm>,
+): number[] {
+  if (!reportSpecNeedsBodies(spec)) return [];
+  const ids = new Set<number>();
+  for (const src of spec.sources) {
+    const unfiltered = resolveReportSourceRows(
+      {
+        ...src,
+        dateField: undefined,
+        filterField: undefined,
+        filterRules: undefined,
+        filterScript: undefined,
+      },
+      container,
+      allNodes,
+      allBlocks,
+      {},
+      formsByModel,
+    ).rows;
+    for (const n of unfiltered) {
+      if (n.body_omitted) ids.add(n.id);
+    }
+  }
+  return Array.from(ids);
+}
+
+/** Returns a node list with hydrated bodies overlaid onto any matching `body_omitted` nodes. */
+export function mergeHydratedNodeBodies(
+  allNodes: readonly TrackrNode[],
+  bodyById: ReadonlyMap<number, string>,
+): TrackrNode[] {
+  if (bodyById.size === 0) return allNodes as TrackrNode[];
+  let changed = false;
+  const out = allNodes.map((n) => {
+    const body = bodyById.get(n.id);
+    if (body === undefined) return n;
+    if (!n.body_omitted && n.body_md === body) return n;
+    changed = true;
+    return { ...n, body_md: body, body_omitted: false };
+  });
+  return changed ? out : (allNodes as TrackrNode[]);
+}
+
+/** Hydrates any `body_omitted` source nodes needed by `spec` via a batched fetcher before evaluating or exporting. */
+export async function hydrateReportNodes(
+  spec: ReportDocSpec,
+  container: TrackrNode,
+  allNodes: TrackrNode[],
+  allBlocks: PageBlock[],
+  fetchBodies?: ((ids: readonly number[]) => Promise<Map<number, string>>) | null,
+  formsByModel?: Record<string, ModelForm>,
+): Promise<TrackrNode[]> {
+  const omittedIds = collectReportOmittedBodyIds(spec, container, allNodes, allBlocks, formsByModel);
+  if (omittedIds.length === 0) return allNodes;
+  const loader =
+    fetchBodies ??
+    (registeredBodyFetcher && container.workspace_id > 0
+      ? (ids: readonly number[]) => registeredBodyFetcher!(container.workspace_id, ids)
+      : null);
+  if (!loader) return allNodes;
+  try {
+    const bodyMap = await loader(omittedIds);
+    return mergeHydratedNodeBodies(allNodes, bodyMap);
+  } catch {
+    return allNodes;
+  }
+}

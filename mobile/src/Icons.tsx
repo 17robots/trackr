@@ -809,3 +809,25 @@ export function IconGlobe(p: IconProps) {
     </Svg>
   );
 }
+
+export function IconMaximize(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Polyline points="15 3 21 3 21 9" />
+      <Polyline points="9 21 3 21 3 15" />
+      <Line x1="21" y1="3" x2="14" y2="10" />
+      <Line x1="3" y1="21" x2="10" y2="14" />
+    </Svg>
+  );
+}
+
+export function IconMinimize(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Polyline points="4 14 10 14 10 20" />
+      <Polyline points="20 10 14 10 14 4" />
+      <Line x1="14" y1="10" x2="21" y2="3" />
+      <Line x1="3" y1="21" x2="10" y2="14" />
+    </Svg>
+  );
+}

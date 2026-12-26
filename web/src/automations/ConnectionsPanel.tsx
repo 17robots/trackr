@@ -1,16 +1,25 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type {
-  ConnectionAuthKind,
-  ConnectionInfo,
-  ConnectionInputDef,
-  ConnectionOutputDef,
-  ConnectionProvider,
-  IntegrationPackInfo,
-  UpsertConnectionInput,
+import {
+  TrackrClient,
+  type ConnectionAuthKind,
+  type ConnectionInfo,
+  type ConnectionInputDef,
+  type ConnectionOutputDef,
+  type ConnectionProvider,
+  type IntegrationPackInfo,
+  type UpsertConnectionInput,
 } from "../api";
 import type { AutomationDraft } from "./model";
 import { ConnectionDetailStudio, type StudioActions } from "./ConnectionStudios";
 import { getStarterRecipesForConnection, type StarterRecipeItem } from "./starterRecipes";
+
+function parseWorkspaceTargetFromOAuthUrl(oauthUrl: string): { baseUrl: string; wsId: number } | null {
+  const m = oauthUrl.match(/^(.*?)\/api\/v1\/workspaces\/(\d+)\/connections\//);
+  if (!m) return null;
+  const wsId = Number(m[2]);
+  if (!Number.isInteger(wsId) || wsId <= 0) return null;
+  return { baseUrl: m[1] || "", wsId };
+}
 
 const PROVIDER_PRESETS: {
   id: ConnectionProvider;
@@ -78,6 +87,7 @@ export interface ConnectionsPanelProps {
   onSave: (name: string, input: UpsertConnectionInput) => Promise<boolean>;
   onDelete: (name: string) => void;
   onRefresh: (name: string) => void;
+  onTest?: (conn: ConnectionInfo) => Promise<{ ok: boolean; message?: string; error?: string }>;
   oauthUrl: (name: string) => string;
   onUseInputInAutomation?: (draft: AutomationDraft) => void;
   onInstallRecipe?: (drafts: AutomationDraft[], title: string) => Promise<boolean>;
@@ -105,12 +115,65 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
   const [starterTarget, setStarterTarget] = createSignal<{ name: string; provider: string } | null>(null);
   const [enablingRecipeId, setEnablingRecipeId] = createSignal<string | null>(null);
   const [enabledRecipeIds, setEnabledRecipeIds] = createSignal<Set<string>>(new Set());
+  const [confirmDeleteName, setConfirmDeleteName] = createSignal<string | null>(null);
+  const [testingName, setTestingName] = createSignal<string | null>(null);
+  const [testFeedback, setTestFeedback] = createSignal<Record<string, { ok: boolean; text: string }>>({});
+
+  const editingConn = createMemo(() => props.connections.find((c) => c.name === name().trim()) ?? null);
+
+  async function runTestConnection(c: ConnectionInfo) {
+    if (testingName()) return;
+    setTestingName(c.name);
+    setTestFeedback((prev) => {
+      const next = { ...prev };
+      delete next[c.name];
+      return next;
+    });
+    try {
+      let res: { ok: boolean; message?: string; error?: string; status?: string };
+      if (props.onTest) {
+        res = await props.onTest(c);
+      } else {
+        const target = parseWorkspaceTargetFromOAuthUrl(props.oauthUrl(c.name));
+        if (!target) {
+          throw new Error("Workspace connection URL unavailable");
+        }
+        const api = new TrackrClient(target.baseUrl);
+        try {
+          res = await api.testConnection(target.wsId, c.id > 0 ? c.id : c.name);
+        } catch (err) {
+          // Graceful fallback if the server routes /connections/:name/test instead of :id
+          if (c.id > 0) {
+            res = await api.testConnection(target.wsId, c.name);
+          } else {
+            throw err;
+          }
+        }
+      }
+      setTestFeedback((prev) => ({
+        ...prev,
+        [c.name]: res.ok
+          ? { ok: true, text: res.message || "Connected" }
+          : { ok: false, text: res.error || res.message || "Connection check failed" },
+      }));
+    } catch (err) {
+      setTestFeedback((prev) => ({
+        ...prev,
+        [c.name]: {
+          ok: false,
+          text: err instanceof Error ? err.message : "Connection test failed",
+        },
+      }));
+    } finally {
+      setTestingName(null);
+    }
+  }
 
   const starterRecipes = createMemo<StarterRecipeItem[]>(() => {
     const t = starterTarget();
     if (!t) return [];
     const pack = (props.integrationPacks ?? []).find((p) => p.id === t.provider);
-    return getStarterRecipesForConnection(t.name, t.provider, pack);
+    return getStarterRecipesForConnection(t.name, t.provider, pack, props.connectionInputs);
   });
 
   async function enableStarterRecipe(r: StarterRecipeItem) {
@@ -119,7 +182,37 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
       return;
     }
     setEnablingRecipeId(r.id);
-    const ok = await props.onInstallRecipe([r.draft], r.name);
+    let draftToInstall = r.draft;
+    if (
+      draftToInstall.trigger.kind === "connection_event" &&
+      !draftToInstall.trigger.inputId &&
+      draftToInstall.trigger.connection &&
+      draftToInstall.trigger.providerEvent &&
+      draftToInstall.trigger.providerEvent !== "custom_poll" &&
+      props.studioActions?.saveInput
+    ) {
+      try {
+        const savedInput = await props.studioActions.saveInput(null, {
+          connection_name: draftToInstall.trigger.connection,
+          container_id: props.containerId ?? 0,
+          name: r.name,
+          event_kind: draftToInstall.trigger.providerEvent,
+          config: {
+            pollInterval: draftToInstall.trigger.pollInterval ?? 15,
+            ...(draftToInstall.trigger.pollUrl ? { pollUrl: draftToInstall.trigger.pollUrl } : {}),
+          },
+        });
+        if (savedInput?.id) {
+          draftToInstall = {
+            ...draftToInstall,
+            trigger: { ...draftToInstall.trigger, inputId: savedInput.id },
+          };
+        }
+      } catch {
+        // Keep providerEvent / pollUrl fallback if saving an Input Studio record fails
+      }
+    }
+    const ok = await props.onInstallRecipe([draftToInstall], r.name);
     setEnablingRecipeId(null);
     if (ok) {
       setEnabledRecipeIds((prev) => new Set([...prev, r.id]));
@@ -321,8 +414,28 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                     <Show when={authKind() !== "none"}>
                       <div class="obs-prop-row">
                         <div class="obs-prop-key"><span class="obs-prop-ico">●</span><span>{authKind() === "api_key" ? "api_key" : "token"}</span></div>
-                        <div class="obs-prop-val">
-                          <input type="password" class="obs-inline-input" value={accessToken()} placeholder="Paste API key / token (kept server-side only)" onInput={(e) => setAccessToken(e.currentTarget.value)} />
+                        <div class="obs-prop-val" style="flex-direction: column; align-items: stretch; gap: 3px">
+                          <input
+                            type="password"
+                            class="obs-inline-input"
+                            value={accessToken()}
+                            placeholder={
+                              editingConn()?.has_token
+                                ? (authKind() === "api_key"
+                                    ? "API key saved — leave blank to keep existing"
+                                    : "Token saved — leave blank to keep existing")
+                                : "Paste API key / token (kept server-side only)"
+                            }
+                            onInput={(e) => setAccessToken(e.currentTarget.value)}
+                          />
+                          <Show when={editingConn()?.has_token}>
+                            <span class="muted" style="font-size: 11px">
+                              ✓ {authKind() === "api_key" ? "API key" : "Token"} saved — leave blank to keep existing
+                              {tokenUrl().trim() !== (editingConn()?.token_url || "").trim()
+                                ? " (re-enter key if changing endpoint URL)"
+                                : ""}
+                            </span>
+                          </Show>
                         </div>
                       </div>
                     </Show>
@@ -351,8 +464,23 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                 </div>
                 <div class="obs-prop-row">
                   <div class="obs-prop-key"><span class="obs-prop-ico">●</span><span>client_secret</span></div>
-                  <div class="obs-prop-val">
-                    <input type="password" class="obs-inline-input" value={clientSecret()} placeholder="Optional for PKCE (blank keeps existing)" onInput={(e) => setClientSecret(e.currentTarget.value)} />
+                  <div class="obs-prop-val" style="flex-direction: column; align-items: stretch; gap: 3px">
+                    <input
+                      type="password"
+                      class="obs-inline-input"
+                      value={clientSecret()}
+                      placeholder={
+                        editingConn()?.has_client_secret
+                          ? "Client secret saved — leave blank to keep existing"
+                          : "Optional for PKCE (blank keeps existing)"
+                      }
+                      onInput={(e) => setClientSecret(e.currentTarget.value)}
+                    />
+                    <Show when={editingConn()?.has_client_secret}>
+                      <span class="muted" style="font-size: 11px">
+                        ✓ Client secret saved — leave blank to keep existing
+                      </span>
+                    </Show>
                   </div>
                 </div>
                 <div class="obs-prop-row">
@@ -491,8 +619,27 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                       <Show when={c.last_error}>
                         <span class="auto-row-last error">{c.last_error}</span>
                       </Show>
+                      <Show when={testFeedback()[c.name]}>
+                        {(fb) => (
+                          <span
+                            class={fb().ok ? "npill npill-green" : "auto-row-last error"}
+                            style={{ "font-size": "11.5px" }}
+                          >
+                            {fb().ok ? `✓ ${fb().text}` : `✕ ${fb().text}`}
+                          </span>
+                        )}
+                      </Show>
                     </div>
                     <div class="obs-list-right" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        class="obs-btn ghost"
+                        disabled={testingName() === c.name}
+                        title="Verify credentials and endpoint connectivity"
+                        onClick={() => void runTestConnection(c)}
+                      >
+                        {testingName() === c.name ? "Testing…" : "Test"}
+                      </button>
                       <button
                         type="button"
                         class="obs-btn ghost"
@@ -514,7 +661,37 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
                         <button type="button" class="obs-btn ghost" onClick={() => props.onRefresh(c.name)}>↻</button>
                       </Show>
                       <button type="button" class="obs-btn ghost" onClick={() => editExisting(c)}>Auth</button>
-                      <button type="button" class="obs-btn ghost" onClick={() => props.onDelete(c.name)}>Delete</button>
+                      <Show
+                        when={confirmDeleteName() === c.name}
+                        fallback={
+                          <button
+                            type="button"
+                            class="obs-btn ghost"
+                            onClick={() => setConfirmDeleteName(c.name)}
+                          >
+                            Delete
+                          </button>
+                        }
+                      >
+                        <button
+                          type="button"
+                          class="obs-btn"
+                          style={{ color: "var(--danger, #dc2626)", "border-color": "var(--danger, #dc2626)" }}
+                          onClick={() => {
+                            setConfirmDeleteName(null);
+                            props.onDelete(c.name);
+                          }}
+                        >
+                          Confirm delete
+                        </button>
+                        <button
+                          type="button"
+                          class="obs-btn ghost"
+                          onClick={() => setConfirmDeleteName(null)}
+                        >
+                          Cancel
+                        </button>
+                      </Show>
                     </div>
                   </div>
                 );

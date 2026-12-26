@@ -2,7 +2,21 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 import { MobileSheetPortal } from "./MobileSheetPortal";
 import { isNarrowViewport } from "./app/mobile";
 import { canEdit } from "./app/access";
-import { IconChevronDown } from "./Icons";
+import {
+  IconCalendar,
+  IconCheckSquare,
+  IconChevron,
+  IconChevronDown,
+  IconFileText,
+  IconHash,
+  IconLink,
+  IconList,
+  IconMail,
+  IconPhone,
+  IconStar,
+  IconTag,
+  IconZap,
+} from "./Icons";
 import {
   choiceColorsOf,
   cleanFieldDoc,
@@ -11,7 +25,6 @@ import {
   formatCurrencyValue,
   formatMultiValue,
   formatWikilinkOption,
-  formulaExprOf,
   getNodeTitleSet,
   isComputedField,
   isCurrencyField,
@@ -33,7 +46,6 @@ import {
   relationTargetOf,
   resolveDynamicSelectChoices,
   resolveRelationNodes,
-  rollupSpecOf,
   type CollectionFieldSpec,
   type CollectionFieldType,
   type FormField,
@@ -107,6 +119,134 @@ export function pageCustomKeys(node: TrackrNode, fields: FormField[]): string[] 
   );
 }
 
+function isTagPropName(name: string): boolean {
+  const low = name.trim().toLowerCase();
+  return low === "tag" || low === "tags";
+}
+
+function parseTagTokens(raw: PropValue | undefined): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (Array.isArray(raw)) {
+    return raw.map((x) => String(x).trim().replace(/^#/, "")).filter(Boolean);
+  }
+  return String(raw)
+    .split(",")
+    .map((s) => s.trim().replace(/^#/, ""))
+    .filter(Boolean);
+}
+
+function renderPropTypeIcon(f: FormField) {
+  const size = 13;
+  const cls = "page-prop-type-icon";
+  if (isComputedField(f)) return <IconZap size={size} class={cls} />;
+  if (relationTargetOf(f)) return <IconLink size={size} class={cls} />;
+  if (isTagPropName(f.name) || f.widget === "select") return <IconTag size={size} class={cls} />;
+  if (isMultiSelectField(f)) return <IconList size={size} class={cls} />;
+  if (f.widget === "checkbox") return <IconCheckSquare size={size} class={cls} />;
+  if (f.widget === "date" || f.widget === "datetime") return <IconCalendar size={size} class={cls} />;
+  if (isRatingField(f)) return <IconStar size={size} class={cls} />;
+  if (f.widget === "number" || isCurrencyField(f) || isProgressField(f)) {
+    return <IconHash size={size} class={cls} />;
+  }
+  const fmt = (f.format || "").toLowerCase();
+  if (fmt === "url" || f.widget === "url") return <IconLink size={size} class={cls} />;
+  if (fmt === "email" || f.widget === "email") return <IconMail size={size} class={cls} />;
+  if (fmt === "phone") return <IconPhone size={size} class={cls} />;
+  return <IconFileText size={size} class={cls} />;
+}
+
+function renderCustomPropIcon(key: string, val: PropValue | undefined) {
+  const size = 13;
+  const cls = "page-prop-type-icon";
+  if (isTagPropName(key)) return <IconTag size={size} class={cls} />;
+  if (typeof val === "boolean") return <IconCheckSquare size={size} class={cls} />;
+  if (typeof val === "number") return <IconHash size={size} class={cls} />;
+  const str = String(val ?? "").trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return <IconCalendar size={size} class={cls} />;
+  if (/^https?:\/\//i.test(str)) return <IconLink size={size} class={cls} />;
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str)) return <IconMail size={size} class={cls} />;
+  return <IconFileText size={size} class={cls} />;
+}
+
+function TagPillsPropField(props: {
+  value: PropValue | undefined;
+  readonly?: boolean;
+  placeholder?: string;
+  onCommit: (next: string) => void;
+}) {
+  const [editing, setEditing] = createSignal(false);
+  let cancelled = false;
+  const tokens = () => parseTagTokens(props.value);
+
+  return (
+    <Show
+      when={editing() && !props.readonly}
+      fallback={
+        <div
+          class={props.readonly ? "page-prop-tags-view" : "page-prop-tags-view clickable"}
+          role={props.readonly ? undefined : "button"}
+          tabindex={props.readonly ? undefined : 0}
+          onClick={() => {
+            if (!props.readonly) setEditing(true);
+          }}
+          onKeyDown={(e) => {
+            if (!props.readonly && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              setEditing(true);
+            }
+          }}
+        >
+          <Show
+            when={tokens().length > 0}
+            fallback={<span class="prop-pill-empty">{props.placeholder || "Empty"}</span>}
+          >
+            <For each={tokens()}>
+              {(tag) => <span class="prop-tag-pill">#{tag}</span>}
+            </For>
+          </Show>
+        </div>
+      }
+    >
+      <input
+        class="page-prop-input"
+        type="text"
+        value={tokens().join(", ")}
+        placeholder={props.placeholder || "tag1, tag2"}
+        ref={(el) => {
+          queueMicrotask(() => {
+            el.focus();
+            el.select();
+          });
+        }}
+        onBlur={(e) => {
+          if (cancelled) {
+            cancelled = false;
+            setEditing(false);
+            return;
+          }
+          const next = e.currentTarget.value.trim();
+          setEditing(false);
+          if (next !== String(props.value ?? "").trim()) {
+            props.onCommit(next);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            cancelled = true;
+            setEditing(false);
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.blur();
+          }
+        }}
+      />
+    </Show>
+  );
+}
+
 export interface PagePropertiesPanelProps {
   node: TrackrNode;
   allNodes: TrackrNode[];
@@ -144,6 +284,7 @@ export interface PagePropertiesPanelProps {
 export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
   let rootEl: HTMLDivElement | undefined;
   const [openPropPicker, setOpenPropPicker] = createSignal<string | null>(null);
+  const [showEmptyProps, setShowEmptyProps] = createSignal(false);
   const [relPickerFilter, setRelPickerFilter] = createSignal("");
   const [sourceAddDraft, setSourceAddDraft] = createSignal<Record<string, string>>({});
   const [addingProp, setAddingProp] = createSignal(false);
@@ -207,6 +348,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
       if (id === lastNodeId) return;
       lastNodeId = id;
       setAddingProp(false);
+      setShowEmptyProps(false);
       setOpenPropPicker(null);
       setRelPickerFilter("");
     },
@@ -252,7 +394,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const low = e.key.toLowerCase();
-      const visibleCount = isCollapsed() ? 0 : totalPropCount();
+      const visibleCount = isCollapsed() ? 0 : visiblePropCount();
       const maxSlot = visibleCount; // 0..visibleCount-1 = prop rows, visibleCount = "+ Add property"
 
       const clearInnerFocus = () => {
@@ -334,7 +476,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
           // Hide or show the properties and stay on the button.
           const collapse = !isCollapsed();
           setCollapsed(collapse);
-          props.onFocusSlot(collapse ? 0 : totalPropCount());
+          props.onFocusSlot(collapse ? 0 : visiblePropCount());
           return;
         }
         activateFocusedSlot(slot);
@@ -355,11 +497,32 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
 
   const customKeys = createMemo(() => pageCustomKeys(props.node, modelFields()));
 
+  const isFieldFilled = (f: FormField): boolean => {
+    if (isComputedField(f)) return true;
+    const raw = props.node.props[f.name];
+    if (f.widget === "checkbox" || typeof raw === "boolean") return parseCheckboxValue(raw);
+    return raw !== undefined && raw !== null && String(raw).trim() !== "";
+  };
+
+  const filledModelFields = createMemo(() => modelFields().filter(isFieldFilled));
+  const emptyModelFields = createMemo(() => modelFields().filter((f) => !isFieldFilled(f)));
+
+  const hasAnyFilledProp = () => filledModelFields().length + customKeys().length > 0;
+  const visibleModelFields = createMemo(() => {
+    if (showEmptyProps() || !hasAnyFilledProp() || emptyModelFields().length === 0) {
+      return modelFields();
+    }
+    return filledModelFields();
+  });
+  const hiddenEmptyCount = () =>
+    showEmptyProps() || !hasAnyFilledProp() ? 0 : emptyModelFields().length;
+
   const totalPropCount = () => modelFields().length + customKeys().length;
+  const visiblePropCount = () => visibleModelFields().length + customKeys().length;
 
   function cycleFocusedProperty(slot: number, dir: -1 | 1): boolean {
     if (isCollapsed()) return false;
-    const mFields = modelFields();
+    const mFields = visibleModelFields();
     if (slot < 0 || slot >= mFields.length) return false;
     const f = mFields[slot];
     if (!f) return false;
@@ -397,12 +560,12 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
 
   function activateFocusedSlot(slot: number) {
     if (!canEdit()) return;
-    const visibleCount = isCollapsed() ? 0 : totalPropCount();
+    const visibleCount = isCollapsed() ? 0 : visiblePropCount();
     if (slot >= visibleCount) {
       startAdding();
       return;
     }
-    const mFields = modelFields();
+    const mFields = visibleModelFields();
     if (slot >= 0 && slot < mFields.length) {
       const f = mFields[slot];
       if (f && (f.widget === "checkbox" || typeof props.node.props[f.name] === "boolean")) {
@@ -654,17 +817,23 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
       })();
       const colMap = choiceColorsOf(f);
       const selected = () => parseMultiValue(raw());
+      const tagStyle = isTagPropName(f.name);
       return (
         <div class="source-chip-list">
           <For each={opts}>
             {(opt) => {
               const active = () => selected().includes(opt);
               const color = notionColorForValue(opt, colMap);
+              const cleanOpt = opt.replace(/^#/, "");
               return (
                 <span
                   role="button"
                   tabindex={canEdit() ? 0 : -1}
-                  class={`npill npill-${color} ${canEdit() ? "clickable" : ""} ${active() ? "multi-on" : "multi-off"}`}
+                  class={
+                    tagStyle
+                      ? `prop-tag-pill ${canEdit() ? "clickable" : ""} ${active() ? "multi-on" : "multi-off"}`
+                      : `npill npill-${color} ${canEdit() ? "clickable" : ""} ${active() ? "multi-on" : "multi-off"}`
+                  }
                   onClick={() => {
                     if (!canEdit()) return;
                     const cur = selected();
@@ -680,9 +849,9 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                     }
                   }}
                 >
-                  <span>{active() ? "✓" : "+"}</span>
+                  <span>{active() ? (tagStyle ? "#" : "✓") : "+"}</span>
                   <SelectPillLabel
-                    value={opt}
+                    value={tagStyle ? cleanOpt : opt}
                     allNodes={props.allNodes}
                     onOpenWikilink={active() ? props.onOpenWikilink : undefined}
                     disableNav={!active()}
@@ -1115,6 +1284,16 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
             : "text";
 
     if (inputType === "text") {
+      if (isTagPropName(f.name)) {
+        return (
+          <TagPillsPropField
+            value={raw()}
+            readonly={!canEdit()}
+            placeholder={f.default || f.format || "Add tags…"}
+            onCommit={(val) => props.onUpdateProp(props.node, f.name, val)}
+          />
+        );
+      }
       return (
         <WikilinkPropField
           value={String(raw() ?? "")}
@@ -1221,7 +1400,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
   }
 
 
-  const footerSlot = () => (isCollapsed() ? 0 : totalPropCount());
+  const footerSlot = () => (isCollapsed() ? 0 : visiblePropCount());
 
   const collapsedSummary = createMemo(() => {
     if (!isCollapsed() || totalPropCount() === 0) return [] as Array<{ label: string; value: string }>;
@@ -1263,7 +1442,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
       ref={(el) => {
         rootEl = el;
       }}
-      data-prop-count={isCollapsed() ? 0 : totalPropCount()}
+      data-prop-count={isCollapsed() ? 0 : visiblePropCount()}
       class={[
         "page-props-section",
         totalPropCount() > 0 && !isCollapsed() ? "has-props" : "",
@@ -1272,9 +1451,51 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
         .filter(Boolean)
         .join(" ")}
     >
+      <Show when={totalPropCount() > 0}>
+        <div class="page-props-header">
+          <button
+            type="button"
+            // Same slot as "+ Add property": the Escape ladder looks for a highlighted slot.
+            data-item-slot={slotAttr(footerSlot())}
+            class={[
+              "page-props-header-btn page-props-toggle",
+              isCollapsed() && collapsedSummary().length > 0 ? "has-summary" : "",
+              props.focusedSlot === footerSlot() && footerOnToggle() ? "item-row-focused" : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            title="Show / hide properties (P)"
+            onClick={() => setCollapsed(!isCollapsed())}
+          >
+            <IconChevron size={11} open={!isCollapsed()} class="page-props-header-caret" />
+            <Show
+              when={isCollapsed()}
+              fallback={<span>Properties</span>}
+            >
+              <Show
+                when={collapsedSummary().length > 0}
+                fallback={`Show ${totalPropCount()} ${totalPropCount() === 1 ? "property" : "properties"}`}
+              >
+                <span class="page-props-summary-strip">
+                  <span class="page-props-summary-prefix">Show </span>
+                  <For each={collapsedSummary()}>
+                    {(it) => (
+                      <>
+                        <span class="page-props-summary-sep">·</span>
+                        <span class="page-props-summary-val">{it.value}</span>
+                      </>
+                    )}
+                  </For>
+                </span>
+              </Show>
+            </Show>
+          </button>
+        </div>
+      </Show>
+
       <Show when={!isCollapsed() && totalPropCount() > 0}>
         <div class="page-props-rows">
-          <For each={modelFields()}>
+          <For each={visibleModelFields()}>
             {(f, idx) => (
               <div
                 data-prop-slot={idx()}
@@ -1288,13 +1509,8 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                 onClick={() => props.onFocusSlot(idx())}
               >
                 <div class="page-prop-key">
-                  <Show when={formulaExprOf(f) !== null}>
-                    <span class="computed-glyph">ƒ </span>
-                  </Show>
-                  <Show when={rollupSpecOf(f) !== null}>
-                    <span class="computed-glyph">Σ </span>
-                  </Show>
-                  <span>{f.name}</span>
+                  <span class="page-prop-icon-slot">{renderPropTypeIcon(f)}</span>
+                  <span class="page-prop-key-label">{f.name}</span>
                 </div>
                 <div class="page-prop-val">{renderFieldControl(f)}</div>
               </div>
@@ -1303,7 +1519,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
 
           <For each={customKeys()}>
             {(k, idx) => {
-              const slotIdx = () => modelFields().length + idx();
+              const slotIdx = () => visibleModelFields().length + idx();
               return (
                 <div
                   data-prop-slot={slotIdx()}
@@ -1315,16 +1531,32 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                   }
                   onClick={() => props.onFocusSlot(slotIdx())}
                 >
-                  <div class="page-prop-key">{k}</div>
+                  <div class="page-prop-key">
+                    <span class="page-prop-icon-slot">
+                      {renderCustomPropIcon(k, props.node.props[k])}
+                    </span>
+                    <span class="page-prop-key-label">{k}</span>
+                  </div>
                   <div class="page-prop-val row" style="gap: 4px">
                     <div style="flex: 1; min-width: 0">
-                      <WikilinkPropField
-                        value={String(props.node.props[k] ?? "")}
-                        propName={k}
-                        allNodes={props.allNodes}
-                        onOpenWikilink={props.onOpenWikilink}
-                        onCommit={(val) => props.onUpdateProp(props.node, k, val)}
-                      />
+                      <Show
+                        when={isTagPropName(k)}
+                        fallback={
+                          <WikilinkPropField
+                            value={String(props.node.props[k] ?? "")}
+                            propName={k}
+                            allNodes={props.allNodes}
+                            onOpenWikilink={props.onOpenWikilink}
+                            onCommit={(val) => props.onUpdateProp(props.node, k, val)}
+                          />
+                        }
+                      >
+                        <TagPillsPropField
+                          value={props.node.props[k]}
+                          readonly={!canEdit()}
+                          onCommit={(val) => props.onUpdateProp(props.node, k, val)}
+                        />
+                      </Show>
                     </div>
                     <Show when={canEdit()}>
                       <button
@@ -1366,43 +1598,22 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
               + Add property
             </button>
           </Show>
-          <Show when={totalPropCount() > 0}>
+          <Show when={!isCollapsed() && hiddenEmptyCount() > 0}>
             <button
               type="button"
-              // Same slot as "+ Add property": the Escape ladder looks for a highlighted slot.
-              data-item-slot={slotAttr(footerSlot())}
-              class={[
-                "page-add-prop-quiet page-props-toggle",
-                isCollapsed() && collapsedSummary().length > 0 ? "has-summary" : "",
-                props.focusedSlot === footerSlot() && footerOnToggle() ? "item-row-focused" : "",
-              ]
-                .filter(Boolean)
-                .join(" ")}
-              title="Show / hide properties (P)"
-              onClick={() => setCollapsed(!isCollapsed())}
+              class="page-add-prop-quiet page-props-empty-toggle"
+              onClick={() => setShowEmptyProps(true)}
             >
-              <Show
-                when={isCollapsed()}
-                fallback="Hide"
-              >
-                <Show
-                  when={collapsedSummary().length > 0}
-                  fallback={`Show ${totalPropCount()} ${totalPropCount() === 1 ? "property" : "properties"}`}
-                >
-                  <span class="page-props-summary-strip">
-                    <span class="page-props-summary-prefix">Show </span>
-                    <For each={collapsedSummary()}>
-                      {(it) => (
-                        <>
-                          <span class="page-props-summary-sep">·</span>
-                          <span class="page-props-summary-val">{it.value}</span>
-                        </>
-                      )}
-                    </For>
-                    <span class="page-props-summary-caret">▾</span>
-                  </span>
-                </Show>
-              </Show>
+              +{hiddenEmptyCount()} empty
+            </button>
+          </Show>
+          <Show when={!isCollapsed() && showEmptyProps() && emptyModelFields().length > 0 && hasAnyFilledProp()}>
+            <button
+              type="button"
+              class="page-add-prop-quiet page-props-empty-toggle"
+              onClick={() => setShowEmptyProps(false)}
+            >
+              Hide empty
             </button>
           </Show>
         </div>

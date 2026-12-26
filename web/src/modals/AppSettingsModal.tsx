@@ -14,6 +14,8 @@ import {
 } from "../api";
 import { setVaultAccess } from "../app/access";
 import {
+  foreignBearerFor,
+  isForeignUrl,
   loadServerTokens,
   otherServers,
   saveDesktopRemoteVault,
@@ -174,6 +176,8 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   const [backupDir, setBackupDir] = createSignal("");
   const [backingUp, setBackingUp] = createSignal(false);
   const [downloadingBackup, setDownloadingBackup] = createSignal<string | null>(null);
+  const [restoringBackup, setRestoringBackup] = createSignal<string | null>(null);
+  const [backupRestoreMsg, setBackupRestoreMsg] = createSignal("");
   const [checkingRelease, setCheckingRelease] = createSignal(false);
   const [releaseInfo, setReleaseInfo] = createSignal<GithubReleaseCheck | "error" | null>(null);
   const [clipCopied, setClipCopied] = createSignal<"" | "bookmarklet" | "cli" | "ios" | "mise" | "relay_uid">("");
@@ -195,6 +199,21 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
   const activeMirrorDir = () => (parseFlatDcf(props.workspace?.settings_dcf || "").mirror_dir ?? "").trim();
   const activeMirrorGitAuto = () =>
     (parseFlatDcf(props.workspace?.settings_dcf || "").mirror_git_auto ?? "").trim() === "true";
+  const dcfMirrorError = () =>
+    (parseFlatDcf(props.workspace?.settings_dcf || "").mirror_last_error ?? "").trim();
+  const dcfMirrorLastOk = () => {
+    const raw = (parseFlatDcf(props.workspace?.settings_dcf || "").mirror_last_ok ?? "").trim();
+    const n = raw ? Number(raw) : 0;
+    return Number.isFinite(n) ? n : 0;
+  };
+  const [mirrorWatchStatus, setMirrorWatchStatus] = createSignal<{
+    active?: boolean;
+    dir?: string;
+    last_ok?: number;
+    last_error?: string;
+    last_error_at?: number;
+    status?: string;
+  } | null>(null);
   const [mirrorDraft, setMirrorDraft] = createSignal(activeMirrorDir());
   createEffect(
     () => activeMirrorDir(),
@@ -202,6 +221,124 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
       setMirrorDraft(saved);
     },
   );
+  createEffect(
+    () => [props.connected, props.activeUrl, props.workspace?.id ?? 0, activeMirrorDir()] as const,
+    ([conn, url, wsId, dir]) => {
+      setMirrorWatchStatus(null);
+      if (!conn || !wsId || !dir) return;
+      const cleanUrl = (url || "").trim().replace(/\/+$/, "");
+      if (!cleanUrl || /^(local|relay):\/\//i.test(cleanUrl)) return;
+      let cancelled = false;
+      const fetchMirrorStatus = async () => {
+        try {
+          const foreign = isForeignUrl(cleanUrl);
+          const token = foreign ? foreignBearerFor(cleanUrl) : "";
+          const headers: Record<string, string> = {};
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const res = await fetch(`${cleanUrl}/api/v1/sync/status`, {
+            cache: "no-store",
+            headers,
+            ...(foreign ? { credentials: "omit" as RequestCredentials } : {}),
+          });
+          if (cancelled || !res.ok) return;
+          const data = (await res.json()) as {
+            mirrors?: Array<{
+              workspace_id: number;
+              dir_path: string;
+              last_ok: number;
+              last_error: string;
+              last_error_at: number;
+            }>;
+          };
+          const match = Array.isArray(data?.mirrors)
+            ? data.mirrors.find((m) => m.workspace_id === wsId)
+            : undefined;
+          if (!cancelled && match) {
+            setMirrorWatchStatus({
+              active: true,
+              dir: match.dir_path,
+              last_ok: match.last_ok,
+              last_error: match.last_error,
+              last_error_at: match.last_error_at,
+            });
+          }
+        } catch {
+          // Server may not expose mirror status in /api/v1/sync/status yet; fall back cleanly.
+        }
+      };
+      void fetchMirrorStatus();
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+  const effectiveMirrorError = () =>
+    (mirrorWatchStatus()?.last_error ?? "").trim() || dcfMirrorError();
+  const effectiveMirrorLastOk = () => {
+    const fromApi = mirrorWatchStatus()?.last_ok ?? 0;
+    return fromApi > 0 ? fromApi : dcfMirrorLastOk();
+  };
+  const mirrorStatusLabel = () => {
+    if (!activeMirrorDir()) return "Off";
+    if (effectiveMirrorError()) return "Error";
+    const lastOk = effectiveMirrorLastOk();
+    if (lastOk > 0) {
+      const sec = Math.max(0, Math.round(Date.now() / 1000 - lastOk));
+      const ago =
+        sec < 60
+          ? "just now"
+          : sec < 3600
+            ? `${Math.floor(sec / 60)}m ago`
+            : `${Math.floor(sec / 3600)}h ago`;
+      return `Active · synced ${ago}`;
+    }
+    const st = mirrorWatchStatus();
+    if (st?.status) return st.status;
+    if (st?.active === false) return "Paused";
+    return "Configured (every 2s)";
+  };
+
+  async function handleRestoreServerBackup(filename: string) {
+    const cleanUrl = (props.activeUrl || "").trim().replace(/\/+$/, "");
+    if (!cleanUrl || /^(local|relay):\/\//i.test(cleanUrl)) return;
+    if (props.askConfirm) {
+      const ok = await props.askConfirm({
+        title: "Restore database snapshot?",
+        message: `Restore "${filename}" into this vault? Current unsaved changes since that snapshot will be replaced.`,
+        confirmLabel: "Restore snapshot",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setRestoringBackup(filename);
+    setBackupRestoreMsg("");
+    try {
+      const foreign = isForeignUrl(cleanUrl);
+      const token = foreign ? foreignBearerFor(cleanUrl) : "";
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`${cleanUrl}/api/v1/backups/${encodeURIComponent(filename)}/restore`, {
+        method: "POST",
+        headers,
+        ...(foreign ? { credentials: "omit" as RequestCredentials } : {}),
+      });
+      if (res.ok) {
+        setBackupRestoreMsg(`Restored "${filename}". Reloading vault…`);
+        props.onConnectTo(props.activeUrl);
+      } else if (res.status === 404 || res.status === 405 || res.status === 501) {
+        setBackupRestoreMsg(
+          `In-place restore is not enabled on this server version. Download "${filename}" and replace your vault .trackr file while the server is stopped.`,
+        );
+      } else {
+        const text = await res.text().catch(() => "");
+        setBackupRestoreMsg(text || `Restore failed (HTTP ${res.status}).`);
+      }
+    } catch (e) {
+      setBackupRestoreMsg(e instanceof Error ? e.message : "Failed to restore backup snapshot.");
+    } finally {
+      setRestoringBackup((cur) => (cur === filename ? null : cur));
+    }
+  }
   let vaultsSectionEl: HTMLDivElement | undefined;
   const [, setTokenTick] = createSignal(0);
   const [currentUser, setCurrentUser] = createSignal<ServerUser | null>(null);
@@ -1779,8 +1916,11 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
           <div class="field" style="margin-top: 10px">
             <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
               <span>Live Folder Mirror</span>
-              <span class="muted" style="font-size: 11px; font-weight: 400">
-                {activeMirrorDir() ? "Active (syncs every 2s)" : "Off"}
+              <span
+                class={effectiveMirrorError() ? "login-error" : "muted"}
+                style="font-size: 11px; font-weight: 500"
+              >
+                {mirrorStatusLabel()}
               </span>
             </label>
             <div class="row" style="gap: 6px; align-items: center">
@@ -1827,6 +1967,11 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                 />
                 <span>Auto-commit mirrored changes to Git (when folder has a <code>.git</code> repo)</span>
               </label>
+            </Show>
+            <Show when={effectiveMirrorError()}>
+              <div class="login-error" style="font-size: 11px; margin-top: 6px">
+                Mirror sync error: {effectiveMirrorError()}
+              </div>
             </Show>
             <div class="muted" style="font-size: 11px; margin-top: 4px; line-height: 1.4">
               Mirrors this vault live on the server as clean <code>.md</code>, <code>.collection.dcf</code>,{" "}
@@ -1908,9 +2053,24 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                           {downloadingBackup() === b.filename ? "…" : "⤓"}
                         </button>
                       </Show>
+                      <button
+                        type="button"
+                        class="ghost-tool"
+                        style="font-size: 11px; padding: 1px 6px; flex-shrink: 0"
+                        disabled={restoringBackup() === b.filename}
+                        title={`Restore ${b.filename}`}
+                        onClick={() => void handleRestoreServerBackup(b.filename)}
+                      >
+                        {restoringBackup() === b.filename ? "…" : "↺ Restore"}
+                      </button>
                     </div>
                   )}
                 </For>
+                <Show when={backupRestoreMsg()}>
+                  <div style="margin-top: 4px; color: var(--text-soft); line-height: 1.4">
+                    {backupRestoreMsg()}
+                  </div>
+                </Show>
               </div>
             </Show>
           </div>

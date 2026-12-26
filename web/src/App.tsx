@@ -38,13 +38,19 @@ import { createWorkspaceSettingsActions } from "./app/workspaceSettings";
 import { createModelActions } from "./app/modelActions";
 import { createAttachmentActions } from "./app/attachments";
 import { createAutomationViews } from "./app/automationViews";
-import { createWorkspaceData, evictColdBodies } from "./app/workspaceData";
+import {
+  collectPinnedBodyIds,
+  createBatchedBodyHydrator,
+  createWorkspaceData,
+  evictColdBodies,
+} from "./app/workspaceData";
 import { isMobileOfflineEnabled } from "./app/localVaults";
 import { createFeedback } from "./app/feedback";
 import { IconAlertTriangle } from "./Icons";
 import { canEdit, setCurrentUser, setVaultAccess, VIEW_ONLY_MESSAGE } from "./app/access";
 import { createServerSync, nextReconnectDelayMs } from "./app/serverSync";
 import { setAiBridge } from "./aiBridge";
+import { setNodeBodyFetcher } from "./reportStudio/evaluate";
 import { setUndoHost } from "./undoHost";
 import { createBrowserSync } from "./app/browserSync";
 import { createOverlayState } from "./app/overlayState";
@@ -56,6 +62,9 @@ import {
   countOfflineEditsFor,
   dropOfflineEdit,
   flushOfflineEditsFor,
+  loadOfflineEdits,
+  setOfflineRejectionHandler,
+  setOfflineStorageErrorHandler,
   subscribeOfflineEdits,
   type OfflineEditConflict,
 } from "./app/offlineEdits";
@@ -65,7 +74,7 @@ import {
   hydrateOfflineAttachmentUrls,
   subscribeOfflineAttachments,
 } from "./app/offlineAttachments";
-import type { ConflictInfo } from "./conflicts";
+import { mergeConflictBodies, type ConflictInfo } from "./conflicts";
 
 const OfflineConflictModal = lazy(() => import("./modals/ConflictDiffModal"), {
   export: "ConflictDiffModal",
@@ -115,7 +124,12 @@ import {
   nodeIconOf,
   type PickerCandidate,
 } from "./app/workspaceHelpers";
-import { createSyncStatus, syncPillState } from "./syncStatus";
+import {
+  combinedSyncPillState,
+  createRelaySyncStatus,
+  createSyncStatus,
+  syncPillState,
+} from "./syncStatus";
 import {
   buildSavedServersPayload,
   fetchDesktopState,
@@ -272,6 +286,7 @@ export function App() {
   });
   onCleanup(() => setUndoHost(null));
   const syncStatus = createSyncStatus(activeUrl);
+  const relaySyncStatus = createRelaySyncStatus(activeUrl, client, connected);
   onSettled(() => {
     const fb = takeAuthFeedbackFromHash();
     if (fb.linked) showToast(`Linked ${fb.linked} sign-in`);
@@ -383,6 +398,15 @@ export function App() {
   onCleanup(subscribeOfflineEdits(() => setOfflineEditsTick((n) => n + 1)));
   onCleanup(subscribeOfflineAttachments(() => setOfflineEditsTick((n) => n + 1)));
   onSettled(() => {
+    setOfflineStorageErrorHandler((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`Offline storage full — unable to save edit (${msg})`);
+    });
+    setOfflineRejectionHandler((rej) => {
+      const label = rej.title || rej.filename || (rej.nodeId ? `page #${rej.nodeId}` : rej.kind);
+      const code = rej.status ? ` (HTTP ${rej.status})` : "";
+      showToast(`Offline ${rej.kind} rejected for "${label}"${code}: ${rej.reason}`);
+    });
     void hydrateOfflineAttachmentUrls();
     try {
       const params = new URLSearchParams(window.location.search);
@@ -402,6 +426,10 @@ export function App() {
       // ignore non-browser env
     }
   });
+  onCleanup(() => {
+    setOfflineStorageErrorHandler(null);
+    setOfflineRejectionHandler(null);
+  });
   const pendingOfflineEditCount = () => {
     offlineEditsTick();
     return (
@@ -411,12 +439,44 @@ export function App() {
   };
   const [offlineConflicts, setOfflineConflicts] = createSignal<OfflineEditConflict[]>([]);
   const [resolvingOfflineConflict, setResolvingOfflineConflict] = createSignal<OfflineEditConflict | null>(null);
+  const notifiedConflictKeys = new Set<string>();
+
+  function offlineConflictKey(c: OfflineEditConflict): string {
+    return `${c.url}|${c.wsId}|${c.nodeId}|${c.serverNode.updated_at}|${c.localEdit.updatedAt}`;
+  }
+
+  function rewriteConflictBodyUrl(
+    c: OfflineEditConflict,
+    placeholder: string,
+    realUrl: string,
+  ): OfflineEditConflict {
+    const localBody = c.localEdit.body_md;
+    const serverBody = c.serverNode.body_md;
+    const localChanged = Boolean(localBody && localBody.includes(placeholder));
+    const serverChanged = Boolean(serverBody && serverBody.includes(placeholder));
+    if (!localChanged && !serverChanged) return c;
+    return {
+      ...c,
+      localEdit: localChanged
+        ? { ...c.localEdit, body_md: localBody!.split(placeholder).join(realUrl) }
+        : c.localEdit,
+      serverNode: serverChanged
+        ? { ...c.serverNode, body_md: serverBody.split(placeholder).join(realUrl) }
+        : c.serverNode,
+    };
+  }
 
   function toOfflineConflictInfo(c: OfflineEditConflict): ConflictInfo {
+    const mergedProps: Record<string, PropValue> = {
+      ...(c.serverNode.props ?? {}),
+      ...(c.localEdit.props ?? {}),
+      ...(c.localEdit.icon !== undefined ? { _icon: c.localEdit.icon } : {}),
+    };
     const localCopy: TrackrNode = {
       ...c.serverNode,
       title: c.localEdit.title ?? c.serverNode.title,
       body_md: c.localEdit.body_md ?? c.serverNode.body_md,
+      props: mergedProps,
     };
     return {
       role: "original",
@@ -424,6 +484,7 @@ export function App() {
       copy: localCopy,
       source: "this device (offline)",
       allCopies: [localCopy],
+      isOffline: true,
     };
   }
 
@@ -438,13 +499,29 @@ export function App() {
         setNodes((prev) => prev.map((n) => (n.id === c.serverNode.id ? c.serverNode : n)));
         showToast(`Kept server version of "${c.serverNode.title}"`);
       } else {
-        const patch: { title?: string; body_md?: string; props?: Record<string, any> } = {};
+        const patch: { title?: string; body_md?: string; props?: Record<string, PropValue> } = {};
+        const mergedProps: Record<string, PropValue> = {
+          ...(c.localEdit.props ?? {}),
+          ...(c.localEdit.icon !== undefined ? { _icon: c.localEdit.icon } : {}),
+        };
         if (choice === "use_local") {
           if (c.localEdit.title !== undefined) patch.title = c.localEdit.title;
           if (c.localEdit.body_md !== undefined) patch.body_md = c.localEdit.body_md;
-          if (c.localEdit.props) patch.props = c.localEdit.props;
+          if (Object.keys(mergedProps).length > 0) patch.props = mergedProps;
         } else {
-          patch.body_md = mergedBody ?? c.localEdit.body_md ?? c.serverNode.body_md;
+          patch.body_md =
+            mergedBody ??
+            mergeConflictBodies(
+              c.serverNode.body_md,
+              c.localEdit.body_md ?? c.serverNode.body_md,
+              "this device (offline)",
+            );
+          if (c.localEdit.title !== undefined && c.localEdit.title !== c.serverNode.title) {
+            patch.title = c.localEdit.title;
+          }
+          if (Object.keys(mergedProps).length > 0) {
+            patch.props = mergedProps;
+          }
         }
         const updated = await client().updateNode(c.wsId, c.nodeId, patch);
         dropOfflineEdit(c.url, c.wsId, c.nodeId);
@@ -455,6 +532,7 @@ export function App() {
             : `Saved your offline version of "${updated.title}"`,
         );
       }
+      notifiedConflictKeys.delete(offlineConflictKey(c));
       setOfflineConflicts((prev) => prev.filter((x) => !(x.wsId === c.wsId && x.nodeId === c.nodeId)));
       setResolvingOfflineConflict(null);
     } catch (e) {
@@ -475,7 +553,7 @@ export function App() {
     let syncedEdits = 0;
     let syncedAtts = 0;
     const remaining = [...pending];
-    const detectedConflicts: OfflineEditConflict[] = [];
+    let detectedConflicts: OfflineEditConflict[] = [];
     const tempIdMap = new Map<number, number>();
     try {
       for (const item of pending) {
@@ -525,13 +603,32 @@ export function App() {
             setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
           },
           tempIdMap,
+          (placeholder, realUrl) => {
+            detectedConflicts = detectedConflicts.map((c) => rewriteConflictBodyUrl(c, placeholder, realUrl));
+            setOfflineConflicts((prev) => prev.map((c) => rewriteConflictBodyUrl(c, placeholder, realUrl)));
+            setResolvingOfflineConflict((cur) => (cur ? rewriteConflictBodyUrl(cur, placeholder, realUrl) : cur));
+          },
         );
       }
       if (detectedConflicts.length > 0) {
+        // Re-read persisted edits so any rewritten `trackr-offline://` URLs are reflected in memory.
+        const latestEdits = loadOfflineEdits();
+        detectedConflicts = detectedConflicts.map((c) => {
+          const fresh = latestEdits.find(
+            (e) => e.url === c.url && e.wsId === c.wsId && e.nodeId === c.nodeId,
+          );
+          return fresh ? { ...c, localEdit: fresh } : c;
+        });
+        const newConflicts = detectedConflicts.filter((c) => !notifiedConflictKeys.has(offlineConflictKey(c)));
+        for (const c of newConflicts) notifiedConflictKeys.add(offlineConflictKey(c));
         setOfflineConflicts(detectedConflicts);
-        showToast(
-          `${detectedConflicts.length} offline edit conflict${detectedConflicts.length === 1 ? "" : "s"} — tap Resolve to review`,
-        );
+        if (newConflicts.length > 0) {
+          showToast(
+            `${detectedConflicts.length} offline edit conflict${detectedConflicts.length === 1 ? "" : "s"} — tap Resolve to review`,
+          );
+        }
+      } else {
+        setOfflineConflicts((prev) => prev.filter((c) => !(c.wsId === ws.id && c.url === activeUrl().replace(/\/+$/, ""))));
       }
       const totalSynced = syncedCaptures + syncedEdits + syncedAtts;
       if (totalSynced > 0) {
@@ -543,6 +640,14 @@ export function App() {
   }
 
   const totalPendingOffline = () => offlineQueue().length + pendingOfflineEditCount();
+  const unconflictedPendingOffline = () => {
+    const wsId = workspace()?.id;
+    const normActive = activeUrl().replace(/\/+$/, "");
+    const activeConflicts = offlineConflicts().filter(
+      (c) => c.url === normActive && (wsId == null || c.wsId === wsId),
+    ).length;
+    return Math.max(0, totalPendingOffline() - activeConflicts);
+  };
   const [syncingPending, setSyncingPending] = createSignal(false);
 
   async function retryPendingOfflineSync() {
@@ -594,11 +699,11 @@ export function App() {
   }
 
   createEffect(
-    () => [isOnline(), connected(), totalPendingOffline()] as const,
+    () => [isOnline(), connected(), unconflictedPendingOffline()] as const,
     ([online, conn, count]) => {
       if (online && conn && count > 0) void flushOfflineCaptures();
-      // Retry periodically while offline changes are queued so reconnecting Tailscale/VPN
-      // auto-syncs even when navigator.onLine never flipped false->true.
+      // Retry periodically while unconflicted offline changes are queued so reconnecting
+      // Tailscale/VPN auto-syncs without re-triggering resolved/paused conflict toasts.
       if (count > 0) {
         const timer = window.setInterval(() => {
           if (document.visibilityState === "hidden") return;
@@ -669,7 +774,7 @@ export function App() {
     pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw, applyPulledSettings,
     vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings,
     setDefaultPageTemplate, setMirrorDir, setMirrorGitAuto, savedSearches, saveSearch, removeSavedSearch,
-    isPinned, togglePin, recordRecent, dismissRecent,
+    isPinned, togglePin, recordRecent,
     pruneNodeIdsFromHistory,
   } = createWorkspaceSettingsActions({ workspace, setWorkspace, sidebarOrder, setSidebarOrderRaw, client, showToast, pageTemplates });
   const effectiveVimMode = () => vimMode() && !touchOnly();
@@ -1040,63 +1145,56 @@ export function App() {
   };
 
   // Lazy-body hydration & bounded LRU body cache: when bootstrap/reload omits bodies on large vaults,
-  // fetch the full body_md on demand as soon as a page is opened in the primary pane, split pane, or peek,
-  // and evict cold non-dirty hydrated bodies beyond the 80-page cap so long sessions stay bounded in RAM.
-  const inflightBodyFetches = new Map<string, Promise<TrackrNode | null>>();
+  // batch-fetch full body_md on demand (coalescing same-tick requests into one POST /nodes/bodies
+  // call and one setRawNodes sweep) and evict cold non-dirty, non-pinned bodies beyond the LRU cap.
   const hydratedBodyLru = new Set<number>();
   let lastBodyLruWsId: number | null = null;
   const touchHydratedBodyLru = (id: number) => {
     hydratedBodyLru.delete(id);
     hydratedBodyLru.add(id);
   };
-  const hydrateNodeBody = (nodeId: number, extraPinnedIds?: number[]): Promise<TrackrNode | null> => {
-    const ws = workspace();
-    if (!ws || !connected() || nodeId <= 0) return Promise.resolve(null);
-    const existing = nodesById().get(nodeId);
-    if (!existing) return Promise.resolve(null);
-    if (!existing.body_omitted) return Promise.resolve(existing);
-    const wsId = ws.id;
-    const key = `${wsId}:${nodeId}`;
-    const existingPromise = inflightBodyFetches.get(key);
-    if (existingPromise) return existingPromise;
-    const req = client()
-      .getNode(wsId, nodeId)
-      .then((full) => {
-        if (workspace()?.id !== wsId) return null;
-        touchHydratedBodyLru(full.id);
-        setRawNodes((prev) => {
-          const updated = prev.map((n) =>
-            n.id === full.id
-              ? {
-                  ...n,
-                  body_md: isBodyDirty(full.id) ? n.body_md : full.body_md,
-                  body_omitted: false,
-                  updated_at: full.updated_at,
-                }
-              : n,
-          );
-          if (!connected() || isMobileOfflineEnabled(activeUrl())) return updated;
-          const pinned = new Set<number>(extraPinnedIds ?? []);
-          pinned.add(full.id);
-          const cur = currentPage();
-          if (cur) pinned.add(cur.id);
-          const pk = peekNode();
-          if (pk) pinned.add(pk.id);
-          for (const t of tabs()) {
-            if (t.containerId > 0) pinned.add(t.containerId);
-            if (t.openNodeId && t.openNodeId > 0) pinned.add(t.openNodeId);
-          }
-          return evictColdBodies(updated, hydratedBodyLru, pinned, isBodyDirty);
-        });
-        return full;
-      })
-      .catch(() => null)
-      .finally(() => {
-        inflightBodyFetches.delete(key);
-      });
-    inflightBodyFetches.set(key, req);
-    return req;
+  const buildPinnedBodySet = (extra?: Iterable<number>) => {
+    const pinned = collectPinnedBodyIds(extra);
+    const cur = currentPage();
+    if (cur) pinned.add(cur.id);
+    const pk = peekNode();
+    if (pk) pinned.add(pk.id);
+    for (const t of tabs()) {
+      if (t.containerId > 0) pinned.add(t.containerId);
+      if (t.openNodeId && t.openNodeId > 0) pinned.add(t.openNodeId);
+    }
+    return pinned;
   };
+  const bodyHydrator = createBatchedBodyHydrator({
+    getWorkspaceId: () => workspace()?.id ?? null,
+    isConnected: () => connected(),
+    getNodeById: (id) => nodesById().get(id),
+    fetchBodies: async (wsId, ids) => (await client().getNodeBodies(wsId, ids)).bodies,
+    applyBatch: (_wsId, bodyMap, extraPinned) => {
+      for (const id of bodyMap.keys()) touchHydratedBodyLru(id);
+      setRawNodes((prev) => {
+        let changed = false;
+        const updated = prev.map((n) => {
+          const item = bodyMap.get(n.id);
+          if (!item) return n;
+          changed = true;
+          return {
+            ...n,
+            body_md: isBodyDirty(n.id) ? n.body_md : item.body_md,
+            body_omitted: false,
+            updated_at: item.updated_at ?? n.updated_at,
+          };
+        });
+        if (!changed) return prev;
+        if (!connected() || isMobileOfflineEnabled(activeUrl())) return updated;
+        const pinned = buildPinnedBodySet(extraPinned);
+        for (const id of bodyMap.keys()) pinned.add(id);
+        return evictColdBodies(updated, hydratedBodyLru, pinned, isBodyDirty);
+      });
+    },
+  });
+  const hydrateNodeBody = (nodeId: number, extraPinnedIds?: number[]): Promise<TrackrNode | null> =>
+    bodyHydrator.hydrate(nodeId, extraPinnedIds);
   createEffect(
     () => {
       const ws = workspace();
@@ -1139,11 +1237,7 @@ export function App() {
 
       const maybeEvict = () => {
         if (!connected() || isMobileOfflineEnabled(activeUrl())) return;
-        const pinned = new Set<number>(activeIds);
-        for (const t of tabs()) {
-          if (t.containerId > 0) pinned.add(t.containerId);
-          if (t.openNodeId && t.openNodeId > 0) pinned.add(t.openNodeId);
-        }
+        const pinned = buildPinnedBodySet(activeIds);
         setRawNodes((prev) => evictColdBodies(prev, hydratedBodyLru, pinned, isBodyDirty));
       };
       maybeEvict();
@@ -1495,6 +1589,15 @@ export function App() {
     openSettings: openAiSettingsHub,
   });
 
+  setNodeBodyFetcher(async (wsId, ids) => {
+    const res = await client().getNodeBodies(wsId, ids);
+    const map = new Map<number, string>();
+    for (const item of res.bodies) {
+      map.set(item.id, item.body_md);
+    }
+    return map;
+  });
+
   const {
     createChildPage,
     newChildPageOnScreen,
@@ -1576,12 +1679,33 @@ export function App() {
     }
     if (toExpand.length > 0) {
       setExpanded((prev) => {
+        let changed = false;
+        for (const id of toExpand) {
+          if (!prev[id]) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return prev;
         const next = { ...prev };
         for (const id of toExpand) next[id] = true;
         return next;
       });
     }
   }
+
+  // Reveal the active nested page's parent chain in the sidebar tree on navigation.
+  createEffect(
+    () => {
+      const p = currentPage();
+      return p && p.parent_id !== null ? `${p.id}:${p.parent_id}` : "";
+    },
+    (key) => {
+      if (!key) return;
+      const parentId = currentPage()?.parent_id ?? null;
+      if (parentId !== null) expandAncestorsInSidebar(parentId);
+    },
+  );
 
   const {
     composerModal,
@@ -2393,13 +2517,12 @@ export function App() {
         onTouchEnd={onShellTouchEnd}
         onTouchCancel={onShellTouchCancel}
       >
-      {/* COLLAPSIBLE EXPLORER SIDEBAR: Favorites + Recent + Pages + bottom Vault Switcher */}
+      {/* COLLAPSIBLE EXPLORER SIDEBAR: Favorites + Pages + bottom Vault Switcher */}
       <Sidebar
         nodes={structuralNodes()}
         rootPages={rootPages()}
         hiddenPages={hiddenPages()}
         pinnedIds={pinnedIds()}
-        recentIds={recentIds()}
         savedSearches={savedSearches()}
         onRunSavedSearch={(q) => {
           if (isMobile()) setSidebarCollapsed(true);
@@ -2426,7 +2549,8 @@ export function App() {
         workspace={workspace()}
         serverWorkspaces={serverWorkspaces()}
         serverVersion={serverVersion()}
-        syncState={syncPillState(syncStatus())}
+        syncState={combinedSyncPillState(syncStatus(), relaySyncStatus())}
+        isOfflineCopy={syncPillState(syncStatus()) !== null}
         childPages={childPages}
         nodeIconOf={nodeIconOf}
         isPinned={isPinned}
@@ -2452,7 +2576,6 @@ export function App() {
           if (isMobile()) setSidebarCollapsed(true);
         }}
         onTogglePin={togglePin}
-        onDismissRecent={dismissRecent}
         onToggleExpanded={(id) => setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))}
         onStartRename={(id, title) => {
           setSidebarRenameId(id);
@@ -2923,9 +3046,20 @@ export function App() {
               onInsertAiAnswer={(md) => {
                 const cur = currentPage();
                 if (!cur) return;
-                const sep = cur.body_md.trim().length > 0 ? "\n\n" : "";
-                handleQuickBodyChange(cur, `${cur.body_md}${sep}${md}`);
-                showToast("Inserted AI answer into note");
+                void (async () => {
+                  let target = cur;
+                  if (target.body_omitted) {
+                    const hydrated = await hydrateNodeBody(target.id);
+                    if (!hydrated || hydrated.body_omitted) {
+                      showToast("Could not load full note body — insert cancelled");
+                      return;
+                    }
+                    target = hydrated;
+                  }
+                  const sep = target.body_md.trim().length > 0 ? "\n\n" : "";
+                  handleQuickBodyChange(target, `${target.body_md}${sep}${md}`);
+                  showToast("Inserted AI answer into note");
+                })();
               }}
               onCreateNoteFromAi={async (title, md) => {
                 const cur = currentPage();
@@ -2982,14 +3116,6 @@ export function App() {
           if (!sidebarCollapsed()) setSidebarCollapsed(true);
           setQuickCaptureOpen(true);
         }}
-        onOpenDaily={
-          dailyNotesEnabled()
-            ? () => {
-                if (!sidebarCollapsed()) setSidebarCollapsed(true);
-                void openDailyNote();
-              }
-            : undefined
-        }
         onOpenVault={() => {
           if (sidebarCollapsed()) {
             setSidebarCollapsed(false);
@@ -3032,9 +3158,9 @@ export function App() {
               onMergeBoth={(_orig, _copy, mergedBody) =>
                 void resolveOfflineConflict(conflict(), "merge", mergedBody)
               }
-              onOpenOther={(target) => {
+              onOpenOther={() => {
                 setResolvingOfflineConflict(null);
-                openNode(target);
+                openNode(conflict().serverNode);
               }}
               onClose={() => setResolvingOfflineConflict(null)}
             />

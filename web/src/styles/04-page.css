@@ -1170,6 +1170,40 @@
   border-bottom: 1px solid var(--row-sep);
 }
 
+.page-props-header {
+  display: flex;
+  align-items: center;
+  margin-bottom: 2px;
+}
+
+.page-props-header-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 100%;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.page-props-header-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.page-props-header-caret {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
 .page-props-rows {
   display: flex;
   flex-direction: column;
@@ -1349,11 +1383,76 @@
 }
 
 .page-prop-key {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 13px;
   color: var(--muted);
+  min-width: 0;
+}
+
+.page-prop-icon-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  flex-shrink: 0;
+  color: var(--muted);
+  opacity: 0.72;
+}
+
+.page-prop-key-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.page-prop-tags-view {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+
+.page-prop-tags-view.clickable {
+  cursor: pointer;
+}
+
+.page-prop-tags-view.clickable:hover {
+  background: var(--subtle-bg);
+}
+
+.prop-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  white-space: nowrap;
+}
+
+.prop-tag-pill.multi-off {
+  background: transparent;
+  color: var(--muted);
+  border-color: var(--border);
+  opacity: 0.7;
+}
+
+.prop-tag-pill.clickable {
+  cursor: pointer;
+}
+
+.prop-tag-pill.clickable:hover {
+  filter: brightness(1.08);
 }
 
 .page-prop-val {
@@ -6050,41 +6149,7 @@ select.input.dash-tasks-target,
   border-radius: 6px;
 }
 
-/* --- Notion-Style Page Header Hover Bar & Categorized Icon Picker --- */
-
-.page-header-hover-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-bottom: 2px;
-  opacity: 0;
-  transition: opacity 130ms ease;
-}
-
-.page-header:hover .page-header-hover-actions,
-.page-header:focus-within .page-header-hover-actions {
-  opacity: 1;
-}
-
-.page-header-hover-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  transition: background 100ms ease, color 100ms ease;
-}
-
-.page-header-hover-btn:hover {
-  background: var(--subtle-hover);
-  color: var(--text);
-}
+/* --- Categorized Icon Picker --- */
 
 .icon-picker-header {
   display: flex;

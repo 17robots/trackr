@@ -13,7 +13,7 @@ import {
   foldService,
   unfoldEffect,
 } from "@codemirror/language";
-import { RangeSetBuilder, type EditorState, type Extension, type Text } from "@codemirror/state";
+import { RangeSetBuilder, StateField, type EditorState, type Extension, type Text, type Transaction } from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -41,12 +41,20 @@ function leadingIndentWidth(text: string): number {
   return m ? indentWidth(m[1]) : 0;
 }
 
-/** Returns true when 1-based `targetLine` sits inside a fenced code block. */
-function isLineInCodeFence(doc: Text, targetLine: number): boolean {
+// 0 = outside code fence, 1 = inside code fence, 2 = fence delimiter line (open or close).
+const fenceMapCache = new WeakMap<Text, Uint8Array>();
+
+/**
+ * Single O(L) top-down pass computing code-fence state for every 1-based line in `doc`.
+ * 0 = outside fence, 1 = inside fence, 2 = fence delimiter line.
+ */
+export function buildCodeFenceMap(doc: Text): Uint8Array {
+  const map = new Uint8Array(doc.lines + 1);
   let inFence = false;
   let fenceChar = "";
-  for (let i = 1; i <= targetLine && i <= doc.lines; i++) {
-    const fm = doc.line(i).text.match(FENCE_RE);
+  for (let i = 1; i <= doc.lines; i++) {
+    const text = doc.line(i).text;
+    const fm = FENCE_RE.exec(text);
     if (fm) {
       if (!inFence) {
         inFence = true;
@@ -55,10 +63,105 @@ function isLineInCodeFence(doc: Text, targetLine: number): boolean {
         inFence = false;
         fenceChar = "";
       }
-      if (i === targetLine) return true;
+      map[i] = 2;
+    } else if (inFence) {
+      map[i] = 1;
     }
   }
-  return inFence;
+  return map;
+}
+
+/** Returns the cached O(1)-lookup code-fence map for `doc` (computing once per immutable `Text`). */
+export function getCodeFenceMap(doc: Text): Uint8Array {
+  let cached = fenceMapCache.get(doc);
+  if (!cached) {
+    cached = buildCodeFenceMap(doc);
+    fenceMapCache.set(doc, cached);
+  }
+  return cached;
+}
+
+function updateCodeFenceMap(prev: Uint8Array, tr: Transaction): Uint8Array {
+  if (!tr.docChanged) return prev;
+  const oldDoc = tr.startState.doc;
+  const newDoc = tr.state.doc;
+  if (prev.length !== oldDoc.lines + 1) {
+    return getCodeFenceMap(newDoc);
+  }
+
+  let touchedFence = false;
+  let hunkCount = 0;
+  let singleStartLineA = 0;
+  let singleEndLineA = 0;
+  let singleStartLineB = 0;
+  let singleEndLineB = 0;
+
+  tr.changes.iterChanges((fromA, toA, fromB, toB) => {
+    if (touchedFence) return;
+    hunkCount++;
+    const sA = oldDoc.lineAt(fromA).number;
+    const eA = oldDoc.lineAt(toA).number;
+    const sB = newDoc.lineAt(fromB).number;
+    const eB = newDoc.lineAt(toB).number;
+    singleStartLineA = sA;
+    singleEndLineA = eA;
+    singleStartLineB = sB;
+    singleEndLineB = eB;
+    for (let ln = sA; ln <= eA; ln++) {
+      if (prev[ln] === 2 || FENCE_RE.test(oldDoc.line(ln).text)) {
+        touchedFence = true;
+        return;
+      }
+    }
+    for (let ln = sB; ln <= eB; ln++) {
+      if (FENCE_RE.test(newDoc.line(ln).text)) {
+        touchedFence = true;
+        return;
+      }
+    }
+  });
+
+  if (!touchedFence) {
+    // Same line count and no fence markers touched -> fence state per line is completely unchanged (O(1)).
+    if (newDoc.lines === oldDoc.lines) {
+      fenceMapCache.set(newDoc, prev);
+      return prev;
+    }
+    // Single-hunk line insert/delete outside fence delimiters -> fast typed-array splice.
+    if (hunkCount === 1) {
+      const stateVal = prev[singleStartLineA]; // guaranteed 0 or 1 (not 2)
+      const next = new Uint8Array(newDoc.lines + 1);
+      if (singleStartLineA > 1) {
+        next.set(prev.subarray(1, singleStartLineA), 1);
+      }
+      next.fill(stateVal, singleStartLineB, singleEndLineB + 1);
+      const tailOldStart = singleEndLineA + 1;
+      const tailNewStart = singleEndLineB + 1;
+      if (tailOldStart <= oldDoc.lines) {
+        next.set(prev.subarray(tailOldStart, oldDoc.lines + 1), tailNewStart);
+      }
+      fenceMapCache.set(newDoc, next);
+      return next;
+    }
+  }
+
+  return getCodeFenceMap(newDoc);
+}
+
+export const codeFenceMapField = StateField.define<Uint8Array>({
+  create(state) {
+    return getCodeFenceMap(state.doc);
+  },
+  update(prev, tr) {
+    return updateCodeFenceMap(prev, tr);
+  },
+});
+
+/** O(1) lookup returning true when 1-based `targetLine` sits inside (or is) a fenced code block. */
+export function isLineInCodeFence(doc: Text, targetLine: number, fenceMap?: Uint8Array): boolean {
+  if (targetLine < 1 || targetLine > doc.lines) return false;
+  const map = fenceMap ?? getCodeFenceMap(doc);
+  return map[targetLine] !== 0;
 }
 
 /**
@@ -69,37 +172,28 @@ function isLineInCodeFence(doc: Text, targetLine: number): boolean {
 export function computeHeadingFoldRange(
   doc: Text,
   lineNumber: number,
+  fenceMap?: Uint8Array,
 ): { from: number; to: number } | null {
   if (lineNumber < 1 || lineNumber >= doc.lines) return null;
   const line = doc.line(lineNumber);
   const hm = line.text.match(HEADING_RE);
   if (!hm) return null;
-  if (isLineInCodeFence(doc, lineNumber)) return null;
+  const fMap = fenceMap ?? getCodeFenceMap(doc);
+  if (isLineInCodeFence(doc, lineNumber, fMap)) return null;
 
   const level = hm[1].length;
-  let inFence = false;
-  let fenceChar = "";
   let lastContentLine = lineNumber;
 
   for (let i = lineNumber + 1; i <= doc.lines; i++) {
-    const cur = doc.line(i);
-    const fm = cur.text.match(FENCE_RE);
-    if (fm) {
-      if (!inFence) {
-        inFence = true;
-        fenceChar = fm[1][0];
-      } else if (fm[1][0] === fenceChar) {
-        inFence = false;
-        fenceChar = "";
-      }
+    const fState = fMap[i];
+    if (fState !== 0) {
       lastContentLine = i;
       continue;
     }
-    if (!inFence) {
-      const nextH = cur.text.match(HEADING_RE);
-      if (nextH && nextH[1].length <= level) break;
-    }
-    if (cur.text.trim().length > 0 || inFence) {
+    const cur = doc.line(i);
+    const nextH = cur.text.match(HEADING_RE);
+    if (nextH && nextH[1].length <= level) break;
+    if (cur.text.trim().length > 0) {
       lastContentLine = i;
     }
   }
@@ -115,32 +209,30 @@ export function computeHeadingFoldRange(
 export function computeListFoldRange(
   doc: Text,
   lineNumber: number,
+  fenceMap?: Uint8Array,
 ): { from: number; to: number } | null {
   if (lineNumber < 1 || lineNumber >= doc.lines) return null;
   const line = doc.line(lineNumber);
   const lm = line.text.match(LIST_ITEM_RE);
   if (!lm) return null;
-  if (isLineInCodeFence(doc, lineNumber)) return null;
+  const fMap = fenceMap ?? getCodeFenceMap(doc);
+  if (isLineInCodeFence(doc, lineNumber, fMap)) return null;
 
   const baseIndent = indentWidth(lm[1]);
-  let inFence = false;
-  let fenceChar = "";
   let lastChildLine = lineNumber;
+  let prevWasInFence = false;
 
   for (let i = lineNumber + 1; i <= doc.lines; i++) {
-    const cur = doc.line(i);
-    const text = cur.text;
-    const trimmed = text.trim();
-
-    if (inFence) {
-      const fm = text.match(FENCE_RE);
-      if (fm && fm[1][0] === fenceChar) {
-        inFence = false;
-        fenceChar = "";
-      }
+    const fState = fMap[i];
+    if (fState === 1 || (fState === 2 && prevWasInFence)) {
+      if (fState === 2) prevWasInFence = false;
       lastChildLine = i;
       continue;
     }
+
+    const cur = doc.line(i);
+    const text = cur.text;
+    const trimmed = text.trim();
 
     if (trimmed.length === 0) {
       // Blank lines only remain inside the fold if followed by a more-indented child line.
@@ -151,10 +243,8 @@ export function computeListFoldRange(
     const nextIndent = leadingIndentWidth(text);
     if (nextIndent <= baseIndent) break;
 
-    const fm = text.match(FENCE_RE);
-    if (fm) {
-      inFence = true;
-      fenceChar = fm[1][0];
+    if (fState === 2) {
+      prevWasInFence = true;
     }
     lastChildLine = i;
   }
@@ -165,11 +255,12 @@ export function computeListFoldRange(
 
 const markdownFoldService = foldService.of((state, lineStart) => {
   const line = state.doc.lineAt(lineStart);
+  const fMap = state.field(codeFenceMapField, false) ?? getCodeFenceMap(state.doc);
   if (HEADING_RE.test(line.text)) {
-    return computeHeadingFoldRange(state.doc, line.number);
+    return computeHeadingFoldRange(state.doc, line.number, fMap);
   }
   if (LIST_ITEM_RE.test(line.text)) {
-    return computeListFoldRange(state.doc, line.number);
+    return computeListFoldRange(state.doc, line.number, fMap);
   }
   return null;
 });
@@ -649,6 +740,7 @@ const togglePlugin = ViewPlugin.fromClass(
 
 export function headingFolding() {
   return [
+    codeFenceMapField,
     codeFolding({ placeholderText: "…" }),
     markdownFoldService,
     togglePlugin,

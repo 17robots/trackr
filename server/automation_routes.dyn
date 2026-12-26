@@ -175,6 +175,12 @@ fn handle_run_automation(res: *http.Response, req: *const http.Request, app: *Se
       try send_json(res, 401, encode_error("missing or wrong token"))
       return
     }
+    if def.trigger_kind == "connection_event" && (json.get<bool>(body, "reset_cursor") catch false) {
+      clear_seen := json.get<bool>(body, "clear_seen") catch false
+      sq.checkout(&app.db_gate)
+      core.reset_delta_state(app.engine, def.block_id, clear_seen) catch {}
+      sq.checkin(&app.db_gate)
+    }
     item_id := json.get<i64>(body, "item_id") catch 0
     trigger := "manual"
     if def.trigger_kind == "form" { trigger = "form" }
@@ -347,6 +353,8 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
     lbuf := #alloc([]u8, 32)
     limit := parse.value<i64>(http.query_or(req, "limit", lbuf, "50") catch "50") catch 50
     runs: []core.AutomationRun
+    delta_st := core.DeltaState{}
+    has_delta := false
     ok := true
     {
       sq.checkout(&app.db_gate)
@@ -357,12 +365,119 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
           break
         }
       }
+      if ok && automation > 0 {
+        delta_st = core.delta_state_for(app.engine, automation)
+        has_delta = delta_st.last_poll > 0 || delta_st.last_error.len > 0 || delta_st.cursor_url.len > 0
+      }
     }
     if !ok {
       try send_json(res, 500, encode_error("failed to list runs"))
       return
     }
+    if has_delta {
+      size: usize = 256 + delta_st.last_error.len * 6
+      for r in runs { size += run_size(&r) }
+      w := json.writer(#alloc([]u8, size))
+      json.object_begin(&w)
+      json.key(&w, "runs")
+      json.array_begin(&w)
+      for r in runs { write_run(&w, &r) }
+      json.array_end(&w)
+      json.field(&w, "delta_last_error", delta_st.last_error)
+      json.field(&w, "delta_last_poll", delta_st.last_poll)
+      json.field(&w, "delta_has_cursor", delta_st.cursor_url.len > 0)
+      json.object_end(&w)
+      try send_json(res, 200, json.finish(&w) catch "{\"runs\":[]}")
+      return
+    }
     try send_json(res, 200, encode_runs(runs))
+  }
+}
+
+// GET /workspaces/:ws/automations/delta-state
+// Exposes delta-sync poll status and last_error for connection_event automations.
+fn handle_list_delta_states(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.list_delta_states", limit: 8 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    states: []core.DeltaState
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        states = core.list_delta_states(app.engine, ws_id) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to list delta states"))
+      return
+    }
+    size: usize = 128
+    for st in states { size += st.last_error.len * 6 + 160 }
+    w := json.writer(#alloc([]u8, size))
+    json.object_begin(&w)
+    json.key(&w, "states")
+    json.array_begin(&w)
+    for st in states {
+      json.object_begin(&w)
+      json.field(&w, "automation_id", st.automation_id)
+      json.field(&w, "has_cursor", st.cursor_url.len > 0)
+      json.field(&w, "last_poll", st.last_poll)
+      json.field(&w, "last_error", st.last_error)
+      json.object_end(&w)
+    }
+    json.array_end(&w)
+    json.object_end(&w)
+    try send_json(res, 200, json.finish(&w) catch "{\"states\":[]}")
+  }
+}
+
+// POST /workspaces/:ws/automations/:id/reset-delta
+// Resets delta cursor and error state so a connection_event automation re-syncs cleanly.
+fn handle_reset_automation_delta(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.reset_auto_delta", limit: 8 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid automation id"))
+      return
+    }
+    def := load_automation(app, ws_id, id) catch {
+      try send_json(res, 404, encode_error("automation not found"))
+      return
+    }
+    body := json.parse_borrowed_bytes(req.body) catch &json.Nil
+    clear_seen := json.get<bool>(body, "clear_seen") catch false
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      core.reset_delta_state(app.engine, def.block_id, clear_seen) catch {
+        ok = false
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to reset delta state"))
+      return
+    }
+    try send_json(res, 200, "{\"ok\":true}")
   }
 }
 
@@ -562,6 +677,8 @@ struct MirrorSlot {
   last_seq: i64,
   last_fp: u64,
   git_last_commit: i64,
+  last_ok_persisted: i64,
+  last_err_hash: u64,
 }
 
 fn mirror_git_auto_enabled(settings_dcf: str) bool in region {
@@ -601,12 +718,19 @@ fn hash_mirror_path(s: str) u64 {
   return h
 }
 
-fn resolve_mirror_dir(settings_dcf: str, vault_path: str) str in region {
+fn raw_mirror_dir_setting(settings_dcf: str) str in region {
   if settings_dcf.len == 0 { return "" }
   root := dcf.parse_value(settings_dcf) catch { return "" }
-  raw := strings.trim(dcf.text(dcf.get(root, "mirror_dir")))
-  if raw.len == 0 { return "" }
-  return core.validate_mirror_dir(raw, server_is_exposed(), mirror_root_env(), vault_path) catch ""
+  return strings.trim(dcf.text(dcf.get(root, "mirror_dir")))
+}
+
+fn record_mirror_slot_error(app: *ServerApp, ws_id: i64, dir: str, slot: *MirrorSlot, msg: str, now: i64) in region {
+  eh := hash_mirror_path(msg)
+  if slot.last_err_hash == eh { return }
+  sq.checkout(&app.db_gate)
+  core.record_mirror_status(app.engine, ws_id, dir, slot.last_ok_persisted, msg, now)
+  sq.checkin(&app.db_gate)
+  slot.last_err_hash = eh
 }
 
 fn step_workspace_mirror(
@@ -615,7 +739,7 @@ fn step_workspace_mirror(
   mirrors: []MirrorSlot,
   now: i64,
 ) in region {
-  dir := resolve_mirror_dir(ws.settings_dcf, core.backups_dir(app.engine))
+  raw_dir := raw_mirror_dir_setting(ws.settings_dcf)
   slot_idx: i64 = -1
   free_idx: i64 = -1
   for i in 0..mirrors.len {
@@ -627,8 +751,13 @@ fn step_workspace_mirror(
       free_idx = #cast(i64, i)
     }
   }
-  if dir.len == 0 {
-    if slot_idx >= 0 { mirrors[#cast(usize, slot_idx)] = .{} }
+  if raw_dir.len == 0 {
+    if slot_idx >= 0 {
+      mirrors[#cast(usize, slot_idx)] = .{}
+      sq.checkout(&app.db_gate)
+      core.clear_mirror_status(app.engine, ws.id)
+      sq.checkin(&app.db_gate)
+    }
     return
   }
   if slot_idx < 0 {
@@ -637,19 +766,32 @@ fn step_workspace_mirror(
     mirrors[#cast(usize, slot_idx)] = .{ active: true, ws_id: ws.id }
   }
   slot := &mirrors[#cast(usize, slot_idx)]
+  dir := core.validate_mirror_dir(raw_dir, server_is_exposed(), mirror_root_env(), core.backups_dir(app.engine)) catch err {
+    record_mirror_slot_error(app, ws.id, raw_dir, slot, strings.format("mirror path rejected ({})", err), now)
+    return
+  }
   dh := hash_mirror_path(dir)
   prev_seq := slot.last_seq
   prev_fp := slot.last_fp
   // Gated sync keeps db_gate released across directory walks and export disk I/O (API-PERF-03).
   if slot.dir_hash != dh {
-    core.sync_mirror_init_gated(app.engine, &app.db_gate, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
+    core.sync_mirror_init_gated(app.engine, &app.db_gate, ws.id, dir, &slot.last_seq, &slot.last_fp) catch err {
+      record_mirror_slot_error(app, ws.id, dir, slot, strings.format("mirror init failed ({})", err), now)
       return
     }
     slot.dir_hash = dh
   } else {
-    _ = core.sync_watch_step_gated(app.engine, &app.db_gate, ws.id, dir, &slot.last_seq, &slot.last_fp) catch {
+    _ = core.sync_watch_step_gated(app.engine, &app.db_gate, ws.id, dir, &slot.last_seq, &slot.last_fp) catch err {
+      record_mirror_slot_error(app, ws.id, dir, slot, strings.format("mirror watch failed ({})", err), now)
       return
     }
+  }
+  if slot.last_err_hash != 0 || slot.last_ok_persisted == 0 || now - slot.last_ok_persisted >= 60 {
+    sq.checkout(&app.db_gate)
+    core.record_mirror_status(app.engine, ws.id, dir, now, "", 0)
+    sq.checkin(&app.db_gate)
+    slot.last_ok_persisted = now
+    slot.last_err_hash = 0
   }
   if (slot.last_seq != prev_seq || slot.last_fp != prev_fp) && mirror_git_auto_enabled(ws.settings_dcf) {
     maybe_git_commit_mirror(dir, slot, now)
@@ -700,7 +842,7 @@ fn step_app_automations(
     if !mirror_checked {
       found_mirror := false
       for i in 0..workspaces.len {
-        if resolve_mirror_dir(workspaces[i].settings_dcf, core.backups_dir(app.engine)).len > 0 {
+        if raw_mirror_dir_setting(workspaces[i].settings_dcf).len > 0 {
           found_mirror = true
           break
         }

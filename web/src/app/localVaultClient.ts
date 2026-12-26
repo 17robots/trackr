@@ -5,16 +5,24 @@
 // implementation in RelayLocalClient with all network/relay sync disabled, plus
 // one-click export/promotion to any Trackr Account server (`trackr serve`).
 
-import { isTrashedNode, TrackrClient, type TrackrNode } from "../api";
+import { isTrashedNode, TrackrClient, type Model, type PageBlock, type PropValue, type TrackrNode } from "../api";
 import { serverCall } from "../servers";
-import { loadLocalDeviceVaults, localVaultIdFromUrl, renameLocalDeviceVault } from "./localVaults";
+import {
+  createLocalDeviceVault,
+  loadLocalDeviceVaults,
+  localVaultIdFromUrl,
+  renameLocalDeviceVault,
+} from "./localVaults";
 import { RelayLocalClient } from "./relayLocalClient";
 import {
   allocDeviceId,
+  apiValueToPropRow,
   createEmptyLocalRelayState,
   getLocalRelayBlob,
+  getStoredRelayStateRev,
   listWorkspacesFromState,
   readLocalRelayState,
+  relayBlobUrl,
   writeLocalRelayState,
   type LocalRelayVaultState,
 } from "./relayLocalStore";
@@ -27,10 +35,18 @@ export class LocalVaultClient extends RelayLocalClient {
     this.localId = localVaultIdFromUrl(localUrl);
   }
 
+  protected override get storageVaultUid(): string {
+    return `local:${this.localId || localVaultIdFromUrl(this.baseUrl)}`;
+  }
+
   protected override async getState(): Promise<LocalRelayVaultState> {
+    const key = this.storageVaultUid;
+    const storedRev = getStoredRelayStateRev(key);
+    if (storedRev > 0 && storedRev > this.stateRevLoaded) {
+      this.statePromise = null;
+    }
     if (!this.statePromise) {
       this.statePromise = (async () => {
-        const key = `local:${this.localId}`;
         const existing = await readLocalRelayState(key);
         if (existing) {
           if (Object.keys(existing.workspaces).length === 0) {
@@ -45,6 +61,7 @@ export class LocalVaultClient extends RelayLocalClient {
             };
             await writeLocalRelayState(existing);
           }
+          this.stateRevLoaded = Math.max(existing.rev ?? 0, getStoredRelayStateRev(key));
           return existing;
         }
         const entry = loadLocalDeviceVaults().find((v) => v.id === this.localId);
@@ -80,6 +97,7 @@ export class LocalVaultClient extends RelayLocalClient {
           updated_at: now,
         };
         await writeLocalRelayState(fresh);
+        this.stateRevLoaded = fresh.rev ?? 0;
         return fresh;
       })();
     }
@@ -177,6 +195,7 @@ export async function promoteLocalVaultToAccount(
   token: string,
 ): Promise<{ vaultUrl: string; title: string; migratedPages: number }> {
   const localClient = new LocalVaultClient(localUrl);
+  try {
   const meta = await localClient.meta();
   const srcWs = meta.workspaces?.[0];
   if (!srcWs) throw new Error("Local vault has no workspace to migrate.");
@@ -213,6 +232,7 @@ export async function promoteLocalVaultToAccount(
   const liveNodes = orderNodesTopologically(nodesRes.nodes.filter((n) => !isTrashedNode(n)));
   const nodeIdMap = new Map<number, number>();
   const migratedBodies = new Map<number, string>();
+  const migratedProps = new Map<number, Record<string, PropValue>>();
   let migratedPages = 0;
 
   for (const n of liveNodes) {
@@ -227,6 +247,9 @@ export async function promoteLocalVaultToAccount(
     });
     nodeIdMap.set(n.id, made.id);
     migratedBodies.set(made.id, n.body_md);
+    if (n.props && Object.keys(n.props).length > 0) {
+      migratedProps.set(made.id, n.props);
+    }
     migratedPages += 1;
   }
 
@@ -240,8 +263,10 @@ export async function promoteLocalVaultToAccount(
       const mappedNodeId = att.node_id !== null ? (nodeIdMap.get(att.node_id) ?? null) : null;
       const blob = new Blob([bytes as BlobPart], { type: att.mime_type || "application/octet-stream" });
       const uploaded = await remoteClient.uploadBlob(destWs.id, blob, att.filename, mappedNodeId);
-      if (att.url && uploaded.attachment?.url) {
-        blobUrlRewrites.set(att.url, uploaded.attachment.url);
+      if (uploaded.attachment?.url) {
+        if (att.url) blobUrlRewrites.set(att.url, uploaded.attachment.url);
+        blobUrlRewrites.set(relayBlobUrl(localVaultKey, att.hash), uploaded.attachment.url);
+        blobUrlRewrites.set(relayBlobUrl(localClient.localId, att.hash), uploaded.attachment.url);
       }
     } catch {
       // Best-effort blob migration
@@ -266,7 +291,7 @@ export async function promoteLocalVaultToAccount(
     }
   }
 
-  // 5. Remap `:::trackr-embed` / `:::trackr-row` block IDs and migrated blob URLs in page bodies
+  // 5. Remap `:::trackr-embed` / `:::trackr-row` block IDs and migrated `relay-blob://` URLs
   if (blockIdMap.size > 0 || blobUrlRewrites.size > 0) {
     for (const [newNodeId, originalBody] of migratedBodies.entries()) {
       let nextBody = remapBodyBlockEmbeds(originalBody, blockIdMap);
@@ -275,15 +300,198 @@ export async function promoteLocalVaultToAccount(
           nextBody = nextBody.split(oldUrl).join(newUrl);
         }
       }
-      if (nextBody !== originalBody) {
+      const origProps = migratedProps.get(newNodeId);
+      const patchedProps: Record<string, PropValue> = {};
+      if (origProps && blobUrlRewrites.size > 0) {
+        for (const [k, v] of Object.entries(origProps)) {
+          if (typeof v !== "string") continue;
+          let nextVal = v;
+          for (const [oldUrl, newUrl] of blobUrlRewrites.entries()) {
+            if (nextVal.includes(oldUrl)) {
+              nextVal = nextVal.split(oldUrl).join(newUrl);
+            }
+          }
+          if (nextVal !== v) patchedProps[k] = nextVal;
+        }
+      }
+      const hasPropPatch = Object.keys(patchedProps).length > 0;
+      if (nextBody !== originalBody || hasPropPatch) {
         try {
-          await remoteClient.updateNode(destWs.id, newNodeId, { body_md: nextBody });
+          await remoteClient.updateNode(destWs.id, newNodeId, {
+            ...(nextBody !== originalBody ? { body_md: nextBody } : {}),
+            ...(hasPropPatch ? { props: patchedProps } : {}),
+          });
         } catch {
-          // Best-effort body remap
+          // Best-effort body/prop remap
         }
       }
     }
   }
 
   return { vaultUrl, title: createdVault.title || vaultTitle, migratedPages };
+  } finally {
+    localClient.dispose();
+  }
+}
+
+export interface RestoreLocalVaultJsonResult {
+  id: string;
+  url: string;
+  title: string;
+  nodeCount: number;
+  modelCount: number;
+  blockCount: number;
+}
+
+/**
+ * Restores a portable JSON backup produced by `exportLocalVaultJson` (`trackr-local-vault-v1`)
+ * into a new on-device `local://` vault in IndexedDB, preserving models, page hierarchy,
+ * bodies, properties, and blocks without overwriting any existing vault.
+ */
+export async function restoreLocalVaultFromJson(
+  jsonText: string,
+  opts?: { title?: string },
+): Promise<RestoreLocalVaultJsonResult> {
+  let parsed: {
+    format?: string;
+    workspace?: { id?: number; slug?: string; name?: string; settings_dcf?: string; created_at?: string } | null;
+    models?: Model[];
+    nodes?: TrackrNode[];
+    blocks?: PageBlock[];
+  };
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    throw new Error("Invalid backup file — expected a valid Trackr JSON backup (.trackr.json).");
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.nodes)) {
+    throw new Error("Unrecognized backup format — missing pages list.");
+  }
+  if (parsed.format && parsed.format !== "trackr-local-vault-v1") {
+    throw new Error(`Unsupported backup format "${parsed.format}".`);
+  }
+
+  const baseTitle = (opts?.title || parsed.workspace?.name || "Restored Vault").trim() || "Restored Vault";
+  const created = createLocalDeviceVault(baseTitle);
+  const key = `local:${created.id}`;
+  const now = new Date().toISOString();
+
+  const state = createEmptyLocalRelayState({
+    vaultUid: key,
+    name: created.title,
+    relayUrl: "",
+    token: "",
+    deviceId: 1,
+    saltHex: "",
+    keyCheckHex: "",
+    masterKeyHex: "",
+  });
+
+  const wsId = 1;
+  state.workspaces[String(wsId)] = {
+    id: wsId,
+    slug: parsed.workspace?.slug || "personal",
+    name: created.title,
+    settings_dcf: typeof parsed.workspace?.settings_dcf === "string" ? parsed.workspace.settings_dcf : "",
+    created_at: typeof parsed.workspace?.created_at === "string" ? parsed.workspace.created_at : now,
+  };
+
+  // Restore models
+  const modelIdByName = new Map<string, number>();
+  let modelCount = 0;
+  for (const m of Array.isArray(parsed.models) ? parsed.models : []) {
+    if (!m || typeof m.name !== "string" || !m.name.trim()) continue;
+    const mid = allocDeviceId(state);
+    state.models[String(mid)] = {
+      id: mid,
+      workspace_id: wsId,
+      scope_node_id: null,
+      name: m.name.trim(),
+      schema_dcf: typeof m.schema_dcf === "string" ? m.schema_dcf : "",
+      version: typeof m.version === "number" ? m.version : 1,
+      updated_at: typeof m.updated_at === "string" ? m.updated_at : now,
+    };
+    modelIdByName.set(m.name.trim(), mid);
+    modelCount += 1;
+  }
+
+  // Restore pages in topological parent-first order with fresh disjoint IDs
+  const orderedNodes = orderNodesTopologically(
+    parsed.nodes.filter((n): n is TrackrNode => Boolean(n) && typeof n.id === "number"),
+  );
+  const nodeIdMap = new Map<number, number>();
+  let nodeCount = 0;
+  for (const n of orderedNodes) {
+    const nid = allocDeviceId(state);
+    nodeIdMap.set(n.id, nid);
+    const mappedParent = n.parent_id !== null && n.parent_id !== undefined ? (nodeIdMap.get(n.parent_id) ?? null) : null;
+    state.nodes[String(nid)] = {
+      id: nid,
+      workspace_id: wsId,
+      parent_id: mappedParent,
+      kind: n.kind || "page",
+      title: typeof n.title === "string" ? n.title : "Untitled",
+      body_md: typeof n.body_md === "string" ? n.body_md : "",
+      view_mode: typeof n.view_mode === "string" && n.view_mode ? n.view_mode : "text",
+      updated_at: typeof n.updated_at === "string" ? n.updated_at : now,
+    };
+    if (Array.isArray(n.models)) {
+      for (const mName of n.models) {
+        const mid = modelIdByName.get(mName);
+        if (mid !== undefined) {
+          state.node_models[`${nid}:${mid}`] = { node_id: nid, model_id: mid };
+        }
+      }
+    }
+    if (n.props && typeof n.props === "object") {
+      for (const [k, v] of Object.entries(n.props)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        if (v === null || v === undefined) continue;
+        state.node_props[`${nid}:${k}`] = apiValueToPropRow(wsId, nid, k, v);
+      }
+    }
+    nodeCount += 1;
+  }
+
+  // Restore blocks and remap block embed IDs inside page bodies
+  const blockIdMap = new Map<number, number>();
+  let blockCount = 0;
+  for (const b of Array.isArray(parsed.blocks) ? parsed.blocks : []) {
+    if (!b || typeof b.container_id !== "number") continue;
+    const mappedContainer = nodeIdMap.get(b.container_id);
+    if (mappedContainer === undefined) continue;
+    const bid = allocDeviceId(state);
+    blockIdMap.set(b.id, bid);
+    state.container_blocks[String(bid)] = {
+      id: bid,
+      workspace_id: wsId,
+      container_id: mappedContainer,
+      kind: typeof b.kind === "string" ? b.kind : "collection",
+      config_dcf: remapBlockConfigDcf(typeof b.config_dcf === "string" ? b.config_dcf : "", nodeIdMap),
+      x: 0,
+      y: 0,
+      w: 12,
+      h: 6,
+      trashed: "",
+      trash_before: "",
+      trash_after: "",
+    };
+    blockCount += 1;
+  }
+
+  if (blockIdMap.size > 0) {
+    for (const raw of Object.values(state.nodes)) {
+      raw.body_md = remapBodyBlockEmbeds(raw.body_md, blockIdMap);
+    }
+  }
+
+  await writeLocalRelayState(state);
+  return {
+    id: created.id,
+    url: created.url,
+    title: created.title,
+    nodeCount,
+    modelCount,
+    blockCount,
+  };
 }

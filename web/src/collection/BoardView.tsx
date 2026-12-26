@@ -1,7 +1,8 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, onSettled, Show, type Element as SolidElement } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { computeAnchoredPopoverStyle } from "../anchoredPopover";
 import { isNarrowViewport } from "../app/mobile";
+import { clearPinnedViewBodyIds, setPinnedViewBodyIds } from "../app/workspaceData";
 import { MobileSheetPortal } from "../MobileSheetPortal";
 import {
   displayWikilinkLabel,
@@ -28,6 +29,8 @@ import { IconPlay } from "../Icons";
 
 const VIRTUAL_BOARD_COL_MIN = 80;
 const BOARD_COL_DRAG_TYPE = "application/x-trackr-board-col";
+const BOARD_HYDRATE_PER_COL = 24;
+const BOARD_HYDRATE_MAX_TOTAL = 60;
 
 export interface BoardViewProps {
   colNames: string[];
@@ -134,20 +137,30 @@ export function BoardView(props: BoardViewProps) {
   const isColDragOver = createKeySelector(dragOverCol);
   const isQuickAddingCol = createKeySelector(() => props.quickAddCol);
 
-  // Hydrate body_omitted cards so notes (≡), checklist counts (✓ x/y), and covers appear reliably.
+  // Hydrate a bounded window of visible board cards (up to 24/column, 60 total) and pin them
+  // in the active-view LRU set so cold-body eviction never triggers an eviction->refetch storm.
+  const pinScope = `board:${createUniqueId()}`;
+  onCleanup(() => clearPinnedViewBodyIds(pinScope));
   createEffect(
     () => {
-      const ids: number[] = [];
+      const visibleIds: number[] = [];
+      const fetchIds: number[] = [];
       for (const colName of props.colNames) {
-        for (const n of (props.colMap.get(colName) ?? []).slice(0, 60)) {
-          if (n.body_omitted) ids.push(n.id);
+        if (visibleIds.length >= BOARD_HYDRATE_MAX_TOTAL) break;
+        const colNodes = props.colMap.get(colName) ?? [];
+        const limit = Math.min(colNodes.length, BOARD_HYDRATE_PER_COL);
+        for (let i = 0; i < limit && visibleIds.length < BOARD_HYDRATE_MAX_TOTAL; i++) {
+          const n = colNodes[i];
+          visibleIds.push(n.id);
+          if (n.body_omitted) fetchIds.push(n.id);
         }
       }
-      return ids;
+      return { visibleIds, fetchIds };
     },
-    (ids) => {
-      if (!props.onHydrateNode || ids.length === 0) return;
-      for (const id of ids) props.onHydrateNode(id);
+    ({ visibleIds, fetchIds }) => {
+      setPinnedViewBodyIds(pinScope, visibleIds);
+      if (!props.onHydrateNode || fetchIds.length === 0) return;
+      for (const id of fetchIds) props.onHydrateNode(id);
     },
   );
 

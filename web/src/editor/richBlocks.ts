@@ -1158,6 +1158,7 @@ interface RichBlocks {
   decos: DecorationSet;
   /** Every block range whose rendering depends on whether the selection touches it. */
   regions: [number, number][];
+  hasToc: boolean;
 }
 
 /**
@@ -1189,6 +1190,7 @@ function buildRichBlockDecorations(
 
   let inCode = false;
   let inComment = false;
+  let hasToc = false;
   let ln = 1;
   while (ln <= doc.lines) {
     const line = doc.line(ln);
@@ -1308,14 +1310,17 @@ function buildRichBlockDecorations(
     }
 
     // 2b. Inline Table of Contents (`[[_TOC_]]` or `[TOC]`)
-    if (/^(?:\[\[_TOC_\]\]|\[TOC\])$/i.test(trimmed) && !touches(line.from, line.to)) {
-      const headings = extractDocumentHeadings(doc.toString());
-      decos.push(
-        Decoration.replace({
-          widget: new TocBlockWidget(headings, opts),
-          block: true,
-        }).range(line.from, line.to),
-      );
+    if (/^(?:\[\[_TOC_\]\]|\[TOC\])$/i.test(trimmed)) {
+      hasToc = true;
+      if (!touches(line.from, line.to)) {
+        const headings = extractDocumentHeadings(doc.toString());
+        decos.push(
+          Decoration.replace({
+            widget: new TocBlockWidget(headings, opts),
+            block: true,
+          }).range(line.from, line.to),
+        );
+      }
       ln++;
       continue;
     }
@@ -1482,57 +1487,70 @@ function buildRichBlockDecorations(
     ln++;
   }
 
-  return { decos: Decoration.set(decos, true), regions };
+  return { decos: Decoration.set(decos, true), regions, hasToc };
 }
 
-const RICH_BLOCK_DELIM_RE = /[`%>$!\[\]|:]/;
+/**
+ * Matches actual rich-block delimiters (`:::`, fenced code, `%%`, `$$`, `![`, `[[`, `[TOC]`,
+ * pipe tables `|`, callout/blockquote `>`, HTML `<details>`/`<summary>`) without firing on
+ * ordinary prose punctuation like colons (`https://...`, `10:30`, `Note:`).
+ */
+export const RICH_BLOCK_DELIM_RE =
+  /:::|```|~~~|%%|\$\$|!\[|\[\[|\[TOC\]|\||^\s*>|<\/?(?:details|summary)\b/i;
 
-function canMapRichBlocksIncrementally(blocks: RichBlocks, tr: Transaction): boolean {
+export function canMapRichBlocksIncrementally(blocks: RichBlocks, tr: Transaction): boolean {
   const oldDoc = tr.startState.doc;
   const newDoc = tr.state.doc;
   let needsRescan = false;
 
+  const lineHasDelim = (text: string): boolean => {
+    if (RICH_BLOCK_DELIM_RE.test(text)) return true;
+    if (blocks.hasToc && /^\s*#{1,6}\s/.test(text)) return true;
+    return false;
+  };
+
   tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
     if (needsRescan) return;
-    // Line merges/splits can form or break multi-line rich blocks (tables, fences, callouts, math).
-    if (inserted.lines > 1) {
+    // Large multi-line pastes fall back to a clean full scan to keep this check bounded.
+    if (inserted.lines > 20) {
       needsRescan = true;
       return;
     }
     const startLineA = oldDoc.lineAt(fromA);
     const endLineA = oldDoc.lineAt(toA);
-    if (startLineA.number !== endLineA.number) {
+    if (endLineA.number - startLineA.number > 20) {
       needsRescan = true;
       return;
     }
-    // Check if the edited line (before or after) or its immediate neighbors contain rich-block syntax.
+    const startLineB = newDoc.lineAt(fromB);
+    const endLineB = newDoc.lineAt(toB);
+
+    // Check inserted text, affected old/new lines, and immediate neighbors for actual rich-block delimiters.
     const insText = inserted.toString();
-    const newLineB = newDoc.lineAt(fromB);
-    if (
-      RICH_BLOCK_DELIM_RE.test(insText) ||
-      RICH_BLOCK_DELIM_RE.test(startLineA.text) ||
-      RICH_BLOCK_DELIM_RE.test(newLineB.text)
-    ) {
+    if (RICH_BLOCK_DELIM_RE.test(insText)) {
       needsRescan = true;
       return;
     }
-    if (startLineA.number > 1 && RICH_BLOCK_DELIM_RE.test(oldDoc.line(startLineA.number - 1).text)) {
-      needsRescan = true;
-      return;
+    const checkStartA = Math.max(1, startLineA.number - 1);
+    const checkEndA = Math.min(oldDoc.lines, endLineA.number + 1);
+    for (let ln = checkStartA; ln <= checkEndA; ln++) {
+      if (lineHasDelim(oldDoc.line(ln).text)) {
+        needsRescan = true;
+        return;
+      }
     }
-    if (
-      startLineA.number < oldDoc.lines &&
-      RICH_BLOCK_DELIM_RE.test(oldDoc.line(startLineA.number + 1).text)
-    ) {
-      needsRescan = true;
-      return;
+    for (let ln = startLineB.number; ln <= endLineB.number; ln++) {
+      if (lineHasDelim(newDoc.line(ln).text)) {
+        needsRescan = true;
+        return;
+      }
     }
     // Check if the edit touches or sits adjacent to any existing rich-block region.
-    const lineFrom = startLineA.from;
-    const lineTo = startLineA.to;
+    const rangeFrom = startLineA.from;
+    const rangeTo = endLineA.to;
     for (let i = 0; i < blocks.regions.length; i++) {
       const [rFrom, rTo] = blocks.regions[i];
-      if (lineFrom <= rTo + 1 && lineTo >= rFrom - 1) {
+      if (rangeFrom <= rTo + 1 && rangeTo >= rFrom - 1) {
         needsRescan = true;
         return;
       }
@@ -1560,8 +1578,8 @@ export function makeRichBlockExtension(opts: LivePreviewCallbacks) {
         return buildRichBlockDecorations(tr.state, opts);
       }
 
-      // Fast path: typing plain prose outside rich blocks maps existing decorations & regions
-      // through `tr.changes` in O(R) without rescanning the entire document.
+      // Fast path: typing plain prose (including colons and Enter) outside rich blocks maps
+      // existing decorations & regions through `tr.changes` in O(R) without rescanning the document.
       if (canMapRichBlocksIncrementally(blocks, tr)) {
         const mappedRegions: [number, number][] = blocks.regions.map(([from, to]) => [
           tr.changes.mapPos(from, 1),
@@ -1582,6 +1600,7 @@ export function makeRichBlockExtension(opts: LivePreviewCallbacks) {
           return {
             decos: blocks.decos.map(tr.changes),
             regions: mappedRegions,
+            hasToc: blocks.hasToc,
           };
         }
       }

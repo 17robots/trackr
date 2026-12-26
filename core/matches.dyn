@@ -26,10 +26,13 @@
 use "core/io"
 use json "core/encoding/json"
 use "core/strings"
+use "std/time"
 use sq "vendor/sqlite"
 use orm "../deps/dyn_orm/orm"
 
 pub const MatchFiresPerPass: i64 = 200
+pub const MatchLoopWindowSec: i64 = 300
+pub const MatchLoopMaxRuns: i64 = 6
 pub const TargetLimitDefault: i64 = 100
 pub const TargetLimitMax: i64 = 1000
 
@@ -349,6 +352,65 @@ pub fn collection_members(g: *const Graph, block_id: i64) map[i64]bool in region
   return #take(&out)
 }
 
+pub struct CollectionRowsPreloaded {
+  nodes: []Node,
+  models: []NodeModelRow,
+  props: []NodeProp,
+  body_omitted: []bool,
+}
+
+// Single-pass collection row loader reusing the Graph's preloaded models and props
+// (avoiding a second workspace-wide props/models query) and optionally skipping body_md reads.
+pub fn collection_rows_preloaded(
+  eng: *const Engine,
+  workspace_id: i64,
+  block_id: i64,
+  omit_body: bool,
+) CollectionRowsPreloaded!io.IoErr in region {
+  blk := try get_block(eng, workspace_id, block_id)
+  if blk.kind != "collection" { fail .NotFound }
+  g := try load_graph_opts(eng, workspace_id, false, false)
+  defer clear_graph(&g)
+  members := collection_members(&g, block_id)
+  defer #clear(&members)
+  if members.len == 0 { return .{} }
+
+  ids: [..]i64
+  #reserve(&ids, members.len)
+  out_nodes: [..]Node
+  if omit_body { #reserve(&out_nodes, members.len) }
+  out_models: [..]NodeModelRow
+  out_props: [..]NodeProp
+  for gn in g.nodes {
+    if !(gn.node.id in members) { continue }
+    #push(&ids, gn.node.id)
+    if omit_body { #push(&out_nodes, gn.node) }
+    for m in gn.models {
+      #push(&out_models, .{ node_id: gn.node.id, name: m })
+    }
+    for p in gn.props {
+      #push(&out_props, p)
+    }
+  }
+  if omit_body {
+    omitted := #alloc([]bool, out_nodes.len)
+    for i in 0..out_nodes.len { omitted[i] = true }
+    return .{
+      nodes: out_nodes[..],
+      models: out_models[..],
+      props: out_props[..],
+      body_omitted: omitted,
+    }
+  }
+  full_nodes := try list_nodes_by_ids(eng, workspace_id, ids[..])
+  return .{
+    nodes: full_nodes,
+    models: out_models[..],
+    props: out_props[..],
+    body_omitted: [],
+  }
+}
+
 // The pages collection block `block_id` lists, by id: the one answer to
 // which pages are in a collection (the web client mirrors it in
 // resolveCollectionNodes; both run core/testdata/collection_vectors.json).
@@ -554,6 +616,26 @@ fn trigger_filter_needs(list: *const json.Value, need_times: *bool, need_created
   }
 }
 
+struct MatchRunCountRow {
+  n: i64,
+}
+
+// Lightweight cooldown/loop guard: prevents two toggling items_match automations
+// from spinning infinitely on the same page across ticks.
+fn match_loop_throttled(eng: *const Engine, workspace_id: i64, automation_id: i64, node_id: i64, clock: *const Clock) bool in region {
+  cutoff_dt := time.date_time(.{ seconds: clock.now - MatchLoopWindowSec }, 0)
+  cutoff := #cast(str, time.format_iso8601(&cutoff_dt))
+  row := orm.one_sql<MatchRunCountRow>(
+    &eng.db,
+    "SELECT COUNT(*) AS n FROM automation_runs WHERE workspace_id = {} AND automation_id = {} AND item_id = {} AND trigger_kind = 'items_match' AND started_at >= {}",
+    workspace_id,
+    automation_id,
+    node_id,
+    cutoff,
+  ) catch { return false }
+  return row.n >= MatchLoopMaxRuns
+}
+
 // One items_match pass over a workspace at clock: runs each enabled
 // items_match automation for the pages that started matching. Returns how
 // many runs happened. Only home runs it (runs_automations).
@@ -677,6 +759,10 @@ pub fn dispatch_matches(eng: *Engine, gate: *sq.Gate, workspace_id: i64, clock: 
         }
 
         for id in fires[..] {
+          sq.checkout(gate)
+          throttled := match_loop_throttled(eng, workspace_id, def.block_id, id, clock)
+          sq.checkin(gate)
+          if throttled { continue }
           _ = run_automation(eng, gate, .{
             workspace_id: workspace_id,
             def: def,
@@ -709,6 +795,9 @@ pub fn only_if_holds_for_user(eng: *const Engine, workspace_id: i64, def: *const
     for i in 0..rows.len {
       if strings.contains(rows[i].value, "{{user}}") {
         rows[i].value = strings.replace(rows[i].value, "{{user}}", user)
+      }
+      if strings.contains(rows[i].value, "{{actor}}") {
+        rows[i].value = strings.replace(rows[i].value, "{{actor}}", user)
       }
     }
   }

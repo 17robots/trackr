@@ -8,6 +8,7 @@
 // with `DirectRelayClient` using WebCrypto AES-256-GCM (`relayCrypto.ts`).
 
 import type { Attachment, Model, PageBlock, PropValue, TrackrNode, Workspace } from "../api";
+import { merge3 } from "../conflicts";
 import {
   bytesToHex,
   fromStoredVaultKeys,
@@ -19,6 +20,7 @@ import {
 import { DirectRelayClient } from "./relayDirectClient";
 
 export const DEVICE_SPAN = 1099511627776; // 2^40 — matches core/replica.dyn DeviceSpan
+export const RELAY_BLOB_SCHEME = "relay-blob://";
 
 const IDB_NAME = "trackr-relay-local-v1";
 const IDB_VERSION = 3;
@@ -26,7 +28,9 @@ const IDB_STORE = "vaults";
 const IDB_BLOB_STORE = "relay_blobs";
 const IDB_KEY_STORE = "relay_keys";
 const PROFILES_KEY = "trackr.relayProfiles.v1";
+const IDB_REV_PREFIX = "trackr.idbRev.v1.";
 export const MAX_RELAY_BLOB_CACHE_BYTES = 32 * 1024 * 1024; // 32 MB in-memory LRU cap
+const MAX_RELAY_OBJECT_URLS = 100;
 
 export interface RawWorkspaceRow {
   id: number;
@@ -139,6 +143,8 @@ export interface LocalRelayVaultState {
   pendingBlobHashes: string[];
   blobs: Record<string, Uint8Array>;
   lastDeviceBatchSeq?: Record<string, number>;
+  /** Monotonic IndexedDB write revision for cross-tab cache invalidation. */
+  rev?: number;
 }
 
 const memFallback = new Map<string, LocalRelayVaultState>();
@@ -190,6 +196,150 @@ export function clearLocalRelayBlobCache(): void {
 
 export function getLocalRelayBlobCacheStats(): { count: number; bytes: number } {
   return { count: blobLru.size, bytes: blobLruBytes };
+}
+
+export function relayBlobUrl(vaultUid: string, hash: string): string {
+  return `${RELAY_BLOB_SCHEME}${vaultUid}/${hash}`;
+}
+
+export function parseRelayBlobUrl(rawUrl: string): { vaultUid: string; hash: string } | null {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed.startsWith(RELAY_BLOB_SCHEME)) return null;
+  const rest = trimmed.slice(RELAY_BLOB_SCHEME.length);
+  const slash = rest.lastIndexOf("/");
+  if (slash <= 0 || slash >= rest.length - 1) return null;
+  const vaultUid = rest.slice(0, slash);
+  const hash = rest.slice(slash + 1);
+  if (!vaultUid || !hash) return null;
+  return { vaultUid, hash };
+}
+
+// Synchronous Object URL cache for `relay-blob://<vaultUid>/<hash>` URLs so
+// `resolveBlobUrl` renders local/relay attachments immediately without broken `blob:` links.
+const relayBlobObjectUrls = new Map<string, string>();
+const relayBlobResolving = new Set<string>();
+const relayBlobUrlListeners = new Set<() => void>();
+
+function notifyRelayBlobUrlListeners(): void {
+  for (const fn of relayBlobUrlListeners) {
+    try {
+      fn();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribeRelayBlobUrls(fn: () => void): () => void {
+  relayBlobUrlListeners.add(fn);
+  return () => relayBlobUrlListeners.delete(fn);
+}
+
+export function cacheRelayBlobObjectUrl(vaultUid: string, hash: string, objectUrl: string): void {
+  const key = blobStoreKey(vaultUid, hash);
+  const existing = relayBlobObjectUrls.get(key);
+  if (existing === objectUrl) {
+    relayBlobObjectUrls.delete(key);
+    relayBlobObjectUrls.set(key, existing);
+    return;
+  }
+  if (existing) {
+    relayBlobObjectUrls.delete(key);
+  }
+  relayBlobObjectUrls.set(key, objectUrl);
+  while (relayBlobObjectUrls.size > MAX_RELAY_OBJECT_URLS) {
+    const oldest = relayBlobObjectUrls.entries().next().value as [string, string] | undefined;
+    if (!oldest) break;
+    relayBlobObjectUrls.delete(oldest[0]);
+  }
+}
+
+export function uncacheRelayBlobObjectUrl(vaultUid: string, hash?: string): void {
+  if (hash !== undefined) {
+    relayBlobObjectUrls.delete(blobStoreKey(vaultUid, hash));
+    return;
+  }
+  const prefix = `${vaultUid}:`;
+  for (const k of Array.from(relayBlobObjectUrls.keys())) {
+    if (k.startsWith(prefix)) relayBlobObjectUrls.delete(k);
+  }
+}
+
+/** Synchronous lookup of a cached browser Object URL for `relay-blob://<vaultUid>/<hash>`. */
+export function peekRelayBlobObjectUrl(rawUrl: string): string | null {
+  const parsed = parseRelayBlobUrl(rawUrl);
+  if (!parsed) return null;
+  const key = blobStoreKey(parsed.vaultUid, parsed.hash);
+  const hit = relayBlobObjectUrls.get(key);
+  if (hit) return hit;
+  // Trigger best-effort async hydration from IndexedDB on cache miss.
+  if (!relayBlobResolving.has(key)) {
+    void resolveRelayBlobUrl(rawUrl);
+  }
+  return null;
+}
+
+/** Resolves a `relay-blob://<vaultUid>/<hash>` URL from IndexedDB into a browser Object URL. */
+export async function resolveRelayBlobUrl(
+  rawUrl: string,
+  mimeType?: string,
+): Promise<string | null> {
+  const parsed = parseRelayBlobUrl(rawUrl);
+  if (!parsed) return null;
+  const key = blobStoreKey(parsed.vaultUid, parsed.hash);
+  const cached = relayBlobObjectUrls.get(key);
+  if (cached) return cached;
+  if (relayBlobResolving.has(key)) return null;
+  relayBlobResolving.add(key);
+  try {
+    const bytes = await getLocalRelayBlob(parsed.vaultUid, parsed.hash);
+    if (!bytes) return null;
+    if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return null;
+    const blob = new Blob([bytes as BlobPart], { type: mimeType || "application/octet-stream" });
+    const objUrl = URL.createObjectURL(blob);
+    cacheRelayBlobObjectUrl(parsed.vaultUid, parsed.hash, objUrl);
+    notifyRelayBlobUrlListeners();
+    return objUrl;
+  } catch {
+    return null;
+  } finally {
+    relayBlobResolving.delete(key);
+  }
+}
+
+/** Pre-warms browser Object URLs for attachments in a local/relay vault state. */
+export async function hydrateRelayBlobUrls(state: LocalRelayVaultState): Promise<void> {
+  const atts = Object.values(state.attachments).slice(0, MAX_RELAY_OBJECT_URLS);
+  if (atts.length === 0) return;
+  await Promise.all(
+    atts.map((a) =>
+      resolveRelayBlobUrl(relayBlobUrl(state.profile.vaultUid, a.hash), a.mime_type),
+    ),
+  );
+}
+
+export function getIdbRevStorageKey(vaultUid: string): string {
+  return `${IDB_REV_PREFIX}${vaultUid}`;
+}
+
+export function getStoredRelayStateRev(vaultUid: string): number {
+  try {
+    if (typeof localStorage === "undefined") return 0;
+    const raw = localStorage.getItem(getIdbRevStorageKey(vaultUid));
+    const n = raw ? Number(raw) : 0;
+    return Number.isFinite(n) ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function setStoredRelayStateRev(vaultUid: string, rev: number): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(getIdbRevStorageKey(vaultUid), String(rev));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export function relayUrlFor(vaultUid: string): string {
@@ -371,6 +521,14 @@ export async function deleteLocalRelayKeys(vaultUid: string): Promise<void> {
 export async function deleteLocalRelayVaultData(vaultUid: string): Promise<void> {
   memFallback.delete(vaultUid);
   memKeyFallback.delete(vaultUid);
+  uncacheRelayBlobObjectUrl(vaultUid);
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(getIdbRevStorageKey(vaultUid));
+    }
+  } catch {
+    // ignore storage errors
+  }
   const blobPrefix = `${vaultUid}:`;
   for (const [k, bytes] of Array.from(blobLru.entries())) {
     if (k.startsWith(blobPrefix)) {
@@ -559,10 +717,15 @@ export async function writeLocalRelayState(state: LocalRelayVaultState): Promise
     }
     state.blobs = {};
   }
+  const nextRev = Math.max(state.rev ?? 0, getStoredRelayStateRev(state.profile.vaultUid)) + 1;
+  state.rev = nextRev;
   const leanState: LocalRelayVaultState = { ...state, blobs: {} };
   memFallback.set(state.profile.vaultUid, leanState);
   const db = await openRelayIdb();
-  if (!db) return;
+  if (!db) {
+    setStoredRelayStateRev(state.profile.vaultUid, nextRev);
+    return;
+  }
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, "readwrite");
@@ -573,6 +736,7 @@ export async function writeLocalRelayState(state: LocalRelayVaultState): Promise
       resolve();
     }
   });
+  setStoredRelayStateRev(state.profile.vaultUid, nextRev);
 }
 
 export function createEmptyLocalRelayState(profile: RelayProfile): LocalRelayVaultState {
@@ -812,24 +976,66 @@ function setTableRow(
 }
 
 function mergeRowThreeWay(
+  tbl: string,
   base: Record<string, unknown> | null,
   local: Record<string, unknown>,
   remote: Record<string, unknown>,
-): { merged: Record<string, unknown>; changed: boolean } {
+): { merged: Record<string, unknown>; changed: boolean; conflicted: boolean } {
   const merged: Record<string, unknown> = { ...local };
   let changed = false;
-  if (!base) return { merged, changed };
+  let conflicted = false;
+  if (!base) {
+    if (tbl === "nodes") {
+      if (!Object.is(local.body_md, remote.body_md) || !Object.is(local.title, remote.title)) {
+        conflicted = true;
+      }
+    } else {
+      for (const [k, remoteVal] of Object.entries(remote)) {
+        if (k === "updated_at") continue;
+        if (!Object.is(local[k], remoteVal)) {
+          conflicted = true;
+          break;
+        }
+      }
+    }
+    return { merged, changed, conflicted };
+  }
   for (const [k, remoteVal] of Object.entries(remote)) {
     const baseVal = base[k];
     const localVal = local[k];
+    if (k === "updated_at") {
+      if (typeof remoteVal === "string" && typeof localVal === "string" && remoteVal > localVal) {
+        merged[k] = remoteVal;
+        changed = true;
+      }
+      continue;
+    }
     const remoteChanged = !Object.is(remoteVal, baseVal);
     const localChanged = !Object.is(localVal, baseVal);
     if (remoteChanged && !localChanged) {
       merged[k] = remoteVal;
       if (!Object.is(localVal, remoteVal)) changed = true;
+    } else if (remoteChanged && localChanged && !Object.is(localVal, remoteVal)) {
+      if (
+        tbl === "nodes" &&
+        k === "body_md" &&
+        typeof baseVal === "string" &&
+        typeof localVal === "string" &&
+        typeof remoteVal === "string"
+      ) {
+        const res = merge3(baseVal, localVal, remoteVal);
+        if (!res.conflict) {
+          merged[k] = res.merged;
+          if (res.merged !== localVal) changed = true;
+        } else {
+          conflicted = true;
+        }
+      } else {
+        conflicted = true;
+      }
     }
   }
-  return { merged, changed };
+  return { merged, changed, conflicted };
 }
 
 /**
@@ -902,7 +1108,53 @@ export function applyDecryptedBatch(state: LocalRelayVaultState, plaintextJson: 
         continue;
       }
       const localCurrent = getTableRow(state, tbl, pk) ?? pending.row;
-      const { merged, changed } = mergeRowThreeWay(pending.base, localCurrent, remoteNorm);
+      const { merged, changed, conflicted } = mergeRowThreeWay(tbl, pending.base, localCurrent, remoteNorm);
+      if (conflicted) {
+        if (tbl === "nodes") {
+          // Preserve both versions: keep local edits (+ clean non-conflicting remote fields) on
+          // the primary node and save the remote edit as a synced conflicted copy node so no
+          // device silently clobbers remote edits.
+          const copyId = allocDeviceId(state);
+          const remoteSource =
+            typeof doc.device_id === "number" && Number.isFinite(doc.device_id)
+              ? `device ${doc.device_id}`
+              : "remote";
+          const remoteTitle = asStr(remoteNorm.title, asStr(localCurrent.title, "Untitled"));
+          const copyRow: RawNodeRow = {
+            id: copyId,
+            workspace_id: asNum(remoteNorm.workspace_id, asNum(localCurrent.workspace_id, 1)),
+            parent_id: asNullableNum(remoteNorm.parent_id),
+            kind: asStr(remoteNorm.kind, "page"),
+            title: `${remoteTitle} (conflicted copy from ${remoteSource})`,
+            body_md: asStr(remoteNorm.body_md, ""),
+            view_mode: asStr(remoteNorm.view_mode, "text"),
+            updated_at: asStr(remoteNorm.updated_at, new Date().toISOString()),
+          };
+          state.nodes[String(copyId)] = copyRow;
+          recordPendingChange(
+            state,
+            "nodes",
+            [copyId],
+            copyRow as unknown as Record<string, unknown>,
+            null,
+            true,
+          );
+          if (changed) {
+            setTableRow(state, tbl, pk, merged);
+            pending.row = merged;
+          }
+          // Safe to advance base because remoteNorm is explicitly preserved in copyRow.
+          pending.base = remoteNorm;
+          applied++;
+        } else if (changed) {
+          // Non-node conflict: keep pending.base untouched so remote peer detects conflict
+          // instead of being tricked into skipping conflict detection.
+          setTableRow(state, tbl, pk, merged);
+          pending.row = merged;
+          applied++;
+        }
+        continue;
+      }
       pending.base = remoteNorm;
       if (changed) {
         setTableRow(state, tbl, pk, merged);
@@ -921,6 +1173,68 @@ export function applyDecryptedBatch(state: LocalRelayVaultState, plaintextJson: 
   }
 
   if (applied > 0) state.eventSeq += 1;
+  return applied;
+}
+
+/**
+ * Hydrates a compacted Relay snapshot into `state`, performing 3-way merge for any
+ * locally pending rows and pruning rows deleted remotely while this device was offline.
+ */
+export function applyCompactedSnapshot(
+  state: LocalRelayVaultState,
+  plaintextJson: string,
+  pruneMissing: boolean,
+): number {
+  let doc: {
+    changes?: Array<{ tbl: string; pk: (number | string)[]; row: Record<string, unknown> | null }>;
+  };
+  try {
+    doc = JSON.parse(plaintextJson);
+  } catch {
+    return 0;
+  }
+  const presentKeys = new Set<string>();
+  const changes = Array.isArray(doc?.changes) ? doc.changes : [];
+  for (const ch of changes) {
+    if (ch.tbl && Array.isArray(ch.pk) && ch.pk.length > 0 && ch.row) {
+      presentKeys.add(`${ch.tbl}:${pkKey(ch.pk)}`);
+    }
+  }
+
+  let applied = applyDecryptedBatch(state, plaintextJson);
+
+  if (pruneMissing) {
+    const pendingKeys = new Set<string>();
+    for (const p of state.pendingChanges) {
+      pendingKeys.add(`${p.tbl}:${pkKey(p.pk)}`);
+    }
+    let pruned = 0;
+    const pruneRecord = (
+      tbl: string,
+      map: Record<string, unknown>,
+      pkOf: (row: Record<string, unknown>) => (number | string)[],
+    ) => {
+      for (const [key, row] of Object.entries(map)) {
+        if (!row || typeof row !== "object") continue;
+        const k = `${tbl}:${pkKey(pkOf(row as Record<string, unknown>))}`;
+        if (!presentKeys.has(k) && !pendingKeys.has(k)) {
+          delete map[key];
+          pruned++;
+        }
+      }
+    };
+    pruneRecord("workspaces", state.workspaces, (r) => [asNum(r.id)]);
+    pruneRecord("nodes", state.nodes, (r) => [asNum(r.id)]);
+    pruneRecord("models", state.models, (r) => [asNum(r.id)]);
+    pruneRecord("node_models", state.node_models, (r) => [asNum(r.node_id), asNum(r.model_id)]);
+    pruneRecord("node_props", state.node_props, (r) => [asNum(r.node_id), asStr(r.key)]);
+    pruneRecord("container_blocks", state.container_blocks, (r) => [asNum(r.id)]);
+    pruneRecord("attachments", state.attachments, (r) => [asNum(r.id)]);
+    if (pruned > 0) {
+      applied += pruned;
+      state.eventSeq += 1;
+    }
+  }
   return applied;
 }
 
@@ -1118,7 +1432,7 @@ export function listAttachmentsFromState(
     .filter((a) => a.workspace_id === wsId && (nodeId == null || a.node_id === nodeId))
     .map((a) => ({
       ...a,
-      url: `relay-blob://${state.profile.vaultUid}/${a.hash}`,
+      url: relayBlobUrl(state.profile.vaultUid, a.hash),
     }));
 }
 
@@ -1176,19 +1490,20 @@ async function runSyncLocalRelayState(state: LocalRelayVaultState): Promise<void
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
   const { profile } = state;
   const relay = new DirectRelayClient(profile.relayUrl, profile.token);
-  const keys: WebVaultKeys = await resolveLocalRelayKeys(profile);
-
-  const attachmentHashes = Object.values(state.attachments)
-    .map((a) => a.hash)
-    .filter((h) => h.length === 64);
-  const missingHashes: string[] = [];
-  for (const h of attachmentHashes) {
-    if (!(await hasLocalRelayBlob(profile.vaultUid, h))) {
-      missingHashes.push(h);
-    }
-  }
 
   try {
+    const keys: WebVaultKeys = await resolveLocalRelayKeys(profile);
+
+    const attachmentHashes = Object.values(state.attachments)
+      .map((a) => a.hash)
+      .filter((h) => h.length === 64);
+    const missingHashes: string[] = [];
+    for (const h of attachmentHashes) {
+      if (!(await hasLocalRelayBlob(profile.vaultUid, h))) {
+        missingHashes.push(h);
+      }
+    }
+
     const headInfo = await relay.head(profile.vaultUid);
     if (
       headInfo.head <= state.pulledSeq &&
@@ -1201,12 +1516,14 @@ async function runSyncLocalRelayState(state: LocalRelayVaultState): Promise<void
       return;
     }
 
-    // 1. Fresh device: try compacted encrypted checkpoint snapshot first.
-    if (state.pulledSeq === 0 && headInfo.snapshot_seq > 0) {
+    // 1. Hydrate from compacted encrypted checkpoint snapshot when this device is fresh
+    //    OR when the Relay compacted deltas past our `pulledSeq` while we were offline.
+    if (headInfo.snapshot_seq > state.pulledSeq) {
       const snap = await relay.getSnapshot(profile.vaultUid, keys);
-      if (snap) {
-        applyDecryptedBatch(state, snap.plaintext);
-        if (snap.through_seq > state.pulledSeq) state.pulledSeq = snap.through_seq;
+      if (snap && snap.through_seq > state.pulledSeq) {
+        const hadPriorState = state.pulledSeq > 0;
+        applyCompactedSnapshot(state, snap.plaintext, hadPriorState);
+        state.pulledSeq = snap.through_seq;
       }
     }
 
@@ -1214,17 +1531,20 @@ async function runSyncLocalRelayState(state: LocalRelayVaultState): Promise<void
     await pullRemoteDeltas(relay, state, keys);
 
     // 3. Download any missing attachments referenced by pulled rows.
-    for (const h of Object.values(state.attachments).map((a) => a.hash)) {
+    for (const att of Object.values(state.attachments)) {
+      const h = att.hash;
       if (h.length !== 64 || (await hasLocalRelayBlob(profile.vaultUid, h))) continue;
       try {
         const bytes = await relay.getEncryptedBlob(profile.vaultUid, keys, h);
         await putLocalRelayBlob(profile.vaultUid, h, bytes);
+        void resolveRelayBlobUrl(relayBlobUrl(profile.vaultUid, h), att.mime_type);
       } catch {
         // retry on next sync round
       }
     }
 
     // 4. Upload any newly attached encrypted blobs.
+    let blobUploadError = "";
     if (state.pendingBlobHashes.length > 0) {
       const remaining: string[] = [];
       for (const h of state.pendingBlobHashes) {
@@ -1232,36 +1552,50 @@ async function runSyncLocalRelayState(state: LocalRelayVaultState): Promise<void
         if (!bytes) continue;
         try {
           await relay.putEncryptedBlob(profile.vaultUid, keys, h, bytes);
-        } catch {
+        } catch (err) {
           remaining.push(h);
+          if (!blobUploadError) {
+            blobUploadError = err instanceof Error ? err.message : String(err);
+          }
         }
       }
       state.pendingBlobHashes = remaining;
     }
 
     // 5. Push pending local edits as one encrypted delta envelope.
+    //    Skip `attachments` rows whose blob upload failed so peers never receive
+    //    dangling attachment metadata before the encrypted blob exists on the relay.
     if (state.pendingChanges.length > 0) {
-      const batch = state.pendingChanges.slice();
-      const maxSeq = batch[batch.length - 1]!.seq;
-      const plaintext = JSON.stringify({
-        kind: "delta",
-        device_id: profile.deviceId,
-        batch_seq: maxSeq,
-        changes: batch,
-        events: [],
+      const failedBlobHashes = new Set(state.pendingBlobHashes);
+      const batch = state.pendingChanges.filter((c) => {
+        if (c.tbl === "attachments" && c.row && typeof c.row.hash === "string") {
+          return !failedBlobHashes.has(c.row.hash);
+        }
+        return true;
       });
-      const prevPulledSeq = state.pulledSeq;
-      const seq = await relay.pushDelta(profile.vaultUid, keys, profile.deviceId, plaintext);
-      if (seq === prevPulledSeq + 1) {
-        state.pulledSeq = seq;
-        state.pendingChanges = state.pendingChanges.filter((c) => c.seq > maxSeq);
-      } else {
-        // Another device committed delta(s) between our pull and push: keep `pulledSeq`
-        // unchanged and pull immediately while `batch` stays visible for 3-way merge.
-        try {
-          await pullRemoteDeltas(relay, state, keys);
-        } finally {
-          state.pendingChanges = state.pendingChanges.filter((c) => c.seq > maxSeq);
+      if (batch.length > 0) {
+        const pushedSeqs = new Set(batch.map((c) => c.seq));
+        const batchSeq = state.nextSeq++;
+        const plaintext = JSON.stringify({
+          kind: "delta",
+          device_id: profile.deviceId,
+          batch_seq: batchSeq,
+          changes: batch,
+          events: [],
+        });
+        const prevPulledSeq = state.pulledSeq;
+        const seq = await relay.pushDelta(profile.vaultUid, keys, profile.deviceId, plaintext);
+        if (seq === prevPulledSeq + 1) {
+          state.pulledSeq = seq;
+          state.pendingChanges = state.pendingChanges.filter((c) => !pushedSeqs.has(c.seq));
+        } else {
+          // Another device committed delta(s) between our pull and push: keep `pulledSeq`
+          // unchanged and pull immediately while `batch` stays visible for 3-way merge.
+          try {
+            await pullRemoteDeltas(relay, state, keys);
+          } finally {
+            state.pendingChanges = state.pendingChanges.filter((c) => !pushedSeqs.has(c.seq));
+          }
         }
       }
     }
@@ -1281,7 +1615,7 @@ async function runSyncLocalRelayState(state: LocalRelayVaultState): Promise<void
     }
 
     state.lastOk = Math.floor(Date.now() / 1000);
-    state.lastError = "";
+    state.lastError = blobUploadError ? `Attachment upload pending: ${blobUploadError}` : "";
     await writeLocalRelayState(state);
   } catch (e) {
     state.lastError = e instanceof Error ? e.message : String(e);

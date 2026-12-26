@@ -194,6 +194,8 @@ export function NodePageView(props: NodePageViewProps) {
   // Bumped to toggle the header's model picker (m), cover picker, and to open the add-property box (Shift+A, +).
   const [modelPickerTick, setModelPickerTick] = createSignal(0);
   const [coverPickerTick, setCoverPickerTick] = createSignal(0);
+  const [iconPickerTick, setIconPickerTick] = createSignal(0);
+  const [descEditTick, setDescEditTick] = createSignal(0);
   const [startAddTick, setStartAddTick] = createSignal(0);
   const [outlineOpen, setOutlineOpen] = createSignal(false);
   const [sectionJumpOpen, setSectionJumpOpen] = createSignal(false);
@@ -285,10 +287,62 @@ export function NodePageView(props: NodePageViewProps) {
   });
   const displayBody = body.displayBody;
   const noteMode = body.noteMode;
-  const outlineHeadings = createMemo(() => extractOutlineHeadings(displayBody()));
-  const pageSections = createMemo(() =>
-    extractPageSections(displayBody(), props.docBlocks ?? [], props.allNodes),
+  const [debouncedSectionBody, setDebouncedSectionBody] = createSignal(displayBody());
+  let sectionBodyTimer: number | undefined;
+  let lastSectionNodeId: number | null = props.node.id;
+  createEffect(
+    () => ({
+      body: displayBody(),
+      nodeId: props.node.id,
+      needImmediate: outlineOpen() || sectionJumpOpen(),
+    }),
+    ({ body: nextBody, nodeId, needImmediate }) => {
+      if (sectionBodyTimer !== undefined) {
+        window.clearTimeout(sectionBodyTimer);
+        sectionBodyTimer = undefined;
+      }
+      if (nodeId !== lastSectionNodeId || needImmediate) {
+        lastSectionNodeId = nodeId;
+        setDebouncedSectionBody(nextBody);
+        return;
+      }
+      sectionBodyTimer = window.setTimeout(() => {
+        sectionBodyTimer = undefined;
+        setDebouncedSectionBody(nextBody);
+      }, 200);
+    },
   );
+  onCleanup(() => {
+    if (sectionBodyTimer !== undefined) {
+      window.clearTimeout(sectionBodyTimer);
+      sectionBodyTimer = undefined;
+    }
+  });
+  const outlineHeadings = createMemo(() => {
+    if (!outlineOpen() && !sectionJumpOpen()) return [];
+    return extractOutlineHeadings(debouncedSectionBody());
+  });
+  const pageSections = createMemo(() => {
+    if (!outlineOpen() && !sectionJumpOpen()) return [];
+    return extractPageSections(debouncedSectionBody(), props.docBlocks ?? [], props.allNodes);
+  });
+  // Cheap bounded scan on debounced body to decide whether the Jump button should show
+  // without parsing the full document into outline/section structures on every keystroke.
+  const hasMultipleSections = createMemo(() => {
+    if (outlineOpen()) return true;
+    const blockCount = (props.docBlocks ?? []).length;
+    if (blockCount >= 2) return true;
+    const text = debouncedSectionBody();
+    let count = blockCount;
+    const re = /^#{1,6}\s+\S/gm;
+    while (re.exec(text) !== null) {
+      count++;
+      if (count >= 2) return true;
+    }
+    return false;
+  });
+  const hasAnyJumpableSection = () =>
+    (props.docBlocks ?? []).length > 0 || /^#{1,6}\s+\S/m.test(displayBody());
 
   function jumpToOutlineHeading(text: string) {
     // Toggle through null so clicking the same heading twice still triggers scroll.
@@ -412,7 +466,9 @@ export function NodePageView(props: NodePageViewProps) {
   function emitActiveHeadingNow() {
     if (props.paneActive === false || typeof window === "undefined") return;
     const node = props.node;
-    const headings = outlineHeadings();
+    const headings = outlineOpen()
+      ? outlineHeadings()
+      : extractOutlineHeadings(debouncedSectionBody());
     if (headings.length === 0) {
       const key = `${node.id}:none`;
       if (lastSpyKey !== key) {
@@ -587,6 +643,9 @@ export function NodePageView(props: NodePageViewProps) {
   function enterTextSegment(edge: "start" | "end" = "start", vimInsert?: "i" | "a" | "o", attempts = 4) {
     if (isCollectionPage(props.node) && !showCollectionNotes()) {
       setCollectionNotesOpen(true);
+    }
+    if (isCanvasPageNode(props.node) && !showCanvasNotes()) {
+      setCanvasNotesOpen(true);
     }
     setFocusedSlot(notesSlotIdx());
     body.focus(edge, vimInsert, attempts);
@@ -778,7 +837,7 @@ export function NodePageView(props: NodePageViewProps) {
       pendingPageG = Date.now();
     } else if (!e.shiftKey && e.key.toLowerCase() === "s" && Date.now() - pendingPageG < 700) {
       pendingPageG = 0;
-      if (pageSections().length > 0) {
+      if (hasAnyJumpableSection()) {
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
@@ -1029,7 +1088,7 @@ export function NodePageView(props: NodePageViewProps) {
     };
     const onOpenSectionJump = () => {
       if (props.paneActive === false || document.querySelector(".peek-backdrop, .modal-backdrop")) return;
-      if (pageSections().length > 0) setSectionJumpOpen(true);
+      if (hasAnyJumpableSection()) setSectionJumpOpen(true);
     };
     const rootEl = pageRootEl;
     rootEl?.addEventListener(EDITOR_COMMAND_EVENT, onPageEditorCommand);
@@ -1364,7 +1423,7 @@ export function NodePageView(props: NodePageViewProps) {
           </button>
         </div>
       </Show>
-      <Show when={props.onMoveToCollection && !isEditingTemplate()}>
+      <Show when={props.onMoveToCollection && props.collectionBadgeLabel && !isEditingTemplate()}>
         <button
           type="button"
           class="ghost-tool toolbar-truncate-btn edit-only"
@@ -1374,9 +1433,7 @@ export function NodePageView(props: NodePageViewProps) {
             props.onMoveToCollection?.(props.node);
           }}
         >
-          {props.collectionBadgeLabel
-            ? `⊞ ${props.collectionBadgeLabel}`
-            : "+ Collection"}
+          {`⊞ ${props.collectionBadgeLabel}`}
         </button>
       </Show>
       </>
@@ -1400,7 +1457,7 @@ export function NodePageView(props: NodePageViewProps) {
             Notes{body.hasProse() ? " ●" : ""}
           </button>
         </Show>
-        <Show when={pageSections().length >= 2 || outlineOpen()}>
+        <Show when={hasMultipleSections()}>
           <button
             type="button"
             class={sectionJumpOpen() ? "ghost-tool active" : "ghost-tool"}
@@ -1437,6 +1494,18 @@ export function NodePageView(props: NodePageViewProps) {
         attachBusy={body.attUploading()}
         onOpenCoverPicker={() => setCoverPickerTick((n) => n + 1)}
         hasCover={typeof props.node.props.cover === "string" && props.node.props.cover.trim().length > 0}
+        onOpenIconPicker={() => setIconPickerTick((n) => n + 1)}
+        hasIcon={typeof props.node.props.icon === "string" && props.node.props.icon.trim().length > 0}
+        onAddDescription={() => setDescEditTick((n) => n + 1)}
+        hasDescription={typeof props.node.props.description === "string" && props.node.props.description.trim().length > 0}
+        onOpenModelPicker={props.onUpdateModels ? () => setModelPickerTick((n) => n + 1) : undefined}
+        hasModels={props.node.models.length > 0}
+        onMoveToCollection={
+          props.onMoveToCollection && !isEditingTemplate()
+            ? () => props.onMoveToCollection?.(props.node)
+            : undefined
+        }
+        collectionBadgeLabel={props.collectionBadgeLabel}
         onToggleOutline={() => setOutlineOpen(!outlineOpen())}
         outlineOpen={outlineOpen()}
         isPinned={props.isPinned}
@@ -1600,6 +1669,8 @@ export function NodePageView(props: NodePageViewProps) {
             : undefined
         }
         coverPickerTick={coverPickerTick()}
+        iconPickerTick={iconPickerTick()}
+        descEditTick={descEditTick()}
         availableModels={props.availableModels}
         onEditModel={props.onEditModel}
         onNewModel={props.onNewModel}
@@ -1858,7 +1929,7 @@ export function NodePageView(props: NodePageViewProps) {
             </div>
             <Show when={canvasBacklinksOpen()}>
               <div class="cd-page-foot">
-                <body.Links />
+                <body.Links force={true} />
               </div>
             </Show>
           </div>

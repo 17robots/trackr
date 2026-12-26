@@ -165,7 +165,8 @@ export function PageHoverPreview(props: PageHoverPreviewProps) {
     if (typeof window === "undefined" || typeof document === "undefined") return;
 
     const isTouchOnly = () =>
-      typeof window.matchMedia === "function" && window.matchMedia("(hover: none)").matches;
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(hover: none) and (pointer: coarse)").matches;
 
     const onMouseOver = (e: MouseEvent) => {
       const curMode = mode();

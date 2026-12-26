@@ -6,6 +6,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -49,6 +50,69 @@ const VERT_STAGE_H = 500;
 const VERT_SPINE_X = 76;
 const WINDOW_OVERSCAN_PX = 420;
 
+/** Auto-defaults Chronicle orientation to vertical on phone widths (<= 640px) unless explicitly saved. */
+export function resolveDefaultChronicleOrientation(
+  savedOrientation: ChronicleOrientation | undefined,
+  viewportWidth: number,
+): ChronicleOrientation {
+  if (savedOrientation === "horizontal" || savedOrientation === "vertical") {
+    return savedOrientation;
+  }
+  return viewportWidth <= 640 ? "vertical" : "horizontal";
+}
+
+/** Computes a true fit-to-span zoom level so all milestones fit comfortably inside the viewport. */
+export function computeChronicleFitZoom(
+  items: ReadonlyArray<{ px: number }>,
+  currentZoom: number,
+  viewportSpan: number,
+  minZoom = MIN_ZOOM,
+  maxZoom = MAX_ZOOM,
+): number {
+  if (items.length < 2) return 1;
+  const spanPx = items[items.length - 1].px - items[0].px;
+  if (spanPx <= 1 || currentZoom <= 0) return 1;
+  const baseSpanAt1 = spanPx / currentZoom;
+  const targetSpan = Math.max(200, viewportSpan - 120);
+  return Math.max(minZoom, Math.min(maxZoom, +(targetSpan / baseSpanAt1).toFixed(3)));
+}
+
+/** Filters Chronicle items by title, date label, era, visible property columns, and body text. */
+export function filterChronicleSearchItems(
+  items: readonly ChronicleItem[],
+  query: string,
+  visiblePropNames: readonly string[],
+  limit = 14,
+): ChronicleItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return items.slice(0, Math.min(12, limit));
+  const out: ChronicleItem[] = [];
+  for (const it of items) {
+    const title = (it.node.title || "").toLowerCase();
+    let matched =
+      title.includes(q) ||
+      it.dateLabel.toLowerCase().includes(q) ||
+      it.era.toLowerCase().includes(q);
+    if (!matched && it.node.props) {
+      for (const col of visiblePropNames) {
+        const v = it.node.props[col];
+        if (v !== undefined && v !== null && String(v).toLowerCase().includes(q)) {
+          matched = true;
+          break;
+        }
+      }
+    }
+    if (!matched && it.node.body_md && it.node.body_md.toLowerCase().includes(q)) {
+      matched = true;
+    }
+    if (matched) {
+      out.push(it);
+      if (out.length >= limit) break;
+    }
+  }
+  return out;
+}
+
 export interface ChronicleFieldDef {
   name: string;
   kind: "select" | "checkbox" | "date" | "number" | "text";
@@ -75,6 +139,7 @@ export function ChronicleView({
   renderRowActionPills,
 }: ChronicleViewProps) {
   const { theme } = useTheme();
+  const { width: winWidth } = useWindowDimensions();
 
   // Discover ALL usable property keys across schema fields AND actual row props
   const allPropNames = useMemo(() => {
@@ -96,7 +161,18 @@ export function ChronicleView({
     [allPropNames, primaryDateField],
   );
 
-  // Mirror saved view settings (edited via Edit View in the left Views menu)
+  const [stageWidth, setStageWidth] = useState<number>(winWidth || 360);
+  const [localOrientation, setLocalOrientation] = useState<ChronicleOrientation | null>(null);
+  const [localScale, setLocalScale] = useState<ChronicleScale | null>(null);
+  const [localShowExcerpt, setLocalShowExcerpt] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    setLocalOrientation(null);
+    setLocalScale(null);
+    setLocalShowExcerpt(null);
+  }, [activeSavedView?.id]);
+
+  // Mirror saved view settings (with responsive phone default <= 640px -> vertical)
   const axisField =
     activeSavedView?.chronicleDateField !== undefined && activeSavedView.chronicleDateField !== ""
       ? activeSavedView.chronicleDateField
@@ -105,15 +181,49 @@ export function ChronicleView({
   const eraField = activeSavedView?.chronicleEraField ?? "";
   const summaryField = activeSavedView?.chronicleSummaryField ?? "";
   const orientation: ChronicleOrientation =
-    activeSavedView?.chronicleOrientation ?? "horizontal";
+    localOrientation ??
+    resolveDefaultChronicleOrientation(activeSavedView?.chronicleOrientation, stageWidth);
   const scale: ChronicleScale =
-    activeSavedView?.chronicleScale ?? "proportional";
-  const showExcerpt = activeSavedView?.showExcerpt !== false;
+    localScale ?? activeSavedView?.chronicleScale ?? "proportional";
+  const showExcerpt =
+    localShowExcerpt !== null ? localShowExcerpt : activeSavedView?.showExcerpt !== false;
 
   const isHorizontal = orientation === "horizontal";
-  const [stageWidth, setStageWidth] = useState<number>(360);
   const stageHeight = isHorizontal ? HORIZ_STAGE_H : VERT_STAGE_H;
   const viewportSpan = isHorizontal ? stageWidth : stageHeight;
+
+  const toggleOrientation = () => {
+    void Haptics.selectionAsync();
+    const next: ChronicleOrientation = orientation === "horizontal" ? "vertical" : "horizontal";
+    if (onPatchActiveView) {
+      setLocalOrientation(null);
+      onPatchActiveView({ chronicleOrientation: next });
+    } else {
+      setLocalOrientation(next);
+    }
+  };
+
+  const toggleScale = () => {
+    void Haptics.selectionAsync();
+    const next: ChronicleScale = scale === "proportional" ? "even" : "proportional";
+    if (onPatchActiveView) {
+      setLocalScale(null);
+      onPatchActiveView({ chronicleScale: next });
+    } else {
+      setLocalScale(next);
+    }
+  };
+
+  const toggleExcerpt = () => {
+    void Haptics.selectionAsync();
+    const next = !showExcerpt;
+    if (onPatchActiveView) {
+      setLocalShowExcerpt(null);
+      onPatchActiveView({ showExcerpt: next });
+    } else {
+      setLocalShowExcerpt(next);
+    }
+  };
 
   const [zoom, setZoom] = useState<number>(1);
   const [windowAnchorPx, setWindowAnchorPx] = useState<number>(0);
@@ -257,20 +367,15 @@ export function ChronicleView({
     activeSavedView?.colOrder,
   ]);
 
-  const searchMatches = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return layout.items.slice(0, 12);
-    return layout.items
-      .filter((it) => {
-        const title = (it.node.title || "").toLowerCase();
-        return (
-          title.includes(q) ||
-          it.dateLabel.toLowerCase().includes(q) ||
-          it.era.toLowerCase().includes(q)
-        );
-      })
-      .slice(0, 14);
-  }, [searchQuery, layout.items]);
+  const visibleSearchCols = useMemo(() => {
+    const hidden = new Set<string>(activeSavedView?.hiddenCols ?? []);
+    return allPropNames.filter((name) => !hidden.has(name));
+  }, [allPropNames, activeSavedView?.hiddenCols]);
+
+  const searchMatches = useMemo(
+    () => filterChronicleSearchItems(layout.items, searchQuery, visibleSearchCols, 14),
+    [searchQuery, layout.items, visibleSearchCols],
+  );
 
   // Unique eras for top chapter jump pills
   const eraJumps = useMemo(() => {
@@ -382,15 +487,26 @@ export function ChronicleView({
 
   const resetZoomFit = () => {
     void Haptics.selectionAsync();
-    setZoom(1);
-    const target = activeItem ?? layout.items[0];
-    if (target) {
+    const fitZ = computeChronicleFitZoom(layout.items, zoom, viewportSpan, MIN_ZOOM, MAX_ZOOM);
+    setZoom(fitZ);
+    if (layout.items.length >= 2) {
+      const firstEntry = prepared.entries[layout.items[0].index];
+      const lastEntry = prepared.entries[layout.items[layout.items.length - 1].index];
+      const firstOff = isHorizontal ? (firstEntry?.baseOffsetH ?? 0) : (firstEntry?.baseOffsetV ?? 0);
+      const lastOff = isHorizontal ? (lastEntry?.baseOffsetH ?? 0) : (lastEntry?.baseOffsetV ?? 0);
+      const midPx = layout.startPad + ((firstOff + lastOff) / 2) * fitZ;
+      requestAnimationFrame(() => {
+        centerOnPx(midPx, false);
+      });
+    } else if (layout.items[0]) {
+      const target = layout.items[0];
       requestAnimationFrame(() => {
         const nextPx =
           layout.startPad +
           (isHorizontal
             ? (prepared.entries[target.index]?.baseOffsetH ?? 0)
-            : (prepared.entries[target.index]?.baseOffsetV ?? 0));
+            : (prepared.entries[target.index]?.baseOffsetV ?? 0)) *
+            fitZ;
         centerOnPx(nextPx, true);
       });
     }
@@ -766,6 +882,68 @@ export function ChronicleView({
             </Pressable>
           </View>
         )}
+      </View>
+
+      {/* View Controls Row: Orientation, Scale, Excerpt toggles persisted via onPatchActiveView */}
+      <View
+        style={[
+          styles.toolbarRow,
+          { borderBottomColor: theme.border, paddingVertical: 5, justifyContent: "space-between" },
+        ]}
+      >
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+        >
+          <Pressable
+            onPress={toggleOrientation}
+            style={[
+              styles.unplacedBtn,
+              {
+                backgroundColor: theme.bgElevated,
+                borderColor: theme.border,
+              },
+            ]}
+          >
+            <Text style={[styles.unplacedBtnTxt, { color: theme.textSoft }]}>
+              {isHorizontal ? "↔ Horizontal" : "↕ Vertical"}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={toggleScale}
+            style={[
+              styles.unplacedBtn,
+              {
+                backgroundColor: theme.bgElevated,
+                borderColor: theme.border,
+              },
+            ]}
+          >
+            <Text style={[styles.unplacedBtnTxt, { color: theme.textSoft }]}>
+              {scale === "proportional" ? "Scale: Proportional" : "Scale: Even"}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={toggleExcerpt}
+            style={[
+              styles.unplacedBtn,
+              {
+                backgroundColor: showExcerpt ? theme.accentBg : theme.bgElevated,
+                borderColor: showExcerpt ? theme.accentBorder : theme.border,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.unplacedBtnTxt,
+                { color: showExcerpt ? theme.accent : theme.textMuted },
+              ]}
+            >
+              {showExcerpt ? "Excerpts: On" : "Excerpts: Off"}
+            </Text>
+          </Pressable>
+        </ScrollView>
       </View>
 
       {/* Jump Search Results Dropdown */}

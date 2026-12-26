@@ -1,5 +1,5 @@
 import "./styles/08-settings.css";
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { parseFlatDcf } from "./api";
 import {
@@ -8,6 +8,12 @@ import {
   type ReportKind,
 } from "./reports";
 import { executeDocumentReport, renderReportDocument } from "./reportRunner";
+import {
+  collectReportOmittedBodyIds,
+  getNodeBodyFetcher,
+  hydrateReportNodes,
+  mergeHydratedNodeBodies,
+} from "./reportStudio/evaluate";
 import {
   buildReportBlueprint,
   discoverSourceDateFields,
@@ -79,9 +85,46 @@ export function ReportStudioModal(props: StudioModalProps) {
     starter.spec.blocks.find((b) => b.kind === "table")?.id ?? starter.spec.blocks[0]?.id ?? "",
   );
   const [saving, setSaving] = createSignal(false);
+  const [saveError, setSaveError] = createSignal("");
+  const [hydratedBodies, setHydratedBodies] = createSignal<Map<number, string>>(new Map());
+  const requestedBodyIds = new Set<number>();
   const { copied, copy } = createCopyFlash();
   const [confirmClose, setConfirmClose] = createSignal(false);
   let modalEl: HTMLDivElement | undefined;
+
+  const effectiveNodes = createMemo(() => mergeHydratedNodeBodies(props.allNodes, hydratedBodies()));
+
+  const resolveBodyLoader = () => {
+    if (props.onFetchNodeBodies) return props.onFetchNodeBodies;
+    const fetcher = getNodeBodyFetcher();
+    if (fetcher && props.container.workspace_id > 0) {
+      return (ids: readonly number[]) => fetcher(props.container.workspace_id, ids);
+    }
+    return null;
+  };
+
+  createEffect(
+    () => collectReportOmittedBodyIds(spec(), props.container, effectiveNodes(), props.allBlocks, props.formsByModel),
+    (omittedIds) => {
+      const pending = omittedIds.filter((id) => !requestedBodyIds.has(id));
+      if (pending.length === 0) return;
+      const loader = resolveBodyLoader();
+      if (!loader) return;
+      for (const id of pending) requestedBodyIds.add(id);
+      void loader(pending)
+        .then((map) => {
+          if (map.size === 0) return;
+          setHydratedBodies((prev) => {
+            const next = new Map(prev);
+            for (const [id, body] of map) next.set(id, body);
+            return next;
+          });
+        })
+        .catch(() => {
+          for (const id of pending) requestedBodyIds.delete(id);
+        });
+    },
+  );
 
   const isDirty = () => JSON.stringify({ name: name(), kind: kind(), spec: spec() }) !== savedSnapshot;
 
@@ -141,7 +184,7 @@ export function ReportStudioModal(props: StudioModalProps) {
       spec(),
       name().trim() || "Untitled report",
       props.container,
-      props.allNodes,
+      effectiveNodes(),
       props.allBlocks,
       runtimeParams(),
       props.formsByModel,
@@ -152,7 +195,7 @@ export function ReportStudioModal(props: StudioModalProps) {
     renderReportDocument(
       draftReportDef(),
       props.container,
-      props.allNodes,
+      effectiveNodes(),
       props.allBlocks,
       runtimeParams(),
       props.formsByModel,
@@ -292,6 +335,7 @@ export function ReportStudioModal(props: StudioModalProps) {
 
   async function handleSave() {
     if (saving()) return;
+    setSaveError("");
     setSaving(true);
     try {
       await props.onSave(
@@ -303,16 +347,26 @@ export function ReportStudioModal(props: StudioModalProps) {
         props.initial?.id,
       );
       props.onClose();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Failed to save report.");
     } finally {
       setSaving(false);
     }
   }
 
-  function handleRunNow() {
+  async function handleRunNow() {
+    const hydrated = await hydrateReportNodes(
+      spec(),
+      props.container,
+      effectiveNodes(),
+      props.allBlocks,
+      resolveBodyLoader(),
+      props.formsByModel,
+    );
     const res = executeDocumentReport(
       draftReportDef(),
       props.container,
-      props.allNodes,
+      hydrated,
       props.allBlocks,
       runtimeParams(),
       props.formsByModel,
@@ -434,7 +488,7 @@ export function ReportStudioModal(props: StudioModalProps) {
                 Blank
               </button>
             </div>
-            <button type="button" class="btn compact" onClick={handleRunNow}>
+            <button type="button" class="btn compact" onClick={() => void handleRunNow()}>
               {kind() === "pdf" ? "↓ Print / PDF" : `↓ ${REPORT_KIND_META[kind()].shortLabel}`}
             </button>
             <button
@@ -450,6 +504,19 @@ export function ReportStudioModal(props: StudioModalProps) {
             </button>
           </div>
         </div>
+
+        <Show when={saveError()}>
+          <div
+            class="error-banner"
+            role="alert"
+            style="margin: 8px 12px 0; display: flex; align-items: center; justify-content: space-between; gap: 8px"
+          >
+            <span>{saveError()}</span>
+            <button type="button" class="icon-btn" aria-label="Dismiss save error" onClick={() => setSaveError("")}>
+              ×
+            </button>
+          </div>
+        </Show>
 
         {/* Mobile Edit / Live Preview Switcher (hidden on desktop side-by-side layout) */}
         <div class="studio-mobile-pane-switch">

@@ -1,4 +1,4 @@
-import type { IntegrationPackInfo, IntegrationStarterRecipe } from "../api";
+import type { ConnectionInputDef, IntegrationPackInfo, IntegrationStarterRecipe } from "../api";
 import type { AutomationDraft, AutomationStep, AutomationTrigger } from "./model";
 
 export interface StarterRecipeItem {
@@ -138,11 +138,25 @@ function aiStarterRecipes(connName: string, label: string): StarterRecipeItem[] 
   ];
 }
 
+function matchSavedInputId(
+  connName: string,
+  eventKind: string,
+  connectionInputs?: readonly ConnectionInputDef[],
+): number | undefined {
+  if (!connectionInputs || connectionInputs.length === 0) return undefined;
+  const exact = connectionInputs.find(
+    (inp) => inp.connection_name === connName && inp.event_kind === eventKind,
+  );
+  if (exact) return exact.id;
+  return undefined;
+}
+
 /** Curated 1-click starter automation recipes for any newly connected account. */
 export function getStarterRecipesForConnection(
   connName: string,
   provider: string,
   pack?: IntegrationPackInfo,
+  connectionInputs?: readonly ConnectionInputDef[],
 ): StarterRecipeItem[] {
   const fromManifest = (pack?.manifest?.starter_recipes ?? []).map((r) =>
     manifestRecipeToItem(r, connName),
@@ -245,7 +259,8 @@ export function getStarterRecipesForConnection(
         },
       ];
 
-    case "google":
+    case "google": {
+      const inputId = matchSavedInputId(connName, "google_calendar", connectionInputs);
       return [
         {
           id: "google_cal_meeting_notes",
@@ -256,7 +271,17 @@ export function getStarterRecipesForConnection(
             name: `Meeting Notes from Google Calendar (${connName})`,
             description: "Syncs Google Calendar events into structured meeting notes.",
             enabled: true,
-            trigger: { kind: "connection_event", connection: connName, pollInterval: 15 },
+            trigger: {
+              kind: "connection_event",
+              connection: connName,
+              ...(inputId ? { inputId } : {}),
+              providerEvent: "google_calendar",
+              pollUrl: "https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&maxResults=30",
+              itemsPath: "items",
+              idField: "id",
+              cursorPath: "nextSyncToken",
+              pollInterval: 15,
+            },
             inputs: [],
             steps: [
               {
@@ -269,6 +294,7 @@ export function getStarterRecipesForConnection(
           },
         },
       ];
+    }
 
     case "slack":
       return [
@@ -295,7 +321,8 @@ export function getStarterRecipesForConnection(
         },
       ];
 
-    case "todoist":
+    case "todoist": {
+      const inputId = matchSavedInputId(connName, "todoist_tasks", connectionInputs);
       return [
         {
           id: "todoist_sync_tasks",
@@ -306,7 +333,16 @@ export function getStarterRecipesForConnection(
             name: `Sync Todoist Tasks to Trackr (${connName})`,
             description: "Keeps active Todoist tasks synced into Trackr.",
             enabled: true,
-            trigger: { kind: "connection_event", connection: connName, pollInterval: 10 },
+            trigger: {
+              kind: "connection_event",
+              connection: connName,
+              ...(inputId ? { inputId } : {}),
+              providerEvent: "todoist_tasks",
+              pollUrl: "https://api.todoist.com/rest/v2/tasks",
+              itemsPath: "",
+              idField: "id",
+              pollInterval: 10,
+            },
             inputs: [],
             steps: [
               {
@@ -319,8 +355,10 @@ export function getStarterRecipesForConnection(
           },
         },
       ];
+    }
 
-    case "linear":
+    case "linear": {
+      const inputId = matchSavedInputId(connName, "linear_issues", connectionInputs);
       return [
         {
           id: "linear_sync_issues",
@@ -331,7 +369,15 @@ export function getStarterRecipesForConnection(
             name: `Sync Linear Issues (${connName})`,
             description: "Polls Linear GraphQL issues into Trackr pages.",
             enabled: true,
-            trigger: { kind: "connection_event", connection: connName, pollInterval: 10 },
+            trigger: {
+              kind: "connection_event",
+              connection: connName,
+              ...(inputId ? { inputId } : {}),
+              providerEvent: "linear_issues",
+              itemsPath: "data.team.issues.nodes",
+              idField: "id",
+              pollInterval: 10,
+            },
             inputs: [],
             steps: [
               {
@@ -344,8 +390,10 @@ export function getStarterRecipesForConnection(
           },
         },
       ];
+    }
 
-    case "rss":
+    case "rss": {
+      const inputId = matchSavedInputId(connName, "json_feed", connectionInputs);
       return [
         {
           id: "rss_reading_list",
@@ -356,7 +404,16 @@ export function getStarterRecipesForConnection(
             name: `Save Web Feed Articles (${connName})`,
             description: "Saves new articles from a JSON Feed as readable Trackr pages.",
             enabled: true,
-            trigger: { kind: "connection_event", connection: connName, pollInterval: 30 },
+            trigger: {
+              kind: "connection_event",
+              connection: connName,
+              ...(inputId ? { inputId } : {}),
+              providerEvent: "json_feed",
+              pollUrl: "https://www.jsonfeed.org/feed.json",
+              itemsPath: "items",
+              idField: "id",
+              pollInterval: 30,
+            },
             inputs: [],
             steps: [
               {
@@ -369,8 +426,25 @@ export function getStarterRecipesForConnection(
           },
         },
       ];
+    }
 
-    default:
+    default: {
+      const firstPackInput = pack?.manifest?.inputs?.[0] as
+        | { id?: unknown; items_path?: unknown; id_field?: unknown; request?: { url?: unknown } }
+        | undefined;
+      const firstInputId = typeof firstPackInput?.id === "string" ? firstPackInput.id.trim() : "";
+      const savedInput =
+        (firstInputId ? matchSavedInputId(connName, firstInputId, connectionInputs) : undefined) ??
+        connectionInputs?.find((inp) => inp.connection_name === connName)?.id;
+      const savedInputDef = savedInput ? connectionInputs?.find((inp) => inp.id === savedInput) : undefined;
+      const providerEvent = savedInputDef?.event_kind || firstInputId || "custom_poll";
+      const packReqUrl = typeof firstPackInput?.request?.url === "string" ? firstPackInput.request.url : "";
+      const staticPollUrl = packReqUrl && !packReqUrl.includes("{{") ? packReqUrl : undefined;
+      const itemsPath = typeof firstPackInput?.items_path === "string" ? firstPackInput.items_path : undefined;
+      const idField =
+        typeof firstPackInput?.id_field === "string" && firstPackInput.id_field.trim()
+          ? firstPackInput.id_field.trim()
+          : "id";
       return [
         {
           id: `${provider}_capture_events`,
@@ -381,7 +455,16 @@ export function getStarterRecipesForConnection(
             name: `Capture ${connName} Events to Pages`,
             description: `Automatically logs incoming ${connName} items into Trackr.`,
             enabled: true,
-            trigger: { kind: "connection_event", connection: connName, pollInterval: 15 },
+            trigger: {
+              kind: "connection_event",
+              connection: connName,
+              ...(savedInput ? { inputId: savedInput } : {}),
+              providerEvent,
+              ...(staticPollUrl ? { pollUrl: staticPollUrl } : {}),
+              ...(itemsPath !== undefined ? { itemsPath } : {}),
+              idField,
+              pollInterval: 15,
+            },
             inputs: [],
             steps: [
               {
@@ -393,5 +476,6 @@ export function getStarterRecipesForConnection(
           },
         },
       ];
+    }
   }
 }

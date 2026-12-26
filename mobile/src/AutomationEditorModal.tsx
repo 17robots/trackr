@@ -55,6 +55,7 @@ import {
   isTrashedNode,
   parseCsvStrings,
   parseFlatDcf,
+  type AiProviderConnection,
   type AutomationInputType,
   type BaseFilterOp,
   type ConnectionInputDef,
@@ -81,8 +82,13 @@ export type TriggerKind =
 export type ProviderEventPreset =
   | "outlook_mail"
   | "outlook_calendar"
+  | "google_calendar"
   | "github_issues"
-  | "custom_poll";
+  | "todoist_tasks"
+  | "linear_issues"
+  | "rss_feed"
+  | "custom_poll"
+  | (string & {});
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type ScheduleEvery = "minutes" | "hour" | "day" | "week";
 export type AutomationRunPerm = "inherit" | "editors" | "owners" | "viewers" | "users";
@@ -512,14 +518,10 @@ export function cleanTrigger(t: AutomationTriggerV2): AutomationTriggerV2 {
     } else {
       out.providerEvent = t.providerEvent ?? "outlook_calendar";
       out.pollInterval = Math.max(1, Number(t.pollInterval) || 15);
-      if (out.providerEvent === "custom_poll" || out.providerEvent === "github_issues") {
-        if (t.pollUrl?.trim()) out.pollUrl = t.pollUrl.trim();
-      }
-      if (out.providerEvent === "custom_poll") {
-        if (t.itemsPath?.trim()) out.itemsPath = t.itemsPath.trim();
-        if (t.idField?.trim()) out.idField = t.idField.trim();
-        if (t.cursorPath?.trim()) out.cursorPath = t.cursorPath.trim();
-      }
+      if (t.pollUrl?.trim()) out.pollUrl = t.pollUrl.trim();
+      if (t.itemsPath?.trim()) out.itemsPath = t.itemsPath.trim();
+      if (t.idField?.trim()) out.idField = t.idField.trim();
+      if (t.cursorPath?.trim()) out.cursorPath = t.cursorPath.trim();
     }
     if (t.runExisting) out.runExisting = true;
   }
@@ -696,6 +698,7 @@ export function AutomationEditorModal({
 
   // Generic Picker BottomSheet state
   const [connectionNames, setConnectionNames] = useState<string[]>([]);
+  const [aiProviders, setAiProviders] = useState<AiProviderConnection[]>([]);
   const [fetchedInputs, setFetchedInputs] = useState<ConnectionInputDef[]>([]);
   const [fetchedOutputs, setFetchedOutputs] = useState<ConnectionOutputDef[]>([]);
   const connectionInputs = propConnectionInputs ?? fetchedInputs;
@@ -731,6 +734,10 @@ export function AutomationEditorModal({
       .listConnections(server, workspaceId)
       .then((res) => setConnectionNames((res.connections ?? []).map((c) => c.name)))
       .catch(() => {});
+    void trackrApi
+      .listAiProviders(server, workspaceId)
+      .then((res) => setAiProviders(res.connections ?? []))
+      .catch(() => setAiProviders([]));
     if (!propConnectionInputs) {
       void trackrApi
         .listConnectionInputs(server, workspaceId)
@@ -2963,45 +2970,175 @@ export function AutomationEditorModal({
                               </>
                             ) : null}
 
-                            {/* 4b. connection_output */}
-                            {st.kind === "ai_prompt" ? (
-                              <View style={{ gap: 8 }}>
-                                <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
-                                  AI CONNECTION (BLANK = AUTO)
-                                </Text>
-                                <TextInput
-                                  style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
-                                  value={st.connection ?? ""}
-                                  onChangeText={(v) => updateStep(st.uid, { connection: v })}
-                                  placeholder="Default AI provider (e.g. Ollama, Claude)"
-                                  placeholderTextColor={theme.textMuted}
-                                />
-                                <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
-                                  MODEL OVERRIDE (OPTIONAL)
-                                </Text>
-                                <TextInput
-                                  style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
-                                  value={st.model ?? ""}
-                                  onChangeText={(v) => updateStep(st.uid, { model: v })}
-                                  placeholder="llama3.2 / claude-sonnet-4-5 / gpt-4o-mini"
-                                  placeholderTextColor={theme.textMuted}
-                                />
-                                <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
-                                  PROMPT
-                                </Text>
-                                <TextInput
-                                  style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text, minHeight: 72, textAlignVertical: "top" }]}
-                                  multiline
-                                  value={st.prompt ?? ""}
-                                  onChangeText={(v) => updateStep(st.uid, { prompt: v })}
-                                  placeholder="Summarize {{item.title}} and list next steps…"
-                                  placeholderTextColor={theme.textMuted}
-                                />
-                                <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
-                                  Use {"{{steps.N.text}}"} in later steps to insert the AI output.
-                                </Text>
-                              </View>
-                            ) : null}
+                            {/* 4b. ai_prompt */}
+                            {st.kind === "ai_prompt" ? (() => {
+                              const AI_MODE_OPTIONS: PickerOption[] = [
+                                { value: "", label: "Custom prompt" },
+                                { value: "summarize", label: "Summarize" },
+                                { value: "tasks", label: "Extract tasks" },
+                                { value: "improve", label: "Improve writing" },
+                                { value: "fix_grammar", label: "Fix grammar" },
+                                { value: "explain", label: "Explain" },
+                                { value: "translate", label: "Translate" },
+                                { value: "continue", label: "Continue writing" },
+                              ];
+                              const aiConnOptions: PickerOption[] = [
+                                { value: "", label: "Default AI provider (auto)" },
+                                ...aiProviders.map((p) => ({
+                                  value: p.name,
+                                  label: `${p.allow_local ? "⌂ " : ""}${p.name}`,
+                                  sub: [p.provider, p.default_model].filter(Boolean).join(" · "),
+                                })),
+                              ];
+                              if (
+                                st.connection &&
+                                !aiConnOptions.some((opt) => opt.value === st.connection)
+                              ) {
+                                aiConnOptions.push({
+                                  value: st.connection,
+                                  label: st.connection,
+                                  sub: "Saved connection",
+                                });
+                              }
+                              const activeModeLabel =
+                                AI_MODE_OPTIONS.find((m) => m.value === (st.mode ?? ""))?.label ??
+                                (st.mode || "Custom prompt");
+                              const activeConnObj = aiProviders.find((p) => p.name === st.connection);
+                              return (
+                                <View style={{ gap: 8 }}>
+                                  <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                                    AI CONNECTION
+                                  </Text>
+                                  <Pressable
+                                    style={[
+                                      styles.selectRow,
+                                      { backgroundColor: theme.bgInput, borderColor: theme.border },
+                                    ]}
+                                    onPress={() => {
+                                      setPickerQuery("");
+                                      setPickerState({
+                                        title: "AI Connection",
+                                        options: aiConnOptions,
+                                        selected: st.connection ?? "",
+                                        onPick: (val) => updateStep(st.uid, { connection: val }),
+                                      });
+                                    }}
+                                  >
+                                    <Text style={[styles.selectTxt, { color: theme.text }]} numberOfLines={1}>
+                                      {st.connection
+                                        ? `${activeConnObj?.allow_local ? "⌂ " : ""}${st.connection}${
+                                            activeConnObj?.default_model ? ` · ${activeConnObj.default_model}` : ""
+                                          }`
+                                        : "Default AI provider (auto)"}
+                                    </Text>
+                                    <IconChevronDown size={14} color={theme.textMuted} />
+                                  </Pressable>
+
+                                  <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                                    PRESET MODE
+                                  </Text>
+                                  <Pressable
+                                    style={[
+                                      styles.selectRow,
+                                      { backgroundColor: theme.bgInput, borderColor: theme.border },
+                                    ]}
+                                    onPress={() => {
+                                      setPickerQuery("");
+                                      setPickerState({
+                                        title: "AI Preset Mode",
+                                        options: AI_MODE_OPTIONS,
+                                        selected: st.mode ?? "",
+                                        onPick: (val) => updateStep(st.uid, { mode: val || undefined }),
+                                      });
+                                    }}
+                                  >
+                                    <Text style={[styles.selectTxt, { color: theme.text }]} numberOfLines={1}>
+                                      {activeModeLabel}
+                                    </Text>
+                                    <IconChevronDown size={14} color={theme.textMuted} />
+                                  </Pressable>
+
+                                  <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                                    MODEL OVERRIDE (OPTIONAL)
+                                  </Text>
+                                  <TextInput
+                                    style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
+                                    value={st.model ?? ""}
+                                    onChangeText={(v) => updateStep(st.uid, { model: v })}
+                                    placeholder={
+                                      activeConnObj?.default_model
+                                        ? `Default: ${activeConnObj.default_model}`
+                                        : "llama3.2 / claude-sonnet-4-5 / gpt-4o-mini"
+                                    }
+                                    placeholderTextColor={theme.textMuted}
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                  />
+
+                                  <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                                    PROMPT
+                                  </Text>
+                                  <TextInput
+                                    style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text, minHeight: 72, textAlignVertical: "top" }]}
+                                    multiline
+                                    value={st.prompt ?? ""}
+                                    onChangeText={(v) => updateStep(st.uid, { prompt: v })}
+                                    placeholder="Summarize {{item.title}} and list next steps…"
+                                    placeholderTextColor={theme.textMuted}
+                                  />
+
+                                  <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                                    SYSTEM INSTRUCTION (OPTIONAL)
+                                  </Text>
+                                  <TextInput
+                                    style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text, minHeight: 52, textAlignVertical: "top" }]}
+                                    multiline
+                                    value={st.system ?? ""}
+                                    onChangeText={(v) => updateStep(st.uid, { system: v })}
+                                    placeholder="Be concise and format as Markdown bullets."
+                                    placeholderTextColor={theme.textMuted}
+                                  />
+
+                                  <View
+                                    style={{
+                                      flexDirection: "row",
+                                      alignItems: "center",
+                                      justifyContent: "space-between",
+                                      gap: 10,
+                                      paddingVertical: 4,
+                                    }}
+                                  >
+                                    <Text style={{ flex: 1, fontSize: 12.5, color: theme.text }}>
+                                      Include relevant vault notes as context (Ask Vault retrieval)
+                                    </Text>
+                                    <Switch
+                                      value={Boolean(st.includeVaultSearch)}
+                                      onValueChange={(v) => updateStep(st.uid, { includeVaultSearch: v })}
+                                      trackColor={{ false: theme.borderStrong, true: theme.accent }}
+                                    />
+                                  </View>
+
+                                  {st.includeVaultSearch ? (
+                                    <>
+                                      <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
+                                        VAULT SEARCH QUERY (OPTIONAL — DEFAULTS TO PROMPT)
+                                      </Text>
+                                      <TextInput
+                                        style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
+                                        value={st.searchQuery ?? ""}
+                                        onChangeText={(v) => updateStep(st.uid, { searchQuery: v })}
+                                        placeholder="{{item.title}}"
+                                        placeholderTextColor={theme.textMuted}
+                                      />
+                                    </>
+                                  ) : null}
+
+                                  <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
+                                    Use {"{{steps.N.text}}"} in later steps to insert the AI output.
+                                  </Text>
+                                </View>
+                              );
+                            })() : null}
 
                             {st.kind === "connection_output" ? (() => {
                               const selectedOut = connectionOutputs.find((o) => o.id === st.outputId);
@@ -3189,7 +3326,7 @@ export function AutomationEditorModal({
                                                 url: "https://graph.microsoft.com/v1.0/me/events",
                                                 body:
                                                   st.body ||
-                                                  '{\n  "subject": "{{item.title}}",\n  "start": { "dateTime": "{{item.prop.Date}}", "timeZone": "UTC" },\n  "end": { "dateTime": "{{item.prop.End}}", "timeZone": "UTC" }\n}',
+                                                  '{\n  "subject": "{{item.title}}",\n  "start": { "dateTime": "{{item.Date}}", "timeZone": "UTC" },\n  "end": { "dateTime": "{{item.End}}", "timeZone": "UTC" }\n}',
                                               });
                                             } else if (pr === "outlook_mail") {
                                               updateStep(st.uid, {
@@ -3199,7 +3336,7 @@ export function AutomationEditorModal({
                                                 url: "https://graph.microsoft.com/v1.0/me/sendMail",
                                                 body:
                                                   st.body ||
-                                                  '{\n  "message": {\n    "subject": "{{item.title}}",\n    "body": { "contentType": "Text", "content": "{{item.body}}" },\n    "toRecipients": [{ "emailAddress": { "address": "{{item.prop.To}}" } }]\n  }\n}',
+                                                  '{\n  "message": {\n    "subject": "{{item.title}}",\n    "body": { "contentType": "Text", "content": "{{item.body}}" },\n    "toRecipients": [{ "emailAddress": { "address": "{{item.To}}" } }]\n  }\n}',
                                               });
                                             } else {
                                               updateStep(st.uid, {

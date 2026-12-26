@@ -51,12 +51,15 @@ import {
   parseAliases,
 } from "./obsidianUtils";
 import {
+  buildConflictFieldDiffs,
   fetchRecentEvents,
   loadMutationQueue,
   removeMutation,
+  type ConflictFieldDiff,
   type EventRecord,
   type SyncConflict,
 } from "./syncEngine";
+export { buildConflictFieldDiffs, type ConflictFieldDiff };
 import { useTheme, type ThemePalette } from "./theme";
 import {
   automationNeedsInputs,
@@ -2191,6 +2194,16 @@ export function ConflictDiffModal({
     bumpedMutationRevRef.current = null;
   }, [visible, conflict?.mutationId, conflict?.nodeId]);
 
+  const fieldDiffs = useMemo(() => {
+    if (!conflict) return [];
+    return buildConflictFieldDiffs(conflict);
+  }, [conflict]);
+
+  const hasBodyDiff = useMemo(() => {
+    if (!conflict) return false;
+    return (conflict.localBody || "") !== (conflict.remoteBody || "");
+  }, [conflict]);
+
   const diffLines = useMemo(() => {
     if (!conflict) return [];
     return computeLineDiff(conflict.remoteBody || "", conflict.localBody || "");
@@ -2282,7 +2295,7 @@ export function ConflictDiffModal({
                 Sync Conflict{queueCount > 1 ? ` (1 of ${queueCount})` : ""}:{" "}
                 {conflict.title || "Untitled"}
               </Text>
-              <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={1}>
+              <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={2}>
                 Server changed {formatRelativeDate(conflict.remoteUpdatedAt)}
                 {conflict.conflictFields && conflict.conflictFields.length > 0
                   ? ` · ${conflict.conflictFields.join(", ")}`
@@ -2298,7 +2311,92 @@ export function ConflictDiffModal({
             </Pressable>
           </View>
 
+          {/* Explicit non-body field diffs (title, models, view, parent, properties) */}
+          {fieldDiffs.length > 0 && (
+            <ScrollView
+              style={{
+                maxHeight: hasBodyDiff ? 160 : 280,
+                borderBottomWidth: StyleSheet.hairlineWidth,
+                borderBottomColor: theme.border,
+              }}
+              contentContainerStyle={{ padding: 12, gap: 8 }}
+            >
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: "700",
+                  letterSpacing: 0.5,
+                  color: theme.textMuted,
+                }}
+              >
+                CONFLICTING FIELDS ({fieldDiffs.length})
+              </Text>
+              {fieldDiffs.map((fd) => (
+                <View
+                  key={fd.key}
+                  style={{
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                    backgroundColor: theme.bg,
+                    overflow: "hidden",
+                  }}
+                >
+                  <View
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: theme.border,
+                      backgroundColor: theme.bgElevated,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: "700", color: theme.text }}>
+                      {fd.label}
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "flex-start",
+                      gap: 6,
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      backgroundColor: theme.okBg,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: "700", color: theme.ok }}>
+                      + Mine:
+                    </Text>
+                    <Text style={{ flex: 1, fontSize: 12, color: theme.text }}>
+                      {fd.localValue}
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "flex-start",
+                      gap: 6,
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      backgroundColor: theme.errBg,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: "700", color: theme.err }}>
+                      - Server:
+                    </Text>
+                    <Text style={{ flex: 1, fontSize: 12, color: theme.text }}>
+                      {fd.remoteValue}
+                    </Text>
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+          )}
+
           {/* Mode toggle + stats */}
+          {hasBodyDiff ? (
+          <>
           <View style={[styles.diffToolbar, { borderBottomColor: theme.border }]}>
             <View style={[styles.segmentGroup, { backgroundColor: theme.pillBg }]}>
               <Pressable
@@ -2401,6 +2499,14 @@ export function ConflictDiffModal({
                 </Text>
               </View>
             </ScrollView>
+          )}
+          </>
+          ) : (
+            <View style={{ paddingHorizontal: 14, paddingVertical: 14 }}>
+              <Text style={{ fontSize: 12.5, color: theme.textMuted, lineHeight: 18 }}>
+                Page body text is identical — the conflict is only in the fields shown above.
+              </Text>
+            </View>
           )}
 
           {/* Resolution error banner */}

@@ -6,6 +6,7 @@ import type { ObsidianMode } from "./ObsidianEditor";
 import { PageExportMenu, pageReports, pageRows } from "./PageExportMenu";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "./pageView";
 import { canEdit } from "./app/access";
+import { activePageTimer, startPageTimer } from "./app/timeTracker";
 import { writeClipboardText } from "./clipboardText";
 import { IconSettings } from "./Icons";
 import {
@@ -85,6 +86,14 @@ export interface PageMenuProps {
   attachBusy?: boolean;
   onOpenCoverPicker?: () => void;
   hasCover?: boolean;
+  onOpenIconPicker?: () => void;
+  hasIcon?: boolean;
+  onAddDescription?: () => void;
+  hasDescription?: boolean;
+  onOpenModelPicker?: () => void;
+  hasModels?: boolean;
+  onMoveToCollection?: () => void;
+  collectionBadgeLabel?: string;
   onToggleOutline?: () => void;
   outlineOpen?: boolean;
   isPinned?: boolean;
@@ -388,12 +397,53 @@ export function PageMenu(props: PageMenuProps) {
                 <Show when={props.onAttach && canEdit()}>
                   {item("page-menu-attach", "+", <>{props.attachBusy ? "Uploading…" : "Attach image or file"}</>, run(() => props.onAttach?.()))}
                 </Show>
+                <Show when={props.onOpenModelPicker && canEdit()}>
+                  {item(
+                    "page-menu-model",
+                    "❖",
+                    <>{props.hasModels ? "Manage models…" : "Attach model…"}</>,
+                    run(() => props.onOpenModelPicker?.()),
+                    <span class="popover-item-meta">M</span>,
+                  )}
+                </Show>
+                <Show when={props.onMoveToCollection && canEdit()}>
+                  {item(
+                    "page-menu-move",
+                    "⊞",
+                    <>{props.collectionBadgeLabel ? `Collection: ${props.collectionBadgeLabel}` : "Move to collection…"}</>,
+                    run(() => props.onMoveToCollection?.()),
+                  )}
+                </Show>
+                <Show when={canEdit() && activePageTimer()?.nodeId !== props.page().id}>
+                  {item(
+                    "page-menu-timer",
+                    "◷",
+                    <>{activePageTimer() ? "Switch focus timer here" : "Start focus timer"}</>,
+                    run(() => startPageTimer(props.page())),
+                  )}
+                </Show>
+                <Show when={props.onOpenIconPicker && canEdit()}>
+                  {item(
+                    "page-menu-icon",
+                    "☺",
+                    <>{props.hasIcon ? "Change icon" : "Add icon"}</>,
+                    run(() => props.onOpenIconPicker?.()),
+                  )}
+                </Show>
                 <Show when={props.onOpenCoverPicker && canEdit()}>
                   {item(
                     "page-menu-cover",
                     "▧",
                     <>{props.hasCover ? "Change cover" : "Add cover"}</>,
                     run(() => props.onOpenCoverPicker?.()),
+                  )}
+                </Show>
+                <Show when={props.onAddDescription && !props.hasDescription && canEdit()}>
+                  {item(
+                    "page-menu-desc",
+                    "¶",
+                    "Add description",
+                    run(() => props.onAddDescription?.()),
                   )}
                 </Show>
                 <Show when={props.onToggleOutline}>

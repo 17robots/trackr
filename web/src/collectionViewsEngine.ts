@@ -289,6 +289,66 @@ export interface CollectionGraphResult {
   height: number;
 }
 
+export interface GraphViewportBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+/** Scales initial graph spawn radius with sqrt(N) so large vaults maintain O(1) density per spatial cell. */
+export function computeGraphSpread(nodeCount: number): number {
+  const count = Math.max(1, nodeCount);
+  return Math.max(340, Math.sqrt(count) * 65);
+}
+
+/**
+ * Spatial-hash repulsion cell size & cutoff radius matched to node count so each 3x3 cell
+ * neighborhood holds O(1) nodes instead of collapsing to O(N^2) on large vaults.
+ */
+export function computeGraphSpatialCellSize(nodeCount: number): { cellSize: number; cutoffDist2: number } {
+  const cutoff = nodeCount > 1500 ? 220 : 374;
+  return { cellSize: cutoff, cutoffDist2: cutoff * cutoff };
+}
+
+export function computeGraphViewportBounds(
+  camX: number,
+  camY: number,
+  camScale: number,
+  w: number,
+  h: number,
+  padPx = 40,
+): GraphViewportBounds {
+  const safeScale = Math.max(0.05, camScale);
+  const halfW = w / (2 * safeScale);
+  const halfH = h / (2 * safeScale);
+  const pad = padPx / safeScale + 20;
+  return {
+    minX: -camX - halfW - pad,
+    maxX: -camX + halfW + pad,
+    minY: -camY - halfH - pad,
+    maxY: -camY + halfH + pad,
+  };
+}
+
+export function isNodeInViewport(x: number, y: number, r: number, bounds: GraphViewportBounds): boolean {
+  return x + r >= bounds.minX && x - r <= bounds.maxX && y + r >= bounds.minY && y - r <= bounds.maxY;
+}
+
+export function isEdgeInViewport(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  bounds: GraphViewportBounds,
+): boolean {
+  if (ax < bounds.minX && bx < bounds.minX) return false;
+  if (ax > bounds.maxX && bx > bounds.maxX) return false;
+  if (ay < bounds.minY && by < bounds.minY) return false;
+  if (ay > bounds.maxY && by > bounds.maxY) return false;
+  return true;
+}
+
 export function buildCollectionGraph(opts: {
   nodes: TrackrNode[];
   edgeField?: string;
@@ -298,8 +358,9 @@ export function buildCollectionGraph(opts: {
   labelOf: (n: TrackrNode, field: string) => string;
 }): CollectionGraphResult {
   const { nodes, edgeField, colorField, modelForm, layout, labelOf } = opts;
-  const width = 920;
-  const height = 540;
+  const scaleFactor = nodes.length > 80 ? Math.sqrt(nodes.length / 80) : 1;
+  const width = Math.round(920 * scaleFactor);
+  const height = Math.round(540 * scaleFactor);
   if (nodes.length === 0) return { nodes: [], edges: [], width, height };
 
   const byId = new Map<number, TrackrNode>();
@@ -388,8 +449,13 @@ export function buildCollectionGraph(opts: {
   }
 
   const gNodes: CollectionGraphNode[] = nodes.map((n, i) => {
-    const angle = (i / Math.max(1, nodes.length)) * Math.PI * 2;
-    const radius = Math.min(width, height) * 0.34;
+    const useSpiral = nodes.length > 30;
+    const angle = useSpiral
+      ? i * 2.399963229728653
+      : (i / Math.max(1, nodes.length)) * Math.PI * 2;
+    const radius = useSpiral
+      ? Math.min(width, height) * 0.4 * Math.sqrt((i + 0.5) / nodes.length)
+      : Math.min(width, height) * 0.34;
     const colorKey = colorField
       ? labelOf(n, colorField).trim() || "Unassigned"
       : n.models[0] || "page";
@@ -472,7 +538,7 @@ export function buildCollectionGraph(opts: {
     const vx = new Float64Array(nCount);
     const vy = new Float64Array(nCount);
     const kDist = Math.sqrt((width * height) / Math.max(1, nCount)) * 0.65;
-    const iters = Math.min(80, nCount > 80 ? 40 : 75);
+    const iters = nCount > 1500 ? 15 : nCount > 300 ? 25 : nCount > 80 ? 40 : 75;
 
     const repulsePair = (i: number, j: number, maxDist2: number) => {
       let dx = gNodes[i].x - gNodes[j].x;
@@ -495,7 +561,7 @@ export function buildCollectionGraph(opts: {
     };
 
     const useGrid = nCount > 300;
-    const cellSize = Math.max(80, kDist * 3.5);
+    const cellSize = Math.max(60, Math.min(220, kDist * 2.8));
     const maxDist2 = useGrid ? cellSize * cellSize : 0;
     const cellKey = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
 

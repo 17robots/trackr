@@ -5,6 +5,7 @@
 use "core/bytes"
 use "core/io"
 use "core/slice"
+use sorting "core/sort"
 use "core/sync/atomic"
 use "core/strings"
 use "std/time"
@@ -169,10 +170,16 @@ pub fn open_sqlite(path: str) *Engine!io.IoErr in region {
     // template pages, version-1 automations version 2, and input, integration
     // and webhook output blocks automations; then the document reports left
     // are made Studio documents, last.
-    try fold_block_templates(eng)
+    if eng.device == 0 && sweep_pending(eng, "block_templates") {
+      try fold_block_templates(eng)
+      try sweep_done(eng, "block_templates")
+    }
     try rename_builtin_columns(eng)
     try run_shape_sweeps(eng)
-    try split_columns_blocks(eng)
+    if eng.device == 0 && sweep_pending(eng, "columns_blocks") {
+      try split_columns_blocks(eng)
+      try sweep_done(eng, "columns_blocks")
+    }
     try fold_row_presets(eng)
     try upgrade_v1_automations(eng)
     try upgrade_legacy_blocks(eng)
@@ -401,6 +408,20 @@ pub fn delete_workspace(eng: *Engine, workspace_id: i64) !io.IoErr in region {
 
 // --- Events ---
 
+const EventLogRetainRows: i64 = 10000
+const EventLogPruneInterval: i64 = 500
+
+// Removes historical events older than `cutoff_seq` while keeping live nodes'
+// `node.created` rows intact so `created_at` filters keep exact creation dates.
+fn prune_events_log_before(eng: *Engine, cutoff_seq: i64) i64 in region {
+  if cutoff_seq <= 0 { return 0 }
+  return orm.exec_sql(
+    &eng.db,
+    "DELETE FROM events_log WHERE seq < {} AND (event_type != 'node.created' OR node_id IS NULL OR NOT EXISTS (SELECT 1 FROM nodes n WHERE n.id = events_log.node_id))",
+    cutoff_seq,
+  ) catch 0
+}
+
 fn emit_event(
   eng: *Engine,
   workspace_id: i64,
@@ -436,6 +457,12 @@ fn emit_event(
       payload,
       now,
     )
+  }
+  if eng.db.dialect == .Sqlite {
+    seq_row := orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id") catch (.{})
+    if seq_row.id > EventLogRetainRows && (seq_row.id % EventLogPruneInterval) == 0 {
+      _ = prune_events_log_before(eng, seq_row.id - EventLogRetainRows)
+    }
   }
 }
 
@@ -552,7 +579,15 @@ pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
 
   for p in validated {
     try upsert_prop_in_tx(eng, in.workspace_id, node_id, p)
-    try sync_two_way_relations_in_tx(eng, in.workspace_id, node_id, p.key, "", p.val_text, in.actor)
+  }
+  if validated.len > 0 {
+    rel_ctx := load_two_way_relation_ctx(eng, in.workspace_id)
+    if two_way_ctx_matches_props(&rel_ctx, validated) {
+      populate_two_way_source(&rel_ctx, eng, in.workspace_id, node_id)
+      for p in validated {
+        try sync_two_way_relations_with_ctx(eng, &rel_ctx, in.workspace_id, node_id, p.key, "", p.val_text, in.actor)
+      }
+    }
   }
 
   try emit_event(eng, in.workspace_id, "node.created", orm.some<i64>(node_id), in.actor, "{}")
@@ -791,6 +826,15 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
       )
     }
   }
+  rel_ctx := TwoWayRelationCtx{}
+  if deletes.len > 0 || in.props.len > 0 {
+    rel_ctx = load_two_way_relation_ctx(eng, ws_id)
+  }
+  rel_has_deletes := two_way_ctx_matches_keys(&rel_ctx, deletes[..])
+  rel_has_upserts := two_way_ctx_matches_props(&rel_ctx, in.props)
+  if rel_has_deletes {
+    populate_two_way_source(&rel_ctx, eng, ws_id, node_id)
+  }
   for i in 0..deletes.len {
     k := deletes[i]
     _ = try orm.exec_sql(
@@ -801,10 +845,20 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
       k,
     )
     try emit_event(eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(k, delete_befores[i], ""))
-    try sync_two_way_relations_in_tx(eng, ws_id, node_id, k, delete_befores[i], "", upd.actor)
+    if rel_has_deletes {
+      if k == "_collection" { rel_ctx.source_col_tag = "" }
+      try sync_two_way_relations_with_ctx(eng, &rel_ctx, ws_id, node_id, k, delete_befores[i], "", upd.actor)
+    }
   }
   for wp in writes {
     try upsert_prop_in_tx(eng, ws_id, node_id, wp)
+  }
+  if rel_has_upserts {
+    if !rel_ctx.source_loaded {
+      populate_two_way_source(&rel_ctx, eng, ws_id, node_id)
+    } else {
+      rel_ctx.source_col_tag = strings.trim(current_prop_text(eng, node_id, "_collection"))
+    }
   }
   for i in 0..in.props.len {
     region patch_prop_scratch(block: 64 * 1024) {
@@ -820,7 +874,9 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
       }
       if !found_after { after = current_prop_text(eng, node_id, k) }
       try emit_event(eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(k, befores[i], after))
-      try sync_two_way_relations_in_tx(eng, ws_id, node_id, k, befores[i], after, upd.actor)
+      if rel_has_upserts {
+        try sync_two_way_relations_with_ctx(eng, &rel_ctx, ws_id, node_id, k, befores[i], after, upd.actor)
+      }
     }
   }
   try orm.commit(&tx)
@@ -1121,6 +1177,76 @@ pub fn list_nodes_by_ids(eng: *const Engine, workspace_id: i64, ids: []const i64
   return out[..]
 }
 
+pub struct NodeBodyRow {
+  id: i64,
+  body_md: str,
+}
+
+pub fn list_node_bodies_by_ids(eng: *const Engine, workspace_id: i64, ids: []const i64) []NodeBodyRow!io.IoErr in region dst {
+  if ids.len == 0 { return [] }
+  out: [..]NodeBodyRow
+  #reserve(&out, ids.len)
+  chunk_start: usize = 0
+  for chunk_start < ids.len {
+    chunk_end := chunk_start + 500
+    if chunk_end > ids.len { chunk_end = ids.len }
+    chunk := ids[chunk_start..chunk_end]
+    region body_ids_scratch(block: 64 * 1024) {
+      b := strings.make_builder(128 + chunk.len * 8)
+      if eng.db.dialect == .Sqlite {
+        strings.push(&b, "SELECT id, body_md FROM nodes WHERE workspace_id = ? AND id IN (")
+        append_i64_list(&b, chunk)
+        strings.push(&b, ") ORDER BY id ASC")
+        params: [1]orm.Value = [orm.val(workspace_id)]
+        in dst {
+          part := try sqlite_scan<NodeBodyRow>(eng, strings.text(&b), params[..])
+          for r in part { #push(&out, r) }
+        }
+      } else {
+        strings.push(&b, "SELECT id, body_md FROM nodes WHERE workspace_id = {} AND id IN (")
+        append_i64_list(&b, chunk)
+        strings.push(&b, ") ORDER BY id ASC")
+        params: [1]orm.Value = [orm.val(workspace_id)]
+        in dst {
+          part := try orm.query_expr<NodeBodyRow>(&eng.db, .{ sql: strings.text(&b), params: params[..] })
+          for r in part { #push(&out, r) }
+        }
+      }
+    }
+    chunk_start = chunk_end
+  }
+  return out[..]
+}
+
+fn i64_asc_less(a: i64, b: i64) bool {
+  return a < b
+}
+
+// Returns strictly ascending unique node IDs so chunked IN (...) queries
+// concatenate in global node_id ASC order (required by binary search in encode.dyn).
+fn sorted_unique_node_ids(nodes: []const Node) []i64 in region {
+  if nodes.len == 0 { return [] }
+  strictly_sorted := true
+  for i in 1..nodes.len {
+    if nodes[i].id <= nodes[i - 1].id {
+      strictly_sorted = false
+      break
+    }
+  }
+  ids := #alloc([]i64, nodes.len)
+  for i in 0..nodes.len { ids[i] = nodes[i].id }
+  if strictly_sorted { return ids }
+  sorting.sort_by(ids, i64_asc_less)
+  n: usize = 0
+  for i in 0..ids.len {
+    if n == 0 || ids[i] != ids[n - 1] {
+      ids[n] = ids[i]
+      n += 1
+    }
+  }
+  return ids[..n]
+}
+
 fn append_node_id_list(b: *strings.Builder, nodes: []const Node) in region {
   for i in 0..nodes.len {
     if i > 0 { strings.push_byte(b, ',') }
@@ -1164,18 +1290,39 @@ pub fn list_workspace_props(eng: *const Engine, workspace_id: i64) []NodeProp!io
   )
 }
 
-pub fn list_props_for_nodes(eng: *const Engine, workspace_id: i64, nodes: []const Node) []NodeProp!io.IoErr in region {
+pub fn list_props_for_nodes(eng: *const Engine, workspace_id: i64, nodes: []const Node) []NodeProp!io.IoErr in region dst {
+  _ = workspace_id
   if nodes.len == 0 { return [] }
-  if nodes.len > 250 { return try list_workspace_props(eng, workspace_id) }
-  b := strings.make_builder(128 + nodes.len * 8)
-  strings.push(&b, "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf FROM node_props WHERE node_id IN (")
-  append_node_id_list(&b, nodes)
-  strings.push(&b, ") ORDER BY node_id ASC, key ASC")
-  if eng.db.dialect == .Sqlite {
-    empty_params: [0]orm.Value
-    return try sqlite_scan_props(eng, strings.text(&b), empty_params[..])
+  out: [..]NodeProp
+  region ids_scratch(block: 64 * 1024) {
+    ids := sorted_unique_node_ids(nodes)
+    chunk_start: usize = 0
+    for chunk_start < ids.len {
+      chunk_end := chunk_start + 500
+      if chunk_end > ids.len { chunk_end = ids.len }
+      chunk := ids[chunk_start..chunk_end]
+      region prop_chunk_scratch(block: 64 * 1024) {
+        b := strings.make_builder(128 + chunk.len * 8)
+        strings.push(&b, "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf FROM node_props WHERE node_id IN (")
+        append_i64_list(&b, chunk)
+        strings.push(&b, ") ORDER BY node_id ASC, key ASC")
+        if eng.db.dialect == .Sqlite {
+          empty_params: [0]orm.Value
+          in dst {
+            part := try sqlite_scan_props(eng, strings.text(&b), empty_params[..])
+            for p in part { #push(&out, p) }
+          }
+        } else {
+          in dst {
+            part := try orm.query_expr<NodeProp>(&eng.db, .{ sql: strings.text(&b) })
+            for p in part { #push(&out, p) }
+          }
+        }
+      }
+      chunk_start = chunk_end
+    }
   }
-  return try orm.query_expr<NodeProp>(&eng.db, .{ sql: strings.text(&b) })
+  return out[..]
 }
 
 pub fn list_node_models(eng: *const Engine, node_id: i64) []str!io.IoErr in region {
@@ -1207,18 +1354,39 @@ pub fn list_workspace_node_models(eng: *const Engine, workspace_id: i64) []NodeM
   )
 }
 
-pub fn list_node_models_for_nodes(eng: *const Engine, workspace_id: i64, nodes: []const Node) []NodeModelRow!io.IoErr in region {
+pub fn list_node_models_for_nodes(eng: *const Engine, workspace_id: i64, nodes: []const Node) []NodeModelRow!io.IoErr in region dst {
+  _ = workspace_id
   if nodes.len == 0 { return [] }
-  if nodes.len > 250 { return try list_workspace_node_models(eng, workspace_id) }
-  b := strings.make_builder(160 + nodes.len * 8)
-  strings.push(&b, "SELECT nm.node_id AS node_id, m.name AS name FROM models m INNER JOIN node_models nm ON nm.model_id = m.id WHERE nm.node_id IN (")
-  append_node_id_list(&b, nodes)
-  strings.push(&b, ") ORDER BY nm.node_id ASC, m.name ASC")
-  if eng.db.dialect == .Sqlite {
-    empty_params: [0]orm.Value
-    return try sqlite_scan_node_models(eng, strings.text(&b), empty_params[..])
+  out: [..]NodeModelRow
+  region ids_scratch(block: 64 * 1024) {
+    ids := sorted_unique_node_ids(nodes)
+    chunk_start: usize = 0
+    for chunk_start < ids.len {
+      chunk_end := chunk_start + 500
+      if chunk_end > ids.len { chunk_end = ids.len }
+      chunk := ids[chunk_start..chunk_end]
+      region model_chunk_scratch(block: 64 * 1024) {
+        b := strings.make_builder(160 + chunk.len * 8)
+        strings.push(&b, "SELECT nm.node_id AS node_id, m.name AS name FROM models m INNER JOIN node_models nm ON nm.model_id = m.id WHERE nm.node_id IN (")
+        append_i64_list(&b, chunk)
+        strings.push(&b, ") ORDER BY nm.node_id ASC, m.name ASC")
+        if eng.db.dialect == .Sqlite {
+          empty_params: [0]orm.Value
+          in dst {
+            part := try sqlite_scan_node_models(eng, strings.text(&b), empty_params[..])
+            for m in part { #push(&out, m) }
+          }
+        } else {
+          in dst {
+            part := try orm.query_expr<NodeModelRow>(&eng.db, .{ sql: strings.text(&b) })
+            for m in part { #push(&out, m) }
+          }
+        }
+      }
+      chunk_start = chunk_end
+    }
   }
-  return try orm.query_expr<NodeModelRow>(&eng.db, .{ sql: strings.text(&b) })
+  return out[..]
 }
 
 // Deletes pages for good (only Trash does: trash.dyn purge_trash and
@@ -1268,16 +1436,34 @@ fn batch_delete_nodes(
 }
 
 fn make_fts_query(raw: str) str in region {
-  // Non-ASCII queries fall back to LIKE so Unicode tokens aren't split by ASCII-only rules.
-  for i in 0..raw.len {
-    if raw[i] >= 0x80 { return "" }
-  }
+  // SQLite FTS5's unicode61 tokenizer handles UTF-8 multi-byte tokens natively.
+  // Keep ASCII alphanumerics and UTF-8 multi-byte characters (>= 0x80) inside
+  // double-quoted prefix tokens while stripping ASCII punctuation/quotes/operators
+  // and Unicode spaces (NBSP / ideographic space) so FTS5 syntax cannot break.
   b := strings.make_builder(raw.len + 16)
   in_tok := false
-  for i in 0..raw.len {
+  i: usize = 0
+  for i < raw.len {
     c := raw[i]
-    is_alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-    if is_alnum {
+    // Split on UTF-8 NBSP (U+00A0: C2 A0) and CJK ideographic space (U+3000: E3 80 80).
+    if c == 0xC2 && i + 1 < raw.len && raw[i + 1] == 0xA0 {
+      if in_tok {
+        strings.push(&b, "\"*")
+        in_tok = false
+      }
+      i += 2
+      continue
+    }
+    if c == 0xE3 && i + 2 < raw.len && raw[i + 1] == 0x80 && raw[i + 2] == 0x80 {
+      if in_tok {
+        strings.push(&b, "\"*")
+        in_tok = false
+      }
+      i += 3
+      continue
+    }
+    is_tok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 0x80
+    if is_tok {
       if !in_tok {
         if strings.text(&b).len > 0 { strings.push(&b, " ") }
         strings.push_byte(&b, '"')
@@ -1288,6 +1474,7 @@ fn make_fts_query(raw: str) str in region {
       strings.push(&b, "\"*")
       in_tok = false
     }
+    i += 1
   }
   if in_tok { strings.push(&b, "\"*") }
   return strings.text(&b)
@@ -1324,8 +1511,9 @@ pub fn search_nodes(
     fts_ran := false
     fts_rows: []Node
     if eng.db.dialect == .Sqlite {
-      fts_params: [6]orm.Value = [
+      fts_params: [7]orm.Value = [
         orm.val(fts_q),
+        orm.val(workspace_id),
         orm.val(fts_q),
         orm.val(workspace_id),
         orm.val(workspace_id),
@@ -1336,7 +1524,7 @@ pub fn search_nodes(
       for _ in 0..1 {
         fts_rows = sqlite_scan_nodes(
           eng,
-          "WITH fts_hits AS (SELECT rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts WHERE nodes_fts MATCH ?), prop_hits AS (SELECT np.node_id AS id, 0.0 AS rank FROM node_props_fts pf INNER JOIN node_props np ON np.rowid = pf.rowid WHERE node_props_fts MATCH ? AND np.workspace_id = ?), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT id, rank FROM prop_hits) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT ?",
+          "WITH fts_hits AS (SELECT nodes_fts.rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts INNER JOIN nodes n ON n.id = nodes_fts.rowid WHERE nodes_fts MATCH ? AND n.workspace_id = ? LIMIT 500), prop_hits AS (SELECT np.node_id AS id, 0.0 AS rank FROM node_props_fts pf INNER JOIN node_props np ON np.rowid = pf.rowid WHERE node_props_fts MATCH ? AND np.workspace_id = ? LIMIT 500), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT id, rank FROM prop_hits) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT ?",
           fts_params[..],
         ) catch {
           fts_ran = false
@@ -1348,8 +1536,9 @@ pub fn search_nodes(
       for _ in 0..1 {
         fts_rows = orm.query_sql<Node>(
           &eng.db,
-          "WITH fts_hits AS (SELECT rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts WHERE nodes_fts MATCH {}), prop_hits AS (SELECT np.node_id AS id, 0.0 AS rank FROM node_props_fts pf INNER JOIN node_props np ON np.rowid = pf.rowid WHERE node_props_fts MATCH {} AND np.workspace_id = {}), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT id, rank FROM prop_hits) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT {}",
+          "WITH fts_hits AS (SELECT nodes_fts.rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts INNER JOIN nodes n ON n.id = nodes_fts.rowid WHERE nodes_fts MATCH {} AND n.workspace_id = {} LIMIT 500), prop_hits AS (SELECT np.node_id AS id, 0.0 AS rank FROM node_props_fts pf INNER JOIN node_props np ON np.rowid = pf.rowid WHERE node_props_fts MATCH {} AND np.workspace_id = {} LIMIT 500), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT id, rank FROM prop_hits) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT {}",
           fts_q,
+          workspace_id,
           fts_q,
           workspace_id,
           workspace_id,
@@ -1654,7 +1843,7 @@ pub fn upsert_block(eng: *Engine, in: UpsertBlock, actor: str) ContainerBlock!io
     block_id = row.id
   }
 
-  try emit_event(eng, in.workspace_id, "block.updated", orm.some<i64>(in.container_id), actor, "{}")
+  try emit_event(eng, in.workspace_id, "block.updated", orm.some<i64>(in.container_id), actor, strings.format("{\"block_id\":{}}", block_id))
   try orm.commit(&tx)
 
   return try orm.one_sql<ContainerBlock>(

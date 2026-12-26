@@ -4,6 +4,7 @@
 //   PUT    /api/v1/workspaces/:ws/connections/:name            create/update connection
 //   DELETE /api/v1/workspaces/:ws/connections/:name            delete connection
 //   POST   /api/v1/workspaces/:ws/connections/:name/refresh    refresh OAuth token now
+//   POST   /api/v1/workspaces/:ws/connections/:name/test       live provider health check
 //   GET    /api/v1/workspaces/:ws/connections/:name/oauth/start  begin OAuth2+PKCE flow
 //   GET    /api/v1/connections/oauth/callback                  finish OAuth2+PKCE flow
 
@@ -247,18 +248,24 @@ fn handle_upsert_connection(res: *http.Response, req: *const http.Request, app: 
     }
     saved: core.ConnectionInfo
     ok := true
+    invalid_input := false
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       for _ in 0..1 {
-        saved = core.upsert_connection(app.engine, ws_id, inp) catch {
+        saved = core.upsert_connection(app.engine, ws_id, inp) catch err {
           ok = false
+          if err == .InvalidInput { invalid_input = true }
           break
         }
       }
     }
     if !ok {
-      try send_json(res, 500, encode_error("failed to save connection"))
+      if invalid_input {
+        try send_json(res, 400, encode_error("invalid connection configuration (check name and URLs)"))
+      } else {
+        try send_json(res, 500, encode_error("failed to save connection"))
+      }
       return
     }
     try send_json(res, 200, encode_connection_info(&saved))
@@ -320,6 +327,7 @@ fn handle_refresh_connection(res: *http.Response, req: *const http.Request, app:
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
+      core.invalidate_connection_resources(app.engine, ws_id, name)
       list := core.list_connections(app.engine, ws_id) catch []
       for c in list {
         if c.name == name {
@@ -329,6 +337,34 @@ fn handle_refresh_connection(res: *http.Response, req: *const http.Request, app:
       }
     }
     try send_json(res, 200, encode_connection_info(&info))
+  }
+}
+
+// POST /api/v1/workspaces/:ws/connections/:name/test
+// Performs a lightweight provider health check and returns { ok, status, message, latency_ms }.
+fn handle_test_connection(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  if automations_elsewhere(app) {
+    try proxy_to_home(res, req, app)
+    return
+  }
+  region req_reg(label: "server.test_connection", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    name := http.param(req, "name") catch ""
+    result := core.probe_connection_health(app.engine, &app.db_gate, ws_id, name, time.realtime_now().seconds)
+    w := json.writer(#alloc([]u8, result.message.len * 6 + 256))
+    json.object_begin(&w)
+    json.field(&w, "ok", result.ok)
+    json.field(&w, "status", result.status)
+    json.field(&w, "message", result.message)
+    json.field(&w, "latency_ms", result.latency_ms)
+    json.object_end(&w)
+    http_status: u16 = 200
+    if result.status == 404 { http_status = 404 }
+    try send_json(res, http_status, json.finish(&w) catch "{\"ok\":false,\"status\":500,\"message\":\"encode failed\",\"latency_ms\":0}")
   }
 }
 
@@ -528,7 +564,8 @@ fn complete_connection_oauth_callback(
     .{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
     .{ name: "Accept", value: "application/json" },
   ]
-  tok_reply := core.safe_http_request(conn.token_url, "POST", tok_hdrs[..], form, false) catch {
+  // Never follow redirects on OAuth token exchange so client_secret/code can never be forwarded (SEC-12).
+  tok_reply := core.safe_http_request_no_redirect(conn.token_url, "POST", tok_hdrs[..], form, false) catch {
     sq.checkout(&app.db_gate)
     core.mark_connection_error(app.engine, pending.ws_id, pending.name, "Could not reach token endpoint")
     sq.checkin(&app.db_gate)

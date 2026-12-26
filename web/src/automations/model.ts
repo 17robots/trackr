@@ -19,7 +19,18 @@ export type TriggerKind =
   | "schedule"
   | "items_match"
   | "connection_event";
-export type ProviderEventPreset = "outlook_mail" | "outlook_calendar" | "github_issues" | "custom_poll";
+export type ProviderEventPreset =
+  | "outlook_mail"
+  | "outlook_calendar"
+  | "github_issues"
+  | "google_calendar"
+  | "google_gmail"
+  | "slack_messages"
+  | "todoist_tasks"
+  | "linear_issues"
+  | "json_feed"
+  | "custom_poll"
+  | (string & {});
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type ScheduleEvery = "minutes" | "hour" | "day" | "week";
 export type AutomationRunPerm = "inherit" | "editors" | "owners" | "viewers" | "users";
@@ -211,9 +222,11 @@ export interface Automation {
   inputs: AutomationInput[];
   steps: AutomationStep[];
   permissions?: AutomationPermissions;
+  /** Last error reported by connection_event delta-sync polling, if any. */
+  delta_last_error?: string;
 }
 
-export type AutomationDraft = Omit<Automation, "id" | "containerId">;
+export type AutomationDraft = Omit<Automation, "id" | "containerId" | "delta_last_error">;
 
 /* --- Labels --- */
 
@@ -320,6 +333,11 @@ export function parseAutomationBlock(block: PageBlock): Automation | null {
         permissions = { run: validRun ?? "editors", ...(users && users.length > 0 ? { users } : {}) };
       }
     }
+    const rawDeltaErr =
+      (block as { delta_last_error?: unknown }).delta_last_error ??
+      cfg.delta_last_error ??
+      (p as { delta_last_error?: unknown }).delta_last_error;
+    const deltaLastError = typeof rawDeltaErr === "string" ? rawDeltaErr.trim() : "";
     return {
       id: block.id,
       containerId: block.container_id,
@@ -330,6 +348,7 @@ export function parseAutomationBlock(block: PageBlock): Automation | null {
       inputs: Array.isArray(p.inputs) ? p.inputs : [],
       steps: Array.isArray(p.steps) ? p.steps.filter((s) => STEP_META[s.kind]) : [],
       ...(permissions ? { permissions } : {}),
+      ...(deltaLastError ? { delta_last_error: deltaLastError } : {}),
     };
   } catch {
     return null;
