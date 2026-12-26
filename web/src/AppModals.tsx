@@ -1360,7 +1360,6 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             };
           })()}
           onToggleSplitView={() => toggleSplitView()}
-          onHydrateNode={hydrateNodeBody}
           activeNodeTitle={activePaletteTarget()?.node.title}
           activeNodePinned={(() => {
             const t = activePaletteTarget();

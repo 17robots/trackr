@@ -15,7 +15,6 @@ import { isCanvasPageNode } from "./canvasDiagram";
 import { backdropCloser, useDialogA11y } from "./modals/backdropCloser";
 import { isCollectionPage } from "./pageView";
 import { COMMAND_SHORTCUTS } from "./shortcuts";
-import { NodePreviewPane } from "./NodePreviewPane";
 import {
   loadFocusModeEnabled,
   loadSpellcheckEnabled,
@@ -68,8 +67,6 @@ interface PaletteEntry {
   score?: number;
   danger?: boolean;
   skipRecent?: boolean;
-  previewNodeId?: number;
-  previewHeading?: string;
   run: () => void;
   runNewTab?: () => void;
   runSplit?: () => void;
@@ -252,7 +249,6 @@ export function CommandPaletteModal(props: {
   onNavForward?: () => void;
   initialQuery?: string;
   onSearchServer?: (query: string) => Promise<TrackrNode[]>;
-  onHydrateNode?: (nodeId: number) => void;
 }) {
   const [mode, setMode] = createSignal<PaletteMode>(props.initialMode);
   const [query, setQuery] = createSignal(props.initialQuery ?? "");
@@ -419,7 +415,6 @@ export function CommandPaletteModal(props: {
         parentName: crumb ? crumb.toLowerCase() : undefined,
         modelNames: nodeModels.map((m) => m.toLowerCase()),
         isOpenInTab: openSet.has(n.id),
-        previewNodeId: n.id,
         run: () => props.onOpenNode(n),
         runNewTab: props.onOpenNodeNewTab ? () => props.onOpenNodeNewTab!(n) : undefined,
         runSplit: props.onOpenNodeInSplit ? () => props.onOpenNodeInSplit!(n) : undefined,
@@ -518,8 +513,6 @@ export function CommandPaletteModal(props: {
             label: `${n.title} › ${h.text}`,
             hint: crumb || undefined,
             score: pScore + hm.score,
-            previewNodeId: n.id,
-            previewHeading: h.text,
             run: () => props.onOpenNodeAtHeading!(n, h.text, "current"),
             runNewTab: () => props.onOpenNodeAtHeading!(n, h.text, "newTab"),
             runSplit: () => props.onOpenNodeAtHeading!(n, h.text, "split"),
@@ -562,8 +555,6 @@ export function CommandPaletteModal(props: {
           hint: `Line ${h.lineIdx + 1}`,
           matchIndices: hm.indices,
           score: hm.score + 500,
-          previewNodeId: activeNode.id,
-          previewHeading: h.text,
           run: () => props.onOpenNodeAtHeading!(activeNode, h.text, "current"),
           runNewTab: () => props.onOpenNodeAtHeading!(activeNode, h.text, "newTab"),
           runSplit: () => props.onOpenNodeAtHeading!(activeNode, h.text, "split"),
@@ -1986,14 +1977,6 @@ export function CommandPaletteModal(props: {
   }
 
   let dialogRef: HTMLDivElement | undefined;
-  const activeEntry = createMemo(() => filtered()[activeIdx()] ?? null);
-  const previewNode = createMemo(() => {
-    const entry = activeEntry();
-    if (!entry?.previewNodeId) return null;
-    return props.nodes.find((n) => n.id === entry.previewNodeId) ?? null;
-  });
-  // Keep Quick Open width stable across all results (including "+ Create…" rows) to prevent modal width jumps.
-  const showOpenPreview = createMemo(() => mode() === "open");
 
   useDialogA11y(() => dialogRef);
 
@@ -2001,7 +1984,7 @@ export function CommandPaletteModal(props: {
     <div class="modal-backdrop cmd-backdrop" {...backdropCloser(() => props.onClose())}>
       <div
         ref={dialogRef}
-        class={showOpenPreview() ? "cmd-palette cmd-revamp has-preview" : "cmd-palette cmd-revamp"}
+        class="cmd-palette cmd-revamp"
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
@@ -2150,7 +2133,6 @@ export function CommandPaletteModal(props: {
           </Show>
         </Show>
 
-        <div class={showOpenPreview() ? "cmd-split-body" : undefined}>
         <div class="cmd-results">
           <Show
             when={filtered().length > 0}
@@ -2255,35 +2237,6 @@ export function CommandPaletteModal(props: {
               )}
             </For>
           </Show>
-        </div>
-        <Show when={showOpenPreview()}>
-          <NodePreviewPane
-            node={previewNode()}
-            allNodes={props.nodes}
-            heading={activeEntry()?.previewHeading ?? null}
-            onHydrateNode={props.onHydrateNode}
-            onOpenNode={(n) => {
-              props.onOpenNode(n);
-              props.onClose();
-            }}
-            onOpenNodeNewTab={
-              props.onOpenNodeNewTab
-                ? (n) => {
-                    props.onOpenNodeNewTab!(n);
-                    props.onClose();
-                  }
-                : undefined
-            }
-            onOpenNodeInSplit={
-              props.onOpenNodeInSplit
-                ? (n) => {
-                    props.onOpenNodeInSplit!(n);
-                    props.onClose();
-                  }
-                : undefined
-            }
-          />
-        </Show>
         </div>
 
         <div class="cmd-footer">

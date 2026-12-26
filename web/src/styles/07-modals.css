@@ -1215,24 +1215,6 @@
  * Global Full-Text Search Panel (⌘⇧F)
  * ============================================================================ */
 
-.cmd-palette.has-preview {
-  width: min(940px, 94vw);
-  max-width: 940px;
-}
-
-.cmd-split-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-  min-height: 0;
-  max-height: 58vh;
-  overflow: hidden;
-}
-
-.cmd-split-body .cmd-results {
-  max-height: 58vh;
-  border-right: 1px solid var(--border);
-}
-
 .gsearch-modal {
   max-width: 940px;
   width: min(940px, 94vw);
@@ -1342,7 +1324,6 @@
 }
 
 @media (max-width: 760px) {
-  .cmd-split-body,
   .gsearch-split-body {
     grid-template-columns: 1fr;
   }
