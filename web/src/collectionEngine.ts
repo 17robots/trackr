@@ -1,4 +1,5 @@
 import {
+  formulaExprOf,
   getNodeByIdMap,
   isComputedField,
   isCurrencyField,
@@ -13,13 +14,15 @@ import {
   type BaseFilter,
   type BaseViewStyle,
   type ChartKind,
+  type CollectionFieldSpec,
   type CollectionFieldType,
   type FormField,
   type ModelForm,
   type PageBlock,
+  type PropValue,
   type TrackrNode,
 } from "./api";
-import { evaluateComputedField } from "./formulas";
+import { evaluateComputedField, parseExtendedRollupSpec, type ExtendedRollupAgg } from "./formulas";
 import { detectFilterRecurrence, NO_VALUE_OPS, rowHolds, systemClock, type FilterClock } from "./filterEval";
 import { pageViewOf, VIEW_LABELS } from "./pageView";
 
@@ -41,7 +44,33 @@ export const CORE_PROPERTY_TYPES: {
   { type: "email", label: "Email", icon: "@" },
   { type: "relation", label: "Relation", icon: "⇄" },
 ];
-const PROPERTY_TYPES = CORE_PROPERTY_TYPES;
+
+export type ExtendedCollectionFieldType = CollectionFieldType | "formula" | "rollup";
+
+export interface ExtendedCollectionFieldSpec extends Omit<CollectionFieldSpec, "type"> {
+  type: ExtendedCollectionFieldType;
+  formulaExpr?: string;
+  rollupRelation?: string;
+  rollupAgg?: ExtendedRollupAgg;
+  rollupProp?: string;
+}
+
+export const COLLECTION_PROPERTY_TYPES: {
+  type: ExtendedCollectionFieldType;
+  label: string;
+  icon: string;
+}[] = [
+  ...CORE_PROPERTY_TYPES,
+  { type: "formula", label: "Formula", icon: "ƒ" },
+  { type: "rollup", label: "Rollup", icon: "Σ" },
+];
+
+export function inferExtendedFieldType(f?: FormField): ExtendedCollectionFieldType {
+  if (!f) return "text";
+  if (formulaExprOf(f) !== null) return "formula";
+  if (parseExtendedRollupSpec(f) !== null) return "rollup";
+  return inferFieldType(f);
+}
 
 export function inferFieldType(f?: FormField): CollectionFieldType {
   if (!f) return "text";
@@ -60,8 +89,23 @@ export function inferFieldType(f?: FormField): CollectionFieldType {
 }
 
 export function propTypeIcon(f?: FormField): string {
-  const t = inferFieldType(f);
-  return PROPERTY_TYPES.find((p) => p.type === t)?.icon ?? "Aa";
+  const t = inferExtendedFieldType(f);
+  return COLLECTION_PROPERTY_TYPES.find((p) => p.type === t)?.icon ?? "Aa";
+}
+
+export function buildComputedFieldDoc(spec: ExtendedCollectionFieldSpec): string {
+  if (spec.type === "formula" && spec.formulaExpr?.trim()) {
+    return `@formula(${spec.formulaExpr.trim()})`;
+  }
+  if (spec.type === "rollup" && spec.rollupRelation?.trim()) {
+    const parts = [
+      `relation=${spec.rollupRelation.trim()}`,
+      `agg=${spec.rollupAgg || "count"}`,
+    ];
+    if (spec.rollupProp?.trim()) parts.push(`prop=${spec.rollupProp.trim()}`);
+    return `@rollup(${parts.join(", ")})`;
+  }
+  return "";
 }
 
 export function parseHttpUrl(raw: string): { href: string; label: string } | null {
@@ -366,10 +410,13 @@ export function boardGrouping(
   allNodes?: TrackrNode[],
   collectionNameByNodeId?: ReadonlyMap<number, string>,
   allBlocks?: PageBlock[],
+  formsByModel?: Record<string, ModelForm>,
 ) {
   const defaultSelect = modelForm?.fields.find((f) => f.widget === "select");
   const groupKey = customGroupBy?.trim() || defaultSelect?.name || "status";
   const matchedField = modelForm?.fields.find((f) => f.name === groupKey);
+  const isComputed = Boolean(matchedField && isComputedField(matchedField));
+  const isRelation = Boolean(matchedField && relationTargetOf(matchedField));
   const dynChoices =
     matchedField && allNodes && allBlocks
       ? resolveDynamicSelectChoices(matchedField, allNodes, allBlocks).choices
@@ -381,6 +428,7 @@ export function boardGrouping(
       : staticChoices;
 
   const buckets = new Map<string, TrackrNode[]>();
+  const groupRawValues = new Map<string, PropValue>();
   for (const c of choices) buckets.set(c, []);
 
   for (const n of nodes) {
@@ -392,8 +440,21 @@ export function boardGrouping(
     } else if (groupKey === "collection") {
       bucket = collectionNameByNodeId?.get(n.id) ?? parentTitleOf(n, allNodes);
     } else {
-      const raw = n.props[groupKey];
-      bucket = raw !== undefined && String(raw) !== "" ? String(raw) : UNASSIGNED_GROUP;
+      const resolved = fieldValueOf(
+        n,
+        groupKey,
+        allNodes,
+        modelForm,
+        formsByModel,
+        collectionNameByNodeId,
+      ).trim();
+      bucket = resolved !== "" ? resolved : UNASSIGNED_GROUP;
+      if (bucket !== UNASSIGNED_GROUP && !groupRawValues.has(bucket)) {
+        const raw = n.props[groupKey];
+        if (raw !== undefined && raw !== null && raw !== "") {
+          groupRawValues.set(bucket, raw);
+        }
+      }
     }
     const list = buckets.get(bucket) ?? [];
     list.push(n);
@@ -403,7 +464,13 @@ export function boardGrouping(
   return {
     groupKey,
     choices,
-    isEditableProp: groupKey !== "view" && groupKey !== "page" && groupKey !== "collection",
+    isRelation,
+    groupRawValues,
+    isEditableProp:
+      groupKey !== "view" &&
+      groupKey !== "page" &&
+      groupKey !== "collection" &&
+      !isComputed,
     columns: Array.from(buckets.entries()),
   };
 }

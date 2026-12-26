@@ -24,7 +24,87 @@ import {
   type Workspace,
 } from "../api";
 import { removeFieldFromViews, renameFieldInViews } from "../collection/collectionHelpers";
+import { PAGE_TILE } from "../pageTile";
+import { isCollectionPage } from "../pageView";
 import type { NodesUpdate } from "./workspaceHelpers";
+
+export interface LinkedDatabaseSelection {
+  block: PageBlock;
+  containerTitle: string;
+  title: string;
+}
+
+/**
+ * Builds the block payload for a 1-click "Linked view of database" embed.
+ * - Full-page database -> embedded `PAGE_TILE` (`display = card`) with its own independent
+ *   initial `views_json` / `active_view` / `view` copied from the source database.
+ * - Inline database -> linked `collection` block referencing `source_collections = <id>`
+ *   inheriting the source schema (`model`, `models`, `fields_json`, `extra_fields`, `open_in`)
+ *   and starting with its own independent copy of `views_json`.
+ */
+export function buildLinkedDatabaseBlockConfig(
+  col: LinkedDatabaseSelection,
+  sourcePage?: TrackrNode | null,
+  customTitle?: string,
+): {
+  kind: string;
+  title: string;
+  config_dcf: string;
+  existingPageId?: number;
+} {
+  const srcCfg = parseFlatDcf(col.block.config_dcf);
+  const blockTitle = (customTitle ?? "").trim() || col.title || srcCfg.title || "Linked view";
+  const defaultViews = JSON.stringify([
+    {
+      id: "default",
+      name: "Table",
+      type: "table",
+      filters: [],
+      sortField: "title",
+      sortDir: "asc",
+    },
+  ]);
+  const viewsJson = srcCfg.views_json || defaultViews;
+  const activeView = srcCfg.active_view || "default";
+  const viewType = srcCfg.view || "table";
+
+  if (sourcePage && isCollectionPage(sourcePage)) {
+    const cfg: Record<string, string> = {
+      title: blockTitle,
+      node_id: String(sourcePage.id),
+      display: "card",
+      view: viewType,
+      active_view: activeView,
+      views_json: viewsJson,
+    };
+    return {
+      kind: PAGE_TILE,
+      title: blockTitle,
+      config_dcf: encodeFlatDcf(cfg),
+      existingPageId: sourcePage.id,
+    };
+  }
+
+  const cfg: Record<string, string> = {
+    title: blockTitle,
+    scope: "none",
+    source_collections: String(col.block.id),
+    include_own: "false",
+    model: srcCfg.model ?? "",
+    models: srcCfg.models ?? srcCfg.model ?? "",
+    fields_json: srcCfg.fields_json ?? "",
+    extra_fields: srcCfg.extra_fields ?? "",
+    open_in: srcCfg.open_in || "center",
+    view: viewType,
+    active_view: activeView,
+    views_json: viewsJson,
+  };
+  return {
+    kind: "collection",
+    title: blockTitle,
+    config_dcf: encodeFlatDcf(cfg),
+  };
+}
 
 export interface CollectionFieldDeps {
   allBlocks: Accessor<PageBlock[]>;
@@ -154,6 +234,75 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     void commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) });
   }
 
+  async function cleanupReciprocalRelation(
+    sourceBlockId: number,
+    sourceFieldName: string,
+    reverseBlockId: number,
+    reverseFieldName: string,
+  ) {
+    const targetBlk = allBlocks().find(
+      (blk) => blk.kind === "collection" && blk.id === reverseBlockId && blk.id !== sourceBlockId,
+    );
+    if (!targetBlk) return;
+    const tCfg = parseFlatDcf(targetBlk.config_dcf);
+    const tFields = parseCollectionFields(tCfg);
+    const targetLow = reverseFieldName.trim().toLowerCase();
+    const srcLow = sourceFieldName.trim().toLowerCase();
+    let changed = false;
+    const nextTFields = tFields.map((f) => {
+      const matchesByName = f.name.trim().toLowerCase() === targetLow;
+      const matchesByPointer =
+        f.reverseBlockId === sourceBlockId &&
+        (f.reverseField ?? "").trim().toLowerCase() === srcLow;
+      if (!matchesByName && !matchesByPointer) return f;
+      if (!f.twoWay && !f.reverseField && !f.reverseBlockId) return f;
+      changed = true;
+      const cleaned: CollectionFieldSpec = { ...f, twoWay: false };
+      delete cleaned.reverseField;
+      delete cleaned.reverseBlockId;
+      return cleaned;
+    });
+    if (!changed) return;
+    tCfg.fields_json = JSON.stringify(nextTFields);
+    await commitBlock({ ...targetBlk, config_dcf: encodeFlatDcf(tCfg) }, false);
+  }
+
+  async function updateReciprocalPointer(
+    sourceBlockId: number,
+    oldSourceName: string,
+    newSourceName: string,
+    reverseBlockId: number,
+    reverseFieldName: string,
+  ) {
+    const targetBlk = allBlocks().find(
+      (blk) => blk.kind === "collection" && blk.id === reverseBlockId && blk.id !== sourceBlockId,
+    );
+    if (!targetBlk) return;
+    const tCfg = parseFlatDcf(targetBlk.config_dcf);
+    const tFields = parseCollectionFields(tCfg);
+    const targetLow = reverseFieldName.trim().toLowerCase();
+    const oldSrcLow = oldSourceName.trim().toLowerCase();
+    let changed = false;
+    const nextTFields = tFields.map((f) => {
+      const matchesByName = f.name.trim().toLowerCase() === targetLow;
+      const matchesByPointer =
+        f.reverseBlockId === sourceBlockId &&
+        (f.reverseField ?? "").trim().toLowerCase() === oldSrcLow;
+      if (!matchesByName && !matchesByPointer) return f;
+      if (f.reverseField === newSourceName && f.reverseBlockId === sourceBlockId) return f;
+      changed = true;
+      return {
+        ...f,
+        twoWay: true,
+        reverseField: newSourceName,
+        reverseBlockId: sourceBlockId,
+      };
+    });
+    if (!changed) return;
+    tCfg.fields_json = JSON.stringify(nextTFields);
+    await commitBlock({ ...targetBlk, config_dcf: encodeFlatDcf(tCfg) }, false);
+  }
+
   async function upsertCollectionField(
     b: PageBlock,
     spec: CollectionFieldSpec,
@@ -170,9 +319,33 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
       return;
     }
     const matchName = prevName || cleanName;
-    const cleanSpec: CollectionFieldSpec = { ...spec, name: cleanName };
     const idx = existingSpecs.findIndex((f) => f.name === matchName || f.name === cleanName);
-    const prevSourceId = idx >= 0 ? selectSourceCollectionIdOf(existingSpecs[idx]) : null;
+    const prevSpec = idx >= 0 ? existingSpecs[idx] : undefined;
+
+    // Preserve existing two-way relation metadata unless explicitly changed/cleared by the caller.
+    const cleanSpec: CollectionFieldSpec = { ...spec, name: cleanName };
+    if (prevSpec && prevSpec.type === "relation" && cleanSpec.type === "relation") {
+      if (!("twoWay" in spec) && prevSpec.twoWay !== undefined) {
+        cleanSpec.twoWay = prevSpec.twoWay;
+      }
+      if (cleanSpec.twoWay === false) {
+        delete cleanSpec.reverseField;
+        delete cleanSpec.reverseBlockId;
+      } else {
+        if (!("reverseField" in spec) && prevSpec.reverseField !== undefined) {
+          cleanSpec.reverseField = prevSpec.reverseField;
+        }
+        if (!("reverseBlockId" in spec) && prevSpec.reverseBlockId !== undefined) {
+          cleanSpec.reverseBlockId = prevSpec.reverseBlockId;
+        }
+      }
+    } else if (cleanSpec.type !== "relation" || cleanSpec.twoWay === false) {
+      delete cleanSpec.twoWay;
+      delete cleanSpec.reverseField;
+      delete cleanSpec.reverseBlockId;
+    }
+
+    const prevSourceId = prevSpec ? selectSourceCollectionIdOf(prevSpec) : null;
     const nextSourceId =
       cleanSpec.type === "select" || cleanSpec.type === "multiselect"
         ? selectSourceCollectionIdOf(cleanSpec)
@@ -199,6 +372,28 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
 
     const updatedBlock: PageBlock = { ...fresh, config_dcf: encodeFlatDcf(cfg) };
     await commitBlock(updatedBlock, false);
+
+    // Clean up stale reciprocal spec if two-way was disabled, retyped, or retargeted.
+    if (
+      prevSpec?.type === "relation" &&
+      prevSpec.twoWay &&
+      prevSpec.reverseBlockId &&
+      prevSpec.reverseField?.trim()
+    ) {
+      const stillSameTarget =
+        cleanSpec.type === "relation" &&
+        Boolean(cleanSpec.twoWay) &&
+        cleanSpec.reverseBlockId === prevSpec.reverseBlockId &&
+        (cleanSpec.reverseField ?? "").trim().toLowerCase() === prevSpec.reverseField.trim().toLowerCase();
+      if (!stillSameTarget) {
+        await cleanupReciprocalRelation(
+          fresh.id,
+          prevSpec.name,
+          prevSpec.reverseBlockId,
+          prevSpec.reverseField,
+        );
+      }
+    }
 
     // Automatic Two-Way Relation: create or sync the reciprocal relation column on the target collection block
     if (cleanSpec.type === "relation" && cleanSpec.twoWay && cleanSpec.reverseField?.trim() && cleanSpec.reverseBlockId) {
@@ -312,7 +507,8 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
       return;
     }
     const existingSpecs = parseCollectionFields(cfg);
-    if (existingSpecs.some((f) => f.name === oldName)) {
+    const oldSpec = existingSpecs.find((f) => f.name === oldName);
+    if (oldSpec) {
       cfg.fields_json = JSON.stringify(
         existingSpecs.map((f) => (f.name === oldName ? { ...f, name: cleanNew } : f)),
       );
@@ -327,6 +523,21 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     cfg.extra_fields = Array.from(new Set(nextFields)).join(", ");
     migrateViews(cfg, (views) => renameFieldInViews(views, oldName, cleanNew));
     await commitBlock({ ...fresh, config_dcf: encodeFlatDcf(cfg) }, false);
+
+    if (
+      oldSpec?.type === "relation" &&
+      oldSpec.twoWay &&
+      oldSpec.reverseBlockId &&
+      oldSpec.reverseField?.trim()
+    ) {
+      await updateReciprocalPointer(
+        fresh.id,
+        oldName,
+        cleanNew,
+        oldSpec.reverseBlockId,
+        oldSpec.reverseField,
+      );
+    }
 
     const affected = resolveCollectionNodes(fresh, nodes(), allBlocks()).filter(
       (n) => n.props[oldName] !== undefined && n.props[oldName] !== "",
@@ -384,6 +595,19 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
       : fresh;
     if (blockChanged) {
       await commitBlock(updatedBlock, false);
+    }
+    if (
+      deletedSpec?.type === "relation" &&
+      deletedSpec.twoWay &&
+      deletedSpec.reverseBlockId &&
+      deletedSpec.reverseField?.trim()
+    ) {
+      await cleanupReciprocalRelation(
+        fresh.id,
+        deletedSpec.name,
+        deletedSpec.reverseBlockId,
+        deletedSpec.reverseField,
+      );
     }
     const affected = resolveCollectionNodes(fresh, nodes(), allBlocks()).filter(
       (n) => n.props[fieldName] !== undefined && n.props[fieldName] !== "",

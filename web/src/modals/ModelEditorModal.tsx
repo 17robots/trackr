@@ -2,15 +2,17 @@ import "../styles/08-settings.css";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
+  isInternalPropKey,
   parseCsvStrings,
   parseMultiValue,
+  resolveRelationNodes,
   type Model,
   type ModelForm,
   type RollupAgg,
   type TrackrNode,
 } from "../api";
 import { focusInput } from "./dcfFields";
-import { compileExpr, evaluateFormula, formatFieldRef } from "../formulas";
+import { compileExpr, evaluateFormula, evaluateRollup, formatFieldRef } from "../formulas";
 import {
   DefaultValueEditor,
   makeOptionDrafts,
@@ -30,6 +32,185 @@ import {
   type BuilderFieldKind,
 } from "./modelEditor/builderSchema";
 import { MODEL_PRESETS } from "./modelEditor/modelPresets";
+
+export type ExtendedRollupAgg =
+  | "percent_done"
+  | "count"
+  | "sum"
+  | "avg"
+  | "min"
+  | "max"
+  | "show_original"
+  | "show_unique"
+  | "count_empty"
+  | "percent_checked"
+  | "earliest_date"
+  | "latest_date";
+
+export const ALL_ROLLUP_AGG_OPTIONS: ReadonlyArray<{ value: ExtendedRollupAgg; label: string }> = [
+  { value: "percent_done", label: "% Done (progress bar)" },
+  { value: "count", label: "Count linked pages" },
+  { value: "sum", label: "Sum property" },
+  { value: "avg", label: "Average property" },
+  { value: "min", label: "Minimum property" },
+  { value: "max", label: "Maximum property" },
+  { value: "show_original", label: "Show original values" },
+  { value: "show_unique", label: "Show unique values" },
+  { value: "count_empty", label: "Count empty" },
+  { value: "percent_checked", label: "% Checked (progress bar)" },
+  { value: "earliest_date", label: "Earliest date" },
+  { value: "latest_date", label: "Latest date" },
+];
+
+export const FORMULA_FUNCTION_GROUPS: ReadonlyArray<{
+  id: string;
+  label: string;
+  fns: ReadonlyArray<{ sig: string; snippet: string; desc: string }>;
+}> = [
+  {
+    id: "date",
+    label: "Date",
+    fns: [
+      { sig: "today()", snippet: "today()", desc: "Today's ISO date" },
+      { sig: "days(end - start)", snippet: "days([End Date] - [Start Date])", desc: "Days between two dates" },
+      { sig: "days_until(date)", snippet: "days_until(due)", desc: "Days from today until date" },
+      { sig: "days_since(date)", snippet: "days_since(due)", desc: "Days elapsed since date" },
+      { sig: "add_days(date, n)", snippet: "add_days(due, 7)", desc: "Offset date by N days" },
+      { sig: "date_diff(a, b, unit)", snippet: 'date_diff(end, start, "days")', desc: "Difference in days/weeks/months" },
+      { sig: "start_date(range)", snippet: "start_date(date)", desc: "Start date of a date range" },
+      { sig: "end_date(range)", snippet: "end_date(date)", desc: "End date of a date range" },
+      { sig: "is_overdue(date)", snippet: "is_overdue(due)", desc: "True if date is before today" },
+      { sig: "is_today(date)", snippet: "is_today(due)", desc: "True if date is today" },
+      { sig: "this_week(date)", snippet: "this_week(due)", desc: "True if date is within 7 days" },
+    ],
+  },
+  {
+    id: "math",
+    label: "Math",
+    fns: [
+      { sig: "round(n, digits)", snippet: "round(n, 2)", desc: "Round to decimal places" },
+      { sig: "floor(n)", snippet: "floor(n)", desc: "Round down" },
+      { sig: "ceil(n)", snippet: "ceil(n)", desc: "Round up" },
+      { sig: "abs(n)", snippet: "abs(n)", desc: "Absolute value" },
+      { sig: "sqrt(n)", snippet: "sqrt(n)", desc: "Square root" },
+      { sig: "min(a, b)", snippet: "min(a, b)", desc: "Smallest number" },
+      { sig: "max(a, b)", snippet: "max(a, b)", desc: "Largest number" },
+      { sig: "num(val)", snippet: "num(val)", desc: "Convert text to number" },
+      { sig: "currency(n)", snippet: "currency(n)", desc: "Format as currency" },
+      { sig: "percent(n)", snippet: "percent(n)", desc: "Format as percentage" },
+      { sig: "fixed(n, digits)", snippet: "fixed(n, 2)", desc: "Fixed decimal places" },
+    ],
+  },
+  {
+    id: "logic",
+    label: "Logic",
+    fns: [
+      { sig: "if(cond, a, b)", snippet: 'if(status == "done", "Complete", "Open")', desc: "Conditional branch" },
+      { sig: "coalesce(a, b)", snippet: 'coalesce(a, "Default")', desc: "First non-blank value" },
+      { sig: "empty(val)", snippet: "empty(field)", desc: "True when blank" },
+      { sig: "filled(val)", snippet: "filled(field)", desc: "True when non-blank" },
+      { sig: 'in(val, "a", "b")', snippet: 'in(status, "done", "shipped")', desc: "Matches any option" },
+      { sig: 'has_tag("tag")', snippet: 'has_tag("urgent")', desc: "Has hashtag or tag prop" },
+      { sig: 'has_model("name")', snippet: 'has_model("task")', desc: "Has attached model" },
+    ],
+  },
+  {
+    id: "text",
+    label: "Text",
+    fns: [
+      { sig: "concat(a, b)", snippet: 'concat(a, " ", b)', desc: "Join text values" },
+      { sig: "upper(str)", snippet: "upper(str)", desc: "Uppercase text" },
+      { sig: "lower(str)", snippet: "lower(str)", desc: "Lowercase text" },
+      { sig: "trim(str)", snippet: "trim(str)", desc: "Trim whitespace" },
+      { sig: "len(str)", snippet: "len(str)", desc: "Character length" },
+      { sig: 'contains(str, "sub")', snippet: 'contains(title, "bug")', desc: "Case-insensitive substring check" },
+      { sig: 'starts_with(str, "pre")', snippet: 'starts_with(title, "Q1")', desc: "Prefix check" },
+      { sig: 'ends_with(str, "suf")', snippet: 'ends_with(title, "v2")', desc: "Suffix check" },
+      { sig: 'matches(str, "pat")', snippet: 'matches(title, "^PRO-[0-9]+")', desc: "Regex match" },
+    ],
+  },
+  {
+    id: "list",
+    label: "List & Rollup",
+    fns: [
+      { sig: 'rollup("rel", "prop", "sum")', snippet: 'rollup("project", "hours", "sum")', desc: "Aggregate related items" },
+      { sig: 'children_rollup("prop", "count")', snippet: 'children_rollup("status", "percent_done")', desc: "Aggregate child pages" },
+      { sig: 'prop("Name")', snippet: 'prop("Status")', desc: "Read property by exact name" },
+      { sig: "me()", snippet: "me()", desc: "Current signed-in user" },
+      { sig: "self()", snippet: "self()", desc: "Current host page title" },
+    ],
+  },
+];
+
+/** Evaluates any of the 12 rollup aggregations for live preview inside ModelEditorModal. */
+export function previewRollupValue(
+  node: TrackrNode,
+  relationKey: string,
+  agg: string,
+  propKey: string,
+  allNodes: TrackrNode[],
+): string {
+  const rel = relationKey.trim();
+  if (!rel) return "(select relation)";
+  const coreAggs = new Set(["count", "sum", "avg", "min", "max", "percent_done"]);
+  if (coreAggs.has(agg)) {
+    return (
+      evaluateRollup(
+        node,
+        { relation: rel, agg: agg as RollupAgg, prop: propKey.trim() || undefined },
+        allNodes,
+      ).display || "0"
+    );
+  }
+  const linked = resolveRelationNodes(allNodes, node.props[rel]);
+  // Also include reverse-linked nodes pointing to `node.id` via `rel`
+  const seen = new Set(linked.map((n) => n.id));
+  const relLow = rel.toLowerCase();
+  for (const cand of allNodes) {
+    if (cand.id === node.id || seen.has(cand.id)) continue;
+    for (const [k, v] of Object.entries(cand.props)) {
+      if (k.toLowerCase() !== relLow) continue;
+      const ids = String(v ?? "")
+        .split(",")
+        .map((s) => Number(s.trim()));
+      if (ids.includes(node.id)) {
+        seen.add(cand.id);
+        linked.push(cand);
+      }
+    }
+  }
+  const prop = propKey.trim();
+  const vals = linked.map((n) => (prop ? n.props[prop] : n.title));
+  if (agg === "show_original") {
+    const nonEmpty = vals.map((v) => String(v ?? "").trim()).filter(Boolean);
+    return nonEmpty.length > 0 ? nonEmpty.slice(0, 6).join(", ") : "(empty)";
+  }
+  if (agg === "show_unique") {
+    const uniq = Array.from(new Set(vals.map((v) => String(v ?? "").trim()).filter(Boolean)));
+    return uniq.length > 0 ? uniq.slice(0, 6).join(", ") : "(empty)";
+  }
+  if (agg === "count_empty") {
+    const emptyCount = vals.filter((v) => v === undefined || v === null || String(v).trim() === "").length;
+    return String(emptyCount);
+  }
+  if (agg === "percent_checked") {
+    if (linked.length === 0) return "0%";
+    const checked = vals.filter((v) => v === true || String(v ?? "").trim().toLowerCase() === "true").length;
+    return `${Math.round((checked / linked.length) * 100)}%`;
+  }
+  if (agg === "earliest_date" || agg === "latest_date") {
+    const dates = vals
+      .map((v) => {
+        const m = String(v ?? "").trim().match(/^(\d{4}-\d{2}-\d{2})/);
+        return m ? m[1] : "";
+      })
+      .filter(Boolean)
+      .sort();
+    if (dates.length === 0) return "—";
+    return agg === "earliest_date" ? dates[0] : dates[dates.length - 1];
+  }
+  return String(linked.length);
+}
 
 export function ModelEditorModal(props: {
   initial?: Model | null;
@@ -648,6 +829,8 @@ export function ModelEditorModal(props: {
                             <Show when={f().kind === "formula"}>
                               {(() => {
                                 let formulaEl: HTMLTextAreaElement | undefined;
+                                const [fnRefOpen, setFnRefOpen] = createSignal(false);
+                                const [fnRefTab, setFnRefTab] = createSignal(FORMULA_FUNCTION_GROUPS[0].id);
                                 const otherFields = () =>
                                   fields()
                                     .filter((x) => x.id !== fid && x.name.trim())
@@ -797,7 +980,53 @@ export function ModelEditorModal(props: {
                                       >
                                         currency()
                                       </button>
+                                      <button
+                                        type="button"
+                                        class={fnRefOpen() ? "ghost-pill active" : "ghost-pill"}
+                                        style="margin-left: auto"
+                                        onClick={() => setFnRefOpen(!fnRefOpen())}
+                                      >
+                                        {fnRefOpen() ? "▾" : "▸"} ƒ Functions
+                                      </button>
                                     </div>
+                                    <Show when={fnRefOpen()}>
+                                      <div class="formula-fn-ref">
+                                        <div class="formula-fn-tabs" role="tablist">
+                                          <For each={FORMULA_FUNCTION_GROUPS}>
+                                            {(grp) => (
+                                              <button
+                                                type="button"
+                                                role="tab"
+                                                aria-selected={fnRefTab() === grp.id ? "true" : "false"}
+                                                class={fnRefTab() === grp.id ? "formula-fn-tab active" : "formula-fn-tab"}
+                                                onClick={() => setFnRefTab(grp.id)}
+                                              >
+                                                {grp.label}
+                                              </button>
+                                            )}
+                                          </For>
+                                        </div>
+                                        <div class="formula-fn-list">
+                                          <For
+                                            each={
+                                              FORMULA_FUNCTION_GROUPS.find((g) => g.id === fnRefTab())?.fns ?? []
+                                            }
+                                          >
+                                            {(fn) => (
+                                              <button
+                                                type="button"
+                                                class="formula-fn-item"
+                                                title={`Insert ${fn.snippet} — ${fn.desc}`}
+                                                onClick={() => insertAt(fn.snippet)}
+                                              >
+                                                <code class="formula-fn-sig">{fn.sig}</code>
+                                                <span class="formula-fn-desc">{fn.desc}</span>
+                                              </button>
+                                            )}
+                                          </For>
+                                        </div>
+                                      </div>
+                                    </Show>
                                     <Show when={formulaPreview()}>
                                       {(pv) => (
                                         <div class={pv().error ? "formula-preview-box is-err" : "formula-preview-box"}>
@@ -827,67 +1056,232 @@ export function ModelEditorModal(props: {
                             </Show>
 
                             <Show when={f().kind === "rollup"}>
-                              <div class="default-val-box">
-                                <div class="opt-editor-head">
-                                  <span>Rollup aggregation</span>
-                                  <span class="muted" style="font-size: 10.5px">
-                                    aggregates linked items
-                                  </span>
-                                </div>
-                                <div class="field-details-grid">
-                                  <div class="field">
-                                    <label>
-                                      <span>Relation Field</span>
-                                    </label>
-                                    <input
-                                      class="input compact"
-                                      value={f().rollupRelation}
-                                      placeholder="e.g. project"
-                                      onInput={(e) =>
-                                        updateField(fid, { rollupRelation: e.currentTarget.value })
+                              {(() => {
+                                const relDatalistId = `rollup-rel-list-${fid}`;
+                                const propDatalistId = `rollup-prop-list-${fid}`;
+                                const relationOptions = () => {
+                                  const out: string[] = [];
+                                  const seen = new Set<string>();
+                                  for (const fld of fields()) {
+                                    if (fld.kind === "relation" && fld.name.trim()) {
+                                      const k = fld.name.trim();
+                                      if (!seen.has(k.toLowerCase())) {
+                                        seen.add(k.toLowerCase());
+                                        out.push(k);
                                       }
-                                    />
-                                  </div>
-                                  <div class="field">
-                                    <label>
-                                      <span>Aggregation</span>
-                                    </label>
-                                    <select
-                                      class="input compact"
-                                      value={f().rollupAgg}
-                                      onChange={(e) =>
-                                        updateField(fid, {
-                                          rollupAgg: e.currentTarget.value as RollupAgg,
-                                        })
+                                    }
+                                  }
+                                  for (const m of props.existingModels) {
+                                    const re = /@relation\([^)]*\)\s*(?:\n\s*)?([A-Za-z0-9_]+)/g;
+                                    let mm: RegExpExecArray | null;
+                                    while ((mm = re.exec(m.schema_dcf))) {
+                                      const k = mm[1].trim();
+                                      if (k && !seen.has(k.toLowerCase())) {
+                                        seen.add(k.toLowerCase());
+                                        out.push(k);
                                       }
-                                    >
-                                      <option value="percent_done">% Done (progress bar)</option>
-                                      <option value="count">Count linked pages</option>
-                                      <option value="sum">Sum property</option>
-                                      <option value="avg">Average property</option>
-                                      <option value="min">Minimum property</option>
-                                      <option value="max">Maximum property</option>
-                                    </select>
-                                  </div>
-                                  <Show when={f().rollupAgg !== "count"}>
-                                    <div class="field">
-                                      <label>
-                                        <span>Target Property</span>
-                                      </label>
-                                      <input
-                                        class="input compact"
-                                        value={f().rollupProp}
-                                        placeholder={
-                                          f().rollupAgg === "percent_done" ? "status" : "e.g. hours"
-                                        }
-                                        onInput={(e) =>
-                                          updateField(fid, { rollupProp: e.currentTarget.value })
-                                        }
-                                      />
+                                    }
+                                  }
+                                  return out;
+                                };
+                                const targetPropOptions = () => {
+                                  const out: string[] = [];
+                                  const seen = new Set<string>();
+                                  const addKey = (k: string) => {
+                                    const clean = k.trim();
+                                    if (!clean || isInternalPropKey(clean)) return;
+                                    const low = clean.toLowerCase();
+                                    if (!seen.has(low)) {
+                                      seen.add(low);
+                                      out.push(clean);
+                                    }
+                                  };
+                                  const relField = fields().find(
+                                    (x) =>
+                                      x.kind === "relation" &&
+                                      x.name.trim().toLowerCase() === f().rollupRelation.trim().toLowerCase(),
+                                  );
+                                  const targetModelName = relField?.relationTarget?.trim();
+                                  if (targetModelName && targetModelName !== "any") {
+                                    const targetModel = props.existingModels.find(
+                                      (m) => m.name.toLowerCase() === targetModelName.toLowerCase(),
+                                    );
+                                    if (targetModel) {
+                                      for (const line of targetModel.schema_dcf.split(/\r?\n/)) {
+                                        const m = line.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)\??\s*:/);
+                                        if (m) addKey(m[1]);
+                                      }
+                                    }
+                                  }
+                                  const pool = (props.allNodes ?? []).filter(
+                                    (n) => !n.props?._trashed && !n.props?._template,
+                                  );
+                                  for (const n of pool.slice(0, 120)) {
+                                    for (const k of Object.keys(n.props)) addKey(k);
+                                    if (out.length >= 24) break;
+                                  }
+                                  for (const fallback of ["status", "hours", "due", "done", "priority", "amount"]) {
+                                    addKey(fallback);
+                                  }
+                                  return out;
+                                };
+                                const rollupPreviewRows = () => {
+                                  const relKey = f().rollupRelation.trim();
+                                  if (!relKey) return [];
+                                  const pool = (props.allNodes ?? []).filter(
+                                    (n) => !n.props?._trashed && !n.props?._template,
+                                  );
+                                  if (pool.length === 0) return [];
+                                  const modelName = (name() || props.initial?.name || "").trim().toLowerCase();
+                                  let samples = modelName
+                                    ? pool.filter((n) => n.models.some((m) => m.toLowerCase() === modelName)).slice(0, 3)
+                                    : [];
+                                  if (samples.length === 0) {
+                                    samples = pool
+                                      .filter((n) => n.props[relKey] !== undefined && String(n.props[relKey]).trim() !== "")
+                                      .slice(0, 3);
+                                  }
+                                  return samples.map((n) => ({
+                                    title: n.title || "Untitled",
+                                    output: previewRollupValue(
+                                      n,
+                                      relKey,
+                                      String(f().rollupAgg),
+                                      f().rollupProp,
+                                      pool,
+                                    ),
+                                  }));
+                                };
+                                return (
+                                  <div class="default-val-box">
+                                    <div class="opt-editor-head">
+                                      <span>Rollup aggregation</span>
+                                      <span class="muted" style="font-size: 10.5px">
+                                        aggregates linked items
+                                      </span>
                                     </div>
-                                  </Show>
-                                </div>
-                              </div>
+                                    <div class="field-details-grid">
+                                      <div class="field">
+                                        <label>
+                                          <span>Relation Field</span>
+                                        </label>
+                                        <input
+                                          class="input compact"
+                                          list={relDatalistId}
+                                          value={f().rollupRelation}
+                                          placeholder="e.g. project"
+                                          onInput={(e) =>
+                                            updateField(fid, { rollupRelation: e.currentTarget.value })
+                                          }
+                                        />
+                                        <datalist id={relDatalistId}>
+                                          <For each={relationOptions()}>
+                                            {(opt) => <option value={opt} />}
+                                          </For>
+                                        </datalist>
+                                        <Show when={relationOptions().length > 0}>
+                                          <div class="expr-chips" style="margin-top: 4px">
+                                            <For each={relationOptions().slice(0, 6)}>
+                                              {(opt) => (
+                                                <button
+                                                  type="button"
+                                                  class={
+                                                    f().rollupRelation.trim().toLowerCase() === opt.toLowerCase()
+                                                      ? "expr-chip active"
+                                                      : "expr-chip"
+                                                  }
+                                                  onClick={() => updateField(fid, { rollupRelation: opt })}
+                                                >
+                                                  ⇄ {opt}
+                                                </button>
+                                              )}
+                                            </For>
+                                          </div>
+                                        </Show>
+                                      </div>
+                                      <div class="field">
+                                        <label>
+                                          <span>Aggregation</span>
+                                        </label>
+                                        <select
+                                          class="input compact"
+                                          value={String(f().rollupAgg)}
+                                          onChange={(e) =>
+                                            updateField(fid, {
+                                              rollupAgg: e.currentTarget.value as unknown as RollupAgg,
+                                            })
+                                          }
+                                        >
+                                          <For each={ALL_ROLLUP_AGG_OPTIONS}>
+                                            {(opt) => <option value={opt.value}>{opt.label}</option>}
+                                          </For>
+                                        </select>
+                                      </div>
+                                      <Show when={String(f().rollupAgg) !== "count"}>
+                                        <div class="field">
+                                          <label>
+                                            <span>Target Property</span>
+                                          </label>
+                                          <input
+                                            class="input compact"
+                                            list={propDatalistId}
+                                            value={f().rollupProp}
+                                            placeholder={
+                                              String(f().rollupAgg) === "percent_done"
+                                                ? "status"
+                                                : String(f().rollupAgg) === "earliest_date" ||
+                                                    String(f().rollupAgg) === "latest_date"
+                                                  ? "e.g. due"
+                                                  : "e.g. hours"
+                                            }
+                                            onInput={(e) =>
+                                              updateField(fid, { rollupProp: e.currentTarget.value })
+                                            }
+                                          />
+                                          <datalist id={propDatalistId}>
+                                            <For each={targetPropOptions()}>
+                                              {(opt) => <option value={opt} />}
+                                            </For>
+                                          </datalist>
+                                          <Show when={targetPropOptions().length > 0}>
+                                            <div class="expr-chips" style="margin-top: 4px">
+                                              <For each={targetPropOptions().slice(0, 6)}>
+                                                {(opt) => (
+                                                  <button
+                                                    type="button"
+                                                    class={
+                                                      f().rollupProp.trim().toLowerCase() === opt.toLowerCase()
+                                                        ? "expr-chip active"
+                                                        : "expr-chip"
+                                                    }
+                                                    onClick={() => updateField(fid, { rollupProp: opt })}
+                                                  >
+                                                    {opt}
+                                                  </button>
+                                                )}
+                                              </For>
+                                            </div>
+                                          </Show>
+                                        </div>
+                                      </Show>
+                                    </div>
+                                    <Show when={rollupPreviewRows().length > 0}>
+                                      <div class="formula-preview-box">
+                                        <div class="formula-preview-head">Live rollup preview</div>
+                                        <For each={rollupPreviewRows()}>
+                                          {(r) => (
+                                            <div class="formula-preview-row">
+                                              <span class="formula-preview-title">{r.title}</span>
+                                              <span class="muted">→</span>
+                                              <code class="formula-preview-val">{r.output}</code>
+                                            </div>
+                                          )}
+                                        </For>
+                                      </div>
+                                    </Show>
+                                  </div>
+                                );
+                              })()}
                             </Show>
 
                             <Show when={f().kind !== "formula" && f().kind !== "rollup"}>

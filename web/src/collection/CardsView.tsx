@@ -2,9 +2,19 @@ import { createEffect, createMemo, For, Show, type Element as SolidElement } fro
 import type { TrackrNode } from "../api";
 import type { Automation } from "../automations/model";
 import { stripAllEmbedMarkers } from "../docEmbeds";
-import { resolveCardThumbnail } from "../pageCovers";
+import {
+  extractFirstBodyImage,
+  resolveCardThumbnail,
+  resolveCoverValue,
+  type ResolvedCover,
+} from "../pageCovers";
 import { shallowArrayEqual } from "../reactive";
-import { VIRTUAL_TABLE_MIN_ROWS, virtualSliceWindow } from "./collectionHelpers";
+import {
+  VIRTUAL_TABLE_MIN_ROWS,
+  virtualSliceWindow,
+  type CardPreviewSource,
+  type ExtendedCardSize,
+} from "./collectionHelpers";
 import { createElementScrollWindow } from "./tableVirtualization";
 import { rowActionNeedsIcon } from "./rowActions";
 import { IconPlay } from "../Icons";
@@ -12,14 +22,18 @@ import { IconPlay } from "../Icons";
 export interface CardsViewProps {
   visibleNodes: TrackrNode[];
   selectedIdSet?: Set<number>;
-  onToggleSelect?: (id: number) => void;
+  onToggleSelect?: (id: number, shiftKey?: boolean) => void;
   previewCols: string[];
   blobBaseUrl?: string;
-  cardSize: "md" | "lg";
+  cardSize: ExtendedCardSize;
+  previewSource?: CardPreviewSource;
+  imageField?: string;
+  fitImage?: boolean;
   showExcerpt: boolean;
   addLabel?: string;
   canQuickCreate: boolean;
   quickAddOpen?: boolean;
+  onOpenQuickAdd?: () => void;
   quickAddText: string;
   isRowFocused: (id: number) => boolean;
   isCellFocused: (key: string) => boolean;
@@ -53,9 +67,9 @@ export function CardsView(props: CardsViewProps) {
       if (nodes.length < VIRTUAL_TABLE_MIN_ROWS) {
         return { items: nodes, topPad: 0, bottomPad: 0 };
       }
-      const minCardW = props.cardSize === "lg" ? 290 : 220;
+      const minCardW = props.cardSize === "lg" ? 290 : props.cardSize === "sm" ? 168 : 220;
       const cols = Math.max(1, Math.floor((cardsScroll.containerWidth() + 12) / (minCardW + 12)));
-      const rowH = props.cardSize === "lg" ? 240 : 185;
+      const rowH = props.cardSize === "lg" ? 240 : props.cardSize === "sm" ? 150 : 185;
       return virtualSliceWindow(
         nodes,
         cardsScroll.viewportHeight(),
@@ -74,13 +88,52 @@ export function CardsView(props: CardsViewProps) {
     },
   );
 
+  const previewSource = (): CardPreviewSource => props.previewSource ?? "cover";
+
+  function resolvePreviewForCard(n: TrackrNode): ResolvedCover | null {
+    const src = previewSource();
+    if (src === "none") return null;
+    if (src === "body") {
+      const bodyImg = extractFirstBodyImage(n.body_md, props.blobBaseUrl);
+      return bodyImg ? { kind: "image", url: bodyImg, raw: bodyImg } : null;
+    }
+    if (src === "image_prop") {
+      const field = (props.imageField || "").trim();
+      if (field) {
+        return resolveCoverValue(n.props[field], props.blobBaseUrl);
+      }
+      for (const [k, v] of Object.entries(n.props)) {
+        if (k === "cover" || k.startsWith("_")) continue;
+        const resolved = resolveCoverValue(v, props.blobBaseUrl);
+        if (resolved) return resolved;
+      }
+      return null;
+    }
+    return resolveCardThumbnail(n, props.blobBaseUrl);
+  }
+
+  function coverPosStyleFor(n: TrackrNode): string | undefined {
+    const raw = n.props._cover_pos;
+    if (raw === undefined || raw === null || raw === "") return undefined;
+    const num = Number(raw);
+    if (Number.isFinite(num)) return `50% ${Math.max(0, Math.min(100, num))}%`;
+    return undefined;
+  }
+
+  // Hydrate body_omitted cards when excerpts are enabled OR when card covers may come from body images!
   createEffect(
-    () =>
-      props.showExcerpt
-        ? virtualCardsWindow()
-            .items.filter((n) => n.body_omitted)
-            .map((n) => n.id)
-        : [],
+    () => {
+      const src = previewSource();
+      const needsBody = props.showExcerpt || src === "body" || src === "cover";
+      if (!needsBody) return [];
+      return virtualCardsWindow()
+        .items.filter((n) => {
+          if (!n.body_omitted) return false;
+          if (props.showExcerpt || src === "body") return true;
+          return !resolveCoverValue(n.props.cover, props.blobBaseUrl);
+        })
+        .map((n) => n.id);
+    },
     (ids) => {
       if (!props.onHydrateNode || ids.length === 0) return;
       for (const id of ids) props.onHydrateNode(id);
@@ -89,7 +142,13 @@ export function CardsView(props: CardsViewProps) {
 
   return (
     <div
-      class={props.cardSize === "lg" ? "cards-view large" : "cards-view"}
+      class={
+        props.cardSize === "lg"
+          ? "cards-view large"
+          : props.cardSize === "sm"
+            ? "cards-view small"
+            : "cards-view"
+      }
       ref={(el) => cardsScroll.setEl(el)}
     >
       <Show when={virtualCardsWindow().topPad > 0}>
@@ -101,7 +160,8 @@ export function CardsView(props: CardsViewProps) {
       <For each={virtualCardsWindow().items}>
         {(n) => {
           const isChecked = () => Boolean(props.selectedIdSet?.has(n.id));
-          const thumb = createMemo(() => resolveCardThumbnail(n, props.blobBaseUrl));
+          const thumb = createMemo(() => resolvePreviewForCard(n));
+          const coverPos = () => coverPosStyleFor(n);
           const rowActions = createMemo(() =>
             props.onRunRowAction ? (props.rowActionsForNode?.(n) ?? []) : [],
           );
@@ -152,8 +212,13 @@ export function CardsView(props: CardsViewProps) {
                   >
                     <Show when={cov().kind === "image"}>
                       <img
-                        class="base-card-cover-img"
+                        class={
+                          props.fitImage
+                            ? "base-card-cover-img fit-contain"
+                            : "base-card-cover-img"
+                        }
                         src={(cov() as { kind: "image"; url: string }).url}
+                        style={coverPos() ? { "object-position": coverPos() } : undefined}
                         alt=""
                         loading="lazy"
                         decoding="async"
@@ -178,8 +243,12 @@ export function CardsView(props: CardsViewProps) {
                     type="checkbox"
                     class={isChecked() ? "row-check-box visible" : "row-check-box"}
                     checked={isChecked()}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={() => props.onToggleSelect?.(n.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      props.onToggleSelect?.(n.id, e.shiftKey);
+                    }}
+                    onChange={() => {}}
                   />
                 </Show>
               </div>
@@ -236,6 +305,16 @@ export function CardsView(props: CardsViewProps) {
           aria-hidden="true"
           style={`grid-column: 1 / -1; height: ${virtualCardsWindow().bottomPad}px`}
         />
+      </Show>
+
+      <Show when={props.canQuickCreate && !props.quickAddOpen && props.onOpenQuickAdd}>
+        <button
+          type="button"
+          class="base-card cards-new-trigger"
+          onClick={() => props.onOpenQuickAdd?.()}
+        >
+          <span>+ New {props.addLabel || "page"}</span>
+        </button>
       </Show>
 
       <Show when={props.canQuickCreate && props.quickAddOpen}>

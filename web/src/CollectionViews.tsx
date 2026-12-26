@@ -25,7 +25,8 @@ import {
 } from "./api";
 import { isTypingTarget } from "./shortcuts";
 import type { PageKeyActions } from "./pageKeys";
-import { fieldValueOf } from "./collectionEngine";
+import { fieldValueOf, makeViewId, UNASSIGNED_GROUP } from "./collectionEngine";
+import type { ExtendedSavedBaseView, ExtendedTimelineZoom } from "./collection/collectionHelpers";
 import { detectDefaultAtlasLodField } from "./collectionViewsEngine";
 // Import order matters to the bundle: Rolldown follows module execution order
 // when it splits shared chunks, and with CollectionPopovers (which pulls in the
@@ -237,6 +238,7 @@ export function CollectionViews(rawProps: CollectionProps) {
     isRowDragOver,
     isSharedModelField,
     poolNodes,
+    effectiveModelForm,
     fieldByCol,
     colorsForCol,
     statusFieldObj,
@@ -268,6 +270,7 @@ export function CollectionViews(rawProps: CollectionProps) {
     reorderRowDrop,
     mutateSelectOptions,
     triggerToolbarAddNew,
+    openTableQuickAdd,
     triggerQuickAddFocus,
     submitQuickAdd,
     handleQuickAddKeyDown,
@@ -323,7 +326,7 @@ export function CollectionViews(rawProps: CollectionProps) {
   });
 
   const labelOfNodeField = (n: TrackrNode, field: string) =>
-    fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel, props.collectionNameByNodeId);
+    fieldValueOf(n, field, poolNodes(), effectiveModelForm(), props.formsByModel, props.collectionNameByNodeId);
 
   const numberOfNodeField = (n: TrackrNode, field: string): number | undefined => {
     const fld = fieldByCol(field);
@@ -406,6 +409,7 @@ export function CollectionViews(rawProps: CollectionProps) {
             addLabel={props.addLabel}
             canQuickCreate={Boolean(props.onQuickCreate)}
             quickAddExpanded={state.quickAddExpanded()}
+            onOpenQuickAdd={() => openTableQuickAdd()}
             quickAddText={quickAddText()}
             dragRowId={dragRowId()}
             isRowFocused={isRowFocused}
@@ -446,112 +450,149 @@ export function CollectionViews(rawProps: CollectionProps) {
 
         {/* CARDS VIEW (inline property editing, title rename, size/excerpt options & quick-add!) */}
         <Show when={activeView().type === "cards"}>
-          <CardsView
-            visibleNodes={displayedNodes()}
-            selectedIdSet={selectedIdSet()}
-            onToggleSelect={toggleSelectRow}
-            previewCols={cardPreviewCols()}
-            cardSize={activeView().cardSize === "lg" ? "lg" : "md"}
-            showExcerpt={activeView().showExcerpt !== false}
-            addLabel={props.addLabel}
-            canQuickCreate={Boolean(props.onQuickCreate)}
-            quickAddOpen={state.quickAddExpanded()}
-            quickAddText={quickAddText()}
-            blobBaseUrl={props.blobBaseUrl}
-            isRowFocused={isRowFocused}
-            isCellFocused={isCellFocusedKey}
-            onSetQuickAddInputRef={(el) => {
-              refs.quickAddInput = el;
-            }}
-            onQuickAddTextChange={setQuickAddText}
-            onSubmitQuickAdd={(e) => void submitQuickAdd(e)}
-            onQuickAddKeyDown={(e) => handleQuickAddKeyDown(e)}
-            onFocusRow={setFocusedNodeId}
-            onFocusCell={(id, colIdx) => {
-              setFocusedNodeId(id);
-              setFocusedColIdx(colIdx);
-            }}
-            onOpenNodeWithEvent={openNodeWithEvent}
-            onOpenNodeNewTab={props.onOpenNodeNewTab}
-            onOpenRowContextMenu={openRowContextMenu}
-            onStartItemDrag={beginItemDrag}
-            onEndItemDrag={clearNodeDrag}
-            renderEditableTitle={renderEditableTitle}
-            renderEditablePropChip={renderEditablePropChip}
-            highlightClassFor={highlightClassFor}
-            rowActionsForNode={ctx.rowActionsForItem}
-            onRunRowAction={props.onRunRowAction}
-            onHydrateNode={props.onHydrateNode}
-          />
+          {(() => {
+            const ev = () => activeView() as ExtendedSavedBaseView;
+            return (
+              <CardsView
+                visibleNodes={displayedNodes()}
+                selectedIdSet={selectedIdSet()}
+                onToggleSelect={toggleSelectRow}
+                previewCols={cardPreviewCols()}
+                cardSize={
+                  ev().cardSize === "lg" ? "lg" : ev().cardSize === "sm" ? "sm" : "md"
+                }
+                previewSource={ev().cardPreviewSource ?? "cover"}
+                imageField={ev().cardImageField}
+                fitImage={Boolean(ev().cardFitImage)}
+                showExcerpt={activeView().showExcerpt !== false}
+                addLabel={props.addLabel}
+                canQuickCreate={Boolean(props.onQuickCreate)}
+                quickAddOpen={state.quickAddExpanded()}
+                onOpenQuickAdd={() => openTableQuickAdd()}
+                quickAddText={quickAddText()}
+                blobBaseUrl={props.blobBaseUrl}
+                isRowFocused={isRowFocused}
+                isCellFocused={isCellFocusedKey}
+                onSetQuickAddInputRef={(el) => {
+                  refs.quickAddInput = el;
+                }}
+                onQuickAddTextChange={setQuickAddText}
+                onSubmitQuickAdd={(e) => void submitQuickAdd(e)}
+                onQuickAddKeyDown={(e) => handleQuickAddKeyDown(e)}
+                onFocusRow={setFocusedNodeId}
+                onFocusCell={(id, colIdx) => {
+                  setFocusedNodeId(id);
+                  setFocusedColIdx(colIdx);
+                }}
+                onOpenNodeWithEvent={openNodeWithEvent}
+                onOpenNodeNewTab={props.onOpenNodeNewTab}
+                onOpenRowContextMenu={openRowContextMenu}
+                onStartItemDrag={beginItemDrag}
+                onEndItemDrag={clearNodeDrag}
+                renderEditableTitle={renderEditableTitle}
+                renderEditablePropChip={renderEditablePropChip}
+                highlightClassFor={highlightClassFor}
+                rowActionsForNode={ctx.rowActionsForItem}
+                onRunRowAction={props.onRunRowAction}
+                onHydrateNode={props.onHydrateNode}
+              />
+            );
+          })()}
         </Show>
 
         {/* BOARD VIEW (keyed by colName, drag-and-drop, inline prop edit, per-column quick-add!) */}
         <Show when={activeView().type === "board"}>
-          <BoardView
-            colNames={boardColNames()}
-            colMap={boardColMap()}
-            groupKey={board().groupKey}
-            isEditableProp={board().isEditableProp}
-            choices={board().choices}
-            cardCols={boardCardCols()}
-            nodes={props.nodes}
-            allNodes={poolNodes()}
-            onOpenWikilink={props.onOpenWikilink}
-            addLabel={props.addLabel}
-            groupField={fieldByCol(board().groupKey)}
-            groupColors={colorsForCol(board().groupKey)}
-            canEditGroupOptions={Boolean(props.onSaveFieldSpec) && !isSharedModelField(board().groupKey)}
-            canQuickPropChange={Boolean(props.onQuickPropChange)}
-            canQuickCreate={Boolean(props.onQuickCreate)}
-            quickAddCol={quickAddCol()}
-            isRowFocused={isRowFocused}
-            isCellFocused={isCellFocusedKey}
-            onSetQuickAddCol={setQuickAddCol}
-            onQuickPropChange={props.onQuickPropChange}
-            onQuickPropsChange={props.onQuickPropsChange}
-            swimlaneBy={activeView().boardSwimlaneBy}
-            swimlaneFieldOptions={allColumns().filter((c) => c !== "page" && c !== "title")}
-            onChangeSwimlaneBy={(field) => patchActiveView({ boardSwimlaneBy: field || undefined })}
-            wipLimits={activeView().boardWipLimits}
-            onSetWipLimit={(colName, limit) => {
-              const next = { ...(activeView().boardWipLimits ?? {}) };
-              if (limit && limit > 0) next[colName] = limit;
-              else delete next[colName];
-              patchActiveView({ boardWipLimits: Object.keys(next).length > 0 ? next : undefined });
-            }}
-            readFieldValue={(n, col) =>
-              fieldValueOf(n, col, poolNodes(), props.modelForm, props.formsByModel, props.collectionNameByNodeId)
-            }
-            onQuickCreateInCol={(colName, title) => quickCreateInBoardCol(colName, title)}
-            onOpenBoardOptionMenu={(col, opt, left, top) => setBoardOptMenu({ col, opt, left, top })}
-            onAddBoardGroup={(gk, clean) => {
-              mutateSelectOptions(gk, (cur) => {
-                if (cur.choices.some((c) => c.toLowerCase() === clean.toLowerCase())) {
-                  return cur;
+          {(() => {
+            const ev = () => activeView() as ExtendedSavedBaseView;
+            return (
+              <BoardView
+                colNames={boardColNames()}
+                colMap={boardColMap()}
+                groupKey={board().groupKey}
+                isEditableProp={board().isEditableProp}
+                groupRawValues={board().groupRawValues}
+                choices={board().choices}
+                cardCols={boardCardCols()}
+                nodes={props.nodes}
+                allNodes={poolNodes()}
+                blobBaseUrl={props.blobBaseUrl}
+                colorColumns={Boolean(ev().boardColorColumns)}
+                showCover={Boolean(ev().boardShowCover)}
+                locked={Boolean(activeView().locked)}
+                onReorderBoardCol={(srcCol, targetCol) => {
+                  const cur = [...boardColNames()];
+                  const fromIdx = cur.indexOf(srcCol);
+                  const toIdx = cur.indexOf(targetCol);
+                  if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+                  const [moved] = cur.splice(fromIdx, 1);
+                  cur.splice(toIdx, 0, moved);
+                  patchActiveView({ boardColOrder: cur } as Partial<SavedBaseView>);
+                }}
+                onHydrateNode={props.onHydrateNode}
+                onOpenWikilink={props.onOpenWikilink}
+                addLabel={props.addLabel}
+                groupField={fieldByCol(board().groupKey)}
+                groupColors={colorsForCol(board().groupKey)}
+                canEditGroupOptions={
+                  !activeView().locked &&
+                  Boolean(props.onSaveFieldSpec) &&
+                  !isSharedModelField(board().groupKey)
                 }
-                return {
-                  choices: [...cur.choices, clean],
-                  colors: { ...cur.colors, [clean]: notionColorForValue(clean) },
-                };
-              });
-            }}
-            onFocusRow={setFocusedNodeId}
-            onFocusCell={(id, colIdx) => {
-              setFocusedNodeId(id);
-              setFocusedColIdx(colIdx);
-            }}
-            onOpenNodeWithEvent={openNodeWithEvent}
-            onOpenNodeNewTab={props.onOpenNodeNewTab}
-            onOpenRowContextMenu={openRowContextMenu}
-            onStartItemDrag={beginItemDrag}
-            onEndItemDrag={clearNodeDrag}
-            onRefocusCollection={refocusCollection}
-            renderEditableTitle={renderEditableTitle}
-            renderEditablePropChip={renderEditablePropChip}
-            highlightClassFor={highlightClassFor}
-            rowActionsForNode={ctx.rowActionsForItem}
-            onRunRowAction={props.onRunRowAction}
-          />
+                canQuickPropChange={Boolean(props.onQuickPropChange)}
+                canQuickCreate={Boolean(props.onQuickCreate)}
+                quickAddCol={quickAddCol()}
+                isRowFocused={isRowFocused}
+                isCellFocused={isCellFocusedKey}
+                onSetQuickAddCol={setQuickAddCol}
+                onQuickPropChange={props.onQuickPropChange}
+                onQuickPropsChange={props.onQuickPropsChange}
+                swimlaneBy={activeView().boardSwimlaneBy}
+                swimlaneFieldOptions={allColumns().filter((c) => c !== "page" && c !== "title")}
+                onChangeSwimlaneBy={(field) => patchActiveView({ boardSwimlaneBy: field || undefined })}
+                wipLimits={activeView().boardWipLimits}
+                onSetWipLimit={(colName, limit) => {
+                  const next = { ...(activeView().boardWipLimits ?? {}) };
+                  if (limit && limit > 0) next[colName] = limit;
+                  else delete next[colName];
+                  patchActiveView({ boardWipLimits: Object.keys(next).length > 0 ? next : undefined });
+                }}
+                readFieldValue={(n, col) =>
+                  fieldValueOf(n, col, poolNodes(), effectiveModelForm(), props.formsByModel, props.collectionNameByNodeId)
+                }
+                onQuickCreateInCol={(colName, title, extra) =>
+                  quickCreateInBoardCol(colName, title, extra)
+                }
+                onOpenBoardOptionMenu={(col, opt, left, top) => setBoardOptMenu({ col, opt, left, top })}
+                onAddBoardGroup={(gk, clean) => {
+                  mutateSelectOptions(gk, (cur) => {
+                    if (cur.choices.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+                      return cur;
+                    }
+                    return {
+                      choices: [...cur.choices, clean],
+                      colors: { ...cur.colors, [clean]: notionColorForValue(clean) },
+                    };
+                  });
+                }}
+                onFocusRow={setFocusedNodeId}
+                onFocusCell={(id, colIdx) => {
+                  setFocusedNodeId(id);
+                  setFocusedColIdx(colIdx);
+                }}
+                onOpenNodeWithEvent={openNodeWithEvent}
+                onOpenNodeNewTab={props.onOpenNodeNewTab}
+                onOpenRowContextMenu={openRowContextMenu}
+                onStartItemDrag={beginItemDrag}
+                onEndItemDrag={clearNodeDrag}
+                onRefocusCollection={refocusCollection}
+                renderEditableTitle={renderEditableTitle}
+                renderEditablePropChip={renderEditablePropChip}
+                highlightClassFor={highlightClassFor}
+                rowActionsForNode={ctx.rowActionsForItem}
+                onRunRowAction={props.onRunRowAction}
+              />
+            );
+          })()}
         </Show>
 
         {/* CALENDAR VIEW (monthly grid, drag-to-reschedule, click + on any day to add!) */}
@@ -616,8 +657,10 @@ export function CollectionViews(rawProps: CollectionProps) {
               nodes={visibleNodes()}
               startDateField={activeView().startDateField || defaultDateField()}
               endDateField={activeView().endDateField ?? defaultEndDateField()}
-              zoom={activeView().timelineZoom ?? "month"}
-              onChangeZoom={(z: TimelineZoom) => patchActiveView({ timelineZoom: z })}
+              zoom={((activeView() as ExtendedSavedBaseView).timelineZoom ?? "month") as ExtendedTimelineZoom}
+              onChangeZoom={(z: ExtendedTimelineZoom) =>
+                patchActiveView({ timelineZoom: z as TimelineZoom })
+              }
               statusField={statusFieldObj()?.name}
               statusColors={statusFieldColors()}
               visibleCols={visibleColumns().filter(
@@ -738,6 +781,39 @@ export function CollectionViews(rawProps: CollectionProps) {
                   labelOf={labelOfNodeField}
                   numberOf={numberOfNodeField}
                   onOpenNode={props.onOpenNode}
+                  onFilterByBucket={
+                    activeView().locked
+                      ? undefined
+                      : (field, label, sField, sLabel) => {
+                          const existing = activeView().filters.filter(
+                            (f) => f.field !== field && (!sField || f.field !== sField),
+                          );
+                          const isBlankLabel =
+                            !label || label === UNASSIGNED_GROUP || label === "(Empty)" || label === "None";
+                          const next = [
+                            ...existing,
+                            {
+                              id: makeViewId(),
+                              field,
+                              op: (isBlankLabel ? "is_empty" : "is") as "is_empty" | "is",
+                              value: isBlankLabel ? "" : label,
+                              pinned: true,
+                            },
+                          ];
+                          if (sField && sLabel) {
+                            const isSplitBlank =
+                              sLabel === UNASSIGNED_GROUP || sLabel === "(Empty)" || sLabel === "None";
+                            next.push({
+                              id: makeViewId(),
+                              field: sField,
+                              op: (isSplitBlank ? "is_empty" : "is") as "is_empty" | "is",
+                              value: isSplitBlank ? "" : sLabel,
+                              pinned: true,
+                            });
+                          }
+                          patchActiveView({ filters: next });
+                        }
+                  }
                 />
               );
             })()}

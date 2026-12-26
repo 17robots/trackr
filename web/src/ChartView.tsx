@@ -30,6 +30,7 @@ export interface ChartViewProps {
   labelOf: (node: TrackrNode, field: string) => string;
   numberOf?: (node: TrackrNode, field: string) => number | undefined;
   onOpenNode: (node: TrackrNode) => void;
+  onFilterByBucket?: (field: string, label: string, splitField?: string, splitLabel?: string) => void;
 }
 
 function formatMetricVal(val: number): string {
@@ -723,6 +724,23 @@ export function ChartView(props: ChartViewProps) {
                       onClick={() => setSelectedSeries(null)}
                     >
                       Show all ({sb().nodes.length})
+                    </button>
+                  </Show>
+                  <Show when={props.onFilterByBucket}>
+                    <button
+                      type="button"
+                      class="btn compact chart-filter-bucket-btn"
+                      title="Apply this bucket as an active filter on the collection"
+                      onClick={() =>
+                        props.onFilterByBucket?.(
+                          props.groupBy,
+                          sb().label,
+                          selectedSeries() && hasSplit() ? props.splitBy : undefined,
+                          selectedSeries() && hasSplit() ? selectedSeries()! : undefined,
+                        )
+                      }
+                    >
+                      Filter view by this bucket
                     </button>
                   </Show>
                 </div>

@@ -18,12 +18,13 @@ export interface ListViewProps {
   collapsedGroups?: Record<string, boolean>;
   onToggleGroup?: (groupKey: string) => void;
   selectedIdSet?: Set<number>;
-  onToggleSelect?: (id: number) => void;
+  onToggleSelect?: (id: number, shiftKey?: boolean) => void;
   previewCols: string[];
   hasFilters: boolean;
   addLabel?: string;
   canQuickCreate: boolean;
   quickAddExpanded: boolean;
+  onOpenQuickAdd?: () => void;
   quickAddText: string;
   dragRowId: number | null;
   isRowFocused: (id: number) => boolean;
@@ -216,8 +217,12 @@ export function ListView(props: ListViewProps) {
             type="checkbox"
             class={isChecked() ? "row-check-box visible" : "row-check-box"}
             checked={isChecked()}
-            onClick={(e) => e.stopPropagation()}
-            onChange={() => props.onToggleSelect?.(n.id)}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              props.onToggleSelect?.(n.id, e.shiftKey);
+            }}
+            onChange={() => {}}
           />
         </Show>
         <span class="list-row-bullet" aria-hidden="true">•</span>
@@ -355,6 +360,16 @@ export function ListView(props: ListViewProps) {
             </Show>
           </Show>
         </Show>
+      </Show>
+
+      <Show when={props.canQuickCreate && !props.quickAddExpanded && props.onOpenQuickAdd}>
+        <button
+          type="button"
+          class="list-new-row-btn"
+          onClick={() => props.onOpenQuickAdd?.()}
+        >
+          + New {props.addLabel || "page"}
+        </button>
       </Show>
 
       <Show when={props.canQuickCreate && props.quickAddExpanded}>

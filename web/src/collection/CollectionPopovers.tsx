@@ -1,6 +1,6 @@
 import { lazy, Loading, Show } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
-import { notionColorForValue } from "../api";
+import { notionColorForValue, relationTargetOf } from "../api";
 import { isNarrowViewport } from "../app/mobile";
 import type { CollectionCtx } from "./context";
 
@@ -27,6 +27,8 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
     setRowMenu,
     isSharedModelField,
     poolNodes,
+    localSpecByCol,
+    allColumns,
     fieldByCol,
     colorsForCol,
     refocusCollection,
@@ -76,6 +78,12 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
             left={cm.left}
             top={cm.top}
             field={fieldByCol(cm.col)}
+            localSpec={localSpecByCol(cm.col)}
+            allColumns={allColumns()}
+            relationColumns={allColumns().filter((c) => {
+              const f = fieldByCol(c);
+              return Boolean(f && relationTargetOf(f));
+            })}
             isSharedCol={isSharedModelField(cm.col)}
             sharedModelName={props.sharedModelName}
             existingChoices={existingChoicesListForCol(cm.col)}
@@ -118,6 +126,11 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
               left={am().left}
               top={am().top}
               availableModels={props.availableModels}
+              allColumns={allColumns()}
+              relationColumns={allColumns().filter((c) => {
+                const f = fieldByCol(c);
+                return Boolean(f && relationTargetOf(f));
+              })}
               poolNodes={poolNodes()}
               allBlocks={props.allBlocks}
               currentBlockId={props.sourceBlockId}

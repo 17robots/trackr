@@ -1,8 +1,48 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import type { BaseFilter, SavedBaseView, TrackrNode } from "../api";
+import {
+  isMultiSelectField,
+  relationCandidatesAny,
+  relationTargetOf,
+  type BaseFilter,
+  type FormField,
+  type SavedBaseView,
+  type TrackrNode,
+} from "../api";
 import { isZeroArgFilterOp, makeViewId } from "../collectionEngine";
+import { AMOUNT_OPS, DATE_EXPR_OPS } from "../filterEval";
 import { compileFilterScript, filtersToScript, type FormulaVal } from "../formulas";
 import { currentUser } from "../app/access";
+
+export const FILTER_OPERATOR_OPTIONS: { value: string; label: string }[] = [
+  { value: "is", label: "is" },
+  { value: "is_not", label: "is not" },
+  { value: "is_any_of", label: "is any of" },
+  { value: "is_none_of", label: "is none of" },
+  { value: "contains", label: "contains" },
+  { value: "does_not_contain", label: "does not contain" },
+  { value: "gt", label: ">" },
+  { value: "gte", label: "≥" },
+  { value: "lt", label: "<" },
+  { value: "lte", label: "≤" },
+  { value: "is_today", label: "is today" },
+  { value: "is_overdue", label: "is overdue" },
+  { value: "is_today_or_overdue", label: "is today or overdue" },
+  { value: "this_week", label: "next 7 days" },
+  { value: "calendar_week", label: "this week (Mon–Sun)" },
+  { value: "this_month", label: "this month" },
+  { value: "last_week", label: "last week" },
+  { value: "last_month", label: "last month" },
+  { value: "within_last", label: "within last" },
+  { value: "within_next", label: "within next" },
+  { value: "before", label: "before" },
+  { value: "after", label: "after" },
+  { value: "is_empty", label: "is empty" },
+  { value: "is_not_empty", label: "is not empty" },
+];
+
+export function filterOpLabel(op: string): string {
+  return FILTER_OPERATOR_OPTIONS.find((o) => o.value === op)?.label ?? op.replace(/_/g, " ");
+}
 
 export interface FilterPopoverProps {
   activeView: SavedBaseView;
@@ -12,7 +52,11 @@ export interface FilterPopoverProps {
   nodes: TrackrNode[];
   poolNodes: TrackrNode[];
   hostNode?: { id: number; title: string } | null;
+  fieldByCol?: (col: string) => FormField | undefined;
+  choicesForCol?: (col: string) => string[];
   resolveScriptField: (node: TrackrNode, name: string, pool: TrackrNode[]) => FormulaVal;
+  onToggleFilterPinned?: (id: string) => void;
+  onToggleFilterEnabled?: (id: string) => void;
   onSetFilterTab: (tab: "rules" | "script") => void;
   onPatchActiveView: (patch: Partial<SavedBaseView>) => void;
   onClose: () => void;
@@ -22,11 +66,17 @@ export function FilterPopover(props: FilterPopoverProps) {
   const [draftField, setDraftField] = createSignal(
     props.allColumns.length > 0 ? props.allColumns[0] : "title",
   );
-  const [draftOp, setDraftOp] = createSignal<BaseFilter["op"]>("contains");
+  const [draftOp, setDraftOp] = createSignal<string>("contains");
   const [draftVal, setDraftVal] = createSignal("");
   const [draftJoin, setDraftJoin] = createSignal<"and" | "or">("and");
-  const isDraftDateField = () => {
-    const f = draftField();
+  const [editingRuleId, setEditingRuleId] = createSignal<string | null>(null);
+  const [editField, setEditField] = createSignal("");
+  const [editOp, setEditOp] = createSignal<string>("is");
+  const [editVal, setEditVal] = createSignal("");
+
+  const isDateFieldName = (f: string) => {
+    const fld = props.fieldByCol?.(f);
+    if (fld && (fld.widget === "date" || fld.widget === "datetime")) return true;
     if (/date|due|deadline|updated_at|created_at/i.test(f)) return true;
     return props.nodes.slice(0, 20).some((n) => {
       const v = n.props?.[f];
@@ -69,20 +119,215 @@ export function FilterPopover(props: FilterPopoverProps) {
     return count;
   });
 
+  function renderTypedValueControl(
+    field: () => string,
+    op: () => string,
+    val: () => string,
+    setVal: (next: string) => void,
+    autoFocus = false,
+  ) {
+    const fld = () => props.fieldByCol?.(field());
+    const isAmount = () => AMOUNT_OPS.has(op());
+    const isDateExpr = () => DATE_EXPR_OPS.has(op()) || isDateFieldName(field());
+    const isCheck = () => fld()?.widget === "checkbox" && !isAmount() && !DATE_EXPR_OPS.has(op());
+    const relTarget = () => (!isAmount() && !DATE_EXPR_OPS.has(op()) && fld() ? relationTargetOf(fld()!) : null);
+    const isSelectLike = () => {
+      const f = fld();
+      if (!f || isAmount() || DATE_EXPR_OPS.has(op())) return false;
+      return f.widget === "select" || isMultiSelectField(f);
+    };
+    const choices = () => (isSelectLike() ? (props.choicesForCol?.(field()) ?? fld()?.choices ?? []) : []);
+    const isSingleChoiceOp = () =>
+      op() === "is" || op() === "is_not" || op() === "contains" || op() === "does_not_contain";
+
+    if (isAmount()) {
+      return (
+        <input
+          class="input compact"
+          style="flex: 1; min-width: 96px"
+          autofocus={autoFocus}
+          value={val()}
+          onInput={(e) => setVal(e.currentTarget.value)}
+          placeholder="e.g. 7 days, 2 weeks, 1 month"
+        />
+      );
+    }
+
+    if (isCheck()) {
+      return (
+        <select
+          class="input compact"
+          style="flex: 1; min-width: 96px"
+          value={val()}
+          onChange={(e) => setVal(e.currentTarget.value)}
+        >
+          <option value="">Choose…</option>
+          <option value="true">Checked</option>
+          <option value="false">Unchecked</option>
+        </select>
+      );
+    }
+
+    if (relTarget()) {
+      const candidates = () => relationCandidatesAny(props.poolNodes, relTarget()!).slice(0, 60);
+      return (
+        <div class="row" style="flex: 1; gap: 4px; min-width: 120px">
+          <input
+            class="input compact"
+            style="flex: 1; min-width: 84px"
+            list={`filter-rel-list-${field().replace(/\W+/g, "_")}`}
+            autofocus={autoFocus}
+            value={val()}
+            onInput={(e) => setVal(e.currentTarget.value)}
+            placeholder="Page title or {{self}}…"
+          />
+          <datalist id={`filter-rel-list-${field().replace(/\W+/g, "_")}`}>
+            <option value="{{self}}" />
+            <For each={candidates()}>
+              {(c) => <option value={c.title} />}
+            </For>
+          </datalist>
+          <button
+            type="button"
+            class="btn compact"
+            style="padding: 3px 6px; font-size: 11px; flex-shrink: 0"
+            title={
+              props.hostNode
+                ? `Match this page (${props.hostNode.title})`
+                : "Match the host page"
+            }
+            onClick={() => setVal("{{self}}")}
+          >
+            {"{{self}}"}
+          </button>
+        </div>
+      );
+    }
+
+    if (isSelectLike() && choices().length > 0 && isSingleChoiceOp()) {
+      return (
+        <select
+          class="input compact"
+          style="flex: 1; min-width: 96px"
+          value={val()}
+          onChange={(e) => setVal(e.currentTarget.value)}
+        >
+          <option value="">Select {field()}…</option>
+          <For each={choices()}>{(ch) => <option value={ch}>{ch}</option>}</For>
+          <Show when={val() && !choices().includes(val())}>
+            <option value={val()}>{val()}</option>
+          </Show>
+        </select>
+      );
+    }
+
+    return (
+      <>
+        <input
+          class="input compact"
+          style="flex: 1; min-width: 96px"
+          autofocus={autoFocus}
+          value={val()}
+          onInput={(e) => setVal(e.currentTarget.value)}
+          placeholder={
+            op() === "is_any_of" || op() === "is_none_of"
+              ? choices().length > 0
+                ? choices().slice(0, 3).join(", ")
+                : "a, b, c..."
+              : isDateExpr()
+                ? "YYYY-MM-DD or today"
+                : "value, {{self}}, {{user}}..."
+          }
+        />
+        <Show
+          when={isDateExpr()}
+          fallback={
+            <>
+              <button
+                type="button"
+                class="btn compact"
+                style="padding: 3px 6px; font-size: 11px; flex-shrink: 0"
+                title={
+                  props.hostNode
+                    ? `Match this page (${props.hostNode.title}) — works in templates & relations`
+                    : "Match the host page (great for templates & relations)"
+                }
+                onClick={() => setVal("{{self}}")}
+              >
+                {"{{self}}"}
+              </button>
+              <button
+                type="button"
+                class="btn compact"
+                style="padding: 3px 6px; font-size: 11px; flex-shrink: 0"
+                title={
+                  currentUser()?.username
+                    ? `Match current user (${currentUser()!.username})`
+                    : "Match the signed-in user's username"
+                }
+                onClick={() => setVal("{{user}}")}
+              >
+                {"{{user}}"}
+              </button>
+            </>
+          }
+        >
+          <input
+            type="date"
+            class="input compact filter-date-pick"
+            title="Pick a date"
+            aria-label="Pick a date"
+            value={/^\d{4}-\d{2}-\d{2}$/.test(val().trim()) ? val().trim() : ""}
+            onChange={(e) => {
+              if (e.currentTarget.value) setVal(e.currentTarget.value);
+            }}
+          />
+        </Show>
+      </>
+    );
+  }
+
   function addFilter(ev: SubmitEvent) {
     ev.preventDefault();
-    const zeroArg = isZeroArgFilterOp(draftOp());
+    const op = draftOp();
+    const zeroArg = isZeroArgFilterOp(op as BaseFilter["op"]);
     if (!zeroArg && !draftVal().trim()) return;
     const join = props.activeView.filters.length > 0 && draftJoin() === "or" ? "or" : undefined;
     const nextFilter: BaseFilter = {
       id: makeViewId(),
       field: draftField(),
-      op: draftOp(),
+      op: op as BaseFilter["op"],
       value: zeroArg ? "" : draftVal().trim(),
       ...(join ? { join } : {}),
     };
     props.onPatchActiveView({ filters: [...props.activeView.filters, nextFilter] });
     setDraftVal("");
+  }
+
+  function startEditRule(f: BaseFilter) {
+    setEditingRuleId(f.id);
+    setEditField(f.field);
+    setEditOp(f.op);
+    setEditVal(f.value ?? "");
+  }
+
+  function commitEditRule(id: string) {
+    const op = editOp();
+    const zeroArg = isZeroArgFilterOp(op as BaseFilter["op"]);
+    if (!zeroArg && !editVal().trim()) return;
+    props.onPatchActiveView({
+      filters: props.activeView.filters.map((f) =>
+        f.id === id
+          ? {
+              ...f,
+              field: editField(),
+              op: op as BaseFilter["op"],
+              value: zeroArg ? "" : editVal().trim(),
+            }
+          : f,
+      ),
+    });
+    setEditingRuleId(null);
   }
 
   function toggleFilterJoin(id: string) {
@@ -93,7 +338,32 @@ export function FilterPopover(props: FilterPopoverProps) {
     });
   }
 
+  function togglePinned(id: string) {
+    if (props.onToggleFilterPinned) {
+      props.onToggleFilterPinned(id);
+    } else {
+      props.onPatchActiveView({
+        filters: props.activeView.filters.map((f) =>
+          f.id === id ? { ...f, pinned: !f.pinned } : f,
+        ),
+      });
+    }
+  }
+
+  function toggleEnabled(id: string) {
+    if (props.onToggleFilterEnabled) {
+      props.onToggleFilterEnabled(id);
+    } else {
+      props.onPatchActiveView({
+        filters: props.activeView.filters.map((f) =>
+          f.id === id ? { ...f, disabled: !f.disabled } : f,
+        ),
+      });
+    }
+  }
+
   function removeFilter(id: string) {
+    if (editingRuleId() === id) setEditingRuleId(null);
     props.onPatchActiveView({
       filters: props.activeView.filters.filter((f) => f.id !== id),
     });
@@ -191,29 +461,101 @@ export function FilterPopover(props: FilterPopoverProps) {
               <div class="popover-list" style="margin-top: 8px; margin-bottom: 6px">
                 <For each={props.activeView.filters}>
                   {(f, idx) => (
-                    <div class="popover-filter-row">
-                      <Show when={idx() > 0}>
+                    <Show
+                      when={editingRuleId() === f.id}
+                      fallback={
+                        <div
+                          class={f.disabled ? "popover-filter-row is-disabled" : "popover-filter-row"}
+                        >
+                          <Show when={idx() > 0}>
+                            <button
+                              type="button"
+                              class={f.join === "or" ? "filter-join-btn is-or" : "filter-join-btn"}
+                              title="Toggle AND / OR combinator (AND binds tighter than OR)"
+                              onClick={() => toggleFilterJoin(f.id)}
+                            >
+                              {f.join === "or" ? "OR" : "AND"}
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            class={f.pinned ? "filter-pin active" : "filter-pin"}
+                            title={f.pinned ? "Unpin from quick-filter bar" : "Pin to quick-filter bar"}
+                            onClick={() => togglePinned(f.id)}
+                          >
+                            ★
+                          </button>
+                          <input
+                            type="checkbox"
+                            class="filter-enable-chk"
+                            checked={!f.disabled}
+                            title={f.disabled ? "Resume filter rule" : "Pause filter rule"}
+                            onChange={() => toggleEnabled(f.id)}
+                          />
+                          <button
+                            type="button"
+                            class="filter-rule-edit-btn"
+                            title="Click to edit rule inline"
+                            onClick={() => startEditRule(f)}
+                          >
+                            <span class="muted">{f.field}</span>{" "}
+                            <span class="muted">{filterOpLabel(f.op)}</span>{" "}
+                            <Show when={f.value}>
+                              <strong>{f.value}</strong>
+                            </Show>
+                          </button>
+                          <button
+                            type="button"
+                            class="filter-x"
+                            style="margin-left: auto"
+                            title="Remove filter"
+                            onClick={() => removeFilter(f.id)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      }
+                    >
+                      <form
+                        class="popover-filter-form filter-rule-inline-edit"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitEditRule(f.id);
+                        }}
+                      >
+                        <select
+                          class="input compact"
+                          value={editField()}
+                          onChange={(e) => setEditField(e.currentTarget.value)}
+                        >
+                          <For each={props.filterableFields}>
+                            {(col) => <option value={col}>{col}</option>}
+                          </For>
+                        </select>
+                        <select
+                          class="input compact"
+                          value={editOp()}
+                          onChange={(e) => setEditOp(e.currentTarget.value)}
+                        >
+                          <For each={FILTER_OPERATOR_OPTIONS}>
+                            {(opt) => <option value={opt.value}>{opt.label}</option>}
+                          </For>
+                        </select>
+                        <Show when={!isZeroArgFilterOp(editOp() as BaseFilter["op"])}>
+                          {renderTypedValueControl(editField, editOp, editVal, setEditVal, true)}
+                        </Show>
+                        <button type="submit" class="btn primary compact">
+                          Save
+                        </button>
                         <button
                           type="button"
-                          class={f.join === "or" ? "filter-join-btn is-or" : "filter-join-btn"}
-                          title="Toggle AND / OR combinator (AND binds tighter than OR)"
-                          onClick={() => toggleFilterJoin(f.id)}
+                          class="popover-ghost"
+                          onClick={() => setEditingRuleId(null)}
                         >
-                          {f.join === "or" ? "OR" : "AND"}
+                          Cancel
                         </button>
-                      </Show>
-                      <span class="muted">{f.field}</span>
-                      <span class="muted">{f.op.replace(/_/g, " ")}</span>
-                      <strong>{f.value}</strong>
-                      <button
-                        type="button"
-                        class="filter-x"
-                        style="margin-left: auto"
-                        onClick={() => removeFilter(f.id)}
-                      >
-                        ×
-                      </button>
-                    </div>
+                      </form>
+                    </Show>
                   )}
                 </For>
               </div>
@@ -235,91 +577,28 @@ export function FilterPopover(props: FilterPopoverProps) {
               <select
                 class="input compact"
                 value={draftField()}
-                onChange={(e) => setDraftField(e.currentTarget.value)}
+                onChange={(e) => {
+                  setDraftField(e.currentTarget.value);
+                  const fld = props.fieldByCol?.(e.currentTarget.value);
+                  if (fld?.widget === "checkbox" || fld?.widget === "select") {
+                    setDraftOp("is");
+                    setDraftVal("");
+                  }
+                }}
               >
                 <For each={props.filterableFields}>{(f) => <option value={f}>{f}</option>}</For>
               </select>
               <select
                 class="input compact"
                 value={draftOp()}
-                onChange={(e) => setDraftOp(e.currentTarget.value as BaseFilter["op"])}
+                onChange={(e) => setDraftOp(e.currentTarget.value)}
               >
-                <option value="is">is</option>
-                <option value="is_not">is not</option>
-                <option value="is_any_of">is any of</option>
-                <option value="is_none_of">is none of</option>
-                <option value="contains">contains</option>
-                <option value="gt">&gt;</option>
-                <option value="lt">&lt;</option>
-                <option value="is_today">is today</option>
-                <option value="is_overdue">is overdue</option>
-                <option value="is_today_or_overdue">is today or overdue</option>
-                <option value="this_week">this week</option>
-                <option value="this_month">this month</option>
-                <option value="last_week">last week</option>
-                <option value="last_month">last month</option>
-                <option value="is_empty">is empty</option>
-                <option value="is_not_empty">is not empty</option>
+                <For each={FILTER_OPERATOR_OPTIONS}>
+                  {(opt) => <option value={opt.value}>{opt.label}</option>}
+                </For>
               </select>
-              <Show when={!isZeroArgFilterOp(draftOp())}>
-                <input
-                  class="input compact"
-                  style="flex: 1; min-width: 96px"
-                  autofocus
-                  value={draftVal()}
-                  onInput={(e) => setDraftVal(e.currentTarget.value)}
-                  placeholder={
-                    draftOp() === "is_any_of" || draftOp() === "is_none_of"
-                      ? "a, b, c..."
-                      : isDraftDateField()
-                        ? "YYYY-MM-DD or today"
-                        : "value, {{self}}, {{user}}..."
-                  }
-                />
-                <Show
-                  when={isDraftDateField()}
-                  fallback={
-                    <>
-                      <button
-                        type="button"
-                        class="btn compact"
-                        style="padding: 3px 6px; font-size: 11px; flex-shrink: 0"
-                        title={
-                          props.hostNode
-                            ? `Match this page (${props.hostNode.title}) — works in templates & relations`
-                            : "Match the host page (great for templates & relations)"
-                        }
-                        onClick={() => setDraftVal("{{self}}")}
-                      >
-                        {"{{self}}"}
-                      </button>
-                      <button
-                        type="button"
-                        class="btn compact"
-                        style="padding: 3px 6px; font-size: 11px; flex-shrink: 0"
-                        title={
-                          currentUser()?.username
-                            ? `Match current user (${currentUser()!.username})`
-                            : "Match the signed-in user's username"
-                        }
-                        onClick={() => setDraftVal("{{user}}")}
-                      >
-                        {"{{user}}"}
-                      </button>
-                    </>
-                  }
-                >
-                  <input
-                    type="date"
-                    class="input compact filter-date-pick"
-                    title="Pick a date"
-                    aria-label="Pick a date"
-                    value={/^\d{4}-\d{2}-\d{2}$/.test(draftVal().trim()) ? draftVal().trim() : ""}
-                    onChange={(e) => {
-                      if (e.currentTarget.value) setDraftVal(e.currentTarget.value);
-                    }}
-                  />
-                </Show>
+              <Show when={!isZeroArgFilterOp(draftOp() as BaseFilter["op"])}>
+                {renderTypedValueControl(draftField, draftOp, draftVal, setDraftVal, true)}
               </Show>
               <button type="submit" class="btn primary compact">
                 Add

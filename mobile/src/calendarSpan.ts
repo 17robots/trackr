@@ -219,3 +219,268 @@ export function nodeCoversIsoDate(
   }
   return false;
 }
+
+/* ============================================================================
+ * Recurring Calendar Instance Expansion (all 6 rules + month-end clamping)
+ * ============================================================================ */
+
+export type CalendarRecurrenceRule =
+  | "daily"
+  | "weekdays"
+  | "weekly"
+  | "biweekly"
+  | "monthly"
+  | "yearly";
+
+export interface RecurringCalendarItemInput {
+  id?: number;
+  title?: string;
+  updated_at?: string;
+  props?: Record<string, PropValue>;
+  /** Optional direct span override when not reading from `props`. */
+  start?: string;
+  end?: string;
+  recurrence?: string;
+}
+
+export interface ExpandRecurringOptions {
+  dateField?: string;
+  endDateField?: string;
+  recurrenceField?: string;
+  maxInstances?: number;
+}
+
+export interface RecurringCalendarInstance {
+  start: string;
+  end: string;
+  isOriginal: boolean;
+  recurrence: CalendarRecurrenceRule | null;
+  instanceKey: string;
+}
+
+function daysInCalendarMonth(year: number, month1: number): number {
+  if (month1 === 2) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  }
+  return month1 === 4 || month1 === 6 || month1 === 9 || month1 === 11 ? 30 : 31;
+}
+
+function dayOfWeekUtc(iso: string): number {
+  const p = parseIsoParts(iso);
+  if (!p) return 0;
+  return new Date(Date.UTC(p[0], p[1] - 1, p[2])).getUTCDay();
+}
+
+export function parseCalendarRecurrenceRule(raw: unknown): CalendarRecurrenceRule | null {
+  if (raw === undefined || raw === null) return null;
+  const low = String(raw).trim().toLowerCase();
+  if (!low || low === "none" || low === "never" || low === "false" || low === "off") return null;
+  if (low === "daily" || low === "every day" || low === "everyday" || low === "day") return "daily";
+  if (
+    low === "weekdays" ||
+    low === "weekday" ||
+    low === "every weekday" ||
+    low === "mon-fri" ||
+    low === "workdays"
+  ) {
+    return "weekdays";
+  }
+  if (low === "weekly" || low === "every week" || low === "week") return "weekly";
+  if (
+    low === "biweekly" ||
+    low === "bi-weekly" ||
+    low === "every 2 weeks" ||
+    low === "every two weeks" ||
+    low === "fortnightly"
+  ) {
+    return "biweekly";
+  }
+  if (low === "monthly" || low === "every month" || low === "month") return "monthly";
+  if (low === "yearly" || low === "annually" || low === "annual" || low === "every year" || low === "year") {
+    return "yearly";
+  }
+  return null;
+}
+
+export function detectCalendarRecurrence(
+  props?: Record<string, PropValue> | null,
+  recurrenceField?: string,
+): CalendarRecurrenceRule | null {
+  if (!props) return null;
+  const explicit = recurrenceField?.trim();
+  if (explicit && Object.prototype.hasOwnProperty.call(props, explicit)) {
+    return parseCalendarRecurrenceRule(props[explicit]);
+  }
+  for (const [k, v] of Object.entries(props)) {
+    const kl = k.trim().toLowerCase();
+    if (kl === "recurrence" || kl === "repeat" || kl === "frequency") {
+      const rule = parseCalendarRecurrenceRule(v);
+      if (rule) return rule;
+    }
+  }
+  return null;
+}
+
+function autoExtractItemSpan(
+  item: RecurringCalendarItemInput,
+  opts?: ExpandRecurringOptions,
+): DateSpan | null {
+  if (item.start) {
+    const startSpan = parseDateRangeStr(item.start);
+    if (!startSpan) return null;
+    const endSpan = item.end ? parseDateRangeStr(item.end) : null;
+    const end =
+      startSpan.end ||
+      (endSpan && endSpan.start > startSpan.start ? endSpan.start : "");
+    return { start: startSpan.start, end };
+  }
+  const nodeLike: Pick<TrackrNode, "updated_at" | "props"> = {
+    updated_at: item.updated_at ?? "",
+    props: item.props ?? {},
+  };
+  if (opts?.dateField) {
+    return extractNodeDateSpan(nodeLike, opts.dateField, opts.endDateField);
+  }
+  const props = item.props ?? {};
+  const preferredKeys = ["Date", "date", "Start", "start", "start_date", "Due", "due", "due_date"];
+  for (const key of preferredKeys) {
+    if (Object.prototype.hasOwnProperty.call(props, key)) {
+      const span = extractNodeDateSpan(nodeLike, key, opts?.endDateField);
+      if (span) return span;
+    }
+  }
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith("_") || typeof v !== "string") continue;
+    const span = parseDateRangeStr(v);
+    if (span) {
+      if (opts?.endDateField) {
+        return extractNodeDateSpan(nodeLike, k, opts.endDateField);
+      }
+      return span;
+    }
+  }
+  return null;
+}
+
+/**
+ * Expand a calendar item (single or multi-day, optionally recurring) into concrete
+ * occurrences overlapping `[rangeStartIso, rangeEndIso]`.
+ *
+ * Supports all 6 recurrence rules (`daily`, `weekdays`, `weekly`, `biweekly`,
+ * `monthly`, `yearly`), custom `frequency` property, month-end clamping
+ * (e.g. Jan 31 -> Feb 28/29 -> Mar 31), and multi-month grid/week/day ranges.
+ */
+export function expandRecurringCalendarInstances(
+  item: RecurringCalendarItemInput,
+  rangeStartIso: string,
+  rangeEndIso: string,
+  opts?: ExpandRecurringOptions,
+): RecurringCalendarInstance[] {
+  if (!parseIsoParts(rangeStartIso) || !parseIsoParts(rangeEndIso) || rangeEndIso < rangeStartIso) {
+    return [];
+  }
+  const span = autoExtractItemSpan(item, opts);
+  if (!span) return [];
+
+  const anchorStart = span.start;
+  const durationDays = span.end && span.end > anchorStart ? diffIsoDays(anchorStart, span.end) : 0;
+  const rule =
+    item.recurrence !== undefined
+      ? parseCalendarRecurrenceRule(item.recurrence)
+      : detectCalendarRecurrence(item.props, opts?.recurrenceField);
+  const maxInstances = Math.max(1, opts?.maxInstances ?? 500);
+  const idTag = item.id !== undefined ? String(item.id) : "item";
+
+  const makeInst = (instStart: string): RecurringCalendarInstance => {
+    const instEnd = durationDays > 0 ? shiftIsoDay(instStart, durationDays) : "";
+    const isOriginal = instStart === anchorStart;
+    return {
+      start: instStart,
+      end: instEnd,
+      isOriginal,
+      recurrence: rule,
+      instanceKey: `${idTag}@${instStart}`,
+    };
+  };
+
+  const overlapsRange = (instStart: string): boolean => {
+    const instEnd = durationDays > 0 ? shiftIsoDay(instStart, durationDays) : instStart;
+    return instStart <= rangeEndIso && instEnd >= rangeStartIso;
+  };
+
+  if (!rule) {
+    return overlapsRange(anchorStart) ? [makeInst(anchorStart)] : [];
+  }
+
+  // Event starts completely after the visible range
+  if (anchorStart > rangeEndIso) return [];
+
+  const out: RecurringCalendarInstance[] = [];
+  // Earliest candidate start date that could still overlap rangeStartIso
+  const earliestPossibleStart =
+    durationDays > 0 ? shiftIsoDay(rangeStartIso, -durationDays) : rangeStartIso;
+  const searchStart = earliestPossibleStart > anchorStart ? earliestPossibleStart : anchorStart;
+
+  if (rule === "daily" || rule === "weekdays") {
+    let cur = searchStart;
+    while (cur <= rangeEndIso && out.length < maxInstances) {
+      const dow = dayOfWeekUtc(cur);
+      const ok = rule === "daily" || cur === anchorStart || (dow >= 1 && dow <= 5);
+      if (ok && overlapsRange(cur)) {
+        out.push(makeInst(cur));
+      }
+      cur = shiftIsoDay(cur, 1);
+    }
+    return out;
+  }
+
+  if (rule === "weekly" || rule === "biweekly") {
+    const step = rule === "weekly" ? 7 : 14;
+    const delta = diffIsoDays(anchorStart, searchStart);
+    const firstStepIdx = delta <= 0 ? 0 : Math.ceil(delta / step);
+    let cur = shiftIsoDay(anchorStart, firstStepIdx * step);
+    while (cur <= rangeEndIso && out.length < maxInstances) {
+      if (overlapsRange(cur)) {
+        out.push(makeInst(cur));
+      }
+      cur = shiftIsoDay(cur, step);
+    }
+    return out;
+  }
+
+  const anchorParts = parseIsoParts(anchorStart)!;
+  const rangeStartParts = parseIsoParts(searchStart)!;
+  const rangeEndParts = parseIsoParts(rangeEndIso)!;
+
+  if (rule === "monthly") {
+    const anchorTotalMonths = anchorParts[0] * 12 + (anchorParts[1] - 1);
+    const startTotalMonths = Math.max(
+      anchorTotalMonths,
+      rangeStartParts[0] * 12 + (rangeStartParts[1] - 1) - 1,
+    );
+    const endTotalMonths = rangeEndParts[0] * 12 + (rangeEndParts[1] - 1);
+    for (let m = startTotalMonths; m <= endTotalMonths && out.length < maxInstances; m++) {
+      const y = Math.floor(m / 12);
+      const mo1 = m - y * 12 + 1;
+      const d = Math.min(anchorParts[2], daysInCalendarMonth(y, mo1));
+      const iso = toIsoDate(y, mo1 - 1, d);
+      if (iso >= anchorStart && iso <= rangeEndIso && overlapsRange(iso)) {
+        out.push(makeInst(iso));
+      }
+    }
+    return out;
+  }
+
+  // yearly
+  const startYear = Math.max(anchorParts[0], rangeStartParts[0] - 1);
+  const endYear = rangeEndParts[0];
+  for (let y = startYear; y <= endYear && out.length < maxInstances; y++) {
+    const mo1 = anchorParts[1];
+    const d = Math.min(anchorParts[2], daysInCalendarMonth(y, mo1));
+    const iso = toIsoDate(y, mo1 - 1, d);
+    if (iso >= anchorStart && iso <= rangeEndIso && overlapsRange(iso)) {
+      out.push(makeInst(iso));
+    }
+  }
+  return out;
+}

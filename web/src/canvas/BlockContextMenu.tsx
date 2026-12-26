@@ -9,7 +9,7 @@ import {
 } from "../api";
 import type { OpenDisplayMode } from "../NodePageView";
 import { collectionRowView, isCollectionPage, PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
-import { isPageTile, pageTileDisplay, withTileDisplay, type TileDisplaySetting } from "../pageTile";
+import { isPageTile, pageTileDisplay, pageTileTargetId, withTileDisplay, type TileDisplaySetting } from "../pageTile";
 import type { BlockArrangement } from "./blockSurface";
 
 export interface BlockContextMenuProps {
@@ -28,6 +28,8 @@ export interface BlockContextMenuProps {
   onPromoteCollectionToModel?: (block: PageBlock) => void;
   /** Turns a collection block into its own collection page (core promote). */
   onPromoteCollectionBlock?: (block: PageBlock) => void;
+  /** Turns a full-page collection back into an inline database inside its parent page. */
+  onTurnIntoInlineDatabase?: (block: PageBlock) => void;
   onOpenNodeNewTab?: (node: TrackrNode) => void;
   onOpenDocTile?: (block: PageBlock, inNewTab: boolean) => void;
   onOpenBlockNewTab?: (block: PageBlock) => void;
@@ -50,6 +52,36 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
     props.onClose();
     props.onCommitBlock({ ...target, config_dcf: encodeFlatDcf(withTileDisplay(target, display)) });
   };
+
+  const currentCollectionPage = () =>
+    isCol() && props.isFullPageDb
+      ? props.linkedPageForBlock({ node_id: String(b().container_id) })
+      : null;
+  const fullPageDbParent = () => {
+    const pid = currentCollectionPage()?.parent_id;
+    return pid ? props.linkedPageForBlock({ node_id: String(pid) }) : null;
+  };
+  const fullPageDbParentTile = () => {
+    if (!isCol() || !props.isFullPageDb) return null;
+    const cid = b().container_id;
+    const pid = currentCollectionPage()?.parent_id;
+    return (
+      props.allBlocks.find(
+        (x) =>
+          isPageTile(x) &&
+          pageTileTargetId(props.cfgOf(x)) === cid &&
+          (pid == null || x.container_id === pid),
+      ) ?? null
+    );
+  };
+  const canTurnIntoInlineDb = () =>
+    isCol() &&
+    props.isFullPageDb &&
+    Boolean(
+      props.onTurnIntoInlineDatabase ||
+        fullPageDbParentTile() ||
+        (fullPageDbParent() && props.onMoveCollectionBlock),
+    );
 
   const colTargetBlock = (): PageBlock | null => {
     if (isCol()) return b();
@@ -254,6 +286,40 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
         >
           <span>⊞</span>
           <span>Turn into full page</span>
+        </button>
+      </Show>
+
+      <Show when={canTurnIntoInlineDb()}>
+        <button
+          type="button"
+          class="popover-item"
+          onClick={() => {
+            const target = b();
+            const tile = fullPageDbParentTile();
+            const parent = fullPageDbParent();
+            props.onClose();
+            if (props.onTurnIntoInlineDatabase) {
+              props.onTurnIntoInlineDatabase(target);
+              return;
+            }
+            if (tile) {
+              const nextCfg = withTileDisplay(tile, "card");
+              const srcCfg = cfg();
+              if (!nextCfg.views_json && srcCfg.views_json) {
+                nextCfg.views_json = srcCfg.views_json;
+                if (srcCfg.active_view) nextCfg.active_view = srcCfg.active_view;
+                if (srcCfg.view) nextCfg.view = srcCfg.view;
+              }
+              props.onCommitBlock({ ...tile, config_dcf: encodeFlatDcf(nextCfg) });
+              return;
+            }
+            if (parent && props.onMoveCollectionBlock) {
+              props.onMoveCollectionBlock(target);
+            }
+          }}
+        >
+          <span>⊟</span>
+          <span>Turn into inline database</span>
         </button>
       </Show>
 

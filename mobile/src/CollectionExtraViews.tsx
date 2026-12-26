@@ -16,10 +16,16 @@ import { BottomSheet } from "./BottomSheet";
 import { ChronicleView } from "./ChronicleView";
 import { pillColorsForOption, stripWikilinkBrackets } from "./CollectionPropertiesSheet";
 import { PAGE_VIEW_LABELS } from "./filterEval";
-import { evaluateComputedField, resolveFieldValueForFilter } from "./formulas";
+import {
+  evaluateComputedField,
+  evaluateLocalFieldSpec,
+  resolveFieldValueForFilter,
+  type LocalComputedFieldSpecLike,
+} from "./formulas";
 import {
   IconCalendar,
   IconCheck,
+  IconCheckSquare,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
@@ -27,7 +33,9 @@ import {
   IconImage,
   IconMapPin,
   IconMoreHorizontal,
+  IconMove,
   IconPlus,
+  IconSquare,
   IconTrash,
   IconX,
 } from "./Icons";
@@ -37,11 +45,14 @@ import {
   formatRelativeDate,
   isInternalPropKey,
   pageViewOf,
+  parseCheckboxValue,
+  parseRelationIds,
   pillColorsForValue,
   todayIso,
   type BaseViewStyle,
   type ChartKind,
   type ChartMetric,
+  type CollectionFieldSpec,
   type FormField,
   type ModelForm,
   type NotionColor,
@@ -84,10 +95,57 @@ export interface ExtraViewProps {
   onOpenRow: (node: TrackrNode) => void;
   onOpenActionMenu: (node: TrackrNode) => void;
   onUpdateRowProps: (node: TrackrNode, patch: Record<string, PropValue | null>) => void;
+  onPatchProps?: (node: TrackrNode, patch: Record<string, PropValue | null>) => void;
+  onEditCell?: (node: TrackrNode, field: DerivedCollectionField) => void;
+  fieldSpecs?: CollectionFieldSpec[];
   onPatchActiveView?: (patch: Partial<SavedBaseView>) => void;
   onAddItem?: (block?: PageBlock | null, initialProps?: Record<string, PropValue>) => void;
   onEnsureNodeBody?: (nodeId: number) => void;
   renderRowActionPills?: (node: TrackrNode) => React.ReactNode;
+  selectMode?: boolean;
+  selectedRowIds?: Set<number>;
+  onToggleSelectRow?: (id: number) => void;
+}
+
+/**
+ * Order chart buckets appropriately by chart type:
+ * - For `line` charts, preserves chronological (ISO dates), numeric, or natural X-axis order.
+ * - For `bar` / `hbar` / `donut`, sorts descending by value.
+ */
+export function sortChartSeries<T extends { label: string; value: number }>(
+  entries: readonly T[],
+  chartKind: ChartKind,
+): T[] {
+  const out = [...entries];
+  if (chartKind !== "line") {
+    out.sort((a, b) => b.value - a.value);
+    return out;
+  }
+  const nonEmpty = out.filter((e) => e.label !== "Unassigned");
+  if (nonEmpty.length === 0) return out;
+
+  const isoRe = /^\d{4}-\d{2}(?:-\d{2})?(?:[T ]\d{2}:\d{2})?$/;
+  if (nonEmpty.every((e) => isoRe.test(e.label.trim()))) {
+    out.sort((a, b) => {
+      if (a.label === "Unassigned") return 1;
+      if (b.label === "Unassigned") return -1;
+      return a.label.localeCompare(b.label);
+    });
+    return out;
+  }
+
+  const nums = nonEmpty.map((e) => Number(e.label.trim()));
+  if (nums.every((n) => Number.isFinite(n))) {
+    out.sort((a, b) => {
+      if (a.label === "Unassigned") return 1;
+      if (b.label === "Unassigned") return -1;
+      return Number(a.label.trim()) - Number(b.label.trim());
+    });
+    return out;
+  }
+
+  // Otherwise preserve natural bucket insertion order
+  return out;
 }
 
 const CHART_PALETTE = [
@@ -228,22 +286,78 @@ function extractSnippet(body: string, limit = 120): string {
  * ============================================================================ */
 function SplitCollectionView({
   rows,
+  allNodes,
   fields,
+  fieldSpecs,
+  activeSavedView,
   server,
+  modelForm,
+  formsByModel,
+  currentUsername,
+  collectionNameByNodeId,
+  resolveFieldValue,
   onOpenRow,
   onOpenActionMenu,
+  onUpdateRowProps,
+  onPatchProps,
+  onEditCell,
   onEnsureNodeBody,
   renderRowActionPills,
+  selectMode,
+  selectedRowIds,
+  onToggleSelectRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const [selectedId, setSelectedId] = useState<number | null>(rows[0]?.id ?? null);
+  const [editingFieldName, setEditingFieldName] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
   const selected = rows.find((r) => r.id === selectedId) ?? rows[0] ?? null;
+  const applyPatch = onPatchProps ?? onUpdateRowProps;
+
+  useEffect(() => {
+    setEditingFieldName(null);
+  }, [selected?.id]);
 
   useEffect(() => {
     if (selected?.body_omitted) {
       onEnsureNodeBody?.(selected.id);
     }
   }, [selected?.id, selected?.body_omitted, onEnsureNodeBody]);
+
+  const effectiveAllNodes = useMemo(() => allNodes ?? rows, [allNodes, rows]);
+  const nodesById = useMemo(() => {
+    const m = new Map<number, TrackrNode>();
+    for (const n of effectiveAllNodes) m.set(n.id, n);
+    return m;
+  }, [effectiveAllNodes]);
+
+  const specByName = useMemo(() => {
+    const m = new Map<string, CollectionFieldSpec>();
+    for (const s of fieldSpecs ?? []) m.set(s.name, s);
+    return m;
+  }, [fieldSpecs]);
+
+  const visibleFields = useMemo(() => {
+    const hidden = new Set(activeSavedView?.hiddenCols ?? []);
+    const order = activeSavedView?.colOrder ?? [];
+    const byName = new Map(fields.map((f) => [f.name, f]));
+    const ordered: DerivedCollectionField[] = [];
+    const seen = new Set<string>();
+    for (const col of order) {
+      const f = byName.get(col);
+      if (f && !hidden.has(f.name) && !seen.has(f.name)) {
+        seen.add(f.name);
+        ordered.push(f);
+      }
+    }
+    for (const f of fields) {
+      if (!hidden.has(f.name) && !seen.has(f.name)) {
+        seen.add(f.name);
+        ordered.push(f);
+      }
+    }
+    return ordered;
+  }, [fields, activeSavedView?.colOrder, activeSavedView?.hiddenCols]);
 
   return (
     <View style={{ gap: 10 }}>
@@ -255,25 +369,43 @@ function SplitCollectionView({
       >
         {rows.map((r) => {
           const active = selected?.id === r.id;
+          const isChecked = Boolean(selectMode && selectedRowIds?.has(r.id));
           return (
             <Pressable
               key={r.id}
               style={[
                 styles.splitTabChip,
                 {
-                  backgroundColor: active ? theme.accentBg : theme.bgCard,
-                  borderColor: active ? theme.accent : theme.border,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  backgroundColor: isChecked
+                    ? theme.accentBg
+                    : active
+                      ? theme.accentBg
+                      : theme.bgCard,
+                  borderColor: isChecked || active ? theme.accent : theme.border,
                 },
               ]}
               onPress={() => {
                 void Haptics.selectionAsync();
-                setSelectedId(r.id);
+                if (selectMode && onToggleSelectRow) {
+                  onToggleSelectRow(r.id);
+                } else {
+                  setSelectedId(r.id);
+                }
               }}
             >
+              {selectMode &&
+                (isChecked ? (
+                  <IconCheckSquare size={13} color={theme.accent} />
+                ) : (
+                  <IconSquare size={13} color={theme.textDim} />
+                ))}
               <Text
                 style={[
                   styles.splitTabTxt,
-                  { color: active ? theme.accent : theme.text },
+                  { color: isChecked || active ? theme.accent : theme.text },
                 ]}
                 numberOfLines={1}
               >
@@ -289,10 +421,29 @@ function SplitCollectionView({
         <View
           style={[
             styles.detailCard,
-            { backgroundColor: theme.bgCard, borderColor: theme.border },
+            {
+              backgroundColor: theme.bgCard,
+              borderColor:
+                selectMode && selectedRowIds?.has(selected.id) ? theme.accent : theme.border,
+            },
           ]}
         >
           <View style={styles.detailHeader}>
+            {selectMode && onToggleSelectRow && (
+              <Pressable
+                hitSlop={6}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onToggleSelectRow(selected.id);
+                }}
+              >
+                {selectedRowIds?.has(selected.id) ? (
+                  <IconCheckSquare size={18} color={theme.accent} />
+                ) : (
+                  <IconSquare size={18} color={theme.textDim} />
+                )}
+              </Pressable>
+            )}
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={[styles.detailTitle, { color: theme.text }]}>
                 {selected.title || "Untitled"}
@@ -308,11 +459,14 @@ function SplitCollectionView({
               ]}
               onPress={() => {
                 void Haptics.selectionAsync();
-                onOpenRow(selected);
+                if (selectMode && onToggleSelectRow) onToggleSelectRow(selected.id);
+                else onOpenRow(selected);
               }}
             >
               <IconExternalLink size={13} color={theme.accent} />
-              <Text style={[styles.openBtnTxt, { color: theme.accent }]}>Open</Text>
+              <Text style={[styles.openBtnTxt, { color: theme.accent }]}>
+                {selectMode ? (selectedRowIds?.has(selected.id) ? "Selected" : "Select") : "Open"}
+              </Text>
             </Pressable>
             <Pressable
               hitSlop={8}
@@ -323,20 +477,259 @@ function SplitCollectionView({
             </Pressable>
           </View>
 
-          {/* Properties */}
-          {fields.length > 0 && (
+          {/* Properties (respects colOrder/hiddenCols, computed formulas/rollups, tappable relations, inline edit) */}
+          {visibleFields.length > 0 && (
             <View style={[styles.propGrid, { borderTopColor: theme.rowSep }]}>
-              {fields.slice(0, 6).map((f) => {
-                const v = selected.props?.[f.name];
-                if (v === undefined || v === null || v === "") return null;
-                const val = typeof v === "boolean" ? (v ? "Yes" : "No") : String(v);
+              {visibleFields.map((f) => {
+                const rawProp = selected.props?.[f.name];
+                const localSpec = specByName.get(f.name) as
+                  | (CollectionFieldSpec & LocalComputedFieldSpecLike)
+                  | undefined;
+                const isLocalComputed =
+                  f.fieldType === "formula" ||
+                  f.fieldType === "rollup" ||
+                  (localSpec?.type as string) === "formula" ||
+                  (localSpec?.type as string) === "rollup";
+                const isComp = Boolean(f.computed || isLocalComputed);
+
+                if (isComp) {
+                  let display = "";
+                  if (f.modelField) {
+                    const res = evaluateComputedField(
+                      selected,
+                      f.modelField,
+                      effectiveAllNodes,
+                      formsByModel,
+                      currentUsername,
+                    );
+                    display = res?.display ?? "";
+                  } else if (localSpec && isLocalComputed) {
+                    const res = evaluateLocalFieldSpec(
+                      selected,
+                      localSpec,
+                      effectiveAllNodes,
+                      formsByModel,
+                      currentUsername,
+                    );
+                    display = res?.display ?? "";
+                  } else {
+                    const resolved =
+                      resolveFieldValue?.(selected, f.name) ??
+                      resolveFieldValueForFilter(selected, f.name, {
+                        allNodes: effectiveAllNodes,
+                        nodesById,
+                        modelForm,
+                        formsByModel,
+                        collectionNameByNodeId,
+                        currentUsername,
+                      });
+                    display = resolved?.raw ?? "";
+                  }
+                  return (
+                    <View key={f.name} style={styles.propPair}>
+                      <Text style={[styles.propKey, { color: theme.textMuted }]}>{f.name}</Text>
+                      <Text style={[styles.propVal, { color: theme.accent }]} numberOfLines={1}>
+                        {display || "—"}
+                      </Text>
+                    </View>
+                  );
+                }
+
+                const isRelation =
+                  f.fieldType === "relation" ||
+                  localSpec?.type === "relation" ||
+                  Boolean(f.modelField?.relation_model) ||
+                  Boolean(f.modelField && /@relation\b/i.test(f.modelField.doc || ""));
+
+                if (isRelation) {
+                  const relIds = parseRelationIds(rawProp);
+                  const linkedNodes = relIds
+                    .map((id) => nodesById.get(id))
+                    .filter((n): n is TrackrNode => Boolean(n));
+                  return (
+                    <View key={f.name} style={styles.propPair}>
+                      <Text style={[styles.propKey, { color: theme.textMuted }]}>{f.name}</Text>
+                      {linkedNodes.length > 0 ? (
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                          {linkedNodes.map((target) => (
+                            <Pressable
+                              key={target.id}
+                              style={[
+                                styles.splitRelChip,
+                                { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                              ]}
+                              onPress={() => {
+                                void Haptics.selectionAsync();
+                                onOpenRow(target);
+                              }}
+                            >
+                              <Text
+                                style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}
+                                numberOfLines={1}
+                              >
+                                {target.title || `#${target.id}`}
+                              </Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      ) : (
+                        <Pressable
+                          disabled={!onEditCell}
+                          onPress={() => onEditCell?.(selected, f)}
+                        >
+                          <Text style={[styles.propVal, { color: theme.textDim }]}>
+                            {rawProp !== undefined && rawProp !== null && String(rawProp).trim()
+                              ? stripWikilinkBrackets(String(rawProp))
+                              : onEditCell
+                                ? "+ Link"
+                                : "—"}
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  );
+                }
+
+                if (f.kind === "checkbox") {
+                  const checked = parseCheckboxValue(rawProp);
+                  return (
+                    <Pressable
+                      key={f.name}
+                      style={styles.propPair}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        if (onEditCell) onEditCell(selected, f);
+                        else applyPatch(selected, { [f.name]: !checked });
+                      }}
+                    >
+                      <Text style={[styles.propKey, { color: theme.textMuted }]}>{f.name}</Text>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                        {checked ? (
+                          <IconCheckSquare size={14} color={theme.accent} />
+                        ) : (
+                          <IconSquare size={14} color={theme.textDim} />
+                        )}
+                        <Text style={[styles.propVal, { color: theme.text }]}>
+                          {checked ? "Yes" : "No"}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                }
+
+                const isInlineEditing = editingFieldName === f.name;
+                const valStr =
+                  rawProp === undefined || rawProp === null ? "" : String(rawProp).trim();
+
+                if (isInlineEditing) {
+                  return (
+                    <View key={f.name} style={[styles.propPair, { width: "100%" }]}>
+                      <Text style={[styles.propKey, { color: theme.textMuted }]}>{f.name}</Text>
+                      {f.kind === "select" && f.choices.length > 0 ? (
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5, marginTop: 2 }}>
+                          {f.choices.map((ch) => {
+                            const active = ch === valStr;
+                            const c = pillColorsForOption(ch, theme.mode, f.choiceColors);
+                            return (
+                              <Pressable
+                                key={ch}
+                                style={[
+                                  styles.splitRelChip,
+                                  {
+                                    backgroundColor: active ? c.bg : theme.bgElevated,
+                                    borderColor: active ? c.border : theme.border,
+                                  },
+                                ]}
+                                onPress={() => {
+                                  void Haptics.selectionAsync();
+                                  applyPatch(selected, { [f.name]: active ? null : ch });
+                                  setEditingFieldName(null);
+                                }}
+                              >
+                                <Text style={{ fontSize: 11.5, fontWeight: "600", color: active ? c.fg : theme.textSoft }}>
+                                  {ch}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      ) : (
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                          <TextInput
+                            style={[
+                              styles.schedInput,
+                              {
+                                flex: 1,
+                                color: theme.text,
+                                backgroundColor: theme.bgInput,
+                                borderColor: theme.accentBorder,
+                                paddingVertical: 5,
+                              },
+                            ]}
+                            autoFocus
+                            value={editDraft}
+                            onChangeText={setEditDraft}
+                            keyboardType={f.kind === "number" ? "numeric" : "default"}
+                            returnKeyType="done"
+                            onSubmitEditing={() => {
+                              const cleaned = editDraft.trim();
+                              const nextVal =
+                                !cleaned
+                                  ? null
+                                  : f.kind === "number" && Number.isFinite(Number(cleaned))
+                                    ? Number(cleaned)
+                                    : cleaned;
+                              applyPatch(selected, { [f.name]: nextVal });
+                              setEditingFieldName(null);
+                            }}
+                          />
+                          <Pressable
+                            style={[
+                              styles.tinyBtn,
+                              { backgroundColor: theme.accent, borderColor: theme.accent },
+                            ]}
+                            onPress={() => {
+                              const cleaned = editDraft.trim();
+                              const nextVal =
+                                !cleaned
+                                  ? null
+                                  : f.kind === "number" && Number.isFinite(Number(cleaned))
+                                    ? Number(cleaned)
+                                    : cleaned;
+                              applyPatch(selected, { [f.name]: nextVal });
+                              setEditingFieldName(null);
+                            }}
+                          >
+                            <IconCheck size={12} color={theme.accentText} />
+                          </Pressable>
+                        </View>
+                      )}
+                    </View>
+                  );
+                }
+
                 return (
-                  <View key={f.name} style={styles.propPair}>
+                  <Pressable
+                    key={f.name}
+                    style={styles.propPair}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      if (onEditCell) {
+                        onEditCell(selected, f);
+                      } else {
+                        setEditDraft(valStr);
+                        setEditingFieldName(f.name);
+                      }
+                    }}
+                  >
                     <Text style={[styles.propKey, { color: theme.textMuted }]}>{f.name}</Text>
-                    <Text style={[styles.propVal, { color: theme.text }]} numberOfLines={1}>
-                      {val}
+                    <Text
+                      style={[styles.propVal, { color: valStr ? theme.text : theme.textDim }]}
+                      numberOfLines={1}
+                    >
+                      {valStr || "—"}
                     </Text>
-                  </View>
+                  </Pressable>
                 );
               })}
             </View>
@@ -424,8 +817,19 @@ function TimelineCollectionView({
   onOpenRow,
   onUpdateRowProps,
   onPatchActiveView,
+  selectMode,
+  selectedRowIds,
+  onToggleSelectRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
+  const handleRowTap = (node: TrackrNode) => {
+    if (selectMode && onToggleSelectRow) {
+      void Haptics.selectionAsync();
+      onToggleSelectRow(node.id);
+    } else {
+      onOpenRow(node);
+    }
+  };
   const startField = activeSavedView?.startDateField || primaryDateField;
   const endField = activeSavedView?.endDateField;
   const canSchedule = startField !== "updated_at";
@@ -953,19 +1357,31 @@ function TimelineCollectionView({
                 const creators = item.node.props?.creators
                   ? String(item.node.props.creators).replace(/\[\[|\]\]/g, "")
                   : "";
+                const isSel = Boolean(selectMode && selectedRowIds?.has(item.node.id));
                 return (
                   <Pressable
                     key={item.node.id}
                     style={[
                       styles.eraItemCard,
-                      { backgroundColor: theme.bgCard, borderColor: theme.border },
+                      {
+                        backgroundColor: isSel ? theme.accentBg : theme.bgCard,
+                        borderColor: isSel ? theme.accent : theme.border,
+                      },
                     ]}
                     onPress={() => {
                       void Haptics.selectionAsync();
-                      onOpenRow(item.node);
+                      handleRowTap(item.node);
                     }}
                   >
-                    <View style={[styles.eraItemDot, { backgroundColor: c.fg }]} />
+                    {selectMode ? (
+                      isSel ? (
+                        <IconCheckSquare size={16} color={theme.accent} />
+                      ) : (
+                        <IconSquare size={16} color={theme.textDim} />
+                      )
+                    ) : (
+                      <View style={[styles.eraItemDot, { backgroundColor: c.fg }]} />
+                    )}
                     <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                       <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={2}>
                         {item.node.title || "Untitled"}
@@ -1030,18 +1446,33 @@ function TimelineCollectionView({
               )}
             </Pressable>
             {showUnscheduled &&
-              numericData.unscheduled.slice(0, showAllUnscheduled ? 200 : 12).map((n) => (
-                <Pressable
-                  key={n.id}
-                  style={[styles.unschedRow, { borderTopColor: theme.rowSep }]}
-                  onPress={() => onOpenRow(n)}
-                >
-                  <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
-                    {n.title || "Untitled"}
-                  </Text>
-                  <IconChevronRight size={14} color={theme.textDim} />
-                </Pressable>
-              ))}
+              numericData.unscheduled.slice(0, showAllUnscheduled ? 200 : 12).map((n) => {
+                const isSel = Boolean(selectMode && selectedRowIds?.has(n.id));
+                return (
+                  <Pressable
+                    key={n.id}
+                    style={[
+                      styles.unschedRow,
+                      {
+                        borderTopColor: theme.rowSep,
+                        backgroundColor: isSel ? theme.accentBg : "transparent",
+                      },
+                    ]}
+                    onPress={() => handleRowTap(n)}
+                  >
+                    {selectMode &&
+                      (isSel ? (
+                        <IconCheckSquare size={15} color={theme.accent} />
+                      ) : (
+                        <IconSquare size={15} color={theme.textDim} />
+                      ))}
+                    <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                      {n.title || "Untitled"}
+                    </Text>
+                    <IconChevronRight size={14} color={theme.textDim} />
+                  </Pressable>
+                );
+              })}
           </View>
         )}
       </View>
@@ -1272,25 +1703,39 @@ function TimelineCollectionView({
                     ? item.startIso.slice(5)
                     : `${item.startIso.slice(5)}–${item.endIso.slice(5)}`;
 
+                const isSel = Boolean(selectMode && selectedRowIds?.has(item.node.id));
                 return (
                   <View key={item.node.id} style={styles.timelineRow}>
                     <Pressable
                       style={[styles.timelineRowTouch, { paddingLeft: leftPx }]}
                       onPress={() => {
                         void Haptics.selectionAsync();
-                        onOpenRow(item.node);
+                        handleRowTap(item.node);
                       }}
-                      onLongPress={() => openQuickSchedule(item.node)}
+                      onLongPress={() => {
+                        if (selectMode) return;
+                        openQuickSchedule(item.node);
+                      }}
                       delayLongPress={280}
                     >
+                      {selectMode && (
+                        <View style={{ marginRight: 6 }}>
+                          {isSel ? (
+                            <IconCheckSquare size={15} color={theme.accent} />
+                          ) : (
+                            <IconSquare size={15} color={theme.textDim} />
+                          )}
+                        </View>
+                      )}
                       <View
                         style={[
                           styles.timelineBar,
                           {
                             width: barWidth,
                             minHeight: showInsideLabel ? 36 : 26,
-                            backgroundColor: colors.bg,
-                            borderColor: colors.border,
+                            backgroundColor: isSel ? theme.accentBg : colors.bg,
+                            borderColor: isSel ? theme.accent : colors.border,
+                            borderWidth: isSel ? 1.5 : 1,
                             borderLeftWidth: startsBefore ? 3 : 1,
                             borderRightWidth: endsAfter ? 3 : 1,
                             borderTopLeftRadius: startsBefore ? 2 : 7,
@@ -1391,13 +1836,33 @@ function TimelineCollectionView({
           </Pressable>
           {showUnscheduled && (
             <>
-              {unscheduled.slice(0, showAllUnscheduled ? 200 : 12).map((n) => (
-                <View key={n.id} style={[styles.unschedRow, { borderTopColor: theme.rowSep }]}>
-                  <Pressable style={{ flex: 1, minWidth: 0 }} onPress={() => onOpenRow(n)}>
-                    <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
-                      {n.title || "Untitled"}
-                    </Text>
-                  </Pressable>
+              {unscheduled.slice(0, showAllUnscheduled ? 200 : 12).map((n) => {
+                const isSel = Boolean(selectMode && selectedRowIds?.has(n.id));
+                return (
+                  <View
+                    key={n.id}
+                    style={[
+                      styles.unschedRow,
+                      {
+                        borderTopColor: theme.rowSep,
+                        backgroundColor: isSel ? theme.accentBg : "transparent",
+                      },
+                    ]}
+                  >
+                    <Pressable
+                      style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}
+                      onPress={() => handleRowTap(n)}
+                    >
+                      {selectMode &&
+                        (isSel ? (
+                          <IconCheckSquare size={15} color={theme.accent} />
+                        ) : (
+                          <IconSquare size={15} color={theme.textDim} />
+                        ))}
+                      <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                        {n.title || "Untitled"}
+                      </Text>
+                    </Pressable>
                   {canSchedule && (
                     <View style={{ flexDirection: "row", gap: 6 }}>
                       <Pressable
@@ -1424,7 +1889,8 @@ function TimelineCollectionView({
                     </View>
                   )}
                 </View>
-              ))}
+                );
+              })}
               {!showAllUnscheduled && unscheduled.length > 12 && (
                 <Pressable
                   style={[styles.unschedRow, { borderTopColor: theme.rowSep, justifyContent: "center" }]}
@@ -1669,6 +2135,10 @@ function AtlasCollectionView({
   activeSavedView,
   server,
   onOpenRow,
+  onUpdateRowProps,
+  selectMode,
+  selectedRowIds,
+  onToggleSelectRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const xField = activeSavedView?.atlasXField || "map_x";
@@ -1678,7 +2148,22 @@ function AtlasCollectionView({
   const [zoom, setZoom] = useState(1);
   const [lodEnabled, setLodEnabled] = useState(activeSavedView?.atlasLodEnabled !== false);
   const [viewportW, setViewportW] = useState(320);
+  const [placingNodeId, setPlacingNodeId] = useState<number | null>(null);
   const BASE_H = 220;
+
+  const placingNode = useMemo(
+    () => (placingNodeId !== null ? rows.find((r) => r.id === placingNodeId) ?? null : null),
+    [placingNodeId, rows],
+  );
+
+  const handleRowTap = (node: TrackrNode) => {
+    if (selectMode && onToggleSelectRow) {
+      void Haptics.selectionAsync();
+      onToggleSelectRow(node.id);
+    } else {
+      onOpenRow(node);
+    }
+  };
 
   useEffect(() => {
     setLodEnabled(activeSavedView?.atlasLodEnabled !== false);
@@ -1845,7 +2330,21 @@ function AtlasCollectionView({
               justifyContent: "center",
             }}
           >
-            <View style={{ width: contentW, height: contentH, position: "relative" }}>
+            <Pressable
+              disabled={!placingNode}
+              onPress={(e) => {
+                if (!placingNode) return;
+                const lx = e.nativeEvent.locationX;
+                const ly = e.nativeEvent.locationY;
+                const pctX = Math.max(0, Math.min(100, Math.round((lx / Math.max(1, contentW)) * 100)));
+                const pctY = Math.max(0, Math.min(100, Math.round((ly / Math.max(1, contentH)) * 100)));
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                onUpdateRowProps(placingNode, { [xField]: pctX, [yField]: pctY });
+                setSelectedPinId(placingNode.id);
+                setPlacingNodeId(null);
+              }}
+              style={{ width: contentW, height: contentH, position: "relative" }}
+            >
               {mapSource ? (
                 <Image
                   source={mapSource}
@@ -1855,13 +2354,16 @@ function AtlasCollectionView({
               ) : (
                 <View style={styles.atlasGridBg}>
                   <Text style={[styles.metaTxt, { color: theme.textDim }]}>
-                    Pin Map ({xField}, {yField})
+                    {placingNode
+                      ? `Tap map to place "${placingNode.title || "Untitled"}"`
+                      : `Pin Map (${xField}, ${yField})`}
                   </Text>
                 </View>
               )}
 
               {visiblePinned.map((pin) => {
                 const active = selectedPin?.node.id === pin.node.id;
+                const isSel = Boolean(selectMode && selectedRowIds?.has(pin.node.id));
                 const tierScale = pin.tier === 1 ? 1.05 : pin.tier === 2 ? 0.92 : 0.8;
                 const px = (pin.x / 100) * contentW;
                 const py = (pin.y / 100) * contentH;
@@ -1873,48 +2375,103 @@ function AtlasCollectionView({
                       {
                         left: px,
                         top: py,
-                        backgroundColor: pin.color,
-                        borderColor: active ? "#ffffff" : theme.bg,
+                        backgroundColor: isSel ? theme.accent : pin.color,
+                        borderColor: active || isSel ? "#ffffff" : theme.bg,
                         transform: [
                           { translateX: -11 },
                           { translateY: -11 },
-                          { scale: active ? 1.25 : tierScale },
+                          { scale: active || isSel ? 1.25 : tierScale },
                         ],
                       },
                     ]}
                     onPress={() => {
                       void Haptics.selectionAsync();
-                      setSelectedPinId(pin.node.id);
+                      if (selectMode && onToggleSelectRow) {
+                        onToggleSelectRow(pin.node.id);
+                      } else {
+                        setSelectedPinId(pin.node.id);
+                      }
                     }}
                   >
-                    <IconMapPin size={12} color="#ffffff" />
+                    {isSel ? (
+                      <IconCheck size={12} color="#ffffff" strokeWidth={2.6} />
+                    ) : (
+                      <IconMapPin size={12} color="#ffffff" />
+                    )}
                   </Pressable>
                 );
               })}
-            </View>
+            </Pressable>
           </ScrollView>
         </ScrollView>
       </View>
 
+      {placingNode && (
+        <View
+          style={[
+            styles.atlasCallout,
+            { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+          ]}
+        >
+          <IconMapPin size={15} color={theme.accent} />
+          <Text style={[styles.metaTxt, { color: theme.accent, flex: 1, fontWeight: "600" }]} numberOfLines={2}>
+            Tap anywhere on the map to set ({xField}, {yField}) for "{placingNode.title || "Untitled"}"
+          </Text>
+          <Pressable
+            style={[styles.tinyBtn, { borderColor: theme.accentBorder, backgroundColor: theme.bgCard }]}
+            onPress={() => setPlacingNodeId(null)}
+          >
+            <Text style={[styles.tinyBtnTxt, { color: theme.accent }]}>Cancel</Text>
+          </Pressable>
+        </View>
+      )}
+
       {selectedPin && (
-        <Pressable
+        <View
           style={[
             styles.atlasCallout,
             { backgroundColor: theme.bgElevated, borderColor: theme.accentBorder },
           ]}
-          onPress={() => onOpenRow(selectedPin.node)}
         >
-          <IconMapPin size={15} color={selectedPin.color} />
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
-              {selectedPin.node.title || "Untitled"}
-            </Text>
-            <Text style={[styles.metaTxt, { color: theme.textMuted }]}>
-              ({Math.round(selectedPin.x)}%, {Math.round(selectedPin.y)}%)
-            </Text>
-          </View>
+          <Pressable
+            style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}
+            onPress={() => handleRowTap(selectedPin.node)}
+          >
+            <IconMapPin size={15} color={selectedPin.color} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
+                {selectedPin.node.title || "Untitled"}
+              </Text>
+              <Text style={[styles.metaTxt, { color: theme.textMuted }]}>
+                ({Math.round(selectedPin.x)}%, {Math.round(selectedPin.y)}%)
+              </Text>
+            </View>
+          </Pressable>
+          {!selectMode && (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Pressable
+                style={[styles.tinyBtn, { borderColor: theme.border, backgroundColor: theme.bgCard }]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setPlacingNodeId(selectedPin.node.id);
+                }}
+              >
+                <Text style={[styles.tinyBtnTxt, { color: theme.accent }]}>Move</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.tinyBtn, { borderColor: theme.border, backgroundColor: theme.bgCard }]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onUpdateRowProps(selectedPin.node, { [xField]: null, [yField]: null });
+                  setSelectedPinId(null);
+                }}
+              >
+                <Text style={[styles.tinyBtnTxt, { color: theme.textMuted }]}>Unpin</Text>
+              </Pressable>
+            </View>
+          )}
           <IconChevronRight size={14} color={theme.accent} />
-        </Pressable>
+        </View>
       )}
 
       <View style={[styles.subCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
@@ -1923,20 +2480,65 @@ function AtlasCollectionView({
         </Text>
         {[...pinned.map((p) => p.node), ...unpinned].map((n) => {
           const match = pinned.find((p) => p.node.id === n.id);
+          const isSel = Boolean(selectMode && selectedRowIds?.has(n.id));
+          const isPlacing = placingNodeId === n.id;
           return (
-            <Pressable
+            <View
               key={n.id}
-              style={[styles.unschedRow, { borderTopColor: theme.rowSep }]}
-              onPress={() => onOpenRow(n)}
+              style={[
+                styles.unschedRow,
+                {
+                  borderTopColor: theme.rowSep,
+                  backgroundColor: isSel || isPlacing ? theme.accentBg : "transparent",
+                },
+              ]}
             >
-              <IconMapPin size={13} color={match ? match.color : theme.textDim} />
-              <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
-                {n.title || "Untitled"}
-              </Text>
-              <Text style={[styles.metaTxt, { color: theme.textDim }]}>
-                {match ? `${Math.round(match.x)}, ${Math.round(match.y)}` : "No pin"}
-              </Text>
-            </Pressable>
+              <Pressable
+                style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}
+                onPress={() => handleRowTap(n)}
+              >
+                {selectMode ? (
+                  isSel ? (
+                    <IconCheckSquare size={15} color={theme.accent} />
+                  ) : (
+                    <IconSquare size={15} color={theme.textDim} />
+                  )
+                ) : (
+                  <IconMapPin size={13} color={match ? match.color : theme.textDim} />
+                )}
+                <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                  {n.title || "Untitled"}
+                </Text>
+              </Pressable>
+              {!selectMode && (
+                <Pressable
+                  style={[
+                    styles.tinyBtn,
+                    {
+                      borderColor: isPlacing ? theme.accent : theme.border,
+                      backgroundColor: isPlacing ? theme.accent : theme.bgElevated,
+                    },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setPlacingNodeId(isPlacing ? null : n.id);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.tinyBtnTxt,
+                      { color: isPlacing ? theme.accentText : match ? theme.textSoft : theme.accent },
+                    ]}
+                  >
+                    {isPlacing
+                      ? "Tap map…"
+                      : match
+                        ? `${Math.round(match.x)}, ${Math.round(match.y)}`
+                        : "Place pin"}
+                  </Text>
+                </Pressable>
+              )}
+            </View>
           );
         })}
       </View>
@@ -1952,7 +2554,13 @@ function MatrixCollectionView({
   allNodes,
   fields,
   activeSavedView,
+  block,
   onOpenRow,
+  onUpdateRowProps,
+  onAddItem,
+  selectMode,
+  selectedRowIds,
+  onToggleSelectRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const selectFields = fields.filter(
@@ -1962,6 +2570,9 @@ function MatrixCollectionView({
   const colField = activeSavedView?.matrixColField || selectFields[1]?.name || fields[1]?.name || "";
   const rowFieldSpec = fields.find((f) => f.name === rowField);
   const colFieldSpec = fields.find((f) => f.name === colField);
+  const [movingCard, setMovingCard] = useState<TrackrNode | null>(null);
+  const [moveTargetRow, setMoveTargetRow] = useState<string>("");
+  const [moveTargetCol, setMoveTargetCol] = useState<string>("");
   const nodeTitleById = useMemo(() => {
     const m = new Map<string, string>();
     for (const n of allNodes ?? []) m.set(String(n.id), n.title || "Untitled");
@@ -2093,6 +2704,14 @@ function MatrixCollectionView({
               {colKeys.map((ck) => {
                 const items = cells.get(`${rk}\u0000${ck}`) ?? [];
                 const pivotCell = pivotMode ? computePivotCell(items) : null;
+                const handleCellAdd = () => {
+                  if (!onAddItem) return;
+                  void Haptics.selectionAsync();
+                  const initialProps: Record<string, PropValue> = {};
+                  if (rowField && rk !== "None" && rk !== "All") initialProps[rowField] = rk;
+                  if (colField && ck !== "None" && ck !== "All") initialProps[colField] = ck;
+                  onAddItem(block ?? null, initialProps);
+                };
                 return (
                   <View key={ck} style={[styles.matrixCell, { borderRightColor: theme.rowSep }]}>
                     {pivotCell ? (
@@ -2104,26 +2723,84 @@ function MatrixCollectionView({
                       >
                         {pivotCell.display === "—" ? "" : pivotCell.display}
                       </Text>
-                    ) : items.length === 0 ? null : (
+                    ) : (
                       <View style={{ gap: 4 }}>
-                        {items.slice(0, 4).map((it) => (
-                          <Pressable
-                            key={it.id}
-                            style={[
-                              styles.matrixChip,
-                              { backgroundColor: theme.bgCard, borderColor: theme.border },
-                            ]}
-                            onPress={() => onOpenRow(it)}
-                          >
-                            <Text style={[styles.matrixChipTxt, { color: theme.text }]} numberOfLines={1}>
-                              {it.title || "Untitled"}
-                            </Text>
-                          </Pressable>
-                        ))}
+                        {items.slice(0, 4).map((it) => {
+                          const isSel = Boolean(selectMode && selectedRowIds?.has(it.id));
+                          return (
+                            <View
+                              key={it.id}
+                              style={[
+                                styles.matrixChip,
+                                {
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  gap: 4,
+                                  backgroundColor: isSel ? theme.accentBg : theme.bgCard,
+                                  borderColor: isSel ? theme.accent : theme.border,
+                                },
+                              ]}
+                            >
+                              <Pressable
+                                style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 4 }}
+                                onPress={() => {
+                                  if (selectMode && onToggleSelectRow) {
+                                    void Haptics.selectionAsync();
+                                    onToggleSelectRow(it.id);
+                                  } else {
+                                    onOpenRow(it);
+                                  }
+                                }}
+                                onLongPress={() => {
+                                  if (selectMode) return;
+                                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                                  setMovingCard(it);
+                                  setMoveTargetRow(rk);
+                                  setMoveTargetCol(ck);
+                                }}
+                              >
+                                {selectMode &&
+                                  (isSel ? (
+                                    <IconCheckSquare size={12} color={theme.accent} />
+                                  ) : (
+                                    <IconSquare size={12} color={theme.textDim} />
+                                  ))}
+                                <Text style={[styles.matrixChipTxt, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                                  {it.title || "Untitled"}
+                                </Text>
+                              </Pressable>
+                              {!selectMode && (rowKeys.length > 1 || colKeys.length > 1) && (
+                                <Pressable
+                                  hitSlop={6}
+                                  accessibilityLabel={`Move ${it.title || "item"} to cell`}
+                                  onPress={() => {
+                                    void Haptics.selectionAsync();
+                                    setMovingCard(it);
+                                    setMoveTargetRow(rk);
+                                    setMoveTargetCol(ck);
+                                  }}
+                                >
+                                  <IconMove size={11} color={theme.textDim} />
+                                </Pressable>
+                              )}
+                            </View>
+                          );
+                        })}
                         {items.length > 4 && (
                           <Text style={[styles.metaTxt, { color: theme.textMuted }]}>
                             +{items.length - 4} more
                           </Text>
+                        )}
+                        {onAddItem && !selectMode && (
+                          <Pressable
+                            style={[
+                              styles.matrixAddCellBtn,
+                              { borderColor: theme.border, backgroundColor: theme.bgElevated },
+                            ]}
+                            onPress={handleCellAdd}
+                          >
+                            <IconPlus size={11} color={theme.textMuted} />
+                          </Pressable>
                         )}
                       </View>
                     )}
@@ -2134,6 +2811,109 @@ function MatrixCollectionView({
           ))}
         </View>
       </ScrollView>
+
+      <BottomSheet
+        visible={Boolean(movingCard)}
+        onClose={() => setMovingCard(null)}
+        title={`Move "${movingCard?.title || "Item"}"`}
+        maxHeightFraction={0.62}
+      >
+        {movingCard && (
+          <View style={styles.schedSheetBody}>
+            {rowField ? (
+              <View style={{ gap: 6 }}>
+                <Text style={[styles.schedLabel, { color: theme.textMuted }]}>{rowField}</Text>
+                <View style={styles.schedPillRow}>
+                  {rowKeys.map((rkOpt) => {
+                    const active = moveTargetRow === rkOpt;
+                    return (
+                      <Pressable
+                        key={rkOpt}
+                        style={[
+                          styles.schedQuickBtn,
+                          {
+                            backgroundColor: active ? theme.accentBg : theme.bgElevated,
+                            borderColor: active ? theme.accentBorder : theme.border,
+                          },
+                        ]}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setMoveTargetRow(rkOpt);
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.schedQuickTxt,
+                            { color: active ? theme.accent : theme.text },
+                          ]}
+                        >
+                          {rkOpt}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
+
+            {colField ? (
+              <View style={{ gap: 6 }}>
+                <Text style={[styles.schedLabel, { color: theme.textMuted }]}>{colField}</Text>
+                <View style={styles.schedPillRow}>
+                  {colKeys.map((ckOpt) => {
+                    const active = moveTargetCol === ckOpt;
+                    return (
+                      <Pressable
+                        key={ckOpt}
+                        style={[
+                          styles.schedQuickBtn,
+                          {
+                            backgroundColor: active ? theme.accentBg : theme.bgElevated,
+                            borderColor: active ? theme.accentBorder : theme.border,
+                          },
+                        ]}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setMoveTargetCol(ckOpt);
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.schedQuickTxt,
+                            { color: active ? theme.accent : theme.text },
+                          ]}
+                        >
+                          {ckOpt}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
+
+            <Pressable
+              style={[
+                styles.matrixMoveConfirmBtn,
+                { backgroundColor: theme.accent },
+              ]}
+              onPress={() => {
+                const patch: Record<string, PropValue | null> = {};
+                if (rowField) patch[rowField] = moveTargetRow === "None" ? null : moveTargetRow;
+                if (colField) patch[colField] = moveTargetCol === "None" ? null : moveTargetCol;
+                void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                onUpdateRowProps(movingCard, patch);
+                setMovingCard(null);
+              }}
+            >
+              <IconCheck size={14} color={theme.accentText} strokeWidth={2.4} />
+              <Text style={{ fontSize: 13.5, fontWeight: "600", color: theme.accentText }}>
+                Move to cell
+              </Text>
+            </Pressable>
+          </View>
+        )}
+      </BottomSheet>
     </View>
   );
 }
@@ -2145,6 +2925,9 @@ function TreeCollectionView({
   rows,
   activeSavedView,
   onOpenRow,
+  selectMode,
+  selectedRowIds,
+  onToggleSelectRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const parentField = activeSavedView?.treeParentField || "";
@@ -2230,6 +3013,7 @@ function TreeCollectionView({
     <View style={[styles.subCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
       {flatRows.map(({ node, depth, hasKids }, idx) => {
         const isClosed = Boolean(collapsed[node.id]);
+        const isSel = Boolean(selectMode && selectedRowIds?.has(node.id));
         return (
           <View
             key={node.id}
@@ -2239,6 +3023,7 @@ function TreeCollectionView({
                 paddingLeft: 10 + Math.min(depth, 5) * 18,
                 borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
                 borderTopColor: theme.rowSep,
+                backgroundColor: isSel ? theme.accentBg : "transparent",
               },
             ]}
           >
@@ -2262,8 +3047,24 @@ function TreeCollectionView({
                 <View style={[styles.treeDot, { backgroundColor: theme.textDim }]} />
               </View>
             )}
-            <Pressable style={{ flex: 1, paddingVertical: 9 }} onPress={() => onOpenRow(node)}>
-              <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
+            <Pressable
+              style={{ flex: 1, paddingVertical: 9, flexDirection: "row", alignItems: "center", gap: 7 }}
+              onPress={() => {
+                if (selectMode && onToggleSelectRow) {
+                  void Haptics.selectionAsync();
+                  onToggleSelectRow(node.id);
+                } else {
+                  onOpenRow(node);
+                }
+              }}
+            >
+              {selectMode &&
+                (isSel ? (
+                  <IconCheckSquare size={15} color={theme.accent} />
+                ) : (
+                  <IconSquare size={15} color={theme.textDim} />
+                ))}
+              <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
                 {node.title || "Untitled"}
               </Text>
             </Pressable>
@@ -2283,6 +3084,9 @@ function GraphCollectionView({
   fields,
   activeSavedView,
   onOpenRow,
+  selectMode,
+  selectedRowIds,
+  onToggleSelectRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const edgeField = activeSavedView?.graphEdgeField || "";
@@ -2479,7 +3283,8 @@ function GraphCollectionView({
             );
           })}
           {positioned.map((p) => {
-            const active = selectedId === p.node.id;
+            const isSel = Boolean(selectMode && selectedRowIds?.has(p.node.id));
+            const active = selectedId === p.node.id || isSel;
             return (
               <React.Fragment key={p.node.id}>
                 <Circle
@@ -2487,11 +3292,15 @@ function GraphCollectionView({
                   cy={p.y}
                   r={active ? 9 : 6.5}
                   fill={active ? theme.accent : p.color}
-                  stroke={theme.bg}
+                  stroke={isSel ? "#ffffff" : theme.bg}
                   strokeWidth={2}
                   onPress={() => {
                     void Haptics.selectionAsync();
-                    setSelectedId(p.node.id);
+                    if (selectMode && onToggleSelectRow) {
+                      onToggleSelectRow(p.node.id);
+                    } else {
+                      setSelectedId(p.node.id);
+                    }
                   }}
                 />
                 {positioned.length <= 16 && (
@@ -2525,7 +3334,7 @@ function GraphCollectionView({
         )}
       </View>
 
-      {selected && (
+      {selected && !selectMode && (
         <Pressable
           style={[
             styles.atlasCallout,
@@ -2541,6 +3350,41 @@ function GraphCollectionView({
           <IconChevronRight size={14} color={theme.accent} />
         </Pressable>
       )}
+      {selectMode && onToggleSelectRow && (
+        <View style={[styles.subCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+          <Text style={[styles.subCardHead, { color: theme.textMuted }]}>
+            Select items ({selectedRowIds?.size ?? 0} selected)
+          </Text>
+          {rows.map((n) => {
+            const isSel = Boolean(selectedRowIds?.has(n.id));
+            return (
+              <Pressable
+                key={n.id}
+                style={[
+                  styles.unschedRow,
+                  {
+                    borderTopColor: theme.rowSep,
+                    backgroundColor: isSel ? theme.accentBg : "transparent",
+                  },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onToggleSelectRow(n.id);
+                }}
+              >
+                {isSel ? (
+                  <IconCheckSquare size={15} color={theme.accent} />
+                ) : (
+                  <IconSquare size={15} color={theme.textDim} />
+                )}
+                <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                  {n.title || "Untitled"}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
     </View>
   );
 }
@@ -2554,6 +3398,9 @@ function HeatmapCollectionView({
   activeSavedView,
   primaryDateField,
   onOpenRow,
+  selectMode,
+  selectedRowIds,
+  onToggleSelectRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const dateField = activeSavedView?.heatmapDateField || primaryDateField;
@@ -2682,18 +3529,40 @@ function HeatmapCollectionView({
             No activity recorded on this day.
           </Text>
         ) : (
-          selectedItems.map((n) => (
-            <Pressable
-              key={n.id}
-              style={[styles.unschedRow, { borderTopColor: theme.rowSep }]}
-              onPress={() => onOpenRow(n)}
-            >
-              <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
-                {n.title || "Untitled"}
-              </Text>
-              <IconChevronRight size={14} color={theme.textDim} />
-            </Pressable>
-          ))
+          selectedItems.map((n) => {
+            const isSel = Boolean(selectMode && selectedRowIds?.has(n.id));
+            return (
+              <Pressable
+                key={n.id}
+                style={[
+                  styles.unschedRow,
+                  {
+                    borderTopColor: theme.rowSep,
+                    backgroundColor: isSel ? theme.accentBg : "transparent",
+                  },
+                ]}
+                onPress={() => {
+                  if (selectMode && onToggleSelectRow) {
+                    void Haptics.selectionAsync();
+                    onToggleSelectRow(n.id);
+                  } else {
+                    onOpenRow(n);
+                  }
+                }}
+              >
+                {selectMode &&
+                  (isSel ? (
+                    <IconCheckSquare size={15} color={theme.accent} />
+                  ) : (
+                    <IconSquare size={15} color={theme.textDim} />
+                  ))}
+                <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                  {n.title || "Untitled"}
+                </Text>
+                <IconChevronRight size={14} color={theme.textDim} />
+              </Pressable>
+            );
+          })
         )}
       </View>
     </View>
@@ -2708,10 +3577,29 @@ function LightboxCollectionView({
   activeSavedView,
   server,
   onOpenRow,
+  onEnsureNodeBody,
+  selectMode,
+  selectedRowIds,
+  onToggleSelectRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const imgField = activeSavedView?.lightboxImageField;
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const hydratedRequestedRef = useRef<Set<number>>(new Set());
+
+  // Hydrate body_omitted items so body-embedded images render instead of empty placeholders
+  useEffect(() => {
+    if (!onEnsureNodeBody) return;
+    let queued = 0;
+    for (const n of rows) {
+      if (queued >= 24) break;
+      if (!n.body_omitted) continue;
+      if (hydratedRequestedRef.current.has(n.id)) continue;
+      hydratedRequestedRef.current.add(n.id);
+      onEnsureNodeBody(n.id);
+      queued += 1;
+    }
+  }, [rows, onEnsureNodeBody]);
 
   const items = useMemo(
     () =>
@@ -2738,33 +3626,59 @@ function LightboxCollectionView({
   return (
     <View>
       <View style={styles.lightboxGrid}>
-        {items.map((item, idx) => (
-          <Pressable
-            key={item.node.id}
-            style={[
-              styles.lightboxCard,
-              { backgroundColor: theme.bgCard, borderColor: theme.border },
-            ]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              if (item.imageUrl) setViewerIndex(idx);
-              else onOpenRow(item.node);
-            }}
-          >
-            {item.imageSource ? (
-              <Image source={item.imageSource} style={styles.lightboxThumb} resizeMode="cover" />
-            ) : (
-              <View style={[styles.lightboxThumbPlaceholder, { backgroundColor: theme.bgElevated }]}>
-                <IconImage size={24} color={theme.textDim} />
+        {items.map((item, idx) => {
+          const isSel = Boolean(selectMode && selectedRowIds?.has(item.node.id));
+          return (
+            <Pressable
+              key={item.node.id}
+              style={[
+                styles.lightboxCard,
+                {
+                  backgroundColor: isSel ? theme.accentBg : theme.bgCard,
+                  borderColor: isSel ? theme.accent : theme.border,
+                  borderWidth: isSel ? 1.5 : StyleSheet.hairlineWidth,
+                },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                if (selectMode && onToggleSelectRow) {
+                  onToggleSelectRow(item.node.id);
+                } else if (item.imageUrl) {
+                  setViewerIndex(idx);
+                } else {
+                  onOpenRow(item.node);
+                }
+              }}
+            >
+              {item.imageSource ? (
+                <Image source={item.imageSource} style={styles.lightboxThumb} resizeMode="cover" />
+              ) : (
+                <View style={[styles.lightboxThumbPlaceholder, { backgroundColor: theme.bgElevated }]}>
+                  <IconImage size={24} color={theme.textDim} />
+                </View>
+              )}
+              {selectMode && (
+                <View
+                  style={[
+                    styles.lightboxSelectBadge,
+                    { backgroundColor: theme.bgCard, borderColor: isSel ? theme.accent : theme.borderStrong },
+                  ]}
+                >
+                  {isSel ? (
+                    <IconCheckSquare size={15} color={theme.accent} />
+                  ) : (
+                    <IconSquare size={15} color={theme.textDim} />
+                  )}
+                </View>
+              )}
+              <View style={styles.lightboxCaption}>
+                <Text style={[styles.lightboxTitle, { color: theme.text }]} numberOfLines={1}>
+                  {item.node.title || "Untitled"}
+                </Text>
               </View>
-            )}
-            <View style={styles.lightboxCaption}>
-              <Text style={[styles.lightboxTitle, { color: theme.text }]} numberOfLines={1}>
-                {item.node.title || "Untitled"}
-              </Text>
-            </View>
-          </Pressable>
-        ))}
+            </Pressable>
+          );
+        })}
       </View>
 
       <Modal
@@ -2842,6 +3756,9 @@ function TrackerCollectionView({
   rows,
   onOpenRow,
   onUpdateRowProps,
+  selectMode,
+  selectedRowIds,
+  onToggleSelectRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const [weekOffset, setWeekOffset] = useState(0);
@@ -2945,16 +3862,34 @@ function TrackerCollectionView({
       {rows.map((node, idx) => {
         const dates = parseCompletedDates(node);
         const streak = computeStreak(dates, today);
+        const isSel = Boolean(selectMode && selectedRowIds?.has(node.id));
         return (
           <View
             key={node.id}
             style={[
               styles.trackerRow,
               idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.rowSep },
+              isSel && { backgroundColor: theme.accentBg },
             ]}
           >
-            <Pressable style={styles.trackerNameCol} onPress={() => onOpenRow(node)}>
-              <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={1}>
+            <Pressable
+              style={styles.trackerNameCol}
+              onPress={() => {
+                if (selectMode && onToggleSelectRow) {
+                  void Haptics.selectionAsync();
+                  onToggleSelectRow(node.id);
+                } else {
+                  onOpenRow(node);
+                }
+              }}
+            >
+              {selectMode &&
+                (isSel ? (
+                  <IconCheckSquare size={15} color={theme.accent} />
+                ) : (
+                  <IconSquare size={15} color={theme.textDim} />
+                ))}
+              <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
                 {node.title || "Untitled"}
               </Text>
               {streak > 0 && (
@@ -3005,6 +3940,9 @@ function ChartCollectionView({
   collectionNameByNodeId,
   resolveFieldValue,
   onPatchActiveView,
+  selectMode,
+  selectedRowIds,
+  onToggleSelectRow,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const [chartKind, setChartKind] = useState<ChartKind>(activeSavedView?.chartKind || "bar");
@@ -3171,13 +4109,13 @@ function ChartCollectionView({
       }
     }
 
-    const out = Array.from(buckets.entries()).map(([label, vals], i) => ({
+    const rawSeries = Array.from(buckets.entries()).map(([label, vals], i) => ({
       label,
       value: aggregateNums(vals),
       color: CHART_PALETTE[i % CHART_PALETTE.length],
     }));
-    out.sort((a, b) => b.value - a.value);
-    const top = out.slice(0, 10);
+    const sorted = sortChartSeries(rawSeries, chartKind);
+    const top = sorted.slice(0, 10);
 
     const sKeys = Array.from(splitSet).slice(0, 8);
     const sSeries = top.map((cat) => {
@@ -3194,6 +4132,7 @@ function ChartCollectionView({
     return { series: top, splitKeys: sKeys, splitSeries: sSeries };
   }, [
     rows,
+    chartKind,
     groupField,
     splitField,
     hasSplit,
@@ -3576,6 +4515,88 @@ function ChartCollectionView({
           </View>
         </View>
       )}
+      {selectMode && onToggleSelectRow && (
+        <View style={[styles.subCard, { backgroundColor: theme.bgElevated, borderColor: theme.border, marginTop: 6 }]}>
+          <Text style={[styles.subCardHead, { color: theme.textMuted }]}>
+            Items ({selectedRowIds?.size ?? 0} selected)
+          </Text>
+          {rows.map((n) => {
+            const isSel = Boolean(selectedRowIds?.has(n.id));
+            return (
+              <Pressable
+                key={n.id}
+                style={[
+                  styles.unschedRow,
+                  {
+                    borderTopColor: theme.rowSep,
+                    backgroundColor: isSel ? theme.accentBg : "transparent",
+                  },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onToggleSelectRow(n.id);
+                }}
+              >
+                {isSel ? (
+                  <IconCheckSquare size={15} color={theme.accent} />
+                ) : (
+                  <IconSquare size={15} color={theme.textDim} />
+                )}
+                <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                  {n.title || "Untitled"}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+}
+
+function ChronicleSelectOverlay({
+  rows,
+  selectedRowIds,
+  onToggleSelectRow,
+}: {
+  rows: TrackrNode[];
+  selectedRowIds?: Set<number>;
+  onToggleSelectRow: (id: number) => void;
+}) {
+  const { theme } = useTheme();
+  return (
+    <View style={[styles.subCard, { backgroundColor: theme.bgCard, borderColor: theme.border, marginTop: 8 }]}>
+      <Text style={[styles.subCardHead, { color: theme.textMuted }]}>
+        Select items ({selectedRowIds?.size ?? 0} selected)
+      </Text>
+      {rows.map((n) => {
+        const isSel = Boolean(selectedRowIds?.has(n.id));
+        return (
+          <Pressable
+            key={n.id}
+            style={[
+              styles.unschedRow,
+              {
+                borderTopColor: theme.rowSep,
+                backgroundColor: isSel ? theme.accentBg : "transparent",
+              },
+            ]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onToggleSelectRow(n.id);
+            }}
+          >
+            {isSel ? (
+              <IconCheckSquare size={15} color={theme.accent} />
+            ) : (
+              <IconSquare size={15} color={theme.textDim} />
+            )}
+            <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+              {n.title || "Untitled"}
+            </Text>
+          </Pressable>
+        );
+      })}
     </View>
   );
 }
@@ -3588,15 +4609,31 @@ export function CollectionExtraView(props: ExtraViewProps) {
       return <TimelineCollectionView {...props} />;
     case "chronicle":
       return (
-        <ChronicleView
-          rows={props.rows}
-          fields={props.fields}
-          activeSavedView={props.activeSavedView}
-          primaryDateField={props.primaryDateField}
-          onOpenRow={props.onOpenRow}
-          onPatchActiveView={props.onPatchActiveView}
-          renderRowActionPills={props.renderRowActionPills}
-        />
+        <View>
+          <ChronicleView
+            rows={props.rows}
+            fields={props.fields}
+            activeSavedView={props.activeSavedView}
+            primaryDateField={props.primaryDateField}
+            onOpenRow={(node) => {
+              if (props.selectMode && props.onToggleSelectRow) {
+                void Haptics.selectionAsync();
+                props.onToggleSelectRow(node.id);
+              } else {
+                props.onOpenRow(node);
+              }
+            }}
+            onPatchActiveView={props.onPatchActiveView}
+            renderRowActionPills={props.renderRowActionPills}
+          />
+          {props.selectMode && props.onToggleSelectRow && (
+            <ChronicleSelectOverlay
+              rows={props.rows}
+              selectedRowIds={props.selectedRowIds}
+              onToggleSelectRow={props.onToggleSelectRow}
+            />
+          )}
+        </View>
       );
     case "atlas":
       return <AtlasCollectionView {...props} />;
@@ -4160,4 +5197,37 @@ const styles = StyleSheet.create({
   legendRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   legendDot: { width: 9, height: 9, borderRadius: 999 },
   legendTxt: { flex: 1, fontSize: 12.5, fontWeight: "500" },
+  splitRelChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  matrixAddCellBtn: {
+    alignSelf: "flex-start",
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 2,
+  },
+  matrixMoveConfirmBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 11,
+    borderRadius: 10,
+    marginTop: 4,
+  },
+  lightboxSelectBadge: {
+    position: "absolute",
+    top: 6,
+    right: 6,
+    padding: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
 });

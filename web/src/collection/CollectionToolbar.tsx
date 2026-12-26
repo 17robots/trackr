@@ -1,11 +1,11 @@
-import { For, lazy, Loading, Show } from "solid-js";
+import { createSignal, For, lazy, Loading, onCleanup, Show } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
-import { isComputedField } from "../api";
+import { isComputedField, type SavedBaseView } from "../api";
 import { isNarrowViewport } from "../app/mobile";
 import type { CollectionExportFormat } from "../exporting";
 import { evaluateComputedField } from "../formulas";
-import { iconForViewType } from "../collectionEngine";
-import { isDateLikeColumn, sortFieldLabel } from "./collectionHelpers";
+import { iconForViewType, makeViewId } from "../collectionEngine";
+import { isDateLikeColumn, sortFieldLabel, type ExtendedSavedBaseView } from "./collectionHelpers";
 import type { DateGroupBucket } from "../api";
 import {
   IconArrowUpDown,
@@ -116,9 +116,51 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
     resetSorts,
     toggleColumn,
     toggleMenu,
+    toggleFilterEnabled,
+    toggleFilterPinned,
+    currentOptionsForCol,
+    importToast,
+    setImportToast,
     triggerToolbarAddNew,
     activeLabels,
   } = p.ctx;
+
+  const [tabCtxMenu, setTabCtxMenu] = createSignal<{
+    view: SavedBaseView;
+    left: number;
+    top: number;
+  } | null>(null);
+  let importToastTimer: number | undefined;
+  onCleanup(() => {
+    if (importToastTimer !== undefined) window.clearTimeout(importToastTimer);
+  });
+
+  function showImportToast(msg: string) {
+    setImportToast(msg);
+    if (importToastTimer !== undefined) window.clearTimeout(importToastTimer);
+    importToastTimer = window.setTimeout(() => {
+      setImportToast(null);
+    }, 5500);
+  }
+
+  function duplicateSavedView(v: SavedBaseView) {
+    const copy: SavedBaseView = {
+      ...v,
+      id: makeViewId(),
+      name: `${v.name} copy`,
+      filters: v.filters.map((f) => ({ ...f, id: makeViewId() })),
+      sorts: v.sorts ? v.sorts.map((s) => ({ ...s })) : undefined,
+    };
+    props.onChangeViews([...viewsList(), copy], copy.id);
+  }
+
+  function deleteSavedView(id: string) {
+    const list = viewsList();
+    if (list.length <= 1) return;
+    const next = list.filter((v) => v.id !== id);
+    const nextActive = activeView().id === id ? next[0].id : activeView().id;
+    props.onChangeViews(next, nextActive);
+  }
 
   function handleExport(format: CollectionExportFormat) {
     // Formula and rollup columns are computed, not stored, so evaluate them for the file.
@@ -148,9 +190,21 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
       if (!file || !props.onQuickCreate) return;
       const [text, { parseCsvForCollection }] = await Promise.all([file.text(), import("../vaultTransfer")]);
       const parsed = parseCsvForCollection(text);
-      for (const row of parsed.rows.slice(0, 500)) {
+      const batch = parsed.rows.slice(0, 500);
+      let imported = 0;
+      for (const row of batch) {
         await props.onQuickCreate(row.title, row.props);
+        imported += 1;
       }
+      const inferredCols =
+        parsed.inferredFields.length > 0
+          ? parsed.inferredFields.map((f) => f.name)
+          : parsed.headers.filter((h) => h.toLowerCase() !== "title");
+      const colSummary =
+        inferredCols.length > 0
+          ? ` · inferred columns: ${inferredCols.slice(0, 5).join(", ")}${inferredCols.length > 5 ? ` +${inferredCols.length - 5}` : ""}`
+          : "";
+      showImportToast(`Imported ${imported} ${imported === 1 ? "row" : "rows"}${colSummary}`);
     };
     inp.click();
   }
@@ -178,6 +232,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
   }
 
   return (
+    <>
     <div
       class={props.headerDraggable ? "base-header draggable" : "base-header"}
       onPointerDown={(e) => props.onHeaderPointerDown?.(e)}
@@ -576,6 +631,58 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                         )}
                       </For>
                     </div>
+                    <Show when={activeView().groupBy}>
+                      {(() => {
+                        const ext = () => activeView() as ExtendedSavedBaseView;
+                        const grpSort = () => ext().groupSortDir ?? "manual";
+                        const hasChoices = () => Boolean(fieldByCol(activeView().groupBy!)?.choices?.length);
+                        return (
+                          <>
+                            <div class="popover-divider" />
+                            <div class="popover-label">Group order</div>
+                            <div class="segmented" style="width: 100%; margin-top: 4px">
+                              {(
+                                [
+                                  { id: "manual", label: "Manual" },
+                                  { id: "asc", label: "A→Z" },
+                                  { id: "desc", label: "Z→A" },
+                                ] as const
+                              ).map((opt) => (
+                                <button
+                                  type="button"
+                                  style="flex: 1"
+                                  class={grpSort() === opt.id ? "active" : ""}
+                                  onClick={() =>
+                                    patchActiveView({
+                                      groupSortDir: opt.id === "manual" ? undefined : opt.id,
+                                    } as Partial<SavedBaseView>)
+                                  }
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                            <Show when={hasChoices()}>
+                              <label
+                                class="row"
+                                style="gap: 6px; margin-top: 8px; padding: 2px 4px; font-size: 12px; cursor: pointer"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={ext().groupHideEmpty !== false}
+                                  onChange={(e) =>
+                                    patchActiveView({
+                                      groupHideEmpty: e.currentTarget.checked,
+                                    } as Partial<SavedBaseView>)
+                                  }
+                                />
+                                <span>Hide empty groups</span>
+                              </label>
+                            </Show>
+                          </>
+                        );
+                      })()}
+                    </Show>
                     <Show
                       when={
                         activeView().groupBy &&
@@ -642,7 +749,11 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                   nodes={props.nodes}
                   poolNodes={poolNodes()}
                   hostNode={props.hostNode ? { id: props.hostNode.id, title: props.hostNode.title } : null}
+                  fieldByCol={fieldByCol}
+                  choicesForCol={(col) => currentOptionsForCol(col).choices}
                   resolveScriptField={resolveScriptField}
+                  onToggleFilterPinned={toggleFilterPinned}
+                  onToggleFilterEnabled={toggleFilterEnabled}
                   onSetFilterTab={setFilterTab}
                   onPatchActiveView={patchActiveView}
                   onClose={() => {
@@ -901,6 +1012,181 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
         <Show when={props.headerRight}>{props.headerRight}</Show>
       </div>
     </div>
+
+    {/* Notion-style Saved View Tabs bar when 2+ saved views exist */}
+    <Show when={viewsList().length >= 2}>
+      <div
+        class="base-view-tabs"
+        role="tablist"
+        aria-label="Saved views"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <For each={viewsList()}>
+          {(v) => {
+            const isCur = () => v.id === activeView().id;
+            return (
+              <div class={isCur() ? "base-view-tab-wrap active" : "base-view-tab-wrap"}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isCur() ? "true" : "false"}
+                  class={isCur() ? "base-view-tab active" : "base-view-tab"}
+                  title={`${v.name} (right-click for options)`}
+                  onClick={() => {
+                    setTabCtxMenu(null);
+                    if (!isCur()) props.onChangeViews(viewsList(), v.id);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTabCtxMenu({
+                      view: v,
+                      left: Math.max(12, Math.min(e.clientX, window.innerWidth - 200)),
+                      top: Math.max(12, Math.min(e.clientY, window.innerHeight - 190)),
+                    });
+                  }}
+                >
+                  <span class="base-view-icon">{iconForViewType(v.type)}</span>
+                  <span class="base-view-tab-name">{v.name}</span>
+                  <Show when={v.locked}>
+                    <IconLock size={10} />
+                  </Show>
+                </button>
+                <Show when={isCur()}>
+                  <button
+                    type="button"
+                    class="base-view-tab-more"
+                    title={`Options for "${v.name}"`}
+                    aria-label={`Options for "${v.name}"`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setTabCtxMenu((cur) =>
+                        cur?.view.id === v.id
+                          ? null
+                          : {
+                              view: v,
+                              left: Math.max(12, Math.min(rect.left, window.innerWidth - 200)),
+                              top: Math.max(12, Math.min(rect.bottom + 4, window.innerHeight - 190)),
+                            },
+                      );
+                    }}
+                  >
+                    ⋯
+                  </button>
+                </Show>
+              </div>
+            );
+          }}
+        </For>
+        <button
+          type="button"
+          class="base-view-tab-add"
+          title="Add view (Alt+V)"
+          onClick={() => setOpenMenu("newView")}
+        >
+          +
+        </button>
+      </div>
+    </Show>
+
+    <Show when={tabCtxMenu()}>
+      {(cm) => (
+        <Portal>
+          <div
+            style="position: fixed; inset: 0; z-index: 109"
+            onClick={() => setTabCtxMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setTabCtxMenu(null);
+            }}
+          />
+          <div
+            class="base-popover"
+            style={{
+              position: "fixed",
+              left: `${cm().left}px`,
+              top: `${cm().top}px`,
+              "min-width": "172px",
+              "z-index": "110",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              class="popover-item"
+              onClick={() => {
+                const target = cm().view;
+                setTabCtxMenu(null);
+                if (target.id !== activeView().id) {
+                  props.onChangeViews(viewsList(), target.id);
+                }
+                setOpenMenu("viewOptions");
+              }}
+            >
+              <span>✎</span>
+              <span>Rename / Edit</span>
+            </button>
+            <button
+              type="button"
+              class="popover-item"
+              onClick={() => {
+                const target = cm().view;
+                setTabCtxMenu(null);
+                duplicateSavedView(target);
+              }}
+            >
+              <span>⧉</span>
+              <span>Duplicate</span>
+            </button>
+            <button
+              type="button"
+              class="popover-item"
+              onClick={() => {
+                const target = cm().view;
+                setTabCtxMenu(null);
+                patchViewById(target.id, { locked: target.locked ? undefined : true });
+              }}
+            >
+              <span>{cm().view.locked ? "🔓" : "🔒"}</span>
+              <span>{cm().view.locked ? "Unlock view" : "Lock view"}</span>
+            </button>
+            <Show when={viewsList().length > 1}>
+              <div class="popover-divider" />
+              <button
+                type="button"
+                class="popover-item danger-text"
+                onClick={() => {
+                  const target = cm().view;
+                  setTabCtxMenu(null);
+                  deleteSavedView(target.id);
+                }}
+              >
+                <span>×</span>
+                <span>Delete view</span>
+              </button>
+            </Show>
+          </div>
+        </Portal>
+      )}
+    </Show>
+
+    <Show when={importToast()}>
+      {(msg) => (
+        <div class="base-import-toast" role="status" onPointerDown={(e) => e.stopPropagation()}>
+          <span>✓ {msg()}</span>
+          <button
+            type="button"
+            class="filter-x"
+            title="Dismiss"
+            onClick={() => setImportToast(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
+    </Show>
+    </>
   );
 }
 

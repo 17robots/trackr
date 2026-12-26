@@ -1,10 +1,31 @@
 // Import parsers: CSV rows and Markdown notes with YAML frontmatter. Writers live in exporting.ts.
 
-import type { PropValue } from "./api";
+import {
+  notionColorForValue,
+  type CollectionFieldSpec,
+  type NotionColor,
+  type PropValue,
+} from "./api";
 
-interface ParsedCsvImport {
+export const DEFAULT_CSV_IMPORT_MAX_ROWS = 5000;
+
+export interface CsvImportSummary {
+  imported: number;
+  skipped: number;
+  truncated: number;
+  inferredFields: CollectionFieldSpec[];
+}
+
+export interface ParsedCsvImport {
   headers: string[];
   rows: { title: string; props: Record<string, PropValue> }[];
+  inferredFields: CollectionFieldSpec[];
+  summary: CsvImportSummary;
+}
+
+export interface ParseCsvCollectionOptions {
+  /** Maximum rows to import (defaults to 5000; pass Infinity for no cap). */
+  maxRows?: number;
 }
 
 /** RFC-4180 CSV parser: quoted fields with embedded commas, quotes and newlines. */
@@ -75,13 +96,125 @@ export function inferCsvPropValue(raw: string): PropValue {
 
 const FORBIDDEN_IMPORT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-export function parseCsvForCollection(text: string): ParsedCsvImport {
+const CSV_BOOL_TRUE = new Set(["true"]);
+const CSV_BOOL_FALSE = new Set(["false"]);
+const CSV_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+const CSV_URL_RE = /^https?:\/\/[^\s/$.?#].[^\s]*$/i;
+const CSV_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const CSV_PLAIN_NUM_RE = /^-?(0|[1-9]\d{0,2}(?:,\d{3})*|[1-9]\d*)(\.\d+)?$/;
+const CSV_CURRENCY_RE = /^(-?)\s*([$€£¥])\s*(0|[1-9]\d{0,2}(?:,\d{3})*|[1-9]\d*)(\.\d{1,2})?$/;
+
+/** Infers a typed CollectionFieldSpec from sample non-empty cell values of a CSV column. */
+export function inferCsvColumnType(name: string, sampleValues: readonly string[]): CollectionFieldSpec {
+  const nonEmpty = sampleValues.map((v) => v.trim()).filter(Boolean);
+  if (nonEmpty.length === 0) {
+    return { name, type: "text" };
+  }
+
+  if (nonEmpty.every((v) => {
+    const low = v.toLowerCase();
+    return CSV_BOOL_TRUE.has(low) || CSV_BOOL_FALSE.has(low);
+  })) {
+    return { name, type: "checkbox" };
+  }
+
+  if (nonEmpty.every((v) => CSV_ISO_DATE_RE.test(v))) {
+    return { name, type: "date" };
+  }
+
+  if (nonEmpty.every((v) => CSV_URL_RE.test(v))) {
+    return { name, type: "url" };
+  }
+
+  if (nonEmpty.every((v) => CSV_EMAIL_RE.test(v))) {
+    return { name, type: "email" };
+  }
+
+  const currencyMatches = nonEmpty.map((v) => v.match(CSV_CURRENCY_RE));
+  if (currencyMatches.every((m) => m !== null)) {
+    const sym = currencyMatches[0]?.[2] || "$";
+    return { name, type: "currency", currencySymbol: sym };
+  }
+
+  if (nonEmpty.every((v) => CSV_PLAIN_NUM_RE.test(v))) {
+    return { name, type: "number" };
+  }
+
+  // Repeated short categorical values become a typed Select column with colored options.
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  let shortAndSingleLine = true;
+  for (const v of nonEmpty) {
+    if (v.length > 40 || /[\r\n]/.test(v)) {
+      shortAndSingleLine = false;
+      break;
+    }
+    const low = v.toLowerCase();
+    if (!seen.has(low)) {
+      seen.add(low);
+      unique.push(v);
+    }
+  }
+  const hasRepeats = unique.length < nonEmpty.length;
+  if (shortAndSingleLine && nonEmpty.length >= 2 && hasRepeats && unique.length >= 1 && unique.length <= 12) {
+    const choiceColors: Record<string, NotionColor> = {};
+    for (const c of unique) choiceColors[c] = notionColorForValue(c);
+    return { name, type: "select", choices: unique, choiceColors };
+  }
+
+  return { name, type: "text" };
+}
+
+function coerceCsvValueForSpec(raw: string, spec: CollectionFieldSpec | undefined): PropValue {
+  const trimmed = raw.trim();
+  if (!spec) return inferCsvPropValue(trimmed);
+  if (spec.type === "checkbox") {
+    const low = trimmed.toLowerCase();
+    if (CSV_BOOL_TRUE.has(low)) return true;
+    if (CSV_BOOL_FALSE.has(low)) return false;
+  }
+  if (spec.type === "currency") {
+    const m = trimmed.match(CSV_CURRENCY_RE);
+    if (m) {
+      const n = Number(`${m[1]}${m[3].replace(/,/g, "")}${m[4] ?? ""}`);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  if (spec.type === "number") {
+    const cleaned = trimmed.replace(/,/g, "");
+    const n = Number(cleaned);
+    if (Number.isFinite(n)) return n;
+  }
+  if (spec.type === "date" || spec.type === "url" || spec.type === "email" || spec.type === "select") {
+    return trimmed;
+  }
+  return inferCsvPropValue(trimmed);
+}
+
+export function parseCsvForCollection(
+  text: string,
+  opts?: ParseCsvCollectionOptions,
+): ParsedCsvImport {
   const matrix = parseCsvMatrix(text);
-  if (matrix.length === 0) return { headers: [], rows: [] };
+  if (matrix.length === 0) {
+    return {
+      headers: [],
+      rows: [],
+      inferredFields: [],
+      summary: { imported: 0, skipped: 0, truncated: 0, inferredFields: [] },
+    };
+  }
   // Columns keep their positions; a blank header just means that column is skipped.
   const columns = matrix[0].map((h) => h.trim());
   const headers = columns.filter(Boolean);
-  if (headers.length === 0) return { headers: [], rows: [] };
+  if (headers.length === 0) {
+    return {
+      headers: [],
+      rows: [],
+      inferredFields: [],
+      summary: { imported: 0, skipped: 0, truncated: 0, inferredFields: [] },
+    };
+  }
 
   let titleIdx = columns.findIndex((h) => {
     const low = h.toLowerCase();
@@ -89,21 +222,72 @@ export function parseCsvForCollection(text: string): ParsedCsvImport {
   });
   if (titleIdx < 0) titleIdx = columns.findIndex(Boolean);
 
-  const rows: { title: string; props: Record<string, PropValue> }[] = [];
+  const maxRows = opts?.maxRows ?? DEFAULT_CSV_IMPORT_MAX_ROWS;
+  const colSamples = new Map<number, string[]>();
+  const validLineIndices: number[] = [];
+  let skipped = 0;
+  let truncated = 0;
+
   for (let r = 1; r < matrix.length; r += 1) {
     const line = matrix[r];
     const title = (line[titleIdx] ?? "").trim();
-    if (!title) continue;
+    if (!title) {
+      skipped += 1;
+      continue;
+    }
+    if (validLineIndices.length >= maxRows) {
+      truncated += 1;
+      continue;
+    }
+    validLineIndices.push(r);
+    for (let c = 0; c < columns.length; c += 1) {
+      if (c === titleIdx || !columns[c] || FORBIDDEN_IMPORT_KEYS.has(columns[c])) continue;
+      const val = (line[c] ?? "").trim();
+      if (!val) continue;
+      let samples = colSamples.get(c);
+      if (!samples) {
+        samples = [];
+        colSamples.set(c, samples);
+      }
+      if (samples.length < 200) samples.push(val);
+    }
+  }
+
+  const inferredFields: CollectionFieldSpec[] = [];
+  const specByCol = new Map<number, CollectionFieldSpec>();
+  for (let c = 0; c < columns.length; c += 1) {
+    const colName = columns[c];
+    if (c === titleIdx || !colName || FORBIDDEN_IMPORT_KEYS.has(colName)) continue;
+    const spec = inferCsvColumnType(colName, colSamples.get(c) ?? []);
+    inferredFields.push(spec);
+    specByCol.set(c, spec);
+  }
+
+  const rows: { title: string; props: Record<string, PropValue> }[] = [];
+  for (const r of validLineIndices) {
+    const line = matrix[r];
+    const title = (line[titleIdx] ?? "").trim();
     const props: Record<string, PropValue> = {};
     for (let c = 0; c < columns.length; c += 1) {
       if (c === titleIdx || !columns[c] || FORBIDDEN_IMPORT_KEYS.has(columns[c])) continue;
       const val = (line[c] ?? "").trim();
       if (!val) continue;
-      props[columns[c]] = inferCsvPropValue(val);
+      props[columns[c]] = coerceCsvValueForSpec(val, specByCol.get(c));
     }
     rows.push({ title, props });
   }
-  return { headers, rows };
+
+  return {
+    headers,
+    rows,
+    inferredFields,
+    summary: {
+      imported: rows.length,
+      skipped,
+      truncated,
+      inferredFields,
+    },
+  };
 }
 
 export interface ParsedMarkdownNote {

@@ -7,12 +7,19 @@ import {
   type Model,
   type TrackrNode,
 } from "../api";
+import {
+  buildLinkedDatabaseBlockConfig,
+  type LinkedDatabaseSelection,
+} from "../app/collectionFields";
 import type { AddBlockKind } from "../app/modalState";
 import type { Automation } from "../automations/model";
+import { consumePendingAddBlockLinkedMode } from "../editor/slashCommands";
 import { PAGE_TILE } from "../pageTile";
 import { REPORT_KIND_META, type ReportDef } from "../reports";
 import { builtinCollectionConfig } from "../app/templateCloning";
 import { focusInput } from "./dcfFields";
+
+export { buildLinkedDatabaseBlockConfig, type LinkedDatabaseSelection };
 
 export function AddBlockModal(props: {
   initialKind: AddBlockKind;
@@ -64,6 +71,24 @@ export function AddBlockModal(props: {
     },
   };
   const [title, setTitle] = createSignal("");
+  const [collectionMode, setCollectionMode] = createSignal<"new" | "linked">(
+    consumePendingAddBlockLinkedMode() && props.initialKind === "collection" && props.allCollections.length > 0
+      ? "linked"
+      : "new",
+  );
+  const [linkedSearch, setLinkedSearch] = createSignal("");
+  const [linkedColId, setLinkedColId] = createSignal<number | null>(
+    props.allCollections[0]?.block.id ?? null,
+  );
+  const filteredCollections = () => {
+    const q = linkedSearch().trim().toLowerCase();
+    if (!q) return props.allCollections;
+    return props.allCollections.filter(
+      (c) =>
+        c.title.toLowerCase().includes(q) ||
+        c.containerTitle.toLowerCase().includes(q),
+    );
+  };
   const [starterId, setStarterId] = createSignal("");
   const starter = () => props.starters.find((b) => b.id === starterId()) ?? null;
   const [openIn, setOpenIn] = createSignal<"center" | "side" | "full">("center");
@@ -105,6 +130,17 @@ export function AddBlockModal(props: {
     const k = kind();
     let cfg: Record<string, string> = {};
     let blockTitle = title().trim();
+    if (k === "collection" && collectionMode() === "linked") {
+      const pickedCol =
+        props.allCollections.find((c) => c.block.id === linkedColId()) ??
+        filteredCollections()[0];
+      if (!pickedCol) return;
+      const sourcePage =
+        props.sourcePages.find((p) => p.id === pickedCol.block.container_id) ?? null;
+      const payload = buildLinkedDatabaseBlockConfig(pickedCol, sourcePage, title());
+      await props.onAdd(payload);
+      return;
+    }
     if (k === "collection") {
       const mList = selectedModels();
       blockTitle =
@@ -222,6 +258,75 @@ export function AddBlockModal(props: {
           <button type="button" class="icon-btn" onClick={props.onClose}>×</button>
         </div>
 
+        <Show when={kind() === "collection" && props.allCollections.length > 0}>
+          <div class="field">
+            <div class="segmented" style="width: 100%">
+              <button
+                type="button"
+                style="flex: 1"
+                class={collectionMode() === "new" ? "active" : ""}
+                onClick={() => setCollectionMode("new")}
+              >
+                ⊞ New database
+              </button>
+              <button
+                type="button"
+                style="flex: 1"
+                class={collectionMode() === "linked" ? "active" : ""}
+                onClick={() => setCollectionMode("linked")}
+              >
+                ↗ Linked view of database
+              </button>
+            </div>
+          </div>
+        </Show>
+
+        <Show when={kind() === "collection" && collectionMode() === "linked"}>
+          <div class="field">
+            <label>
+              <span>Select source database</span>
+              <span>independent filters, sorts &amp; views</span>
+            </label>
+            <input
+              class="input compact"
+              ref={(el) => focusInput(el)}
+              value={linkedSearch()}
+              onInput={(e) => setLinkedSearch(e.currentTarget.value)}
+              placeholder="Filter databases by name…"
+            />
+            <div class="popover-list" style="max-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px; margin-top: 4px">
+              <For each={filteredCollections()}>
+                {(col) => {
+                  const selected = () => (linkedColId() ?? filteredCollections()[0]?.block.id) === col.block.id;
+                  return (
+                    <button
+                      type="button"
+                      class={selected() ? "popover-item active" : "popover-item"}
+                      onClick={() => {
+                        setLinkedColId(col.block.id);
+                      }}
+                    >
+                      <span class="base-view-icon">⊞</span>
+                      <span class="popover-item-label">{col.title}</span>
+                      <Show when={col.containerTitle && col.containerTitle !== col.title}>
+                        <span class="popover-item-meta">{col.containerTitle}</span>
+                      </Show>
+                      <Show when={selected()}>
+                        <span class="popover-check">✓</span>
+                      </Show>
+                    </button>
+                  );
+                }}
+              </For>
+              <Show when={filteredCollections().length === 0}>
+                <div class="muted" style="padding: 8px; font-size: 12px">
+                  No matching databases
+                </div>
+              </Show>
+            </div>
+          </div>
+        </Show>
+
         <Show when={kind() === "page" && props.subPages.length > 0}>
           <div class="field">
             <label><span>Page</span></label>
@@ -238,7 +343,13 @@ export function AddBlockModal(props: {
           </div>
         </Show>
 
-        <Show when={kind() !== "button" && !(kind() === "page" && existingPageId() !== "")}>
+        <Show
+          when={
+            kind() !== "button" &&
+            !(kind() === "page" && existingPageId() !== "") &&
+            !(kind() === "collection" && collectionMode() === "linked")
+          }
+        >
           <div class="field">
             <label><span>{kind() === "page" ? "New Page Name" : "Title"}</span></label>
             <input
@@ -252,7 +363,7 @@ export function AddBlockModal(props: {
           </div>
         </Show>
 
-        <Show when={kind() === "collection" && props.starters.length > 0}>
+        <Show when={kind() === "collection" && collectionMode() === "new" && props.starters.length > 0}>
           <div class="field">
             <label>
               <span>Start from</span>
@@ -281,7 +392,7 @@ export function AddBlockModal(props: {
           </div>
         </Show>
 
-        <Show when={kind() === "collection"}>
+        <Show when={kind() === "collection" && collectionMode() === "new"}>
           <div class="field">
             <label>
               <span>Open entries in</span>
@@ -401,7 +512,7 @@ export function AddBlockModal(props: {
           </Show>
         </Show>
 
-        <Show when={kind() === "collection"}>
+        <Show when={kind() === "collection" && collectionMode() === "new"}>
           <div class="field">
             <label>
               <span>Placement</span>
@@ -449,7 +560,7 @@ export function AddBlockModal(props: {
         </Show>
 
         {/* Multi-Source Picker (Collections + Containers) */}
-        <Show when={kind() === "collection" && advancedOpen() && scope() === "custom"}>
+        <Show when={kind() === "collection" && collectionMode() === "new" && advancedOpen() && scope() === "custom"}>
           <div class="sources-box">
             <Show when={props.allCollections.length > 0}>
               <div class="field">
@@ -508,7 +619,7 @@ export function AddBlockModal(props: {
         {/* Multi-Model Picker */}
         <Show
           when={
-            ((kind() === "collection" && advancedOpen()) || kind() === "button") &&
+            ((kind() === "collection" && collectionMode() === "new" && advancedOpen()) || kind() === "button") &&
             props.models.length > 0
           }
         >
@@ -540,7 +651,7 @@ export function AddBlockModal(props: {
           </div>
         </Show>
 
-        <Show when={kind() === "collection"}>
+        <Show when={kind() === "collection" && collectionMode() === "new"}>
           <div class="field">
             <label><span>Extra Collection Fields (comma-separated, optional)</span></label>
             <input
@@ -554,7 +665,15 @@ export function AddBlockModal(props: {
 
         <div class="modal-footer">
           <button type="button" class="btn" onClick={props.onClose}>Cancel</button>
-          <button type="submit" class="btn primary">{BLOCK_KIND_META[kind()].submitLabel}</button>
+          <button
+            type="submit"
+            class="btn primary"
+            disabled={kind() === "collection" && collectionMode() === "linked" && filteredCollections().length === 0}
+          >
+            {kind() === "collection" && collectionMode() === "linked"
+              ? "Insert Linked View"
+              : BLOCK_KIND_META[kind()].submitLabel}
+          </button>
         </div>
       </form>
     </div>

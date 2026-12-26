@@ -1,6 +1,8 @@
+import { writeClipboardText } from "../clipboardText";
 import { hasActiveTextSelection, hasOpenOverlayBackdrop, isTypingTarget } from "../shortcuts";
 import type { CollectionCtx } from "./context";
-import { groupValueForColumn } from "../collectionEngine";
+import { fieldValueOf, groupValueForColumn } from "../collectionEngine";
+import { formatTableRangeTsv } from "./collectionHelpers";
 import { runPageKey } from "../pageKeys";
 
 // Keyboard handling for a collection (`.base-wrap` keydown, and window
@@ -34,6 +36,8 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     setSearchQuery,
     selectedIds,
     setSelectedIds,
+    tableRangeSel,
+    setTableRangeSel,
     rowMenu,
     setRowMenu,
     tplMenuOpen,
@@ -43,6 +47,8 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     focusedColIdx,
     setFocusedColIdx,
     isSharedModelField,
+    poolNodes,
+    effectiveModelForm,
     viewsList,
     activeView,
     allColumns,
@@ -150,6 +156,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     if (mod && !e.altKey && !e.shiftKey && low === "s") {
       e.preventDefault();
       e.stopPropagation();
+      if (activeView().locked) return;
       const opening = openMenu() !== "sort";
       toggleMenu("sort");
       if (!opening) {
@@ -209,6 +216,24 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
         props.onOpenNode(target);
       }
       return;
+    }
+
+    // Table cell range Ctrl/⌘+C -> TSV copy takes precedence over whole-node copy!
+    if (mod && !e.shiftKey && !e.altKey && low === "c" && vType === "table" && tableRangeSel() !== null) {
+      if (!hasActiveTextSelection()) {
+        const rng = tableRangeSel()!;
+        const pool = poolNodes();
+        const form = effectiveModelForm();
+        const tsv = formatTableRangeTsv(navRows(), visibleColumns(), rng, (node, col) =>
+          fieldValueOf(node, col, pool, form, props.formsByModel, props.collectionNameByNodeId),
+        );
+        if (tsv) {
+          e.preventDefault();
+          e.stopPropagation();
+          void writeClipboardText(tsv);
+          return;
+        }
+      }
     }
 
     // Ctrl/⌘+C / Ctrl/⌘+X / Ctrl/⌘+V -> Copy, Cut, Paste items in collection (CalendarView handles its own day-aware copy/paste!)
@@ -318,6 +343,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
 
     // Alt+P -> New property (name, ↑↓ type, ↵ add; e.code: Alt+P types "π" on macOS)
     if (e.altKey && !mod && !e.shiftKey && (e.code === "KeyP" || low === "p")) {
+      if (activeView().locked) return;
       if (props.onSaveFieldSpec || props.onAddProperty) {
         e.preventDefault();
         e.stopPropagation();
@@ -328,6 +354,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
 
     // Properties popup shortcut: p (and Shift+P)
     if (!e.altKey && !mod && low === "p") {
+      if (activeView().locked) return;
       if (allColumns().length > 0 || props.onSaveFieldSpec || props.onAddProperty) {
         e.preventDefault();
         e.stopPropagation();
@@ -348,6 +375,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
 
     // Edit focused property column shortcut: Shift+E
     if (!e.altKey && e.shiftKey && low === "e" && focusedColIdx() > 0) {
+      if (activeView().locked) return;
       const col = visibleColumns()[focusedColIdx() - 1];
       if (col && col !== "page") {
         const anchor =
@@ -378,6 +406,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       return;
     }
     if (!e.altKey && e.shiftKey && low === "f") {
+      if (activeView().locked) return;
       e.preventDefault();
       e.stopPropagation();
       toggleMenu("filter");
@@ -386,6 +415,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
 
     // Sort menu shortcut: s
     if (!e.altKey && !e.shiftKey && low === "s") {
+      if (activeView().locked) return;
       e.preventDefault();
       e.stopPropagation();
       const opening = openMenu() !== "sort";
@@ -504,6 +534,13 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
         e.stopPropagation();
         setSearchQuery("");
         setSearchOpen(false);
+        refocusCollection();
+        return;
+      }
+      if (tableRangeSel() !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        setTableRangeSel(null);
         refocusCollection();
         return;
       }
@@ -654,10 +691,11 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
           e.preventDefault();
           e.stopPropagation();
           const destColName = cols[nextColIdx][0];
+          const rawDest = board().groupRawValues.get(destColName);
           props.onQuickPropChange(
             focused,
             board().groupKey,
-            groupValueForColumn(destColName),
+            rawDest !== undefined ? rawDest : groupValueForColumn(destColName),
           );
           focusItemId(focused.id);
         }
@@ -775,6 +813,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       focusedColIdx() > 0 &&
       (low === "h" || e.key === "ArrowLeft" || low === "l" || e.key === "ArrowRight")
     ) {
+      if (activeView().locked) return;
       const col = visibleColumns()[focusedColIdx() - 1];
       const dir: -1 | 1 = low === "h" || e.key === "ArrowLeft" ? -1 : 1;
       if (col && moveVisibleColumnOrder(col, dir)) {
@@ -938,6 +977,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     } else if (e.key === "Delete") {
       // Shift+Delete on a focused property column deletes that property column; plain Delete deletes the focused row (or clears the focused cell with Alt+Delete!)
       if (e.shiftKey && focusedColIdx() > 0 && props.onDeleteProperty) {
+        if (activeView().locked) return;
         const col = visibleColumns()[focusedColIdx() - 1];
         if (col && col !== "page" && !isSharedModelField(col)) {
           e.preventDefault();

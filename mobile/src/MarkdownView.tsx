@@ -401,15 +401,38 @@ export function parseBlocksAndFootnotes(raw: string): {
         continue;
       }
       i += 1;
-      while (i < lines.length && !/^<\/details>\s*$/i.test(lines[i].trim())) {
+      let toggleDepth = 1;
+      let bodyStartLine = i;
+      while (i < lines.length && toggleDepth > 0) {
         const cur = lines[i].trim();
-        const sm = cur.match(/^<summary>([\s\S]*?)<\/summary>$/i);
-        if (sm && bodyLines.length === 0) summary = sm[1].trim() || "Toggle";
-        else bodyLines.push(lines[i]);
+        if (/^<details(?:\s+open)?\s*>/i.test(cur) && !/<\/details>\s*$/i.test(cur)) {
+          toggleDepth += 1;
+          bodyLines.push(lines[i]);
+          i += 1;
+          continue;
+        }
+        if (/^<\/details>\s*$/i.test(cur)) {
+          toggleDepth -= 1;
+          if (toggleDepth === 0) break;
+          bodyLines.push(lines[i]);
+          i += 1;
+          continue;
+        }
+        const sm = toggleDepth === 1 ? cur.match(/^<summary>([\s\S]*?)<\/summary>$/i) : null;
+        if (sm && bodyLines.length === 0) {
+          summary = sm[1].trim() || "Toggle";
+          bodyStartLine = i + 1;
+        } else {
+          bodyLines.push(lines[i]);
+        }
         i += 1;
       }
       const endLine = Math.min(lines.length - 1, i);
       if (i < lines.length) i += 1;
+      let firstNonEmptyOffset = 0;
+      while (firstNonEmptyOffset < bodyLines.length && !bodyLines[firstNonEmptyOffset].trim()) {
+        firstNonEmptyOffset += 1;
+      }
       blocks.push({
         type: "toggle",
         summary,
@@ -417,7 +440,8 @@ export function parseBlocksAndFootnotes(raw: string): {
         defaultOpen,
         startLine: startI,
         endLine,
-      });
+        bodyStartLine: bodyStartLine + firstNonEmptyOffset,
+      } as MdBlock);
       continue;
     }
 
@@ -800,6 +824,7 @@ export interface MarkdownViewProps {
   onHeadingLayout?: (slug: string, y: number) => void;
   onHeadingsMeasured?: (positions: Record<string, number>) => void;
   onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null>;
+  onSaveSyncedBody?: (nodeId: number, nextBody: string) => Promise<void>;
   onToggleTask?: (lineIndex: number, nextChecked: boolean) => void;
   /** Optional mapping from 0-based line index in `text` to original 0-based line index in `bodyMd` (-1 for synthetic lines). */
   sourceLines?: number[];
@@ -808,6 +833,8 @@ export interface MarkdownViewProps {
   onTapBlock?: (realStartLine: number, realEndLine: number) => void;
   pageFont?: "sans" | "serif" | "mono";
   smallText?: boolean;
+  /** Internal recursion guard for nested toggle blocks. */
+  _nestDepth?: number;
 }
 
 export const MarkdownView = memo(function MarkdownView({
@@ -822,12 +849,14 @@ export const MarkdownView = memo(function MarkdownView({
   onHeadingLayout,
   onHeadingsMeasured,
   onHydrateNode,
+  onSaveSyncedBody,
   onToggleTask,
   sourceLines,
   onRenderEmbedBlock,
   onTapBlock,
   pageFont,
   smallText = false,
+  _nestDepth = 0,
 }: MarkdownViewProps) {
   const { theme, editorFont, lineHeightMult } = useTheme();
   const effectiveFont = pageFont ?? editorFont;
@@ -1261,6 +1290,42 @@ export const MarkdownView = memo(function MarkdownView({
 
           case "toggle": {
             const isOpen = toggleOpenMap[bIdx] ?? block.defaultOpen;
+            const rawSum = (block.summary || "Toggle").trim();
+            const mdHeadingMatch = /^(#{1,3})\s+(.+)$/.exec(rawSum);
+            const htmlHeadingMatch = /^<h([1-3])>([\s\S]*?)<\/h\1>$/i.exec(rawSum);
+            const toggleHeadingLevel = mdHeadingMatch
+              ? mdHeadingMatch[1].length
+              : htmlHeadingMatch
+                ? Number(htmlHeadingMatch[1])
+                : 0;
+            const summaryDisplay = mdHeadingMatch
+              ? mdHeadingMatch[2].trim()
+              : htmlHeadingMatch
+                ? htmlHeadingMatch[2].trim()
+                : rawSum;
+            const summaryBaseSize =
+              toggleHeadingLevel === 1
+                ? 21
+                : toggleHeadingLevel === 2
+                  ? 18
+                  : toggleHeadingLevel === 3
+                    ? 15.5
+                    : 15;
+            const summaryFontSize = smallText
+              ? Math.max(12.5, summaryBaseSize - 1.5)
+              : summaryBaseSize;
+            const bodyStart =
+              (block as Extract<MdBlock, { type: "toggle" }> & { bodyStartLine?: number })
+                .bodyStartLine ?? (block.startLine !== undefined ? block.startLine + 1 : undefined);
+            const nestedSourceLines =
+              bodyStart !== undefined && block.body
+                ? block.body.split("\n").map((_, idx) => {
+                    const localIdx = bodyStart + idx;
+                    if (!sourceLines) return localIdx;
+                    return localIdx < sourceLines.length ? sourceLines[localIdx] : -1;
+                  })
+                : undefined;
+
             return (
               <View
                 key={bIdx}
@@ -1278,18 +1343,56 @@ export const MarkdownView = memo(function MarkdownView({
                   }}
                   style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4 }}
                 >
-                  <Text style={{ color: theme.textMuted, fontSize: 13 }}>
+                  <Text
+                    style={{
+                      color: theme.textMuted,
+                      fontSize: toggleHeadingLevel > 0 ? 15 : 13,
+                    }}
+                  >
                     {isOpen ? "▾" : "▸"}
                   </Text>
-                  <Text style={[{ fontSize: smallText ? 13.5 : 15, fontWeight: "600", color: theme.text }, fontFamilyStyle]}>
-                    {renderInline(block.summary)}
+                  <Text
+                    style={[
+                      {
+                        flex: 1,
+                        fontSize: summaryFontSize,
+                        lineHeight: Math.round(summaryFontSize * 1.35),
+                        fontWeight: toggleHeadingLevel > 0 ? "700" : "600",
+                        letterSpacing: toggleHeadingLevel > 0 ? -0.3 : 0,
+                        color: theme.text,
+                      },
+                      fontFamilyStyle,
+                    ]}
+                  >
+                    {renderInline(summaryDisplay)}
                   </Text>
                 </Pressable>
                 {isOpen && block.body ? (
-                  <View style={{ paddingLeft: 12, paddingTop: 4, gap: 4 }}>
-                    <Text style={[styles.paragraph, fontFamilyStyle, bodyTextStyle, { color: theme.textSoft }]}>
-                      {renderInline(block.body)}
-                    </Text>
+                  <View style={{ paddingLeft: 12, paddingTop: 4 }}>
+                    {_nestDepth < 6 ? (
+                      <MarkdownView
+                        text={block.body}
+                        server={server}
+                        allNodes={allNodes}
+                        currentNode={currentNode}
+                        onOpenNode={onOpenNode}
+                        onOpenWikilink={onOpenWikilink}
+                        onOpenTag={onOpenTag}
+                        onJumpToHeading={onJumpToHeading}
+                        onHydrateNode={onHydrateNode}
+                        onSaveSyncedBody={onSaveSyncedBody}
+                        onToggleTask={onToggleTask}
+                        sourceLines={nestedSourceLines}
+                        onRenderEmbedBlock={onRenderEmbedBlock}
+                        pageFont={pageFont}
+                        smallText={smallText}
+                        _nestDepth={_nestDepth + 1}
+                      />
+                    ) : (
+                      <Text style={[styles.paragraph, fontFamilyStyle, bodyTextStyle, { color: theme.textSoft }]}>
+                        {renderInline(block.body)}
+                      </Text>
+                    )}
                   </View>
                 ) : null}
               </View>
@@ -1357,6 +1460,7 @@ export const MarkdownView = memo(function MarkdownView({
                 onOpenNode={onOpenNode}
                 onOpenWikilink={onOpenWikilink}
                 onHydrateNode={onHydrateNode}
+                onSaveSyncedBody={onSaveSyncedBody}
                 onZoomImage={(source, alt) => setZoomImage({ source, alt })}
               />
             );

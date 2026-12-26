@@ -104,8 +104,28 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     const collectionLabels = createMemo(() => parseCollectionLabels(cfg()));
     const fallbackType: BaseViewStyle = "table";
 
-    const views = createMemo(() => parseSavedViews(cfg(), fallbackType));
-    const activeViewId = () => cfg().active_view || views()[0].id;
+    const viewOwnerBlock = () => (hostBlock ? menuTarget() : liveBlock());
+    const viewOwnerCfg = () => cfgOf(viewOwnerBlock());
+
+    const views = createMemo(() => {
+      if (hostBlock) {
+        const hostCfg = viewOwnerCfg();
+        if (hostCfg.views_json) {
+          return parseSavedViews(hostCfg, fallbackType);
+        }
+      }
+      return parseSavedViews(cfg(), fallbackType);
+    });
+    const activeViewId = () => {
+      if (hostBlock) {
+        const hostCfg = viewOwnerCfg();
+        if (hostCfg.active_view && views().some((v) => v.id === hostCfg.active_view)) {
+          return hostCfg.active_view;
+        }
+        if (hostCfg.views_json) return views()[0].id;
+      }
+      return cfg().active_view || views()[0].id;
+    };
     const extraFields = createMemo(() => parseCsvStrings(cfg().extra_fields));
     const localFieldSpecs = createMemo(() => parseCollectionFields(cfg()));
 
@@ -267,7 +287,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         hostNode={props.page}
         activeViewId={activeViewId()}
         onChangeViews={(nextViews, nextActiveId) =>
-          updateBlockViews(liveBlock(), nextViews, nextActiveId)
+          updateBlockViews(viewOwnerBlock(), nextViews, nextActiveId)
         }
         modelForm={mergedForm()}
         sharedModelName={primaryModel() ? primaryModel() : undefined}
@@ -595,7 +615,14 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
               }
             : undefined
         }
-        onUpdateBody={(node, body) => props.onUpdateBody(node, body, "typed")}
+        onUpdateBody={
+          canEditAnyHere()
+            ? (node, body) => {
+                if (!collectionCanEditNode(colPerms(), node)) return;
+                props.onUpdateBody(node, body, "typed");
+              }
+            : undefined
+        }
         onUploadFile={props.onUploadFile}
         blobBaseUrl={props.blobBaseUrl}
         keyboardActive={(expanded || isFullPageDb()) && props.paneActive !== false}

@@ -9,6 +9,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { leaveCollectionEdge } from "./collection/viewKeys";
+import type { ExtendedTimelineZoom } from "./collection/collectionHelpers";
 import { isTypingTarget } from "./shortcuts";
 import { addDays, diffDays, isoDate, parseIsoDay } from "./dates";
 import {
@@ -25,8 +26,8 @@ export interface TimelineViewProps {
   nodes: TrackrNode[];
   startDateField: string;
   endDateField: string;
-  zoom: TimelineZoom;
-  onChangeZoom: (z: TimelineZoom) => void;
+  zoom: TimelineZoom | ExtendedTimelineZoom;
+  onChangeZoom: (z: ExtendedTimelineZoom) => void;
   statusField?: string;
   statusColors?: Record<string, NotionColor>;
   visibleCols?: string[];
@@ -192,17 +193,30 @@ export function TimelineView(props: TimelineViewProps) {
         e.preventDefault();
         e.stopPropagation();
         const delta = e.key === "ArrowLeft" ? -1 : 1;
-        props.onQuickPropChange?.(
-          curItem.node,
-          props.startDateField,
-          isoDate(addDays(curItem.start, delta)),
-        );
-        if (canEditEnd() && nodeDate(curItem.node, props.endDateField)) {
-          props.onQuickPropChange?.(
-            curItem.node,
-            props.endDateField,
-            isoDate(addDays(curItem.end, delta)),
-          );
+        const newStart = isoDate(addDays(curItem.start, delta));
+        const finalEnd = addDays(curItem.end, delta);
+        const inlineRange = parseDateRange(curItem.node.props[props.startDateField]);
+        if (inlineRange?.end) {
+          const newEnd = isoDate(finalEnd);
+          applyProps(curItem.node, {
+            [props.startDateField]: formatDateRangeValue(
+              newStart,
+              newEnd,
+              inlineRange.startTime,
+              inlineRange.endTime,
+            ),
+          });
+        } else {
+          const patch: Record<string, PropValue> = {
+            [props.startDateField]: formatDateRangeValue(newStart, "", inlineRange?.startTime),
+          };
+          if (hasSeparateEndField() && nodeDate(curItem.node, props.endDateField)) {
+            patch[props.endDateField] = isoDate(finalEnd);
+          }
+          applyProps(curItem.node, patch);
+        }
+        if (autoShiftOn() && activeDepField() && delta > 0) {
+          applyCascadeShifts(curItem.node.id, finalEnd);
         }
       }
       return;
@@ -266,8 +280,22 @@ export function TimelineView(props: TimelineViewProps) {
     return () => window.removeEventListener("keydown", handleTimelineKey);
   });
 
-  const totalDays = () => (props.zoom === "week" ? 14 : props.zoom === "quarter" ? 84 : 35);
-  const colPx = () => (props.zoom === "week" ? 68 : props.zoom === "quarter" ? 16 : 36);
+  const totalDays = () => {
+    const z = props.zoom as ExtendedTimelineZoom;
+    if (z === "day") return 7;
+    if (z === "week") return 14;
+    if (z === "quarter") return 84;
+    if (z === "year") return 365;
+    return 35;
+  };
+  const colPx = () => {
+    const z = props.zoom as ExtendedTimelineZoom;
+    if (z === "day") return 112;
+    if (z === "week") return 68;
+    if (z === "quarter") return 16;
+    if (z === "year") return 5;
+    return 36;
+  };
 
   const canEditStart = () =>
     Boolean(props.onQuickPropChange) &&
@@ -347,7 +375,8 @@ export function TimelineView(props: TimelineViewProps) {
   }
 
   function shiftRange(step: -1 | 1) {
-    const delta = props.zoom === "week" ? 7 : props.zoom === "quarter" ? 28 : 14;
+    const z = props.zoom as ExtendedTimelineZoom;
+    const delta = z === "day" ? 3 : z === "week" ? 7 : z === "quarter" ? 28 : z === "year" ? 90 : 14;
     setAnchorDate(addDays(anchorDate(), delta * step));
   }
 
@@ -370,9 +399,9 @@ export function TimelineView(props: TimelineViewProps) {
   function startBarDrag(
     ev: PointerEvent,
     item: { node: TrackrNode; start: Date; end: Date },
-    mode: "move" | "resize-end",
+    mode: "move" | "resize-start" | "resize-end",
   ) {
-    if (mode === "move" && !canEditStart()) return;
+    if ((mode === "move" || mode === "resize-start") && !canEditStart()) return;
     if (mode === "resize-end" && !canEditEnd()) return;
     ev.preventDefault();
     ev.stopPropagation();
@@ -388,6 +417,13 @@ export function TimelineView(props: TimelineViewProps) {
       const deltaDays = Math.round((e.clientX - startX) / stepPx);
       if (mode === "move") {
         setDragPreview({ nodeId: item.node.id, deltaStart: deltaDays, deltaEnd: deltaDays });
+      } else if (mode === "resize-start") {
+        const maxDelta = diffDays(item.end, item.start);
+        setDragPreview({
+          nodeId: item.node.id,
+          deltaStart: Math.min(maxDelta, deltaDays),
+          deltaEnd: 0,
+        });
       } else {
         const minDelta = -diffDays(item.end, item.start);
         setDragPreview({
@@ -442,6 +478,22 @@ export function TimelineView(props: TimelineViewProps) {
         }
         if (autoShiftOn() && activeDepField() && final.deltaEnd > 0) {
           applyCascadeShifts(item.node.id, finalEnd);
+        }
+      } else if (mode === "resize-start" && final.deltaStart !== 0) {
+        const newStart = isoDate(addDays(item.start, final.deltaStart));
+        const inlineRange = parseDateRange(item.node.props[props.startDateField]);
+        if (hasSeparateEndField() && !inlineRange?.end) {
+          props.onQuickPropChange?.(
+            item.node,
+            props.startDateField,
+            formatDateRangeValue(newStart, "", inlineRange?.startTime),
+          );
+        } else {
+          props.onQuickPropChange?.(
+            item.node,
+            props.startDateField,
+            formatDateRangeValue(newStart, isoDate(item.end), inlineRange?.startTime, inlineRange?.endTime),
+          );
         }
       } else if (mode === "resize-end" && final.deltaEnd !== 0) {
         const finalEnd = addDays(item.end, final.deltaEnd);
@@ -817,6 +869,13 @@ export function TimelineView(props: TimelineViewProps) {
           <div class="segmented">
             <button
               type="button"
+              class={(props.zoom as ExtendedTimelineZoom) === "day" ? "active" : ""}
+              onClick={() => props.onChangeZoom("day")}
+            >
+              Day
+            </button>
+            <button
+              type="button"
               class={props.zoom === "week" ? "active" : ""}
               onClick={() => props.onChangeZoom("week")}
             >
@@ -835,6 +894,13 @@ export function TimelineView(props: TimelineViewProps) {
               onClick={() => props.onChangeZoom("quarter")}
             >
               Quarter
+            </button>
+            <button
+              type="button"
+              class={(props.zoom as ExtendedTimelineZoom) === "year" ? "active" : ""}
+              onClick={() => props.onChangeZoom("year")}
+            >
+              Year
             </button>
           </div>
           <div class="row" style="gap: 2px">
@@ -877,8 +943,18 @@ export function TimelineView(props: TimelineViewProps) {
                       .filter(Boolean)
                       .join(" ")}
                   >
-                    <Show when={props.zoom !== "quarter" || d.isMonthStart || idx() % 7 === 0}>
-                      <span>{d.label}</span>
+                    <Show
+                      when={
+                        (props.zoom as ExtendedTimelineZoom) === "year"
+                          ? d.isMonthStart || idx() === 0
+                          : props.zoom !== "quarter" || d.isMonthStart || idx() % 7 === 0
+                      }
+                    >
+                      <span>
+                        {(props.zoom as ExtendedTimelineZoom) === "year"
+                          ? SHORT_MONTHS[d.date.getMonth()]
+                          : d.label}
+                      </span>
                     </Show>
                   </div>
                 )}
@@ -1024,6 +1100,13 @@ export function TimelineView(props: TimelineViewProps) {
                             if (!justDraggedBar && !preview()) props.onOpenNode(item.node);
                           }}
                         >
+                          <Show when={canEditStart()}>
+                            <div
+                              class="timeline-bar-handle timeline-bar-handle-start"
+                              title="Drag to resize start date"
+                              onPointerDown={(e) => startBarDrag(e, item, "resize-start")}
+                            />
+                          </Show>
                           <span class="timeline-bar-label">{item.node.title}</span>
                           <Show when={canEditEnd()}>
                             <div

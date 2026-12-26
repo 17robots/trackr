@@ -4,6 +4,7 @@ import {
   computeBacklinks,
   encodeFlatDcf,
   isInternalPropKey,
+  parseFlatDcf,
   type PageBlock,
   type TrackrNode,
 } from "../api";
@@ -431,26 +432,42 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
           >
             {(page) => {
               let wrapEl: HTMLDivElement | undefined;
+              const savedHeight = () => {
+                const n = Number(cfg().height);
+                return Number.isFinite(n) && n >= 260 && n <= 920 ? Math.round(n) : undefined;
+              };
               const startResize = (e: PointerEvent) => {
                 if (!wrapEl) return;
                 e.preventDefault();
                 e.stopPropagation();
                 const startY = e.clientY;
                 const startH = wrapEl.getBoundingClientRect().height;
+                let lastH = startH;
                 const onMove = (ev: PointerEvent) => {
                   if (!wrapEl) return;
                   const nextH = Math.max(260, Math.min(920, Math.round(startH + (ev.clientY - startY))));
+                  lastH = nextH;
                   wrapEl.style.height = `${nextH}px`;
                 };
                 const onUp = () => {
                   window.removeEventListener("pointermove", onMove);
                   window.removeEventListener("pointerup", onUp);
+                  if (Math.round(lastH) !== Math.round(startH)) {
+                    const fresh = live();
+                    const nextCfg = parseFlatDcf(fresh.config_dcf);
+                    nextCfg.height = String(Math.round(lastH));
+                    props.onCommitBlock({ ...fresh, config_dcf: encodeFlatDcf(nextCfg) });
+                  }
                 };
                 window.addEventListener("pointermove", onMove);
                 window.addEventListener("pointerup", onUp);
               };
               return (
-                <div ref={wrapEl} class="doc-embedded-diagram-wrap">
+                <div
+                  ref={wrapEl}
+                  class="doc-embedded-diagram-wrap"
+                  style={savedHeight() ? { height: `${savedHeight()}px` } : undefined}
+                >
                   <Loading fallback={<div class="muted" style="padding: 16px">Loading diagram…</div>}>
                     <CanvasDiagramView
                       nodeId={page().id}
@@ -492,7 +509,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
           return (
             <Show when={initDb}>
               <section class="notion-db-block" onContextMenu={(e) => openBlockMenuFromContext(live(), e)}>
-                {renderCollectionBase(initDb!, false, initialBlock)}
+                {renderCollectionBase(initDb!, false, live())}
               </section>
             </Show>
           );

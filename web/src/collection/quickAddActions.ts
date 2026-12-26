@@ -222,14 +222,23 @@ export function createQuickAddActions(deps: CollectionState & FocusActions) {
     keepQuickAddFocus();
   }
 
-  async function quickCreateInBoardCol(colName: string, title: string) {
+  async function quickCreateInBoardCol(
+    colName: string,
+    title: string,
+    extraProps?: Record<string, PropValue>,
+  ) {
     if (!title || !props.onQuickCreate) return;
+    const rawGroupVal =
+      colName === UNASSIGNED_GROUP
+        ? ""
+        : board().groupRawValues.get(colName) ?? colName;
     // Field defaults and filter values like any quick add, plus the column's value.
-    const initProps: Record<string, PropValue> = inferInitialPropsFromView(
-      colName === UNASSIGNED_GROUP ? "" : colName,
-    );
+    const initProps: Record<string, PropValue> = {
+      ...inferInitialPropsFromView(String(rawGroupVal)),
+      ...(extraProps ?? {}),
+    };
     if (board().isEditableProp) {
-      if (colName !== UNASSIGNED_GROUP) initProps[board().groupKey] = colName;
+      if (colName !== UNASSIGNED_GROUP) initProps[board().groupKey] = rawGroupVal;
       else delete initProps[board().groupKey];
     }
     await props.onQuickCreate(title, quickAddPropsForCreate(initProps));

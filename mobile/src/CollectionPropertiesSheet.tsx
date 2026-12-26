@@ -13,12 +13,21 @@ import {
 import { BottomSheet } from "./BottomSheet";
 import { listSelectableTargetCollections } from "./databaseDepth";
 import {
+  compileFilterScript,
+  docAnnotationForLocalComputedSpec,
+  formulaExprOf,
+  ROLLUP_AGG_DEFS,
+  rollupSpecOf,
+  type RollupAgg,
+} from "./formulas";
+import {
   IconArrowLeft,
   IconCheck,
   IconCheckSquare,
   IconChevronDown,
   IconEdit,
   IconEye,
+  IconLock,
   IconPlus,
   IconSquare,
   IconTag,
@@ -42,8 +51,22 @@ import {
    Shared Property Types, Colors & Schema Helpers
    ============================================================================ */
 
+export type ExtendedCollectionFieldType =
+  | CollectionFieldType
+  | "phone"
+  | "formula"
+  | "rollup";
+
+export interface ExtendedCollectionFieldSpec extends Omit<CollectionFieldSpec, "type"> {
+  type: ExtendedCollectionFieldType;
+  formulaExpr?: string;
+  rollupRelation?: string;
+  rollupProp?: string;
+  rollupAgg?: RollupAgg;
+}
+
 export interface PropertyTypeDef {
-  type: CollectionFieldType;
+  type: ExtendedCollectionFieldType;
   label: string;
   glyph: string;
 }
@@ -60,7 +83,10 @@ export const ALL_PROPERTY_TYPES: PropertyTypeDef[] = [
   { type: "progress", label: "Progress", glyph: "%" },
   { type: "url", label: "URL", glyph: "://" },
   { type: "email", label: "Email", glyph: "@" },
+  { type: "phone", label: "Phone", glyph: "Tel" },
   { type: "relation", label: "Relation", glyph: "<>" },
+  { type: "formula", label: "Formula", glyph: "fx" },
+  { type: "rollup", label: "Rollup", glyph: "Σ" },
 ];
 
 export const ALL_NOTION_COLORS: NotionColor[] = [
@@ -389,19 +415,23 @@ export function parseModelFieldDocAnnotations(doc?: string): ModelFieldDocAnnota
   };
 }
 
-export function propertyTypeMeta(type: CollectionFieldType | string | undefined): PropertyTypeDef {
+export function propertyTypeMeta(
+  type: ExtendedCollectionFieldType | string | undefined,
+): PropertyTypeDef {
   return ALL_PROPERTY_TYPES.find((p) => p.type === type) ?? ALL_PROPERTY_TYPES[0];
 }
 
 export function inferCollectionFieldType(
   colName: string,
-  spec: CollectionFieldSpec | undefined,
+  spec: CollectionFieldSpec | ExtendedCollectionFieldSpec | undefined,
   modelForm: ModelForm | null | undefined,
   rows: TrackrNode[],
-): CollectionFieldType {
-  if (spec?.type) return spec.type;
+): ExtendedCollectionFieldType {
+  if (spec?.type) return spec.type as ExtendedCollectionFieldType;
   const mf = modelForm?.fields.find((f) => f.name === colName);
   if (mf) {
+    if (formulaExprOf(mf) !== null) return "formula";
+    if (rollupSpecOf(mf) !== null) return "rollup";
     const ann = parseModelFieldDocAnnotations(mf.doc);
     if (ann.isMultiSelect || mf.widget === "tags") return "multiselect";
     if (mf.widget === "relation" || Boolean(mf.relation_model) || Boolean(ann.relationTarget)) {
@@ -410,6 +440,7 @@ export function inferCollectionFieldType(
     if (mf.format === "currency" || ann.isCurrency) return "currency";
     if (mf.format === "rating" || ann.isRating) return "rating";
     if (mf.format === "progress" || ann.isProgress) return "progress";
+    if (mf.format === "phone" || mf.format === "tel") return "phone";
     if (mf.widget === "checkbox") return "checkbox";
     if (mf.widget === "select") return "select";
     if (mf.widget === "url") return "url";
@@ -431,6 +462,7 @@ export function inferCollectionFieldType(
   if (/date|due|sched|deadline/i.test(colName)) return "date";
   if (/status|state|stage|priority|category|type/i.test(colName)) return "select";
   if (/done|completed/i.test(colName)) return "checkbox";
+  if (/^phone$|mobile|tel$/i.test(colName)) return "phone";
   return "text";
 }
 
@@ -447,6 +479,9 @@ export function renameFieldInSavedViews(
       ...v,
       sortField: swap(v.sortField),
       groupBy: swap(v.groupBy),
+      tableSubItemField: swap(v.tableSubItemField),
+      boardSwimlaneBy: swap(v.boardSwimlaneBy),
+      dependsOnField: swap(v.dependsOnField),
       dateField: swap(v.dateField),
       startDateField: swap(v.startDateField),
       endDateField: swap(v.endDateField),
@@ -514,6 +549,9 @@ export function removeFieldFromSavedViews(
       ...v,
       sortField: clear(v.sortField),
       groupBy: clear(v.groupBy),
+      tableSubItemField: clear(v.tableSubItemField),
+      boardSwimlaneBy: clear(v.boardSwimlaneBy),
+      dependsOnField: clear(v.dependsOnField),
       dateField: clear(v.dateField),
       startDateField: clear(v.startDateField),
       endDateField: clear(v.endDateField),
@@ -605,8 +643,9 @@ function makeOptionDrafts(
 
 export interface CollectionPropertyEditorFormProps {
   mode: "create" | "edit";
-  initialSpec?: CollectionFieldSpec;
+  initialSpec?: CollectionFieldSpec | ExtendedCollectionFieldSpec;
   existingChoices?: string[];
+  existingRelationFields?: string[];
   availableModels?: Model[];
   allNodes?: TrackrNode[];
   allBlocks?: PageBlock[];
@@ -626,6 +665,7 @@ export function CollectionPropertyEditorForm({
   mode,
   initialSpec,
   existingChoices = [],
+  existingRelationFields = [],
   availableModels = [],
   allNodes,
   allBlocks,
@@ -638,9 +678,12 @@ export function CollectionPropertyEditorForm({
 }: CollectionPropertyEditorFormProps) {
   const { theme } = useTheme();
   const prevName = mode === "edit" ? initialSpec?.name : undefined;
+  const initExt = initialSpec as ExtendedCollectionFieldSpec | undefined;
 
   const [name, setName] = useState(initialSpec?.name ?? "");
-  const [propType, setPropType] = useState<CollectionFieldType>(initialSpec?.type ?? "text");
+  const [propType, setPropType] = useState<ExtendedCollectionFieldType>(
+    (initExt?.type ?? "text") as ExtendedCollectionFieldType,
+  );
   const [options, setOptions] = useState<OptionDraft[]>(() => {
     const seed =
       initialSpec?.choices && initialSpec.choices.length > 0
@@ -652,16 +695,30 @@ export function CollectionPropertyEditorForm({
   const [colorPickerOptId, setColorPickerOptId] = useState<string | null>(null);
   const [currencySymbol, setCurrencySymbol] = useState(initialSpec?.currencySymbol || "$");
   const [relationTarget, setRelationTarget] = useState(initialSpec?.relationTarget || "any");
+  const [sourceCollectionId, setSourceCollectionId] = useState<number | null>(
+    typeof initialSpec?.sourceCollectionId === "number" &&
+      Number.isFinite(initialSpec.sourceCollectionId) &&
+      initialSpec.sourceCollectionId > 0
+      ? Math.trunc(initialSpec.sourceCollectionId)
+      : null,
+  );
   const [twoWay, setTwoWay] = useState(Boolean(initialSpec?.twoWay || initialSpec?.reverseField));
   const [reverseBlockId, setReverseBlockId] = useState<number | null>(
     initialSpec?.reverseBlockId ?? null,
   );
   const [reverseField, setReverseField] = useState(initialSpec?.reverseField ?? "");
+  const [formulaExpr, setFormulaExpr] = useState(initExt?.formulaExpr ?? "");
+  const [rollupRelation, setRollupRelation] = useState(
+    initExt?.rollupRelation ?? existingRelationFields[0] ?? "",
+  );
+  const [rollupProp, setRollupProp] = useState(initExt?.rollupProp ?? "");
+  const [rollupAgg, setRollupAgg] = useState<RollupAgg>(initExt?.rollupAgg ?? "count");
   const [defaultValue, setDefaultValue] = useState(initialSpec?.defaultValue ?? "");
 
   useEffect(() => {
+    const ext = initialSpec as ExtendedCollectionFieldSpec | undefined;
     setName(initialSpec?.name ?? "");
-    setPropType(initialSpec?.type ?? "text");
+    setPropType((ext?.type ?? "text") as ExtendedCollectionFieldType);
     const seed =
       initialSpec?.choices && initialSpec.choices.length > 0
         ? initialSpec.choices
@@ -671,9 +728,20 @@ export function CollectionPropertyEditorForm({
     setColorPickerOptId(null);
     setCurrencySymbol(initialSpec?.currencySymbol || "$");
     setRelationTarget(initialSpec?.relationTarget || "any");
+    setSourceCollectionId(
+      typeof initialSpec?.sourceCollectionId === "number" &&
+        Number.isFinite(initialSpec.sourceCollectionId) &&
+        initialSpec.sourceCollectionId > 0
+        ? Math.trunc(initialSpec.sourceCollectionId)
+        : null,
+    );
     setTwoWay(Boolean(initialSpec?.twoWay || initialSpec?.reverseField));
     setReverseBlockId(initialSpec?.reverseBlockId ?? null);
     setReverseField(initialSpec?.reverseField ?? "");
+    setFormulaExpr(ext?.formulaExpr ?? "");
+    setRollupRelation(ext?.rollupRelation ?? existingRelationFields[0] ?? "");
+    setRollupProp(ext?.rollupProp ?? "");
+    setRollupAgg(ext?.rollupAgg ?? "count");
     setDefaultValue(initialSpec?.defaultValue ?? "");
   }, [initialSpec?.name, mode]);
 
@@ -759,20 +827,35 @@ export function CollectionPropertyEditorForm({
     }
 
     const cleanDef = defaultValue.trim();
-    const preservedSourceId =
-      (propType === "select" || propType === "multiselect") &&
-      typeof initialSpec?.sourceCollectionId === "number" &&
-      Number.isFinite(initialSpec.sourceCollectionId) &&
-      initialSpec.sourceCollectionId > 0
-        ? Math.trunc(initialSpec.sourceCollectionId)
-        : undefined;
+    const effectiveSourceId =
+      propType === "relation"
+        ? sourceCollectionId && sourceCollectionId > 0
+          ? Math.trunc(sourceCollectionId)
+          : undefined
+        : (propType === "select" || propType === "multiselect") &&
+            typeof initialSpec?.sourceCollectionId === "number" &&
+            Number.isFinite(initialSpec.sourceCollectionId) &&
+            initialSpec.sourceCollectionId > 0
+          ? Math.trunc(initialSpec.sourceCollectionId)
+          : undefined;
     const cleanRev = reverseField.trim().replace(/,/g, "");
     const enableTwoWay = propType === "relation" && twoWay && cleanRev.length > 0;
-    const spec: CollectionFieldSpec = {
+    const cleanFormula = formulaExpr.trim();
+    const cleanRollupRel = rollupRelation.trim();
+    const cleanRollupProp = rollupProp.trim();
+    if (propType === "formula" && !cleanFormula) {
+      Alert.alert("Formula required", "Enter a formula expression (e.g. Price * Qty).");
+      return;
+    }
+    if (propType === "rollup" && !cleanRollupRel) {
+      Alert.alert("Relation required", "Pick or enter the relation field to roll up.");
+      return;
+    }
+    const spec: ExtendedCollectionFieldSpec = {
       name: cleanName,
       type: propType,
       ...(choices !== undefined ? { choices, choiceColors } : {}),
-      ...(preservedSourceId !== undefined ? { sourceCollectionId: preservedSourceId } : {}),
+      ...(effectiveSourceId !== undefined ? { sourceCollectionId: effectiveSourceId } : {}),
       ...(propType === "currency" ? { currencySymbol: currencySymbol || "$" } : {}),
       ...(propType === "relation"
         ? {
@@ -786,11 +869,21 @@ export function CollectionPropertyEditorForm({
               : {}),
           }
         : {}),
-      ...(cleanDef ? { defaultValue: cleanDef } : {}),
+      ...(propType === "formula" ? { formulaExpr: cleanFormula } : {}),
+      ...(propType === "rollup"
+        ? {
+            rollupRelation: cleanRollupRel,
+            rollupAgg,
+            ...(cleanRollupProp ? { rollupProp: cleanRollupProp } : {}),
+          }
+        : {}),
+      ...(cleanDef && propType !== "formula" && propType !== "rollup"
+        ? { defaultValue: cleanDef }
+        : {}),
     };
 
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    onSubmit(spec, prevName, choiceRenames);
+    onSubmit(spec as unknown as CollectionFieldSpec, prevName, choiceRenames);
   };
 
   const relOptions: Array<{ value: string; label: string }> = useMemo(() => {
@@ -1136,6 +1229,73 @@ export function CollectionPropertyEditorForm({
             </ScrollView>
           </View>
 
+          {/* Source Collection Picker for Relation Fields */}
+          {targetCollections.length > 0 && (
+            <View style={styles.fieldGroup}>
+              <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                Source Database (optional)
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 6 }}
+              >
+                <Pressable
+                  style={[
+                    styles.chipPill,
+                    {
+                      backgroundColor: sourceCollectionId === null ? theme.accentBg : theme.bgInput,
+                      borderColor: sourceCollectionId === null ? theme.accentBorder : theme.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setSourceCollectionId(null);
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: sourceCollectionId === null ? "600" : "500",
+                      color: sourceCollectionId === null ? theme.accent : theme.textSoft,
+                    }}
+                  >
+                    Any database
+                  </Text>
+                </Pressable>
+                {targetCollections.map((c) => {
+                  const active = sourceCollectionId === c.blockId;
+                  return (
+                    <Pressable
+                      key={c.blockId}
+                      style={[
+                        styles.chipPill,
+                        {
+                          backgroundColor: active ? theme.accentBg : theme.bgInput,
+                          borderColor: active ? theme.accentBorder : theme.border,
+                        },
+                      ]}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setSourceCollectionId(c.blockId);
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: active ? "600" : "500",
+                          color: active ? theme.accent : theme.textSoft,
+                        }}
+                      >
+                        ⊞ {c.label} ({c.itemCount})
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          )}
+
           <View
             style={{
               borderRadius: 10,
@@ -1266,7 +1426,235 @@ export function CollectionPropertyEditorForm({
         </View>
       )}
 
+      {/* Collection-Local Formula Editor */}
+      {propType === "formula" && (
+        <View
+          style={[
+            styles.subCard,
+            { backgroundColor: theme.bgElevated, borderColor: theme.border },
+          ]}
+        >
+          <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+            Formula Expression
+          </Text>
+          <TextInput
+            style={[
+              styles.textInput,
+              {
+                minHeight: 68,
+                textAlignVertical: "top",
+                fontFamily: "monospace",
+                backgroundColor: theme.bgInput,
+                borderColor: theme.borderStrong,
+                color: theme.text,
+              },
+            ]}
+            multiline
+            value={formulaExpr}
+            onChangeText={setFormulaExpr}
+            placeholder='e.g. Price * Qty  or  if(done, "Complete", "Open")'
+            placeholderTextColor={theme.textDim}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          {formulaExpr.trim().length > 0 && (() => {
+            const check = compileFilterScript(formulaExpr);
+            return (
+              <Text style={{ fontSize: 11.5, color: check.ok ? theme.ok : theme.err }}>
+                {check.ok ? "Valid formula expression" : `Syntax error: ${check.error}`}
+              </Text>
+            );
+          })()}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {[
+              { label: 'prop("...")', snip: 'prop("")' },
+              { label: "if(a, b, c)", snip: 'if(status == "Done", 1, 0)' },
+              { label: "round(x, 2)", snip: "round(x, 2)" },
+              { label: "days_until(...)", snip: 'days_until(prop("Due"))' },
+            ].map((item) => (
+              <Pressable
+                key={item.label}
+                style={[
+                  styles.chipPill,
+                  { backgroundColor: theme.bgInput, borderColor: theme.border, paddingVertical: 5 },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setFormulaExpr((prev) => (prev.trim() ? `${prev} ${item.snip}` : item.snip));
+                }}
+              >
+                <Text style={{ fontSize: 11.5, fontFamily: "monospace", color: theme.textSoft }}>
+                  {item.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      )}
+
+      {/* Collection-Local Rollup Editor */}
+      {propType === "rollup" && (
+        <View
+          style={[
+            styles.subCard,
+            { backgroundColor: theme.bgElevated, borderColor: theme.border, gap: 10 },
+          ]}
+        >
+          <View style={styles.fieldGroup}>
+            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+              Relation Property
+            </Text>
+            {existingRelationFields.length > 0 && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 6 }}
+              >
+                {existingRelationFields.map((rf) => {
+                  const active = rollupRelation === rf;
+                  return (
+                    <Pressable
+                      key={rf}
+                      style={[
+                        styles.chipPill,
+                        {
+                          backgroundColor: active ? theme.accentBg : theme.bgInput,
+                          borderColor: active ? theme.accentBorder : theme.border,
+                        },
+                      ]}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setRollupRelation(rf);
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: active ? "600" : "500",
+                          color: active ? theme.accent : theme.textSoft,
+                        }}
+                      >
+                        {rf}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            )}
+            <TextInput
+              style={[
+                styles.textInput,
+                {
+                  backgroundColor: theme.bgInput,
+                  borderColor: theme.borderStrong,
+                  color: theme.text,
+                },
+              ]}
+              value={rollupRelation}
+              onChangeText={setRollupRelation}
+              placeholder="Relation field name (e.g. Tasks, Project)"
+              placeholderTextColor={theme.textDim}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+              Calculation (12 Aggregations)
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              {ROLLUP_AGG_DEFS.map((def) => {
+                const active = rollupAgg === def.agg;
+                return (
+                  <Pressable
+                    key={def.agg}
+                    style={[
+                      styles.chipPill,
+                      {
+                        paddingVertical: 5,
+                        paddingHorizontal: 9,
+                        backgroundColor: active ? theme.accentBg : theme.bgInput,
+                        borderColor: active ? theme.accentBorder : theme.border,
+                      },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setRollupAgg(def.agg);
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: active ? "600" : "500",
+                        color: active ? theme.accent : theme.textSoft,
+                      }}
+                    >
+                      {def.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          {ROLLUP_AGG_DEFS.find((d) => d.agg === rollupAgg)?.needsProp && (
+            <View style={styles.fieldGroup}>
+              <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                Target Property on Linked Pages
+              </Text>
+              <TextInput
+                style={[
+                  styles.textInput,
+                  {
+                    backgroundColor: theme.bgInput,
+                    borderColor: theme.borderStrong,
+                    color: theme.text,
+                  },
+                ]}
+                value={rollupProp}
+                onChangeText={setRollupProp}
+                placeholder="e.g. Status, Done, Budget, Due, title"
+                placeholderTextColor={theme.textDim}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {["title", "status", "done", "date"].map((preset) => (
+                  <Pressable
+                    key={preset}
+                    style={[
+                      styles.chipPill,
+                      {
+                        paddingVertical: 4,
+                        paddingHorizontal: 8,
+                        backgroundColor: rollupProp === preset ? theme.accentBg : theme.bgInput,
+                        borderColor: rollupProp === preset ? theme.accentBorder : theme.border,
+                      },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setRollupProp(preset);
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        color: rollupProp === preset ? theme.accent : theme.textSoft,
+                      }}
+                    >
+                      {preset}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          )}
+        </View>
+      )}
+
       {/* Default Value */}
+      {propType !== "formula" && propType !== "rollup" && (
       <View style={styles.fieldGroup}>
         <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
           Default Value (optional)
@@ -1389,19 +1777,24 @@ export function CollectionPropertyEditorForm({
               propType === "rating" ||
               propType === "progress"
                 ? "numeric"
-                : "default"
+                : propType === "phone"
+                  ? "phone-pad"
+                  : "default"
             }
             placeholder={
               propType === "rating"
                 ? "0 - 5"
                 : propType === "progress"
                   ? "0 - 100"
-                  : "Default value for new items..."
+                  : propType === "phone"
+                    ? "+1 (555) 123-4567"
+                    : "Default value for new items..."
             }
             placeholderTextColor={theme.textDim}
           />
         )}
       </View>
+      )}
 
       {/* Action Buttons */}
       <View style={styles.formActionsRow}>
@@ -1474,6 +1867,8 @@ export interface CollectionPropertiesSheetProps {
   currentCollectionTitle?: string;
   availableModels?: Model[];
   canMutateSchema: boolean;
+  locked?: boolean;
+  onToggleLock?: () => void;
   initialMode?: "list" | "add" | { editCol: string };
   onClose: () => void;
   onToggleColumn: (col: string) => void;
@@ -1502,6 +1897,8 @@ export function CollectionPropertiesSheet({
   currentCollectionTitle,
   availableModels = [],
   canMutateSchema,
+  locked = false,
+  onToggleLock,
   initialMode = "list",
   onClose,
   onToggleColumn,
@@ -1516,19 +1913,54 @@ export function CollectionPropertiesSheet({
   const [gradModelName, setGradModelName] = useState("");
   const [gradSaving, setGradSaving] = useState(false);
 
+  const effectiveCanMutate = canMutateSchema && !locked;
+
+  const existingRelationFields = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const fs of fieldSpecs) {
+      if (fs.type === "relation" && fs.name && !seen.has(fs.name)) {
+        seen.add(fs.name);
+        out.push(fs.name);
+      }
+    }
+    for (const mf of modelForm?.fields ?? []) {
+      const isRel =
+        mf.widget === "relation" ||
+        Boolean(mf.relation_model) ||
+        /@relation\b/i.test(mf.doc || "");
+      if (isRel && mf.name && !seen.has(mf.name)) {
+        seen.add(mf.name);
+        out.push(mf.name);
+      }
+    }
+    return out;
+  }, [fieldSpecs, modelForm]);
+
   const buildGraduatedDcf = (): string => {
     const lines: string[] = [];
     for (const col of orderedColumns) {
       if (col === "page" || col === "collection" || sharedModelCols.has(col)) continue;
       const cleanName = col.trim().replace(/[^A-Za-z0-9_]/g, "_");
       if (!cleanName) continue;
-      const spec = specByName.get(col);
+      const spec = specByName.get(col) as ExtendedCollectionFieldSpec | undefined;
       const ftype = inferCollectionFieldType(col, spec, modelForm, rows);
       const choices = spec?.choices?.length ? spec.choices : existingChoicesFor(col);
       const annots: string[] = [];
       if (ftype === "relation") {
         const rev = spec?.twoWay && spec.reverseField?.trim() ? `, reverse=${spec.reverseField.trim()}` : "";
         annots.push(`@relation(${spec?.relationTarget || "any"}${rev})`);
+        if (
+          typeof spec?.sourceCollectionId === "number" &&
+          Number.isFinite(spec.sourceCollectionId) &&
+          spec.sourceCollectionId > 0
+        ) {
+          annots.push(`@source(${Math.trunc(spec.sourceCollectionId)})`);
+        }
+      }
+      if (ftype === "formula" || ftype === "rollup") {
+        const compDoc = spec ? docAnnotationForLocalComputedSpec(spec) : null;
+        if (compDoc) annots.push(compDoc);
       }
       if (ftype === "multiselect") annots.push(`@multiselect(${choices.join(",")})`);
       if (ftype === "select" || ftype === "multiselect") {
@@ -1655,9 +2087,9 @@ export function CollectionPropertiesSheet({
   const isAdd = screen === "add";
   const isGraduate = screen === "graduate";
   const editingCol = typeof screen === "object" ? screen.editCol : null;
-  const editingInitialSpec: CollectionFieldSpec | undefined = useMemo(() => {
+  const editingInitialSpec: ExtendedCollectionFieldSpec | undefined = useMemo(() => {
     if (!editingCol) return undefined;
-    const existing = specByName.get(editingCol);
+    const existing = specByName.get(editingCol) as ExtendedCollectionFieldSpec | undefined;
     if (existing) return existing;
     return {
       name: editingCol,
@@ -1693,7 +2125,7 @@ export function CollectionPropertiesSheet({
               <IconArrowLeft size={13} color={theme.textSoft} />
               <Text style={[styles.backBtnTxt, { color: theme.textSoft }]}>All</Text>
             </Pressable>
-          ) : canMutateSchema ? (
+          ) : effectiveCanMutate ? (
             <Pressable
               style={[
                 styles.headerAddBtn,
@@ -1779,9 +2211,10 @@ export function CollectionPropertiesSheet({
               </Text>
             </Pressable>
           </View>
-        ) : isAdd ? (
+        ) : isAdd && effectiveCanMutate ? (
           <CollectionPropertyEditorForm
             mode="create"
+            existingRelationFields={existingRelationFields}
             availableModels={availableModels}
             allNodes={allNodes}
             allBlocks={allBlocks}
@@ -1793,11 +2226,12 @@ export function CollectionPropertiesSheet({
             }}
             onCancel={() => setScreen("list")}
           />
-        ) : editingCol && editingInitialSpec ? (
+        ) : editingCol && editingInitialSpec && effectiveCanMutate ? (
           <CollectionPropertyEditorForm
             mode="edit"
             initialSpec={editingInitialSpec}
             existingChoices={existingChoicesFor(editingCol)}
+            existingRelationFields={existingRelationFields}
             availableModels={availableModels}
             allNodes={allNodes}
             allBlocks={allBlocks}
@@ -1812,11 +2246,45 @@ export function CollectionPropertiesSheet({
           />
         ) : (
           <View style={styles.listStack}>
+            {locked && (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: 8,
+                  borderRadius: 9,
+                  borderWidth: 1,
+                  borderColor: theme.borderStrong,
+                  backgroundColor: theme.warnBg,
+                }}
+              >
+                <IconLock size={14} color={theme.warn} />
+                <Text style={{ flex: 1, fontSize: 12, color: theme.text }}>
+                  View is locked. Unlock to change column visibility, order, or properties.
+                </Text>
+                {onToggleLock && (
+                  <Pressable
+                    style={[
+                      styles.showAllBtn,
+                      { backgroundColor: theme.bgElevated, borderColor: theme.borderStrong },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onToggleLock();
+                    }}
+                  >
+                    <Text style={[styles.showAllTxt, { color: theme.accent }]}>Unlock</Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
             <View style={styles.listSubHead}>
               <Text style={[styles.listHelper, { color: theme.textMuted }]}>
                 Toggle visibility, reorder, add, or edit collection properties.
               </Text>
-              {hiddenCols.length > 0 && (
+              {hiddenCols.length > 0 && !locked && (
                 <Pressable
                   style={[
                     styles.showAllBtn,
@@ -1853,7 +2321,7 @@ export function CollectionPropertiesSheet({
                 const ftype = inferCollectionFieldType(col, spec, modelForm, rows);
                 const tMeta = propertyTypeMeta(ftype);
                 const canEditLocal =
-                  canMutateSchema && !isShared && col !== "page" && col !== "collection";
+                  effectiveCanMutate && !isShared && col !== "page" && col !== "collection";
                 const optCount =
                   spec?.choices && spec.choices.length > 0 ? spec.choices.length : 0;
 
@@ -1865,13 +2333,15 @@ export function CollectionPropertiesSheet({
                       {
                         backgroundColor: theme.bgElevated,
                         borderColor: theme.border,
-                        opacity: isHidden ? 0.56 : 1,
+                        opacity: isHidden ? 0.56 : locked ? 0.72 : 1,
                       },
                     ]}
                   >
                     <Pressable
+                      disabled={locked}
                       style={styles.propRowMain}
                       onPress={() => {
+                        if (locked) return;
                         void Haptics.selectionAsync();
                         onToggleColumn(col);
                       }}
@@ -1915,7 +2385,7 @@ export function CollectionPropertiesSheet({
                     </Pressable>
 
                     <View style={styles.propRowActions}>
-                      {orderedColumns.length > 1 && (
+                      {orderedColumns.length > 1 && !locked && (
                         <>
                           <Pressable
                             disabled={idx === 0}
@@ -1979,7 +2449,7 @@ export function CollectionPropertiesSheet({
               })
             )}
 
-            {canMutateSchema && (
+            {effectiveCanMutate && (
               <View style={{ gap: 8 }}>
                 <Pressable
                   style={[

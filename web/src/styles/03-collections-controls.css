@@ -1915,3 +1915,251 @@ tr.row-drag-over,
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 
+/* --- Track 1B Polish: Saved View Tabs, + New triggers, Board colors/covers, Cards small/fit, Timeline left resize, Filter rules --- */
+.base-view-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.base-view-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.base-view-tab-wrap {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.base-view-tab-wrap.active {
+  border-bottom-color: var(--accent);
+}
+
+.base-view-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 6px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  border-radius: 5px 5px 0 0;
+  transition: color 100ms ease, background 100ms ease;
+}
+
+.base-view-tab:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.base-view-tab.active {
+  color: var(--text);
+}
+
+.base-view-tab-more {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  margin-right: 2px;
+}
+
+.base-view-tab-more:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.base-view-tab-add {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 14px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  margin-left: 2px;
+}
+
+.base-view-tab-add:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.base-import-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-bottom: 1px solid var(--border);
+}
+
+.table-new-row-trigger td {
+  padding: 0 !important;
+  border-bottom: 1px solid var(--row-sep);
+}
+
+.table-new-row-btn,
+.list-new-row-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  padding: 6px 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: color 100ms ease, background 100ms ease;
+}
+
+.table-new-row-btn:hover,
+.list-new-row-btn:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.cards-new-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 76px;
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.cards-new-trigger:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
+
+.cards-view.small {
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 8px;
+}
+
+.cards-view.small .base-card {
+  padding: 9px 10px;
+}
+
+.cards-view.small .base-card-cover {
+  margin: -9px -10px 8px;
+  height: 82px;
+}
+
+.base-card-cover-img.fit-contain {
+  object-fit: contain;
+  background: var(--surface-2);
+}
+
+.board-card.has-cover {
+  overflow: hidden;
+}
+
+.board-card-cover {
+  margin: -10px -11px 8px;
+  height: 92px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.board-card-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.board-col-head.draggable-col-head {
+  cursor: grab;
+}
+
+.board-col.col-drop-target {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.board-col.board-col-tinted.board-col-tint-gray { background: color-mix(in srgb, var(--n-gray-bg, #888) 28%, var(--surface)); }
+.board-col.board-col-tinted.board-col-tint-brown { background: color-mix(in srgb, var(--n-brown-bg, #966) 28%, var(--surface)); }
+.board-col.board-col-tinted.board-col-tint-orange { background: color-mix(in srgb, var(--n-orange-bg, #d84) 28%, var(--surface)); }
+.board-col.board-col-tinted.board-col-tint-yellow { background: color-mix(in srgb, var(--n-yellow-bg, #cb3) 28%, var(--surface)); }
+.board-col.board-col-tinted.board-col-tint-green { background: color-mix(in srgb, var(--n-green-bg, #4a6) 28%, var(--surface)); }
+.board-col.board-col-tinted.board-col-tint-blue { background: color-mix(in srgb, var(--n-blue-bg, #48d) 28%, var(--surface)); }
+.board-col.board-col-tinted.board-col-tint-purple { background: color-mix(in srgb, var(--n-purple-bg, #86c) 28%, var(--surface)); }
+.board-col.board-col-tinted.board-col-tint-pink { background: color-mix(in srgb, var(--n-pink-bg, #c69) 28%, var(--surface)); }
+.board-col.board-col-tinted.board-col-tint-red { background: color-mix(in srgb, var(--n-red-bg, #d55) 28%, var(--surface)); }
+
+.timeline-bar-handle-start {
+  left: 0;
+  right: auto;
+  border-radius: 6px 0 0 6px;
+}
+
+.popover-filter-row.is-disabled {
+  opacity: 0.55;
+}
+
+.filter-enable-chk {
+  margin: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.filter-rule-edit-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.filter-rule-edit-btn:hover {
+  background: var(--surface-hover);
+}
+
+.filter-rule-inline-edit {
+  padding: 4px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.bulk-multi-mode {
+  flex-shrink: 0;
+}
+
+.chart-filter-bucket-btn {
+  font-size: 11.5px;
+}
+

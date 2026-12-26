@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   choiceColorsOf,
   currencySymbolOf,
+  formulaExprOf,
   listSelectableCollections,
   multiSelectChoicesOf,
   relationTargetOf,
@@ -13,22 +14,36 @@ import {
   type PageBlock,
   type TrackrNode,
 } from "../api";
-import { inferFieldType } from "../collectionEngine";
+import {
+  COLLECTION_PROPERTY_TYPES,
+  inferExtendedFieldType,
+  type ExtendedCollectionFieldSpec,
+  type ExtendedCollectionFieldType,
+} from "../collectionEngine";
+import {
+  compileExpr,
+  formatFieldRef,
+  parseExtendedRollupSpec,
+  type ExtendedRollupAgg,
+} from "../formulas";
 import { isNarrowViewport } from "../app/mobile";
 import {
-  CORE_PROPERTY_TYPES as PROPERTY_TYPES,
   DefaultValueEditor,
   makeOptionDrafts,
   optionDraftsToResult,
   SelectOptionsEditor,
   type OptionDraft,
 } from "../PropertyEditorParts";
+import { ROLLUP_AGG_OPTIONS } from "./AddPropertyPopover";
 
 export interface ColumnMenuPopoverProps {
   col: string;
   left: number;
   top: number;
   field: FormField | undefined;
+  localSpec?: ExtendedCollectionFieldSpec;
+  allColumns?: string[];
+  relationColumns?: string[];
   isSharedCol: boolean;
   sharedModelName?: string;
   existingChoices: string[];
@@ -63,7 +78,11 @@ export interface ColumnMenuPopoverProps {
 
 export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
   const initialField = props.field;
-  const inferred = inferFieldType(initialField);
+  const initialLocal = props.localSpec;
+  const inferred: ExtendedCollectionFieldType =
+    initialLocal?.type === "formula" || initialLocal?.type === "rollup"
+      ? initialLocal.type
+      : inferExtendedFieldType(initialField);
   const definedChoices =
     inferred === "multiselect" && initialField
       ? multiSelectChoicesOf(initialField)
@@ -72,7 +91,7 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
   const customColors = initialField ? choiceColorsOf(initialField) : undefined;
 
   const [colRenameDraft, setColRenameDraft] = createSignal(props.col);
-  const [colTypeDraft, setColTypeDraft] = createSignal<CollectionFieldType>(inferred);
+  const [colTypeDraft, setColTypeDraft] = createSignal<ExtendedCollectionFieldType>(inferred);
   const [colOptionsDraft, setColOptionsDraft] = createSignal<OptionDraft[]>(
     makeOptionDrafts(seedChoices, customColors),
   );
@@ -121,7 +140,14 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
     }
   }
   const [colRelationDraft, setColRelationDraft] = createSignal(
-    (initialField && relationTargetOf(initialField)) || "any",
+    (initialField && relationTargetOf(initialField)) || initialLocal?.relationTarget || "any",
+  );
+  const [colTwoWayDraft, setColTwoWayDraft] = createSignal(Boolean(initialLocal?.twoWay));
+  const [colReverseBlockIdDraft, setColReverseBlockIdDraft] = createSignal<number | null>(
+    initialLocal?.reverseBlockId ?? null,
+  );
+  const [colReverseFieldDraft, setColReverseFieldDraft] = createSignal(
+    initialLocal?.reverseField ?? "",
   );
   const [colCurrencyDraft, setColCurrencyDraft] = createSignal(
     currencySymbolOf(initialField),
@@ -133,8 +159,29 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
         : ""
       : (initialField?.default ?? ""),
   );
+  const initRollup = initialField ? parseExtendedRollupSpec(initialField) : null;
+  const [colFormulaDraft, setColFormulaDraft] = createSignal(
+    (initialField ? formulaExprOf(initialField) : null) ?? initialLocal?.formulaExpr ?? "",
+  );
+  const [colRollupRelDraft, setColRollupRelDraft] = createSignal(
+    initRollup?.relation || initialLocal?.rollupRelation || props.relationColumns?.[0] || "",
+  );
+  const [colRollupAggDraft, setColRollupAggDraft] = createSignal<ExtendedRollupAgg>(
+    initRollup?.agg || initialLocal?.rollupAgg || "count",
+  );
+  const [colRollupPropDraft, setColRollupPropDraft] = createSignal(
+    initRollup?.prop || initialLocal?.rollupProp || "",
+  );
 
-  const canEditLocal = () => props.col !== "page" && props.col !== "collection" && !props.isSharedCol;
+  const formulaCheck = createMemo(() => {
+    const expr = colFormulaDraft().trim();
+    if (!expr) return { ok: true as const, empty: true };
+    const res = compileExpr(expr);
+    return res.ok ? { ok: true as const, empty: false } : { ok: false as const, error: res.error };
+  });
+
+  const canEditLocal = () =>
+    props.col !== "page" && props.col !== "collection" && props.col !== "view" && !props.isSharedCol;
 
   return (
     <div
@@ -177,32 +224,58 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
             const nextName = colRenameDraft().trim().replace(/,/g, "") || props.col;
             const prev = props.col;
             const t = colTypeDraft();
+            if (t === "formula" && (!colFormulaDraft().trim() || !formulaCheck().ok)) return;
+            if (t === "rollup" && !colRollupRelDraft().trim()) return;
             const optRes =
               t === "select" || t === "multiselect"
                 ? optionDraftsToResult(colOptionsDraft())
                 : null;
-            const cleanDefault = colDefaultDraft().trim();
+            const cleanDefault = t === "formula" || t === "rollup" ? "" : colDefaultDraft().trim();
             const savedSourceId =
               t === "select" || t === "multiselect" ? colSourceIdDraft() : null;
             committedSourceId = savedSourceId;
+            const cleanRev = colReverseFieldDraft().trim().replace(/,/g, "");
+            const keepTwoWay = t === "relation" && colTwoWayDraft() && cleanRev.length > 0;
             props.onClose();
             if (props.onSaveFieldSpec) {
+              const nextSpec: ExtendedCollectionFieldSpec = {
+                name: nextName,
+                type: t,
+                ...(optRes
+                  ? { choices: optRes.choices, choiceColors: optRes.choiceColors }
+                  : {}),
+                ...(savedSourceId ? { sourceCollectionId: savedSourceId } : {}),
+                ...(t === "relation"
+                  ? {
+                      relationTarget: colRelationDraft() || "any",
+                      ...(keepTwoWay
+                        ? {
+                            twoWay: true,
+                            reverseField: cleanRev,
+                            ...(colReverseBlockIdDraft()
+                              ? { reverseBlockId: colReverseBlockIdDraft()! }
+                              : {}),
+                          }
+                        : {}),
+                    }
+                  : {}),
+                ...(t === "currency"
+                  ? { currencySymbol: colCurrencyDraft() || "$" }
+                  : {}),
+                ...(t === "formula" ? { formulaExpr: colFormulaDraft().trim() } : {}),
+                ...(t === "rollup"
+                  ? {
+                      rollupRelation: colRollupRelDraft().trim(),
+                      rollupAgg: colRollupAggDraft(),
+                      ...(colRollupPropDraft().trim()
+                        ? { rollupProp: colRollupPropDraft().trim() }
+                        : {}),
+                    }
+                  : {}),
+                ...(cleanDefault ? { defaultValue: cleanDefault } : {}),
+              };
               props.onSaveFieldSpec(
-                {
-                  name: nextName,
-                  type: t,
-                  ...(optRes
-                    ? { choices: optRes.choices, choiceColors: optRes.choiceColors }
-                    : {}),
-                  ...(savedSourceId ? { sourceCollectionId: savedSourceId } : {}),
-                  ...(t === "relation"
-                    ? { relationTarget: colRelationDraft() || "any" }
-                    : {}),
-                  ...(t === "currency"
-                    ? { currencySymbol: colCurrencyDraft() || "$" }
-                    : {}),
-                  ...(cleanDefault ? { defaultValue: cleanDefault } : {}),
-                },
+                nextSpec as unknown as CollectionFieldSpec,
                 prev,
                 optRes?.choiceRenames,
               );
@@ -239,7 +312,7 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
           />
           <Show when={props.onSaveFieldSpec}>
             <div class="prop-type-grid">
-              <For each={PROPERTY_TYPES}>
+              <For each={COLLECTION_PROPERTY_TYPES}>
                 {(pt) => (
                   <button
                     type="button"
@@ -414,15 +487,152 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
                   {(m) => <option value={m}>Prioritize ❖ {m} (still links anything)</option>}
                 </For>
               </select>
+              <Show when={collectionChoices().length > 0 || colTwoWayDraft()}>
+                <div class="col" style="gap: 5px; margin-top: 4px">
+                  <label class="row" style="gap: 6px; font-size: 11.5px; align-items: center; cursor: pointer">
+                    <input
+                      type="checkbox"
+                      checked={colTwoWayDraft()}
+                      onChange={(e) => {
+                        const checked = e.currentTarget.checked;
+                        setColTwoWayDraft(checked);
+                        if (checked) {
+                          if (!colReverseBlockIdDraft() && collectionChoices().length > 0) {
+                            setColReverseBlockIdDraft(collectionChoices()[0].blockId);
+                          }
+                          if (!colReverseFieldDraft().trim()) {
+                            const curBlk = props.allBlocks?.find((b) => b.id === props.currentBlockId);
+                            const curPage = curBlk ? props.poolNodes.find((n) => n.id === curBlk.container_id) : null;
+                            setColReverseFieldDraft(curPage?.title?.trim() || "Related");
+                          }
+                        }
+                      }}
+                    />
+                    <span>⇄ Two-way relation</span>
+                  </label>
+                  <Show when={colTwoWayDraft()}>
+                    <select
+                      class="input compact"
+                      value={colReverseBlockIdDraft() ? String(colReverseBlockIdDraft()) : ""}
+                      onChange={(e) => {
+                        const n = Number(e.currentTarget.value);
+                        setColReverseBlockIdDraft(Number.isFinite(n) && n > 0 ? n : null);
+                      }}
+                    >
+                      <option value="">Target database (optional)</option>
+                      <For each={collectionChoices()}>
+                        {(c) => (
+                          <option value={String(c.blockId)}>
+                            ⊞ {c.label} ({c.itemCount})
+                          </option>
+                        )}
+                      </For>
+                    </select>
+                    <input
+                      type="text"
+                      class="input compact"
+                      value={colReverseFieldDraft()}
+                      onInput={(e) => setColReverseFieldDraft(e.currentTarget.value)}
+                      placeholder="Reverse property name on target DB…"
+                    />
+                  </Show>
+                </div>
+              </Show>
             </Show>
-            <DefaultValueEditor
-              type={colTypeDraft()}
-              value={colDefaultDraft()}
-              options={colOptionsDraft()}
-              relationTarget={colRelationDraft()}
-              allNodes={props.poolNodes}
-              onChange={setColDefaultDraft}
-            />
+            <Show when={colTypeDraft() === "formula"}>
+              <div class="col" style="gap: 5px">
+                <label class="muted" style="font-size: 11px">Formula expression</label>
+                <textarea
+                  class="input compact"
+                  rows={2}
+                  spellcheck={false}
+                  value={colFormulaDraft()}
+                  onInput={(e) => setColFormulaDraft(e.currentTarget.value)}
+                  placeholder='e.g. Hours * Rate'
+                />
+                <Show when={!formulaCheck().ok}>
+                  <div style="font-size: 11px; color: var(--danger, #e03e3e)">
+                    ✕ {(!formulaCheck().ok ? (formulaCheck() as { ok: false; error: string }).error : "")}
+                  </div>
+                </Show>
+                <Show when={(props.allColumns?.length ?? 0) > 0}>
+                  <div class="row" style="gap: 4px; flex-wrap: wrap">
+                    <For each={(props.allColumns ?? []).filter((c) => c !== props.col && c !== "page" && c !== "collection" && c !== "view").slice(0, 10)}>
+                      {(col) => (
+                        <button
+                          type="button"
+                          class="filter-chip"
+                          title={`Insert ${formatFieldRef(col)}`}
+                          onClick={() =>
+                            setColFormulaDraft((prev) => (prev ? `${prev} ${formatFieldRef(col)}` : formatFieldRef(col)))
+                          }
+                        >
+                          {col}
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+            <Show when={colTypeDraft() === "rollup"}>
+              <div class="col" style="gap: 5px">
+                <label class="muted" style="font-size: 11px">Relation property</label>
+                <Show
+                  when={(props.relationColumns?.length ?? 0) > 0}
+                  fallback={
+                    <input
+                      type="text"
+                      class="input compact"
+                      value={colRollupRelDraft()}
+                      onInput={(e) => setColRollupRelDraft(e.currentTarget.value)}
+                      placeholder="Relation property name…"
+                    />
+                  }
+                >
+                  <select
+                    class="input compact"
+                    value={colRollupRelDraft()}
+                    onChange={(e) => setColRollupRelDraft(e.currentTarget.value)}
+                  >
+                    <option value="">Choose relation…</option>
+                    <For each={props.relationColumns ?? []}>
+                      {(rc) => <option value={rc}>⇄ {rc}</option>}
+                    </For>
+                  </select>
+                </Show>
+                <label class="muted" style="font-size: 11px">Calculate</label>
+                <select
+                  class="input compact"
+                  value={colRollupAggDraft()}
+                  onChange={(e) => setColRollupAggDraft(e.currentTarget.value as ExtendedRollupAgg)}
+                >
+                  <For each={ROLLUP_AGG_OPTIONS}>
+                    {(opt) => <option value={opt.value}>{opt.label}</option>}
+                  </For>
+                </select>
+                <Show when={colRollupAggDraft() !== "count"}>
+                  <label class="muted" style="font-size: 11px">Target property</label>
+                  <input
+                    type="text"
+                    class="input compact"
+                    value={colRollupPropDraft()}
+                    onInput={(e) => setColRollupPropDraft(e.currentTarget.value)}
+                    placeholder="e.g. hours, status, due, title…"
+                  />
+                </Show>
+              </div>
+            </Show>
+            <Show when={colTypeDraft() !== "formula" && colTypeDraft() !== "rollup"}>
+              <DefaultValueEditor
+                type={colTypeDraft() as CollectionFieldType}
+                value={colDefaultDraft()}
+                options={colOptionsDraft()}
+                relationTarget={colRelationDraft()}
+                allNodes={props.poolNodes}
+                onChange={setColDefaultDraft}
+              />
+            </Show>
           </Show>
           <div class="row" style="gap: 6px; margin-top: 2px">
             <button type="submit" class="btn primary compact" style="flex: 1">

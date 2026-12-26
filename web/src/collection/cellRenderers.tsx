@@ -24,13 +24,12 @@ import {
   relationCandidatesAny,
   relationTargetOf,
   resolveRelationNodes,
-  rollupSpecOf,
   type PropValue,
   type TrackrNode,
 } from "../api";
 import { fieldValueOf, isStatusLikeCol, parseHttpUrl } from "../collectionEngine";
 import { InlineDateRangeEditor, InlineSelectEditor, InlineTextEditor } from "../InlineCellEditors";
-import { evaluateComputedField, type ComputedResult } from "../formulas";
+import { evaluateComputedField, parseExtendedRollupSpec, type ComputedResult } from "../formulas";
 import { hasWikilinks, SelectPillLabel, WikilinkText } from "../WikilinkText";
 import type { CollectionActions } from "./context";
 import { pageViewOf, viewIcon, viewCellText } from "../pageView";
@@ -320,6 +319,11 @@ export function createCellRenderers(deps: CollectionActions) {
             refocusCollection();
           }}
           onOpenItem={() => props.onOpenNode(latestNode())}
+          onNavigate={
+            activeView().type === "table"
+              ? (dir) => navigateFromCell(latestNode(), col, dir)
+              : undefined
+          }
         />
       );
     }
@@ -424,7 +428,9 @@ export function createCellRenderers(deps: CollectionActions) {
         <span
           class={compactChip ? "rollup-progress compact" : "rollup-progress"}
           title={res.error || `${pct}% complete`}
-          onClick={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            if (!e.shiftKey) e.stopPropagation();
+          }}
         >
           <Show when={compactChip && colLabel}>
             <span class="chip-key">{colLabel}:</span>
@@ -441,7 +447,9 @@ export function createCellRenderers(deps: CollectionActions) {
       <span
         class={res.error ? "computed-pill error" : "computed-pill"}
         title={res.error || (res.kind === "formula" ? "Computed formula" : "Computed rollup")}
-        onClick={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          if (!e.shiftKey) e.stopPropagation();
+        }}
       >
         <span class="computed-glyph">{glyph}</span>
         <Show when={compactChip && colLabel}>
@@ -1043,6 +1051,7 @@ export function createCellRenderers(deps: CollectionActions) {
           data-col-idx={colIdx}
           class={isCellFocused() ? "inline-cell cell-focused" : "inline-cell"}
           onClick={(e) => {
+            if (e.shiftKey) return;
             e.stopPropagation();
             setFocusedNodeId(node.id);
             setFocusedColIdx(colIdx);
@@ -1060,7 +1069,7 @@ export function createCellRenderers(deps: CollectionActions) {
         node,
         "collection",
         poolNodes(),
-        props.modelForm,
+        deps.effectiveModelForm(),
         props.formsByModel,
         props.collectionNameByNodeId,
       );
@@ -1069,6 +1078,7 @@ export function createCellRenderers(deps: CollectionActions) {
           data-col-idx={colIdx}
           class={isCellFocused() ? "inline-cell cell-focused" : "inline-cell"}
           onClick={(e) => {
+            if (e.shiftKey) return;
             e.stopPropagation();
             setFocusedNodeId(node.id);
             setFocusedColIdx(colIdx);
@@ -1090,6 +1100,7 @@ export function createCellRenderers(deps: CollectionActions) {
           data-col-idx={colIdx}
           class={isCellFocused() ? "inline-cell cell-focused" : "inline-cell"}
           onClick={(e) => {
+            if (e.shiftKey) return;
             e.stopPropagation();
             setFocusedNodeId(node.id);
             setFocusedColIdx(colIdx);
@@ -1098,7 +1109,8 @@ export function createCellRenderers(deps: CollectionActions) {
           <button
             type="button"
             class="editable-prop-chip"
-            onClick={() => {
+            onClick={(e) => {
+              if (e.shiftKey) return;
               if (parent) props.onOpenNode(parent);
             }}
           >
@@ -1123,11 +1135,12 @@ export function createCellRenderers(deps: CollectionActions) {
           title={
             formulaExprOf(f)
               ? `Formula: ${formulaExprOf(f)}`
-              : rollupSpecOf(f)
-                ? `Rollup: ${rollupSpecOf(f)!.agg}(${rollupSpecOf(f)!.relation}${rollupSpecOf(f)!.prop ? `.${rollupSpecOf(f)!.prop}` : ""})`
+              : parseExtendedRollupSpec(f)
+                ? `Rollup: ${parseExtendedRollupSpec(f)!.agg}(${parseExtendedRollupSpec(f)!.relation}${parseExtendedRollupSpec(f)!.prop ? `.${parseExtendedRollupSpec(f)!.prop}` : ""})`
                 : undefined
           }
           onClick={(e) => {
+            if (e.shiftKey) return;
             e.stopPropagation();
             setFocusedNodeId(node.id);
             setFocusedColIdx(colIdx);
@@ -1154,6 +1167,7 @@ export function createCellRenderers(deps: CollectionActions) {
           data-col-idx={colIdx}
           class={isCellFocused() ? "inline-cell rating-cell cell-focused" : "inline-cell rating-cell"}
           onClick={(e) => {
+            if (e.shiftKey) return;
             e.stopPropagation();
             setFocusedNodeId(node.id);
             setFocusedColIdx(colIdx);
@@ -1168,6 +1182,7 @@ export function createCellRenderers(deps: CollectionActions) {
                   disabled={!canEdit}
                   title={`Set ${col} to ${n}/${max}`}
                   onClick={(e) => {
+                    if (e.shiftKey) return;
                     e.stopPropagation();
                     props.onQuickPropChange?.(latest(), col, val() === n ? 0 : n);
                   }}
@@ -1187,6 +1202,7 @@ export function createCellRenderers(deps: CollectionActions) {
           data-col-idx={colIdx}
           class={isCellFocused() ? "inline-cell cell-focused" : "inline-cell"}
           onClick={(e) => {
+            if (e.shiftKey) return;
             e.stopPropagation();
             setFocusedNodeId(node.id);
             setFocusedColIdx(colIdx);
@@ -1196,6 +1212,9 @@ export function createCellRenderers(deps: CollectionActions) {
             type="checkbox"
             checked={parseCheckboxValue(raw)}
             disabled={!canEdit}
+            onClick={(e) => {
+              if (e.shiftKey) e.preventDefault();
+            }}
             onChange={(e) => props.onQuickPropChange?.(node, col, e.currentTarget.checked)}
           />
         </td>

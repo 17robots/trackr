@@ -105,6 +105,7 @@ export function InlineSelectEditor(p: {
   onCommit: (val: string) => void;
   onCancel: () => void;
   onOpenItem?: () => void;
+  onNavigate?: (dir: "next" | "prev" | "down") => void;
 }) {
   let done = false;
   let el: HTMLSelectElement | undefined;
@@ -142,6 +143,15 @@ export function InlineSelectEditor(p: {
             p.onCommit(e.currentTarget.value);
           }
           if (p.onOpenItem) queueMicrotask(() => p.onOpenItem?.());
+        } else if (e.key === "Tab" && p.onNavigate) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!done) {
+            done = true;
+            p.onCommit(e.currentTarget.value);
+          }
+          const dir = e.shiftKey ? "prev" : "next";
+          queueMicrotask(() => p.onNavigate?.(dir));
         } else if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
@@ -435,6 +445,19 @@ export function InlineDateRangeEditor(p: {
       e.preventDefault();
       e.stopPropagation();
       commit();
+    } else if (e.key === "Tab" && p.onNavigate) {
+      const inputs = Array.from(wrapEl?.querySelectorAll<HTMLInputElement>("input") ?? []);
+      const activeIdx = inputs.indexOf(e.currentTarget as HTMLInputElement);
+      const atBoundary =
+        inputs.length <= 1 ||
+        activeIdx < 0 ||
+        (!e.shiftKey && activeIdx === inputs.length - 1) ||
+        (e.shiftKey && activeIdx === 0);
+      if (atBoundary) {
+        e.preventDefault();
+        e.stopPropagation();
+        commit(e.shiftKey ? "prev" : "next");
+      }
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();

@@ -15,11 +15,18 @@ use orm "../deps/dyn_orm/orm"
 
 struct RelationBlockRow {
   id: i64,
+  container_id: i64,
   config_dcf: str,
+}
+
+struct RelationNodeParentRow {
+  id: i64,
+  parent_id: orm.Null<i64>,
 }
 
 struct RelationPairRule {
   reverse_field: str,
+  reverse_block_id: i64,
 }
 
 pub fn parse_relation_id_list(raw: str) []i64 in region {
@@ -63,26 +70,155 @@ fn id_in_list(list: []const i64, id: i64) bool {
   return false
 }
 
-fn rule_already_added(list: []const RelationPairRule, rev: str) bool {
+fn rule_already_added(list: []const RelationPairRule, rev: str, rev_block_id: i64) bool {
   for r in list {
-    if r.reverse_field == rev { return true }
+    if r.reverse_field == rev && r.reverse_block_id == rev_block_id { return true }
   }
   return false
 }
 
-fn collect_two_way_rules_for_key(eng: *const Engine, workspace_id: i64, prop_key: str) []RelationPairRule in region {
+fn node_parent_id_of(eng: *const Engine, workspace_id: i64, node_id: i64) i64 in region {
+  row := orm.one_sql<RelationNodeParentRow>(
+    &eng.db,
+    "SELECT id, parent_id FROM nodes WHERE workspace_id = {} AND id = {}",
+    workspace_id,
+    node_id,
+  ) catch { return 0 }
+  if !row.parent_id.valid { return 0 }
+  return row.parent_id.value
+}
+
+fn node_is_descendant_of(eng: *const Engine, workspace_id: i64, node_id: i64, ancestor_id: i64) bool in region {
+  if ancestor_id <= 0 { return false }
+  cur := node_parent_id_of(eng, workspace_id, node_id)
+  depth := 0
+  for cur > 0 && depth < 16 {
+    if cur == ancestor_id { return true }
+    cur = node_parent_id_of(eng, workspace_id, cur)
+    depth += 1
+  }
+  return false
+}
+
+fn csv_matches_any_model(csv_raw: str, node_models: []const str) bool {
+  start: usize = 0
+  for i in 0..csv_raw.len + 1 {
+    if i == csv_raw.len || csv_raw[i] == ',' {
+      tok := strings.trim(csv_raw[start..i])
+      start = i + 1
+      if tok.len == 0 { continue }
+      for m in node_models {
+        if m == tok { return true }
+      }
+    }
+  }
+  return false
+}
+
+fn node_belongs_to_collection_block(
+  eng: *const Engine,
+  workspace_id: i64,
+  node_id: i64,
+  node_parent_id: i64,
+  node_col_tag: str,
+  node_models: []const str,
+  block: RelationBlockRow,
+) bool in region {
+  // Check model constraint first (if the collection filters by model/models).
+  models_raw := strings.trim(config_text(block.config_dcf, "models"))
+  if models_raw.len == 0 {
+    models_raw = strings.trim(config_text(block.config_dcf, "model"))
+  }
+  if models_raw.len > 0 && !csv_matches_any_model(models_raw, node_models) {
+    return false
+  }
+
+  scope := strings.trim(config_text(block.config_dcf, "scope"))
+  src_conts_raw := strings.trim(config_text(block.config_dcf, "source_containers"))
+
+  if src_conts_raw.len > 0 {
+    src_conts := parse_relation_id_list(src_conts_raw)
+    include_subs := strings.trim(config_text(block.config_dcf, "include_subtrees")) == "true"
+    for cid in src_conts {
+      if node_parent_id == cid { return true }
+      if include_subs && node_is_descendant_of(eng, workspace_id, node_id, cid) { return true }
+    }
+    return false
+  }
+
+  if scope == "global" {
+    return true
+  }
+
+  if scope == "subtree" {
+    return node_parent_id == block.container_id || node_is_descendant_of(eng, workspace_id, node_id, block.container_id)
+  }
+
+  // Default: "local" scope (direct child of block.container_id, plus optional collection_tag match).
+  if scope == "none" {
+    return false
+  }
+  if node_parent_id != block.container_id {
+    return false
+  }
+  col_tag := strings.trim(config_text(block.config_dcf, "collection_tag"))
+  if col_tag.len > 0 && node_col_tag != col_tag {
+    return false
+  }
+  return true
+}
+
+fn resolve_target_reverse_field(
+  target_block: RelationBlockRow,
+  source_block_id: i64,
+  source_key: str,
+  fallback_rev: str,
+) str in region {
+  raw_fields := config_text(target_block.config_dcf, "fields_json")
+  if raw_fields.len <= 2 { return fallback_rev }
+  arr := json.parse_borrowed(raw_fields) catch &json.Nil
+  if !json.is_array(arr) { return fallback_rev }
+  for i in 0..json.count(arr) {
+    f := json.at(arr, i)
+    ftype := strings.trim(json.get<str>(f, "type") catch "")
+    if ftype != "relation" { continue }
+    two_way := json.get<bool>(f, "twoWay") catch false
+    if !two_way { continue }
+    rb_id := json.get<i64>(f, "reverseBlockId") catch 0
+    rf := strings.trim(json.get<str>(f, "reverseField") catch "")
+    fname := strings.trim(json.get<str>(f, "name") catch "")
+    if rb_id == source_block_id && rf == source_key && fname.len > 0 {
+      return fname
+    }
+  }
+  return fallback_rev
+}
+
+fn collect_two_way_rules_for_key(
+  eng: *const Engine,
+  workspace_id: i64,
+  source_node_id: i64,
+  prop_key: str,
+) []RelationPairRule in region {
   rules: [..]RelationPairRule
   clean_key := strings.trim(prop_key)
   if clean_key.len == 0 || strings.starts_with(clean_key, "_") { return rules[..] }
 
+  source_parent_id := node_parent_id_of(eng, workspace_id, source_node_id)
+  source_col_tag := strings.trim(current_prop_text(eng, source_node_id, "_collection"))
+  source_models := list_node_models(eng, source_node_id) catch []
+
   rows := orm.query_sql<RelationBlockRow>(
     &eng.db,
-    "SELECT id, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'collection' AND trashed = ''",
+    "SELECT id, container_id, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'collection' AND trashed = ''",
     workspace_id,
   ) catch []
   for row in rows {
     raw_fields := config_text(row.config_dcf, "fields_json")
     if raw_fields.len <= 2 || !strings.contains(raw_fields, "twoWay") { continue }
+    if !node_belongs_to_collection_block(eng, workspace_id, source_node_id, source_parent_id, source_col_tag, source_models, row) {
+      continue
+    }
     arr := json.parse_borrowed(raw_fields) catch &json.Nil
     if !json.is_array(arr) { continue }
     for i in 0..json.count(arr) {
@@ -94,8 +230,23 @@ fn collect_two_way_rules_for_key(eng: *const Engine, workspace_id: i64, prop_key
       two_way := json.get<bool>(f, "twoWay") catch false
       if !two_way { continue }
       rev := strings.trim(json.get<str>(f, "reverseField") catch "")
-      if rev.len > 0 && !rule_already_added(rules[..], rev) {
-        #push(&rules, .{ reverse_field: rev })
+      rev_block_id := json.get<i64>(f, "reverseBlockId") catch 0
+      if rev_block_id > 0 {
+        // Resolve the target collection block when reverseBlockId is declared.
+        target_found := false
+        target_row: RelationBlockRow = .{}
+        for cand in rows {
+          if cand.id == rev_block_id {
+            target_found = true
+            target_row = cand
+            break
+          }
+        }
+        if !target_found { continue }
+        rev = resolve_target_reverse_field(target_row, row.id, clean_key, rev)
+      }
+      if rev.len > 0 && !rule_already_added(rules[..], rev, rev_block_id) {
+        #push(&rules, .{ reverse_field: rev, reverse_block_id: rev_block_id })
       }
     }
   }
@@ -179,23 +330,52 @@ pub fn sync_two_way_relations_in_tx(
   actor: str,
 ) !io.IoErr in region {
   if before_text == after_text { return }
-  rules := collect_two_way_rules_for_key(eng, workspace_id, prop_key)
+  rules := collect_two_way_rules_for_key(eng, workspace_id, source_node_id, prop_key)
   if rules.len == 0 { return }
 
   before_ids := parse_relation_id_list(before_text)
   after_ids := parse_relation_id_list(after_text)
 
   for rule in rules {
+    has_target_block := false
+    target_block: RelationBlockRow = .{}
+    if rule.reverse_block_id > 0 {
+      tb := orm.one_sql<RelationBlockRow>(
+        &eng.db,
+        "SELECT id, container_id, config_dcf FROM container_blocks WHERE workspace_id = {} AND id = {} AND kind = 'collection' AND trashed = ''",
+        workspace_id,
+        rule.reverse_block_id,
+      ) catch { continue }
+      has_target_block = true
+      target_block = tb
+    }
+
     // Added targets: add source_node_id to target's reverse_field
     for tid in after_ids {
       if id_in_list(before_ids, tid) { continue }
       if tid == source_node_id && rule.reverse_field == prop_key { continue }
+      if has_target_block {
+        t_parent := node_parent_id_of(eng, workspace_id, tid)
+        t_col_tag := strings.trim(current_prop_text(eng, tid, "_collection"))
+        t_models := list_node_models(eng, tid) catch []
+        if !node_belongs_to_collection_block(eng, workspace_id, tid, t_parent, t_col_tag, t_models, target_block) {
+          continue
+        }
+      }
       try mirror_target_relation_in_tx(eng, workspace_id, tid, rule.reverse_field, source_node_id, true, actor)
     }
     // Removed targets: remove source_node_id from target's reverse_field
     for tid in before_ids {
       if id_in_list(after_ids, tid) { continue }
       if tid == source_node_id && rule.reverse_field == prop_key { continue }
+      if has_target_block {
+        t_parent := node_parent_id_of(eng, workspace_id, tid)
+        t_col_tag := strings.trim(current_prop_text(eng, tid, "_collection"))
+        t_models := list_node_models(eng, tid) catch []
+        if !node_belongs_to_collection_block(eng, workspace_id, tid, t_parent, t_col_tag, t_models, target_block) {
+          continue
+        }
+      }
       try mirror_target_relation_in_tx(eng, workspace_id, tid, rule.reverse_field, source_node_id, false, actor)
     }
   }

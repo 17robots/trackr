@@ -432,24 +432,30 @@ export function rowHolds(
   if (op === "is") return (expected === "false" && actual === "") || actual === expected;
   if (op === "is_not") return !(expected === "false" && actual === "") && actual !== expected;
   if (op === "contains") return raw.trim().toLowerCase().includes(row.value.trim().toLowerCase());
-  if (op === "gt" || op === "lt") {
+  if (op === "does_not_contain") {
+    return !raw.trim().toLowerCase().includes(row.value.trim().toLowerCase());
+  }
+  if (op === "gt" || op === "lt" || op === ">=" || op === "<=" || op === "gte" || op === "lte") {
     if (actual === "") return false;
+    const isGt = op === "gt";
+    const isLt = op === "lt";
+    const isGte = op === ">=" || op === "gte";
     const al = raw.trim().toLowerCase();
     const bl = row.value.trim().toLowerCase();
     const a = numberOf(al);
     const b = numberOf(bl);
     if (a !== null && b !== null) {
       const cmp = a - b;
-      return op === "gt" ? cmp > 0 : cmp < 0;
+      return isGt ? cmp > 0 : isLt ? cmp < 0 : isGte ? cmp >= 0 : cmp <= 0;
     }
     const ma = parseMoment(raw, clock);
     const mb = parseDateExpr(row.value, clock);
     if (ma && mb) {
       const cmp = ma.dateOnly && mb.dateOnly ? ma.day - mb.day : ma.at - mb.at;
-      return op === "gt" ? cmp > 0 : cmp < 0;
+      return isGt ? cmp > 0 : isLt ? cmp < 0 : isGte ? cmp >= 0 : cmp <= 0;
     }
     const cmp = al < bl ? -1 : al > bl ? 1 : 0;
-    return op === "gt" ? cmp > 0 : cmp < 0;
+    return isGt ? cmp > 0 : isLt ? cmp < 0 : isGte ? cmp >= 0 : cmp <= 0;
   }
   return false;
 }
@@ -599,7 +605,9 @@ export function matchesSavedFilters(
       const selfIdHit = relIds.includes(hostPage.id);
       if (isSelfFilterToken(rawVal)) {
         if (f.op === "is" || f.op === "contains") matched = matched || selfIdHit;
-        else if (f.op === "is_not") matched = matched && !selfIdHit;
+        else if (f.op === "is_not" || (f.op as string) === "does_not_contain") {
+          matched = matched && !selfIdHit;
+        }
       } else if (f.op === "is_any_of" || f.op === "is_none_of") {
         const listHasSelf = rawVal.split(",").some((tok) => isSelfFilterToken(tok));
         if (listHasSelf) {

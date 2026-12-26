@@ -10,10 +10,13 @@ export function createItemActions(deps: CollectionState & FocusActions) {
     props,
     selectedIds,
     setSelectedIds,
+    lastSelectedRowId,
+    setLastSelectedRowId,
     selectedIdSet,
     focusedNodeId,
     activeView,
     visibleNodes,
+    navRows,
     board,
     focusItemId,
   } = deps;
@@ -72,8 +75,27 @@ export function createItemActions(deps: CollectionState & FocusActions) {
     props.onOpenNode(node);
   }
 
-  function toggleSelectRow(id: number) {
+  function toggleSelectRow(id: number, shiftKey = false) {
+    const anchor = lastSelectedRowId();
+    if (shiftKey && anchor !== null && anchor !== id) {
+      const rows = navRows();
+      const i0 = rows.findIndex((r) => r.id === anchor);
+      const i1 = rows.findIndex((r) => r.id === id);
+      if (i0 >= 0 && i1 >= 0) {
+        const lo = Math.min(i0, i1);
+        const hi = Math.max(i0, i1);
+        const rangeIds = rows.slice(lo, hi + 1).map((r) => r.id);
+        setSelectedIds((prev) => {
+          const merged = new Set(prev);
+          for (const rid of rangeIds) merged.add(rid);
+          return Array.from(merged);
+        });
+        setLastSelectedRowId(id);
+        return;
+      }
+    }
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    setLastSelectedRowId(id);
   }
 
   return {

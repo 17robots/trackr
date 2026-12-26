@@ -5,18 +5,21 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  Linking,
   PanResponder,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
   useWindowDimensions,
   View,
 } from "react-native";
-import { trackrApi } from "./api";
+import { openSafeExternalUrl, trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
 import {
+  expandRecurringCalendarInstances,
   expandSpanDays,
   extractNodeDateSpan,
   formatMultiDayAgendaLabel,
@@ -28,7 +31,12 @@ import { CollectionExtraView } from "./CollectionExtraViews";
 import {
   buildMobileSubItemTree,
   buildReciprocalRelationBlockUpdate,
+  computeMobileColSummary,
+  exportCollectionToCsv,
+  exportCollectionToJson,
+  exportCollectionToMarkdown,
   formatSubItemBadge,
+  type MobileColSummaryAgg,
   type MobileSubItemRow,
 } from "./databaseDepth";
 import {
@@ -47,6 +55,8 @@ import {
   removeFieldFromSavedViews,
   renameFieldInSavedViews,
   stripWikilinkBrackets,
+  type ExtendedCollectionFieldSpec,
+  type ExtendedCollectionFieldType,
 } from "./CollectionPropertiesSheet";
 import {
   CollectionViewConfigSheet,
@@ -57,12 +67,13 @@ import {
 import { matchesSavedFilters, PAGE_VIEW_LABELS } from "./filterEval";
 import {
   compileFilterScript,
-  computeColumnSummary,
   evaluateComputedField,
   evaluateHighlightRules,
+  evaluateLocalFieldSpec,
   HIGHLIGHT_COLOR_META,
   isComputedField,
   resolveFieldValueForFilter,
+  type ComputedResult,
 } from "./formulas";
 import {
   IconArrowUpDown,
@@ -75,7 +86,10 @@ import {
   IconChevronRight,
   IconChronicle,
   IconColumns,
+  IconCopy,
   IconDatabase,
+  IconDownload,
+  IconEdit,
   IconExternalLink,
   IconFeed,
   IconGraph,
@@ -83,6 +97,7 @@ import {
   IconImage,
   IconLayoutGrid,
   IconList,
+  IconLock,
   IconMapPin,
   IconMatrix,
   IconMoreHorizontal,
@@ -90,6 +105,7 @@ import {
   IconPlus,
   IconSearch,
   IconSettings,
+  IconShare,
   IconSliders,
   IconSplit,
   IconSquare,
@@ -102,6 +118,7 @@ import {
   IconX,
 } from "./Icons";
 import { MarkdownView } from "./MarkdownView";
+import { expandTemplateContent, mergeTemplateProperties } from "./obsidianUtils";
 import { useTheme } from "./theme";
 import {
   canUserCreateRow,
@@ -145,7 +162,7 @@ type CollectionViewMode = BaseViewStyle;
 interface DerivedField {
   name: string;
   kind: "select" | "checkbox" | "date" | "number" | "text";
-  fieldType: CollectionFieldType;
+  fieldType: ExtendedCollectionFieldType;
   choices: string[];
   choiceColors?: Record<string, NotionColor>;
   currencySymbol?: string;
@@ -154,6 +171,7 @@ interface DerivedField {
   reverseField?: string;
   computed?: boolean;
   modelField?: FormField;
+  localComputedSpec?: ExtendedCollectionFieldSpec;
 }
 
 interface SortSpec {
@@ -173,6 +191,7 @@ export interface NewRowTemplateData {
 export interface CollectionViewProps {
   title?: string;
   block?: PageBlock | null;
+  hostPage?: TrackrNode | null;
   rows: TrackrNode[];
   allNodes?: TrackrNode[];
   allBlocks?: PageBlock[];
@@ -191,6 +210,10 @@ export interface CollectionViewProps {
   onOpenRow: (node: TrackrNode) => void;
   onOpenRowNewTab?: (node: TrackrNode) => void;
   onUpdateRowProps: (node: TrackrNode, propsPatch: Record<string, PropValue | null>) => void;
+  onUpdateRow?: (
+    node: TrackrNode,
+    patch: { title?: string; body_md?: string; props?: Record<string, PropValue | null> },
+  ) => Promise<void> | void;
   onBulkUpdateRowProps?: (rowIds: number[], propsPatch: Record<string, PropValue | null>) => void;
   onBulkMoveRows?: (rowIds: number[], targetParentId: number | null) => void;
   onBulkTrashRows?: (rowIds: number[]) => void;
@@ -202,6 +225,7 @@ export interface CollectionViewProps {
   onEditBlock?: (block: PageBlock) => void;
   onTrashRow?: (node: TrackrNode) => void;
   onEnsureNodeBody?: (nodeId: number) => void;
+  onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null>;
   onAddItem: (
     block?: PageBlock | null,
     initialProps?: Record<string, PropValue>,
@@ -420,7 +444,7 @@ function deriveSchemaFields(
   const add = (
     name: string,
     kind: DerivedField["kind"],
-    fieldType: CollectionFieldType,
+    fieldType: ExtendedCollectionFieldType,
     choices: string[] = [],
     extra?: {
       choiceColors?: Record<string, NotionColor>;
@@ -430,6 +454,7 @@ function deriveSchemaFields(
       reverseField?: string;
       computed?: boolean;
       modelField?: FormField;
+      localComputedSpec?: ExtendedCollectionFieldSpec;
     },
   ) => {
     const clean = name.trim();
@@ -447,13 +472,14 @@ function deriveSchemaFields(
       reverseField: extra?.reverseField,
       computed: extra?.computed,
       modelField: extra?.modelField,
+      localComputedSpec: extra?.localComputedSpec,
     });
   };
 
   if (modelForm) {
     for (const f of modelForm.fields) {
       const ann = parseModelFieldDocAnnotations(f.doc);
-      const fieldType: CollectionFieldType =
+      const fieldType: ExtendedCollectionFieldType =
         ann.isMultiSelect || f.widget === "tags"
           ? "multiselect"
           : f.widget === "relation" || Boolean(f.relation_model) || Boolean(ann.relationTarget)
@@ -474,9 +500,13 @@ function deriveSchemaFields(
                           ? "url"
                           : f.widget === "email"
                             ? "email"
-                            : f.widget === "number"
-                              ? "number"
-                              : "text";
+                            : String(f.widget) === "phone" ||
+                                f.format === "phone" ||
+                                /@phone\b/i.test(f.doc || "")
+                              ? "phone"
+                              : f.widget === "number"
+                                ? "number"
+                                : "text";
       const kind: DerivedField["kind"] =
         fieldType === "select" || fieldType === "multiselect"
           ? "select"
@@ -524,35 +554,42 @@ function deriveSchemaFields(
   const cfg = block?.config_dcf ? parseFlatDcf(block.config_dcf) : {};
   const specs = overrideFieldSpecs ?? parseCollectionFields(cfg);
   for (const f of specs) {
+    const extF = f as unknown as ExtendedCollectionFieldSpec;
+    const isLocalComputed = extF.type === "formula" || extF.type === "rollup";
     const kind: DerivedField["kind"] =
-      f.type === "select" || f.type === "multiselect"
+      extF.type === "select" || extF.type === "multiselect"
         ? "select"
-        : f.type === "checkbox"
+        : extF.type === "checkbox"
           ? "checkbox"
-          : f.type === "date"
+          : extF.type === "date"
             ? "date"
-            : f.type === "number" || f.type === "currency" || f.type === "rating" || f.type === "progress"
+            : extF.type === "number" ||
+                extF.type === "currency" ||
+                extF.type === "rating" ||
+                extF.type === "progress"
               ? "number"
               : "text";
     const dynChoices =
-      (f.type === "select" || f.type === "multiselect") && f.sourceCollectionId
-        ? resolveDynamicSourceChoicesMobile(f.sourceCollectionId, allNodes, allBlocks)
+      (extF.type === "select" || extF.type === "multiselect") && extF.sourceCollectionId
+        ? resolveDynamicSourceChoicesMobile(extF.sourceCollectionId, allNodes, allBlocks)
         : [];
     const mergedChoices =
       dynChoices.length > 0
         ? [
             ...dynChoices,
-            ...(f.choices ?? []).filter(
+            ...(extF.choices ?? []).filter(
               (c) => !dynChoices.some((d) => d.toLowerCase() === c.toLowerCase()),
             ),
           ]
-        : (f.choices ?? []);
-    add(f.name, kind, f.type, mergedChoices, {
-      choiceColors: f.choiceColors,
-      currencySymbol: f.currencySymbol,
-      relationTarget: f.relationTarget,
-      twoWay: f.twoWay,
-      reverseField: f.reverseField,
+        : (extF.choices ?? []);
+    add(extF.name, kind, extF.type, mergedChoices, {
+      choiceColors: extF.choiceColors,
+      currencySymbol: extF.currencySymbol,
+      relationTarget: extF.relationTarget,
+      twoWay: extF.twoWay,
+      reverseField: extF.reverseField,
+      computed: isLocalComputed,
+      localComputedSpec: isLocalComputed ? extF : undefined,
     });
   }
 
@@ -701,6 +738,7 @@ function SwipeableListRow({
 export function CollectionView({
   title,
   block,
+  hostPage,
   rows,
   allNodes,
   allBlocks,
@@ -719,6 +757,7 @@ export function CollectionView({
   onOpenRow,
   onOpenRowNewTab,
   onUpdateRowProps,
+  onUpdateRow,
   onBulkUpdateRowProps,
   onBulkMoveRows,
   onBulkTrashRows,
@@ -730,6 +769,7 @@ export function CollectionView({
   onEditBlock,
   onTrashRow,
   onEnsureNodeBody,
+  onHydrateNode,
   onAddItem,
 }: CollectionViewProps) {
   const { theme } = useTheme();
@@ -818,16 +858,27 @@ export function CollectionView({
   const [tableContainerWidth, setTableContainerWidth] = useState(0);
   const [viewsSheetOpen, setViewsSheetOpen] = useState(false);
   const [configSheetOpen, setConfigSheetOpen] = useState(false);
+  const [configInitialTab, setConfigInitialTab] = useState<
+    "filters" | "sort" | "columns" | "highlights"
+  >("filters");
   const [toolsSheetOpen, setToolsSheetOpen] = useState(false);
+  const [exportSheetOpen, setExportSheetOpen] = useState(false);
   const [propsSheetOpen, setPropsSheetOpen] = useState(false);
   const [propsSheetInitialMode, setPropsSheetInitialMode] = useState<
     "list" | "add" | { editCol: string }
   >("list");
+  const [columnMenuCol, setColumnMenuCol] = useState<DerivedField | null>(null);
+  const [summaryPickerCol, setSummaryPickerCol] = useState<DerivedField | null>(null);
   const [editingCell, setEditingCell] = useState<{
     row: TrackrNode;
     field: DerivedField;
   } | null>(null);
   const [cellTextDraft, setCellTextDraft] = useState("");
+  const [statusOptionQuery, setStatusOptionQuery] = useState("");
+  const [peekRowId, setPeekRowId] = useState<number | null>(null);
+  const [peekTitleDraft, setPeekTitleDraft] = useState("");
+  const [peekBodyDraft, setPeekBodyDraft] = useState("");
+  const [peekEditingBody, setPeekEditingBody] = useState(false);
   const [renderedRowLimit, setRenderedRowLimit] = useState(() => (compact ? 50 : 80));
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -840,7 +891,9 @@ export function CollectionView({
   const [bulkPropSheetOpen, setBulkPropSheetOpen] = useState(false);
   const [bulkPropField, setBulkPropField] = useState<string>("");
   const [bulkPropValue, setBulkPropValue] = useState<string>("");
+  const [bulkPropTypedVal, setBulkPropTypedVal] = useState<PropValue | null>(null);
   const [bulkMoveSheetOpen, setBulkMoveSheetOpen] = useState(false);
+  const [bulkMoveQuery, setBulkMoveQuery] = useState("");
   const [rowTemplateSheetOpen, setRowTemplateSheetOpen] = useState(false);
   const deferredSheetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -958,12 +1011,35 @@ export function CollectionView({
     );
   };
 
+  const rowOpenIn: "center" | "side" | "full" =
+    !block
+      ? "full"
+      : blockCfg.open_in === "full"
+        ? "full"
+        : blockCfg.open_in === "side"
+          ? "side"
+          : "center";
+
+  const openPeekRow = (node: TrackrNode) => {
+    setPeekRowId(node.id);
+    setPeekTitleDraft(node.title || "");
+    setPeekBodyDraft(node.body_md || "");
+    setPeekEditingBody(false);
+    if (node.body_omitted && onEnsureNodeBody) {
+      onEnsureNodeBody(node.id);
+    }
+  };
+
   const openOrSelectRow = (node: TrackrNode) => {
     if (selectMode) {
       toggleRowSelected(node.id);
       return;
     }
     void Haptics.selectionAsync();
+    if (block && rowOpenIn !== "full") {
+      openPeekRow(node);
+      return;
+    }
     onOpenRow(node);
   };
 
@@ -1049,21 +1125,43 @@ export function CollectionView({
     [effectiveAllNodes],
   );
 
-  // Resolve computed formula/rollup field value
-  const getCellValue = (node: TrackrNode, field: DerivedField): PropValue | undefined => {
-    if (field.computed && field.modelField) {
-      const res = evaluateComputedField(
-        node,
-        field.modelField,
-        effectiveAllNodes,
-        formsByModel ?? {},
-        effectiveUsername,
-      );
-      if (!res || res.display === "") return undefined;
-      return res.display;
-    }
-    return node.props?.[field.name];
-  };
+  // Resolve computed formula/rollup field value (both attached model fields AND collection-local formula/rollup specs)
+  const getComputedResult = useCallback(
+    (node: TrackrNode, field: DerivedField): ComputedResult | null => {
+      if (field.modelField && isComputedField(field.modelField)) {
+        return evaluateComputedField(
+          node,
+          field.modelField,
+          effectiveAllNodes,
+          formsByModel ?? {},
+          effectiveUsername,
+        );
+      }
+      if (field.localComputedSpec) {
+        return evaluateLocalFieldSpec(
+          node,
+          field.localComputedSpec,
+          effectiveAllNodes,
+          formsByModel ?? {},
+          effectiveUsername,
+        );
+      }
+      return null;
+    },
+    [effectiveAllNodes, formsByModel, effectiveUsername],
+  );
+
+  const getCellValue = useCallback(
+    (node: TrackrNode, field: DerivedField): PropValue | undefined => {
+      if (field.computed) {
+        const res = getComputedResult(node, field);
+        if (!res || (res.display === "" && !res.error)) return undefined;
+        return res.error ? `! ${res.error}` : res.display;
+      }
+      return node.props?.[field.name];
+    },
+    [getComputedResult],
+  );
 
   // Resolve configured inline row actions + accessible pageContext automations
   const { rowActionAutomations, accessiblePageAutomations } = useMemo(() => {
@@ -1121,6 +1219,14 @@ export function CollectionView({
     return set;
   }, [fields]);
 
+  const localComputedFieldMap = useMemo(() => {
+    const map = new Map<string, ExtendedCollectionFieldSpec>();
+    for (const f of fields) {
+      if (f.localComputedSpec) map.set(f.name, f.localComputedSpec);
+    }
+    return map;
+  }, [fields]);
+
   const collectionNameByNodeId = useMemo(() => {
     const map = new Map<number, string>();
     const byContainerAndTag = new Map<string, string>();
@@ -1156,8 +1262,19 @@ export function CollectionView({
   }, [allBlocks, rows, nodesById]);
 
   const resolveFieldForRow = useCallback(
-    (node: TrackrNode, field: string) =>
-      resolveFieldValueForFilter(node, field, {
+    (node: TrackrNode, field: string) => {
+      const localSpec = localComputedFieldMap.get(field);
+      if (localSpec) {
+        const res = evaluateLocalFieldSpec(
+          node,
+          localSpec,
+          effectiveAllNodes,
+          formsByModel ?? {},
+          effectiveUsername,
+        );
+        return { raw: res ? res.display : "", has: true };
+      }
+      return resolveFieldValueForFilter(node, field, {
         allNodes: effectiveAllNodes,
         nodesById,
         modelForm,
@@ -1165,8 +1282,10 @@ export function CollectionView({
         relationFields: relationFieldSet,
         collectionNameByNodeId,
         currentUsername: effectiveUsername,
-      }),
+      });
+    },
     [
+      localComputedFieldMap,
       effectiveAllNodes,
       nodesById,
       modelForm,
@@ -1193,7 +1312,7 @@ export function CollectionView({
         const tag = typeof r.props?._collection === "string" ? r.props._collection.trim() : "";
         return tag || "Root";
       }
-      if (derivedField?.computed && derivedField.modelField) {
+      if (derivedField?.computed) {
         return String(getCellValue(r, derivedField) ?? "").trim();
       }
       if (derivedField?.fieldType === "relation" || relationFieldSet.has(fieldName)) {
@@ -1204,7 +1323,7 @@ export function CollectionView({
       if (resolved !== undefined) return resolved.raw.trim();
       return String(r.props?.[fieldName] ?? "").trim();
     },
-    [nodesById, collectionNameByNodeId, relationFieldSet, resolveFieldForRow, effectiveAllNodes, formsByModel, effectiveUsername],
+    [nodesById, collectionNameByNodeId, relationFieldSet, resolveFieldForRow, getCellValue],
   );
 
   const automationMatchesRow = (a: Automation, row: TrackrNode): boolean => {
@@ -1215,6 +1334,7 @@ export function CollectionView({
       nodesById,
       collectionNameByNodeId,
       currentUsername: effectiveUsername,
+      hostPage,
       resolveFieldValue: resolveFieldForRow,
     });
   };
@@ -1272,10 +1392,18 @@ export function CollectionView({
 
   const statusChoices = useMemo(() => {
     if (!primarySelectField) return [];
+    const isMulti = primarySelectField.fieldType === "multiselect";
     const set = new Set<string>(primarySelectField.choices);
     for (const r of rows) {
       const v = String(r.props?.[primarySelectField.name] ?? "").trim();
-      if (v) set.add(v);
+      if (!v) continue;
+      if (isMulti) {
+        for (const tok of v.split(",").map((s) => s.trim()).filter(Boolean)) {
+          set.add(tok);
+        }
+      } else {
+        set.add(v);
+      }
     }
     return Array.from(set);
   }, [primarySelectField, rows]);
@@ -1309,6 +1437,7 @@ export function CollectionView({
           nodesById,
           collectionNameByNodeId,
           currentUsername: effectiveUsername,
+          hostPage,
           resolveFieldValue: resolveFieldForRow,
         })
       ) {
@@ -1334,6 +1463,7 @@ export function CollectionView({
     formsByModel,
     collectionNameByNodeId,
     effectiveUsername,
+    hostPage,
     resolveFieldForRow,
   ]);
 
@@ -1348,7 +1478,15 @@ export function CollectionView({
     const filtered = viewFilteredRows.filter((r) => {
       if (activeFilterVal && primarySelectField) {
         const val = String(r.props?.[primarySelectField.name] ?? "").trim();
-        if (val !== activeFilterVal) return false;
+        if (primarySelectField.fieldType === "multiselect") {
+          const tokens = val
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (!tokens.includes(activeFilterVal)) return false;
+        } else if (val !== activeFilterVal) {
+          return false;
+        }
       }
       if (!q) return true;
       if ((r.title || "").toLowerCase().includes(q)) return true;
@@ -1366,16 +1504,10 @@ export function CollectionView({
     for (const rule of sortRules) {
       if (rule.field === "__title__" || rule.field === "__updated__") continue;
       const fd = fieldsByName.get(rule.field);
-      if (fd?.computed && fd.modelField && !computedCache.has(rule.field)) {
+      if (fd?.computed && !computedCache.has(rule.field)) {
         const perRow = new Map<number, string | number | undefined>();
         for (const r of filtered) {
-          const res = evaluateComputedField(
-            r,
-            fd.modelField,
-            effectiveAllNodes,
-            formsByModel ?? {},
-            effectiveUsername,
-          );
+          const res = getComputedResult(r, fd);
           if (!res) perRow.set(r.id, undefined);
           else if (typeof res.numeric === "number" && Number.isFinite(res.numeric)) {
             perRow.set(r.id, res.numeric);
@@ -1565,15 +1697,19 @@ export function CollectionView({
     return [cells];
   }, [calendarSpan, calendarWeeks, selectedIso]);
 
-  // Calendar items by date: expands multi-day start..end ranges across all covered days + recurrence
-  const { itemsByDate, spanByNodeId } = useMemo(() => {
+  // Calendar items by date: expands multi-day start..end ranges across all covered days + full 6-rule recurrence
+  const { itemsByDate, spanByNodeId, spanByDayAndNode } = useMemo(() => {
     const map = new Map<string, TrackrNode[]>();
     const spanMap = new Map<number, DateSpan>();
+    const daySpanMap = new Map<string, DateSpan>();
 
-    const addDate = (iso: string, r: TrackrNode) => {
+    const addDate = (iso: string, r: TrackrNode, instSpan?: DateSpan) => {
       const arr = map.get(iso) ?? [];
       if (!arr.some((x) => x.id === r.id)) arr.push(r);
       map.set(iso, arr);
+      if (instSpan) {
+        daySpanMap.set(`${iso}:${r.id}`, instSpan);
+      }
     };
 
     const gridStartIso = calendarWeeks[0]?.[0]?.iso ?? toIso(calYear, calMonth, 1);
@@ -1584,43 +1720,31 @@ export function CollectionView({
     const visEndIso = lastVisWeek?.[lastVisWeek.length - 1]?.iso ?? gridEndIso;
     const windowStartIso = [gridStartIso, visStartIso, selectedIso].reduce((a, b) => (a < b ? a : b));
     const windowEndIso = [gridEndIso, visEndIso, selectedIso].reduce((a, b) => (a > b ? a : b));
-    const monthEnd = new Date(calYear, calMonth + 1, 0);
 
     for (const r of filteredAndSortedRows) {
-      const span = extractNodeDateSpan(r, primaryDateField, calendarEndDateField);
-      if (!span) continue;
-      spanMap.set(r.id, span);
+      const baseSpan = extractNodeDateSpan(r, primaryDateField, calendarEndDateField);
+      if (!baseSpan) continue;
+      spanMap.set(r.id, baseSpan);
 
-      if (span.end && span.end > span.start) {
-        for (const dayIso of expandSpanDays(span.start, span.end, windowStartIso, windowEndIso)) {
-          addDate(dayIso, r);
-        }
-      } else {
-        addDate(span.start, r);
-      }
-
-      const recRaw = String(r.props?.recurrence ?? r.props?.repeat ?? "").trim().toLowerCase();
-      if (recRaw === "daily" || recRaw === "weekly" || recRaw === "monthly") {
-        const [sy, sm, sd] = span.start.split("-").map(Number);
-        const startDt = new Date(sy, sm - 1, sd);
-        if (!Number.isNaN(startDt.getTime()) && startDt <= monthEnd) {
-          for (let d = 1; d <= monthEnd.getDate(); d++) {
-            const cur = new Date(calYear, calMonth, d);
-            if (cur <= startDt) continue;
-            if (
-              recRaw === "daily" ||
-              (recRaw === "weekly" && cur.getDay() === startDt.getDay()) ||
-              (recRaw === "monthly" && cur.getDate() === startDt.getDate())
-            ) {
-              addDate(toIso(cur.getFullYear(), cur.getMonth(), cur.getDate()), r);
-            }
+      const instances = expandRecurringCalendarInstances(r, windowStartIso, windowEndIso, {
+        dateField: primaryDateField,
+        endDateField: calendarEndDateField,
+      });
+      for (const inst of instances) {
+        const instSpan: DateSpan = { start: inst.start, end: inst.end };
+        if (inst.end && inst.end > inst.start) {
+          for (const dayIso of expandSpanDays(inst.start, inst.end, windowStartIso, windowEndIso)) {
+            addDate(dayIso, r, instSpan);
           }
+        } else {
+          addDate(inst.start, r, instSpan);
         }
       }
     }
     return {
       itemsByDate: map,
       spanByNodeId: spanMap,
+      spanByDayAndNode: daySpanMap,
     };
   }, [filteredAndSortedRows, primaryDateField, calendarEndDateField, calendarWeeks, visibleCalendarWeeks, calYear, calMonth, selectedIso]);
 
@@ -1766,6 +1890,7 @@ export function CollectionView({
       return;
     }
     void Haptics.selectionAsync();
+    setStatusOptionQuery("");
     setStatusPickerRow({ row: node, field });
   };
 
@@ -1839,7 +1964,7 @@ export function CollectionView({
   };
 
   const visibleTableCols = useMemo(() => {
-    return orderedFields.filter((f) => !hiddenColsSet.has(f.name)).slice(0, 12);
+    return orderedFields.filter((f) => !hiddenColsSet.has(f.name));
   }, [orderedFields, hiddenColsSet]);
 
   // PERF-06: Cap initial rendered rows for BOTH inline (50) and full-page (80) collections
@@ -1863,16 +1988,18 @@ export function CollectionView({
     [filteredAndSortedRows, renderedRowLimit],
   );
 
-  // Hydrate visible omitted bodies in Feed and Cards views so excerpts/previews aren't blank.
+  // Hydrate visible omitted bodies in Feed, Cards, and Board views so excerpts/previews aren't blank.
   useEffect(() => {
     if (!onEnsureNodeBody) return;
-    if (viewMode !== "feed" && viewMode !== "cards") return;
-    for (const row of displayedRows) {
+    if (viewMode !== "feed" && viewMode !== "cards" && viewMode !== "board") return;
+    const targets = viewMode === "board" ? (activeBoardGroup?.items ?? []) : displayedRows;
+    for (const row of targets) {
       if (row.body_omitted) onEnsureNodeBody(row.id);
     }
-  }, [viewMode, displayedRows, onEnsureNodeBody]);
+  }, [viewMode, displayedRows, activeBoardGroup, onEnsureNodeBody]);
 
-  // Non-board groupBy sections for List / Cards / Table when activeSavedView.groupBy is explicitly configured
+  // Non-board groupBy sections for List / Cards / Table: group ALL filteredAndSortedRows BEFORE pagination
+  // so group counts & group summaries stay 100% accurate, then project visibleItems capped by renderedRowLimit.
   const explicitGroupFieldName = (activeSavedView?.groupBy || "").trim();
   const explicitGroups = useMemo(() => {
     if (!explicitGroupFieldName) return null;
@@ -1897,7 +2024,7 @@ export function CollectionView({
       for (const c of gField.choices) buckets.set(c, []);
     }
     const unassigned: TrackrNode[] = [];
-    for (const r of displayedRows) {
+    for (const r of filteredAndSortedRows) {
       const rawVal = readGroupFieldValue(r, explicitGroupFieldName, gField);
       const val = bucketKeyFor(rawVal);
       if (!val) {
@@ -1908,19 +2035,36 @@ export function CollectionView({
         buckets.set(val, arr);
       }
     }
-    const groups: Array<{ key: string; label: string; items: TrackrNode[] }> = [];
+    const rawGroups: Array<{ key: string; label: string; items: TrackrNode[] }> = [];
     for (const [k, items] of buckets.entries()) {
       if (items.length === 0) continue;
-      groups.push({ key: k, label: stripWikilinkBrackets(k) || k, items });
+      rawGroups.push({ key: k, label: stripWikilinkBrackets(k) || k, items });
     }
     if (isDateGroup) {
-      groups.sort((a, b) => a.key.localeCompare(b.key));
+      rawGroups.sort((a, b) => a.key.localeCompare(b.key));
     }
     if (unassigned.length > 0) {
-      groups.push({ key: "__none__", label: "Unassigned", items: unassigned });
+      rawGroups.push({ key: "__none__", label: "Unassigned", items: unassigned });
     }
-    return groups;
-  }, [explicitGroupFieldName, fieldsByName, displayedRows, boardDateBucket, readGroupFieldValue]);
+    let remaining = renderedRowLimit;
+    return rawGroups.map((g) => {
+      const isClosed = Boolean(collapsedGroups[g.key]);
+      if (isClosed) {
+        return { ...g, visibleItems: [] as TrackrNode[] };
+      }
+      const take = Math.max(0, Math.min(g.items.length, remaining));
+      remaining = Math.max(0, remaining - take);
+      return { ...g, visibleItems: g.items.slice(0, take) };
+    });
+  }, [
+    explicitGroupFieldName,
+    fieldsByName,
+    filteredAndSortedRows,
+    boardDateBucket,
+    readGroupFieldValue,
+    renderedRowLimit,
+    collapsedGroups,
+  ]);
 
   // MOB-PERF-05: Memoized per-row highlight styles & column summaries
   const highlightStyleById = useMemo(() => {
@@ -1968,22 +2112,41 @@ export function CollectionView({
 
   const highlightStyleFor = (node: TrackrNode) => highlightStyleById.get(node.id) ?? null;
 
+  const summaryCellResolver = useCallback(
+    (row: TrackrNode, colName: string): PropValue | string | null | undefined => {
+      const f = fieldsByName.get(colName);
+      if (f) {
+        const raw = getCellValue(row, f);
+        if (f.fieldType === "relation") {
+          const targets = resolveRelationTargets(raw);
+          return targets.map((t) => t.label).join(", ");
+        }
+        return raw;
+      }
+      if (colName === "title") return row.title;
+      if (colName === "updated_at") return row.updated_at;
+      return row.props?.[colName];
+    },
+    [fieldsByName, getCellValue, nodesById],
+  );
+
   const summaryByCol = useMemo(() => {
     const map: Record<string, string> = {};
     const specs = extActiveView?.colSummaries;
     if (!specs) return map;
     for (const col of visibleTableCols) {
-      const agg = specs[col.name];
+      const agg = specs[col.name] as MobileColSummaryAgg | undefined;
       if (agg && agg !== "none") {
-        map[col.name] = computeColumnSummary(filteredAndSortedRows, col.name, agg, {
-          allNodes: effectiveAllNodes,
-          formsByModel,
-          currentUsername: effectiveUsername,
-        });
+        map[col.name] = computeMobileColSummary(
+          filteredAndSortedRows,
+          col.name,
+          agg,
+          summaryCellResolver,
+        );
       }
     }
     return map;
-  }, [extActiveView?.colSummaries, visibleTableCols, filteredAndSortedRows, effectiveAllNodes, formsByModel, effectiveUsername]);
+  }, [extActiveView?.colSummaries, visibleTableCols, filteredAndSortedRows, summaryCellResolver]);
 
   const activeSubItemField = (extActiveView?.tableSubItemField || "").trim();
 
@@ -1993,18 +2156,14 @@ export function CollectionView({
       if (!specs || groupRows.length === 0) return [];
       const out: Array<{ col: string; text: string }> = [];
       for (const col of visibleTableCols) {
-        const agg = specs[col.name];
+        const agg = specs[col.name] as MobileColSummaryAgg | undefined;
         if (!agg || agg === "none") continue;
-        const text = computeColumnSummary(groupRows, col.name, agg, {
-          allNodes: effectiveAllNodes,
-          formsByModel,
-          currentUsername: effectiveUsername,
-        });
-        if (text && text !== "—") out.push({ col: col.name, text });
+        const text = computeMobileColSummary(groupRows, col.name, agg, summaryCellResolver);
+        if (text && text !== "—" && text !== "--") out.push({ col: col.name, text });
       }
       return out;
     },
-    [extActiveView?.colSummaries, visibleTableCols, effectiveAllNodes, formsByModel, effectiveUsername],
+    [extActiveView?.colSummaries, visibleTableCols, summaryCellResolver],
   );
 
   const hasAnyExpandedSub = useMemo(
@@ -2075,13 +2234,43 @@ export function CollectionView({
         ...(activeSubItemField === "_parent" ? { parent_id: parentNode.id } : {}),
       });
     } else {
-      onAddItem(null, initProps);
+      onAddItem(null, initProps, {
+        title: cleanTitle,
+        parent_id: parentNode.id,
+      });
     }
   };
 
+  const VIRTUAL_GROUP_FIELDS = useMemo(
+    () => new Set(["page", "_source", "collection", "view"]),
+    [],
+  );
+
+  const canQuickAddInGroup = useMemo(() => {
+    if (!explicitGroupFieldName) return false;
+    if (VIRTUAL_GROUP_FIELDS.has(explicitGroupFieldName)) return false;
+    const gField = fieldsByName.get(explicitGroupFieldName);
+    if (gField?.computed) return false;
+    const isDateGroup = gField?.kind === "date" || gField?.fieldType === "date";
+    if (isDateGroup && (boardDateBucket === "week" || boardDateBucket === "month")) {
+      return false;
+    }
+    return true;
+  }, [explicitGroupFieldName, VIRTUAL_GROUP_FIELDS, fieldsByName, boardDateBucket]);
+
+  const canQuickAddInBoardGroup = useMemo(() => {
+    if (!boardGroupField) return false;
+    if (VIRTUAL_GROUP_FIELDS.has(boardGroupField.name)) return false;
+    if (boardGroupField.computed) return false;
+    const isDateGroup = boardGroupField.kind === "date" || boardGroupField.fieldType === "date";
+    if (isDateGroup && (boardDateBucket === "week" || boardDateBucket === "month")) {
+      return false;
+    }
+    return true;
+  }, [boardGroupField, VIRTUAL_GROUP_FIELDS, boardDateBucket]);
+
   const openGroupQuickAdd = (g: { key: string; label: string; items: TrackrNode[] }) => {
-    if (!explicitGroupFieldName || g.key === "__none__") {
-      onAddItem(block);
+    if (!canQuickAddInGroup || !explicitGroupFieldName || g.key === "__none__") {
       return;
     }
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -2166,13 +2355,20 @@ export function CollectionView({
     );
   };
 
-  const renderCard = (node: TrackrNode, showSnippet = true) => {
+  const renderCard = (node: TrackrNode, showSnippet = true, showBoardMove = false) => {
     const done = primaryCheckboxField
       ? parseCheckboxValue(node.props?.[primaryCheckboxField])
       : false;
     const pills = getRowPills(node, 4);
     const snippet = showSnippet && !node.body_omitted ? extractBodySnippet(node.body_md) : "";
     const actionsEl = renderRowActionPills(node);
+    const canBoardMove =
+      showBoardMove &&
+      !selectMode &&
+      Boolean(boardGroupField) &&
+      !boardGroupField!.computed &&
+      !VIRTUAL_GROUP_FIELDS.has(boardGroupField!.name) &&
+      canEditNodeRow(node);
 
     const hlStyle = highlightStyleFor(node);
     return (
@@ -2180,7 +2376,12 @@ export function CollectionView({
         key={node.id}
         style={[
           styles.cardItem,
-          { backgroundColor: theme.bgCard, borderColor: theme.border },
+          {
+            backgroundColor:
+              selectMode && selectedRowIdSet.has(node.id) ? theme.accentBg : theme.bgCard,
+            borderColor:
+              selectMode && selectedRowIdSet.has(node.id) ? theme.accentBorder : theme.border,
+          },
           hlStyle,
         ]}
         onPress={() => openOrSelectRow(node)}
@@ -2219,6 +2420,29 @@ export function CollectionView({
           >
             {node.title || "Untitled"}
           </Text>
+          {canBoardMove && (
+            <Pressable
+              hitSlop={6}
+              accessibilityLabel={`Move ${node.title || "card"} to another column`}
+              style={[
+                styles.boardMovePill,
+                { backgroundColor: theme.bgElevated, borderColor: theme.border },
+              ]}
+              onPress={(e) => {
+                e.stopPropagation();
+                if (!boardGroupField) return;
+                openStatusPicker(node, {
+                  ...boardGroupField,
+                  kind: "select",
+                  fieldType:
+                    boardGroupField.fieldType === "multiselect" ? "multiselect" : "select",
+                  choices: boardChoices,
+                });
+              }}
+            >
+              <Text style={[styles.boardMovePillTxt, { color: theme.accent }]}>Move ⇄</Text>
+            </Pressable>
+          )}
           <Pressable
             hitSlop={8}
             style={styles.rowMoreBtn}
@@ -2296,8 +2520,14 @@ export function CollectionView({
     activeSavedView?.name?.trim() ||
     VIEW_TABS.find((v) => v.id === viewMode)?.label ||
     "Table";
+  const isViewLocked = Boolean(activeSavedView?.locked);
+  const enabledSavedFilters = useMemo(
+    () => (activeSavedView?.filters ?? []).filter((f) => !f.disabled && f.field?.trim()),
+    [activeSavedView?.filters],
+  );
   const activeFilterBadgeCount =
-    (activeSavedView?.filters?.filter((f) => !f.disabled).length ?? 0) +
+    enabledSavedFilters.length +
+    (activeSavedView?.filterScript?.trim() ? 1 : 0) +
     (extActiveView?.highlightRules?.length ?? 0);
   const hasTableRowActions = Boolean(onRunRowAutomation && rowActionAutomations.length > 0);
   const isExtraViewMode =
@@ -2340,7 +2570,14 @@ export function CollectionView({
     }
   };
 
-  const persistPatchActiveView = (patch: Partial<SavedBaseView>) => {
+  const persistPatchActiveView = (
+    patch: Partial<SavedBaseView>,
+    allowWhileLocked = false,
+  ) => {
+    if (isViewLocked && !allowWhileLocked && !("locked" in patch)) {
+      Alert.alert("View locked", "Unlock this view to change filters, sorts, layout, or columns.");
+      return;
+    }
     setLocalViewOverrides((prev) => ({ ...prev, ...patch }));
     const currentViews = effectiveViewsRef.current;
     const currentSavedViews = savedViewsRef.current;
@@ -2398,12 +2635,22 @@ export function CollectionView({
     }));
   };
 
+  const handleToggleViewLock = () => {
+    if (!canMutateConfig) return;
+    void Haptics.selectionAsync();
+    persistPatchActiveView({ locked: !isViewLocked }, true);
+  };
+
   const sharedModelFieldSet = useMemo(
     () => new Set((modelForm?.fields ?? []).map((f) => f.name)),
     [modelForm],
   );
 
   const toggleColumnVisibility = (col: string) => {
+    if (isViewLocked) {
+      Alert.alert("View locked", "Unlock this view to change columns.");
+      return;
+    }
     const cur = new Set(activeSavedView?.hiddenCols ?? []);
     if (cur.has(col)) cur.delete(col);
     else cur.add(col);
@@ -2411,10 +2658,18 @@ export function CollectionView({
   };
 
   const showAllColumns = () => {
+    if (isViewLocked) {
+      Alert.alert("View locked", "Unlock this view to change columns.");
+      return;
+    }
     persistPatchActiveView({ hiddenCols: [] });
   };
 
   const moveColumnOrder = (col: string, delta: -1 | 1) => {
+    if (isViewLocked) {
+      Alert.alert("View locked", "Unlock this view to reorder columns.");
+      return;
+    }
     const list = orderedFields.map((f) => f.name);
     const idx = list.indexOf(col);
     const target = idx + delta;
@@ -2430,6 +2685,10 @@ export function CollectionView({
     prevName?: string,
     choiceRenames?: Record<string, string>,
   ) => {
+    if (isViewLocked) {
+      Alert.alert("View locked", "Unlock this view to modify properties.");
+      return;
+    }
     const cleanName = spec.name.trim().replace(/,/g, "");
     if (!cleanName || !block || !onUpdateBlock || isViewer) return;
     const reserved = new Set(["title", "kind", "view", "updated_at", "page", "collection"]);
@@ -2537,10 +2796,49 @@ export function CollectionView({
   };
 
   const handleDeleteFieldSpec = (fieldName: string) => {
+    if (isViewLocked) {
+      Alert.alert("View locked", "Unlock this view to delete properties.");
+      return;
+    }
     if (!fieldName || !block || !onUpdateBlock || isViewer) return;
+    const deletedSpec = effectiveFieldSpecsRef.current.find((f) => f.name === fieldName);
     const remainingSpecs = effectiveFieldSpecsRef.current.filter((f) => f.name !== fieldName);
     effectiveFieldSpecsRef.current = remainingSpecs;
     setOptimisticFieldSpecs(remainingSpecs);
+
+    // Clean up reciprocal two-way relation metadata on the target collection block
+    if (
+      deletedSpec &&
+      deletedSpec.type === "relation" &&
+      deletedSpec.twoWay &&
+      deletedSpec.reverseBlockId &&
+      deletedSpec.reverseField?.trim() &&
+      allBlocks
+    ) {
+      const targetBlk = allBlocks.find(
+        (b) => isCollectionBlock(b) && b.id === deletedSpec.reverseBlockId && b.id !== block.id,
+      );
+      if (targetBlk) {
+        const tCfg = parseFlatDcf(targetBlk.config_dcf);
+        const tFields = parseCollectionFields(tCfg);
+        const revLow = deletedSpec.reverseField.trim().toLowerCase();
+        let changed = false;
+        const cleanedTFields = tFields.map((tf) => {
+          if (tf.name.trim().toLowerCase() !== revLow) return tf;
+          if (!tf.twoWay && !tf.reverseField && !tf.reverseBlockId) return tf;
+          changed = true;
+          const { twoWay: _tw, reverseField: _rf, reverseBlockId: _rb, ...rest } = tf;
+          return rest;
+        });
+        if (changed) {
+          tCfg.fields_json = JSON.stringify(cleanedTFields);
+          void onUpdateBlock({
+            ...targetBlk,
+            config_dcf: encodeFlatDcf(tCfg),
+          });
+        }
+      }
+    }
 
     const currentSaved = savedViewsRef.current;
     let migratedViews: SavedBaseView[] | null = null;
@@ -2736,6 +3034,31 @@ export function CollectionView({
           />
         </Pressable>
 
+        {isViewLocked && (
+          <Pressable
+            accessibilityLabel={canMutateConfig ? "View is locked. Tap to unlock" : "View is locked"}
+            style={({ pressed }) => [
+              styles.layoutSwitchBtn,
+              {
+                backgroundColor: pressed ? theme.surfaceHover : theme.accentBg,
+                borderColor: theme.accentBorder,
+              },
+            ]}
+            onPress={() => {
+              if (canMutateConfig) {
+                Alert.alert("View locked", "Unlock this view to edit filters, sorts, or columns?", [
+                  { text: "Keep locked", style: "cancel" },
+                  { text: "Unlock", onPress: handleToggleViewLock },
+                ]);
+              } else {
+                Alert.alert("View locked", "This view is locked against edits.");
+              }
+            }}
+          >
+            <IconLock size={13} color={theme.accent} />
+          </Pressable>
+        )}
+
         <Pressable
           accessibilityLabel="Display: filter, sort, columns, and highlights"
           style={({ pressed }) => [
@@ -2753,6 +3076,7 @@ export function CollectionView({
           ]}
           onPress={() => {
             void Haptics.selectionAsync();
+            setConfigInitialTab("filters");
             setConfigSheetOpen(true);
           }}
         >
@@ -2800,30 +3124,177 @@ export function CollectionView({
         </Pressable>
 
         {canCreateRow ? (
-          <Pressable
-            style={({ pressed }) => [
-              styles.newBtn,
-              {
-                backgroundColor: pressed ? theme.surfaceHover : "transparent",
-                borderColor: "transparent",
-              },
-            ]}
-            onPress={() => {
-              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              onAddItem(block);
-            }}
-            onLongPress={() => {
-              if (rowTemplates.length > 0) {
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                setRowTemplateSheetOpen(true);
-              }
-            }}
-          >
-            <IconPlus size={13} color={theme.textMuted} strokeWidth={2} />
-            <Text style={[styles.newBtnTxt, { color: theme.textSoft }]}>New</Text>
-          </Pressable>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+            <Pressable
+              style={({ pressed }) => [
+                styles.newBtn,
+                {
+                  backgroundColor: pressed ? theme.surfaceHover : "transparent",
+                  borderColor: "transparent",
+                },
+              ]}
+              onPress={() => {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                onAddItem(block);
+              }}
+              onLongPress={() => {
+                if (rowTemplates.length > 0) {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                  setRowTemplateSheetOpen(true);
+                }
+              }}
+            >
+              <IconPlus size={13} color={theme.textMuted} strokeWidth={2} />
+              <Text style={[styles.newBtnTxt, { color: theme.textSoft }]}>New</Text>
+            </Pressable>
+            {rowTemplates.length > 0 && (
+              <Pressable
+                accessibilityLabel="New from template"
+                hitSlop={4}
+                style={({ pressed }) => [
+                  styles.templateDropChip,
+                  {
+                    backgroundColor: pressed ? theme.surfaceHover : theme.bgElevated,
+                    borderColor: theme.border,
+                  },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setRowTemplateSheetOpen(true);
+                }}
+              >
+                <IconChevronDown size={11} color={theme.textSoft} />
+              </Pressable>
+            )}
+          </View>
         ) : null}
       </View>
+
+      {/* Active Filter Pill Strip */}
+      {(enabledSavedFilters.length > 0 || Boolean(activeSavedView?.filterScript?.trim())) && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.activeFiltersStrip}
+        >
+          {enabledSavedFilters.map((f, idx) => {
+            const opLabel =
+              f.op === "is"
+                ? "="
+                : f.op === "is_not"
+                  ? "≠"
+                  : f.op === "contains"
+                    ? "contains"
+                    : (f.op as string) === "does_not_contain"
+                      ? "!contains"
+                      : f.op === "is_empty"
+                        ? "empty"
+                        : f.op === "is_not_empty"
+                          ? "filled"
+                          : f.op === "gt" || f.op === "after"
+                            ? ">"
+                            : f.op === "lt" || f.op === "before"
+                              ? "<"
+                              : (f.op as string) === ">=" || (f.op as string) === "gte"
+                                ? "≥"
+                                : (f.op as string) === "<=" || (f.op as string) === "lte"
+                                  ? "≤"
+                                  : f.op.replace(/_/g, " ");
+            return (
+              <React.Fragment key={f.id || `${f.field}-${idx}`}>
+                {idx > 0 && (
+                  <Text style={[styles.filterJoinBadge, { color: theme.textDim }]}>
+                    {f.join === "or" ? "OR" : "AND"}
+                  </Text>
+                )}
+                <View
+                  style={[
+                    styles.activeFilterPill,
+                    { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                  ]}
+                >
+                  <Pressable
+                    style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setConfigInitialTab("filters");
+                      setConfigSheetOpen(true);
+                    }}
+                  >
+                    <Text style={[styles.activeFilterPillTxt, { color: theme.accent }]} numberOfLines={1}>
+                      {f.field} {opLabel}
+                      {f.value ? ` ${f.value}` : ""}
+                    </Text>
+                  </Pressable>
+                  {!isViewLocked && canMutateConfig && (
+                    <Pressable
+                      hitSlop={6}
+                      accessibilityLabel={`Remove filter on ${f.field}`}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        const nextFilters = (activeSavedView?.filters ?? []).filter((item) =>
+                          f.id ? item.id !== f.id : item !== f,
+                        );
+                        persistPatchActiveView({ filters: nextFilters });
+                      }}
+                    >
+                      <IconX size={11} color={theme.accent} />
+                    </Pressable>
+                  )}
+                </View>
+              </React.Fragment>
+            );
+          })}
+          {Boolean(activeSavedView?.filterScript?.trim()) && (
+            <View
+              style={[
+                styles.activeFilterPill,
+                { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+              ]}
+            >
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setConfigInitialTab("filters");
+                  setConfigSheetOpen(true);
+                }}
+              >
+                <Text style={[styles.activeFilterPillTxt, { color: theme.accent }]} numberOfLines={1}>
+                  ƒ Script
+                </Text>
+              </Pressable>
+              {!isViewLocked && canMutateConfig && (
+                <Pressable
+                  hitSlop={6}
+                  accessibilityLabel="Clear filter script"
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    persistPatchActiveView({ filterScript: "" });
+                  }}
+                >
+                  <IconX size={11} color={theme.accent} />
+                </Pressable>
+              )}
+            </View>
+          )}
+          {!isViewLocked &&
+            canMutateConfig &&
+            enabledSavedFilters.length + (activeSavedView?.filterScript?.trim() ? 1 : 0) > 1 && (
+              <Pressable
+                style={[
+                  styles.activeFilterPill,
+                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  persistPatchActiveView({ filters: [], filterScript: "" });
+                }}
+              >
+                <Text style={[styles.activeFilterPillTxt, { color: theme.textMuted }]}>Clear</Text>
+              </Pressable>
+            )}
+        </ScrollView>
+      )}
 
       {/* Active Collection Status Label Pills */}
       {activeStatusLabels.length > 0 && (
@@ -2932,6 +3403,7 @@ export function CollectionView({
                     const editable = fields.filter((f) => !f.computed);
                     setBulkPropField(editable[0]?.name ?? "");
                     setBulkPropValue("");
+                    setBulkPropTypedVal(null);
                     setBulkPropSheetOpen(true);
                   }}
                 >
@@ -2957,6 +3429,7 @@ export function CollectionView({
                       );
                       return;
                     }
+                    setBulkMoveQuery("");
                     setBulkMoveSheetOpen(true);
                   }}
                 >
@@ -3433,14 +3906,39 @@ export function CollectionView({
                     ? parseCheckboxValue(item.props?.[primaryCheckboxField])
                     : false;
                   const pills = getRowPills(item, 2);
-                  const itemSpan = spanByNodeId.get(item.id);
+                  const itemSpan =
+                    spanByDayAndNode.get(`${selectedIso}:${item.id}`) ??
+                    spanByNodeId.get(item.id);
                   const multiDayLabel =
                     itemSpan && itemSpan.end && itemSpan.end > itemSpan.start
                       ? formatMultiDayAgendaLabel(itemSpan.start, itemSpan.end, selectedIso)
                       : null;
+                  const rescheduleFieldName =
+                    primaryDateField !== "updated_at" ? primaryDateField : "Date";
                   return (
                     <View key={item.id} style={styles.agendaItemWrap}>
-                      {primaryCheckboxField && (
+                      {selectMode ? (
+                        <Pressable
+                          style={[
+                            styles.agendaCheckBtn,
+                            {
+                              backgroundColor: selectedRowIdSet.has(item.id)
+                                ? theme.accentBg
+                                : theme.bg,
+                              borderColor: selectedRowIdSet.has(item.id)
+                                ? theme.accent
+                                : theme.border,
+                            },
+                          ]}
+                          onPress={() => toggleRowSelected(item.id)}
+                        >
+                          {selectedRowIdSet.has(item.id) ? (
+                            <IconCheckSquare size={16} color={theme.accent} />
+                          ) : (
+                            <IconSquare size={16} color={theme.textMuted} />
+                          )}
+                        </Pressable>
+                      ) : primaryCheckboxField ? (
                         <Pressable
                           style={[
                             styles.agendaCheckBtn,
@@ -3457,7 +3955,7 @@ export function CollectionView({
                             <IconSquare size={16} color={theme.textMuted} />
                           )}
                         </Pressable>
-                      )}
+                      ) : null}
                       <Pressable
                         style={[
                           styles.agendaItemBtn,
@@ -3527,6 +4025,33 @@ export function CollectionView({
                             </View>
                           )}
                         </View>
+                        {!selectMode && canEditNodeRow(item) && (
+                          <Pressable
+                            hitSlop={6}
+                            accessibilityLabel={`Reschedule ${item.title || "item"}`}
+                            style={[
+                              styles.agendaRescheduleBtn,
+                              { backgroundColor: theme.bg, borderColor: theme.border },
+                            ]}
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              const existing = fieldsByName.get(rescheduleFieldName);
+                              openCellEditor(
+                                item,
+                                existing && existing.fieldType === "date"
+                                  ? existing
+                                  : {
+                                      name: rescheduleFieldName,
+                                      kind: "date",
+                                      fieldType: "date",
+                                      choices: [],
+                                    },
+                              );
+                            }}
+                          >
+                            <IconCalendar size={13} color={theme.accent} />
+                          </Pressable>
+                        )}
                         <IconChevronRight size={14} color={theme.textDim} />
                       </Pressable>
                     </View>
@@ -3559,8 +4084,15 @@ export function CollectionView({
                   { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
                 ]}
                 onPress={() => {
-                  const aggs: Array<"sum" | "avg" | "count"> = ["sum", "avg", "count"];
-                  const nextAgg = aggs[(aggs.indexOf(calendarSummaryAgg as "sum" | "avg" | "count") + 1) % aggs.length];
+                  const aggs: Array<"sum" | "avg" | "min" | "max" | "count"> = [
+                    "sum",
+                    "avg",
+                    "min",
+                    "max",
+                    "count",
+                  ];
+                  const idx = aggs.indexOf(calendarSummaryAgg);
+                  const nextAgg = aggs[(idx >= 0 ? idx + 1 : 0) % aggs.length];
                   void Haptics.selectionAsync();
                   persistPatchActiveView({
                     calendarSummaryCol,
@@ -3819,7 +4351,7 @@ export function CollectionView({
                           </View>
                         ))}
                         <View style={{ flex: 1 }} />
-                        {canCreateRow && g.key !== "__none__" && (
+                        {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
                           <Pressable
                             hitSlop={6}
                             style={styles.groupAddMiniBtn}
@@ -3833,7 +4365,7 @@ export function CollectionView({
                         )}
                       </Pressable>
                       {!isClosed &&
-                        buildMobileSubItemTree(g.items, activeSubItemField, expandedSubParents).map(
+                        buildMobileSubItemTree(g.visibleItems, activeSubItemField, expandedSubParents).map(
                           (entry) => renderListRow(entry.node, entry),
                         )}
                     </View>
@@ -3856,7 +4388,8 @@ export function CollectionView({
         (() => {
           const BASE_TITLE_W = 172;
           const BASE_PROP_W = 122;
-          const ADD_COL_W = canMutateConfig ? 44 : 0;
+          const canShowAddCol = Boolean(canMutateConfig && !isViewLocked);
+          const ADD_COL_W = canShowAddCol ? 44 : 0;
           const ACTION_COL_W = hasTableRowActions ? 140 : 0;
           const fallbackAvailW = Math.max(260, windowWidth - (compact ? 52 : 32));
           const availTableW = Math.max(
@@ -3877,7 +4410,7 @@ export function CollectionView({
             titleColWidth + visibleTableCols.length * propColWidth + ADD_COL_W + ACTION_COL_W;
           const tableNeedsScroll = naturalTableW > availTableW;
           const titleHasRightBorder =
-            visibleTableCols.length > 0 || canMutateConfig || hasTableRowActions;
+            visibleTableCols.length > 0 || canShowAddCol || hasTableRowActions;
           const titleCellStyle = [
             styles.tableTitleCell,
             {
@@ -3892,7 +4425,7 @@ export function CollectionView({
               width: propColWidth,
               borderRightColor: theme.rowSep,
               borderRightWidth:
-                colIdx < visibleTableCols.length - 1 || canMutateConfig || hasTableRowActions
+                colIdx < visibleTableCols.length - 1 || canShowAddCol || hasTableRowActions
                   ? StyleSheet.hairlineWidth
                   : 0,
             },
@@ -3930,31 +4463,64 @@ export function CollectionView({
                 },
               ]}
             >
-              <View style={titleCellStyle}>
-                <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>Name</Text>
-              </View>
+              <Pressable
+                style={titleCellStyle}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  const nextDir: "asc" | "desc" =
+                    primarySort?.field === "__title__" && primarySort.dir === "asc"
+                      ? "desc"
+                      : "asc";
+                  if (isViewLocked) {
+                    Alert.alert("View locked", "Unlock this view to change sort order.");
+                    return;
+                  }
+                  setSortRules([{ field: "__title__", dir: nextDir }]);
+                  persistPatchActiveView({
+                    sortField: "title",
+                    sortDir: nextDir,
+                    sorts: [{ field: "title", dir: nextDir }],
+                  });
+                }}
+              >
+                <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>
+                  Name{primarySort?.field === "__title__" ? (primarySort.dir === "asc" ? " ↑" : " ↓") : ""}
+                </Text>
+              </Pressable>
               {visibleTableCols.map((col, colIdx) => {
-                const canEditCol = Boolean(
-                  canMutateConfig && !sharedModelFieldSet.has(col.name),
-                );
+                const isSortedCol = primarySort?.field === col.name;
+                const sortArrow = isSortedCol ? (primarySort.dir === "asc" ? " ↑" : " ↓") : "";
+                const compPrefix = col.computed
+                  ? col.localComputedSpec?.type === "rollup" ||
+                    (col.modelField?.doc && /@rollup\b/i.test(col.modelField.doc))
+                    ? "Σ "
+                    : "ƒ "
+                  : "";
                 return (
                   <Pressable
                     key={col.name}
-                    disabled={!canEditCol}
                     style={propCellStyle(colIdx)}
-                    onPress={() => canEditCol && openPropertiesSheet({ editCol: col.name })}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setColumnMenuCol(col);
+                    }}
                   >
                     <Text
-                      style={[styles.tableHeadTxt, { color: theme.textMuted }]}
+                      style={[
+                        styles.tableHeadTxt,
+                        { color: isSortedCol ? theme.accent : theme.textMuted },
+                      ]}
                       numberOfLines={1}
                     >
                       {col.fieldType === "relation" && (col.twoWay || col.reverseField) ? "⇄ " : ""}
+                      {compPrefix}
                       {col.name}
+                      {sortArrow}
                     </Text>
                   </Pressable>
                 );
               })}
-              {canMutateConfig && (
+              {canShowAddCol && (
                 <Pressable
                   accessibilityLabel="Add property column"
                   style={addColCellStyle}
@@ -4077,25 +4643,68 @@ export function CollectionView({
                     {visibleTableCols.map((col, colIdx) => {
                       const raw = getCellValue(node, col);
                       if (col.computed) {
-                        const displayVal =
-                          raw !== undefined && raw !== null && raw !== "" ? String(raw) : "";
+                        const comp = getComputedResult(node, col);
+                        const isRollup =
+                          comp?.kind === "rollup" || col.localComputedSpec?.type === "rollup";
+                        const pct =
+                          !comp?.error &&
+                          typeof comp?.percent === "number" &&
+                          Number.isFinite(comp.percent)
+                            ? Math.max(0, Math.min(100, Math.round(comp.percent)))
+                            : null;
                         return (
-                          <View
+                          <Pressable
                             key={col.name}
+                            disabled={!selectMode}
+                            onPress={() => selectMode && toggleRowSelected(node.id)}
                             style={propCellStyle(colIdx)}
                           >
-                            {displayVal ? (
-                              <Text
-                                style={[
-                                  styles.tableCellTxt,
-                                  { color: theme.accent, fontStyle: "italic" },
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {displayVal}
-                              </Text>
+                            {comp ? (
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 1 }}>
+                                <Text
+                                  style={{
+                                    fontSize: 10,
+                                    fontWeight: "700",
+                                    color: comp.error ? theme.err : theme.accent,
+                                  }}
+                                >
+                                  {isRollup ? "Σ" : "ƒ"}
+                                </Text>
+                                {pct !== null ? (
+                                  <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flex: 1 }}>
+                                    <View style={[styles.tableProgTrack, { backgroundColor: theme.bgElevated }]}>
+                                      <View
+                                        style={[
+                                          styles.tableProgFill,
+                                          {
+                                            width: `${pct}%`,
+                                            backgroundColor: pct >= 100 ? theme.ok : theme.accent,
+                                          },
+                                        ]}
+                                      />
+                                    </View>
+                                    <Text style={[styles.tableCellTxt, { color: theme.textSoft, fontSize: 11.5 }]} numberOfLines={1}>
+                                      {pct}%
+                                    </Text>
+                                  </View>
+                                ) : (
+                                  <Text
+                                    style={[
+                                      styles.tableCellTxt,
+                                      {
+                                        color: comp.error ? theme.err : theme.accent,
+                                        fontStyle: comp.error ? "normal" : "italic",
+                                        flexShrink: 1,
+                                      },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {comp.error ? `! ${comp.error}` : comp.display}
+                                  </Text>
+                                )}
+                              </View>
                             ) : null}
-                          </View>
+                          </Pressable>
                         );
                       }
                       if (col.kind === "checkbox") {
@@ -4105,6 +4714,10 @@ export function CollectionView({
                             key={col.name}
                             style={propCellStyle(colIdx)}
                             onPress={() => {
+                              if (selectMode) {
+                                toggleRowSelected(node.id);
+                                return;
+                              }
                               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                               safeUpdateRowProps(node, { [col.name]: !checked });
                             }}
@@ -4132,33 +4745,59 @@ export function CollectionView({
                           <Pressable
                             key={col.name}
                             style={propCellStyle(colIdx)}
-                            onPress={() => openStatusPicker(node, col)}
+                            onPress={() =>
+                              selectMode ? toggleRowSelected(node.id) : openStatusPicker(node, col)
+                            }
                           >
                             {tokens.length > 0 ? (
-                              <View style={{ flexDirection: "row", flexWrap: "nowrap", gap: 6, alignItems: "center" }}>
+                              <View style={{ flexDirection: "row", flexWrap: "nowrap", gap: 4, alignItems: "center", overflow: "hidden" }}>
                                 {tokens.slice(0, 2).map((tok) => {
                                   const c = pillColorsForOption(tok, theme.mode, col.choiceColors);
                                   const linked = resolveWikilinkNode(tok);
                                   const label = stripWikilinkBrackets(tok);
-                                  return linked ? (
+                                  return linked && !selectMode ? (
                                     <Pressable
                                       key={tok}
+                                      style={[
+                                        styles.tablePill,
+                                        { backgroundColor: c.bg, borderColor: c.border },
+                                      ]}
                                       onPress={(e) => {
                                         e.stopPropagation();
                                         void Haptics.selectionAsync();
                                         onOpenRow(linked);
                                       }}
                                     >
-                                      <Text style={[styles.tableSelectTxt, { color: c.fg }]} numberOfLines={1}>
+                                      <Text style={[styles.tablePillTxt, { color: c.fg }]} numberOfLines={1}>
                                         {label} ↗
                                       </Text>
                                     </Pressable>
                                   ) : (
-                                    <Text key={tok} style={[styles.tableSelectTxt, { color: c.fg }]} numberOfLines={1}>
-                                      {label}
-                                    </Text>
+                                    <View
+                                      key={tok}
+                                      style={[
+                                        styles.tablePill,
+                                        { backgroundColor: c.bg, borderColor: c.border },
+                                      ]}
+                                    >
+                                      <Text style={[styles.tablePillTxt, { color: c.fg }]} numberOfLines={1}>
+                                        {label}
+                                      </Text>
+                                    </View>
                                   );
                                 })}
+                                {tokens.length > 2 && (
+                                  <View
+                                    style={[
+                                      styles.tablePill,
+                                      { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                                    ]}
+                                  >
+                                    <Text style={[styles.tablePillTxt, { color: theme.textMuted }]}>
+                                      +{tokens.length - 2}
+                                    </Text>
+                                  </View>
+                                )}
                               </View>
                             ) : null}
                           </Pressable>
@@ -4170,16 +4809,26 @@ export function CollectionView({
                           <Pressable
                             key={col.name}
                             style={propCellStyle(colIdx)}
-                            onPress={() => openCellEditor(node, col)}
+                            onPress={() =>
+                              selectMode ? toggleRowSelected(node.id) : openCellEditor(node, col)
+                            }
                           >
                             {targets.length > 0 ? (
-                              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 1 }}>
                                 {targets.slice(0, 2).map((t) => (
                                   <Pressable
                                     key={t.id}
-                                    disabled={!t.node}
+                                    disabled={selectMode || !t.node}
+                                    style={[
+                                      styles.tablePill,
+                                      { backgroundColor: theme.bgElevated, borderColor: theme.border, maxWidth: 82 },
+                                    ]}
                                     onPress={(e) => {
-                                      if (t.node && isViewer) {
+                                      if (selectMode) {
+                                        toggleRowSelected(node.id);
+                                        return;
+                                      }
+                                      if (t.node) {
                                         e.stopPropagation();
                                         void Haptics.selectionAsync();
                                         onOpenRow(t.node);
@@ -4189,7 +4838,7 @@ export function CollectionView({
                                     }}
                                   >
                                     <Text
-                                      style={[styles.tableRelTxt, { color: theme.textSoft }]}
+                                      style={[styles.tablePillTxt, { color: theme.accent }]}
                                       numberOfLines={1}
                                     >
                                       {t.label}
@@ -4197,9 +4846,127 @@ export function CollectionView({
                                   </Pressable>
                                 ))}
                                 {targets.length > 2 && (
-                                  <Text style={{ fontSize: 11, color: theme.textMuted }}>
+                                  <Text style={{ fontSize: 10.5, color: theme.textMuted }}>
                                     +{targets.length - 2}
                                   </Text>
+                                )}
+                                {!selectMode && canEditNodeRow(node) && (
+                                  <Pressable
+                                    hitSlop={6}
+                                    style={{ marginLeft: "auto" }}
+                                    onPress={(e) => {
+                                      e.stopPropagation();
+                                      openCellEditor(node, col);
+                                    }}
+                                  >
+                                    <IconEdit size={11} color={theme.textDim} />
+                                  </Pressable>
+                                )}
+                              </View>
+                            ) : null}
+                          </Pressable>
+                        );
+                      }
+                      if (col.fieldType === "progress") {
+                        const num = Number(String(raw ?? "").replace(/%/g, "").trim());
+                        const hasPct = raw !== undefined && raw !== null && raw !== "" && Number.isFinite(num);
+                        const pct = hasPct ? Math.max(0, Math.min(100, Math.round(num))) : 0;
+                        return (
+                          <Pressable
+                            key={col.name}
+                            style={propCellStyle(colIdx)}
+                            onPress={() =>
+                              selectMode ? toggleRowSelected(node.id) : openCellEditor(node, col)
+                            }
+                          >
+                            {hasPct ? (
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flex: 1 }}>
+                                <View style={[styles.tableProgTrack, { backgroundColor: theme.bgElevated }]}>
+                                  <View
+                                    style={[
+                                      styles.tableProgFill,
+                                      {
+                                        width: `${pct}%`,
+                                        backgroundColor: pct >= 100 ? theme.ok : theme.accent,
+                                      },
+                                    ]}
+                                  />
+                                </View>
+                                <Text style={[styles.tableCellTxt, { color: theme.textSoft, fontSize: 11.5 }]}>
+                                  {pct}%
+                                </Text>
+                              </View>
+                            ) : null}
+                          </Pressable>
+                        );
+                      }
+                      if (col.fieldType === "rating") {
+                        const num = Number(raw);
+                        const hasRating =
+                          raw !== undefined && raw !== null && raw !== "" && Number.isFinite(num) && num > 0;
+                        const stars = hasRating ? Math.max(0, Math.min(5, Math.round(num))) : 0;
+                        return (
+                          <Pressable
+                            key={col.name}
+                            style={propCellStyle(colIdx)}
+                            onPress={() =>
+                              selectMode ? toggleRowSelected(node.id) : openCellEditor(node, col)
+                            }
+                          >
+                            {hasRating ? (
+                              <Text style={{ fontSize: 12.5, letterSpacing: 1 }} numberOfLines={1}>
+                                <Text style={{ color: "#f59e0b" }}>{"★".repeat(stars)}</Text>
+                                <Text style={{ color: theme.textDim }}>{"☆".repeat(5 - stars)}</Text>
+                              </Text>
+                            ) : null}
+                          </Pressable>
+                        );
+                      }
+                      if (
+                        col.fieldType === "url" ||
+                        col.fieldType === "email" ||
+                        col.fieldType === "phone"
+                      ) {
+                        const strVal = raw !== undefined && raw !== null ? String(raw).trim() : "";
+                        const handleOpenExternal = () => {
+                          if (!strVal) return;
+                          void Haptics.selectionAsync();
+                          if (col.fieldType === "url") {
+                            const href = /^https?:\/\//i.test(strVal) ? strVal : `https://${strVal}`;
+                            void openSafeExternalUrl(href);
+                          } else if (col.fieldType === "email") {
+                            void Linking.openURL(`mailto:${strVal}`).catch(() => {});
+                          } else {
+                            void Linking.openURL(`tel:${strVal.replace(/[^+\d#*]/g, "")}`).catch(() => {});
+                          }
+                        };
+                        return (
+                          <Pressable
+                            key={col.name}
+                            style={propCellStyle(colIdx)}
+                            onPress={() =>
+                              selectMode ? toggleRowSelected(node.id) : openCellEditor(node, col)
+                            }
+                          >
+                            {strVal ? (
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 1 }}>
+                                <Text
+                                  style={[styles.tableCellTxt, { color: theme.accent, flex: 1 }]}
+                                  numberOfLines={1}
+                                >
+                                  {strVal}
+                                </Text>
+                                {!selectMode && (
+                                  <Pressable
+                                    hitSlop={6}
+                                    accessibilityLabel={`Open ${col.fieldType}`}
+                                    onPress={(e) => {
+                                      e.stopPropagation();
+                                      handleOpenExternal();
+                                    }}
+                                  >
+                                    <IconExternalLink size={12} color={theme.accent} />
+                                  </Pressable>
                                 )}
                               </View>
                             ) : null}
@@ -4210,17 +4977,15 @@ export function CollectionView({
                         raw !== undefined && raw !== null && raw !== ""
                           ? col.fieldType === "currency"
                             ? `${col.currencySymbol || "$"}${raw}`
-                            : col.fieldType === "progress"
-                              ? `${raw}%`
-                              : col.fieldType === "rating"
-                                ? `${raw}/5`
-                                : stripWikilinkBrackets(String(raw))
+                            : stripWikilinkBrackets(String(raw))
                           : "";
                       return (
                         <Pressable
                           key={col.name}
                           style={propCellStyle(colIdx)}
-                          onPress={() => openCellEditor(node, col)}
+                          onPress={() =>
+                            selectMode ? toggleRowSelected(node.id) : openCellEditor(node, col)
+                          }
                         >
                           {displayVal ? (
                             <Text
@@ -4233,7 +4998,7 @@ export function CollectionView({
                         </Pressable>
                       );
                     })}
-                    {canMutateConfig && (
+                    {canShowAddCol && (
                       <View style={addColCellStyle} />
                     )}
                     {hasTableRowActions && (
@@ -4304,7 +5069,7 @@ export function CollectionView({
                             </Text>
                           </View>
                         ))}
-                        {canCreateRow && g.key !== "__none__" && (
+                        {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
                           <Pressable
                             hitSlop={6}
                             accessibilityLabel={`Add item in ${g.label}`}
@@ -4319,7 +5084,7 @@ export function CollectionView({
                         )}
                       </Pressable>
                       {!isClosed &&
-                        buildSubRows(g.items).map((entry) => renderTableDataRow(entry.node, entry))}
+                        buildSubRows(g.visibleItems).map((entry) => renderTableDataRow(entry.node, entry))}
                     </React.Fragment>
                   );
                 });
@@ -4329,47 +5094,54 @@ export function CollectionView({
                 renderTableDataRow(entry.node, entry),
               );
             })()}
-            {/* Optional Column Summaries Footer Row */}
-            {extActiveView?.colSummaries &&
-              Object.values(extActiveView.colSummaries).some((a) => a && a !== "none") && (
-                <View
-                  style={[
-                    styles.tableRow,
-                    {
-                      backgroundColor: theme.bg,
-                      borderTopWidth: StyleSheet.hairlineWidth,
-                      borderTopColor: theme.border,
-                    },
-                  ]}
-                >
-                  <View style={titleCellStyle}>
-                    <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>
-                      Count {filteredAndSortedRows.length}
-                    </Text>
-                  </View>
-                  {visibleTableCols.map((col, colIdx) => {
-                    const label = summaryByCol[col.name] ?? "";
-                    return (
-                      <View
-                        key={`sum-${col.name}`}
-                        style={propCellStyle(colIdx)}
-                      >
-                        {label ? (
-                          <Text style={[styles.tableHeadTxt, { color: theme.textSoft }]} numberOfLines={1}>
-                            {label}
-                          </Text>
-                        ) : null}
-                      </View>
-                    );
-                  })}
-                  {canMutateConfig && (
-                    <View style={addColCellStyle} />
-                  )}
-                  {hasTableRowActions && (
-                    <View style={actionColCellStyle} />
-                  )}
+            {/* Tappable Column Summaries Footer Row */}
+            {((extActiveView?.colSummaries &&
+              Object.values(extActiveView.colSummaries).some((a) => a && a !== "none")) ||
+              (canMutateConfig && !isViewLocked && visibleTableCols.length > 0)) && (
+              <View
+                style={[
+                  styles.tableRow,
+                  {
+                    backgroundColor: theme.bg,
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: theme.border,
+                  },
+                ]}
+              >
+                <View style={titleCellStyle}>
+                  <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>
+                    Count {filteredAndSortedRows.length}
+                  </Text>
                 </View>
-              )}
+                {visibleTableCols.map((col, colIdx) => {
+                  const label = summaryByCol[col.name] ?? "";
+                  const canPickSummary = Boolean(canMutateConfig && !isViewLocked);
+                  return (
+                    <Pressable
+                      key={`sum-${col.name}`}
+                      disabled={!canPickSummary}
+                      style={propCellStyle(colIdx)}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setSummaryPickerCol(col);
+                      }}
+                    >
+                      {label ? (
+                        <Text style={[styles.tableHeadTxt, { color: theme.textSoft }]} numberOfLines={1}>
+                          {label}
+                        </Text>
+                      ) : canPickSummary ? (
+                        <Text style={[styles.tableHeadTxt, { color: theme.textDim, fontWeight: "400" }]} numberOfLines={1}>
+                          Calculate
+                        </Text>
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+                {canShowAddCol && <View style={addColCellStyle} />}
+                {hasTableRowActions && <View style={actionColCellStyle} />}
+              </View>
+            )}
           </View>
         </ScrollView>
           );
@@ -4377,45 +5149,96 @@ export function CollectionView({
       ) : viewMode === "cards" ? (
         /* 3. Cards View: Windowed mapped View (no nested vertical FlatList inside ScrollView) */
         explicitGroups && explicitGroups.length > 0 ? (
-          <View style={styles.cardsGrid}>
-            {explicitGroups.map((g) => {
-              const isClosed = Boolean(collapsedGroups[g.key]);
-              return (
-                <View key={g.key} style={{ gap: 8 }}>
-                  <Pressable
-                    style={[
-                      styles.groupHeaderBtn,
-                      { backgroundColor: theme.bgElevated, borderColor: theme.border },
-                    ]}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }));
-                    }}
-                  >
-                    {isClosed ? (
-                      <IconChevronRight size={13} color={theme.textMuted} />
-                    ) : (
-                      <IconChevronDown size={13} color={theme.textMuted} />
-                    )}
-                    <Text style={[styles.groupHeaderLabel, { color: theme.text }]} numberOfLines={1}>
-                      {g.label}
-                    </Text>
-                    <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
-                      {g.items.length}
-                    </Text>
-                  </Pressable>
-                  {!isClosed && g.items.map((node) => renderCard(node, true))}
-                </View>
-              );
-            })}
-          </View>
+          (() => {
+            const grpField = fieldsByName.get(explicitGroupFieldName);
+            const isSelectGrp = grpField?.kind === "select";
+            return (
+              <View style={styles.cardsGrid}>
+                {explicitGroups.map((g) => {
+                  const isClosed = Boolean(collapsedGroups[g.key]);
+                  const grpSums = computeGroupSummaries(g.items);
+                  const pillColors =
+                    isSelectGrp && g.key !== "__none__"
+                      ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
+                      : null;
+                  return (
+                    <View key={g.key} style={{ gap: 8 }}>
+                      <Pressable
+                        style={[
+                          styles.groupHeaderBtn,
+                          { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                        ]}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }));
+                        }}
+                      >
+                        {isClosed ? (
+                          <IconChevronRight size={13} color={theme.textMuted} />
+                        ) : (
+                          <IconChevronDown size={13} color={theme.textMuted} />
+                        )}
+                        {pillColors ? (
+                          <View
+                            style={[
+                              styles.pill,
+                              { backgroundColor: pillColors.bg, borderColor: pillColors.border },
+                            ]}
+                          >
+                            <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
+                              {g.label}
+                            </Text>
+                          </View>
+                        ) : (
+                          <Text style={[styles.groupHeaderLabel, { color: theme.text }]} numberOfLines={1}>
+                            {g.label}
+                          </Text>
+                        )}
+                        <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
+                          {g.items.length}
+                        </Text>
+                        {grpSums.slice(0, 2).map((gs) => (
+                          <View
+                            key={gs.col}
+                            style={[
+                              styles.groupSummaryChip,
+                              { backgroundColor: theme.bg, borderColor: theme.border },
+                            ]}
+                          >
+                            <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
+                              {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
+                            </Text>
+                          </View>
+                        ))}
+                        <View style={{ flex: 1 }} />
+                        {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
+                          <Pressable
+                            hitSlop={6}
+                            accessibilityLabel={`Add item in ${g.label}`}
+                            style={styles.groupAddMiniBtn}
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              openGroupQuickAdd(g);
+                            }}
+                          >
+                            <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
+                          </Pressable>
+                        )}
+                      </Pressable>
+                      {!isClosed && g.visibleItems.map((node) => renderCard(node, true))}
+                    </View>
+                  );
+                })}
+              </View>
+            );
+          })()
         ) : (
           <View style={styles.cardsGrid}>
             {displayedRows.map((node) => renderCard(node, true))}
           </View>
         )
       ) : viewMode === "board" ? (
-        /* 4. Board View: Status column tabs + cards with 1-tap status cycling */
+        /* 4. Board View: Status column tabs + cards with 1-tap Move & + New in column */
         <View style={{ gap: 10 }}>
           <ScrollView
             horizontal
@@ -4463,7 +5286,38 @@ export function CollectionView({
                 </Text>
               </View>
             ) : (
-              (activeBoardGroup?.items ?? []).map((node) => renderCard(node, true))
+              (activeBoardGroup?.items ?? []).map((node) => renderCard(node, true, true))
+            )}
+            {canCreateRow && activeBoardGroup && (
+              <Pressable
+                style={[
+                  styles.boardAddInColBtn,
+                  { borderColor: theme.border, backgroundColor: theme.bgElevated },
+                ]}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  if (
+                    canQuickAddInBoardGroup &&
+                    boardGroupField &&
+                    activeBoardGroup.key !== "__none__" &&
+                    activeBoardGroup.key !== "__all__"
+                  ) {
+                    const sampleRaw = activeBoardGroup.items[0]?.props?.[boardGroupField.name];
+                    const prefill: PropValue =
+                      sampleRaw !== undefined && sampleRaw !== null && sampleRaw !== ""
+                        ? sampleRaw
+                        : activeBoardGroup.key;
+                    onAddItem(block, { [boardGroupField.name]: prefill });
+                  } else {
+                    onAddItem(block);
+                  }
+                }}
+              >
+                <IconPlus size={13} color={theme.accent} strokeWidth={2.2} />
+                <Text style={[styles.boardAddInColTxt, { color: theme.accent }]}>
+                  New in {stripWikilinkBrackets(activeBoardGroup.label)}
+                </Text>
+              </Pressable>
             )}
           </View>
         </View>
@@ -4473,6 +5327,7 @@ export function CollectionView({
           rows={filteredAndSortedRows}
           allNodes={effectiveAllNodes}
           fields={fields}
+          fieldSpecs={effectiveFieldSpecs}
           activeSavedView={activeSavedView}
           primaryDateField={primaryDateField}
           primarySelectField={primarySelectField}
@@ -4486,10 +5341,20 @@ export function CollectionView({
           onOpenRow={onOpenRow}
           onOpenActionMenu={(r) => setActionRow(r)}
           onUpdateRowProps={safeUpdateRowProps}
+          onPatchProps={safeUpdateRowProps}
+          onEditCell={(r, f) => {
+            const df = fieldsByName.get(f.name);
+            if (!df || df.computed) return;
+            if (df.kind === "select") openStatusPicker(r, df);
+            else openCellEditor(r, df);
+          }}
           onPatchActiveView={persistPatchActiveView}
           onAddItem={canCreateRow ? onAddItem : undefined}
           onEnsureNodeBody={onEnsureNodeBody}
           renderRowActionPills={renderRowActionPills}
+          selectMode={selectMode}
+          selectedRowIds={selectedRowIdSet}
+          onToggleSelectRow={toggleRowSelected}
         />
       ) : (
         /* 6. Feed View: Journal/Feed cards with rendered MarkdownView preview */
@@ -4497,21 +5362,35 @@ export function CollectionView({
           {displayedRows.map((node) => {
             const pills = getRowPills(node, 4);
             const previewMd = (node.body_md || "").split("\n").slice(0, 12).join("\n").trim();
+            const isSel = selectMode && selectedRowIdSet.has(node.id);
             return (
               <View
                 key={node.id}
                 style={[
                   styles.feedCard,
-                  { backgroundColor: theme.bgCard, borderColor: theme.border },
+                  {
+                    backgroundColor: isSel ? theme.accentBg : theme.bgCard,
+                    borderColor: isSel ? theme.accentBorder : theme.border,
+                  },
                 ]}
               >
                 <Pressable
                   style={styles.feedHead}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    onOpenRow(node);
-                  }}
+                  onPress={() => openOrSelectRow(node)}
                 >
+                  {selectMode && (
+                    <Pressable
+                      hitSlop={8}
+                      onPress={() => toggleRowSelected(node.id)}
+                      style={{ paddingTop: 2 }}
+                    >
+                      {isSel ? (
+                        <IconCheckSquare size={17} color={theme.accent} />
+                      ) : (
+                        <IconSquare size={17} color={theme.textMuted} />
+                      )}
+                    </Pressable>
+                  )}
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={[styles.feedTitle, { color: theme.text }]} numberOfLines={2}>
                       {node.title || "Untitled"}
@@ -4574,23 +5453,26 @@ export function CollectionView({
         </View>
       )}
 
-      {/* Incremental pagination bar for large collections */}
-      {filteredAndSortedRows.length > displayedRows.length && (
-        <View style={{ flexDirection: "row", gap: 8 }}>
-          <Pressable
-            style={[
-              styles.emptyBox,
-              { flex: 1, paddingVertical: 10, borderColor: theme.border, backgroundColor: theme.bgCard },
-            ]}
-            onPress={() => setRenderedRowLimit((prev) => prev + basePageSize)}
-          >
-            <Text style={[styles.emptyTxt, { color: theme.accent, fontWeight: "600" }]}>
-              Load {Math.min(basePageSize, filteredAndSortedRows.length - displayedRows.length)} more (
-              {displayedRows.length} of {filteredAndSortedRows.length})
-            </Text>
-          </Pressable>
-        </View>
-      )}
+      {/* Incremental pagination bar for large collections (hidden in calendar, board, and extra views) */}
+      {viewMode !== "calendar" &&
+        viewMode !== "board" &&
+        !isExtraViewMode &&
+        filteredAndSortedRows.length > displayedRows.length && (
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Pressable
+              style={[
+                styles.emptyBox,
+                { flex: 1, paddingVertical: 10, borderColor: theme.border, backgroundColor: theme.bgCard },
+              ]}
+              onPress={() => setRenderedRowLimit((prev) => prev + basePageSize)}
+            >
+              <Text style={[styles.emptyTxt, { color: theme.accent, fontWeight: "600" }]}>
+                Load {Math.min(basePageSize, filteredAndSortedRows.length - displayedRows.length)} more (
+                {displayedRows.length} of {filteredAndSortedRows.length})
+              </Text>
+            </Pressable>
+          </View>
+        )}
 
       {/* Left View Button Sheet: Switch, Create, Rename, Reorder, Duplicate, Delete Views + Per-Layout Sub-Settings in Edit/New */}
       <CollectionViewsSheet
@@ -4601,15 +5483,20 @@ export function CollectionView({
         allColumns={fields.map((f) => f.name)}
         numericColumns={fields.filter((f) => f.kind === "number").map((f) => f.name)}
         fieldSpecs={effectiveFieldSpecs}
+        modelForm={modelForm}
         defaultChronicleAxis={detectDefaultChronicleAxis(
           fields.map((f) => f.name),
           primaryDateField,
         )}
-        canManageViews={canMutateConfig}
+        canManageViews={canMutateConfig && !isViewLocked}
         server={server}
         workspaceId={workspaceId}
         onClose={() => setViewsSheetOpen(false)}
         onSelectLayout={(mode) => {
+          if (isViewLocked) {
+            Alert.alert("View locked", "Unlock this view to change layout.");
+            return;
+          }
           setViewMode(mode);
           setLocalViewOverrides((prev) => ({ ...prev, type: mode }));
         }}
@@ -4632,6 +5519,8 @@ export function CollectionView({
         currentCollectionTitle={title || blockCfg.title || undefined}
         availableModels={availableModels}
         canMutateSchema={canMutateConfig}
+        locked={isViewLocked}
+        onToggleLock={canMutateConfig ? handleToggleViewLock : undefined}
         initialMode={propsSheetInitialMode}
         onClose={() => setPropsSheetOpen(false)}
         onToggleColumn={toggleColumnVisibility}
@@ -4649,6 +5538,29 @@ export function CollectionView({
         title="Collection tools"
       >
         <View style={styles.sheetList}>
+          {canCreateRow && rowTemplates.length > 0 && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setToolsSheetOpen(false);
+                deferAfterSheetClose(() => {
+                  setRowTemplateSheetOpen(true);
+                });
+              }}
+            >
+              <IconPlus size={16} color={theme.accent} strokeWidth={2.2} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                  New from template… ({rowTemplates.length})
+                </Text>
+                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                  Create a new item prefilled from a vault template
+                </Text>
+              </View>
+            </Pressable>
+          )}
+
           {filteredAndSortedRows.length > 0 &&
             (onRunBulkAutomation || onTrashRow || onBulkUpdateRowProps || onBulkMoveRows || onBulkTrashRows) && (
               <Pressable
@@ -4675,6 +5587,28 @@ export function CollectionView({
                 </View>
               </Pressable>
             )}
+
+          {canMutateConfig && (
+            <Pressable
+              style={[styles.sheetRow, isViewLocked && { backgroundColor: theme.accentBg }]}
+              onPress={() => {
+                setToolsSheetOpen(false);
+                handleToggleViewLock();
+              }}
+            >
+              <IconLock size={16} color={isViewLocked ? theme.accent : theme.textSoft} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sheetRowTxt, { color: isViewLocked ? theme.accent : theme.text }]}>
+                  {isViewLocked ? "Unlock view" : "Lock view"}
+                </Text>
+                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                  {isViewLocked
+                    ? "Allow editing filters, sorts, layout, and schema"
+                    : "Prevent accidental edits to filters, sorts, or columns"}
+                </Text>
+              </View>
+            </Pressable>
+          )}
 
           <Pressable
             style={styles.sheetRow}
@@ -4716,6 +5650,30 @@ export function CollectionView({
               </Text>
             </View>
           </Pressable>
+
+          {filteredAndSortedRows.length > 0 && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setToolsSheetOpen(false);
+                deferAfterSheetClose(() => {
+                  setExportSheetOpen(true);
+                });
+              }}
+            >
+              <IconDownload size={16} color={theme.textSoft} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                  Export view (CSV / JSON / Markdown)
+                </Text>
+                <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                  Share or copy {filteredAndSortedRows.length} visible{" "}
+                  {filteredAndSortedRows.length === 1 ? "row" : "rows"}
+                </Text>
+              </View>
+            </Pressable>
+          )}
 
           {canMutateConfig && (
             <Pressable
@@ -4797,7 +5755,11 @@ export function CollectionView({
         allColumns={fields.map((f) => f.name)}
         numericColumns={fields.filter((f) => f.kind === "number").map((f) => f.name)}
         fieldSpecs={effectiveFieldSpecs}
-        initialTab="filters"
+        modelForm={modelForm}
+        rows={rows}
+        locked={isViewLocked}
+        onToggleLock={canMutateConfig ? handleToggleViewLock : undefined}
+        initialTab={configInitialTab}
         onClose={() => setConfigSheetOpen(false)}
         onSaveViews={handleSaveViewsList}
       />
@@ -4808,18 +5770,38 @@ export function CollectionView({
         onClose={() => setSortSheetOpen(false)}
         title="Sort by"
       >
-        <ScrollView contentContainerStyle={styles.sheetList}>
+        <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={styles.sheetList}>
+          {isViewLocked && (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                paddingHorizontal: 10,
+                paddingVertical: 8,
+                borderRadius: 8,
+                backgroundColor: theme.accentBg,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: theme.accentBorder,
+                marginBottom: 4,
+              }}
+            >
+              <IconLock size={13} color={theme.accent} />
+              <Text style={{ fontSize: 12, color: theme.accent, flex: 1 }}>
+                View is locked. Unlock to change sort order.
+              </Text>
+            </View>
+          )}
           {(
             [
               { field: "__updated__", dir: "desc", label: "Recently updated" },
               { field: "__updated__", dir: "asc", label: "Oldest updated" },
-              { field: "__title__", dir: "asc", label: "Title (A - Z)" },
-              { field: "__title__", dir: "desc", label: "Title (Z - A)" },
-              ...fields.map((f) => ({
-                field: f.name,
-                dir: "asc" as const,
-                label: `${f.name} (Ascending)`,
-              })),
+              { field: "__title__", dir: "asc", label: "Title (A - Z ↑)" },
+              { field: "__title__", dir: "desc", label: "Title (Z - A ↓)" },
+              ...fields.flatMap((f) => [
+                { field: f.name, dir: "asc" as const, label: `${f.name} (Ascending ↑)` },
+                { field: f.name, dir: "desc" as const, label: `${f.name} (Descending ↓)` },
+              ]),
             ] as Array<{ field: string; dir: "asc" | "desc"; label: string }>
           ).map((opt) => {
             const active =
@@ -4829,13 +5811,27 @@ export function CollectionView({
             return (
               <Pressable
                 key={`${opt.field}:${opt.dir}`}
+                disabled={isViewLocked}
                 style={[
                   styles.sheetRow,
                   active && { backgroundColor: theme.accentBg },
+                  isViewLocked && { opacity: 0.55 },
                 ]}
                 onPress={() => {
+                  if (isViewLocked) return;
                   void Haptics.selectionAsync();
                   setSortRules([{ field: opt.field, dir: opt.dir }]);
+                  const savedField =
+                    opt.field === "__title__"
+                      ? "title"
+                      : opt.field === "__updated__"
+                        ? "updated_at"
+                        : opt.field;
+                  persistPatchActiveView({
+                    sortField: savedField,
+                    sortDir: opt.dir,
+                    sorts: [{ field: savedField, dir: opt.dir }],
+                  });
                   setSortSheetOpen(false);
                 }}
               >
@@ -5073,130 +6069,227 @@ export function CollectionView({
         </View>
       </BottomSheet>
 
-      {/* Select / Multi-Select Option Picker Bottom Sheet */}
+      {/* Select / Multi-Select Option Picker Bottom Sheet (with inline + Create option) */}
       <BottomSheet
         visible={statusPickerRow !== null}
-        onClose={() => setStatusPickerRow(null)}
+        onClose={() => {
+          setStatusPickerRow(null);
+          setStatusOptionQuery("");
+        }}
         title={statusPickerRow ? `${statusPickerRow.field.name}` : "Select"}
       >
         {statusPickerRow && (
-          <ScrollView contentContainerStyle={styles.sheetList}>
-            {(() => {
-              const isMulti = statusPickerRow.field.fieldType === "multiselect";
-              const currentRaw = String(
-                statusPickerRow.row.props?.[statusPickerRow.field.name] ?? "",
-              ).trim();
-              const currentList = isMulti
-                ? currentRaw
-                    .split(",")
-                    .map((s) => s.trim())
-                    .filter(Boolean)
-                : currentRaw
-                  ? [currentRaw]
-                  : [];
-              const opts = Array.from(
-                new Set([
-                  ...statusPickerRow.field.choices,
-                  ...rows.flatMap((x) => {
-                    const v = String(x.props?.[statusPickerRow.field.name] ?? "").trim();
-                    if (!v) return [];
-                    return isMulti
-                      ? v
-                          .split(",")
-                          .map((s) => s.trim())
-                          .filter(Boolean)
-                      : [v];
-                  }),
-                ]),
-              );
-              return (
-                <>
-                  {opts.map((opt) => {
-                    const active = currentList.includes(opt);
-                    const c = pillColorsForOption(
-                      opt,
-                      theme.mode,
-                      statusPickerRow.field.choiceColors,
+          <View style={{ maxHeight: 420 }}>
+            <View style={{ paddingHorizontal: 14, paddingTop: 6, paddingBottom: 8 }}>
+              <TextInput
+                style={[
+                  styles.cellEditorInput,
+                  {
+                    backgroundColor: theme.bgInput,
+                    borderColor: theme.borderStrong,
+                    color: theme.text,
+                    paddingVertical: 8,
+                  },
+                ]}
+                value={statusOptionQuery}
+                onChangeText={setStatusOptionQuery}
+                placeholder="Filter or create option..."
+                placeholderTextColor={theme.textDim}
+                returnKeyType="done"
+              />
+            </View>
+            <ScrollView contentContainerStyle={styles.sheetList} keyboardShouldPersistTaps="handled">
+              {(() => {
+                const isMulti = statusPickerRow.field.fieldType === "multiselect";
+                const currentRaw = String(
+                  statusPickerRow.row.props?.[statusPickerRow.field.name] ?? "",
+                ).trim();
+                const currentList = isMulti
+                  ? currentRaw
+                      .split(",")
+                      .map((s) => s.trim())
+                      .filter(Boolean)
+                  : currentRaw
+                    ? [currentRaw]
+                    : [];
+                const opts = Array.from(
+                  new Set([
+                    ...statusPickerRow.field.choices,
+                    ...rows.flatMap((x) => {
+                      const v = String(x.props?.[statusPickerRow.field.name] ?? "").trim();
+                      if (!v) return [];
+                      return isMulti
+                        ? v
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean)
+                        : [v];
+                    }),
+                  ]),
+                );
+                const qTrim = statusOptionQuery.trim();
+                const qLow = qTrim.toLowerCase();
+                const filteredOpts = qLow
+                  ? opts.filter((o) => stripWikilinkBrackets(o).toLowerCase().includes(qLow))
+                  : opts;
+                const exactExists =
+                  Boolean(qTrim) &&
+                  opts.some((o) => o.trim().toLowerCase() === qLow);
+
+                const applyOptionChoice = (opt: string, isNewOption = false) => {
+                  if (!canEditNodeRow(statusPickerRow.row)) {
+                    Alert.alert("Read-only item", "You do not have permission to edit this item.");
+                    return;
+                  }
+                  void Haptics.selectionAsync();
+                  const cleanOpt = opt.replace(/,/g, "").trim();
+                  if (!cleanOpt) return;
+
+                  if (
+                    isNewOption &&
+                    canMutateConfig &&
+                    !isViewLocked &&
+                    !sharedModelFieldSet.has(statusPickerRow.field.name)
+                  ) {
+                    const existingSpec = effectiveFieldSpecsRef.current.find(
+                      (s) => s.name === statusPickerRow.field.name,
                     );
-                    return (
+                    const baseChoices = existingSpec?.choices ?? statusPickerRow.field.choices ?? [];
+                    const nextChoices = baseChoices.some(
+                      (c) => c.trim().toLowerCase() === cleanOpt.toLowerCase(),
+                    )
+                      ? baseChoices
+                      : [...baseChoices, cleanOpt];
+                    const nextSpec: CollectionFieldSpec = existingSpec
+                      ? { ...existingSpec, choices: nextChoices }
+                      : {
+                          name: statusPickerRow.field.name,
+                          type: isMulti ? "multiselect" : "select",
+                          choices: nextChoices,
+                        };
+                    handleSaveFieldSpec(nextSpec);
+                  }
+
+                  if (isMulti) {
+                    const already = currentList.includes(cleanOpt);
+                    const next =
+                      already && !isNewOption
+                        ? currentList.filter((x) => x !== cleanOpt)
+                        : already
+                          ? currentList
+                          : [...currentList, cleanOpt];
+                    safeUpdateRowProps(statusPickerRow.row, {
+                      [statusPickerRow.field.name]:
+                        next.length > 0 ? next.join(", ") : null,
+                    });
+                    setStatusPickerRow({
+                      ...statusPickerRow,
+                      field: isNewOption
+                        ? {
+                            ...statusPickerRow.field,
+                            choices: Array.from(
+                              new Set([...statusPickerRow.field.choices, cleanOpt]),
+                            ),
+                          }
+                        : statusPickerRow.field,
+                      row: {
+                        ...statusPickerRow.row,
+                        props: {
+                          ...statusPickerRow.row.props,
+                          [statusPickerRow.field.name]: next.join(", "),
+                        },
+                      },
+                    });
+                    if (isNewOption) setStatusOptionQuery("");
+                  } else {
+                    safeUpdateRowProps(statusPickerRow.row, {
+                      [statusPickerRow.field.name]: cleanOpt,
+                    });
+                    setStatusOptionQuery("");
+                    setStatusPickerRow(null);
+                  }
+                };
+
+                return (
+                  <>
+                    {qTrim && !exactExists && (
                       <Pressable
-                        key={opt}
                         style={[
                           styles.sheetRow,
-                          active && { backgroundColor: theme.accentBg },
+                          {
+                            backgroundColor: theme.accentBg,
+                            borderWidth: StyleSheet.hairlineWidth,
+                            borderColor: theme.accentBorder,
+                            borderRadius: 8,
+                            marginBottom: 4,
+                          },
                         ]}
+                        onPress={() => applyOptionChoice(qTrim, true)}
+                      >
+                        <IconPlus size={14} color={theme.accent} strokeWidth={2.2} />
+                        <Text style={[styles.sheetRowTxt, { color: theme.accent, fontWeight: "600" }]}>
+                          Create "{qTrim}"
+                        </Text>
+                      </Pressable>
+                    )}
+                    {filteredOpts.map((opt) => {
+                      const active = currentList.includes(opt);
+                      const c = pillColorsForOption(
+                        opt,
+                        theme.mode,
+                        statusPickerRow.field.choiceColors,
+                      );
+                      return (
+                        <Pressable
+                          key={opt}
+                          style={[
+                            styles.sheetRow,
+                            active && { backgroundColor: theme.accentBg },
+                          ]}
+                          onPress={() => applyOptionChoice(opt, false)}
+                        >
+                          <View
+                            style={[
+                              styles.pill,
+                              { backgroundColor: c.bg, borderColor: c.border },
+                            ]}
+                          >
+                            <Text style={[styles.pillTxt, { color: c.fg }]}>
+                              {stripWikilinkBrackets(opt)}
+                            </Text>
+                          </View>
+                          <View style={{ flex: 1 }} />
+                          {active && <IconCheck size={15} color={theme.accent} />}
+                        </Pressable>
+                      );
+                    })}
+                    {currentRaw ? (
+                      <Pressable
+                        style={styles.sheetRow}
                         onPress={() => {
                           if (!canEditNodeRow(statusPickerRow.row)) {
                             Alert.alert("Read-only item", "You do not have permission to edit this item.");
                             return;
                           }
                           void Haptics.selectionAsync();
-                          if (isMulti) {
-                            const next = active
-                              ? currentList.filter((x) => x !== opt)
-                              : [...currentList, opt];
-                            safeUpdateRowProps(statusPickerRow.row, {
-                              [statusPickerRow.field.name]:
-                                next.length > 0 ? next.join(", ") : null,
-                            });
-                            setStatusPickerRow({
-                              ...statusPickerRow,
-                              row: {
-                                ...statusPickerRow.row,
-                                props: {
-                                  ...statusPickerRow.row.props,
-                                  [statusPickerRow.field.name]: next.join(", "),
-                                },
-                              },
-                            });
-                          } else {
-                            safeUpdateRowProps(statusPickerRow.row, {
-                              [statusPickerRow.field.name]: opt,
-                            });
-                            setStatusPickerRow(null);
-                          }
+                          safeUpdateRowProps(statusPickerRow.row, {
+                            [statusPickerRow.field.name]: null,
+                          });
+                          setStatusOptionQuery("");
+                          setStatusPickerRow(null);
                         }}
                       >
-                        <View
-                          style={[
-                            styles.pill,
-                            { backgroundColor: c.bg, borderColor: c.border },
-                          ]}
-                        >
-                          <Text style={[styles.pillTxt, { color: c.fg }]}>
-                            {stripWikilinkBrackets(opt)}
-                          </Text>
-                        </View>
-                        <View style={{ flex: 1 }} />
-                        {active && <IconCheck size={15} color={theme.accent} />}
+                        <IconX size={15} color={theme.textMuted} />
+                        <Text style={[styles.sheetRowTxt, { color: theme.textMuted }]}>
+                          Clear value
+                        </Text>
                       </Pressable>
-                    );
-                  })}
-                  {currentRaw ? (
-                    <Pressable
-                      style={styles.sheetRow}
-                      onPress={() => {
-                        if (!canEditNodeRow(statusPickerRow.row)) {
-                          Alert.alert("Read-only item", "You do not have permission to edit this item.");
-                          return;
-                        }
-                        void Haptics.selectionAsync();
-                        safeUpdateRowProps(statusPickerRow.row, {
-                          [statusPickerRow.field.name]: null,
-                        });
-                        setStatusPickerRow(null);
-                      }}
-                    >
-                      <IconX size={15} color={theme.textMuted} />
-                      <Text style={[styles.sheetRowTxt, { color: theme.textMuted }]}>
-                        Clear value
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </>
-              );
-            })()}
-          </ScrollView>
+                    ) : null}
+                  </>
+                );
+              })()}
+            </ScrollView>
+          </View>
         )}
       </BottomSheet>
 
@@ -5217,6 +6310,7 @@ export function CollectionView({
             editingCell.field.fieldType === "currency" ||
             editingCell.field.fieldType === "url" ||
             editingCell.field.fieldType === "email" ||
+            editingCell.field.fieldType === "phone" ||
             editingCell.field.fieldType === "date" ||
             editingCell.field.fieldType === "relation" ? (
               <RichPropertyWidget
@@ -5348,141 +6442,306 @@ export function CollectionView({
         onSave={handleSaveLabels}
       />
 
-      {/* Bulk Set Property BottomSheet */}
+      {/* Typed Bulk Set Property BottomSheet */}
       <BottomSheet
         visible={bulkPropSheetOpen}
         onClose={() => setBulkPropSheetOpen(false)}
         title={`Set Property (${editableSelectedRows.length} editable${lockedSelectedCount > 0 ? ` · ${lockedSelectedCount} locked skipped` : ""})`}
       >
-        <View style={styles.cellEditorBody}>
-          <Text style={{ fontSize: 12, color: theme.textMuted, marginBottom: 6 }}>Property</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, marginBottom: 12 }}>
-            {fields
-              .filter((f) => !f.computed)
-              .map((f) => {
-                const active = bulkPropField === f.name;
-                return (
-                  <Pressable
-                    key={f.name}
-                    onPress={() => setBulkPropField(f.name)}
+        {(() => {
+          const activeBulkField = fields.find((x) => x.name === bulkPropField) ?? null;
+          const isRichBulk = Boolean(
+            activeBulkField &&
+              (activeBulkField.fieldType === "date" ||
+                activeBulkField.fieldType === "rating" ||
+                activeBulkField.fieldType === "progress" ||
+                activeBulkField.fieldType === "currency" ||
+                activeBulkField.fieldType === "url" ||
+                activeBulkField.fieldType === "email" ||
+                activeBulkField.fieldType === "phone" ||
+                activeBulkField.fieldType === "relation"),
+          );
+          const bulkSelectOpts =
+            activeBulkField && activeBulkField.kind === "select"
+              ? Array.from(
+                  new Set([
+                    ...activeBulkField.choices,
+                    ...rows.flatMap((x) => {
+                      const v = String(x.props?.[activeBulkField.name] ?? "").trim();
+                      if (!v) return [];
+                      return activeBulkField.fieldType === "multiselect"
+                        ? v.split(",").map((s) => s.trim()).filter(Boolean)
+                        : [v];
+                    }),
+                  ]),
+                )
+              : [];
+          const bulkSelectedTokens =
+            activeBulkField?.fieldType === "multiselect"
+              ? String(bulkPropTypedVal ?? "")
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : [];
+          return (
+            <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={styles.cellEditorBody} keyboardShouldPersistTaps="handled">
+              <Text style={{ fontSize: 12, color: theme.textMuted, marginBottom: 6 }}>Property</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 6, marginBottom: 12 }}
+              >
+                {fields
+                  .filter((f) => !f.computed)
+                  .map((f) => {
+                    const active = bulkPropField === f.name;
+                    return (
+                      <Pressable
+                        key={f.name}
+                        onPress={() => {
+                          setBulkPropField(f.name);
+                          setBulkPropValue("");
+                          setBulkPropTypedVal(f.kind === "checkbox" ? true : null);
+                        }}
+                        style={[
+                          styles.filterChip,
+                          {
+                            borderColor: active ? theme.accentBorder : theme.border,
+                            backgroundColor: active ? theme.accentBg : theme.bgInput,
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.filterChipTxt, { color: active ? theme.accent : theme.text }]}>
+                          {f.name}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+              </ScrollView>
+
+              <Text style={{ fontSize: 12, color: theme.textMuted, marginBottom: 6 }}>
+                Value {activeBulkField?.kind === "checkbox" ? "" : "(leave blank to clear)"}
+              </Text>
+
+              {activeBulkField?.kind === "checkbox" ? (
+                <View style={{ flexDirection: "row", gap: 8, marginBottom: 14 }}>
+                  {[
+                    { label: "Checked", val: true },
+                    { label: "Unchecked", val: false },
+                  ].map((opt) => {
+                    const active = parseCheckboxValue(bulkPropTypedVal ?? undefined) === opt.val;
+                    return (
+                      <Pressable
+                        key={opt.label}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setBulkPropTypedVal(opt.val);
+                        }}
+                        style={[
+                          styles.cellEditorBtn,
+                          {
+                            flex: 1,
+                            flexDirection: "row",
+                            gap: 6,
+                            borderColor: active ? theme.accentBorder : theme.border,
+                            backgroundColor: active ? theme.accentBg : theme.bgInput,
+                          },
+                        ]}
+                      >
+                        {opt.val ? (
+                          <IconCheckSquare size={15} color={active ? theme.accent : theme.textMuted} />
+                        ) : (
+                          <IconSquare size={15} color={active ? theme.accent : theme.textMuted} />
+                        )}
+                        <Text
+                          style={{
+                            fontSize: 13,
+                            fontWeight: "600",
+                            color: active ? theme.accent : theme.textSoft,
+                          }}
+                        >
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : activeBulkField?.kind === "select" ? (
+                <View style={{ gap: 8, marginBottom: 14 }}>
+                  {bulkSelectOpts.length > 0 && (
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                      {bulkSelectOpts.map((opt) => {
+                        const isMulti = activeBulkField.fieldType === "multiselect";
+                        const active = isMulti
+                          ? bulkSelectedTokens.includes(opt)
+                          : String(bulkPropTypedVal ?? "") === opt;
+                        const c = pillColorsForOption(opt, theme.mode, activeBulkField.choiceColors);
+                        return (
+                          <Pressable
+                            key={opt}
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              if (isMulti) {
+                                const next = active
+                                  ? bulkSelectedTokens.filter((t) => t !== opt)
+                                  : [...bulkSelectedTokens, opt];
+                                setBulkPropTypedVal(next.length > 0 ? next.join(", ") : null);
+                                setBulkPropValue(next.join(", "));
+                              } else {
+                                const next = active ? null : opt;
+                                setBulkPropTypedVal(next);
+                                setBulkPropValue(next ?? "");
+                              }
+                            }}
+                            style={[
+                              styles.pill,
+                              {
+                                backgroundColor: active ? theme.accentBg : c.bg,
+                                borderColor: active ? theme.accent : c.border,
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                              },
+                            ]}
+                          >
+                            <Text style={[styles.pillTxt, { color: active ? theme.accent : c.fg }]}>
+                              {active ? "✓ " : ""}
+                              {stripWikilinkBrackets(opt)}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  )}
+                  <TextInput
                     style={[
-                      styles.filterChip,
-                      {
-                        borderColor: active ? theme.accentBorder : theme.border,
-                        backgroundColor: active ? theme.accentBg : theme.bgInput,
-                      },
+                      styles.cellEditorInput,
+                      { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
                     ]}
-                  >
-                    <Text style={[styles.filterChipTxt, { color: active ? theme.accent : theme.text }]}>
-                      {f.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-          </ScrollView>
-          <Text style={{ fontSize: 12, color: theme.textMuted, marginBottom: 6 }}>
-            Value (leave blank to clear)
-          </Text>
-          <TextInput
-            style={[
-              styles.cellEditorInput,
-              { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text, marginBottom: 12 },
-            ]}
-            value={bulkPropValue}
-            onChangeText={setBulkPropValue}
-            placeholder="Enter value..."
-            placeholderTextColor={theme.textDim}
-          />
-          <Pressable
-            disabled={editableSelectedRows.length === 0}
-            style={[
-              styles.cellEditorBtn,
-              {
-                backgroundColor: theme.accent,
-                borderColor: theme.accent,
-                opacity: editableSelectedRows.length === 0 ? 0.45 : 1,
-              },
-            ]}
-            onPress={() => {
-              if (!bulkPropField) return;
-              const targets = editableSelectedRows;
-              if (targets.length === 0) {
-                Alert.alert(
-                  "Read-only items",
-                  "None of the selected items can be edited due to page permissions or row locks.",
-                );
-                setBulkPropSheetOpen(false);
-                return;
-              }
-              const f = fields.find((x) => x.name === bulkPropField);
-              const trimmed = bulkPropValue.trim();
-              let val: PropValue | null = trimmed || null;
-              if (f?.kind === "checkbox") {
-                val = trimmed.toLowerCase() === "true" || trimmed === "1" || trimmed.toLowerCase() === "yes";
-              } else if (f?.kind === "number" && trimmed && !Number.isNaN(Number(trimmed))) {
-                val = Number(trimmed);
-              }
-              const ids = targets.map((r) => r.id);
-              if (onBulkUpdateRowProps) {
-                onBulkUpdateRowProps(ids, { [bulkPropField]: val });
-              } else {
-                for (const r of targets) safeUpdateRowProps(r, { [bulkPropField]: val });
-              }
-              setBulkPropSheetOpen(false);
-            }}
-          >
-            <Text style={{ fontSize: 13.5, fontWeight: "700", color: theme.accentText }}>
-              Apply to {editableSelectedRows.length} item{editableSelectedRows.length === 1 ? "" : "s"}
-            </Text>
-          </Pressable>
-        </View>
+                    value={bulkPropValue}
+                    onChangeText={(txt) => {
+                      setBulkPropValue(txt);
+                      setBulkPropTypedVal(txt.trim() || null);
+                    }}
+                    placeholder="Or type custom value..."
+                    placeholderTextColor={theme.textDim}
+                  />
+                </View>
+              ) : isRichBulk && activeBulkField ? (
+                <View style={{ marginBottom: 14 }}>
+                  <RichPropertyWidget
+                    field={{
+                      name: activeBulkField.name,
+                      type: activeBulkField.fieldType,
+                      relationTarget: activeBulkField.relationTarget,
+                      currencySymbol: activeBulkField.currencySymbol,
+                      choices: activeBulkField.choices,
+                    }}
+                    value={bulkPropTypedVal ?? undefined}
+                    allNodes={effectiveAllNodes}
+                    inlineRelationPicker
+                    onChange={(nextVal) => setBulkPropTypedVal(nextVal)}
+                  />
+                </View>
+              ) : (
+                <TextInput
+                  style={[
+                    styles.cellEditorInput,
+                    { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text, marginBottom: 12 },
+                  ]}
+                  value={bulkPropValue}
+                  onChangeText={setBulkPropValue}
+                  keyboardType={activeBulkField?.kind === "number" ? "numeric" : "default"}
+                  placeholder="Enter value..."
+                  placeholderTextColor={theme.textDim}
+                />
+              )}
+
+              <Pressable
+                disabled={editableSelectedRows.length === 0}
+                style={[
+                  styles.cellEditorBtn,
+                  {
+                    backgroundColor: theme.accent,
+                    borderColor: theme.accent,
+                    opacity: editableSelectedRows.length === 0 ? 0.45 : 1,
+                  },
+                ]}
+                onPress={() => {
+                  if (!bulkPropField) return;
+                  const targets = editableSelectedRows;
+                  if (targets.length === 0) {
+                    Alert.alert(
+                      "Read-only items",
+                      "None of the selected items can be edited due to page permissions or row locks.",
+                    );
+                    setBulkPropSheetOpen(false);
+                    return;
+                  }
+                  let val: PropValue | null = null;
+                  if (activeBulkField?.kind === "checkbox") {
+                    val = parseCheckboxValue(bulkPropTypedVal ?? undefined);
+                  } else if (activeBulkField?.kind === "select" || isRichBulk) {
+                    val = bulkPropTypedVal;
+                  } else {
+                    const trimmed = bulkPropValue.trim();
+                    val = trimmed || null;
+                    if (activeBulkField?.kind === "number" && trimmed && !Number.isNaN(Number(trimmed))) {
+                      val = Number(trimmed);
+                    }
+                  }
+                  const ids = targets.map((r) => r.id);
+                  if (onBulkUpdateRowProps) {
+                    onBulkUpdateRowProps(ids, { [bulkPropField]: val });
+                  } else {
+                    for (const r of targets) safeUpdateRowProps(r, { [bulkPropField]: val });
+                  }
+                  setBulkPropSheetOpen(false);
+                }}
+              >
+                <Text style={{ fontSize: 13.5, fontWeight: "700", color: theme.accentText }}>
+                  Apply to {editableSelectedRows.length} item{editableSelectedRows.length === 1 ? "" : "s"}
+                </Text>
+              </Pressable>
+            </ScrollView>
+          );
+        })()}
       </BottomSheet>
 
-      {/* Bulk Move BottomSheet */}
+      {/* Bulk Move BottomSheet (with search) */}
       <BottomSheet
         visible={bulkMoveSheetOpen}
-        onClose={() => setBulkMoveSheetOpen(false)}
+        onClose={() => {
+          setBulkMoveSheetOpen(false);
+          setBulkMoveQuery("");
+        }}
         title={`Move ${editableSelectedRows.length} item${editableSelectedRows.length === 1 ? "" : "s"} to...`}
       >
-        <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={styles.sheetList}>
-          {lockedSelectedCount > 0 && (
-            <Text style={{ fontSize: 12, color: theme.textMuted, paddingHorizontal: 4, paddingBottom: 6 }}>
-              {lockedSelectedCount} locked/read-only item{lockedSelectedCount === 1 ? "" : "s"} will be skipped.
-            </Text>
-          )}
-          <Pressable
-            style={styles.sheetRow}
-            onPress={() => {
-              const ids = editableSelectedRows.map((r) => r.id);
-              if (ids.length === 0) {
-                Alert.alert(
-                  "Read-only items",
-                  "None of the selected items can be moved due to page permissions or row locks.",
-                );
-              } else if (onBulkMoveRows) {
-                onBulkMoveRows(ids, null);
-              }
-              setBulkMoveSheetOpen(false);
-              setSelectedRowIds([]);
-              setSelectMode(false);
-            }}
-          >
-            <Text style={[styles.sheetRowTxt, { color: theme.accent, fontWeight: "600" }]}>
-              Workspace Root
-            </Text>
-          </Pressable>
-          {effectiveAllNodes
-            .filter(
-              (n) =>
-                !selectedRowIdSet.has(n.id) &&
-                !isTrashedNode(n) &&
-                !isTemplateNode(n) &&
-                !isBackingList(n),
-            )
-            .slice(0, 60)
-            .map((target) => (
+        <View style={{ maxHeight: 420 }}>
+          <View style={{ paddingHorizontal: 14, paddingTop: 6, paddingBottom: 8 }}>
+            <TextInput
+              style={[
+                styles.cellEditorInput,
+                {
+                  backgroundColor: theme.bgInput,
+                  borderColor: theme.borderStrong,
+                  color: theme.text,
+                  paddingVertical: 8,
+                },
+              ]}
+              value={bulkMoveQuery}
+              onChangeText={setBulkMoveQuery}
+              placeholder="Search destination page..."
+              placeholderTextColor={theme.textDim}
+            />
+          </View>
+          <ScrollView contentContainerStyle={styles.sheetList} keyboardShouldPersistTaps="handled">
+            {lockedSelectedCount > 0 && (
+              <Text style={{ fontSize: 12, color: theme.textMuted, paddingHorizontal: 4, paddingBottom: 6 }}>
+                {lockedSelectedCount} locked/read-only item{lockedSelectedCount === 1 ? "" : "s"} will be skipped.
+              </Text>
+            )}
+            {!bulkMoveQuery.trim() && (
               <Pressable
-                key={target.id}
                 style={styles.sheetRow}
                 onPress={() => {
                   const ids = editableSelectedRows.map((r) => r.id);
@@ -5492,22 +6751,60 @@ export function CollectionView({
                       "None of the selected items can be moved due to page permissions or row locks.",
                     );
                   } else if (onBulkMoveRows) {
-                    onBulkMoveRows(ids, target.id);
+                    onBulkMoveRows(ids, null);
                   }
                   setBulkMoveSheetOpen(false);
+                  setBulkMoveQuery("");
                   setSelectedRowIds([]);
                   setSelectMode(false);
                 }}
               >
-                <Text style={[styles.sheetRowTxt, { color: theme.text }]} numberOfLines={1}>
-                  {target.title || "Untitled"}
+                <Text style={[styles.sheetRowTxt, { color: theme.accent, fontWeight: "600" }]}>
+                  Workspace Root
                 </Text>
               </Pressable>
-            ))}
-        </ScrollView>
+            )}
+            {(() => {
+              const qLow = bulkMoveQuery.trim().toLowerCase();
+              const candidates = effectiveAllNodes.filter(
+                (n) =>
+                  !selectedRowIdSet.has(n.id) &&
+                  !isTrashedNode(n) &&
+                  !isTemplateNode(n) &&
+                  !isBackingList(n) &&
+                  (!qLow || (n.title || "").toLowerCase().includes(qLow)),
+              );
+              return candidates.slice(0, qLow ? 200 : 100).map((target) => (
+                <Pressable
+                  key={target.id}
+                  style={styles.sheetRow}
+                  onPress={() => {
+                    const ids = editableSelectedRows.map((r) => r.id);
+                    if (ids.length === 0) {
+                      Alert.alert(
+                        "Read-only items",
+                        "None of the selected items can be moved due to page permissions or row locks.",
+                      );
+                    } else if (onBulkMoveRows) {
+                      onBulkMoveRows(ids, target.id);
+                    }
+                    setBulkMoveSheetOpen(false);
+                    setBulkMoveQuery("");
+                    setSelectedRowIds([]);
+                    setSelectMode(false);
+                  }}
+                >
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]} numberOfLines={1}>
+                    {target.title || "Untitled"}
+                  </Text>
+                </Pressable>
+              ));
+            })()}
+          </ScrollView>
+        </View>
       </BottomSheet>
 
-      {/* Row Template Picker BottomSheet */}
+      {/* Row Template Picker BottomSheet (hydrates omitted body + expands template tokens) */}
       <BottomSheet
         visible={rowTemplateSheetOpen}
         onClose={() => setRowTemplateSheetOpen(false)}
@@ -5520,19 +6817,59 @@ export function CollectionView({
               style={styles.sheetRow}
               onPress={() => {
                 setRowTemplateSheetOpen(false);
-                const initProps: Record<string, PropValue> = {};
-                for (const [k, v] of Object.entries(tpl.props ?? {})) {
-                  if (!isInternalPropKey(k) && k !== "is_template") {
-                    initProps[k] = v;
-                  }
-                }
                 deferAfterSheetClose(() => {
-                  onAddItem(block, initProps, {
-                    templateId: tpl.id,
-                    body_md: tpl.body_md,
-                    models: tpl.models,
-                    view_mode: tpl.view_mode,
-                  });
+                  void (async () => {
+                    let hydratedTpl = tpl;
+                    if (tpl.body_omitted) {
+                      if (onHydrateNode) {
+                        const fetched = await onHydrateNode(tpl.id).catch(() => null);
+                        if (fetched) hydratedTpl = fetched;
+                      } else if (server && workspaceId) {
+                        const fetched = await trackrApi
+                          .getNode(server, workspaceId, tpl.id)
+                          .catch(() => null);
+                        if (fetched) hydratedTpl = fetched;
+                      } else {
+                        onEnsureNodeBody?.(tpl.id);
+                      }
+                    }
+                    const now = new Date();
+                    const expandedTitle =
+                      expandTemplateContent(hydratedTpl.title || "Untitled", { now }).body.trim() ||
+                      hydratedTpl.title ||
+                      "Untitled";
+                    const expanded = expandTemplateContent(hydratedTpl.body_md || "", {
+                      title: expandedTitle,
+                      now,
+                    });
+                    const rawTplProps: Record<string, unknown> = {};
+                    for (const [k, v] of Object.entries(hydratedTpl.props ?? {})) {
+                      if (!isInternalPropKey(k) && k !== "is_template") {
+                        rawTplProps[k] =
+                          typeof v === "string"
+                            ? expandTemplateContent(v, { title: expandedTitle, now }).body
+                            : v;
+                      }
+                    }
+                    const mergedRaw = mergeTemplateProperties(rawTplProps, expanded.props);
+                    const initProps: Record<string, PropValue> = {};
+                    for (const [k, v] of Object.entries(mergedRaw)) {
+                      if (isInternalPropKey(k) || k === "is_template") continue;
+                      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+                        initProps[k] = v;
+                      } else if (Array.isArray(v)) {
+                        const joined = v.map((x) => String(x ?? "").trim()).filter(Boolean).join(", ");
+                        if (joined) initProps[k] = joined;
+                      }
+                    }
+                    onAddItem(block, initProps, {
+                      templateId: hydratedTpl.id,
+                      title: expandedTitle,
+                      body_md: expanded.body,
+                      models: hydratedTpl.models,
+                      view_mode: hydratedTpl.view_mode,
+                    });
+                  })();
                 });
               }}
             >
@@ -5542,6 +6879,690 @@ export function CollectionView({
             </Pressable>
           ))}
         </ScrollView>
+      </BottomSheet>
+
+      {/* Table Column Header Actions Sheet */}
+      <BottomSheet
+        visible={columnMenuCol !== null}
+        onClose={() => setColumnMenuCol(null)}
+        title={columnMenuCol ? `Column: ${columnMenuCol.name}` : "Column"}
+      >
+        {columnMenuCol && (
+          <View style={styles.sheetList}>
+            <Pressable
+              disabled={isViewLocked}
+              style={[styles.sheetRow, isViewLocked && { opacity: 0.5 }]}
+              onPress={() => {
+                if (isViewLocked) return;
+                const col = columnMenuCol;
+                setColumnMenuCol(null);
+                void Haptics.selectionAsync();
+                setSortRules([{ field: col.name, dir: "asc" }]);
+                persistPatchActiveView({
+                  sortField: col.name,
+                  sortDir: "asc",
+                  sorts: [{ field: col.name, dir: "asc" }],
+                });
+              }}
+            >
+              <IconArrowUpDown size={15} color={theme.accent} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Sort Ascending ↑</Text>
+            </Pressable>
+            <Pressable
+              disabled={isViewLocked}
+              style={[styles.sheetRow, isViewLocked && { opacity: 0.5 }]}
+              onPress={() => {
+                if (isViewLocked) return;
+                const col = columnMenuCol;
+                setColumnMenuCol(null);
+                void Haptics.selectionAsync();
+                setSortRules([{ field: col.name, dir: "desc" }]);
+                persistPatchActiveView({
+                  sortField: col.name,
+                  sortDir: "desc",
+                  sorts: [{ field: col.name, dir: "desc" }],
+                });
+              }}
+            >
+              <IconArrowUpDown size={15} color={theme.accent} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Sort Descending ↓</Text>
+            </Pressable>
+            {canMutateConfig && !isViewLocked && (
+              <Pressable
+                style={styles.sheetRow}
+                onPress={() => {
+                  const col = columnMenuCol;
+                  setColumnMenuCol(null);
+                  deferAfterSheetClose(() => setSummaryPickerCol(col));
+                }}
+              >
+                <IconChart size={15} color={theme.textSoft} />
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                  Summary ({(extActiveView?.colSummaries?.[columnMenuCol.name] as string) || "none"})
+                </Text>
+              </Pressable>
+            )}
+            {canMutateConfig && !isViewLocked && (
+              <Pressable
+                style={styles.sheetRow}
+                onPress={() => {
+                  const col = columnMenuCol;
+                  setColumnMenuCol(null);
+                  void Haptics.selectionAsync();
+                  const nextGroup =
+                    activeSavedView?.groupBy === col.name ? "" : col.name;
+                  persistPatchActiveView({ groupBy: nextGroup });
+                }}
+              >
+                <IconColumns size={15} color={theme.textSoft} />
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                  {activeSavedView?.groupBy === columnMenuCol.name
+                    ? "Remove grouping"
+                    : `Group by ${columnMenuCol.name}`}
+                </Text>
+              </Pressable>
+            )}
+            {canMutateConfig && !isViewLocked && (
+              <Pressable
+                style={styles.sheetRow}
+                onPress={() => {
+                  const col = columnMenuCol;
+                  setColumnMenuCol(null);
+                  toggleColumnVisibility(col.name);
+                }}
+              >
+                <IconX size={15} color={theme.textMuted} />
+                <Text style={[styles.sheetRowTxt, { color: theme.textSoft }]}>Hide column</Text>
+              </Pressable>
+            )}
+            {canMutateConfig && !isViewLocked && !sharedModelFieldSet.has(columnMenuCol.name) && (
+              <Pressable
+                style={styles.sheetRow}
+                onPress={() => {
+                  const col = columnMenuCol;
+                  setColumnMenuCol(null);
+                  deferAfterSheetClose(() => openPropertiesSheet({ editCol: col.name }));
+                }}
+              >
+                <IconEdit size={15} color={theme.textSoft} />
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Edit property</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
+      </BottomSheet>
+
+      {/* Table Footer Column Summary Picker Sheet */}
+      <BottomSheet
+        visible={summaryPickerCol !== null}
+        onClose={() => setSummaryPickerCol(null)}
+        title={summaryPickerCol ? `Summary: ${summaryPickerCol.name}` : "Summary"}
+      >
+        {summaryPickerCol && (
+          <ScrollView style={{ maxHeight: 400 }} contentContainerStyle={styles.sheetList}>
+            {(
+              [
+                { agg: "none", label: "None" },
+                { agg: "count", label: "Count all" },
+                { agg: "filled", label: "Count filled" },
+                { agg: "empty", label: "Count empty" },
+                { agg: "pct_filled", label: "% Filled" },
+                { agg: "unique", label: "Count unique" },
+                ...(summaryPickerCol.kind === "checkbox"
+                  ? [
+                      { agg: "checked", label: "Checked" },
+                      { agg: "unchecked", label: "Unchecked" },
+                      { agg: "pct_checked", label: "% Checked" },
+                      { agg: "pct_unchecked", label: "% Unchecked" },
+                    ]
+                  : []),
+                ...(summaryPickerCol.kind === "date"
+                  ? [
+                      { agg: "earliest_date", label: "Earliest date" },
+                      { agg: "latest_date", label: "Latest date" },
+                      { agg: "date_range", label: "Date range (days)" },
+                    ]
+                  : []),
+                ...(summaryPickerCol.kind === "number" || summaryPickerCol.computed
+                  ? [
+                      { agg: "sum", label: "Sum" },
+                      { agg: "avg", label: "Average" },
+                      { agg: "min", label: "Min" },
+                      { agg: "max", label: "Max" },
+                      { agg: "median", label: "Median" },
+                      { agg: "range", label: "Range" },
+                    ]
+                  : []),
+              ] as Array<{ agg: MobileColSummaryAgg; label: string }>
+            ).map((opt) => {
+              const curAgg = (extActiveView?.colSummaries?.[summaryPickerCol.name] ?? "none") as string;
+              const active = curAgg === opt.agg;
+              const preview =
+                opt.agg === "none"
+                  ? ""
+                  : computeMobileColSummary(
+                      filteredAndSortedRows,
+                      summaryPickerCol.name,
+                      opt.agg,
+                      summaryCellResolver,
+                    );
+              return (
+                <Pressable
+                  key={opt.agg}
+                  style={[styles.sheetRow, active && { backgroundColor: theme.accentBg }]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    const nextSummaries: Record<string, string> = {
+                      ...(activeSavedView?.colSummaries ?? {}),
+                    };
+                    if (opt.agg === "none") delete nextSummaries[summaryPickerCol.name];
+                    else nextSummaries[summaryPickerCol.name] = opt.agg;
+                    persistPatchActiveView({ colSummaries: nextSummaries });
+                    setSummaryPickerCol(null);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.sheetRowTxt,
+                      { flex: 1, color: active ? theme.accent : theme.text },
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
+                  {preview ? (
+                    <Text style={{ fontSize: 12, color: theme.textMuted }}>{preview}</Text>
+                  ) : null}
+                  {active && <IconCheck size={15} color={theme.accent} />}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        )}
+      </BottomSheet>
+
+      {/* Export Collection View BottomSheet (CSV / JSON / Markdown) */}
+      <BottomSheet
+        visible={exportSheetOpen}
+        onClose={() => setExportSheetOpen(false)}
+        title={`Export ${title || activeViewLabel}`}
+      >
+        <View style={styles.sheetList}>
+          {(
+            [
+              {
+                id: "csv",
+                label: "CSV (.csv)",
+                desc: "Spreadsheet-safe columns with formula-injection protection",
+                build: () =>
+                  exportCollectionToCsv(
+                    filteredAndSortedRows,
+                    visibleTableCols.map((c) => c.name),
+                    summaryCellResolver,
+                  ),
+              },
+              {
+                id: "json",
+                label: "JSON (.json)",
+                desc: "Structured array with id, title, updated_at, and properties",
+                build: () =>
+                  exportCollectionToJson(
+                    filteredAndSortedRows,
+                    visibleTableCols.map((c) => c.name),
+                    summaryCellResolver,
+                  ),
+              },
+              {
+                id: "md",
+                label: "Markdown table (.md)",
+                desc: "GitHub-Flavored Markdown table ready to paste into notes",
+                build: () =>
+                  exportCollectionToMarkdown(
+                    filteredAndSortedRows,
+                    visibleTableCols.map((c) => c.name),
+                    summaryCellResolver,
+                  ),
+              },
+            ] as const
+          ).map((fmt) => (
+            <View
+              key={fmt.id}
+              style={[
+                styles.sheetRow,
+                {
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.border,
+                  borderRadius: 10,
+                  marginBottom: 6,
+                  backgroundColor: theme.bgElevated,
+                },
+              ]}
+            >
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={[styles.sheetRowTxt, { color: theme.text, fontWeight: "600" }]}>
+                  {fmt.label}
+                </Text>
+                <Text style={{ fontSize: 11.5, color: theme.textMuted }}>{fmt.desc}</Text>
+              </View>
+              <Pressable
+                hitSlop={6}
+                style={[
+                  styles.bulkMiniBtn,
+                  { borderColor: theme.border, backgroundColor: theme.bg },
+                ]}
+                onPress={async () => {
+                  const content = fmt.build();
+                  await Clipboard.setStringAsync(content);
+                  void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                  setExportSheetOpen(false);
+                  Alert.alert("Copied", `${fmt.label} copied to clipboard.`);
+                }}
+              >
+                <IconCopy size={13} color={theme.textSoft} />
+              </Pressable>
+              <Pressable
+                hitSlop={6}
+                style={[
+                  styles.bulkMiniBtn,
+                  { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
+                ]}
+                onPress={async () => {
+                  const content = fmt.build();
+                  void Haptics.selectionAsync();
+                  setExportSheetOpen(false);
+                  try {
+                    await Share.share({
+                      title: `${title || activeViewLabel}.${fmt.id}`,
+                      message: content,
+                    });
+                  } catch {
+                    // user cancelled share sheet
+                  }
+                }}
+              >
+                <IconShare size={13} color={theme.accent} />
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      </BottomSheet>
+
+      {/* Database Quick Peek / Quick Edit BottomSheet (open_in: center | side) */}
+      <BottomSheet
+        visible={peekRowId !== null}
+        onClose={() => {
+          setPeekRowId(null);
+          setPeekEditingBody(false);
+        }}
+        title={rowOpenIn === "side" ? "Side Peek" : "Quick Peek"}
+        heightFraction={0.86}
+      >
+        {(() => {
+          const peekRow =
+            peekRowId !== null
+              ? (rows.find((r) => r.id === peekRowId) ??
+                effectiveAllNodes.find((n) => n.id === peekRowId) ??
+                null)
+              : null;
+          if (!peekRow) return null;
+          const canEditPeek = canEditNodeRow(peekRow);
+          const peekFields = orderedFields.filter((f) => !hiddenColsSet.has(f.name)).slice(0, 10);
+          return (
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{ padding: 14, gap: 14, paddingBottom: 28 }}
+              keyboardShouldPersistTaps="handled"
+            >
+              {/* Header: Editable Title + Open Full Page */}
+              <View style={{ gap: 8 }}>
+                {canEditPeek && onUpdateRow ? (
+                  <TextInput
+                    style={[styles.peekTitleInput, { color: theme.text, borderBottomColor: theme.border }]}
+                    value={peekTitleDraft}
+                    onChangeText={setPeekTitleDraft}
+                    placeholder="Untitled"
+                    placeholderTextColor={theme.textDim}
+                    returnKeyType="done"
+                    onBlur={() => {
+                      const next = peekTitleDraft.trim();
+                      if (next && next !== (peekRow.title || "").trim()) {
+                        void onUpdateRow(peekRow, { title: next });
+                      }
+                    }}
+                    onSubmitEditing={() => {
+                      const next = peekTitleDraft.trim();
+                      if (next && next !== (peekRow.title || "").trim()) {
+                        void onUpdateRow(peekRow, { title: next });
+                      }
+                    }}
+                  />
+                ) : (
+                  <Text style={[styles.peekTitleInput, { color: theme.text }]}>
+                    {peekRow.title || "Untitled"}
+                  </Text>
+                )}
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <Pressable
+                    style={[
+                      styles.cellEditorBtn,
+                      {
+                        flex: 1,
+                        flexDirection: "row",
+                        gap: 6,
+                        backgroundColor: theme.accentBg,
+                        borderColor: theme.accentBorder,
+                        paddingVertical: 8,
+                      },
+                    ]}
+                    onPress={() => {
+                      const target = peekRow;
+                      setPeekRowId(null);
+                      setPeekEditingBody(false);
+                      onOpenRow(target);
+                    }}
+                  >
+                    <IconExternalLink size={13} color={theme.accent} />
+                    <Text style={{ fontSize: 13, fontWeight: "700", color: theme.accent }}>
+                      Open Full Page ↗
+                    </Text>
+                  </Pressable>
+                  {onOpenRowNewTab && (
+                    <Pressable
+                      style={[
+                        styles.cellEditorBtn,
+                        {
+                          borderColor: theme.border,
+                          backgroundColor: theme.bgElevated,
+                          paddingVertical: 8,
+                          paddingHorizontal: 12,
+                        },
+                      ]}
+                      onPress={() => {
+                        const target = peekRow;
+                        setPeekRowId(null);
+                        setPeekEditingBody(false);
+                        onOpenRowNewTab(target);
+                      }}
+                    >
+                      <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.textSoft }}>
+                        New Tab
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+
+              {/* Inline Editable Properties */}
+              {peekFields.length > 0 && (
+                <View
+                  style={{
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.border,
+                    borderRadius: 10,
+                    backgroundColor: theme.bgCard,
+                    paddingHorizontal: 10,
+                    paddingVertical: 4,
+                  }}
+                >
+                  {peekFields.map((f, fi) => {
+                    const rawVal = peekRow.props?.[f.name];
+                    const isRich =
+                      f.fieldType === "date" ||
+                      f.fieldType === "rating" ||
+                      f.fieldType === "progress" ||
+                      f.fieldType === "currency" ||
+                      f.fieldType === "url" ||
+                      f.fieldType === "email" ||
+                      f.fieldType === "phone" ||
+                      f.fieldType === "relation";
+                    return (
+                      <View
+                        key={f.name}
+                        style={[
+                          styles.peekPropRow,
+                          fi > 0 && {
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            borderTopColor: theme.rowSep,
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.peekPropLabel, { color: theme.textMuted }]} numberOfLines={1}>
+                          {f.name}
+                        </Text>
+                        <View style={styles.peekPropVal}>
+                          {f.computed ? (
+                            (() => {
+                              const comp = getComputedResult(peekRow, f);
+                              const isRollup =
+                                comp?.kind === "rollup" || f.localComputedSpec?.type === "rollup";
+                              return (
+                                <Text
+                                  style={{
+                                    fontSize: 13,
+                                    fontWeight: "600",
+                                    color: comp?.error ? theme.err : theme.accent,
+                                  }}
+                                >
+                                  {isRollup ? "Σ " : "ƒ "}
+                                  {comp?.error ? `! ${comp.error}` : comp?.display || "—"}
+                                </Text>
+                              );
+                            })()
+                          ) : f.kind === "checkbox" ? (
+                            <Pressable
+                              disabled={!canEditPeek}
+                              style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4 }}
+                              onPress={() => {
+                                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                                safeUpdateRowProps(peekRow, { [f.name]: !parseCheckboxValue(rawVal) });
+                              }}
+                            >
+                              {parseCheckboxValue(rawVal) ? (
+                                <IconCheckSquare size={16} color={theme.ok} />
+                              ) : (
+                                <IconSquare size={16} color={theme.textMuted} />
+                              )}
+                              <Text style={{ fontSize: 13, color: theme.textSoft }}>
+                                {parseCheckboxValue(rawVal) ? "Checked" : "Unchecked"}
+                              </Text>
+                            </Pressable>
+                          ) : f.kind === "select" ? (
+                            (() => {
+                              const isMulti = f.fieldType === "multiselect";
+                              const curStr = String(rawVal ?? "").trim();
+                              const curTokens = isMulti
+                                ? curStr.split(",").map((s) => s.trim()).filter(Boolean)
+                                : curStr
+                                  ? [curStr]
+                                  : [];
+                              const allOpts = Array.from(
+                                new Set([
+                                  ...f.choices,
+                                  ...curTokens,
+                                  ...rows.flatMap((x) => {
+                                    const v = String(x.props?.[f.name] ?? "").trim();
+                                    if (!v) return [];
+                                    return isMulti
+                                      ? v.split(",").map((s) => s.trim()).filter(Boolean)
+                                      : [v];
+                                  }),
+                                ]),
+                              );
+                              return (
+                                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                                  {allOpts.map((opt) => {
+                                    const active = curTokens.includes(opt);
+                                    const c = pillColorsForOption(opt, theme.mode, f.choiceColors);
+                                    return (
+                                      <Pressable
+                                        key={opt}
+                                        disabled={!canEditPeek}
+                                        style={[
+                                          styles.pill,
+                                          {
+                                            backgroundColor: active ? c.bg : theme.bgElevated,
+                                            borderColor: active ? theme.accent : theme.border,
+                                            opacity: active ? 1 : 0.72,
+                                          },
+                                        ]}
+                                        onPress={() => {
+                                          void Haptics.selectionAsync();
+                                          if (isMulti) {
+                                            const next = active
+                                              ? curTokens.filter((t) => t !== opt)
+                                              : [...curTokens, opt];
+                                            safeUpdateRowProps(peekRow, {
+                                              [f.name]: next.length > 0 ? next.join(", ") : null,
+                                            });
+                                          } else {
+                                            safeUpdateRowProps(peekRow, {
+                                              [f.name]: active ? null : opt,
+                                            });
+                                          }
+                                        }}
+                                      >
+                                        <Text
+                                          style={[
+                                            styles.pillTxt,
+                                            { color: active ? c.fg : theme.textMuted },
+                                          ]}
+                                        >
+                                          {active ? "✓ " : ""}
+                                          {stripWikilinkBrackets(opt)}
+                                        </Text>
+                                      </Pressable>
+                                    );
+                                  })}
+                                </View>
+                              );
+                            })()
+                          ) : isRich ? (
+                            <RichPropertyWidget
+                              field={{
+                                name: f.name,
+                                type: f.fieldType,
+                                relationTarget: f.relationTarget,
+                                currencySymbol: f.currencySymbol,
+                                choices: f.choices,
+                              }}
+                              value={rawVal}
+                              allNodes={effectiveAllNodes}
+                              excludeNodeId={peekRow.id}
+                              readonly={!canEditPeek}
+                              inlineRelationPicker
+                              onChange={(nextVal) => safeUpdateRowProps(peekRow, { [f.name]: nextVal })}
+                              onOpenNode={(n) => {
+                                setPeekRowId(null);
+                                onOpenRow(n);
+                              }}
+                            />
+                          ) : (
+                            <TextInput
+                              key={`peek-${peekRow.id}-${f.name}-${String(rawVal ?? "")}`}
+                              editable={canEditPeek}
+                              style={{ fontSize: 13.5, color: theme.text, paddingVertical: 4 }}
+                              defaultValue={
+                                rawVal !== undefined && rawVal !== null ? String(rawVal) : ""
+                              }
+                              keyboardType={f.kind === "number" ? "numeric" : "default"}
+                              placeholder="Empty"
+                              placeholderTextColor={theme.textDim}
+                              returnKeyType="done"
+                              onEndEditing={(e) => {
+                                const trimmed = e.nativeEvent.text.trim();
+                                const cur = rawVal !== undefined && rawVal !== null ? String(rawVal) : "";
+                                if (trimmed === cur) return;
+                                const typed: PropValue | null = !trimmed
+                                  ? null
+                                  : f.kind === "number" && !Number.isNaN(Number(trimmed))
+                                    ? Number(trimmed)
+                                    : trimmed;
+                                safeUpdateRowProps(peekRow, { [f.name]: typed });
+                              }}
+                            />
+                          )}
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+
+              {/* Hydrated Body Preview & Quick Edit */}
+              <View
+                style={{
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.border,
+                  borderRadius: 10,
+                  backgroundColor: theme.bgCard,
+                  padding: 12,
+                  gap: 8,
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                  <Text style={{ fontSize: 12, fontWeight: "700", color: theme.textMuted }}>
+                    NOTE CONTENT
+                  </Text>
+                  {canEditPeek && onUpdateRow && !peekRow.body_omitted && (
+                    <Pressable
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        if (!peekEditingBody) {
+                          setPeekBodyDraft(peekRow.body_md || "");
+                          setPeekEditingBody(true);
+                        } else {
+                          void onUpdateRow(peekRow, { body_md: peekBodyDraft });
+                          setPeekEditingBody(false);
+                        }
+                      }}
+                    >
+                      <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.accent }}>
+                        {peekEditingBody ? "Save note" : "Edit note"}
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+                {peekRow.body_omitted ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8 }}>
+                    <ActivityIndicator size="small" color={theme.accent} />
+                    <Text style={{ fontSize: 13, color: theme.textMuted }}>Loading note…</Text>
+                  </View>
+                ) : peekEditingBody ? (
+                  <TextInput
+                    style={[
+                      styles.peekBodyInput,
+                      {
+                        backgroundColor: theme.bgInput,
+                        borderColor: theme.borderStrong,
+                        color: theme.text,
+                      },
+                    ]}
+                    multiline
+                    textAlignVertical="top"
+                    value={peekBodyDraft}
+                    onChangeText={setPeekBodyDraft}
+                    placeholder="Write markdown notes..."
+                    placeholderTextColor={theme.textDim}
+                    autoFocus
+                  />
+                ) : (peekRow.body_md || "").trim() ? (
+                  <MarkdownView
+                    text={peekRow.body_md || ""}
+                    server={server}
+                    allNodes={effectiveAllNodes}
+                    onOpenNode={(n) => {
+                      setPeekRowId(null);
+                      onOpenRow(n);
+                    }}
+                  />
+                ) : (
+                  <Text style={{ fontSize: 13, color: theme.textDim, fontStyle: "italic" }}>
+                    No note content yet.
+                  </Text>
+                )}
+              </View>
+            </ScrollView>
+          );
+        })()}
       </BottomSheet>
     </View>
   );
@@ -6291,5 +8312,123 @@ const styles = StyleSheet.create({
   groupAddMiniBtn: {
     padding: 4,
     borderRadius: 6,
+  },
+  templateDropChip: {
+    height: 26,
+    width: 22,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  activeFiltersStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingVertical: 2,
+  },
+  filterJoinBadge: {
+    fontSize: 10,
+    fontWeight: "700",
+    letterSpacing: 0.4,
+    paddingHorizontal: 2,
+  },
+  activeFilterPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3.5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 220,
+  },
+  activeFilterPillTxt: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    flexShrink: 1,
+  },
+  agendaRescheduleBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  tablePill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 96,
+  },
+  tablePillTxt: {
+    fontSize: 11.5,
+    fontWeight: "600",
+  },
+  tableProgTrack: {
+    flex: 1,
+    height: 6,
+    borderRadius: 999,
+    overflow: "hidden",
+    minWidth: 34,
+  },
+  tableProgFill: {
+    height: "100%",
+    borderRadius: 999,
+  },
+  boardMovePill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  boardMovePillTxt: {
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  boardAddInColBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderStyle: "dashed",
+  },
+  boardAddInColTxt: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  peekTitleInput: {
+    fontSize: 20,
+    fontWeight: "700",
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  peekPropRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 7,
+    gap: 10,
+  },
+  peekPropLabel: {
+    width: 96,
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  peekPropVal: {
+    flex: 1,
+    minWidth: 0,
+  },
+  peekBodyInput: {
+    minHeight: 140,
+    borderRadius: 8,
+    borderWidth: 1,
+    padding: 10,
+    fontSize: 14,
+    lineHeight: 20,
   },
 });

@@ -292,6 +292,8 @@ export const NO_VALUE_OPS = new Set([
   "is_overdue",
   "is_today_or_overdue",
   "this_week",
+  "calendar_week",
+  "next_7_days",
   "this_month",
   "last_week",
   "last_month",
@@ -388,6 +390,8 @@ export function rowHolds(
     op === "is_overdue" ||
     op === "is_today_or_overdue" ||
     op === "this_week" ||
+    op === "calendar_week" ||
+    op === "next_7_days" ||
     op === "this_month" ||
     op === "last_week" ||
     op === "last_month"
@@ -407,9 +411,16 @@ export function rowHolds(
       }
       return m.day <= today;
     }
-    if (op === "this_week") {
+    if (op === "this_week" || op === "next_7_days") {
       if (m.day >= today && m.day <= today + 7) return true;
       return m.day < today && recursInRange(m.day, recurrence, today, today + 7);
+    }
+    if (op === "calendar_week") {
+      const dowMon = (((today + 3) % 7) + 7) % 7;
+      const start = today - dowMon;
+      const end = start + 6;
+      if (m.day >= start && m.day <= end) return true;
+      return m.day < start && recursInRange(m.day, recurrence, start, end);
     }
     if (op === "last_week") {
       const dowMon = (((today + 3) % 7) + 7) % 7;
@@ -480,25 +491,30 @@ export function rowHolds(
   if (op === "is") return (expected === "false" && actual === "") || actual === expected;
   if (op === "is_not") return !(expected === "false" && actual === "") && actual !== expected;
   if (op === "contains") return raw.trim().toLowerCase().includes(row.value.trim().toLowerCase());
-  if (op === "gt" || op === "lt") {
+  if (op === "does_not_contain") return !raw.trim().toLowerCase().includes(row.value.trim().toLowerCase());
+  if (op === "gt" || op === "lt" || op === "gte" || op === "lte" || op === ">=" || op === "<=") {
     if (actual === "") return false;
     const al = raw.trim().toLowerCase();
     const bl = row.value.trim().toLowerCase();
     const a = numberOf(al);
     const b = numberOf(bl);
+    let cmp: number;
     if (a !== null && b !== null) {
-      const cmp = a - b;
-      return op === "gt" ? cmp > 0 : cmp < 0;
+      cmp = a - b;
+    } else {
+      // Date / datetime / relative date expressions ("2026-12-15", "today", "today + 7 days")
+      const ma = parseMoment(raw, clock);
+      const mb = parseDateExpr(row.value, clock);
+      if (ma && mb) {
+        cmp = ma.dateOnly && mb.dateOnly ? ma.day - mb.day : ma.at - mb.at;
+      } else {
+        cmp = al < bl ? -1 : al > bl ? 1 : 0;
+      }
     }
-    // Date / datetime / relative date expressions ("2026-12-15", "today", "today + 7 days")
-    const ma = parseMoment(raw, clock);
-    const mb = parseDateExpr(row.value, clock);
-    if (ma && mb) {
-      const cmp = ma.dateOnly && mb.dateOnly ? ma.day - mb.day : ma.at - mb.at;
-      return op === "gt" ? cmp > 0 : cmp < 0;
-    }
-    const cmp = al < bl ? -1 : al > bl ? 1 : 0;
-    return op === "gt" ? cmp > 0 : cmp < 0;
+    if (op === "gt") return cmp > 0;
+    if (op === "lt") return cmp < 0;
+    if (op === "gte" || op === ">=") return cmp >= 0;
+    return cmp <= 0;
   }
   // An op this version does not know never matches.
   return false;

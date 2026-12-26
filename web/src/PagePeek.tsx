@@ -42,6 +42,7 @@ import {
 import { peekBlockItem, peekCanvasSummary, peekCollectionRows } from "./pagePeekPreview";
 import { isCollectionPage, viewSwitchBlocked, type PageView } from "./pageView";
 import { EDITOR_COMMAND_EVENT, type EditorCommandDetail } from "./editor/editorCommands";
+import { applyTranscludedBodyEditPreservingEmbeds } from "./editor/transclusion";
 import { canEdit } from "./app/access";
 
 const MarkdownPreview = lazy(() => import("./editor/ReadingView"), { export: "MarkdownPreview" });
@@ -76,6 +77,7 @@ export interface PagePeekProps {
   onUploadFile?: (file: File, nodeId: number) => Promise<Attachment | null>;
   onUpdateProp: (node: TrackrNode, key: string, val: PropValue) => void;
   onAddCollectionProperty?: (node: TrackrNode, spec: CollectionFieldSpec) => void;
+  onQuickCreateInSourceCollection?: (sourceBlockId: number, title: string) => Promise<void>;
   onUpdateModels?: (node: TrackrNode, nextModels: string[]) => void;
   onEditModel?: (modelName: string) => void;
   onOpenNode: (node: TrackrNode) => void;
@@ -131,10 +133,15 @@ export function PagePeek(props: PagePeekProps) {
     setTitleDraft(null);
     if (d !== null && d.trim() && d.trim() !== draftOwner.title) props.onUpdateTitle(draftOwner, d.trim());
   }
+  function mergeBodyWithPreservedEmbeds(owner: TrackrNode, nextProse: string): string {
+    return applyTranscludedBodyEditPreservingEmbeds(owner.body_md, nextProse);
+  }
   function flushBody() {
     const b = bodyDraft();
     setBodyDraft(null);
-    if (b !== null && b !== draftOwner.body_md) props.onUpdateBody(draftOwner, b);
+    if (b === null) return;
+    const merged = mergeBodyWithPreservedEmbeds(draftOwner, b);
+    if (merged !== draftOwner.body_md) props.onUpdateBody(draftOwner, merged);
   }
   async function handleInlineAttach(file: File) {
     if (!props.onUploadFile || uploadingFile()) return;
@@ -146,10 +153,11 @@ export function PagePeek(props: PagePeekProps) {
       const md = isImageMime(att.mime_type, att.filename)
         ? `![${att.filename}](${att.url})`
         : `[${att.filename}](${att.url})`;
-      const cur = bodyDraft() ?? target.body_md;
-      const next = cur.trim() ? `${cur.trimEnd()}\n\n${md}` : md;
-      setBodyDraft(next);
-      props.onUpdateBody(target, next);
+      const cur = bodyDraft() ?? stripAllEmbedMarkers(target.body_md);
+      const nextDraft = cur.trim() ? `${cur.trimEnd()}\n\n${md}` : md;
+      setBodyDraft(nextDraft);
+      const merged = mergeBodyWithPreservedEmbeds(target, nextDraft);
+      props.onUpdateBody(target, merged);
     } finally {
       setUploadingFile(false);
     }
@@ -412,14 +420,16 @@ export function PagePeek(props: PagePeekProps) {
   }
 
   const canInlineEditBody = () =>
-    props.view === "text" && canEdit() && !isPageLocked() && pageBlocks().length === 0;
+    props.view === "text" && canEdit() && !isPageLocked();
 
   function startInlineEdit() {
     if (!canInlineEditBody()) {
       openFull(props.view === "text" ? "i" : undefined);
       return;
     }
-    setBodyDraft(node().body_md);
+    const initialDraft =
+      pageBlocks().length > 0 ? stripAllEmbedMarkers(node().body_md) : node().body_md;
+    setBodyDraft(initialDraft);
     setInlineEditing(true);
     queueMicrotask(() => {
       const cm = previewBox?.querySelector(".cm-content") as HTMLElement | null;
@@ -696,6 +706,10 @@ export function PagePeek(props: PagePeekProps) {
         titleSlot={0}
         onTitleRowClick={() => setFocusedSlot(0)}
         onUpdateProp={props.onUpdateProp}
+        blobBaseUrl={props.blobBaseUrl}
+        onUploadCover={
+          props.onUploadFile ? (file) => props.onUploadFile!(file, node().id) : undefined
+        }
         availableModels={props.availableModels}
         onEditModel={props.onEditModel}
         onUpdateModels={props.onUpdateModels}
@@ -728,6 +742,7 @@ export function PagePeek(props: PagePeekProps) {
         onOpenNode={props.onOpenNode}
         onOpenNodeNewTab={props.onOpenNodeNewTab}
         onOpenWikilink={props.onOpenWikilink}
+        onQuickCreateInSourceCollection={props.onQuickCreateInSourceCollection}
         collapsed={propsCollapsed()}
         onSetCollapsed={setPropsCollapsed}
         focusedSlot={focusedSlot() >= 1 && focusedSlot() <= addPropSlot() ? focusedSlot() - 1 : -1}
@@ -830,7 +845,8 @@ export function PagePeek(props: PagePeekProps) {
                           onChange={(next) => setBodyDraft(next)}
                           onSave={(next) => {
                             setBodyDraft(next);
-                            if (next !== node().body_md) props.onUpdateBody(node(), next);
+                            const merged = mergeBodyWithPreservedEmbeds(node(), next);
+                            if (merged !== node().body_md) props.onUpdateBody(node(), merged);
                           }}
                         />
                       </Loading>

@@ -1,4 +1,5 @@
 import type { BaseSortRule, ColumnSummaryAgg, SavedBaseView } from "../api";
+import type { ExtendedColumnSummaryAgg } from "./collectionHelpers";
 import type { CollectionState } from "./collectionState";
 
 // Changes to the saved view: column order and visibility, filters, sort
@@ -225,10 +226,10 @@ export function createViewActions(deps: CollectionState) {
     patchActiveView({ sortField: "manual", sorts: [], manualOrder: filtered });
   }
 
-  function setColSummary(col: string, agg: ColumnSummaryAgg) {
+  function setColSummary(col: string, agg: ColumnSummaryAgg | ExtendedColumnSummaryAgg) {
     const next = { ...(activeView().colSummaries ?? {}) };
     if (agg === "none") delete next[col];
-    else next[col] = agg;
+    else next[col] = agg as ColumnSummaryAgg;
     patchActiveView({ colSummaries: next });
   }
 

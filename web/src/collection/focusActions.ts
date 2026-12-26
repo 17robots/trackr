@@ -1,4 +1,11 @@
-import { isComputedField, parseCheckboxValue, type TrackrNode } from "../api";
+import {
+  isComputedField,
+  isRatingField,
+  parseCheckboxValue,
+  parseRatingValue,
+  ratingMaxOf,
+  type TrackrNode,
+} from "../api";
 import type { CollectionState } from "./collectionState";
 import type { OverlayActions } from "./overlayActions";
 
@@ -142,7 +149,7 @@ export function createFocusActions(deps: CollectionState & OverlayActions) {
       else props.onOpenNode(node);
       return;
     }
-    if (col === "collection") {
+    if (col === "collection" || col === "view") {
       props.onOpenNode(node);
       return;
     }
@@ -164,6 +171,12 @@ export function createFocusActions(deps: CollectionState & OverlayActions) {
       return;
     }
     const raw = node.props[col];
+    if (f && isRatingField(f)) {
+      const max = ratingMaxOf(f);
+      const cur = parseRatingValue(raw, max);
+      props.onQuickPropChange(node, col, cur >= max ? 0 : cur + 1);
+      return;
+    }
     if (f?.widget === "checkbox" || typeof raw === "boolean") {
       props.onQuickPropChange(node, col, !parseCheckboxValue(raw));
       return;
@@ -177,22 +190,38 @@ export function createFocusActions(deps: CollectionState & OverlayActions) {
   function navigateFromCell(node: TrackrNode, col: string, dir: "next" | "prev" | "down") {
     const rows = navRows();
     const cols = visibleColumns().filter((c) => {
-      if (c === "page" || c === "collection") return false;
+      if (c === "page" || c === "collection" || c === "view") return false;
       const fld = fieldByCol(c);
-      if (fld && (isComputedField(fld) || fld.widget === "checkbox")) return false;
+      if (fld && (isComputedField(fld) || fld.widget === "checkbox" || isRatingField(fld))) {
+        return false;
+      }
       return true;
     });
     const rowIdx = rows.findIndex((r) => r.id === node.id);
     if (rowIdx < 0) return;
 
+    const openTargetCell = (targetRow: TrackrNode, targetCol: string) => {
+      setFocusedNodeId(targetRow.id);
+      if (targetCol === "__title__") {
+        setFocusedColIdx(0);
+        setEditingCell(null);
+        setRenamingNode(targetRow.id);
+        return;
+      }
+      const colVisualIdx = visibleColumns().indexOf(targetCol) + 1;
+      if (colVisualIdx > 0) setFocusedColIdx(colVisualIdx);
+      setRenamingNode(null);
+      const anchor =
+        colVisualIdx > 0
+          ? refs.root?.querySelector(`[data-item-id="${targetRow.id}"] [data-col-idx="${colVisualIdx}"]`)
+          : null;
+      openCellEditor(targetRow, targetCol, anchor instanceof HTMLElement ? anchor : undefined);
+    };
+
     if (dir === "down") {
       const nextRow = rows[rowIdx + 1];
       if (!nextRow) return;
-      if (col === "__title__") {
-        setRenamingNode(nextRow.id);
-      } else {
-        setEditingCell({ nodeId: nextRow.id, col });
-      }
+      openTargetCell(nextRow, col);
       return;
     }
 
@@ -211,18 +240,7 @@ export function createFocusActions(deps: CollectionState & OverlayActions) {
     }
     const targetRow = rows[nextRowIdx];
     if (!targetRow) return;
-    const targetCol = slots[nextSlot];
-    setFocusedNodeId(targetRow.id);
-    if (targetCol === "__title__") {
-      setFocusedColIdx(0);
-      setEditingCell(null);
-      setRenamingNode(targetRow.id);
-    } else {
-      const colVisualIdx = visibleColumns().indexOf(targetCol) + 1;
-      if (colVisualIdx > 0) setFocusedColIdx(colVisualIdx);
-      setRenamingNode(null);
-      setEditingCell({ nodeId: targetRow.id, col: targetCol });
-    }
+    openTargetCell(targetRow, slots[nextSlot]);
   }
 
   return {

@@ -16,7 +16,34 @@ import {
 
 export type FormulaVal = number | string | boolean | null;
 
-export type RollupAgg = "count" | "sum" | "avg" | "min" | "max" | "percent_done";
+export type RollupAgg =
+  | "count"
+  | "sum"
+  | "avg"
+  | "min"
+  | "max"
+  | "percent_done"
+  | "show_original"
+  | "show_unique"
+  | "count_empty"
+  | "percent_checked"
+  | "earliest_date"
+  | "latest_date";
+
+export const ROLLUP_AGG_DEFS: ReadonlyArray<{ agg: RollupAgg; label: string; needsProp: boolean }> = [
+  { agg: "count", label: "Count", needsProp: false },
+  { agg: "sum", label: "Sum", needsProp: true },
+  { agg: "avg", label: "Average", needsProp: true },
+  { agg: "min", label: "Min", needsProp: true },
+  { agg: "max", label: "Max", needsProp: true },
+  { agg: "percent_done", label: "% Done", needsProp: true },
+  { agg: "show_original", label: "Show original", needsProp: true },
+  { agg: "show_unique", label: "Show unique", needsProp: true },
+  { agg: "count_empty", label: "Count empty", needsProp: true },
+  { agg: "percent_checked", label: "% Checked", needsProp: true },
+  { agg: "earliest_date", label: "Earliest date", needsProp: true },
+  { agg: "latest_date", label: "Latest date", needsProp: true },
+];
 
 export interface RollupSpec {
   relation: string;
@@ -355,7 +382,20 @@ export function formulaExprOf(field: Pick<FormField, "doc">): string | null {
   return extractBalancedAnnotation(field.doc || "", "@formula");
 }
 
-const VALID_ROLLUP_AGGS: RollupAgg[] = ["count", "sum", "avg", "min", "max", "percent_done"];
+const VALID_ROLLUP_AGGS: RollupAgg[] = [
+  "count",
+  "sum",
+  "avg",
+  "min",
+  "max",
+  "percent_done",
+  "show_original",
+  "show_unique",
+  "count_empty",
+  "percent_checked",
+  "earliest_date",
+  "latest_date",
+];
 
 export function rollupSpecOf(field: Pick<FormField, "doc">): RollupSpec | null {
   const raw = extractBalancedAnnotation(field.doc || "", "@rollup");
@@ -1679,6 +1719,84 @@ export function evaluateRollup(
     };
   }
 
+  if (spec.agg === "percent_checked") {
+    const propKey = (spec.prop || "done").trim();
+    let checkedCount = 0;
+    for (const item of linked) {
+      const raw = readLinkedVal(item, propKey);
+      if (parseCheckboxValue(raw === null ? undefined : raw)) checkedCount++;
+    }
+    const pct = linked.length === 0 ? 0 : Math.round((checkedCount / linked.length) * 100);
+    return {
+      display: `${pct}%`,
+      numeric: pct,
+      percent: pct,
+      kind: "rollup",
+    };
+  }
+
+  if (spec.agg === "show_original" || spec.agg === "show_unique") {
+    const propKey = (spec.prop || "").trim();
+    const vals: string[] = [];
+    const seen = new Set<string>();
+    for (const item of linked) {
+      const raw = propKey && propKey !== "title" ? readLinkedVal(item, propKey) : item.title;
+      const text = raw === undefined || raw === null ? "" : String(raw).trim();
+      if (!text) continue;
+      if (spec.agg === "show_unique") {
+        const key = text.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+      vals.push(text);
+    }
+    return {
+      display: vals.join(", "),
+      numeric: vals.length,
+      kind: "rollup",
+    };
+  }
+
+  if (spec.agg === "count_empty") {
+    const propKey = (spec.prop || "").trim();
+    let emptyCount = 0;
+    for (const item of linked) {
+      const raw = propKey && propKey !== "title" ? readLinkedVal(item, propKey) : item.title;
+      const text = raw === undefined || raw === null ? "" : String(raw).trim();
+      if (!text) emptyCount++;
+    }
+    return {
+      display: String(emptyCount),
+      numeric: emptyCount,
+      kind: "rollup",
+    };
+  }
+
+  if (spec.agg === "earliest_date" || spec.agg === "latest_date") {
+    const propKey = (spec.prop || "").trim();
+    const dates: string[] = [];
+    for (const item of linked) {
+      const raw =
+        propKey === "updated_at"
+          ? item.updated_at
+          : propKey
+            ? readLinkedVal(item, propKey)
+            : undefined;
+      if (raw === undefined || raw === null) continue;
+      const m = String(raw).trim().match(/(\d{4}-\d{2}-\d{2})/);
+      if (m) dates.push(m[1]);
+    }
+    if (dates.length === 0) {
+      return { display: "", kind: "rollup" };
+    }
+    dates.sort();
+    const chosen = spec.agg === "earliest_date" ? dates[0] : dates[dates.length - 1];
+    return {
+      display: chosen,
+      kind: "rollup",
+    };
+  }
+
   const propKey = (spec.prop || "").trim();
   const nums = linked
     .map((item) => {
@@ -1756,6 +1874,54 @@ export function evaluateComputedField(
     return evaluateRollup(node, rSpec, allNodes, formsByModel, currentUsername, nextVisiting);
   }
   return null;
+}
+
+export interface LocalComputedFieldSpecLike {
+  name: string;
+  type: string;
+  formulaExpr?: string;
+  rollupRelation?: string;
+  rollupProp?: string;
+  rollupAgg?: RollupAgg;
+}
+
+/** Synthesize a `@formula(...)` or `@rollup(...)` doc annotation string from a collection-local field spec. */
+export function docAnnotationForLocalComputedSpec(
+  spec: Pick<LocalComputedFieldSpecLike, "type" | "formulaExpr" | "rollupRelation" | "rollupProp" | "rollupAgg">,
+): string | null {
+  if (spec.type === "formula" && spec.formulaExpr?.trim()) {
+    return `@formula(${spec.formulaExpr.trim()})`;
+  }
+  if (spec.type === "rollup" && spec.rollupRelation?.trim()) {
+    const parts = [
+      `relation=${spec.rollupRelation.trim()}`,
+      `agg=${spec.rollupAgg || "count"}`,
+    ];
+    if (spec.rollupProp?.trim()) {
+      parts.push(`prop=${spec.rollupProp.trim()}`);
+    }
+    return `@rollup(${parts.join(", ")})`;
+  }
+  return null;
+}
+
+/** Evaluate a collection-local `formula` or `rollup` field spec on a node. */
+export function evaluateLocalFieldSpec(
+  node: TrackrNode,
+  spec: LocalComputedFieldSpecLike,
+  allNodes: readonly TrackrNode[],
+  formsByModel?: Record<string, ModelForm>,
+  currentUsername?: string,
+): ComputedResult | null {
+  const doc = docAnnotationForLocalComputedSpec(spec);
+  if (!doc) return null;
+  return evaluateComputedField(
+    node,
+    { name: spec.name, doc },
+    allNodes,
+    formsByModel,
+    currentUsername,
+  );
 }
 
 export function computedFieldValue(
@@ -1983,8 +2149,11 @@ export function filtersToScript(filters: readonly BaseFilter[]): string {
     else if (f.op === "is") parts.push(`${ref} == ${cmpRhs}`);
     else if (f.op === "is_not") parts.push(`${ref} != ${cmpRhs}`);
     else if (f.op === "contains") parts.push(`contains(${ref}, ${qVal})`);
+    else if ((f.op as string) === "does_not_contain") parts.push(`!contains(${ref}, ${qVal})`);
     else if (f.op === "gt" || f.op === "after") parts.push(`${ref} > ${cmpRhs}`);
     else if (f.op === "lt" || f.op === "before") parts.push(`${ref} < ${cmpRhs}`);
+    else if ((f.op as string) === ">=" || (f.op as string) === "gte") parts.push(`${ref} >= ${cmpRhs}`);
+    else if ((f.op as string) === "<=" || (f.op as string) === "lte") parts.push(`${ref} <= ${cmpRhs}`);
   }
   return parts.join(" && ");
 }

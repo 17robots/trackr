@@ -7,7 +7,16 @@ import {
   type TrackrNode,
 } from "../api";
 import { isNarrowViewport } from "../app/mobile";
-import { CORE_PROPERTY_TYPES } from "../collectionEngine";
+import {
+  COLLECTION_PROPERTY_TYPES,
+  type ExtendedCollectionFieldSpec,
+  type ExtendedCollectionFieldType,
+} from "../collectionEngine";
+import {
+  compileExpr,
+  formatFieldRef,
+  type ExtendedRollupAgg,
+} from "../formulas";
 import {
   DefaultValueEditor,
   optionDraftsToResult,
@@ -15,10 +24,27 @@ import {
   type OptionDraft,
 } from "../PropertyEditorParts";
 
+export const ROLLUP_AGG_OPTIONS: { value: ExtendedRollupAgg; label: string }[] = [
+  { value: "count", label: "Count all" },
+  { value: "count_empty", label: "Count empty" },
+  { value: "sum", label: "Sum" },
+  { value: "avg", label: "Average" },
+  { value: "min", label: "Min" },
+  { value: "max", label: "Max" },
+  { value: "percent_done", label: "% Done" },
+  { value: "percent_checked", label: "% Checked" },
+  { value: "show_original", label: "Show original" },
+  { value: "show_unique", label: "Show unique" },
+  { value: "earliest_date", label: "Earliest date" },
+  { value: "latest_date", label: "Latest date" },
+];
+
 export interface AddPropertyPopoverProps {
   left: number;
   top: number;
   availableModels?: string[];
+  allColumns?: string[];
+  relationColumns?: string[];
   poolNodes: TrackrNode[];
   allBlocks?: PageBlock[];
   currentBlockId?: number;
@@ -33,7 +59,7 @@ export interface AddPropertyPopoverProps {
 
 export function AddPropertyPopover(props: AddPropertyPopoverProps) {
   const [name, setName] = createSignal("");
-  const [propType, setPropType] = createSignal<CollectionFieldType>("text");
+  const [propType, setPropType] = createSignal<ExtendedCollectionFieldType>("text");
   const [options, setOptions] = createSignal<OptionDraft[]>([]);
   const [sourceCollectionId, setSourceCollectionId] = createSignal<number | null>(null);
   const [creatingSource, setCreatingSource] = createSignal<"private" | "visible" | null>(null);
@@ -43,6 +69,17 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
   const [reverseField, setReverseField] = createSignal("");
   const [currencySymbol, setCurrencySymbol] = createSignal("$");
   const [defaultVal, setDefaultVal] = createSignal("");
+  const [formulaExpr, setFormulaExpr] = createSignal("");
+  const [rollupRelation, setRollupRelation] = createSignal(props.relationColumns?.[0] ?? "");
+  const [rollupAgg, setRollupAgg] = createSignal<ExtendedRollupAgg>("count");
+  const [rollupProp, setRollupProp] = createSignal("");
+
+  const formulaCheck = createMemo(() => {
+    const expr = formulaExpr().trim();
+    if (!expr) return { ok: true as const, empty: true };
+    const res = compileExpr(expr);
+    return res.ok ? { ok: true as const, empty: false } : { ok: false as const, error: res.error };
+  });
 
   const collectionChoices = createMemo(() =>
     listSelectableCollections(props.poolNodes, props.allBlocks, props.currentBlockId),
@@ -79,10 +116,10 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
   }
 
   function stepType(delta: -1 | 1) {
-    const idx = CORE_PROPERTY_TYPES.findIndex((p) => p.type === propType());
+    const idx = COLLECTION_PROPERTY_TYPES.findIndex((p) => p.type === propType());
     const next =
-      CORE_PROPERTY_TYPES[
-        (idx + delta + CORE_PROPERTY_TYPES.length) % CORE_PROPERTY_TYPES.length
+      COLLECTION_PROPERTY_TYPES[
+        (idx + delta + COLLECTION_PROPERTY_TYPES.length) % COLLECTION_PROPERTY_TYPES.length
       ];
     if (next) setPropType(next.type);
   }
@@ -91,15 +128,17 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
     const cleanName = name().trim().replace(/,/g, "");
     if (!cleanName) return;
     const t = propType();
+    if (t === "formula" && (!formulaExpr().trim() || !formulaCheck().ok)) return;
+    if (t === "rollup" && !rollupRelation().trim()) return;
     const optRes =
       t === "select" || t === "multiselect" ? optionDraftsToResult(options()) : null;
-    const cleanDefault = defaultVal().trim();
+    const cleanDefault = t === "formula" || t === "rollup" ? "" : defaultVal().trim();
     const srcColId =
       t === "select" || t === "multiselect" ? sourceCollectionId() : null;
     committedSourceId = srcColId;
     const cleanRev = reverseField().trim().replace(/,/g, "");
     const enableTwoWay = t === "relation" && twoWay() && cleanRev.length > 0;
-    const spec: CollectionFieldSpec = {
+    const spec: ExtendedCollectionFieldSpec = {
       name: cleanName,
       type: t,
       ...(optRes ? { choices: optRes.choices, choiceColors: optRes.choiceColors } : {}),
@@ -117,9 +156,17 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
           }
         : {}),
       ...(t === "currency" ? { currencySymbol: currencySymbol() || "$" } : {}),
+      ...(t === "formula" ? { formulaExpr: formulaExpr().trim() } : {}),
+      ...(t === "rollup"
+        ? {
+            rollupRelation: rollupRelation().trim(),
+            rollupAgg: rollupAgg(),
+            ...(rollupProp().trim() ? { rollupProp: rollupProp().trim() } : {}),
+          }
+        : {}),
       ...(cleanDefault ? { defaultValue: cleanDefault } : {}),
     };
-    props.onSubmit(spec);
+    props.onSubmit(spec as unknown as CollectionFieldSpec);
   }
 
   return (
@@ -182,7 +229,7 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
         />
 
         <div class="prop-type-grid">
-          <For each={CORE_PROPERTY_TYPES}>
+          <For each={COLLECTION_PROPERTY_TYPES}>
             {(pt) => (
               <button
                 type="button"
@@ -336,14 +383,104 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
           </Show>
         </Show>
 
-        <DefaultValueEditor
-          type={propType()}
-          value={defaultVal()}
-          options={options()}
-          relationTarget={relation()}
-          allNodes={props.poolNodes}
-          onChange={setDefaultVal}
-        />
+        <Show when={propType() === "formula"}>
+          <div class="col" style="gap: 5px">
+            <label class="muted" style="font-size: 11px">
+              Formula expression
+            </label>
+            <textarea
+              class="input compact"
+              rows={2}
+              spellcheck={false}
+              value={formulaExpr()}
+              onInput={(e) => setFormulaExpr(e.currentTarget.value)}
+              placeholder='e.g. Hours * Rate or if(status == "Done", 100, 0)'
+            />
+            <Show when={!formulaCheck().ok}>
+              <div style="font-size: 11px; color: var(--danger, #e03e3e)">
+                ✕ {(!formulaCheck().ok ? (formulaCheck() as { ok: false; error: string }).error : "")}
+              </div>
+            </Show>
+            <Show when={(props.allColumns?.length ?? 0) > 0}>
+              <div class="row" style="gap: 4px; flex-wrap: wrap">
+                <For each={(props.allColumns ?? []).filter((c) => c !== "page" && c !== "collection" && c !== "view").slice(0, 10)}>
+                  {(col) => (
+                    <button
+                      type="button"
+                      class="filter-chip"
+                      title={`Insert ${formatFieldRef(col)}`}
+                      onClick={() =>
+                        setFormulaExpr((prev) => (prev ? `${prev} ${formatFieldRef(col)}` : formatFieldRef(col)))
+                      }
+                    >
+                      {col}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={propType() === "rollup"}>
+          <div class="col" style="gap: 5px">
+            <label class="muted" style="font-size: 11px">Relation property</label>
+            <Show
+              when={(props.relationColumns?.length ?? 0) > 0}
+              fallback={
+                <input
+                  type="text"
+                  class="input compact"
+                  value={rollupRelation()}
+                  onInput={(e) => setRollupRelation(e.currentTarget.value)}
+                  placeholder="Relation property name (e.g. Project)…"
+                />
+              }
+            >
+              <select
+                class="input compact"
+                value={rollupRelation()}
+                onChange={(e) => setRollupRelation(e.currentTarget.value)}
+              >
+                <option value="">Choose relation…</option>
+                <For each={props.relationColumns ?? []}>
+                  {(rc) => <option value={rc}>⇄ {rc}</option>}
+                </For>
+              </select>
+            </Show>
+            <label class="muted" style="font-size: 11px">Calculate</label>
+            <select
+              class="input compact"
+              value={rollupAgg()}
+              onChange={(e) => setRollupAgg(e.currentTarget.value as ExtendedRollupAgg)}
+            >
+              <For each={ROLLUP_AGG_OPTIONS}>
+                {(opt) => <option value={opt.value}>{opt.label}</option>}
+              </For>
+            </select>
+            <Show when={rollupAgg() !== "count"}>
+              <label class="muted" style="font-size: 11px">Target property</label>
+              <input
+                type="text"
+                class="input compact"
+                value={rollupProp()}
+                onInput={(e) => setRollupProp(e.currentTarget.value)}
+                placeholder="e.g. hours, status, due, title…"
+              />
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={propType() !== "formula" && propType() !== "rollup"}>
+          <DefaultValueEditor
+            type={propType() as CollectionFieldType}
+            value={defaultVal()}
+            options={options()}
+            relationTarget={relation()}
+            allNodes={props.poolNodes}
+            onChange={setDefaultVal}
+          />
+        </Show>
 
         <div class="row" style="justify-content: flex-end; gap: 6px; margin-top: 2px">
           <button type="button" class="popover-ghost" onClick={props.onClose}>
@@ -352,7 +489,11 @@ export function AddPropertyPopover(props: AddPropertyPopoverProps) {
           <button
             type="button"
             class="btn primary compact"
-            disabled={!name().trim()}
+            disabled={
+              !name().trim() ||
+              (propType() === "formula" && (!formulaExpr().trim() || !formulaCheck().ok)) ||
+              (propType() === "rollup" && !rollupRelation().trim())
+            }
             onClick={submit}
           >
             Add Property

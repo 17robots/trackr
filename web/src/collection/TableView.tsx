@@ -16,7 +16,15 @@ import { isTypingTarget } from "../shortcuts";
 import { isNarrowViewport } from "../app/mobile";
 import { fieldValueOf, isStatusLikeCol, propTypeIcon, UNASSIGNED_GROUP } from "../collectionEngine";
 import { clearNodeDrag, isDragLeavingElement } from "../dragTransfer";
-import { buildTableSubItemTree, summarizeColumn } from "./collectionHelpers";
+import {
+  buildTableSubItemTree,
+  formatTableRangeTsv,
+  isDateLikeColumn,
+  summarizeColumn,
+  type ExtendedColumnSummaryAgg,
+} from "./collectionHelpers";
+import { parseSummaryNumber } from "./collectionLabels";
+import { parseExtendedRollupSpec } from "../formulas";
 import { rowActionNeedsIcon } from "./rowActions";
 import { IconChevronDown, IconGripVertical, IconPlay } from "../Icons";
 import type { CollectionCtx } from "./context";
@@ -47,6 +55,10 @@ export function TableView(p: { ctx: CollectionCtx }) {
     selectedIds,
     setSelectedIds,
     selectedIdSet,
+    expandedParents,
+    setExpandedParents,
+    tableRangeSel,
+    setTableRangeSel,
     dragColName,
     setDragColName,
     dragOverColName,
@@ -64,12 +76,14 @@ export function TableView(p: { ctx: CollectionCtx }) {
     isCellFocusedKey,
     isRowDragOver,
     poolNodes,
+    effectiveModelForm,
     fieldByCol,
     colorsForCol,
     activeView,
     visibleColumns,
     activeSorts,
     visibleNodes,
+    navRows,
     virtualTableWindow,
     virtualGroupedTableWindow,
     activeRowGroups,
@@ -103,7 +117,10 @@ export function TableView(p: { ctx: CollectionCtx }) {
     cleanupColResize = null;
   });
 
+  const isLocked = () => Boolean(activeView().locked);
+
   function startColResize(col: string, e: PointerEvent) {
+    if (isLocked()) return;
     e.preventDefault();
     e.stopPropagation();
     cleanupColResize?.();
@@ -172,14 +189,13 @@ export function TableView(p: { ctx: CollectionCtx }) {
     return defaultWidthForTableCol(col);
   }
 
-  function computeColSummary(col: string, agg: ColumnSummaryAgg): string {
+  function computeColSummary(col: string, agg: ColumnSummaryAgg | ExtendedColumnSummaryAgg): string {
     if (agg === "none") return "";
     return summarizeColumn(visibleNodes(), col, agg, (n) =>
-      fieldValueOf(n, col, poolNodes(), props.modelForm, props.formsByModel),
+      fieldValueOf(n, col, poolNodes(), effectiveModelForm(), props.formsByModel, props.collectionNameByNodeId),
     );
   }
 
-  const [expandedParents, setExpandedParents] = createSignal<Set<number>>(new Set());
   const [addingSubForId, setAddingSubForId] = createSignal<number | null>(null);
   const [subItemDraft, setSubItemDraft] = createSignal("");
   const [dragOverGroupLabel, setDragOverGroupLabel] = createSignal<string | null>(null);
@@ -253,15 +269,9 @@ export function TableView(p: { ctx: CollectionCtx }) {
 
   let localTableEl: HTMLTableElement | undefined;
   const [fillTargetIds, setFillTargetIds] = createSignal<{ colIdx: number; rowIds: Set<number> } | null>(null);
-  const [rangeSel, setRangeSel] = createSignal<{
-    r0: number;
-    c0: number;
-    r1: number;
-    c1: number;
-  } | null>(null);
 
   createEffect(
-    () => [fillTargetIds(), rangeSel(), visibleNodes()] as const,
+    () => [fillTargetIds(), tableRangeSel(), navRows()] as const,
     ([fill, rng, rows]) => {
       const tbl = localTableEl;
       if (!tbl) return;
@@ -297,14 +307,14 @@ export function TableView(p: { ctx: CollectionCtx }) {
     const col = handleEl.dataset.fillCol || "";
     const colIdx = Number(handleEl.dataset.fillColIdx);
     if (!Number.isFinite(srcId) || !col) return;
-    const rows = visibleNodes();
+    const rows = navRows();
     const startIdx = rows.findIndex((r) => r.id === srcId);
     if (startIdx < 0) return;
     const sourceNode = rows[startIdx];
     const sourceVal = sourceNode.props[col] ?? "";
     e.preventDefault();
     e.stopPropagation();
-    setRangeSel(null);
+    setTableRangeSel(null);
 
     let currentTargets: TrackrNode[] = [];
     const onMove = (ev: PointerEvent) => {
@@ -335,7 +345,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
 
   function handleTableShiftClick(e: MouseEvent) {
     if (!e.shiftKey) {
-      if (rangeSel()) setRangeSel(null);
+      if (tableRangeSel()) setTableRangeSel(null);
       return;
     }
     const td = (e.target as HTMLElement | null)?.closest<HTMLElement>("td[data-col-idx]");
@@ -343,7 +353,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
     if (!td || !tr) return;
     const targetRowId = Number(tr.dataset.itemId);
     const targetColIdx = Number(td.dataset.colIdx);
-    const rows = visibleNodes();
+    const rows = navRows();
     const r1 = rows.findIndex((r) => r.id === targetRowId);
     const anchorRowId = focusedNodeId();
     const r0 = anchorRowId !== null ? rows.findIndex((r) => r.id === anchorRowId) : r1;
@@ -351,41 +361,27 @@ export function TableView(p: { ctx: CollectionCtx }) {
     if (r0 < 0 || r1 < 0) return;
     e.preventDefault();
     e.stopPropagation();
-    setRangeSel({ r0, c0, r1, c1: targetColIdx });
+    setTableRangeSel({ r0, c0, r1, c1: targetColIdx });
   }
 
   function handleTableKeyDown(e: KeyboardEvent) {
-    const rng = rangeSel();
+    const rng = tableRangeSel();
     if (!rng) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") {
-      const rows = visibleNodes();
-      const cols = visibleColumns();
-      const minR = Math.min(rng.r0, rng.r1);
-      const maxR = Math.max(rng.r0, rng.r1);
-      const minC = Math.min(rng.c0, rng.c1);
-      const maxC = Math.max(rng.c0, rng.c1);
-      const lines: string[] = [];
-      for (let r = minR; r <= maxR; r++) {
-        const node = rows[r];
-        if (!node) continue;
-        const cells: string[] = [];
-        for (let c = minC; c <= maxC; c++) {
-          if (c === 0) cells.push(node.title);
-          else {
-            const colName = cols[c - 1];
-            const val = colName ? node.props[colName] : "";
-            cells.push(val === undefined || val === null ? "" : String(val));
-          }
-        }
-        lines.push(cells.join("\t"));
-      }
-      if (lines.length > 0) {
+      const pool = poolNodes();
+      const form = effectiveModelForm();
+      const tsv = formatTableRangeTsv(navRows(), visibleColumns(), rng, (node, col) =>
+        fieldValueOf(node, col, pool, form, props.formsByModel, props.collectionNameByNodeId),
+      );
+      if (tsv) {
         e.preventDefault();
         e.stopPropagation();
-        void writeClipboardText(lines.join("\n"));
+        void writeClipboardText(tsv);
       }
     } else if (e.key === "Escape") {
-      setRangeSel(null);
+      e.preventDefault();
+      e.stopPropagation();
+      setTableRangeSel(null);
     }
   }
 
@@ -397,10 +393,12 @@ export function TableView(p: { ctx: CollectionCtx }) {
           <select
             class="input compact"
             aria-label="Sub-items grouping"
+            disabled={isLocked()}
             value={subItemField()}
-            onChange={(e) =>
-              patchActiveView({ tableSubItemField: e.currentTarget.value || undefined })
-            }
+            onChange={(e) => {
+              if (isLocked()) return;
+              patchActiveView({ tableSubItemField: e.currentTarget.value || undefined });
+            }}
           >
             <option value="">Flat</option>
             <option value="_parent">Nested pages</option>
@@ -447,13 +445,16 @@ export function TableView(p: { ctx: CollectionCtx }) {
           type="button"
           class={activeView().tableWrapCells ? "ghost-pill active" : "ghost-pill"}
           style="margin-left: auto"
-          title="Wrap long cell text across multiple lines"
-          onClick={() => patchActiveView({ tableWrapCells: !activeView().tableWrapCells })}
+          disabled={isLocked()}
+          title={isLocked() ? "View is locked" : "Wrap long cell text across multiple lines"}
+          onClick={() => {
+            if (!isLocked()) patchActiveView({ tableWrapCells: !activeView().tableWrapCells });
+          }}
         >
           ↩ Wrap cells
         </button>
       </div>
-      <div class="table-wrap" onKeyDown={handleTableKeyDown}>
+      <div class="table-wrap" tabindex={-1} onKeyDown={handleTableKeyDown}>
       <table
         class={activeView().tableWrapCells ? "data-table wrap-cells" : "data-table"}
         ref={(el) => {
@@ -499,11 +500,13 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   }}
                 />
               </div>
-              <span
-                class="th-resize-handle"
-                title="Drag to resize column"
-                onPointerDown={(e) => startColResize("__title__", e)}
-              />
+              <Show when={!isLocked()}>
+                <span
+                  class="th-resize-handle"
+                  title="Drag to resize column"
+                  onPointerDown={(e) => startColResize("__title__", e)}
+                />
+              </Show>
             </th>
             <For each={visibleColumns()}>
               {(col) => {
@@ -512,7 +515,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   const fld = f();
                   if (!fld) return "";
                   if (formulaExprOf(fld) !== null) return "ƒ ";
-                  if (rollupSpecOf(fld) !== null) return "Σ ";
+                  if (parseExtendedRollupSpec(fld) !== null || rollupSpecOf(fld) !== null) return "Σ ";
                   return "";
                 };
                 const sortRankIdx = () =>
@@ -537,14 +540,18 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         ? { width: `${colW()}px`, "min-width": `${colW()}px` }
                         : undefined
                     }
-                    draggable="true"
+                    draggable={!isLocked() ? "true" : "false"}
                     onDragStart={(e) => {
+                      if (isLocked()) {
+                        e.preventDefault();
+                        return;
+                      }
                       setDragColName(col);
                       e.dataTransfer?.setData("application/x-trackr-col", col);
                       if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
                     }}
                     onDragOver={(e) => {
-                      if (!dragColName() || dragColName() === col) return;
+                      if (isLocked() || !dragColName() || dragColName() === col) return;
                       e.preventDefault();
                       if (dragOverColName() !== col) setDragOverColName(col);
                     }}
@@ -554,6 +561,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                       }
                     }}
                     onDrop={(e) => {
+                      if (isLocked()) return;
                       e.preventDefault();
                       const src = dragColName();
                       setDragColName(null);
@@ -572,9 +580,14 @@ export function TableView(p: { ctx: CollectionCtx }) {
                           ? "table-col-th-btn active"
                           : "table-col-th-btn"
                       }
-                      title={`Click to edit or sort "${col}" · Drag or Alt+h/l to reorder`}
+                      title={
+                        isLocked()
+                          ? `${col} (view is locked)`
+                          : `Click to edit or sort "${col}" · Drag or Alt+h/l to reorder`
+                      }
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (isLocked()) return;
                         if (colMenu()?.col === col) {
                           setColMenu(null);
                           return;
@@ -586,6 +599,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         const isLeft = k === "h" || e.key === "ArrowLeft";
                         const isRight = k === "l" || e.key === "ArrowRight";
                         if (!e.ctrlKey && !e.metaKey && e.altKey && !e.shiftKey && (isLeft || isRight)) {
+                          if (isLocked()) return;
                           e.preventDefault();
                           e.stopPropagation();
                           if (moveVisibleColumnOrder(col, isLeft ? -1 : 1)) {
@@ -632,11 +646,13 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         )}
                       </Show>
                     </button>
-                    <span
-                      class="th-resize-handle"
-                      title="Drag to resize column"
-                      onPointerDown={(e) => startColResize(col, e)}
-                    />
+                    <Show when={!isLocked()}>
+                      <span
+                        class="th-resize-handle"
+                        title="Drag to resize column"
+                        onPointerDown={(e) => startColResize(col, e)}
+                      />
+                    </Show>
                   </th>
                 );
               }}
@@ -644,12 +660,12 @@ export function TableView(p: { ctx: CollectionCtx }) {
             <Show when={hasRowActions()}>
               <th class="table-actions-th">Actions</th>
             </Show>
-            <Show when={props.onSaveFieldSpec || props.onAddProperty}>
+            <Show when={!isLocked() && (props.onSaveFieldSpec || props.onAddProperty)}>
               <th class="table-add-col-th">
                 <button
                   type="button"
                   class="icon-btn add-prop-trigger"
-                  title="Add property (Text, Number, Select, Multi-Select, Checkbox, Date, URL, Email, Relation)"
+                  title="Add property (Text, Number, Select, Multi-Select, Checkbox, Date, URL, Email, Relation, Formula, Rollup)"
                   onClick={(e) => {
                     e.stopPropagation();
                     if (addPropMenu() !== null) {
@@ -718,7 +734,9 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     setDragOverRowId(null);
                     if (src !== null && src !== n.id) reorderRowDrop(src, n.id);
                   }}
-                  onClick={() => setFocusedNodeId(n.id)}
+                  onClick={(e) => {
+                    if (!e.shiftKey) setFocusedNodeId(n.id);
+                  }}
                   onContextMenu={(e) => openRowContextMenu(n, e)}
                 >
                   <td
@@ -729,6 +747,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         : "table-name-cell"
                     }
                     onClick={(e) => {
+                      if (e.shiftKey) return;
                       setFocusedNodeId(n.id);
                       setFocusedColIdx(0);
                       if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
@@ -856,8 +875,12 @@ export function TableView(p: { ctx: CollectionCtx }) {
                             type="checkbox"
                             class={isChecked() ? "row-check-box visible" : "row-check-box"}
                             checked={isChecked()}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={() => toggleSelectRow(n.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              toggleSelectRow(n.id, e.shiftKey);
+                            }}
+                            onChange={() => {}}
                           />
                         </div>
                       </Show>
@@ -902,7 +925,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                       </div>
                     </td>
                   </Show>
-                  <Show when={props.onSaveFieldSpec || props.onAddProperty}>
+                  <Show when={!isLocked() && (props.onSaveFieldSpec || props.onAddProperty)}>
                     <td class="table-add-col-td" />
                   </Show>
                 </tr>
@@ -955,7 +978,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
               visibleColumns().length +
               1 +
               (hasRowActions() ? 1 : 0) +
-              (props.onSaveFieldSpec || props.onAddProperty ? 1 : 0);
+              (!isLocked() && (props.onSaveFieldSpec || props.onAddProperty) ? 1 : 0);
 
             const renderGroupHeader = (
               groupLabel: string,
@@ -964,6 +987,12 @@ export function TableView(p: { ctx: CollectionCtx }) {
             ) => {
               const isCollapsed = () => Boolean(collapsedGroups()[groupLabel]);
               const grpCol = () => activeView().groupBy ?? "";
+              const canDropOnGroup = () => {
+                const col = grpCol();
+                if (!col || col === "page" || col === "collection" || col === "view") return false;
+                const fld = fieldByCol(col);
+                return !(fld && isComputedField(fld));
+              };
               const grpColors = () => colorsForCol(grpCol());
               const isPillGroup = () =>
                 groupLabel !== UNASSIGNED_GROUP &&
@@ -983,7 +1012,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                       n,
                       col,
                       poolNodes(),
-                      props.modelForm,
+                      effectiveModelForm(),
                       props.formsByModel,
                       props.collectionNameByNodeId,
                     ),
@@ -997,7 +1026,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   class={dragOverGroupLabel() === groupLabel ? "table-group-row row-drag-over" : "table-group-row"}
                   onClick={() => toggleGroupCollapsed(groupLabel)}
                   onDragOver={(e) => {
-                    if (dragRowId() === null || !props.onQuickPropChange) return;
+                    if (dragRowId() === null || !props.onQuickPropChange || !canDropOnGroup()) return;
                     e.preventDefault();
                     setDragOverGroupLabel(groupLabel);
                   }}
@@ -1009,7 +1038,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   onDrop={(e) => {
                     const srcId = dragRowId();
                     setDragOverGroupLabel(null);
-                    if (srcId === null || !props.onQuickPropChange) return;
+                    if (srcId === null || !props.onQuickPropChange || !canDropOnGroup()) return;
                     e.preventDefault();
                     e.stopPropagation();
                     const draggedNode = visibleNodes().find((x) => x.id === srcId);
@@ -1198,6 +1227,33 @@ export function TableView(p: { ctx: CollectionCtx }) {
             </tr>
           </Show>
 
+          <Show when={props.onQuickCreate && !quickAddExpanded() && !activeRowGroups()}>
+            <tr
+              class="table-new-row-trigger"
+              onClick={() => openTableQuickAdd()}
+            >
+              <td
+                colspan={
+                  visibleColumns().length +
+                  1 +
+                  (hasRowActions() ? 1 : 0) +
+                  (!isLocked() && (props.onSaveFieldSpec || props.onAddProperty) ? 1 : 0)
+                }
+              >
+                <button
+                  type="button"
+                  class="table-new-row-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openTableQuickAdd();
+                  }}
+                >
+                  + New {props.addLabel || "page"}
+                </button>
+              </td>
+            </tr>
+          </Show>
+
           <Show when={props.onQuickCreate && quickAddExpanded()}>
             <tr class="table-quick-add-row expanded">
                 <td class="table-name-cell">
@@ -1311,7 +1367,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                 <Show when={hasRowActions()}>
                   <td />
                 </Show>
-                <Show when={props.onSaveFieldSpec || props.onAddProperty}>
+                <Show when={!isLocked() && (props.onSaveFieldSpec || props.onAddProperty)}>
                   <td class="table-quick-add-actions">
                     <button
                       type="button"
@@ -1347,10 +1403,45 @@ export function TableView(p: { ctx: CollectionCtx }) {
               <For each={visibleColumns()}>
                 {(col) => {
                   const fld = () => fieldByCol(col);
-                  const agg = (): ColumnSummaryAgg =>
-                    activeView().colSummaries?.[col] ?? "none";
+                  const agg = (): ExtendedColumnSummaryAgg =>
+                    (activeView().colSummaries?.[col] as ExtendedColumnSummaryAgg | undefined) ?? "none";
                   const isNum = () => fld()?.widget === "number";
+                  const isComputed = () => Boolean(fld() && isComputedField(fld()!));
                   const isCheck = () => fld()?.widget === "checkbox";
+                  const isDate = () =>
+                    isDateLikeColumn(col, fld()) ||
+                    visibleNodes().some((n) => {
+                      const v = fieldValueOf(
+                        n,
+                        col,
+                        poolNodes(),
+                        effectiveModelForm(),
+                        props.formsByModel,
+                        props.collectionNameByNodeId,
+                      ).trim();
+                      return /^\d{4}-\d{2}-\d{2}/.test(v);
+                    });
+                  const hasNumericData = () =>
+                    isNum() ||
+                    (isComputed() &&
+                      visibleNodes().some((n) =>
+                        Number.isFinite(
+                          parseSummaryNumber(
+                            fieldValueOf(
+                              n,
+                              col,
+                              poolNodes(),
+                              effectiveModelForm(),
+                              props.formsByModel,
+                              props.collectionNameByNodeId,
+                            ),
+                          ),
+                        ),
+                      )) ||
+                    visibleNodes().some((n) => {
+                      const raw = String(n.props[col] ?? "").trim();
+                      return raw !== "" && Number.isFinite(parseSummaryNumber(raw));
+                    });
                   const display = () => computeColSummary(col, agg());
                   return (
                     <td class="table-summary-cell">
@@ -1363,44 +1454,47 @@ export function TableView(p: { ctx: CollectionCtx }) {
                           }
                         >
                           {display() || (
-                            <>
+                            <Show when={!isLocked()}>
                               Calculate <IconChevronDown size={10} />
-                            </>
+                            </Show>
                           )}
                         </span>
-                        <select
-                          class="table-summary-select"
-                          title={`Summary for "${col}"`}
-                          value={agg()}
-                          onChange={(e) =>
-                            setColSummary(col, e.currentTarget.value as ColumnSummaryAgg)
-                          }
-                        >
-                          <option value="none">None</option>
-                          <option value="count">Count</option>
-                          <option value="filled">Filled</option>
-                          <option value="empty">Empty</option>
-                          <option value="pct_filled">% Filled</option>
-                          <option value="unique">Unique</option>
-                          <Show
-                            when={
-                              isNum() ||
-                              visibleNodes().some((n) => {
-                                const raw = String(n.props[col] ?? "").trim();
-                                return raw !== "" && !Number.isNaN(Number(raw.replace(/[$,%\s]/g, "")));
-                              })
+                        <Show when={!isLocked()}>
+                          <select
+                            class="table-summary-select"
+                            title={`Summary for "${col}"`}
+                            value={agg()}
+                            onChange={(e) =>
+                              setColSummary(col, e.currentTarget.value as ExtendedColumnSummaryAgg)
                             }
                           >
-                            <option value="sum">Sum</option>
-                            <option value="avg">Average</option>
-                            <option value="min">Min</option>
-                            <option value="max">Max</option>
-                          </Show>
-                          <Show when={isCheck()}>
-                            <option value="checked">Checked</option>
-                            <option value="pct_checked">% Checked</option>
-                          </Show>
-                        </select>
+                            <option value="none">None</option>
+                            <option value="count">Count</option>
+                            <option value="filled">Filled</option>
+                            <option value="empty">Empty</option>
+                            <option value="pct_filled">% Filled</option>
+                            <option value="unique">Unique</option>
+                            <Show when={hasNumericData()}>
+                              <option value="sum">Sum</option>
+                              <option value="avg">Average</option>
+                              <option value="median">Median</option>
+                              <option value="min">Min</option>
+                              <option value="max">Max</option>
+                              <option value="range">Range</option>
+                            </Show>
+                            <Show when={isCheck()}>
+                              <option value="checked">Checked</option>
+                              <option value="unchecked">Unchecked</option>
+                              <option value="pct_checked">% Checked</option>
+                              <option value="pct_unchecked">% Unchecked</option>
+                            </Show>
+                            <Show when={isDate()}>
+                              <option value="earliest">Earliest date</option>
+                              <option value="latest">Latest date</option>
+                              <option value="date_range">Date range</option>
+                            </Show>
+                          </select>
+                        </Show>
                       </div>
                     </td>
                   );
@@ -1409,7 +1503,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
               <Show when={hasRowActions()}>
                 <td class="table-summary-cell" />
               </Show>
-              <Show when={props.onSaveFieldSpec || props.onAddProperty}>
+              <Show when={!isLocked() && (props.onSaveFieldSpec || props.onAddProperty)}>
                 <td class="table-summary-cell" />
               </Show>
             </tr>

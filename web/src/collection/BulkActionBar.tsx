@@ -1,8 +1,22 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { isComputedField, isMultiSelectField, multiSelectChoicesOf, type PropValue, type TrackrNode } from "../api";
+import {
+  formatRelationIds,
+  isBackingList,
+  isComputedField,
+  isMultiSelectField,
+  isTrashedNode,
+  multiSelectChoicesOf,
+  parseRelationIds,
+  relationCandidatesAny,
+  relationTargetOf,
+  type PropValue,
+  type TrackrNode,
+} from "../api";
 import type { Automation } from "../automations/model";
 import { isStatusLikeCol } from "../collectionEngine";
 import { IconChevronDown, IconPlay, IconZap } from "../Icons";
+import { pageViewOf, viewIcon } from "../pageView";
+import { applyMultiSelectBulkMode } from "./collectionHelpers";
 import { rowActionNeedsIcon } from "./rowActions";
 import type { CollectionCtx } from "./context";
 
@@ -16,6 +30,7 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
     setBulkPropCol,
     bulkPropVal,
     setBulkPropVal,
+    poolNodes,
     fieldByCol,
     statusFieldObj,
     activeView,
@@ -25,6 +40,11 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
   } = p.ctx;
 
   const [autoMenuOpen, setAutoMenuOpen] = createSignal(false);
+  const [moveMenuOpen, setMoveMenuOpen] = createSignal(false);
+  const [moveQuery, setMoveQuery] = createSignal("");
+  const [multiMode, setMultiMode] = createSignal<"replace" | "add" | "remove">("add");
+  const [relPickerOpen, setRelPickerOpen] = createSignal(false);
+  const [relQuery, setRelQuery] = createSignal("");
 
   const selectedNodes = createMemo(() => {
     const selSet = new Set(selectedIds());
@@ -83,11 +103,23 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
 
   const editableBulkCols = createMemo(() =>
     allColumns().filter((c) => {
-      if (c === "page" || c === "collection") return false;
+      if (c === "page" || c === "collection" || c === "view") return false;
       const f = fieldByCol(c);
       return !(f && isComputedField(f));
     }),
   );
+
+  const moveDestinations = createMemo(() => {
+    const selSet = new Set(selectedIds());
+    const q = moveQuery().trim().toLowerCase();
+    return poolNodes()
+      .filter((n) => {
+        if (selSet.has(n.id) || isTrashedNode(n) || isBackingList(n)) return false;
+        if (!q) return true;
+        return (n.title || "Untitled").toLowerCase().includes(q);
+      })
+      .slice(0, 40);
+  });
 
   const effectiveBulkCol = createMemo(() => {
     const cols = editableBulkCols();
@@ -135,15 +167,32 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
     if (!col || !props.onQuickPropChange) return;
     const f = fieldByCol(col);
     const rawVal = bulkPropVal();
+    const isMulti = Boolean(f && isMultiSelectField(f));
+    const isRel = Boolean(f && relationTargetOf(f));
     const isSelectLike =
       f?.widget === "select" ||
-      Boolean(f && isMultiSelectField(f)) ||
+      isMulti ||
       (isStatusLikeCol(col, f) && bulkChoicesForCol(col).length > 0);
-    if ((f?.widget === "checkbox" || isSelectLike) && rawVal === "") return;
+    if ((f?.widget === "checkbox" || isSelectLike || isRel) && rawVal === "") return;
+
+    const selSet = new Set(selectedIds());
+    if (isMulti) {
+      const mode = multiMode();
+      for (const n of props.nodes) {
+        if (!selSet.has(n.id)) continue;
+        const nextVal = applyMultiSelectBulkMode(n.props[col], rawVal, mode, f?.dcf_type);
+        props.onQuickPropChange(n, col, nextVal);
+      }
+      setBulkPropVal("");
+      setSelectedIds([]);
+      return;
+    }
 
     let nextVal: PropValue = rawVal.trim();
     if (rawVal === "__TRACKR_CLEAR__") {
       nextVal = "";
+    } else if (isRel) {
+      nextVal = formatRelationIds(parseRelationIds(rawVal));
     } else if (f?.widget === "checkbox") {
       nextVal = rawVal === "true";
     } else if (f?.widget === "number") {
@@ -156,11 +205,11 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
       }
     }
 
-    const selSet = new Set(selectedIds());
     for (const n of props.nodes) {
       if (selSet.has(n.id)) props.onQuickPropChange(n, col, nextVal);
     }
     setBulkPropVal("");
+    setRelPickerOpen(false);
     setSelectedIds([]);
   }
 
@@ -180,6 +229,32 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
             const col = () => effectiveBulkCol();
             const f = () => fieldByCol(col());
             const choices = () => bulkChoicesForCol(col());
+            const isMulti = () => Boolean(f() && isMultiSelectField(f()!));
+            const relTarget = () => (f() ? relationTargetOf(f()!) : null);
+            const relCandidates = createMemo(() => {
+              const tgt = relTarget();
+              if (!tgt) return [];
+              const all = relationCandidatesAny(poolNodes(), tgt);
+              const q = relQuery().trim().toLowerCase();
+              if (!q) return all.slice(0, 40);
+              return all
+                .filter(
+                  (c) =>
+                    c.title.toLowerCase().includes(q) ||
+                    c.models.some((m) => m.toLowerCase().includes(q)),
+                )
+                .slice(0, 40);
+            });
+            const relSummaryLabel = () => {
+              const val = bulkPropVal();
+              if (!val) return `Link ${col()}…`;
+              if (val === "__TRACKR_CLEAR__") return "— Clear links —";
+              const ids = parseRelationIds(val);
+              const titles = ids
+                .map((id) => poolNodes().find((n) => n.id === id)?.title ?? `#${id}`)
+                .filter(Boolean);
+              return titles.length > 0 ? titles.join(", ") : `Link ${col()}…`;
+            };
             const isChoiceMode = () => {
               const field = f();
               return (
@@ -197,68 +272,190 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
                   onChange={(e) => {
                     setBulkPropCol(e.currentTarget.value);
                     setBulkPropVal("");
+                    setRelPickerOpen(false);
                   }}
                 >
                   <For each={editableBulkCols()}>
                     {(c) => <option value={c}>{c}</option>}
                   </For>
                 </select>
-                <Show
-                  when={f()?.widget !== "checkbox"}
-                  fallback={
-                    <select
-                      class="input compact bulk-prop-val-input"
-                      value={bulkPropVal()}
-                      onChange={(e) => setBulkPropVal(e.currentTarget.value)}
+                <Show when={isMulti()}>
+                  <div class="segmented bulk-multi-mode" role="group" aria-label="Multi-select edit mode">
+                    <button
+                      type="button"
+                      class={multiMode() === "add" ? "active" : ""}
+                      title="Add tag without removing existing tags"
+                      onClick={() => setMultiMode("add")}
                     >
-                      <option value="">Set checked…</option>
-                      <option value="true">Checked</option>
-                      <option value="false">Unchecked</option>
-                    </select>
+                      Add
+                    </button>
+                    <button
+                      type="button"
+                      class={multiMode() === "remove" ? "active" : ""}
+                      title="Remove tag while keeping other tags"
+                      onClick={() => setMultiMode("remove")}
+                    >
+                      Remove
+                    </button>
+                    <button
+                      type="button"
+                      class={multiMode() === "replace" ? "active" : ""}
+                      title="Replace existing tags"
+                      onClick={() => setMultiMode("replace")}
+                    >
+                      Replace
+                    </button>
+                  </div>
+                </Show>
+                <Show
+                  when={!relTarget()}
+                  fallback={
+                    <div class="popover-anchor">
+                      <button
+                        type="button"
+                        class={relPickerOpen() ? "btn compact active" : "btn compact"}
+                        style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRelPickerOpen(!relPickerOpen());
+                          setRelQuery("");
+                        }}
+                      >
+                        ⇄ {relSummaryLabel()}
+                      </button>
+                      <Show when={relPickerOpen()}>
+                        <div
+                          class="base-popover"
+                          style="left: 0; top: calc(100% + 4px); min-width: 240px; z-index: 125"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="text"
+                            class="input compact"
+                            style="width: 100%; margin-bottom: 6px"
+                            placeholder="Search pages to link…"
+                            value={relQuery()}
+                            ref={(el) => queueMicrotask(() => el.focus())}
+                            onInput={(e) => setRelQuery(e.currentTarget.value)}
+                          />
+                          <div class="popover-list" style="max-height: 220px; overflow-y: auto">
+                            <For each={relCandidates()}>
+                              {(cand) => {
+                                const curIds = () =>
+                                  bulkPropVal() === "__TRACKR_CLEAR__" ? [] : parseRelationIds(bulkPropVal());
+                                const active = () => curIds().includes(cand.id);
+                                return (
+                                  <button
+                                    type="button"
+                                    class={active() ? "popover-item active" : "popover-item"}
+                                    onClick={() => {
+                                      const cur = curIds();
+                                      const next = cur.includes(cand.id)
+                                        ? cur.filter((x) => x !== cand.id)
+                                        : [...cur, cand.id];
+                                      setBulkPropVal(next.length > 0 ? String(formatRelationIds(next)) : "");
+                                    }}
+                                  >
+                                    <span class="base-view-icon">{viewIcon(pageViewOf(cand))}</span>
+                                    <span class="popover-item-label">{cand.title || "Untitled"}</span>
+                                    <Show when={active()}>
+                                      <span class="popover-check">✓</span>
+                                    </Show>
+                                  </button>
+                                );
+                              }}
+                            </For>
+                            <Show when={relCandidates().length === 0}>
+                              <div class="muted" style="padding: 6px 8px; font-size: 11.5px">
+                                No matching pages
+                              </div>
+                            </Show>
+                          </div>
+                          <div class="popover-divider" />
+                          <button
+                            type="button"
+                            class={bulkPropVal() === "__TRACKR_CLEAR__" ? "popover-item active" : "popover-item"}
+                            onClick={() => {
+                              setBulkPropVal("__TRACKR_CLEAR__");
+                              setRelPickerOpen(false);
+                            }}
+                          >
+                            <span>×</span>
+                            <span>Clear links</span>
+                          </button>
+                        </div>
+                      </Show>
+                    </div>
                   }
                 >
                   <Show
-                    when={isChoiceMode()}
+                    when={f()?.widget !== "checkbox"}
                     fallback={
-                      <input
+                      <select
                         class="input compact bulk-prop-val-input"
-                        type={
-                          f()?.widget === "date"
-                            ? "date"
-                            : f()?.widget === "number"
-                              ? "number"
-                              : "text"
-                        }
                         value={bulkPropVal()}
-                        placeholder={`Set ${col()} (blank clears)…`}
-                        onInput={(e) => setBulkPropVal(e.currentTarget.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            applyBulkPropertyEdit();
-                          }
-                        }}
-                      />
+                        onChange={(e) => setBulkPropVal(e.currentTarget.value)}
+                      >
+                        <option value="">Set checked…</option>
+                        <option value="true">Checked</option>
+                        <option value="false">Unchecked</option>
+                      </select>
                     }
                   >
-                    <select
-                      class="input compact bulk-prop-val-input"
-                      value={bulkPropVal()}
-                      onChange={(e) => setBulkPropVal(e.currentTarget.value)}
+                    <Show
+                      when={isChoiceMode()}
+                      fallback={
+                        <input
+                          class="input compact bulk-prop-val-input"
+                          type={
+                            f()?.widget === "date"
+                              ? "date"
+                              : f()?.widget === "number"
+                                ? "number"
+                                : "text"
+                          }
+                          value={bulkPropVal()}
+                          placeholder={`Set ${col()} (blank clears)…`}
+                          onInput={(e) => setBulkPropVal(e.currentTarget.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              applyBulkPropertyEdit();
+                            }
+                          }}
+                        />
+                      }
                     >
-                      <option value="">Set {col()}…</option>
-                      <For each={choices()}>
-                        {(ch) => <option value={ch}>{ch}</option>}
-                      </For>
-                      <option value="__TRACKR_CLEAR__">— Clear value —</option>
-                    </select>
+                      <select
+                        class="input compact bulk-prop-val-input"
+                        value={bulkPropVal()}
+                        onChange={(e) => setBulkPropVal(e.currentTarget.value)}
+                      >
+                        <option value="">
+                          {isMulti()
+                            ? multiMode() === "add"
+                              ? `Add to ${col()}…`
+                              : multiMode() === "remove"
+                                ? `Remove from ${col()}…`
+                                : `Set ${col()}…`
+                            : `Set ${col()}…`}
+                        </option>
+                        <For each={choices()}>
+                          {(ch) => <option value={ch}>{ch}</option>}
+                        </For>
+                        <Show when={!isMulti() || multiMode() === "replace"}>
+                          <option value="__TRACKR_CLEAR__">— Clear value —</option>
+                        </Show>
+                      </select>
+                    </Show>
                   </Show>
                 </Show>
                 <button
                   type="button"
                   class="btn primary compact"
                   disabled={
-                    (f()?.widget === "checkbox" || isChoiceMode()) && bulkPropVal() === ""
+                    (f()?.widget === "checkbox" || isChoiceMode() || Boolean(relTarget())) &&
+                    bulkPropVal() === ""
                   }
                   onClick={applyBulkPropertyEdit}
                 >
@@ -338,6 +535,66 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
                     </div>
                   </div>
                 </Show>
+              </div>
+            </Show>
+          </div>
+        </Show>
+        <Show when={props.onMoveNode}>
+          <div class="popover-anchor">
+            <button
+              type="button"
+              class={moveMenuOpen() ? "btn compact active" : "btn compact"}
+              title="Move selected items to another page or collection"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMoveMenuOpen(!moveMenuOpen());
+                setMoveQuery("");
+              }}
+            >
+              Move to ▾
+            </button>
+            <Show when={moveMenuOpen()}>
+              <div
+                class="base-popover"
+                style="left: 0; top: calc(100% + 4px); min-width: 240px; z-index: 120"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div class="popover-label">Move {selectedIds().length} items to</div>
+                <input
+                  type="text"
+                  class="input compact"
+                  style="width: 100%; margin: 4px 0 6px"
+                  placeholder="Search destination page…"
+                  value={moveQuery()}
+                  ref={(el) => queueMicrotask(() => el.focus())}
+                  onInput={(e) => setMoveQuery(e.currentTarget.value)}
+                />
+                <div class="popover-list" style="max-height: 220px; overflow-y: auto">
+                  <For each={moveDestinations()}>
+                    {(dest) => (
+                      <button
+                        type="button"
+                        class="popover-item"
+                        onClick={() => {
+                          const targets = selectedNodes();
+                          setMoveMenuOpen(false);
+                          setSelectedIds([]);
+                          for (const t of targets) {
+                            props.onMoveNode?.(t, dest.id);
+                          }
+                        }}
+                      >
+                        <span class="base-view-icon">{viewIcon(pageViewOf(dest))}</span>
+                        <span class="popover-item-label">{dest.title || "Untitled"}</span>
+                      </button>
+                    )}
+                  </For>
+                  <Show when={moveDestinations().length === 0}>
+                    <div class="muted" style="padding: 6px 8px; font-size: 11.5px">
+                      No matching destinations
+                    </div>
+                  </Show>
+                </div>
               </div>
             </Show>
           </div>

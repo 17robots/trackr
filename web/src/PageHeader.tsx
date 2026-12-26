@@ -24,6 +24,30 @@ import { IconChevronDown } from "./Icons";
 /** The icons the icon picker offers. */
 export const CURATED_ICONS = ["▣", "⊞", "¶", "◈", "◇", "◉", "◎", "✦", "★", "❖", "◷", "⇄", "↗", "≡", "▤", "◫", "✓", "ƒ", "Σ", "#"];
 
+export const ICON_CATEGORIES: ReadonlyArray<{ id: string; label: string; icons: readonly string[] }> = [
+  { id: "symbols", label: "Symbols", icons: CURATED_ICONS },
+  {
+    id: "work",
+    label: "Work",
+    icons: ["📋", "📝", "📊", "📈", "🎯", "🚀", "💡", "⚡", "🔥", "✅", "📌", "🗂️", "📁", "📅", "⏰", "🛠️", "⚙️", "🔍", "🧪", "🏁"],
+  },
+  {
+    id: "objects",
+    label: "Objects",
+    icons: ["📚", "📖", "💻", "🖥️", "📱", "🎧", "🎨", "🎬", "🎵", "📷", "🔑", "🔒", "💎", "🎁", "💰", "💳", "🏠", "🏢", "✈️", "🚗"],
+  },
+  {
+    id: "nature",
+    label: "Nature",
+    icons: ["🌱", "🌿", "🌳", "🌻", "🌸", "🌊", "⛰️", "☀️", "🌙", "⭐", "🌈", "❄️", "🍀", "🪴", "🦋", "🐝", "🦊", "🦉", "🐱", "🐶"],
+  },
+  {
+    id: "people",
+    label: "Mood",
+    icons: ["😀", "😎", "🤓", "🥳", "🤔", "🙌", "👏", "🤝", "💪", "🧠", "❤️", "💜", "💙", "💚", "🧡", "✨", "🎉", "🏆", "🥇", "🧭"],
+  },
+];
+
 export interface PageHeaderProps {
   node: TrackrNode;
   view: PageView;
@@ -96,6 +120,8 @@ export interface PageHeaderProps {
  */
 export function PageHeader(props: PageHeaderProps) {
   const [iconPickerOpen, setIconPickerOpen] = createSignal(false);
+  const [iconCategory, setIconCategory] = createSignal("symbols");
+  const [customIconDraft, setCustomIconDraft] = createSignal("");
   const [modelPickerOpen, setModelPickerOpen] = createSignal(false);
   const [viewPickerOpen, setViewPickerOpen] = createSignal(false);
   const [coverPickerOpen, setCoverPickerOpen] = createSignal(false);
@@ -103,6 +129,7 @@ export function PageHeader(props: PageHeaderProps) {
   const [coverUploading, setCoverUploading] = createSignal(false);
   const [descDraft, setDescDraft] = createSignal<string | null>(null);
   let coverFileInput: HTMLInputElement | undefined;
+  let descInputEl: HTMLInputElement | undefined;
 
   let lastModelTick = props.modelPickerTick ?? 0;
   createEffect(
@@ -735,6 +762,59 @@ export function PageHeader(props: PageHeaderProps) {
         </div>
       </Show>
 
+      <Show
+        when={
+          canEdit() &&
+          !props.locked &&
+          (!icon() || !resolvedCover() || (!description() && descDraft() === null))
+        }
+      >
+        <div class="page-header-hover-actions" aria-label="Quick page header actions">
+          <Show when={!icon()}>
+            <button
+              type="button"
+              class="page-header-hover-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                setCustomIconDraft("");
+                setIconPickerOpen(true);
+              }}
+            >
+              <span>☺</span>
+              <span>Add icon</span>
+            </button>
+          </Show>
+          <Show when={!resolvedCover()}>
+            <button
+              type="button"
+              class="page-header-hover-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                setCoverUrlDraft("");
+                setCoverPickerOpen(true);
+              }}
+            >
+              <span>▭</span>
+              <span>Add cover</span>
+            </button>
+          </Show>
+          <Show when={!description() && descDraft() === null}>
+            <button
+              type="button"
+              class="page-header-hover-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                setDescDraft("");
+                queueMicrotask(() => descInputEl?.focus());
+              }}
+            >
+              <span>¶</span>
+              <span>Add description</span>
+            </button>
+          </Show>
+        </div>
+      </Show>
+
       <div
         data-item-slot={props.titleSlot}
         class={[
@@ -770,14 +850,52 @@ export function PageHeader(props: PageHeaderProps) {
           </Show>
           <Show when={canEdit() && iconPickerOpen()}>
             <MobileSheetPortal onClose={() => setIconPickerOpen(false)}>
-              <div class="base-popover icon-picker-popover">
-                <div class="popover-label">Choose Icon</div>
+              <div class="base-popover icon-picker-popover" onClick={(e) => e.stopPropagation()}>
+                <div class="icon-picker-header">
+                  <div class="popover-label" style="padding: 0">Choose Icon</div>
+                  <Show when={icon()}>
+                    <button
+                      type="button"
+                      class="ghost-tool danger-hover"
+                      style="font-size: 11px; padding: 2px 6px"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onUpdateProp(props.node, "icon", "");
+                        setIconPickerOpen(false);
+                      }}
+                    >
+                      Remove icon
+                    </button>
+                  </Show>
+                </div>
+                <div class="icon-picker-tabs" role="tablist">
+                  <For each={ICON_CATEGORIES}>
+                    {(cat) => (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={iconCategory() === cat.id ? "true" : "false"}
+                        class={iconCategory() === cat.id ? "icon-picker-tab active" : "icon-picker-tab"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setIconCategory(cat.id);
+                        }}
+                      >
+                        {cat.label}
+                      </button>
+                    )}
+                  </For>
+                </div>
                 <div class="icon-picker-grid">
-                  <For each={CURATED_ICONS}>
+                  <For
+                    each={
+                      ICON_CATEGORIES.find((c) => c.id === iconCategory())?.icons ?? CURATED_ICONS
+                    }
+                  >
                     {(ic) => (
                       <button
                         type="button"
-                        class="icon-pick-cell"
+                        class={icon() === ic ? "icon-pick-cell active" : "icon-pick-cell"}
                         onClick={(e) => {
                           e.stopPropagation();
                           props.onUpdateProp(props.node, "icon", ic);
@@ -789,6 +907,30 @@ export function PageHeader(props: PageHeaderProps) {
                     )}
                   </For>
                 </div>
+                <form
+                  class="icon-picker-custom-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const v = customIconDraft().trim();
+                    if (!v) return;
+                    props.onUpdateProp(props.node, "icon", Array.from(v).slice(0, 2).join(""));
+                    setCustomIconDraft("");
+                    setIconPickerOpen(false);
+                  }}
+                >
+                  <input
+                    class="input compact"
+                    style="flex: 1; min-width: 0"
+                    maxlength={8}
+                    value={customIconDraft()}
+                    placeholder="Custom emoji or symbol…"
+                    onInput={(e) => setCustomIconDraft(e.currentTarget.value)}
+                  />
+                  <button type="submit" class="btn compact primary" disabled={!customIconDraft().trim()}>
+                    Set
+                  </button>
+                </form>
               </div>
             </MobileSheetPortal>
           </Show>
@@ -809,7 +951,10 @@ export function PageHeader(props: PageHeaderProps) {
             {props.titleExtra}
           </div>
           <input
-            class={description() || descDraft() ? "page-desc-input has-desc" : "page-desc-input"}
+            ref={(el) => {
+              descInputEl = el;
+            }}
+            class={description() || descDraft() !== null ? "page-desc-input has-desc" : "page-desc-input"}
             readonly={!canEdit() || props.locked}
             value={descDraft() !== null ? descDraft()! : description()}
             onInput={(e) => setDescDraft(e.currentTarget.value)}

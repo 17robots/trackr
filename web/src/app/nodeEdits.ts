@@ -372,17 +372,35 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     baseNode: TrackrNode;
     patch: Record<string, PropValue>;
     prevPatch: Record<string, PropValue>;
+    mirrorPatch: Map<number, Record<string, PropValue>>;
+    mirrorPrevPatch: Map<number, Record<string, PropValue>>;
     rollNextDate?: string;
     promise: Promise<void>;
     resolve: () => void;
   };
   const pendingPropBatches = new Map<string, PendingPropBatch>();
 
+  function applyMirrorMapToNodes(
+    nodeId: number,
+    selfPatch: Record<string, PropValue>,
+    mirrorMap: Map<number, Record<string, PropValue>>,
+  ) {
+    setNodes((prev) =>
+      prev.map((n) => {
+        if (n.id === nodeId) return { ...n, props: { ...n.props, ...selfPatch } };
+        const mPatch = mirrorMap.get(n.id);
+        return mPatch ? { ...n, props: { ...n.props, ...mPatch } } : n;
+      }),
+    );
+  }
+
   async function executePropsBatch(
     wsId: number,
     baseNode: TrackrNode,
     patch: Record<string, PropValue>,
     prevPatch: Record<string, PropValue>,
+    mirrorPatch: Map<number, Record<string, PropValue>>,
+    mirrorPrevPatch: Map<number, Record<string, PropValue>>,
     rollNextDate?: string,
   ) {
     const keys = Object.keys(patch);
@@ -401,20 +419,12 @@ export function createNodeEditActions(deps: NodeEditDeps) {
         pushHistory({
           label,
           undo: async () => {
-            setNodes(
-              (prev) => prev.map((n) =>
-                n.id === baseNode.id ? { ...n, props: { ...n.props, ...prevPatch } } : n,
-              ),
-            );
+            applyMirrorMapToNodes(baseNode.id, prevPatch, mirrorPrevPatch);
             const r = await client().updateNode(wsId, baseNode.id, { props: prevPatch });
             setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
           },
           redo: async () => {
-            setNodes(
-              (prev) => prev.map((n) =>
-                n.id === baseNode.id ? { ...n, props: { ...n.props, ...patch } } : n,
-              ),
-            );
+            applyMirrorMapToNodes(baseNode.id, patch, mirrorPatch);
             const r = await client().updateNode(wsId, baseNode.id, { props: patch });
             setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
           },
@@ -431,8 +441,8 @@ export function createNodeEditActions(deps: NodeEditDeps) {
         showToast("Saved offline — will sync when online");
         return;
       }
-      // Rollback cleanly if validation failed
-      setNodes((prev) => prev.map((n) => (n.id === baseNode.id ? { ...n, props: { ...n.props, ...prevPatch } } : n)));
+      // Rollback cleanly if validation failed (including mirrored two-way targets)
+      applyMirrorMapToNodes(baseNode.id, prevPatch, mirrorPrevPatch);
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }
@@ -460,6 +470,8 @@ export function createNodeEditActions(deps: NodeEditDeps) {
         baseNode: node,
         patch: {},
         prevPatch: {},
+        mirrorPatch: new Map(),
+        mirrorPrevPatch: new Map(),
         promise,
         resolve: resolveFn,
       };
@@ -472,6 +484,8 @@ export function createNodeEditActions(deps: NodeEditDeps) {
           currentBatch.baseNode,
           currentBatch.patch,
           currentBatch.prevPatch,
+          currentBatch.mirrorPatch,
+          currentBatch.mirrorPrevPatch,
           currentBatch.rollNextDate,
         ).finally(() => currentBatch.resolve());
       });
@@ -491,17 +505,53 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       }
     }
 
-    // Optimistic UI update on frame 0 (including automatic Two-Way Relation mirroring!)
+    // Optimistic UI update on frame 0 (including collection-scoped Two-Way Relation mirroring!)
     const mirrorDeltas = new Map<number, Record<string, PropValue>>();
-    const twoWayRules = new Map<string, string[]>();
-    for (const blk of allBlocks()) {
+    type ScopedTwoWayRule = { reverseField: string; reverseBlockId?: number };
+    const twoWayRules = new Map<string, ScopedTwoWayRule[]>();
+    const curBlocks = allBlocks();
+    const curNodesList = deps.nodes ? deps.nodes() : Array.from(nodesById().values());
+    const blocksById = new Map<number, PageBlock>(curBlocks.map((b) => [b.id, b]));
+    const collectionMemberIds = new Map<number, Set<number>>();
+    const membersOfBlock = (blk: PageBlock): Set<number> => {
+      let cached = collectionMemberIds.get(blk.id);
+      if (!cached) {
+        cached = new Set(resolveCollectionNodes(blk, curNodesList, curBlocks).map((n) => n.id));
+        collectionMemberIds.set(blk.id, cached);
+      }
+      return cached;
+    };
+
+    for (const blk of curBlocks) {
       if (blk.kind !== "collection") continue;
       const rawFields = parseFlatDcf(blk.config_dcf).fields_json;
       if (!rawFields || !rawFields.includes("twoWay")) continue;
+      // Scope two-way rules to collections that actually contain the edited node.
+      if (!membersOfBlock(blk).has(node.id)) continue;
       for (const f of parseCollectionFields({ fields_json: rawFields })) {
         if (f.type === "relation" && f.twoWay && f.reverseField?.trim()) {
+          let revField = f.reverseField.trim();
+          const revBlockId =
+            typeof f.reverseBlockId === "number" && f.reverseBlockId > 0
+              ? f.reverseBlockId
+              : undefined;
+          if (revBlockId !== undefined) {
+            const targetBlk = blocksById.get(revBlockId);
+            if (!targetBlk || targetBlk.kind !== "collection") continue;
+            const targetFields = parseCollectionFields(parseFlatDcf(targetBlk.config_dcf));
+            const reciprocal = targetFields.find(
+              (tf) =>
+                tf.type === "relation" &&
+                tf.twoWay &&
+                tf.reverseBlockId === blk.id &&
+                (tf.reverseField ?? "").trim() === f.name,
+            );
+            if (reciprocal?.name?.trim()) revField = reciprocal.name.trim();
+          }
           const list = twoWayRules.get(f.name) ?? [];
-          if (!list.includes(f.reverseField.trim())) list.push(f.reverseField.trim());
+          if (!list.some((r) => r.reverseField === revField && r.reverseBlockId === revBlockId)) {
+            list.push({ reverseField: revField, reverseBlockId: revBlockId });
+          }
           twoWayRules.set(f.name, list);
         }
       }
@@ -516,39 +566,51 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       };
       const fmtRel = (ids: number[]): PropValue =>
         ids.length === 0 ? "" : ids.length === 1 ? ids[0] : ids.join(",");
+      const recordMirror = (target: TrackrNode, rev: string, nextRelVal: PropValue) => {
+        const prevMap = batch!.mirrorPrevPatch.get(target.id) ?? {};
+        if (!(rev in prevMap)) {
+          prevMap[rev] = target.props[rev] !== undefined ? target.props[rev] : "";
+          batch!.mirrorPrevPatch.set(target.id, prevMap);
+        }
+        const nextMap = batch!.mirrorPatch.get(target.id) ?? {};
+        nextMap[rev] = nextRelVal;
+        batch!.mirrorPatch.set(target.id, nextMap);
+        mirrorDeltas.set(target.id, { ...(mirrorDeltas.get(target.id) ?? {}), [rev]: nextRelVal });
+      };
       for (const [k, nextVal] of Object.entries(mergedNow)) {
-        const revFields = twoWayRules.get(k);
-        if (!revFields) continue;
+        const rules = twoWayRules.get(k);
+        if (!rules) continue;
         const prevIds = new Set(parseRel(node.props[k]));
         const nextIds = new Set(parseRel(nextVal));
-        for (const rev of revFields) {
+        for (const rule of rules) {
+          const rev = rule.reverseField;
+          const targetBlk =
+            rule.reverseBlockId !== undefined ? blocksById.get(rule.reverseBlockId) : undefined;
+          const targetMembers = targetBlk ? membersOfBlock(targetBlk) : null;
           for (const tid of nextIds) {
             if (prevIds.has(tid) || (tid === node.id && rev === k)) continue;
+            if (targetMembers && !targetMembers.has(tid)) continue;
             const target = nodesById().get(tid);
             if (!target) continue;
             const cur = parseRel(mirrorDeltas.get(tid)?.[rev] ?? target.props[rev]);
             if (!cur.includes(node.id)) cur.push(node.id);
-            mirrorDeltas.set(tid, { ...(mirrorDeltas.get(tid) ?? {}), [rev]: fmtRel(cur) });
+            recordMirror(target, rev, fmtRel(cur));
           }
           for (const tid of prevIds) {
             if (nextIds.has(tid) || (tid === node.id && rev === k)) continue;
+            if (targetMembers && !targetMembers.has(tid)) continue;
             const target = nodesById().get(tid);
             if (!target) continue;
-            const cur = parseRel(mirrorDeltas.get(tid)?.[rev] ?? target.props[rev]).filter((id) => id !== node.id);
-            mirrorDeltas.set(tid, { ...(mirrorDeltas.get(tid) ?? {}), [rev]: fmtRel(cur) });
+            const cur = parseRel(mirrorDeltas.get(tid)?.[rev] ?? target.props[rev]).filter(
+              (id) => id !== node.id,
+            );
+            recordMirror(target, rev, fmtRel(cur));
           }
         }
       }
     }
 
-    setNodes(
-      (prev) =>
-        prev.map((n) => {
-          if (n.id === node.id) return { ...n, props: { ...n.props, ...mergedNow } };
-          const delta = mirrorDeltas.get(n.id);
-          return delta ? { ...n, props: { ...n.props, ...delta } } : n;
-        }),
-    );
+    applyMirrorMapToNodes(node.id, mergedNow, mirrorDeltas);
     return batch.promise;
   }
 

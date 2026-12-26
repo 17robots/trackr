@@ -108,6 +108,8 @@ import {
   isTemplateNode,
   isTrashedNode,
   parseAutomationBlock,
+  parseCheckboxValue,
+  parseCollectionFields,
   parseFlatDcf,
   parseNodeAliases,
   todayIso,
@@ -2418,6 +2420,16 @@ function TrackrMobileInner() {
     ],
   );
 
+  // Live Synced Blocks (![[Page]] "Edit synced") save callback
+  const handleSaveSyncedBody = useCallback(
+    async (nodeId: number, nextBody: string) => {
+      if (isViewer) return;
+      await handleSavePatch(nodeId, { body_md: nextBody });
+      showToast("Saved synced block", "ok");
+    },
+    [isViewer, handleSavePatch, showToast],
+  );
+
   // Canvas Linked Note Sheet save callback
   const handleSaveLinkedNode = useCallback(
     async (nodeId: number, patch: { title?: string; body?: string }) => {
@@ -3125,19 +3137,51 @@ function TrackrMobileInner() {
       templateData?: NewRowTemplateData,
     ) => {
       if (isViewer) return;
-      if (templateData && blk) {
-        const cfg = parseFlatDcf(blk.config_dcf);
+      if (templateData) {
+        const cfg = blk ? parseFlatDcf(blk.config_dcf) : {};
+        const fieldDefaults: Record<string, PropValue> = {};
+        if (blk) {
+          for (const spec of parseCollectionFields(cfg)) {
+            if (spec.defaultValue !== undefined && spec.defaultValue !== "") {
+              if (spec.type === "checkbox") {
+                fieldDefaults[spec.name] = parseCheckboxValue(spec.defaultValue);
+              } else if (
+                (spec.type === "number" ||
+                  spec.type === "currency" ||
+                  spec.type === "rating" ||
+                  spec.type === "progress") &&
+                Number.isFinite(Number(spec.defaultValue))
+              ) {
+                fieldDefaults[spec.name] = Number(spec.defaultValue);
+              } else {
+                fieldDefaults[spec.name] = spec.defaultValue;
+              }
+            }
+          }
+        }
         const mergedProps: Record<string, PropValue> = {
+          ...fieldDefaults,
           ...(cfg.collection_tag ? { _collection: cfg.collection_tag } : {}),
-          ...(initialProps ?? {}),
         };
+        for (const [k, v] of Object.entries(initialProps ?? {})) {
+          if (v !== undefined && v !== null && v !== "") {
+            mergedProps[k] = v;
+          }
+        }
+        const mergedModels = Array.from(
+          new Set([...(cfg.model ? [cfg.model] : []), ...(templateData.models ?? [])]),
+        );
         void handleCreatePage({
           title: templateData.title?.trim() || "Untitled",
           parent_id:
-            templateData.parent_id !== undefined ? templateData.parent_id : blk.container_id,
-          collection_block: blk.id,
+            templateData.parent_id !== undefined
+              ? templateData.parent_id
+              : blk
+                ? blk.container_id
+                : (selectedNode?.id ?? null),
+          ...(blk ? { collection_block: blk.id } : {}),
           body_md: templateData.body_md ?? "",
-          models: templateData.models ?? [],
+          models: mergedModels,
           view_mode: templateData.view_mode,
           props: mergedProps,
         }).catch((err) => {
@@ -3151,7 +3195,7 @@ function TrackrMobileInner() {
       setCaptureInitialProps(initialProps ?? null);
       setCaptureOpen(true);
     },
-    [isViewer, handleCreatePage, selectedNode?.id],
+    [isViewer, handleCreatePage, selectedNode?.id, showToast],
   );
   const handleRunRowAutoCb = useCallback(
     (autoId: number, rowNode: TrackrNode) => triggerAutomation(autoId, rowNode.id),
@@ -3290,6 +3334,7 @@ function TrackrMobileInner() {
             onEnsureNodeBody={handleEnsureNodeBody}
             onHydrateNode={hydrateNodeBody}
             onSaveLinkedNode={handleSaveLinkedNode}
+            onSaveSyncedBody={isViewer ? undefined : handleSaveSyncedBody}
             onOpenInspector={snapRightDrawerOpen}
             scrollToHeadingRequest={scrollToHeadingReq}
             onActiveHeadingChange={setActiveHeadingSlug}

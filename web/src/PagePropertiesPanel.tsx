@@ -7,19 +7,28 @@ import {
   choiceColorsOf,
   cleanFieldDoc,
   collectionFieldToFormField,
+  currencySymbolOf,
+  formatCurrencyValue,
   formatMultiValue,
   formatWikilinkOption,
   formulaExprOf,
   getNodeTitleSet,
   isComputedField,
+  isCurrencyField,
   isInternalPropKey,
   isMultiSelectField,
+  isProgressField,
+  isRatingField,
   multiSelectChoicesOf,
   notionColorForValue,
   parseCheckboxValue,
+  parseFlatDcf,
   parseMultiValue,
+  parseProgressValue,
+  parseRatingValue,
   parseWikilinkValue,
   formatRelationIds,
+  ratingMaxOf,
   relationCandidatesAny,
   relationTargetOf,
   resolveDynamicSelectChoices,
@@ -144,7 +153,22 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
   const [newPropType, setNewPropType] = createSignal<CollectionFieldType>("text");
   const [newPropOpts, setNewPropOpts] = createSignal<OptionDraft[]>([]);
   const [newPropRel, setNewPropRel] = createSignal("any");
+  const [newPropCurrencySym, setNewPropCurrencySym] = createSignal("$");
+  const [newPropTwoWay, setNewPropTwoWay] = createSignal(false);
+  const [newPropReverseField, setNewPropReverseField] = createSignal("");
+  const [newPropReverseBlockId, setNewPropReverseBlockId] = createSignal("");
   const [newPropDef, setNewPropDef] = createSignal("");
+
+  const availableCollectionBlocks = createMemo(() =>
+    (props.allBlocks ?? [])
+      .filter((b) => b.kind === "collection")
+      .map((b) => {
+        const c = parseFlatDcf(b.config_dcf);
+        const containerTitle = props.allNodes.find((n) => n.id === b.container_id)?.title ?? "";
+        const title = c.title || containerTitle || `Collection #${b.id}`;
+        return { id: b.id, title, containerTitle };
+      }),
+  );
 
   const isCollapsed = () => props.collapsed;
   // On the footer row, l moves the highlight from "+ Add property" to the Hide / Show button.
@@ -353,6 +377,19 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
             : f.choices.length - 1
           : (idx + dir + f.choices.length) % f.choices.length;
       props.onUpdateProp(props.node, f.name, f.choices[nextIdx]);
+      return true;
+    }
+    if (isRatingField(f)) {
+      const max = ratingMaxOf(f);
+      const cur = parseRatingValue(props.node.props[f.name], max);
+      const next = Math.max(0, Math.min(max, cur + dir));
+      props.onUpdateProp(props.node, f.name, next === 0 ? "" : next);
+      return true;
+    }
+    if (isProgressField(f)) {
+      const cur = parseProgressValue(props.node.props[f.name]) ?? 0;
+      const next = Math.max(0, Math.min(100, cur + dir * 10));
+      props.onUpdateProp(props.node, f.name, next);
       return true;
     }
     return false;
@@ -877,6 +914,197 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
       );
     }
 
+    if (f.widget === "datetime") {
+      const toLocalDatetimeVal = (v: PropValue | undefined): string => {
+        const s = String(v ?? "").trim();
+        if (!s) return "";
+        const m = s.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/);
+        if (!m) return "";
+        return m[2] ? `${m[1]}T${m[2]}` : `${m[1]}T00:00`;
+      };
+      return (
+        <Show
+          when={canEdit()}
+          fallback={<span class="muted">{String(raw() ?? "") || "—"}</span>}
+        >
+          <input
+            class="page-prop-input"
+            type="datetime-local"
+            value={toLocalDatetimeVal(raw())}
+            onChange={(e) => {
+              const next = e.currentTarget.value.trim();
+              if (next !== toLocalDatetimeVal(raw())) {
+                props.onUpdateProp(props.node, f.name, next);
+              }
+            }}
+          />
+        </Show>
+      );
+    }
+
+    if (isRatingField(f)) {
+      const max = ratingMaxOf(f);
+      const stars = Array.from({ length: max }, (_, i) => i + 1);
+      const current = () => parseRatingValue(raw(), max);
+      return (
+        <div class="page-prop-rating" role="group" aria-label={f.name}>
+          <For each={stars}>
+            {(n) => (
+              <button
+                type="button"
+                class={n <= current() ? "page-prop-star filled" : "page-prop-star"}
+                disabled={!canEdit()}
+                title={n === current() ? "Clear rating" : `Rate ${n} / ${max}`}
+                aria-label={`Rate ${n} of ${max}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!canEdit()) return;
+                  props.onUpdateProp(props.node, f.name, n === current() ? "" : n);
+                }}
+              >
+                {n <= current() ? "★" : "☆"}
+              </button>
+            )}
+          </For>
+          <Show when={current() > 0}>
+            <span class="muted" style="font-size: 11.5px; margin-left: 4px; font-variant-numeric: tabular-nums">
+              {current()}/{max}
+            </span>
+          </Show>
+        </div>
+      );
+    }
+
+    if (isProgressField(f)) {
+      const pct = () => parseProgressValue(raw()) ?? 0;
+      const hasVal = () => parseProgressValue(raw()) !== null;
+      let progressCancelled = false;
+      return (
+        <div class="page-prop-progress">
+          <Show
+            when={canEdit()}
+            fallback={
+              <span class="rollup-progress" style="min-width: 140px">
+                <span class="rollup-bar-track" style="width: 96px">
+                  <span class="rollup-bar-fill" style={{ width: `${pct()}%` }} />
+                </span>
+                <span class="rollup-pct">{hasVal() ? `${pct()}%` : "—"}</span>
+              </span>
+            }
+          >
+            <input
+              type="range"
+              class="page-prop-progress-slider"
+              min="0"
+              max="100"
+              step="1"
+              value={pct()}
+              aria-label={`${f.name} progress`}
+              onInput={(e) => {
+                const v = Math.max(0, Math.min(100, Math.round(Number(e.currentTarget.value) || 0)));
+                props.onUpdateProp(props.node, f.name, v);
+              }}
+            />
+            <div class="page-prop-progress-num-wrap">
+              <input
+                class="page-prop-input page-prop-progress-num"
+                type="number"
+                min="0"
+                max="100"
+                value={hasVal() ? String(pct()) : ""}
+                placeholder="0"
+                onBlur={(e) => {
+                  if (progressCancelled) {
+                    progressCancelled = false;
+                    return;
+                  }
+                  const rawTxt = e.currentTarget.value.trim();
+                  if (!rawTxt) {
+                    if (hasVal()) props.onUpdateProp(props.node, f.name, "");
+                    return;
+                  }
+                  const clamped = Math.max(0, Math.min(100, Math.round(Number(rawTxt) || 0)));
+                  e.currentTarget.value = String(clamped);
+                  if (!hasVal() || clamped !== pct()) {
+                    props.onUpdateProp(props.node, f.name, clamped);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    progressCancelled = true;
+                    e.currentTarget.value = hasVal() ? String(pct()) : "";
+                    e.currentTarget.blur();
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.currentTarget.blur();
+                  }
+                }}
+              />
+              <span class="muted" style="font-size: 12px">%</span>
+            </div>
+          </Show>
+        </div>
+      );
+    }
+
+    if (isCurrencyField(f)) {
+      const sym = currencySymbolOf(f);
+      const numericVal = () => {
+        const r = raw();
+        if (r === undefined || r === null || r === "" || typeof r === "boolean") return "";
+        const cleaned = String(r).replace(/[$€£¥,\s]/g, "");
+        return cleaned;
+      };
+      let currCancelled = false;
+      return (
+        <Show
+          when={canEdit()}
+          fallback={
+            <span class="muted">
+              {raw() !== undefined && raw() !== "" ? formatCurrencyValue(raw(), sym) : "—"}
+            </span>
+          }
+        >
+          <div class="page-prop-currency">
+            <span class="page-prop-currency-sym">{sym}</span>
+            <input
+              class="page-prop-input"
+              style="flex: 1; min-width: 0"
+              type="number"
+              step="any"
+              value={numericVal()}
+              placeholder={f.default || "0.00"}
+              onBlur={(e) => {
+                if (currCancelled) {
+                  currCancelled = false;
+                  return;
+                }
+                const val = e.currentTarget.value.trim();
+                if (val === numericVal()) return;
+                props.onUpdateProp(props.node, f.name, val === "" ? "" : Number(val));
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  currCancelled = true;
+                  e.currentTarget.value = numericVal();
+                  e.currentTarget.blur();
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                }
+              }}
+            />
+          </div>
+        </Show>
+      );
+    }
+
     const inputType =
       f.widget === "number"
         ? "number"
@@ -1255,17 +1483,37 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                   t === "select" || t === "multiselect"
                     ? optionDraftsToResult(newPropOpts())
                     : null;
+                const revBlockId = Number(newPropReverseBlockId() || 0);
+                const revField = newPropReverseField().trim();
                 props.onAddCollectionProperty?.(props.node, {
                   name: clean,
                   type: t,
                   ...(optRes
                     ? { choices: optRes.choices, choiceColors: optRes.choiceColors }
                     : {}),
-                  ...(t === "relation" ? { relationTarget: newPropRel() || "any" } : {}),
+                  ...(t === "currency"
+                    ? { currencySymbol: newPropCurrencySym().trim() || "$" }
+                    : {}),
+                  ...(t === "relation"
+                    ? {
+                        relationTarget: newPropRel() || "any",
+                        ...(newPropTwoWay()
+                          ? {
+                              twoWay: true,
+                              ...(revField ? { reverseField: revField } : {}),
+                              ...(revBlockId > 0 ? { reverseBlockId: revBlockId } : {}),
+                            }
+                          : {}),
+                      }
+                    : {}),
                   ...(newPropDef().trim() ? { defaultValue: newPropDef().trim() } : {}),
                 });
                 setNewPropKey("");
                 setNewPropOpts([]);
+                setNewPropCurrencySym("$");
+                setNewPropTwoWay(false);
+                setNewPropReverseField("");
+                setNewPropReverseBlockId("");
                 setNewPropDef("");
                 setAddingProp(false);
               }}
@@ -1324,6 +1572,30 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
               <Show when={newPropType() === "select" || newPropType() === "multiselect"}>
                 <SelectOptionsEditor items={newPropOpts()} onChange={setNewPropOpts} />
               </Show>
+              <Show when={newPropType() === "currency"}>
+                <div class="row" style="gap: 6px; align-items: center">
+                  <span class="muted" style="font-size: 11.5px; flex-shrink: 0">Symbol</span>
+                  <input
+                    class="input compact"
+                    style="width: 64px"
+                    maxlength={4}
+                    value={newPropCurrencySym()}
+                    onInput={(e) => setNewPropCurrencySym(e.currentTarget.value)}
+                    placeholder="$"
+                  />
+                  <For each={["$", "€", "£", "¥"]}>
+                    {(sym) => (
+                      <button
+                        type="button"
+                        class={newPropCurrencySym() === sym ? "ghost-pill active" : "ghost-pill"}
+                        onClick={() => setNewPropCurrencySym(sym)}
+                      >
+                        {sym}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
               <Show when={newPropType() === "relation"}>
                 <select
                   class="input compact"
@@ -1335,6 +1607,45 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                     {(m) => <option value={m.name}>Link to: ❖ {m.name}</option>}
                   </For>
                 </select>
+                <label class="popover-check-row" style="padding: 2px 0">
+                  <input
+                    type="checkbox"
+                    checked={newPropTwoWay()}
+                    onChange={(e) => setNewPropTwoWay(e.currentTarget.checked)}
+                  />
+                  <span>Two-way relation (sync reverse property)</span>
+                </label>
+                <Show when={newPropTwoWay()}>
+                  <div class="row" style="gap: 6px; flex-wrap: wrap">
+                    <Show when={availableCollectionBlocks().length > 0}>
+                      <select
+                        class="input compact"
+                        style="flex: 1; min-width: 140px"
+                        value={newPropReverseBlockId()}
+                        onChange={(e) => setNewPropReverseBlockId(e.currentTarget.value)}
+                      >
+                        <option value="">Target collection (optional)</option>
+                        <For each={availableCollectionBlocks()}>
+                          {(cb) => (
+                            <option value={String(cb.id)}>
+                              ⊞ {cb.title}
+                              {cb.containerTitle && cb.containerTitle !== cb.title
+                                ? ` (${cb.containerTitle})`
+                                : ""}
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                    </Show>
+                    <input
+                      class="input compact"
+                      style="flex: 1; min-width: 140px"
+                      value={newPropReverseField()}
+                      onInput={(e) => setNewPropReverseField(e.currentTarget.value)}
+                      placeholder="Reverse property name (e.g. Tasks)"
+                    />
+                  </div>
+                </Show>
               </Show>
               <DefaultValueEditor
                 type={newPropType()}

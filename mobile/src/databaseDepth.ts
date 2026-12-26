@@ -279,3 +279,284 @@ export function computeTwoWayMirrorDeltas(
 
   return mirrorDeltas;
 }
+
+/* ============================================================================
+ * Collection Export Helpers (CSV / JSON / Markdown) & Extended Column Summaries
+ * ============================================================================ */
+
+export type MobileCellResolver = (
+  row: TrackrNode,
+  col: string,
+) => PropValue | string | null | undefined;
+
+function resolveExportCellString(
+  row: TrackrNode,
+  col: string,
+  resolver?: MobileCellResolver,
+): string {
+  if (resolver) {
+    const custom = resolver(row, col);
+    if (custom !== undefined && custom !== null) return String(custom);
+    return "";
+  }
+  if (col === "title") return row.title || "";
+  if (col === "updated_at") return row.updated_at || "";
+  const raw = row.props?.[col];
+  if (raw === undefined || raw === null) return "";
+  return String(raw);
+}
+
+function escapeCsvCell(val: string): string {
+  let safe = val;
+  if (
+    (/^[\s\u0000-\u001f]*[=+\-@]/.test(safe) || /^[\t\r\n]/.test(safe)) &&
+    !/^-\d+(?:\.\d+)?$/.test(safe)
+  ) {
+    safe = `'${safe}`;
+  }
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+function normalizeExportCols(cols: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const c of cols) {
+    const clean = c.trim();
+    if (!clean || clean === "page" || clean.startsWith("_") || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/** Export collection rows to RFC-4180 CSV with spreadsheet formula-injection neutralization. */
+export function exportCollectionToCsv(
+  rows: readonly TrackrNode[],
+  cols: readonly string[],
+  resolver?: MobileCellResolver,
+): string {
+  const cleanCols = normalizeExportCols(cols);
+  const hasTitleCol = cleanCols.some((c) => c.toLowerCase() === "title");
+  const header = hasTitleCol ? cleanCols : ["Title", ...cleanCols];
+  const lines: string[] = [header.map(escapeCsvCell).join(",")];
+  for (const row of rows) {
+    const cells = hasTitleCol
+      ? cleanCols.map((c) => resolveExportCellString(row, c, resolver))
+      : [row.title || "", ...cleanCols.map((c) => resolveExportCellString(row, c, resolver))];
+    lines.push(cells.map(escapeCsvCell).join(","));
+  }
+  return lines.join("\n");
+}
+
+/** Export collection rows to pretty-printed JSON. */
+export function exportCollectionToJson(
+  rows: readonly TrackrNode[],
+  cols: readonly string[],
+  resolver?: MobileCellResolver,
+): string {
+  const cleanCols = normalizeExportCols(cols);
+  const items = rows.map((row) => {
+    const properties: Record<string, string> = {};
+    for (const c of cleanCols) {
+      if (c.toLowerCase() === "title") continue;
+      properties[c] = resolveExportCellString(row, c, resolver);
+    }
+    return {
+      id: row.id,
+      title: row.title || "",
+      updated_at: row.updated_at || "",
+      properties,
+    };
+  });
+  return JSON.stringify(items, null, 2);
+}
+
+function escapeMdTableCell(val: string): string {
+  return val
+    .replace(/\r?\n/g, " ")
+    .replace(/\|/g, "\\|")
+    .trim();
+}
+
+/** Export collection rows to a GitHub-Flavored Markdown table. */
+export function exportCollectionToMarkdown(
+  rows: readonly TrackrNode[],
+  cols: readonly string[],
+  resolver?: MobileCellResolver,
+): string {
+  const cleanCols = normalizeExportCols(cols);
+  const hasTitleCol = cleanCols.some((c) => c.toLowerCase() === "title");
+  const header = hasTitleCol ? cleanCols : ["Title", ...cleanCols];
+  const lines: string[] = [
+    `| ${header.map(escapeMdTableCell).join(" | ")} |`,
+    `| ${header.map(() => "---").join(" | ")} |`,
+  ];
+  for (const row of rows) {
+    const cells = hasTitleCol
+      ? cleanCols.map((c) => escapeMdTableCell(resolveExportCellString(row, c, resolver)))
+      : [
+          escapeMdTableCell(row.title || ""),
+          ...cleanCols.map((c) => escapeMdTableCell(resolveExportCellString(row, c, resolver))),
+        ];
+    lines.push(`| ${cells.join(" | ")} |`);
+  }
+  return lines.join("\n");
+}
+
+export type MobileColSummaryAgg =
+  | "none"
+  | "count"
+  | "filled"
+  | "empty"
+  | "pct_filled"
+  | "unique"
+  | "sum"
+  | "avg"
+  | "min"
+  | "max"
+  | "median"
+  | "range"
+  | "checked"
+  | "unchecked"
+  | "pct_checked"
+  | "pct_unchecked"
+  | "earliest_date"
+  | "latest_date"
+  | "date_range";
+
+function parseSummaryNumber(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return NaN;
+  const cleaned = trimmed.replace(/[$€£¥,%\s]/g, "");
+  if (cleaned !== "") {
+    const plain = Number(cleaned);
+    if (Number.isFinite(plain)) return plain;
+  }
+  const hm =
+    /^(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?(?:\s*(\d+(?:\.\d+)?)\s*m(?:ins?|inutes?)?)?$/i.exec(
+      trimmed,
+    );
+  if (hm) {
+    const hrs = Number(hm[1]);
+    const mins = hm[2] ? Number(hm[2]) : 0;
+    if (Number.isFinite(hrs) && Number.isFinite(mins)) return hrs + mins / 60;
+  }
+  const mm = /^(\d+(?:\.\d+)?)\s*m(?:ins?|inutes?)?$/i.exec(trimmed);
+  if (mm) {
+    const mins = Number(mm[1]);
+    if (Number.isFinite(mins)) return mins / 60;
+  }
+  return NaN;
+}
+
+function fmtSummaryNum(n: number): string {
+  if (!Number.isFinite(n)) return "--";
+  const rounded = Math.round(n * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/\.?0+$/, "");
+}
+
+function diffIsoSummaryDays(startIso: string, endIso: string): number {
+  const s = startIso.split("-").map(Number);
+  const e = endIso.split("-").map(Number);
+  const t0 = Date.UTC(s[0], s[1] - 1, s[2]);
+  const t1 = Date.UTC(e[0], e[1] - 1, e[2]);
+  return Math.round((t1 - t0) / 86_400_000);
+}
+
+/**
+ * Compute mobile column summary aggregations including numeric (`sum`, `avg`, `min`, `max`,
+ * `median`, `range`), checkbox (`checked`, `unchecked`, `pct_checked`, `pct_unchecked`),
+ * date (`earliest_date`, `latest_date`, `date_range`), and general counts (`count`, `filled`,
+ * `empty`, `pct_filled`, `unique`).
+ */
+export function computeMobileColSummary(
+  rows: readonly TrackrNode[],
+  col: string,
+  agg: MobileColSummaryAgg,
+  resolver?: MobileCellResolver,
+): string {
+  if (agg === "none") return "";
+  if (agg === "count") return `${rows.length}`;
+
+  const rawVals = rows.map((row) => {
+    if (resolver) return resolver(row, col);
+    if (col === "title") return row.title;
+    if (col === "updated_at") return row.updated_at;
+    return row.props?.[col];
+  });
+  const strVals = rawVals.map((v) => (v === undefined || v === null ? "" : String(v).trim()));
+
+  if (agg === "filled") return `${strVals.filter((v) => v !== "").length} filled`;
+  if (agg === "empty") return `${strVals.filter((v) => v === "").length} empty`;
+  if (agg === "pct_filled") {
+    const cnt = strVals.filter((v) => v !== "").length;
+    const pct = rows.length > 0 ? Math.round((cnt / rows.length) * 100) : 0;
+    return `${pct}% filled`;
+  }
+  if (agg === "unique") {
+    return `${new Set(strVals.filter((v) => v !== "")).size} unique`;
+  }
+
+  if (
+    agg === "checked" ||
+    agg === "unchecked" ||
+    agg === "pct_checked" ||
+    agg === "pct_unchecked"
+  ) {
+    const checked = rawVals.filter((v) => parseCheckboxValue(v === null ? undefined : v)).length;
+    const unchecked = rows.length - checked;
+    if (agg === "checked") return `${checked}/${rows.length} checked`;
+    if (agg === "unchecked") return `${unchecked}/${rows.length} unchecked`;
+    if (agg === "pct_checked") {
+      const pct = rows.length > 0 ? Math.round((checked / rows.length) * 100) : 0;
+      return `${pct}% checked`;
+    }
+    const pct = rows.length > 0 ? Math.round((unchecked / rows.length) * 100) : 0;
+    return `${pct}% unchecked`;
+  }
+
+  if (agg === "earliest_date" || agg === "latest_date" || agg === "date_range") {
+    const dates: string[] = [];
+    for (const s of strVals) {
+      const m = s.match(/(\d{4}-\d{2}-\d{2})/);
+      if (m) dates.push(m[1]);
+    }
+    if (dates.length === 0) return "--";
+    dates.sort();
+    const earliest = dates[0];
+    const latest = dates[dates.length - 1];
+    if (agg === "earliest_date") return earliest;
+    if (agg === "latest_date") return latest;
+    const spanDays = Math.max(0, diffIsoSummaryDays(earliest, latest));
+    return `${spanDays}d`;
+  }
+
+  const nums = strVals.map(parseSummaryNumber).filter((n) => Number.isFinite(n));
+  if (nums.length === 0) return "--";
+
+  if (agg === "sum") {
+    return `Sum ${fmtSummaryNum(nums.reduce((a, b) => a + b, 0))}`;
+  }
+  if (agg === "avg") {
+    const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
+    return `Avg ${fmtSummaryNum(avg)}`;
+  }
+  if (agg === "min") {
+    return `Min ${fmtSummaryNum(Math.min(...nums))}`;
+  }
+  if (agg === "max") {
+    return `Max ${fmtSummaryNum(Math.max(...nums))}`;
+  }
+  if (agg === "median") {
+    const sorted = [...nums].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    const med = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    return `Med ${fmtSummaryNum(med)}`;
+  }
+  if (agg === "range") {
+    const mn = Math.min(...nums);
+    const mx = Math.max(...nums);
+    return `Range ${fmtSummaryNum(mx - mn)}`;
+  }
+  return "";
+}

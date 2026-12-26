@@ -28,10 +28,12 @@ import { isSafeEmbedPdfUrl, safeMediaUrl } from "../urlSafety";
 import { appendSafeInlineDom, type LivePreviewCallbacks } from "./inlineWidgets";
 import { MarkdownTableWidget } from "./tableWidget";
 import {
-  applyTranscludedBodyEdit,
+  applyTranscludedBodyEditPreservingEmbeds,
+  HYDRATE_TRANSCLUDED_NODE_EVENT,
   parseWikiImageEmbedInner,
   resolveRichTransclusionData,
   SAVE_TRANSCLUDED_NODE_EVENT,
+  type HydrateTranscludedNodeDetail,
   type ParsedWikiImageEmbed,
   type SaveTranscludedNodeDetail,
 } from "./transclusion";
@@ -485,6 +487,38 @@ class ExternalEmbedWidget extends WidgetType {
   }
 }
 
+export interface ParsedToggleHeading {
+  level: 0 | 1 | 2 | 3;
+  text: string;
+}
+
+/** Parses optional `#`, `##`, `###` heading prefix inside a `<summary>` toggle title. */
+export function parseToggleHeadingSummary(rawSummary: string): ParsedToggleHeading {
+  const trimmed = (rawSummary || "").trim();
+  const m = trimmed.match(/^(#{1,3})\s+([\s\S]+)$/);
+  if (m) {
+    return {
+      level: m[1].length as 1 | 2 | 3,
+      text: m[2].trim(),
+    };
+  }
+  return {
+    level: 0,
+    text: trimmed || "Toggle",
+  };
+}
+
+/** Formats a `<details>` toggle block cleanly while preserving open state and summary. */
+export function formatToggleDetailsBlock(open: boolean, summary: string, body: string): string {
+  const openTag = open ? "<details open>" : "<details>";
+  const cleanSummary = summary.trim() || "Toggle";
+  const cleanBody = body.replace(/\r\n/g, "\n").trim();
+  if (!cleanBody) {
+    return `${openTag}\n<summary>${cleanSummary}</summary>\n\n</details>`;
+  }
+  return `${openTag}\n<summary>${cleanSummary}</summary>\n\n${cleanBody}\n</details>`;
+}
+
 class ToggleBlockWidget extends WidgetType {
   constructor(
     readonly summary: string,
@@ -504,13 +538,23 @@ class ToggleBlockWidget extends WidgetType {
     );
   }
   toDOM(view: EditorView) {
+    const parsedSum = parseToggleHeadingSummary(this.summary);
     const details = document.createElement("details");
-    details.className = "md-toggle-block cm-md-toggle-block";
+    details.className =
+      parsedSum.level > 0
+        ? `md-toggle-block cm-md-toggle-block is-h${parsedSum.level}`
+        : "md-toggle-block cm-md-toggle-block";
     if (this.open) details.open = true;
 
     const sum = document.createElement("summary");
-    sum.className = "md-toggle-summary";
-    appendSafeInlineDom(sum, this.summary || "Toggle", this.opts);
+    sum.className =
+      parsedSum.level > 0
+        ? `md-toggle-summary md-toggle-summary-h${parsedSum.level}`
+        : "md-toggle-summary";
+    const sumLabel = document.createElement("span");
+    sumLabel.className = "md-toggle-summary-text";
+    appendSafeInlineDom(sumLabel, parsedSum.text, this.opts);
+    sum.appendChild(sumLabel);
 
     const editBtn = document.createElement("button");
     editBtn.type = "button";
@@ -529,31 +573,129 @@ class ToggleBlockWidget extends WidgetType {
 
     const content = document.createElement("div");
     content.className = "md-toggle-body";
-    if (this.body.trim()) {
-      for (const blk of parseMarkdownBlocks(this.body)) {
-        const el = document.createElement("div");
-        el.className = blk.kind === "heading" ? `md-toggle-h h${Math.min(3, blk.level)}` : "md-toggle-line";
-        if (blk.kind === "para" || blk.kind === "heading" || blk.kind === "quote") {
-          appendSafeInlineDom(el, blk.text, this.opts);
-        } else if (blk.kind === "bullet" || blk.kind === "ordered" || blk.kind === "task") {
-          el.textContent = blk.kind === "task" ? (blk.checked ? "☑ " : "☐ ") : blk.kind === "ordered" ? `${blk.num}. ` : "• ";
-          appendSafeInlineDom(el, blk.text, this.opts);
-        } else if (blk.kind === "code") {
-          const pre = document.createElement("pre");
-          pre.className = "md-toggle-code";
-          pre.textContent = blk.code;
-          el.appendChild(pre);
-        } else {
-          continue;
+    content.title = "Click to edit toggle content inline";
+
+    let currentBody = this.body;
+    let inlineEditing = false;
+
+    const renderBodyContent = (mdBody: string) => {
+      content.innerHTML = "";
+      if (mdBody.trim()) {
+        for (const blk of parseMarkdownBlocks(mdBody)) {
+          const el = document.createElement("div");
+          el.className = blk.kind === "heading" ? `md-toggle-h h${Math.min(3, blk.level)}` : "md-toggle-line";
+          if (blk.kind === "para" || blk.kind === "heading" || blk.kind === "quote") {
+            appendSafeInlineDom(el, blk.text, this.opts);
+          } else if (blk.kind === "bullet" || blk.kind === "ordered" || blk.kind === "task") {
+            el.textContent = blk.kind === "task" ? (blk.checked ? "☑ " : "☐ ") : blk.kind === "ordered" ? `${blk.num}. ` : "• ";
+            appendSafeInlineDom(el, blk.text, this.opts);
+          } else if (blk.kind === "code") {
+            const pre = document.createElement("pre");
+            pre.className = "md-toggle-code";
+            pre.textContent = blk.code;
+            el.appendChild(pre);
+          } else {
+            continue;
+          }
+          content.appendChild(el);
         }
-        content.appendChild(el);
+      } else {
+        const empty = document.createElement("div");
+        empty.className = "muted";
+        empty.textContent = "Empty toggle — click to add content";
+        content.appendChild(empty);
       }
-    } else {
-      const empty = document.createElement("div");
-      empty.className = "muted";
-      empty.textContent = "Empty toggle — click Edit to add content";
-      content.appendChild(empty);
-    }
+    };
+
+    const commitInlineBody = (nextBody: string) => {
+      if (!inlineEditing) return;
+      inlineEditing = false;
+      const rootEl = details.parentElement ?? details;
+      const base = view.posAtDOM(rootEl);
+      if (base < 0) {
+        renderBodyContent(currentBody);
+        return;
+      }
+      const startLine = view.state.doc.lineAt(base);
+      let endLine = startLine;
+      if (!/<\/details>\s*$/i.test(startLine.text.trim())) {
+        let scan = startLine.number + 1;
+        while (scan <= view.state.doc.lines) {
+          const lnObj = view.state.doc.line(scan);
+          if (/^<\/details>\s*$/i.test(lnObj.text.trim())) {
+            endLine = lnObj;
+            break;
+          }
+          scan += 1;
+        }
+      }
+      const replacement = formatToggleDetailsBlock(details.open, this.summary, nextBody);
+      currentBody = nextBody.trim();
+      view.dispatch({
+        changes: { from: startLine.from, to: endLine.to, insert: replacement },
+      });
+      this.opts.onDocMutateSave(view.state.doc.toString());
+      renderBodyContent(currentBody);
+    };
+
+    const enterInlineEdit = () => {
+      if (inlineEditing) return;
+      inlineEditing = true;
+      content.innerHTML = "";
+      const ta = document.createElement("textarea");
+      ta.className = "md-toggle-inline-editor";
+      ta.value = currentBody;
+      ta.rows = Math.max(2, Math.min(12, currentBody.split("\n").length + 1));
+      ta.placeholder = "Write toggle content (⌘↵ or click outside to save, Esc to cancel)…";
+      let cancelled = false;
+      ta.addEventListener("mousedown", (ev) => ev.stopPropagation());
+      ta.addEventListener("click", (ev) => ev.stopPropagation());
+      ta.addEventListener("keydown", (ev) => {
+        ev.stopPropagation();
+        if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          commitInlineBody(ta.value);
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          cancelled = true;
+          inlineEditing = false;
+          renderBodyContent(currentBody);
+        }
+      });
+      ta.addEventListener("blur", () => {
+        if (cancelled) return;
+        commitInlineBody(ta.value);
+      });
+      content.appendChild(ta);
+      queueMicrotask(() => {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      });
+    };
+
+    renderBodyContent(currentBody);
+    content.addEventListener("mousedown", (e) => {
+      if (inlineEditing) {
+        e.stopPropagation();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("a, button, .md-wikilink, .md-tag")) return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    content.addEventListener("click", (e) => {
+      if (inlineEditing) {
+        e.stopPropagation();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("a, button, .md-wikilink, .md-tag")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      enterInlineEdit();
+    });
+
     details.appendChild(content);
 
     details.addEventListener("toggle", () => {
@@ -697,6 +839,8 @@ class WikiImageBlockWidget extends WidgetType {
   }
 }
 
+const requestedHydrationIds = new Set<number>();
+
 class TransclusionWidget extends WidgetType {
   constructor(
     readonly target: string,
@@ -718,10 +862,35 @@ class TransclusionWidget extends WidgetType {
       other.alias === this.alias &&
       other.exists === this.exists &&
       other.editable === this.editable &&
-      other.rawBody === this.rawBody
+      other.rawBody === this.rawBody &&
+      Boolean(other.sourceNode?.body_omitted) === Boolean(this.sourceNode?.body_omitted)
     );
   }
   toDOM(view: EditorView) {
+    const isOmitted = Boolean(this.sourceNode?.body_omitted);
+    if (this.sourceNode && isOmitted && !requestedHydrationIds.has(this.sourceNode.id)) {
+      requestedHydrationIds.add(this.sourceNode.id);
+      const hydrateCb = (
+        this.opts as LivePreviewCallbacks & {
+          onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null> | void;
+        }
+      ).onHydrateNode;
+      if (hydrateCb) {
+        void Promise.resolve(hydrateCb(this.sourceNode.id)).finally(() => {
+          requestedHydrationIds.delete(this.sourceNode!.id);
+        });
+      } else if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent<HydrateTranscludedNodeDetail>(HYDRATE_TRANSCLUDED_NODE_EVENT, {
+            detail: { nodeId: this.sourceNode.id, workspaceId: this.sourceNode.workspace_id },
+          }),
+        );
+        window.setTimeout(() => requestedHydrationIds.delete(this.sourceNode!.id), 4000);
+      }
+    } else if (this.sourceNode && !isOmitted) {
+      requestedHydrationIds.delete(this.sourceNode.id);
+    }
+
     const card = document.createElement("div");
     card.className = this.exists
       ? "md-transclusion-card synced"
@@ -759,6 +928,13 @@ class TransclusionWidget extends WidgetType {
         const msg = document.createElement("div");
         msg.className = "muted";
         msg.textContent = `Note "${this.target}" not found — click title to create.`;
+        body.appendChild(msg);
+        return;
+      }
+      if (this.sourceNode?.body_omitted) {
+        const msg = document.createElement("div");
+        msg.className = "muted";
+        msg.textContent = "Loading synced note…";
         body.appendChild(msg);
         return;
       }
@@ -853,8 +1029,12 @@ class TransclusionWidget extends WidgetType {
       const syncEditBtn = document.createElement("button");
       syncEditBtn.type = "button";
       syncEditBtn.className = "ghost-tool";
-      syncEditBtn.textContent = "Edit synced";
-      syncEditBtn.title = "Edit this synced block inline — saves live to the source note";
+      const srcOmitted = Boolean(srcNode.body_omitted);
+      syncEditBtn.disabled = srcOmitted;
+      syncEditBtn.textContent = srcOmitted ? "Loading…" : "Edit synced";
+      syncEditBtn.title = srcOmitted
+        ? "Loading full note content before editing"
+        : "Edit this synced block inline — saves live to the source note";
       syncEditBtn.addEventListener("mousedown", (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -863,6 +1043,8 @@ class TransclusionWidget extends WidgetType {
         e.preventDefault();
         e.stopPropagation();
         if (editingSynced) return;
+        const latestSrc = this.opts.getAllNodes().find((n) => n.id === srcNode.id) ?? srcNode;
+        if (latestSrc.body_omitted) return;
         editingSynced = true;
         body.innerHTML = "";
         const ta = document.createElement("textarea");
@@ -880,13 +1062,23 @@ class TransclusionWidget extends WidgetType {
         cancelBtn.className = "btn compact";
         cancelBtn.textContent = "Cancel";
         const commitSync = () => {
-          const nextFullBody = applyTranscludedBodyEdit(srcNode.body_md, ta.value, this.blockId);
+          const freshSrc = this.opts.getAllNodes().find((n) => n.id === srcNode.id) ?? srcNode;
+          if (freshSrc.body_omitted) {
+            editingSynced = false;
+            renderReadBody(this.rawBody);
+            return;
+          }
+          const nextFullBody = applyTranscludedBodyEditPreservingEmbeds(
+            freshSrc.body_md,
+            ta.value,
+            this.blockId,
+          );
           if (this.opts.onSaveTranscludedNode) {
-            this.opts.onSaveTranscludedNode(srcNode, nextFullBody);
+            this.opts.onSaveTranscludedNode(freshSrc, nextFullBody);
           } else {
             window.dispatchEvent(
               new CustomEvent<SaveTranscludedNodeDetail>(SAVE_TRANSCLUDED_NODE_EVENT, {
-                detail: { node: srcNode, nextBody: nextFullBody },
+                detail: { node: freshSrc, nextBody: nextFullBody },
               }),
             );
           }

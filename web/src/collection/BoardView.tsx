@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { computeAnchoredPopoverStyle } from "../anchoredPopover";
 import { isNarrowViewport } from "../app/mobile";
@@ -16,6 +16,7 @@ import {
 } from "../api";
 import { SelectPillLabel } from "../WikilinkText";
 import { checklistStatsOf } from "../markdownHelpers";
+import { resolveCardThumbnail } from "../pageCovers";
 import { createKeySelector, shallowArrayEqual } from "../reactive";
 import { groupValueForColumn, UNASSIGNED_GROUP } from "../collectionEngine";
 import { BLOCK_DRAG_TYPE, isDragLeavingElement, readDraggedNodeIds } from "../dragTransfer";
@@ -26,16 +27,24 @@ import { rowActionNeedsIcon } from "./rowActions";
 import { IconPlay } from "../Icons";
 
 const VIRTUAL_BOARD_COL_MIN = 80;
+const BOARD_COL_DRAG_TYPE = "application/x-trackr-board-col";
 
 export interface BoardViewProps {
   colNames: string[];
   colMap: Map<string, TrackrNode[]>;
   groupKey: string;
   isEditableProp: boolean;
+  groupRawValues?: Map<string, PropValue>;
   choices: string[];
   cardCols: string[];
   nodes: TrackrNode[];
   allNodes?: TrackrNode[];
+  blobBaseUrl?: string;
+  colorColumns?: boolean;
+  showCover?: boolean;
+  locked?: boolean;
+  onReorderBoardCol?: (sourceCol: string, targetCol: string) => void;
+  onHydrateNode?: (nodeId: number) => void;
   onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
   addLabel?: string;
   groupField: FormField | undefined;
@@ -55,7 +64,11 @@ export interface BoardViewProps {
   wipLimits?: Record<string, number>;
   onSetWipLimit?: (colName: string, limit: number | null) => void;
   readFieldValue?: (node: TrackrNode, col: string) => string;
-  onQuickCreateInCol: (colName: string, title: string) => Promise<void> | void;
+  onQuickCreateInCol: (
+    colName: string,
+    title: string,
+    extraProps?: Record<string, PropValue>,
+  ) => Promise<void> | void;
   onOpenBoardOptionMenu: (col: string, opt: string, left: number, top: number) => void;
   onAddBoardGroup: (groupKey: string, label: string) => void;
   onFocusRow: (id: number) => void;
@@ -112,10 +125,46 @@ export function BoardView(props: BoardViewProps) {
   const [wipDraft, setWipDraft] = createSignal("");
   const [collapsedLanes, setCollapsedLanes] = createSignal<Set<string>>(new Set());
   const [dragOverCell, setDragOverCell] = createSignal<string | null>(null);
+  const [draggingColName, setDraggingColName] = createSignal<string | null>(null);
+  const [dragOverHeaderCol, setDragOverHeaderCol] = createSignal<string | null>(null);
+  const [quickAddLaneCell, setQuickAddLaneCell] = createSignal<string | null>(null);
+  const [quickAddLaneText, setQuickAddLaneText] = createSignal("");
 
   const isNodeDragging = createKeySelector(draggingNodeId);
   const isColDragOver = createKeySelector(dragOverCol);
   const isQuickAddingCol = createKeySelector(() => props.quickAddCol);
+
+  // Hydrate body_omitted cards so notes (≡), checklist counts (✓ x/y), and covers appear reliably.
+  createEffect(
+    () => {
+      const ids: number[] = [];
+      for (const colName of props.colNames) {
+        for (const n of (props.colMap.get(colName) ?? []).slice(0, 60)) {
+          if (n.body_omitted) ids.push(n.id);
+        }
+      }
+      return ids;
+    },
+    (ids) => {
+      if (!props.onHydrateNode || ids.length === 0) return;
+      for (const id of ids) props.onHydrateNode(id);
+    },
+  );
+
+  function resolveTargetColValue(colName: string): PropValue {
+    if (colName === UNASSIGNED_GROUP) return "";
+    const raw = props.groupRawValues?.get(colName);
+    if (raw !== undefined) return raw;
+    return groupValueForColumn(colName);
+  }
+
+  function coverPosStyleFor(n: TrackrNode): string | undefined {
+    const raw = n.props._cover_pos;
+    if (raw === undefined || raw === null || raw === "") return undefined;
+    const num = Number(raw);
+    if (Number.isFinite(num)) return `50% ${Math.max(0, Math.min(100, num))}%`;
+    return undefined;
+  }
 
   const activeSwimlane = () => {
     const sw = (props.swimlaneBy || "").trim();
@@ -258,14 +307,14 @@ export function BoardView(props: BoardViewProps) {
     }
     setDraggingNodeId(null);
     if (ids.length === 0 || (!props.onQuickPropChange && !props.onQuickPropsChange)) return;
-    const nextColVal = groupValueForColumn(colName);
+    const nextColVal = resolveTargetColValue(colName);
     const sw = activeSwimlane();
     const nextLaneVal = laneName !== undefined ? groupValueForColumn(laneName) : undefined;
     for (const id of ids) {
       const moved = props.nodes.find((x) => x.id === id);
       if (!moved) continue;
       const patch: Record<string, PropValue> = {};
-      if (props.isEditableProp && String(moved.props[props.groupKey] ?? "") !== nextColVal) {
+      if (props.isEditableProp && String(moved.props[props.groupKey] ?? "") !== String(nextColVal)) {
         patch[props.groupKey] = nextColVal;
       }
       if (sw && nextLaneVal !== undefined && String(moved.props[sw] ?? "") !== nextLaneVal) {
@@ -280,6 +329,234 @@ export function BoardView(props: BoardViewProps) {
         }
       }
     }
+  }
+
+  function renderBoardCard(n: TrackrNode, colName: string, colsToShow: string[]) {
+    const stats = createMemo(() => checklistStatsOf(n.body_md));
+    const hasNotes = () => !n.body_omitted && n.body_md.trim().length > 0;
+    const cover = createMemo(() => (props.showCover ? resolveCardThumbnail(n, props.blobBaseUrl) : null));
+    const coverPos = () => coverPosStyleFor(n);
+    const rowActions = createMemo(() =>
+      props.onRunRowAction ? (props.rowActionsForNode?.(n) ?? []) : [],
+    );
+    return (
+      <div
+        data-item-id={n.id}
+        class={[
+          "board-card",
+          cover() ? "has-cover" : "",
+          isNodeDragging(n.id) ? "dragging" : "",
+          props.isRowFocused(n.id) ? "row-focused" : "",
+          props.highlightClassFor?.(n.id) ?? "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        draggable="true"
+        onDragStart={(e) => {
+          const t = e.target instanceof HTMLElement ? e.target : null;
+          if (t && (t.isContentEditable || t.closest("input, textarea, select"))) {
+            e.preventDefault();
+            return;
+          }
+          setDraggingNodeId(n.id);
+          if (props.onStartItemDrag) {
+            props.onStartItemDrag(n, e);
+          } else {
+            e.dataTransfer?.setData("text/plain", String(n.id));
+            if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+          }
+        }}
+        onDragEnd={() => {
+          setDraggingNodeId(null);
+          setDragOverCol(null);
+          setDragOverCell(null);
+          props.onEndItemDrag?.();
+        }}
+        onClick={(e) => {
+          props.onFocusRow(n.id);
+          props.onOpenNodeWithEvent(n, e);
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 1 && props.onOpenNodeNewTab) {
+            e.preventDefault();
+            props.onOpenNodeNewTab(n);
+          }
+        }}
+        onContextMenu={(e) => props.onOpenRowContextMenu(n, e)}
+      >
+        <Show when={cover()}>
+          {(cov) => (
+            <div
+              class="board-card-cover"
+              style={
+                cov().kind === "gradient"
+                  ? { background: (cov() as { kind: "gradient"; css: string }).css }
+                  : undefined
+              }
+            >
+              <Show when={cov().kind === "image"}>
+                <img
+                  class="board-card-cover-img"
+                  src={(cov() as { kind: "image"; url: string }).url}
+                  style={coverPos() ? { "object-position": coverPos() } : undefined}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                />
+              </Show>
+            </div>
+          )}
+        </Show>
+        <div
+          data-col-idx={0}
+          class={
+            props.isCellFocused(`${n.id}:0`)
+              ? "board-card-title cell-focused"
+              : "board-card-title"
+          }
+        >
+          <div class="board-card-title-row">
+            <div style="flex: 1; min-width: 0">{props.renderEditableTitle(n)}</div>
+            <Show when={props.canQuickPropChange && props.isEditableProp && props.colNames.length > 1}>
+              <div class="popover-anchor board-card-move-anchor" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  class="board-card-move-btn"
+                  title="Move card to another column"
+                  aria-label="Move card to another column"
+                  aria-haspopup="menu"
+                  aria-expanded={isMoveMenuOpen(n.id) ? "true" : "false"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (moveMenuNodeId() === n.id) {
+                      closeMoveMenu();
+                    } else {
+                      setMoveMenuAnchorEl(e.currentTarget);
+                      setMoveMenuNodeId(n.id);
+                    }
+                  }}
+                >
+                  ⇄
+                </button>
+                <Show when={isMoveMenuOpen(n.id)}>
+                  {(() => {
+                    const menuBody = (
+                      <div
+                        class="base-popover board-card-move-popover"
+                        style={
+                          isNarrowViewport()
+                            ? undefined
+                            : computeAnchoredPopoverStyle(moveMenuAnchorEl() ?? undefined, {
+                                minWidth: 170,
+                                maxHeight: 280,
+                                align: "right",
+                              })
+                        }
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div class="popover-label">Move to column</div>
+                        <div class="popover-list">
+                          <For each={props.colNames}>
+                            {(targetCol) => {
+                              const isCurrent = () => targetCol === colName;
+                              const tColor = () => notionColorForValue(targetCol, props.groupColors);
+                              return (
+                                <button
+                                  type="button"
+                                  class={isCurrent() ? "popover-item active" : "popover-item"}
+                                  onClick={() => {
+                                    closeMoveMenu();
+                                    if (isCurrent()) return;
+                                    props.onQuickPropChange?.(
+                                      n,
+                                      props.groupKey,
+                                      resolveTargetColValue(targetCol),
+                                    );
+                                  }}
+                                >
+                                  <span class={`status-mini-dot ndot-${tColor()}`} />
+                                  <span class="popover-item-label">{targetCol}</span>
+                                  <Show when={isCurrent()}>
+                                    <span class="popover-check">✓</span>
+                                  </Show>
+                                </button>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      </div>
+                    );
+                    return isNarrowViewport() ? (
+                      <MobileSheetPortal onClose={closeMoveMenu}>{menuBody}</MobileSheetPortal>
+                    ) : (
+                      <Portal>{menuBody}</Portal>
+                    );
+                  })()}
+                </Show>
+              </div>
+            </Show>
+          </div>
+        </div>
+        <Show when={colsToShow.length > 0}>
+          <div class="card-props-wrap">
+            <For each={colsToShow}>
+              {(col, idx) => (
+                <span
+                  data-col-idx={idx() + 1}
+                  class={
+                    props.isCellFocused(`${n.id}:${idx() + 1}`)
+                      ? "list-chip-slot cell-focused"
+                      : "list-chip-slot"
+                  }
+                  onClick={() => props.onFocusCell(n.id, idx() + 1)}
+                >
+                  {props.renderEditablePropChip(n, col, true)}
+                </span>
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={hasNotes() || stats().total > 0}>
+          <div class="trello-card-badges">
+            <Show when={hasNotes()}>
+              <span class="trello-badge" title="Has notes">
+                ≡
+              </span>
+            </Show>
+            <Show when={stats().total > 0}>
+              <span
+                class={stats().done === stats().total ? "trello-badge done" : "trello-badge"}
+                title={`${stats().done} of ${stats().total} checklist items done`}
+              >
+                ✓ {stats().done}/{stats().total}
+              </span>
+            </Show>
+          </div>
+        </Show>
+        <Show when={rowActions().length > 0}>
+          <div class="row-actions-strip card-row-actions" onClick={(e) => e.stopPropagation()}>
+            <For each={rowActions()}>
+              {(a) => (
+                <button
+                  type="button"
+                  class="row-action-btn"
+                  title={a.description || `Run “${a.name}” on ${n.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onRunRowAction?.(a, n);
+                  }}
+                >
+                  <Show when={rowActionNeedsIcon(a.name)}>
+                    <span class="row-action-glyph"><IconPlay size={10} /></span>
+                  </Show>
+                  <span>{a.name}</span>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+      </div>
+    );
   }
 
   const canEditLocalSelectGroup = () => {
@@ -407,51 +684,70 @@ export function BoardView(props: BoardViewProps) {
                               onDrop={(e) => dropIdsIntoCell(e, colName, lane.name)}
                             >
                               <For each={cellItems()}>
-                                {(n) => (
-                                  <div
-                                    data-item-id={n.id}
-                                    class={[
-                                      "board-card",
-                                      isNodeDragging(n.id) ? "dragging" : "",
-                                      props.isRowFocused(n.id) ? "row-focused" : "",
-                                      props.highlightClassFor?.(n.id) ?? "",
-                                    ]
-                                      .filter(Boolean)
-                                      .join(" ")}
-                                    draggable="true"
-                                    onDragStart={(e) => {
-                                      setDraggingNodeId(n.id);
-                                      if (props.onStartItemDrag) {
-                                        props.onStartItemDrag(n, e);
-                                      } else {
-                                        e.dataTransfer?.setData("text/plain", String(n.id));
-                                        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-                                      }
-                                    }}
-                                    onDragEnd={() => {
-                                      setDraggingNodeId(null);
-                                      setDragOverCell(null);
-                                      props.onEndItemDrag?.();
-                                    }}
-                                    onClick={(e) => {
-                                      props.onFocusRow(n.id);
-                                      props.onOpenNodeWithEvent(n, e);
-                                    }}
-                                    onContextMenu={(e) => props.onOpenRowContextMenu(n, e)}
-                                  >
-                                    <div class="board-card-title">{props.renderEditableTitle(n)}</div>
-                                    <Show when={props.cardCols.length > 0}>
-                                      <div class="card-props">
-                                        <For
-                                          each={props.cardCols.filter((c) => c !== activeSwimlane())}
-                                        >
-                                          {(c) => props.renderEditablePropChip(n, c, false)}
-                                        </For>
-                                      </div>
-                                    </Show>
-                                  </div>
-                                )}
+                                {(n) =>
+                                  renderBoardCard(
+                                    n,
+                                    colName,
+                                    props.cardCols.filter((c) => c !== activeSwimlane()),
+                                  )
+                                }
                               </For>
+                              <Show when={props.canQuickCreate}>
+                                <Show
+                                  when={quickAddLaneCell() === cellKey()}
+                                  fallback={
+                                    <button
+                                      type="button"
+                                      class="board-add-btn board-swimlane-add-btn"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setQuickAddLaneCell(cellKey());
+                                        setQuickAddLaneText("");
+                                      }}
+                                    >
+                                      + Add
+                                    </button>
+                                  }
+                                >
+                                  <form
+                                    class="board-quick-form"
+                                    onSubmit={(e) => {
+                                      e.preventDefault();
+                                      const title = quickAddLaneText().trim();
+                                      if (!title) {
+                                        setQuickAddLaneCell(null);
+                                        return;
+                                      }
+                                      const swField = activeSwimlane();
+                                      const extra: Record<string, PropValue> = {};
+                                      if (swField && lane.name !== UNASSIGNED_GROUP) {
+                                        extra[swField] = lane.name;
+                                      }
+                                      setQuickAddLaneText("");
+                                      setQuickAddLaneCell(null);
+                                      void props.onQuickCreateInCol(colName, title, extra);
+                                    }}
+                                  >
+                                    <input
+                                      class="input compact"
+                                      ref={(el) => queueMicrotask(() => el.focus({ preventScroll: true }))}
+                                      value={quickAddLaneText()}
+                                      onInput={(e) => setQuickAddLaneText(e.currentTarget.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Escape") {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          setQuickAddLaneCell(null);
+                                        }
+                                      }}
+                                      onBlur={() => {
+                                        if (!quickAddLaneText().trim()) setQuickAddLaneCell(null);
+                                      }}
+                                      placeholder={`New in ${colName}…`}
+                                    />
+                                  </form>
+                                </Show>
+                              </Show>
                             </div>
                           );
                         }}
@@ -507,27 +803,50 @@ export function BoardView(props: BoardViewProps) {
 
           const wipLimit = () => wipLimitOf(colName);
           const wipExceeded = () => wipLimit() > 0 && items().length > wipLimit();
+          const canReorderCols = () => !props.locked && Boolean(props.onReorderBoardCol);
           return (
             <div
               ref={(el) => colScroll.setEl(el)}
               class={[
                 "board-col",
+                props.colorColumns ? `board-col-tinted board-col-tint-${colColor()}` : "",
                 isColDragOver(colName) ? "drag-over" : "",
+                dragOverHeaderCol() === colName ? "col-drop-target" : "",
+                draggingColName() === colName ? "col-dragging" : "",
                 wipExceeded() ? "wip-exceeded" : "",
               ]
                 .filter(Boolean)
                 .join(" ")}
               onDragOver={(e) => {
                 if (e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE)) return;
+                if (draggingColName() && canReorderCols()) {
+                  if (draggingColName() !== colName) {
+                    e.preventDefault();
+                    if (dragOverHeaderCol() !== colName) setDragOverHeaderCol(colName);
+                  }
+                  return;
+                }
                 if (!canDrop()) return;
                 e.preventDefault();
                 if (dragOverCol() !== colName) setDragOverCol(colName);
               }}
               onDragLeave={(e) => {
-                if (isDragLeavingElement(e)) setDragOverCol(null);
+                if (isDragLeavingElement(e)) {
+                  setDragOverCol(null);
+                  if (dragOverHeaderCol() === colName) setDragOverHeaderCol(null);
+                }
               }}
               onDrop={(e) => {
                 if (e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE)) return;
+                const srcCol =
+                  draggingColName() || e.dataTransfer?.getData(BOARD_COL_DRAG_TYPE) || "";
+                if (srcCol && canReorderCols()) {
+                  e.preventDefault();
+                  setDraggingColName(null);
+                  setDragOverHeaderCol(null);
+                  if (srcCol !== colName) props.onReorderBoardCol?.(srcCol, colName);
+                  return;
+                }
                 e.preventDefault();
                 setDragOverCol(null);
                 // Every dragged card moves (a multi-selection drags them all).
@@ -540,15 +859,30 @@ export function BoardView(props: BoardViewProps) {
                 setDraggingNodeId(null);
                 const onChange = props.onQuickPropChange;
                 if (ids.length === 0 || !onChange || !props.isEditableProp) return;
-                const nextValue = groupValueForColumn(colName);
+                const nextValue = resolveTargetColValue(colName);
                 for (const id of ids) {
                   const moved = props.nodes.find((x) => x.id === id);
-                  if (!moved || String(moved.props[props.groupKey] ?? "") === nextValue) continue;
+                  if (!moved || String(moved.props[props.groupKey] ?? "") === String(nextValue)) continue;
                   onChange(moved, props.groupKey, nextValue);
                 }
               }}
             >
-              <div class="board-col-head">
+              <div
+                class={canReorderCols() ? "board-col-head draggable-col-head" : "board-col-head"}
+                draggable={canReorderCols() ? "true" : "false"}
+                title={canReorderCols() ? "Drag header to reorder column" : undefined}
+                onDragStart={(e) => {
+                  if (!canReorderCols()) return;
+                  e.stopPropagation();
+                  setDraggingColName(colName);
+                  e.dataTransfer?.setData(BOARD_COL_DRAG_TYPE, colName);
+                  if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                }}
+                onDragEnd={() => {
+                  setDraggingColName(null);
+                  setDragOverHeaderCol(null);
+                }}
+              >
                 <Show
                   when={canEditThisOpt()}
                   fallback={
@@ -617,204 +951,7 @@ export function BoardView(props: BoardViewProps) {
                 <div aria-hidden="true" style={`height: ${virtualColWindow().topPad}px`} />
               </Show>
               <For each={virtualColWindow().items}>
-                {(n) => {
-                  const stats = createMemo(() => checklistStatsOf(n.body_md));
-                  const hasNotes = () => n.body_md.trim().length > 0;
-                  const rowActions = createMemo(() =>
-                    props.onRunRowAction ? (props.rowActionsForNode?.(n) ?? []) : [],
-                  );
-                  return (
-                  <div
-                    data-item-id={n.id}
-                    class={[
-                      "board-card",
-                      isNodeDragging(n.id) ? "dragging" : "",
-                      props.isRowFocused(n.id) ? "row-focused" : "",
-                      props.highlightClassFor?.(n.id) ?? "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                    draggable="true"
-                    onDragStart={(e) => {
-                      const t = e.target instanceof HTMLElement ? e.target : null;
-                      if (t && (t.isContentEditable || t.closest("input, textarea, select"))) {
-                        e.preventDefault();
-                        return;
-                      }
-                      setDraggingNodeId(n.id);
-                      if (props.onStartItemDrag) {
-                        props.onStartItemDrag(n, e);
-                      } else {
-                        e.dataTransfer?.setData("text/plain", String(n.id));
-                        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-                      }
-                    }}
-                    onDragEnd={() => {
-                      setDraggingNodeId(null);
-                      setDragOverCol(null);
-                      props.onEndItemDrag?.();
-                    }}
-                    onClick={(e) => {
-                      props.onFocusRow(n.id);
-                      props.onOpenNodeWithEvent(n, e);
-                    }}
-                    onAuxClick={(e) => {
-                      if (e.button === 1 && props.onOpenNodeNewTab) {
-                        e.preventDefault();
-                        props.onOpenNodeNewTab(n);
-                      }
-                    }}
-                    onContextMenu={(e) => props.onOpenRowContextMenu(n, e)}
-                  >
-                    <div
-                      data-col-idx={0}
-                      class={
-                        props.isCellFocused(`${n.id}:0`)
-                          ? "board-card-title cell-focused"
-                          : "board-card-title"
-                      }
-                    >
-                      <div class="board-card-title-row">
-                        <div style="flex: 1; min-width: 0">{props.renderEditableTitle(n)}</div>
-                        <Show when={props.canQuickPropChange && props.isEditableProp && props.colNames.length > 1}>
-                          <div class="popover-anchor board-card-move-anchor" onClick={(e) => e.stopPropagation()}>
-                            <button
-                              type="button"
-                              class="board-card-move-btn"
-                              title="Move card to another column"
-                              aria-label="Move card to another column"
-                              aria-haspopup="menu"
-                              aria-expanded={isMoveMenuOpen(n.id) ? "true" : "false"}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (moveMenuNodeId() === n.id) {
-                                  closeMoveMenu();
-                                } else {
-                                  setMoveMenuAnchorEl(e.currentTarget);
-                                  setMoveMenuNodeId(n.id);
-                                }
-                              }}
-                            >
-                              ⇄
-                            </button>
-                            <Show when={isMoveMenuOpen(n.id)}>
-                              {(() => {
-                                const menuBody = (
-                                  <div
-                                    class="base-popover board-card-move-popover"
-                                    style={
-                                      isNarrowViewport()
-                                        ? undefined
-                                        : computeAnchoredPopoverStyle(moveMenuAnchorEl() ?? undefined, {
-                                            minWidth: 170,
-                                            maxHeight: 280,
-                                            align: "right",
-                                          })
-                                    }
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    <div class="popover-label">Move to column</div>
-                                    <div class="popover-list">
-                                      <For each={props.colNames}>
-                                        {(targetCol) => {
-                                          const isCurrent = () => targetCol === colName;
-                                          const tColor = () => notionColorForValue(targetCol, props.groupColors);
-                                          return (
-                                            <button
-                                              type="button"
-                                              class={isCurrent() ? "popover-item active" : "popover-item"}
-                                              onClick={() => {
-                                                closeMoveMenu();
-                                                if (isCurrent()) return;
-                                                props.onQuickPropChange?.(
-                                                  n,
-                                                  props.groupKey,
-                                                  groupValueForColumn(targetCol),
-                                                );
-                                              }}
-                                            >
-                                              <span class={`status-mini-dot ndot-${tColor()}`} />
-                                              <span class="popover-item-label">{targetCol}</span>
-                                              <Show when={isCurrent()}>
-                                                <span class="popover-check">✓</span>
-                                              </Show>
-                                            </button>
-                                          );
-                                        }}
-                                      </For>
-                                    </div>
-                                  </div>
-                                );
-                                return isNarrowViewport() ? (
-                                  <MobileSheetPortal onClose={closeMoveMenu}>{menuBody}</MobileSheetPortal>
-                                ) : (
-                                  <Portal>{menuBody}</Portal>
-                                );
-                              })()}
-                            </Show>
-                          </div>
-                        </Show>
-                      </div>
-                    </div>
-                    <div class="card-props-wrap">
-                      <For each={props.cardCols}>
-                        {(col, idx) => (
-                          <span
-                            data-col-idx={idx() + 1}
-                            class={
-                              props.isCellFocused(`${n.id}:${idx() + 1}`)
-                                ? "list-chip-slot cell-focused"
-                                : "list-chip-slot"
-                            }
-                            onClick={() => props.onFocusCell(n.id, idx() + 1)}
-                          >
-                            {props.renderEditablePropChip(n, col, true)}
-                          </span>
-                        )}
-                      </For>
-                    </div>
-                    <Show when={hasNotes() || stats().total > 0}>
-                      <div class="trello-card-badges">
-                        <Show when={hasNotes()}>
-                          <span class="trello-badge" title="Has notes">
-                            ≡
-                          </span>
-                        </Show>
-                        <Show when={stats().total > 0}>
-                          <span
-                            class={stats().done === stats().total ? "trello-badge done" : "trello-badge"}
-                            title={`${stats().done} of ${stats().total} checklist items done`}
-                          >
-                            ✓ {stats().done}/{stats().total}
-                          </span>
-                        </Show>
-                      </div>
-                    </Show>
-                    <Show when={rowActions().length > 0}>
-                      <div class="row-actions-strip card-row-actions" onClick={(e) => e.stopPropagation()}>
-                        <For each={rowActions()}>
-                          {(a) => (
-                            <button
-                              type="button"
-                              class="row-action-btn"
-                              title={a.description || `Run “${a.name}” on ${n.title}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                props.onRunRowAction?.(a, n);
-                              }}
-                            >
-                              <Show when={rowActionNeedsIcon(a.name)}>
-                                <span class="row-action-glyph"><IconPlay size={10} /></span>
-                              </Show>
-                              <span>{a.name}</span>
-                            </button>
-                          )}
-                        </For>
-                      </div>
-                    </Show>
-                  </div>
-                  );
-                }}
+                {(n) => renderBoardCard(n, colName, props.cardCols)}
               </For>
               <Show when={virtualColWindow().bottomPad > 0}>
                 <div aria-hidden="true" style={`height: ${virtualColWindow().bottomPad}px`} />

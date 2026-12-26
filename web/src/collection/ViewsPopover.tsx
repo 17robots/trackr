@@ -7,6 +7,12 @@ import { HIGHLIGHT_COLORS, HIGHLIGHT_OPS, highlightOpNeedsValue } from "./highli
 import { buildPresetPatch, recommendViewsForCollection, VIEW_PRESETS, type RecommendedView } from "./viewPresets";
 import { IconChevronDown, IconGripVertical } from "../Icons";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
+import type {
+  CardPreviewSource,
+  ExtendedCardSize,
+  ExtendedSavedBaseView,
+  ExtendedTimelineZoom,
+} from "./collectionHelpers";
 
 export interface ViewsPopoverProps {
   /** Open straight on the New View form (Alt+V). */
@@ -643,21 +649,54 @@ export function ViewsPopover(props: ViewsPopoverProps) {
             <div class="vs-settings-group">
               {/* Board */}
               <Show when={ev().type === "board"}>
-                <SettingRow label="Group by">
-                  <select
-                    class="input vs-select"
-                    value={ev().groupBy || props.defaultBoardGroupKey}
-                    onChange={(e) => patchDraft({ groupBy: e.currentTarget.value })}
-                  >
-                    <For each={props.allColumns}>
-                      {(c) => <option value={c}>{c}</option>}
-                    </For>
-                    <Show when={!props.allColumns.includes("page")}>
-                      <option value="page">page</option>
-                    </Show>
-                    <option value="view">view</option>
-                  </select>
-                </SettingRow>
+                {(() => {
+                  const ext = () => ev() as ExtendedSavedBaseView;
+                  return (
+                    <>
+                      <SettingRow label="Group by">
+                        <select
+                          class="input vs-select"
+                          value={ev().groupBy || props.defaultBoardGroupKey}
+                          onChange={(e) =>
+                            patchDraft({
+                              groupBy: e.currentTarget.value,
+                              boardColOrder: undefined,
+                            } as Partial<SavedBaseView>)
+                          }
+                        >
+                          <For each={props.allColumns}>
+                            {(c) => <option value={c}>{c}</option>}
+                          </For>
+                          <Show when={!props.allColumns.includes("page")}>
+                            <option value="page">page</option>
+                          </Show>
+                          <option value="view">view</option>
+                        </select>
+                      </SettingRow>
+                      <SettingToggle
+                        label="Hide empty groups"
+                        checked={Boolean(ext().boardHideEmpty)}
+                        onChange={(checked) =>
+                          patchDraft({ boardHideEmpty: checked || undefined } as Partial<SavedBaseView>)
+                        }
+                      />
+                      <SettingToggle
+                        label="Color columns"
+                        checked={Boolean(ext().boardColorColumns)}
+                        onChange={(checked) =>
+                          patchDraft({ boardColorColumns: checked || undefined } as Partial<SavedBaseView>)
+                        }
+                      />
+                      <SettingToggle
+                        label="Card cover preview"
+                        checked={Boolean(ext().boardShowCover)}
+                        onChange={(checked) =>
+                          patchDraft({ boardShowCover: checked || undefined } as Partial<SavedBaseView>)
+                        }
+                      />
+                    </>
+                  );
+                })()}
               </Show>
 
               {/* Calendar */}
@@ -726,6 +765,21 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       {(c) => <option value={c}>{c}</option>}
                     </For>
                   </select>
+                </SettingRow>
+                <SettingRow label="Zoom" stacked>
+                  <div class="segmented vs-seg-full">
+                    <For each={(["day", "week", "month", "quarter", "year"] as ExtendedTimelineZoom[])}>
+                      {(z) => (
+                        <button
+                          type="button"
+                          class={((ev() as ExtendedSavedBaseView).timelineZoom ?? "month") === z ? "active" : ""}
+                          onClick={() => patchDraft({ timelineZoom: z } as Partial<SavedBaseView>)}
+                        >
+                          {z[0].toUpperCase() + z.slice(1)}
+                        </button>
+                      )}
+                    </For>
+                  </div>
                 </SettingRow>
               </Show>
 
@@ -1204,29 +1258,88 @@ export function ViewsPopover(props: ViewsPopoverProps) {
 
               {/* Cards */}
               <Show when={ev().type === "cards"}>
-                <SettingRow label="Card size">
-                  <div class="segmented vs-seg">
-                    <button
-                      type="button"
-                      class={(ev().cardSize ?? "md") === "md" ? "active" : ""}
-                      onClick={() => patchDraft({ cardSize: "md" })}
-                    >
-                      Medium
-                    </button>
-                    <button
-                      type="button"
-                      class={ev().cardSize === "lg" ? "active" : ""}
-                      onClick={() => patchDraft({ cardSize: "lg" })}
-                    >
-                      Large
-                    </button>
-                  </div>
-                </SettingRow>
-                <SettingToggle
-                  label="Notes excerpt"
-                  checked={ev().showExcerpt !== false}
-                  onChange={(checked) => patchDraft({ showExcerpt: checked })}
-                />
+                {(() => {
+                  const ext = () => ev() as ExtendedSavedBaseView;
+                  const size = (): ExtendedCardSize => ext().cardSize ?? "md";
+                  const preview = (): CardPreviewSource => ext().cardPreviewSource ?? "cover";
+                  return (
+                    <>
+                      <SettingRow label="Card size">
+                        <div class="segmented vs-seg">
+                          <button
+                            type="button"
+                            class={size() === "sm" ? "active" : ""}
+                            onClick={() => patchDraft({ cardSize: "sm" } as unknown as Partial<SavedBaseView>)}
+                          >
+                            Small
+                          </button>
+                          <button
+                            type="button"
+                            class={size() === "md" ? "active" : ""}
+                            onClick={() => patchDraft({ cardSize: "md" })}
+                          >
+                            Medium
+                          </button>
+                          <button
+                            type="button"
+                            class={size() === "lg" ? "active" : ""}
+                            onClick={() => patchDraft({ cardSize: "lg" })}
+                          >
+                            Large
+                          </button>
+                        </div>
+                      </SettingRow>
+                      <SettingRow label="Card preview">
+                        <select
+                          class="input vs-select"
+                          value={preview()}
+                          onChange={(e) =>
+                            patchDraft({
+                              cardPreviewSource: e.currentTarget.value as CardPreviewSource,
+                            } as Partial<SavedBaseView>)
+                          }
+                        >
+                          <option value="cover">Page cover</option>
+                          <option value="body">Page content</option>
+                          <option value="image_prop">Image property</option>
+                          <option value="none">None</option>
+                        </select>
+                      </SettingRow>
+                      <Show when={preview() === "image_prop"}>
+                        <SettingRow label="Image field">
+                          <select
+                            class="input vs-select"
+                            value={ext().cardImageField || ""}
+                            onChange={(e) =>
+                              patchDraft({
+                                cardImageField: e.currentTarget.value || undefined,
+                              } as Partial<SavedBaseView>)
+                            }
+                          >
+                            <option value="">First image URL</option>
+                            <For each={nonPageCols()}>
+                              {(c) => <option value={c}>{c}</option>}
+                            </For>
+                          </select>
+                        </SettingRow>
+                      </Show>
+                      <Show when={preview() !== "none"}>
+                        <SettingToggle
+                          label="Fit image"
+                          checked={Boolean(ext().cardFitImage)}
+                          onChange={(checked) =>
+                            patchDraft({ cardFitImage: checked || undefined } as Partial<SavedBaseView>)
+                          }
+                        />
+                      </Show>
+                      <SettingToggle
+                        label="Notes excerpt"
+                        checked={ev().showExcerpt !== false}
+                        onChange={(checked) => patchDraft({ showExcerpt: checked })}
+                      />
+                    </>
+                  );
+                })()}
               </Show>
 
               {/* Load Limit (Table, List, Cards, Board) */}
@@ -1494,10 +1607,19 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       <div class="segmented vs-seg">
                         <button
                           type="button"
-                          class={(newViewPatch().cardSize ?? "md") === "md" ? "active" : ""}
+                          class={(newViewPatch() as Partial<ExtendedSavedBaseView>).cardSize === "sm" ? "active" : ""}
+                          onClick={() =>
+                            setNewViewPatch((p) => ({ ...p, cardSize: "sm" } as unknown as Partial<SavedBaseView>))
+                          }
+                        >
+                          Small
+                        </button>
+                        <button
+                          type="button"
+                          class={((newViewPatch() as Partial<ExtendedSavedBaseView>).cardSize ?? "md") === "md" ? "active" : ""}
                           onClick={() => setNewViewPatch((p) => ({ ...p, cardSize: "md" }))}
                         >
-                          Compact
+                          Medium
                         </button>
                         <button
                           type="button"

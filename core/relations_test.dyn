@@ -111,3 +111,101 @@ fn test_two_way_relation_automatic_sync() {
     testing.expect(current_prop_text(eng, task_1.id, "Project") == "", "task_1.Project cleared when unlinked from proj_b.Tasks")
   }
 }
+
+fn test_two_way_relation_collection_scoping_and_reverse_block_id() {
+  region test_reg(label: "test.two_way_relations_scoping", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "relscope", "RelScopeWS") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    projects_page := create_node(eng, .{ workspace_id: ws.id, title: "Projects", view_mode: "collection" }) catch {
+      testing.expect(false, "create projects failed")
+      return
+    }
+    tasks_page := create_node(eng, .{ workspace_id: ws.id, title: "Tasks", view_mode: "collection" }) catch {
+      testing.expect(false, "create tasks failed")
+      return
+    }
+    bugs_page := create_node(eng, .{ workspace_id: ws.id, title: "Bugs", view_mode: "collection" }) catch {
+      testing.expect(false, "create bugs failed")
+      return
+    }
+    unrelated_page := create_node(eng, .{ workspace_id: ws.id, title: "Random Note" }) catch {
+      testing.expect(false, "create unrelated failed")
+      return
+    }
+
+    projects_blk := upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: projects_page.id,
+      kind: "collection",
+      config_dcf: "title = \"Projects\"\n",
+    }, "tester") catch {
+      testing.expect(false, "upsert projects block failed")
+      return
+    }
+
+    tasks_fields := strings.format(
+      "[{\"name\":\"Project\",\"type\":\"relation\",\"relationTarget\":\"any\",\"twoWay\":true,\"reverseField\":\"Tasks\",\"reverseBlockId\":{}}]",
+      projects_blk.id,
+    )
+    bugs_fields := strings.format(
+      "[{\"name\":\"Project\",\"type\":\"relation\",\"relationTarget\":\"any\",\"twoWay\":true,\"reverseField\":\"Bugs\",\"reverseBlockId\":{}}]",
+      projects_blk.id,
+    )
+
+    _ = upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: tasks_page.id,
+      kind: "collection",
+      config_dcf: strings.format("title = \"Tasks\"\nfields_json = {}\n", dcf_str_lit(tasks_fields)),
+    }, "tester") catch {
+      testing.expect(false, "upsert tasks block failed")
+      return
+    }
+    _ = upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: bugs_page.id,
+      kind: "collection",
+      config_dcf: strings.format("title = \"Bugs\"\nfields_json = {}\n", dcf_str_lit(bugs_fields)),
+    }, "tester") catch {
+      testing.expect(false, "upsert bugs block failed")
+      return
+    }
+
+    proj := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(projects_page.id), title: "Alpha" }) catch {
+      testing.expect(false, "create proj failed")
+      return
+    }
+    task := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(tasks_page.id), title: "Ship v1" }) catch {
+      testing.expect(false, "create task failed")
+      return
+    }
+
+    // Link task -> proj AND unrelated_page
+    link_val := strings.format("{},{}", proj.id, unrelated_page.id)
+    set_prop(eng, ws.id, task.id, .{
+      key: "Project",
+      val_type: .String,
+      val_text: link_val,
+      val_num: orm.none<f64>(),
+      val_bool: orm.none<bool>(),
+      val_dcf: link_val,
+    }, "tester") catch {
+      testing.expect(false, "set_prop failed")
+      return
+    }
+
+    // 1. Only Tasks collection's rule fires -> proj.Tasks updated, proj.Bugs untouched!
+    testing.expect(current_prop_text(eng, proj.id, "Tasks") == strings.format("{}", task.id), "proj.Tasks synced from task")
+    testing.expect(current_prop_text(eng, proj.id, "Bugs") == "", "proj.Bugs must NOT be polluted by task edit")
+    // 2. reverseBlockId prevents mirroring onto unrelated_page outside Projects collection!
+    testing.expect(current_prop_text(eng, unrelated_page.id, "Tasks") == "", "unrelated_page outside reverseBlockId must NOT be mirrored")
+  }
+}

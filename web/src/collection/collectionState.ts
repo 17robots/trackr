@@ -5,22 +5,40 @@ import {
   getNodeByIdMap,
   isComputedField,
   isInternalPropKey,
+  parseCollectionFields,
+  parseFlatDcf,
   relationTargetOf,
   type BaseSortRule,
   type FormField,
+  type ModelForm,
   type NotionColor,
   type PropValue,
   type SavedBaseView,
   type TrackrNode,
 } from "../api";
-import { boardGrouping, collectColumns, fieldValueOf, matchesFilters } from "../collectionEngine";
+import {
+  boardGrouping,
+  buildComputedFieldDoc,
+  collectColumns,
+  fieldValueOf,
+  matchesFilters,
+  type ExtendedCollectionFieldSpec,
+} from "../collectionEngine";
 import { currentUser } from "../app/access";
 import { rowActionsForNode } from "./rowActions";
 import { highlightClass, matchHighlightColor } from "./highlightRules";
 import { createKeySelector, shallowArrayEqual } from "../reactive";
 import { compileFilterScript } from "../formulas";
 import type { CollectionProps } from "../CollectionViews";
-import { groupNodesByValue, isDateLikeColumn, sortByManualOrder, sortByRules } from "./collectionHelpers";
+import {
+  buildTableSubItemTree,
+  groupNodesByValue,
+  isDateLikeColumn,
+  sortByManualOrder,
+  sortByRules,
+  type ExtendedSavedBaseView,
+  type TableRangeSelection,
+} from "./collectionHelpers";
 import { activeCollectionLabels } from "./collectionLabels";
 import { createTableVirtualization } from "./tableVirtualization";
 
@@ -101,9 +119,15 @@ export function createCollectionState(props: CollectionProps) {
 
   // Multi-select rows for bulk actions
   const [selectedIds, setSelectedIds] = createSignal<number[]>([]);
+  const [lastSelectedRowId, setLastSelectedRowId] = createSignal<number | null>(null);
   const selectedIdSet = createMemo(() => new Set(selectedIds()));
   const [bulkPropCol, setBulkPropCol] = createSignal<string>("");
   const [bulkPropVal, setBulkPropVal] = createSignal<string>("");
+
+  // Shared Table sub-item expand state (synced with navRows!) & Table rectangular cell range selection
+  const [expandedParents, setExpandedParents] = createSignal<Set<number>>(new Set());
+  const [tableRangeSel, setTableRangeSel] = createSignal<TableRangeSelection | null>(null);
+  const [importToast, setImportToast] = createSignal<string | null>(null);
 
   // Right-click / row context menu (Open in new tab, Duplicate, Move to space, Delete)
   const [rowMenu, setRowMenu] = createSignal<{
@@ -149,9 +173,62 @@ export function createCollectionState(props: CollectionProps) {
   const poolNodes = createMemo(() => props.allNodes ?? props.nodes);
   const poolNodesById = () => getNodeByIdMap(poolNodes());
 
+  const localFieldSpecs = createMemo((): ExtendedCollectionFieldSpec[] => {
+    if (!props.sourceBlockId || !props.allBlocks) return [];
+    const blk = props.allBlocks.find((b) => b.id === props.sourceBlockId);
+    if (!blk) return [];
+    return parseCollectionFields(parseFlatDcf(blk.config_dcf)) as unknown as ExtendedCollectionFieldSpec[];
+  });
+
+  const localSpecByCol = (col: string): ExtendedCollectionFieldSpec | undefined =>
+    localFieldSpecs().find((s) => s.name === col);
+
+  // Enrich modelForm with local computed (@formula/@rollup) doc annotations if api/fields.ts
+  // hasn't translated them yet.
+  const effectiveModelForm = createMemo((): ModelForm | undefined => {
+    const base = props.modelForm;
+    const specs = localFieldSpecs();
+    if (!base && specs.length === 0) return base;
+    const computedSpecs = new Map<string, ExtendedCollectionFieldSpec>();
+    for (const sp of specs) {
+      if (sp.type === "formula" || sp.type === "rollup") {
+        computedSpecs.set(sp.name, sp);
+      }
+    }
+    if (computedSpecs.size === 0) return base;
+    const outFields: FormField[] = (base?.fields ?? []).map((f) => {
+      const sp = computedSpecs.get(f.name);
+      if (!sp || isComputedField(f)) return f;
+      const doc = buildComputedFieldDoc(sp);
+      return doc ? { ...f, doc: f.doc ? `${f.doc} ${doc}` : doc } : f;
+    });
+    const existing = new Set(outFields.map((f) => f.name));
+    for (const [name, sp] of computedSpecs) {
+      if (existing.has(name)) continue;
+      const doc = buildComputedFieldDoc(sp);
+      outFields.push({
+        name,
+        widget: "text",
+        dcf_type: "string",
+        format: "",
+        doc,
+        required: false,
+        default: "",
+        min: "",
+        max: "",
+        choices: [],
+      });
+    }
+    return {
+      model: base?.model ?? "Collection",
+      version: base?.version ?? 1,
+      fields: outFields,
+    };
+  });
+
   const fieldMap = createMemo(() => {
     const m = new Map<string, FormField>();
-    for (const f of props.modelForm?.fields ?? []) {
+    for (const f of effectiveModelForm()?.fields ?? []) {
       m.set(f.name, f);
     }
     return m;
@@ -161,7 +238,7 @@ export function createCollectionState(props: CollectionProps) {
 
   const colorsByCol = createMemo(() => {
     const m = new Map<string, Record<string, NotionColor>>();
-    for (const f of props.modelForm?.fields ?? []) {
+    for (const f of effectiveModelForm()?.fields ?? []) {
       const map = choiceColorsOf(f);
       if (Object.keys(map).length > 0) m.set(f.name, map);
     }
@@ -172,7 +249,7 @@ export function createCollectionState(props: CollectionProps) {
     colorsByCol().get(col);
 
   const statusFieldObj = createMemo(() =>
-    props.modelForm?.fields.find((f) => f.widget === "select"),
+    effectiveModelForm()?.fields.find((f) => f.widget === "select"),
   );
   const statusFieldColors = createMemo(() => {
     const sf = statusFieldObj();
@@ -180,7 +257,7 @@ export function createCollectionState(props: CollectionProps) {
   });
 
   const defaultEndDateField = () => {
-    const dateCols = (props.modelForm?.fields ?? [])
+    const dateCols = (effectiveModelForm()?.fields ?? [])
       .filter((f) => f.widget === "date" || f.widget === "datetime")
       .map((f) => f.name);
     if (dateCols.length >= 2) return dateCols[1];
@@ -215,7 +292,7 @@ export function createCollectionState(props: CollectionProps) {
     () => {
       const raw = collectColumns(
         props.nodes,
-        props.modelForm,
+        effectiveModelForm(),
         props.extraColumns,
         props.showPageColumn,
         props.showCollectionColumn,
@@ -256,7 +333,7 @@ export function createCollectionState(props: CollectionProps) {
   const numericColumns = createMemo(() => {
     const out: string[] = [];
     const seen = new Set<string>();
-    for (const f of props.modelForm?.fields ?? []) {
+    for (const f of effectiveModelForm()?.fields ?? []) {
       if (f.widget === "number" || isComputedField(f)) {
         seen.add(f.name);
         out.push(f.name);
@@ -308,19 +385,20 @@ export function createCollectionState(props: CollectionProps) {
 
   function resolveScriptField(node: TrackrNode, name: string, pool: TrackrNode[]) {
     const low = name.toLowerCase();
+    const form = effectiveModelForm();
     if (low === "collection" || low === "page" || low === "view") {
-      const val = fieldValueOf(node, low, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId);
+      const val = fieldValueOf(node, low, pool, form, props.formsByModel, props.collectionNameByNodeId);
       return val === "" ? null : val;
     }
     const f =
-      props.modelForm?.fields.find(
+      form?.fields.find(
         (x) =>
           x.name === name ||
           x.name.toLowerCase() === low ||
           x.name.toLowerCase() === low.replace(/_/g, " "),
       ) ?? null;
     if (f && (isComputedField(f) || relationTargetOf(f))) {
-      const val = fieldValueOf(node, f.name, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId);
+      const val = fieldValueOf(node, f.name, pool, form, props.formsByModel, props.collectionNameByNodeId);
       return val === "" ? null : val;
     }
     return null;
@@ -354,6 +432,7 @@ export function createCollectionState(props: CollectionProps) {
       const activeUsername = currentUser()?.username ?? "";
       const hostPage = props.hostNode ? { id: props.hostNode.id, title: props.hostNode.title } : null;
 
+      const form = effectiveModelForm();
       const filtered = props.nodes.filter((n) => {
         if (
           cur.filters.length > 0 &&
@@ -361,7 +440,7 @@ export function createCollectionState(props: CollectionProps) {
             n,
             cur.filters,
             pool,
-            props.modelForm,
+            form,
             props.formsByModel,
             undefined,
             props.collectionNameByNodeId,
@@ -386,7 +465,7 @@ export function createCollectionState(props: CollectionProps) {
         if (n.title.toLowerCase().includes(q)) return true;
         if (n.body_md.toLowerCase().includes(q)) return true;
         for (const col of cols) {
-          const v = fieldValueOf(n, col, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId);
+          const v = fieldValueOf(n, col, pool, form, props.formsByModel, props.collectionNameByNodeId);
           if (v.toLowerCase().includes(q)) return true;
         }
         return false;
@@ -402,7 +481,7 @@ export function createCollectionState(props: CollectionProps) {
       }
 
       return sortByRules(filtered, effectiveRules, (n, field) =>
-        fieldValueOf(n, field, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId),
+        fieldValueOf(n, field, pool, form, props.formsByModel, props.collectionNameByNodeId),
       );
     },
     { equals: shallowArrayEqual },
@@ -448,18 +527,23 @@ export function createCollectionState(props: CollectionProps) {
   const remainingCount = () => Math.max(0, visibleNodes().length - displayedNodes().length);
 
   const activeRowGroups = createMemo((): [string, TrackrNode[]][] | null => {
-    const v = activeView();
+    const v = activeView() as ExtendedSavedBaseView;
     if (v.type !== "table" && v.type !== "list") return null;
     const grpCol = (v.groupBy ?? "").trim();
     if (!grpCol) return null;
     const f = fieldByCol(grpCol);
     const pool = poolNodes();
+    const form = effectiveModelForm();
     const bucket = isDateLikeColumn(grpCol, f) ? v.groupByDateBucket : undefined;
     return groupNodesByValue(
       displayedNodes(),
       bucket && bucket !== "day" ? undefined : f?.choices,
-      (n) => fieldValueOf(n, grpCol, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId),
+      (n) => fieldValueOf(n, grpCol, pool, form, props.formsByModel, props.collectionNameByNodeId),
       bucket,
+      {
+        sortDir: v.groupSortDir ?? "manual",
+        hideEmpty: v.groupHideEmpty !== false,
+      },
     );
   });
 
@@ -471,41 +555,73 @@ export function createCollectionState(props: CollectionProps) {
     collapsedGroups,
   });
 
-    const board = createMemo(() => {
+  const board = createMemo(() => {
     if (activeView().type !== "board") {
       return {
         groupKey: "",
         choices: [] as string[],
+        isRelation: false,
+        groupRawValues: new Map<string, PropValue>(),
         isEditableProp: false,
         columns: [] as [string, TrackrNode[]][],
       };
     }
-    const v = activeView();
+    const v = activeView() as ExtendedSavedBaseView;
     const grpCol = (v.groupBy ?? "").trim();
     const f = grpCol ? fieldByCol(grpCol) : undefined;
+    const form = effectiveModelForm();
+    let res: {
+      groupKey: string;
+      choices: string[];
+      isRelation: boolean;
+      groupRawValues: Map<string, PropValue>;
+      isEditableProp: boolean;
+      columns: [string, TrackrNode[]][];
+    };
     if (grpCol && isDateLikeColumn(grpCol, f) && v.groupByDateBucket && v.groupByDateBucket !== "day") {
       const pool = poolNodes();
       const columns = groupNodesByValue(
         displayedNodes(),
         undefined,
-        (n) => fieldValueOf(n, grpCol, pool, props.modelForm, props.formsByModel, props.collectionNameByNodeId),
+        (n) => fieldValueOf(n, grpCol, pool, form, props.formsByModel, props.collectionNameByNodeId),
         v.groupByDateBucket,
       );
-      return {
+      res = {
         groupKey: grpCol,
         choices: columns.map(([name]) => name),
+        isRelation: false,
+        groupRawValues: new Map<string, PropValue>(),
         isEditableProp: false,
         columns,
       };
+    } else {
+      res = boardGrouping(
+        displayedNodes(),
+        form,
+        v.groupBy,
+        poolNodes(),
+        props.collectionNameByNodeId,
+        props.allBlocks,
+        props.formsByModel,
+      );
     }
-    return boardGrouping(
-      displayedNodes(),
-      props.modelForm,
-      v.groupBy,
-      poolNodes(),
-      props.collectionNameByNodeId,
-      props.allBlocks,
-    );
+
+    let cols = res.columns;
+    if (v.boardHideEmpty) {
+      cols = cols.filter(([, list]) => list.length > 0);
+    }
+    if (Array.isArray(v.boardColOrder) && v.boardColOrder.length > 0) {
+      const orderRank = new Map(v.boardColOrder.map((name, idx) => [name, idx]));
+      cols = [...cols].sort(([a], [b]) => {
+        const ra = orderRank.get(a);
+        const rb = orderRank.get(b);
+        if (ra !== undefined && rb !== undefined) return ra - rb;
+        if (ra !== undefined) return -1;
+        if (rb !== undefined) return 1;
+        return 0;
+      });
+    }
+    return { ...res, columns: cols };
   });
   const boardColNames = createMemo(
     () => board().columns.map(([name]) => name),
@@ -520,16 +636,30 @@ export function createCollectionState(props: CollectionProps) {
     { equals: shallowArrayEqual },
   );
 
-  // Visual row order matching what is rendered on screen (respects activeRowGroups & skips collapsed groups!)
+  // Visual row order matching what is rendered on screen (respects activeRowGroups,
+  // collapsedGroups, AND TableView sub-item hierarchy & expandedParents!).
   const navRows = createMemo(
     (): TrackrNode[] => {
+      const v = activeView();
+      const subField = v.type === "table" ? (v.tableSubItemField || "").trim() : "";
       const groups = activeRowGroups();
-      if (!groups) return displayedNodes();
+      if (!groups) {
+        if (subField) {
+          return buildTableSubItemTree(displayedNodes(), subField, expandedParents()).map((r) => r.node);
+        }
+        return displayedNodes();
+      }
       const collapsed = collapsedGroups();
       const out: TrackrNode[] = [];
       for (const [label, list] of groups) {
         if (collapsed[label]) continue;
-        for (const n of list) out.push(n);
+        if (subField) {
+          for (const row of buildTableSubItemTree(list, subField, expandedParents())) {
+            out.push(row.node);
+          }
+        } else {
+          for (const n of list) out.push(n);
+        }
       }
       return out;
     },
@@ -603,11 +733,19 @@ export function createCollectionState(props: CollectionProps) {
     setSearchQuery,
     selectedIds,
     setSelectedIds,
+    lastSelectedRowId,
+    setLastSelectedRowId,
     selectedIdSet,
     bulkPropCol,
     setBulkPropCol,
     bulkPropVal,
     setBulkPropVal,
+    expandedParents,
+    setExpandedParents,
+    tableRangeSel,
+    setTableRangeSel,
+    importToast,
+    setImportToast,
     rowMenu,
     setRowMenu,
     dragColName,
@@ -636,6 +774,9 @@ export function createCollectionState(props: CollectionProps) {
     isSharedModelField,
     poolNodes,
     poolNodesById,
+    localFieldSpecs,
+    localSpecByCol,
+    effectiveModelForm,
     fieldMap,
     fieldByCol,
     colorsByCol,

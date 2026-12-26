@@ -1,7 +1,16 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 import Svg, {
   Circle,
   G,
@@ -20,6 +29,7 @@ import {
   IconChevronRight,
   IconCode,
   IconCopy,
+  IconEdit,
   IconEye,
   IconFileText,
   IconImage,
@@ -1532,10 +1542,66 @@ export interface TransclusionCardProps {
   onOpenNode?: (node: TrackrNode) => void;
   onOpenWikilink?: (target: string) => void;
   onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null>;
+  onSaveSyncedBody?: (nodeId: number, nextBody: string) => Promise<void>;
   onZoomImage?: (
     source: { uri: string; headers?: Record<string, string> },
     alt: string,
   ) => void;
+}
+
+const SYNCED_EMBED_MARKER_LINE_RE =
+  /^\s*(?:<!--\s*block:[^>]*-->|:::trackr-embed\s+\d+:::)\s*$/i;
+const SYNCED_EMBED_MARKER_ANY_RE =
+  /<!--\s*block:[^>]*-->|:::trackr-embed\s+\d+:::/gi;
+
+/** Strip standalone `<!-- block:... -->` / `:::trackr-embed ...:::` marker lines before showing prose in the inline synced-block editor. */
+export function stripSyncedEmbedMarkersForEdit(bodyMd: string): string {
+  const lines = (bodyMd || "").replace(/\r\n/g, "\n").split("\n");
+  const kept = lines.filter((line) => !SYNCED_EMBED_MARKER_LINE_RE.test(line));
+  return kept.join("\n").replace(/^\n+|\n+$/g, "");
+}
+
+/**
+ * Merge edited synced-block Markdown back with any `<!-- block:... -->` or
+ * `:::trackr-embed ...:::` markers from the original source page so saving
+ * never strips embedded blocks from the source note.
+ */
+export function mergeSyncedBodyPreservingEmbedMarkers(
+  originalBodyMd: string,
+  editedText: string,
+): string {
+  const origNorm = (originalBodyMd || "").replace(/\r\n/g, "\n");
+  const origLines = origNorm.split("\n");
+  const leadingMarkers: string[] = [];
+  const trailingMarkers: string[] = [];
+  let seenNonMarker = false;
+
+  for (const line of origLines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (SYNCED_EMBED_MARKER_LINE_RE.test(trimmed)) {
+      if (!seenNonMarker) leadingMarkers.push(trimmed);
+      else trailingMarkers.push(trimmed);
+      continue;
+    }
+    seenNonMarker = true;
+    const inlineHits = line.match(SYNCED_EMBED_MARKER_ANY_RE);
+    if (inlineHits) {
+      for (const hit of inlineHits) {
+        trailingMarkers.push(hit.trim());
+      }
+    }
+  }
+
+  const cleanEdited = (editedText || "").replace(/\r\n/g, "\n").trim();
+  const missingLeading = leadingMarkers.filter((m) => !cleanEdited.includes(m));
+  const missingTrailing = trailingMarkers.filter((m) => !cleanEdited.includes(m));
+
+  const parts: string[] = [];
+  if (missingLeading.length > 0) parts.push(missingLeading.join("\n"));
+  if (cleanEdited) parts.push(cleanEdited);
+  if (missingTrailing.length > 0) parts.push(missingTrailing.join("\n"));
+  return parts.join("\n\n");
 }
 
 function stripMarkdownToExcerpt(md: string): string {
@@ -1710,12 +1776,17 @@ export const TransclusionCard = memo(function TransclusionCard({
   onOpenNode,
   onOpenWikilink,
   onHydrateNode,
+  onSaveSyncedBody,
   onZoomImage,
 }: TransclusionCardProps) {
   const { theme } = useTheme();
   const [imgFailed, setImgFailed] = useState(false);
   const [hydratedNode, setHydratedNode] = useState<TrackrNode | null>(null);
   const [hydrating, setHydrating] = useState(false);
+  const [editingSynced, setEditingSynced] = useState(false);
+  const [editDraft, setEditDraft] = useState("");
+  const [savingSynced, setSavingSynced] = useState(false);
+  const [syncEditError, setSyncEditError] = useState("");
   const attemptedHydrateIdsRef = useRef<Set<number>>(new Set());
 
   const imageEmbed = useMemo(() => parseWikiImageEmbed(target), [target]);
@@ -1758,6 +1829,8 @@ export const TransclusionCard = memo(function TransclusionCard({
 
   useEffect(() => {
     setImgFailed(false);
+    setEditingSynced(false);
+    setSyncEditError("");
   }, [target]);
 
   useEffect(() => {
@@ -1897,10 +1970,67 @@ export const TransclusionCard = memo(function TransclusionCard({
     ? effectiveNode?.title || "This page"
     : effectiveNode?.title || "Untitled";
 
+  const canEditSynced = Boolean(!isSamePage && !subpath && effectiveNode && onSaveSyncedBody);
+
+  const handleStartEditSynced = async () => {
+    if (!effectiveNode || !onSaveSyncedBody) return;
+    void Haptics.selectionAsync();
+    setSyncEditError("");
+    let targetNode = effectiveNode;
+    if (targetNode.body_omitted && !targetNode.body_md) {
+      setHydrating(true);
+      try {
+        const loaded = onHydrateNode
+          ? await onHydrateNode(targetNode.id)
+          : server
+            ? await trackrApi.getNode(server, targetNode.workspace_id, targetNode.id).catch(() => null)
+            : null;
+        if (!loaded || (loaded.body_omitted && !loaded.body_md)) {
+          setSyncEditError("Could not load full synced note before editing.");
+          return;
+        }
+        setHydratedNode(loaded);
+        targetNode = loaded;
+      } catch {
+        setSyncEditError("Could not load full synced note before editing.");
+        return;
+      } finally {
+        setHydrating(false);
+      }
+    }
+    setEditDraft(stripSyncedEmbedMarkersForEdit(targetNode.body_md || ""));
+    setEditingSynced(true);
+  };
+
+  const handleSaveSynced = async () => {
+    if (!effectiveNode || !onSaveSyncedBody || savingSynced) return;
+    setSavingSynced(true);
+    setSyncEditError("");
+    try {
+      const merged = mergeSyncedBodyPreservingEmbedMarkers(
+        effectiveNode.body_md || "",
+        editDraft,
+      );
+      await onSaveSyncedBody(effectiveNode.id, merged);
+      setHydratedNode({
+        ...effectiveNode,
+        body_md: merged,
+        body_omitted: false,
+      });
+      setEditingSynced(false);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (err) {
+      setSyncEditError(err instanceof Error ? err.message : "Failed to save synced block");
+    } finally {
+      setSavingSynced(false);
+    }
+  };
+
   return (
     <Pressable
-      disabled={isSamePage && !effectiveNode}
+      disabled={(isSamePage && !effectiveNode) || editingSynced}
       onPress={() => {
+        if (editingSynced) return;
         void Haptics.selectionAsync();
         if (effectiveNode && !isSamePage) {
           if (onOpenNode) onOpenNode(effectiveNode);
@@ -1913,7 +2043,7 @@ export const TransclusionCard = memo(function TransclusionCard({
         styles.transclusionCard,
         {
           backgroundColor: theme.bgCard,
-          borderColor: theme.border,
+          borderColor: editingSynced ? theme.accentBorder : theme.border,
           borderLeftColor: theme.accent,
         },
       ]}
@@ -1938,10 +2068,27 @@ export const TransclusionCard = memo(function TransclusionCard({
             </Text>
           </View>
         ) : null}
-        {!isSamePage ? <IconChevronRight size={14} color={theme.textDim} /> : null}
+        {canEditSynced && !editingSynced ? (
+          <Pressable
+            hitSlop={6}
+            style={[
+              styles.syncedEditToggleBtn,
+              { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+            ]}
+            onPress={() => {
+              void handleStartEditSynced();
+            }}
+          >
+            <IconEdit size={11} color={theme.accent} />
+            <Text style={{ fontSize: 11, fontWeight: "600", color: theme.accent }}>
+              Edit synced
+            </Text>
+          </Pressable>
+        ) : null}
+        {!isSamePage && !editingSynced ? <IconChevronRight size={14} color={theme.textDim} /> : null}
       </View>
 
-      {propEntries.length > 0 ? (
+      {propEntries.length > 0 && !editingSynced ? (
         <View style={styles.transclusionProps}>
           {propEntries.map(([k, v]) => (
             <View
@@ -1960,7 +2107,66 @@ export const TransclusionCard = memo(function TransclusionCard({
         </View>
       ) : null}
 
-      {hydrating ? (
+      {syncEditError ? (
+        <Text style={{ fontSize: 11.5, color: theme.err }}>{syncEditError}</Text>
+      ) : null}
+
+      {editingSynced ? (
+        <View style={{ gap: 8 }}>
+          <TextInput
+            style={[
+              styles.syncedEditorInput,
+              {
+                backgroundColor: theme.bgInput,
+                borderColor: theme.borderStrong,
+                color: theme.text,
+              },
+            ]}
+            multiline
+            value={editDraft}
+            onChangeText={setEditDraft}
+            editable={!savingSynced}
+            placeholder="Edit synced Markdown content..."
+            placeholderTextColor={theme.textDim}
+            textAlignVertical="top"
+          />
+          <View style={styles.syncedEditorActions}>
+            <Pressable
+              disabled={savingSynced}
+              style={[
+                styles.syncedActionBtn,
+                { backgroundColor: theme.bgElevated, borderColor: theme.borderStrong },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setEditingSynced(false);
+                setSyncEditError("");
+              }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: "600", color: theme.textSoft }}>Cancel</Text>
+            </Pressable>
+            <Pressable
+              disabled={savingSynced}
+              style={[
+                styles.syncedActionBtn,
+                {
+                  backgroundColor: theme.accent,
+                  borderColor: theme.accent,
+                  opacity: savingSynced ? 0.6 : 1,
+                },
+              ]}
+              onPress={() => {
+                void handleSaveSynced();
+              }}
+            >
+              <IconCheck size={12} color={theme.accentText} strokeWidth={2.4} />
+              <Text style={{ fontSize: 12, fontWeight: "600", color: theme.accentText }}>
+                {savingSynced ? "Saving…" : "Save"}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : hydrating ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 }}>
           <ActivityIndicator size="small" color={theme.accent} />
           <Text style={{ fontSize: 12.5, color: theme.textMuted }}>Loading embed…</Text>
@@ -2147,5 +2353,37 @@ const styles = StyleSheet.create({
     textAlign: "center",
     paddingVertical: 5,
     paddingHorizontal: 10,
+  },
+  syncedEditToggleBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  syncedEditorInput: {
+    minHeight: 88,
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 13.5,
+    lineHeight: 19,
+  },
+  syncedEditorActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 8,
+  },
+  syncedActionBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
   },
 });

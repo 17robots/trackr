@@ -18,6 +18,7 @@ import {
   type BaseFilter,
   type FormField,
   type ModelForm,
+  type RollupAgg,
   type RollupSpec,
   type TrackrNode,
 } from "./api";
@@ -1457,6 +1458,101 @@ function isDonePropValue(v: unknown): boolean {
   return DONE_VALUES.has(String(v).trim().toLowerCase());
 }
 
+export type ExtendedRollupAgg =
+  | RollupAgg
+  | "show_original"
+  | "show_unique"
+  | "count_empty"
+  | "percent_checked"
+  | "earliest_date"
+  | "latest_date";
+
+export interface ExtendedRollupSpec {
+  relation: string;
+  agg: ExtendedRollupAgg;
+  prop?: string;
+}
+
+export const EXTENDED_ROLLUP_AGGS: readonly ExtendedRollupAgg[] = [
+  "count",
+  "sum",
+  "avg",
+  "min",
+  "max",
+  "percent_done",
+  "show_original",
+  "show_unique",
+  "count_empty",
+  "percent_checked",
+  "earliest_date",
+  "latest_date",
+];
+
+function extractRollupAnnotationRaw(doc: string): string | null {
+  const at = doc.indexOf("@rollup(");
+  if (at < 0) return null;
+  let depth = 0;
+  let inQuote: string | null = null;
+  for (let i = at + 7; i < doc.length; i++) {
+    const ch = doc[i];
+    if (inQuote) {
+      if (ch === "\\" && i + 1 < doc.length) {
+        i++;
+        continue;
+      }
+      if (ch === inQuote) inQuote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") inQuote = ch;
+    else if (ch === "(") depth++;
+    else if (ch === ")") {
+      depth--;
+      if (depth === 0) return doc.slice(at + 8, i).trim();
+    }
+  }
+  return null;
+}
+
+export function parseExtendedRollupSpec(field: FormField): ExtendedRollupSpec | null {
+  const raw = extractRollupAnnotationRaw(field.doc || "");
+  if (raw === null) {
+    const base = rollupSpecOf(field);
+    return base ? { ...base } : null;
+  }
+  let relation = "";
+  let agg: ExtendedRollupAgg = "count";
+  let prop: string | undefined;
+  for (const part of raw.split(",")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim().toLowerCase();
+    const v = part.slice(eq + 1).trim();
+    if (k === "relation") relation = v;
+    else if (k === "agg" && EXTENDED_ROLLUP_AGGS.includes(v as ExtendedRollupAgg)) {
+      agg = v as ExtendedRollupAgg;
+    } else if (k === "prop") prop = v;
+  }
+  return { relation, agg, prop };
+}
+
+function isCheckedPropValue(v: unknown): boolean {
+  if (v === true) return true;
+  if (v === undefined || v === null || v === false) return false;
+  const s = String(v).trim().toLowerCase();
+  return s === "true" || s === "yes" || s === "checked" || s === "1";
+}
+
+function extractDateCandidates(raw: unknown, edge: "earliest" | "latest"): { ms: number; iso: string } | null {
+  if (raw === undefined || raw === null) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const range = splitDateRangeRaw(s);
+  const target = range ? (edge === "earliest" ? range[0] : range[1]) : s;
+  const ms = parseIsoDayMs(target);
+  if (ms === null) return null;
+  return { ms, iso: formatUtcIsoDay(ms) };
+}
+
 function aggregateNodes(items: TrackrNode[], propKey: string, aggRaw: string): FormulaVal {
   const agg = aggRaw || "count";
   if (agg === "count") return items.length;
@@ -1469,29 +1565,66 @@ function aggregateNodes(items: TrackrNode[], propKey: string, aggRaw: string): F
     }
     return c;
   }
+  if (agg === "count_empty") {
+    const key = propKey || "title";
+    let empty = 0;
+    for (const item of items) {
+      const v = key === "title" ? item.title : item.props[key];
+      if (v === undefined || v === null || String(v).trim() === "") empty++;
+    }
+    return empty;
+  }
   if (agg === "count_done" || agg === "count_checked") {
     const key = propKey || "status";
     let done = 0;
     for (const item of items) {
-      if (isDonePropValue(item.props[key])) done++;
+      if (agg === "count_checked" ? isCheckedPropValue(item.props[key]) : isDonePropValue(item.props[key])) done++;
     }
     return done;
   }
   if (agg === "percent_done" || agg === "percent_checked") {
     if (items.length === 0) return 0;
-    const key = propKey || "status";
+    const key = propKey || (agg === "percent_checked" ? "done" : "status");
     let done = 0;
     for (const item of items) {
-      if (isDonePropValue(item.props[key])) done++;
+      if (agg === "percent_checked" ? isCheckedPropValue(item.props[key]) : isDonePropValue(item.props[key])) done++;
     }
     return Math.round((done / items.length) * 100);
   }
-  if (agg === "join" || agg === "values") {
+  if (agg === "join" || agg === "values" || agg === "show_original") {
     const key = propKey || "title";
     return items
       .map((item) => (key === "title" ? item.title : String(item.props[key] ?? "").trim()))
       .filter(Boolean)
       .join(", ");
+  }
+  if (agg === "show_unique") {
+    const key = propKey || "title";
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of items) {
+      const val = (key === "title" ? item.title : String(item.props[key] ?? "")).trim();
+      if (!val) continue;
+      const low = val.toLowerCase();
+      if (seen.has(low)) continue;
+      seen.add(low);
+      out.push(val);
+    }
+    return out.join(", ");
+  }
+  if (agg === "earliest_date" || agg === "latest_date") {
+    const key = propKey || "due";
+    const edge = agg === "earliest_date" ? "earliest" : "latest";
+    let best: { ms: number; iso: string } | null = null;
+    for (const item of items) {
+      const raw = key === "updated_at" ? item.updated_at : item.props[key];
+      const cand = extractDateCandidates(raw, edge);
+      if (!cand) continue;
+      if (!best || (edge === "earliest" ? cand.ms < best.ms : cand.ms > best.ms)) {
+        best = cand;
+      }
+    }
+    return best ? best.iso : "";
   }
   const nums = items
     .map((item) => {
@@ -1509,7 +1642,7 @@ function aggregateNodes(items: TrackrNode[], propKey: string, aggRaw: string): F
 
 export function evaluateRollup(
   node: TrackrNode,
-  spec: RollupSpec,
+  spec: RollupSpec | ExtendedRollupSpec,
   allNodes: TrackrNode[],
   _formsByModel?: Record<string, ModelForm>,
 ): ComputedResult {
@@ -1517,8 +1650,9 @@ export function evaluateRollup(
   if (!relKey) return { display: "0", numeric: 0, kind: "rollup" };
 
   const linked = findRelatedNodes(node, relKey, allNodes);
+  const agg = spec.agg as ExtendedRollupAgg;
 
-  if (spec.agg === "count") {
+  if (agg === "count") {
     return {
       display: String(linked.length),
       numeric: linked.length,
@@ -1526,12 +1660,76 @@ export function evaluateRollup(
     };
   }
 
-  if (spec.agg === "percent_done") {
-    const propKey = (spec.prop || "status").trim();
+  if (agg === "count_empty") {
+    const key = (spec.prop || "title").trim();
+    let empty = 0;
+    for (const item of linked) {
+      const v = key === "title" ? item.title : item.props[key];
+      if (v === undefined || v === null || String(v).trim() === "") empty++;
+    }
+    return {
+      display: String(empty),
+      numeric: empty,
+      kind: "rollup",
+    };
+  }
+
+  if (agg === "show_original") {
+    const key = (spec.prop || "title").trim();
+    const joined = linked
+      .map((item) => (key === "title" ? item.title : String(item.props[key] ?? "").trim()))
+      .filter(Boolean)
+      .join(", ");
+    return {
+      display: joined,
+      kind: "rollup",
+    };
+  }
+
+  if (agg === "show_unique") {
+    const key = (spec.prop || "title").trim();
+    const seen = new Set<string>();
+    const vals: string[] = [];
+    for (const item of linked) {
+      const val = (key === "title" ? item.title : String(item.props[key] ?? "")).trim();
+      if (!val) continue;
+      const low = val.toLowerCase();
+      if (seen.has(low)) continue;
+      seen.add(low);
+      vals.push(val);
+    }
+    return {
+      display: vals.join(", "),
+      kind: "rollup",
+    };
+  }
+
+  if (agg === "earliest_date" || agg === "latest_date") {
+    const key = (spec.prop || "due").trim();
+    const edge = agg === "earliest_date" ? "earliest" : "latest";
+    let best: { ms: number; iso: string } | null = null;
+    for (const item of linked) {
+      const raw = key === "updated_at" ? item.updated_at : item.props[key];
+      const cand = extractDateCandidates(raw, edge);
+      if (!cand) continue;
+      if (!best || (edge === "earliest" ? cand.ms < best.ms : cand.ms > best.ms)) {
+        best = cand;
+      }
+    }
+    return {
+      display: best ? best.iso : "",
+      kind: "rollup",
+    };
+  }
+
+  if (agg === "percent_done" || agg === "percent_checked") {
+    const propKey = (spec.prop || (agg === "percent_checked" ? "done" : "status")).trim();
     let doneCount = 0;
     for (const item of linked) {
       const v = item.props[propKey];
-      if (v === true) {
+      if (agg === "percent_checked") {
+        if (isCheckedPropValue(v)) doneCount++;
+      } else if (v === true) {
         doneCount++;
       } else if (v !== undefined && DONE_VALUES.has(String(v).trim().toLowerCase())) {
         doneCount++;
@@ -1560,13 +1758,13 @@ export function evaluateRollup(
   }
 
   let val = 0;
-  if (spec.agg === "sum") {
+  if (agg === "sum") {
     val = nums.reduce((a, b) => a + b, 0);
-  } else if (spec.agg === "avg") {
+  } else if (agg === "avg") {
     val = nums.reduce((a, b) => a + b, 0) / nums.length;
-  } else if (spec.agg === "min") {
+  } else if (agg === "min") {
     val = Math.min(...nums);
-  } else if (spec.agg === "max") {
+  } else if (agg === "max") {
     val = Math.max(...nums);
   }
   return {
@@ -1586,7 +1784,7 @@ export function evaluateComputedField(
   if (fExpr !== null) {
     return evaluateFormula(node, fExpr, allNodes);
   }
-  const rSpec = rollupSpecOf(field);
+  const rSpec = parseExtendedRollupSpec(field);
   if (rSpec !== null) {
     return evaluateRollup(node, rSpec, allNodes, formsByModel);
   }
@@ -1741,8 +1939,11 @@ export function filtersToScript(filters: BaseFilter[]): string {
         cur.push(vals.length > 1 ? `(${expr})` : expr);
       }
     } else if (f.op === "contains") cur.push(`contains(${ref}, ${qVal})`);
+    else if ((f.op as string) === "does_not_contain") cur.push(`!contains(${ref}, ${qVal})`);
     else if (f.op === "gt" || f.op === "after") cur.push(`${ref} > ${cmpRhs}`);
     else if (f.op === "lt" || f.op === "before") cur.push(`${ref} < ${cmpRhs}`);
+    else if ((f.op as string) === "gte" || (f.op as string) === ">=") cur.push(`${ref} >= ${cmpRhs}`);
+    else if ((f.op as string) === "lte" || (f.op as string) === "<=") cur.push(`${ref} <= ${cmpRhs}`);
   }
   if (cur.length > 0) groups.push(cur);
   return groups.map((g) => (g.length > 1 && groups.length > 1 ? `(${g.join(" && ")})` : g.join(" && "))).join(" || ");

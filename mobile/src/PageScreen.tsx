@@ -53,6 +53,8 @@ import {
   removeFieldFromSavedViews,
   renameFieldInSavedViews,
   stripWikilinkBrackets,
+  type ExtendedCollectionFieldSpec,
+  type ExtendedCollectionFieldType,
 } from "./CollectionPropertiesSheet";
 import {
   CollectionView,
@@ -70,12 +72,13 @@ import {
   isPureTextRow,
   isTextItem,
   removeTextCell,
+  resizeRowColumns,
   setTextCell,
   stripAllEmbedMarkers,
   type BlockRow,
   type RowText,
 } from "./docBlocks";
-import { evaluateComputedField, isComputedField } from "./formulas";
+import { evaluateComputedField, evaluateLocalFieldSpec, isComputedField } from "./formulas";
 import {
   IconCalendar,
   IconCanvas,
@@ -192,7 +195,7 @@ import {
 
 interface PropRowSpec {
   key: string;
-  widget: CollectionFieldType;
+  widget: ExtendedCollectionFieldType;
   choices: string[];
   choiceColors?: Record<string, NotionColor>;
   relationTarget?: string;
@@ -201,6 +204,7 @@ interface PropRowSpec {
   collectionBlock?: PageBlock;
   fieldSpec?: CollectionFieldSpec;
   computedField?: FormField;
+  localComputedSpec?: ExtendedCollectionFieldSpec;
 }
 
 const SLASH_COMMANDS: {
@@ -416,6 +420,7 @@ export interface PageScreenProps {
   onEnsureNodeBody: (nodeId: number) => void;
   onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null>;
   onSaveLinkedNode?: (nodeId: number, patch: { title?: string; body?: string }) => Promise<void>;
+  onSaveSyncedBody?: (nodeId: number, nextBody: string) => Promise<void>;
   onOpenInspector?: () => void;
   scrollToHeadingRequest?: { slug: string; text: string; nonce: number } | null;
   onActiveHeadingChange?: (slug: string) => void;
@@ -484,6 +489,7 @@ const PageScreenInner = function PageScreen({
   onEnsureNodeBody,
   onHydrateNode,
   onSaveLinkedNode,
+  onSaveSyncedBody,
   onOpenInspector,
   scrollToHeadingRequest,
   onActiveHeadingChange,
@@ -1156,7 +1162,11 @@ const PageScreenInner = function PageScreen({
                   ? "url"
                   : f.widget === "email"
                     ? "email"
-                    : f.widget === "number"
+                    : String(f.widget) === "phone" ||
+                        f.format === "phone" ||
+                        /@phone\b/i.test(f.doc || "")
+                      ? "phone"
+                      : f.widget === "number"
                       ? f.format === "currency"
                         ? "currency"
                         : f.format === "rating"
@@ -1225,12 +1235,14 @@ const PageScreenInner = function PageScreen({
       for (const cf of parseCollectionFields(cfg)) {
         if (isInternalPropKey(cf.name) || seen.has(cf.name)) continue;
         seen.add(cf.name);
+        const extCf = cf as unknown as ExtendedCollectionFieldSpec;
         const dynChoices = cf.sourceCollectionId
           ? resolveDynamicSourceChoicesMobile(cf.sourceCollectionId, allNodes, blocks)
           : [];
+        const isLocalComp = extCf.type === "formula" || extCf.type === "rollup";
         out.push({
           key: cf.name,
-          widget: cf.type,
+          widget: extCf.type,
           choices: dynChoices.length > 0 ? dynChoices : cf.choices ?? [],
           choiceColors: cf.choiceColors,
           relationTarget: cf.relationTarget,
@@ -1238,6 +1250,7 @@ const PageScreenInner = function PageScreen({
           source: "collection",
           collectionBlock: pb,
           fieldSpec: cf,
+          localComputedSpec: isLocalComp ? extCf : undefined,
         });
       }
       if (cfg.extra_fields) {
@@ -2517,6 +2530,7 @@ const PageScreenInner = function PageScreen({
           key={blk.id}
           title={cfg.title || "Collection"}
           block={blk}
+          hostPage={node}
           rows={rowsForBlock(blk)}
           allNodes={allNodes}
           allBlocks={blocks}
@@ -2533,6 +2547,7 @@ const PageScreenInner = function PageScreen({
           onOpenRow={onSelectNode}
           onOpenRowNewTab={onOpenNodeNewTab}
           onUpdateRowProps={(row, patch) => void onSavePatch(row.id, { props: patch })}
+          onUpdateRow={(row, patch) => onSavePatch(row.id, patch)}
           onRunRowAutomation={onRunRowAutomation}
           onRunBulkAutomation={onRunBulkAutomation}
           onBulkUpdateRowProps={onBulkUpdateRowProps}
@@ -2544,6 +2559,7 @@ const PageScreenInner = function PageScreen({
           onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
           onTrashRow={onTrashNode}
           onEnsureNodeBody={onEnsureNodeBody}
+          onHydrateNode={onHydrateNode}
           onAddItem={onAddCollectionItem}
         />
       );
@@ -2634,6 +2650,55 @@ const PageScreenInner = function PageScreen({
                 <Pressable
                   style={[styles.layoutMiniBtn, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
                   onPress={() => {
+                    void Haptics.selectionAsync();
+                    const valid = (id: number) => pageFlow.blocksById.has(id);
+                    const widths = row.map((c) => c.w);
+                    if (row.length === 2) {
+                      const nextPair: [number, number] =
+                        widths[0] === 6 && widths[1] === 6
+                          ? [4, 8]
+                          : widths[0] === 4 && widths[1] === 8
+                            ? [8, 4]
+                            : [6, 6];
+                      applyBodyChange(resizeRowColumns(bodyDraft, lead, 0, nextPair[0], nextPair[1], valid));
+                    } else if (row.length === 3) {
+                      if (widths[0] === 4 && widths[1] === 4 && widths[2] === 4) {
+                        const s1 = resizeRowColumns(bodyDraft, lead, 0, 6, 2, valid);
+                        applyBodyChange(resizeRowColumns(s1, lead, 1, 3, 3, valid));
+                      } else if (widths[0] === 6 && widths[1] === 3 && widths[2] === 3) {
+                        applyBodyChange(resizeRowColumns(bodyDraft, lead, 0, 3, 6, valid));
+                      } else if (widths[0] === 3 && widths[1] === 6 && widths[2] === 3) {
+                        applyBodyChange(resizeRowColumns(bodyDraft, lead, 1, 3, 6, valid));
+                      } else {
+                        applyBodyChange(equalizeRow(bodyDraft, lead, valid));
+                      }
+                    } else {
+                      if (widths[0] === 3 && widths[1] === 3) {
+                        applyBodyChange(resizeRowColumns(bodyDraft, lead, 0, 4, 2, valid));
+                      } else if (widths[0] === 4 && widths[1] === 2) {
+                        const eq = equalizeRow(bodyDraft, lead, valid);
+                        applyBodyChange(resizeRowColumns(eq, lead, 2, 4, 2, valid));
+                      } else {
+                        applyBodyChange(equalizeRow(bodyDraft, lead, valid));
+                      }
+                    }
+                  }}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: "600", color: theme.accent }}>
+                    {row.length === 2
+                      ? row[0].w === 6
+                        ? "1/3 · 2/3"
+                        : row[0].w === 4
+                          ? "2/3 · 1/3"
+                          : "1/2 · 1/2"
+                      : "Ratio"}
+                  </Text>
+                </Pressable>
+              )}
+              {row.length > 1 && (
+                <Pressable
+                  style={[styles.layoutMiniBtn, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
+                  onPress={() => {
                     const next = equalizeRow(bodyDraft, lead, (id) => pageFlow.blocksById.has(id));
                     applyBodyChange(next);
                   }}
@@ -2712,6 +2777,7 @@ const PageScreenInner = function PageScreen({
                             onOpenNode={onSelectNode}
                             onOpenWikilink={onOpenWikilink}
                             onOpenTag={onOpenTag}
+                            onSaveSyncedBody={pageLocked || isViewer ? undefined : onSaveSyncedBody}
                           />
                         ) : (
                           <Text style={{ fontSize: 13, color: theme.textDim, fontStyle: "italic" }}>
@@ -2818,15 +2884,31 @@ const PageScreenInner = function PageScreen({
                   </Text>
                 </Pressable>
                 <View style={styles.propValCol}>
-                  {spec.computedField ? (
+                  {spec.computedField || spec.localComputedSpec ? (
                     (() => {
-                      const comp = evaluateComputedField(
-                        node,
-                        spec.computedField,
-                        allNodes,
-                        formsByModelName,
-                        server.username,
-                      );
+                      const comp = spec.computedField
+                        ? evaluateComputedField(
+                            node,
+                            spec.computedField,
+                            allNodes,
+                            formsByModelName,
+                            server.username,
+                          )
+                        : spec.localComputedSpec
+                          ? evaluateLocalFieldSpec(
+                              node,
+                              spec.localComputedSpec,
+                              allNodes,
+                              formsByModelName,
+                              server.username,
+                            )
+                          : null;
+                      const isRollup =
+                        comp?.kind === "rollup" || spec.localComputedSpec?.type === "rollup";
+                      const pct =
+                        !comp?.error && typeof comp?.percent === "number" && Number.isFinite(comp.percent)
+                          ? Math.max(0, Math.min(100, Math.round(comp.percent)))
+                          : null;
                       return (
                         <View
                           style={{
@@ -2834,20 +2916,72 @@ const PageScreenInner = function PageScreen({
                             alignItems: "center",
                             gap: 6,
                             paddingVertical: 4,
+                            flexWrap: "wrap",
                           }}
                         >
-                          <Text
+                          <View
                             style={{
-                              fontSize: 13.5,
-                              fontWeight: "600",
-                              color: comp?.error ? theme.err : theme.accent,
+                              paddingHorizontal: 5,
+                              paddingVertical: 1,
+                              borderRadius: 4,
+                              backgroundColor: comp?.error ? theme.errBg : theme.accentBg,
+                              borderWidth: StyleSheet.hairlineWidth,
+                              borderColor: comp?.error ? theme.err : theme.accentBorder,
                             }}
                           >
-                            {comp?.display || "—"}
-                          </Text>
-                          <Text style={{ fontSize: 10.5, color: theme.textDim }}>
-                            ({comp?.kind === "rollup" ? "rollup" : "fx"})
-                          </Text>
+                            <Text
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: "700",
+                                color: comp?.error ? theme.err : theme.accent,
+                              }}
+                            >
+                              {isRollup ? "Σ" : "ƒ"}
+                            </Text>
+                          </View>
+                          {pct !== null ? (
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 80 }}>
+                              <View
+                                style={{
+                                  flex: 1,
+                                  maxWidth: 110,
+                                  height: 6,
+                                  borderRadius: 999,
+                                  backgroundColor: theme.bgElevated,
+                                  overflow: "hidden",
+                                }}
+                              >
+                                <View
+                                  style={{
+                                    width: `${pct}%`,
+                                    height: "100%",
+                                    borderRadius: 999,
+                                    backgroundColor: pct >= 100 ? theme.ok : theme.accent,
+                                  }}
+                                />
+                              </View>
+                              <Text
+                                style={{
+                                  fontSize: 12.5,
+                                  fontWeight: "600",
+                                  color: theme.textSoft,
+                                }}
+                              >
+                                {comp?.display || `${pct}%`}
+                              </Text>
+                            </View>
+                          ) : (
+                            <Text
+                              style={{
+                                fontSize: 13.5,
+                                fontWeight: "600",
+                                color: comp?.error ? theme.err : theme.accent,
+                                flexShrink: 1,
+                              }}
+                            >
+                              {comp?.error ? `! ${comp.error}` : comp?.display || "—"}
+                            </Text>
+                          )}
                         </View>
                       );
                     })()
@@ -2944,6 +3078,7 @@ const PageScreenInner = function PageScreen({
                     spec.widget === "currency" ||
                     spec.widget === "url" ||
                     spec.widget === "email" ||
+                    spec.widget === "phone" ||
                     spec.widget === "date" ||
                     spec.widget === "relation" ? (
                     <RichPropertyWidget
@@ -3536,6 +3671,7 @@ const PageScreenInner = function PageScreen({
         {isFullCollection ? (
           <CollectionView
             block={primaryCollectionBlock}
+            hostPage={node}
             rows={primaryCollectionBlock ? rowsForBlock(primaryCollectionBlock) : childPages}
             allNodes={allNodes}
             allBlocks={blocks}
@@ -3553,6 +3689,7 @@ const PageScreenInner = function PageScreen({
             onOpenRow={onSelectNode}
             onOpenRowNewTab={onOpenNodeNewTab}
             onUpdateRowProps={(row, patch) => void onSavePatch(row.id, { props: patch })}
+            onUpdateRow={(row, patch) => onSavePatch(row.id, patch)}
             onRunRowAutomation={onRunRowAutomation}
             onRunBulkAutomation={onRunBulkAutomation}
             onBulkUpdateRowProps={onBulkUpdateRowProps}
@@ -3566,6 +3703,7 @@ const PageScreenInner = function PageScreen({
             }
             onTrashRow={onTrashNode}
             onEnsureNodeBody={onEnsureNodeBody}
+            onHydrateNode={onHydrateNode}
             onAddItem={onAddCollectionItem}
           />
         ) : bodyPendingLoad ? (
@@ -3810,6 +3948,7 @@ const PageScreenInner = function PageScreen({
                       onOpenNode={onSelectNode}
                       onOpenWikilink={onOpenWikilink}
                       onOpenTag={onOpenTag}
+                      onSaveSyncedBody={pageLocked || isViewer ? undefined : onSaveSyncedBody}
                       onHeadingLayout={(slug, relY) => {
                         const segMap = segmentHeadingsRef.current[idx] ?? {};
                         segMap[slug] = relY;

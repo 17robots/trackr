@@ -1,6 +1,8 @@
 import {
+  formatMultiValue,
   isComputedField,
   parseCheckboxValue,
+  parseMultiValue,
   parseRelationIds,
   relationTargetOf,
   type BaseSortRule,
@@ -136,15 +138,84 @@ export function dateBucketForValue(
   };
 }
 
+export type ExtendedColumnSummaryAgg =
+  | ColumnSummaryAgg
+  | "median"
+  | "range"
+  | "unchecked"
+  | "pct_unchecked"
+  | "earliest"
+  | "latest"
+  | "date_range";
+
+export type ExtendedTimelineZoom = "day" | "week" | "month" | "quarter" | "year";
+export type ExtendedCardSize = "sm" | "md" | "lg";
+export type CardPreviewSource = "cover" | "body" | "image_prop" | "none";
+
+export interface ExtendedSavedBaseView extends Omit<SavedBaseView, "cardSize" | "timelineZoom"> {
+  cardSize?: ExtendedCardSize;
+  timelineZoom?: ExtendedTimelineZoom;
+  boardHideEmpty?: boolean;
+  boardColorColumns?: boolean;
+  boardShowCover?: boolean;
+  boardColOrder?: string[];
+  cardPreviewSource?: CardPreviewSource;
+  cardImageField?: string;
+  cardFitImage?: boolean;
+  groupSortDir?: "manual" | "asc" | "desc";
+  groupHideEmpty?: boolean;
+}
+
+export interface TableRangeSelection {
+  r0: number;
+  c0: number;
+  r1: number;
+  c1: number;
+}
+
+/** Formats a rectangular table cell range as TSV using formatted field values. */
+export function formatTableRangeTsv(
+  rows: readonly TrackrNode[],
+  visibleCols: readonly string[],
+  range: TableRangeSelection,
+  readCell: (node: TrackrNode, col: string) => string,
+): string {
+  const minR = Math.min(range.r0, range.r1);
+  const maxR = Math.max(range.r0, range.r1);
+  const minC = Math.min(range.c0, range.c1);
+  const maxC = Math.max(range.c0, range.c1);
+  const lines: string[] = [];
+  for (let r = minR; r <= maxR; r++) {
+    const node = rows[r];
+    if (!node) continue;
+    const cells: string[] = [];
+    for (let c = minC; c <= maxC; c++) {
+      const text = c === 0 ? node.title : visibleCols[c - 1] ? readCell(node, visibleCols[c - 1]) : "";
+      cells.push(text.replace(/\t/g, " ").replace(/\r?\n/g, " "));
+    }
+    lines.push(cells.join("\t"));
+  }
+  return lines.join("\n");
+}
+
+export interface GroupNodesOptions {
+  sortDir?: "manual" | "asc" | "desc";
+  hideEmpty?: boolean;
+}
+
 // Buckets nodes by a column's value. With choices, groups follow the choice
-// order; otherwise they sort by label with "Unassigned" last. Empty groups
-// are dropped.
+// order (unless sortDir overrides it); otherwise they sort by label with
+// "Unassigned" last. Empty groups are dropped unless hideEmpty is false.
 export function groupNodesByValue(
   nodes: TrackrNode[],
   choices: string[] | undefined,
   valueOf: (node: TrackrNode) => string,
   dateBucket?: DateGroupBucket,
+  options?: GroupNodesOptions,
 ): [string, TrackrNode[]][] {
+  const sortDir = options?.sortDir ?? "manual";
+  const hideEmpty = options?.hideEmpty !== false;
+
   if (dateBucket && dateBucket !== "day") {
     const byKey = new Map<string, { sortKey: string; label: string; list: TrackrNode[] }>();
     for (const n of nodes) {
@@ -160,14 +231,15 @@ export function groupNodesByValue(
       }
       entry.list.push(n);
     }
-    const entries = Array.from(byKey.values()).filter((e) => e.list.length > 0);
+    const entries = Array.from(byKey.values()).filter((e) => !hideEmpty || e.list.length > 0);
+    const mult = sortDir === "asc" ? 1 : -1;
     entries.sort((a, b) => {
       if (a.label === UNASSIGNED_GROUP) return 1;
       if (b.label === UNASSIGNED_GROUP) return -1;
-      if (a.sortKey && b.sortKey) return b.sortKey.localeCompare(a.sortKey); // most recent week/month first
+      if (a.sortKey && b.sortKey) return a.sortKey.localeCompare(b.sortKey) * mult;
       if (a.sortKey) return -1;
       if (b.sortKey) return 1;
-      return a.label.localeCompare(b.label);
+      return a.label.localeCompare(b.label) * (sortDir === "desc" ? -1 : 1);
     });
     return entries.map((e) => [e.label, e.list]);
   }
@@ -183,22 +255,44 @@ export function groupNodesByValue(
     list.push(n);
     buckets.set(key, list);
   }
-  const entries = Array.from(buckets.entries()).filter(([, list]) => list.length > 0);
-  if (!choices?.length) {
+  const entries = Array.from(buckets.entries()).filter(([, list]) => !hideEmpty || list.length > 0);
+  if (sortDir === "asc" || sortDir === "desc" || !choices?.length) {
+    const mult = sortDir === "desc" ? -1 : 1;
     entries.sort(([a], [b]) => {
       if (a === UNASSIGNED_GROUP) return 1;
       if (b === UNASSIGNED_GROUP) return -1;
-      return a.localeCompare(b);
+      return NATURAL_COLLATOR.compare(a, b) * mult;
     });
   }
   return entries;
+}
+
+function parseDateEdgesFromRaw(raw: string): { startIso: string; endIso: string; startMs: number; endMs: number } | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const m = s.match(
+    /^(\d{4}-\d{2}-\d{2})(?:[^\n]*?(?:->|→|\.\.|\/)\s*(\d{4}-\d{2}-\d{2}))?/,
+  );
+  if (!m) return null;
+  const startIso = m[1];
+  const endIso = m[2] && m[2] >= startIso ? m[2] : startIso;
+  const [sy, sm, sd] = startIso.split("-").map(Number);
+  const [ey, em, ed] = endIso.split("-").map(Number);
+  const startMs = Date.UTC(sy, sm - 1, sd);
+  const endMs = Date.UTC(ey, em - 1, ed);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
+  return { startIso, endIso, startMs, endMs };
+}
+
+function formatAggNum(n: number): string {
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)));
 }
 
 // The text shown in a table column's summary footer.
 export function summarizeColumn(
   rows: TrackrNode[],
   col: string,
-  agg: ColumnSummaryAgg,
+  agg: ColumnSummaryAgg | ExtendedColumnSummaryAgg,
   valueOf: (node: TrackrNode) => string,
 ): string {
   if (agg === "none") return "";
@@ -215,13 +309,34 @@ export function summarizeColumn(
     const uniq = new Set(vals.filter((v) => v !== "")).size;
     return `${uniq} unique`;
   }
-  if (agg === "checked" || agg === "pct_checked") {
+  if (agg === "checked" || agg === "pct_checked" || agg === "unchecked" || agg === "pct_unchecked") {
     const checked = rows.filter(
       (n) => n.props[col] === true || String(n.props[col] ?? "").toLowerCase() === "true",
     ).length;
+    const unchecked = rows.length - checked;
     if (agg === "checked") return `${checked}/${rows.length} ✓`;
-    const pct = rows.length > 0 ? Math.round((checked / rows.length) * 100) : 0;
-    return `${pct}% ✓`;
+    if (agg === "unchecked") return `${unchecked}/${rows.length} ☐`;
+    if (agg === "pct_checked") {
+      const pct = rows.length > 0 ? Math.round((checked / rows.length) * 100) : 0;
+      return `${pct}% ✓`;
+    }
+    const pctUn = rows.length > 0 ? Math.round((unchecked / rows.length) * 100) : 0;
+    return `${pctUn}% ☐`;
+  }
+  if (agg === "earliest" || agg === "latest" || agg === "date_range") {
+    let minStart: { ms: number; iso: string } | null = null;
+    let maxEnd: { ms: number; iso: string } | null = null;
+    for (const v of vals) {
+      const d = parseDateEdgesFromRaw(v);
+      if (!d) continue;
+      if (!minStart || d.startMs < minStart.ms) minStart = { ms: d.startMs, iso: d.startIso };
+      if (!maxEnd || d.endMs > maxEnd.ms) maxEnd = { ms: d.endMs, iso: d.endIso };
+    }
+    if (!minStart || !maxEnd) return "—";
+    if (agg === "earliest") return `Earliest ${minStart.iso}`;
+    if (agg === "latest") return `Latest ${maxEnd.iso}`;
+    const spanDays = Math.round((maxEnd.ms - minStart.ms) / 86400000);
+    return `${spanDays}d`;
   }
   // Blank cells are skipped: Number("") is 0, which would drag Avg and Min down.
   const nums = vals
@@ -238,6 +353,16 @@ export function summarizeColumn(
   }
   if (agg === "min") return `Min ${Math.min(...nums)}`;
   if (agg === "max") return `Max ${Math.max(...nums)}`;
+  if (agg === "median") {
+    const sorted = [...nums].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    const med = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    return `Med ${formatAggNum(med)}`;
+  }
+  if (agg === "range") {
+    const span = Math.max(...nums) - Math.min(...nums);
+    return `Range ${formatAggNum(span)}`;
+  }
   return "";
 }
 
@@ -346,8 +471,8 @@ export function virtualRowWindow(
   return virtualSliceWindow(rows, viewportHeight, scrollTop, focusIdx, VIRTUAL_TABLE_MIN_ROWS + 1);
 }
 
-// Built-in columns (page, view, ...) are not properties: nothing to prefill.
-const BUILTIN_COLUMNS = new Set(["title", "view", "updated_at", "page"]);
+// Built-in columns (page, collection, view, ...) are not properties: nothing to prefill.
+const BUILTIN_COLUMNS = new Set(["title", "view", "updated_at", "page", "collection"]);
 
 // The props a new item gets when added from a view, so it shows up in that
 // view: field defaults, "is" filter values, the group it was added in (the
@@ -478,12 +603,35 @@ export function renameFieldInViews(views: SavedBaseView[], from: string, to: str
     if (copy.dateField === from) copy.dateField = to;
     if (copy.startDateField === from) copy.startDateField = to;
     if (copy.endDateField === from) copy.endDateField = to;
+    if (copy.calendarSummaryCol === from) copy.calendarSummaryCol = to;
+    if (copy.chronicleDateField === from) copy.chronicleDateField = to;
+    if (copy.chronicleLabelField === from) copy.chronicleLabelField = to;
+    if (copy.chronicleEraField === from) copy.chronicleEraField = to;
+    if (copy.chronicleSummaryField === from) copy.chronicleSummaryField = to;
+    if (copy.atlasXField === from) copy.atlasXField = to;
+    if (copy.atlasYField === from) copy.atlasYField = to;
+    if (copy.atlasColorField === from) copy.atlasColorField = to;
+    if (copy.atlasLodField === from) copy.atlasLodField = to;
+    if (copy.matrixRowField === from) copy.matrixRowField = to;
+    if (copy.matrixColField === from) copy.matrixColField = to;
+    if (copy.matrixValueField === from) copy.matrixValueField = to;
+    if (copy.heatmapDateField === from) copy.heatmapDateField = to;
+    if (copy.heatmapValueField === from) copy.heatmapValueField = to;
+    if (copy.treeParentField === from) copy.treeParentField = to;
+    if (copy.graphEdgeField === from) copy.graphEdgeField = to;
+    if (copy.graphColorField === from) copy.graphColorField = to;
+    if (copy.lightboxImageField === from) copy.lightboxImageField = to;
     if (copy.chartGroupBy === from) copy.chartGroupBy = to;
     if (copy.chartSplitBy === from) copy.chartSplitBy = to;
     if (copy.chartValueField === from) copy.chartValueField = to;
     if (Array.isArray(copy.filters)) {
       copy.filters = copy.filters.map((f) => (f.field === from ? { ...f, field: to } : f));
     }
+    if (Array.isArray(copy.highlightRules)) {
+      copy.highlightRules = copy.highlightRules.map((r) => (r.field === from ? { ...r, field: to } : r));
+    }
+    const ext = copy as SavedBaseView & { cardImageField?: string };
+    if (ext.cardImageField === from) ext.cardImageField = to;
     return copy;
   });
 }
@@ -515,10 +663,33 @@ export function removeFieldFromViews(views: SavedBaseView[], name: string): Save
     if (copy.dateField === name) delete copy.dateField;
     if (copy.startDateField === name) delete copy.startDateField;
     if (copy.endDateField === name) delete copy.endDateField;
+    if (copy.calendarSummaryCol === name) delete copy.calendarSummaryCol;
+    if (copy.chronicleDateField === name) delete copy.chronicleDateField;
+    if (copy.chronicleLabelField === name) delete copy.chronicleLabelField;
+    if (copy.chronicleEraField === name) delete copy.chronicleEraField;
+    if (copy.chronicleSummaryField === name) delete copy.chronicleSummaryField;
+    if (copy.atlasXField === name) delete copy.atlasXField;
+    if (copy.atlasYField === name) delete copy.atlasYField;
+    if (copy.atlasColorField === name) delete copy.atlasColorField;
+    if (copy.atlasLodField === name) delete copy.atlasLodField;
+    if (copy.matrixRowField === name) delete copy.matrixRowField;
+    if (copy.matrixColField === name) delete copy.matrixColField;
+    if (copy.matrixValueField === name) delete copy.matrixValueField;
+    if (copy.heatmapDateField === name) delete copy.heatmapDateField;
+    if (copy.heatmapValueField === name) delete copy.heatmapValueField;
+    if (copy.treeParentField === name) delete copy.treeParentField;
+    if (copy.graphEdgeField === name) delete copy.graphEdgeField;
+    if (copy.graphColorField === name) delete copy.graphColorField;
+    if (copy.lightboxImageField === name) delete copy.lightboxImageField;
     if (copy.chartGroupBy === name) delete copy.chartGroupBy;
     if (copy.chartSplitBy === name) delete copy.chartSplitBy;
     if (copy.chartValueField === name) delete copy.chartValueField;
     if (Array.isArray(copy.filters)) copy.filters = copy.filters.filter((f) => f.field !== name);
+    if (Array.isArray(copy.highlightRules)) {
+      copy.highlightRules = copy.highlightRules.filter((r) => r.field !== name);
+    }
+    const ext = copy as SavedBaseView & { cardImageField?: string };
+    if (ext.cardImageField === name) delete ext.cardImageField;
     return copy;
   });
 }
@@ -707,4 +878,33 @@ export function parseTabularPaste(
   }
 
   return out.length > 0 ? out : null;
+}
+
+/** Computes the next multi-select property value for bulk Replace / Add / Remove operations. */
+export function applyMultiSelectBulkMode(
+  currentRaw: PropValue | undefined,
+  chosenVal: string,
+  mode: "replace" | "add" | "remove",
+  dcfType?: string,
+): string {
+  if (chosenVal === "__TRACKR_CLEAR__") return "";
+  const chosenItems = parseMultiValue(chosenVal);
+  if (mode === "replace") {
+    return formatMultiValue(chosenItems, dcfType);
+  }
+  const existing = parseMultiValue(currentRaw);
+  if (mode === "add") {
+    const seen = new Set(existing.map((x) => x.toLowerCase()));
+    const next = [...existing];
+    for (const item of chosenItems) {
+      if (!seen.has(item.toLowerCase())) {
+        seen.add(item.toLowerCase());
+        next.push(item);
+      }
+    }
+    return formatMultiValue(next, dcfType);
+  }
+  const removeSet = new Set(chosenItems.map((x) => x.toLowerCase()));
+  const remaining = existing.filter((x) => !removeSet.has(x.toLowerCase()));
+  return formatMultiValue(remaining, dcfType);
 }

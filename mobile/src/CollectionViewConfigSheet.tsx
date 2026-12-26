@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { openSafeExternalUrl, trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
+import { parseIsoParts, shiftIsoDay, toIsoDate } from "./calendarSpan";
 import { AMOUNT_OPS, NO_VALUE_OPS } from "./filterEval";
 import {
   compileFilterScript,
@@ -48,6 +49,7 @@ import {
   IconLayoutGrid,
   IconLink,
   IconList,
+  IconLock,
   IconMapPin,
   IconMatrix,
   IconPlus,
@@ -81,6 +83,7 @@ import {
   type ChartMetric,
   type CollectionFieldSpec,
   type CollectionFieldType,
+  type ModelForm,
   type PropValue,
   type SavedBaseView,
   type SavedServer,
@@ -329,14 +332,19 @@ const VIEW_TYPE_DEFS: Array<{
   { type: "tree", label: "Tree", description: "Nested parent-child hierarchy outline for structured pages.", Icon: IconTree },
 ];
 
-const FILTER_OP_DEFS: Array<{ op: BaseFilterOp; label: string; shortLabel: string }> = [
+type ExtendedFilterOp = BaseFilterOp | "does_not_contain" | ">=" | "<=";
+
+const FILTER_OP_DEFS: Array<{ op: ExtendedFilterOp; label: string; shortLabel: string }> = [
   { op: "is", label: "is", shortLabel: "=" },
   { op: "is_not", label: "is not", shortLabel: "!=" },
   { op: "is_any_of", label: "is any of", shortLabel: "in" },
   { op: "is_none_of", label: "is none of", shortLabel: "not in" },
   { op: "contains", label: "contains", shortLabel: "has" },
+  { op: "does_not_contain", label: "does not contain", shortLabel: "!has" },
   { op: "gt", label: "greater than", shortLabel: ">" },
+  { op: ">=", label: "greater or equal", shortLabel: ">=" },
   { op: "lt", label: "less than", shortLabel: "<" },
+  { op: "<=", label: "less or equal", shortLabel: "<=" },
   { op: "is_today", label: "is today", shortLabel: "today" },
   { op: "is_overdue", label: "is overdue", shortLabel: "overdue" },
   { op: "is_today_or_overdue", label: "today or overdue", shortLabel: "<= today" },
@@ -388,9 +396,10 @@ const CHART_METRIC_DEFS: Array<{ metric: ChartMetric; label: string }> = [
 
 const PAGE_LIMIT_PRESETS = [0, 5, 10, 25, 50, 100];
 
-function buildSubItemOptions(
+export function buildSubItemOptions(
   fieldSpecs: CollectionFieldSpec[] | undefined,
   currentValue: string | undefined,
+  modelForm?: ModelForm | null,
 ): OptionItem[] {
   const out: OptionItem[] = [
     { value: "", label: "Off (flat rows)" },
@@ -401,6 +410,16 @@ function buildSubItemOptions(
     if (fs.type === "relation" && fs.name && !seen.has(fs.name)) {
       seen.add(fs.name);
       out.push({ value: fs.name, label: `Relation: ${fs.name}` });
+    }
+  }
+  for (const mf of modelForm?.fields ?? []) {
+    const isRel =
+      mf.widget === "relation" ||
+      Boolean(mf.relation_model) ||
+      /@relation\b/i.test(mf.doc || "");
+    if (isRel && mf.name && !seen.has(mf.name)) {
+      seen.add(mf.name);
+      out.push({ value: mf.name, label: `Relation: ${mf.name}` });
     }
   }
   const cur = (currentValue || "").trim();
@@ -461,6 +480,51 @@ function shiftIsoDate(daysOffset: number): string {
   const m = String(now.getMonth() + 1).padStart(2, "0");
   const d = String(now.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
+}
+
+/**
+ * Shift an ISO date string (or date+time string) by `deltaDays` relative to its parsed
+ * YYYY-MM-DD start date (never relative to today unless `baseStr` has no valid date).
+ */
+export function shiftIsoDateFromBase(
+  baseStr: string,
+  deltaDays: number,
+  fallbackToday?: string,
+): string {
+  const match = (baseStr || "").trim().match(/^(\d{4}-\d{2}-\d{2})/);
+  const anchor = match && parseIsoParts(match[1]) ? match[1] : fallbackToday || todayIso();
+  return shiftIsoDay(anchor, deltaDays);
+}
+
+/**
+ * Toggle a date field value between a single date and a `start -> end` range.
+ * When adding an end date, computes `endDay = start + 1 day` relative to the parsed
+ * start date rather than today, avoiding inverted ranges on future or past dates.
+ */
+export function buildToggledDateRangeValue(
+  currentVal: string,
+  fallbackToday?: string,
+): string {
+  const trimmed = (currentVal || "").trim();
+  const base = trimmed || fallbackToday || todayIso();
+  const hasRange = /\s*(?:->|\.\.)\s*/.test(base);
+  if (hasRange) {
+    return base.split(/\s*(?:->|\.\.)\s*/)[0].trim();
+  }
+  const hasTime = /T\d{2}:\d{2}/.test(base);
+  const endDay = shiftIsoDateFromBase(base, 1, fallbackToday);
+  return `${base} -> ${endDay}${hasTime ? "T17:00" : ""}`;
+}
+
+export function normalizeRelationTargetModel(relationModel?: string): string {
+  const trimmed = (relationModel || "").trim();
+  if (!trimmed || trimmed.toLowerCase() === "any") return "";
+  return trimmed;
+}
+
+export function formatRelationPickerTitle(title: string, relationModel?: string): string {
+  const cleanModel = normalizeRelationTargetModel(relationModel);
+  return cleanModel ? `${title} (${cleanModel})` : title;
 }
 
 /* ---------------- Compact Inline Picker Helper ---------------- */
@@ -572,6 +636,7 @@ interface LayoutSubSettingsPanelProps {
   allColumns: string[];
   numericColumns?: string[];
   fieldSpecs?: CollectionFieldSpec[];
+  modelForm?: ModelForm | null;
   defaultChronicleAxis?: string;
   showLoadLimit?: boolean;
   onPatch: (patch: Partial<ExtendedSavedBaseView>) => void;
@@ -588,6 +653,7 @@ function LayoutSubSettingsPanel({
   allColumns,
   numericColumns,
   fieldSpecs,
+  modelForm,
   defaultChronicleAxis,
   showLoadLimit = true,
   onPatch,
@@ -1308,7 +1374,7 @@ function LayoutSubSettingsPanel({
           () =>
             openPicker(
               "Sub-items Hierarchy",
-              buildSubItemOptions(fieldSpecs, view.tableSubItemField),
+              buildSubItemOptions(fieldSpecs, view.tableSubItemField, modelForm),
               view.tableSubItemField || "",
               (val) => onPatch({ tableSubItemField: val || undefined }),
             ),
@@ -1366,6 +1432,7 @@ export interface CollectionViewsSheetProps {
   allColumns: string[];
   numericColumns?: string[];
   fieldSpecs?: CollectionFieldSpec[];
+  modelForm?: ModelForm | null;
   defaultChronicleAxis?: string;
   canManageViews: boolean;
   onClose: () => void;
@@ -1384,6 +1451,7 @@ export function CollectionViewsSheet({
   allColumns,
   numericColumns,
   fieldSpecs,
+  modelForm,
   defaultChronicleAxis,
   canManageViews,
   onClose,
@@ -1829,6 +1897,7 @@ export function CollectionViewsSheet({
                     allColumns={allColumns}
                     numericColumns={numericColumns}
                     fieldSpecs={fieldSpecs}
+                    modelForm={modelForm}
                     defaultChronicleAxis={defaultChronicleAxis}
                     onPatch={(patch) => patchEditingView(patch)}
                     openPicker={openPicker}
@@ -2163,6 +2232,7 @@ export function CollectionViewsSheet({
                     allColumns={allColumns}
                     numericColumns={numericColumns}
                     fieldSpecs={fieldSpecs}
+                    modelForm={modelForm}
                     defaultChronicleAxis={defaultChronicleAxis}
                     onPatch={(patch) => setNewViewDraft((prev) => ({ ...prev, ...patch }))}
                     openPicker={openPicker}
@@ -2315,6 +2385,10 @@ export interface CollectionViewConfigSheetProps {
   allColumns: string[];
   numericColumns?: string[];
   fieldSpecs?: CollectionFieldSpec[];
+  modelForm?: ModelForm | null;
+  rows?: TrackrNode[];
+  locked?: boolean;
+  onToggleLock?: () => void;
   initialTab?: ConfigTabId;
   onClose: () => void;
   onSaveViews: (nextViews: SavedBaseView[], nextActiveId: string) => void;
@@ -2327,6 +2401,10 @@ export function CollectionViewConfigSheet({
   allColumns,
   numericColumns,
   fieldSpecs,
+  modelForm,
+  rows,
+  locked,
+  onToggleLock,
   initialTab = "filters",
   onClose,
   onSaveViews,
@@ -2401,6 +2479,58 @@ export function CollectionViewConfigSheet({
       }
     );
   }, [draftViews, draftActiveId]);
+
+  const isLocked = Boolean(locked ?? activeView.locked);
+
+  const filterFieldMetaByName = useMemo(() => {
+    const map = new Map<string, { type: string; choices: string[] }>();
+    for (const fs of fieldSpecs ?? []) {
+      map.set(fs.name, { type: fs.type, choices: [...(fs.choices ?? [])] });
+    }
+    for (const mf of modelForm?.fields ?? []) {
+      const existing = map.get(mf.name);
+      const isRel =
+        mf.widget === "relation" ||
+        Boolean(mf.relation_model) ||
+        /@relation\b/i.test(mf.doc || "");
+      const isMulti = mf.widget === "tags" || /@multiselect\b/i.test(mf.doc || "");
+      const inferredType = isRel
+        ? "relation"
+        : isMulti
+          ? "multiselect"
+          : mf.widget === "select"
+            ? "select"
+            : mf.widget === "date" || mf.widget === "datetime"
+              ? "date"
+              : mf.widget === "checkbox"
+                ? "checkbox"
+                : mf.widget === "number"
+                  ? "number"
+                  : "text";
+      const mergedChoices = Array.from(
+        new Set([...(existing?.choices ?? []), ...(mf.choices ?? [])].map((c) => c.trim()).filter(Boolean)),
+      );
+      map.set(mf.name, {
+        type: existing?.type || inferredType,
+        choices: mergedChoices,
+      });
+    }
+    if (rows && rows.length > 0) {
+      for (const [fname, meta] of map.entries()) {
+        if (meta.type !== "select" && meta.type !== "multiselect") continue;
+        const set = new Set(meta.choices);
+        for (const r of rows) {
+          const raw = r.props?.[fname];
+          if (raw === undefined || raw === null || raw === "") continue;
+          for (const tok of String(raw).split(",").map((s) => s.trim()).filter(Boolean)) {
+            set.add(tok);
+          }
+        }
+        meta.choices = Array.from(set).slice(0, 24);
+      }
+    }
+    return map;
+  }, [fieldSpecs, modelForm, rows]);
 
   const cleanCols = useMemo(() => {
     const seen = new Set<string>();
@@ -2479,6 +2609,7 @@ export function CollectionViewConfigSheet({
   flushConfigSaveRef.current = flushConfigSave;
 
   const patchActiveView = (patch: Partial<ExtendedSavedBaseView>, debounce = false) => {
+    if (isLocked) return;
     const targetId = draftActiveIdRef.current || activeView.id;
     const nextViews = draftViewsRef.current.map((v) =>
       v.id === targetId ? { ...v, ...patch } : v,
@@ -2506,6 +2637,7 @@ export function CollectionViewConfigSheet({
     selectedValue: string,
     onSelect: (value: string) => void,
   ) => {
+    if (isLocked) return;
     setPickerState({ title, options, selectedValue, onSelect });
   };
 
@@ -2831,12 +2963,45 @@ export function CollectionViewConfigSheet({
           </ScrollView>
         </View>
 
+        {/* Lock Banner */}
+        {isLocked && (
+          <View
+            style={[
+              styles.lockBanner,
+              { backgroundColor: theme.warnBg, borderBottomColor: theme.border },
+            ]}
+          >
+            <IconLock size={14} color={theme.warn} />
+            <Text style={[styles.lockBannerText, { color: theme.text }]} numberOfLines={2}>
+              View is locked. Unlock to edit filters, sorting, columns, or highlights.
+            </Text>
+            {onToggleLock && (
+              <Pressable
+                style={[
+                  styles.lockUnlockBtn,
+                  { backgroundColor: theme.bgElevated, borderColor: theme.borderStrong },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onToggleLock();
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: "600", color: theme.accent }}>Unlock</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
+
         {/* Tab Body */}
         <ScrollView
           style={styles.bodyScroll}
           contentContainerStyle={styles.bodyContent}
           keyboardShouldPersistTaps="handled"
         >
+          <View
+            pointerEvents={isLocked ? "none" : "auto"}
+            style={{ opacity: isLocked ? 0.62 : 1 }}
+          >
           {/* ---------------- FILTERS TAB ---------------- */}
           {tab === "filters" && (
             <View style={styles.sectionStack}>
@@ -2844,10 +3009,11 @@ export function CollectionViewConfigSheet({
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.sectionTitle, { color: theme.text }]}>Filters</Text>
                   <Text style={[styles.helperText, { color: theme.textMuted }]}>
-                    All active filters must match. Use {"{{user}}"} or me() to match the signed-in user.
+                    Combine rules with AND / OR. Use {"{{user}}"}, {"{{self}}"}, or me() for dynamic filters.
                   </Text>
                 </View>
                 <Pressable
+                  disabled={isLocked}
                   style={[styles.smallPrimaryBtn, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
                   onPress={handleAddFilter}
                 >
@@ -2867,117 +3033,241 @@ export function CollectionViewConfigSheet({
                 filters.map((f, idx) => {
                   const needsVal = !NO_VALUE_OPS.has(f.op);
                   const isAmount = AMOUNT_OPS.has(f.op);
-                  const opMeta = FILTER_OP_DEFS.find((d) => d.op === f.op);
+                  const opMeta = FILTER_OP_DEFS.find((d) => d.op === (f.op as ExtendedFilterOp));
+                  const joinMode: "and" | "or" = f.join === "or" ? "or" : "and";
+                  const fieldMeta = filterFieldMetaByName.get(f.field);
+                  const isChoiceField =
+                    fieldMeta?.type === "select" || fieldMeta?.type === "multiselect";
+                  const fieldChoices = isChoiceField ? fieldMeta?.choices ?? [] : [];
+                  const isMultiValOp = f.op === "is_any_of" || f.op === "is_none_of";
+                  const isRelOrTextField =
+                    !fieldMeta ||
+                    fieldMeta.type === "relation" ||
+                    fieldMeta.type === "text" ||
+                    f.field === "title" ||
+                    f.field === "page";
+                  const activeTokens = new Set(
+                    (f.value || "")
+                      .split(",")
+                      .map((s) => s.trim().toLowerCase())
+                      .filter(Boolean),
+                  );
+                  const applyChoiceChip = (choice: string) => {
+                    void Haptics.selectionAsync();
+                    if (isMultiValOp) {
+                      const existing = (f.value || "")
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      const hasChoice = existing.some(
+                        (x) => x.toLowerCase() === choice.toLowerCase(),
+                      );
+                      const nextList = hasChoice
+                        ? existing.filter((x) => x.toLowerCase() !== choice.toLowerCase())
+                        : [...existing, choice];
+                      handleUpdateFilter(idx, { value: nextList.join(", ") });
+                    } else {
+                      handleUpdateFilter(idx, { value: choice });
+                    }
+                  };
                   return (
-                    <View
-                      key={f.id ?? `flt-${idx}`}
-                      style={[
-                        styles.card,
-                        {
-                          backgroundColor: theme.bgElevated,
-                          borderColor: f.disabled ? theme.border : theme.borderStrong,
-                          opacity: f.disabled ? 0.62 : 1,
-                        },
-                      ]}
-                    >
-                      <View style={styles.ruleTopRow}>
-                        <Pressable
-                          style={styles.toggleRowBtn}
-                          onPress={() => {
-                            void Haptics.selectionAsync();
-                            handleUpdateFilter(idx, { disabled: !f.disabled });
-                          }}
-                        >
-                          {f.disabled ? (
-                            <IconSquare size={16} color={theme.textDim} />
-                          ) : (
-                            <IconCheckSquare size={16} color={theme.accent} />
-                          )}
-                          <Text style={[styles.ruleIndexLabel, { color: theme.textSoft }]}>
-                            {f.disabled ? "Paused" : `Filter ${idx + 1}`}
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          style={[styles.miniIconBtn, { borderColor: theme.border }]}
-                          onPress={() => handleRemoveFilter(idx)}
-                        >
-                          <IconTrash size={13} color={theme.err} />
-                        </Pressable>
-                      </View>
-
-                      <View style={styles.twoColRow}>
-                        <View style={{ flex: 1 }}>
-                          {renderSelectButton(
-                            "Field",
-                            f.field || "Select field",
-                            () =>
-                              openPicker("Filter Field", filterFieldOptions, f.field, (val) =>
-                                handleUpdateFilter(idx, { field: val }),
-                              ),
-                            true,
-                          )}
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          {renderSelectButton(
-                            "Operator",
-                            opMeta ? opMeta.label : f.op,
-                            () =>
-                              openPicker(
-                                "Filter Operator",
-                                FILTER_OP_DEFS.map((o) => ({ value: o.op, label: `${o.label} (${o.shortLabel})` })),
-                                f.op,
-                                (val) => handleUpdateFilter(idx, { op: val as BaseFilterOp }),
-                              ),
-                            true,
-                          )}
-                        </View>
-                      </View>
-
-                      {needsVal && (
-                        <View style={styles.fieldGroupCompact}>
-                          <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
-                            {isAmount ? "Duration (e.g. 7 days, 7d, 2w, 30m)" : "Value"}
-                          </Text>
-                          <TextInput
+                    <React.Fragment key={f.id ?? `flt-${idx}`}>
+                      {idx > 0 && (
+                        <View style={styles.joinRow}>
+                          <View style={[styles.joinLine, { backgroundColor: theme.border }]} />
+                          <Pressable
                             style={[
-                              styles.textInput,
-                              { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+                              styles.joinTogglePill,
+                              {
+                                backgroundColor:
+                                  joinMode === "or" ? theme.warnBg : theme.accentBg,
+                                borderColor:
+                                  joinMode === "or" ? theme.warn : theme.accentBorder,
+                              },
                             ]}
-                            value={f.value}
-                            onChangeText={(val) => handleUpdateFilter(idx, { value: val }, true)}
-                            placeholder={isAmount ? "7 days" : "Value, {{user}}, me(), or today"}
-                            placeholderTextColor={theme.textDim}
-                          />
-                          <View style={styles.hintChipRow}>
-                            {(isAmount
-                              ? [
-                                  { label: "24h", value: "24 hours" },
-                                  { label: "7d", value: "7 days" },
-                                  { label: "30d", value: "30 days" },
-                                  { label: "90d", value: "90 days" },
-                                ]
-                              : [
-                                  { label: "{{user}}", value: "{{user}}" },
-                                  { label: "me()", value: "me()" },
-                                  { label: "today", value: "today" },
-                                  { label: "true", value: "true" },
-                                ]
-                            ).map((tok) => (
-                              <Pressable
-                                key={tok.label}
-                                style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
-                                onPress={() => {
-                                  void Haptics.selectionAsync();
-                                  handleUpdateFilter(idx, { value: tok.value });
-                                }}
-                              >
-                                <Text style={[styles.hintChipText, { color: theme.textSoft }]}>{tok.label}</Text>
-                              </Pressable>
-                            ))}
-                          </View>
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              handleUpdateFilter(idx, {
+                                join: joinMode === "or" ? "and" : "or",
+                              });
+                            }}
+                          >
+                            <Text
+                              style={[
+                                styles.joinToggleText,
+                                { color: joinMode === "or" ? theme.warn : theme.accent },
+                              ]}
+                            >
+                              {joinMode.toUpperCase()}
+                            </Text>
+                          </Pressable>
+                          <View style={[styles.joinLine, { backgroundColor: theme.border }]} />
                         </View>
                       )}
-                    </View>
+                      <View
+                        style={[
+                          styles.card,
+                          {
+                            backgroundColor: theme.bgElevated,
+                            borderColor: f.disabled ? theme.border : theme.borderStrong,
+                            opacity: f.disabled ? 0.62 : 1,
+                          },
+                        ]}
+                      >
+                        <View style={styles.ruleTopRow}>
+                          <Pressable
+                            style={styles.toggleRowBtn}
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              handleUpdateFilter(idx, { disabled: !f.disabled });
+                            }}
+                          >
+                            {f.disabled ? (
+                              <IconSquare size={16} color={theme.textDim} />
+                            ) : (
+                              <IconCheckSquare size={16} color={theme.accent} />
+                            )}
+                            <Text style={[styles.ruleIndexLabel, { color: theme.textSoft }]}>
+                              {f.disabled ? "Paused" : `Filter ${idx + 1}`}
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            style={[styles.miniIconBtn, { borderColor: theme.border }]}
+                            onPress={() => handleRemoveFilter(idx)}
+                          >
+                            <IconTrash size={13} color={theme.err} />
+                          </Pressable>
+                        </View>
+
+                        <View style={styles.twoColRow}>
+                          <View style={{ flex: 1 }}>
+                            {renderSelectButton(
+                              "Field",
+                              f.field || "Select field",
+                              () =>
+                                openPicker("Filter Field", filterFieldOptions, f.field, (val) =>
+                                  handleUpdateFilter(idx, { field: val }),
+                                ),
+                              true,
+                            )}
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            {renderSelectButton(
+                              "Operator",
+                              opMeta ? opMeta.label : f.op,
+                              () =>
+                                openPicker(
+                                  "Filter Operator",
+                                  FILTER_OP_DEFS.map((o) => ({ value: o.op, label: `${o.label} (${o.shortLabel})` })),
+                                  f.op,
+                                  (val) => handleUpdateFilter(idx, { op: val as BaseFilterOp }),
+                                ),
+                              true,
+                            )}
+                          </View>
+                        </View>
+
+                        {needsVal && (
+                          <View style={styles.fieldGroupCompact}>
+                            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                              {isAmount ? "Duration (e.g. 7 days, 7d, 2w, 30m)" : "Value"}
+                            </Text>
+                            <TextInput
+                              style={[
+                                styles.textInput,
+                                { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+                              ]}
+                              editable={!isLocked}
+                              value={f.value}
+                              onChangeText={(val) => handleUpdateFilter(idx, { value: val }, true)}
+                              placeholder={
+                                isAmount
+                                  ? "7 days"
+                                  : isRelOrTextField
+                                    ? "Value, {{self}}, {{user}}, me(), or today"
+                                    : "Value, {{user}}, me(), or today"
+                              }
+                              placeholderTextColor={theme.textDim}
+                            />
+                            {fieldChoices.length > 0 && !isAmount && (
+                              <View style={styles.hintChipRow}>
+                                {fieldChoices.map((choice) => {
+                                  const picked = isMultiValOp
+                                    ? activeTokens.has(choice.toLowerCase())
+                                    : (f.value || "").trim().toLowerCase() === choice.toLowerCase();
+                                  return (
+                                    <Pressable
+                                      key={choice}
+                                      style={[
+                                        styles.hintChip,
+                                        {
+                                          backgroundColor: picked ? theme.accentBg : theme.bgInput,
+                                          borderColor: picked ? theme.accentBorder : theme.border,
+                                        },
+                                      ]}
+                                      onPress={() => applyChoiceChip(choice)}
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.hintChipText,
+                                          { color: picked ? theme.accent : theme.textSoft },
+                                        ]}
+                                      >
+                                        {choice}
+                                      </Text>
+                                    </Pressable>
+                                  );
+                                })}
+                              </View>
+                            )}
+                            <View style={styles.hintChipRow}>
+                              {(isAmount
+                                ? [
+                                    { label: "24h", value: "24 hours" },
+                                    { label: "7d", value: "7 days" },
+                                    { label: "30d", value: "30 days" },
+                                    { label: "90d", value: "90 days" },
+                                  ]
+                                : [
+                                    ...(isRelOrTextField ? [{ label: "{{self}}", value: "{{self}}" }] : []),
+                                    { label: "{{user}}", value: "{{user}}" },
+                                    { label: "me()", value: "me()" },
+                                    { label: "today", value: "today" },
+                                    { label: "true", value: "true" },
+                                  ]
+                              ).map((tok) => {
+                                const isSel = (f.value || "").trim() === tok.value;
+                                return (
+                                  <Pressable
+                                    key={tok.label}
+                                    style={[
+                                      styles.hintChip,
+                                      {
+                                        backgroundColor: isSel ? theme.accentBg : theme.pillBg,
+                                        borderColor: isSel ? theme.accentBorder : theme.border,
+                                      },
+                                    ]}
+                                    onPress={() => {
+                                      void Haptics.selectionAsync();
+                                      handleUpdateFilter(idx, { value: tok.value });
+                                    }}
+                                  >
+                                    <Text
+                                      style={[
+                                        styles.hintChipText,
+                                        { color: isSel ? theme.accent : theme.textSoft },
+                                      ]}
+                                    >
+                                      {tok.label}
+                                    </Text>
+                                  </Pressable>
+                                );
+                              })}
+                            </View>
+                          </View>
+                        )}
+                      </View>
+                    </React.Fragment>
                   );
                 })
               )}
@@ -3219,7 +3509,7 @@ export function CollectionViewConfigSheet({
                     () =>
                       openPicker(
                         "Sub-items Hierarchy",
-                        buildSubItemOptions(fieldSpecs, activeView.tableSubItemField),
+                        buildSubItemOptions(fieldSpecs, activeView.tableSubItemField, modelForm),
                         activeView.tableSubItemField || "",
                         (val) => patchActiveView({ tableSubItemField: val || undefined }),
                       ),
@@ -3524,7 +3814,7 @@ export function CollectionViewConfigSheet({
               )}
             </View>
           )}
-
+          </View>
         </ScrollView>
 
         <OptionPickerModal
@@ -3588,7 +3878,7 @@ export function RelationPickerSheet({
 
   const candidates = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const targetModel = (relationModel || "").trim().toLowerCase();
+    const targetModel = normalizeRelationTargetModel(relationModel).toLowerCase();
     const list = allNodes.filter((n) => {
       if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
       if (excludeNodeId !== undefined && n.id === excludeNodeId) return false;
@@ -3627,7 +3917,7 @@ export function RelationPickerSheet({
     setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const headerTitle = relationModel ? `${title} (${relationModel})` : title;
+  const headerTitle = formatRelationPickerTitle(title, relationModel);
   const headerRightEl = (
     <View style={styles.headerActions}>
       {picked.length > 0 && (
@@ -3764,15 +4054,227 @@ export function RelationPickerSheet({
 }
 
 /* ============================================================================
-   3. RichPropertyWidget
+   3. InlineMonthCalendarGrid & RichPropertyWidget
    ============================================================================ */
+
+const CAL_MONTH_NAMES = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const CAL_WEEKDAY_HDR = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+
+function InlineMonthCalendarGrid({
+  valueStr,
+  onPickDateStr,
+}: {
+  valueStr: string;
+  onPickDateStr: (next: string) => void;
+}) {
+  const { theme } = useTheme();
+  const today = todayIso();
+  const trimmed = valueStr.trim();
+  const hasRange = /\s*(?:->|\.\.)\s*/.test(trimmed);
+  const parts = hasRange ? trimmed.split(/\s*(?:->|\.\.)\s*/) : [trimmed];
+  const startRaw = (parts[0] || "").trim();
+  const endRaw = hasRange ? (parts[1] || "").trim() : "";
+  const startDate = startRaw.match(/^(\d{4}-\d{2}-\d{2})/)?.[1] ?? "";
+  const endDate = endRaw.match(/^(\d{4}-\d{2}-\d{2})/)?.[1] ?? "";
+  const startTimeSuffix = startRaw.match(/(T\d{2}:\d{2}(?::\d{2})?)/)?.[1] ?? "";
+  const endTimeSuffix = endRaw.match(/(T\d{2}:\d{2}(?::\d{2})?)/)?.[1] ?? "";
+
+  const [targetEdge, setTargetEdge] = useState<"start" | "end">("start");
+  useEffect(() => {
+    if (!hasRange) setTargetEdge("start");
+  }, [hasRange]);
+
+  const initialAnchor = parseIsoParts(startDate) ?? parseIsoParts(today) ?? [2026, 1, 1];
+  const [viewYear, setViewYear] = useState(initialAnchor[0]);
+  const [viewMonth0, setViewMonth0] = useState(initialAnchor[1] - 1);
+
+  const shiftMonth = (delta: number) => {
+    void Haptics.selectionAsync();
+    const total = viewYear * 12 + viewMonth0 + delta;
+    const ny = Math.floor(total / 12);
+    const nm0 = total - ny * 12;
+    setViewYear(ny);
+    setViewMonth0(nm0);
+  };
+
+  const jumpToToday = () => {
+    void Haptics.selectionAsync();
+    const p = parseIsoParts(today);
+    if (p) {
+      setViewYear(p[0]);
+      setViewMonth0(p[1] - 1);
+    }
+    handleDayTap(today);
+  };
+
+  const handleDayTap = (iso: string) => {
+    void Haptics.selectionAsync();
+    if (!hasRange) {
+      onPickDateStr(`${iso}${startTimeSuffix}`);
+      return;
+    }
+    if (targetEdge === "start") {
+      const nextEnd = endDate && endDate >= iso ? endDate : shiftIsoDay(iso, 1);
+      onPickDateStr(`${iso}${startTimeSuffix} -> ${nextEnd}${endTimeSuffix}`);
+      setTargetEdge("end");
+    } else {
+      const curStart = startDate || today;
+      if (iso < curStart) {
+        onPickDateStr(`${iso}${startTimeSuffix} -> ${curStart}${endTimeSuffix}`);
+      } else {
+        onPickDateStr(`${curStart}${startTimeSuffix} -> ${iso}${endTimeSuffix}`);
+      }
+    }
+  };
+
+  const cells = useMemo(() => {
+    const firstDow = new Date(viewYear, viewMonth0, 1).getDay();
+    const daysInMon = new Date(viewYear, viewMonth0 + 1, 0).getDate();
+    const out: Array<{ iso: string; day: number } | null> = [];
+    for (let i = 0; i < firstDow; i++) out.push(null);
+    for (let d = 1; d <= daysInMon; d++) {
+      out.push({ iso: toIsoDate(viewYear, viewMonth0, d), day: d });
+    }
+    while (out.length % 7 !== 0) out.push(null);
+    return out;
+  }, [viewYear, viewMonth0]);
+
+  return (
+    <View
+      style={[
+        styles.calGridBox,
+        { backgroundColor: theme.bgElevated, borderColor: theme.border },
+      ]}
+    >
+      <View style={styles.calGridHeader}>
+        <Pressable
+          hitSlop={6}
+          style={[styles.calNavBtn, { borderColor: theme.border, backgroundColor: theme.bgInput }]}
+          onPress={() => shiftMonth(-1)}
+        >
+          <IconChevronLeft size={13} color={theme.textSoft} />
+        </Pressable>
+        <Text style={[styles.calMonthLabel, { color: theme.text }]}>
+          {CAL_MONTH_NAMES[viewMonth0]} {viewYear}
+        </Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Pressable
+            style={[styles.calTodayBtn, { borderColor: theme.accentBorder, backgroundColor: theme.accentBg }]}
+            onPress={jumpToToday}
+          >
+            <Text style={{ fontSize: 11, fontWeight: "600", color: theme.accent }}>Today</Text>
+          </Pressable>
+          <Pressable
+            hitSlop={6}
+            style={[styles.calNavBtn, { borderColor: theme.border, backgroundColor: theme.bgInput }]}
+            onPress={() => shiftMonth(1)}
+          >
+            <IconChevronRight size={13} color={theme.textSoft} />
+          </Pressable>
+        </View>
+      </View>
+
+      {hasRange && (
+        <View style={styles.calRangeTargetRow}>
+          {(["start", "end"] as const).map((edge) => {
+            const active = targetEdge === edge;
+            return (
+              <Pressable
+                key={edge}
+                style={[
+                  styles.calRangeTargetBtn,
+                  {
+                    backgroundColor: active ? theme.accentBg : theme.bgInput,
+                    borderColor: active ? theme.accentBorder : theme.border,
+                  },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setTargetEdge(edge);
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: active ? "600" : "500",
+                    color: active ? theme.accent : theme.textMuted,
+                  }}
+                >
+                  {edge === "start" ? `Start: ${startDate || "pick"}` : `End: ${endDate || "pick"}`}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+
+      <View style={styles.calDowRow}>
+        {CAL_WEEKDAY_HDR.map((dow) => (
+          <Text key={dow} style={[styles.calDowTxt, { color: theme.textDim }]}>
+            {dow}
+          </Text>
+        ))}
+      </View>
+
+      <View style={styles.calCellsGrid}>
+        {cells.map((cell, ci) => {
+          if (!cell) {
+            return <View key={`e-${ci}`} style={styles.calCell} />;
+          }
+          const isStart = Boolean(startDate && cell.iso === startDate);
+          const isEnd = Boolean(hasRange && endDate && cell.iso === endDate);
+          const inRange = Boolean(
+            hasRange && startDate && endDate && cell.iso > startDate && cell.iso < endDate,
+          );
+          const isToday = cell.iso === today;
+          const isSelected = isStart || isEnd;
+          return (
+            <Pressable
+              key={cell.iso}
+              style={[
+                styles.calCell,
+                isSelected
+                  ? { backgroundColor: theme.accent, borderRadius: 7 }
+                  : inRange
+                    ? { backgroundColor: theme.accentBg, borderRadius: 4 }
+                    : isToday
+                      ? { borderWidth: 1, borderColor: theme.accentBorder, borderRadius: 7 }
+                      : null,
+              ]}
+              onPress={() => handleDayTap(cell.iso)}
+            >
+              <Text
+                style={[
+                  styles.calCellTxt,
+                  {
+                    color: isSelected
+                      ? theme.accentText
+                      : isToday
+                        ? theme.accent
+                        : theme.text,
+                    fontWeight: isSelected || isToday ? "700" : "500",
+                  },
+                ]}
+              >
+                {cell.day}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
 
 export interface RichPropertyWidgetProps {
   field:
     | CollectionFieldSpec
     | {
         name: string;
-        type: CollectionFieldType;
+        type: CollectionFieldType | string;
         currencySymbol?: string;
         relationTarget?: string;
         choices?: string[];
@@ -4128,7 +4630,71 @@ export function RichPropertyWidget({
     );
   }
 
-  // 6. Date (inline input + Today / Tomorrow / +7d / Optional HH:MM Time / Date Range / Clear)
+  // 5b. Phone (tel: link pill + phone-pad editor)
+  if ((field.type as string) === "phone") {
+    const trimmed = strVal.trim();
+    const openPhone = () => {
+      if (!trimmed) return;
+      const cleaned = trimmed.replace(/[^\d+*#().\s-]/g, "");
+      if (cleaned) void openSafeExternalUrl(`tel:${cleaned.replace(/\s+/g, "")}`);
+    };
+    return (
+      <View style={styles.richCol}>
+        {trimmed && !editingLink ? (
+          <View style={styles.linkDisplayRow}>
+            <Pressable
+              style={[styles.linkPill, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
+              onPress={openPhone}
+            >
+              <IconLink size={13} color={theme.accent} />
+              <Text style={[styles.linkPillText, { color: theme.accent }]} numberOfLines={1}>
+                {trimmed}
+              </Text>
+            </Pressable>
+            {!readonly && (
+              <Pressable
+                style={[styles.miniIconBtn, { borderColor: theme.border }]}
+                onPress={() => setEditingLink(true)}
+              >
+                <IconEdit size={13} color={theme.textSoft} />
+              </Pressable>
+            )}
+          </View>
+        ) : (
+          <View style={styles.linkDisplayRow}>
+            <TextInput
+              style={[
+                styles.textInput,
+                { flex: 1, backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
+              ]}
+              editable={!readonly}
+              autoFocus={editingLink}
+              value={strVal}
+              onFocus={() => setEditingLink(true)}
+              onChangeText={(txt) => {
+                if (!editingLink) setEditingLink(true);
+                onChange(txt.trim() ? txt : null);
+              }}
+              placeholder="+1 (555) 123-4567"
+              placeholderTextColor={theme.textDim}
+              keyboardType="phone-pad"
+              onBlur={() => setEditingLink(false)}
+            />
+            {editingLink && (
+              <Pressable
+                style={[styles.miniIconBtn, { borderColor: theme.accentBorder, backgroundColor: theme.accentBg }]}
+                onPress={() => setEditingLink(false)}
+              >
+                <IconCheck size={13} color={theme.accent} />
+              </Pressable>
+            )}
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  // 6. Date (inline input + compact visual month calendar grid + Today / Tomorrow / +7d / HH:MM / Range / Clear)
   if (field.type === "date") {
     const pickDate = (val: string | null) => {
       if (readonly) return;
@@ -4149,13 +4715,7 @@ export function RichPropertyWidget({
       }
     };
     const toggleRange = () => {
-      const base = strVal.trim() || todayIso();
-      if (hasRange) {
-        pickDate(base.split(/\s*(?:->|\.\.)\s*/)[0].trim());
-      } else {
-        const endDay = shiftIsoDate(1);
-        pickDate(`${base} -> ${endDay}${hasTime ? "T17:00" : ""}`);
-      }
+      pickDate(buildToggledDateRangeValue(strVal));
     };
     return (
       <View style={styles.richCol}>
@@ -4173,62 +4733,68 @@ export function RichPropertyWidget({
           />
         </View>
         {!readonly && (
-          <View style={styles.hintChipRow}>
-            <Pressable
-              style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
-              onPress={() => pickDate(todayIso())}
-            >
-              <Text style={[styles.hintChipText, { color: theme.textSoft }]}>Today</Text>
-            </Pressable>
-            <Pressable
-              style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
-              onPress={() => pickDate(shiftIsoDate(1))}
-            >
-              <Text style={[styles.hintChipText, { color: theme.textSoft }]}>Tomorrow</Text>
-            </Pressable>
-            <Pressable
-              style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
-              onPress={() => pickDate(shiftIsoDate(7))}
-            >
-              <Text style={[styles.hintChipText, { color: theme.textSoft }]}>+7d</Text>
-            </Pressable>
-            <Pressable
-              style={[
-                styles.hintChip,
-                {
-                  backgroundColor: hasTime ? theme.accentBg : theme.pillBg,
-                  borderColor: hasTime ? theme.accentBorder : theme.border,
-                },
-              ]}
-              onPress={toggleTime}
-            >
-              <Text style={[styles.hintChipText, { color: hasTime ? theme.accent : theme.textSoft }]}>
-                {hasTime ? "HH:MM ✓" : "+ Time"}
-              </Text>
-            </Pressable>
-            <Pressable
-              style={[
-                styles.hintChip,
-                {
-                  backgroundColor: hasRange ? theme.accentBg : theme.pillBg,
-                  borderColor: hasRange ? theme.accentBorder : theme.border,
-                },
-              ]}
-              onPress={toggleRange}
-            >
-              <Text style={[styles.hintChipText, { color: hasRange ? theme.accent : theme.textSoft }]}>
-                {hasRange ? "Range ✓" : "+ End date"}
-              </Text>
-            </Pressable>
-            {strVal.trim().length > 0 && (
+          <>
+            <InlineMonthCalendarGrid
+              valueStr={strVal}
+              onPickDateStr={(next) => pickDate(next)}
+            />
+            <View style={styles.hintChipRow}>
               <Pressable
-                style={[styles.hintChip, { backgroundColor: theme.errBg, borderColor: theme.err }]}
-                onPress={() => pickDate(null)}
+                style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+                onPress={() => pickDate(todayIso())}
               >
-                <Text style={[styles.hintChipText, { color: theme.err }]}>Clear</Text>
+                <Text style={[styles.hintChipText, { color: theme.textSoft }]}>Today</Text>
               </Pressable>
-            )}
-          </View>
+              <Pressable
+                style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+                onPress={() => pickDate(shiftIsoDate(1))}
+              >
+                <Text style={[styles.hintChipText, { color: theme.textSoft }]}>Tomorrow</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+                onPress={() => pickDate(shiftIsoDate(7))}
+              >
+                <Text style={[styles.hintChipText, { color: theme.textSoft }]}>+7d</Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.hintChip,
+                  {
+                    backgroundColor: hasTime ? theme.accentBg : theme.pillBg,
+                    borderColor: hasTime ? theme.accentBorder : theme.border,
+                  },
+                ]}
+                onPress={toggleTime}
+              >
+                <Text style={[styles.hintChipText, { color: hasTime ? theme.accent : theme.textSoft }]}>
+                  {hasTime ? "HH:MM ✓" : "+ Time"}
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.hintChip,
+                  {
+                    backgroundColor: hasRange ? theme.accentBg : theme.pillBg,
+                    borderColor: hasRange ? theme.accentBorder : theme.border,
+                  },
+                ]}
+                onPress={toggleRange}
+              >
+                <Text style={[styles.hintChipText, { color: hasRange ? theme.accent : theme.textSoft }]}>
+                  {hasRange ? "Range ✓" : "+ End date"}
+                </Text>
+              </Pressable>
+              {strVal.trim().length > 0 && (
+                <Pressable
+                  style={[styles.hintChip, { backgroundColor: theme.errBg, borderColor: theme.err }]}
+                  onPress={() => pickDate(null)}
+                >
+                  <Text style={[styles.hintChipText, { color: theme.err }]}>Clear</Text>
+                </Pressable>
+              )}
+            </View>
+          </>
         )}
       </View>
     );
@@ -4957,5 +5523,109 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     overflow: "hidden",
+  },
+  lockBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  lockBannerText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  lockUnlockBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  joinRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginVertical: -2,
+  },
+  joinLine: {
+    flex: 1,
+    height: StyleSheet.hairlineWidth,
+  },
+  joinTogglePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  joinToggleText: {
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 0.5,
+  },
+  calGridBox: {
+    borderRadius: 10,
+    borderWidth: 1,
+    padding: 8,
+    gap: 6,
+  },
+  calGridHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  calNavBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 7,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  calTodayBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  calMonthLabel: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  calRangeTargetRow: {
+    flexDirection: "row",
+    gap: 6,
+  },
+  calRangeTargetBtn: {
+    flex: 1,
+    paddingVertical: 5,
+    paddingHorizontal: 8,
+    borderRadius: 7,
+    borderWidth: 1,
+    alignItems: "center",
+  },
+  calDowRow: {
+    flexDirection: "row",
+  },
+  calDowTxt: {
+    flex: 1,
+    textAlign: "center",
+    fontSize: 10.5,
+    fontWeight: "600",
+  },
+  calCellsGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+  },
+  calCell: {
+    width: "14.2857%",
+    height: 28,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  calCellTxt: {
+    fontSize: 12,
   },
 });
