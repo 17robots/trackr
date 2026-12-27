@@ -147,9 +147,7 @@ fn node_belongs_to_collection_block(
   if models_raw.len == 0 {
     models_raw = strings.trim(config_text(block.config_dcf, "model"))
   }
-  if models_raw.len > 0 && !csv_matches_any_model(models_raw, node_models) {
-    return false
-  }
+  if models_raw.len > 0 && !csv_matches_any_model(models_raw, node_models) { return false }
 
   scope := strings.trim(config_text(block.config_dcf, "scope"))
   src_conts_raw := strings.trim(config_text(block.config_dcf, "source_containers"))
@@ -164,25 +162,17 @@ fn node_belongs_to_collection_block(
     return false
   }
 
-  if scope == "global" {
-    return true
-  }
+  if scope == "global" { return true }
 
   if scope == "subtree" {
     return node_parent_id == block.container_id || node_is_descendant_of(eng, workspace_id, node_id, block.container_id)
   }
 
   // Default: "local" scope (direct child of block.container_id, plus optional collection_tag match).
-  if scope == "none" {
-    return false
-  }
-  if node_parent_id != block.container_id {
-    return false
-  }
+  if scope == "none" { return false }
+  if node_parent_id != block.container_id { return false }
   col_tag := strings.trim(config_text(block.config_dcf, "collection_tag"))
-  if col_tag.len > 0 && node_col_tag != col_tag {
-    return false
-  }
+  if col_tag.len > 0 && node_col_tag != col_tag { return false }
   return true
 }
 
@@ -196,8 +186,10 @@ fn resolve_target_reverse_field(
   if raw_fields.len <= 2 { return fallback_rev }
   arr := json.parse_borrowed(raw_fields) catch &json.Nil
   if !json.is_array(arr) { return fallback_rev }
-  for i in 0..json.count(arr) {
-    f := json.at(arr, i)
+  next_f := arr.first
+  for next_f != nil {
+    f := next_f
+    next_f = next_f.next
     ftype := strings.trim(json.get<str>(f, "type") catch "")
     if ftype != "relation" { continue }
     two_way := json.get<bool>(f, "twoWay") catch false
@@ -205,9 +197,7 @@ fn resolve_target_reverse_field(
     rb_id := json.get<i64>(f, "reverseBlockId") catch 0
     rf := strings.trim(json.get<str>(f, "reverseField") catch "")
     fname := strings.trim(json.get<str>(f, "name") catch "")
-    if rb_id == source_block_id && rf == source_key && fname.len > 0 {
-      return fname
-    }
+    if rb_id == source_block_id && rf == source_key && fname.len > 0 { return fname }
   }
   return fallback_rev
 }
@@ -228,8 +218,10 @@ pub fn load_two_way_relation_ctx(eng: *const Engine, workspace_id: i64) TwoWayRe
     if raw_fields.len <= 2 || !strings.contains(raw_fields, "twoWay") { continue }
     arr := json.parse_borrowed(raw_fields) catch &json.Nil
     if !json.is_array(arr) { continue }
-    for i in 0..json.count(arr) {
-      f := json.at(arr, i)
+    next_f := arr.first
+    for next_f != nil {
+      f := next_f
+      next_f = next_f.next
       fname := strings.trim(json.get<str>(f, "name") catch "")
       if fname.len == 0 || strings.starts_with(fname, "_") { continue }
       ftype := strings.trim(json.get<str>(f, "type") catch "")
@@ -432,46 +424,52 @@ pub fn sync_two_way_relations_with_ctx(
   after_ids := parse_relation_id_list(after_text)
 
   for rule in rules {
-    has_target_block := false
-    target_block: RelationBlockRow = .{}
-    if rule.reverse_block_id > 0 {
-      tb := orm.one_sql<RelationBlockRow>(
-        &eng.db,
-        "SELECT id, container_id, config_dcf FROM container_blocks WHERE workspace_id = {} AND id = {} AND kind = 'collection' AND trashed = ''",
-        workspace_id,
-        rule.reverse_block_id,
-      ) catch { continue }
-      has_target_block = true
-      target_block = tb
-    }
+    region rule_scratch(block: 64 * 1024) {
+      has_target_block := false
+      target_block: RelationBlockRow = .{}
+      if rule.reverse_block_id > 0 {
+        tb := orm.one_sql<RelationBlockRow>(
+          &eng.db,
+          "SELECT id, container_id, config_dcf FROM container_blocks WHERE workspace_id = {} AND id = {} AND kind = 'collection' AND trashed = ''",
+          workspace_id,
+          rule.reverse_block_id,
+        ) catch { continue }
+        has_target_block = true
+        target_block = tb
+      }
 
-    // Added targets: add source_node_id to target's reverse_field
-    for tid in after_ids {
-      if id_in_list(before_ids, tid) { continue }
-      if tid == source_node_id && rule.reverse_field == prop_key { continue }
-      if has_target_block {
-        t_parent := node_parent_id_of(eng, workspace_id, tid)
-        t_col_tag := strings.trim(current_prop_text(eng, tid, "_collection"))
-        t_models := list_node_models(eng, tid) catch []
-        if !node_belongs_to_collection_block(eng, workspace_id, tid, t_parent, t_col_tag, t_models, target_block) {
-          continue
+      // Added targets: add source_node_id to target's reverse_field
+      for tid in after_ids {
+        if id_in_list(before_ids, tid) { continue }
+        if tid == source_node_id && rule.reverse_field == prop_key { continue }
+        region target_scratch(block: 32 * 1024) {
+          if has_target_block {
+            t_parent := node_parent_id_of(eng, workspace_id, tid)
+            t_col_tag := strings.trim(current_prop_text(eng, tid, "_collection"))
+            t_models := list_node_models(eng, tid) catch []
+            if !node_belongs_to_collection_block(eng, workspace_id, tid, t_parent, t_col_tag, t_models, target_block) {
+              continue
+            }
+          }
+          try mirror_target_relation_in_tx(eng, workspace_id, tid, rule.reverse_field, source_node_id, true, actor)
         }
       }
-      try mirror_target_relation_in_tx(eng, workspace_id, tid, rule.reverse_field, source_node_id, true, actor)
-    }
-    // Removed targets: remove source_node_id from target's reverse_field
-    for tid in before_ids {
-      if id_in_list(after_ids, tid) { continue }
-      if tid == source_node_id && rule.reverse_field == prop_key { continue }
-      if has_target_block {
-        t_parent := node_parent_id_of(eng, workspace_id, tid)
-        t_col_tag := strings.trim(current_prop_text(eng, tid, "_collection"))
-        t_models := list_node_models(eng, tid) catch []
-        if !node_belongs_to_collection_block(eng, workspace_id, tid, t_parent, t_col_tag, t_models, target_block) {
-          continue
+      // Removed targets: remove source_node_id from target's reverse_field
+      for tid in before_ids {
+        if id_in_list(after_ids, tid) { continue }
+        if tid == source_node_id && rule.reverse_field == prop_key { continue }
+        region target_scratch(block: 32 * 1024) {
+          if has_target_block {
+            t_parent := node_parent_id_of(eng, workspace_id, tid)
+            t_col_tag := strings.trim(current_prop_text(eng, tid, "_collection"))
+            t_models := list_node_models(eng, tid) catch []
+            if !node_belongs_to_collection_block(eng, workspace_id, tid, t_parent, t_col_tag, t_models, target_block) {
+              continue
+            }
+          }
+          try mirror_target_relation_in_tx(eng, workspace_id, tid, rule.reverse_field, source_node_id, false, actor)
         }
       }
-      try mirror_target_relation_in_tx(eng, workspace_id, tid, rule.reverse_field, source_node_id, false, actor)
     }
   }
 }

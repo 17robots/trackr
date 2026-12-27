@@ -152,11 +152,11 @@ fn test_two_way_relation_collection_scoping_and_reverse_block_id() {
     }
 
     tasks_fields := strings.format(
-      "[{\"name\":\"Project\",\"type\":\"relation\",\"relationTarget\":\"any\",\"twoWay\":true,\"reverseField\":\"Tasks\",\"reverseBlockId\":{}}]",
+      "[{{\"name\":\"Project\",\"type\":\"relation\",\"relationTarget\":\"any\",\"twoWay\":true,\"reverseField\":\"Tasks\",\"reverseBlockId\":{}}}]",
       projects_blk.id,
     )
     bugs_fields := strings.format(
-      "[{\"name\":\"Project\",\"type\":\"relation\",\"relationTarget\":\"any\",\"twoWay\":true,\"reverseField\":\"Bugs\",\"reverseBlockId\":{}}]",
+      "[{{\"name\":\"Project\",\"type\":\"relation\",\"relationTarget\":\"any\",\"twoWay\":true,\"reverseField\":\"Bugs\",\"reverseBlockId\":{}}}]",
       projects_blk.id,
     )
 

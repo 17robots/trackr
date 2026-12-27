@@ -752,8 +752,8 @@ export function createEditorAutocomplete(
           const midX = (startCoords.left + endCoords.right) / 2;
           const topY = Math.min(startCoords.top, endCoords.top) - 44;
           setSelectionBar({
-            left: Math.min(Math.max(140, midX), window.innerWidth - 140),
-            top: topY < 12 ? Math.max(startCoords.bottom, endCoords.bottom) + 8 : topY,
+            left: Math.round(Math.min(Math.max(140, midX), window.innerWidth - 140)),
+            top: Math.round(topY < 12 ? Math.max(startCoords.bottom, endCoords.bottom) + 8 : topY),
           });
           return;
         }

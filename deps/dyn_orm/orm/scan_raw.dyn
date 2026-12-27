@@ -1,0 +1,50 @@
+#raw
+// Isolated low-level reflection memory primitives and type-erased Db bridge.
+// Keeps orm/scan.dyn, orm/schema.dyn, orm/orm.dyn, orm/driver.dyn, and
+// orm/sql.dyn 100% safe without `#raw`.
+
+use "core/io"
+
+fn ptr_addr<T>(p: *const T) usize {
+  return #cast(usize, p)
+}
+
+fn mut_ptr_addr<T>(p: *T) usize {
+  return #cast(usize, p)
+}
+
+fn raw_store<T>(at: usize, value: T) {
+  #cast(*T, at).* = value
+}
+
+fn raw_load<T>(at: usize) T {
+  return #cast(*const T, at).*
+}
+
+// Constructs an orm.Db from a typed driver state pointer and typed callbacks
+// without requiring `#raw` in database driver packages.
+pub fn make_db<T>(
+  dialect: Dialect,
+  state: *T,
+  exec_fn: fn(*T, str, []const Value) i64!io.IoErr,
+  query_fn: fn(*T, str, []const Value) ResultSet!io.IoErr in region,
+  close_fn: fn(*T),
+  no_backslash_escapes_fn: fn(*const T) bool,
+) Db {
+  return Db{
+    dialect: dialect,
+    ctx: state,
+    ctx_type_id: #typeof(T).id,
+    exec_fn: #cast(fn(rawptr, str, []const Value) i64!io.IoErr, exec_fn),
+    query_fn: #cast(fn(rawptr, str, []const Value) ResultSet!io.IoErr in region, query_fn),
+    close_fn: #cast(fn(rawptr), close_fn),
+    no_backslash_escapes_fn: #cast(fn(rawptr) bool, no_backslash_escapes_fn),
+  }
+}
+
+// Extracts the typed read-only driver state from an orm.Db when its runtime
+// type matches T.
+pub fn db_state<T>(db: *const Db) *const T {
+  if db == nil || db.ctx == nil || db.ctx_type_id != #typeof(T).id { return nil }
+  return #cast(*const T, db.ctx)
+}

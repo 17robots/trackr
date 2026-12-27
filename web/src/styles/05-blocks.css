@@ -223,6 +223,8 @@
   flex: 0 0 16px;
   align-self: stretch;
   position: relative;
+  display: flex;
+  justify-content: center;
   cursor: col-resize;
   touch-action: none;
 }
@@ -258,8 +260,6 @@
 .notion-col-divider-badge {
   position: absolute;
   top: 6px;
-  left: 50%;
-  transform: translateX(-50%);
   padding: 2px 6px;
   border-radius: 999px;
   background: var(--popover);
@@ -799,11 +799,13 @@
 
 .drag-extract-dock {
   position: fixed;
-  left: 50%;
-  bottom: 18px;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  bottom: 34px;
+  width: fit-content;
+  margin-inline: auto;
   z-index: 950;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
   padding: 7px 10px;
@@ -1185,9 +1187,11 @@
 
 .cm-md-image-size-badge {
   position: absolute;
-  left: 50%;
+  left: 0;
+  right: 0;
   bottom: 8px;
-  transform: translateX(-50%);
+  width: fit-content;
+  margin-inline: auto;
   padding: 2px 8px;
   border-radius: 999px;
   background: rgba(18, 18, 18, 0.86);

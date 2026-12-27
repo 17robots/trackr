@@ -172,7 +172,7 @@ pub fn update_org(
   name_in: str,
   seats_in: i64,
   sso_only: bool,
-) !io.IoErr in region {
+) !io.IoErr {
   name := strings.trim(name_in)
   if name.len == 0 || name.len > 80 { fail .InvalidInput }
   seats := seats_in
@@ -189,7 +189,7 @@ pub fn update_org(
   )
 }
 
-pub fn delete_org(acc: *Accounts, org_id: i64) !io.IoErr in region {
+pub fn delete_org(acc: *Accounts, org_id: i64) !io.IoErr {
   _ = try orm.exec_sql(&acc.db, "DELETE FROM orgs WHERE id = {}", org_id)
 }
 
@@ -234,7 +234,7 @@ pub fn set_org_member(acc: *Accounts, org_id: i64, user_id: i64, role: str) !io.
   )
 }
 
-pub fn remove_org_member(acc: *Accounts, org_id: i64, user_id: i64) !io.IoErr in region {
+pub fn remove_org_member(acc: *Accounts, org_id: i64, user_id: i64) !io.IoErr {
   _ = try orm.exec_sql(
     &acc.db,
     "DELETE FROM org_members WHERE org_id = {} AND user_id = {}",
@@ -304,7 +304,7 @@ pub fn attach_vault_to_org(acc: *Accounts, org_id: i64, vault: str) !io.IoErr in
   )
 }
 
-pub fn detach_vault_from_org(acc: *Accounts, org_id: i64, vault: str) !io.IoErr in region {
+pub fn detach_vault_from_org(acc: *Accounts, org_id: i64, vault: str) !io.IoErr {
   _ = try orm.exec_sql(
     &acc.db,
     "DELETE FROM org_vaults WHERE org_id = {} AND vault = {}",
@@ -407,7 +407,7 @@ pub fn sso_only_enabled(acc: *Accounts) bool in region {
   return rows[0].value == "1"
 }
 
-pub fn set_sso_only(acc: *Accounts, enabled: bool) !io.IoErr in region {
+pub fn set_sso_only(acc: *Accounts, enabled: bool) !io.IoErr {
   val: str = "0"
   if enabled { val = "1" }
   _ = try orm.exec_sql(
@@ -520,6 +520,7 @@ pub fn parse_enterprise_license(raw_in: str, signing_key: str) EnterpriseLicense
   payload := body[..p1 + 1 + p2 + 1 + p3]
   if signing_key.len > 0 {
     mac: [32]u8
+    defer crypto_core.zeroize(mac[..])
     _ = hmac.sha256(mac[..], signing_key, payload)
     expected := hex.encode_str(mac[..])
     if !crypto_core.equal_constant_time(strings.ascii_lower(sig), expected) {

@@ -1,3 +1,4 @@
+#raw
 // Windows desktop shell: Win32 + Edge WebView2 via tiny native C shim.
 #target(kernel: windows)
 

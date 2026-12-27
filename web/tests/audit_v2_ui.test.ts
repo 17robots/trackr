@@ -464,4 +464,47 @@ describe("UX-03, UX-04 & UX-14: Mobile z-index layering, LoginScreen autofill, a
       expect(vsSurface).toBeGreaterThanOrEqual(4.5);
     }
   });
+
+  test("UI polish regressions: built-in view column not deletable, single Vim status bar on desktop, crisp toast centering", () => {
+    const propsPopover = readFileSync(join(WEB_SRC, "collection", "PropertiesPopover.tsx"), "utf8");
+    const triageKeys = readFileSync(join(WEB_SRC, "collection", "triageKeys.ts"), "utf8");
+    const pageCss = readFileSync(join(WEB_SRC, "styles", "04-page.css"), "utf8");
+    const shellCss = readFileSync(join(WEB_SRC, "styles", "02-shell.css"), "utf8");
+
+    // 1. Built-in "view" column is excluded alongside "page" and "collection"
+    expect(propsPopover).toContain('c === "page" || c === "collection" || c === "view"');
+    expect(triageKeys).toContain('col !== "page" && col !== "collection" && col !== "view"');
+
+    // 2. PageBody's .vim-bottom-bar is hidden on desktop non-Zen where StatusBar is visible
+    expect(pageCss).toMatch(/@media\s*\(min-width:\s*761px\)\s*\{[\s\S]*?\.shell:not\(\.zen-mode\)\s+\.vim-bottom-bar:not\(\.inline-vim-bar\)\s*\{[^}]*display:\s*none;/);
+
+    // 3. Floating text overlays avoid subpixel translate(-50%) / translateX(-50%) / translateY(-50%) blur
+    const blocksCss = readFileSync(join(WEB_SRC, "styles", "05-blocks.css"), "utf8");
+    const canvasCss = readFileSync(join(WEB_SRC, "styles", "06-canvas.css"), "utf8");
+    const controlsCss = readFileSync(join(WEB_SRC, "styles", "03-collections-controls.css"), "utf8");
+    const chronicleCss = readFileSync(join(WEB_SRC, "styles", "03-collections-chronicle.css"), "utf8");
+    const ruleBody = (css: string, selector: string) =>
+      new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+
+    for (const [css, sel] of [
+      [shellCss, ".toast-pill"],
+      [pageCss, ".vim-ex-line"],
+      [pageCss, ".editor-selection-bar"],
+      [pageCss, ".page-cover-reposition-hint"],
+      [blocksCss, ".drag-extract-dock"],
+      [blocksCss, ".cm-md-image-size-badge"],
+      [blocksCss, ".notion-col-divider-badge"],
+      [canvasCss, ".cd-dock"],
+      [canvasCss, ".cd-dock-popover"],
+      [canvasCss, ".cd-bar-popover"],
+      [canvasCss, ".cd-selection-bar"],
+      [canvasCss, ".cd-empty-hint"],
+      [controlsCss, ".table-row-actions"],
+    ] as const) {
+      const body = ruleBody(css, sel);
+      expect(body).not.toBe("");
+      expect(body).not.toMatch(/translate[XY]?\([^)]*-50%/);
+    }
+    expect(ruleBody(chronicleCss, ".chr-card")).not.toContain("will-change");
+  });
 });

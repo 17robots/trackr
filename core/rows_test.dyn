@@ -171,18 +171,27 @@ fn test_row_vectors_read_and_write_as_the_web_client_does() {
   region {
     doc := json.parse_borrowed_bytes(#load("testdata/row_vectors.json")) catch &json.Nil
     testing.expect(json.is_array(doc) && json.count(doc) >= 20, "the vectors load")
-    for i in 0..json.count(doc) {
+    next_v := doc.first
+    for next_v != nil {
+      v := next_v
+      next_v = next_v.next
       region scratch {
-        v := json.at(doc, i)
         name := json.get<str>(v, "name") catch ""
         body := json.get<str>(v, "body") catch ""
         want_parsed := json.get<str>(v, "parsed") catch ""
         want_written := json.get<str>(v, "written") catch ""
         ids := json.object_get(v, "valid")
         valid: map[i64]bool
-        #reserve(&valid, json.count(ids))
-        for k in 0..json.count(ids) { valid[json.as<i64>(json.at(ids, k)) catch 0] = true }
         check := json.is_array(ids)
+        if check {
+          #reserve(&valid, json.count(ids))
+          next_id := ids.first
+          for next_id != nil {
+            id_el := next_id
+            next_id = next_id.next
+            valid[json.as<i64>(id_el) catch 0] = true
+          }
+        }
         parts := read_body(body, &valid, check)
         got_parsed := describe_body(parts)
         got_written := write_body(parts)

@@ -1276,11 +1276,11 @@ table.data-table tbody tr.hl-item td:first-child {
 .list-row .row-check-box {
   position: absolute;
   left: 3px;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 0;
+  bottom: 0;
   width: 13px;
   height: 13px;
-  margin: 0;
+  margin: auto 0;
   opacity: 0;
   pointer-events: none;
   transition: opacity 90ms ease;
@@ -1325,8 +1325,10 @@ table.data-table tbody tr.hl-item td:first-child {
 .list-row-title .inline-rename-btn {
   position: absolute;
   right: 26px;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 0;
+  bottom: 0;
+  height: fit-content;
+  margin-block: auto;
   background: var(--bg);
 }
 

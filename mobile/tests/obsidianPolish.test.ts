@@ -6,7 +6,12 @@ import {
   isWikilinkResolved,
   parseBlocksAndFootnotes,
 } from "../src/MarkdownView";
-import { buildGraphData, collectNHopNeighborhood } from "../src/PageExtrasModals";
+import {
+  buildGraphData,
+  buildGraphEdgePaths,
+  buildGraphLayout,
+  collectNHopNeighborhood,
+} from "../src/PageExtrasModals";
 import {
   extractBlockSection,
   extractHeadingSection,
@@ -347,5 +352,39 @@ describe("Obsidian Polish: Graph 1-3 Hop Neighborhood, Orphans & Unresolved Phan
     const withUnresolved = buildGraphData(nodes, { showOrphans: false, showUnresolved: true });
     expect(withUnresolved.nodes.some((n) => n.isPhantom && n.title === "Future Note")).toBe(true);
     expect(withUnresolved.edges.some((e) => e.kind === "unresolved")).toBe(true);
+  });
+
+  test("batches mobile SVG edges into <=5 Path strings and computes fast finite layout", () => {
+    const nodes = Array.from({ length: 100 }, (_, i) =>
+      makeNode({
+        id: i + 1,
+        title: `Note ${i + 1}`,
+        parent_id: i > 0 ? Math.floor(i / 4) + 1 : null,
+        body_md: `Links [[Note ${((i * 7 + 3) % 100) + 1}]] and [[Missing ${(i % 5) + 1}]]`,
+      }),
+    );
+
+    const g1 = buildGraphData(nodes, { showOrphans: true, showUnresolved: true, maxNodes: 100 });
+    const tWarm = performance.now();
+    const g2 = buildGraphData(nodes, { showOrphans: true, showUnresolved: true, maxNodes: 100 });
+    expect(performance.now() - tWarm).toBeLessThan(20);
+    expect(g2.nodes.length).toBe(g1.nodes.length);
+
+    const layout = buildGraphLayout(g1.nodes, g1.edges, 1);
+    expect(layout.size).toBe(g1.nodes.length);
+    for (const gp of layout.values()) {
+      expect(Number.isFinite(gp.x)).toBe(true);
+      expect(Number.isFinite(gp.y)).toBe(true);
+    }
+
+    const unfocused = buildGraphEdgePaths(g1.edges, layout, null, false);
+    expect(unfocused.link.startsWith("M")).toBe(true);
+    expect(unfocused.parent.startsWith("M")).toBe(true);
+    expect(unfocused.highlighted).toBe("");
+    expect(unfocused.dimmed).toBe("");
+
+    const focused = buildGraphEdgePaths(g1.edges, layout, 1, false);
+    expect(focused.highlighted.startsWith("M")).toBe(true);
+    expect(focused.dimmed.startsWith("M")).toBe(true);
   });
 });

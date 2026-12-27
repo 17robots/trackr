@@ -150,32 +150,39 @@ fn v1_input_id(inp: *const json.Value, i: usize) str in region {
 fn push_v1_inputs(b: *strings.Builder, inputs: *const json.Value, lead: str) in region {
   strings.push(b, "[")
   strings.push(b, lead)
-  for i in 0..json.count(inputs) {
-    inp := json.at(inputs, i)
-    if i > 0 || lead.len > 0 { strings.push(b, ",") }
-    id := v1_input_id(inp, i)
-    label := v1_str(inp, "label")
-    if label.len == 0 { label = v1_str(inp, "name") }
-    if label.len == 0 { label = strings.format("Field {}", i + 1) }
-    kind := v1_str(inp, "type")
-    if !is_input_type(kind) { kind = "text" }
-    strings.push_format(b, "{{\"id\":{},\"label\":{},\"type\":{}", json.write_string(id), json.write_string(label), json.write_string(kind))
-    choices := v1_str(inp, "choices")
-    if choices.len > 0 {
-      strings.push(b, ",\"choices\":[")
-      n: usize = 0
-      for raw in strings.split(choices, ",") {
-        c := strings.trim(raw)
-        if c.len == 0 { continue }
-        if n > 0 { strings.push(b, ",") }
-        strings.push(b, json.write_string(c))
-        n += 1
+  if json.is_array(inputs) {
+    next_inp := inputs.first
+    i: usize = 0
+    for next_inp != nil {
+      inp := next_inp
+      next_inp = next_inp.next
+      idx := i
+      i += 1
+      if idx > 0 || lead.len > 0 { strings.push(b, ",") }
+      id := v1_input_id(inp, idx)
+      label := v1_str(inp, "label")
+      if label.len == 0 { label = v1_str(inp, "name") }
+      if label.len == 0 { label = strings.format("Field {}", idx + 1) }
+      kind := v1_str(inp, "type")
+      if !is_input_type(kind) { kind = "text" }
+      strings.push_format(b, "{{\"id\":{},\"label\":{},\"type\":{}", json.write_string(id), json.write_string(label), json.write_string(kind))
+      choices := v1_str(inp, "choices")
+      if choices.len > 0 {
+        strings.push(b, ",\"choices\":[")
+        n: usize = 0
+        for raw in strings.split(choices, ",") {
+          c := strings.trim(raw)
+          if c.len == 0 { continue }
+          if n > 0 { strings.push(b, ",") }
+          strings.push(b, json.write_string(c))
+          n += 1
+        }
+        strings.push(b, "]")
       }
-      strings.push(b, "]")
+      def := v1_str(inp, "defaultVal")
+      if def.len > 0 { strings.push_format(b, ",\"default\":{}", json.write_string(def)) }
+      strings.push(b, "}")
     }
-    def := v1_str(inp, "defaultVal")
-    if def.len > 0 { strings.push_format(b, ",\"default\":{}", json.write_string(def)) }
-    strings.push(b, "}")
   }
   strings.push(b, "]")
 }
@@ -203,64 +210,68 @@ fn v1_steps(steps: *const json.Value) V1Steps in region dst {
   out: i64 = 0
   last_container: i64 = 0
   strings.push(&b, "[")
-  for i in 0..json.count(steps) {
-    s := json.at(steps, i)
-    kind := v1_str(s, "kind")
-    case kind {
-      "create_item", "create_container" => {
-        is_container := kind == "create_container"
-        if is_container && v1_num(s, "templateId") > 0 { note_once(&notes, "its block template is no longer applied") }
-        region v1_step_scratch(block: 64 * 1024) {
-          title := rewrite_v1_template(v1_str(s, "title"), created[..])
-          if title.len == 0 { title = "New Page" }
-          title_j := json.write_string(title)
-          body_j := json.write_string(rewrite_v1_template(v1_str(s, "body"), created[..]))
-          model := v1_str(s, "model")
-          model_j: str = ""
-          if model.len > 0 { model_j = json.write_string(model) }
-          in dst {
-            if out > 0 { strings.push(&b, ",") }
-            strings.push_format(&b, "{{\"kind\":\"create_item\",\"title\":{},\"body\":{},\"props\":", title_j, body_j)
-            push_v1_props(&b, json.object_get(s, "props"), created[..])
-            container := v1_num(s, "containerId")
-            if container > 0 {
-              strings.push_format(&b, ",\"containerId\":{}", container)
-            } else if !is_container && last_container > 0 {
-              strings.push_format(&b, ",\"containerStep\":{}", last_container)
+  if json.is_array(steps) {
+    next_s := steps.first
+    for next_s != nil {
+      s := next_s
+      next_s = next_s.next
+      kind := v1_str(s, "kind")
+      case kind {
+        "create_item", "create_container" => {
+          is_container := kind == "create_container"
+          if is_container && v1_num(s, "templateId") > 0 { note_once(&notes, "its block template is no longer applied") }
+          region v1_step_scratch(block: 64 * 1024) {
+            title := rewrite_v1_template(v1_str(s, "title"), created[..])
+            if title.len == 0 { title = "New Page" }
+            title_j := json.write_string(title)
+            body_j := json.write_string(rewrite_v1_template(v1_str(s, "body"), created[..]))
+            model := v1_str(s, "model")
+            model_j: str = ""
+            if model.len > 0 { model_j = json.write_string(model) }
+            in dst {
+              if out > 0 { strings.push(&b, ",") }
+              strings.push_format(&b, "{{\"kind\":\"create_item\",\"title\":{},\"body\":{},\"props\":", title_j, body_j)
+              push_v1_props(&b, json.object_get(s, "props"), created[..])
+              container := v1_num(s, "containerId")
+              if container > 0 {
+                strings.push_format(&b, ",\"containerId\":{}", container)
+              } else if !is_container && last_container > 0 {
+                strings.push_format(&b, ",\"containerStep\":{}", last_container)
+              }
+              if model_j.len > 0 { strings.push_format(&b, ",\"model\":{}", model_j) }
+              strings.push(&b, "}")
             }
-            if model_j.len > 0 { strings.push_format(&b, ",\"model\":{}", model_j) }
-            strings.push(&b, "}")
           }
+          out += 1
+          #push(&created, out)
+          if is_container { last_container = out }
         }
-        out += 1
-        #push(&created, out)
-        if is_container { last_container = out }
-      }
-      "update_prop" => {
-        target := v1_str(s, "target")
-        if target != "trigger" && target != "prev_step" {
-          note_once(&notes, "a step that updated every matching page was removed")
-          continue
+        "update_prop" => {
+          target := v1_str(s, "target")
+          if target != "trigger" && target != "prev_step" {
+            note_once(&notes, "a step that updated every matching page was removed")
+            continue
+          }
+          key := strings.trim(v1_str(s, "propKey"))
+          if key.len == 0 { continue }
+          which: str = "item"
+          if target == "prev_step" { which = "created" }
+          if out > 0 { strings.push(&b, ",") }
+          strings.push_format(&b, "{{\"kind\":\"update_item\",\"target\":\"{}\",\"props\":{{{}:{}}}}}", which, json.write_string(key), json.write_string(rewrite_v1_template(v1_str(s, "propValue"), created[..])))
+          out += 1
         }
-        key := strings.trim(v1_str(s, "propKey"))
-        if key.len == 0 { continue }
-        which: str = "item"
-        if target == "prev_step" { which = "created" }
-        if out > 0 { strings.push(&b, ",") }
-        strings.push_format(&b, "{{\"kind\":\"update_item\",\"target\":\"{}\",\"props\":{{{}:{}}}}}", which, json.write_string(key), json.write_string(rewrite_v1_template(v1_str(s, "propValue"), created[..])))
-        out += 1
+        "webhook" => {
+          if out > 0 { strings.push(&b, ",") }
+          strings.push_format(&b, "{{\"kind\":\"send_webhook\",\"preset\":\"generic\",\"url\":{},\"headers\":[],\"body\":{}}}", json.write_string(v1_str(s, "url")), json.write_string(rewrite_v1_template(v1_str(s, "payloadJson"), created[..])))
+          out += 1
+        }
+        "notify" => {
+          if out > 0 { strings.push(&b, ",") }
+          strings.push_format(&b, "{{\"kind\":\"notify\",\"message\":{}}}", json.write_string(rewrite_v1_template(v1_str(s, "message"), created[..])))
+          out += 1
+        }
+        _ => {}
       }
-      "webhook" => {
-        if out > 0 { strings.push(&b, ",") }
-        strings.push_format(&b, "{{\"kind\":\"send_webhook\",\"preset\":\"generic\",\"url\":{},\"headers\":[],\"body\":{}}}", json.write_string(v1_str(s, "url")), json.write_string(rewrite_v1_template(v1_str(s, "payloadJson"), created[..])))
-        out += 1
-      }
-      "notify" => {
-        if out > 0 { strings.push(&b, ",") }
-        strings.push_format(&b, "{{\"kind\":\"notify\",\"message\":{}}}", json.write_string(rewrite_v1_template(v1_str(s, "message"), created[..])))
-        out += 1
-      }
-      _ => {}
     }
   }
   strings.push(&b, "]")

@@ -1,7 +1,7 @@
 // The screen-space chrome over the diagram: the floating selection toolbar,
 // the creation dock, and the zoom/grid/history controls.
 
-import { createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Attachment, TrackrNode } from "../api";
 import {
   CANVAS_COLOR_PRESETS,
@@ -59,14 +59,35 @@ export function DiagramSelectionBar(props: ChromeProps) {
     return null;
   });
 
+  const [barSize, setBarSize] = createSignal({ w: 320, h: 36 });
+  let barEl: HTMLDivElement | undefined;
+  const syncBarSize = () => {
+    if (!barEl) return;
+    const w = barEl.offsetWidth;
+    const h = barEl.offsetHeight;
+    if (w > 0 && h > 0) {
+      setBarSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    }
+  };
+  createEffect(
+    () => selectionToolbarPos(),
+    (pos) => {
+      if (pos) queueMicrotask(syncBarSize);
+    },
+  );
+
   return (
     <Show when={!s.editingNodeId() && !s.isReadOnly() ? selectionToolbarPos() : null}>
       {(tb) => (
         <div
+          ref={(el) => {
+            barEl = el;
+            syncBarSize();
+          }}
           class="cd-selection-bar"
           style={{
-            left: `${tb().left}px`,
-            top: `${Math.max(46, tb().top)}px`,
+            left: `${Math.max(8, Math.round(tb().left - barSize().w / 2))}px`,
+            top: `${Math.max(10, Math.round(tb().top - barSize().h))}px`,
           }}
           onPointerDown={(e) => e.stopPropagation()}
         >

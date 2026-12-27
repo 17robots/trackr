@@ -117,7 +117,7 @@ pub struct ConnectionTestResult {
   latency_ms: i64,
 }
 
-pub fn ensure_connection_tables(db: *const orm.Db) !io.IoErr in region {
+pub fn ensure_connection_tables(db: *const orm.Db) !io.IoErr {
   _ = try orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS connections (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'custom', auth_kind TEXT NOT NULL DEFAULT 'oauth2', client_id TEXT NOT NULL DEFAULT '', client_secret TEXT NOT NULL DEFAULT '', authorize_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', scopes TEXT NOT NULL DEFAULT '', access_token TEXT NOT NULL DEFAULT '', refresh_token TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL DEFAULT 0, account_label TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'disconnected', last_error TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, UNIQUE(workspace_id, name))",
@@ -341,7 +341,7 @@ pub fn mark_connection_error(eng: *Engine, workspace_id: i64, name: str, err: st
   ) catch 0
 }
 
-pub fn delete_connection(eng: *Engine, workspace_id: i64, name: str) !io.IoErr in region {
+pub fn delete_connection(eng: *Engine, workspace_id: i64, name: str) !io.IoErr {
   invalidate_connection_resources(eng, workspace_id, name)
   _ = try orm.exec_sql(&eng.db, "DELETE FROM connections WHERE workspace_id = {} AND name = {}", workspace_id, name)
 }
@@ -371,7 +371,7 @@ pub fn resolve_connection_token(
   workspace_id: i64,
   name: str,
   now_unix: i64,
-) TokenResolution in region {
+) TokenResolution in region out {
   clean := strings.trim(name)
   if clean.len == 0 { return .{ ok: false, error: "No connection named" } }
   sq.checkout(gate)
@@ -395,60 +395,64 @@ pub fn resolve_connection_token(
     return .{ ok: false, error: strings.format("Connection \"{}\" token expired and has no refresh token", clean) }
   }
 
-  form := strings.format(
-    "grant_type=refresh_token&refresh_token={}&client_id={}",
-    conn_url_encode(conn.refresh_token),
-    conn_url_encode(conn.client_id),
-  )
-  if conn.client_secret.len > 0 {
-    form = strings.format("{}&client_secret={}", form, conn_url_encode(conn.client_secret))
-  }
-  if conn.scopes.len > 0 {
-    form = strings.format("{}&scope={}", form, conn_url_encode(conn.scopes))
-  }
-  hdrs: [2]http.Header = [
-    .{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
-    .{ name: "Accept", value: "application/json" },
-  ]
-  // Never follow redirects on OAuth token refresh so client_secret/refresh_token
-  // can never be forwarded to a redirected host (SEC-12).
-  reply := safe_http_request_no_redirect(conn.token_url, "POST", hdrs[..], form, false) catch err {
-    err_msg: str
-    if err == .PermissionDenied {
-      err_msg = strings.format("Blocked private or disallowed token URL host {}", host_of(conn.token_url))
-    } else {
-      err_msg = strings.format("Could not reach {} to refresh token", host_of(conn.token_url))
+  // Tight zero-on-exit region so refresh_token, client_secret, form body,
+  // and raw OAuth token response are volatile-scrubbed on exit.
+  region refresh_sec(label: "core.conn_token_refresh", limit: 512 * 1024, zero_on_exit: true) {
+    form := strings.format(
+      "grant_type=refresh_token&refresh_token={}&client_id={}",
+      conn_url_encode(conn.refresh_token),
+      conn_url_encode(conn.client_id),
+    )
+    if conn.client_secret.len > 0 {
+      form = strings.format("{}&client_secret={}", form, conn_url_encode(conn.client_secret))
     }
-    sq.checkout(gate)
-    mark_connection_error(eng, workspace_id, clean, err_msg)
-    sq.checkin(gate)
-    return .{ ok: false, error: err_msg }
-  }
-  if reply.status < 200 || reply.status >= 300 {
-    err := strings.format("Token refresh failed ({})", reply.status)
-    sq.checkout(gate)
-    mark_connection_error(eng, workspace_id, clean, err)
-    sq.checkin(gate)
-    return .{ ok: false, error: err }
-  }
-  doc := json.parse_borrowed_bytes(reply.body) catch &json.Nil
-  new_access := strings.trim(json.get<str>(doc, "access_token") catch "")
-  if new_access.len == 0 {
-    err := "Provider did not return an access_token on refresh"
-    sq.checkout(gate)
-    mark_connection_error(eng, workspace_id, clean, err)
-    sq.checkin(gate)
-    return .{ ok: false, error: err }
-  }
-  new_refresh := strings.trim(json.get<str>(doc, "refresh_token") catch "")
-  expires_in := json.get<i64>(doc, "expires_in") catch 3600
-  next_exp: i64 = 0
-  if expires_in > 0 { next_exp = now_unix + expires_in }
+    if conn.scopes.len > 0 {
+      form = strings.format("{}&scope={}", form, conn_url_encode(conn.scopes))
+    }
+    hdrs: [2]http.Header = [
+      .{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
+      .{ name: "Accept", value: "application/json" },
+    ]
+    // Never follow redirects on OAuth token refresh so client_secret/refresh_token
+    // can never be forwarded to a redirected host (SEC-12).
+    reply := safe_http_request_no_redirect(conn.token_url, "POST", hdrs[..], form, false) catch err {
+      err_msg: str
+      if err == .PermissionDenied {
+        err_msg = strings.format("Blocked private or disallowed token URL host {}", host_of(conn.token_url))
+      } else {
+        err_msg = strings.format("Could not reach {} to refresh token", host_of(conn.token_url))
+      }
+      sq.checkout(gate)
+      mark_connection_error(eng, workspace_id, clean, err_msg)
+      sq.checkin(gate)
+      in out { return .{ ok: false, error: #clone(err_msg) } }
+    }
+    if reply.status < 200 || reply.status >= 300 {
+      err := strings.format("Token refresh failed ({})", reply.status)
+      sq.checkout(gate)
+      mark_connection_error(eng, workspace_id, clean, err)
+      sq.checkin(gate)
+      in out { return .{ ok: false, error: #clone(err) } }
+    }
+    doc := json.parse_borrowed_bytes(reply.body) catch &json.Nil
+    new_access := strings.trim(json.get<str>(doc, "access_token") catch "")
+    if new_access.len == 0 {
+      err := "Provider did not return an access_token on refresh"
+      sq.checkout(gate)
+      mark_connection_error(eng, workspace_id, clean, err)
+      sq.checkin(gate)
+      return .{ ok: false, error: err }
+    }
+    new_refresh := strings.trim(json.get<str>(doc, "refresh_token") catch "")
+    expires_in := json.get<i64>(doc, "expires_in") catch 3600
+    next_exp: i64 = 0
+    if expires_in > 0 { next_exp = now_unix + expires_in }
 
-  sq.checkout(gate)
-  save_connection_tokens(eng, workspace_id, clean, new_access, new_refresh, next_exp, "") catch {}
-  sq.checkin(gate)
-  return .{ ok: true, token: new_access, auth_kind: conn.auth_kind }
+    sq.checkout(gate)
+    save_connection_tokens(eng, workspace_id, clean, new_access, new_refresh, next_exp, "") catch {}
+    sq.checkin(gate)
+    in out { return .{ ok: true, token: #clone(new_access), auth_kind: conn.auth_kind } }
+  }
 }
 
 // Extracts a concise, single-line, UTF-8 safe error detail from an upstream HTTP error body.
@@ -458,9 +462,7 @@ pub fn extract_http_error_snippet(body: []const u8) str in region {
   if json.is_object(doc) {
     for pth in ["error.message", "error_description", "error", "message", "detail"] {
       cand := strings.trim(json_value_text(json_path(doc, pth)))
-      if cand.len > 0 && cand[0] != '{' && cand[0] != '[' {
-        return compact_snippet(cand, 220)
-      }
+      if cand.len > 0 && cand[0] != '{' && cand[0] != '[' { return compact_snippet(cand, 220) }
     }
   }
   raw := strings.trim(#cast(str, body))
@@ -470,7 +472,7 @@ pub fn extract_http_error_snippet(body: []const u8) str in region {
 
 fn elapsed_ms_since(start: time.Instant) i64 {
   end := time.realtime_now()
-  ms := (end.seconds - start.seconds) * 1000 + (#cast(i64, end.nanoseconds) - #cast(i64, start.nanoseconds)) / 1000000
+  ms := (end.seconds - start.seconds) * 1000 + (end.nanoseconds - start.nanoseconds) / 1000000
   if ms < 0 { return 0 }
   return ms
 }
@@ -511,9 +513,7 @@ pub fn probe_connection_health(
   }
 
   tok := resolve_connection_token(eng, gate, workspace_id, conn.name, now_unix)
-  if !tok.ok {
-    return .{ ok: false, status: 401, message: tok.error, latency_ms: 0 }
-  }
+  if !tok.ok { return .{ ok: false, status: 401, message: tok.error, latency_ms: 0 } }
 
   pack_doc := json.parse_borrowed(pack_mj) catch &json.Nil
   allow_local := integration_allow_local(pack_doc)
@@ -601,9 +601,7 @@ pub fn probe_connection_health(
     }
   } else if json.is_object(pack_doc) {
     herr := integration_url_check(pack_doc, probe_url)
-    if herr.len > 0 {
-      return .{ ok: false, status: 400, message: herr, latency_ms: 0 }
-    }
+    if herr.len > 0 { return .{ ok: false, status: 400, message: herr, latency_ms: 0 } }
   }
 
   hdrs: [..]http.Header
@@ -705,7 +703,7 @@ pub fn list_delta_states(eng: *const Engine, workspace_id: i64) []DeltaState!io.
   )
 }
 
-pub fn reset_delta_state(eng: *Engine, automation_id: i64, clear_seen: bool) !io.IoErr in region {
+pub fn reset_delta_state(eng: *Engine, automation_id: i64, clear_seen: bool) !io.IoErr {
   if clear_seen {
     _ = try orm.exec_sql(
       &eng.db,
@@ -754,7 +752,7 @@ fn record_delta_poll_error(
   sq.checkin(gate)
 }
 
-pub fn save_delta_state(eng: *Engine, st: DeltaState) in region {
+pub fn save_delta_state(eng: *Engine, st: DeltaState) {
   _ = orm.exec_sql(
     &eng.db,
     "INSERT INTO automation_delta_state (automation_id, cursor_url, seen_ids_json, last_poll, last_error) VALUES ({}, {}, {}, {}, {}) ON CONFLICT(automation_id) DO UPDATE SET cursor_url = excluded.cursor_url, seen_ids_json = excluded.seen_ids_json, last_poll = excluded.last_poll, last_error = excluded.last_error",
@@ -829,29 +827,32 @@ pub fn process_delta_payload_capped(
   if !json.is_array(items_val) { fail .InvalidInput }
 
   seen_list: [..]str
+  seen_set: map[str]bool
   prev_doc := json.parse_borrowed(prev_seen_json) catch &json.Nil
   if json.is_array(prev_doc) {
-    for i in 0..json.count(prev_doc) {
-      s := strings.trim(json_value_text(json.at(prev_doc, i)))
-      if s.len > 0 { #push(&seen_list, s) }
+    prev_n := json.count(prev_doc)
+    #reserve(&seen_list, prev_n)
+    #reserve(&seen_set, prev_n)
+    next_prev := prev_doc.first
+    for next_prev != nil {
+      pel := next_prev
+      next_prev = next_prev.next
+      s := strings.trim(json_value_text(pel))
+      if s.len > 0 {
+        #push(&seen_list, s)
+        seen_set[s] = true
+      }
     }
   }
 
   emitted: [..]str
   truncated := false
-  n := json.count(items_val)
-  for i in 0..n {
-    rec := json.at(items_val, i)
+  next_rec := items_val.first
+  for next_rec != nil {
+    rec := next_rec
+    next_rec = next_rec.next
     item_id := strings.trim(json_value_text(json_path(rec, spec.id_field)))
-    already_seen := false
-    if item_id.len > 0 {
-      for s in seen_list[..] {
-        if s == item_id {
-          already_seen = true
-          break
-        }
-      }
-    }
+    already_seen := item_id.len > 0 && (item_id in seen_set)
     // When using an incremental cursor (like Graph @odata.deltaLink), subsequent
     // delta responses only contain created/updated items, so emit them even if
     // the ID was seen before (an update to an Outlook calendar event!).
@@ -869,6 +870,7 @@ pub fn process_delta_payload_capped(
     }
     if item_id.len > 0 && !already_seen {
       #push(&seen_list, item_id)
+      seen_set[item_id] = true
     }
     if should_emit {
       #push(&emitted, json.encode(rec))

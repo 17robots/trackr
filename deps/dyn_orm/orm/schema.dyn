@@ -1,6 +1,7 @@
 // Typed columns, type-checked predicates/joins, and reflection-validated
 // Schema<T> bindings for dyn-orm.
 
+use "core/bytes"
 use "core/io"
 
 // A column reference carrying the column's Dyn value type V so comparisons,
@@ -21,54 +22,60 @@ pub fn as_col<V>(c: TypedCol<V>) Col {
   return c.col
 }
 
-// Converts a typed value V (scalar, enum, distinct type, or Null<T>) to a SQL Value.
-fn typed_val<V>(v: V) Value {
+// Converts a typed value V (scalar, enum, or Null<T>) to a SQL Value.
+fn typed_val<V>(v: V) Value!io.IoErr {
   local := v
   anchor_type(&local)
-  return read_scalar(#cast(usize, &local), #typeof(V).id)
+  return try read_scalar_checked(ptr_addr<V>(&local), #typeof(V).id)
+}
+
+fn typed_cmp<V>(c: TypedCol<V>, op_suffix: str, v: V) Expr in region {
+  bound := typed_val<V>(v) catch {
+    return Expr{ invalid: true }
+  }
+  return cmp_expr(c.col, op_suffix, bound)
 }
 
 pub fn where_eq<V>(c: TypedCol<V>, v: V) Expr in region {
-  return cmp_expr(c.col, "=", typed_val<V>(v))
+  return typed_cmp<V>(c, " = {}", v)
 }
 
 pub fn where_ne<V>(c: TypedCol<V>, v: V) Expr in region {
-  return cmp_expr(c.col, "!=", typed_val<V>(v))
+  return typed_cmp<V>(c, " != {}", v)
 }
 
 pub fn where_lt<V>(c: TypedCol<V>, v: V) Expr in region {
-  return cmp_expr(c.col, "<", typed_val<V>(v))
+  return typed_cmp<V>(c, " < {}", v)
 }
 
 pub fn where_lte<V>(c: TypedCol<V>, v: V) Expr in region {
-  return cmp_expr(c.col, "<=", typed_val<V>(v))
+  return typed_cmp<V>(c, " <= {}", v)
 }
 
 pub fn where_gt<V>(c: TypedCol<V>, v: V) Expr in region {
-  return cmp_expr(c.col, ">", typed_val<V>(v))
+  return typed_cmp<V>(c, " > {}", v)
 }
 
 pub fn where_gte<V>(c: TypedCol<V>, v: V) Expr in region {
-  return cmp_expr(c.col, ">=", typed_val<V>(v))
+  return typed_cmp<V>(c, " >= {}", v)
 }
 
 pub fn where_in<V>(c: TypedCol<V>, values: []const V) Expr in region {
   if values.len == 0 { return Expr{ sql: "1 = 0" } }
   params := #alloc([]Value, values.len)
-  b := strings.make_builder(64)
-  strings.push(&b, col_ref(c.col))
-  strings.push(&b, " IN (")
   for i in 0..values.len {
-    if i != 0 { strings.push(&b, ", ") }
-    strings.push(&b, "{}")
-    params[i] = typed_val<V>(values[i])
+    params[i] = typed_val<V>(values[i]) catch {
+      return Expr{ invalid: true }
+    }
   }
-  strings.push_byte(&b, ')')
-  return Expr{ sql: strings.text(&b), params: params }
+  parts := #alloc([]ExprPart, 2)
+  parts[0] = ExprPart{ is_col: true, col: c.col }
+  parts[1] = ExprPart{ sql: build_in_suffix(values.len) }
+  return Expr{ params: params, parts: parts }
 }
 
 pub fn where_like(c: TypedCol<str>, pattern: str) Expr in region {
-  return cmp_expr(c.col, "LIKE", .Text(pattern))
+  return cmp_expr(c.col, " LIKE {}", .Text(pattern))
 }
 
 pub fn where_is_null<V>(c: TypedCol<Null<V>>) Expr in region {
@@ -100,7 +107,10 @@ pub fn order_desc<V>(c: TypedCol<V>) Order {
 
 // Type-checked column assignment for UPDATE SET.
 pub fn assign_col<V>(c: TypedCol<V>, v: V) Assign {
-  return Assign{ col: c.col, value: typed_val<V>(v) }
+  bound := typed_val<V>(v) catch {
+    return Assign{ col: c.col, invalid: true }
+  }
+  return Assign{ col: c.col, value: bound }
 }
 
 // Binds a row struct T to its SQL table name and DDL column constraints once,
@@ -115,6 +125,9 @@ pub struct Schema<T> {
 // actual field on struct T. Fails with InvalidInput on drift.
 pub fn validate_schema<T>(schema: Schema<T>) !io.IoErr {
   if schema.name.len == 0 { fail .InvalidInput }
+  for ch in schema.name {
+    if ch == 0 { fail .InvalidInput }
+  }
   probe: T
   anchor_type(&probe)
   info := #typeof(T)
@@ -132,7 +145,7 @@ pub fn validate_schema<T>(schema: Schema<T>) !io.IoErr {
 }
 
 // Validates schema against T and executes CREATE TABLE.
-pub fn create_schema<T>(db: *Db, schema: Schema<T>) !io.IoErr in region {
+pub fn create_schema<T>(db: *Db, schema: Schema<T>) !io.IoErr {
   try validate_schema<T>(schema)
   try create_table<T>(db, Table{
     name: schema.name,
@@ -141,11 +154,11 @@ pub fn create_schema<T>(db: *Db, schema: Schema<T>) !io.IoErr in region {
   })
 }
 
-pub fn schema_insert<T>(db: *Db, schema: Schema<T>, row: T) i64!io.IoErr in region {
+pub fn schema_insert<T>(db: *Db, schema: Schema<T>, row: T) i64!io.IoErr {
   return try insert<T>(db, schema.name, row)
 }
 
-pub fn schema_insert_auto_id<T>(db: *Db, schema: Schema<T>, row: T) i64!io.IoErr in region {
+pub fn schema_insert_auto_id<T>(db: *Db, schema: Schema<T>, row: T) i64!io.IoErr {
   return try insert_auto_id<T>(db, schema.name, row)
 }
 
@@ -165,16 +178,16 @@ pub fn schema_find_one<T>(db: *Db, schema: Schema<T>, q: Q) T!io.IoErr in region
   return rows[0]
 }
 
-pub fn schema_count<T>(db: *Db, schema: Schema<T>, q: Q) i64!io.IoErr in region {
+pub fn schema_count<T>(db: *Db, schema: Schema<T>, q: Q) i64!io.IoErr {
   query := q
   if query.from.len == 0 { query.from = schema.name }
   return try count(db, query)
 }
 
-pub fn schema_update<T>(db: *Db, schema: Schema<T>, set: []const Assign, where: Expr) i64!io.IoErr in region {
+pub fn schema_update<T>(db: *Db, schema: Schema<T>, set: []const Assign, where: Expr) i64!io.IoErr {
   return try update(db, Update{ table: schema.name, set: set, where: where })
 }
 
-pub fn schema_delete<T>(db: *Db, schema: Schema<T>, where: Expr) i64!io.IoErr in region {
+pub fn schema_delete<T>(db: *Db, schema: Schema<T>, where: Expr) i64!io.IoErr {
   return try delete(db, Delete{ table: schema.name, where: where })
 }

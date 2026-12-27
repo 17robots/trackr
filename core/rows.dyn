@@ -1115,10 +1115,15 @@ fn columns_of(config_dcf: str) []ColumnText in region {
   if json.is_array(doc) {
     cnt := json.count(doc)
     #reserve(&out, cnt)
-    for i in 0..cnt {
-      col := json.at(doc, i)
+    next_col := doc.first
+    i: usize = 0
+    for next_col != nil {
+      col := next_col
+      next_col = next_col.next
+      idx := i
+      i += 1
       title := strings.trim(json.get<str>(col, "title") catch "")
-      if title.len == 0 { title = strings.format("Column {}", i + 1) }
+      if title.len == 0 { title = strings.format("Column {}", idx + 1) }
       #push(&out, .{ title: title, body: json.get<str>(col, "body") catch "" })
     }
   }

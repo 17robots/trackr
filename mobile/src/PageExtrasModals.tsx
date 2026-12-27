@@ -6,6 +6,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   Image,
   Modal,
   PanResponder,
@@ -25,6 +26,7 @@ import Svg, {
   G,
   Line,
   LinearGradient,
+  Path,
   Rect,
   Stop,
   Text as SvgText,
@@ -1741,59 +1743,144 @@ export interface GraphEdge {
 }
 
 const IMAGE_TARGET_RE = /\.(png|jpe?g|gif|webp|svg|avif|bmp)(?:[?#].*)?$/i;
+const MAX_MOBILE_GRAPH_LABELS = 42;
 
-/** Collects all node IDs within `depth` (1–3) undirected hops of `startId`. */
+interface MobileNodeLinkCacheEntry {
+  body: string;
+  targets: string[];
+}
+interface MobileNodeAliasCacheEntry {
+  props: TrackrNode["props"];
+  aliases: string[];
+}
+interface MobileBaseGraphCache {
+  activeItems: GraphNodeItem[];
+  activeItemById: Map<number, GraphNodeItem>;
+  baseEdges: GraphEdge[];
+  allItemsWithUnresolved: GraphNodeItem[];
+  allItemByIdWithUnresolved: Map<number, GraphNodeItem>;
+  allEdgesWithUnresolved: GraphEdge[];
+}
+
+const mobileNodeLinkCache = new WeakMap<TrackrNode, MobileNodeLinkCacheEntry>();
+const mobileNodeAliasCache = new WeakMap<TrackrNode, MobileNodeAliasCacheEntry>();
+const mobileBaseGraphCache = new WeakMap<
+  readonly TrackrNode[],
+  { resolved?: MobileBaseGraphCache; unresolved?: MobileBaseGraphCache }
+>();
+const mobileEdgeAdjCache = new WeakMap<readonly GraphEdge[], Map<number, number[]>>();
+
+function getCachedMobileWikilinkTargets(node: TrackrNode): string[] {
+  const body = node.body_md || "";
+  if (!body || !body.includes("[[")) return [];
+  const hit = mobileNodeLinkCache.get(node);
+  if (hit && hit.body === body) return hit.targets;
+  const raw = extractWikilinkTargets(body);
+  const targets: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const clean = raw[i].target.split("^")[0].trim();
+    if (!clean || clean.startsWith("#") || IMAGE_TARGET_RE.test(clean)) continue;
+    targets.push(clean);
+  }
+  mobileNodeLinkCache.set(node, { body, targets });
+  return targets;
+}
+
+function getCachedMobileAliases(node: TrackrNode): string[] {
+  const props = node.props;
+  const hit = mobileNodeAliasCache.get(node);
+  if (hit && hit.props === props) return hit.aliases;
+  const aliases = parseNodeAliases(node);
+  mobileNodeAliasCache.set(node, { props, aliases });
+  return aliases;
+}
+
+function getMobileEdgeAdjacency(edges: readonly GraphEdge[]): Map<number, number[]> {
+  let adj = mobileEdgeAdjCache.get(edges);
+  if (adj) return adj;
+  adj = new Map<number, number[]>();
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    let fList = adj.get(e.from);
+    if (!fList) {
+      fList = [];
+      adj.set(e.from, fList);
+    }
+    let tList = adj.get(e.to);
+    if (!tList) {
+      tList = [];
+      adj.set(e.to, tList);
+    }
+    fList.push(e.to);
+    tList.push(e.from);
+  }
+  mobileEdgeAdjCache.set(edges, adj);
+  return adj;
+}
+
+/** Collects all node IDs within `depth` (1–3) undirected hops of `startId` via O(V+E) adjacency BFS. */
 export function collectNHopNeighborhood(
   startId: number,
   edges: GraphEdge[],
   depth: GraphHopDepth,
 ): Set<number> {
   const visited = new Set<number>([startId]);
-  let frontier = new Set<number>([startId]);
+  const adj = getMobileEdgeAdjacency(edges);
+  let frontier: number[] = [startId];
   const hops = Math.max(1, Math.min(3, depth));
 
   for (let step = 0; step < hops; step += 1) {
-    const next = new Set<number>();
-    for (const e of edges) {
-      if (frontier.has(e.from) && !visited.has(e.to)) {
-        visited.add(e.to);
-        next.add(e.to);
-      }
-      if (frontier.has(e.to) && !visited.has(e.from)) {
-        visited.add(e.from);
-        next.add(e.from);
+    const next: number[] = [];
+    for (let i = 0; i < frontier.length; i += 1) {
+      const nbrs = adj.get(frontier[i]);
+      if (!nbrs) continue;
+      for (let j = 0; j < nbrs.length; j += 1) {
+        const nb = nbrs[j];
+        if (!visited.has(nb)) {
+          visited.add(nb);
+          next.push(nb);
+        }
       }
     }
-    if (next.size === 0) break;
+    if (next.length === 0) break;
     frontier = next;
   }
   return visited;
 }
 
-/** Builds graph nodes and edges with alias resolution, optional phantom unresolved nodes, orphan filtering, and 1–3 hop scoping. */
-export function buildGraphData(
+function getOrBuildBaseGraph(
   allNodes: TrackrNode[],
-  opts: {
-    localNodeId?: number | null;
-    hopDepth?: GraphHopDepth;
-    showOrphans?: boolean;
-    showUnresolved?: boolean;
-    maxNodes?: number;
-  } = {},
-): { nodes: GraphNodeItem[]; edges: GraphEdge[] } {
+  includeUnresolved: boolean,
+): { items: GraphNodeItem[]; itemById: Map<number, GraphNodeItem>; edges: GraphEdge[] } {
+  let slot = mobileBaseGraphCache.get(allNodes);
+  const existing = includeUnresolved ? slot?.unresolved : slot?.resolved;
+  if (existing) {
+    return includeUnresolved
+      ? {
+          items: existing.allItemsWithUnresolved,
+          itemById: existing.allItemByIdWithUnresolved,
+          edges: existing.allEdgesWithUnresolved,
+        }
+      : {
+          items: existing.activeItems,
+          itemById: existing.activeItemById,
+          edges: existing.baseEdges,
+        };
+  }
+
   const activeNodes = allNodes.filter(
     (n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n),
   );
-  if (activeNodes.length === 0) return { nodes: [], edges: [] };
-
   const byId = new Map<number, TrackrNode>();
   const byKey = new Map<string, TrackrNode>();
-  for (const n of activeNodes) {
+  for (let i = 0; i < activeNodes.length; i += 1) {
+    const n = activeNodes[i];
     byId.set(n.id, n);
     const tl = (n.title || "").trim().toLowerCase();
     if (tl && !byKey.has(tl)) byKey.set(tl, n);
-    for (const al of parseNodeAliases(n)) {
-      const ak = al.trim().toLowerCase();
+    const aliases = getCachedMobileAliases(n);
+    for (let a = 0; a < aliases.length; a += 1) {
+      const ak = aliases[a].trim().toLowerCase();
       if (ak && !byKey.has(ak)) byKey.set(ak, n);
     }
   }
@@ -1813,28 +1900,28 @@ export function buildGraphData(
   const allEdges: GraphEdge[] = [];
   const pushEdge = (from: number, to: number, kind: GraphEdge["kind"]) => {
     if (from === to || !itemById.has(from) || !itemById.has(to)) return;
-    const a = Math.min(from, to);
-    const b = Math.max(from, to);
+    const a = from < to ? from : to;
+    const b = from < to ? to : from;
     const key = `${a}-${b}-${kind}`;
     if (edgeSet.has(key)) return;
     edgeSet.add(key);
     allEdges.push({ from, to, kind });
   };
 
-  for (const n of activeNodes) {
+  for (let i = 0; i < activeNodes.length; i += 1) {
+    const n = activeNodes[i];
     if (n.parent_id && byId.has(n.parent_id)) {
       pushEdge(n.parent_id, n.id, "parent");
     }
-    const links = extractWikilinkTargets(n.body_md || "");
-    for (const l of links) {
-      const rawTarget = l.target.split("^")[0].trim();
-      if (!rawTarget || rawTarget.startsWith("#") || IMAGE_TARGET_RE.test(rawTarget)) continue;
+    const targets = getCachedMobileWikilinkTargets(n);
+    for (let t = 0; t < targets.length; t += 1) {
+      const rawTarget = targets[t];
       const lower = rawTarget.toLowerCase();
       const target =
         byKey.get(lower) ?? (/^\d+$/.test(rawTarget) ? byId.get(Number(rawTarget)) : undefined);
       if (target) {
         pushEdge(n.id, target.id, "link");
-      } else if (opts.showUnresolved) {
+      } else if (includeUnresolved) {
         let phantom = phantomByKey.get(lower);
         if (!phantom) {
           phantom = { id: nextPhantomId, title: rawTarget, isPhantom: true };
@@ -1848,6 +1935,41 @@ export function buildGraphData(
     }
   }
 
+  const built: MobileBaseGraphCache = {
+    activeItems: items,
+    activeItemById: itemById,
+    baseEdges: allEdges,
+    allItemsWithUnresolved: items,
+    allItemByIdWithUnresolved: itemById,
+    allEdgesWithUnresolved: allEdges,
+  };
+  if (!slot) {
+    slot = {};
+    mobileBaseGraphCache.set(allNodes, slot);
+  }
+  if (includeUnresolved) slot.unresolved = built;
+  else slot.resolved = built;
+  return { items, itemById, edges: allEdges };
+}
+
+/** Builds graph nodes and edges with alias resolution, optional phantom unresolved nodes, orphan filtering, and 1–3 hop scoping. */
+export function buildGraphData(
+  allNodes: TrackrNode[],
+  opts: {
+    localNodeId?: number | null;
+    hopDepth?: GraphHopDepth;
+    showOrphans?: boolean;
+    showUnresolved?: boolean;
+    maxNodes?: number;
+  } = {},
+): { nodes: GraphNodeItem[]; edges: GraphEdge[] } {
+  if (allNodes.length === 0) return { nodes: [], edges: [] };
+  const { items, itemById, edges: allEdges } = getOrBuildBaseGraph(
+    allNodes,
+    Boolean(opts.showUnresolved),
+  );
+  if (items.length === 0) return { nodes: [], edges: [] };
+
   let pool = items;
   const focusId = opts.localNodeId ?? null;
   if (focusId !== null && itemById.has(focusId)) {
@@ -1858,7 +1980,8 @@ export function buildGraphData(
   if (opts.showOrphans === false) {
     const connected = new Set<number>();
     const poolIds = new Set(pool.map((it) => it.id));
-    for (const e of allEdges) {
+    for (let i = 0; i < allEdges.length; i += 1) {
+      const e = allEdges[i];
       if (poolIds.has(e.from) && poolIds.has(e.to)) {
         connected.add(e.from);
         connected.add(e.to);
@@ -1870,7 +1993,8 @@ export function buildGraphData(
   const maxNodes = opts.maxNodes ?? 120;
   if (pool.length > maxNodes) {
     const deg = new Map<number, number>();
-    for (const e of allEdges) {
+    for (let i = 0; i < allEdges.length; i += 1) {
+      const e = allEdges[i];
       deg.set(e.from, (deg.get(e.from) ?? 0) + 1);
       deg.set(e.to, (deg.get(e.to) ?? 0) + 1);
     }
@@ -1888,7 +2012,62 @@ export function buildGraphData(
   return { nodes: pool, edges };
 }
 
-function buildGraphLayout(
+/** Batches graph edges into compact SVG path strings so react-native-svg mounts <= 5 Paths instead of hundreds of Lines. */
+export interface BatchedGraphEdgePaths {
+  link: string;
+  parent: string;
+  unresolved: string;
+  dimmed: string;
+  highlighted: string;
+}
+
+export function buildGraphEdgePaths(
+  edges: readonly GraphEdge[],
+  layoutMap: ReadonlyMap<number, GraphNodePos>,
+  selectedId: number | null,
+  hasSearch: boolean,
+  matchedIds?: ReadonlySet<number>,
+): BatchedGraphEdgePaths {
+  const linkParts: string[] = [];
+  const parentParts: string[] = [];
+  const unresolvedParts: string[] = [];
+  const dimmedParts: string[] = [];
+  const highlightedParts: string[] = [];
+
+  for (let i = 0; i < edges.length; i += 1) {
+    const edge = edges[i];
+    const a = layoutMap.get(edge.from);
+    const b = layoutMap.get(edge.to);
+    if (!a || !b) continue;
+    const seg = `M${a.x.toFixed(1)} ${a.y.toFixed(1)}L${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+    const touchesSelected =
+      selectedId !== null && (edge.from === selectedId || edge.to === selectedId);
+    if (touchesSelected) {
+      highlightedParts.push(seg);
+      continue;
+    }
+    const dimmed =
+      (hasSearch && matchedIds && !matchedIds.has(edge.from) && !matchedIds.has(edge.to)) ||
+      selectedId !== null;
+    if (dimmed) {
+      dimmedParts.push(seg);
+      continue;
+    }
+    if (edge.kind === "link") linkParts.push(seg);
+    else if (edge.kind === "unresolved") unresolvedParts.push(seg);
+    else parentParts.push(seg);
+  }
+
+  return {
+    link: linkParts.join(""),
+    parent: parentParts.join(""),
+    unresolved: unresolvedParts.join(""),
+    dimmed: dimmedParts.join(""),
+    highlighted: highlightedParts.join(""),
+  };
+}
+
+export function buildGraphLayout(
   items: GraphNodeItem[],
   edges: GraphEdge[],
   currentNodeId?: number | null,
@@ -1897,102 +2076,307 @@ function buildGraphLayout(
   const posMap = new Map<number, GraphNodePos>();
   if (n === 0) return posMap;
 
-  const degree = new Map<number, number>();
-  for (const it of items) degree.set(it.id, 0);
-  for (const e of edges) {
-    degree.set(e.from, (degree.get(e.from) ?? 0) + 1);
-    degree.set(e.to, (degree.get(e.to) ?? 0) + 1);
-  }
+  const idxById = new Map<number, number>();
+  const degree = new Int32Array(n);
+  const px = new Float32Array(n);
+  const py = new Float32Array(n);
+  const vx = new Float32Array(n);
+  const vy = new Float32Array(n);
 
   // Deterministic initial placement in a golden-angle spiral
-  const pts: Array<{ id: number; x: number; y: number; vx: number; vy: number }> = items.map(
-    (it, idx) => {
-      if (it.id === currentNodeId) {
-        return { id: it.id, x: 0, y: 0, vx: 0, vy: 0 };
-      }
+  for (let idx = 0; idx < n; idx += 1) {
+    const it = items[idx];
+    idxById.set(it.id, idx);
+    if (it.id === currentNodeId) {
+      px[idx] = 0;
+      py[idx] = 0;
+    } else {
       const angle = idx * 2.3999632;
       const radius = 36 + Math.sqrt(idx + 1) * 44;
-      return {
-        id: it.id,
-        x: Math.cos(angle) * radius,
-        y: Math.sin(angle) * radius,
-        vx: 0,
-        vy: 0,
-      };
-    },
-  );
-  const ptById = new Map(pts.map((p) => [p.id, p]));
+      px[idx] = Math.cos(angle) * radius;
+      py[idx] = Math.sin(angle) * radius;
+    }
+  }
 
-  // Lightweight Fruchterman-Reingold iterations (fast even for 120 nodes)
-  const iters = n <= 60 ? 55 : 34;
+  // Pre-index edges into flat typed arrays once
+  const eFrom = new Int32Array(edges.length);
+  const eTo = new Int32Array(edges.length);
+  const eWeight = new Float32Array(edges.length);
+  let eCount = 0;
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    const ai = idxById.get(e.from);
+    const bi = idxById.get(e.to);
+    if (ai === undefined || bi === undefined) continue;
+    eFrom[eCount] = ai;
+    eTo[eCount] = bi;
+    eWeight[eCount] = e.kind === "link" ? 1.0 : e.kind === "unresolved" ? 0.65 : 0.72;
+    eCount += 1;
+    degree[ai] += 1;
+    degree[bi] += 1;
+  }
+
+  // Fast typed-array Fruchterman-Reingold with early convergence exit
+  const iters = n <= 50 ? 45 : 28;
   const k = Math.max(64, Math.min(130, 580 / Math.sqrt(Math.max(4, n))));
   const k2 = k * k;
+  const invK = 1 / k;
+  const cutoff2 = n > 64 ? k2 * 9 : 0;
 
   for (let step = 0; step < iters; step += 1) {
     const temp = (1 - step / iters) * 28;
-    for (let i = 0; i < pts.length; i += 1) {
-      pts[i].vx = 0;
-      pts[i].vy = 0;
-    }
+    vx.fill(0);
+    vy.fill(0);
 
     // Repulsion
-    for (let i = 0; i < pts.length; i += 1) {
-      const a = pts[i];
-      for (let j = i + 1; j < pts.length; j += 1) {
-        const b = pts[j];
-        let dx = a.x - b.x;
-        let dy = a.y - b.y;
+    for (let i = 0; i < n; i += 1) {
+      const ax = px[i];
+      const ay = py[i];
+      for (let j = i + 1; j < n; j += 1) {
+        const dx = ax - px[j];
+        const dy = ay - py[j];
         const dist2 = dx * dx + dy * dy + 0.01;
-        const dist = Math.sqrt(dist2);
-        const force = k2 / dist;
-        dx = (dx / dist) * force;
-        dy = (dy / dist) * force;
-        a.vx += dx;
-        a.vy += dy;
-        b.vx -= dx;
-        b.vy -= dy;
+        if (cutoff2 > 0 && dist2 > cutoff2) continue;
+        const scale = k2 / dist2;
+        const fx = dx * scale;
+        const fy = dy * scale;
+        vx[i] += fx;
+        vy[i] += fy;
+        vx[j] -= fx;
+        vy[j] -= fy;
       }
     }
 
     // Attraction along edges
-    for (const e of edges) {
-      const a = ptById.get(e.from);
-      const b = ptById.get(e.to);
-      if (!a || !b) continue;
-      const dx = a.x - b.x;
-      const dy = a.y - b.y;
+    for (let i = 0; i < eCount; i += 1) {
+      const ai = eFrom[i];
+      const bi = eTo[i];
+      const dx = px[ai] - px[bi];
+      const dy = py[ai] - py[bi];
       const dist = Math.sqrt(dx * dx + dy * dy) + 0.01;
-      const weight = e.kind === "link" ? 1.0 : e.kind === "unresolved" ? 0.65 : 0.72;
-      const force = ((dist * dist) / k) * weight;
-      const fx = (dx / dist) * force;
-      const fy = (dy / dist) * force;
-      a.vx -= fx;
-      a.vy -= fy;
-      b.vx += fx;
-      b.vy += fy;
+      const scale = dist * invK * eWeight[i];
+      const fx = dx * scale;
+      const fy = dy * scale;
+      vx[ai] -= fx;
+      vy[ai] -= fy;
+      vx[bi] += fx;
+      vy[bi] += fy;
     }
 
-    // Gravity toward origin
-    for (const p of pts) {
-      p.vx -= p.x * 0.06;
-      p.vy -= p.y * 0.06;
-      const mag = Math.sqrt(p.vx * p.vx + p.vy * p.vy) + 0.001;
-      const disp = Math.min(mag, temp);
-      p.x += (p.vx / mag) * disp;
-      p.y += (p.vy / mag) * disp;
+    // Gravity toward origin + early exit check
+    let maxDisp = 0;
+    for (let i = 0; i < n; i += 1) {
+      const vxi = vx[i] - px[i] * 0.06;
+      const vyi = vy[i] - py[i] * 0.06;
+      const mag = Math.sqrt(vxi * vxi + vyi * vyi) + 0.001;
+      const disp = mag < temp ? mag : temp;
+      if (disp > maxDisp) maxDisp = disp;
+      const stepScale = disp / mag;
+      px[i] += vxi * stepScale;
+      py[i] += vyi * stepScale;
     }
+    if (maxDisp < 0.35) break;
   }
 
-  for (const it of items) {
-    const p = ptById.get(it.id)!;
-    const deg = degree.get(it.id) ?? 0;
+  for (let i = 0; i < n; i += 1) {
+    const it = items[i];
+    const deg = degree[i];
     const r = it.isPhantom
       ? 6.5
       : Math.min(20, 7 + Math.sqrt(deg) * 3.1 + (it.id === currentNodeId ? 3 : 0));
-    posMap.set(it.id, { item: it, x: p.x, y: p.y, degree: deg, r });
+    posMap.set(it.id, { item: it, x: px[i], y: py[i], degree: deg, r });
   }
   return posMap;
 }
+
+interface GraphSvgSceneProps {
+  canvasHalfW: number;
+  canvasHalfH: number;
+  layoutList: GraphNodePos[];
+  edgePaths: BatchedGraphEdgePaths;
+  currentNodeId?: number | null;
+  selectedId: number | null;
+  matchedIds?: Set<number>;
+  hasSearch: boolean;
+  settledZoom: number;
+  theme: ReturnType<typeof useTheme>["theme"];
+}
+
+/**
+ * Memoized static SVG scene: mounts <= 5 batched <Path> layers instead of hundreds of <Line> views
+ * and NEVER re-renders during pan or pinch-zoom gestures (which animate via GPU transform).
+ */
+const GraphSvgScene = React.memo(function GraphSvgScene({
+  canvasHalfW,
+  canvasHalfH,
+  layoutList,
+  edgePaths,
+  currentNodeId,
+  selectedId,
+  matchedIds,
+  hasSearch,
+  settledZoom,
+  theme,
+}: GraphSvgSceneProps) {
+  const safeZoom = Math.max(0.3, settledZoom);
+  const invZ = 1 / safeZoom;
+  const labelFontSize = Math.max(7.5, Math.min(12.5, 10.5 / Math.sqrt(safeZoom)));
+
+  // Pick up to MAX_MOBILE_GRAPH_LABELS non-overlapping labels prioritized by selection/search/degree
+  const labelIds = useMemo(() => {
+    const chosen = new Set<number>();
+    const occupied = new Set<number>();
+    const showAll = layoutList.length <= 24 || safeZoom >= 1.25;
+    const prioritize = [...layoutList].sort((a, b) => {
+      const aPri =
+        (a.item.id === selectedId ? 10000 : 0) +
+        (a.item.id === currentNodeId ? 5000 : 0) +
+        (hasSearch && matchedIds?.has(a.item.id) ? 2000 : 0) +
+        a.degree;
+      const bPri =
+        (b.item.id === selectedId ? 10000 : 0) +
+        (b.item.id === currentNodeId ? 5000 : 0) +
+        (hasSearch && matchedIds?.has(b.item.id) ? 2000 : 0) +
+        b.degree;
+      return bPri - aPri;
+    });
+    const cellW = 72 / safeZoom;
+    const cellH = 18 / safeZoom;
+    for (let i = 0; i < prioritize.length && chosen.size < MAX_MOBILE_GRAPH_LABELS; i += 1) {
+      const gp = prioritize[i];
+      const isForce =
+        gp.item.id === selectedId ||
+        gp.item.id === currentNodeId ||
+        Boolean(hasSearch && matchedIds?.has(gp.item.id));
+      if (!isForce && !showAll && gp.degree < 2) continue;
+      if (!isForce && layoutList.length > 24) {
+        const gx = Math.floor(gp.x / cellW);
+        const gy = Math.floor((gp.y + gp.r) / cellH);
+        const key = ((gx & 0xffff) << 16) | (gy & 0xffff);
+        if (occupied.has(key)) continue;
+        occupied.add(key);
+      }
+      chosen.add(gp.item.id);
+    }
+    return chosen;
+  }, [layoutList, selectedId, currentNodeId, hasSearch, matchedIds, safeZoom]);
+
+  const width = canvasHalfW * 2;
+  const height = canvasHalfH * 2;
+
+  return (
+    <Svg
+      width={width}
+      height={height}
+      viewBox={`${-canvasHalfW} ${-canvasHalfH} ${width} ${height}`}
+      pointerEvents="none"
+    >
+      {/* Batched edges (at most 5 Path views instead of hundreds of individual Lines) */}
+      {edgePaths.dimmed ? (
+        <Path
+          d={edgePaths.dimmed}
+          fill="none"
+          stroke={theme.borderStrong}
+          strokeWidth={1.1 * invZ}
+          strokeOpacity={0.16}
+        />
+      ) : null}
+      {edgePaths.parent ? (
+        <Path
+          d={edgePaths.parent}
+          fill="none"
+          stroke={theme.borderStrong}
+          strokeWidth={1.15 * invZ}
+          strokeOpacity={0.5}
+          strokeDasharray="4,4"
+        />
+      ) : null}
+      {edgePaths.unresolved ? (
+        <Path
+          d={edgePaths.unresolved}
+          fill="none"
+          stroke={theme.textDim}
+          strokeWidth={1.1 * invZ}
+          strokeOpacity={0.5}
+          strokeDasharray="2,3"
+        />
+      ) : null}
+      {edgePaths.link ? (
+        <Path
+          d={edgePaths.link}
+          fill="none"
+          stroke={theme.ok}
+          strokeWidth={1.2 * invZ}
+          strokeOpacity={0.55}
+        />
+      ) : null}
+      {edgePaths.highlighted ? (
+        <Path
+          d={edgePaths.highlighted}
+          fill="none"
+          stroke={theme.accent}
+          strokeWidth={2 * invZ}
+          strokeOpacity={0.9}
+        />
+      ) : null}
+
+      {/* Nodes */}
+      {layoutList.map((gp) => {
+        const isCurrent = gp.item.id === currentNodeId;
+        const isSelected = gp.item.id === selectedId;
+        const isMatched = !hasSearch || !matchedIds || matchedIds.has(gp.item.id);
+        const isPhantom = Boolean(gp.item.isPhantom);
+        const fill = isPhantom
+          ? theme.bg
+          : isSelected
+            ? theme.accent
+            : isCurrent
+              ? theme.ok
+              : gp.item.isCollection
+                ? theme.warn
+                : theme.textSoft;
+        const showLabel = labelIds.has(gp.item.id);
+
+        return (
+          <G key={gp.item.id} opacity={isMatched ? (isPhantom ? 0.78 : 1) : 0.22}>
+            {isSelected || isCurrent ? (
+              <Circle
+                cx={gp.x}
+                cy={gp.y}
+                r={gp.r + 4.5 * invZ}
+                fill="none"
+                stroke={isSelected ? theme.accent : theme.ok}
+                strokeWidth={1.6 * invZ}
+                strokeOpacity={0.7}
+              />
+            ) : null}
+            <Circle
+              cx={gp.x}
+              cy={gp.y}
+              r={gp.r}
+              fill={fill}
+              stroke={isPhantom ? (isSelected ? theme.accent : theme.textMuted) : theme.bg}
+              strokeWidth={isPhantom ? 1.4 * invZ : 1.5 * invZ}
+              strokeDasharray={isPhantom ? "3,2" : undefined}
+            />
+            {showLabel ? (
+              <SvgText
+                x={gp.x}
+                y={gp.y + gp.r + 12 * invZ}
+                fontSize={labelFontSize}
+                fontWeight={isSelected || isCurrent ? "700" : "500"}
+                fill={isSelected ? theme.text : isPhantom ? theme.textMuted : theme.textSoft}
+                textAnchor="middle"
+              >
+                {(gp.item.title || "Untitled").slice(0, 22)}
+              </SvgText>
+            ) : null}
+          </G>
+        );
+      })}
+    </Svg>
+  );
+});
 
 interface InteractiveGraphStageProps {
   visibleNodes: GraphNodeItem[];
@@ -2012,7 +2396,6 @@ interface InteractiveGraphStageProps {
 }
 
 function InteractiveGraphStage({
-  visibleNodes,
   visibleEdges,
   layoutMap,
   currentNodeId,
@@ -2030,10 +2413,29 @@ function InteractiveGraphStage({
   const { theme } = useTheme();
   const [stageSize, setStageSize] = useState({ width: 320, height: height ?? 420 });
 
-  const panRef = useRef(pan);
-  panRef.current = pan;
-  const zoomRef = useRef(zoom);
-  zoomRef.current = zoom;
+  // Live Animated.Values drive GPU transform during pan/pinch with ZERO React re-renders
+  const panXAnim = useRef(new Animated.Value(pan.x)).current;
+  const panYAnim = useRef(new Animated.Value(pan.y)).current;
+  const zoomAnim = useRef(new Animated.Value(zoom)).current;
+
+  const livePanRef = useRef(pan);
+  const liveZoomRef = useRef(zoom);
+  const gestureActiveRef = useRef(false);
+
+  // Sync external state changes (HUD +/-/reset or note switch) into Animated.Values
+  useEffect(() => {
+    if (gestureActiveRef.current) return;
+    livePanRef.current = pan;
+    panXAnim.setValue(pan.x);
+    panYAnim.setValue(pan.y);
+  }, [pan.x, pan.y, panXAnim, panYAnim]);
+
+  useEffect(() => {
+    if (gestureActiveRef.current) return;
+    liveZoomRef.current = zoom;
+    zoomAnim.setValue(zoom);
+  }, [zoom, zoomAnim]);
+
   const stageRef = useRef(stageSize);
   stageRef.current = stageSize;
   const layoutRef = useRef(layoutMap);
@@ -2053,6 +2455,12 @@ function InteractiveGraphStage({
   const pinchStartMidRef = useRef({ x: 0, y: 0 });
   const movedRef = useRef(false);
 
+  const commitLiveTransform = () => {
+    gestureActiveRef.current = false;
+    onPanRef.current({ ...livePanRef.current });
+    onZoomRef.current(liveZoomRef.current);
+  };
+
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
@@ -2060,7 +2468,8 @@ function InteractiveGraphStage({
         evt.nativeEvent.touches.length >= 2 || Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3,
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (evt) => {
-        panStartRef.current = { ...panRef.current };
+        gestureActiveRef.current = true;
+        panStartRef.current = { ...livePanRef.current };
         panGestureOriginRef.current = { dx: 0, dy: 0 };
         movedRef.current = false;
         const touches = evt.nativeEvent.touches;
@@ -2070,8 +2479,8 @@ function InteractiveGraphStage({
             12,
             Math.hypot(t1.pageX - t2.pageX, t1.pageY - t2.pageY),
           );
-          pinchStartZoomRef.current = zoomRef.current;
-          pinchStartPanRef.current = { ...panRef.current };
+          pinchStartZoomRef.current = liveZoomRef.current;
+          pinchStartPanRef.current = { ...livePanRef.current };
           pinchStartMidRef.current = {
             x: (t1.pageX + t2.pageX) / 2,
             y: (t1.pageY + t2.pageY) / 2,
@@ -2091,8 +2500,8 @@ function InteractiveGraphStage({
 
           if (pinchStartDistRef.current === null) {
             pinchStartDistRef.current = dist;
-            pinchStartZoomRef.current = zoomRef.current;
-            pinchStartPanRef.current = { ...panRef.current };
+            pinchStartZoomRef.current = liveZoomRef.current;
+            pinchStartPanRef.current = { ...livePanRef.current };
             pinchStartMidRef.current = { x: midX, y: midY };
             movedRef.current = true;
             return;
@@ -2103,50 +2512,59 @@ function InteractiveGraphStage({
           const nextZoom = Number(
             Math.max(0.3, Math.min(3.4, pinchStartZoomRef.current * ratio)).toFixed(3),
           );
-          const dMidX = midX - pinchStartMidRef.current.x;
-          const dMidY = midY - pinchStartMidRef.current.y;
-          onZoomRef.current(nextZoom);
-          onPanRef.current({
-            x: Math.round(pinchStartPanRef.current.x + dMidX),
-            y: Math.round(pinchStartPanRef.current.y + dMidY),
-          });
+          const nextX = Math.round(pinchStartPanRef.current.x + (midX - pinchStartMidRef.current.x));
+          const nextY = Math.round(pinchStartPanRef.current.y + (midY - pinchStartMidRef.current.y));
+          liveZoomRef.current = nextZoom;
+          livePanRef.current = { x: nextX, y: nextY };
+          zoomAnim.setValue(nextZoom);
+          panXAnim.setValue(nextX);
+          panYAnim.setValue(nextY);
           return;
         }
 
         // Transitioning smoothly from pinch back to 1 finger without jumping
         if (pinchStartDistRef.current !== null) {
           pinchStartDistRef.current = null;
-          panStartRef.current = { ...panRef.current };
+          panStartRef.current = { ...livePanRef.current };
           panGestureOriginRef.current = { dx: g.dx, dy: g.dy };
           return;
         }
 
         const relDx = g.dx - panGestureOriginRef.current.dx;
         const relDy = g.dy - panGestureOriginRef.current.dy;
-        if (Math.hypot(relDx, relDy) >= 5) {
+        if (relDx * relDx + relDy * relDy >= 25) {
           movedRef.current = true;
-          onPanRef.current({
-            x: Math.round(panStartRef.current.x + relDx),
-            y: Math.round(panStartRef.current.y + relDy),
-          });
+          const nextX = Math.round(panStartRef.current.x + relDx);
+          const nextY = Math.round(panStartRef.current.y + relDy);
+          livePanRef.current = { x: nextX, y: nextY };
+          panXAnim.setValue(nextX);
+          panYAnim.setValue(nextY);
         }
       },
       onPanResponderRelease: (evt) => {
         const wasPinchOrDrag = movedRef.current || pinchStartDistRef.current !== null;
         pinchStartDistRef.current = null;
-        if (wasPinchOrDrag) return;
+        if (wasPinchOrDrag) {
+          commitLiveTransform();
+          return;
+        }
+        gestureActiveRef.current = false;
         const { locationX, locationY } = evt.nativeEvent;
         const s = stageRef.current;
-        const z = zoomRef.current;
-        const p = panRef.current;
+        const z = liveZoomRef.current;
+        const p = livePanRef.current;
         const wx = (locationX - s.width / 2 - p.x) / z;
         const wy = (locationY - s.height / 2 - p.y) / z;
         let closestId: number | null = null;
-        let closestDist = Infinity;
+        let closestDist2 = Infinity;
+        const pad = 14 / z;
         layoutRef.current.forEach((gp, id) => {
-          const d = Math.hypot(gp.x - wx, gp.y - wy);
-          if (d <= gp.r + 14 / z && d < closestDist) {
-            closestDist = d;
+          const dx = gp.x - wx;
+          const dy = gp.y - wy;
+          const d2 = dx * dx + dy * dy;
+          const hitR = gp.r + pad;
+          if (d2 <= hitR * hitR && d2 < closestDist2) {
+            closestDist2 = d2;
             closestId = id;
           }
         });
@@ -2155,17 +2573,44 @@ function InteractiveGraphStage({
       },
       onPanResponderTerminate: () => {
         pinchStartDistRef.current = null;
+        if (movedRef.current) commitLiveTransform();
+        else gestureActiveRef.current = false;
       },
     }),
   ).current;
 
-  const onGraphLayout = (e: LayoutChangeEvent) => {
+  const onGraphLayout = useCallback((e: LayoutChangeEvent) => {
     const { width, height: h } = e.nativeEvent.layout;
-    if (width > 0 && h > 0) setStageSize({ width, height: h });
-  };
+    if (width > 0 && h > 0) {
+      setStageSize((prev) =>
+        prev.width === width && prev.height === h ? prev : { width, height: h },
+      );
+    }
+  }, []);
 
-  const cx = stageSize.width / 2 + pan.x;
-  const cy = stageSize.height / 2 + pan.y;
+  const layoutList = useMemo(() => Array.from(layoutMap.values()), [layoutMap]);
+
+  const edgePaths = useMemo(
+    () => buildGraphEdgePaths(visibleEdges, layoutMap, selectedId, hasSearch, matchedIds),
+    [visibleEdges, layoutMap, selectedId, hasSearch, matchedIds],
+  );
+
+  // Fit SVG bounds tightly around layout coordinates (capped at 900px half-span for low GPU memory)
+  const { canvasHalfW, canvasHalfH } = useMemo(() => {
+    let maxAbsX = stageSize.width * 0.6;
+    let maxAbsY = stageSize.height * 0.6;
+    for (let i = 0; i < layoutList.length; i += 1) {
+      const gp = layoutList[i];
+      const ax = Math.abs(gp.x) + gp.r + 72;
+      const ay = Math.abs(gp.y) + gp.r + 48;
+      if (ax > maxAbsX) maxAbsX = ax;
+      if (ay > maxAbsY) maxAbsY = ay;
+    }
+    return {
+      canvasHalfW: Math.min(900, Math.ceil(maxAbsX)),
+      canvasHalfH: Math.min(900, Math.ceil(maxAbsY)),
+    };
+  }, [layoutList, stageSize.width, stageSize.height]);
 
   return (
     <View
@@ -2176,112 +2621,34 @@ function InteractiveGraphStage({
         height ? { height } : { flex: 1 },
       ]}
     >
-      <Svg width={stageSize.width} height={stageSize.height} pointerEvents="none">
-        <G transform={`translate(${cx}, ${cy}) scale(${zoom})`}>
-          {/* Edges */}
-          {visibleEdges.map((edge, idx) => {
-            const a = layoutMap.get(edge.from);
-            const b = layoutMap.get(edge.to);
-            if (!a || !b) return null;
-            const touchesSelected =
-              selectedId !== null && (edge.from === selectedId || edge.to === selectedId);
-            const dimmed =
-              (hasSearch &&
-                matchedIds &&
-                !matchedIds.has(edge.from) &&
-                !matchedIds.has(edge.to)) ||
-              (selectedId !== null && !touchesSelected);
-            return (
-              <Line
-                key={`${edge.from}-${edge.to}-${idx}`}
-                x1={a.x}
-                y1={a.y}
-                x2={b.x}
-                y2={b.y}
-                stroke={
-                  touchesSelected
-                    ? theme.accent
-                    : edge.kind === "link"
-                      ? theme.ok
-                      : edge.kind === "unresolved"
-                        ? theme.textDim
-                        : theme.borderStrong
-                }
-                strokeWidth={touchesSelected ? 2 / zoom : 1.2 / zoom}
-                strokeOpacity={dimmed ? 0.16 : touchesSelected ? 0.9 : 0.55}
-                strokeDasharray={
-                  edge.kind === "parent"
-                    ? "4,4"
-                    : edge.kind === "unresolved"
-                      ? "2,3"
-                      : undefined
-                }
-              />
-            );
-          })}
-
-          {/* Nodes */}
-          {Array.from(layoutMap.values()).map((gp) => {
-            const isCurrent = gp.item.id === currentNodeId;
-            const isSelected = gp.item.id === selectedId;
-            const isMatched = !hasSearch || !matchedIds || matchedIds.has(gp.item.id);
-            const isPhantom = Boolean(gp.item.isPhantom);
-            const fill = isPhantom
-              ? theme.bg
-              : isSelected
-                ? theme.accent
-                : isCurrent
-                  ? theme.ok
-                  : gp.item.isCollection
-                    ? theme.warn
-                    : theme.textSoft;
-            const showLabel =
-              isSelected ||
-              isCurrent ||
-              (hasSearch && isMatched) ||
-              zoom >= 1.15 ||
-              gp.degree >= 2 ||
-              visibleNodes.length <= 24;
-
-            return (
-              <G key={gp.item.id} opacity={isMatched ? (isPhantom ? 0.78 : 1) : 0.22}>
-                {isSelected || isCurrent ? (
-                  <Circle
-                    cx={gp.x}
-                    cy={gp.y}
-                    r={gp.r + 4.5 / zoom}
-                    fill="none"
-                    stroke={isSelected ? theme.accent : theme.ok}
-                    strokeWidth={1.6 / zoom}
-                    strokeOpacity={0.7}
-                  />
-                ) : null}
-                <Circle
-                  cx={gp.x}
-                  cy={gp.y}
-                  r={gp.r}
-                  fill={fill}
-                  stroke={isPhantom ? (isSelected ? theme.accent : theme.textMuted) : theme.bg}
-                  strokeWidth={isPhantom ? 1.4 / zoom : 1.5 / zoom}
-                  strokeDasharray={isPhantom ? "3,2" : undefined}
-                />
-                {showLabel ? (
-                  <SvgText
-                    x={gp.x}
-                    y={gp.y + gp.r + 12 / zoom}
-                    fontSize={10.5 / Math.sqrt(zoom)}
-                    fontWeight={isSelected || isCurrent ? "700" : "500"}
-                    fill={isSelected ? theme.text : isPhantom ? theme.textMuted : theme.textSoft}
-                    textAnchor="middle"
-                  >
-                    {(gp.item.title || "Untitled").slice(0, 22)}
-                  </SvgText>
-                ) : null}
-              </G>
-            );
-          })}
-        </G>
-      </Svg>
+      <Animated.View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          left: stageSize.width / 2 - canvasHalfW,
+          top: stageSize.height / 2 - canvasHalfH,
+          width: canvasHalfW * 2,
+          height: canvasHalfH * 2,
+          transform: [
+            { translateX: panXAnim },
+            { translateY: panYAnim },
+            { scale: zoomAnim },
+          ],
+        }}
+      >
+        <GraphSvgScene
+          canvasHalfW={canvasHalfW}
+          canvasHalfH={canvasHalfH}
+          layoutList={layoutList}
+          edgePaths={edgePaths}
+          currentNodeId={currentNodeId}
+          selectedId={selectedId}
+          matchedIds={matchedIds}
+          hasSearch={hasSearch}
+          settledZoom={zoom}
+          theme={theme}
+        />
+      </Animated.View>
 
       {/* Floating Zoom HUD */}
       <View
@@ -2598,6 +2965,17 @@ export function KnowledgeGraphModal({
   }, [layoutMap, selectedId, visibleEdges]);
 
   const hasSearch = search.trim().length > 0;
+
+  if (!visible) {
+    return (
+      <Modal
+        visible={false}
+        animationType="slide"
+        presentationStyle="fullScreen"
+        onRequestClose={onClose}
+      />
+    );
+  }
 
   return (
     <Modal

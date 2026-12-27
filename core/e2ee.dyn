@@ -54,12 +54,18 @@ pub fn generate_vault_uid() str!io.IoErr in region {
 fn expand_subkeys(master: []const u8, salt_bytes: []const u8, salt_hex: str) VaultKeys!io.IoErr in region {
   if master.len != 32 { fail .InvalidInput }
   out := VaultKeys{ salt_hex: salt_hex }
+  ok := false
+  defer {
+    if !ok { wipe_vault_keys(&out) }
+  }
   _ = slice.copy(out.master_key[..], master)
   kdf.hkdf(out.delta_key[..], salt_bytes, master, "trackr-e2ee-v1-delta") catch { fail .InvalidInput }
   kdf.hkdf(out.blob_key[..], salt_bytes, master, "trackr-e2ee-v1-blob") catch { fail .InvalidInput }
   check_bytes: [16]u8
+  defer crypto_core.zeroize(check_bytes[..])
   kdf.hkdf(check_bytes[..], salt_bytes, master, "trackr-e2ee-v1-check") catch { fail .InvalidInput }
   out.key_check_hex = hex.encode_str(check_bytes[..])
+  ok = true
   return #take(&out)
 }
 
@@ -74,6 +80,7 @@ pub fn derive_vault_keys_with_iters(
     salt_bytes := hex.decode(strings.trim(salt_hex)) catch { fail .InvalidInput }
     if salt_bytes.len < 8 || salt_bytes.len > 256 { fail .InvalidInput }
     master: [32]u8
+    defer crypto_core.zeroize(master[..])
     scratch := #try_alloc([]u8, salt_bytes.len + 4) catch { fail .InvalidInput }
     password.pbkdf2_sha256(master[..], passphrase, salt_bytes, iterations, scratch) catch { fail .InvalidInput }
     in out {
@@ -130,6 +137,7 @@ pub fn meta_aad(vault_uid: str) str in region {
 // plaintext SHA-256 hashes across accounts or vaults.
 pub fn blind_blob_id(keys: *const VaultKeys, plain_hash: str) str in region {
   mac: [32]u8
+  defer crypto_core.zeroize(mac[..])
   _ = hmac.sha256(mac[..], keys.blob_key[..], plain_hash)
   return hex.encode_str(mac[..])
 }
@@ -165,7 +173,10 @@ pub fn open_bytes(key: []const u8, aad: []const u8, envelope: []const u8) []u8!i
   tag := envelope[1 + NonceBytes..HeaderBytes]
   ct := envelope[HeaderBytes..]
   plain := #try_alloc([]u8, ct.len) catch { fail .Capacity }
-  aesgcm.open(plain, ct, tag, aad, key, nonce) catch { fail .PermissionDenied }
+  aesgcm.open(plain, ct, tag, aad, key, nonce) catch {
+    crypto_core.zeroize(plain)
+    fail .PermissionDenied
+  }
   return plain
 }
 

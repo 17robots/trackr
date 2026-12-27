@@ -236,11 +236,13 @@ pub fn test_pillar_b_mirror_typed_props_delete_and_canvas() {
     for x in all2 {
       if x.title == "Board" && x.view_mode == "canvas" {
         found_board = true
-        ms := list_node_models(eng2, x.id) catch []
-        if ms.len == 1 && ms[0] == "spec" { canvas_models_ok = true }
-        ps := list_props(eng2, x.id) catch []
-        for p in ps {
-          if p.key == "ns:owner" && p.val_text == "alice" { canvas_prop_ok = true }
+        region scratch(block: 32 * 1024) {
+          ms := list_node_models(eng2, x.id) catch []
+          if ms.len == 1 && ms[0] == "spec" { canvas_models_ok = true }
+          ps := list_props(eng2, x.id) catch []
+          for p in ps {
+            if p.key == "ns:owner" && p.val_text == "alice" { canvas_prop_ok = true }
+          }
         }
       }
     }
@@ -515,7 +517,9 @@ pub fn test_pillar_b_missing_blobs_backoff_no_starvation() {
       stored := false
       for g in 0..5 {
         if h == good_hashes[g] {
-          store_blob_bytes(eng, h, good_data[g]) catch {}
+          region scratch(block: 16 * 1024) {
+            store_blob_bytes(eng, h, good_data[g]) catch {}
+          }
           stored = true
         }
       }
@@ -531,7 +535,9 @@ pub fn test_pillar_b_missing_blobs_backoff_no_starvation() {
       stored := false
       for g in 0..5 {
         if h == good_hashes[g] {
-          store_blob_bytes(eng, h, good_data[g]) catch {}
+          region scratch(block: 16 * 1024) {
+            store_blob_bytes(eng, h, good_data[g]) catch {}
+          }
           stored = true
         }
       }
@@ -544,8 +550,10 @@ pub fn test_pillar_b_missing_blobs_backoff_no_starvation() {
     due_idle := missing_blobs_due(eng, 1, 1002)
     testing.expect(due_idle.len == 0, "idle /head check sees 0 due missing blobs while broken blobs are backed off")
     for g in 0..5 {
-      bp := blob_file_path(eng, good_hashes[g]) catch ""
-      testing.expect(fs.exists(bp), "every good blob beyond #20 was fetched and stored")
+      region scratch(block: 16 * 1024) {
+        bp := blob_file_path(eng, good_hashes[g]) catch ""
+        testing.expect(fs.exists(bp), "every good blob beyond #20 was fetched and stored")
+      }
     }
   }
 }

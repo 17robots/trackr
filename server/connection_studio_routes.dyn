@@ -335,26 +335,30 @@ fn handle_test_connection_input(res: *http.Response, req: *const http.Request, a
     json.field(&w, "total_fetched", total)
     json.key(&w, "samples")
     json.array_begin(&w)
-    for i in 0..total {
+    next_rec := items_val.first
+    for next_rec != nil {
+      rec := next_rec
+      next_rec = next_rec.next
       if matched_count >= 5 { break }
-      rec := json.at(items_val, i)
       if !core.input_item_matches_filters(event_kind, cfg, rec) { continue }
-      vars := core.extract_input_variables(event_kind, cfg, rec)
-      if !core.is_native_input_kind(event_kind) && json.is_object(pack_doc) {
-        vars = core.extract_pack_input_variables(pack_doc, event_kind, cfg, rec)
-      }
-      json.object_begin(&w)
-      json.key(&w, "variables")
-      json.object_begin(&w)
-      for v in vars {
-        val := v.value
-        if val.len > 8192 {
-          val = strings.format("{}…", core.utf8_safe_prefix(val, 8192))
+      region sample_scratch(block: 64 * 1024) {
+        vars := core.extract_input_variables(event_kind, cfg, rec)
+        if !core.is_native_input_kind(event_kind) && json.is_object(pack_doc) {
+          vars = core.extract_pack_input_variables(pack_doc, event_kind, cfg, rec)
         }
-        json.field(&w, v.name, val)
+        json.object_begin(&w)
+        json.key(&w, "variables")
+        json.object_begin(&w)
+        for v in vars {
+          val := v.value
+          if val.len > 8192 {
+            val = strings.format("{}…", core.utf8_safe_prefix(val, 8192))
+          }
+          json.field(&w, v.name, val)
+        }
+        json.object_end(&w)
+        json.object_end(&w)
       }
-      json.object_end(&w)
-      json.object_end(&w)
       matched_count += 1
     }
     json.array_end(&w)
@@ -552,6 +556,7 @@ fn handle_test_connection_output(res: *http.Response, req: *const http.Request, 
         }
       }
     }
+    #reserve(&hdrs, hdrs.len + compiled.headers.len)
     for h in compiled.headers { #push(&hdrs, .{ name: h.name, value: h.value }) }
 
     reply := core.safe_http_request(compiled.url, compiled.method, hdrs[..], compiled.body, compiled.allow_local) catch err {

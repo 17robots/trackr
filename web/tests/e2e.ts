@@ -3826,7 +3826,7 @@ async function run() {
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });
 
-    await test("94. [Pages] New ▾ adds a row as any kind of page, and the table shows each row's view", async () => {
+    await test("94. [Pages] New ▾ adds a row as any kind of page, and each row shows its view glyph without a redundant view column", async () => {
       const hub = (await post(`${wsPath}/nodes`, { title: "P94 Hub" })) as { id: number };
       await tableBlock(hub.id, "P94 Lists", hub.id, 1);
       await openPage(hub.id);
@@ -3866,13 +3866,23 @@ async function run() {
       await post(`${wsPath}/nodes`, { title: "P94 Socks", parent_id: wish.id });
 
       await openPage(hub.id);
-      const cells = await cdp.eval(`(async () => {
-        for (let i = 0; i < 40 && !document.querySelector('.view-cell'); i++) await new Promise(r => setTimeout(r, 100));
-        return Array.from(document.querySelectorAll('.view-cell')).map((el) => el.textContent.trim());
-      })()`) as string[];
-      assert(cells.some((c) => c.includes("Collection · 1")), `the view column counts a collection row's pages: ${JSON.stringify(cells)}`);
-      assert(cells.some((c) => c.includes("Canvas")) && cells.some((c) => c.includes("Page")), `the view column names each view: ${JSON.stringify(cells)}`);
-      const rows = await cdp.eval(`Array.from(document.querySelectorAll('.editable-title-text')).map((el) => el.textContent.trim())`) as string[];
+      const rowInfo = await cdp.eval(`(async () => {
+        for (let i = 0; i < 40 && document.querySelectorAll('.editable-title-wrap').length < 3; i++) await new Promise(r => setTimeout(r, 100));
+        return {
+          rows: Array.from(document.querySelectorAll('.editable-title-wrap')).map((el) => ({
+            title: el.querySelector('.editable-title-text')?.textContent?.trim() ?? '',
+            glyph: el.querySelector('.container-glyph')?.textContent?.trim() ?? '',
+          })),
+          viewCells: document.querySelectorAll('.view-cell').length,
+        };
+      })()`) as { rows: { title: string; glyph: string }[]; viewCells: number };
+      const wishRow = rowInfo.rows.find((r) => r.title === "P94 Wishlist");
+      const boardRow = rowInfo.rows.find((r) => r.title === "P94 Board");
+      const plainRow = rowInfo.rows.find((r) => r.title !== "P94 Wishlist" && r.title !== "P94 Board");
+      assert(Boolean(wishRow?.glyph) && Boolean(boardRow?.glyph) && wishRow!.glyph !== boardRow!.glyph, `collection and canvas rows show distinct view glyphs: ${JSON.stringify(rowInfo.rows)}`);
+      assert(Boolean(plainRow) && plainRow!.glyph === "", `plain text row has no extra view glyph: ${JSON.stringify(rowInfo.rows)}`);
+      assert(rowInfo.viewCells === 0, `no redundant auto-injected view column should render: ${JSON.stringify(rowInfo)}`);
+      const rows = rowInfo.rows.map((r) => r.title);
       assert(!rows.includes("P94 Socks"), `a collection row's own pages stay out of the parent table: ${JSON.stringify(rows)}`);
       assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
     });

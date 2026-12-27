@@ -136,7 +136,7 @@ struct DeltaSyncResult {
   deleted_block_ids: []i64,
 }
 
-fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) DeltaSyncResult in region {
+fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) DeltaSyncResult in region out {
   res := DeltaSyncResult{}
   for _ in 0..1 {
     res.latest = core.latest_event_seq(eng, ws_id) catch {
@@ -226,10 +226,22 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
     if !has_block_id(updated_blocks[..], blk.id) { #push(&updated_blocks, blk) }
   }
   for cid in changed_block_containers[..] {
-    blks := core.list_blocks(eng, ws_id, cid) catch []
-    for blk in blks {
-      if has_i64(deleted_block_ids[..], blk.id) { continue }
-      if !has_block_id(updated_blocks[..], blk.id) { #push(&updated_blocks, blk) }
+    region blk_scratch(block: 64 * 1024) {
+      blks := core.list_blocks(eng, ws_id, cid) catch []
+      for blk in blks {
+        if has_i64(deleted_block_ids[..], blk.id) { continue }
+        if !has_block_id(updated_blocks[..], blk.id) {
+          in out {
+            #push(&updated_blocks, .{
+              id: blk.id,
+              workspace_id: blk.workspace_id,
+              container_id: blk.container_id,
+              kind: #clone(blk.kind),
+              config_dcf: #clone(blk.config_dcf),
+            })
+          }
+        }
+      }
     }
   }
 

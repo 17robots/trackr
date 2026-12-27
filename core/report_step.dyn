@@ -59,20 +59,26 @@ pub const ReportOutputLimit: usize = 40 * (1024 * 1024)
 pub const ReportTextLimit: usize = 64 * 1024
 
 // Tests point this at a stand-in program; empty means look bun up.
-report_cfg_lock: sync.Mutex = sync.mutex()
-report_bun_path_buf: [512]u8
-report_bun_path_len: usize
-// Cached path to the once-per-process decompressed embedded report renderer (API-PERF-07).
-embedded_renderer_path_buf: [512]u8
-embedded_renderer_path_len: usize
+// Also caches the once-per-process decompressed embedded report renderer (API-PERF-07).
+struct ReportCfgState {
+  bun_path_buf: [512]u8,
+  bun_path_len: usize,
+  embedded_renderer_path_buf: [512]u8,
+  embedded_renderer_path_len: usize,
+}
+
+report_cfg: sync.Locked<ReportCfgState>
 
 fn get_or_extract_embedded_renderer() str in region {
   buf: [512]u8
-  sync.lock(&report_cfg_lock)
-  n := embedded_renderer_path_len
-  if n > buf.len { n = buf.len }
-  for i in 0..n { buf[i] = embedded_renderer_path_buf[i] }
-  sync.unlock(&report_cfg_lock)
+  n: usize = 0
+  {
+    cfg := sync.acquire(&report_cfg)
+    defer sync.release(&report_cfg)
+    n = cfg.embedded_renderer_path_len
+    if n > buf.len { n = buf.len }
+    for i in 0..n { buf[i] = cfg.embedded_renderer_path_buf[i] }
+  }
   if n > 0 {
     cached := #cast(str, buf[..n])
     if fs.exists(cached) && !is_symlink_path(cached) { return #clone(cached) }
@@ -95,27 +101,32 @@ fn get_or_extract_embedded_renderer() str in region {
     n = slice.copy(buf[..], dest)
     if n != dest.len { return "" }
   }
-  sync.lock(&report_cfg_lock)
-  embedded_renderer_path_len = slice.copy(embedded_renderer_path_buf[..], buf[..n])
-  sync.unlock(&report_cfg_lock)
+  {
+    cfg := sync.acquire(&report_cfg)
+    defer sync.release(&report_cfg)
+    cfg.embedded_renderer_path_len = slice.copy(cfg.embedded_renderer_path_buf[..], buf[..n])
+  }
   return #clone(#cast(str, buf[..n]))
 }
 
 fn set_report_bun_path(path: str) {
-  sync.lock(&report_cfg_lock)
+  cfg := sync.acquire(&report_cfg)
+  defer sync.release(&report_cfg)
   n := path.len
-  if n > report_bun_path_buf.len { n = report_bun_path_buf.len }
-  for i in 0..n { report_bun_path_buf[i] = path[i] }
-  report_bun_path_len = n
-  sync.unlock(&report_cfg_lock)
+  if n > cfg.bun_path_buf.len { n = cfg.bun_path_buf.len }
+  for i in 0..n { cfg.bun_path_buf[i] = path[i] }
+  cfg.bun_path_len = n
 }
 
 fn get_report_bun_path() str in region {
   buf: [512]u8
-  sync.lock(&report_cfg_lock)
-  n := report_bun_path_len
-  for i in 0..n { buf[i] = report_bun_path_buf[i] }
-  sync.unlock(&report_cfg_lock)
+  n: usize = 0
+  {
+    cfg := sync.acquire(&report_cfg)
+    defer sync.release(&report_cfg)
+    n = cfg.bun_path_len
+    for i in 0..n { buf[i] = cfg.bun_path_buf[i] }
+  }
   if n == 0 { return "" }
   return #clone(#cast(str, buf[..n]))
 }

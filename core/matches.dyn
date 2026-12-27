@@ -42,7 +42,7 @@ pub fn runs_automations(eng: *const Engine) bool {
   return !is_device(eng)
 }
 
-pub fn ensure_match_tables(db: *const orm.Db) !io.IoErr in region {
+pub fn ensure_match_tables(db: *const orm.Db) !io.IoErr {
   _ = try orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS automation_matches (automation_id INTEGER NOT NULL, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, since TEXT NOT NULL, PRIMARY KEY (automation_id, node_id))",
@@ -511,7 +511,7 @@ fn stored_rule(eng: *const Engine, automation_id: i64) str in region {
   return row.rule
 }
 
-fn set_rule(eng: *Engine, automation_id: i64, rule: str) in region {
+fn set_rule(eng: *Engine, automation_id: i64, rule: str) {
   _ = orm.exec_sql(
     &eng.db,
     "INSERT INTO automation_rules (automation_id, rule) VALUES ({}, {}) ON CONFLICT(automation_id) DO UPDATE SET rule = excluded.rule",
@@ -520,13 +520,13 @@ fn set_rule(eng: *Engine, automation_id: i64, rule: str) in region {
   ) catch 0
 }
 
-fn forget_rule(eng: *Engine, automation_id: i64) in region {
+fn forget_rule(eng: *Engine, automation_id: i64) {
   _ = orm.exec_sql(&eng.db, "DELETE FROM automation_rules WHERE automation_id = {}", automation_id) catch 0
 }
 
 // An automation deleted or in Trash keeps no match state (back from Trash,
 // it starts again as a new one).
-fn forget_gone_automations(eng: *Engine) in region {
+fn forget_gone_automations(eng: *Engine) {
   _ = orm.exec_sql(&eng.db, "DELETE FROM automation_matches WHERE automation_id NOT IN (SELECT id FROM container_blocks WHERE kind = 'automation' AND trashed = '')") catch 0
   _ = orm.exec_sql(&eng.db, "DELETE FROM automation_rules WHERE automation_id NOT IN (SELECT id FROM container_blocks WHERE kind = 'automation' AND trashed = '')") catch 0
 }
@@ -541,7 +541,7 @@ fn note_match(eng: *Engine, automation_id: i64, node_id: i64) in region {
   ) catch 0
 }
 
-fn drop_match(eng: *Engine, automation_id: i64, node_id: i64) in region {
+fn drop_match(eng: *Engine, automation_id: i64, node_id: i64) {
   _ = orm.exec_sql(&eng.db, "DELETE FROM automation_matches WHERE automation_id = {} AND node_id = {}", automation_id, node_id) catch 0
 }
 
@@ -604,9 +604,10 @@ fn rule_text(trigger: *const json.Value) str in region {
 
 fn trigger_filter_needs(list: *const json.Value, need_times: *bool, need_created: *bool) {
   if !json.is_array(list) { return }
-  n := json.count(list)
-  for i in 0..n {
-    row := json.at(list, i)
+  next_row := list.first
+  for next_row != nil {
+    row := next_row
+    next_row = next_row.next
     if json.get<bool>(row, "disabled") catch false { continue }
     field := strings.trim(json.get<str>(row, "field") catch "")
     op := strings.trim(json.get<str>(row, "op") catch "")
@@ -759,9 +760,13 @@ pub fn dispatch_matches(eng: *Engine, gate: *sq.Gate, workspace_id: i64, clock: 
         }
 
         for id in fires[..] {
-          sq.checkout(gate)
-          throttled := match_loop_throttled(eng, workspace_id, def.block_id, id, clock)
-          sq.checkin(gate)
+          throttled := false
+          tbuf: [4096]u8
+          region throttle_scratch(tbuf[..]) {
+            sq.checkout(gate)
+            throttled = match_loop_throttled(eng, workspace_id, def.block_id, id, clock)
+            sq.checkin(gate)
+          }
           if throttled { continue }
           _ = run_automation(eng, gate, .{
             workspace_id: workspace_id,

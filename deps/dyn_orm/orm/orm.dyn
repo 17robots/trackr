@@ -3,6 +3,9 @@
 // MySQL, DuckDB), and #typeof(T) reflection for scanning, inserts, and DDL.
 
 use "core/bytes"
+use "core/fmt"
+use "core/io"
+use reflect "core/reflect"
 use "core/strings"
 
 pub enum Dialect {
@@ -36,28 +39,23 @@ pub enum Value {
   Blob([]const u8),
 }
 
-// Converts a Dyn scalar (integers, floats, bool, str/[]const u8, Value) into
-// a bound SQL Value.
-pub fn val(v: any) Value {
+// Formats an f64 using shortest exact round-trip representation (Ryu).
+pub fn format_f64_shortest(x: f64) str in region {
+  buf: [48]u8
+  fb := fmt.buffer(buf[..])
+  fmt.write_f64_shortest(&fb, x)
+  return #clone(fmt.text(&fb))
+}
+
+// Converts a Dyn scalar, byte slice, enum, Null<T>, or Value
+// into a bound SQL Value. Fails with InvalidInput on unsupported types,
+// payload-bearing enums, or unsigned integers exceeding i64::MAX.
+pub fn val(v: any) Value!io.IoErr {
   case v {
     Value(x) => { return x }
-    i64(x) => { return .Int(x) }
-    i32(x) => { return .Int(x) }
-    i16(x) => { return .Int(x) }
-    i8(x) => { return .Int(x) }
-    isize(x) => { return .Int(x) }
-    u64(x) => { return .Int(#cast(i64, x)) }
-    u32(x) => { return .Int(x) }
-    u16(x) => { return .Int(x) }
-    u8(x) => { return .Int(x) }
-    usize(x) => { return .Int(#cast(i64, x)) }
-    f64(x) => { return .Float(x) }
-    f32(x) => { return .Float(x) }
-    bool(x) => { return .Bool(x) }
-    str(x) => { return .Text(x) }
-    []const u8(x) => { return .Text(strings.from_bytes(x)) }
-    []u8(x) => { return .Text(strings.from_bytes(x)) }
-    _ => { return .Null }
+    _ => {
+      return try read_scalar_checked(reflect.address(v), #typeof(v).id)
+    }
   }
 }
 
@@ -68,36 +66,43 @@ pub struct Col {
   name: str,
   alias: str,
   raw: str,
+  agg: str,
 }
 
 pub fn col(table: str, name: str) Col {
-  return .{ table: table, name: name }
+  return Col{ table: table, name: name }
 }
 
 pub fn col_as(table: str, name: str, alias: str) Col {
-  return .{ table: table, name: name, alias: alias }
+  return Col{ table: table, name: name, alias: alias }
 }
 
 pub fn raw_col(expr: str) Col {
-  return .{ raw: expr }
+  return Col{ raw: expr }
 }
 
 pub fn raw_col_as(expr: str, alias: str) Col {
-  return .{ raw: expr, alias: alias }
+  return Col{ raw: expr, alias: alias }
 }
 
 pub fn count_all() Col {
-  return .{ raw: "COUNT(*)" }
+  return Col{ raw: "COUNT(*)" }
 }
 
-pub fn count_col(c: Col) Col in region {
-  if c.table.len != 0 { return .{ raw: strings.format("COUNT({}.{})", c.table, c.name) } }
-  return .{ raw: strings.format("COUNT({})", c.name) }
+pub fn count_col(c: Col) Col {
+  return Col{ table: c.table, name: c.name, alias: c.alias, raw: c.raw, agg: "COUNT" }
 }
 
-pub fn sum_col(c: Col) Col in region {
-  if c.table.len != 0 { return .{ raw: strings.format("SUM({}.{})", c.table, c.name) } }
-  return .{ raw: strings.format("SUM({})", c.name) }
+pub fn sum_col(c: Col) Col {
+  return Col{ table: c.table, name: c.name, alias: c.alias, raw: c.raw, agg: "SUM" }
+}
+
+// Internal structured fragment of an Expr so column identifiers are quoted
+// with the active Dialect at compile time and never interpreted as `{}` placeholders.
+struct ExprPart {
+  is_col: bool,
+  sql: str,
+  col: Col,
 }
 
 // A parameterized SQL expression (WHERE, ON, HAVING). Placeholders use `{}`
@@ -105,112 +110,182 @@ pub fn sum_col(c: Col) Col in region {
 pub struct Expr {
   sql: str,
   params: []const Value,
+  parts: []const ExprPart,
+  invalid: bool,
 }
 
-fn col_ref(c: Col) str in region {
-  if c.raw.len != 0 { return c.raw }
-  if c.table.len != 0 { return strings.format("{}.{}", c.table, c.name) }
-  return c.name
+fn expr_is_empty(e: Expr) bool {
+  return !e.invalid && e.sql.len == 0 && e.parts.len == 0
 }
 
-fn cmp_expr(c: Col, op: str, v: Value) Expr in region {
+fn cmp_expr(c: Col, op_suffix: str, v: Value) Expr in region {
   p := #alloc([]Value, 1)
   p[0] = v
-  return .{
-    sql: strings.format("{} {} {}", col_ref(c), op, "{}"),
+  parts := #alloc([]ExprPart, 2)
+  parts[0] = ExprPart{ is_col: true, col: c }
+  parts[1] = ExprPart{ sql: op_suffix }
+  return Expr{
     params: p,
+    parts: parts,
   }
 }
 
-pub fn eq(c: Col, v: any) Expr in region { return cmp_expr(c, "=", val(v)) }
-pub fn ne(c: Col, v: any) Expr in region { return cmp_expr(c, "!=", val(v)) }
-pub fn lt(c: Col, v: any) Expr in region { return cmp_expr(c, "<", val(v)) }
-pub fn lte(c: Col, v: any) Expr in region { return cmp_expr(c, "<=", val(v)) }
-pub fn gt(c: Col, v: any) Expr in region { return cmp_expr(c, ">", val(v)) }
-pub fn gte(c: Col, v: any) Expr in region { return cmp_expr(c, ">=", val(v)) }
-pub fn like(c: Col, pattern: str) Expr in region { return cmp_expr(c, "LIKE", .Text(pattern)) }
+fn cmp_expr_any(c: Col, op_suffix: str, v: any) Expr in region {
+  bound := val(v) catch {
+    return Expr{ invalid: true }
+  }
+  return cmp_expr(c, op_suffix, bound)
+}
+
+pub fn eq(c: Col, v: any) Expr in region { return cmp_expr_any(c, " = {}", v) }
+pub fn ne(c: Col, v: any) Expr in region { return cmp_expr_any(c, " != {}", v) }
+pub fn lt(c: Col, v: any) Expr in region { return cmp_expr_any(c, " < {}", v) }
+pub fn lte(c: Col, v: any) Expr in region { return cmp_expr_any(c, " <= {}", v) }
+pub fn gt(c: Col, v: any) Expr in region { return cmp_expr_any(c, " > {}", v) }
+pub fn gte(c: Col, v: any) Expr in region { return cmp_expr_any(c, " >= {}", v) }
+pub fn like(c: Col, pattern: str) Expr in region { return cmp_expr(c, " LIKE {}", .Text(pattern)) }
+
+// Escapes LIKE wildcard metacharacters (`%`, `_`) and the escape character `esc`.
+pub fn escape_like_with(s: str, esc: u8) str in region {
+  b := strings.make_builder(s.len + 8)
+  for ch in s {
+    if ch == esc || ch == '%' || ch == '_' {
+      strings.push_byte(&b, esc)
+    }
+    strings.push_byte(&b, ch)
+  }
+  return strings.text(&b)
+}
+
+// Escapes SQL LIKE wildcards (`%`, `_`, and `\`) with backslash `\`.
+pub fn escape_like(s: str) str in region {
+  return escape_like_with(s, '\\')
+}
 
 pub fn is_null(c: Col) Expr in region {
-  return .{ sql: strings.format("{} IS NULL", col_ref(c)) }
+  parts := #alloc([]ExprPart, 2)
+  parts[0] = ExprPart{ is_col: true, col: c }
+  parts[1] = ExprPart{ sql: " IS NULL" }
+  return Expr{ parts: parts }
 }
 
 pub fn is_not_null(c: Col) Expr in region {
-  return .{ sql: strings.format("{} IS NOT NULL", col_ref(c)) }
+  parts := #alloc([]ExprPart, 2)
+  parts[0] = ExprPart{ is_col: true, col: c }
+  parts[1] = ExprPart{ sql: " IS NOT NULL" }
+  return Expr{ parts: parts }
 }
 
 // Column-to-column equality for JOIN ON clauses (e.g. orm.on(Posts.user_id, Users.id)).
 pub fn on(left: Col, right: Col) Expr in region {
-  return .{
-    sql: strings.format("{} = {}", col_ref(left), col_ref(right)),
+  parts := #alloc([]ExprPart, 3)
+  parts[0] = ExprPart{ is_col: true, col: left }
+  parts[1] = ExprPart{ sql: " = " }
+  parts[2] = ExprPart{ is_col: true, col: right }
+  return Expr{ parts: parts }
+}
+
+fn build_in_suffix(count: usize) str in region {
+  b := strings.make_builder(8 + count * 4)
+  strings.push(&b, " IN (")
+  for i in 0..count {
+    if i != 0 { strings.push(&b, ", ") }
+    strings.push(&b, "{}")
   }
+  strings.push_byte(&b, ')')
+  return strings.text(&b)
 }
 
 pub fn in_ints(c: Col, values: []const i64) Expr in region {
-  if values.len == 0 { return .{ sql: "1 = 0" } }
+  if values.len == 0 { return Expr{ sql: "1 = 0" } }
   params := #alloc([]Value, values.len)
-  b := strings.make_builder(64)
-  strings.push(&b, col_ref(c))
-  strings.push(&b, " IN (")
   for i in 0..values.len {
-    if i != 0 { strings.push(&b, ", ") }
-    strings.push(&b, "{}")
     params[i] = .Int(values[i])
   }
-  strings.push_byte(&b, ')')
-  return .{ sql: strings.text(&b), params: params }
+  parts := #alloc([]ExprPart, 2)
+  parts[0] = ExprPart{ is_col: true, col: c }
+  parts[1] = ExprPart{ sql: build_in_suffix(values.len) }
+  return Expr{ params: params, parts: parts }
 }
 
 pub fn in_texts(c: Col, values: []const str) Expr in region {
-  if values.len == 0 { return .{ sql: "1 = 0" } }
+  if values.len == 0 { return Expr{ sql: "1 = 0" } }
   params := #alloc([]Value, values.len)
-  b := strings.make_builder(64)
-  strings.push(&b, col_ref(c))
-  strings.push(&b, " IN (")
   for i in 0..values.len {
-    if i != 0 { strings.push(&b, ", ") }
-    strings.push(&b, "{}")
     params[i] = .Text(values[i])
   }
-  strings.push_byte(&b, ')')
-  return .{ sql: strings.text(&b), params: params }
+  parts := #alloc([]ExprPart, 2)
+  parts[0] = ExprPart{ is_col: true, col: c }
+  parts[1] = ExprPart{ sql: build_in_suffix(values.len) }
+  return Expr{ params: params, parts: parts }
 }
 
 pub fn sql(template: str, args: ...any) Expr in region {
   params := #alloc([]Value, args.len)
   for i in 0..args.len {
-    params[i] = val(args[i])
+    params[i] = val(args[i]) catch {
+      return Expr{ invalid: true }
+    }
   }
-  return .{ sql: template, params: params }
+  return Expr{ sql: template, params: params }
 }
 
 fn combine_exprs(op: str, exprs: []const Expr) Expr in region {
   total_params: usize = 0
+  total_parts: usize = 0
   non_empty: usize = 0
   for e in exprs {
-    if e.sql.len == 0 { continue }
+    if e.invalid { return Expr{ invalid: true } }
+    if expr_is_empty(e) { continue }
     non_empty += 1
     total_params += e.params.len
+    if e.parts.len != 0 {
+      total_parts += e.parts.len
+    } else {
+      total_parts += 1
+    }
   }
-  if non_empty == 0 { return .{} }
+  if non_empty == 0 { return Expr{} }
+
+  extra_parts: usize = 0
+  if non_empty > 1 {
+    extra_parts = non_empty * 2 + (non_empty - 1)
+  }
   params := #alloc([]Value, total_params)
+  parts := #alloc([]ExprPart, total_parts + extra_parts)
   pidx: usize = 0
-  b := strings.make_builder(64)
+  part_idx: usize = 0
   written: usize = 0
   for e in exprs {
-    if e.sql.len == 0 { continue }
+    if expr_is_empty(e) { continue }
     if written != 0 {
-      strings.push(&b, op)
+      parts[part_idx] = ExprPart{ sql: op }
+      part_idx += 1
     }
-    if non_empty > 1 { strings.push_byte(&b, '(') }
-    strings.push(&b, e.sql)
-    if non_empty > 1 { strings.push_byte(&b, ')') }
+    if non_empty > 1 {
+      parts[part_idx] = ExprPart{ sql: "(" }
+      part_idx += 1
+    }
+    if e.parts.len != 0 {
+      for pt in e.parts {
+        parts[part_idx] = pt
+        part_idx += 1
+      }
+    } else {
+      parts[part_idx] = ExprPart{ sql: e.sql }
+      part_idx += 1
+    }
+    if non_empty > 1 {
+      parts[part_idx] = ExprPart{ sql: ")" }
+      part_idx += 1
+    }
     for p in e.params {
       params[pidx] = p
       pidx += 1
     }
     written += 1
   }
-  return .{ sql: strings.text(&b), params: params }
+  return Expr{ params: params, parts: parts }
 }
 
 pub fn and_expr(a: Expr, b: Expr) Expr in region {
@@ -230,10 +305,23 @@ pub fn or_all(exprs: []const Expr) Expr in region {
 }
 
 pub fn not_expr(e: Expr) Expr in region {
-  if e.sql.len == 0 { return .{} }
-  return .{
-    sql: strings.format("NOT ({})", e.sql),
+  if e.invalid { return Expr{ invalid: true } }
+  if expr_is_empty(e) { return Expr{} }
+  inner_count: usize = 1
+  if e.parts.len != 0 { inner_count = e.parts.len }
+  parts := #alloc([]ExprPart, inner_count + 2)
+  parts[0] = ExprPart{ sql: "NOT (" }
+  if e.parts.len != 0 {
+    for i in 0..e.parts.len {
+      parts[i + 1] = e.parts[i]
+    }
+  } else {
+    parts[1] = ExprPart{ sql: e.sql }
+  }
+  parts[inner_count + 1] = ExprPart{ sql: ")" }
+  return Expr{
     params: e.params,
+    parts: parts,
   }
 }
 
@@ -253,11 +341,11 @@ pub struct Join {
 }
 
 pub fn inner(table: str, cond: Expr) Join {
-  return .{ kind: .Inner, table: table, on: cond }
+  return Join{ kind: .Inner, table: table, on: cond }
 }
 
 pub fn left(table: str, cond: Expr) Join {
-  return .{ kind: .Left, table: table, on: cond }
+  return Join{ kind: .Left, table: table, on: cond }
 }
 
 // Option struct for ORDER BY. Zero value of desc is false (ASC).
@@ -267,17 +355,21 @@ pub struct Order {
   raw: str,
 }
 
-pub fn asc(c: Col) Order { return .{ col: c, desc: false } }
-pub fn desc(c: Col) Order { return .{ col: c, desc: true } }
+pub fn asc(c: Col) Order { return Order{ col: c, desc: false } }
+pub fn desc(c: Col) Order { return Order{ col: c, desc: true } }
 
 // Column assignment for UPDATE.
 pub struct Assign {
   col: Col,
   value: Value,
+  invalid: bool,
 }
 
 pub fn set(c: Col, v: any) Assign {
-  return .{ col: c, value: val(v) }
+  bound := val(v) catch {
+    return Assign{ col: c, invalid: true }
+  }
+  return Assign{ col: c, value: bound }
 }
 
 // Option struct for SELECT queries (orm.find<T>, orm.one<T>, orm.count).
@@ -337,6 +429,7 @@ pub struct Migration {
 pub struct Compiled {
   sql: str,
   params: []const Value,
+  invalid: bool,
 }
 
 // Result of batched 1-to-many eager loading (orm.find_many_with).
@@ -350,7 +443,7 @@ pub fn value_to_text(v: Value) str in region {
   case v {
     .Null => { return "" }
     .Int(x) => { return strings.format("{}", x) }
-    .Float(x) => { return strings.format("{}", x) }
+    .Float(x) => { return format_f64_shortest(x) }
     .Bool(x) => {
       if x { return "true" }
       return "false"
@@ -370,56 +463,327 @@ fn append_placeholder(b: *strings.Builder, dialect: Dialect, index: usize) in re
   }
 }
 
-fn append_ident(b: *strings.Builder, dialect: Dialect, ident: str) in region {
-  if dialect == .Mysql {
-    strings.push_byte(b, '`')
-    for ch in ident {
-      if ch == '`' { strings.push(b, "``") } else { strings.push_byte(b, ch) }
-    }
-    strings.push_byte(b, '`')
-  } else {
-    strings.push_byte(b, '"')
-    for ch in ident {
-      if ch == '"' { strings.push(b, "\"\"") } else { strings.push_byte(b, ch) }
-    }
-    strings.push_byte(b, '"')
+fn append_ident(b: *strings.Builder, dialect: Dialect, ident: str, ok: *bool) in region {
+  if ident.len == 0 {
+    ok.* = false
+    return
   }
+  raw := #cast([]const u8, ident)
+  nul_pos := bytes.find_byte(raw, 0) catch raw.len
+  if nul_pos < raw.len {
+    ok.* = false
+    return
+  }
+  quote: u8 = '"'
+  doubled := "\"\""
+  if dialect == .Mysql {
+    quote = '`'
+    doubled = "``"
+  }
+  strings.push_byte(b, quote)
+  qpos := bytes.find_byte(raw, quote) catch raw.len
+  if qpos == raw.len {
+    strings.push(b, ident)
+  } else {
+    start: usize = 0
+    pos := qpos
+    for {
+      if pos > start { strings.push(b, ident[start..pos]) }
+      strings.push(b, doubled)
+      start = pos + 1
+      if start >= raw.len { break }
+      rel := bytes.find_byte(raw[start..], quote) catch raw.len
+      if rel == raw.len {
+        strings.push(b, ident[start..])
+        break
+      }
+      pos = start + rel
+    }
+  }
+  strings.push_byte(b, quote)
 }
 
-fn append_col_sql(b: *strings.Builder, dialect: Dialect, c: Col, with_alias: bool) in region {
-  if c.raw.len != 0 {
-    strings.push(b, c.raw)
+fn append_raw_checked(b: *strings.Builder, raw: str, ok: *bool) in region {
+  nul_pos := bytes.find_byte(#cast([]const u8, raw), 0) catch raw.len
+  if nul_pos < raw.len {
+    ok.* = false
+    return
+  }
+  strings.push(b, raw)
+}
+
+fn append_col_sql(b: *strings.Builder, dialect: Dialect, c: Col, with_alias: bool, ok: *bool) in region {
+  if c.agg.len != 0 {
+    append_raw_checked(b, c.agg, ok)
+    strings.push_byte(b, '(')
+    if c.raw.len != 0 {
+      append_raw_checked(b, c.raw, ok)
+    } else {
+      if c.table.len != 0 {
+        append_ident(b, dialect, c.table, ok)
+        strings.push_byte(b, '.')
+      }
+      append_ident(b, dialect, c.name, ok)
+    }
+    strings.push_byte(b, ')')
+  } else if c.raw.len != 0 {
+    append_raw_checked(b, c.raw, ok)
   } else {
     if c.table.len != 0 {
-      append_ident(b, dialect, c.table)
+      append_ident(b, dialect, c.table, ok)
       strings.push_byte(b, '.')
     }
-    append_ident(b, dialect, c.name)
+    append_ident(b, dialect, c.name, ok)
   }
   if with_alias && c.alias.len != 0 {
     strings.push(b, " AS ")
-    append_ident(b, dialect, c.alias)
+    append_ident(b, dialect, c.alias, ok)
   }
 }
 
-// Appends an Expr whose `{}` placeholders are rewritten for dialect, pushing
-// its bound values into params.
-fn append_expr_sql(b: *strings.Builder, params: *[..]Value, dialect: Dialect, e: Expr) in region {
-  s := e.sql
-  pidx: usize = 0
-  in_quote := false
-  i: usize = 0
+fn is_ident_start(ch: u8) bool {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_'
+}
+
+fn is_ident_cont(ch: u8) bool {
+  return is_ident_start(ch) || (ch >= '0' && ch <= '9')
+}
+
+// Parses a Postgres dollar-quote tag ($tag$ or $$) starting at s[pos].
+// Returns end index (exclusive of closing '$', i.e. index after closing '$'), or 0 if not a dollar-quote tag.
+fn match_dollar_tag(s: str, pos: usize) usize {
+  if pos >= s.len || s[pos] != '$' { return 0 }
+  j := pos + 1
+  if j < s.len && s[j] == '$' { return j + 1 }
+  if j >= s.len || !is_ident_start(s[j]) { return 0 }
+  j += 1
+  for j < s.len && is_ident_cont(s[j]) {
+    j += 1
+  }
+  if j < s.len && s[j] == '$' { return j + 1 }
+  return 0
+}
+
+fn is_mysql_comment_sep(ch: u8) bool {
+  return ch <= 0x20
+}
+
+fn scan_quoted_string(
+  b: *strings.Builder,
+  s: str,
+  start: usize,
+  quote: u8,
+  allow_backslash: bool,
+  ok: *bool,
+) usize in region {
+  strings.push_byte(b, quote)
+  i := start + 1
+  closed := false
   for i < s.len {
-    ch := s[i]
-    if ch == '\'' {
-      in_quote = !in_quote
-      strings.push_byte(b, ch)
-      i += 1
+    c := s[i]
+    if c == 0 {
+      ok.* = false
+      return s.len
+    }
+    if allow_backslash && c == '\\' {
+      if i + 1 >= s.len || s[i + 1] == 0 {
+        ok.* = false
+        return s.len
+      }
+      strings.push_byte(b, c)
+      strings.push_byte(b, s[i + 1])
+      i += 2
       continue
     }
-    if !in_quote && ch == '{' && i + 1 < s.len && s[i + 1] == '}' && pidx < e.params.len {
-      #push(params, e.params[pidx])
-      pidx += 1
+    strings.push_byte(b, c)
+    i += 1
+    if c == quote {
+      if i < s.len && s[i] == quote {
+        strings.push_byte(b, quote)
+        i += 1
+        continue
+      }
+      closed = true
+      break
+    }
+  }
+  if !closed {
+    ok.* = false
+    return s.len
+  }
+  return i
+}
+
+fn append_sql_fragment(
+  b: *strings.Builder,
+  params: *[..]Value,
+  dialect: Dialect,
+  s: str,
+  e_params: []const Value,
+  pidx: *usize,
+  no_backslash_escapes: bool,
+  ok: *bool,
+) in region {
+  i: usize = 0
+  mysql_cond_depth: usize = 0
+  for i < s.len {
+    ch := s[i]
+    if ch == 0 {
+      ok.* = false
+      return
+    }
+    // PostgreSQL E'...' / e'...' escape string literal (supports \' and \\).
+    if dialect == .Postgres && (ch == 'E' || ch == 'e') &&
+      i + 1 < s.len && s[i + 1] == '\'' &&
+      (i == 0 || !is_ident_cont(s[i - 1])) {
+      strings.push_byte(b, ch)
+      i = scan_quoted_string(b, s, i + 1, '\'', true, ok)
+      if !ok.* { return }
+      continue
+    }
+    // Single-quoted string literal
+    if ch == '\'' {
+      allow_bs := dialect == .Mysql && !no_backslash_escapes
+      i = scan_quoted_string(b, s, i, '\'', allow_bs, ok)
+      if !ok.* { return }
+      continue
+    }
+    // Double-quoted identifier / MySQL string
+    if ch == '"' {
+      allow_bs := dialect == .Mysql && !no_backslash_escapes
+      i = scan_quoted_string(b, s, i, '"', allow_bs, ok)
+      if !ok.* { return }
+      continue
+    }
+    // Backtick-quoted identifier (MySQL and SQLite only; not Postgres/DuckDB).
+    if (dialect == .Mysql || dialect == .Sqlite) && ch == '`' {
+      i = scan_quoted_string(b, s, i, '`', false, ok)
+      if !ok.* { return }
+      continue
+    }
+    // Closing delimiter of an active MySQL /*! ... */ conditional comment.
+    if dialect == .Mysql && mysql_cond_depth > 0 && ch == '*' && i + 1 < s.len && s[i + 1] == '/' {
+      strings.push(b, "*/")
+      i += 2
+      mysql_cond_depth -= 1
+      continue
+    }
+    // Line comment: -- ... \n (MySQL requires whitespace/control char or EOF after --).
+    if ch == '-' && i + 1 < s.len && s[i + 1] == '-' &&
+      (dialect != .Mysql || i + 2 >= s.len || is_mysql_comment_sep(s[i + 2])) {
+      strings.push(b, "--")
+      i += 2
+      for i < s.len {
+        c := s[i]
+        if c == 0 {
+          ok.* = false
+          return
+        }
+        strings.push_byte(b, c)
+        i += 1
+        if c == '\n' { break }
+      }
+      continue
+    }
+    // MySQL hash comment: # ... \n
+    if dialect == .Mysql && ch == '#' {
+      strings.push_byte(b, '#')
+      i += 1
+      for i < s.len {
+        c := s[i]
+        if c == 0 {
+          ok.* = false
+          return
+        }
+        strings.push_byte(b, c)
+        i += 1
+        if c == '\n' { break }
+      }
+      continue
+    }
+    // Block comment: /* ... */ (MySQL /*! ... */ conditional comments are executable SQL).
+    if ch == '/' && i + 1 < s.len && s[i + 1] == '*' {
+      if dialect == .Mysql && i + 2 < s.len && s[i + 2] == '!' {
+        if mysql_cond_depth != 0 {
+          ok.* = false
+          return
+        }
+        strings.push(b, "/*!")
+        i += 3
+        for i < s.len && s[i] >= '0' && s[i] <= '9' {
+          strings.push_byte(b, s[i])
+          i += 1
+        }
+        mysql_cond_depth += 1
+        continue
+      }
+      strings.push(b, "/*")
+      i += 2
+      depth: usize = 1
+      for i < s.len && depth > 0 {
+        c := s[i]
+        if c == 0 {
+          ok.* = false
+          return
+        }
+        if dialect == .Postgres && c == '/' && i + 1 < s.len && s[i + 1] == '*' {
+          strings.push(b, "/*")
+          i += 2
+          depth += 1
+          continue
+        }
+        if c == '*' && i + 1 < s.len && s[i + 1] == '/' {
+          strings.push(b, "*/")
+          i += 2
+          depth -= 1
+          continue
+        }
+        strings.push_byte(b, c)
+        i += 1
+      }
+      if depth != 0 {
+        ok.* = false
+        return
+      }
+      continue
+    }
+    // Postgres dollar-quoted string: $tag$...$tag$
+    if dialect == .Postgres && ch == '$' {
+      tag_end := match_dollar_tag(s, i)
+      if tag_end != 0 {
+        tag := s[i..tag_end]
+        strings.push(b, tag)
+        i = tag_end
+        closed := false
+        for i < s.len {
+          if s[i] == 0 {
+            ok.* = false
+            return
+          }
+          if s[i] == '$' && s.len - i >= tag.len && bytes.equal(s[i..i + tag.len], tag) {
+            strings.push(b, tag)
+            i += tag.len
+            closed = true
+            break
+          }
+          strings.push_byte(b, s[i])
+          i += 1
+        }
+        if !closed {
+          ok.* = false
+          return
+        }
+        continue
+      }
+    }
+    // Parameter placeholder `{}`
+    if ch == '{' && i + 1 < s.len && s[i + 1] == '}' {
+      if pidx.* >= e_params.len {
+        ok.* = false
+        return
+      }
+      #push(params, e_params[pidx.*])
+      pidx.* += 1
       append_placeholder(b, dialect, params.len)
       i += 2
       continue
@@ -427,9 +791,44 @@ fn append_expr_sql(b: *strings.Builder, params: *[..]Value, dialect: Dialect, e:
     strings.push_byte(b, ch)
     i += 1
   }
+  if mysql_cond_depth != 0 {
+    ok.* = false
+  }
 }
 
-// Avoid unused import warning for bytes in orm.dyn.
-fn is_empty_text(s: str) bool {
-  return bytes.trim(s).len == 0
+// Appends an Expr whose `{}` placeholders are rewritten for dialect, pushing
+// its bound values into params. Validates quote/comment termination and exact
+// placeholder-to-parameter count matching.
+fn append_expr_sql_mode(
+  b: *strings.Builder,
+  params: *[..]Value,
+  dialect: Dialect,
+  e: Expr,
+  no_backslash_escapes: bool,
+  ok: *bool,
+) in region {
+  if e.invalid {
+    ok.* = false
+    return
+  }
+  pidx: usize = 0
+  if e.parts.len != 0 {
+    for pt in e.parts {
+      if !ok.* { return }
+      if pt.is_col {
+        append_col_sql(b, dialect, pt.col, false, ok)
+      } else {
+        append_sql_fragment(b, params, dialect, pt.sql, e.params, &pidx, no_backslash_escapes, ok)
+      }
+    }
+  } else {
+    append_sql_fragment(b, params, dialect, e.sql, e.params, &pidx, no_backslash_escapes, ok)
+  }
+  if pidx != e.params.len {
+    ok.* = false
+  }
+}
+
+fn append_expr_sql(b: *strings.Builder, params: *[..]Value, dialect: Dialect, e: Expr, ok: *bool) in region {
+  append_expr_sql_mode(b, params, dialect, e, false, ok)
 }

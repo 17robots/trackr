@@ -3,6 +3,8 @@
 
 use "core/io"
 
+const InChunkSize: usize = 500
+
 pub struct Row {
   cells: []Value,
 }
@@ -17,177 +19,331 @@ pub struct ResultSet {
 pub struct Db {
   dialect: Dialect,
   ctx: rawptr,
+  ctx_type_id: u64,
   exec_fn: fn(rawptr, str, []const Value) i64!io.IoErr,
   query_fn: fn(rawptr, str, []const Value) ResultSet!io.IoErr in region,
   close_fn: fn(rawptr),
+  no_backslash_escapes_fn: fn(rawptr) bool,
+}
+
+fn db_no_backslash_escapes(db: *const Db) bool {
+  if db == nil || db.ctx == nil || db.no_backslash_escapes_fn == nil { return false }
+  return db.no_backslash_escapes_fn(db.ctx)
 }
 
 pub fn close(db: *Db) {
+  if db == nil { return }
   if db.close_fn != nil && db.ctx != nil {
     db.close_fn(db.ctx)
   }
   db.ctx = nil
+  db.ctx_type_id = 0
+  db.exec_fn = nil
+  db.query_fn = nil
+  db.close_fn = nil
+  db.no_backslash_escapes_fn = nil
 }
 
 pub fn exec_compiled(db: *const Db, c: Compiled) i64!io.IoErr {
-  if db.exec_fn == nil { fail .InvalidInput }
+  if db == nil || db.ctx == nil || db.exec_fn == nil || c.invalid || c.sql.len == 0 {
+    fail .InvalidInput
+  }
   return try db.exec_fn(db.ctx, c.sql, c.params)
 }
 
 pub fn query_compiled(db: *const Db, c: Compiled) ResultSet!io.IoErr in region {
-  if db.query_fn == nil { fail .InvalidInput }
+  if db == nil || db.ctx == nil || db.query_fn == nil || c.invalid || c.sql.len == 0 {
+    fail .InvalidInput
+  }
   return try db.query_fn(db.ctx, c.sql, c.params)
 }
 
 // Executes a SELECT query described by Q and scans every row into []T in the active region.
-pub fn find<T>(db: *const Db, q: Q) []T!io.IoErr in region {
-  compiled := compile_select<T>(db.dialect, q)
-  rs := try query_compiled(db, compiled)
-  out := #alloc([]T, rs.rows.len)
-  for i in 0..rs.rows.len {
-    out[i] = try scan_row<T>(rs.rows[i])
+// SQL compilation, scan planning, and raw ResultSet allocation run in a scratch sub-region
+// so only the final []T (and its cloned strings/blobs) occupy the caller's region.
+pub fn find<T>(db: *const Db, q: Q) []T!io.IoErr in region out {
+  if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
+  out_rows: []T
+  region scratch {
+    plan := try build_scan_plan<T>()
+    compiled := compile_select_mode<T>(db.dialect, q, db_no_backslash_escapes(db))
+    rs := try query_compiled(db, compiled)
+    in out {
+      out_rows = #alloc([]T, rs.rows.len)
+      for i in 0..rs.rows.len {
+        try scan_row_into_with_plan<T>(&out_rows[i], &plan, rs.rows[i])
+      }
+    }
   }
-  return out
+  return out_rows
 }
 
 // Executes a SELECT query (auto-adding LIMIT 1) and returns the first row, or
 // fails with io.IoErr.NotFound when no row matches.
-pub fn one<T>(db: *const Db, q: Q) T!io.IoErr in region {
+pub fn one<T>(db: *const Db, q: Q) T!io.IoErr in region out {
+  if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
   bounded := q
   if bounded.limit == 0 { bounded.limit = 1 }
-  rows := try find<T>(db, bounded)
-  if rows.len == 0 { fail .NotFound }
-  return rows[0]
+  row_val: T
+  region scratch {
+    plan := try build_scan_plan<T>()
+    compiled := compile_select_mode<T>(db.dialect, bounded, db_no_backslash_escapes(db))
+    rs := try query_compiled(db, compiled)
+    if rs.rows.len == 0 { fail .NotFound }
+    in out {
+      try scan_row_into_with_plan<T>(&row_val, &plan, rs.rows[0])
+    }
+  }
+  return row_val
 }
 
 // Returns the row count matching Q.
-pub fn count(db: *const Db, q: Q) i64!io.IoErr in region {
-  compiled := compile_count(db.dialect, q)
-  rs := try query_compiled(db, compiled)
-  if rs.rows.len == 0 || rs.rows[0].cells.len == 0 { return 0 }
-  return try value_as_i64(rs.rows[0].cells[0])
+pub fn count(db: *const Db, q: Q) i64!io.IoErr {
+  if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
+  region scratch {
+    compiled := compile_count_mode(db.dialect, q, db_no_backslash_escapes(db))
+    rs := try query_compiled(db, compiled)
+    if rs.rows.len == 0 || rs.rows[0].cells.len == 0 { return 0 }
+    return try value_as_i64(rs.rows[0].cells[0])
+  }
 }
 
 // Inserts a struct row using #typeof(T). All fields are inserted verbatim.
-pub fn insert<T>(db: *const Db, table: str, row: T) i64!io.IoErr in region {
-  compiled := compile_insert<T>(db.dialect, table, &row, false)
-  return try exec_compiled(db, compiled)
+pub fn insert<T>(db: *const Db, table: str, row: T) i64!io.IoErr {
+  if db == nil || db.ctx == nil || db.exec_fn == nil { fail .InvalidInput }
+  region scratch {
+    compiled := compile_insert<T>(db.dialect, table, &row, false)
+    return try exec_compiled(db, compiled)
+  }
 }
 
 // Inserts a struct row, omitting `id` when `id == 0` so the database assigns
 // an auto-increment primary key.
-pub fn insert_auto_id<T>(db: *const Db, table: str, row: T) i64!io.IoErr in region {
-  compiled := compile_insert<T>(db.dialect, table, &row, true)
-  return try exec_compiled(db, compiled)
+pub fn insert_auto_id<T>(db: *const Db, table: str, row: T) i64!io.IoErr {
+  if db == nil || db.ctx == nil || db.exec_fn == nil { fail .InvalidInput }
+  region scratch {
+    compiled := compile_insert<T>(db.dialect, table, &row, true)
+    return try exec_compiled(db, compiled)
+  }
 }
 
-pub fn update(db: *const Db, u: Update) i64!io.IoErr in region {
-  compiled := compile_update(db.dialect, u)
-  return try exec_compiled(db, compiled)
+pub fn update(db: *const Db, u: Update) i64!io.IoErr {
+  if db == nil || db.ctx == nil || db.exec_fn == nil { fail .InvalidInput }
+  region scratch {
+    compiled := compile_update_mode(db.dialect, u, db_no_backslash_escapes(db))
+    return try exec_compiled(db, compiled)
+  }
 }
 
-pub fn delete(db: *const Db, d: Delete) i64!io.IoErr in region {
-  compiled := compile_delete(db.dialect, d)
-  return try exec_compiled(db, compiled)
+pub fn delete(db: *const Db, d: Delete) i64!io.IoErr {
+  if db == nil || db.ctx == nil || db.exec_fn == nil { fail .InvalidInput }
+  region scratch {
+    compiled := compile_delete_mode(db.dialect, d, db_no_backslash_escapes(db))
+    return try exec_compiled(db, compiled)
+  }
 }
 
 // Raw parameterized SQL escape hatch (`{}` rewrites to `?` or `$1, $2`).
-pub fn exec_sql(db: *const Db, template: str, args: ...any) i64!io.IoErr in region {
-  params := #alloc([]Value, args.len)
-  for i in 0..args.len {
-    params[i] = val(args[i])
+pub fn exec_sql(db: *const Db, template: str, args: ...any) i64!io.IoErr {
+  if db == nil || db.ctx == nil || db.exec_fn == nil { fail .InvalidInput }
+  region scratch {
+    params := #alloc([]Value, args.len)
+    for i in 0..args.len {
+      params[i] = try val(args[i])
+    }
+    compiled := compile_raw_mode(db.dialect, Expr{ sql: template, params: params }, db_no_backslash_escapes(db))
+    return try exec_compiled(db, compiled)
   }
-  compiled := compile_raw(db.dialect, .{ sql: template, params: params })
-  return try exec_compiled(db, compiled)
 }
 
 // Scans rows from raw parameterized SQL (`{}` rewrites to `?` or `$1, $2`).
-pub fn query_sql<T>(db: *const Db, template: str, args: ...any) []T!io.IoErr in region {
-  params := #alloc([]Value, args.len)
-  for i in 0..args.len {
-    params[i] = val(args[i])
+pub fn query_sql<T>(db: *const Db, template: str, args: ...any) []T!io.IoErr in region out {
+  if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
+  out_rows: []T
+  region scratch {
+    params := #alloc([]Value, args.len)
+    for i in 0..args.len {
+      params[i] = try val(args[i])
+    }
+    plan := try build_scan_plan<T>()
+    compiled := compile_raw_mode(db.dialect, Expr{ sql: template, params: params }, db_no_backslash_escapes(db))
+    rs := try query_compiled(db, compiled)
+    in out {
+      out_rows = #alloc([]T, rs.rows.len)
+      for i in 0..rs.rows.len {
+        try scan_row_into_with_plan<T>(&out_rows[i], &plan, rs.rows[i])
+      }
+    }
   }
-  return try query_expr<T>(db, Expr{ sql: template, params: params })
+  return out_rows
 }
 
-pub fn one_sql<T>(db: *const Db, template: str, args: ...any) T!io.IoErr in region {
-  params := #alloc([]Value, args.len)
-  for i in 0..args.len {
-    params[i] = val(args[i])
+pub fn one_sql<T>(db: *const Db, template: str, args: ...any) T!io.IoErr in region out {
+  if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
+  row_val: T
+  region scratch {
+    params := #alloc([]Value, args.len)
+    for i in 0..args.len {
+      params[i] = try val(args[i])
+    }
+    plan := try build_scan_plan<T>()
+    compiled := compile_raw_mode(db.dialect, Expr{ sql: template, params: params }, db_no_backslash_escapes(db))
+    rs := try query_compiled(db, compiled)
+    if rs.rows.len == 0 { fail .NotFound }
+    in out {
+      try scan_row_into_with_plan<T>(&row_val, &plan, rs.rows[0])
+    }
   }
-  return try one_expr<T>(db, Expr{ sql: template, params: params })
+  return row_val
 }
 
 // Scans rows from a pre-built orm.Expr.
-pub fn query_expr<T>(db: *const Db, expr: Expr) []T!io.IoErr in region {
-  compiled := compile_raw(db.dialect, expr)
-  rs := try query_compiled(db, compiled)
-  out := #alloc([]T, rs.rows.len)
-  for i in 0..rs.rows.len {
-    out[i] = try scan_row<T>(rs.rows[i])
+pub fn query_expr<T>(db: *const Db, expr: Expr) []T!io.IoErr in region out {
+  if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
+  out_rows: []T
+  region scratch {
+    plan := try build_scan_plan<T>()
+    compiled := compile_raw_mode(db.dialect, expr, db_no_backslash_escapes(db))
+    rs := try query_compiled(db, compiled)
+    in out {
+      out_rows = #alloc([]T, rs.rows.len)
+      for i in 0..rs.rows.len {
+        try scan_row_into_with_plan<T>(&out_rows[i], &plan, rs.rows[i])
+      }
+    }
   }
-  return out
+  return out_rows
 }
 
-pub fn one_expr<T>(db: *const Db, expr: Expr) T!io.IoErr in region {
-  compiled := compile_raw(db.dialect, expr)
-  rs := try query_compiled(db, compiled)
-  if rs.rows.len == 0 { fail .NotFound }
-  return try scan_row<T>(rs.rows[0])
+pub fn one_expr<T>(db: *const Db, expr: Expr) T!io.IoErr in region out {
+  if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
+  row_val: T
+  region scratch {
+    plan := try build_scan_plan<T>()
+    compiled := compile_raw_mode(db.dialect, expr, db_no_backslash_escapes(db))
+    rs := try query_compiled(db, compiled)
+    if rs.rows.len == 0 { fail .NotFound }
+    in out {
+      try scan_row_into_with_plan<T>(&row_val, &plan, rs.rows[0])
+    }
+  }
+  return row_val
 }
 
 // Creates a table from struct T and optional column constraints.
-pub fn create_table<T>(db: *const Db, table: Table) !io.IoErr in region {
-  ddl := compile_create_table<T>(db.dialect, table)
-  _ = try exec_compiled(db, .{ sql: ddl })
+pub fn create_table<T>(db: *const Db, table: Table) !io.IoErr {
+  if db == nil || db.ctx == nil || db.exec_fn == nil { fail .InvalidInput }
+  region scratch {
+    ddl := try compile_create_table_checked<T>(db.dialect, table)
+    _ = try exec_compiled(db, Compiled{ sql: ddl })
+  }
 }
 
-// Batched 1-to-many eager loader (2 queries, zero N+1):
+// Batched 1-to-many eager loader (chunked IN queries, zero N+1):
 //   1. Queries parents via parent_q.
-//   2. Queries all children with `child_fk IN (parent_ids...)` and groups them
-//      onto each parent inside the active region.
+//   2. Queries all children with chunked `child_fk IN (unique_parent_ids...)` and
+//      groups them onto every matching parent (including duplicate parent IDs).
 pub fn find_many_with<P, C>(
   db: *const Db,
   parent_q: Q,
   parent_key: Col,
   child_table: str,
   child_fk: Col,
-) []WithMany<P, C>!io.IoErr in region {
+) []WithMany<P, C>!io.IoErr in region out {
+  if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
   parents := try find<P>(db, parent_q)
-  out := #alloc([]WithMany<P, C>, parents.len)
-  if parents.len == 0 { return out }
+  result := #alloc([]WithMany<P, C>, parents.len)
+  if parents.len == 0 { return result }
 
-  ids := #alloc([]i64, parents.len)
-  idx_by_id: map[i64]usize
-  #reserve(&idx_by_id, parents.len)
-  for i in 0..parents.len {
-    pid := try read_i64_field<P>(&parents[i], parent_key.name)
-    ids[i] = pid
-    idx_by_id[pid] = i
-    out[i] = WithMany<P, C>{ parent: parents[i] }
-  }
+  parent_plan := try build_i64_field_plan<P>(parent_key.name)
+  child_plan := try build_i64_field_plan<C>(child_fk.name)
+  chunks: [][]C
 
-  children := try find<C>(db, Q{
-    from: child_table,
-    where: in_ints(child_fk, ids),
-  })
-  counts := #alloc([]usize, parents.len)
-  for child in children {
-    fk := try read_i64_field<C>(&child, child_fk.name)
-    slot := idx_by_id[fk] catch { continue }
-    counts[slot] += 1
+  region scratch {
+    // Map each distinct parent ID to a linked list of parent indices so duplicate
+    // parent IDs all receive their matching children.
+    first_parent: map[i64]usize
+    #reserve(&first_parent, parents.len)
+    next_parent := #alloc([]usize, parents.len)
+    unique_ids: [..]i64
+    #reserve(&unique_ids, parents.len)
+
+    for i in 0..parents.len {
+      result[i] = WithMany<P, C>{ parent: parents[i] }
+      next_parent[i] = parents.len
+      pid_opt := try read_i64_with_plan<P>(&parents[i], &parent_plan)
+      if !pid_opt.valid { continue }
+      pid := pid_opt.value
+      prev := first_parent[pid] catch parents.len
+      if prev == parents.len {
+        first_parent[pid] = i
+        #push(&unique_ids, pid)
+      } else {
+        next_parent[i] = prev
+        first_parent[pid] = i
+      }
+    }
+
+    if unique_ids.len == 0 { return result }
+
+    // Fetch children in bounded IN-list chunks to respect DB bind-parameter limits,
+    // allocating the exact chunk count once (no dynamic growth/reallocation).
+    nchunks := (unique_ids.len + InChunkSize - 1) / InChunkSize
+    in out {
+      chunks = #alloc([][]C, nchunks)
+    }
+    start: usize = 0
+    chunk_idx: usize = 0
+    for start < unique_ids.len {
+      end := start + InChunkSize
+      if end > unique_ids.len { end = unique_ids.len }
+      q_chunk := Q{
+        from: child_table,
+        where: in_ints(child_fk, unique_ids[start..end]),
+      }
+      in out {
+        chunks[chunk_idx] = try find<C>(db, q_chunk)
+      }
+      chunk_idx += 1
+      start = end
+    }
+
+    counts := #alloc([]usize, parents.len)
+    for cidx in 0..chunks.len {
+      chunk := chunks[cidx]
+      for i in 0..chunk.len {
+        fk_opt := try read_i64_with_plan<C>(&chunk[i], &child_plan)
+        if !fk_opt.valid { continue }
+        slot := first_parent[fk_opt.value] catch parents.len
+        for slot < parents.len {
+          counts[slot] += 1
+          slot = next_parent[slot]
+        }
+      }
+    }
+
+    in out {
+      for i in 0..parents.len {
+        result[i].children = #alloc([]C, counts[i])
+      }
+    }
+
+    cursors := #alloc([]usize, parents.len)
+    for cidx in 0..chunks.len {
+      chunk := chunks[cidx]
+      for i in 0..chunk.len {
+        fk_opt := try read_i64_with_plan<C>(&chunk[i], &child_plan)
+        if !fk_opt.valid { continue }
+        slot := first_parent[fk_opt.value] catch parents.len
+        for slot < parents.len {
+          result[slot].children[cursors[slot]] = chunk[i]
+          cursors[slot] += 1
+          slot = next_parent[slot]
+        }
+      }
+    }
   }
-  for i in 0..parents.len {
-    out[i].children = #alloc([]C, counts[i])
-  }
-  cursors := #alloc([]usize, parents.len)
-  for child in children {
-    fk := try read_i64_field<C>(&child, child_fk.name)
-    slot := idx_by_id[fk] catch { continue }
-    out[slot].children[cursors[slot]] = child
-    cursors[slot] += 1
-  }
-  return out
+  return result
 }
 
 // Straight-line defer transaction guard:
@@ -201,20 +357,20 @@ pub struct Tx {
 }
 
 pub fn begin(db: *const Db) Tx!io.IoErr {
-  _ = try exec_compiled(db, .{ sql: "BEGIN" })
-  return .{ db: db, open: true }
+  _ = try exec_compiled(db, Compiled{ sql: "BEGIN" })
+  return Tx{ db: db, open: true }
 }
 
 pub fn commit(tx: *Tx) !io.IoErr {
-  if !tx.open { return }
+  if tx == nil || !tx.open { return }
+  _ = try exec_compiled(tx.db, Compiled{ sql: "COMMIT" })
   tx.open = false
-  _ = try exec_compiled(tx.db, .{ sql: "COMMIT" })
 }
 
 pub fn rollback_if_open(tx: *Tx) {
-  if !tx.open { return }
+  if tx == nil || !tx.open { return }
   tx.open = false
-  _ = exec_compiled(tx.db, .{ sql: "ROLLBACK" }) catch 0
+  _ = exec_compiled(tx.db, Compiled{ sql: "ROLLBACK" }) catch 0
 }
 
 struct AppliedMigration {
@@ -224,32 +380,35 @@ struct AppliedMigration {
 
 // Applies ordered versioned migrations tracked in `_dyn_migrations`.
 // Returns the number of newly applied migrations.
-pub fn migrate(db: *const Db, migrations: []const Migration) usize!io.IoErr in region {
-  try create_table<AppliedMigration>(db, .{
+pub fn migrate(db: *const Db, migrations: []const Migration) usize!io.IoErr {
+  try create_table<AppliedMigration>(db, Table{
     name: "_dyn_migrations",
-    columns: [.{ name: "version", primary_key: true }],
+    columns: [ColumnDef{ name: "version", primary_key: true }],
     if_not_exists: true,
   })
-  applied := try find<AppliedMigration>(db, .{ from: "_dyn_migrations" })
-  seen: map[i64]bool
-  #reserve(&seen, applied.len)
-  for m in applied {
-    seen[m.version] = true
-  }
-  ran: usize = 0
-  for m in migrations {
-    if m.version in seen { continue }
-    region scratch {
-      tx := try begin(db)
-      defer rollback_if_open(&tx)
-      _ = try exec_compiled(db, .{ sql: m.sql })
-      _ = try insert<AppliedMigration>(db, "_dyn_migrations", .{
-        version: m.version,
-        name: m.name,
-      })
-      try commit(&tx)
+  region scratch {
+    applied := try find<AppliedMigration>(db, Q{ from: "_dyn_migrations" })
+    seen: map[i64]bool
+    #reserve(&seen, applied.len + migrations.len)
+    for m in applied {
+      seen[m.version] = true
     }
-    ran += 1
+    ran: usize = 0
+    for m in migrations {
+      if m.version in seen { continue }
+      region step_scratch {
+        tx := try begin(db)
+        defer rollback_if_open(&tx)
+        _ = try exec_compiled(db, Compiled{ sql: m.sql })
+        _ = try insert<AppliedMigration>(db, "_dyn_migrations", AppliedMigration{
+          version: m.version,
+          name: m.name,
+        })
+        try commit(&tx)
+      }
+      seen[m.version] = true
+      ran += 1
+    }
+    return ran
   }
-  return ran
 }

@@ -205,13 +205,19 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
   let popupBlurTimer: number | undefined;
   let focusAcRaf = 0;
   let cursorPosRaf = 0;
+  let pendingVimOverride: string | undefined;
   const scheduleCursorPosEmit = (view: EditorView | undefined = cmView, vimOverride?: string) => {
-    if (props.compact || !view || typeof window === "undefined") return;
+    if (!view || typeof window === "undefined") return;
+    if (props.compact && !view.hasFocus) return;
+    if (vimOverride !== undefined) pendingVimOverride = vimOverride;
     if (cursorPosRaf) return;
     cursorPosRaf = window.requestAnimationFrame(() => {
       cursorPosRaf = 0;
+      const override = pendingVimOverride;
+      pendingVimOverride = undefined;
       const v = cmView;
       if (!v) return;
+      if (props.compact && !v.hasFocus) return;
       const head = v.state.selection.main.head;
       const ln = v.state.doc.lineAt(head);
       window.dispatchEvent(
@@ -220,7 +226,7 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
             line: ln.number,
             col: head - ln.from + 1,
             nodeId: currentNodeId() ?? null,
-            vimMode: props.vimMode ? (vimOverride ?? readLiveVimMode(v)) : null,
+            vimMode: props.vimMode ? (override ?? readLiveVimMode(v)) : null,
           },
         }),
       );

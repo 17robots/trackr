@@ -11,9 +11,11 @@
 //
 // When unset, `trackr relay` stores encrypted blobs on local disk (<relay.db>.blobs/).
 
+use crypto_core "core/crypto/core"
 use "core/crypto/hmac"
 use "core/crypto/sha256"
 use "core/io"
+use "core/slice"
 use "core/encoding/hex"
 use "core/strings"
 use "std/net/http"
@@ -168,13 +170,28 @@ pub fn s3_sign_request(
     s3_sha256_hex(canonical_req),
   )
 
-  k_secret := strings.format("AWS4{}", cfg.secret_key)
   k_date: [32]u8
+  defer crypto_core.zeroize(k_date[..])
   k_region: [32]u8
+  defer crypto_core.zeroize(k_region[..])
   k_service: [32]u8
+  defer crypto_core.zeroize(k_service[..])
   k_signing: [32]u8
+  defer crypto_core.zeroize(k_signing[..])
   sig: [32]u8
-  s3_hmac(k_date[..], k_secret, date_stamp)
+  defer crypto_core.zeroize(sig[..])
+  if cfg.secret_key.len + 4 <= 512 {
+    sec_buf: [512]u8
+    region sec(sec_buf[..], label: "core.s3_sigv4", zero_on_exit: true) {
+      k_secret := strings.format("AWS4{}", cfg.secret_key)
+      s3_hmac(k_date[..], k_secret, date_stamp)
+    }
+  } else {
+    region sec(label: "core.s3_sigv4", limit: 64 * 1024, zero_on_exit: true) {
+      k_secret := strings.format("AWS4{}", cfg.secret_key)
+      s3_hmac(k_date[..], k_secret, date_stamp)
+    }
+  }
   s3_hmac(k_region[..], k_date[..], cfg.region)
   s3_hmac(k_service[..], k_region[..], "s3")
   s3_hmac(k_signing[..], k_service[..], "aws4_request")
@@ -251,6 +268,6 @@ pub fn s3_get_blob(
   if resp.status == 404 { fail .NotFound }
   if resp.status != 200 { fail .PermissionDenied }
   out := #alloc([]u8, resp.body.len)
-  for i in 0..resp.body.len { out[i] = resp.body[i] }
+  _ = slice.copy(out, resp.body)
   return out
 }

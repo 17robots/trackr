@@ -133,7 +133,7 @@ fn now_iso() str in region {
 }
 
 pub fn open_sqlite(path: str) *Engine!io.IoErr in region {
-  db := try sqlitedb.open(path)
+  db := try sqlitedb.open_with_options(path, .{ caller_serialized: true })
   region engine_migrate {
     run_migrations(&db) catch err {
       orm.close(&db)
@@ -198,7 +198,7 @@ pub fn close_engine(eng: *Engine) {
 }
 
 // Releases idle SQLite page-cache buffers back to the OS and updates query planner stats.
-pub fn shrink_memory(eng: *const Engine) in region {
+pub fn shrink_memory(eng: *const Engine) {
   if eng.db.dialect != .Sqlite { return }
   _ = orm.exec_sql(&eng.db, "PRAGMA optimize") catch 0
   _ = orm.exec_sql(&eng.db, "PRAGMA shrink_memory") catch 0
@@ -413,7 +413,7 @@ const EventLogPruneInterval: i64 = 500
 
 // Removes historical events older than `cutoff_seq` while keeping live nodes'
 // `node.created` rows intact so `created_at` filters keep exact creation dates.
-fn prune_events_log_before(eng: *Engine, cutoff_seq: i64) i64 in region {
+fn prune_events_log_before(eng: *Engine, cutoff_seq: i64) i64 {
   if cutoff_seq <= 0 { return 0 }
   return orm.exec_sql(
     &eng.db,
@@ -691,7 +691,7 @@ fn write_node_row(
   body_md: str,
   view_mode: str,
   now: str,
-) !io.IoErr in region {
+) !io.IoErr {
   if next_parent.valid {
     _ = try orm.exec_sql(
       &eng.db,
@@ -903,7 +903,7 @@ fn prop_inputs_have(props: []const PropInput, key: str) bool {
 
 // --- Properties (Model-typed + Ad-hoc Custom Fields) ---
 
-fn upsert_prop_in_tx(eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput) !io.IoErr in region {
+fn upsert_prop_in_tx(eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput) !io.IoErr {
   if strings.trim(p.key).len == 0 { fail .InvalidInput }
   t_str := prop_type_str(p.val_type)
   dcf_val := p.val_dcf
@@ -1143,31 +1143,37 @@ fn append_i64_list(b: *strings.Builder, ids: []const i64) in region {
 
 pub fn list_nodes_by_ids(eng: *const Engine, workspace_id: i64, ids: []const i64) []Node!io.IoErr in region dst {
   if ids.len == 0 { return [] }
+  single_chunk := ids.len <= 500
   out: [..]Node
-  #reserve(&out, ids.len)
+  if !single_chunk { #reserve(&out, ids.len) }
   chunk_start: usize = 0
   for chunk_start < ids.len {
     chunk_end := chunk_start + 500
     if chunk_end > ids.len { chunk_end = ids.len }
     chunk := ids[chunk_start..chunk_end]
-    region by_ids_scratch(block: 64 * 1024) {
+    sql_buf: [12288]u8
+    region by_ids_scratch(sql_buf[..]) {
       b := strings.make_builder(160 + chunk.len * 8)
       if eng.db.dialect == .Sqlite {
         strings.push(&b, "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE workspace_id = ? AND id IN (")
         append_i64_list(&b, chunk)
         strings.push(&b, ") ORDER BY id ASC")
-        params: [1]orm.Value = [orm.val(workspace_id)]
+        params: [1]orm.Value = [.Int(workspace_id)]
         in dst {
           part := try sqlite_scan_nodes(eng, strings.text(&b), params[..])
+          if single_chunk { return part }
+          #reserve(&out, out.len + part.len)
           for n in part { #push(&out, n) }
         }
       } else {
         strings.push(&b, "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE workspace_id = {} AND id IN (")
         append_i64_list(&b, chunk)
         strings.push(&b, ") ORDER BY id ASC")
-        params: [1]orm.Value = [orm.val(workspace_id)]
+        params: [1]orm.Value = [.Int(workspace_id)]
         in dst {
           part := try orm.query_expr<Node>(&eng.db, .{ sql: strings.text(&b), params: params[..] })
+          if single_chunk { return part }
+          #reserve(&out, out.len + part.len)
           for n in part { #push(&out, n) }
         }
       }
@@ -1184,31 +1190,37 @@ pub struct NodeBodyRow {
 
 pub fn list_node_bodies_by_ids(eng: *const Engine, workspace_id: i64, ids: []const i64) []NodeBodyRow!io.IoErr in region dst {
   if ids.len == 0 { return [] }
+  single_chunk := ids.len <= 500
   out: [..]NodeBodyRow
-  #reserve(&out, ids.len)
+  if !single_chunk { #reserve(&out, ids.len) }
   chunk_start: usize = 0
   for chunk_start < ids.len {
     chunk_end := chunk_start + 500
     if chunk_end > ids.len { chunk_end = ids.len }
     chunk := ids[chunk_start..chunk_end]
-    region body_ids_scratch(block: 64 * 1024) {
+    sql_buf: [12288]u8
+    region body_ids_scratch(sql_buf[..]) {
       b := strings.make_builder(128 + chunk.len * 8)
       if eng.db.dialect == .Sqlite {
         strings.push(&b, "SELECT id, body_md FROM nodes WHERE workspace_id = ? AND id IN (")
         append_i64_list(&b, chunk)
         strings.push(&b, ") ORDER BY id ASC")
-        params: [1]orm.Value = [orm.val(workspace_id)]
+        params: [1]orm.Value = [.Int(workspace_id)]
         in dst {
           part := try sqlite_scan<NodeBodyRow>(eng, strings.text(&b), params[..])
+          if single_chunk { return part }
+          #reserve(&out, out.len + part.len)
           for r in part { #push(&out, r) }
         }
       } else {
         strings.push(&b, "SELECT id, body_md FROM nodes WHERE workspace_id = {} AND id IN (")
         append_i64_list(&b, chunk)
         strings.push(&b, ") ORDER BY id ASC")
-        params: [1]orm.Value = [orm.val(workspace_id)]
+        params: [1]orm.Value = [.Int(workspace_id)]
         in dst {
           part := try orm.query_expr<NodeBodyRow>(&eng.db, .{ sql: strings.text(&b), params: params[..] })
+          if single_chunk { return part }
+          #reserve(&out, out.len + part.len)
           for r in part { #push(&out, r) }
         }
       }
@@ -1216,10 +1228,6 @@ pub fn list_node_bodies_by_ids(eng: *const Engine, workspace_id: i64, ids: []con
     chunk_start = chunk_end
   }
   return out[..]
-}
-
-fn i64_asc_less(a: i64, b: i64) bool {
-  return a < b
 }
 
 // Returns strictly ascending unique node IDs so chunked IN (...) queries
@@ -1236,7 +1244,7 @@ fn sorted_unique_node_ids(nodes: []const Node) []i64 in region {
   ids := #alloc([]i64, nodes.len)
   for i in 0..nodes.len { ids[i] = nodes[i].id }
   if strictly_sorted { return ids }
-  sorting.sort_by(ids, i64_asc_less)
+  sorting.sort_by(ids, fn(a: i64, b: i64) bool { return a < b })
   n: usize = 0
   for i in 0..ids.len {
     if n == 0 || ids[i] != ids[n - 1] {
@@ -1276,7 +1284,7 @@ fn append_node_id_list(b: *strings.Builder, nodes: []const Node) in region {
 
 pub fn list_workspace_props(eng: *const Engine, workspace_id: i64) []NodeProp!io.IoErr in region {
   if eng.db.dialect == .Sqlite {
-    params: [1]orm.Value = [orm.val(workspace_id)]
+    params: [1]orm.Value = [.Int(workspace_id)]
     return try sqlite_scan_props(
       eng,
       "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf FROM node_props WHERE workspace_id = ? ORDER BY node_id ASC, key ASC",
@@ -1296,12 +1304,14 @@ pub fn list_props_for_nodes(eng: *const Engine, workspace_id: i64, nodes: []cons
   out: [..]NodeProp
   region ids_scratch(block: 64 * 1024) {
     ids := sorted_unique_node_ids(nodes)
+    single_chunk := ids.len <= 500
     chunk_start: usize = 0
     for chunk_start < ids.len {
       chunk_end := chunk_start + 500
       if chunk_end > ids.len { chunk_end = ids.len }
       chunk := ids[chunk_start..chunk_end]
-      region prop_chunk_scratch(block: 64 * 1024) {
+      sql_buf: [12288]u8
+      region prop_chunk_scratch(sql_buf[..]) {
         b := strings.make_builder(128 + chunk.len * 8)
         strings.push(&b, "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf FROM node_props WHERE node_id IN (")
         append_i64_list(&b, chunk)
@@ -1310,11 +1320,15 @@ pub fn list_props_for_nodes(eng: *const Engine, workspace_id: i64, nodes: []cons
           empty_params: [0]orm.Value
           in dst {
             part := try sqlite_scan_props(eng, strings.text(&b), empty_params[..])
+            if single_chunk { return part }
+            #reserve(&out, out.len + part.len)
             for p in part { #push(&out, p) }
           }
         } else {
           in dst {
             part := try orm.query_expr<NodeProp>(&eng.db, .{ sql: strings.text(&b) })
+            if single_chunk { return part }
+            #reserve(&out, out.len + part.len)
             for p in part { #push(&out, p) }
           }
         }
@@ -1340,7 +1354,7 @@ pub fn list_node_models(eng: *const Engine, node_id: i64) []str!io.IoErr in regi
 
 pub fn list_workspace_node_models(eng: *const Engine, workspace_id: i64) []NodeModelRow!io.IoErr in region {
   if eng.db.dialect == .Sqlite {
-    params: [1]orm.Value = [orm.val(workspace_id)]
+    params: [1]orm.Value = [.Int(workspace_id)]
     return try sqlite_scan_node_models(
       eng,
       "SELECT nm.node_id AS node_id, m.name AS name FROM models m INNER JOIN node_models nm ON nm.model_id = m.id INNER JOIN nodes n ON n.id = nm.node_id WHERE n.workspace_id = ? ORDER BY nm.node_id ASC, m.name ASC",
@@ -1360,12 +1374,14 @@ pub fn list_node_models_for_nodes(eng: *const Engine, workspace_id: i64, nodes: 
   out: [..]NodeModelRow
   region ids_scratch(block: 64 * 1024) {
     ids := sorted_unique_node_ids(nodes)
+    single_chunk := ids.len <= 500
     chunk_start: usize = 0
     for chunk_start < ids.len {
       chunk_end := chunk_start + 500
       if chunk_end > ids.len { chunk_end = ids.len }
       chunk := ids[chunk_start..chunk_end]
-      region model_chunk_scratch(block: 64 * 1024) {
+      sql_buf: [12288]u8
+      region model_chunk_scratch(sql_buf[..]) {
         b := strings.make_builder(160 + chunk.len * 8)
         strings.push(&b, "SELECT nm.node_id AS node_id, m.name AS name FROM models m INNER JOIN node_models nm ON nm.model_id = m.id WHERE nm.node_id IN (")
         append_i64_list(&b, chunk)
@@ -1374,11 +1390,15 @@ pub fn list_node_models_for_nodes(eng: *const Engine, workspace_id: i64, nodes: 
           empty_params: [0]orm.Value
           in dst {
             part := try sqlite_scan_node_models(eng, strings.text(&b), empty_params[..])
+            if single_chunk { return part }
+            #reserve(&out, out.len + part.len)
             for m in part { #push(&out, m) }
           }
         } else {
           in dst {
             part := try orm.query_expr<NodeModelRow>(&eng.db, .{ sql: strings.text(&b) })
+            if single_chunk { return part }
+            #reserve(&out, out.len + part.len)
             for m in part { #push(&out, m) }
           }
         }
@@ -1512,13 +1532,13 @@ pub fn search_nodes(
     fts_rows: []Node
     if eng.db.dialect == .Sqlite {
       fts_params: [7]orm.Value = [
-        orm.val(fts_q),
-        orm.val(workspace_id),
-        orm.val(fts_q),
-        orm.val(workspace_id),
-        orm.val(workspace_id),
-        orm.val(pattern),
-        orm.val(limit),
+        .Text(fts_q),
+        .Int(workspace_id),
+        .Text(fts_q),
+        .Int(workspace_id),
+        .Int(workspace_id),
+        .Text(pattern),
+        .Int(limit),
       ]
       fts_ran = true
       for _ in 0..1 {
@@ -1555,12 +1575,12 @@ pub fn search_nodes(
   }
   if eng.db.dialect == .Sqlite {
     fb_params: [6]orm.Value = [
-      orm.val(workspace_id),
-      orm.val(pattern),
-      orm.val(pattern),
-      orm.val(pattern),
-      orm.val(pattern),
-      orm.val(limit),
+      .Int(workspace_id),
+      .Text(pattern),
+      .Text(pattern),
+      .Text(pattern),
+      .Text(pattern),
+      .Int(limit),
     ]
     return try sqlite_scan_nodes(
       eng,
@@ -1652,12 +1672,12 @@ fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, ph: st
     strings.push(b, "CASE WHEN length(CAST(n.body_md AS BLOB)) <= ")
     strings.push(b, ph)
     strings.push(b, " THEN n.body_md ELSE '' END AS body_md, n.view_mode, n.updated_at")
-    #push(params, orm.val(q.max_body_bytes))
+    #push(params, .Int(q.max_body_bytes))
     if with_omitted_col {
       strings.push(b, ", CASE WHEN length(CAST(n.body_md AS BLOB)) > ")
       strings.push(b, ph)
       strings.push(b, " THEN 1 ELSE 0 END AS body_omitted")
-      #push(params, orm.val(q.max_body_bytes))
+      #push(params, .Int(q.max_body_bytes))
     }
   } else {
     strings.push(b, "n.body_md, n.view_mode, n.updated_at")
@@ -1676,13 +1696,13 @@ fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, ph: st
 
   strings.push(b, " WHERE n.workspace_id = ")
   strings.push(b, ph)
-  #push(params, orm.val(q.workspace_id))
+  #push(params, .Int(q.workspace_id))
 
   if q.scope == .Local {
     if q.container_id.valid {
       strings.push(b, " AND n.parent_id = ")
       strings.push(b, ph)
-      #push(params, orm.val(q.container_id.value))
+      #push(params, .Int(q.container_id.value))
     } else {
       strings.push(b, " AND n.parent_id IS NULL")
     }
@@ -1691,7 +1711,7 @@ fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, ph: st
     strings.push(b, " AND n.id IN (WITH RECURSIVE sub(id) AS (SELECT id FROM nodes WHERE parent_id = ")
     strings.push(b, ph)
     strings.push(b, " UNION SELECT c.id FROM nodes c JOIN sub ON c.parent_id = sub.id) SELECT id FROM sub)")
-    #push(params, orm.val(q.container_id.value))
+    #push(params, .Int(q.container_id.value))
   }
   if q.live_only {
     strings.push(b, " AND NOT ")
@@ -1711,17 +1731,17 @@ fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, ph: st
   if q.model.valid {
     strings.push(b, " AND m.name = ")
     strings.push(b, ph)
-    #push(params, orm.val(q.model.value))
+    #push(params, .Text(q.model.value))
   }
 
   if q.prop_key.valid {
     strings.push(b, " AND np.key = ")
     strings.push(b, ph)
-    #push(params, orm.val(q.prop_key.value))
+    #push(params, .Text(q.prop_key.value))
     if q.prop_eq.valid {
       strings.push(b, " AND np.val_text = ")
       strings.push(b, ph)
-      #push(params, orm.val(q.prop_eq.value))
+      #push(params, .Text(q.prop_eq.value))
     }
   }
 
@@ -1731,8 +1751,8 @@ fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, ph: st
   strings.push(b, ph)
   strings.push(b, " OFFSET ")
   strings.push(b, ph)
-  #push(params, orm.val(limit))
-  #push(params, orm.val(q.offset))
+  #push(params, .Int(#cast(i64, limit)))
+  #push(params, .Int(#cast(i64, q.offset)))
 }
 
 pub fn query_collection(eng: *const Engine, q: CollectionQuery) []Node!io.IoErr in region {
@@ -1798,9 +1818,10 @@ pub fn query_collection_with_omitted(eng: *const Engine, q: CollectionQuery) Nod
 // Block kinds that migration 6 and the columns, template and legacy-block sweeps
 // rewrote. Nothing draws them any more, so a client still sending one gets an
 // error instead of a block that never shows.
+const RetiredBlockKinds: [11]str = ["doc", "node", "container", "containers", "output", "columns", "template", "input", "integration", "hoist", "section"]
+
 fn is_retired_block_kind(kind: str) bool {
-  kinds: [11]str = ["doc", "node", "container", "containers", "output", "columns", "template", "input", "integration", "hoist", "section"]
-  for k in kinds {
+  for k in RetiredBlockKinds {
     if kind == k { return true }
   }
   return false
@@ -1843,7 +1864,7 @@ pub fn upsert_block(eng: *Engine, in: UpsertBlock, actor: str) ContainerBlock!io
     block_id = row.id
   }
 
-  try emit_event(eng, in.workspace_id, "block.updated", orm.some<i64>(in.container_id), actor, strings.format("{\"block_id\":{}}", block_id))
+  try emit_event(eng, in.workspace_id, "block.updated", orm.some<i64>(in.container_id), actor, strings.format("{{\"block_id\":{}}}", block_id))
   try orm.commit(&tx)
 
   return try orm.one_sql<ContainerBlock>(
@@ -1884,7 +1905,7 @@ pub fn list_blocks(eng: *const Engine, workspace_id: i64, container_id: i64) []C
 
 pub fn list_all_blocks(eng: *const Engine, workspace_id: i64) []ContainerBlock!io.IoErr in region {
   if eng.db.dialect == .Sqlite {
-    params: [1]orm.Value = [orm.val(workspace_id)]
+    params: [1]orm.Value = [.Int(workspace_id)]
     return try sqlite_scan_blocks(
       eng,
       "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = ? AND trashed = '' ORDER BY container_id ASC, id ASC",

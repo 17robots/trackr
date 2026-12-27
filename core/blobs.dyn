@@ -342,7 +342,8 @@ pub fn gc_unreferenced_blobs(eng: *Engine) i64!io.IoErr in region {
   for e in entries {
     if !is_valid_blob_hash(e.name) { continue }
     if e.name in live { continue }
-    region scratch(label: "core.blob_gc_iter", limit: 64 * 1024) {
+    buf: [1024]u8
+    region scratch(buf[..]) {
       fpath := strings.format("{}/{}", bdir, e.name)
       fs.remove(fpath) catch { continue }
       removed += 1

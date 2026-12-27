@@ -639,7 +639,7 @@ pub fn last_seq(eng: *const Engine) i64 in region {
 // shares, devices, automation state/runs) from a standalone SQLite vault copy
 // and vacuums it so deleted pages are purged from disk.
 pub fn redact_vault_file(path: str) !io.IoErr in region {
-  snap := try sqlitedb.open(path)
+  snap := try sqlitedb.open_with_options(path, .{ caller_serialized: true })
   defer orm.close(&snap)
   for t in home_only_tables {
     _ = orm.exec_sql(&snap, strings.format("DELETE FROM {}", t)) catch 0
@@ -867,12 +867,17 @@ fn validate_change_pk_matches_row(table: str, pk_val: *const json.Value, row_val
   if keys.len == 0 || json.count(pk_val) != keys.len { fail .InvalidInput }
   rk := json.kind(row_val)
   if rk != .Object && rk != .Null && rk != .Missing { fail .InvalidInput }
-  for i in 0..keys.len {
-    pk_el := json.at(pk_val, i)
+  next_pk := pk_val.first
+  i: usize = 0
+  for next_pk != nil && i < keys.len {
+    pk_el := next_pk
+    next_pk = next_pk.next
+    idx := i
+    i += 1
     pk_k := json.kind(pk_el)
     if pk_k == .Null || pk_k == .Missing { fail .InvalidInput }
     if rk == .Object {
-      row_el := json.object_get(row_val, keys[i])
+      row_el := json.object_get(row_val, keys[idx])
       if !same_value(pk_el, row_el) { fail .InvalidInput }
     }
   }
@@ -1058,11 +1063,14 @@ fn prop_input_from_row(key: str, theirs: *const json.Value) PropInput {
 
 fn collect_batch_props_for_node(changes: *const json.Value, n_changes: usize, target_nid: i64) []PropInput in region {
   out: [..]PropInput
+  if !json.is_array(changes) { return out[..] }
   cap := n_changes
   if cap > 16 { cap = 16 }
   #reserve(&out, cap)
-  for i in 0..n_changes {
-    ch := json.at(changes, i)
+  next_ch := changes.first
+  for next_ch != nil {
+    ch := next_ch
+    next_ch = next_ch.next
     tbl := json.get<str>(ch, "tbl") catch ""
     if tbl != "node_props" { continue }
     theirs := json.object_get(ch, "row")
@@ -1078,8 +1086,12 @@ fn collect_batch_props_for_node(changes: *const json.Value, n_changes: usize, ta
 }
 
 fn batch_node_workspace(changes: *const json.Value, n_changes: usize, target_nid: i64) i64 {
-  for i in 0..n_changes {
-    ch := json.at(changes, i)
+  _ = n_changes
+  if !json.is_array(changes) { return 0 }
+  next_ch := changes.first
+  for next_ch != nil {
+    ch := next_ch
+    next_ch = next_ch.next
     tbl := json.get<str>(ch, "tbl") catch ""
     if tbl != "nodes" { continue }
     theirs := json.object_get(ch, "row")
@@ -1092,8 +1104,12 @@ fn batch_node_workspace(changes: *const json.Value, n_changes: usize, target_nid
 }
 
 fn batch_node_parent(changes: *const json.Value, n_changes: usize, target_nid: i64) orm.Null<i64> {
-  for i in 0..n_changes {
-    ch := json.at(changes, i)
+  _ = n_changes
+  if !json.is_array(changes) { return orm.none<i64>() }
+  next_ch := changes.first
+  for next_ch != nil {
+    ch := next_ch
+    next_ch = next_ch.next
     tbl := json.get<str>(ch, "tbl") catch ""
     if tbl != "nodes" { continue }
     theirs := json.object_get(ch, "row")
@@ -1412,7 +1428,8 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
   label := device_name(eng, device)
   conflicts: i64 = 0
   cache := SyncSchemaCache{}
-  n_changes := json.count(changes)
+  n_changes: usize = 0
+  if json.is_array(changes) { n_changes = json.count(changes) }
   is_privileged := is_owner_or_local(role, is_admin)
   // Validate pk/row integrity for all callers and enforce permissions for non-owners.
   authorized_nodes: map[i64]bool
@@ -1428,23 +1445,27 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
       #push(&perm_ctxs, .{ ws_id: w.id, ctx: load_workspace_perm_ctx(eng, w.id) })
     }
   }
-  for i in 0..n_changes {
-    ch := json.at(changes, i)
-    region perm_scratch(label: "core.replica_push_perm", limit: 1 * 1024 * 1024) {
-      try check_push_change_perms(eng, perm_ctxs[..], changes, n_changes, ch, role, username, is_admin)
-    }
-    tbl := json.get<str>(ch, "tbl") catch ""
-    pk := json.object_get(ch, "pk")
-    row := json.object_get(ch, "row")
-    if tbl == "nodes" || tbl == "node_props" || tbl == "node_models" {
-      nid := json.as<i64>(json.at(pk, 0)) catch 0
-      if nid > 0 { authorized_nodes[nid] = true }
-    } else if tbl == "container_blocks" && json.kind(row) == .Object {
-      cid := json.get<i64>(row, "container_id") catch 0
-      if cid > 0 { authorized_nodes[cid] = true }
-    } else if tbl == "attachments" && json.kind(row) == .Object {
-      nid := json.get<i64>(row, "node_id") catch 0
-      if nid > 0 { authorized_nodes[nid] = true }
+  if json.is_array(changes) {
+    next_ch := changes.first
+    for next_ch != nil {
+      ch := next_ch
+      next_ch = next_ch.next
+      region perm_scratch(label: "core.replica_push_perm", limit: 1 * 1024 * 1024) {
+        try check_push_change_perms(eng, perm_ctxs[..], changes, n_changes, ch, role, username, is_admin)
+      }
+      tbl := json.get<str>(ch, "tbl") catch ""
+      pk := json.object_get(ch, "pk")
+      row := json.object_get(ch, "row")
+      if tbl == "nodes" || tbl == "node_props" || tbl == "node_models" {
+        nid := json.as<i64>(json.at(pk, 0)) catch 0
+        if nid > 0 { authorized_nodes[nid] = true }
+      } else if tbl == "container_blocks" && json.kind(row) == .Object {
+        cid := json.get<i64>(row, "container_id") catch 0
+        if cid > 0 { authorized_nodes[cid] = true }
+      } else if tbl == "attachments" && json.kind(row) == .Object {
+        nid := json.get<i64>(row, "node_id") catch 0
+        if nid > 0 { authorized_nodes[nid] = true }
+      }
     }
   }
   tx := try orm.begin(&eng.db)
@@ -1453,56 +1474,64 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
   needs_reshape := false
   touched_blobs := false
   touched_models := false
-  for i in 0..n_changes {
-    ch := json.at(changes, i)
-    tbl := json.get<str>(ch, "tbl") catch ""
-    if tbl == "container_blocks" || tbl == "node_props" { needs_reshape = true }
-    if tbl == "attachments" { touched_blobs = true }
-    if tbl == "models" { touched_models = true }
-    if try merge_change(eng, &cache, label, ch) { conflicts += 1 }
+  if json.is_array(changes) {
+    next_ch := changes.first
+    for next_ch != nil {
+      ch := next_ch
+      next_ch = next_ch.next
+      tbl := json.get<str>(ch, "tbl") catch ""
+      if tbl == "container_blocks" || tbl == "node_props" { needs_reshape = true }
+      if tbl == "attachments" { touched_blobs = true }
+      if tbl == "models" { touched_models = true }
+      if try merge_change(eng, &cache, label, ch) { conflicts += 1 }
+    }
   }
   // Bind pushed event actors server-side and prevent non-owners from forging
   // events against unauthorized nodes or spoofing automation:* actors (SEC-03).
   clean_user := strings.trim(username)
-  for i in 0..json.count(events) {
-    region ev_scratch(label: "core.replica_push_ev", limit: 256 * 1024) {
-      ev := json.at(events, i)
-      node_id := json.get<i64>(ev, "node_id") catch 0
-      ws := json.get<i64>(ev, "workspace_id") catch 0
-      if !is_privileged {
-        if node_id <= 0 || !(node_id in authorized_nodes) { continue }
-        nws := orm.query_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM nodes WHERE id = {}", node_id) catch []
-        if nws.len > 0 && ws != nws[0].seq { ws = nws[0].seq }
-      }
-      actor: str = ""
-      if clean_user.len > 0 {
-        actor = sanitize_sync_event_actor(clean_user, label)
-      } else if !is_privileged {
-        actor = sanitize_sync_event_actor(label, "sync")
-      } else {
-        actor = sanitize_sync_event_actor(json.get<str>(ev, "actor") catch label, label)
-      }
-      if node_id > 0 {
-        _ = try orm.exec_sql(
-          &eng.db,
-          "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, {}, {}, {}, {})",
-          ws,
-          json.get<str>(ev, "event_type") catch "",
-          node_id,
-          actor,
-          json.get<str>(ev, "payload_json") catch "{}",
-          json.get<str>(ev, "created_at") catch now_iso(),
-        )
-      } else {
-        _ = try orm.exec_sql(
-          &eng.db,
-          "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, NULL, {}, {}, {})",
-          ws,
-          json.get<str>(ev, "event_type") catch "",
-          actor,
-          json.get<str>(ev, "payload_json") catch "{}",
-          json.get<str>(ev, "created_at") catch now_iso(),
-        )
+  if json.is_array(events) {
+    next_ev := events.first
+    for next_ev != nil {
+      ev := next_ev
+      next_ev = next_ev.next
+      region ev_scratch(label: "core.replica_push_ev", limit: 256 * 1024) {
+        node_id := json.get<i64>(ev, "node_id") catch 0
+        ws := json.get<i64>(ev, "workspace_id") catch 0
+        if !is_privileged {
+          if node_id <= 0 || !(node_id in authorized_nodes) { continue }
+          nws := orm.query_sql<NumRow>(&eng.db, "SELECT workspace_id AS seq FROM nodes WHERE id = {}", node_id) catch []
+          if nws.len > 0 && ws != nws[0].seq { ws = nws[0].seq }
+        }
+        actor: str = ""
+        if clean_user.len > 0 {
+          actor = sanitize_sync_event_actor(clean_user, label)
+        } else if !is_privileged {
+          actor = sanitize_sync_event_actor(label, "sync")
+        } else {
+          actor = sanitize_sync_event_actor(json.get<str>(ev, "actor") catch label, label)
+        }
+        if node_id > 0 {
+          _ = try orm.exec_sql(
+            &eng.db,
+            "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, {}, {}, {}, {})",
+            ws,
+            json.get<str>(ev, "event_type") catch "",
+            node_id,
+            actor,
+            json.get<str>(ev, "payload_json") catch "{}",
+            json.get<str>(ev, "created_at") catch now_iso(),
+          )
+        } else {
+          _ = try orm.exec_sql(
+            &eng.db,
+            "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, {}, NULL, {}, {}, {})",
+            ws,
+            json.get<str>(ev, "event_type") catch "",
+            actor,
+            json.get<str>(ev, "payload_json") catch "{}",
+            json.get<str>(ev, "created_at") catch now_iso(),
+          )
+        }
       }
     }
   }
@@ -1521,14 +1550,21 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
 
   out := strings.make_builder(4096)
   strings.push(&out, "{\"results\":[")
-  for i in 0..n_changes {
-    ch := json.at(changes, i)
-    table := json.get<str>(ch, "tbl") catch ""
-    pk := json.encode(json.object_get(ch, "pk"))
-    row := row_json_cached(&eng.db, &cache, table, pk)
-    if row.len == 0 { row = "null" }
-    if i > 0 { strings.push(&out, ",") }
-    strings.push_format(&out, "{{\"tbl\":{},\"pk\":{},\"seq\":{},\"row\":{}}}", json.write_string(table), pk, json.get<i64>(ch, "seq") catch 0, row)
+  if json.is_array(changes) {
+    next_ch := changes.first
+    i: usize = 0
+    for next_ch != nil {
+      ch := next_ch
+      next_ch = next_ch.next
+      idx := i
+      i += 1
+      table := json.get<str>(ch, "tbl") catch ""
+      pk := json.encode(json.object_get(ch, "pk"))
+      row := row_json_cached(&eng.db, &cache, table, pk)
+      if row.len == 0 { row = "null" }
+      if idx > 0 { strings.push(&out, ",") }
+      strings.push_format(&out, "{{\"tbl\":{},\"pk\":{},\"seq\":{},\"row\":{}}}", json.write_string(table), pk, json.get<i64>(ch, "seq") catch 0, row)
+    }
   }
   strings.push_format(&out, "],\"conflicts\":{}}}", conflicts)
   return .{ json: strings.text(&out), conflicts: conflicts }
@@ -1647,14 +1683,14 @@ pub const PulledEvent: str = "sync.pulled"
 // changed again after it was sent; from a pull a row with a local change
 // waiting is left alone, since home merges it on the next push. When any
 // row ends up different, each workspace gets a PulledEvent.
-fn ensure_sync_rejected_table(db: *const orm.Db) in region {
+fn ensure_sync_rejected_table(db: *const orm.Db) {
   _ = orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS sync_rejected (id INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, pk TEXT NOT NULL, row_json TEXT NOT NULL DEFAULT '', base_json TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', rejected_at TEXT NOT NULL)",
   ) catch 0
 }
 
-fn ensure_sync_blob_failures_table(db: *const orm.Db) in region {
+fn ensure_sync_blob_failures_table(db: *const orm.Db) {
   _ = orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS sync_blob_failures (hash TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_retry_at INTEGER NOT NULL DEFAULT 0, permanent INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')",
@@ -1737,39 +1773,43 @@ pub fn apply_home_rows_opts(
   changed: i64 = 0
   touched_blobs := false
   touched_models := false
-  for i in 0..json.count(items) {
-    item := json.at(items, i)
-    table := json.get<str>(item, "tbl") catch ""
-    idx := synced_table_index(table)
-    if idx < 0 { continue }
-    u := #cast(usize, idx)
-    ensure_table_schema(&eng.db, &cache, u)
-    region apply_row_scratch(block: 64 * 1024) {
-      pk := json.encode(json.object_get(item, "pk"))
-      local := orm.query_sql<NumRow>(&eng.db, "SELECT seq FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch []
-      if pushed {
-        sent := json.get<i64>(item, "seq") catch 0
-        if local.len > 0 && local[0].seq > sent { continue }
-        _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
-        _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk)
-      } else if local.len > 0 {
-        if !force_overwrite_local { continue }
-        try quarantine_row_in_tx(eng, &cache, table, pk, 403, "overwritten by home while view-only")
-      }
-      was := row_json_cached(&eng.db, &cache, table, pk)
-      row := json.object_get(item, "row")
-      if json.kind(row) == .Object {
-        if was.len == 0 || !same_json_row(was, row, cache.cols[u]) {
-          try upsert_row_cached(&eng.db, &cache, table, json.encode(row))
+  if json.is_array(items) {
+    next_item := items.first
+    for next_item != nil {
+      item := next_item
+      next_item = next_item.next
+      table := json.get<str>(item, "tbl") catch ""
+      idx := synced_table_index(table)
+      if idx < 0 { continue }
+      u := #cast(usize, idx)
+      ensure_table_schema(&eng.db, &cache, u)
+      region apply_row_scratch(block: 64 * 1024) {
+        pk := json.encode(json.object_get(item, "pk"))
+        local := orm.query_sql<NumRow>(&eng.db, "SELECT seq FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch []
+        if pushed {
+          sent := json.get<i64>(item, "seq") catch 0
+          if local.len > 0 && local[0].seq > sent { continue }
+          _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
+          _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk)
+        } else if local.len > 0 {
+          if !force_overwrite_local { continue }
+          try quarantine_row_in_tx(eng, &cache, table, pk, 403, "overwritten by home while view-only")
+        }
+        was := row_json_cached(&eng.db, &cache, table, pk)
+        row := json.object_get(item, "row")
+        if json.kind(row) == .Object {
+          if was.len == 0 || !same_json_row(was, row, cache.cols[u]) {
+            try upsert_row_cached(&eng.db, &cache, table, json.encode(row))
+            changed += 1
+            if table == "attachments" { touched_blobs = true }
+            if table == "models" { touched_models = true }
+          }
+        } else if was.len > 0 {
+          try delete_row_cached(&eng.db, &cache, table, pk)
           changed += 1
           if table == "attachments" { touched_blobs = true }
           if table == "models" { touched_models = true }
         }
-      } else if was.len > 0 {
-        try delete_row_cached(&eng.db, &cache, table, pk)
-        changed += 1
-        if table == "attachments" { touched_blobs = true }
-        if table == "models" { touched_models = true }
       }
     }
   }
@@ -1789,16 +1829,16 @@ pub fn apply_home_rows_opts(
   if touched_models { invalidate_model_form_cache(eng) }
 }
 
-pub fn set_pulled_seq(eng: *Engine, seq: i64) !io.IoErr in region {
+pub fn set_pulled_seq(eng: *Engine, seq: i64) !io.IoErr {
   _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET pulled_seq = {}", seq)
 }
 
 // Keeps home's latest answer for this copy's account role.
-pub fn set_copy_access(eng: *Engine, access: str) !io.IoErr in region {
+pub fn set_copy_access(eng: *Engine, access: str) !io.IoErr {
   _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET access = {}", access)
 }
 
-pub fn set_events_pushed(eng: *Engine, seq: i64) !io.IoErr in region {
+pub fn set_events_pushed(eng: *Engine, seq: i64) !io.IoErr {
   _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET events_pushed = {}", seq)
 }
 
@@ -1880,7 +1920,7 @@ pub fn record_blob_fetch_failure(
   ) catch 0
 }
 
-pub fn clear_blob_fetch_failure(eng: *const Engine, hash: str) in region {
+pub fn clear_blob_fetch_failure(eng: *const Engine, hash: str) {
   if !is_valid_blob_hash(hash) { return }
   _ = orm.exec_sql(&eng.db, "DELETE FROM sync_blob_failures WHERE hash = {}", hash) catch 0
 }
@@ -1899,16 +1939,15 @@ pub fn missing_blobs_due(eng: *Engine, limit: usize, now_sec: i64) []str in regi
   cap := rows.len
   if limit < cap { cap = limit }
   #reserve(&out, cap)
+  blobs_root := fs.Root{ path: blobs_dir(eng) }
   for r in rows {
     if out.len >= limit { break }
     if !is_valid_blob_hash(r.t) { continue }
-    missing := false
-    buf: [1024]u8
-    region scratch(buf[..]) {
-      path := strings.format("{}/{}", blobs_dir(eng), r.t)
-      missing = !fs.exists(path)
+    info := fs.metadata_in(blobs_root, r.t) catch {
+      #push(&out, r.t)
+      continue
     }
-    if missing { #push(&out, r.t) }
+    if !fs.is_file(info) { #push(&out, r.t) }
   }
   if out.len == 0 {
     // Only clear blobs_dirty when no deferred transient retries remain pending.
@@ -1964,9 +2003,12 @@ pub fn pending_blob_hashes(eng: *const Engine) []str in region {
     "SELECT DISTINCT a.hash AS t FROM attachments a JOIN sync_log l ON l.tbl = 'attachments' AND l.pk = json_array(a.id)",
   ) catch []
   out: [..]str
+  #reserve(&out, rows.len)
+  blobs_root := fs.Root{ path: blobs_dir(eng) }
   for r in rows {
     if !is_valid_blob_hash(r.t) { continue }
-    if fs.exists(strings.format("{}/{}", blobs_dir(eng), r.t)) { #push(&out, r.t) }
+    info := fs.metadata_in(blobs_root, r.t) catch { continue }
+    if fs.is_file(info) { #push(&out, r.t) }
   }
   return out[..]
 }

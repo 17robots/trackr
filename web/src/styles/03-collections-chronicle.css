@@ -641,15 +641,15 @@
   transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.14s ease,
     border-color 0.14s ease;
-  will-change: transform, opacity;
 }
 
 .chr-branch.horiz .chr-card {
   left: 0;
   width: 176px;
+  margin-left: -88px;
   padding: 8px 10px;
   opacity: 0.66;
-  transform: translateX(-50%) scale(0.92);
+  transform: scale(0.92);
 }
 
 .chr-branch.horiz.up .chr-card {
@@ -697,7 +697,8 @@
 }
 
 .chr-branch.horiz.active .chr-card {
-  transform: translateX(-50%) scale(1);
+  margin-left: -148px;
+  transform: none;
 }
 
 .chr-branch.vert.active .chr-card {
@@ -879,13 +880,13 @@
 .chr-branch.horiz.up .chr-stack-deck {
   left: 0;
   bottom: 28px;
-  transform: translateX(-50%);
+  margin-left: -87px;
 }
 
 .chr-branch.horiz.down .chr-stack-deck {
   left: 0;
   top: 28px;
-  transform: translateX(-50%);
+  margin-left: -87px;
 }
 
 .chr-branch.vert.left .chr-stack-deck {
@@ -919,7 +920,7 @@
 }
 
 .chr-stack-layer-1 {
-  transform: translate(2.5px, -2.5px);
+  transform: translate(3px, -3px);
   opacity: 0.7;
 }
 
@@ -985,13 +986,13 @@
 .chr-branch.horiz.up .chr-stack-picker {
   left: 0;
   bottom: 112px;
-  transform: translateX(-50%);
+  margin-left: -122px;
 }
 
 .chr-branch.horiz.down .chr-stack-picker {
   left: 0;
   top: 112px;
-  transform: translateX(-50%);
+  margin-left: -122px;
 }
 
 .chr-branch.vert.left .chr-stack-picker {

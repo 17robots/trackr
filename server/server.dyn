@@ -27,7 +27,7 @@ use dcf "../deps/dcf"
 use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.31.0"
+pub const Version: str = "0.31.1"
 
 const MaxPresence: usize = 64
 
@@ -75,32 +75,88 @@ struct AllowedOriginSlot {
 }
 
 const MaxAllowedOrigins: usize = 32
-allowed_origins_buf: [MaxAllowedOrigins]AllowedOriginSlot
-allowed_origins_count: usize
+struct AllowedOriginsState {
+  slots: [MaxAllowedOrigins]AllowedOriginSlot,
+  count: usize,
+}
+allowed_origins: sync.Locked<AllowedOriginsState>
+
+fn is_allowed_origin_listed(origin: str) bool {
+  st := sync.acquire(&allowed_origins)
+  defer sync.release(&allowed_origins)
+  for i in 0..st.count {
+    a := #cast(str, st.slots[i].buf[..st.slots[i].len])
+    if ascii_equal_ci(a, origin) { return true }
+  }
+  return false
+}
+
 // Whether to serve the web UI at all. False with --no-ui: API only.
-pub ui_enabled: bool = true
+ui_enabled_flag: atomic.AtomicU32 = atomic.atomic_u32(1)
+
+pub fn set_ui_enabled(v: bool) {
+  val: u32 = 0
+  if v { val = 1 }
+  atomic.store_u32(&ui_enabled_flag, val, atomic.Release)
+}
+
+pub fn is_ui_enabled() bool {
+  return atomic.load_u32(&ui_enabled_flag, atomic.Acquire) != 0
+}
+
 // Optional folder the web UI's files are served from (--ui, TRACKR_UI_DIR).
 // Empty uses the UI embedded into the binary (falling back to web/dist on disk).
-ui_root_buf: [4096]u8
-ui_root_len: usize = 0
+struct UiRootState {
+  buf: [4096]u8,
+  len: usize,
+}
+ui_root_state: sync.Locked<UiRootState>
 
 pub fn set_ui_root(path: str) {
-  n := path.len
-  if ui_root_buf.len < n { n = ui_root_buf.len }
-  for i in 0..n { ui_root_buf[i] = path[i] }
-  ui_root_len = n
+  st := sync.acquire(&ui_root_state)
+  defer sync.release(&ui_root_state)
+  st.len = slice.copy(st.buf[..], path)
 }
 
-fn ui_root_str() str {
-  return #cast(str, ui_root_buf[..ui_root_len])
+fn ui_root_str() str in region {
+  buf: [4096]u8
+  n: usize = 0
+  {
+    st := sync.acquire(&ui_root_state)
+    defer sync.release(&ui_root_state)
+    n = slice.copy(buf[..], st.buf[..st.len])
+  }
+  if n == 0 { return "" }
+  return #clone(#cast(str, buf[..n]))
 }
+
 // The process to outlive no longer than (the desktop app that started this
 // server); 0 when there is none.
-pub parent_pid: isize = 0
-parent_pid_watched: atomic.AtomicU64
+parent_pid_val: atomic.AtomicU64
+
+pub fn set_parent_pid(pid: isize) {
+  v: u64 = 0
+  if pid > 0 { v = #cast(u64, pid) }
+  atomic.store_u64(&parent_pid_val, v, atomic.Release)
+}
+
+fn get_parent_pid() u64 {
+  return atomic.load_u64(&parent_pid_val, atomic.Acquire)
+}
+
 // True when started by trackr-desktop: tells the UI to keep this local server
 // as its home origin even when viewing remote vaults.
-pub desktop_mode: bool = false
+desktop_mode_flag: atomic.AtomicU32
+
+pub fn set_desktop_mode(v: bool) {
+  val: u32 = 0
+  if v { val = 1 }
+  atomic.store_u32(&desktop_mode_flag, val, atomic.Release)
+}
+
+pub fn is_desktop_mode() bool {
+  return atomic.load_u32(&desktop_mode_flag, atomic.Acquire) != 0
+}
 
 // The Origin of the request this worker is handling, when it is allowed;
 // send_json reflects it in Access-Control-Allow-Origin.
@@ -127,10 +183,7 @@ thread_local hook_caller_authed: bool
 thread_local hook_caller_forbidden: bool
 
 fn set_vault_username(name: str) {
-  n := name.len
-  if n > 128 { n = 128 }
-  for i in 0..n { vault_user_buf[i] = name[i] }
-  vault_user_len = n
+  vault_user_len = slice.copy(vault_user_buf[..], name)
 }
 
 fn current_vault_username() str {
@@ -156,132 +209,137 @@ fn reset_vault_caller() {
 
 // Hot paths sit at the front of the linear route table so polling and editor
 // saves match in the first few comparisons instead of scanning 60+ routes.
-routes: [124]http.Route<ServerApp> = [
-  http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
-  http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
-  http.post("/api/v1/workspaces/:ws/presence", handle_presence),
-  http.post("/api/v1/workspaces/:ws/nodes/bodies", handle_batch_node_bodies),
-  http.get("/api/v1/workspaces/:ws/nodes/:id", handle_get_node),
-  http.patch("/api/v1/workspaces/:ws/nodes/:id", handle_update_node),
-  http.get("/api/v1/bootstrap", handle_bootstrap),
-  http.get("/api/v1/workspaces/:ws/bootstrap", handle_workspace_bootstrap),
-  http.get("/api/v1/workspaces/:ws/nodes", handle_list_nodes),
-  http.post("/api/v1/workspaces/:ws/nodes", handle_create_node),
-  http.post("/api/v1/workspaces/:ws/query", handle_query),
-  http.get("/api/v1/workspaces/:ws/search", handle_search_nodes),
-  http.get("/api/v1/workspaces/:ws/blocks", handle_list_all_blocks),
-  http.get("/api/v1/blobs/:hash", handle_get_blob),
-  http.get("/", handle_root),
-  http.get("/api/v1/meta", handle_meta),
-  http.get("/api/v1/unfurl", handle_unfurl),
-  http.get("/api/v1/workspaces", handle_list_workspaces),
-  http.get("/api/v1/sync/pull", handle_sync_pull),
-  http.post("/api/v1/sync/push", handle_sync_push),
-  http.get("/api/v1/sync/status", handle_sync_status),
-  http.get("/api/v1/sync/ping", handle_sync_ping),
-  http.get("/api/v1/workspaces/:ws/events", handle_list_events),
-  http.get("/api/v1/workspaces/:ws/automation-runs", handle_list_automation_runs),
-  http.get("/api/v1/workspaces/:ws/containers/:id/blocks", handle_list_blocks),
-  http.post("/api/v1/workspaces/:ws/containers/:id/blocks", handle_upsert_block),
-  http.delete("/api/v1/workspaces/:ws/containers/:id/blocks/:bid", handle_delete_block),
-  http.delete("/api/v1/workspaces/:ws/nodes/:id", handle_delete_node),
-  http.post("/api/v1/workspaces/:ws/nodes/batch-delete", handle_batch_delete_nodes),
-  http.post("/api/v1/workspaces/:ws/move-pages", handle_move_pages),
-  http.get("/api/v1/workspaces/:ws/trash", handle_list_trash),
-  http.post("/api/v1/workspaces/:ws/trash", handle_trash),
-  http.post("/api/v1/workspaces/:ws/trash/restore", handle_restore_trash),
-  http.post("/api/v1/workspaces/:ws/trash/purge", handle_purge_trash),
-  http.post("/api/v1/workspaces/:ws/trash/empty", handle_empty_trash),
-  http.post("/api/v1/workspaces/:ws/nodes/:id/place-back", handle_place_back),
-  http.post("/api/v1/workspaces/:ws/nodes/:id/text-back", handle_text_back),
-  http.get("/api/v1/workspaces/:ws/shares", handle_list_workspace_shares),
-  http.get("/api/v1/workspaces/:ws/nodes/:id/share", handle_get_page_share),
-  http.post("/api/v1/workspaces/:ws/nodes/:id/share", handle_create_page_share),
-  http.put("/api/v1/workspaces/:ws/nodes/:id/share", handle_upsert_page_share),
-  http.delete("/api/v1/workspaces/:ws/nodes/:id/share", handle_revoke_page_share),
-  http.post("/api/v1/workspaces/:ws/nodes/:id/publish/push", handle_publish_push),
-  http.get("/api/v1/workspaces/:ws/nodes/:id/publish/export", handle_publish_export),
-  http.get("/s/:token", handle_public_share_page),
-  http.post("/s/:token/unlock", handle_public_share_unlock),
-  http.get("/s/:token/blob/:hash", handle_public_share_blob),
-  http.get("/s/:token/:page", handle_public_share_subpage),
-  http.get("/p/:slug", handle_public_slug_page),
-  http.post("/p/:slug/unlock", handle_public_slug_unlock),
-  http.get("/p/:slug/blob/:hash", handle_public_slug_blob),
-  http.get("/p/:slug/sitemap.xml", handle_public_slug_sitemap),
-  http.get("/p/:slug/robots.txt", handle_public_slug_robots),
-  http.get("/p/:slug/:page", handle_public_slug_subpage),
-  http.post("/api/v1/workspaces/:ws/blocks/:bid/promote", handle_promote_block),
-  http.get("/api/v1/workspaces/:ws/blocks/:bid/rows", handle_collection_rows),
-  http.post("/api/v1/workspaces/:ws/nodes/:id/insert-template", handle_insert_template),
-  http.post("/api/v1/workspaces/:ws/blobs", handle_upload_blob),
-  http.get("/api/v1/workspaces/:ws/blobs", handle_list_attachments),
-  http.delete("/api/v1/workspaces/:ws/blobs/:id", handle_delete_attachment),
-  http.get("/api/v1/workspaces/:ws/models", handle_list_models),
-  http.post("/api/v1/workspaces/:ws/models", handle_upsert_model),
-  http.get("/api/v1/workspaces/:ws/models/:name/form", handle_model_form),
-  http.delete("/api/v1/workspaces/:ws/models/by-id/:id", handle_delete_model_by_id),
-  http.delete("/api/v1/workspaces/:ws/models/:name", handle_delete_model),
-  http.get("/api/v1/workspaces/:ws/blueprint.dcf", handle_blueprint),
-  http.post("/api/v1/workspaces", handle_create_workspace),
-  http.patch("/api/v1/workspaces/:ws", handle_rename_workspace),
-  http.delete("/api/v1/workspaces/:ws", handle_delete_workspace),
-  http.get("/api/v1/backups", handle_list_backups),
-  http.post("/api/v1/backups", handle_create_backup),
-  http.get("/api/v1/backups/:name", handle_download_backup),
-  http.post("/api/v1/workspaces/:ws/hooks/:id", handle_inbound_hook),
-  http.post("/api/v1/workspaces/:ws/automations/preview", handle_preview_matches),
-  http.get("/api/v1/workspaces/:ws/automations/delta-state", handle_list_delta_states),
-  http.post("/api/v1/workspaces/:ws/automations/:id/run", handle_run_automation),
-  http.post("/api/v1/workspaces/:ws/automations/:id/reset-delta", handle_reset_automation_delta),
-  http.post("/api/v1/workspaces/:ws/reports/:id/render", handle_render_report),
-  http.get("/api/v1/workspaces/:ws/secrets", handle_list_secrets),
-  http.put("/api/v1/workspaces/:ws/secrets/:name", handle_set_secret),
-  http.delete("/api/v1/workspaces/:ws/secrets/:name", handle_delete_secret),
-  http.get("/api/v1/workspaces/:ws/connections", handle_list_connections),
-  http.put("/api/v1/workspaces/:ws/connections/:name", handle_upsert_connection),
-  http.delete("/api/v1/workspaces/:ws/connections/:name", handle_delete_connection),
-  http.post("/api/v1/workspaces/:ws/connections/:name/refresh", handle_refresh_connection),
-  http.post("/api/v1/workspaces/:ws/connections/:name/test", handle_test_connection),
-  http.get("/api/v1/workspaces/:ws/connections/:name/resources", handle_connection_resources),
-  http.get("/api/v1/workspaces/:ws/connections/:name/oauth/start", handle_connection_oauth_start),
-  http.post("/api/v1/workspaces/:ws/connections/:name/oauth/start", handle_connection_oauth_start_post),
-  http.get("/api/v1/connections/oauth/callback", handle_connection_oauth_callback),
-  http.get("/api/v1/workspaces/:ws/connection-inputs", handle_list_connection_inputs),
-  http.post("/api/v1/workspaces/:ws/connection-inputs", handle_create_connection_input),
-  http.post("/api/v1/workspaces/:ws/connection-inputs/test", handle_test_connection_input),
-  http.put("/api/v1/workspaces/:ws/connection-inputs/:id", handle_update_connection_input),
-  http.delete("/api/v1/workspaces/:ws/connection-inputs/:id", handle_delete_connection_input),
-  http.get("/api/v1/workspaces/:ws/connection-outputs", handle_list_connection_outputs),
-  http.post("/api/v1/workspaces/:ws/connection-outputs", handle_create_connection_output),
-  http.post("/api/v1/workspaces/:ws/connection-outputs/test", handle_test_connection_output),
-  http.put("/api/v1/workspaces/:ws/connection-outputs/:id", handle_update_connection_output),
-  http.delete("/api/v1/workspaces/:ws/connection-outputs/:id", handle_delete_connection_output),
-  http.get("/api/v1/workspaces/:ws/integrations", handle_list_integrations),
-  http.get("/api/v1/workspaces/:ws/integrations/community", handle_community_integrations_registry),
-  http.post("/api/v1/workspaces/:ws/integrations/official/:id/toggle", handle_toggle_official_integration),
-  http.post("/api/v1/workspaces/:ws/integrations/install-url", handle_install_integration_url),
-  http.put("/api/v1/workspaces/:ws/integrations/:id", handle_save_integration_pack),
-  http.delete("/api/v1/workspaces/:ws/integrations/:id", handle_delete_integration_pack),
-  http.get("/api/v1/workspaces/:ws/ai/providers", handle_ai_providers),
-  http.post("/api/v1/workspaces/:ws/ai/complete", handle_ai_complete),
-  http.post("/api/v1/workspaces/:ws/ai/ask-vault", handle_ai_ask_vault),
-  http.get("/api/v1/workspaces/:ws/calendar.ics", handle_calendar_ics),
-  http.post("/api/v1/login", handle_login),
-  http.post("/api/v1/logout", handle_logout),
-  http.delete("/api/v1/sync/devices/:device", handle_revoke_device),
-  http.post("/api/v1/sync/join", handle_sync_join),
-  http.get("/api/v1/sync/snapshot", handle_sync_snapshot),
-  http.put("/api/v1/sync/blobs/:hash", handle_sync_put_blob),
-  http.get("/api/v1/relay/status", handle_vault_relay_status),
-  http.post("/api/v1/relay/connect", handle_vault_relay_connect),
-  http.post("/api/v1/relay/sync", handle_vault_relay_sync_now),
-  http.post("/api/v1/relay/disconnect", handle_vault_relay_disconnect),
-  http.post("/api/v1/relay/vaults", handle_vault_relay_list_vaults),
-  http.get("/api/v1/relay/devices", handle_vault_relay_devices),
-  http.delete("/api/v1/relay/devices/:device_id", handle_vault_relay_revoke_device),
-  http.post("/api/v1/relay/compact", handle_vault_relay_compact),
-]
+fn make_server_routes() []http.Route<ServerApp> in region {
+  raw: [124]http.Route<ServerApp> = [
+    http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
+    http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
+    http.post("/api/v1/workspaces/:ws/presence", handle_presence),
+    http.post("/api/v1/workspaces/:ws/nodes/bodies", handle_batch_node_bodies),
+    http.get("/api/v1/workspaces/:ws/nodes/:id", handle_get_node),
+    http.patch("/api/v1/workspaces/:ws/nodes/:id", handle_update_node),
+    http.get("/api/v1/bootstrap", handle_bootstrap),
+    http.get("/api/v1/workspaces/:ws/bootstrap", handle_workspace_bootstrap),
+    http.get("/api/v1/workspaces/:ws/nodes", handle_list_nodes),
+    http.post("/api/v1/workspaces/:ws/nodes", handle_create_node),
+    http.post("/api/v1/workspaces/:ws/query", handle_query),
+    http.get("/api/v1/workspaces/:ws/search", handle_search_nodes),
+    http.get("/api/v1/workspaces/:ws/blocks", handle_list_all_blocks),
+    http.get("/api/v1/blobs/:hash", handle_get_blob),
+    http.get("/", handle_root),
+    http.get("/api/v1/meta", handle_meta),
+    http.get("/api/v1/unfurl", handle_unfurl),
+    http.get("/api/v1/workspaces", handle_list_workspaces),
+    http.get("/api/v1/sync/pull", handle_sync_pull),
+    http.post("/api/v1/sync/push", handle_sync_push),
+    http.get("/api/v1/sync/status", handle_sync_status),
+    http.get("/api/v1/sync/ping", handle_sync_ping),
+    http.get("/api/v1/workspaces/:ws/events", handle_list_events),
+    http.get("/api/v1/workspaces/:ws/automation-runs", handle_list_automation_runs),
+    http.get("/api/v1/workspaces/:ws/containers/:id/blocks", handle_list_blocks),
+    http.post("/api/v1/workspaces/:ws/containers/:id/blocks", handle_upsert_block),
+    http.delete("/api/v1/workspaces/:ws/containers/:id/blocks/:bid", handle_delete_block),
+    http.delete("/api/v1/workspaces/:ws/nodes/:id", handle_delete_node),
+    http.post("/api/v1/workspaces/:ws/nodes/batch-delete", handle_batch_delete_nodes),
+    http.post("/api/v1/workspaces/:ws/move-pages", handle_move_pages),
+    http.get("/api/v1/workspaces/:ws/trash", handle_list_trash),
+    http.post("/api/v1/workspaces/:ws/trash", handle_trash),
+    http.post("/api/v1/workspaces/:ws/trash/restore", handle_restore_trash),
+    http.post("/api/v1/workspaces/:ws/trash/purge", handle_purge_trash),
+    http.post("/api/v1/workspaces/:ws/trash/empty", handle_empty_trash),
+    http.post("/api/v1/workspaces/:ws/nodes/:id/place-back", handle_place_back),
+    http.post("/api/v1/workspaces/:ws/nodes/:id/text-back", handle_text_back),
+    http.get("/api/v1/workspaces/:ws/shares", handle_list_workspace_shares),
+    http.get("/api/v1/workspaces/:ws/nodes/:id/share", handle_get_page_share),
+    http.post("/api/v1/workspaces/:ws/nodes/:id/share", handle_create_page_share),
+    http.put("/api/v1/workspaces/:ws/nodes/:id/share", handle_upsert_page_share),
+    http.delete("/api/v1/workspaces/:ws/nodes/:id/share", handle_revoke_page_share),
+    http.post("/api/v1/workspaces/:ws/nodes/:id/publish/push", handle_publish_push),
+    http.get("/api/v1/workspaces/:ws/nodes/:id/publish/export", handle_publish_export),
+    http.get("/s/:token", handle_public_share_page),
+    http.post("/s/:token/unlock", handle_public_share_unlock),
+    http.get("/s/:token/blob/:hash", handle_public_share_blob),
+    http.get("/s/:token/:page", handle_public_share_subpage),
+    http.get("/p/:slug", handle_public_slug_page),
+    http.post("/p/:slug/unlock", handle_public_slug_unlock),
+    http.get("/p/:slug/blob/:hash", handle_public_slug_blob),
+    http.get("/p/:slug/sitemap.xml", handle_public_slug_sitemap),
+    http.get("/p/:slug/robots.txt", handle_public_slug_robots),
+    http.get("/p/:slug/:page", handle_public_slug_subpage),
+    http.post("/api/v1/workspaces/:ws/blocks/:bid/promote", handle_promote_block),
+    http.get("/api/v1/workspaces/:ws/blocks/:bid/rows", handle_collection_rows),
+    http.post("/api/v1/workspaces/:ws/nodes/:id/insert-template", handle_insert_template),
+    http.post("/api/v1/workspaces/:ws/blobs", handle_upload_blob),
+    http.get("/api/v1/workspaces/:ws/blobs", handle_list_attachments),
+    http.delete("/api/v1/workspaces/:ws/blobs/:id", handle_delete_attachment),
+    http.get("/api/v1/workspaces/:ws/models", handle_list_models),
+    http.post("/api/v1/workspaces/:ws/models", handle_upsert_model),
+    http.get("/api/v1/workspaces/:ws/models/:name/form", handle_model_form),
+    http.delete("/api/v1/workspaces/:ws/models/by-id/:id", handle_delete_model_by_id),
+    http.delete("/api/v1/workspaces/:ws/models/:name", handle_delete_model),
+    http.get("/api/v1/workspaces/:ws/blueprint.dcf", handle_blueprint),
+    http.post("/api/v1/workspaces", handle_create_workspace),
+    http.patch("/api/v1/workspaces/:ws", handle_rename_workspace),
+    http.delete("/api/v1/workspaces/:ws", handle_delete_workspace),
+    http.get("/api/v1/backups", handle_list_backups),
+    http.post("/api/v1/backups", handle_create_backup),
+    http.get("/api/v1/backups/:name", handle_download_backup),
+    http.post("/api/v1/workspaces/:ws/hooks/:id", handle_inbound_hook),
+    http.post("/api/v1/workspaces/:ws/automations/preview", handle_preview_matches),
+    http.get("/api/v1/workspaces/:ws/automations/delta-state", handle_list_delta_states),
+    http.post("/api/v1/workspaces/:ws/automations/:id/run", handle_run_automation),
+    http.post("/api/v1/workspaces/:ws/automations/:id/reset-delta", handle_reset_automation_delta),
+    http.post("/api/v1/workspaces/:ws/reports/:id/render", handle_render_report),
+    http.get("/api/v1/workspaces/:ws/secrets", handle_list_secrets),
+    http.put("/api/v1/workspaces/:ws/secrets/:name", handle_set_secret),
+    http.delete("/api/v1/workspaces/:ws/secrets/:name", handle_delete_secret),
+    http.get("/api/v1/workspaces/:ws/connections", handle_list_connections),
+    http.put("/api/v1/workspaces/:ws/connections/:name", handle_upsert_connection),
+    http.delete("/api/v1/workspaces/:ws/connections/:name", handle_delete_connection),
+    http.post("/api/v1/workspaces/:ws/connections/:name/refresh", handle_refresh_connection),
+    http.post("/api/v1/workspaces/:ws/connections/:name/test", handle_test_connection),
+    http.get("/api/v1/workspaces/:ws/connections/:name/resources", handle_connection_resources),
+    http.get("/api/v1/workspaces/:ws/connections/:name/oauth/start", handle_connection_oauth_start),
+    http.post("/api/v1/workspaces/:ws/connections/:name/oauth/start", handle_connection_oauth_start_post),
+    http.get("/api/v1/connections/oauth/callback", handle_connection_oauth_callback),
+    http.get("/api/v1/workspaces/:ws/connection-inputs", handle_list_connection_inputs),
+    http.post("/api/v1/workspaces/:ws/connection-inputs", handle_create_connection_input),
+    http.post("/api/v1/workspaces/:ws/connection-inputs/test", handle_test_connection_input),
+    http.put("/api/v1/workspaces/:ws/connection-inputs/:id", handle_update_connection_input),
+    http.delete("/api/v1/workspaces/:ws/connection-inputs/:id", handle_delete_connection_input),
+    http.get("/api/v1/workspaces/:ws/connection-outputs", handle_list_connection_outputs),
+    http.post("/api/v1/workspaces/:ws/connection-outputs", handle_create_connection_output),
+    http.post("/api/v1/workspaces/:ws/connection-outputs/test", handle_test_connection_output),
+    http.put("/api/v1/workspaces/:ws/connection-outputs/:id", handle_update_connection_output),
+    http.delete("/api/v1/workspaces/:ws/connection-outputs/:id", handle_delete_connection_output),
+    http.get("/api/v1/workspaces/:ws/integrations", handle_list_integrations),
+    http.get("/api/v1/workspaces/:ws/integrations/community", handle_community_integrations_registry),
+    http.post("/api/v1/workspaces/:ws/integrations/official/:id/toggle", handle_toggle_official_integration),
+    http.post("/api/v1/workspaces/:ws/integrations/install-url", handle_install_integration_url),
+    http.put("/api/v1/workspaces/:ws/integrations/:id", handle_save_integration_pack),
+    http.delete("/api/v1/workspaces/:ws/integrations/:id", handle_delete_integration_pack),
+    http.get("/api/v1/workspaces/:ws/ai/providers", handle_ai_providers),
+    http.post("/api/v1/workspaces/:ws/ai/complete", handle_ai_complete),
+    http.post("/api/v1/workspaces/:ws/ai/ask-vault", handle_ai_ask_vault),
+    http.get("/api/v1/workspaces/:ws/calendar.ics", handle_calendar_ics),
+    http.post("/api/v1/login", handle_login),
+    http.post("/api/v1/logout", handle_logout),
+    http.delete("/api/v1/sync/devices/:device", handle_revoke_device),
+    http.post("/api/v1/sync/join", handle_sync_join),
+    http.get("/api/v1/sync/snapshot", handle_sync_snapshot),
+    http.put("/api/v1/sync/blobs/:hash", handle_sync_put_blob),
+    http.get("/api/v1/relay/status", handle_vault_relay_status),
+    http.post("/api/v1/relay/connect", handle_vault_relay_connect),
+    http.post("/api/v1/relay/sync", handle_vault_relay_sync_now),
+    http.post("/api/v1/relay/disconnect", handle_vault_relay_disconnect),
+    http.post("/api/v1/relay/vaults", handle_vault_relay_list_vaults),
+    http.get("/api/v1/relay/devices", handle_vault_relay_devices),
+    http.delete("/api/v1/relay/devices/:device_id", handle_vault_relay_revoke_device),
+    http.post("/api/v1/relay/compact", handle_vault_relay_compact),
+  ]
+  out := #alloc([]http.Route<ServerApp>, raw.len)
+  for i in 0..raw.len { out[i] = raw[i] }
+  return out
+}
 
 fn ascii_equal_ci(a: str, b: str) bool {
   if a.len != b.len { return false }
@@ -374,10 +432,7 @@ pub fn origin_allowed(origin: str, host: str) bool {
 
 fn origin_allowed_for_req(origin: str, host: str, req: *const http.Request) bool {
   if origin.len == 0 { return false }
-  for i in 0..allowed_origins_count {
-    a := #cast(str, allowed_origins_buf[i].buf[..allowed_origins_buf[i].len])
-    if ascii_equal_ci(a, origin) { return true }
-  }
+  if is_allowed_origin_listed(origin) { return true }
   scheme := origin_scheme(origin)
   if scheme.len == 0 { return false }
   authority := strip_scheme(origin)
@@ -388,7 +443,7 @@ fn origin_allowed_for_req(origin: str, host: str, req: *const http.Request) bool
   }
   // Desktop mode pins CORS strictly to its own exact host:port; exposed servers
   // never trust arbitrary loopback origins unless explicitly allowlisted.
-  if desktop_mode || server_is_exposed() { return false }
+  if is_desktop_mode() || server_is_exposed() { return false }
   return is_loopback_authority(authority)
 }
 
@@ -457,14 +512,12 @@ fn is_compressible_mime(mime: str) bool {
     mime == "image/svg+xml"
 }
 
-fn stream_file_response(res: *http.Response, fpath: str, opts: http.ResponseOptions) !io.IoErr {
-  f := try fs.open(fpath)
-  defer fs.close(&f)
+fn stream_open_file_response(res: *http.Response, f: *fs.File, opts: http.ResponseOptions) !io.IoErr {
   body := try http.respond_stream(res, opts)
   w := http.body_writer(&body)
   buf: [65536]u8
   for {
-    n := fs.read(&f, buf[..]) catch err {
+    n := fs.read(f, buf[..]) catch err {
       http.body_abort(&body)
       fail err
     }
@@ -477,10 +530,18 @@ fn stream_file_response(res: *http.Response, fpath: str, opts: http.ResponseOpti
   try http.body_finish(&body)
 }
 
-fn try_serve_static_file(res: *http.Response, req: *const http.Request, fpath: str, immutable: bool) bool !io.IoErr {
-  if !fs.exists(fpath) { return false }
-  info := fs.metadata(fpath) catch { return false }
-  if (info.mode & 0xF000) != 0x8000 { return false }
+fn stream_file_response(res: *http.Response, fpath: str, opts: http.ResponseOptions) !io.IoErr {
+  f := try fs.open(fpath)
+  defer fs.close(&f)
+  try stream_open_file_response(res, &f, opts)
+}
+
+fn try_serve_static_file(res: *http.Response, req: *const http.Request, root: fs.Root, rel_path: str, immutable: bool) bool !io.IoErr {
+  if rel_path.len == 0 || root.path.len == 0 { return false }
+  f := fs.open_in(root, rel_path) catch { return false }
+  defer fs.close(&f)
+  info := fs.file_metadata(&f) catch { return false }
+  if !fs.is_file(info) { return false }
   max_bytes: usize = 16 * (1024 * 1024)
   fsize := #cast(usize, info.size)
   if fsize > max_bytes { return false }
@@ -502,8 +563,8 @@ fn try_serve_static_file(res: *http.Response, req: *const http.Request, fpath: s
       })
       return true
     }
-    data := fs.read_all(fpath, max_bytes) catch { return false }
-    mime := static_mime_for_path(fpath)
+    data := fs.read_contents(&f, max_bytes) catch { return false }
+    mime := static_mime_for_path(rel_path)
     headers: [4]http.Header = [
       .{ name: "ETag", value: etag },
       .{ name: "Cache-Control", value: cache },
@@ -528,14 +589,16 @@ fn try_serve_static_file(res: *http.Response, req: *const http.Request, fpath: s
 }
 
 fn try_serve_ui_path(res: *http.Response, req: *const http.Request, p: str, immutable: bool) bool !io.IoErr in region {
-  if !ui_enabled { return false }
+  if !is_ui_enabled() { return false }
+  rel := p
+  for rel.len > 0 && rel[0] == '/' { rel = rel[1..] }
   ui_root := ui_root_str()
   if ui_root.len > 0 {
-    if try try_serve_static_file(res, req, strings.format("{}{}", ui_root, p), immutable) { return true }
+    if try try_serve_static_file(res, req, fs.Root{ path: ui_root }, rel, immutable) { return true }
   }
   if try try_serve_embedded_ui(res, req, p, immutable) { return true }
   if ui_root.len == 0 {
-    if try try_serve_static_file(res, req, strings.format("web/dist{}", p), immutable) { return true }
+    if try try_serve_static_file(res, req, fs.Root{ path: "web/dist" }, rel, immutable) { return true }
   }
   return false
 }
@@ -551,7 +614,7 @@ fn handle_fallback(res: *http.Response, req: *const http.Request, app: *ServerAp
       if try try_handle_custom_domain_site(res, req, app) { return }
     }
     // Serve the built web UI for non-API GET requests, unless started with --no-ui.
-    if ui_enabled && req.method == "GET" && !strings.starts_with(req.path, "/api/") {
+    if is_ui_enabled() && req.method == "GET" && !strings.starts_with(req.path, "/api/") {
       p := req.path
       if !strings.contains(p, "..") && !strings.contains(p, "\\") && !strings.contains(p, "\x00") {
         is_asset := strings.starts_with(p, "/assets/")
@@ -622,7 +685,7 @@ fn request_actor(req: *const http.Request) str {
 }
 
 fn handle_root(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  if ui_enabled {
+  if is_ui_enabled() {
     region req_reg(label: "server.root", limit: 16 * 1024 * 1024) {
       if try try_serve_ui_path(res, req, "/index.html", false) { return }
     }
@@ -711,12 +774,21 @@ fn handle_download_backup(res: *http.Response, req: *const http.Request, app: *S
       try send_json(res, 400, encode_error("invalid backup filename"))
       return
     }
-    fpath: str = ""
     bdir := core.backups_dir(app.engine)
-    if bdir.len > 0 {
-      fpath = strings.format("{}/{}", bdir, name)
+    if bdir.len == 0 {
+      try send_json(res, 404, encode_error("backup not found"))
+      return
     }
-    if fpath.len == 0 || !fs.exists(fpath) {
+    f := fs.open_in(fs.Root{ path: bdir }, name) catch {
+      try send_json(res, 404, encode_error("backup not found"))
+      return
+    }
+    defer fs.close(&f)
+    info := fs.file_metadata(&f) catch {
+      try send_json(res, 404, encode_error("backup not found"))
+      return
+    }
+    if !fs.is_file(info) {
       try send_json(res, 404, encode_error("backup not found"))
       return
     }
@@ -726,7 +798,7 @@ fn handle_download_backup(res: *http.Response, req: *const http.Request, app: *S
     headers[1] = .{ name: "X-Content-Type-Options", value: "nosniff" }
     headers[2] = .{ name: "Cache-Control", value: "no-store" }
     n := add_cors_headers(headers[..], 3)
-    stream_file_response(res, fpath, .{
+    stream_open_file_response(res, &f, .{
       status: 200,
       content_type: "application/octet-stream",
       headers: headers[..n],
@@ -1581,16 +1653,20 @@ fn encode_made_page(eng: *const core.Engine, made: core.MadePage) str in region 
 const MaxBatchBodyIds: usize = 200
 
 fn parse_batch_body_ids(ids_val: *const json.Value) []i64 in region {
-  raw_len := json.count(ids_val)
   ids: [..]i64
+  if !json.is_array(ids_val) { return ids[..] }
+  raw_len := json.count(ids_val)
   cap := raw_len
   if cap > MaxBatchBodyIds { cap = MaxBatchBodyIds }
   #reserve(&ids, cap)
   seen: map[i64]bool
   #reserve(&seen, cap)
-  for i in 0..raw_len {
+  next_el := ids_val.first
+  for next_el != nil {
+    el := next_el
+    next_el = next_el.next
     if ids.len >= MaxBatchBodyIds { break }
-    nid := json.as<i64>(json.at(ids_val, i)) catch 0
+    nid := json.as<i64>(el) catch 0
     if nid <= 0 || (nid in seen) { continue }
     seen[nid] = true
     #push(&ids, nid)
@@ -2204,10 +2280,10 @@ fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *Serv
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    qbuf := #alloc([]u8, 1024)
-    q := http.query_or(req, "q", qbuf, "") catch ""
-    lbuf := #alloc([]u8, 64)
-    lstr := http.query_or(req, "limit", lbuf, "50") catch "50"
+    qbuf: [1024]u8
+    q := http.query_or(req, "q", qbuf[..], "") catch ""
+    lbuf: [64]u8
+    lstr := http.query_or(req, "limit", lbuf[..], "50") catch "50"
     limit := parse.value<i64>(lstr) catch 50
     nodes: []const core.Node
     all_models: []const core.NodeModelRow
@@ -2241,16 +2317,16 @@ fn handle_list_events(res: *http.Response, req: *const http.Request, app: *Serve
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    sbuf := #alloc([]u8, 64)
-    sstr := http.query_or(req, "since", sbuf, "0") catch "0"
+    sbuf: [64]u8
+    sstr := http.query_or(req, "since", sbuf[..], "0") catch "0"
     since_seq := parse.value<i64>(sstr) catch 0
     if since_seq < 0 { since_seq = 0 }
-    lbuf := #alloc([]u8, 64)
-    lstr := http.query_or(req, "limit", lbuf, "100") catch "100"
+    lbuf: [64]u8
+    lstr := http.query_or(req, "limit", lbuf[..], "100") catch "100"
     limit := parse.value<i64>(lstr) catch 100
     if limit <= 0 || limit > 500 { limit = 100 }
-    obuf := #alloc([]u8, 16)
-    order := http.query_or(req, "order", obuf, "asc") catch "asc"
+    obuf: [16]u8
+    order := http.query_or(req, "order", obuf[..], "asc") catch "asc"
     events: []const core.EventRecord
     ok := true
     {
@@ -2529,31 +2605,39 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
       return
     }
 
-    abuf := #alloc([]u8, 32)
-    astr := http.query_or(req, "att", abuf, "") catch ""
+    abuf: [32]u8
+    astr := http.query_or(req, "att", abuf[..], "") catch ""
     att_id := parse.value<i64>(astr) catch 0
-    wbuf := #alloc([]u8, 32)
-    wstr := http.query_or(req, "ws", wbuf, "") catch ""
+    wbuf: [32]u8
+    wstr := http.query_or(req, "ws", wbuf[..], "") catch ""
     ws_scope := parse.value<i64>(wstr) catch 0
 
     mime: str = ""
     fname: str = hash
-    fpath: str = ""
+    bdir: str = ""
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      fpath = core.blob_file_path(app.engine, hash) catch ""
+      bdir = core.blobs_dir(app.engine)
       meta := core.get_blob_meta_by_hash_in_workspace(app.engine, ws_scope, hash, att_id) catch .{}
       mime = core.normalize_mime_type(meta.mime_type)
       if meta.filename.len > 0 { fname = meta.filename }
     }
     if mime.len == 0 { mime = "application/octet-stream" }
-    if fpath.len == 0 || !fs.exists(fpath) {
+    if bdir.len == 0 {
       try send_json(res, 404, encode_error("blob not found"))
       return
     }
-
-    info := fs.metadata(fpath) catch {
+    f := fs.open_in(fs.Root{ path: bdir }, hash) catch {
+      try send_json(res, 404, encode_error("blob not found"))
+      return
+    }
+    defer fs.close(&f)
+    info := fs.file_metadata(&f) catch {
+      try send_json(res, 404, encode_error("blob not found"))
+      return
+    }
+    if !fs.is_file(info) {
       try send_json(res, 404, encode_error("blob not found"))
       return
     }
@@ -2580,7 +2664,7 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
       n += 1
     }
     n = add_cors_headers(headers[..], n)
-    stream_file_response(res, fpath, .{
+    stream_open_file_response(res, &f, .{
       status: 200,
       content_type: mime,
       headers: headers[..n],
@@ -2682,9 +2766,7 @@ fn push_origins(out: *[..]str, list: str) in region {
 // Exits this server once parent_pid is gone, so a desktop app that crashed
 // doesn't leave its local server running. Checks /proc, so Linux only; on
 // other systems the app stops the server itself when it closes.
-fn parent_watch(app: *ServerApp) {
-  _ = app
-  pid := atomic.load_u64(&parent_pid_watched, atomic.Acquire)
+fn parent_watch(pid: u64) {
   region req_reg(label: "server.parent_watch", limit: 256 * 1024) {
     path := strings.format("/proc/{}", pid)
     if !fs.exists("/proc/self") { return }
@@ -2703,7 +2785,7 @@ fn server_config(spawner: *const thread.Spawner) evented.Config {
   config := evented.default_config()
   config.spawner = spawner
   config.connections_per_worker = 32
-  if desktop_mode { config.connections_per_worker = 16 }
+  if is_desktop_mode() { config.connections_per_worker = 16 }
   // Route handlers allocate large scratch buffers (e.g., Argon2id, queries) in
   // temporary arenas, so the per-worker request arena only needs modest room.
   config.request_arena_size = 1 * (1024 * 1024)
@@ -2725,15 +2807,18 @@ fn setup_origins(allow_origins: []const str) in region {
   for o in allow_origins {
     push_origins(&origins, o)
   }
-  allowed_origins_count = 0
-  for o in origins[..] {
-    if allowed_origins_count >= MaxAllowedOrigins { break }
-    if o.len == 0 || o.len > 256 { continue }
-    slot := &allowed_origins_buf[allowed_origins_count]
-    for i in 0..o.len { slot.buf[i] = o[i] }
-    slot.len = o.len
-    allowed_origins_count += 1
-    console.println("allowing cross-origin requests from {}", o)
+  {
+    st := sync.acquire(&allowed_origins)
+    defer sync.release(&allowed_origins)
+    st.count = 0
+    for o in origins[..] {
+      if st.count >= MaxAllowedOrigins { break }
+      if o.len == 0 || o.len > 256 { continue }
+      slot := &st.slots[st.count]
+      slot.len = slice.copy(slot.buf[..], o)
+      st.count += 1
+      console.println("allowing cross-origin requests from {}", o)
+    }
   }
 }
 
@@ -2746,12 +2831,12 @@ fn listen_address(host: str, port: u16) socket.Ipv4Address!io.IoErr in region {
   return try socket.parse_ipv4(strings.format("{}:{}", bind_host, port))
 }
 
-fn start_parent_watch(app: *ServerApp) !io.IoErr in region {
-  if parent_pid > 0 {
-    atomic.store_u64(&parent_pid_watched, #cast(u64, parent_pid), atomic.Release)
-    _ = try thread.spawn<ServerApp>(parent_watch, app, .{ stack_size: 256 * 1024 })
+fn start_parent_watch() !io.IoErr in region {
+  pid := get_parent_pid()
+  if pid > 0 {
+    _ = try thread.spawn<u64>(parent_watch, pid, .{ stack_size: 256 * 1024 })
   }
-  if !ui_enabled {
+  if !is_ui_enabled() {
     console.println("trackr: serving the API only (--no-ui)")
   }
 }
@@ -2762,13 +2847,11 @@ fn start_parent_watch(app: *ServerApp) !io.IoErr in region {
 pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []const str) !io.IoErr {
   app := ServerApp{ engine: engine }
   spawner := server_spawner()
-  router := http.router(routes[..], &app)
-  router.fallback = handle_fallback
   config := server_config(&spawner)
 
   workers: [8]evented.Worker
   worker_count: usize = 8
-  if desktop_mode { worker_count = 4 }
+  if is_desktop_mode() { worker_count = 4 }
   address: socket.Ipv4Address
   is_dev := false
   runs_auto := false
@@ -2792,9 +2875,11 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
       console.println("trackr: listening beyond this computer, so the API needs an access token (trackr token new)")
     }
   }
-  if router.failed { fail router.failure }
   // T1 process region: long-lived worker threads and evented server loop.
   region serve_reg(label: "trackr.serve") {
+    router := http.router(make_server_routes(), &app)
+    router.fallback = handle_fallback
+    if router.failed { fail router.failure }
     // A synced device syncs with home; only home runs automations.
     if is_dev {
       try start_sync_worker(&app)
@@ -2802,7 +2887,7 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
     if runs_auto {
       try start_automation_worker(&app)
     }
-    try start_parent_watch(&app)
+    try start_parent_watch()
     try evented.serve(workers[..worker_count], address, config, cors_dispatch, &router)
   }
 }

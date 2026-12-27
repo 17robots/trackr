@@ -646,7 +646,6 @@
 /* Floating Selection Context Toolbar */
 .cd-selection-bar {
   position: absolute;
-  transform: translate(-50%, -100%);
   z-index: 30;
   display: inline-flex;
   align-items: center;
@@ -726,11 +725,13 @@
 /* Bottom-Center Creation Dock */
 .cd-dock {
   position: absolute;
-  left: 50%;
+  left: 0;
+  right: 0;
   bottom: 16px;
-  transform: translateX(-50%);
+  width: fit-content;
+  margin-inline: auto;
   z-index: 25;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 3px;
   padding: 5px 6px;
@@ -771,9 +772,8 @@
 
 .cd-dock-popover {
   position: absolute;
-  left: 50%;
+  left: calc(50% - 130px);
   bottom: calc(100% + 10px);
-  transform: translateX(-50%);
   width: 260px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -906,9 +906,10 @@
 
 .cd-empty-hint {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  inset: 0;
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
   pointer-events: none;
   font-size: 13px;
   color: var(--muted);
@@ -1016,8 +1017,7 @@
 
 .cd-bar-popover {
   top: calc(100% + 6px);
-  left: 50%;
-  transform: translateX(-50%);
+  left: calc(50% - 84px);
 }
 
 .cd-export-popover {
@@ -1526,7 +1526,8 @@
   .cd-dock {
     bottom: 12px;
     left: 10px;
-    transform: none;
+    right: auto;
+    margin-inline: 0;
     max-width: calc(100vw - 20px);
     overflow-x: auto;
     scrollbar-width: none;

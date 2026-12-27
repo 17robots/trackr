@@ -5,6 +5,7 @@
 // Synced devices (see replica.dyn) get their own tokens, kept the same way in
 // sync_devices; token_owner accepts both.
 
+use crypto_core "core/crypto/core"
 use "core/crypto/sha256"
 use "core/io"
 use "core/encoding/hex"
@@ -19,7 +20,7 @@ pub struct AccessToken {
   created_at: str,
 }
 
-pub fn ensure_access_tables(db: *const orm.Db) !io.IoErr in region {
+pub fn ensure_access_tables(db: *const orm.Db) !io.IoErr {
   _ = try orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS access_tokens (name TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)",
@@ -29,12 +30,14 @@ pub fn ensure_access_tables(db: *const orm.Db) !io.IoErr in region {
 // The hex SHA-256 of a token, as stored.
 pub fn token_hash(token: str) str in region {
   digest: [32]u8
+  defer crypto_core.zeroize(digest[..])
   return hex.encode_str(sha256.sum(digest[..], token))
 }
 
 // A fresh random token: "trk_" and 64 hex digits.
 pub fn random_token() str!io.IoErr in region {
   raw: [32]u8
+  defer crypto_core.zeroize(raw[..])
   random.fill(raw[..]) catch { fail .Unsupported }
   return strings.format("{}{}", TokenPrefix, hex.encode_str(raw[..]))
 }

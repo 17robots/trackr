@@ -25,8 +25,7 @@ struct DbLoaderCtx {
   scope_node_id: orm.Null<i64>,
 }
 
-fn db_schema_load(user: rawptr, _base_path: str, import_path: str) dcf.SchemaLoadResult in region {
-  ctx := #cast(*const DbLoaderCtx, user)
+fn db_schema_load(ctx: *DbLoaderCtx, _base_path: str, import_path: str) dcf.SchemaLoadResult in region {
   // Allow `extend task` or `extend task.schema.dcf` or `extend models/task`.
   name := import_path
   if strings.ends_with(name, ".schema.dcf") {
@@ -56,7 +55,7 @@ pub fn compile_model_schema_scoped(
   schema_dcf: str,
 ) *const dcf.Schema!io.IoErr in region {
   ctx := DbLoaderCtx{ eng: eng, workspace_id: workspace_id, scope_node_id: scope_node_id }
-  loader := dcf.SchemaLoader{ load: db_schema_load, user: #cast(rawptr, &ctx) }
+  loader := dcf.schema_loader(&ctx, db_schema_load, nil)
   s := dcf.parse_schema_with_loader(schema_dcf, model_name, &loader) catch err {
     set_last_error(eng, dcf.format_error(err))
     fail .InvalidInput

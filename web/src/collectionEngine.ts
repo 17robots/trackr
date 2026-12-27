@@ -189,11 +189,6 @@ export function collectColumns(
     seen.add("page");
     cols.push("page");
   }
-  // Rows can be any kind of page; once they differ, a view column says which.
-  if (nodes.some((n) => pageViewOf(n) !== "text") && !nodes.some((n) => n.props.view !== undefined)) {
-    seen.add("view");
-    cols.push("view");
-  }
   if (modelForm) {
     for (const f of modelForm.fields) {
       if (!isInternalPropKey(f.name) && !seen.has(f.name)) {

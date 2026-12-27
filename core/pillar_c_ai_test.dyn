@@ -132,10 +132,12 @@ fn test_pillar_c_ai_history_coalescing_utf8_buffers_custom_url_and_keywords() {
     // 4. UTF-8 safe trim_note_for_prompt & compact_snippet
     utf8_sample := "Hello café — 東京 🚀 world 日本語テスト"
     for cut in 1..utf8_sample.len {
-      trimmed := trim_note_for_prompt(utf8_sample, cut)
-      testing.expect(is_valid_utf8(trimmed), strings.format("trim_note_for_prompt valid UTF-8 at cut {}", cut))
-      snip := compact_snippet(utf8_sample, cut)
-      testing.expect(is_valid_utf8(snip), strings.format("compact_snippet valid UTF-8 at cut {}", cut))
+      region scratch(block: 4 * 1024) {
+        trimmed := trim_note_for_prompt(utf8_sample, cut)
+        testing.expect(is_valid_utf8(trimmed), strings.format("trim_note_for_prompt valid UTF-8 at cut {}", cut))
+        snip := compact_snippet(utf8_sample, cut)
+        testing.expect(is_valid_utf8(snip), strings.format("compact_snippet valid UTF-8 at cut {}", cut))
+      }
     }
 
     // 5. extract_search_keywords keeps non-ASCII terms (accented, CJK, Cyrillic)

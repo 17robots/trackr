@@ -149,8 +149,11 @@ struct RateLimitBucket {
   hits: i64,
 }
 
-rate_limit_lock: sync.Mutex = sync.mutex()
-rate_limit_buckets: [1024]RateLimitBucket
+struct RateLimitTable {
+  buckets: [1024]RateLimitBucket,
+}
+
+rate_limit_table: sync.Locked<RateLimitTable>
 
 fn rl_hash(purpose: str, key: str) u64 {
   h: u64 = 2166136261
@@ -176,8 +179,8 @@ fn rate_limit_hit(purpose: str, key: str, window_sec: i64, max_hits: i64, record
   if key.len == 0 || max_hits <= 0 || window_sec <= 0 { return 0 }
   h := rl_hash(purpose, key)
   now := time.realtime_now().seconds
-  sync.lock(&rate_limit_lock)
-  defer sync.unlock(&rate_limit_lock)
+  tbl := sync.acquire(&rate_limit_table)
+  defer sync.release(&rate_limit_table)
 
   start := #cast(usize, h % RateLimitSlots)
   chosen: usize = start
@@ -185,7 +188,7 @@ fn rate_limit_hit(purpose: str, key: str, window_sec: i64, max_hits: i64, record
   expired_slot: usize = RateLimitSlots
   for probe in 0..16 {
     idx := (start + probe) % RateLimitSlots
-    b := &rate_limit_buckets[idx]
+    b := &tbl.buckets[idx]
     if b.hash == h {
       chosen = idx
       found = true
@@ -207,10 +210,10 @@ fn rate_limit_hit(purpose: str, key: str, window_sec: i64, max_hits: i64, record
     if !record { return 0 }
     idx := start
     if expired_slot < RateLimitSlots { idx = expired_slot }
-    rate_limit_buckets[idx] = .{ hash: h, window_start: now, hits: 1 }
+    tbl.buckets[idx] = .{ hash: h, window_start: now, hits: 1 }
     return 0
   }
-  b := &rate_limit_buckets[chosen]
+  b := &tbl.buckets[chosen]
   if now - b.window_start >= window_sec {
     if record {
       b.window_start = now
@@ -232,16 +235,16 @@ fn rate_limit_hit(purpose: str, key: str, window_sec: i64, max_hits: i64, record
 fn rate_limit_reset(purpose: str, key: str) {
   if key.len == 0 { return }
   h := rl_hash(purpose, key)
-  sync.lock(&rate_limit_lock)
-  defer sync.unlock(&rate_limit_lock)
+  tbl := sync.acquire(&rate_limit_table)
+  defer sync.release(&rate_limit_table)
   start := #cast(usize, h % RateLimitSlots)
   for probe in 0..16 {
     idx := (start + probe) % RateLimitSlots
-    if rate_limit_buckets[idx].hash == h {
-      rate_limit_buckets[idx] = .{ hash: RateLimitTombstone }
+    if tbl.buckets[idx].hash == h {
+      tbl.buckets[idx] = .{ hash: RateLimitTombstone }
       return
     }
-    if rate_limit_buckets[idx].hash == 0 { return }
+    if tbl.buckets[idx].hash == 0 { return }
   }
 }
 
@@ -312,11 +315,11 @@ fn dir_bytes_shallow(dir_path: str) i64 {
 // Total disk bytes (.trackr SQLite DB + .blobs/ dir) across all vaults owned by user_id.
 fn user_storage_used_bytes(user_id: i64) i64 in region {
   sq.checkout(&accounts_gate)
-  owned := core.member_vaults(accounts_holder.acc, user_id)
+  owned := core.member_vaults(accounts_db(), user_id)
   owned_only := #alloc([]str, owned.len)
   owned_n: usize = 0
   for v in owned {
-    if core.vault_role(accounts_holder.acc, v, user_id) == "owner" {
+    if core.vault_role(accounts_db(), v, user_id) == "owner" {
       owned_only[owned_n] = v
       owned_n += 1
     }
@@ -333,14 +336,14 @@ fn user_storage_used_bytes(user_id: i64) i64 in region {
     defer release_vault_idx(idx)
     mine := false
     for j in 0..owned_n {
-      if owned_only[j] == vault_host.slots[idx].name {
+      if owned_only[j] == vault_slot(idx).name {
         mine = true
         break
       }
     }
     if !mine { continue }
     if path_n < paths.len {
-      paths[path_n] = #clone(vault_host.slots[idx].full_path)
+      paths[path_n] = #clone(vault_slot(idx).full_path)
       path_n += 1
     }
   }
@@ -365,10 +368,10 @@ fn check_blob_storage_quota(
   slot: *VaultSlot,
   incoming_bytes: i64,
 ) bool !io.IoErr in region {
-  if accounts_holder.acc == nil { return true }
+  if accounts_db() == nil { return true }
   if !enforce_plans_effective() { return true }
   sq.checkout(&accounts_gate)
-  vplan := core.vault_owner_plan(accounts_holder.acc, slot.name)
+  vplan := core.vault_owner_plan(accounts_db(), slot.name)
   sq.checkin(&accounts_gate)
   if vplan.quota_bytes <= 0 { return true }
 
@@ -413,7 +416,7 @@ fn handle_update_account_email(
     sq.checkout(&accounts_gate)
     defer sq.checkin(&accounts_gate)
     for _ in 0..1 {
-      _ = core.set_billing_email(accounts_holder.acc, user.id, email) catch err {
+      _ = core.set_billing_email(accounts_db(), user.id, email) catch err {
         if err == .AlreadyExists {
           err_status = 409
         } else {
@@ -423,7 +426,7 @@ fn handle_update_account_email(
       }
     }
     if err_status == 0 {
-      core.record_audit(accounts_holder.acc, user.id, user.username, "auth.email_updated", user.username, email, client_ip)
+      core.record_audit(accounts_db(), user.id, user.username, "auth.email_updated", user.username, email, client_ip)
     }
   }
   if err_status == 409 {
@@ -485,7 +488,7 @@ fn handle_billing_checkout(
   }
 
   sq.checkout(&accounts_gate)
-  cur_plan := core.get_account_plan(accounts_holder.acc, user.id)
+  cur_plan := core.get_account_plan(accounts_db(), user.id)
   sq.checkin(&accounts_gate)
 
   form := strings.format(
@@ -549,7 +552,7 @@ fn handle_billing_portal(
     return
   }
   sq.checkout(&accounts_gate)
-  cur_plan := core.get_account_plan(accounts_holder.acc, user.id)
+  cur_plan := core.get_account_plan(accounts_db(), user.id)
   sq.checkin(&accounts_gate)
   if cur_plan.stripe_customer_id.len == 0 {
     try send_json(res, 400, "{\"error\":\"no active Stripe customer on this account\"}")
@@ -625,19 +628,19 @@ fn handle_forgot_password(res: *http.Response, req: *const http.Request) !io.IoE
       return
     }
     sq.checkout(&accounts_gate)
-    found := core.user_by_name(accounts_holder.acc, ident) catch .{}
+    found := core.user_by_name(accounts_db(), ident) catch .{}
     // Fallback lookup by account_plans.billing_email (API-BUG-12).
     if found.id == 0 && strings.contains(ident, "@") {
-      found = core.user_by_billing_email(accounts_holder.acc, ident) catch .{}
+      found = core.user_by_billing_email(accounts_db(), ident) catch .{}
     }
     to_email: str = ""
     token: str = ""
     if found.id > 0 && found.disabled == 0 {
-      pl := core.get_account_plan(accounts_holder.acc, found.id)
+      pl := core.get_account_plan(accounts_db(), found.id)
       if pl.billing_email.len > 0 { to_email = pl.billing_email }
       if to_email.len == 0 && strings.contains(found.username, "@") { to_email = found.username }
       if to_email.len > 0 {
-        token = core.create_password_reset(accounts_holder.acc, found.id, 3600) catch ""
+        token = core.create_password_reset(accounts_db(), found.id, 3600) catch ""
       }
     }
     sq.checkin(&accounts_gate)
@@ -658,7 +661,13 @@ fn handle_forgot_password(res: *http.Response, req: *const http.Request) !io.IoE
   try send_json(res, 200, "{\"ok\":true}")
 }
 
-fn handle_reset_password(res: *http.Response, req: *const http.Request) !io.IoErr in region {
+fn handle_reset_password(res: *http.Response, req: *const http.Request) !io.IoErr {
+  region reset_sec(label: "server.auth_reset_pw", limit: 256 * 1024, zero_on_exit: true) {
+    try handle_reset_password_inner(res, req)
+  }
+}
+
+fn handle_reset_password_inner(res: *http.Response, req: *const http.Request) !io.IoErr in region {
   client_ip := request_client_ip_from(res, req)
   if client_ip.len > 0 {
     ra := rate_limit_hit("reset_ip", client_ip, 900, 15, true)
@@ -678,7 +687,7 @@ fn handle_reset_password(res: *http.Response, req: *const http.Request) !io.IoEr
   token_ok := false
   {
     sq.checkout(&accounts_gate)
-    token_ok = core.has_valid_password_reset_token(accounts_holder.acc, token)
+    token_ok = core.has_valid_password_reset_token(accounts_db(), token)
     sq.checkin(&accounts_gate)
   }
   if !token_ok {
@@ -690,12 +699,12 @@ fn handle_reset_password(res: *http.Response, req: *const http.Request) !io.IoEr
     return
   }
   sq.checkout(&accounts_gate)
-  u := core.consume_password_reset_with_hash(accounts_holder.acc, token, pw_hash) catch {
+  u := core.consume_password_reset_with_hash(accounts_db(), token, pw_hash) catch {
     sq.checkin(&accounts_gate)
     try send_json(res, 400, "{\"error\":\"that reset link is invalid or has expired\"}")
     return
   }
-  core.record_audit(accounts_holder.acc, u.id, u.username, "auth.password_reset", u.username, "password reset via token", client_ip)
+  core.record_audit(accounts_db(), u.id, u.username, "auth.password_reset", u.username, "password reset via token", client_ip)
   sq.checkin(&accounts_gate)
   try send_json(res, 200, "{\"ok\":true}")
 }
@@ -712,17 +721,17 @@ fn handle_admin_user_reset_link(
   }
   client_ip := request_client_ip_from(res, req)
   sq.checkout(&accounts_gate)
-  target := core.user_by_id(accounts_holder.acc, target_uid) catch {
+  target := core.user_by_id(accounts_db(), target_uid) catch {
     sq.checkin(&accounts_gate)
     try send_json(res, 404, "{\"error\":\"user not found\"}")
     return
   }
-  token := core.create_password_reset(accounts_holder.acc, target.id, 3600) catch {
+  token := core.create_password_reset(accounts_db(), target.id, 3600) catch {
     sq.checkin(&accounts_gate)
     try send_json(res, 500, "{\"error\":\"could not create reset token\"}")
     return
   }
-  core.record_audit(accounts_holder.acc, actor.id, actor.username, "auth.reset_link_created", target.username, "admin generated reset link", client_ip)
+  core.record_audit(accounts_db(), actor.id, actor.username, "auth.reset_link_created", target.username, "admin generated reset link", client_ip)
   sq.checkin(&accounts_gate)
   pub_origin := email_link_public_origin(req)
   link: str
@@ -785,17 +794,17 @@ fn handle_orgs(
       {
         sq.checkout(&accounts_gate)
         defer sq.checkin(&accounts_gate)
-        orgs = core.list_orgs_for_user(accounts_holder.acc, user.id, user.is_admin != 0) catch []
+        orgs = core.list_orgs_for_user(accounts_db(), user.id, user.is_admin != 0) catch []
         roles = #alloc([]str, orgs.len)
         counts = #alloc([]i64, orgs.len)
         vault_lists = #alloc([][]str, orgs.len)
         for i in 0..orgs.len {
           o := orgs[i]
-          role := core.org_member_role(accounts_holder.acc, o.id, user.id)
+          role := core.org_member_role(accounts_db(), o.id, user.id)
           if role.len == 0 && user.is_admin != 0 { role = "admin" }
           roles[i] = role
-          counts[i] = core.org_member_count(accounts_holder.acc, o.id)
-          vault_lists[i] = core.list_org_vaults(accounts_holder.acc, o.id)
+          counts[i] = core.org_member_count(accounts_db(), o.id)
+          vault_lists[i] = core.list_org_vaults(accounts_db(), o.id)
         }
       }
       w := json.writer(#alloc([]u8, 2048 + orgs.len * 512))
@@ -821,16 +830,16 @@ fn handle_orgs(
       seats := json.get<i64>(body, "seats") catch 5
       client_ip := request_client_ip_from(res, req)
       sq.checkout(&accounts_gate)
-      if user.is_admin == 0 && (enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc)) {
-        pl := core.get_account_plan(accounts_holder.acc, user.id)
+      if user.is_admin == 0 && (is_enforce_plans() || core.enforce_plans_enabled(accounts_db())) {
+        pl := core.get_account_plan(accounts_db(), user.id)
         if pl.seats > 0 && seats > pl.seats { seats = pl.seats }
       }
-      org := core.create_org(accounts_holder.acc, user.id, name, slug, seats) catch {
+      org := core.create_org(accounts_db(), user.id, name, slug, seats) catch {
         sq.checkin(&accounts_gate)
         try send_json(res, 400, "{\"error\":\"could not create team (name invalid or slug already taken)\"}")
         return
       }
-      core.record_audit(accounts_holder.acc, user.id, user.username, "org.created", org.slug, org.name, client_ip)
+      core.record_audit(accounts_db(), user.id, user.username, "org.created", org.slug, org.name, client_ip)
       sq.checkin(&accounts_gate)
       w := json.writer(#alloc([]u8, 1024))
       json.object_begin(&w)
@@ -860,12 +869,12 @@ fn handle_orgs(
   }
 
   sq.checkout(&accounts_gate)
-  org := core.get_org_by_slug(accounts_holder.acc, slug) catch {
+  org := core.get_org_by_slug(accounts_db(), slug) catch {
     sq.checkin(&accounts_gate)
     try send_json(res, 404, "{\"error\":\"team not found\"}")
     return
   }
-  my_role := core.org_member_role(accounts_holder.acc, org.id, user.id)
+  my_role := core.org_member_role(accounts_db(), org.id, user.id)
   if my_role.len == 0 && user.is_admin == 0 {
     sq.checkin(&accounts_gate)
     try send_json(res, 403, "{\"error\":\"not a member of this team\"}")
@@ -875,8 +884,8 @@ fn handle_orgs(
   // GET / PATCH / DELETE /api/v1/orgs/:slug
   if sub.len == 0 {
     if req.method == "GET" {
-      members := core.list_org_members(accounts_holder.acc, org.id) catch []
-      vaults := core.list_org_vaults(accounts_holder.acc, org.id)
+      members := core.list_org_members(accounts_db(), org.id) catch []
+      vaults := core.list_org_vaults(accounts_db(), org.id)
       sq.checkin(&accounts_gate)
       w := json.writer(#alloc([]u8, 2048 + members.len * 192 + vaults.len * 64))
       json.object_begin(&w)
@@ -911,12 +920,12 @@ fn handle_orgs(
       if json.is_bool(json.object_get(body, "sso_only")) {
         next_sso = body_bool(body, "sso_only")
       }
-      core.update_org(accounts_holder.acc, org.id, next_name, next_seats, next_sso) catch {
+      core.update_org(accounts_db(), org.id, next_name, next_seats, next_sso) catch {
         sq.checkin(&accounts_gate)
         try send_json(res, 400, "{\"error\":\"could not update team\"}")
         return
       }
-      core.record_audit(accounts_holder.acc, user.id, user.username, "org.updated", org.slug, next_name, client_ip)
+      core.record_audit(accounts_db(), user.id, user.username, "org.updated", org.slug, next_name, client_ip)
       sq.checkin(&accounts_gate)
       try send_json(res, 200, "{\"ok\":true}")
       return
@@ -928,12 +937,12 @@ fn handle_orgs(
         try send_json(res, 403, "{\"error\":\"only the team owner or server admin can delete this team\"}")
         return
       }
-      core.delete_org(accounts_holder.acc, org.id) catch {
+      core.delete_org(accounts_db(), org.id) catch {
         sq.checkin(&accounts_gate)
         try send_json(res, 500, "{\"error\":\"could not delete team\"}")
         return
       }
-      core.record_audit(accounts_holder.acc, user.id, user.username, "org.deleted", org.slug, org.name, client_ip)
+      core.record_audit(accounts_db(), user.id, user.username, "org.deleted", org.slug, org.name, client_ip)
       sq.checkin(&accounts_gate)
       try send_json(res, 200, "{\"ok\":true}")
       return
@@ -958,7 +967,7 @@ fn handle_orgs(
       try send_json(res, 503, "{\"error\":\"TRACKR_PUBLIC_URL must be configured on exposed servers before sending invite emails\"}")
       return
     }
-    used_seats := core.org_member_count(accounts_holder.acc, org.id)
+    used_seats := core.org_member_count(accounts_db(), org.id)
     if used_seats >= org.seats {
       sq.checkin(&accounts_gate)
       try send_json(res, 402, "{\"error\":\"team seat limit reached — add seats before inviting more members\"}")
@@ -969,13 +978,13 @@ fn handle_orgs(
     if max_uses < 1 { max_uses = 1 }
     if max_uses > 50 { max_uses = 50 }
     if max_uses > avail_seats { max_uses = avail_seats }
-    inv := core.create_invite(accounts_holder.acc, user.id, "", "editor", false, max_uses) catch {
+    inv := core.create_invite(accounts_db(), user.id, "", "editor", false, max_uses) catch {
       sq.checkin(&accounts_gate)
       try send_json(res, 500, "{\"error\":\"could not create team invite\"}")
       return
     }
-    core.set_invite_org(accounts_holder.acc, inv.code, org.slug) catch {}
-    core.record_audit(accounts_holder.acc, user.id, user.username, "org.invite_created", org.slug, inv.code, client_ip)
+    core.set_invite_org(accounts_db(), inv.code, org.slug) catch {}
+    core.record_audit(accounts_db(), user.id, user.username, "org.invite_created", org.slug, inv.code, client_ip)
     sq.checkin(&accounts_gate)
     invite_url: str
     if pub_origin.len > 0 {
@@ -1010,20 +1019,20 @@ fn handle_orgs(
     uname := strings.ascii_lower(body_str(body, "username"))
     role := body_str(body, "role")
     if role.len == 0 { role = "member" }
-    target := core.user_by_name(accounts_holder.acc, uname) catch {
+    target := core.user_by_name(accounts_db(), uname) catch {
       sq.checkin(&accounts_gate)
       try send_json(res, 404, "{\"error\":\"user not found\"}")
       return
     }
-    existing := core.org_member_role(accounts_holder.acc, org.id, target.id)
+    existing := core.org_member_role(accounts_db(), org.id, target.id)
     // Only org owners or server admins may grant/revoke the owner role (API-SEC-15).
     if user.is_admin == 0 && my_role != "owner" && (role == "owner" || existing == "owner") {
       sq.checkin(&accounts_gate)
       try send_json(res, 403, "{\"error\":\"only a team owner or server admin can change owner roles\"}")
       return
     }
-    if enforce_plans_flag || core.enforce_plans_enabled(accounts_holder.acc) {
-      core.add_org_member_within_seats(accounts_holder.acc, org.id, target.id, role) catch err {
+    if is_enforce_plans() || core.enforce_plans_enabled(accounts_db()) {
+      core.add_org_member_within_seats(accounts_db(), org.id, target.id, role) catch err {
         sq.checkin(&accounts_gate)
         if err == .PermissionDenied {
           try send_json(res, 402, "{\"error\":\"team seat limit reached — upgrade seats to add more members\"}")
@@ -1033,13 +1042,13 @@ fn handle_orgs(
         return
       }
     } else {
-      core.set_org_member(accounts_holder.acc, org.id, target.id, role) catch {
+      core.set_org_member(accounts_db(), org.id, target.id, role) catch {
         sq.checkin(&accounts_gate)
         try send_json(res, 400, "{\"error\":\"invalid role (use owner, admin, or member)\"}")
         return
       }
     }
-    core.record_audit(accounts_holder.acc, user.id, user.username, "org.member_set", org.slug, strings.format("{} -> {}", target.username, role), client_ip)
+    core.record_audit(accounts_db(), user.id, user.username, "org.member_set", org.slug, strings.format("{} -> {}", target.username, role), client_ip)
     sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")
     return
@@ -1051,14 +1060,14 @@ fn handle_orgs(
       try send_json(res, 400, "{\"error\":\"invalid user id\"}")
       return
     }
-    target_role := core.org_member_role(accounts_holder.acc, org.id, uid)
+    target_role := core.org_member_role(accounts_db(), org.id, uid)
     if user.is_admin == 0 && my_role != "owner" && target_role == "owner" {
       sq.checkin(&accounts_gate)
       try send_json(res, 403, "{\"error\":\"only a team owner or server admin can remove a team owner\"}")
       return
     }
-    core.remove_org_member(accounts_holder.acc, org.id, uid) catch {}
-    core.record_audit(accounts_holder.acc, user.id, user.username, "org.member_removed", org.slug, strings.format("user_id={}", uid), client_ip)
+    core.remove_org_member(accounts_db(), org.id, uid) catch {}
+    core.record_audit(accounts_db(), user.id, user.username, "org.member_removed", org.slug, strings.format("user_id={}", uid), client_ip)
     sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")
     return
@@ -1072,12 +1081,12 @@ fn handle_orgs(
       try send_json(res, 400, "{\"error\":\"vault name is required\"}")
       return
     }
-    if user.is_admin == 0 && core.vault_role(accounts_holder.acc, vname, user.id) != "owner" {
+    if user.is_admin == 0 && core.vault_role(accounts_db(), vname, user.id) != "owner" {
       sq.checkin(&accounts_gate)
       try send_json(res, 403, "{\"error\":\"only a vault owner can attach a vault to a team\"}")
       return
     }
-    core.attach_vault_to_org(accounts_holder.acc, org.id, vname) catch err {
+    core.attach_vault_to_org(accounts_db(), org.id, vname) catch err {
       sq.checkin(&accounts_gate)
       if err == .AlreadyExists {
         try send_json(res, 409, "{\"error\":\"vault is already attached to another team\"}")
@@ -1086,15 +1095,15 @@ fn handle_orgs(
       }
       return
     }
-    core.record_audit(accounts_holder.acc, user.id, user.username, "org.vault_attached", org.slug, vname, client_ip)
+    core.record_audit(accounts_db(), user.id, user.username, "org.vault_attached", org.slug, vname, client_ip)
     sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
   if strings.starts_with(sub, "/vaults/") && req.method == "DELETE" {
     vname := sub[8..]
-    core.detach_vault_from_org(accounts_holder.acc, org.id, vname) catch {}
-    core.record_audit(accounts_holder.acc, user.id, user.username, "org.vault_detached", org.slug, vname, client_ip)
+    core.detach_vault_from_org(accounts_db(), org.id, vname) catch {}
+    core.record_audit(accounts_db(), user.id, user.username, "org.vault_detached", org.slug, vname, client_ip)
     sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")
     return
@@ -1165,7 +1174,7 @@ fn handle_audit(
   limit := parse.value<i64>(query_param_simple(req.query, "limit")) catch 100
 
   sq.checkout(&accounts_gate)
-  entries := core.list_audit_log(accounts_holder.acc, action_filter, limit) catch []
+  entries := core.list_audit_log(accounts_db(), action_filter, limit) catch []
   sq.checkin(&accounts_gate)
 
   if rest == "/export.csv" {

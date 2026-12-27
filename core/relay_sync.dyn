@@ -40,7 +40,7 @@ struct RelaySeqRow {
   seq: i64,
 }
 
-pub fn ensure_relay_sync_table(db: *const orm.Db) !io.IoErr in region {
+pub fn ensure_relay_sync_table(db: *const orm.Db) !io.IoErr {
   _ = try orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS relay_sync (one INTEGER PRIMARY KEY CHECK (one = 1), enabled INTEGER NOT NULL DEFAULT 0, relay_url TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', vault_uid TEXT NOT NULL DEFAULT '', device_id INTEGER NOT NULL DEFAULT 0, salt_hex TEXT NOT NULL DEFAULT '', key_check_hex TEXT NOT NULL DEFAULT '', master_key_hex TEXT NOT NULL DEFAULT '', pulled_seq INTEGER NOT NULL DEFAULT 0, last_ok INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', initialized INTEGER NOT NULL DEFAULT 0)",
@@ -64,7 +64,7 @@ pub fn load_relay_sync_config(eng: *const Engine) RelaySyncConfig in region {
 
 // Caches a Relay device's human-readable name locally so conflicted copies
 // show the actual device name instead of "home" or "device N".
-pub fn cache_relay_device_name(eng: *Engine, device_id: i64, name: str) in region {
+pub fn cache_relay_device_name(eng: *Engine, device_id: i64, name: str) {
   clean := strings.trim(name)
   if device_id <= 0 || clean.len == 0 { return }
   _ = ensure_relay_sync_table(&eng.db) catch { return }
@@ -91,9 +91,7 @@ pub fn has_cached_relay_device_name(eng: *const Engine, device_id: i64) bool in 
 // and the pull phase was not truncated by page caps, so unseen concurrent
 // remote deltas are never permanently skipped.
 pub fn relay_next_pulled_after_push(prev_pulled: i64, pushed_seq: i64, pull_complete: bool) i64 {
-  if pull_complete && pushed_seq == prev_pulled + 1 {
-    return pushed_seq
-  }
+  if pull_complete && pushed_seq == prev_pulled + 1 { return pushed_seq }
   return prev_pulled
 }
 
@@ -105,9 +103,7 @@ pub fn relay_needs_snapshot_hydration(pulled_seq: i64, remote_snapshot_seq: i64)
 // Whether a delta page reveals a compaction gap (earliest seq > pulled_seq + 1,
 // or zero deltas returned while remote_head > pulled_seq).
 pub fn relay_has_delta_gap(pulled_seq: i64, first_delta_seq: i64, remote_head: i64, delta_count: usize) bool {
-  if delta_count > 0 {
-    return first_delta_seq > pulled_seq + 1
-  }
+  if delta_count > 0 { return first_delta_seq > pulled_seq + 1 }
   return remote_head > pulled_seq
 }
 
@@ -166,7 +162,7 @@ pub fn update_relay_sync_progress(
   pulled_seq: i64,
   last_ok: i64,
   last_error: str,
-) !io.IoErr in region {
+) !io.IoErr {
   if last_ok > 0 {
     _ = try orm.exec_sql(
       &eng.db,
@@ -247,7 +243,7 @@ pub fn relay_take_push_batch(eng: *const Engine, limit: i64) RelayPushPayload!io
 
 // Clears local sync_log rows that were successfully uploaded to the Relay,
 // leaving any newer edits made mid-push untouched.
-pub fn relay_ack_push(eng: *Engine, max_log_seq: i64, last_event: i64) !io.IoErr in region {
+pub fn relay_ack_push(eng: *Engine, max_log_seq: i64, last_event: i64) !io.IoErr {
   if max_log_seq > 0 {
     _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE seq <= {}", max_log_seq)
     _ = try orm.exec_sql(

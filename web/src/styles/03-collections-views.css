@@ -1000,6 +1000,7 @@
   background: var(--bg);
   cursor: grab;
   user-select: none;
+  touch-action: none;
 }
 
 :is(.expanded-block, .notion-db-block.fullpage) .cgraph-stage {
@@ -1008,7 +1009,8 @@
   min-height: 340px;
 }
 
-.cgraph-svg {
+.cgraph-svg,
+.cgraph-canvas {
   width: 100%;
   height: 100%;
   display: block;
@@ -1335,8 +1337,9 @@
 
 .lb-nav {
   position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 0;
+  bottom: 0;
+  margin-block: auto;
   z-index: 3;
   width: 32px;
   height: 32px;

@@ -21,7 +21,7 @@ fn temp_vault(dir: str, name: str) str in region {
   return path
 }
 
-vault_suffixes: [3]str = ["", "-wal", "-shm"]
+const vault_suffixes: [3]str = ["", "-wal", "-shm"]
 
 // One sync round as the device's server runs it, without the network.
 fn sync_round(home: *Engine, dev: *Engine) i64 in region {

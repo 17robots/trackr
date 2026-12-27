@@ -11,6 +11,7 @@
 //   POST   /api/v1/server/auth-providers          admin: upsert provider config
 //   DELETE /api/v1/server/auth-providers/:id      admin: remove provider config
 
+use crypto_core "core/crypto/core"
 use "core/crypto/sha256"
 use "core/io"
 use "core/slice"
@@ -45,8 +46,11 @@ nocopy struct OidcDiscoveryEntry {
   userinfo_len: usize,
 }
 
-oidc_disc_lock: sync.Mutex = sync.mutex()
-oidc_disc_cache: [16]OidcDiscoveryEntry
+nocopy struct OidcDiscoveryCache {
+  entries: [16]OidcDiscoveryEntry,
+}
+
+oidc_disc_cache: sync.Locked<OidcDiscoveryCache>
 
 struct PendingOAuthState {
   used: bool,
@@ -86,10 +90,7 @@ nocopy struct StoredOAuthState {
 }
 
 fn copy_fixed(dst: []u8, src: str) usize {
-  n := src.len
-  if n > dst.len { n = dst.len }
-  for i in 0..n { dst[i] = src[i] }
-  return n
+  return slice.copy(dst, src)
 }
 
 nocopy struct OAuthStateStore {
@@ -98,18 +99,13 @@ nocopy struct OAuthStateStore {
   cursor: usize,
 }
 
-oauth_lock: sync.Mutex
-oauth_store_once: sync.Once
-oauth_store: OAuthStateStore
+oauth_store: sync.Locked<OAuthStateStore>
 
-fn ensure_oauth_store() {
-  if sync.once_begin(&oauth_store_once) {
-    os := &oauth_store
-    os.mem = region(label: "server.oauth_states", limit: 768 * 1024, zero_on_exit: true)
-    in os.mem {
-      os.states = #alloc([]StoredOAuthState, MaxOAuthStates)
-    }
-    sync.once_complete(&oauth_store_once)
+fn ensure_oauth_store_locked(os: *OAuthStateStore) {
+  if os.states.len != 0 { return }
+  os.mem = region(label: "server.oauth_states", limit: 768 * 1024, zero_on_exit: true)
+  in os.mem {
+    os.states = #alloc([]StoredOAuthState, MaxOAuthStates)
   }
 }
 
@@ -247,10 +243,7 @@ fn email_link_public_origin(req: *const http.Request) str in region {
   if configured.len > 0 && core.parse_url_origin(configured).valid { return configured }
   if !server_is_exposed() { return request_public_origin(req) }
   cand := request_public_origin(req)
-  for i in 0..allowed_origins_count {
-    a := #cast(str, allowed_origins_buf[i].buf[..allowed_origins_buf[i].len])
-    if ascii_equal_ci(a, cand) { return cand }
-  }
+  if is_allowed_origin_listed(cand) { return cand }
   return ""
 }
 
@@ -263,11 +256,11 @@ fn oidc_url_allowed(url: str) bool {
 }
 
 fn oidc_discovery_invalidate_all() {
-  sync.lock(&oidc_disc_lock)
+  cache := sync.acquire(&oidc_disc_cache)
+  defer sync.release(&oidc_disc_cache)
   for i in 0..MaxOidcDiscoveryCache {
-    oidc_disc_cache[i].used = false
+    cache.entries[i].used = false
   }
-  sync.unlock(&oidc_disc_lock)
 }
 
 fn oidc_discovery_lookup(issuer: str, auth_out: *str, tok_out: *str, ui_out: *str) bool in region {
@@ -279,23 +272,25 @@ fn oidc_discovery_lookup(issuer: str, auth_out: *str, tok_out: *str, ui_out: *st
   tok_len: usize = 0
   ui_len: usize = 0
   found := false
-  sync.lock(&oidc_disc_lock)
-  for i in 0..MaxOidcDiscoveryCache {
-    e := &oidc_disc_cache[i]
-    if !e.used { continue }
-    if e.expires_at < now {
-      e.used = false
-      continue
-    }
-    if #cast(str, e.issuer_buf[..e.issuer_len]) == issuer {
-      auth_len = slice.copy(auth_buf[..], e.authorize_buf[..e.authorize_len])
-      tok_len = slice.copy(tok_buf[..], e.token_buf[..e.token_len])
-      ui_len = slice.copy(ui_buf[..], e.userinfo_buf[..e.userinfo_len])
-      found = true
-      break
+  {
+    cache := sync.acquire(&oidc_disc_cache)
+    defer sync.release(&oidc_disc_cache)
+    for i in 0..MaxOidcDiscoveryCache {
+      e := &cache.entries[i]
+      if !e.used { continue }
+      if e.expires_at < now {
+        e.used = false
+        continue
+      }
+      if #cast(str, e.issuer_buf[..e.issuer_len]) == issuer {
+        auth_len = slice.copy(auth_buf[..], e.authorize_buf[..e.authorize_len])
+        tok_len = slice.copy(tok_buf[..], e.token_buf[..e.token_len])
+        ui_len = slice.copy(ui_buf[..], e.userinfo_buf[..e.userinfo_len])
+        found = true
+        break
+      }
     }
   }
-  sync.unlock(&oidc_disc_lock)
   if !found { return false }
   if auth_len > 0 { auth_out.* = #clone(#cast(str, auth_buf[..auth_len])) }
   if tok_len > 0 { tok_out.* = #clone(#cast(str, tok_buf[..tok_len])) }
@@ -305,13 +300,13 @@ fn oidc_discovery_lookup(issuer: str, auth_out: *str, tok_out: *str, ui_out: *st
 
 fn oidc_discovery_store(issuer: str, authorize_url: str, token_url: str, userinfo_url: str) {
   now := time.realtime_now().seconds
-  sync.lock(&oidc_disc_lock)
-  defer sync.unlock(&oidc_disc_lock)
+  cache := sync.acquire(&oidc_disc_cache)
+  defer sync.release(&oidc_disc_cache)
   slot: usize = 0
   found := false
   oldest_exp := now + OidcDiscoveryTtlSec + 1
   for i in 0..MaxOidcDiscoveryCache {
-    e := &oidc_disc_cache[i]
+    e := &cache.entries[i]
     if e.used && #cast(str, e.issuer_buf[..e.issuer_len]) == issuer {
       slot = i
       found = true
@@ -328,7 +323,7 @@ fn oidc_discovery_store(issuer: str, authorize_url: str, token_url: str, userinf
     }
   }
   _ = found
-  e := &oidc_disc_cache[slot]
+  e := &cache.entries[slot]
   e.used = true
   e.expires_at = now + OidcDiscoveryTtlSec
   e.issuer_len = copy_fixed(e.issuer_buf[..], issuer)
@@ -351,26 +346,26 @@ fn store_oauth_state(
   user_id: i64,
   client_ip: str,
 ) bool {
-  ensure_oauth_store()
   ip_h: u64 = 0
   if client_ip.len > 0 { ip_h = rl_hash("oauth_state_ip", client_ip) }
-  sync.lock(&oauth_lock)
-  defer sync.unlock(&oauth_lock)
+  os := sync.acquire(&oauth_store)
+  defer sync.release(&oauth_store)
+  ensure_oauth_store_locked(os)
   now := time.realtime_now().seconds
   slot_idx := MaxOAuthStates
   ip_active: usize = 0
   ip_oldest_idx := MaxOAuthStates
   ip_oldest_exp := now + OAuthStateTtlSec + 1
   for i in 0..MaxOAuthStates {
-    if oauth_store.states[i].used && oauth_store.states[i].expires_at < now {
-      oauth_store.states[i].used = false
+    if os.states[i].used && os.states[i].expires_at < now {
+      crypto_core.zeroize_value(&os.states[i])
     }
-    if !oauth_store.states[i].used {
+    if !os.states[i].used {
       if slot_idx >= MaxOAuthStates { slot_idx = i }
-    } else if ip_h != 0 && oauth_store.states[i].ip_hash == ip_h {
+    } else if ip_h != 0 && os.states[i].ip_hash == ip_h {
       ip_active += 1
-      if oauth_store.states[i].expires_at < ip_oldest_exp {
-        ip_oldest_exp = oauth_store.states[i].expires_at
+      if os.states[i].expires_at < ip_oldest_exp {
+        ip_oldest_exp = os.states[i].expires_at
         ip_oldest_idx = i
       }
     }
@@ -378,20 +373,21 @@ fn store_oauth_state(
   // If this IP already holds >= MaxOAuthStatesPerIp pending states, recycle its oldest slot.
   if ip_h != 0 && ip_active >= MaxOAuthStatesPerIp && ip_oldest_idx < MaxOAuthStates {
     slot_idx = ip_oldest_idx
+    crypto_core.zeroize_value(&os.states[slot_idx])
   }
   if slot_idx >= MaxOAuthStates { return false }
-  oauth_store.states[slot_idx].used = true
-  oauth_store.states[slot_idx].state_len = copy_fixed(oauth_store.states[slot_idx].state_buf[..], state)
-  oauth_store.states[slot_idx].nonce_len = copy_fixed(oauth_store.states[slot_idx].nonce_buf[..], nonce)
-  oauth_store.states[slot_idx].provider_len = copy_fixed(oauth_store.states[slot_idx].provider_buf[..], provider)
-  oauth_store.states[slot_idx].verifier_len = copy_fixed(oauth_store.states[slot_idx].verifier_buf[..], verifier)
-  oauth_store.states[slot_idx].mode_len = copy_fixed(oauth_store.states[slot_idx].mode_buf[..], mode)
-  oauth_store.states[slot_idx].invite_len = copy_fixed(oauth_store.states[slot_idx].invite_buf[..], invite)
-  oauth_store.states[slot_idx].return_to_len = copy_fixed(oauth_store.states[slot_idx].return_to_buf[..], return_to)
-  oauth_store.states[slot_idx].redirect_uri_len = copy_fixed(oauth_store.states[slot_idx].redirect_uri_buf[..], redirect_uri)
-  oauth_store.states[slot_idx].user_id = user_id
-  oauth_store.states[slot_idx].ip_hash = ip_h
-  oauth_store.states[slot_idx].expires_at = now + OAuthStateTtlSec
+  os.states[slot_idx].used = true
+  os.states[slot_idx].state_len = copy_fixed(os.states[slot_idx].state_buf[..], state)
+  os.states[slot_idx].nonce_len = copy_fixed(os.states[slot_idx].nonce_buf[..], nonce)
+  os.states[slot_idx].provider_len = copy_fixed(os.states[slot_idx].provider_buf[..], provider)
+  os.states[slot_idx].verifier_len = copy_fixed(os.states[slot_idx].verifier_buf[..], verifier)
+  os.states[slot_idx].mode_len = copy_fixed(os.states[slot_idx].mode_buf[..], mode)
+  os.states[slot_idx].invite_len = copy_fixed(os.states[slot_idx].invite_buf[..], invite)
+  os.states[slot_idx].return_to_len = copy_fixed(os.states[slot_idx].return_to_buf[..], return_to)
+  os.states[slot_idx].redirect_uri_len = copy_fixed(os.states[slot_idx].redirect_uri_buf[..], redirect_uri)
+  os.states[slot_idx].user_id = user_id
+  os.states[slot_idx].ip_hash = ip_h
+  os.states[slot_idx].expires_at = now + OAuthStateTtlSec
   return true
 }
 
@@ -399,26 +395,28 @@ fn take_oauth_state(state: str, provider: str) PendingOAuthState in region {
   matched: StoredOAuthState
   found := false
   {
-    sync.lock(&oauth_lock)
-    defer sync.unlock(&oauth_lock)
-    if oauth_store.states.len == 0 { return .{} }
+    os := sync.acquire(&oauth_store)
+    defer sync.release(&oauth_store)
+    if os.states.len == 0 { return .{} }
     now := time.realtime_now().seconds
     for i in 0..MaxOAuthStates {
-      if !oauth_store.states[i].used { continue }
-      if oauth_store.states[i].expires_at < now {
-        oauth_store.states[i].used = false
+      if !os.states[i].used { continue }
+      if os.states[i].expires_at < now {
+        crypto_core.zeroize_value(&os.states[i])
         continue
       }
-      st_state := #cast(str, oauth_store.states[i].state_buf[..oauth_store.states[i].state_len])
-      st_provider := #cast(str, oauth_store.states[i].provider_buf[..oauth_store.states[i].provider_len])
+      st_state := #cast(str, os.states[i].state_buf[..os.states[i].state_len])
+      st_provider := #cast(str, os.states[i].provider_buf[..os.states[i].provider_len])
       if core.constant_time_equal(st_state, state) && st_provider == provider {
-        matched = #take(&oauth_store.states[i])
+        matched = #take(&os.states[i])
+        crypto_core.zeroize_value(&os.states[i])
         found = true
         break
       }
     }
   }
   if !found { return .{} }
+  defer crypto_core.zeroize_value(&matched)
   return .{
     used: true,
     state: #clone(#cast(str, matched.state_buf[..matched.state_len])),
@@ -436,9 +434,9 @@ fn take_oauth_state(state: str, provider: str) PendingOAuthState in region {
 
 fn write_public_auth_providers(w: *json.Writer) in region {
   providers: []core.AuthProvider
-  if accounts_holder.acc != nil {
+  if accounts_db() != nil {
     sq.checkout(&accounts_gate)
-    providers = core.list_enabled_auth_providers(accounts_holder.acc) catch []
+    providers = core.list_enabled_auth_providers(accounts_db()) catch []
     sq.checkin(&accounts_gate)
   }
   json.array_begin(w)
@@ -575,7 +573,7 @@ fn handle_oauth_start(res: *http.Response, req: *const http.Request, provider_id
   {
     sq.checkout(&accounts_gate)
     defer sq.checkin(&accounts_gate)
-    prov = core.get_auth_provider(accounts_holder.acc, provider_id) catch .{}
+    prov = core.get_auth_provider(accounts_db(), provider_id) catch .{}
   }
   if prov.id.len == 0 || prov.enabled == 0 || prov.client_id.len == 0 {
     try redirect_auth_error(res, return_to, "This sign-in provider is not enabled on this server.")
@@ -602,8 +600,11 @@ fn handle_oauth_start(res: *http.Response, req: *const http.Request, provider_id
   }
 
   state_raw: [16]u8
+  defer crypto_core.zeroize(state_raw[..])
   nonce_raw: [16]u8
+  defer crypto_core.zeroize(nonce_raw[..])
   ver_raw: [32]u8
+  defer crypto_core.zeroize(ver_raw[..])
   random.fill(state_raw[..]) catch {
     try redirect_auth_error(res, return_to, "Could not initialize secure sign-in state.")
     return
@@ -620,6 +621,7 @@ fn handle_oauth_start(res: *http.Response, req: *const http.Request, provider_id
   nonce := hex.encode_str(nonce_raw[..])
   verifier := base64url_encode(ver_raw[..])
   digest: [32]u8
+  defer crypto_core.zeroize(digest[..])
   _ = sha256.sum(digest[..], verifier)
   challenge := base64url_encode(digest[..])
 
@@ -669,8 +671,10 @@ fn jwt_aud_matches(aud: *const json.Value, client_id: str) bool {
   if client_id.len == 0 { return true }
   if json.is_string(aud) { return strings.trim(aud.text) == client_id }
   if json.is_array(aud) {
-    for i in 0..json.count(aud) {
-      el := json.at(aud, i)
+    next_el := aud.first
+    for next_el != nil {
+      el := next_el
+      next_el = next_el.next
       if json.is_string(el) && strings.trim(el.text) == client_id { return true }
     }
   }
@@ -835,7 +839,7 @@ fn complete_oauth_login(
     user_disabled := false
     user := core.User{}
     for _ in 0..1 {
-      user = core.find_user_by_identity(accounts_holder.acc, prov.id, claims.subject) catch err {
+      user = core.find_user_by_identity(accounts_db(), prov.id, claims.subject) catch err {
         if err == .PermissionDenied { user_disabled = true }
         break
       }
@@ -846,11 +850,11 @@ fn complete_oauth_login(
       return out
     }
     if user.id == 0 {
-      allow_open := allow_signup_flag || core.open_signup_enabled(accounts_holder.acc)
+      allow_open := is_allow_signup() || core.open_signup_enabled(accounts_db())
       has_inv := pending.invite.len > 0
       inv := core.Invite{}
       if has_inv {
-        inv = core.find_active_invite(accounts_holder.acc, pending.invite) catch .{}
+        inv = core.find_active_invite(accounts_db(), pending.invite) catch .{}
       }
       if !allow_open && inv.code.len == 0 {
         out.err_msg = "No account on this server is linked to that login yet. Sign in with your password to link it, or use an invite link."
@@ -858,11 +862,11 @@ fn complete_oauth_login(
       }
       inv_org := core.Org{}
       if inv.code.len > 0 {
-        org_slug := core.invite_org_slug(accounts_holder.acc, inv.code)
+        org_slug := core.invite_org_slug(accounts_db(), inv.code)
         if org_slug.len > 0 {
-          org := core.get_org_by_slug(accounts_holder.acc, org_slug) catch .{}
+          org := core.get_org_by_slug(accounts_db(), org_slug) catch .{}
           if org.id > 0 {
-            if core.org_member_count(accounts_holder.acc, org.id) >= org.seats {
+            if core.org_member_count(accounts_db(), org.id) >= org.seats {
               out.err_msg = "This team has reached its seat limit. Ask the team admin to add seats."
               return out
             }
@@ -877,24 +881,24 @@ fn complete_oauth_login(
       if inv.code.len > 0 { can_create = inv.can_create_vaults != 0 }
       pref := claims.preferred_username
       if pref.len == 0 { pref = claims.display_name }
-      user = core.create_external_user(accounts_holder.acc, pref, prov.id, claims.subject, claims.email, claims.display_name, false, can_create) catch {
+      user = core.create_external_user(accounts_db(), pref, prov.id, claims.subject, claims.email, claims.display_name, false, can_create) catch {
         out.err_msg = "Could not create account from external sign-in."
         return out
       }
       assigned_vault := false
       if user.id > 0 && inv.code.len > 0 {
-        _ = core.consume_invite(accounts_holder.acc, inv.code) catch .{}
+        _ = core.consume_invite(accounts_db(), inv.code) catch .{}
         if inv.vault.len > 0 && inv.role.len > 0 {
-          core.set_member(accounts_holder.acc, inv.vault, user.id, inv.role) catch {}
+          core.set_member(accounts_db(), inv.vault, user.id, inv.role) catch {}
           assigned_vault = true
         }
         if inv_org.id > 0 {
           added := true
-          core.add_org_member_within_seats(accounts_holder.acc, inv_org.id, user.id, "member") catch {
+          core.add_org_member_within_seats(accounts_db(), inv_org.id, user.id, "member") catch {
             added = false
           }
           if added {
-            org_vs := core.list_org_vaults(accounts_holder.acc, inv_org.id)
+            org_vs := core.list_org_vaults(accounts_db(), inv_org.id)
             if !assigned_vault && org_vs.len > 0 { assigned_vault = true }
           }
         }
@@ -907,18 +911,18 @@ fn complete_oauth_login(
     }
     if user.id > 0 {
       out.user_id = user.id
-      out.token = core.start_session(accounts_holder.acc, user.id) catch ""
+      out.token = core.start_session(accounts_db(), user.id) catch ""
       if out.token.len > 0 {
-        core.record_audit(accounts_holder.acc, user.id, user.username, "auth.oidc_login", provider_id, "external SSO sign-in", client_ip)
+        core.record_audit(accounts_db(), user.id, user.username, "auth.oidc_login", provider_id, "external SSO sign-in", client_ip)
       }
     }
   }
   if need_personal_vault && created_user_id > 0 {
     slot_idx := create_personal_vault_for_user(created_username)
     if slot_idx != NoVault {
-      slot_name := #clone(vault_host.slots[slot_idx].name)
+      slot_name := #clone(vault_slot(slot_idx).name)
       sq.checkout(&accounts_gate)
-      core.set_member(accounts_holder.acc, slot_name, created_user_id, "owner") catch {}
+      core.set_member(accounts_db(), slot_name, created_user_id, "owner") catch {}
       sq.checkin(&accounts_gate)
     }
   }
@@ -954,7 +958,7 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, provider
   {
     sq.checkout(&accounts_gate)
     defer sq.checkin(&accounts_gate)
-    prov = core.get_auth_provider(accounts_holder.acc, provider_id) catch .{}
+    prov = core.get_auth_provider(accounts_db(), provider_id) catch .{}
   }
   if prov.id.len == 0 || prov.enabled == 0 {
     try redirect_auth_error(res, pending.return_to, "Sign-in provider is no longer enabled.")
@@ -982,7 +986,7 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, provider
       sq.checkout(&accounts_gate)
       defer sq.checkin(&accounts_gate)
       for _ in 0..1 {
-        _ = core.link_user_identity(accounts_holder.acc, pending.user_id, prov.id, claims.subject, claims.email, claims.display_name) catch {
+        _ = core.link_user_identity(accounts_db(), pending.user_id, prov.id, claims.subject, claims.email, claims.display_name) catch {
           link_ok = false
           break
         }
@@ -1041,9 +1045,9 @@ fn handle_user_identities(res: *http.Response, req: *const http.Request, user: c
     defer sq.checkin(&accounts_gate)
     if is_del {
       prov := strings.trim(tail[1..])
-      core.unlink_user_identity(accounts_holder.acc, user.id, prov) catch {}
+      core.unlink_user_identity(accounts_db(), user.id, prov) catch {}
     }
-    list = core.list_user_identities(accounts_holder.acc, user.id) catch []
+    list = core.list_user_identities(accounts_db(), user.id) catch []
   }
   w := json.writer(#alloc([]u8, 512 + list.len * 512))
   json.object_begin(&w)
@@ -1093,7 +1097,7 @@ fn handle_admin_auth_providers(res: *http.Response, req: *const http.Request, us
       defer sq.checkin(&accounts_gate)
       for _ in 0..1 {
         saved = core.upsert_auth_provider(
-          accounts_holder.acc,
+          accounts_db(),
           id,
           label,
           kind,
@@ -1145,10 +1149,10 @@ fn handle_admin_auth_providers(res: *http.Response, req: *const http.Request, us
     sq.checkout(&accounts_gate)
     defer sq.checkin(&accounts_gate)
     if is_del {
-      core.delete_auth_provider(accounts_holder.acc, tail[1..]) catch {}
+      core.delete_auth_provider(accounts_db(), tail[1..]) catch {}
       oidc_discovery_invalidate_all()
     }
-    list = core.list_auth_providers(accounts_holder.acc) catch []
+    list = core.list_auth_providers(accounts_db()) catch []
   }
   w := json.writer(#alloc([]u8, 512 + list.len * 1536))
   json.object_begin(&w)

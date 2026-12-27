@@ -1,0 +1,79 @@
+#raw
+// Portable thread spawner and minimal raw-pointer thread spawn boundary for
+// server workers across Linux, macOS, and Windows.
+// On Linux, std/thread automatically creates pthreads whenever libc is linked
+// (SQLite/GTK/WebKit), and on macOS/Windows uses native pthreads / Win32 threads.
+
+use "core/io"
+use "std/sync"
+use "std/thread"
+use core "../core"
+
+struct WorkerBox {
+  entry: fn(rawptr) isize,
+  ctx: rawptr,
+}
+
+fn run_worker_box(raw: rawptr) {
+  box := #cast(*WorkerBox, raw)
+  _ = box.entry(box.ctx)
+}
+
+fn server_worker_spawn(data: rawptr, stack_size: usize, entry: fn(rawptr) isize, ctx: rawptr) rawptr in region {
+  _ = data
+  box := #alloc(WorkerBox)
+  box.entry = entry
+  box.ctx = ctx
+  t := thread.spawn_raw(run_worker_box, #cast(rawptr, box), .{ stack_size: stack_size }) catch { return nil }
+  return #cast(rawptr, t)
+}
+
+fn server_worker_join(data: rawptr, handle: rawptr) bool {
+  _ = data
+  if handle == nil { return true }
+  thread.join(#cast(*thread.Thread, handle)) catch { return false }
+  return true
+}
+
+fn server_spawner() thread.Spawner {
+  return .{
+    data: nil,
+    spawn: server_worker_spawn,
+    join: server_worker_join,
+  }
+}
+
+// Spawns a long-lived server background worker taking an internally synchronized
+// pointer (*ServerApp / *BgWorkerArg). Caller guarantees arg outlives the thread.
+fn spawn_shared_ptr<T>(entry: fn(*T), arg: *T, stack_size: usize) *thread.Thread!io.IoErr in region {
+  return try thread.spawn_raw(#cast(fn(rawptr), entry), #cast(rawptr, arg), .{ stack_size: stack_size })
+}
+
+// Process-lifetime append-only arena for VaultSlot structs, serialized by vault_open_gate
+// (never allocated under vault_host mutex lock).
+vault_slot_arena: region
+
+fn init_vault_slot_arena() {
+  vault_slot_arena = region(label: "server.vault_host", limit: 8 * 1024 * 1024)
+}
+
+fn alloc_vault_slot_addr_raw() usize {
+  p: usize = 0
+  in vault_slot_arena {
+    s := #alloc(VaultSlot)
+    p = #cast(usize, s)
+  }
+  return p
+}
+
+fn vault_slot_from_addr(addr: usize) *VaultSlot {
+  return #cast(*VaultSlot, addr)
+}
+
+// Returns stable pointer allocated in process-lifetime append-only arena
+// (accounts_holder.mem) that is never cleared until exit.
+fn accounts_db() *core.Accounts {
+  ah := sync.acquire(&accounts_holder)
+  defer sync.release(&accounts_holder)
+  return #cast(*core.Accounts, #cast(usize, ah.acc))
+}

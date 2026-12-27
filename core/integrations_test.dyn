@@ -19,8 +19,10 @@ fn test_official_packs_valid_and_toggleable() {
     found_outlook := false
     found_linear := false
     for p in packs {
-      err := validate_integration_manifest(p.manifest_json)
-      testing.expect(err.len == 0, strings.format("official pack {} valid: {}", p.id, err))
+      region scratch(block: 64 * 1024) {
+        err := validate_integration_manifest(p.manifest_json)
+        testing.expect(err.len == 0, strings.format("official pack {} valid: {}", p.id, err))
+      }
       if p.id == "outlook" {
         found_outlook = true
         testing.expect(p.enabled, "outlook enabled by default")

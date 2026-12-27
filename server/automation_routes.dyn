@@ -73,8 +73,10 @@ fn load_automation(app: *ServerApp, ws_id: i64, id: i64) core.AutomationDef!io.I
 // The first required input left empty, or "".
 fn missing_input(def: *const core.AutomationDef, inputs: *const json.Value) str in region {
   if !json.is_array(def.inputs) { return "" }
-  for i in 0..json.count(def.inputs) {
-    spec := json.at(def.inputs, i)
+  next_spec := def.inputs.first
+  for next_spec != nil {
+    spec := next_spec
+    next_spec = next_spec.next
     if !(json.get<bool>(spec, "required") catch false) { continue }
     id := json.get<str>(spec, "id") catch ""
     if strings.trim(core.json_value_text(json.object_get(inputs, id))).len == 0 {
@@ -724,7 +726,7 @@ fn raw_mirror_dir_setting(settings_dcf: str) str in region {
   return strings.trim(dcf.text(dcf.get(root, "mirror_dir")))
 }
 
-fn record_mirror_slot_error(app: *ServerApp, ws_id: i64, dir: str, slot: *MirrorSlot, msg: str, now: i64) in region {
+fn record_mirror_slot_error(app: *ServerApp, ws_id: i64, dir: str, slot: *MirrorSlot, msg: str, now: i64) {
   eh := hash_mirror_path(msg)
   if slot.last_err_hash == eh { return }
   sq.checkout(&app.db_gate)
@@ -940,5 +942,5 @@ pub fn stop_automation_worker(app: *ServerApp) bool {
 }
 
 pub fn start_automation_worker(app: *ServerApp) !io.IoErr in region {
-  _ = try thread.spawn<ServerApp>(automation_worker, app, .{ stack_size: 1 * (1024 * 1024) })
+  _ = try spawn_shared_ptr<ServerApp>(automation_worker, app, 1 * (1024 * 1024))
 }

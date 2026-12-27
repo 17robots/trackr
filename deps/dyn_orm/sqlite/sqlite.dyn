@@ -1,13 +1,128 @@
 // SQLite 3 driver adapter for dyn-orm, backed by vendor/sqlite.
-// Works out of the box with ":memory:" or any file path.
+// Works out of the box with ":memory:" or any file path, with safe
+// owned-key prepared statement caching, actual affected-row counts,
+// and ResultSet.columns metadata.
 
+use "core/bytes"
 use "core/io"
+use "core/slice"
 use "core/strings"
 use sq "vendor/sqlite"
 use orm "../orm"
 
+pub const StmtCacheSlots: usize = 16
+pub const StmtCacheMaxSql: usize = 512
+
+pub struct CacheStats {
+  hits: usize,
+  misses: usize,
+  evictions: usize,
+  active: usize,
+}
+
+struct CachedStmt {
+  sql_buf: [StmtCacheMaxSql]u8,
+  sql_len: usize,
+  stmt: sq.Statement,
+  last_used: u64,
+  used: bool,
+}
+
 struct Conn {
   db: sq.Database,
+  owned: bool,
+  cache: [StmtCacheSlots]CachedStmt,
+  cache_clock: u64,
+  hits: usize,
+  misses: usize,
+  evictions: usize,
+  active: usize,
+}
+
+pub fn cache_stats(db: *const orm.Db) CacheStats {
+  if db == nil || db.dialect != .Sqlite { return CacheStats{} }
+  conn := orm.db_state<Conn>(db)
+  if conn == nil { return CacheStats{} }
+  return CacheStats{
+    hits: conn.hits,
+    misses: conn.misses,
+    evictions: conn.evictions,
+    active: conn.active,
+  }
+}
+
+fn cache_close_all(conn: *Conn) {
+  for *entry in conn.cache[..] {
+    if entry.used {
+      sq.finalize(&entry.stmt)
+      entry.sql_len = 0
+      entry.last_used = 0
+      entry.used = false
+    }
+  }
+  conn.cache_clock = 0
+  conn.active = 0
+}
+
+// Looks up or prepares a cached single-statement SQLite handle using owned SQL
+// bytes (safe even when sql_text lives in a transient scratch region) with LRU eviction.
+// Returns nil when sql_text is empty or ineligible for caching (caller falls
+// back to one-shot prepare/finalize).
+fn cache_acquire(conn: *Conn, sql_text: str) *sq.Statement!io.IoErr {
+  if sql_text.len == 0 || sql_text.len > StmtCacheMaxSql { return nil }
+  sql_bytes := #cast([]const u8, sql_text)
+  for *entry in conn.cache[..] {
+    if entry.used && entry.sql_len == sql_bytes.len &&
+      bytes.equal(entry.sql_buf[..entry.sql_len], sql_bytes) {
+      conn.hits += 1
+      conn.cache_clock += 1
+      entry.last_used = conn.cache_clock
+      sq.done(&entry.stmt)
+      return &entry.stmt
+    }
+  }
+  prep := try sq.prepare(conn.db, sql_text)
+  if prep.empty { return nil }
+  // Only cache single-statement SQL so multi-statement scripts are never truncated.
+  if prep.consumed < sql_bytes.len {
+    tail := bytes.trim(sql_bytes[prep.consumed..])
+    if tail.len != 0 {
+      sq.finalize(&prep.statement)
+      return nil
+    }
+  }
+  conn.misses += 1
+  slot_idx := StmtCacheSlots
+  for i in 0..StmtCacheSlots {
+    if !conn.cache[i].used {
+      slot_idx = i
+      break
+    }
+  }
+  if slot_idx == StmtCacheSlots {
+    slot_idx = 0
+    oldest := conn.cache[0].last_used
+    for i in 1..StmtCacheSlots {
+      if conn.cache[i].last_used < oldest {
+        oldest = conn.cache[i].last_used
+        slot_idx = i
+      }
+    }
+    if conn.cache[slot_idx].used {
+      sq.finalize(&conn.cache[slot_idx].stmt)
+      conn.evictions += 1
+    }
+  } else {
+    conn.active += 1
+  }
+  conn.cache_clock += 1
+  entry := &conn.cache[slot_idx]
+  _ = slice.copy(entry.sql_buf[..sql_bytes.len], sql_bytes)
+  entry.sql_len = sql_bytes.len
+  entry.stmt = prep.statement
+  entry.last_used = conn.cache_clock
+  entry.used = true
+  return &entry.stmt
 }
 
 fn bind_orm_params(stmt: *sq.Statement, params: []const orm.Value) !io.IoErr {
@@ -28,12 +143,68 @@ fn bind_orm_params(stmt: *sq.Statement, params: []const orm.Value) !io.IoErr {
   }
 }
 
-fn sqlite_exec(ctx: rawptr, sql_text: str, params: []const orm.Value) i64!io.IoErr {
-  conn := #cast(*Conn, ctx)
+fn run_query_stmt(stmt: *sq.Statement, params: []const orm.Value) orm.ResultSet!io.IoErr in region {
+  try bind_orm_params(stmt, params)
+  ncols := sq.column_count(stmt)
+  cols := #alloc([]str, ncols)
+  for ci in 0..ncols {
+    cname := sq.column_name(stmt, ci)
+    if cname.len != 0 {
+      cols[ci] = #clone(cname)
+    } else {
+      cols[ci] = ""
+    }
+  }
+  rows: [..]orm.Row
+  #reserve(&rows, 16)
+  for {
+    st := try sq.step(stmt)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    cells := #alloc([]orm.Value, ncols)
+    for cidx in 0..ncols {
+      col := try sq.column(stmt, cidx)
+      case col.kind {
+        .Null => { cells[cidx] = .Null }
+        .Integer => { cells[cidx] = .Int(col.integer) }
+        .Float => { cells[cidx] = .Float(col.real) }
+        .Text => {
+          if col.bytes.len == 0 {
+            cells[cidx] = .Text("")
+          } else {
+            cells[cidx] = .Text(#clone(strings.from_bytes(col.bytes)))
+          }
+        }
+        .Blob => {
+          if col.bytes.len == 0 {
+            cells[cidx] = .Blob("")
+          } else {
+            cells[cidx] = .Blob(#clone(col.bytes))
+          }
+        }
+      }
+    }
+    #push(&rows, orm.Row{ cells: cells })
+  }
+  return orm.ResultSet{ columns: cols, rows: rows[..] }
+}
+
+fn sqlite_exec(conn: *Conn, sql_text: str, params: []const orm.Value) i64!io.IoErr {
+  if conn == nil || conn.db == nil { fail .InvalidInput }
   // Support multi-statement DDL scripts when there are no bound parameters.
   if params.len == 0 {
     try sq.execute(conn.db, sql_text)
-    return 0
+    return sq.changes(conn.db)
+  }
+  cached := try cache_acquire(conn, sql_text)
+  if cached != nil {
+    defer sq.done(cached)
+    try bind_orm_params(cached, params)
+    for {
+      st := try sq.step(cached)
+      if st == .Done { break }
+    }
+    return sq.changes(conn.db)
   }
   prep := try sq.prepare(conn.db, sql_text)
   if prep.empty { return 0 }
@@ -43,67 +214,53 @@ fn sqlite_exec(ctx: rawptr, sql_text: str, params: []const orm.Value) i64!io.IoE
     st := try sq.step(&prep.statement)
     if st == .Done { break }
   }
-  return 1
+  return sq.changes(conn.db)
 }
 
-fn sqlite_query(ctx: rawptr, sql_text: str, params: []const orm.Value) orm.ResultSet!io.IoErr in region {
-  conn := #cast(*Conn, ctx)
-  prep := try sq.prepare(conn.db, sql_text)
-  if prep.empty { return .{} }
-  defer sq.finalize(&prep.statement)
-  try bind_orm_params(&prep.statement, params)
-
-  ncols := sq.column_count(&prep.statement)
-  rows: [..]orm.Row
-  for {
-    st := try sq.step(&prep.statement)
-    if st == .Done { break }
-    if st != .Row { fail .InvalidInput }
-    cells := #alloc([]orm.Value, ncols)
-    for c in 0..ncols {
-      col := try sq.column(&prep.statement, c)
-      case col.kind {
-        .Null => { cells[c] = .Null }
-        .Integer => { cells[c] = .Int(col.integer) }
-        .Float => { cells[c] = .Float(col.real) }
-        .Text => { cells[c] = .Text(#clone(strings.from_bytes(col.bytes))) }
-        .Blob => { cells[c] = .Blob(#clone(col.bytes)) }
-      }
-    }
-    #push(&rows, .{ cells: cells })
+fn sqlite_query(conn: *Conn, sql_text: str, params: []const orm.Value) orm.ResultSet!io.IoErr in region {
+  if conn == nil || conn.db == nil { fail .InvalidInput }
+  cached := try cache_acquire(conn, sql_text)
+  if cached != nil {
+    defer sq.done(cached)
+    return try run_query_stmt(cached, params)
   }
-  return .{ rows: rows[..] }
+  prep := try sq.prepare(conn.db, sql_text)
+  if prep.empty { return orm.ResultSet{} }
+  defer sq.finalize(&prep.statement)
+  return try run_query_stmt(&prep.statement, params)
 }
 
-fn sqlite_close(ctx: rawptr) {
-  conn := #cast(*Conn, ctx)
-  sq.close(conn.db)
+fn sqlite_close(conn: *Conn) {
+  if conn == nil { return }
+  cache_close_all(conn)
+  if conn.owned && conn.db != nil {
+    sq.close(conn.db)
+  }
   conn.db = nil
+  conn.owned = false
 }
 
 // Opens a SQLite database (":memory:" or file path) and returns an orm.Db.
 pub fn open(path: str) orm.Db!io.IoErr in region {
   raw_db := try sq.open(path)
-  conn := #alloc(Conn{ db: raw_db })
-  return .{
-    dialect: .Sqlite,
-    ctx: #cast(rawptr, conn),
-    exec_fn: sqlite_exec,
-    query_fn: sqlite_query,
-    close_fn: sqlite_close,
-  }
+  conn := #alloc(Conn{ db: raw_db, owned: true })
+  return orm.make_db<Conn>(.Sqlite, conn, sqlite_exec, sqlite_query, sqlite_close, nil)
+}
+
+// Opens a SQLite database with explicit vendor/sqlite OpenOptions (e.g.
+// caller_serialized: true when the caller strictly serializes all DB access).
+pub fn open_with_options(path: str, options: sq.OpenOptions) orm.Db!io.IoErr in region {
+  raw_db := try sq.open_str_with_options(path, options)
+  conn := #alloc(Conn{ db: raw_db, owned: true })
+  return orm.make_db<Conn>(.Sqlite, conn, sqlite_exec, sqlite_query, sqlite_close, nil)
 }
 
 // Wraps an already-opened vendor/sqlite Database handle as an orm.Db.
+// The caller retains ownership of raw_db; orm.close() finalizes cached
+// statements and detaches without closing raw_db.
 pub fn wrap(raw_db: sq.Database) orm.Db in region {
-  conn := #alloc(Conn{ db: raw_db })
-  return .{
-    dialect: .Sqlite,
-    ctx: #cast(rawptr, conn),
-    exec_fn: sqlite_exec,
-    query_fn: sqlite_query,
-    close_fn: sqlite_close,
-  }
+  conn := #alloc(Conn{ db: raw_db, owned: false })
+  return orm.make_db<Conn>(.Sqlite, conn, sqlite_exec, sqlite_query, sqlite_close, nil)
 }
 
 // Opens an isolated in-memory SQLite database with foreign keys enabled,
@@ -112,8 +269,7 @@ pub fn test_db() orm.Db in region {
   db := open(":memory:") catch {
     #panic("sqlite.test_db: cannot open in-memory database")
   }
-  empty: []const orm.Value
-  _ = sqlite_exec(db.ctx, "PRAGMA foreign_keys = ON", empty) catch {
+  _ = orm.exec_sql(&db, "PRAGMA foreign_keys = ON") catch {
     #panic("sqlite.test_db: cannot enable foreign_keys")
   }
   return db

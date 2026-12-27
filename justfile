@@ -134,4 +134,8 @@ sync-orm:
 
 # Format all Dyn sources
 fmt:
-    {{dyn}} fmt main.dyn core server cli
+    {{dyn}} fmt main.dyn
+    {{dyn}} fmt core
+    {{dyn}} fmt server
+    {{dyn}} fmt cli
+    {{dyn}} fmt desktop
