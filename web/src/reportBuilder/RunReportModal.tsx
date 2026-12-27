@@ -23,7 +23,12 @@ import {
   hydrateReportNodes,
   mergeHydratedNodeBodies,
 } from "../reportStudio/evaluate";
-import { attachPreviewIframeKeyBridge, backdropCloser, createCopyFlash } from "./studioHelpers";
+import {
+  attachPreviewIframeKeyBridge,
+  backdropCloser,
+  createCopyFlash,
+  useDialogA11y,
+} from "./studioHelpers";
 
 export function ParameterControlsBar(props: {
   spec: ReportDocSpec;
@@ -195,11 +200,21 @@ export function RunReportModal(props: {
   );
 
   const isHtml = () => props.output.kind === "pdf" || props.output.kind === "html";
+  let dialogRef: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef);
 
   return (
     <Portal>
     <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
-      <div class="modal" style="max-width: 920px; width: 94vw" onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={dialogRef}
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.output.name}
+        style="max-width: 920px; width: 94vw"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div class="modal-head">
           <div class="row" style="gap: 8px">
             <span class="pill accent">

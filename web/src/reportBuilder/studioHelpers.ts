@@ -68,7 +68,7 @@ export function attachPreviewIframeKeyBridge(iframe: HTMLIFrameElement) {
   }
 }
 
-export { backdropCloser, isEditableElement } from "../modals/backdropCloser";
+export { backdropCloser, isEditableElement, useDialogA11y } from "../modals/backdropCloser";
 
 /** A copy-to-clipboard action whose `copied` flag shows a tick for a moment after it works. */
 export function createCopyFlash() {

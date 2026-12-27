@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
 import { pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 
 interface MoveParentOption {
   id: string;
@@ -43,6 +44,9 @@ export function MoveParentModal(props: MoveParentModalProps) {
   const [activeIdx, setActiveIdx] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
   const hoverGuard = createPointerHoverGuard();
+  let dialogRef: HTMLDivElement | undefined;
+  let inputRef: HTMLInputElement | undefined;
+  useDialogA11y(() => dialogRef, { initialFocus: () => inputRef });
 
   const nodesById = createMemo(() => {
     const m = new Map<number, TrackrNode>();
@@ -119,9 +123,13 @@ export function MoveParentModal(props: MoveParentModalProps) {
   }
 
   return (
-    <div class="modal-backdrop cmd-backdrop" onClick={props.onClose}>
+    <div class="modal-backdrop cmd-backdrop" {...backdropCloser(props.onClose)}>
       <div
+        ref={dialogRef}
         class="cmd-palette cmd-minimal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Move ${props.subjectTitle}`}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
@@ -130,6 +138,7 @@ export function MoveParentModal(props: MoveParentModalProps) {
           <input
             class="cmd-input"
             ref={(el) => {
+              inputRef = el;
               queueMicrotask(() => {
                 el.focus();
                 requestAnimationFrame(() => el.focus());

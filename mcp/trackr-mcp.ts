@@ -22,7 +22,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const SERVER_NAME = "trackr-mcp";
-const SERVER_VERSION = "0.31.4";
+const SERVER_VERSION = "0.31.5";
 const PROTOCOL_VERSION = "2024-11-05";
 const FETCH_TIMEOUT_MS = 30_000;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MiB
@@ -34,6 +34,48 @@ export interface McpRuntimeConfig {
   defaultWorkspace: string;
   actor: string;
   allowDirs?: string[];
+}
+
+export function discoverDesktopUrl(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const candidates: string[] = [];
+  const xdg = (env.XDG_DATA_HOME || "").trim();
+  if (xdg) candidates.push(path.join(xdg, "trackr", "desktop.url"));
+  const home = (env.HOME || "").trim();
+  if (home) {
+    candidates.push(path.join(home, ".local", "share", "trackr", "desktop.url"));
+    candidates.push(path.join(home, "Library", "Application Support", "Trackr", "desktop.url"));
+  }
+  const localAppData = (env.LOCALAPPDATA || "").trim();
+  if (localAppData) {
+    candidates.push(path.join(localAppData, "Trackr", "desktop.url"));
+  }
+
+  for (const urlFile of candidates) {
+    try {
+      if (!fs.existsSync(urlFile)) continue;
+      // If a sibling desktop.pid exists, verify that process is still alive before trusting desktop.url.
+      const pidFile = path.join(path.dirname(urlFile), "desktop.pid");
+      if (fs.existsSync(pidFile)) {
+        const pid = Number.parseInt(fs.readFileSync(pidFile, "utf8").trim(), 10);
+        if (Number.isFinite(pid) && pid > 1) {
+          try {
+            process.kill(pid, 0);
+          } catch {
+            continue;
+          }
+        }
+      }
+      const raw = fs.readFileSync(urlFile, "utf8").trim();
+      if (/^https?:\/\/[^/\s]+/i.test(raw)) {
+        return raw.replace(/\/+$/, "");
+      }
+    } catch {
+      // ignore unreadable state files
+    }
+  }
+  return "";
 }
 
 export function parseMcpConfig(
@@ -65,7 +107,8 @@ export function parseMcpConfig(
     }
     return out;
   };
-  const rawUrl = (flag("--url") || flag("--server") || env.TRACKR_URL || "http://127.0.0.1:7331").trim();
+  const explicitUrl = (flag("--url") || flag("--server") || env.TRACKR_URL || "").trim();
+  const rawUrl = explicitUrl || discoverDesktopUrl(env) || "http://127.0.0.1:7331";
   const baseUrl = rawUrl.replace(/\/+$/, "");
   const token = (flag("--token") || env.TRACKR_TOKEN || "").trim();
   const defaultVault = (flag("--vault") || env.TRACKR_VAULT || "").trim();

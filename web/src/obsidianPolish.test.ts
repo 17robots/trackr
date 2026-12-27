@@ -604,16 +604,20 @@ describe("Wave 2 Web Obsidian Polish", () => {
     };
     try {
       saveCustomHotkeys({});
-      expect(hotkeyHint("quickOpen")).toBe("⌘O");
-      expect(hotkeyKeyCaps("globalSearch")).toEqual(["⌘", "⇧", "F"]);
+      expect(hotkeyHint("quickOpen", true)).toBe("⌘O");
+      expect(hotkeyHint("quickOpen", false)).toBe("Ctrl+O");
+      expect(hotkeyKeyCaps("globalSearch", true)).toEqual(["⌘", "⇧", "F"]);
+      expect(hotkeyKeyCaps("globalSearch", false)).toEqual(["Ctrl", "Shift", "F"]);
 
       saveCustomHotkeys({ quickOpen: "Mod+K", globalSearch: "Alt+F" });
-      expect(hotkeyHint("quickOpen")).toBe("⌘K");
-      expect(hotkeyHint("globalSearch")).toBe("Alt+F");
-      expect(hotkeyKeyCaps("globalSearch")).toEqual(["Alt", "F"]);
+      expect(hotkeyHint("quickOpen", true)).toBe("⌘K");
+      expect(hotkeyHint("quickOpen", false)).toBe("Ctrl+K");
+      expect(hotkeyHint("globalSearch", true)).toBe("Alt+F");
+      expect(hotkeyKeyCaps("globalSearch", false)).toEqual(["Alt", "F"]);
 
       saveCustomHotkeys({});
-      expect(hotkeyHint("quickOpen")).toBe("⌘O");
+      expect(hotkeyHint("quickOpen", true)).toBe("⌘O");
+      expect(hotkeyHint("quickOpen", false)).toBe("Ctrl+O");
     } finally {
       (globalThis as Record<string, unknown>).localStorage = prevStorage;
     }

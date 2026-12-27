@@ -5,6 +5,7 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { serverCall, type ServerVault } from "../servers";
 import { IconLink, IconMail } from "../Icons";
+import { ConfirmModal } from "./ConfirmModal";
 
 export interface TeamOrgSummary {
   id: number;
@@ -50,6 +51,7 @@ export function TeamsOrgsPanel(props: TeamsOrgsPanelProps) {
   const [attachVaultName, setAttachVaultName] = createSignal("");
   const [inviteEmail, setInviteEmail] = createSignal("");
   const [lastInviteUrl, setLastInviteUrl] = createSignal("");
+  const [pendingDeleteOrg, setPendingDeleteOrg] = createSignal<TeamOrgSummary | null>(null);
 
   const call = <T,>(method: string, path: string, body?: unknown) =>
     serverCall<T>(props.origin, method, path, { body });
@@ -198,8 +200,12 @@ export function TeamsOrgsPanel(props: TeamsOrgsPanelProps) {
     }
   }
 
-  async function deleteOrg(org: TeamOrgSummary) {
-    if (!window.confirm(`Delete team "${org.name}"? Vaults themselves will NOT be deleted.`)) return;
+  function requestDeleteOrg(org: TeamOrgSummary) {
+    setPendingDeleteOrg(org);
+  }
+
+  async function confirmDeleteOrg(org: TeamOrgSummary) {
+    setPendingDeleteOrg(null);
     try {
       await call("DELETE", `/api/v1/orgs/${encodeURIComponent(org.slug)}`);
       props.onNotice(`Deleted team "${org.name}".`);
@@ -273,7 +279,7 @@ export function TeamsOrgsPanel(props: TeamsOrgsPanelProps) {
                   <button
                     type="button"
                     class="btn compact"
-                    onClick={() => void deleteOrg(org())}
+                    onClick={() => requestDeleteOrg(org())}
                   >
                     Delete team
                   </button>
@@ -419,6 +425,18 @@ export function TeamsOrgsPanel(props: TeamsOrgsPanelProps) {
             </div>
           )}
         </Show>
+      </Show>
+      <Show when={pendingDeleteOrg()}>
+        {(org) => (
+          <ConfirmModal
+            title={`Delete team "${org().name}"?`}
+            message="Team membership and invite links will be removed. Vaults attached to this team will NOT be deleted."
+            confirmLabel="Delete team"
+            danger
+            onCancel={() => setPendingDeleteOrg(null)}
+            onConfirm={() => void confirmDeleteOrg(org())}
+          />
+        )}
       </Show>
     </div>
   );

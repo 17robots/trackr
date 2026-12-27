@@ -2,7 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import type { Model, PageTemplate } from "../api";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
 import { focusInput } from "./dcfFields";
-import { backdropCloser } from "./backdropCloser";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import { templatesInContext } from "../api";
 import { TemplatePicker } from "./TemplatePicker";
 
@@ -42,6 +42,8 @@ export function NewPageModal(props: {
   const [dbModel, setDbModel] = createSignal("");
   const [openIn, setOpenIn] = createSignal<"center" | "side" | "full">("center");
   const templates = () => templatesInContext(props.pageTemplates ?? [], null);
+  let dialogRef: HTMLFormElement | undefined;
+  useDialogA11y(() => dialogRef);
 
   async function submit(ev: SubmitEvent) {
     ev.preventDefault();
@@ -64,7 +66,11 @@ export function NewPageModal(props: {
   return (
     <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
       <form
+        ref={dialogRef}
         class="modal new-page-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.parentLabel ? `New page in ${props.parentLabel}` : "New page"}
         style="max-width: 450px"
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => void submit(e)}

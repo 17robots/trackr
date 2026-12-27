@@ -5,8 +5,8 @@
 #
 # Optional environment overrides (or ~/.config/trackr/capture.env):
 #   TRACKR_BIN=/path/to/trackr
-#   TRACKR_DB=$HOME/Trackr/Personal.trackr
-#   TRACKR_SERVER=https://arch-desktop.tail341698.ts.net
+#   TRACKR_DB=$HOME/.local/share/trackr/vaults/personal.trackr
+#   TRACKR_SERVER=https://trackr.example.ts.net
 #   TRACKR_VAULT=Personal
 #   TRACKR_TOKEN=trk_...
 
@@ -79,10 +79,17 @@ if [[ -n "${TRACKR_SERVER:-}" ]]; then
 else
   DB="${TRACKR_DB:-}"
   if [[ -z "$DB" ]]; then
-    if [[ -f "$HOME/Trackr/Personal.trackr" ]]; then
+    XDG_VAULTS="${XDG_DATA_HOME:-$HOME/.local/share}/trackr/vaults"
+    if [[ -f "$XDG_VAULTS/personal.trackr" ]]; then
+      DB="$XDG_VAULTS/personal.trackr"
+    elif [[ -f "$XDG_VAULTS/Personal.trackr" ]]; then
+      DB="$XDG_VAULTS/Personal.trackr"
+    elif [[ -f "$HOME/Trackr/Personal.trackr" ]]; then
       DB="$HOME/Trackr/Personal.trackr"
+    elif [[ -f "$HOME/Trackr/personal.trackr" ]]; then
+      DB="$HOME/Trackr/personal.trackr"
     else
-      DB="$(ls -1 "$HOME"/Trackr/*.trackr 2>/dev/null | head -n 1 || true)"
+      DB="$(ls -1 "$XDG_VAULTS"/*.trackr "$HOME"/Trackr/*.trackr 2>/dev/null | head -n 1 || true)"
     fi
   fi
   if [[ -z "$DB" ]]; then

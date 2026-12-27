@@ -165,7 +165,7 @@ export function VaultHealthModal(props: VaultHealthModalProps) {
   }
 
   return (
-    <div class="health-view">
+    <div class="health-view" role="region" aria-label="Vault Health">
       <div class="health-view-bar">
         <div class="row" style="gap: 10px; min-width: 0">
           <button

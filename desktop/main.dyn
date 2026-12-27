@@ -105,8 +105,8 @@ fn usage() i32 {
   console.println("       trackr-desktop FOLDER         open the vaults in FOLDER")
   console.println("       trackr-desktop NAME.trackr    open a vault (and its folder's other vaults)")
   console.println("       trackr-desktop --url URL      open a Trackr server")
-  console.println("       trackr-desktop --tray         enable close-to-tray for instant summon")
-  console.println("       trackr-desktop --toggle       summon or hide a running tray instance")
+  console.println("       trackr-desktop --tray         enable close-to-tray for instant summon (Linux)")
+  console.println("       trackr-desktop --toggle       summon or hide a running tray instance (Linux)")
   return 2
 }
 

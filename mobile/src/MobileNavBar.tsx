@@ -72,6 +72,8 @@ export function MobileNavBar({
           </Text>
           {onRetrySync && (
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={connected ? "Sync queued offline changes now" : "Retry server connection"}
               style={[
                 styles.retryBtn,
                 {
@@ -105,7 +107,8 @@ export function MobileNavBar({
         {/* 1. Pages / Sidebar */}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Pages"
+          accessibilityLabel={drawerOpen ? "Close Pages sidebar" : "Open Pages sidebar"}
+          accessibilityState={{ selected: drawerOpen }}
           style={({ pressed }) => [
             styles.navBtn,
             drawerOpen && { backgroundColor: theme.accentBg },
@@ -123,12 +126,21 @@ export function MobileNavBar({
               strokeWidth={1.85}
             />
           </View>
+          <Text
+            style={[
+              styles.navLabel,
+              { color: drawerOpen ? theme.accent : theme.textMuted },
+            ]}
+            numberOfLines={1}
+          >
+            Pages
+          </Text>
         </Pressable>
 
         {/* 2. Search / Quick Switcher */}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Search"
+          accessibilityLabel="Search pages and commands"
           style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
           onPress={() => {
             void Haptics.selectionAsync();
@@ -138,13 +150,16 @@ export function MobileNavBar({
           <View style={styles.iconSlot}>
             <IconSearch size={20} color={theme.textMuted} strokeWidth={1.85} />
           </View>
+          <Text style={[styles.navLabel, { color: theme.textMuted }]} numberOfLines={1}>
+            Search
+          </Text>
         </Pressable>
 
         {/* 3. Capture (center accent pill) */}
         {!isViewer && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Quick Capture"
+            accessibilityLabel="Quick Capture new note, task, or item"
             style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
             onPress={() => {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -154,13 +169,20 @@ export function MobileNavBar({
             <View style={[styles.capturePill, { backgroundColor: theme.accent }]}>
               <IconPlus size={16} color={theme.accentText} strokeWidth={2.4} />
             </View>
+            <Text style={[styles.navLabel, { color: theme.accent }]} numberOfLines={1}>
+              Capture
+            </Text>
           </Pressable>
         )}
 
         {/* 4. Vault & Settings (with live connection indicator dot) */}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={vaultName ? `${vaultName} — Vaults and Settings` : "Vaults and Settings"}
+          accessibilityLabel={
+            vaultName
+              ? `${vaultName} — Vaults and Settings (${connected ? "connected" : "offline"})`
+              : `Vaults and Settings (${connected ? "connected" : "offline"})`
+          }
           style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
           onPress={() => {
             void Haptics.selectionAsync();
@@ -179,6 +201,9 @@ export function MobileNavBar({
               ]}
             />
           </View>
+          <Text style={[styles.navLabel, { color: theme.textMuted }]} numberOfLines={1}>
+            {vaultName || "Vaults"}
+          </Text>
         </Pressable>
       </View>
     </View>
@@ -225,9 +250,17 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    height: 38,
+    minHeight: 48,
+    paddingVertical: 4,
+    paddingHorizontal: 2,
     borderRadius: 10,
     minWidth: 0,
+    gap: 2,
+  },
+  navLabel: {
+    fontSize: 10,
+    fontWeight: "600",
+    letterSpacing: 0.15,
   },
   pressed: {
     opacity: 0.72,
@@ -235,8 +268,8 @@ const styles = StyleSheet.create({
   },
   iconSlot: {
     position: "relative",
-    width: 28,
-    height: 28,
+    width: 26,
+    height: 24,
     alignItems: "center",
     justifyContent: "center",
   },

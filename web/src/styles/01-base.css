@@ -206,6 +206,72 @@
   --select-chevron-open: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 7.5 6 4.5 9 7.5' stroke='rgba(32,29,25,0.9)' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
+/* --- Theme 5: Tokyo Night --- */
+:root[data-theme="tokyo-night"] {
+  color-scheme: dark;
+  --bg: #13141c;
+  --sidebar: #171822;
+  --surface: #1a1b26;
+  --surface-hover: rgba(154, 165, 206, 0.07);
+  --surface-raised: #222436;
+  --popover: #24283b;
+  --border: rgba(154, 165, 206, 0.12);
+  --border-strong: rgba(154, 165, 206, 0.24);
+  --row-sep: rgba(154, 165, 206, 0.08);
+  --text: #c0caf5;
+  --text-soft: #a9b1d6;
+  --muted: #7982a9;
+  --accent: #7aa2f7;
+  --accent-soft: rgba(122, 162, 247, 0.15);
+  --accent-border: rgba(122, 162, 247, 0.36);
+  --accent-fg: #0f111a;
+  --green: #9ece6a;
+  --danger: #f7768e;
+  --input-bg: rgba(154, 165, 206, 0.065);
+  --code-bg: #15161e;
+  --card-bg: rgba(154, 165, 206, 0.03);
+  --pill-bg: rgba(154, 165, 206, 0.09);
+  --subtle-bg: rgba(154, 165, 206, 0.045);
+  --subtle-hover: rgba(154, 165, 206, 0.1);
+  --scroll-thumb: rgba(154, 165, 206, 0.15);
+  --scroll-thumb-hover: rgba(154, 165, 206, 0.28);
+  --shadow: rgba(0, 0, 0, 0.58);
+  --backdrop: rgba(10, 11, 18, 0.7);
+}
+
+/* --- Theme 6: Catppuccin Mocha --- */
+:root[data-theme="catppuccin"] {
+  color-scheme: dark;
+  --bg: #11111b;
+  --sidebar: #161622;
+  --surface: #181825;
+  --surface-hover: rgba(205, 214, 244, 0.06);
+  --surface-raised: #1e1e2e;
+  --popover: #262637;
+  --border: rgba(205, 214, 244, 0.09);
+  --border-strong: rgba(205, 214, 244, 0.18);
+  --row-sep: rgba(205, 214, 244, 0.06);
+  --text: #cdd6f4;
+  --text-soft: #bac2de;
+  --muted: #7f849c;
+  --accent: #cba6f7;
+  --accent-soft: rgba(203, 166, 247, 0.14);
+  --accent-border: rgba(203, 166, 247, 0.34);
+  --accent-fg: #11111b;
+  --green: #a6e3a1;
+  --danger: #f38ba8;
+  --input-bg: rgba(205, 214, 244, 0.06);
+  --code-bg: #14141f;
+  --card-bg: rgba(205, 214, 244, 0.028);
+  --pill-bg: rgba(205, 214, 244, 0.08);
+  --subtle-bg: rgba(205, 214, 244, 0.04);
+  --subtle-hover: rgba(205, 214, 244, 0.09);
+  --scroll-thumb: rgba(205, 214, 244, 0.13);
+  --scroll-thumb-hover: rgba(205, 214, 244, 0.25);
+  --shadow: rgba(0, 0, 0, 0.6);
+  --backdrop: rgba(10, 10, 18, 0.72);
+}
+
 /* --- Display Scale Tokens (Obsidian-crisp default rhythm) --- */
 :root,
 :root[data-scale="comfortable"] {

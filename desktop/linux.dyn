@@ -21,6 +21,7 @@ thread_local saved_zoom_pct: c.int = 100
 thread_local saved_close_to_tray: c.int = 0
 thread_local force_tray_mode: bool = false
 thread_local pid_file_registered: bool = false
+thread_local url_file_registered: bool = false
 thread_local default_launch_url_buf: [1024]u8
 thread_local default_launch_url_len: usize = 0
 
@@ -260,6 +261,34 @@ fn remove_desktop_pid_file() {
   pid_file_registered = false
   region {
     path := platform_pid_file_path()
+    if path.len == 0 { return }
+    fs.remove(path) catch {}
+  }
+}
+
+fn platform_url_file_path() str in region {
+  dir := platform_state_dir()
+  if dir.len == 0 { return "" }
+  return strings.format("{}/desktop.url", dir)
+}
+
+fn write_desktop_url_file(url: str) {
+  region {
+    origin := extract_origin(url)
+    if origin.len == 0 { return }
+    path := platform_url_file_path()
+    if path.len == 0 { return }
+    content := strings.format("{}\n", origin)
+    fs.write_all(path, #cast([]const u8, content)) catch { return }
+    url_file_registered = true
+  }
+}
+
+fn remove_desktop_url_file() {
+  if !url_file_registered { return }
+  url_file_registered = false
+  region {
+    path := platform_url_file_path()
     if path.len == 0 { return }
     fs.remove(path) catch {}
   }

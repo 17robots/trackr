@@ -9,7 +9,7 @@ import {
   type ReportDocSpec,
 } from "../reportStudio";
 import { REPORT_KIND_META, type ReportDef, type ReportKind } from "../reports";
-import { backdropCloser } from "./studioHelpers";
+import { backdropCloser, useDialogA11y } from "./studioHelpers";
 import {
   buildQuickReportSpec,
   QUICK_REPORT_TEMPLATES,
@@ -62,6 +62,8 @@ export function QuickReportWizard(props: QuickReportWizardProps) {
   const [includeBodies, setIncludeBodies] = createSignal(true);
   const [askDateRange, setAskDateRange] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  let dialogRef: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef);
 
   const availableFields = createMemo(() => {
     const col = availableCollections().find((c) => c.block.id === colBlockId());
@@ -210,7 +212,11 @@ export function QuickReportWizard(props: QuickReportWizardProps) {
     <Portal>
       <div class="modal-backdrop studio-modal-backdrop" {...backdropCloser(props.onClose)}>
         <div
+          ref={dialogRef}
           class="modal qr-wizard-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Quick Report"
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => {
             if (e.key === "Escape") {

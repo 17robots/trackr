@@ -59,10 +59,50 @@ fn platform_try_summon(toggle: bool) bool {
 
 fn platform_enable_tray_mode() {}
 
+fn windows_url_origin(url: str) str {
+  if url.len < 8 { return "" }
+  prefix: usize = 0
+  if strings.starts_with(url, "http://") {
+    prefix = 7
+  } else if strings.starts_with(url, "https://") {
+    prefix = 8
+  } else {
+    return ""
+  }
+  i := prefix
+  for i < url.len && url[i] != '/' && url[i] != '?' && url[i] != '#' { i += 1 }
+  if i == prefix { return "" }
+  return url[..i]
+}
+
+fn windows_desktop_url_path() str in region {
+  local := trimmed_slashes(process.environment_or("LOCALAPPDATA", ""))
+  if local.len == 0 { return "" }
+  dir := strings.format("{}/Trackr", local)
+  fs.make_directory_all(dir) catch { return "" }
+  return strings.format("{}/desktop.url", dir)
+}
+
 fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in region {
   devtools: c.int = 0
   if process.environment_or("TRACKR_DEVTOOLS", "").len > 0 {
     devtools = 1
+  }
+  url_file: str = ""
+  if problem.len == 0 {
+    origin := windows_url_origin(url)
+    if origin.len > 0 {
+      p := windows_desktop_url_path()
+      if p.len > 0 {
+        content := strings.format("{}\n", origin)
+        wrote := true
+        fs.write_all(p, #cast([]const u8, content)) catch { wrote = false }
+        if wrote { url_file = p }
+      }
+    }
+  }
+  defer {
+    if url_file.len > 0 { fs.remove(url_file) catch {} }
   }
   c_url: cstr = nil
   c_html: cstr = nil

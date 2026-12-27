@@ -80,7 +80,8 @@ describe("Rebindable hotkeys & appearance preferences", () => {
       code: "KeyS",
     } as KeyboardEvent);
     expect(combo).toBe("Mod+Shift+S");
-    expect(formatHotkeyDisplay("Mod+Shift+\\")).toBe("⌘⇧\\");
+    expect(formatHotkeyDisplay("Mod+Shift+\\", true)).toBe("⌘⇧\\");
+    expect(formatHotkeyDisplay("Mod+Shift+\\", false)).toBe("Ctrl+Shift+\\");
 
     const conflicts = findHotkeyConflicts({ splitView: "Mod+O" });
     expect(conflicts.get("Mod+O")).toEqual(["quickOpen", "splitView"]);

@@ -1,8 +1,19 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { isTemplateNode, isTrashedNode, type TrackrNode } from "./api";
+import { hotkeyHint } from "./hotkeys";
 import { pageIcon } from "./pageView";
 import { fuzzyMatch } from "./paletteHelpers";
 import { createPointerHoverGuard } from "./pointerHoverGuard";
+
+const PLAYGROUND_DISMISSED_KEY = "trackr:empty-playground-dismissed";
+
+function loadPlaygroundDismissed(): boolean {
+  try {
+    return localStorage.getItem(PLAYGROUND_DISMISSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 export interface EmptyTabViewProps {
   allNodes?: TrackrNode[];
@@ -26,7 +37,20 @@ export interface EmptyTabViewProps {
 export function EmptyTabView(props: EmptyTabViewProps) {
   const [query, setQuery] = createSignal("");
   const [activeIdx, setActiveIdx] = createSignal(0);
+  const [playgroundDismissed, setPlaygroundDismissed] = createSignal(loadPlaygroundDismissed());
   const hoverGuard = createPointerHoverGuard();
+
+  const isFirstRun = () => props.rootPages.length === 0;
+  const showPlaygroundCard = () => Boolean(props.onOpenPlayground && !playgroundDismissed());
+
+  function dismissPlaygroundCard() {
+    setPlaygroundDismissed(true);
+    try {
+      localStorage.setItem(PLAYGROUND_DISMISSED_KEY, "1");
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   const searchableNodes = createMemo(() => {
     const src = props.allNodes ?? [...(props.pinnedNodes ?? []), ...props.recentNodes, ...props.rootPages];
@@ -88,6 +112,40 @@ export function EmptyTabView(props: EmptyTabViewProps) {
   return (
     <div class="empty-tab-view">
       <div class="empty-tab-inner">
+        <Show when={showPlaygroundCard()}>
+          <div
+            class={isFirstRun() ? "empty-tab-playground is-first-run" : "empty-tab-playground"}
+            role="region"
+            aria-label="Interactive Playground"
+          >
+            <button
+              type="button"
+              class="empty-tab-playground-dismiss"
+              title="Dismiss"
+              aria-label="Dismiss Interactive Playground card"
+              onClick={dismissPlaygroundCard}
+            >
+              ×
+            </button>
+            <div class="empty-tab-playground-badge">✦ Interactive Playground</div>
+            <div class="empty-tab-playground-title">
+              {isFirstRun() ? "Welcome to Trackr — explore live in 1 click" : "Try the Interactive Playground"}
+            </div>
+            <div class="empty-tab-playground-desc">
+              {isFirstRun()
+                ? "Spin up a deletable sandbox with sample Pages, Collections, Models, and views to see how everything fits together."
+                : "Open a deletable sandbox with Pages, Collections, Models, and Templates to experiment safely."}
+            </div>
+            <button
+              type="button"
+              class="btn compact primary empty-tab-playground-cta"
+              onClick={() => props.onOpenPlayground?.()}
+            >
+              ✦ Try the Interactive Playground
+            </button>
+          </div>
+        </Show>
+
         <div class="empty-tab-search-wrap">
           <div class="empty-tab-search-box">
             <span class="empty-tab-search-icon">⌕</span>
@@ -191,7 +249,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
                 >
                   <span class="empty-tab-link-icon">+</span>
                   <span class="empty-tab-link-title">New Page “{query().trim()}”</span>
-                  <span class="kbd" style="margin-left: auto">⌘N</span>
+                  <span class="kbd" style="margin-left: auto">{hotkeyHint("newPage")}</span>
                 </button>
               </Show>
             </div>
@@ -205,15 +263,49 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             onClick={() => props.onNewPage()}
           >
             <span class="empty-tab-action-label">Create new note</span>
-            <span class="kbd">⌘N</span>
+            <span class="kbd">{hotkeyHint("newPage")}</span>
           </button>
+          <Show when={props.onOpenQuickCapture}>
+            <button
+              type="button"
+              class="empty-tab-action"
+              onClick={() => props.onOpenQuickCapture?.()}
+            >
+              <span class="empty-tab-action-label">Quick capture</span>
+              <span class="kbd">{hotkeyHint("quickCapture")}</span>
+            </button>
+          </Show>
+          <Show when={props.onNewCollectionPage || props.onNewCanvasPage}>
+            <div class="empty-tab-create-row">
+              <Show when={props.onNewCollectionPage}>
+                <button
+                  type="button"
+                  class="empty-tab-pill-action"
+                  onClick={() => props.onNewCollectionPage?.()}
+                >
+                  <span class="empty-tab-pill-ico">⊞</span>
+                  <span>New collection</span>
+                </button>
+              </Show>
+              <Show when={props.onNewCanvasPage}>
+                <button
+                  type="button"
+                  class="empty-tab-pill-action"
+                  onClick={() => props.onNewCanvasPage?.()}
+                >
+                  <span class="empty-tab-pill-ico">◇</span>
+                  <span>New canvas</span>
+                </button>
+              </Show>
+            </div>
+          </Show>
           <button
             type="button"
             class="empty-tab-action"
             onClick={() => props.onOpenQuickOpen()}
           >
             <span class="empty-tab-action-label">Go to file</span>
-            <span class="kbd">⌘O</span>
+            <span class="kbd">{hotkeyHint("quickOpen")}</span>
           </button>
           <Show when={props.onOpenDailyNote}>
             <button
@@ -222,7 +314,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
               onClick={() => props.onOpenDailyNote?.()}
             >
               <span class="empty-tab-action-label">Today's daily note</span>
-              <span class="kbd">⌘D</span>
+              <span class="kbd">{hotkeyHint("dailyNote")}</span>
             </button>
           </Show>
           <button
@@ -231,7 +323,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             onClick={() => props.onOpenGraph()}
           >
             <span class="empty-tab-action-label">Open graph</span>
-            <span class="kbd">⌘⇧G</span>
+            <span class="kbd">{hotkeyHint("graph")}</span>
           </button>
         </div>
 

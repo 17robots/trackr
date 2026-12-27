@@ -30,7 +30,7 @@ import { Select, TextField, type PickOption } from "./fields";
 import { fromEditorState, fromEditStep, slug, syncReportParamsToInputs, toEditorState, toEditStep, toPairs, uid, validate, type EditorState, type EditStep } from "./editorState";
 import { StepFields } from "./StepFields";
 import { FilterRows, PreviewMatches, ScopePicker } from "./FilterRows";
-import { backdropCloser, isEditableElement } from "../modals/backdropCloser";
+import { backdropCloser, isEditableElement, useDialogA11y } from "../modals/backdropCloser";
 import type { ConnectionInfo, ConnectionInputDef, ConnectionOutputDef, IntegrationPackInfo, MatchPreview, TrackrNode } from "../api";
 import { findInputKind } from "./providerCatalog";
 
@@ -114,6 +114,8 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
       props.onClose();
     }
   }
+
+  useDialogA11y(() => formEl);
 
   // Escape in a field only leaves the field; elsewhere it closes (asking first when there are unsaved edits).
   onSettled(() => {
@@ -248,6 +250,9 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
       <form
         ref={formEl}
         class="modal model-editor-modal auto-editor"
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.initial ? `Edit ${props.initial.name}` : "New automation"}
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => void submit(e)}
       >

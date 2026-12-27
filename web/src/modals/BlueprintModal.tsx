@@ -1,6 +1,8 @@
+import { onSettled } from "solid-js";
 import "../styles/08-settings.css";
 import { downloadFile } from "../exporting";
 import { parseMarkdownWithFrontmatter, type ParsedMarkdownNote } from "../vaultTransfer";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 
 export interface BlueprintModalProps {
   blueprintText: string;
@@ -11,6 +13,21 @@ export interface BlueprintModalProps {
 }
 
 export function BlueprintModal(props: BlueprintModalProps) {
+  let dialogRef: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef);
+
+  onSettled(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
+
   function handleImportClick() {
     const inp = document.createElement("input");
     inp.type = "file";
@@ -32,8 +49,16 @@ export function BlueprintModal(props: BlueprintModalProps) {
   }
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
-      <div class="modal" style="max-width: 720px" onClick={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
+      <div
+        ref={dialogRef}
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="workspace.dcf Live Blueprint"
+        style="max-width: 720px"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div class="modal-head">
           <h3>workspace.dcf (Live Blueprint)</h3>
           <div class="row" style="gap: 6px">

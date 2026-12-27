@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import { backdropCloser } from "./backdropCloser";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   encodeFlatDcf,
   type BuiltinTemplate,
@@ -47,6 +47,8 @@ export function AddBlockModal(props: {
   }) => Promise<void>;
 }) {
   const kind = () => props.initialKind;
+  let dialogRef: HTMLFormElement | undefined;
+  useDialogA11y(() => dialogRef);
   const BLOCK_KIND_META: Record<
     AddBlockKind,
     { icon: string; heading: string; subtitle: string; submitLabel: string }
@@ -242,7 +244,15 @@ export function AddBlockModal(props: {
 
   return (
     <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
-      <form class="modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void submit(e)}>
+      <form
+        ref={dialogRef}
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={BLOCK_KIND_META[kind()].heading}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => void submit(e)}
+      >
         <div class="modal-head">
           <div>
             <h3>

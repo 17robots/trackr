@@ -10,7 +10,7 @@ import {
   type ReportOption,
 } from "./automations/model";
 import { InputField, inputDefaults, missingRequired, TokenField } from "./automations/fields";
-import { backdropCloser } from "./modals/backdropCloser";
+import { backdropCloser, useDialogA11y } from "./modals/backdropCloser";
 import { IconPlay } from "./Icons";
 
 export type { ReportOption } from "./automations/model";
@@ -31,6 +31,8 @@ export function RunAutomationModal(props: {
   const [filename, setFilename] = createSignal("");
   const [running, setRunning] = createSignal(false);
   const [error, setError] = createSignal("");
+  let dialogRef: HTMLFormElement | undefined;
+  useDialogA11y(() => dialogRef);
 
   const askFilename = () => needsReportFilename(props.automation);
   const defaultReportLabel = () => {
@@ -67,7 +69,16 @@ export function RunAutomationModal(props: {
 
   return (
     <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
-      <form class="modal" style="max-width: 480px" onClick={(e) => e.stopPropagation()} onSubmit={(e) => void submit(e)}>
+      <form
+        ref={dialogRef}
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.automation.name}
+        style="max-width: 480px"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => void submit(e)}
+      >
         <div class="modal-head">
           <div>
             <h3 style="display: inline-flex; align-items: center; gap: 6px"><IconPlay size={14} /> {props.automation.name}</h3>

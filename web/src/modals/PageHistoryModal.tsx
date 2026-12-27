@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "../api";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   computeLineDiff,
   deletePageSnapshot,
@@ -19,6 +20,8 @@ export interface PageHistoryModalProps {
 }
 
 export function PageHistoryModal(props: PageHistoryModalProps) {
+  let dialogRef: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef);
   const [snapshots, setSnapshots] = createSignal<PageSnapshot[]>(
     loadPageSnapshots(props.node.id),
   );
@@ -103,13 +106,15 @@ export function PageHistoryModal(props: PageHistoryModalProps) {
   }
 
   return (
-    <div
-      class="modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) props.onClose();
-      }}
-    >
-      <div class="modal history-modal" onClick={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
+      <div
+        ref={dialogRef}
+        class="modal history-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Page History for ${props.currentTitle}`}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div class="modal-head">
           <div>
             <h3>Page History · {props.currentTitle}</h3>

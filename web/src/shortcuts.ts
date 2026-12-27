@@ -1,4 +1,5 @@
 // Shared keyboard focus & modal guard helpers used across Trackr views.
+import { formatHotkeyDisplay, hotkeyHint } from "./hotkeys";
 
 export function isTypingTarget(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -96,34 +97,34 @@ export function kbdFocusedBlockEl(): HTMLElement | null {
 /* --- Single shortcut metadata registry (shared by CommandPalette & ShortcutsModal) --- */
 
 export const COMMAND_SHORTCUTS = {
-  capture: "⌘J",
-  move: "⌘M",
-  renamePage: "Shift+R",
+  get capture() { return hotkeyHint("quickCapture"); },
+  get move() { return hotkeyHint("movePage"); },
+  get renamePage() { return formatHotkeyDisplay("Shift+R"); },
   togglePin: "*",
-  deletePage: "Shift+Del",
-  daily: "⌘D",
-  toggleReadingMode: "⌘E",
-  split: "⌘⇧S",
+  get deletePage() { return formatHotkeyDisplay("Shift+Del"); },
+  get daily() { return hotkeyHint("dailyNote"); },
+  get toggleReadingMode() { return formatHotkeyDisplay("Mod+E"); },
+  get split() { return hotkeyHint("splitView"); },
   splitFocus: "Alt+\\",
-  swapSplit: "Alt+⇧S",
-  newTab: "⌘T",
-  closeTab: "⌘W",
-  reopenTab: "⌘⇧T",
-  newChildPage: "⌘N",
-  addCollection: "Shift+C",
-  addPage: "Shift+D",
-  addButton: "Shift+B",
-  addSubtreeCollection: "Shift+H",
-  toggleSidebar: "⌘\\",
-  toggleRightSidebar: "⌘⇧\\",
-  toggleZenMode: "Alt+Z",
-  appSettings: "⌘⇧,",
-  globalSearch: "⌘⇧F",
-  graph: "⌘⇧G",
-  historyBack: "⌘Alt+←",
-  historyForward: "⌘Alt+→",
+  get swapSplit() { return formatHotkeyDisplay("Alt+Shift+S"); },
+  get newTab() { return hotkeyHint("newTab"); },
+  get closeTab() { return hotkeyHint("closeTab"); },
+  get reopenTab() { return hotkeyHint("reopenTab"); },
+  get newChildPage() { return hotkeyHint("newPage"); },
+  get addCollection() { return formatHotkeyDisplay("Shift+C"); },
+  get addPage() { return formatHotkeyDisplay("Shift+D"); },
+  get addButton() { return formatHotkeyDisplay("Shift+B"); },
+  get addSubtreeCollection() { return formatHotkeyDisplay("Shift+H"); },
+  get toggleSidebar() { return hotkeyHint("toggleSidebar"); },
+  get toggleRightSidebar() { return hotkeyHint("toggleRightSidebar"); },
+  get toggleZenMode() { return hotkeyHint("zenMode"); },
+  get appSettings() { return hotkeyHint("appSettings"); },
+  get globalSearch() { return hotkeyHint("globalSearch"); },
+  get graph() { return hotkeyHint("graph"); },
+  get historyBack() { return formatHotkeyDisplay("Mod+Alt+ArrowLeft"); },
+  get historyForward() { return formatHotkeyDisplay("Mod+Alt+ArrowRight"); },
   shortcuts: "?",
-} as const;
+};
 
 export interface ShortcutGroup {
   title: string;
@@ -141,7 +142,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ["⌘", "⇧", "O"], desc: "Jump to any heading or embedded section on the current page (also gs)" },
       { keys: ["⌘", "D"], desc: "Open Today's Daily Note" },
       { keys: ["⌘", "M"], desc: "Move the open page under another page or into a collection" },
-      { keys: ["⌘", "\\"], desc: "Toggle Left Sidebar (⌘0 to focus sidebar · ↑↓ move · ←→ expand · ↵ open)" },
+      { keys: ["⌘", "\\"], desc: "Toggle Left Sidebar (Alt+0 or ⌘⇧0 to focus sidebar · ↑↓ move · ←→ expand · ↵ open)" },
       { keys: ["⌘", "⇧", "\\"], desc: "Toggle Right Sidebar Inspector (Outline, Backlinks, Relations, Local Graph, Comments)" },
       { keys: ["Alt", "Z"], desc: "Toggle Focus / Zen Mode (hides sidebar & tab bar for distraction-free writing)" },
       { keys: ["⌘", "T"], desc: "Open new blank tab (⌘⇧T reopen closed tab · T on pages)" },

@@ -675,8 +675,10 @@ fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in regi
     _ = posix_signal(SigUsr2, #cast(rawptr, on_sig_usr2))
     _ = g_timeout_add(120, #cast(rawptr, on_summon_poll_tick), nil)
     write_desktop_pid_file()
+    write_desktop_url_file(url)
   }
   defer remove_desktop_pid_file()
+  defer remove_desktop_url_file()
 
   last_check := time.realtime_now().seconds
   for open_window_count > 0 && !quit_requested {

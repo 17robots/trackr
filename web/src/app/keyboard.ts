@@ -741,10 +741,9 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       setQuickCaptureOpen(!quickCaptureOpen());
       return;
     }
-    // Ctrl/⌘+0 and Alt+0 -> Focus Sidebar tree (works anywhere!)
+    // Alt+0 and Ctrl/⌘+Shift+0 -> Focus Sidebar tree (leaves Ctrl/⌘+0 free for native zoom reset)
     if (
-      ((mod && !e.altKey) || (e.altKey && !mod)) &&
-      !e.shiftKey &&
+      ((e.altKey && !mod && !e.shiftKey) || (mod && e.shiftKey && !e.altKey)) &&
       !hasOpenModal() &&
       (e.key === "0" || e.code === "Digit0")
     ) {

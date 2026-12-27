@@ -25,12 +25,15 @@ import {
 } from "./hosts";
 import {
   IconCheck,
+  IconCheckSquare,
   IconDatabase,
   IconExternalLink,
+  IconFileText,
   IconLock,
   IconQrCode,
   IconRefresh,
   IconServer,
+  IconSquare,
   IconTrash,
   IconX,
 } from "./Icons";
@@ -100,6 +103,14 @@ export function ConnectScreen({
   const [probingId, setProbingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
+  const [demoOpen, setDemoOpen] = useState(false);
+  const [demoTab, setDemoTab] = useState<"welcome" | "tasks" | "collection">("welcome");
+  const [demoTasks, setDemoTasks] = useState([
+    { id: "1", text: "Explore Trackr notes, backlinks, and collections", done: true },
+    { id: "2", text: "Switch themes live from the palette below", done: false },
+    { id: "3", text: "Run `trackr serve` or open Trackr Desktop to sync", done: false },
+  ]);
+  const [quickstartOpen, setQuickstartOpen] = useState(servers.length === 0);
 
   useEffect(() => {
     if (!reauthServer) return;
@@ -534,6 +545,223 @@ export function ConnectScreen({
     authProviders.length > 0 &&
     !showSsoPasswordFallback;
 
+  if (demoOpen) {
+    const doneCount = demoTasks.filter((t) => t.done).length;
+    return (
+      <View style={[styles.wrap, { backgroundColor: theme.bg }]}>
+        <View style={[styles.topHead, { borderBottomColor: theme.border }]}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <IconFileText size={18} color={theme.accent} />
+            <Text style={[styles.topTitle, { color: theme.text }]}>Offline Demo Preview</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Exit Demo Preview and connect server"
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setDemoOpen(false);
+            }}
+            hitSlop={10}
+          >
+            <Text style={[styles.doneTxt, { color: theme.accent }]}>Connect Server</Text>
+          </Pressable>
+        </View>
+
+        <View
+          style={[
+            styles.demoBanner,
+            { backgroundColor: theme.accentBg, borderBottomColor: theme.accentBorder },
+          ]}
+        >
+          <Text style={[styles.demoBannerTxt, { color: theme.text }]}>
+            Local sandbox — changes here aren't synced. Tap "Connect Server" anytime.
+          </Text>
+        </View>
+
+        <ScrollView contentContainerStyle={styles.scroll}>
+          <View
+            style={[
+              styles.segmented,
+              { backgroundColor: theme.bgCard, borderColor: theme.border },
+            ]}
+          >
+            {(
+              [
+                { id: "welcome", label: "Welcome Note" },
+                { id: "tasks", label: `Tasks (${doneCount}/${demoTasks.length})` },
+                { id: "collection", label: "Projects" },
+              ] as const
+            ).map((t) => {
+              const active = demoTab === t.id;
+              return (
+                <Pressable
+                  key={t.id}
+                  style={[
+                    styles.segBtn,
+                    active && { backgroundColor: theme.bgElevated },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setDemoTab(t.id);
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: "600",
+                      color: active ? theme.text : theme.textMuted,
+                    }}
+                  >
+                    {t.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {demoTab === "welcome" && (
+            <View
+              style={[
+                styles.card,
+                { backgroundColor: theme.bgCard, borderColor: theme.border, padding: 16, gap: 10 },
+              ]}
+            >
+              <Text style={{ fontSize: 20, fontWeight: "700", color: theme.text }}>
+                Welcome to Trackr
+              </Text>
+              <Text style={{ fontSize: 14, lineHeight: 21, color: theme.textSoft }}>
+                Trackr combines local-first Markdown notes, [[wikilinks]], typed collections,
+                and offline-ready mobile sync — backed by a single `.trackr` SQLite file you own.
+              </Text>
+              <View
+                style={{
+                  borderRadius: 8,
+                  padding: 12,
+                  backgroundColor: theme.bgElevated,
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  gap: 6,
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: "700", color: theme.accent }}>
+                  HIGHLIGHTS
+                </Text>
+                <Text style={{ fontSize: 13, lineHeight: 19, color: theme.textSoft }}>
+                  • Plain Markdown notes with checklists, callouts, and photo attachments{"\n"}
+                  • 17 collection views: Table, Board, Calendar, Timeline, Tracker & Charts{"\n"}
+                  • Offline queue so captures on the go sync automatically when reconnected
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {demoTab === "tasks" && (
+            <View
+              style={[
+                styles.card,
+                { backgroundColor: theme.bgCard, borderColor: theme.border, padding: 14, gap: 8 },
+              ]}
+            >
+              <Text style={{ fontSize: 16, fontWeight: "700", color: theme.text }}>
+                Getting Started Checklist
+              </Text>
+              {demoTasks.map((task) => (
+                <Pressable
+                  key={task.id}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: task.done }}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 10,
+                    paddingVertical: 10,
+                    paddingHorizontal: 10,
+                    borderRadius: 8,
+                    backgroundColor: theme.bgElevated,
+                  }}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setDemoTasks((prev) =>
+                      prev.map((x) => (x.id === task.id ? { ...x, done: !x.done } : x)),
+                    );
+                  }}
+                >
+                  {task.done ? (
+                    <IconCheckSquare size={18} color={theme.ok} />
+                  ) : (
+                    <IconSquare size={18} color={theme.textMuted} />
+                  )}
+                  <Text
+                    style={{
+                      flex: 1,
+                      fontSize: 14,
+                      color: task.done ? theme.textMuted : theme.text,
+                      textDecorationLine: task.done ? "line-through" : "none",
+                    }}
+                  >
+                    {task.text}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+
+          {demoTab === "collection" && (
+            <View
+              style={[
+                styles.card,
+                { backgroundColor: theme.bgCard, borderColor: theme.border, padding: 14, gap: 10 },
+              ]}
+            >
+              <Text style={{ fontSize: 16, fontWeight: "700", color: theme.text }}>
+                Sample Collection · Projects
+              </Text>
+              {[
+                { name: "Home Knowledge Base", status: "Active", tag: "Personal", tone: theme.ok },
+                { name: "Q3 Product Launch", status: "In Progress", tag: "Work", tone: theme.accent },
+                { name: "Reading & Research Log", status: "Ongoing", tag: "Notes", tone: theme.warn },
+              ].map((row) => (
+                <View
+                  key={row.name}
+                  style={{
+                    padding: 12,
+                    borderRadius: 8,
+                    backgroundColor: theme.bgElevated,
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                    gap: 4,
+                  }}
+                >
+                  <Text style={{ fontSize: 14.5, fontWeight: "600", color: theme.text }}>
+                    {row.name}
+                  </Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: row.tone }}>
+                      ● {row.status}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: theme.textMuted }}>#{row.tag}</Text>
+                  </View>
+                </View>
+              ))}
+            </View>
+          )}
+
+          <Pressable
+            style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setDemoOpen(false);
+            }}
+          >
+            <Text style={[styles.primaryTxt, { color: theme.accentText }]}>
+              Ready? Connect to Your Trackr Server
+            </Text>
+          </Pressable>
+        </ScrollView>
+      </View>
+    );
+  }
+
   if (scanning) {
     return (
       <View style={styles.scannerWrap}>
@@ -780,6 +1008,26 @@ export function ConnectScreen({
                   <IconQrCode size={15} color={theme.text} />
                   <Text style={[styles.outlineTxt, { color: theme.text }]}>Scan QR Code</Text>
                 </Pressable>
+
+                {!onClose && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Try Offline Demo Preview"
+                    style={[
+                      styles.outlineBtn,
+                      { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setDemoOpen(true);
+                    }}
+                  >
+                    <IconFileText size={15} color={theme.accent} />
+                    <Text style={[styles.outlineTxt, { color: theme.accent }]}>
+                      Try Demo Mode (Offline Preview)
+                    </Text>
+                  </Pressable>
+                )}
               </>
             )}
 
@@ -1253,6 +1501,53 @@ export function ConnectScreen({
           </View>
         </View>
 
+        {/* Self-Hosted Quickstart Guide */}
+        {stage === "url" && (
+          <View style={styles.section}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setQuickstartOpen((v) => !v)}
+              style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}
+            >
+              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+                HOW TO CONNECT
+              </Text>
+              <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>
+                {quickstartOpen ? "Hide" : "Show guide"}
+              </Text>
+            </Pressable>
+            {quickstartOpen && (
+              <View
+                style={[
+                  styles.card,
+                  { backgroundColor: theme.bgCard, borderColor: theme.border, padding: 14, gap: 8 },
+                ]}
+              >
+                <Text style={[styles.helperTxt, { color: theme.textSoft }]}>
+                  <Text style={{ fontWeight: "700", color: theme.text }}>1. Fastest (QR): </Text>
+                  On Trackr Desktop or Web, open Settings → Mobile Sync and tap "Scan QR Code" above.
+                </Text>
+                <Text style={[styles.helperTxt, { color: theme.textSoft }]}>
+                  <Text style={{ fontWeight: "700", color: theme.text }}>2. Local Wi-Fi / Tailscale: </Text>
+                  Run{" "}
+                  <Text style={{ fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", color: theme.text }}>
+                    trackr serve --host 0.0.0.0
+                  </Text>{" "}
+                  and enter your computer's Tailscale or LAN URL (e.g.{" "}
+                  <Text style={{ fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", color: theme.text }}>
+                    http://192.168.1.10:7331
+                  </Text>
+                  ).
+                </Text>
+                <Text style={[styles.helperTxt, { color: theme.textSoft }]}>
+                  <Text style={{ fontWeight: "700", color: theme.text }}>3. No server yet? </Text>
+                  Tap "Try Demo Mode (Offline Preview)" above to explore the mobile experience first.
+                </Text>
+              </View>
+            )}
+          </View>
+        )}
+
         {/* Theme Picker */}
         <View style={styles.section}>
           <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>APPEARANCE</Text>
@@ -1304,6 +1599,12 @@ const styles = StyleSheet.create({
   },
   topTitle: { fontSize: 16, fontWeight: "600" },
   doneTxt: { fontSize: 14.5, fontWeight: "600" },
+  demoBanner: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  demoBannerTxt: { fontSize: 12, fontWeight: "500" },
   scroll: { padding: 14, gap: 18, paddingBottom: 40 },
   section: { gap: 7 },
   sectionLabel: {

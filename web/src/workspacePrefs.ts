@@ -176,7 +176,15 @@ export function takeLegacyIds(key: "trackr.pinned.v1" | "trackr.sidebarOrder.v1"
   }
 }
 
-export type ThemeId = "notion" | "notion-light" | "graphite" | "nordic" | "rosepine" | "paper";
+export type ThemeId =
+  | "notion"
+  | "notion-light"
+  | "graphite"
+  | "nordic"
+  | "tokyo-night"
+  | "catppuccin"
+  | "rosepine"
+  | "paper";
 export type ScaleId = "compact" | "comfortable" | "spacious";
 
 export const THEMES: { id: ThemeId; label: string; bg: string; accent: string }[] = [
@@ -184,6 +192,8 @@ export const THEMES: { id: ThemeId; label: string; bg: string; accent: string }[
   { id: "notion-light", label: "Notion Light", bg: "#ffffff", accent: "#2383e2" },
   { id: "graphite", label: "Graphite", bg: "#1b1a18", accent: "#e09f5a" },
   { id: "nordic", label: "Nordic", bg: "#161c20", accent: "#5ec99a" },
+  { id: "tokyo-night", label: "Tokyo Night", bg: "#1a1b26", accent: "#7aa2f7" },
+  { id: "catppuccin", label: "Catppuccin", bg: "#181825", accent: "#cba6f7" },
   { id: "rosepine", label: "Rose Pine", bg: "#1f1c2c", accent: "#e09aa8" },
   { id: "paper", label: "Warm Paper", bg: "#f6f4ef", accent: "#c8683a" },
 ];
@@ -196,6 +206,8 @@ export function loadSavedTheme(): ThemeId {
       raw === "notion-light" ||
       raw === "graphite" ||
       raw === "nordic" ||
+      raw === "tokyo-night" ||
+      raw === "catppuccin" ||
       raw === "rosepine" ||
       raw === "paper"
     ) {
@@ -214,6 +226,8 @@ const THEME_META_COLOR: Record<ThemeId, string> = {
   "notion-light": "#ffffff",
   graphite: "#181a1f",
   nordic: "#1c222d",
+  "tokyo-night": "#13141c",
+  catppuccin: "#11111b",
   rosepine: "#191724",
   paper: "#faf6ee",
 };

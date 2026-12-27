@@ -3,6 +3,7 @@
 // (/api/v1/users..., /api/v1/vaults/NAME/members...), signed in by cookie.
 
 import { For, Show, createSignal, onSettled } from "solid-js";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   foreignBearerFor,
   isForeignUrl,
@@ -421,6 +422,9 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
       }
     });
 
+  let dialogRef: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef);
+
   onSettled(() => {
     void loadMe();
     void loadUsers();
@@ -614,8 +618,16 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
     });
 
   return (
-    <div class="modal-backdrop" onClick={() => props.onClose()}>
-      <div class="modal accounts-modal admin-portal-modal" style="max-width: 860px; width: min(860px, 95vw)" onClick={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" {...backdropCloser(() => props.onClose())}>
+      <div
+        ref={dialogRef}
+        class="modal accounts-modal admin-portal-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.isAdmin ? "Admin Portal" : "Accounts"}
+        style="max-width: 860px; width: min(860px, 95vw)"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div class="modal-head">
           <div>
             <h3>{props.isAdmin ? "Admin Portal" : "Accounts"}</h3>

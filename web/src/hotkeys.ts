@@ -116,31 +116,65 @@ if (typeof window !== "undefined") {
   });
 }
 
-/** Reactive formatted hotkey label (e.g. `⌘O`) that updates live whenever a hotkey is rebound. */
-export function hotkeyHint(id: HotkeyActionId): string {
+/** True when running on macOS / iOS where ⌘ and ⇧ are standard key glyphs. */
+export function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const uaData = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData;
+  const platform = uaData?.platform || navigator.platform || "";
+  if (platform) return /mac|iphone|ipad|ipod/i.test(platform);
+  const ua = navigator.userAgent || "";
+  return /macintosh|mac os x|iphone|ipad|ipod/i.test(ua);
+}
+
+/** Reactive formatted hotkey label (e.g. `⌘O` on macOS, `Ctrl+O` on Linux/Windows) that updates live whenever a hotkey is rebound. */
+export function hotkeyHint(id: HotkeyActionId, mac = isMacPlatform()): string {
   hotkeyVersion();
-  return formatHotkeyDisplay(effectiveCombo(id, currentCustomHotkeys));
+  return formatHotkeyDisplay(effectiveCombo(id, currentCustomHotkeys), mac);
 }
 
 /** Pure helper returning the formatted hotkey label for a given custom map. */
-export function hotkeyHintFrom(id: HotkeyActionId, custom: CustomHotkeysMap): string {
-  return formatHotkeyDisplay(effectiveCombo(id, custom));
+export function hotkeyHintFrom(id: HotkeyActionId, custom: CustomHotkeysMap, mac = isMacPlatform()): string {
+  return formatHotkeyDisplay(effectiveCombo(id, custom), mac);
 }
 
-/** Reactive key cap segments (e.g. `["⌘", "⇧", "F"]`) for ShortcutsModal display. */
-export function hotkeyKeyCaps(id: HotkeyActionId): string[] {
+/** Format a single key cap segment for OS-aware display (`⌘`/`Ctrl`, `⇧`/`Shift`, arrows). */
+export function formatKeyCap(part: string, mac = isMacPlatform()): string {
+  if (part === "Mod" || part === "⌘") return mac ? "⌘" : "Ctrl";
+  if (part === "Shift" || part === "⇧") return mac ? "⇧" : "Shift";
+  if (part === "ArrowLeft") return "←";
+  if (part === "ArrowRight") return "→";
+  if (part === "ArrowUp") return "↑";
+  if (part === "ArrowDown") return "↓";
+  if (part.includes("⌘") || part.includes("⇧") || part.includes("Mod+") || part.includes("Shift+")) {
+    return formatShortcutText(part, mac);
+  }
+  return part;
+}
+
+/** Format shortcut hints embedded inside prose descriptions for the current OS. */
+export function formatShortcutText(text: string, mac = isMacPlatform()): string {
+  if (mac) {
+    return text
+      .replace(/\bMod\+/g, "⌘")
+      .replace(/\bShift\+/g, "⇧");
+  }
+  return text
+    .replace(/\bMod\+Shift\+/g, "Ctrl+Shift+")
+    .replace(/\bMod\+Alt\+/g, "Ctrl+Alt+")
+    .replace(/\bMod\+/g, "Ctrl+")
+    .replace(/⌘⇧/g, "Ctrl+Shift+")
+    .replace(/⌘Alt\+/g, "Ctrl+Alt+")
+    .replace(/⌘/g, "Ctrl+")
+    .replace(/Alt\+⇧/g, "Alt+Shift+")
+    .replace(/⇧(?=[A-Za-z0-9↵\\,\[\]])/g, "Shift+");
+}
+
+/** Reactive key cap segments (e.g. `["⌘", "⇧", "F"]` on macOS or `["Ctrl", "Shift", "F"]` on Linux/Windows) for ShortcutsModal display. */
+export function hotkeyKeyCaps(id: HotkeyActionId, mac = isMacPlatform()): string[] {
   hotkeyVersion();
   const combo = effectiveCombo(id, currentCustomHotkeys);
   if (!combo) return [];
-  return combo.split("+").map((part) => {
-    if (part === "Mod") return "⌘";
-    if (part === "Shift") return "⇧";
-    if (part === "ArrowLeft") return "←";
-    if (part === "ArrowRight") return "→";
-    if (part === "ArrowUp") return "↑";
-    if (part === "ArrowDown") return "↓";
-    return part;
-  });
+  return combo.split("+").map((part) => formatKeyCap(part, mac));
 }
 
 function normalizeEventKey(e: KeyboardEvent): string | null {
@@ -184,12 +218,18 @@ export function serializeHotkeyEvent(e: KeyboardEvent): string | null {
   return parts.join("+");
 }
 
-/** Format a canonical combo string (`Mod+Shift+\\`) into compact glyph notation (`⌘⇧\\`). */
-export function formatHotkeyDisplay(combo: string): string {
-  return combo
-    .replace(/\bMod\+/g, "⌘")
-    .replace(/\bShift\+/g, "⇧")
-    .replace(/\bAlt\+/g, "Alt+")
+/** Format a canonical combo string (`Mod+Shift+\\`) into OS-aware notation (`⌘⇧\\` on macOS, `Ctrl+Shift+\\` on Linux/Windows). */
+export function formatHotkeyDisplay(combo: string, mac = isMacPlatform()): string {
+  const formatted = mac
+    ? combo
+        .replace(/\bMod\+/g, "⌘")
+        .replace(/\bShift\+/g, "⇧")
+        .replace(/\bAlt\+/g, "Alt+")
+    : combo
+        .replace(/\bMod\+/g, "Ctrl+")
+        .replace(/\bShift\+/g, "Shift+")
+        .replace(/\bAlt\+/g, "Alt+");
+  return formatted
     .replace(/ArrowLeft/g, "←")
     .replace(/ArrowRight/g, "→")
     .replace(/ArrowUp/g, "↑")

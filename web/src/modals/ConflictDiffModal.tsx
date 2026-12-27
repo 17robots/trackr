@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "../api";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   computeLineDiff,
   computeNodeFieldDiffs,
@@ -20,6 +21,8 @@ export interface ConflictDiffModalProps {
 export function ConflictDiffModal(props: ConflictDiffModalProps) {
   const [onlyChanges, setOnlyChanges] = createSignal(false);
   const [viewMode, setViewMode] = createSignal<"unified" | "split">("unified");
+  let dialogRef: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef);
   const original = () => props.conflict.original;
   const copy = () => props.conflict.copy;
   const isOfflineConflict = () =>
@@ -53,17 +56,15 @@ export function ConflictDiffModal(props: ConflictDiffModalProps) {
   });
 
   return (
-    <div
-      class="modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) props.onClose();
-      }}
-    >
+    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
       <div
+        ref={dialogRef}
         class="modal conflict-diff-modal"
         role="dialog"
+        aria-modal="true"
         aria-label="Resolve sync conflict"
         style={viewMode() === "split" ? "width: min(1040px, 96vw)" : undefined}
+        onClick={(e) => e.stopPropagation()}
       >
         <div class="modal-header">
           <div>

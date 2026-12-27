@@ -69,7 +69,7 @@ import {
 import { clearLocalSnapMetaCache, KnowledgeGraphModal } from "./PageExtrasModals";
 import { PageScreen, type PageHeaderActions, type PageHeaderState } from "./PageScreen";
 import { PageSettingsModal, type PageSettingsTab } from "./PageSettingsModal";
-import { QuickCaptureModal } from "./QuickCaptureModal";
+import { QuickCaptureModal, type CapturePhotoAsset } from "./QuickCaptureModal";
 import { RunReportModal } from "./RunReportModal";
 import { SearchModal } from "./SearchModal";
 import { ServerAdminModal } from "./ServerAdminModal";
@@ -2176,6 +2176,38 @@ function TrackrMobileInner() {
       }
     },
     [activeServer, workspaces, activeWsId, loadVault, showToast],
+  );
+
+  const handleAttachCapturePhotos = useCallback(
+    async (node: TrackrNode, photos: CapturePhotoAsset[]) => {
+      if (!activeServer || activeWsId <= 0 || node.id <= 0 || photos.length === 0) return;
+      const srv = activeServer;
+      const wsId = activeWsId;
+      const epoch = scopeEpochRef.current;
+      const mdLines: string[] = [];
+      for (const photo of photos) {
+        const { attachment } = await trackrApi.uploadBlob(
+          srv,
+          wsId,
+          photo.uri,
+          photo.filename,
+          photo.mimeType,
+          node.id,
+        );
+        mdLines.push(`![${attachment.filename}](${attachment.url})`);
+      }
+      if (mdLines.length === 0) return;
+      const currentBody = bodiesCacheRef.current[String(node.id)] ?? node.body_md ?? "";
+      const nextBody = currentBody.trim()
+        ? `${currentBody.trimEnd()}\n\n${mdLines.join("\n")}\n`
+        : `${mdLines.join("\n")}\n`;
+      const updated = await trackrApi.updateNode(srv, wsId, node.id, { body_md: nextBody });
+      void updateCachedNodeBody(srv.id, srv.activeVault, wsId, updated, srv.username);
+      if (epoch !== scopeEpochRef.current) return;
+      bodiesCacheRef.current[String(updated.id)] = updated.body_md;
+      setNodes((prev) => prev.map((n) => (n.id === updated.id ? { ...n, ...updated } : n)));
+    },
+    [activeServer, activeWsId],
   );
 
   const handleCreatePage = useCallback(
@@ -4507,12 +4539,14 @@ function TrackrMobileInner() {
           blocks={blocks}
           models={models}
           formsByModelId={formsByModelId}
+          connected={connected}
           defaultParentId={captureParentId}
           defaultCollectionBlock={captureBlock}
           defaultModel={captureModel}
           defaultInitialProps={captureInitialProps}
           onClose={() => setCaptureOpen(false)}
           onSubmit={handleCreatePage}
+          onAttachPhotos={handleAttachCapturePhotos}
         />
       )}
 

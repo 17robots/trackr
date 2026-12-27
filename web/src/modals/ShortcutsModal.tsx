@@ -1,7 +1,14 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import { VIEW_TYPES } from "../collectionEngine";
-import { hotkeyKeyCaps, type HotkeyActionId } from "../hotkeys";
+import {
+  formatKeyCap,
+  formatShortcutText,
+  hotkeyKeyCaps,
+  isMacPlatform,
+  type HotkeyActionId,
+} from "../hotkeys";
 import { SHORTCUT_GROUPS } from "../shortcuts";
+import { backdropCloser, useDialogA11y } from "./backdropCloser";
 
 const DEFAULT_KEYS_TO_HOTKEY_ID: Record<string, HotkeyActionId> = {
   "⌘+O": "quickOpen",
@@ -50,20 +57,46 @@ export function ShortcutsModal(props: {
   onOpenPlayground?: () => void;
 }) {
   const [tab, setTab] = createSignal<"shortcuts" | "views">("shortcuts");
+  let dialogRef: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef);
+
+  onSettled(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
+
+  const mac = isMacPlatform();
 
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
-      <div class="modal" style="max-width: 720px" onClick={(e) => e.stopPropagation()}>
+    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
+      <div
+        ref={dialogRef}
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Keyboard Shortcuts and Guide"
+        style="max-width: 720px"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div class="modal-head">
           <div>
             <h3>Keyboard Shortcuts &amp; Guide</h3>
             <div class="muted" style="margin-top: 2px">
               {tab() === "shortcuts"
-                ? "Ctrl works in place of ⌘ on Linux & Windows (Alt+… fallbacks also work if opened in a browser)."
+                ? mac
+                  ? "Press ⌘ with the keys below (Alt+… fallbacks also work if opened in a browser)."
+                  : "Shortcuts use Ctrl on Linux & Windows (Alt+… fallbacks also work if opened in a browser)."
                 : "Start simple like Markdown — unlock collections, models, automations, and 17 views as you need them."}
             </div>
           </div>
-          <button type="button" class="icon-btn" onClick={props.onClose}>
+          <button type="button" class="icon-btn" aria-label="Close" onClick={props.onClose}>
             ×
           </button>
         </div>
@@ -119,11 +152,13 @@ export function ShortcutsModal(props: {
                       {(item) => {
                         const effectiveKeys = () => {
                           const actionId = DEFAULT_KEYS_TO_HOTKEY_ID[item.keys.join("+")];
-                          return actionId ? hotkeyKeyCaps(actionId) : item.keys;
+                          return actionId
+                            ? hotkeyKeyCaps(actionId, mac)
+                            : item.keys.map((k) => formatKeyCap(k, mac));
                         };
                         return (
                         <div class="shortcut-row">
-                          <span>{item.desc}</span>
+                          <span>{formatShortcutText(item.desc, mac)}</span>
                           <span class="shortcut-keys">
                             <For each={effectiveKeys()}>
                               {(k) =>

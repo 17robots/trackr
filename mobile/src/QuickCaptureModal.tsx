@@ -1,7 +1,10 @@
 import * as Haptics from "expo-haptics";
+import * as ImagePicker from "expo-image-picker";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -12,9 +15,12 @@ import {
 } from "react-native";
 import { BottomSheet } from "./BottomSheet";
 import {
+  IconCamera,
   IconCheckSquare,
   IconDatabase,
   IconFileText,
+  IconImage,
+  IconSearch,
   IconSquare,
   IconX,
 } from "./Icons";
@@ -41,18 +47,26 @@ import {
 
 type CaptureKind = "note" | "task" | "item";
 
+export interface CapturePhotoAsset {
+  uri: string;
+  filename: string;
+  mimeType: string;
+}
+
 export interface QuickCaptureModalProps {
   visible: boolean;
   nodes: TrackrNode[];
   blocks: PageBlock[];
   models: Model[];
   formsByModelId: Record<string, ModelForm>;
+  connected?: boolean;
   defaultParentId?: number | null;
   defaultCollectionBlock?: PageBlock | null;
   defaultModel?: string | null;
   defaultInitialProps?: Record<string, PropValue> | null;
   onClose: () => void;
   onSubmit: (input: NewPageInput) => Promise<TrackrNode | null>;
+  onAttachPhotos?: (node: TrackrNode, photos: CapturePhotoAsset[]) => Promise<void>;
 }
 
 export function QuickCaptureModal({
@@ -61,12 +75,14 @@ export function QuickCaptureModal({
   blocks,
   models,
   formsByModelId,
+  connected = true,
   defaultParentId,
   defaultCollectionBlock,
   defaultModel,
   defaultInitialProps,
   onClose,
   onSubmit,
+  onAttachPhotos,
 }: QuickCaptureModalProps) {
   const { theme } = useTheme();
   const [kind, setKind] = useState<CaptureKind>("note");
@@ -74,6 +90,12 @@ export function QuickCaptureModal({
   const [body, setBody] = useState("");
   const [selectedParentId, setSelectedParentId] = useState<number | null>(null);
   const [selectedBlockId, setSelectedBlockId] = useState<number | null>(null);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null);
+  const [parentQuery, setParentQuery] = useState("");
+  const [collectionQuery, setCollectionQuery] = useState("");
+  const [pendingPhotos, setPendingPhotos] = useState<CapturePhotoAsset[]>([]);
+  const [createMore, setCreateMore] = useState(false);
+  const [burstNotice, setBurstNotice] = useState("");
   const [propValues, setPropValues] = useState<Record<string, PropValue>>({});
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
@@ -98,6 +120,12 @@ export function QuickCaptureModal({
     setTitle("");
     setBody("");
     setErr("");
+    setParentQuery("");
+    setCollectionQuery("");
+    setPendingPhotos([]);
+    setSelectedTemplateId(null);
+    setCreateMore(false);
+    setBurstNotice("");
     setPropValues(defaultInitialProps ? { ...defaultInitialProps } : {});
     if (defaultCollectionBlock) {
       setKind("item");
@@ -167,17 +195,141 @@ export function QuickCaptureModal({
     return items;
   }, [blocks, liveHostNodes, defaultCollectionBlock]);
 
-  const parentChoices = useMemo(() => {
+  const templateNodes = useMemo(
+    () =>
+      nodes
+        .filter((n) => isTemplateNode(n) && !isTrashedNode(n))
+        .sort((a, b) => (a.title || "").localeCompare(b.title || "")),
+    [nodes],
+  );
+
+  const filteredCollectionTargets = useMemo(() => {
+    const q = collectionQuery.trim().toLowerCase();
+    if (!q) return collectionTargets;
+    return collectionTargets.filter(
+      (c) =>
+        c.label.toLowerCase().includes(q) || c.modelName.toLowerCase().includes(q),
+    );
+  }, [collectionTargets, collectionQuery]);
+
+  const allParentCandidates = useMemo(() => {
     const eligible = activeNodes.filter((n) => !isCollectionPage(n));
-    const base = eligible.slice(0, 30);
-    if (defaultParentId && !base.some((n) => n.id === defaultParentId)) {
-      const def =
-        eligible.find((n) => n.id === defaultParentId) ??
-        liveHostNodes.find((n) => n.id === defaultParentId && !isCollectionPage(n));
-      if (def) return [def, ...base];
+    const pinned: TrackrNode[] = [];
+    const pinnedIds = new Set<number>();
+    const addPinned = (id: number | null | undefined) => {
+      if (!id || pinnedIds.has(id)) return;
+      const found =
+        eligible.find((n) => n.id === id) ??
+        liveHostNodes.find((n) => n.id === id && !isCollectionPage(n));
+      if (found) {
+        pinned.push(found);
+        pinnedIds.add(found.id);
+      }
+    };
+    addPinned(selectedParentId);
+    addPinned(defaultParentId);
+    const rest = eligible.filter((n) => !pinnedIds.has(n.id));
+    return [...pinned, ...rest];
+  }, [activeNodes, liveHostNodes, defaultParentId, selectedParentId]);
+
+  const filteredParentChoices = useMemo(() => {
+    const q = parentQuery.trim().toLowerCase();
+    if (!q) return allParentCandidates;
+    return allParentCandidates.filter((n) =>
+      (n.title || "Untitled").toLowerCase().includes(q),
+    );
+  }, [allParentCandidates, parentQuery]);
+
+  const visibleParentChoices = useMemo(() => {
+    if (parentQuery.trim()) return filteredParentChoices;
+    return filteredParentChoices.slice(0, 50);
+  }, [filteredParentChoices, parentQuery]);
+
+  const hasDirtyProps = useMemo(() => {
+    const baseline = defaultInitialProps ?? {};
+    for (const [k, v] of Object.entries(propValues)) {
+      if (v === "" || v === undefined || v === false) continue;
+      if (baseline[k] !== v) return true;
     }
-    return base;
-  }, [activeNodes, liveHostNodes, defaultParentId]);
+    return false;
+  }, [propValues, defaultInitialProps]);
+
+  const hasUnsavedDraft =
+    title.trim().length > 0 ||
+    body.trim().length > 0 ||
+    pendingPhotos.length > 0 ||
+    hasDirtyProps;
+
+  const requestClose = () => {
+    if (saving) return;
+    if (hasUnsavedDraft) {
+      Alert.alert(
+        "Discard draft?",
+        "You have unsaved text or photos in Quick Capture.",
+        [
+          { text: "Keep editing", style: "cancel" },
+          {
+            text: "Discard",
+            style: "destructive",
+            onPress: onClose,
+          },
+        ],
+      );
+      return;
+    }
+    onClose();
+  };
+
+  const appendImageFromAsset = (asset: ImagePicker.ImagePickerAsset) => {
+    const mimeType = asset.mimeType || "image/jpeg";
+    const ext = mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg";
+    const filename = asset.fileName || `capture-${Date.now()}.${ext}`;
+    setPendingPhotos((prev) => [...prev, { uri: asset.uri, filename, mimeType }]);
+    void Haptics.selectionAsync();
+  };
+
+  const handlePickPhoto = async (source: "camera" | "library") => {
+    if (!connected || !onAttachPhotos) {
+      Alert.alert(
+        "Connection required",
+        "Photo attachments require an active connection to your Trackr server.",
+      );
+      return;
+    }
+    try {
+      if (source === "camera") {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          Alert.alert("Camera permission needed", "Allow camera access to snap photos for notes.");
+          return;
+        }
+        const shot = await ImagePicker.launchCameraAsync({
+          mediaTypes: ["images"],
+          quality: 0.8,
+          exif: false,
+        });
+        if (!shot.canceled && shot.assets?.length) {
+          appendImageFromAsset(shot.assets[0]);
+        }
+      } else {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) {
+          Alert.alert("Photo permission needed", "Allow photo library access to attach images.");
+          return;
+        }
+        const picked = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ["images"],
+          quality: 0.8,
+          exif: false,
+        });
+        if (!picked.canceled && picked.assets?.length) {
+          appendImageFromAsset(picked.assets[0]);
+        }
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not attach photo");
+    }
+  };
 
   const activeBlock = useMemo(
     () =>
@@ -283,6 +435,9 @@ export function QuickCaptureModal({
           : `- [ ] ${cleanTitle}`;
       } else {
         input.parent_id = selectedParentId;
+        if (selectedTemplateId) {
+          input.template = selectedTemplateId;
+        }
         if (defaultModel) {
           input.models = [defaultModel];
         }
@@ -291,11 +446,34 @@ export function QuickCaptureModal({
         }
         if (body.trim()) input.body_md = body.trim();
       }
+      if (kind === "task" && selectedTemplateId) {
+        input.template = selectedTemplateId;
+      }
 
       const created = await onSubmit(input);
       if (created) {
+        if (pendingPhotos.length > 0 && onAttachPhotos && created.id > 0 && connected) {
+          try {
+            await onAttachPhotos(created, pendingPhotos);
+          } catch (uploadErr) {
+            setErr(
+              uploadErr instanceof Error
+                ? `Saved note, but photo upload failed: ${uploadErr.message}`
+                : "Saved note, but photo upload failed.",
+            );
+          }
+        }
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        onClose();
+        if (createMore) {
+          setTitle("");
+          setBody("");
+          setPendingPhotos([]);
+          setPropValues(defaultInitialProps ? { ...defaultInitialProps } : {});
+          setBurstNotice(`Created "${cleanTitle}" — ready for next`);
+          setTimeout(() => titleInputRef.current?.focus(), 60);
+        } else {
+          onClose();
+        }
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to create page");
@@ -307,16 +485,24 @@ export function QuickCaptureModal({
   return (
     <BottomSheet
       visible={visible}
-      onClose={onClose}
+      onClose={requestClose}
       title="Quick Capture"
-      maxHeightFraction={0.88}
+      maxHeightFraction={0.9}
       headerLeft={
-        <Pressable onPress={onClose} hitSlop={10} style={styles.closeBtn}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close Quick Capture"
+          onPress={requestClose}
+          hitSlop={10}
+          style={styles.closeBtn}
+        >
           <IconX size={18} color={theme.textMuted} />
         </Pressable>
       }
       headerRight={
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={createMore ? "Add and continue capturing" : "Create page"}
           onPress={() => void handleCreate()}
           disabled={createDisabled}
           style={[
@@ -327,7 +513,9 @@ export function QuickCaptureModal({
           {saving ? (
             <ActivityIndicator size="small" color={theme.accentText} />
           ) : (
-            <Text style={[styles.saveChipTxt, { color: theme.accentText }]}>Create</Text>
+            <Text style={[styles.saveChipTxt, { color: theme.accentText }]}>
+              {createMore ? "Add & Next" : "Create"}
+            </Text>
           )}
         </Pressable>
       }
@@ -404,71 +592,132 @@ export function QuickCaptureModal({
                 No collections in this workspace yet. Switch to Note or Task, or create a collection block on a page first.
               </Text>
             ) : (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.chipsRow}
-              >
-                {collectionTargets.map((t) => {
-                  const active = selectedBlockId === t.block.id;
-                  return (
-                    <Pressable
-                      key={t.block.id}
-                      style={[
-                        styles.chip,
-                        {
-                          borderColor: active ? theme.accentBorder : theme.border,
-                          backgroundColor: active ? theme.accentBg : theme.bg,
-                        },
-                      ]}
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        setSelectedBlockId(t.block.id);
-                        setPropValues(defaultInitialProps ? { ...defaultInitialProps } : {});
-                      }}
-                    >
-                      <Text
+              <>
+                {collectionTargets.length > 6 && (
+                  <View
+                    style={[
+                      styles.pickerSearchBox,
+                      { backgroundColor: theme.bgInput, borderColor: theme.border },
+                    ]}
+                  >
+                    <IconSearch size={14} color={theme.textMuted} />
+                    <TextInput
+                      style={[styles.pickerSearchInput, { color: theme.text }]}
+                      placeholder={`Filter ${collectionTargets.length} collections...`}
+                      placeholderTextColor={theme.textDim}
+                      value={collectionQuery}
+                      onChangeText={setCollectionQuery}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+                    {collectionQuery.length > 0 && (
+                      <Pressable onPress={() => setCollectionQuery("")} hitSlop={8}>
+                        <IconX size={14} color={theme.textMuted} />
+                      </Pressable>
+                    )}
+                  </View>
+                )}
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.chipsRow}
+                >
+                  {filteredCollectionTargets.map((t) => {
+                    const active = selectedBlockId === t.block.id;
+                    return (
+                      <Pressable
+                        key={t.block.id}
                         style={[
-                          styles.chipTxt,
-                          { color: active ? theme.accent : theme.textSoft },
+                          styles.chip,
+                          {
+                            borderColor: active ? theme.accentBorder : theme.border,
+                            backgroundColor: active ? theme.accentBg : theme.bg,
+                          },
                         ]}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setSelectedBlockId(t.block.id);
+                          setPropValues(defaultInitialProps ? { ...defaultInitialProps } : {});
+                        }}
                       >
-                        {t.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
+                        <Text
+                          style={[
+                            styles.chipTxt,
+                            { color: active ? theme.accent : theme.textSoft },
+                          ]}
+                        >
+                          {t.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </>
             )}
           </View>
         ) : (
           <View style={{ gap: 6 }}>
-            <Text style={[styles.label, { color: theme.textMuted }]}>LOCATION</Text>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={[styles.label, { color: theme.textMuted }]}>LOCATION</Text>
+              {allParentCandidates.length > 0 && (
+                <Text style={[styles.countHint, { color: theme.textDim }]}>
+                  {parentQuery.trim()
+                    ? `${filteredParentChoices.length} match${filteredParentChoices.length === 1 ? "" : "es"}`
+                    : `${allParentCandidates.length} pages`}
+                </Text>
+              )}
+            </View>
+            {allParentCandidates.length > 6 && (
+              <View
+                style={[
+                  styles.pickerSearchBox,
+                  { backgroundColor: theme.bgInput, borderColor: theme.border },
+                ]}
+              >
+                <IconSearch size={14} color={theme.textMuted} />
+                <TextInput
+                  style={[styles.pickerSearchInput, { color: theme.text }]}
+                  placeholder="Search destination pages..."
+                  placeholderTextColor={theme.textDim}
+                  value={parentQuery}
+                  onChangeText={setParentQuery}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                {parentQuery.length > 0 && (
+                  <Pressable onPress={() => setParentQuery("")} hitSlop={8}>
+                    <IconX size={14} color={theme.textMuted} />
+                  </Pressable>
+                )}
+              </View>
+            )}
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.chipsRow}
             >
-              <Pressable
-                style={[
-                  styles.chip,
-                  {
-                    borderColor: selectedParentId === null ? theme.accentBorder : theme.border,
-                    backgroundColor: selectedParentId === null ? theme.accentBg : theme.bg,
-                  },
-                ]}
-                onPress={() => setSelectedParentId(null)}
-              >
-                <Text
+              {!parentQuery.trim() && (
+                <Pressable
                   style={[
-                    styles.chipTxt,
-                    { color: selectedParentId === null ? theme.accent : theme.textSoft },
+                    styles.chip,
+                    {
+                      borderColor: selectedParentId === null ? theme.accentBorder : theme.border,
+                      backgroundColor: selectedParentId === null ? theme.accentBg : theme.bg,
+                    },
                   ]}
+                  onPress={() => setSelectedParentId(null)}
                 >
-                  Top level
-                </Text>
-              </Pressable>
-              {parentChoices.map((p) => {
+                  <Text
+                    style={[
+                      styles.chipTxt,
+                      { color: selectedParentId === null ? theme.accent : theme.textSoft },
+                    ]}
+                  >
+                    Top level
+                  </Text>
+                </Pressable>
+              )}
+              {visibleParentChoices.map((p) => {
                 const active = selectedParentId === p.id;
                 return (
                   <Pressable
@@ -490,6 +739,79 @@ export function QuickCaptureModal({
                       numberOfLines={1}
                     >
                       {p.title || "Untitled"}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              {!parentQuery.trim() && filteredParentChoices.length > visibleParentChoices.length && (
+                <View style={[styles.chip, { borderColor: theme.border, backgroundColor: theme.bg }]}>
+                  <Text style={[styles.chipTxt, { color: theme.textMuted }]}>
+                    +{filteredParentChoices.length - visibleParentChoices.length} more (search above)
+                  </Text>
+                </View>
+              )}
+              {parentQuery.trim().length > 0 && visibleParentChoices.length === 0 && (
+                <Text style={{ fontSize: 12.5, color: theme.textMuted, paddingVertical: 6 }}>
+                  No pages match "{parentQuery.trim()}".
+                </Text>
+              )}
+            </ScrollView>
+          </View>
+        )}
+
+        {/* Template picker when templates are available */}
+        {kind !== "item" && templateNodes.length > 0 && (
+          <View style={{ gap: 6 }}>
+            <Text style={[styles.label, { color: theme.textMuted }]}>TEMPLATE</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.chipsRow}
+            >
+              <Pressable
+                style={[
+                  styles.chip,
+                  {
+                    borderColor: selectedTemplateId === null ? theme.accentBorder : theme.border,
+                    backgroundColor: selectedTemplateId === null ? theme.accentBg : theme.bg,
+                  },
+                ]}
+                onPress={() => setSelectedTemplateId(null)}
+              >
+                <Text
+                  style={[
+                    styles.chipTxt,
+                    { color: selectedTemplateId === null ? theme.accent : theme.textSoft },
+                  ]}
+                >
+                  Blank
+                </Text>
+              </Pressable>
+              {templateNodes.map((tpl) => {
+                const active = selectedTemplateId === tpl.id;
+                return (
+                  <Pressable
+                    key={tpl.id}
+                    style={[
+                      styles.chip,
+                      {
+                        borderColor: active ? theme.accentBorder : theme.border,
+                        backgroundColor: active ? theme.accentBg : theme.bg,
+                      },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setSelectedTemplateId(active ? null : tpl.id);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.chipTxt,
+                        { color: active ? theme.accent : theme.textSoft },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {tpl.title || "Template"}
                     </Text>
                   </Pressable>
                 );
@@ -610,7 +932,45 @@ export function QuickCaptureModal({
 
         {/* Notes body */}
         <View style={{ gap: 6 }}>
-          <Text style={[styles.label, { color: theme.textMuted }]}>NOTES</Text>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={[styles.label, { color: theme.textMuted }]}>NOTES</Text>
+            {onAttachPhotos && (
+              <View style={styles.photoActionsRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Take photo with camera"
+                  style={[
+                    styles.photoBtn,
+                    {
+                      backgroundColor: theme.bg,
+                      borderColor: theme.border,
+                      opacity: connected ? 1 : 0.45,
+                    },
+                  ]}
+                  onPress={() => void handlePickPhoto("camera")}
+                >
+                  <IconCamera size={14} color={theme.textSoft} />
+                  <Text style={[styles.photoBtnTxt, { color: theme.textSoft }]}>Camera</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Attach photo from library"
+                  style={[
+                    styles.photoBtn,
+                    {
+                      backgroundColor: theme.bg,
+                      borderColor: theme.border,
+                      opacity: connected ? 1 : 0.45,
+                    },
+                  ]}
+                  onPress={() => void handlePickPhoto("library")}
+                >
+                  <IconImage size={14} color={theme.textSoft} />
+                  <Text style={[styles.photoBtnTxt, { color: theme.textSoft }]}>Photo</Text>
+                </Pressable>
+              </View>
+            )}
+          </View>
           <TextInput
             ref={bodyInputRef}
             style={[
@@ -624,8 +984,65 @@ export function QuickCaptureModal({
             multiline
             textAlignVertical="top"
           />
+          {pendingPhotos.length > 0 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.photoPreviewRow}
+            >
+              {pendingPhotos.map((photo, idx) => (
+                <View
+                  key={`${photo.uri}-${idx}`}
+                  style={[styles.photoThumbWrap, { borderColor: theme.border }]}
+                >
+                  <Image source={{ uri: photo.uri }} style={styles.photoThumb} />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove photo ${photo.filename}`}
+                    style={[styles.photoRemoveBtn, { backgroundColor: theme.bg }]}
+                    onPress={() =>
+                      setPendingPhotos((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                  >
+                    <IconX size={12} color={theme.text} />
+                  </Pressable>
+                </View>
+              ))}
+            </ScrollView>
+          )}
         </View>
 
+        {/* Burst-capture toggle */}
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel="Create more"
+          accessibilityState={{ checked: createMore }}
+          style={[
+            styles.propRow,
+            { backgroundColor: theme.bg, borderColor: createMore ? theme.accentBorder : theme.border },
+          ]}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setCreateMore((v) => !v);
+            setBurstNotice("");
+          }}
+        >
+          {createMore ? (
+            <IconCheckSquare size={18} color={theme.accent} />
+          ) : (
+            <IconSquare size={18} color={theme.textMuted} />
+          )}
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.propLabel, { color: theme.text }]}>Create more</Text>
+            <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
+              Keep Quick Capture open to add multiple items in a row
+            </Text>
+          </View>
+        </Pressable>
+
+        {burstNotice ? (
+          <Text style={[styles.okTxt, { color: theme.ok }]}>✓ {burstNotice}</Text>
+        ) : null}
         {err ? <Text style={[styles.errTxt, { color: theme.err }]}>{err}</Text> : null}
       </ScrollView>
     </BottomSheet>
@@ -675,6 +1092,69 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   label: { fontSize: 11, fontWeight: "600", letterSpacing: 0.6 },
+  sectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  countHint: { fontSize: 11, fontWeight: "500" },
+  pickerSearchBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    height: 36,
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+  },
+  pickerSearchInput: {
+    flex: 1,
+    fontSize: 13.5,
+    paddingVertical: 0,
+  },
+  photoActionsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  photoBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  photoBtnTxt: { fontSize: 12, fontWeight: "500" },
+  photoPreviewRow: {
+    flexDirection: "row",
+    gap: 8,
+    paddingTop: 4,
+  },
+  photoThumbWrap: {
+    position: "relative",
+    width: 60,
+    height: 60,
+    borderRadius: 8,
+    borderWidth: 1,
+    overflow: "hidden",
+  },
+  photoThumb: {
+    width: "100%",
+    height: "100%",
+  },
+  photoRemoveBtn: {
+    position: "absolute",
+    top: 3,
+    right: 3,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   fieldSub: { fontSize: 12.5, fontWeight: "600" },
   chipsRow: { flexDirection: "row", gap: 6, paddingVertical: 2 },
   wrapChips: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
@@ -711,5 +1191,6 @@ const styles = StyleSheet.create({
     fontSize: 14.5,
     lineHeight: 21,
   },
+  okTxt: { fontSize: 13, fontWeight: "500" },
   errTxt: { fontSize: 13 },
 });

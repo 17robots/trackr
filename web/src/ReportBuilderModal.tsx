@@ -40,6 +40,7 @@ import {
   createCopyFlash,
   isEditableElement,
   newStudioBlock,
+  useDialogA11y,
   type StudioEditor,
   type StudioModalProps,
 } from "./reportBuilder/studioHelpers";
@@ -91,6 +92,7 @@ export function ReportStudioModal(props: StudioModalProps) {
   const { copied, copy } = createCopyFlash();
   const [confirmClose, setConfirmClose] = createSignal(false);
   let modalEl: HTMLDivElement | undefined;
+  useDialogA11y(() => modalEl);
 
   const effectiveNodes = createMemo(() => mergeHydratedNodeBodies(props.allNodes, hydratedBodies()));
 
@@ -399,7 +401,14 @@ export function ReportStudioModal(props: StudioModalProps) {
   return (
     <Portal>
     <div class="modal-backdrop studio-modal-backdrop" {...backdropCloser(requestClose)}>
-      <div class="modal studio-modal" ref={modalEl} onClick={(e) => e.stopPropagation()}>
+      <div
+        class="modal studio-modal"
+        ref={modalEl}
+        role="dialog"
+        aria-modal="true"
+        aria-label={name() || "Report Studio"}
+        onClick={(e) => e.stopPropagation()}
+      >
         <Show when={confirmClose()}>
           <div
             class="studio-confirm-close row"

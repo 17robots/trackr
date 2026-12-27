@@ -20,6 +20,7 @@ export interface MetricBlockProps {
 
 export function MetricBlock(props: MetricBlockProps) {
   const [drillOpen, setDrillOpen] = createSignal(false);
+  const [showAllDrill, setShowAllDrill] = createSignal(false);
   const res = createMemo(() =>
     evaluateMetricWidget(props.allNodes, props.cfg, {
       allBlocks: props.allBlocks,
@@ -159,7 +160,7 @@ export function MetricBlock(props: MetricBlockProps) {
             when={res().items.length > 0}
             fallback={<div class="muted" style="font-size: 11.5px; padding: 4px 2px">No matching pages</div>}
           >
-            <For each={res().items.slice(0, 12)}>
+            <For each={showAllDrill() ? res().items : res().items.slice(0, 12)}>
               {(n) => (
                 <button
                   type="button"
@@ -177,6 +178,18 @@ export function MetricBlock(props: MetricBlockProps) {
                 </button>
               )}
             </For>
+            <Show when={res().items.length > 12}>
+              <button
+                type="button"
+                class="dash-query-row muted"
+                style="justify-content: center; font-size: 11.5px"
+                onClick={() => setShowAllDrill((v) => !v)}
+              >
+                {showAllDrill()
+                  ? "Show fewer"
+                  : `+${res().items.length - 12} more`}
+              </button>
+            </Show>
           </Show>
         </div>
       </Show>

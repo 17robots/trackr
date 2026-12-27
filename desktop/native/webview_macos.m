@@ -86,6 +86,22 @@ static void post_wakeup_event(void) {
   [[NSUserDefaults standardUserDefaults] setDouble:1.0 forKey:@"TrackrPageZoom"];
 }
 
+- (void)openPreferences:(id)sender {
+  (void)sender;
+  if (!self.webView) return;
+  NSString *js =
+      @"window.dispatchEvent(new KeyboardEvent('keydown',{key:',',code:'Comma',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}))";
+  [self.webView evaluateJavaScript:js completionHandler:nil];
+}
+
+- (void)newNote:(id)sender {
+  (void)sender;
+  if (!self.webView) return;
+  NSString *js =
+      @"window.dispatchEvent(new KeyboardEvent('keydown',{key:'n',code:'KeyN',metaKey:true,bubbles:true,cancelable:true}))";
+  [self.webView evaluateJavaScript:js completionHandler:nil];
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
   (void)notification;
   if (self.mouseNavMonitor) {
@@ -247,12 +263,49 @@ static void post_wakeup_event(void) {
 
 static void setup_main_menu(void) {
   NSMenu *menubar = [[NSMenu alloc] init];
+
+  // Application menu
   NSMenuItem *appItem = [[NSMenuItem alloc] init];
   [menubar addItem:appItem];
-
-  NSMenu *appMenu = [[NSMenu alloc] init];
-  [appMenu addItemWithTitle:@"Quit Trackr" action:@selector(terminate:) keyEquivalent:@"q"];
+  NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"Trackr"];
+  [appMenu addItemWithTitle:@"About Trackr"
+                     action:@selector(orderFrontStandardAboutPanel:)
+              keyEquivalent:@""];
+  [appMenu addItem:[NSMenuItem separatorItem]];
+  [appMenu addItemWithTitle:@"Preferences…"
+                     action:@selector(openPreferences:)
+              keyEquivalent:@","];
+  [appMenu addItem:[NSMenuItem separatorItem]];
+  [appMenu addItemWithTitle:@"Hide Trackr"
+                     action:@selector(hide:)
+              keyEquivalent:@"h"];
+  NSMenuItem *hideOthers = [appMenu addItemWithTitle:@"Hide Others"
+                                              action:@selector(hideOtherApplications:)
+                                       keyEquivalent:@"h"];
+  [hideOthers setKeyEquivalentModifierMask:(NSEventModifierFlagCommand | NSEventModifierFlagOption)];
+  [appMenu addItemWithTitle:@"Show All"
+                     action:@selector(unhideAllApplications:)
+              keyEquivalent:@""];
+  [appMenu addItem:[NSMenuItem separatorItem]];
+  [appMenu addItemWithTitle:@"Quit Trackr"
+                     action:@selector(terminate:)
+              keyEquivalent:@"q"];
   [appItem setSubmenu:appMenu];
+
+  // File menu
+  NSMenuItem *fileItem = [[NSMenuItem alloc] init];
+  [menubar addItem:fileItem];
+  NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
+  [fileMenu addItemWithTitle:@"New Note"
+                      action:@selector(newNote:)
+               keyEquivalent:@"n"];
+  [fileMenu addItem:[NSMenuItem separatorItem]];
+  // Shift+Cmd+W closes the window so Cmd+W remains free for Trackr's Close Tab shortcut.
+  NSMenuItem *closeWindow = [fileMenu addItemWithTitle:@"Close Window"
+                                                action:@selector(performClose:)
+                                         keyEquivalent:@"w"];
+  [closeWindow setKeyEquivalentModifierMask:(NSEventModifierFlagCommand | NSEventModifierFlagShift)];
+  [fileItem setSubmenu:fileMenu];
 
   // Standard Edit menu so Cmd+C / Cmd+V / Cmd+X / Cmd+A / Cmd+Z work inside WKWebView.
   NSMenuItem *editItem = [[NSMenuItem alloc] init];
@@ -267,6 +320,7 @@ static void setup_main_menu(void) {
   [editMenu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
   [editItem setSubmenu:editMenu];
 
+  // View menu
   NSMenuItem *viewItem = [[NSMenuItem alloc] init];
   [menubar addItem:viewItem];
   NSMenu *viewMenu = [[NSMenu alloc] initWithTitle:@"View"];
@@ -274,6 +328,28 @@ static void setup_main_menu(void) {
   [viewMenu addItemWithTitle:@"Zoom Out" action:@selector(zoomOut:) keyEquivalent:@"-"];
   [viewMenu addItemWithTitle:@"Actual Size" action:@selector(zoomReset:) keyEquivalent:@"0"];
   [viewItem setSubmenu:viewMenu];
+
+  // Window menu (leaves Cmd+M free for Trackr's Move Page shortcut)
+  NSMenuItem *windowItem = [[NSMenuItem alloc] init];
+  [menubar addItem:windowItem];
+  NSMenu *windowMenu = [[NSMenu alloc] initWithTitle:@"Window"];
+  [windowMenu addItemWithTitle:@"Minimize"
+                        action:@selector(performMiniaturize:)
+                 keyEquivalent:@""];
+  [windowMenu addItemWithTitle:@"Zoom"
+                        action:@selector(performZoom:)
+                 keyEquivalent:@""];
+  [windowMenu addItem:[NSMenuItem separatorItem]];
+  NSMenuItem *fullScreen = [windowMenu addItemWithTitle:@"Enter Full Screen"
+                                                 action:@selector(toggleFullScreen:)
+                                          keyEquivalent:@"f"];
+  [fullScreen setKeyEquivalentModifierMask:(NSEventModifierFlagCommand | NSEventModifierFlagControl)];
+  [windowMenu addItem:[NSMenuItem separatorItem]];
+  [windowMenu addItemWithTitle:@"Bring All to Front"
+                        action:@selector(arrangeInFront:)
+                 keyEquivalent:@""];
+  [windowItem setSubmenu:windowMenu];
+  [NSApp setWindowsMenu:windowMenu];
 
   [NSApp setMainMenu:menubar];
 }
