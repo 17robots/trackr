@@ -682,7 +682,7 @@ function isEligibleDashboardNode(n: TrackrNode): boolean {
   return !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n);
 }
 
-function resolveCollectionBlockRows(
+export function resolveCollectionBlockRows(
   block: PageBlock,
   allNodes: readonly TrackrNode[],
   allBlocks: readonly PageBlock[],

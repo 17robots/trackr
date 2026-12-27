@@ -139,6 +139,7 @@ import {
   type TagTreeNode,
   type TemplatePrompt,
 } from "./obsidianUtils";
+import { resolveCollectionBlockRows } from "./filterEval";
 import {
   COVER_GRADIENTS,
   CoverGradientSvg,
@@ -2570,14 +2571,19 @@ const PageScreenInner = function PageScreen({
 
       const cfg = parseFlatDcf(blk.config_dcf);
       const scope = (cfg.scope || "local").trim();
+      const srcCols = parseCsvIds(cfg.source_collections);
       const explicitPages = parseCsvIds(cfg.source_containers || cfg.source_ids);
       const modelFilter = parseCsvStrings(cfg.models || cfg.model);
       const tag = (cfg.collection_tag || cfg.tag || "").trim();
 
       let list: TrackrNode[];
-      if (explicitPages.length > 0) {
+      if (srcCols.length > 0) {
+        list = resolveCollectionBlockRows(blk, allNodes, blocks);
+      } else if (explicitPages.length > 0) {
         const pageSet = new Set(explicitPages);
         list = allNodes.filter((n) => n.parent_id !== null && pageSet.has(n.parent_id));
+      } else if (scope === "none") {
+        list = [];
       } else if (scope === "global") {
         list = allNodes;
       } else if (scope === "subtree") {
@@ -2601,13 +2607,13 @@ const PageScreenInner = function PageScreen({
         if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
         if (pinnedTileNodeIds.has(n.id)) return false;
         if (modelFilter.length > 0 && !modelFilter.some((m) => n.models.includes(m))) return false;
-        if (tag && scope === "local" && explicitPages.length === 0) {
+        if (tag && scope === "local" && explicitPages.length === 0 && srcCols.length === 0) {
           return String(n.props?._collection ?? "") === tag;
         }
         return true;
       });
     },
-    [collectionRowsByBlockId, allNodes, pinnedTileNodeIds],
+    [collectionRowsByBlockId, allNodes, blocks, pinnedTileNodeIds],
   );
 
   // Orphan child pages: direct children NOT already linked by a Page Tile or owned by a collection on this page

@@ -330,6 +330,15 @@ export async function fetchNodeBodies(
         .filter((n): n is TrackrNode => Boolean(n && typeof n.id === "number"))
         .map((n) => ({ id: n.id, body_md: n.body_md ?? "", node: n }));
     }
+    if (res && Array.isArray(res.bodies)) {
+      const out: BatchNodeBodyResult[] = [];
+      for (const item of res.bodies as Array<{ id?: unknown; body_md?: unknown }>) {
+        if (item && typeof item.id === "number" && Number.isInteger(item.id) && item.id > 0) {
+          out.push({ id: item.id, body_md: typeof item.body_md === "string" ? item.body_md : "" });
+        }
+      }
+      return out;
+    }
     if (res && res.bodies && typeof res.bodies === "object") {
       const out: BatchNodeBodyResult[] = [];
       for (const [k, v] of Object.entries(res.bodies)) {
