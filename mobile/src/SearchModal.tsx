@@ -48,7 +48,41 @@ export interface SearchModalProps {
   onCreatePage?: (title: string) => void;
 }
 
-type FilterTab = "all" | "pages" | "collections";
+export type FilterTab = "all" | "pages" | "collections";
+
+export const SEARCH_DEBOUNCE_MS = 130;
+export const SEARCH_MAX_RESULTS = 150;
+
+export interface CompiledSearchRegexes {
+  positive: RegExp[];
+  negated: RegExp[];
+}
+
+export interface VaultSearchOutput {
+  results: SearchResultGroup[];
+  capped: boolean;
+}
+
+const TASK_LINE_RE = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+)(.*)$/;
+
+/** Compiles parsed search regex filters once per query so per-node evaluation never allocates RegExps. */
+export function compileSearchRegexFilters(
+  regexFilters: SearchRegexFilter[],
+): CompiledSearchRegexes {
+  const positive: RegExp[] = [];
+  const negated: RegExp[] = [];
+  for (const rf of regexFilters) {
+    let re: RegExp;
+    try {
+      re = new RegExp(rf.source, rf.flags.replace(/[gy]/g, ""));
+    } catch {
+      continue;
+    }
+    if (rf.negated) negated.push(re);
+    else positive.push(re);
+  }
+  return { positive, negated };
+}
 
 export interface SearchRegexFilter {
   source: string;
@@ -332,6 +366,7 @@ function findFirstHighlightRange(
   tags: string[],
 ): { start: number; end: number } | null {
   for (const re of positiveRegexes) {
+    re.lastIndex = 0;
     const m = re.exec(line);
     if (m && m[0].length > 0) {
       return { start: m.index, end: m.index + m[0].length };
@@ -386,6 +421,7 @@ export function evaluateNodeSearch(
   node: TrackrNode,
   parsed: ParsedSearchQuery,
   nodePath: string,
+  compiledRegexes?: CompiledSearchRegexes,
 ): SearchResultGroup | null {
   const lowerModels = (node.models ?? []).map((m) => m.toLowerCase());
   for (const mf of parsed.modelFilters) {
@@ -402,12 +438,14 @@ export function evaluateNodeSearch(
     if (nodeHasTag(node, ntf)) return null;
   }
 
-  const pathLow = nodePath.toLowerCase();
-  for (const pf of parsed.pathFilters) {
-    if (!pathLow.includes(pf)) return null;
-  }
-  for (const npf of parsed.negatedPathFilters) {
-    if (pathLow.includes(npf)) return null;
+  if (parsed.pathFilters.length > 0 || parsed.negatedPathFilters.length > 0) {
+    const pathLow = nodePath.toLowerCase();
+    for (const pf of parsed.pathFilters) {
+      if (!pathLow.includes(pf)) return null;
+    }
+    for (const npf of parsed.negatedPathFilters) {
+      if (pathLow.includes(npf)) return null;
+    }
   }
 
   const title = node.title || "";
@@ -425,27 +463,22 @@ export function evaluateNodeSearch(
     if (haystackLow.includes(nt)) return null;
   }
 
-  const positiveRegexes: RegExp[] = [];
-  for (const rf of parsed.regexFilters) {
-    let re: RegExp;
-    try {
-      re = new RegExp(rf.source, rf.flags);
-    } catch {
-      continue;
-    }
-    if (rf.negated) {
-      if (re.test(haystack)) return null;
-    } else {
-      positiveRegexes.push(re);
-    }
+  const regexes =
+    compiledRegexes ??
+    (parsed.regexFilters.length > 0
+      ? compileSearchRegexFilters(parsed.regexFilters)
+      : { positive: [], negated: [] });
+  for (const re of regexes.negated) {
+    re.lastIndex = 0;
+    if (re.test(haystack)) return null;
   }
+  const positiveRegexes = regexes.positive;
 
   // Task operator mode
   if (parsed.taskFilter) {
     const taskLines: SearchMatchLine[] = [];
     const lines = body.replace(/\r\n/g, "\n").split("\n");
     let inFence = false;
-    const taskLineRe = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+)(.*)$/;
     const termsForTask = [
       ...(parsed.taskFilter.term ? [parsed.taskFilter.term] : []),
       ...parsed.positiveTerms.map((t) => t.toLowerCase()),
@@ -458,7 +491,7 @@ export function evaluateNodeSearch(
         continue;
       }
       if (inFence) continue;
-      const tm = taskLineRe.exec(rawLine);
+      const tm = TASK_LINE_RE.exec(rawLine);
       if (!tm) continue;
       const done = tm[2].toLowerCase() === "x";
       if (parsed.taskFilter.mode === "todo" && done) continue;
@@ -467,7 +500,7 @@ export function evaluateNodeSearch(
       const taskText = tm[4];
       const taskLow = taskText.toLowerCase();
       if (termsForTask.some((t) => !taskLow.includes(t))) continue;
-      if (positiveRegexes.some((re) => !re.test(taskText))) continue;
+      if (positiveRegexes.some((re) => { re.lastIndex = 0; return !re.test(taskText); })) continue;
 
       const hit = findFirstHighlightRange(taskText, positiveRegexes, termsForTask, parsed.tagFilters);
       const trimmed = hit
@@ -492,6 +525,7 @@ export function evaluateNodeSearch(
     if (!haystackLow.includes(pt.toLowerCase())) return null;
   }
   for (const re of positiveRegexes) {
+    re.lastIndex = 0;
     if (!re.test(haystack)) return null;
   }
 
@@ -528,6 +562,98 @@ export function evaluateNodeSearch(
   }
 
   return { node, matches, titleMatch };
+}
+
+/**
+ * Runs a bounded vault search with hoisted RegExp compilation and early exit
+ * once `maxResults` matches are exceeded, keeping short 1-character queries fast.
+ */
+export function runVaultSearch({
+  nodes,
+  nodesById,
+  remoteResults,
+  rawQuery,
+  parsed,
+  tab,
+  maxResults = SEARCH_MAX_RESULTS,
+}: {
+  nodes: TrackrNode[];
+  nodesById: Map<number, TrackrNode>;
+  remoteResults: TrackrNode[];
+  rawQuery: string;
+  parsed: ParsedSearchQuery;
+  tab: FilterTab;
+  maxResults?: number;
+}): VaultSearchOutput {
+  const trimmedQ = rawQuery.trim();
+  const matchTab = (n: TrackrNode) => {
+    if (tab === "collections") return isCollectionPage(n);
+    if (tab === "pages") return !isCollectionPage(n);
+    return true;
+  };
+
+  if (!trimmedQ) {
+    const recent = nodes
+      .filter(
+        (n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n) && matchTab(n),
+      )
+      .sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""))
+      .slice(0, 30)
+      .map((node) => ({ node, matches: [] }));
+    return { results: recent, capped: false };
+  }
+
+  const compiledRegexes = compileSearchRegexFilters(parsed.regexFilters);
+  const needsPath = parsed.pathFilters.length > 0 || parsed.negatedPathFilters.length > 0;
+  const seen = new Set<number>();
+  const out: SearchResultGroup[] = [];
+  let capped = false;
+
+  for (const n of nodes) {
+    if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
+    if (!matchTab(n)) continue;
+    const pathStr = needsPath ? buildNodePath(n, nodesById) : "";
+    const res = evaluateNodeSearch(n, parsed, pathStr, compiledRegexes);
+    if (res) {
+      if (out.length >= maxResults) {
+        capped = true;
+        break;
+      }
+      seen.add(n.id);
+      out.push(res);
+    }
+  }
+
+  if (!capped) {
+    for (const r of remoteResults) {
+      if (seen.has(r.id) || isTrashedNode(r) || isTemplateNode(r) || isBackingList(r)) continue;
+      if (!matchTab(r)) continue;
+      const pathStr = needsPath ? buildNodePath(r, nodesById) : "";
+      const res = evaluateNodeSearch(r, parsed, pathStr, compiledRegexes);
+      if (res) {
+        if (out.length >= maxResults) {
+          capped = true;
+          break;
+        }
+        seen.add(r.id);
+        out.push(res);
+      } else if (
+        !parsed.taskFilter &&
+        parsed.regexFilters.length === 0 &&
+        parsed.negatedTerms.length === 0
+      ) {
+        // Remote FTS5 match on a body_omitted page
+        if (out.length >= maxResults) {
+          capped = true;
+          break;
+        }
+        seen.add(r.id);
+        out.push({ node: r, matches: [] });
+      }
+    }
+  }
+
+  return { results: out, capped };
 }
 
 function HighlightedText({
@@ -585,6 +711,7 @@ export function SearchModal({
 }: SearchModalProps) {
   const { theme } = useTheme();
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [tab, setTab] = useState<FilterTab>("all");
   const [remoteResults, setRemoteResults] = useState<TrackrNode[]>([]);
   const [searching, setSearching] = useState(false);
@@ -594,6 +721,7 @@ export function SearchModal({
   useEffect(() => {
     if (!visible) {
       setQuery("");
+      setDebouncedQuery("");
       setTab("all");
       setRemoteResults([]);
       setAllCollapsed(false);
@@ -605,8 +733,24 @@ export function SearchModal({
     setGroupCollapsedOverrides({});
     if (initialQuery) {
       setQuery(initialQuery);
+      setDebouncedQuery(initialQuery);
     }
   }, [visible, initialQuery]);
+
+  // Keep TextInput immediately responsive while debouncing full-vault scan.
+  // Clearing the query resets results instantaneously.
+  useEffect(() => {
+    if (!visible) return;
+    if (!query.trim()) {
+      setDebouncedQuery("");
+      return;
+    }
+    if (query === debouncedQuery) return;
+    const timer = setTimeout(() => {
+      setDebouncedQuery(query);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [visible, query, debouncedQuery]);
 
   useEffect(() => {
     setTab("all");
@@ -614,7 +758,7 @@ export function SearchModal({
   }, [server?.id, server?.activeVault, workspaceId]);
 
   // Parse search operators: model:<name>, #tag, and free text terms
-  const parsedSearch = useMemo(() => parseSearchQuery(query), [query]);
+  const parsedSearch = useMemo(() => parseSearchQuery(debouncedQuery), [debouncedQuery]);
 
   useEffect(() => {
     const serverQ = parsedSearch.remoteQuery;
@@ -637,7 +781,7 @@ export function SearchModal({
         .finally(() => {
           if (!cancelled) setSearching(false);
         });
-    }, 220);
+    }, 150);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -649,56 +793,22 @@ export function SearchModal({
     [visible, nodes],
   );
 
-  const combinedResults = useMemo<SearchResultGroup[]>(() => {
+  const searchOutput = useMemo<VaultSearchOutput>(() => {
     // MOB-PERF-01: Skip search indexing when closed
-    if (!visible) return [];
-    const rawQ = query.trim();
-    const active = nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n));
+    if (!visible) return { results: [], capped: false };
+    return runVaultSearch({
+      nodes,
+      nodesById,
+      remoteResults,
+      rawQuery: debouncedQuery,
+      parsed: parsedSearch,
+      tab,
+      maxResults: SEARCH_MAX_RESULTS,
+    });
+  }, [visible, nodes, nodesById, remoteResults, debouncedQuery, parsedSearch, tab]);
 
-    const matchTab = (n: TrackrNode) => {
-      if (tab === "collections") return isCollectionPage(n);
-      if (tab === "pages") return !isCollectionPage(n);
-      return true;
-    };
-
-    if (!rawQ) {
-      return active
-        .filter(matchTab)
-        .sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""))
-        .slice(0, 30)
-        .map((node) => ({ node, matches: [] }));
-    }
-
-    const seen = new Set<number>();
-    const out: SearchResultGroup[] = [];
-
-    for (const n of active) {
-      if (!matchTab(n)) continue;
-      const pathStr = buildNodePath(n, nodesById);
-      const res = evaluateNodeSearch(n, parsedSearch, pathStr);
-      if (res) {
-        seen.add(n.id);
-        out.push(res);
-      }
-    }
-
-    for (const r of remoteResults) {
-      if (seen.has(r.id) || isTrashedNode(r) || isTemplateNode(r) || isBackingList(r)) continue;
-      if (!matchTab(r)) continue;
-      const pathStr = buildNodePath(r, nodesById);
-      const res = evaluateNodeSearch(r, parsedSearch, pathStr);
-      if (res) {
-        seen.add(r.id);
-        out.push(res);
-      } else if (!parsedSearch.taskFilter && parsedSearch.regexFilters.length === 0 && parsedSearch.negatedTerms.length === 0) {
-        // Remote FTS5 match on a body_omitted page
-        seen.add(r.id);
-        out.push({ node: r, matches: [] });
-      }
-    }
-
-    return out;
-  }, [visible, nodes, nodesById, remoteResults, query, parsedSearch, tab]);
+  const combinedResults = searchOutput.results;
+  const resultsCapped = searchOutput.capped;
 
   const totalMatchCount = useMemo(
     () => combinedResults.reduce((acc, g) => acc + g.matches.length, 0),
@@ -736,10 +846,28 @@ export function SearchModal({
               autoFocus
               returnKeyType="search"
               onSubmitEditing={() => {
-                if (combinedResults.length > 0) {
+                const activeParsed = query === debouncedQuery ? parsedSearch : parseSearchQuery(query);
+                const topHit =
+                  query === debouncedQuery
+                    ? combinedResults[0]?.node
+                    : runVaultSearch({
+                        nodes,
+                        nodesById,
+                        remoteResults,
+                        rawQuery: query,
+                        parsed: activeParsed,
+                        tab,
+                        maxResults: 1,
+                      }).results[0]?.node;
+                if (topHit) {
                   onClose();
-                  onSelectNode(combinedResults[0].node);
-                } else if (canCreateFromQuery && onCreatePage) {
+                  onSelectNode(topHit);
+                } else if (
+                  onCreatePage &&
+                  query.trim() &&
+                  !activeParsed.hasOperators &&
+                  !activeParsed.regexError
+                ) {
                   const title = query.trim();
                   onClose();
                   onCreatePage(title);
@@ -823,11 +951,13 @@ export function SearchModal({
               Invalid regex: {parsedSearch.regexError}
             </Text>
           </View>
-        ) : query.trim() ? (
+        ) : debouncedQuery.trim() ? (
           <View style={[styles.statusBar, { backgroundColor: theme.bgElevated, borderBottomColor: theme.border }]}>
             <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
-              {combinedResults.length} {combinedResults.length === 1 ? "note" : "notes"}
-              {totalMatchCount > 0
+              {resultsCapped
+                ? `Showing top ${combinedResults.length} notes (more matches — refine query)`
+                : `${combinedResults.length} ${combinedResults.length === 1 ? "note" : "notes"}`}
+              {!resultsCapped && totalMatchCount > 0
                 ? ` · ${totalMatchCount} ${totalMatchCount === 1 ? "match" : "matches"}`
                 : ""}
             </Text>
@@ -838,6 +968,9 @@ export function SearchModal({
           data={combinedResults}
           keyExtractor={(item) => String(item.node.id)}
           keyboardShouldPersistTaps="handled"
+          initialNumToRender={15}
+          maxToRenderPerBatch={15}
+          windowSize={7}
           contentContainerStyle={styles.listContent}
           ListEmptyComponent={
             <View style={styles.emptyWrap}>

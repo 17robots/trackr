@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
-import { computeBacklinks, type ModelForm, type TrackrNode } from "./api";
+import { countBacklinks, type ModelForm, type TrackrNode } from "./api";
 import { isCanvasPageNode } from "./canvasDiagram";
 import { CURSOR_POS_EVENT, type CursorPosDetail } from "./editor/editorCommands";
 import { isCollectionPage } from "./pageView";
@@ -76,7 +76,7 @@ export function StatusBar(props: StatusBarProps) {
   const backlinkCount = createMemo(() => {
     const n = props.currentNode;
     if (!n) return 0;
-    return computeBacklinks(n, props.allNodes, props.formsByModel).length;
+    return countBacklinks(n, props.allNodes, props.formsByModel);
   });
 
   const backlinksActive = () =>

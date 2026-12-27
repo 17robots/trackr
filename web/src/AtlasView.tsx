@@ -19,6 +19,7 @@ import {
 import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { atlasPinVisibleAtZoom, resolveAtlasPins } from "./collectionViewsEngine";
 import { extractPlainMarkdownExcerpt } from "./markdownHelpers";
+import { createKeySelector } from "./reactive";
 
 export interface AtlasViewProps {
   nodes: TrackrNode[];
@@ -54,7 +55,9 @@ export function AtlasView(props: AtlasViewProps) {
   const [showUnplaced, setShowUnplaced] = createSignal(false);
   const [zoom, setZoom] = createSignal(1);
   const [pan, setPan] = createSignal({ x: 0, y: 0 });
-  const [dragPos, setDragPos] = createSignal<{ id: number; xPct: number; yPct: number } | null>(null);
+  const [draggingPinId, setDraggingPinId] = createSignal<number | null>(null);
+  const [dragCoords, setDragCoords] = createSignal<{ xPct: number; yPct: number } | null>(null);
+  const isPinDragging = createKeySelector(draggingPinId);
   let rootRef: HTMLDivElement | undefined;
   let stageRef: HTMLDivElement | undefined;
   let canvasRef: HTMLDivElement | undefined;
@@ -102,6 +105,7 @@ export function AtlasView(props: AtlasViewProps) {
     }
     return visiblePins()[0] ?? pinData().placed[0] ?? null;
   });
+  const isPinActive = createKeySelector(() => activePin()?.node.id ?? null);
 
   function setZoomClamped(next: number) {
     setZoom(Math.max(0.5, Math.min(6, +next.toFixed(2))));
@@ -118,11 +122,13 @@ export function AtlasView(props: AtlasViewProps) {
     setPan({ x: 0, y: 0 });
   }
 
-  function clientToPct(clientX: number, clientY: number): { xPct: number; yPct: number } | null {
-    const el = canvasRef;
-    if (!el) return null;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
+  function clientToPct(
+    clientX: number,
+    clientY: number,
+    cachedRect?: DOMRect | null,
+  ): { xPct: number; yPct: number } | null {
+    const rect = cachedRect ?? canvasRef?.getBoundingClientRect() ?? null;
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
     const xPct = Math.max(2, Math.min(98, +(((clientX - rect.left) / rect.width) * 100).toFixed(1)));
     const yPct = Math.max(2, Math.min(98, +(((clientY - rect.top) / rect.height) * 100).toFixed(1)));
     return { xPct, yPct };
@@ -172,18 +178,37 @@ export function AtlasView(props: AtlasViewProps) {
   function handlePinPointerDown(e: PointerEvent, node: TrackrNode, xPct: number, yPct: number) {
     e.stopPropagation();
     setSelectedId(node.id);
-    if (!props.onQuickPropChange || e.button !== 0) return;
+    if ((!props.onQuickPropChange && !props.onQuickPropsChange) || e.button !== 0) return;
     cleanupPointerDrag?.();
+    const cachedRect = canvasRef?.getBoundingClientRect() ?? null;
     const startX = e.clientX;
     const startY = e.clientY;
     let moved = false;
+    let pendingX = startX;
+    let pendingY = startY;
+    let latestPct: { xPct: number; yPct: number } = { xPct, yPct };
+    let rafId = 0;
+
     const onMove = (ev: PointerEvent) => {
       if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
       moved = true;
-      const pct = clientToPct(ev.clientX, ev.clientY);
-      if (pct) setDragPos({ id: node.id, xPct: pct.xPct, yPct: pct.yPct });
+      pendingX = ev.clientX;
+      pendingY = ev.clientY;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const pct = clientToPct(pendingX, pendingY, cachedRect);
+        if (pct && (pct.xPct !== latestPct.xPct || pct.yPct !== latestPct.yPct)) {
+          latestPct = pct;
+          setDragCoords(pct);
+        }
+      });
     };
     const detach = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
@@ -191,21 +216,23 @@ export function AtlasView(props: AtlasViewProps) {
     };
     const onCancel = () => {
       detach();
-      setDragPos(null);
+      setDraggingPinId(null);
+      setDragCoords(null);
     };
     const onUp = (ev: PointerEvent) => {
       detach();
-      const finalDrag = dragPos();
-      setDragPos(null);
-      if (moved) {
-        const pct = finalDrag ?? clientToPct(ev.clientX, ev.clientY);
-        if (pct) placeNodeAt(node, pct.xPct, pct.yPct);
+      const finalPct = moved ? (clientToPct(ev.clientX, ev.clientY, cachedRect) ?? latestPct) : null;
+      setDraggingPinId(null);
+      setDragCoords(null);
+      if (moved && finalPct) {
+        placeNodeAt(node, finalPct.xPct, finalPct.yPct);
       } else {
         setSelectedId(node.id);
       }
     };
     cleanupPointerDrag = detach;
-    setDragPos({ id: node.id, xPct, yPct });
+    setDragCoords(latestPct);
+    setDraggingPinId(node.id);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
@@ -219,19 +246,44 @@ export function AtlasView(props: AtlasViewProps) {
     const startX = e.clientX;
     const startY = e.clientY;
     const initPan = pan();
+    let pendingX = startX;
+    let pendingY = startY;
+    let moved = false;
+    let rafId = 0;
+
     const onMove = (ev: PointerEvent) => {
-      setPan({ x: initPan.x + (ev.clientX - startX), y: initPan.y + (ev.clientY - startY) });
+      moved = true;
+      pendingX = ev.clientX;
+      pendingY = ev.clientY;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        setPan({ x: initPan.x + (pendingX - startX), y: initPan.y + (pendingY - startY) });
+      });
     };
-    const onUp = () => {
+    const detach = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointercancel", onCancel);
       cleanupPointerDrag = null;
     };
-    cleanupPointerDrag = onUp;
+    const onCancel = () => {
+      detach();
+    };
+    const onUp = (ev: PointerEvent) => {
+      detach();
+      if (moved) {
+        setPan({ x: initPan.x + (ev.clientX - startX), y: initPan.y + (ev.clientY - startY) });
+      }
+    };
+    cleanupPointerDrag = detach;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointercancel", onCancel);
   }
 
   function handleWheel(e: WheelEvent) {
@@ -479,12 +531,13 @@ export function AtlasView(props: AtlasViewProps) {
           <For each={visiblePins()}>
             {(pin) => {
               const pos = () => {
-                const d = dragPos();
-                return d && d.id === pin.node.id
-                  ? { xPct: d.xPct, yPct: d.yPct }
-                  : { xPct: pin.xPct, yPct: pin.yPct };
+                if (isPinDragging(pin.node.id)) {
+                  const d = dragCoords();
+                  if (d) return d;
+                }
+                return { xPct: pin.xPct, yPct: pin.yPct };
               };
-              const isAct = () => activePin()?.node.id === pin.node.id;
+              const isAct = () => isPinActive(pin.node.id);
               const col = () => notionColorForValue(pin.colorKey, props.colorMap);
               // Counter-scale pins smoothly when zooming in so close clusters become readable
               // instead of giant overlapping pills, and declutter labels at low zoom on dense maps.

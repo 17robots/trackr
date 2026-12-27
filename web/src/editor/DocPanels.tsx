@@ -20,6 +20,7 @@ import {
   computeMarkdownStats,
   extractOutgoingLinks,
   findUnlinkedMentions,
+  hasOutgoingWikilinkTargets,
   linkUnlinkedMentionInBody,
 } from "../vaultGraph";
 
@@ -120,6 +121,7 @@ export function ReverseRelationsPanel(props: {
             <For each={props.groups ?? []}>
               {(grp) => {
                 const filteredCandidates = createMemo(() => {
+                  if (attachingKey() !== grp.key) return [];
                   const q = attachQuery().trim().toLowerCase();
                   const list = grp.candidates;
                   return q
@@ -377,7 +379,9 @@ export function PageCommentsPanel(props: {
   onSaveComments?: (node: TrackrNode, nextJson: string) => void;
 }) {
   const comments = createMemo(() =>
-    props.currentNode ? parsePageComments(props.currentNode.props[PAGE_COMMENTS_PROP_KEY]) : [],
+    props.expanded && props.currentNode
+      ? parsePageComments(props.currentNode.props[PAGE_COMMENTS_PROP_KEY])
+      : [],
   );
   const openComments = createMemo(() => comments().filter((c) => !c.resolved));
   const resolvedComments = createMemo(() => comments().filter((c) => c.resolved));
@@ -776,8 +780,15 @@ export function OutgoingLinksPanel(props: {
   onOpenWikilink?: (target: string, newTab?: boolean) => void;
 }) {
   const [open, setOpen] = createSignal(false);
+
+  // Cheap per-node cached check so collapsed OutgoingLinksPanel does zero vault-wide work on autosave.
+  const hasPotentialOutgoing = createMemo(() => {
+    if (!props.expanded || !props.currentNode) return false;
+    return hasOutgoingWikilinkTargets(props.currentNode);
+  });
+
   const outgoing = createMemo(() => {
-    if (!props.expanded || !props.currentNode || !props.allNodes) {
+    if (!open() || !props.expanded || !props.currentNode || !props.allNodes) {
       return { resolved: [], unresolved: [] };
     }
     return extractOutgoingLinks(props.currentNode, props.allNodes);
@@ -785,7 +796,7 @@ export function OutgoingLinksPanel(props: {
   const totalCount = () => outgoing().resolved.length + outgoing().unresolved.length;
 
   return (
-    <Show when={props.expanded && totalCount() > 0}>
+    <Show when={props.expanded && hasPotentialOutgoing()}>
       <div class="backlinks-panel outgoing-panel">
         <button
           type="button"
@@ -793,58 +804,67 @@ export function OutgoingLinksPanel(props: {
           onClick={() => setOpen(!open())}
         >
           <span>{open() ? "▾" : "▸"}</span>
-          <span>Outgoing Links ({totalCount()})</span>
-          <Show when={outgoing().unresolved.length > 0}>
+          <span>Outgoing Links{open() ? ` (${totalCount()})` : ""}</span>
+          <Show when={open() && outgoing().unresolved.length > 0}>
             <span class="muted" style="text-transform: none; letter-spacing: 0">
               · {outgoing().unresolved.length} unresolved
             </span>
           </Show>
         </button>
         <Show when={open()}>
-          <div class="backlinks-list">
-            <For each={outgoing().resolved}>
-              {(item) => (
-                <button
-                  type="button"
-                  class="backlink-chip"
-                  data-target={item.node.title}
-                  title="Click to open · Ctrl/⌘-click for new tab"
-                  onClick={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
-                      e.preventDefault();
-                      props.onOpenNodeNewTab(item.node);
-                    } else {
-                      props.onOpenNode?.(item.node);
-                    }
-                  }}
-                  onAuxClick={(e) => {
-                    if (e.button === 1 && props.onOpenNodeNewTab) {
-                      e.preventDefault();
-                      props.onOpenNodeNewTab(item.node);
-                    }
-                  }}
-                >
-                  <span class="base-view-icon">↗</span>
-                  <span>{item.node.title}</span>
-                </button>
-              )}
-            </For>
-            <For each={outgoing().unresolved}>
-              {(target) => (
-                <button
-                  type="button"
-                  class="backlink-chip backlink-chip-unresolved"
-                  title={`Create & open "${target}"`}
-                  onClick={(e) => {
-                    props.onOpenWikilink?.(target, e.ctrlKey || e.metaKey);
-                  }}
-                >
-                  <span class="base-view-icon">+</span>
-                  <span>{target}</span>
-                </button>
-              )}
-            </For>
-          </div>
+          <Show
+            when={totalCount() > 0}
+            fallback={
+              <div class="muted" style="font-size: 12px; padding: 6px 2px">
+                No outgoing page links found.
+              </div>
+            }
+          >
+            <div class="backlinks-list">
+              <For each={outgoing().resolved}>
+                {(item) => (
+                  <button
+                    type="button"
+                    class="backlink-chip"
+                    data-target={item.node.title}
+                    title="Click to open · Ctrl/⌘-click for new tab"
+                    onClick={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
+                        e.preventDefault();
+                        props.onOpenNodeNewTab(item.node);
+                      } else {
+                        props.onOpenNode?.(item.node);
+                      }
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1 && props.onOpenNodeNewTab) {
+                        e.preventDefault();
+                        props.onOpenNodeNewTab(item.node);
+                      }
+                    }}
+                  >
+                    <span class="base-view-icon">↗</span>
+                    <span>{item.node.title}</span>
+                  </button>
+                )}
+              </For>
+              <For each={outgoing().unresolved}>
+                {(target) => (
+                  <button
+                    type="button"
+                    class="backlink-chip backlink-chip-unresolved"
+                    title={`Create & open "${target}"`}
+                    onClick={(e) => {
+                      props.onOpenWikilink?.(target, e.ctrlKey || e.metaKey);
+                    }}
+                  >
+                    <span class="base-view-icon">+</span>
+                    <span>{target}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
         </Show>
       </div>
     </Show>

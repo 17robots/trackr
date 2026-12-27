@@ -120,14 +120,22 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   const [showOperatorHelp, setShowOperatorHelp] = createSignal(false);
   const hoverGuard = createPointerHoverGuard();
   const [debouncedQuery, setDebouncedQuery] = createSignal(props.initialQuery ?? "");
+  const [debouncedReplaceText, setDebouncedReplaceText] = createSignal("");
   const [ftsRankMap, setFtsRankMap] = createSignal<Map<number, number>>(new Map());
   const [ftsExtraNodes, setFtsExtraNodes] = createSignal<TrackrNode[]>([]);
   const [serverSearchError, setServerSearchError] = createSignal("");
   const [bookmarkedSearches, setBookmarkedSearches] = createSignal<BookmarkFolderItem[]>(loadRootBookmarks());
   let ftsTimer: number | undefined;
   let localTimer: number | undefined;
-  const topTags = createMemo(() => getSearchIndex(props.nodes).topTags.slice(0, 8));
-  const parsedQuery = createMemo(() => parseSearchQuery(debouncedQuery(), caseSensitive()));
+  let replaceTimer: number | undefined;
+  const topTags = createMemo(() =>
+    modalTab() === "search" ? getSearchIndex(props.nodes).topTags.slice(0, 8) : [],
+  );
+  const parsedQuery = createMemo(() =>
+    modalTab() === "search"
+      ? parseSearchQuery(debouncedQuery(), caseSensitive())
+      : parseSearchQuery("", false),
+  );
 
   useDialogA11y(() => dialogRef, {
     initialFocus: () => (modalTab() === "replace" ? replaceFindEl ?? inputEl : inputEl),
@@ -167,7 +175,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
       }
       localTimer = window.setTimeout(() => {
         setDebouncedQuery(q);
-      }, 75);
+      }, 120);
       return () => {
         if (localTimer !== undefined) window.clearTimeout(localTimer);
       };
@@ -175,28 +183,47 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   );
 
   createEffect(
-    () => query().trim(),
-    (q) => {
+    () => replaceText(),
+    (r) => {
+      if (replaceTimer !== undefined) window.clearTimeout(replaceTimer);
+      if (!r) {
+        setDebouncedReplaceText(r);
+        return;
+      }
+      replaceTimer = window.setTimeout(() => {
+        setDebouncedReplaceText(r);
+      }, 120);
+      return () => {
+        if (replaceTimer !== undefined) window.clearTimeout(replaceTimer);
+      };
+    },
+  );
+
+  createEffect(
+    () => [modalTab(), query().trim()] as const,
+    ([tab, q]) => {
       if (ftsTimer !== undefined) window.clearTimeout(ftsTimer);
-      if (!props.onServerSearch || q.length < 2) {
-        setFtsRankMap(new Map());
-        setFtsExtraNodes([]);
-        setServerSearchError("");
+      if (tab !== "search" || !props.onServerSearch || q.length < 2) {
+        if (tab === "search") {
+          setFtsRankMap(new Map());
+          setFtsExtraNodes([]);
+          setServerSearchError("");
+        }
         return;
       }
       ftsTimer = window.setTimeout(() => {
         setServerSearchError("");
         void props.onServerSearch?.(q).then((rows) => {
-          if (query().trim() !== q) return;
+          if (modalTab() !== "search" || query().trim() !== q) return;
           const m = new Map<number, number>();
           rows.forEach((n, idx) => m.set(n.id, idx));
           setFtsRankMap(m);
           setFtsExtraNodes(rows);
         }).catch((e) => {
-          if (query().trim() !== q) return;
+          if (modalTab() !== "search" || query().trim() !== q) return;
           setServerSearchError(e instanceof Error ? e.message : "Server search unavailable; showing local results");
         });
-      }, 140);
+      }, 150);
       return () => {
         if (ftsTimer !== undefined) window.clearTimeout(ftsTimer);
       };
@@ -212,8 +239,9 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
     },
   );
 
-  const hits = createMemo(() =>
-    mergeSearchHitsWithServerFts(
+  const hits = createMemo(() => {
+    if (modalTab() !== "search") return [];
+    return mergeSearchHitsWithServerFts(
       props.nodes,
       debouncedQuery(),
       {
@@ -223,8 +251,8 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
       },
       ftsExtraNodes(),
       ftsRankMap(),
-    ),
-  );
+    );
+  });
 
   const visibleHits = createMemo(() => hits().slice(0, resultsLimit()));
   const remainingHitCount = () => Math.max(0, hits().length - visibleHits().length);
@@ -237,7 +265,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
     if (modalTab() !== "replace") return { plans: [], totalMatches: 0 };
     return previewVaultReplace(props.nodes, {
       query: debouncedQuery(),
-      replacement: replaceText(),
+      replacement: debouncedReplaceText(),
       caseSensitive: caseSensitive(),
       useRegex: useRegex(),
       wholeWord: wholeWord(),
@@ -253,9 +281,14 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
     selectedReplacePlans().reduce((acc, p) => acc + p.matchCount, 0),
   );
 
+  const allVaultTags = createMemo(() => {
+    if (modalTab() !== "tags") return [];
+    return collectVaultTagUsage(props.nodes);
+  });
+
   const vaultTags = createMemo(() => {
     if (modalTab() !== "tags") return [];
-    const all = collectVaultTagUsage(props.nodes);
+    const all = allVaultTags();
     const q = tagFilter().trim().toLowerCase().replace(/^#/, "");
     return q ? all.filter((t) => t.low.includes(q)) : all;
   });
@@ -270,8 +303,21 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   }
 
   async function applySelectedReplacements() {
-    const plans = selectedReplacePlans();
-    if (plans.length === 0 || !props.onUpdateBody || applyingRefactor()) return;
+    if (!props.onUpdateBody || applyingRefactor()) return;
+    const curQuery = query();
+    const curRepl = replaceText();
+    let plans = selectedReplacePlans();
+    if (curQuery !== debouncedQuery() || curRepl !== debouncedReplaceText()) {
+      const excl = excludedReplaceIds();
+      plans = previewVaultReplace(props.nodes, {
+        query: curQuery,
+        replacement: curRepl,
+        caseSensitive: caseSensitive(),
+        useRegex: useRegex(),
+        wholeWord: wholeWord(),
+      }).plans.filter((p) => !excl.has(p.node.id));
+    }
+    if (plans.length === 0) return;
     setApplyingRefactor(true);
     try {
       let total = 0;
@@ -469,10 +515,17 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                   e.preventDefault();
                   hoverGuard.lock();
                   setActiveHitIdx((idx) => (idx - 1 + hits().length) % hits().length);
-                } else if (e.key === "Enter" && hits().length > 0) {
-                  e.preventDefault();
-                  const chosen = hits()[Math.min(activeHitIdx(), hits().length - 1)] ?? hits()[0];
-                  openMatch(chosen.node, chosen.matches[0], e.metaKey || e.ctrlKey);
+                } else if (e.key === "Enter") {
+                  if (query() !== debouncedQuery()) {
+                    if (localTimer !== undefined) window.clearTimeout(localTimer);
+                    setDebouncedQuery(query());
+                  }
+                  const list = hits();
+                  if (list.length > 0) {
+                    e.preventDefault();
+                    const chosen = list[Math.min(activeHitIdx(), list.length - 1)] ?? list[0];
+                    openMatch(chosen.node, chosen.matches[0], e.metaKey || e.ctrlKey);
+                  }
                 }
               }}
             />

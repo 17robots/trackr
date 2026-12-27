@@ -463,12 +463,30 @@ export function NodePageView(props: NodePageViewProps) {
   // and emit `trackr:active-heading` for the Right Sidebar Outline without causing App re-renders.
   let scrollSpyRaf = 0;
   let lastSpyKey = "";
+  let cachedSpyBody = "";
+  let cachedSpyHeadings: ReturnType<typeof extractOutlineHeadings> = [];
+
+  function isOutlineVisible(): boolean {
+    if (outlineOpen()) return true;
+    if (typeof document === "undefined") return false;
+    return document.getElementsByClassName("right-outline-row").length > 0;
+  }
+
+  function getSpyHeadings(): ReturnType<typeof extractOutlineHeadings> {
+    if (outlineOpen()) return outlineHeadings();
+    const body = debouncedSectionBody();
+    if (body !== cachedSpyBody) {
+      cachedSpyBody = body;
+      cachedSpyHeadings = extractOutlineHeadings(body);
+    }
+    return cachedSpyHeadings;
+  }
+
   function emitActiveHeadingNow() {
     if (props.paneActive === false || typeof window === "undefined") return;
+    if (!isOutlineVisible()) return;
     const node = props.node;
-    const headings = outlineOpen()
-      ? outlineHeadings()
-      : extractOutlineHeadings(debouncedSectionBody());
+    const headings = getSpyHeadings();
     if (headings.length === 0) {
       const key = `${node.id}:none`;
       if (lastSpyKey !== key) {
@@ -531,7 +549,7 @@ export function NodePageView(props: NodePageViewProps) {
   }
 
   function scheduleScrollSpy() {
-    if (scrollSpyRaf) return;
+    if (scrollSpyRaf || !isOutlineVisible()) return;
     scrollSpyRaf = requestAnimationFrame(() => {
       scrollSpyRaf = 0;
       emitActiveHeadingNow();

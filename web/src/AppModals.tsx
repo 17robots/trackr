@@ -924,7 +924,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
       <Show when={globalSearchOpen()}>
         <Loading fallback={null}>
           <GlobalSearchModal
-            nodes={nonTemplateNodes()}
+            nodes={nodes()}
             models={models()}
             initialQuery={globalSearchInitialQuery()}
             initialTab={globalSearchInitialTab()}
@@ -1052,7 +1052,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
           openNodeIds={tabs()
             .map((t) => t.containerId)
             .filter((id) => id > 0)}
-          nodes={nonTemplateNodes()}
+          nodes={nodes()}
           collections={workspaceCollections()}
           models={models()}
           automations={automations()}
@@ -1108,9 +1108,9 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
             if (!t?.isTextPage || isTemplateNode(t.node)) return [];
             return insertableTemplatesForTarget(t.node);
           })()}
-          openTasksCount={extractVaultOpenTasks(nonTemplateNodes()).length}
+          openTasksCount={extractVaultOpenTasks(nodes()).length}
           onOpenTasksModal={() => setOpenTasksOpen(true)}
-          unresolvedLinksCount={extractVaultUnresolvedLinks(nonTemplateNodes()).length}
+          unresolvedLinksCount={extractVaultUnresolvedLinks(nodes()).length}
           onOpenUnresolvedLinksModal={() => setUnresolvedLinksOpen(true)}
           onCreateStubFromCursor={(() => {
             if (!canEdit()) return undefined;
@@ -1902,7 +1902,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
       <Show when={openTasksOpen()}>
         <Loading fallback={null}>
           <OpenTasksModal
-            nodes={nonTemplateNodes()}
+            nodes={nodes()}
             onClose={() => setOpenTasksOpen(false)}
             onOpenNode={(n, heading) => {
               openNode(n);
@@ -1917,7 +1917,7 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
       <Show when={unresolvedLinksOpen()}>
         <Loading fallback={null}>
           <UnresolvedLinksModal
-            nodes={nonTemplateNodes()}
+            nodes={nodes()}
             allBlocks={allBlocks()}
             activeNode={
               peekNode() ??

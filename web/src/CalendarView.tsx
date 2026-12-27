@@ -462,12 +462,17 @@ export function CalendarView(props: CalendarViewProps) {
 
   const activeAnchorIso = () => focusedDate() || todayIso;
 
-  const weekDays = createMemo(() => {
+  // Primitive Sunday ISO string so arrowing/clicking within the same week never
+  // invalidates `weekDays`, `periodDays`, or `visibleDateRange`.
+  const weekStartIso = createMemo(() => {
     const anchor = activeAnchorIso();
     const [y, m, d] = anchor.split("-").map(Number);
     const dt = y && m && d ? new Date(y, m - 1, d) : new Date();
-    const dow = dt.getDay();
-    const sunday = shiftIsoDay(anchor, -dow).iso;
+    return shiftIsoDay(anchor, -dt.getDay()).iso;
+  });
+
+  const weekDays = createMemo(() => {
+    const sunday = weekStartIso();
     return Array.from({ length: 7 }, (_, i) => {
       const iso = shiftIsoDay(sunday, i).iso;
       const parts = iso.split("-").map(Number);
@@ -587,20 +592,42 @@ export function CalendarView(props: CalendarViewProps) {
     return list;
   });
 
+  // Visible date range for recurrence expansion — decoupled from `focusedDate()`
+  // so clicking days or using arrow keys within the visible month/week never
+  // triggers `nodesByDate` re-indexing or recurrence re-expansion.
+  const visibleDateRange = createMemo(
+    (): readonly [string, string] => {
+      const span = calSpan();
+      const gridCells = cells();
+      const gridStart = gridCells[0]?.iso ?? "";
+      const gridEnd = gridCells[gridCells.length - 1]?.iso ?? "";
+      if (span === "month") {
+        return [gridStart, gridEnd] as const;
+      }
+      if (span === "week") {
+        const wStart = weekStartIso();
+        const wEnd = shiftIsoDay(wStart, 6).iso;
+        if (gridStart && gridEnd && wStart >= gridStart && wEnd <= gridEnd) {
+          return [gridStart, gridEnd] as const;
+        }
+        return [wStart, wEnd] as const;
+      }
+      const dayIso = activeAnchorIso();
+      if (gridStart && gridEnd && dayIso >= gridStart && dayIso <= gridEnd) {
+        return [gridStart, gridEnd] as const;
+      }
+      return [dayIso, dayIso] as const;
+    },
+    { equals: (a, b) => a[0] === b[0] && a[1] === b[1] },
+  );
+
   const nodesByDate = createMemo(() => {
     const map = new Map<string, TrackrNode[]>();
     const spanMeta = new Map<string, "start" | "mid" | "end">();
     const recurringKeys = new Set<string>();
     const unscheduled: TrackrNode[] = [];
     const endField = props.endDateField && props.endDateField !== props.dateField ? props.endDateField : "";
-    const gridCells = cells();
-    const pDays = periodDays();
-    const gridStart = gridCells[0]?.iso ?? "";
-    const gridEnd = gridCells[gridCells.length - 1]?.iso ?? "";
-    const pStart = pDays[0]?.iso ?? "";
-    const pEnd = pDays[pDays.length - 1]?.iso ?? "";
-    const rangeStart = pStart && (!gridStart || pStart < gridStart) ? pStart : gridStart;
-    const rangeEnd = pEnd && (!gridEnd || pEnd > gridEnd) ? pEnd : gridEnd;
+    const [rangeStart, rangeEnd] = visibleDateRange();
     const hidden = hiddenSources();
     const srcMap = props.collectionNameByNodeId;
     for (const n of props.nodes) {

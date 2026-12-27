@@ -2,7 +2,7 @@
 // transform, and the selection and editing signals the view shares. Each
 // gesture is one entry on the app's undo stack (undoHost.ts).
 
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, getOwner, onCleanup, untrack, type Accessor, type Setter } from "solid-js";
 import type { HistoryEntry } from "../app/modalState";
 import { undoHost } from "../undoHost";
 import { getNodeTitleMap, getNodeTitleSet, isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
@@ -104,8 +104,10 @@ export function isTextInput(target: EventTarget | null): boolean {
 
 export function createDiagramState(deps: DiagramDeps) {
   let viewportEl: HTMLDivElement | undefined;
+  let cachedViewportRect: DOMRect | null = null;
+  let disposeViewportListeners: (() => void) | null = null;
 
-  const [doc, setDoc] = createSignal<CanvasDocument>(parseCanvasDocument(deps.bodyMd()));
+  const [doc, setDocRaw] = createSignal<CanvasDocument>(parseCanvasDocument(deps.bodyMd()));
   const [tx, setTx] = createSignal(0);
   const [ty, setTy] = createSignal(0);
   const [zoom, setZoom] = createSignal(1);
@@ -122,9 +124,124 @@ export function createDiagramState(deps: DiagramDeps) {
 
   const [connectDrag, setConnectDrag] = createSignal<DragConnectState | null>(null);
   const [marquee, setMarquee] = createSignal<MarqueeState | null>(null);
-  const [dragPreview, setDragPreview] = createSignal<DragPreviewState | null>(null);
-  const [resizePreview, setResizePreview] = createSignal<ResizePreviewState | null>(null);
   const [snapGuides, setSnapGuides] = createSignal<SnapGuide[]>([]);
+
+  // Per-node scoped drag & resize preview signals so dragging/resizing 1 card only
+  // invalidates the dragged card(s) and their incident edges — never the whole canvas.
+  type DragOffset = { dx: number; dy: number };
+  let currentDragPreview: DragPreviewState | null = null;
+  const nodeDragSignals = new Map<string, [Accessor<DragOffset | null>, Setter<DragOffset | null>]>();
+  const activeDragIds = new Set<string>();
+
+  let currentResizePreview: ResizePreviewState | null = null;
+  const nodeResizeSignals = new Map<
+    string,
+    [Accessor<ResizePreviewState | null>, Setter<ResizePreviewState | null>]
+  >();
+  let activeResizeNodeId: string | null = null;
+
+  function getOrCreateDragSignal(nodeId: string) {
+    let entry = nodeDragSignals.get(nodeId);
+    if (!entry) {
+      entry = createSignal<DragOffset | null>(currentDragPreview?.offsets.get(nodeId) ?? null);
+      nodeDragSignals.set(nodeId, entry);
+    }
+    return entry;
+  }
+
+  function nodeDragOffset(nodeId: string): DragOffset | null {
+    return getOrCreateDragSignal(nodeId)[0]();
+  }
+
+  function dragPreview(): DragPreviewState | null {
+    return currentDragPreview;
+  }
+
+  function setDragPreview(next: DragPreviewState | null) {
+    currentDragPreview = next;
+    if (!next || next.offsets.size === 0) {
+      for (const id of activeDragIds) {
+        const sig = nodeDragSignals.get(id);
+        if (sig) sig[1](null);
+      }
+      activeDragIds.clear();
+      return;
+    }
+    for (const id of Array.from(activeDragIds)) {
+      if (!next.offsets.has(id)) {
+        const sig = nodeDragSignals.get(id);
+        if (sig) sig[1](null);
+        activeDragIds.delete(id);
+      }
+    }
+    for (const [id, off] of next.offsets) {
+      activeDragIds.add(id);
+      const sig = getOrCreateDragSignal(id);
+      const prev = untrack(sig[0]);
+      if (!prev || prev.dx !== off.dx || prev.dy !== off.dy) {
+        sig[1](off);
+      }
+    }
+  }
+
+  function getOrCreateResizeSignal(nodeId: string) {
+    let entry = nodeResizeSignals.get(nodeId);
+    if (!entry) {
+      const init =
+        currentResizePreview && currentResizePreview.nodeId === nodeId ? currentResizePreview : null;
+      entry = createSignal<ResizePreviewState | null>(init);
+      nodeResizeSignals.set(nodeId, entry);
+    }
+    return entry;
+  }
+
+  function nodeResizeBox(nodeId: string): ResizePreviewState | null {
+    return getOrCreateResizeSignal(nodeId)[0]();
+  }
+
+  function resizePreview(): ResizePreviewState | null {
+    return currentResizePreview;
+  }
+
+  function setResizePreview(next: ResizePreviewState | null) {
+    currentResizePreview = next;
+    if (activeResizeNodeId && (!next || next.nodeId !== activeResizeNodeId)) {
+      const prevSig = nodeResizeSignals.get(activeResizeNodeId);
+      if (prevSig) prevSig[1](null);
+      activeResizeNodeId = null;
+    }
+    if (next) {
+      activeResizeNodeId = next.nodeId;
+      const sig = getOrCreateResizeSignal(next.nodeId);
+      const prev = untrack(sig[0]);
+      if (
+        !prev ||
+        prev.x !== next.x ||
+        prev.y !== next.y ||
+        prev.width !== next.width ||
+        prev.height !== next.height
+      ) {
+        sig[1](next);
+      }
+    }
+  }
+
+  function setDoc(nextDoc: CanvasDocument) {
+    setDocRaw(nextDoc);
+    // Periodically prune stale per-node signal entries for deleted nodes.
+    if (
+      nodeDragSignals.size > nextDoc.nodes.length + 32 ||
+      nodeResizeSignals.size > nextDoc.nodes.length + 32
+    ) {
+      const liveIds = new Set(nextDoc.nodes.map((n) => n.id));
+      for (const id of Array.from(nodeDragSignals.keys())) {
+        if (!liveIds.has(id) && !activeDragIds.has(id)) nodeDragSignals.delete(id);
+      }
+      for (const id of Array.from(nodeResizeSignals.keys())) {
+        if (!liveIds.has(id) && activeResizeNodeId !== id) nodeResizeSignals.delete(id);
+      }
+    }
+  }
 
   const [notePickerOpen, setNotePickerOpen] = createSignal(false);
   const [noteQuery, setNoteQuery] = createSignal("");
@@ -213,20 +330,77 @@ export function createDiagramState(deps: DiagramDeps) {
       .slice(0, 30);
   });
 
-  function attachViewport(el: HTMLDivElement) {
+  function disposeViewport() {
+    if (disposeViewportListeners) {
+      const fn = disposeViewportListeners;
+      disposeViewportListeners = null;
+      fn();
+    }
+    cachedViewportRect = null;
+  }
+
+  if (getOwner()) {
+    onCleanup(disposeViewport);
+  }
+
+  function invalidateViewportRect() {
+    cachedViewportRect = null;
+  }
+
+  function getViewportRect(forceRefresh = false): DOMRect | null {
+    if (!viewportEl) return null;
+    if (forceRefresh || !cachedViewportRect) {
+      cachedViewportRect = viewportEl.getBoundingClientRect();
+    }
+    return cachedViewportRect;
+  }
+
+  function attachViewport(el: HTMLDivElement): () => void {
+    disposeViewport();
     viewportEl = el;
     const measure = () => {
+      cachedViewportRect = null;
       if (!el.isConnected) return;
       const r = el.getBoundingClientRect();
+      cachedViewportRect = r;
       if (r.width > 0 && r.height > 0) {
-        setViewportSize({ width: r.width, height: r.height });
+        setViewportSize((prev) =>
+          prev.width === r.width && prev.height === r.height ? prev : { width: r.width, height: r.height },
+        );
       }
     };
     measure();
+    let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
-      const ro = new ResizeObserver(measure);
+      ro = new ResizeObserver(measure);
       ro.observe(el);
     }
+    const onResizeOrScroll = () => {
+      cachedViewportRect = null;
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", onResizeOrScroll, { passive: true });
+      window.addEventListener("scroll", onResizeOrScroll, { capture: true, passive: true });
+    }
+    const cleanup = () => {
+      if (ro) {
+        ro.disconnect();
+        ro = null;
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", onResizeOrScroll);
+        window.removeEventListener("scroll", onResizeOrScroll, true);
+      }
+      if (viewportEl === el) viewportEl = undefined;
+      cachedViewportRect = null;
+    };
+    disposeViewportListeners = cleanup;
+    return () => {
+      if (disposeViewportListeners === cleanup) {
+        disposeViewportListeners = null;
+      }
+      cleanup();
+    };
   }
 
   function viewport(): HTMLDivElement | undefined {
@@ -238,13 +412,10 @@ export function createDiagramState(deps: DiagramDeps) {
   }
 
   function liveNodeBox(node: CanvasNode): CanvasNode {
-    const dp = dragPreview();
-    if (dp) {
-      const off = dp.offsets.get(node.id);
-      if (off) return { ...node, x: node.x + off.dx, y: node.y + off.dy };
-    }
-    const rp = resizePreview();
-    if (rp && rp.nodeId === node.id) {
+    const off = nodeDragOffset(node.id);
+    if (off) return { ...node, x: node.x + off.dx, y: node.y + off.dy };
+    const rp = nodeResizeBox(node.id);
+    if (rp) {
       return { ...node, x: rp.x, y: rp.y, width: rp.width, height: rp.height };
     }
     return node;
@@ -398,11 +569,11 @@ export function createDiagramState(deps: DiagramDeps) {
     }
   }
 
-  function screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
-    if (!viewportEl) return { x: 0, y: 0 };
-    const rect = viewportEl.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+  function screenToWorld(clientX: number, clientY: number, rect?: DOMRect | null): { x: number; y: number } {
+    const r = rect ?? getViewportRect();
+    if (!r) return { x: 0, y: 0 };
+    const sx = clientX - r.left;
+    const sy = clientY - r.top;
     return {
       x: (sx - tx()) / zoom(),
       y: (sy - ty()) / zoom(),
@@ -410,8 +581,8 @@ export function createDiagramState(deps: DiagramDeps) {
   }
 
   function viewportCenterWorld(): { x: number; y: number } {
-    if (!viewportEl) return { x: 0, y: 0 };
-    const rect = viewportEl.getBoundingClientRect();
+    const rect = getViewportRect();
+    if (!rect) return { x: 0, y: 0 };
     return {
       x: (rect.width / 2 - tx()) / zoom(),
       y: (rect.height / 2 - ty()) / zoom(),
@@ -419,8 +590,8 @@ export function createDiagramState(deps: DiagramDeps) {
   }
 
   function zoomToFit(targetNodes?: CanvasNode[]) {
-    if (!viewportEl) return;
-    const rect = viewportEl.getBoundingClientRect();
+    const rect = getViewportRect(true);
+    if (!rect) return;
     if (rect.width < 20 || rect.height < 20) return;
     const bounds = computeCanvasBounds(targetNodes && targetNodes.length > 0 ? targetNodes : doc().nodes);
     if (!bounds) {
@@ -439,8 +610,8 @@ export function createDiagramState(deps: DiagramDeps) {
   }
 
   function panToNode(node: CanvasNode) {
-    if (!viewportEl) return;
-    const rect = viewportEl.getBoundingClientRect();
+    const rect = getViewportRect(true);
+    if (!rect) return;
     const z = Math.max(zoom(), 0.75);
     setZoom(z);
     setTx(rect.width / 2 - (node.x + node.width / 2) * z);
@@ -460,8 +631,8 @@ export function createDiagramState(deps: DiagramDeps) {
   });
 
   function zoomByFactor(factor: number, clientX?: number, clientY?: number) {
-    if (!viewportEl) return;
-    const rect = viewportEl.getBoundingClientRect();
+    const rect = getViewportRect();
+    if (!rect) return;
     const sx = clientX !== undefined ? clientX - rect.left : rect.width / 2;
     const sy = clientY !== undefined ? clientY - rect.top : rect.height / 2;
     const oldZ = zoom();
@@ -478,8 +649,8 @@ export function createDiagramState(deps: DiagramDeps) {
   function resetZoom() {
     const center = viewportCenterWorld();
     setZoom(1);
-    if (viewportEl) {
-      const r = viewportEl.getBoundingClientRect();
+    const r = getViewportRect();
+    if (r) {
       setTx(r.width / 2 - center.x);
       setTy(r.height / 2 - center.y);
     }
@@ -492,7 +663,9 @@ export function createDiagramState(deps: DiagramDeps) {
     editingNodeId, setEditingNodeId, editingEdgeId, setEditingEdgeId,
     edgeLabelDraft, setEdgeLabelDraft,
     connectDrag, setConnectDrag, marquee, setMarquee,
-    dragPreview, setDragPreview, resizePreview, setResizePreview, snapGuides, setSnapGuides, liveNodeBox,
+    dragPreview, setDragPreview, nodeDragOffset,
+    resizePreview, setResizePreview, nodeResizeBox,
+    snapGuides, setSnapGuides, liveNodeBox,
     notePickerOpen, setNotePickerOpen, noteQuery, setNoteQuery,
     linkPromptOpen, setLinkPromptOpen, linkUrlDraft, setLinkUrlDraft,
     minimapOpen, setMinimapOpen,
@@ -505,7 +678,7 @@ export function createDiagramState(deps: DiagramDeps) {
     viewportSize,
     canUndo, canRedo,
     titleSet, titleMap, nodeById, orderedNodes, pickerNodes,
-    attachViewport, viewport, focusViewport,
+    attachViewport, disposeViewport, viewport, focusViewport, getViewportRect, invalidateViewportRect,
     flushSaveNow, pushUndo, commitDoc, updateDocLive, patchNodeLive,
     handleUndo, handleRedo, syncFromProps,
     screenToWorld, viewportCenterWorld, zoomToFit, panToNode, zoomByFactor, resetZoom,

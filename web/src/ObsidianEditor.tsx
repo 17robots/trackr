@@ -745,14 +745,38 @@ export function ObsidianEditor(props: ObsidianEditorProps) {
     () => hoveredProse() !== null,
     (active) => {
       if (!active) return;
+      let winMoveRaf = 0;
+      let lastX = 0;
+      let lastY = 0;
       const onWinMove = (ev: MouseEvent) => {
         if (activeLayoutDrag() !== null || activeProseDrag() !== null) return;
-        if (!pointInProseGutterZone(ev.clientX, ev.clientY)) {
-          setHoveredProse(null);
+        // Pointer inside hostEl (including .prose-gutter-controls) is always inside the gutter zone.
+        if (hostEl && ev.target instanceof Node && hostEl.contains(ev.target)) {
+          if (winMoveRaf) {
+            cancelAnimationFrame(winMoveRaf);
+            winMoveRaf = 0;
+          }
+          return;
         }
+        lastX = ev.clientX;
+        lastY = ev.clientY;
+        if (winMoveRaf) return;
+        winMoveRaf = requestAnimationFrame(() => {
+          winMoveRaf = 0;
+          if (activeLayoutDrag() !== null || activeProseDrag() !== null) return;
+          if (!pointInProseGutterZone(lastX, lastY)) {
+            setHoveredProse(null);
+          }
+        });
       };
       window.addEventListener("mousemove", onWinMove, { passive: true });
-      return () => window.removeEventListener("mousemove", onWinMove);
+      return () => {
+        window.removeEventListener("mousemove", onWinMove);
+        if (winMoveRaf) {
+          cancelAnimationFrame(winMoveRaf);
+          winMoveRaf = 0;
+        }
+      };
     },
   );
 

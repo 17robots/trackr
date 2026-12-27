@@ -1078,39 +1078,87 @@ export function downloadCanvasSvg(title: string, doc: CanvasDocument, theme?: "d
   });
 }
 
-/** Render the SVG diagram onto an offscreen canvas at 2x DPI and download as PNG. */
+export const MAX_PNG_EXPORT_DIM = 4096;
+export const MAX_PNG_EXPORT_PIXELS = MAX_PNG_EXPORT_DIM * MAX_PNG_EXPORT_DIM; // 16,777,216 px
+
+/** Clamp offscreen PNG export canvas dimensions safely within browser GPU/RAM limits. */
+export function computeSafePngExportSize(
+  rawWidth: number,
+  rawHeight: number,
+  desiredScale = 2,
+  maxDim = MAX_PNG_EXPORT_DIM,
+  maxPixels = MAX_PNG_EXPORT_PIXELS,
+): { width: number; height: number; scale: number } {
+  const w = Math.max(1, Number.isFinite(rawWidth) ? rawWidth : 1);
+  const h = Math.max(1, Number.isFinite(rawHeight) ? rawHeight : 1);
+  let scale = Math.max(0.01, Number.isFinite(desiredScale) ? desiredScale : 1);
+  if (w * scale > maxDim) scale = Math.min(scale, maxDim / w);
+  if (h * scale > maxDim) scale = Math.min(scale, maxDim / h);
+  if (w * scale * (h * scale) > maxPixels) {
+    scale = Math.min(scale, Math.sqrt(maxPixels / (w * h)));
+  }
+  const width = Math.max(1, Math.min(maxDim, Math.round(w * scale)));
+  const height = Math.max(1, Math.min(maxDim, Math.round(h * scale)));
+  return { width, height, scale: Math.min(width / w, height / h) };
+}
+
+/** Render the SVG diagram onto an offscreen canvas at up to 2x DPI (safely capped) and download as PNG. */
 export function downloadCanvasPng(title: string, doc: CanvasDocument, theme?: "dark" | "light"): void {
   const svg = exportCanvasToSvg(doc, { theme });
   const safe = (title || "diagram").replace(/[\\/:*?"<>|]+/g, "_").trim() || "diagram";
   const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
   const url = URL.createObjectURL(blob);
-  const img = new Image();
-  img.onload = () => {
-    const scale = 2;
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(img.width * scale));
-    canvas.height = Math.max(1, Math.round(img.height * scale));
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      ctx.scale(scale, scale);
-      ctx.drawImage(img, 0, 0);
-      canvas.toBlob((pngBlob) => {
-        URL.revokeObjectURL(url);
-        if (!pngBlob) return;
-        const pngUrl = URL.createObjectURL(pngBlob);
-        const a = document.createElement("a");
-        a.href = pngUrl;
-        a.download = `${safe}.png`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
-      }, "image/png");
-    } else {
+  let svgUrlRevoked = false;
+  const revokeSvgUrl = () => {
+    if (!svgUrlRevoked) {
+      svgUrlRevoked = true;
       URL.revokeObjectURL(url);
     }
   };
-  img.onerror = () => URL.revokeObjectURL(url);
+  const img = new Image();
+  img.onload = () => {
+    const canvas = document.createElement("canvas");
+    const releaseCanvas = () => {
+      canvas.width = 0;
+      canvas.height = 0;
+    };
+    let handedOffToBlob = false;
+    try {
+      const { width, height } = computeSafePngExportSize(
+        img.naturalWidth || img.width,
+        img.naturalHeight || img.height,
+        2,
+      );
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob((pngBlob) => {
+        try {
+          revokeSvgUrl();
+          if (!pngBlob) return;
+          const pngUrl = URL.createObjectURL(pngBlob);
+          const a = document.createElement("a");
+          a.href = pngUrl;
+          a.download = `${safe}.png`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
+        } finally {
+          releaseCanvas();
+        }
+      }, "image/png");
+      handedOffToBlob = true;
+    } finally {
+      if (!handedOffToBlob) {
+        revokeSvgUrl();
+        releaseCanvas();
+      }
+    }
+  };
+  img.onerror = () => revokeSvgUrl();
   img.src = url;
 }
 

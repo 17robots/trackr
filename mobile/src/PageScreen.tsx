@@ -470,6 +470,254 @@ export function countNewlines(s: string): number {
   return count;
 }
 
+export interface WikilinkSuggestionItem {
+  key: string;
+  title: string;
+  insertValue?: string;
+  unresolved?: boolean;
+}
+
+interface NodeWikilinkCacheEntry {
+  bodyMd: string;
+  props: TrackrNode["props"];
+  title: string;
+  aliases: Array<{ alias: string; aliasLower: string }>;
+  rawTargets: string[];
+}
+
+export interface WikilinkIndexNodeEntry {
+  id: number;
+  title: string;
+  titleLower: string;
+  aliases: Array<{ alias: string; aliasLower: string }>;
+}
+
+export interface WikilinkUnresolvedEntry {
+  key: string;
+  title: string;
+  titleLower: string;
+  count: number;
+}
+
+export interface WikilinkAutocompleteIndex {
+  entries: WikilinkIndexNodeEntry[];
+  nodeByNameLower: Map<string, TrackrNode>;
+  unresolved: WikilinkUnresolvedEntry[];
+}
+
+const WIKILINK_SCAN_RE = /\[\[([^\[\]|\n]+)(?:\|[^\]\n]*)?\]\]/g;
+const WIKILINK_ATTACHMENT_EXT_RE =
+  /\.(png|jpe?g|gif|webp|svg|pdf|mp3|wav|mp4|webm|mov|csv|json|zip)$/i;
+const BLOCK_ID_LINE_RE = /(?:^|\s)\^([A-Za-z0-9][A-Za-z0-9_-]{1,31})\s*$/;
+const EMPTY_WIKILINK_SUGGESTIONS: WikilinkSuggestionItem[] = [];
+
+const nodeWikilinkCache = new WeakMap<TrackrNode, NodeWikilinkCacheEntry>();
+const vaultWikilinkIndexCache = new WeakMap<
+  TrackrNode[],
+  { length: number; index: WikilinkAutocompleteIndex }
+>();
+
+function extractNodeWikilinkCache(n: TrackrNode): NodeWikilinkCacheEntry {
+  const cached = nodeWikilinkCache.get(n);
+  const bodyMd = n.body_md || "";
+  if (
+    cached &&
+    cached.bodyMd === bodyMd &&
+    cached.props === n.props &&
+    cached.title === n.title
+  ) {
+    return cached;
+  }
+
+  const aliases = parseNodeAliases(n).map((alias) => ({
+    alias,
+    aliasLower: alias.toLowerCase(),
+  }));
+
+  const rawTargets: string[] = [];
+  const scanText = (txt: string) => {
+    if (!txt || !txt.includes("[[")) return;
+    WIKILINK_SCAN_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = WIKILINK_SCAN_RE.exec(txt)) !== null) {
+      const rawTarget = m[1].split("#")[0].trim();
+      if (!rawTarget || WIKILINK_ATTACHMENT_EXT_RE.test(rawTarget)) continue;
+      rawTargets.push(rawTarget);
+    }
+  };
+
+  if (bodyMd) scanText(bodyMd);
+  if (n.props) {
+    for (const [k, v] of Object.entries(n.props)) {
+      if (!k.startsWith("_") && typeof v === "string") scanText(v);
+    }
+  }
+
+  const entry: NodeWikilinkCacheEntry = {
+    bodyMd,
+    props: n.props,
+    title: n.title,
+    aliases,
+    rawTargets,
+  };
+  nodeWikilinkCache.set(n, entry);
+  return entry;
+}
+
+/**
+ * Builds (or returns a cached) lightweight wikilink autocomplete index for `allNodes`.
+ * Per-node regex extraction is cached in a WeakMap so editing a single note avoids
+ * rescanning unchanged notes, and typing inside `[[...` performs zero vault regex scans.
+ */
+export function getCachedWikilinkAutocompleteIndex(
+  allNodes: TrackrNode[],
+): WikilinkAutocompleteIndex {
+  const cached = vaultWikilinkIndexCache.get(allNodes);
+  if (cached && cached.length === allNodes.length) {
+    return cached.index;
+  }
+
+  const entries: WikilinkIndexNodeEntry[] = [];
+  const nodeByNameLower = new Map<string, TrackrNode>();
+  const existingTitlesLower = new Set<string>();
+  const eligibleCaches: NodeWikilinkCacheEntry[] = [];
+
+  for (const n of allNodes) {
+    if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
+    const meta = extractNodeWikilinkCache(n);
+    eligibleCaches.push(meta);
+
+    const title = (n.title || "").trim();
+    if (!title) continue;
+    const titleLower = title.toLowerCase();
+    existingTitlesLower.add(titleLower);
+    if (!nodeByNameLower.has(titleLower)) {
+      nodeByNameLower.set(titleLower, n);
+    }
+    for (const a of meta.aliases) {
+      if (!nodeByNameLower.has(a.aliasLower)) {
+        nodeByNameLower.set(a.aliasLower, n);
+      }
+    }
+    entries.push({ id: n.id, title, titleLower, aliases: meta.aliases });
+  }
+
+  const unresolvedMap = new Map<string, { title: string; count: number }>();
+  for (const meta of eligibleCaches) {
+    for (const rawTarget of meta.rawTargets) {
+      const low = rawTarget.toLowerCase();
+      if (existingTitlesLower.has(low)) continue;
+      const prev = unresolvedMap.get(low);
+      if (prev) prev.count += 1;
+      else unresolvedMap.set(low, { title: rawTarget, count: 1 });
+    }
+  }
+
+  const unresolved: WikilinkUnresolvedEntry[] = Array.from(unresolvedMap.entries())
+    .map(([titleLower, u]) => ({
+      key: `unres-${titleLower}`,
+      title: u.title,
+      titleLower,
+      count: u.count,
+    }))
+    .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
+
+  const index: WikilinkAutocompleteIndex = { entries, nodeByNameLower, unresolved };
+  vaultWikilinkIndexCache.set(allNodes, { length: allNodes.length, index });
+  return index;
+}
+
+export function queryWikilinkSuggestions(
+  index: WikilinkAutocompleteIndex,
+  wikilinkQuery: string | null,
+  currentNodeId: number,
+  currentBodyDraft: string,
+): WikilinkSuggestionItem[] {
+  if (wikilinkQuery === null) return EMPTY_WIKILINK_SUGGESTIONS;
+  const rawQ = wikilinkQuery.trim();
+  const hashIdx = rawQ.indexOf("#");
+
+  // Obsidian `[[Page#Heading]]` and `[[Page#^block-id]]` autocomplete on mobile!
+  if (hashIdx >= 0) {
+    const pagePart = rawQ.slice(0, hashIdx).trim();
+    const frag = rawQ.slice(hashIdx + 1).trim();
+    const isBlock = frag.startsWith("^");
+    const subQ = (isBlock ? frag.slice(1) : frag).toLowerCase();
+    const targetNode = pagePart ? index.nodeByNameLower.get(pagePart.toLowerCase()) : undefined;
+    const srcBody = targetNode ? targetNode.body_md || "" : currentBodyDraft;
+    const prefix = targetNode ? targetNode.title : pagePart;
+    const out: WikilinkSuggestionItem[] = [];
+    if (isBlock) {
+      for (const ln of srcBody.split(/\r?\n/)) {
+        const m = BLOCK_ID_LINE_RE.exec(ln);
+        if (!m) continue;
+        const id = m[1];
+        const preview = ln.replace(BLOCK_ID_LINE_RE, "").trim() || `^${id}`;
+        if (!subQ || id.toLowerCase().includes(subQ) || preview.toLowerCase().includes(subQ)) {
+          out.push({
+            key: `blk-${id}`,
+            title: `^${id} · ${preview.slice(0, 28)}`,
+            insertValue: `${prefix}#^${id}`,
+          });
+          if (out.length >= 8) break;
+        }
+      }
+      return out;
+    }
+    for (const ln of srcBody.split(/\r?\n/)) {
+      const hm = /^(#{1,6})\s+(.+)$/.exec(ln.trim());
+      if (!hm) continue;
+      const hText = hm[2].trim();
+      if (!subQ || hText.toLowerCase().includes(subQ)) {
+        out.push({
+          key: `hdg-${hText}`,
+          title: `#${hText}`,
+          insertValue: `${prefix}#${hText}`,
+        });
+        if (out.length >= 8) break;
+      }
+    }
+    return out;
+  }
+
+  const q = rawQ.toLowerCase();
+  const out: WikilinkSuggestionItem[] = [];
+  const seen = new Set<string>();
+
+  for (const entry of index.entries) {
+    if (entry.id === currentNodeId) continue;
+    if (!seen.has(entry.titleLower)) {
+      seen.add(entry.titleLower);
+      if (!q || entry.titleLower.includes(q)) {
+        out.push({ key: `node-${entry.id}`, title: entry.title, insertValue: entry.title });
+        if (out.length >= 8) return out;
+      }
+    }
+    if (q) {
+      for (const a of entry.aliases) {
+        if (!a.aliasLower.includes(q) || a.aliasLower === entry.titleLower) continue;
+        const k = `alias-${entry.id}-${a.aliasLower}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({
+          key: k,
+          title: `${a.alias} → ${entry.title}`,
+          insertValue: `${entry.title}|${a.alias}`,
+        });
+        if (out.length >= 8) return out;
+      }
+    }
+  }
+
+  for (const u of index.unresolved) {
+    if (q && !u.titleLower.includes(q)) continue;
+    out.push({ key: u.key, title: u.title, insertValue: u.title, unresolved: true });
+    if (out.length >= 8) break;
+  }
+
+  return out;
+}
+
 export interface PageScreenProps {
   server: SavedServer;
   workspaceId: number;
@@ -727,6 +975,24 @@ const PageScreenInner = function PageScreen({
   const [backlinksOpen, setBacklinksOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [selection, setSelection] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+
+  // Lazily parse automation & report DCF blocks only while AddBlockSheet or BlockSettingsModal is open
+  const blockStudioOpen = addBlockOpen || editingBlock !== null;
+  const parsedStudioAutomations = useMemo(() => {
+    if (!blockStudioOpen) return [];
+    return blocks
+      .filter((b) => b.kind === "automation")
+      .map(parseAutomationBlock)
+      .filter((a): a is NonNullable<typeof a> => a !== null);
+  }, [blockStudioOpen, blocks]);
+
+  const parsedStudioReports = useMemo(() => {
+    if (!blockStudioOpen) return [];
+    return blocks
+      .filter((b) => b.kind === "report")
+      .map(parseReportBlock)
+      .filter((r): r is NonNullable<typeof r> => r !== null);
+  }, [blockStudioOpen, blocks]);
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtyRef = useRef(false);
@@ -1999,124 +2265,16 @@ const PageScreenInner = function PageScreen({
     return m ? m[1] : null;
   }, [editing, selection.start, bodyDraft]);
 
+  const wikilinkActive = wikilinkQuery !== null;
+  const wikilinkIndex = useMemo(
+    () => (wikilinkActive ? getCachedWikilinkAutocompleteIndex(allNodes) : null),
+    [wikilinkActive, allNodes],
+  );
+
   const wikilinkSuggestions = useMemo(() => {
-    if (wikilinkQuery === null) return [];
-    const rawQ = wikilinkQuery.trim();
-    const hashIdx = rawQ.indexOf("#");
-
-    // Obsidian `[[Page#Heading]]` and `[[Page#^block-id]]` autocomplete on mobile!
-    if (hashIdx >= 0) {
-      const pagePart = rawQ.slice(0, hashIdx).trim();
-      const frag = rawQ.slice(hashIdx + 1).trim();
-      const isBlock = frag.startsWith("^");
-      const subQ = (isBlock ? frag.slice(1) : frag).toLowerCase();
-      const targetNode = pagePart
-        ? allNodes.find(
-            (n) =>
-              !isTrashedNode(n) &&
-              !isTemplateNode(n) &&
-              (n.title.trim().toLowerCase() === pagePart.toLowerCase() ||
-                parseNodeAliases(n).some((a) => a.toLowerCase() === pagePart.toLowerCase())),
-          )
-        : undefined;
-      const srcBody = targetNode ? targetNode.body_md || "" : bodyDraft;
-      const prefix = targetNode ? targetNode.title : pagePart;
-      const out: Array<{ key: string; title: string; insertValue: string; unresolved?: boolean }> = [];
-      if (isBlock) {
-        const blockRe = /(?:^|\s)\^([A-Za-z0-9][A-Za-z0-9_-]{1,31})\s*$/;
-        for (const ln of srcBody.split(/\r?\n/)) {
-          const m = blockRe.exec(ln);
-          if (!m) continue;
-          const id = m[1];
-          const preview = ln.replace(blockRe, "").trim() || `^${id}`;
-          if (!subQ || id.toLowerCase().includes(subQ) || preview.toLowerCase().includes(subQ)) {
-            out.push({
-              key: `blk-${id}`,
-              title: `^${id} · ${preview.slice(0, 28)}`,
-              insertValue: `${prefix}#^${id}`,
-            });
-          }
-        }
-        return out.slice(0, 8);
-      }
-      for (const ln of srcBody.split(/\r?\n/)) {
-        const hm = /^(#{1,6})\s+(.+)$/.exec(ln.trim());
-        if (!hm) continue;
-        const hText = hm[2].trim();
-        if (!subQ || hText.toLowerCase().includes(subQ)) {
-          out.push({
-            key: `hdg-${hText}`,
-            title: `#${hText}`,
-            insertValue: `${prefix}#${hText}`,
-          });
-        }
-      }
-      return out.slice(0, 8);
-    }
-
-    const q = rawQ.toLowerCase();
-    const out: Array<{ key: string; title: string; insertValue?: string; unresolved?: boolean }> = [];
-    const seen = new Set<string>();
-
-    for (const n of allNodes) {
-      if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n) || n.id === node.id) continue;
-      const title = (n.title || "").trim();
-      if (!title) continue;
-      const low = title.toLowerCase();
-      if (!seen.has(low)) {
-        seen.add(low);
-        if (!q || low.includes(q)) {
-          out.push({ key: `node-${n.id}`, title, insertValue: title });
-        }
-      }
-      if (q) {
-        for (const alias of parseNodeAliases(n)) {
-          const alLow = alias.toLowerCase();
-          if (!alLow.includes(q) || alLow === low) continue;
-          const k = `alias-${n.id}-${alLow}`;
-          if (seen.has(k)) continue;
-          seen.add(k);
-          out.push({ key: k, title: `${alias} → ${title}`, insertValue: `${title}|${alias}` });
-        }
-      }
-    }
-
-    // Also include previously referenced uncreated [[targets]] from bodies & properties
-    const wlRe = /\[\[([^\[\]|\n]+)(?:\|[^\]\n]*)?\]\]/g;
-    const extRe = /\.(png|jpe?g|gif|webp|svg|pdf|mp3|wav|mp4|webm|mov|csv|json|zip)$/i;
-    const unresolvedMap = new Map<string, { title: string; count: number }>();
-    const scanText = (txt: string) => {
-      if (!txt || !txt.includes("[[")) return;
-      wlRe.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = wlRe.exec(txt)) !== null) {
-        const rawTarget = m[1].split("#")[0].trim();
-        if (!rawTarget || extRe.test(rawTarget)) continue;
-        const low = rawTarget.toLowerCase();
-        if (seen.has(low)) continue;
-        const prev = unresolvedMap.get(low);
-        if (prev) prev.count += 1;
-        else unresolvedMap.set(low, { title: rawTarget, count: 1 });
-      }
-    };
-    for (const n of allNodes) {
-      if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
-      if (n.body_md) scanText(n.body_md);
-      if (n.props) {
-        for (const [k, v] of Object.entries(n.props)) {
-          if (!k.startsWith("_") && typeof v === "string") scanText(v);
-        }
-      }
-    }
-    const unresolvedSorted = Array.from(unresolvedMap.values())
-      .filter((u) => !q || u.title.toLowerCase().includes(q))
-      .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
-    for (const u of unresolvedSorted) {
-      out.push({ key: `unres-${u.title.toLowerCase()}`, title: u.title, insertValue: u.title, unresolved: true });
-    }
-
-    return out.slice(0, 8);
-  }, [wikilinkQuery, allNodes, node.id, bodyDraft]);
+    if (wikilinkQuery === null || !wikilinkIndex) return EMPTY_WIKILINK_SUGGESTIONS;
+    return queryWikilinkSuggestions(wikilinkIndex, wikilinkQuery, node.id, bodyDraft);
+  }, [wikilinkQuery, wikilinkIndex, node.id, bodyDraft]);
 
   // Checklist statistics & controls (ignoring fenced code blocks)
   const checklistStats = useMemo(() => countMarkdownChecklist(displayBody), [displayBody]);
@@ -5936,160 +6094,162 @@ const PageScreenInner = function PageScreen({
           )}
         </View>
       </BottomSheet>
-      {/* Add Block & Block Settings Modals */}
-      <AddBlockSheet
-        visible={addBlockOpen}
-        allNodes={allNodes}
-        allBlocks={blocks}
-        models={scopedModels}
-        automations={blocks
-          .filter((b) => b.kind === "automation")
-          .map(parseAutomationBlock)
-          .filter((a): a is NonNullable<typeof a> => a !== null)}
-        reports={blocks
-          .filter((b) => b.kind === "report")
-          .map(parseReportBlock)
-          .filter((r): r is NonNullable<typeof r> => r !== null)}
-        currentPageId={node.id}
-        onClose={() => setAddBlockOpen(false)}
-        onCreateBlock={async (kind, configDcf) => {
-          if (dirtyRef.current) {
-            await flushSave(
-              latestDraftRef.current.title,
-              latestDraftRef.current.body,
-              node.id,
-              draftVersionRef.current,
-            );
+      {/* Add Block & Block Settings Modals (conditionally mounted so closed sheets do zero work on keystrokes) */}
+      {addBlockOpen && (
+        <AddBlockSheet
+          visible={addBlockOpen}
+          allNodes={allNodes}
+          allBlocks={blocks}
+          models={scopedModels}
+          automations={parsedStudioAutomations}
+          reports={parsedStudioReports}
+          currentPageId={node.id}
+          onClose={() => setAddBlockOpen(false)}
+          onCreateBlock={async (kind, configDcf) => {
+            if (dirtyRef.current) {
+              await flushSave(
+                latestDraftRef.current.title,
+                latestDraftRef.current.body,
+                node.id,
+                draftVersionRef.current,
+              );
+            }
+            await onCreateBlock(node.id, kind, configDcf, true);
+            setAddBlockOpen(false);
+          }}
+          onCreateCanvasDiagram={
+            onCreateCanvasChild
+              ? async (title) => {
+                  setAddBlockOpen(false);
+                  await onCreateCanvasChild(node, title);
+                }
+              : undefined
           }
-          await onCreateBlock(node.id, kind, configDcf, true);
-          setAddBlockOpen(false);
-        }}
-        onCreateCanvasDiagram={
-          onCreateCanvasChild
-            ? async (title) => {
-                setAddBlockOpen(false);
-                await onCreateCanvasChild(node, title);
-              }
-            : undefined
-        }
-      />
+        />
+      )}
 
-      <BlockSettingsModal
-        visible={editingBlock !== null}
-        block={editingBlock}
-        allNodes={allNodes}
-        allBlocks={blocks}
-        models={models}
-        isVaultOwner={isVaultOwner}
-        automations={blocks
-          .filter((b) => b.kind === "automation")
-          .map(parseAutomationBlock)
-          .filter((a): a is NonNullable<typeof a> => a !== null)}
-        reports={blocks
-          .filter((b) => b.kind === "report")
-          .map(parseReportBlock)
-          .filter((r): r is NonNullable<typeof r> => r !== null)}
-        onClose={() => setEditingBlock(null)}
-        onSaveBlock={async (updated) => {
-          await onUpdateBlock(updated);
-          setEditingBlock(null);
-          onNotify?.("Saved block settings");
-        }}
-        onDeleteBlock={(blk) => {
-          setEditingBlock(null);
-          onTrashBlock(blk);
-        }}
-      />
+      {editingBlock !== null && (
+        <BlockSettingsModal
+          visible={editingBlock !== null}
+          block={editingBlock}
+          allNodes={allNodes}
+          allBlocks={blocks}
+          models={models}
+          isVaultOwner={isVaultOwner}
+          automations={parsedStudioAutomations}
+          reports={parsedStudioReports}
+          onClose={() => setEditingBlock(null)}
+          onSaveBlock={async (updated) => {
+            await onUpdateBlock(updated);
+            setEditingBlock(null);
+            onNotify?.("Saved block settings");
+          }}
+          onDeleteBlock={(blk) => {
+            setEditingBlock(null);
+            onTrashBlock(blk);
+          }}
+        />
+      )}
 
-      {/* Page Extras Modals: Cover/Icon, History, Outline, Backlinks, Export */}
-      <PageCoverIconSheet
-        visible={coverSheetOpen}
-        onClose={() => setCoverSheetOpen(false)}
-        node={node}
-        server={server}
-        wsId={workspaceId}
-        onSave={async (patch) => {
-          await onSavePatch(node.id, { props: patch });
-          onNotify?.("Updated cover & icon");
-        }}
-      />
+      {/* Page Extras Modals: Cover/Icon, History, Outline, Backlinks, Export (conditionally mounted) */}
+      {coverSheetOpen && (
+        <PageCoverIconSheet
+          visible={coverSheetOpen}
+          onClose={() => setCoverSheetOpen(false)}
+          node={node}
+          server={server}
+          wsId={workspaceId}
+          onSave={async (patch) => {
+            await onSavePatch(node.id, { props: patch });
+            onNotify?.("Updated cover & icon");
+          }}
+        />
+      )}
 
-      <PageHistoryModal
-        visible={historyOpen}
-        onClose={() => setHistoryOpen(false)}
-        serverId={server.id}
-        vault={server.activeVault}
-        nodeId={node.id}
-        currentTitle={titleDraft}
-        currentBody={bodyDraft}
-        readOnly={pageLocked || bodyUnavailable}
-        onRestore={
-          pageLocked || bodyUnavailable
-            ? undefined
-            : (restoredTitle, restoredBody) => {
-                draftVersionRef.current += 1;
-                const ver = draftVersionRef.current;
-                latestDraftRef.current = {
-                  nodeId: node.id,
-                  title: restoredTitle,
-                  body: restoredBody,
-                  bodyOmitted: false,
-                };
-                dirtyRef.current = true;
-                setTitleDraft(restoredTitle);
-                setBodyDraft(restoredBody);
-                void flushSave(restoredTitle, restoredBody, node.id, ver);
-                onNotify?.("Restored page snapshot");
-              }
-        }
-      />
+      {historyOpen && (
+        <PageHistoryModal
+          visible={historyOpen}
+          onClose={() => setHistoryOpen(false)}
+          serverId={server.id}
+          vault={server.activeVault}
+          nodeId={node.id}
+          currentTitle={titleDraft}
+          currentBody={bodyDraft}
+          readOnly={pageLocked || bodyUnavailable}
+          onRestore={
+            pageLocked || bodyUnavailable
+              ? undefined
+              : (restoredTitle, restoredBody) => {
+                  draftVersionRef.current += 1;
+                  const ver = draftVersionRef.current;
+                  latestDraftRef.current = {
+                    nodeId: node.id,
+                    title: restoredTitle,
+                    body: restoredBody,
+                    bodyOmitted: false,
+                  };
+                  dirtyRef.current = true;
+                  setTitleDraft(restoredTitle);
+                  setBodyDraft(restoredBody);
+                  void flushSave(restoredTitle, restoredBody, node.id, ver);
+                  onNotify?.("Restored page snapshot");
+                }
+          }
+        />
+      )}
 
-      <PageOutlineSheet
-        visible={outlineOpen}
-        onClose={() => setOutlineOpen(false)}
-        title={titleDraft || "Untitled"}
-        bodyMd={bodyDraft}
-        onSelectHeading={(h) => {
-          setOutlineOpen(false);
-          const slug = h.slug || slugifyHeading(h.text);
-          tryScrollToHeadingTarget({ slug, text: h.text, nonce: Date.now() + Math.random() });
-        }}
-      />
+      {outlineOpen && (
+        <PageOutlineSheet
+          visible={outlineOpen}
+          onClose={() => setOutlineOpen(false)}
+          title={titleDraft || "Untitled"}
+          bodyMd={bodyDraft}
+          onSelectHeading={(h) => {
+            setOutlineOpen(false);
+            const slug = h.slug || slugifyHeading(h.text);
+            tryScrollToHeadingTarget({ slug, text: h.text, nonce: Date.now() + Math.random() });
+          }}
+        />
+      )}
 
-      <PageBacklinksSheet
-        visible={backlinksOpen}
-        onClose={() => setBacklinksOpen(false)}
-        node={node}
-        allNodes={allNodes}
-        onOpenNode={onSelectNode}
-      />
+      {backlinksOpen && (
+        <PageBacklinksSheet
+          visible={backlinksOpen}
+          onClose={() => setBacklinksOpen(false)}
+          node={node}
+          allNodes={allNodes}
+          onOpenNode={onSelectNode}
+        />
+      )}
 
-      <PageExportSheet
-        visible={exportOpen}
-        onClose={() => setExportOpen(false)}
-        node={node}
-        titleOverride={titleDraft}
-        bodyOverride={bodyDraft}
-        allNodes={allNodes}
-        collectionRows={
-          isFullCollection && primaryCollectionBlock ? rowsForBlock(primaryCollectionBlock) : undefined
-        }
-        collectionFields={
-          isFullCollection && primaryCollectionBlock
-            ? (() => {
-                const cfg = parseFlatDcf(primaryCollectionBlock.config_dcf);
-                const schemaFields = parseCollectionFields(cfg);
-                const form = resolveModelFormForBlock(primaryCollectionBlock);
-                if (!form?.fields?.length) return schemaFields;
-                const seen = new Set(schemaFields.map((f) => f.name));
-                const modelSpecs: CollectionFieldSpec[] = form.fields
-                  .filter((f) => !seen.has(f.name))
-                  .map((f) => ({ name: f.name, type: "text" as CollectionFieldType }));
-                return [...modelSpecs, ...schemaFields];
-              })()
-            : undefined
-        }
-      />
+      {exportOpen && (
+        <PageExportSheet
+          visible={exportOpen}
+          onClose={() => setExportOpen(false)}
+          node={node}
+          titleOverride={titleDraft}
+          bodyOverride={bodyDraft}
+          allNodes={allNodes}
+          collectionRows={
+            isFullCollection && primaryCollectionBlock ? rowsForBlock(primaryCollectionBlock) : undefined
+          }
+          collectionFields={
+            isFullCollection && primaryCollectionBlock
+              ? (() => {
+                  const cfg = parseFlatDcf(primaryCollectionBlock.config_dcf);
+                  const schemaFields = parseCollectionFields(cfg);
+                  const form = resolveModelFormForBlock(primaryCollectionBlock);
+                  if (!form?.fields?.length) return schemaFields;
+                  const seen = new Set(schemaFields.map((f) => f.name));
+                  const modelSpecs: CollectionFieldSpec[] = form.fields
+                    .filter((f) => !seen.has(f.name))
+                    .map((f) => ({ name: f.name, type: "text" as CollectionFieldType }));
+                  return [...modelSpecs, ...schemaFields];
+                })()
+              : undefined
+          }
+        />
+      )}
       {/* Attach / Detach Models Bottom Sheet */}
       <BottomSheet
         visible={modelPickerOpen}
@@ -6130,29 +6290,31 @@ const PageScreenInner = function PageScreen({
       </BottomSheet>
 
       {/* AI Note Assistant Sheet */}
-      <AiComposeSheet
-        visible={aiSheetOpen}
-        server={server}
-        workspaceId={workspaceId}
-        noteTitle={titleDraft || node.title}
-        noteBody={bodyDraft}
-        isEditing={editing}
-        onClose={() => setAiSheetOpen(false)}
-        onInsertText={(text) => {
-          if (editing) {
-            insertSnippet(text);
-          } else {
-            const sep = bodyDraft.trim().length > 0 ? "\n\n" : "";
-            applyBodyChange(`${bodyDraft}${sep}${text}`);
-          }
-          onNotify?.("Inserted AI output");
-        }}
-        onReplaceBody={(text) => {
-          applyBodyChange(text);
-          onNotify?.("Replaced note with AI output");
-        }}
-        onNotify={onNotify}
-      />
+      {aiSheetOpen && (
+        <AiComposeSheet
+          visible={aiSheetOpen}
+          server={server}
+          workspaceId={workspaceId}
+          noteTitle={titleDraft || node.title}
+          noteBody={bodyDraft}
+          isEditing={editing}
+          onClose={() => setAiSheetOpen(false)}
+          onInsertText={(text) => {
+            if (editing) {
+              insertSnippet(text);
+            } else {
+              const sep = bodyDraft.trim().length > 0 ? "\n\n" : "";
+              applyBodyChange(`${bodyDraft}${sep}${text}`);
+            }
+            onNotify?.("Inserted AI output");
+          }}
+          onReplaceBody={(text) => {
+            applyBodyChange(text);
+            onNotify?.("Replaced note with AI output");
+          }}
+          onNotify={onNotify}
+        />
+      )}
 
       {/* Insert Template Bottom Sheet (with Token Expansion, Prompts, Cursor Insert & Property Merge) */}
       <BottomSheet

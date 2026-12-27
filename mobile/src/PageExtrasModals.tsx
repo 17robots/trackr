@@ -187,15 +187,16 @@ export function PageCoverIconSheet({
   const effectiveCoverDraft = customUrl.trim() || coverDraft.trim();
 
   const activeGradient = useMemo(
-    () => COVER_GRADIENTS.find((g) => g.id === effectiveCoverDraft) ?? null,
-    [effectiveCoverDraft],
+    () => (visible ? COVER_GRADIENTS.find((g) => g.id === effectiveCoverDraft) ?? null : null),
+    [visible, effectiveCoverDraft],
   );
 
   const resolvedCoverSource = useMemo(() => {
+    if (!visible) return null;
     const c = effectiveCoverDraft;
     if (!c || c.startsWith("gradient:")) return null;
     return authenticatedImageSource(server, c);
-  }, [effectiveCoverDraft, server]);
+  }, [visible, effectiveCoverDraft, server]);
 
   const handleUploadCover = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -513,7 +514,69 @@ interface DiffLine {
 const HISTORY_DIR_NAME = "trackr-page-history";
 const MAX_SNAPSHOTS_PER_NODE = 20;
 const AUTO_SNAPSHOT_MIN_INTERVAL_MS = 45_000;
-const lastLocalSnapMeta = new Map<string, { ts: number; title: string; body_md: string }>();
+export const MAX_LOCAL_SNAP_META_ENTRIES = 50;
+
+interface LocalSnapMetaEntry {
+  ts: number;
+  titleHash: string;
+  bodyHash: string;
+  bodyLen: number;
+}
+
+/**
+ * Compact deterministic fingerprint (dual 32-bit FNV-1a + DJB2 + length) so
+ * `lastLocalSnapMeta` never retains full raw `body_md` strings in memory.
+ */
+export function hashSnapshotText(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 = (Math.imul(h2, 33) ^ ch) >>> 0;
+  }
+  return `${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}:${text.length}`;
+}
+
+const lastLocalSnapMeta = new Map<string, LocalSnapMetaEntry>();
+
+function getLocalSnapMeta(key: string): LocalSnapMetaEntry | undefined {
+  const existing = lastLocalSnapMeta.get(key);
+  if (!existing) return undefined;
+  lastLocalSnapMeta.delete(key);
+  lastLocalSnapMeta.set(key, existing);
+  return existing;
+}
+
+function setLocalSnapMeta(key: string, entry: LocalSnapMetaEntry): void {
+  if (lastLocalSnapMeta.has(key)) {
+    lastLocalSnapMeta.delete(key);
+  }
+  lastLocalSnapMeta.set(key, entry);
+  while (lastLocalSnapMeta.size > MAX_LOCAL_SNAP_META_ENTRIES) {
+    const oldestKey = lastLocalSnapMeta.keys().next().value;
+    if (oldestKey === undefined) break;
+    lastLocalSnapMeta.delete(oldestKey);
+  }
+}
+
+export function clearLocalSnapMetaCache(serverIdPrefix?: string): void {
+  if (!serverIdPrefix) {
+    lastLocalSnapMeta.clear();
+    return;
+  }
+  const prefix = `${serverIdPrefix}::`;
+  for (const key of Array.from(lastLocalSnapMeta.keys())) {
+    if (key.startsWith(prefix)) {
+      lastLocalSnapMeta.delete(key);
+    }
+  }
+}
+
+export function getLocalSnapMetaCacheSize(): number {
+  return lastLocalSnapMeta.size;
+}
 
 function safeHistoryKey(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 96) || "default";
@@ -569,11 +632,15 @@ export async function saveLocalPageSnapshot(
 ): Promise<LocalPageSnapshot[]> {
   const mapKey = `${serverId}::${vault || "single"}::${nodeId}`;
   const now = Date.now();
+  const titleHash = hashSnapshotText(title);
+  const bodyHash = hashSnapshotText(body_md);
+  const bodyLen = body_md.length;
+
   if (!opts?.force) {
-    const meta = lastLocalSnapMeta.get(mapKey);
+    const meta = getLocalSnapMeta(mapKey);
     if (meta) {
-      if (meta.body_md === body_md && meta.title === title) return [];
-      const deltaChars = Math.abs(body_md.length - meta.body_md.length);
+      if (meta.bodyHash === bodyHash && meta.titleHash === titleHash) return [];
+      const deltaChars = Math.abs(bodyLen - meta.bodyLen);
       if (now - meta.ts < AUTO_SNAPSHOT_MIN_INTERVAL_MS && deltaChars < 120) {
         return [];
       }
@@ -583,9 +650,14 @@ export async function saveLocalPageSnapshot(
   const existing = await loadLocalPageSnapshots(serverId, vault, nodeId);
   const latest = existing[0];
   if (!opts?.force && latest) {
-    lastLocalSnapMeta.set(mapKey, { ts: latest.ts, title: latest.title, body_md: latest.body_md });
+    setLocalSnapMeta(mapKey, {
+      ts: latest.ts,
+      titleHash: hashSnapshotText(latest.title),
+      bodyHash: hashSnapshotText(latest.body_md),
+      bodyLen: latest.body_md.length,
+    });
     if (latest.body_md === body_md && latest.title === title) return existing;
-    const deltaChars = Math.abs(body_md.length - latest.body_md.length);
+    const deltaChars = Math.abs(bodyLen - latest.body_md.length);
     if (now - latest.ts < AUTO_SNAPSHOT_MIN_INTERVAL_MS && deltaChars < 120) {
       return existing;
     }
@@ -599,7 +671,7 @@ export async function saveLocalPageSnapshot(
     label: opts?.label,
   };
   const next = [snap, ...existing].slice(0, MAX_SNAPSHOTS_PER_NODE);
-  lastLocalSnapMeta.set(mapKey, { ts: now, title, body_md });
+  setLocalSnapMeta(mapKey, { ts: now, titleHash, bodyHash, bodyLen });
   try {
     const file = historyFile(serverId, vault, nodeId);
     file.write(JSON.stringify(next));
@@ -743,15 +815,15 @@ export function PageHistoryModal({
   }, [visible, refresh]);
 
   const selectedSnap = useMemo(
-    () => snapshots.find((s) => s.id === selectedId) ?? null,
-    [snapshots, selectedId],
+    () => (visible ? snapshots.find((s) => s.id === selectedId) ?? null : null),
+    [visible, snapshots, selectedId],
   );
 
   const diffLines = useMemo(() => {
-    if (!selectedSnap) return [];
+    if (!visible || !selectedSnap) return [];
     // Comparing current -> selectedSnap shows what restoring will add (+) / remove (-)
     return computeLineDiff(currentBody, selectedSnap.body_md);
-  }, [currentBody, selectedSnap]);
+  }, [visible, currentBody, selectedSnap]);
 
   const diffSummary = useMemo(() => {
     let added = 0;
@@ -1068,6 +1140,12 @@ export function PageOutlineSheet({
   const { theme } = useTheme();
 
   const { headings, stats } = useMemo(() => {
+    if (!visible) {
+      return {
+        headings: [] as OutlineHeading[],
+        stats: { words: 0, chars: 0, lines: 0, headingCount: 0, readMin: 1 },
+      };
+    }
     const raw = (bodyMd || "").replace(/\r\n/g, "\n");
     const lines = raw.split("\n");
     const out: OutlineHeading[] = [];
@@ -1104,7 +1182,7 @@ export function PageOutlineSheet({
       headings: out,
       stats: { words, chars, lines: lines.length, headingCount: out.length, readMin },
     };
-  }, [bodyMd]);
+  }, [visible, bodyMd]);
 
   return (
     <BottomSheet
@@ -1478,6 +1556,7 @@ export function PageExportSheet({
   );
 
   const rows = useMemo<TrackrNode[]>(() => {
+    if (!visible) return [];
     if (collectionRows && collectionRows.length > 0) return collectionRows;
     if (isCollectionPage(node) && allNodes) {
       return allNodes.filter(
@@ -1485,9 +1564,10 @@ export function PageExportSheet({
       );
     }
     return [];
-  }, [allNodes, collectionRows, node]);
+  }, [visible, allNodes, collectionRows, node]);
 
   const fieldNames = useMemo<string[]>(() => {
+    if (!visible) return [];
     const set = new Set<string>();
     for (const f of collectionFields ?? []) {
       if (!isInternalPropKey(f.name)) set.add(f.name);
@@ -1498,9 +1578,10 @@ export function PageExportSheet({
       }
     }
     return Array.from(set);
-  }, [collectionFields, rows]);
+  }, [visible, collectionFields, rows]);
 
   const exportedText = useMemo(() => {
+    if (!visible) return "";
     const userProps = Object.entries(node.props || {}).filter(([k]) => !isInternalPropKey(k));
     const cleanBody = stripAllEmbedMarkers(effectiveBody).trim();
 
@@ -1583,7 +1664,7 @@ export function PageExportSheet({
       `body_md,${csvEscape(cleanBody)}`,
     ];
     return kvLines.join("\n");
-  }, [effectiveBody, effectiveTitle, fieldNames, format, node, rows]);
+  }, [visible, effectiveBody, effectiveTitle, fieldNames, format, node, rows]);
 
   const handleCopy = async () => {
     await Clipboard.setStringAsync(exportedText);

@@ -1,5 +1,14 @@
 import * as Haptics from "expo-haptics";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Animated,
@@ -20,7 +29,6 @@ import Svg, {
   G,
   Path,
   Pattern,
-  Polygon,
   Rect,
   Text as SvgText,
 } from "react-native-svg";
@@ -610,7 +618,7 @@ function edgeCurveBetween(
   return { path, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, mx, my, toAngle, fromAngle };
 }
 
-function arrowHeadPoints(
+function arrowHeadSubpath(
   tipX: number,
   tipY: number,
   angle: number,
@@ -625,8 +633,377 @@ function arrowHeadPoints(
   const ly = by + cos * halfWidth;
   const rx = bx + sin * halfWidth;
   const ry = by - cos * halfWidth;
-  return `${tipX.toFixed(1)},${tipY.toFixed(1)} ${lx.toFixed(1)},${ly.toFixed(1)} ${rx.toFixed(1)},${ry.toFixed(1)}`;
+  return `M ${tipX.toFixed(1)} ${tipY.toFixed(1)} L ${lx.toFixed(1)} ${ly.toFixed(1)} L ${rx.toFixed(1)} ${ry.toFixed(1)} Z`;
 }
+
+/**
+ * Pure GPU gesture delta transform so a stage-sized Animated.View (transforming around its center)
+ * renders live pan + focal-point pinch-zoom at 60–120fps with zero React re-renders until release.
+ */
+export function computeCanvasGestureDeltaTransform(
+  committedPan: { x: number; y: number },
+  committedZoom: number,
+  livePan: { x: number; y: number },
+  liveZoom: number,
+  stageSize: { width: number; height: number },
+): { tx: number; ty: number; scale: number } {
+  const safeBaseZoom = Math.max(0.01, committedZoom);
+  const scale = liveZoom / safeBaseZoom;
+  const cx = stageSize.width / 2;
+  const cy = stageSize.height / 2;
+  const tx = livePan.x - scale * committedPan.x - cx * (1 - scale);
+  const ty = livePan.y - scale * committedPan.y - cy * (1 - scale);
+  return { tx, ty, scale };
+}
+
+export interface BatchedEdgeStroke {
+  key: string;
+  d: string;
+  stroke: string;
+  strokeWidth: number;
+  strokeDasharray?: string;
+  opacity: number;
+}
+
+export interface BatchedEdgeArrowFill {
+  key: string;
+  d: string;
+  fill: string;
+  opacity: number;
+}
+
+export interface CanvasEdgeLabelItem {
+  edge: CanvasEdge;
+  mx: number;
+  my: number;
+  label: string;
+  edgeColor: string;
+  opacity: number;
+}
+
+export interface BatchedCanvasEdgesResult {
+  strokes: BatchedEdgeStroke[];
+  arrows: BatchedEdgeArrowFill[];
+  labels: CanvasEdgeLabelItem[];
+}
+
+/**
+ * Batches canvas edge strokes and arrowhead triangles by visual style (color, opacity,
+ * strokeWidth, dasharray) into combined SVG <Path d={...} /> strings instead of mounting
+ * 3–6 individual native SVG views per edge.
+ */
+export function buildBatchedCanvasEdgePaths(
+  edgeGeometries: ReadonlyArray<{ edge: CanvasEdge; geom: ReturnType<typeof edgeCurveBetween> }>,
+  selectedNodeId: string | null,
+  zoom: number,
+  accentColor: string,
+  defaultEdgeStroke: string,
+): BatchedCanvasEdgesResult {
+  const strokeBuckets = new Map<
+    string,
+    { parts: string[]; stroke: string; strokeWidth: number; strokeDasharray?: string; opacity: number }
+  >();
+  const arrowBuckets = new Map<
+    string,
+    { parts: string[]; fill: string; opacity: number }
+  >();
+  const labels: CanvasEdgeLabelItem[] = [];
+  const invZoom = 1 / Math.max(0.45, zoom);
+
+  for (let i = 0; i < edgeGeometries.length; i += 1) {
+    const { edge, geom } = edgeGeometries[i];
+    const isEdgeFocused =
+      selectedNodeId !== null &&
+      (edge.fromNode === selectedNodeId || edge.toNode === selectedNodeId);
+    const isEdgeDimmed = selectedNodeId !== null && !isEdgeFocused;
+    const opacity = isEdgeDimmed ? 0.25 : 1;
+    const edgeColor = isEdgeFocused
+      ? accentColor
+      : resolveCanvasColor(edge.color)?.stroke ?? defaultEdgeStroke;
+    const baseStroke = edge.strokeWidth === 1 ? 1.5 : edge.strokeWidth === 3 ? 3.4 : 2.2;
+    const strokeWidth = Number(((baseStroke + (isEdgeFocused ? 0.8 : 0)) * invZoom).toFixed(2));
+    const strokeDasharray =
+      edge.lineStyle === "dashed"
+        ? "8,5"
+        : edge.lineStyle === "dotted"
+          ? "2,5"
+          : undefined;
+
+    const strokeKey = `${edgeColor}|${opacity}|${strokeWidth}|${strokeDasharray ?? ""}`;
+    let sBucket = strokeBuckets.get(strokeKey);
+    if (!sBucket) {
+      sBucket = { parts: [], stroke: edgeColor, strokeWidth, strokeDasharray, opacity };
+      strokeBuckets.set(strokeKey, sBucket);
+    }
+    sBucket.parts.push(geom.path);
+
+    const showToArrow = edge.toEnd !== "none";
+    const showFromArrow = edge.fromEnd === "arrow";
+    if (showToArrow || showFromArrow) {
+      const arrowKey = `${edgeColor}|${opacity}`;
+      let aBucket = arrowBuckets.get(arrowKey);
+      if (!aBucket) {
+        aBucket = { parts: [], fill: edgeColor, opacity };
+        arrowBuckets.set(arrowKey, aBucket);
+      }
+      if (showToArrow) {
+        aBucket.parts.push(arrowHeadSubpath(geom.x2, geom.y2, geom.toAngle, 12, 5.5));
+      }
+      if (showFromArrow) {
+        aBucket.parts.push(arrowHeadSubpath(geom.x1, geom.y1, geom.fromAngle, 12, 5.5));
+      }
+    }
+
+    if (edge.label) {
+      labels.push({
+        edge,
+        mx: geom.mx,
+        my: geom.my,
+        label: edge.label,
+        edgeColor,
+        opacity,
+      });
+    }
+  }
+
+  const strokes: BatchedEdgeStroke[] = [];
+  strokeBuckets.forEach((b, key) => {
+    strokes.push({
+      key,
+      d: b.parts.join(" "),
+      stroke: b.stroke,
+      strokeWidth: b.strokeWidth,
+      strokeDasharray: b.strokeDasharray,
+      opacity: b.opacity,
+    });
+  });
+
+  const arrows: BatchedEdgeArrowFill[] = [];
+  arrowBuckets.forEach((b, key) => {
+    arrows.push({
+      key,
+      d: b.parts.join(" "),
+      fill: b.fill,
+      opacity: b.opacity,
+    });
+  });
+
+  return { strokes, arrows, labels };
+}
+
+// ---------------------------------------------------------------------------
+// Memoized, Batched SVG Edge Layer (isolates live drag preview from cards)
+// ---------------------------------------------------------------------------
+
+interface CanvasEdgeLayerHandle {
+  scheduleDragPreview: (id: string, x: number, y: number) => void;
+  clearDragPreview: (id?: string) => void;
+}
+
+interface CanvasEdgeLayerProps {
+  edges: CanvasEdge[];
+  nodeById: ReadonlyMap<string, CanvasNode>;
+  hiddenByCollapsed: ReadonlySet<string>;
+  selectedNodeId: string | null;
+  panX: number;
+  panY: number;
+  zoom: number;
+  stageWidth: number;
+  stageHeight: number;
+  accentColor: string;
+  defaultEdgeStroke: string;
+  labelBg: string;
+  labelTextColor: string;
+  onPressEdgeLabel: (edge: CanvasEdge) => void;
+}
+
+const CanvasEdgeLayer = React.memo(
+  forwardRef<CanvasEdgeLayerHandle, CanvasEdgeLayerProps>(function CanvasEdgeLayer(
+    {
+      edges,
+      nodeById,
+      hiddenByCollapsed,
+      selectedNodeId,
+      panX,
+      panY,
+      zoom,
+      stageWidth,
+      stageHeight,
+      accentColor,
+      defaultEdgeStroke,
+      labelBg,
+      labelTextColor,
+      onPressEdgeLabel,
+    },
+    ref,
+  ) {
+    const [dragPreview, setDragPreview] = useState<{ id: string; x: number; y: number } | null>(
+      null,
+    );
+    const dragRafRef = useRef<number | null>(null);
+    const pendingDragRef = useRef<{ id: string; x: number; y: number } | null>(null);
+
+    useEffect(() => {
+      return () => {
+        if (dragRafRef.current !== null) {
+          cancelAnimationFrame(dragRafRef.current);
+          dragRafRef.current = null;
+        }
+      };
+    }, []);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        scheduleDragPreview(id: string, x: number, y: number) {
+          pendingDragRef.current = { id, x, y };
+          if (dragRafRef.current !== null) return;
+          dragRafRef.current = requestAnimationFrame(() => {
+            dragRafRef.current = null;
+            if (pendingDragRef.current) {
+              setDragPreview(pendingDragRef.current);
+            }
+          });
+        },
+        clearDragPreview(id?: string) {
+          if (dragRafRef.current !== null) {
+            cancelAnimationFrame(dragRafRef.current);
+            dragRafRef.current = null;
+          }
+          pendingDragRef.current = null;
+          if (id === undefined) {
+            setDragPreview(null);
+          } else {
+            setDragPreview((cur) => (cur?.id === id ? null : cur));
+          }
+        },
+      }),
+      [],
+    );
+
+    const edgeGeometries = useMemo(() => {
+      if (edges.length === 0) return [];
+      const out: Array<{ edge: CanvasEdge; geom: ReturnType<typeof edgeCurveBetween> }> = [];
+      for (let i = 0; i < edges.length; i += 1) {
+        const edge = edges[i];
+        if (hiddenByCollapsed.has(edge.fromNode) || hiddenByCollapsed.has(edge.toNode)) continue;
+        const rawFrom = nodeById.get(edge.fromNode);
+        const rawTo = nodeById.get(edge.toNode);
+        if (!rawFrom || !rawTo) continue;
+        const from =
+          dragPreview && dragPreview.id === rawFrom.id
+            ? { ...rawFrom, x: dragPreview.x, y: dragPreview.y }
+            : rawFrom;
+        const to =
+          dragPreview && dragPreview.id === rawTo.id
+            ? { ...rawTo, x: dragPreview.x, y: dragPreview.y }
+            : rawTo;
+        out.push({ edge, geom: edgeCurveBetween(edge, from, to) });
+      }
+      return out;
+    }, [edges, nodeById, dragPreview, hiddenByCollapsed]);
+
+    const batched = useMemo(
+      () =>
+        buildBatchedCanvasEdgePaths(
+          edgeGeometries,
+          selectedNodeId,
+          zoom,
+          accentColor,
+          defaultEdgeStroke,
+        ),
+      [edgeGeometries, selectedNodeId, zoom, accentColor, defaultEdgeStroke],
+    );
+
+    if (edgeGeometries.length === 0) return null;
+
+    // Overscan SVG slightly beyond viewport so edges remain visible during live GPU pan/pinch
+    const padX = Math.min(360, stageWidth);
+    const padY = Math.min(360, stageHeight);
+    const svgLeft = -padX;
+    const svgTop = -padY;
+    const svgWidth = stageWidth + padX * 2;
+    const svgHeight = stageHeight + padY * 2;
+
+    return (
+      <>
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            left: svgLeft,
+            top: svgTop,
+            width: svgWidth,
+            height: svgHeight,
+          }}
+        >
+          <Svg width={svgWidth} height={svgHeight} pointerEvents="none">
+            <G transform={`translate(${panX - svgLeft}, ${panY - svgTop}) scale(${zoom})`}>
+              {batched.strokes.map((s) => (
+                <Path
+                  key={s.key}
+                  d={s.d}
+                  stroke={s.stroke}
+                  strokeWidth={s.strokeWidth}
+                  strokeDasharray={s.strokeDasharray}
+                  opacity={s.opacity}
+                  fill="none"
+                  strokeLinecap="round"
+                />
+              ))}
+              {batched.arrows.map((a) => (
+                <Path key={a.key} d={a.d} fill={a.fill} opacity={a.opacity} />
+              ))}
+              {batched.labels.map((lbl) => (
+                <G key={`lbl-${lbl.edge.id}`} opacity={lbl.opacity}>
+                  <Rect
+                    x={lbl.mx - Math.max(24, lbl.label.length * 3.8 + 10)}
+                    y={lbl.my - 11}
+                    width={Math.max(48, lbl.label.length * 7.6 + 20)}
+                    height={22}
+                    rx={11}
+                    fill={labelBg}
+                    stroke={lbl.edgeColor}
+                    strokeWidth={1}
+                  />
+                  <SvgText
+                    x={lbl.mx}
+                    y={lbl.my + 4}
+                    fontSize={11}
+                    fontWeight="600"
+                    fill={labelTextColor}
+                    textAnchor="middle"
+                  >
+                    {lbl.label}
+                  </SvgText>
+                </G>
+              ))}
+            </G>
+          </Svg>
+        </View>
+
+        {/* Clickable edge label pills overlaid cleanly inside the same world layer */}
+        {batched.labels.map((lbl) => {
+          const sx = lbl.mx * zoom + panX;
+          const sy = lbl.my * zoom + panY;
+          if (sx < -padX - 40 || sy < -padY - 30 || sx > stageWidth + padX + 40 || sy > stageHeight + padY + 30) {
+            return null;
+          }
+          return (
+            <Pressable
+              key={`pill-${lbl.edge.id}`}
+              onPress={() => onPressEdgeLabel(lbl.edge)}
+              style={[
+                styles.edgeHitPill,
+                { left: sx - 36, top: sy - 14 },
+              ]}
+            />
+          );
+        })}
+      </>
+    );
+  }),
+);
 
 // ---------------------------------------------------------------------------
 // Draggable Canvas Card sub-component
@@ -635,6 +1012,7 @@ function arrowHeadPoints(
 interface DraggableCardProps {
   node: CanvasNode;
   zoom: number;
+  liveZoomRef: React.MutableRefObject<number>;
   panX: number;
   panY: number;
   selected: boolean;
@@ -656,6 +1034,7 @@ interface DraggableCardProps {
 const DraggableCard = React.memo(function DraggableCard({
   node,
   zoom,
+  liveZoomRef,
   panX,
   panY,
   selected,
@@ -675,9 +1054,22 @@ const DraggableCard = React.memo(function DraggableCard({
 }: DraggableCardProps) {
   const { theme } = useTheme();
   const dragOffset = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
-  const [resizeDelta, setResizeDelta] = useState<{ dw: number; dh: number } | null>(null);
-  const zoomRef = useRef(zoom);
-  zoomRef.current = zoom;
+  const screenLeft = node.x * zoom + panX;
+  const screenTop = node.y * zoom + panY;
+  const screenW = Math.max(24, Math.max(120, node.width) * zoom);
+  const screenH = Math.max(20, Math.max(48, node.height) * zoom);
+  const cardWidthAnim = useRef(new Animated.Value(screenW)).current;
+  const cardHeightAnim = useRef(new Animated.Value(screenH)).current;
+  const resizingRef = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!resizingRef.current) {
+      cardWidthAnim.setValue(screenW);
+      cardHeightAnim.setValue(screenH);
+    }
+  }, [screenW, screenH, cardWidthAnim, cardHeightAnim]);
+
+  const zoomRef = liveZoomRef;
   const nodePosRef = useRef({ x: node.x, y: node.y });
   nodePosRef.current = { x: node.x, y: node.y };
   const nodeSizeRef = useRef({ w: node.width, h: node.height });
@@ -713,25 +1105,33 @@ const DraggableCard = React.memo(function DraggableCard({
       onMoveShouldSetPanResponder: () => !readOnlyRef.current,
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: () => {
-        setResizeDelta({ dw: 0, dh: 0 });
+        resizingRef.current = true;
         callbacksRef.current.onGestureActiveChange?.(true);
       },
       onPanResponderMove: (_evt, g) => {
         if (readOnlyRef.current) return;
         const z = Math.max(0.2, zoomRef.current);
-        setResizeDelta({ dw: Math.round(g.dx / z), dh: Math.round(g.dy / z) });
+        const nextW = Math.max(120, Math.min(960, nodeSizeRef.current.w + g.dx / z));
+        const nextH = Math.max(48, Math.min(800, nodeSizeRef.current.h + g.dy / z));
+        cardWidthAnim.setValue(Math.max(24, nextW * z));
+        cardHeightAnim.setValue(Math.max(20, nextH * z));
       },
       onPanResponderRelease: (_evt, g) => {
+        resizingRef.current = false;
         callbacksRef.current.onGestureActiveChange?.(false);
-        setResizeDelta(null);
         const z = Math.max(0.2, zoomRef.current);
         const nextW = Math.max(120, Math.min(960, Math.round(nodeSizeRef.current.w + g.dx / z)));
         const nextH = Math.max(56, Math.min(800, Math.round(nodeSizeRef.current.h + g.dy / z)));
+        cardWidthAnim.setValue(Math.max(24, nextW * z));
+        cardHeightAnim.setValue(Math.max(20, nextH * z));
         callbacksRef.current.onCornerResizeEnd?.(node.id, nextW, nextH);
       },
       onPanResponderTerminate: () => {
+        resizingRef.current = false;
         callbacksRef.current.onGestureActiveChange?.(false);
-        setResizeDelta(null);
+        const z = Math.max(0.2, zoomRef.current);
+        cardWidthAnim.setValue(Math.max(24, Math.max(120, nodeSizeRef.current.w) * z));
+        cardHeightAnim.setValue(Math.max(20, Math.max(48, nodeSizeRef.current.h) * z));
       },
     }),
   ).current;
@@ -787,12 +1187,6 @@ const DraggableCard = React.memo(function DraggableCard({
   ).current;
 
   const colorStyle = resolveCanvasColor(node.color);
-  const effW = Math.max(120, node.width + (resizeDelta?.dw ?? 0));
-  const effH = Math.max(48, node.height + (resizeDelta?.dh ?? 0));
-  const screenLeft = node.x * zoom + panX;
-  const screenTop = node.y * zoom + panY;
-  const screenW = Math.max(24, effW * zoom);
-  const screenH = Math.max(20, effH * zoom);
   const fontScale = Math.max(0.62, Math.min(1.15, zoom));
 
   const borderColor = isConnectSource
@@ -822,8 +1216,8 @@ const DraggableCard = React.memo(function DraggableCard({
           {
             left: screenLeft,
             top: screenTop,
-            width: screenW,
-            height: screenH,
+            width: cardWidthAnim,
+            height: cardHeightAnim,
             borderColor,
             backgroundColor: groupBg,
             borderWidth: selected || isConnectSource ? 2 : 1.25,
@@ -912,8 +1306,8 @@ const DraggableCard = React.memo(function DraggableCard({
         {
           left: screenLeft,
           top: screenTop,
-          width: screenW,
-          height: screenH,
+          width: cardWidthAnim,
+          height: cardHeightAnim,
           backgroundColor: cardSurfaceBg,
           borderColor: isLabel && !selected && !isConnectSource ? "transparent" : borderColor,
           borderWidth: selected || isConnectSource ? 2 : isLabel ? 0 : 1,
@@ -1249,16 +1643,10 @@ export function CanvasEditor({
     gestureActiveRef.current = active;
     onGestureActiveChangeRef.current?.(active);
   }, []);
-  const [dragPreview, setDragPreview] = useState<{ id: string; x: number; y: number } | null>(null);
-  const dragRafRef = useRef<number | null>(null);
-  const pendingDragRef = useRef<{ id: string; x: number; y: number } | null>(null);
+  const edgeLayerRef = useRef<CanvasEdgeLayerHandle | null>(null);
 
   useEffect(() => {
     return () => {
-      if (dragRafRef.current !== null) {
-        cancelAnimationFrame(dragRafRef.current);
-        dragRafRef.current = null;
-      }
       if (gestureActiveRef.current) {
         gestureActiveRef.current = false;
         onGestureActiveChangeRef.current?.(false);
@@ -1266,15 +1654,33 @@ export function CanvasEditor({
     };
   }, []);
 
-  // Viewport pan & zoom state
+  // Viewport pan & zoom state (live pan/pinch gestures run on Animated.Values and commit on release)
   const [stageSize, setStageSize] = useState({ width: 340, height: 440 });
   const stageSizeRef = useRef(stageSize);
   stageSizeRef.current = stageSize;
   const [zoom, setZoom] = useState(0.85);
   const zoomRef = useRef(zoom);
-  zoomRef.current = zoom;
+  const committedZoomRef = useRef(zoom);
   const [pan, setPan] = useState({ x: 30, y: 30 });
+  const panRef = useRef(pan);
+  const committedPanRef = useRef(pan);
+  const viewportGestureActiveRef = useRef(false);
+  const gestureTxAnim = useRef(new Animated.Value(0)).current;
+  const gestureTyAnim = useRef(new Animated.Value(0)).current;
+  const gestureScaleAnim = useRef(new Animated.Value(1)).current;
   const didInitialFitRef = useRef(false);
+
+  useLayoutEffect(() => {
+    committedPanRef.current = pan;
+    committedZoomRef.current = zoom;
+    if (!viewportGestureActiveRef.current) {
+      panRef.current = pan;
+      zoomRef.current = zoom;
+      gestureTxAnim.setValue(0);
+      gestureTyAnim.setValue(0);
+      gestureScaleAnim.setValue(1);
+    }
+  }, [pan.x, pan.y, zoom, gestureTxAnim, gestureTyAnim, gestureScaleAnim]);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [connectMode, setConnectMode] = useState(false);
@@ -1510,9 +1916,11 @@ export function CanvasEditor({
   const fitToView = useCallback(
     (nodesToFit: CanvasNode[] = docRef.current.nodes, size = stageSizeRef.current) => {
       if (nodesToFit.length === 0) {
+        const defaultPan = { x: 24, y: 24 };
         zoomRef.current = 0.9;
+        panRef.current = defaultPan;
         setZoom(0.9);
-        setPan({ x: 24, y: 24 });
+        setPan(defaultPan);
         return;
       }
       let minX = Infinity;
@@ -1535,12 +1943,14 @@ export function CanvasEditor({
       );
       const cx = minX + bw / 2;
       const cy = minY + bh / 2;
-      zoomRef.current = nextZoom;
-      setZoom(nextZoom);
-      setPan({
+      const nextPan = {
         x: Math.round(size.width / 2 - cx * nextZoom),
         y: Math.round(size.height / 2 - cy * nextZoom),
-      });
+      };
+      zoomRef.current = nextZoom;
+      panRef.current = nextPan;
+      setZoom(nextZoom);
+      setPan(nextPan);
     },
     [],
   );
@@ -1551,11 +1961,7 @@ export function CanvasEditor({
     if (switchedNode) {
       prevNodeIdRef.current = nodeId;
       didInitialFitRef.current = false;
-      if (dragRafRef.current !== null) {
-        cancelAnimationFrame(dragRafRef.current);
-        dragRafRef.current = null;
-      }
-      pendingDragRef.current = null;
+      edgeLayerRef.current?.clearDragPreview();
       setGestureActive(false);
       setShowNotes(false);
       setEditNodeId(null);
@@ -1580,7 +1986,7 @@ export function CanvasEditor({
     docRef.current = parsed;
     setProse(split.prose);
     setDoc(parsed);
-    setDragPreview(null);
+    edgeLayerRef.current?.clearDragPreview();
     setSelectedNodeId(null);
     setConnectFromId(null);
     setConnectMode(false);
@@ -1597,9 +2003,11 @@ export function CanvasEditor({
       didInitialFitRef.current = true;
       fitToView(parsed.nodes, stageSizeRef.current);
     } else if (parsed.nodes.length === 0) {
+      const defaultPan = { x: 24, y: 24 };
       zoomRef.current = 0.9;
+      panRef.current = defaultPan;
       setZoom(0.9);
-      setPan({ x: 24, y: 24 });
+      setPan(defaultPan);
     }
   }, [body, nodeId, fitToView, setGestureActive]);
 
@@ -1615,12 +2023,43 @@ export function CanvasEditor({
     }
   };
 
-  // Background pan + two-finger pinch-to-zoom responder
-  const panRef = useRef(pan);
-  panRef.current = pan;
+  // Background pan + two-finger pinch-to-zoom responder (GPU Animated.Values during gesture, single commit on release)
   const panOriginRef = useRef({ x: 0, y: 0 });
   const bgMovedRef = useRef(false);
   const pinchRef = useRef<{ dist: number; midX: number; midY: number } | null>(null);
+
+  const applyLiveViewport = (nextPan: { x: number; y: number }, nextZoom: number) => {
+    panRef.current = nextPan;
+    zoomRef.current = nextZoom;
+    const delta = computeCanvasGestureDeltaTransform(
+      committedPanRef.current,
+      committedZoomRef.current,
+      nextPan,
+      nextZoom,
+      stageSizeRef.current,
+    );
+    gestureScaleAnim.setValue(delta.scale);
+    gestureTxAnim.setValue(delta.tx);
+    gestureTyAnim.setValue(delta.ty);
+  };
+
+  const commitLiveViewport = () => {
+    viewportGestureActiveRef.current = false;
+    const finalPan = { ...panRef.current };
+    const finalZoom = zoomRef.current;
+    const changed =
+      finalPan.x !== committedPanRef.current.x ||
+      finalPan.y !== committedPanRef.current.y ||
+      finalZoom !== committedZoomRef.current;
+    if (changed) {
+      setZoom(finalZoom);
+      setPan(finalPan);
+    } else {
+      gestureTxAnim.setValue(0);
+      gestureTyAnim.setValue(0);
+      gestureScaleAnim.setValue(1);
+    }
+  };
 
   const bgPanResponder = useRef(
     PanResponder.create({
@@ -1629,6 +2068,7 @@ export function CanvasEditor({
         (evt.nativeEvent.touches?.length ?? 0) >= 2 || Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3,
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (evt) => {
+        viewportGestureActiveRef.current = true;
         panOriginRef.current = { ...panRef.current };
         bgMovedRef.current = false;
         pinchRef.current = null;
@@ -1667,10 +2107,7 @@ export function CanvasEditor({
             panRef.current,
           );
           pinchRef.current = { dist: curDist, midX: curMidX, midY: curMidY };
-          zoomRef.current = stepped.zoom;
-          panRef.current = stepped.pan;
-          setZoom(stepped.zoom);
-          setPan(stepped.pan);
+          applyLiveViewport(stepped.pan, stepped.zoom);
           return;
         }
         if (pinchRef.current) {
@@ -1687,14 +2124,16 @@ export function CanvasEditor({
             x: Math.round(panOriginRef.current.x + g.dx),
             y: Math.round(panOriginRef.current.y + g.dy),
           };
-          panRef.current = nextPan;
-          setPan(nextPan);
+          applyLiveViewport(nextPan, zoomRef.current);
         }
       },
       onPanResponderRelease: () => {
         pinchRef.current = null;
         setGestureActive(false);
-        if (!bgMovedRef.current) {
+        if (bgMovedRef.current) {
+          commitLiveViewport();
+        } else {
+          viewportGestureActiveRef.current = false;
           setSelectedNodeId(null);
           setConnectMode(false);
           setConnectFromId(null);
@@ -1703,18 +2142,25 @@ export function CanvasEditor({
       onPanResponderTerminate: () => {
         pinchRef.current = null;
         setGestureActive(false);
+        if (bgMovedRef.current) {
+          commitLiveViewport();
+        } else {
+          viewportGestureActiveRef.current = false;
+        }
       },
     }),
   ).current;
 
   // Viewport center in world coordinates
   const viewportCenterWorld = useCallback(() => {
-    const z = Math.max(0.25, zoom);
+    const z = Math.max(0.25, zoomRef.current);
+    const p = panRef.current;
+    const size = stageSizeRef.current;
     return {
-      x: Math.round((stageSize.width / 2 - pan.x) / z),
-      y: Math.round((stageSize.height / 2 - pan.y) / z),
+      x: Math.round((size.width / 2 - p.x) / z),
+      y: Math.round((size.height / 2 - p.y) / z),
     };
-  }, [pan.x, pan.y, stageSize.height, stageSize.width, zoom]);
+  }, []);
 
   // Add cards
   const addTextCard = () => {
@@ -2378,39 +2824,28 @@ export function CanvasEditor({
     ],
   );
 
-  // Throttle live edge preview updates via requestAnimationFrame; card itself moves via Animated.ValueXY
+  // Route live edge preview updates directly into memoized CanvasEdgeLayer (0 CanvasEditor/card re-renders)
   const handleDragMove = useCallback((id: string, x: number, y: number) => {
-    pendingDragRef.current = { id, x, y };
-    if (dragRafRef.current !== null) return;
-    dragRafRef.current = requestAnimationFrame(() => {
-      dragRafRef.current = null;
-      if (pendingDragRef.current) {
-        setDragPreview(pendingDragRef.current);
-      }
-    });
+    edgeLayerRef.current?.scheduleDragPreview(id, x, y);
   }, []);
 
   const handleDragCancel = useCallback((id: string) => {
-    if (dragRafRef.current !== null) {
-      cancelAnimationFrame(dragRafRef.current);
-      dragRafRef.current = null;
-    }
-    pendingDragRef.current = null;
-    setDragPreview((cur) => (cur?.id === id ? null : cur));
+    edgeLayerRef.current?.clearDragPreview(id);
   }, []);
 
   const handleDragEnd = useCallback(
     (id: string, x: number, y: number) => {
-      if (dragRafRef.current !== null) {
-        cancelAnimationFrame(dragRafRef.current);
-        dragRafRef.current = null;
-      }
-      pendingDragRef.current = null;
-      setDragPreview(null);
+      edgeLayerRef.current?.clearDragPreview();
       commitDoc((prev) => moveNodeWithGroupChildren(prev, id, x, y));
     },
     [commitDoc],
   );
+
+  const handlePressEdgeLabel = useCallback((edge: CanvasEdge) => {
+    setEditingEdgeId(edge.id);
+    setEdgeLabelDraft(edge.label ?? "");
+    setEdgesSheetOpen(true);
+  }, []);
 
   const handleCornerResizeEnd = useCallback(
     (id: string, width: number, height: number) => {
@@ -2679,26 +3114,6 @@ export function CanvasEditor({
     }
     return ids;
   }, [doc.edges]);
-
-  const edgeGeometries = useMemo(() => {
-    return doc.edges
-      .map((edge) => {
-        if (hiddenByCollapsed.has(edge.fromNode) || hiddenByCollapsed.has(edge.toNode)) return null;
-        const rawFrom = nodeById.get(edge.fromNode);
-        const rawTo = nodeById.get(edge.toNode);
-        if (!rawFrom || !rawTo) return null;
-        const from =
-          dragPreview && dragPreview.id === rawFrom.id
-            ? { ...rawFrom, x: dragPreview.x, y: dragPreview.y }
-            : rawFrom;
-        const to =
-          dragPreview && dragPreview.id === rawTo.id
-            ? { ...rawTo, x: dragPreview.x, y: dragPreview.y }
-            : rawTo;
-        return { edge, geom: edgeCurveBetween(edge, from, to) };
-      })
-      .filter((x): x is { edge: CanvasEdge; geom: ReturnType<typeof edgeCurveBetween> } => Boolean(x));
-  }, [doc.edges, nodeById, dragPreview, hiddenByCollapsed]);
 
   const filteredPages = useMemo(() => {
     const q = pageSearch.trim().toLowerCase();
@@ -3049,8 +3464,8 @@ export function CanvasEditor({
           { height: stageHeight, backgroundColor: theme.bg, borderColor: theme.borderStrong },
         ]}
       >
-        {/* Pan background + Dot grid + SVG Edges */}
-        <View {...bgPanResponder.panHandlers} style={StyleSheet.absoluteFill}>
+        {/* Static Dot Grid Background (zero re-renders during live pan/pinch, crisp at all zoom levels) */}
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           <Svg width={stageSize.width} height={stageSize.height}>
             <Defs>
               <Pattern
@@ -3071,128 +3486,69 @@ export function CanvasEditor({
               height={stageSize.height}
               fill="url(#canvasDotGrid)"
             />
-            <G transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-              {edgeGeometries.map(({ edge, geom }) => {
-                const isEdgeFocused =
-                  selectedNodeId !== null &&
-                  (edge.fromNode === selectedNodeId || edge.toNode === selectedNodeId);
-                const isEdgeDimmed = selectedNodeId !== null && !isEdgeFocused;
-                const edgeColor = isEdgeFocused
-                  ? theme.accent
-                  : resolveCanvasColor(edge.color)?.stroke ?? defaultEdgeStroke;
-                const showToArrow = edge.toEnd !== "none";
-                const showFromArrow = edge.fromEnd === "arrow";
-                return (
-                  <G key={edge.id} opacity={isEdgeDimmed ? 0.25 : 1}>
-                    <Path
-                      d={geom.path}
-                      stroke={edgeColor}
-                      strokeWidth={
-                        ((edge.strokeWidth === 1 ? 1.5 : edge.strokeWidth === 3 ? 3.4 : 2.2) +
-                          (isEdgeFocused ? 0.8 : 0)) /
-                        Math.max(0.45, zoom)
-                      }
-                      strokeDasharray={
-                        edge.lineStyle === "dashed"
-                          ? "8,5"
-                          : edge.lineStyle === "dotted"
-                            ? "2,5"
-                            : undefined
-                      }
-                      fill="none"
-                      strokeLinecap="round"
-                    />
-                    {showToArrow ? (
-                      <Polygon
-                        points={arrowHeadPoints(geom.x2, geom.y2, geom.toAngle, 12, 5.5)}
-                        fill={edgeColor}
-                      />
-                    ) : null}
-                    {showFromArrow ? (
-                      <Polygon
-                        points={arrowHeadPoints(geom.x1, geom.y1, geom.fromAngle, 12, 5.5)}
-                        fill={edgeColor}
-                      />
-                    ) : null}
-                    {edge.label ? (
-                      <G>
-                        <Rect
-                          x={geom.mx - Math.max(24, edge.label.length * 3.8 + 10)}
-                          y={geom.my - 11}
-                          width={Math.max(48, edge.label.length * 7.6 + 20)}
-                          height={22}
-                          rx={11}
-                          fill={theme.bgElevated}
-                          stroke={edgeColor}
-                          strokeWidth={1}
-                        />
-                        <SvgText
-                          x={geom.mx}
-                          y={geom.my + 4}
-                          fontSize={11}
-                          fontWeight="600"
-                          fill={theme.text}
-                          textAnchor="middle"
-                        >
-                          {edge.label}
-                        </SvgText>
-                      </G>
-                    ) : null}
-                  </G>
-                );
-              })}
-            </G>
           </Svg>
         </View>
 
-        {/* Clickable edge label pills overlaid cleanly */}
-        {edgeGeometries.map(({ edge, geom }) => {
-          const sx = geom.mx * zoom + pan.x;
-          const sy = geom.my * zoom + pan.y;
-          if (sx < -40 || sy < -30 || sx > stageSize.width + 40 || sy > stageSize.height + 30) {
-            return null;
-          }
-          if (!edge.label) return null;
-          return (
-            <Pressable
-              key={`pill-${edge.id}`}
-              onPress={() => {
-                setEditingEdgeId(edge.id);
-                setEdgeLabelDraft(edge.label ?? "");
-                setEdgesSheetOpen(true);
-              }}
-              style={[
-                styles.edgeHitPill,
-                { left: sx - 36, top: sy - 14 },
-              ]}
+        {/* Pan/Pinch Gesture Surface + GPU-Animated World Layer (edges, edge pills & cards) */}
+        <View {...bgPanResponder.panHandlers} style={StyleSheet.absoluteFill}>
+          <Animated.View
+            pointerEvents="box-none"
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                transform: [
+                  { translateX: gestureTxAnim },
+                  { translateY: gestureTyAnim },
+                  { scale: gestureScaleAnim },
+                ],
+              },
+            ]}
+          >
+            <CanvasEdgeLayer
+              ref={edgeLayerRef}
+              edges={doc.edges}
+              nodeById={nodeById}
+              hiddenByCollapsed={hiddenByCollapsed}
+              selectedNodeId={selectedNodeId}
+              panX={pan.x}
+              panY={pan.y}
+              zoom={zoom}
+              stageWidth={stageSize.width}
+              stageHeight={stageSize.height}
+              accentColor={theme.accent}
+              defaultEdgeStroke={defaultEdgeStroke}
+              labelBg={theme.bgElevated}
+              labelTextColor={theme.text}
+              onPressEdgeLabel={handlePressEdgeLabel}
             />
-          );
-        })}
 
-        {/* Draggable Nodes */}
-        {orderedNodes.map((node) => (
-          <DraggableCard
-            key={node.id}
-            node={node}
-            zoom={zoom}
-            panX={pan.x}
-            panY={pan.y}
-            selected={selectedNodeId === node.id}
-            isConnectSource={connectFromId === node.id}
-            connectActive={connectMode}
-            linkedPage={resolveLinkedPage(node)}
-            readOnly={effectiveReadOnly}
-            hasConnectedEdges={connectedNodeIds.has(node.id)}
-            groupChildCount={node.type === "group" ? (groupChildCountById.get(node.id) ?? 0) : 0}
-            onToggleGroupCollapse={toggleGroupCollapsed}
-            onCornerResizeEnd={handleCornerResizeEnd}
-            onSelect={handleSelectCard}
-            onDragMove={handleDragMove}
-            onDragEnd={handleDragEnd}
-            onDragCancel={handleDragCancel}
-            onGestureActiveChange={setGestureActive}
-          />
-        ))}
+            {/* Draggable Nodes */}
+            {orderedNodes.map((node) => (
+              <DraggableCard
+                key={node.id}
+                node={node}
+                zoom={zoom}
+                liveZoomRef={zoomRef}
+                panX={pan.x}
+                panY={pan.y}
+                selected={selectedNodeId === node.id}
+                isConnectSource={connectFromId === node.id}
+                connectActive={connectMode}
+                linkedPage={resolveLinkedPage(node)}
+                readOnly={effectiveReadOnly}
+                hasConnectedEdges={connectedNodeIds.has(node.id)}
+                groupChildCount={node.type === "group" ? (groupChildCountById.get(node.id) ?? 0) : 0}
+                onToggleGroupCollapse={toggleGroupCollapsed}
+                onCornerResizeEnd={handleCornerResizeEnd}
+                onSelect={handleSelectCard}
+                onDragMove={handleDragMove}
+                onDragEnd={handleDragEnd}
+                onDragCancel={handleDragCancel}
+                onGestureActiveChange={setGestureActive}
+              />
+            ))}
+          </Animated.View>
+        </View>
 
         {/* Empty state overlay */}
         {doc.nodes.length === 0 ? (

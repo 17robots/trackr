@@ -12,6 +12,7 @@ import { leaveCollectionEdge } from "./collection/viewKeys";
 import type { ExtendedTimelineZoom } from "./collection/collectionHelpers";
 import { isTypingTarget } from "./shortcuts";
 import { addDays, diffDays, isoDate, parseIsoDay } from "./dates";
+import { createKeySelector } from "./reactive";
 import {
   computeDependencyCascadeShifts,
   computeTimelineDependencies,
@@ -96,11 +97,13 @@ export function TimelineView(props: TimelineViewProps) {
   );
   let tlRootEl: HTMLDivElement | undefined;
   let pendingChronoG = 0;
-  const [dragPreview, setDragPreview] = createSignal<{
-    nodeId: number;
+  const [draggingBarId, setDraggingBarId] = createSignal<number | null>(null);
+  const [dragDelta, setDragDelta] = createSignal<{
     deltaStart: number;
     deltaEnd: number;
   } | null>(null);
+  const isBarDragging = createKeySelector(draggingBarId);
+  const isRowFocused = createKeySelector(focusedNodeId);
 
   function handleTimelineKey(e: KeyboardEvent) {
     const activeInWrap = Boolean(
@@ -409,32 +412,46 @@ export function TimelineView(props: TimelineViewProps) {
 
     const startX = ev.clientX;
     const stepPx = colPx();
+    const initialSpanDays = diffDays(item.end, item.start);
     let moved = false;
-    setDragPreview({ nodeId: item.node.id, deltaStart: 0, deltaEnd: 0 });
+    let pendingClientX = startX;
+    let latestDelta = { deltaStart: 0, deltaEnd: 0 };
+    let rafId = 0;
+
+    const computeDelta = (clientX: number): { deltaStart: number; deltaEnd: number } => {
+      const deltaDays = Math.round((clientX - startX) / stepPx);
+      if (mode === "move") {
+        return { deltaStart: deltaDays, deltaEnd: deltaDays };
+      }
+      if (mode === "resize-start") {
+        return { deltaStart: Math.min(initialSpanDays, deltaDays), deltaEnd: 0 };
+      }
+      return { deltaStart: 0, deltaEnd: Math.max(-initialSpanDays, deltaDays) };
+    };
+
+    setDragDelta(latestDelta);
+    setDraggingBarId(item.node.id);
 
     const onMove = (e: PointerEvent) => {
       if (Math.abs(e.clientX - startX) > 3) moved = true;
-      const deltaDays = Math.round((e.clientX - startX) / stepPx);
-      if (mode === "move") {
-        setDragPreview({ nodeId: item.node.id, deltaStart: deltaDays, deltaEnd: deltaDays });
-      } else if (mode === "resize-start") {
-        const maxDelta = diffDays(item.end, item.start);
-        setDragPreview({
-          nodeId: item.node.id,
-          deltaStart: Math.min(maxDelta, deltaDays),
-          deltaEnd: 0,
-        });
-      } else {
-        const minDelta = -diffDays(item.end, item.start);
-        setDragPreview({
-          nodeId: item.node.id,
-          deltaStart: 0,
-          deltaEnd: Math.max(minDelta, deltaDays),
-        });
-      }
+      pendingClientX = e.clientX;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const next = computeDelta(pendingClientX);
+        if (next.deltaStart === latestDelta.deltaStart && next.deltaEnd === latestDelta.deltaEnd) {
+          return;
+        }
+        latestDelta = next;
+        setDragDelta(next);
+      });
     };
 
     const detach = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
@@ -443,20 +460,21 @@ export function TimelineView(props: TimelineViewProps) {
 
     const onCancel = () => {
       detach();
-      setDragPreview(null);
+      setDraggingBarId(null);
+      setDragDelta(null);
     };
 
-    const onUp = () => {
+    const onUp = (e: PointerEvent) => {
       detach();
-      const final = dragPreview();
-      setDragPreview(null);
-      if (moved || (final && (final.deltaStart !== 0 || final.deltaEnd !== 0))) {
+      const final = moved ? computeDelta(e.clientX) : latestDelta;
+      setDraggingBarId(null);
+      setDragDelta(null);
+      if (moved || final.deltaStart !== 0 || final.deltaEnd !== 0) {
         justDraggedBar = true;
         window.setTimeout(() => {
           justDraggedBar = false;
         }, 0);
       }
-      if (!final) return;
 
       if (mode === "move" && final.deltaStart !== 0) {
         const newStart = isoDate(addDays(item.start, final.deltaStart));
@@ -752,7 +770,7 @@ export function TimelineView(props: TimelineViewProps) {
                       <For each={items}>
                         {(item) => {
                           const c = () => colorForNode(item.node);
-                          const isFocused = () => focusedNodeId() === item.node.id;
+                          const isFocused = () => isRowFocused(item.node.id);
                           return (
                             <button
                               type="button"
@@ -1040,7 +1058,7 @@ export function TimelineView(props: TimelineViewProps) {
               <For each={partitioned().scheduled}>
                 {(item) => {
                   const preview = () =>
-                    dragPreview()?.nodeId === item.node.id ? dragPreview() : null;
+                    isBarDragging(item.node.id) ? dragDelta() : null;
                   const effStart = () =>
                     preview() ? addDays(item.start, preview()!.deltaStart) : item.start;
                   const effEnd = () =>
@@ -1054,7 +1072,7 @@ export function TimelineView(props: TimelineViewProps) {
                   return (
                     <div
                       class={
-                        focusedNodeId() === item.node.id
+                        isRowFocused(item.node.id)
                           ? "timeline-row row-focused"
                           : "timeline-row"
                       }

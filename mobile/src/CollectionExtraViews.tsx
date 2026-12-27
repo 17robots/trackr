@@ -1,6 +1,7 @@
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  FlatList,
   Image,
   Modal,
   Pressable,
@@ -8,6 +9,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from "react-native";
 import Svg, { Circle, Line, Path, Polyline, Rect, Text as SvgText } from "react-native-svg";
@@ -105,6 +107,32 @@ export interface ExtraViewProps {
   selectMode?: boolean;
   selectedRowIds?: Set<number>;
   onToggleSelectRow?: (id: number) => void;
+  /** True when the collection owns the full-screen scroll viewport (enables FlatList virtualization). */
+  primaryScroll?: boolean;
+}
+
+export const LIGHTBOX_EMBEDDED_PAGE_SIZE = 12;
+export const MATRIX_COL_PAGE_SIZE = 16;
+export const MATRIX_EMBEDDED_ROW_PAGE_SIZE = 16;
+export const TREE_EMBEDDED_PAGE_SIZE = 40;
+export const TRACKER_EMBEDDED_PAGE_SIZE = 25;
+export const TIMELINE_EMBEDDED_PAGE_SIZE = 30;
+export const TIMELINE_UNSCHEDULED_PAGE_SIZE = 24;
+
+/**
+ * Evenly samples timeline era ruler groups when there are many unique years so the
+ * compact ruler track never mounts hundreds of overlapping native Pressable dots.
+ */
+export function sampleTimelineEraRulerGroups<T>(groups: readonly T[], maxDots = 60): T[] {
+  if (groups.length <= maxDots) return [...groups];
+  const safeMax = Math.max(2, maxDots);
+  const out: T[] = [];
+  const lastIdx = groups.length - 1;
+  for (let i = 0; i < safeMax; i += 1) {
+    const idx = Math.round((i / (safeMax - 1)) * lastIdx);
+    out.push(groups[idx]);
+  }
+  return out;
 }
 
 /**
@@ -820,6 +848,7 @@ function TimelineCollectionView({
   selectMode,
   selectedRowIds,
   onToggleSelectRow,
+  primaryScroll = false,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const handleRowTap = (node: TrackrNode) => {
@@ -848,7 +877,9 @@ function TimelineCollectionView({
   const [editingNodeId, setEditingNodeId] = useState<number | null>(null);
   const [draftStart, setDraftStart] = useState("");
   const [draftEnd, setDraftEnd] = useState("");
-  const [showAllUnscheduled, setShowAllUnscheduled] = useState(false);
+  const [unschedLimit, setUnschedLimit] = useState(12);
+  const [embeddedChronoLimit, setEmbeddedChronoLimit] = useState(TIMELINE_EMBEDDED_PAGE_SIZE);
+  const [embeddedGanttLimit, setEmbeddedGanttLimit] = useState(TIMELINE_EMBEDDED_PAGE_SIZE);
 
   // Partition ISO-dated items
   const { scheduled, unscheduled } = useMemo(() => {
@@ -1001,6 +1032,26 @@ function TimelineCollectionView({
     }
     return groups;
   }, [numericData.groups, chronoTypeFilter, selectedEraYear]);
+
+  type FlatChronoRow =
+    | { kind: "year"; year: number }
+    | { kind: "item"; item: { node: TrackrNode; start: number; end: number | null } };
+
+  const flatChronoRows = useMemo<FlatChronoRow[]>(() => {
+    const out: FlatChronoRow[] = [];
+    for (const [yr, list] of filteredChronoGroups) {
+      out.push({ kind: "year", year: yr });
+      for (const item of list) {
+        out.push({ kind: "item", item });
+      }
+    }
+    return out;
+  }, [filteredChronoGroups]);
+
+  const sampledRulerGroups = useMemo(
+    () => sampleTimelineEraRulerGroups(numericData.groups, 60),
+    [numericData.groups],
+  );
 
   // Smart initial anchor date: center near today if items overlap near today, else jump to earliest scheduled item
   const computeSmartAnchor = () => {
@@ -1196,7 +1247,8 @@ function TimelineCollectionView({
     const span = Math.max(1, numericData.max - numericData.min);
     const yearPrefix =
       numericData.field === "wy" || numericData.field === "year" ? "WY" : numericData.field;
-    return (
+
+    const chronoHeader = (
       <View style={{ gap: 10 }}>
         <View style={styles.viewInfoRow}>
           <Text style={[styles.timelineRangeTitle, { color: theme.text }]} numberOfLines={1}>
@@ -1226,6 +1278,7 @@ function TimelineCollectionView({
                 void Haptics.selectionAsync();
                 setChronoTypeFilter("all");
                 setSelectedEraYear(null);
+                setEmbeddedChronoLimit(TIMELINE_EMBEDDED_PAGE_SIZE);
               }}
             >
               <Text
@@ -1253,6 +1306,7 @@ function TimelineCollectionView({
                     void Haptics.selectionAsync();
                     setChronoTypeFilter(tName);
                     setSelectedEraYear(null);
+                    setEmbeddedChronoLimit(TIMELINE_EMBEDDED_PAGE_SIZE);
                   }}
                 >
                   <Text
@@ -1277,7 +1331,7 @@ function TimelineCollectionView({
           ]}
         >
           <View style={[styles.eraRulerTrack, { backgroundColor: theme.border }]}>
-            {numericData.groups.map(([yr, items]) => {
+            {sampledRulerGroups.map(([yr, items]) => {
               const pct = Math.max(2, Math.min(98, ((yr - numericData.min) / span) * 100));
               const active = selectedEraYear === yr;
               const statusVal = primarySelectField
@@ -1327,160 +1381,325 @@ function TimelineCollectionView({
             </Text>
           </View>
         </View>
+      </View>
+    );
 
-        {/* Chronological Year Groups */}
-        <View style={{ gap: 10 }}>
-          {filteredChronoGroups.map(([yr, items]) => (
-            <View key={yr} style={{ gap: 6 }}>
-              <View style={styles.eraYearHeader}>
-                <View
-                  style={[
-                    styles.eraYearBadge,
-                    { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
-                  ]}
-                >
-                  <Text style={[styles.eraYearBadgeTxt, { color: theme.accent }]}>
-                    {yearPrefix} {yr}
-                  </Text>
-                </View>
-                <View style={[styles.eraYearLine, { backgroundColor: theme.border }]} />
-              </View>
-              {items.map((item) => {
-                const statusVal = primarySelectField
-                  ? String(item.node.props?.[primarySelectField.name] ?? "")
-                  : "";
-                const c = statusVal
-                  ? pillColorsForValue(statusVal, theme.mode)
-                  : { bg: theme.accentBg, fg: theme.accent, border: theme.accentBorder };
-                const typeTag = item.node.props?.type ? String(item.node.props.type) : "";
-                const subTag = item.node.props?.subtype ? String(item.node.props.subtype) : "";
-                const creators = item.node.props?.creators
-                  ? String(item.node.props.creators).replace(/\[\[|\]\]/g, "")
-                  : "";
-                const isSel = Boolean(selectMode && selectedRowIds?.has(item.node.id));
-                return (
-                  <Pressable
-                    key={item.node.id}
-                    style={[
-                      styles.eraItemCard,
-                      {
-                        backgroundColor: isSel ? theme.accentBg : theme.bgCard,
-                        borderColor: isSel ? theme.accent : theme.border,
-                      },
-                    ]}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      handleRowTap(item.node);
-                    }}
-                  >
-                    {selectMode ? (
-                      isSel ? (
-                        <IconCheckSquare size={16} color={theme.accent} />
-                      ) : (
-                        <IconSquare size={16} color={theme.textDim} />
-                      )
-                    ) : (
-                      <View style={[styles.eraItemDot, { backgroundColor: c.fg }]} />
-                    )}
-                    <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                      <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={2}>
-                        {item.node.title || "Untitled"}
-                      </Text>
-                      {(item.end !== null || typeTag || subTag || creators) && (
-                        <View style={styles.eraTagRow}>
-                          {item.end !== null && (
-                            <Text
-                              style={[
-                                styles.eraSubTag,
-                                { backgroundColor: theme.bgElevated, color: theme.textMuted },
-                              ]}
-                            >
-                              {yearPrefix} {item.start}–{item.end}
-                            </Text>
-                          )}
-                          {typeTag ? (
-                            <Text
-                              style={[
-                                styles.eraSubTag,
-                                { backgroundColor: c.bg, color: c.fg },
-                              ]}
-                            >
-                              {typeTag}
-                            </Text>
-                          ) : null}
-                          {subTag ? (
-                            <Text style={[styles.metaTxt, { color: theme.textDim }]}>{subTag}</Text>
-                          ) : null}
-                          {creators ? (
-                            <Text
-                              style={[styles.metaTxt, { color: theme.textDim }]}
-                              numberOfLines={1}
-                            >
-                              {creators}
-                            </Text>
-                          ) : null}
-                        </View>
-                      )}
-                    </View>
-                    <IconChevronRight size={14} color={theme.textDim} />
-                  </Pressable>
-                );
-              })}
-            </View>
-          ))}
-        </View>
-
-        {numericData.unscheduled.length > 0 && (
-          <View style={[styles.subCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
-            <Pressable
-              style={styles.subCardHeadRow}
-              onPress={() => setShowUnscheduled((v) => !v)}
+    const renderChronoRow = (entry: FlatChronoRow) => {
+      if (entry.kind === "year") {
+        return (
+          <View key={`yr-${entry.year}`} style={[styles.eraYearHeader, { marginTop: 4 }]}>
+            <View
+              style={[
+                styles.eraYearBadge,
+                { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+              ]}
             >
-              <Text style={[styles.subCardHead, { color: theme.textMuted, paddingHorizontal: 0, paddingVertical: 0 }]}>
-                Undated ({numericData.unscheduled.length})
+              <Text style={[styles.eraYearBadgeTxt, { color: theme.accent }]}>
+                {yearPrefix} {entry.year}
               </Text>
-              {showUnscheduled ? (
-                <IconChevronDown size={14} color={theme.textMuted} />
-              ) : (
-                <IconChevronRight size={14} color={theme.textMuted} />
-              )}
-            </Pressable>
-            {showUnscheduled &&
-              numericData.unscheduled.slice(0, showAllUnscheduled ? 200 : 12).map((n) => {
-                const isSel = Boolean(selectMode && selectedRowIds?.has(n.id));
-                return (
-                  <Pressable
-                    key={n.id}
-                    style={[
-                      styles.unschedRow,
-                      {
-                        borderTopColor: theme.rowSep,
-                        backgroundColor: isSel ? theme.accentBg : "transparent",
-                      },
-                    ]}
-                    onPress={() => handleRowTap(n)}
-                  >
-                    {selectMode &&
-                      (isSel ? (
-                        <IconCheckSquare size={15} color={theme.accent} />
-                      ) : (
-                        <IconSquare size={15} color={theme.textDim} />
-                      ))}
-                    <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
-                      {n.title || "Untitled"}
-                    </Text>
-                    <IconChevronRight size={14} color={theme.textDim} />
-                  </Pressable>
-                );
-              })}
+            </View>
+            <View style={[styles.eraYearLine, { backgroundColor: theme.border }]} />
           </View>
+        );
+      }
+      const { item } = entry;
+      const statusVal = primarySelectField
+        ? String(item.node.props?.[primarySelectField.name] ?? "")
+        : "";
+      const c = statusVal
+        ? pillColorsForValue(statusVal, theme.mode)
+        : { bg: theme.accentBg, fg: theme.accent, border: theme.accentBorder };
+      const typeTag = item.node.props?.type ? String(item.node.props.type) : "";
+      const subTag = item.node.props?.subtype ? String(item.node.props.subtype) : "";
+      const creators = item.node.props?.creators
+        ? String(item.node.props.creators).replace(/\[\[|\]\]/g, "")
+        : "";
+      const isSel = Boolean(selectMode && selectedRowIds?.has(item.node.id));
+      return (
+        <Pressable
+          key={`it-${item.node.id}`}
+          style={[
+            styles.eraItemCard,
+            {
+              backgroundColor: isSel ? theme.accentBg : theme.bgCard,
+              borderColor: isSel ? theme.accent : theme.border,
+            },
+          ]}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            handleRowTap(item.node);
+          }}
+        >
+          {selectMode ? (
+            isSel ? (
+              <IconCheckSquare size={16} color={theme.accent} />
+            ) : (
+              <IconSquare size={16} color={theme.textDim} />
+            )
+          ) : (
+            <View style={[styles.eraItemDot, { backgroundColor: c.fg }]} />
+          )}
+          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+            <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={2}>
+              {item.node.title || "Untitled"}
+            </Text>
+            {(item.end !== null || typeTag || subTag || creators) && (
+              <View style={styles.eraTagRow}>
+                {item.end !== null && (
+                  <Text
+                    style={[
+                      styles.eraSubTag,
+                      { backgroundColor: theme.bgElevated, color: theme.textMuted },
+                    ]}
+                  >
+                    {yearPrefix} {item.start}–{item.end}
+                  </Text>
+                )}
+                {typeTag ? (
+                  <Text
+                    style={[
+                      styles.eraSubTag,
+                      { backgroundColor: c.bg, color: c.fg },
+                    ]}
+                  >
+                    {typeTag}
+                  </Text>
+                ) : null}
+                {subTag ? (
+                  <Text style={[styles.metaTxt, { color: theme.textDim }]}>{subTag}</Text>
+                ) : null}
+                {creators ? (
+                  <Text
+                    style={[styles.metaTxt, { color: theme.textDim }]}
+                    numberOfLines={1}
+                  >
+                    {creators}
+                  </Text>
+                ) : null}
+              </View>
+            )}
+          </View>
+          <IconChevronRight size={14} color={theme.textDim} />
+        </Pressable>
+      );
+    };
+
+    const undatedCard = numericData.unscheduled.length > 0 ? (
+      <View style={[styles.subCard, { backgroundColor: theme.bgCard, borderColor: theme.border, marginTop: 4 }]}>
+        <Pressable
+          style={styles.subCardHeadRow}
+          onPress={() => setShowUnscheduled((v) => !v)}
+        >
+          <Text style={[styles.subCardHead, { color: theme.textMuted, paddingHorizontal: 0, paddingVertical: 0 }]}>
+            Undated ({numericData.unscheduled.length})
+          </Text>
+          {showUnscheduled ? (
+            <IconChevronDown size={14} color={theme.textMuted} />
+          ) : (
+            <IconChevronRight size={14} color={theme.textMuted} />
+          )}
+        </Pressable>
+        {showUnscheduled && (
+          <>
+            {numericData.unscheduled.slice(0, unschedLimit).map((n) => {
+              const isSel = Boolean(selectMode && selectedRowIds?.has(n.id));
+              return (
+                <Pressable
+                  key={n.id}
+                  style={[
+                    styles.unschedRow,
+                    {
+                      borderTopColor: theme.rowSep,
+                      backgroundColor: isSel ? theme.accentBg : "transparent",
+                    },
+                  ]}
+                  onPress={() => handleRowTap(n)}
+                >
+                  {selectMode &&
+                    (isSel ? (
+                      <IconCheckSquare size={15} color={theme.accent} />
+                    ) : (
+                      <IconSquare size={15} color={theme.textDim} />
+                    ))}
+                  <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                    {n.title || "Untitled"}
+                  </Text>
+                  <IconChevronRight size={14} color={theme.textDim} />
+                </Pressable>
+              );
+            })}
+            {numericData.unscheduled.length > unschedLimit && (
+              <Pressable
+                style={[styles.unschedRow, { borderTopColor: theme.rowSep, justifyContent: "center" }]}
+                onPress={() => setUnschedLimit((prev) => prev + TIMELINE_UNSCHEDULED_PAGE_SIZE)}
+              >
+                <Text style={[styles.tinyBtnTxt, { color: theme.accent }]}>
+                  Show {Math.min(TIMELINE_UNSCHEDULED_PAGE_SIZE, numericData.unscheduled.length - unschedLimit)} more undated ({unschedLimit} of {numericData.unscheduled.length})
+                </Text>
+              </Pressable>
+            )}
+          </>
         )}
+      </View>
+    ) : null;
+
+    if (primaryScroll) {
+      return (
+        <FlatList
+          data={flatChronoRows}
+          keyExtractor={(entry) =>
+            entry.kind === "year" ? `yr-${entry.year}` : `it-${entry.item.node.id}`
+          }
+          renderItem={({ item }) => renderChronoRow(item)}
+          ListHeaderComponent={chronoHeader}
+          ListFooterComponent={undatedCard ?? undefined}
+          windowSize={7}
+          initialNumToRender={16}
+          maxToRenderPerBatch={12}
+          removeClippedSubviews
+          style={{ flex: 1 }}
+          contentContainerStyle={{ gap: 6, paddingBottom: 28 }}
+          keyboardShouldPersistTaps="handled"
+        />
+      );
+    }
+
+    const visibleChronoRows = flatChronoRows.slice(0, embeddedChronoLimit);
+    return (
+      <View style={{ gap: 10 }}>
+        {chronoHeader}
+        <View style={{ gap: 6 }}>
+          {visibleChronoRows.map((entry) => renderChronoRow(entry))}
+        </View>
+        {flatChronoRows.length > visibleChronoRows.length && (
+          <Pressable
+            style={[
+              styles.showMoreBtn,
+              { borderColor: theme.border, backgroundColor: theme.bgCard },
+            ]}
+            onPress={() => setEmbeddedChronoLimit((prev) => prev + TIMELINE_EMBEDDED_PAGE_SIZE)}
+          >
+            <Text style={[styles.tinyBtnTxt, { color: theme.accent }]}>
+              Show {Math.min(TIMELINE_EMBEDDED_PAGE_SIZE, flatChronoRows.length - visibleChronoRows.length)} more ({visibleChronoRows.length} of {flatChronoRows.length})
+            </Text>
+          </Pressable>
+        )}
+        {undatedCard}
       </View>
     );
   }
 
+  const renderGanttRow = (item: (typeof visibleScheduled)[number]) => {
+    const startOffsetDays = diffDaysLocal(item.sMs, anchorMs);
+    const endOffsetDays = diffDaysLocal(item.eMs, anchorMs);
+    const startsBefore = startOffsetDays < 0;
+    const endsAfter = endOffsetDays >= windowDays;
+    const clampedStart = Math.max(0, startOffsetDays);
+    const clampedEnd = Math.min(windowDays - 1, endOffsetDays);
+    const leftPx = Math.max(2, Math.round(clampedStart * dayW) + 2);
+    const rawWidth = Math.round((clampedEnd - clampedStart + 1) * dayW) - 4;
+    const barWidth = Math.max(18, Math.min(trackWidth - leftPx - 4, rawWidth));
+    const showInsideLabel = barWidth >= 92;
+
+    const statusVal = primarySelectField
+      ? String(item.node.props?.[primarySelectField.name] ?? "")
+      : "";
+    const colors = statusVal
+      ? pillColorsForValue(statusVal, theme.mode)
+      : { bg: theme.accentBg, fg: theme.accent, border: theme.accentBorder };
+    const dateLabel =
+      item.startIso === item.endIso
+        ? item.startIso.slice(5)
+        : `${item.startIso.slice(5)}–${item.endIso.slice(5)}`;
+
+    const isSel = Boolean(selectMode && selectedRowIds?.has(item.node.id));
+    return (
+      <View key={item.node.id} style={styles.timelineRow}>
+        <Pressable
+          style={[styles.timelineRowTouch, { paddingLeft: leftPx }]}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            handleRowTap(item.node);
+          }}
+          onLongPress={() => {
+            if (selectMode) return;
+            openQuickSchedule(item.node);
+          }}
+          delayLongPress={280}
+        >
+          {selectMode && (
+            <View style={{ marginRight: 6 }}>
+              {isSel ? (
+                <IconCheckSquare size={15} color={theme.accent} />
+              ) : (
+                <IconSquare size={15} color={theme.textDim} />
+              )}
+            </View>
+          )}
+          <View
+            style={[
+              styles.timelineBar,
+              {
+                width: barWidth,
+                minHeight: showInsideLabel ? 36 : 26,
+                backgroundColor: isSel ? theme.accentBg : colors.bg,
+                borderColor: isSel ? theme.accent : colors.border,
+                borderWidth: isSel ? 1.5 : 1,
+                borderLeftWidth: startsBefore ? 3 : 1,
+                borderRightWidth: endsAfter ? 3 : 1,
+                borderTopLeftRadius: startsBefore ? 2 : 7,
+                borderBottomLeftRadius: startsBefore ? 2 : 7,
+                borderTopRightRadius: endsAfter ? 2 : 7,
+                borderBottomRightRadius: endsAfter ? 2 : 7,
+              },
+            ]}
+          >
+            {showInsideLabel ? (
+              <>
+                <Text
+                  style={[styles.timelineBarTitle, { color: colors.fg }]}
+                  numberOfLines={1}
+                >
+                  {item.node.title || "Untitled"}
+                </Text>
+                <Text
+                  style={[styles.timelineBarDates, { color: theme.textMuted }]}
+                  numberOfLines={1}
+                >
+                  {dateLabel}
+                </Text>
+              </>
+            ) : (
+              <View style={[styles.timelineMiniBarDot, { backgroundColor: colors.fg }]} />
+            )}
+          </View>
+          {!showInsideLabel && (
+            <View style={styles.timelineOutsideLabel}>
+              <Text
+                style={[styles.timelineBarTitle, { color: theme.text }]}
+                numberOfLines={1}
+              >
+                {item.node.title || "Untitled"}
+              </Text>
+              <Text
+                style={[styles.timelineBarDates, { color: theme.textMuted }]}
+                numberOfLines={1}
+              >
+                {dateLabel}
+              </Text>
+            </View>
+          )}
+        </Pressable>
+      </View>
+    );
+  };
+
+  const embeddedVisibleScheduled = primaryScroll
+    ? visibleScheduled
+    : visibleScheduled.slice(0, embeddedGanttLimit);
+
   return (
-    <View style={{ gap: 10 }}>
+    <View style={[{ gap: 10 }, primaryScroll && { flex: 1 }]}>
       {/* Top Info Row: Range title + field metadata */}
       <View style={styles.viewInfoRow}>
         <Text style={[styles.timelineRangeTitle, { color: theme.text }]} numberOfLines={1}>
@@ -1581,212 +1800,146 @@ function TimelineCollectionView({
 
       {/* Horizontally Scrollable Mobile Gantt */}
       {visibleScheduled.length > 0 ? (
-        <ScrollView
-          ref={scrollRef}
-          horizontal
-          nestedScrollEnabled
-          showsHorizontalScrollIndicator
-          style={[
-            styles.timelineScroll,
-            { borderColor: theme.border, backgroundColor: theme.bgCard },
-          ]}
-        >
-          <View style={{ width: trackWidth, paddingBottom: 12, position: "relative" }}>
-            {/* Subtle weekend shading & gridlines behind bars */}
-            <View
-              pointerEvents="none"
-              style={[StyleSheet.absoluteFill, { top: 30, flexDirection: "row" }]}
-            >
-              {days.map((d, idx) => (
-                <View
-                  key={d.iso}
-                  style={{
-                    width: dayW,
-                    height: "100%",
-                    backgroundColor: d.isWeekend
-                      ? theme.mode === "dark"
-                        ? "rgba(255,255,255,0.025)"
-                        : "rgba(0,0,0,0.025)"
-                      : "transparent",
-                    borderLeftWidth:
-                      d.isMonthStart
-                        ? 1
-                        : zoom === "week" || (zoom === "month" && idx % 7 === 0) || (zoom === "quarter" && idx % 7 === 0)
-                          ? StyleSheet.hairlineWidth
-                          : 0,
-                    borderLeftColor: d.isMonthStart ? theme.borderStrong : theme.rowSep,
-                  }}
-                />
-              ))}
-            </View>
-
-            {/* Date Header */}
+        <>
+          <ScrollView
+            ref={scrollRef}
+            horizontal
+            nestedScrollEnabled
+            showsHorizontalScrollIndicator
+            style={[
+              styles.timelineScroll,
+              { borderColor: theme.border, backgroundColor: theme.bgCard },
+              primaryScroll && { flex: 1 },
+            ]}
+            contentContainerStyle={primaryScroll ? { flexGrow: 1 } : undefined}
+          >
             <View
               style={[
-                styles.timelineHeader,
-                { borderBottomColor: theme.border, backgroundColor: theme.bgElevated },
+                { width: trackWidth, paddingBottom: 12, position: "relative" },
+                primaryScroll && { flex: 1 },
               ]}
             >
-              {days.map((d, idx) => {
-                const showTick =
-                  zoom === "week" ||
-                  (zoom === "month" && (d.isMonthStart || idx % 2 === 0)) ||
-                  (zoom === "quarter" && (d.isMonthStart || idx % 7 === 0));
-                return (
-                  <View
-                    key={d.iso}
-                    style={[
-                      styles.timelineDayCell,
-                      {
-                        width: dayW,
-                        borderLeftWidth: d.isMonthStart ? 1 : 0,
-                        borderLeftColor: theme.borderStrong,
-                      },
-                    ]}
-                  >
-                    {showTick && (
-                      <Text
-                        style={[
-                          styles.timelineDayTxt,
-                          {
-                            color: d.isToday
-                              ? theme.err
-                              : d.isMonthStart
-                                ? theme.text
-                                : theme.textMuted,
-                            fontWeight: d.isToday || d.isMonthStart ? "700" : "500",
-                          },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {d.label}
-                      </Text>
-                    )}
-                  </View>
-                );
-              })}
-            </View>
-
-            {/* Today vertical indicator */}
-            {todayOffsetPx !== null && (
+              {/* Subtle weekend shading & gridlines behind bars */}
               <View
                 pointerEvents="none"
-                style={[styles.todayLineWrap, { left: todayOffsetPx }]}
+                style={[StyleSheet.absoluteFill, { top: 30, flexDirection: "row" }]}
               >
-                <View style={[styles.todayDot, { backgroundColor: theme.err }]} />
-                <View style={[styles.todayLineBar, { backgroundColor: theme.err }]} />
+                {days.map((d, idx) => (
+                  <View
+                    key={d.iso}
+                    style={{
+                      width: dayW,
+                      height: "100%",
+                      backgroundColor: d.isWeekend
+                        ? theme.mode === "dark"
+                          ? "rgba(255,255,255,0.025)"
+                          : "rgba(0,0,0,0.025)"
+                        : "transparent",
+                      borderLeftWidth:
+                        d.isMonthStart
+                          ? 1
+                          : zoom === "week" || (zoom === "month" && idx % 7 === 0) || (zoom === "quarter" && idx % 7 === 0)
+                            ? StyleSheet.hairlineWidth
+                            : 0,
+                      borderLeftColor: d.isMonthStart ? theme.borderStrong : theme.rowSep,
+                    }}
+                  />
+                ))}
               </View>
-            )}
 
-            {/* Scheduled Bars */}
-            <View style={{ paddingTop: 10, gap: 7 }}>
-              {visibleScheduled.map((item) => {
-                const startOffsetDays = diffDaysLocal(item.sMs, anchorMs);
-                const endOffsetDays = diffDaysLocal(item.eMs, anchorMs);
-                const startsBefore = startOffsetDays < 0;
-                const endsAfter = endOffsetDays >= windowDays;
-                const clampedStart = Math.max(0, startOffsetDays);
-                const clampedEnd = Math.min(windowDays - 1, endOffsetDays);
-                const leftPx = Math.max(2, Math.round(clampedStart * dayW) + 2);
-                const rawWidth = Math.round((clampedEnd - clampedStart + 1) * dayW) - 4;
-                const barWidth = Math.max(18, Math.min(trackWidth - leftPx - 4, rawWidth));
-                const showInsideLabel = barWidth >= 92;
-
-                const statusVal = primarySelectField
-                  ? String(item.node.props?.[primarySelectField.name] ?? "")
-                  : "";
-                const colors = statusVal
-                  ? pillColorsForValue(statusVal, theme.mode)
-                  : { bg: theme.accentBg, fg: theme.accent, border: theme.accentBorder };
-                const dateLabel =
-                  item.startIso === item.endIso
-                    ? item.startIso.slice(5)
-                    : `${item.startIso.slice(5)}–${item.endIso.slice(5)}`;
-
-                const isSel = Boolean(selectMode && selectedRowIds?.has(item.node.id));
-                return (
-                  <View key={item.node.id} style={styles.timelineRow}>
-                    <Pressable
-                      style={[styles.timelineRowTouch, { paddingLeft: leftPx }]}
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        handleRowTap(item.node);
-                      }}
-                      onLongPress={() => {
-                        if (selectMode) return;
-                        openQuickSchedule(item.node);
-                      }}
-                      delayLongPress={280}
+              {/* Date Header */}
+              <View
+                style={[
+                  styles.timelineHeader,
+                  { borderBottomColor: theme.border, backgroundColor: theme.bgElevated },
+                ]}
+              >
+                {days.map((d, idx) => {
+                  const showTick =
+                    zoom === "week" ||
+                    (zoom === "month" && (d.isMonthStart || idx % 2 === 0)) ||
+                    (zoom === "quarter" && (d.isMonthStart || idx % 7 === 0));
+                  return (
+                    <View
+                      key={d.iso}
+                      style={[
+                        styles.timelineDayCell,
+                        {
+                          width: dayW,
+                          borderLeftWidth: d.isMonthStart ? 1 : 0,
+                          borderLeftColor: theme.borderStrong,
+                        },
+                      ]}
                     >
-                      {selectMode && (
-                        <View style={{ marginRight: 6 }}>
-                          {isSel ? (
-                            <IconCheckSquare size={15} color={theme.accent} />
-                          ) : (
-                            <IconSquare size={15} color={theme.textDim} />
-                          )}
-                        </View>
+                      {showTick && (
+                        <Text
+                          style={[
+                            styles.timelineDayTxt,
+                            {
+                              color: d.isToday
+                                ? theme.err
+                                : d.isMonthStart
+                                  ? theme.text
+                                  : theme.textMuted,
+                              fontWeight: d.isToday || d.isMonthStart ? "700" : "500",
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {d.label}
+                        </Text>
                       )}
-                      <View
-                        style={[
-                          styles.timelineBar,
-                          {
-                            width: barWidth,
-                            minHeight: showInsideLabel ? 36 : 26,
-                            backgroundColor: isSel ? theme.accentBg : colors.bg,
-                            borderColor: isSel ? theme.accent : colors.border,
-                            borderWidth: isSel ? 1.5 : 1,
-                            borderLeftWidth: startsBefore ? 3 : 1,
-                            borderRightWidth: endsAfter ? 3 : 1,
-                            borderTopLeftRadius: startsBefore ? 2 : 7,
-                            borderBottomLeftRadius: startsBefore ? 2 : 7,
-                            borderTopRightRadius: endsAfter ? 2 : 7,
-                            borderBottomRightRadius: endsAfter ? 2 : 7,
-                          },
-                        ]}
-                      >
-                        {showInsideLabel ? (
-                          <>
-                            <Text
-                              style={[styles.timelineBarTitle, { color: colors.fg }]}
-                              numberOfLines={1}
-                            >
-                              {item.node.title || "Untitled"}
-                            </Text>
-                            <Text
-                              style={[styles.timelineBarDates, { color: theme.textMuted }]}
-                              numberOfLines={1}
-                            >
-                              {dateLabel}
-                            </Text>
-                          </>
-                        ) : (
-                          <View style={[styles.timelineMiniBarDot, { backgroundColor: colors.fg }]} />
-                        )}
-                      </View>
-                      {!showInsideLabel && (
-                        <View style={styles.timelineOutsideLabel}>
-                          <Text
-                            style={[styles.timelineBarTitle, { color: theme.text }]}
-                            numberOfLines={1}
-                          >
-                            {item.node.title || "Untitled"}
-                          </Text>
-                          <Text
-                            style={[styles.timelineBarDates, { color: theme.textMuted }]}
-                            numberOfLines={1}
-                          >
-                            {dateLabel}
-                          </Text>
-                        </View>
-                      )}
-                    </Pressable>
-                  </View>
-                );
-              })}
+                    </View>
+                  );
+                })}
+              </View>
+
+              {/* Today vertical indicator */}
+              {todayOffsetPx !== null && (
+                <View
+                  pointerEvents="none"
+                  style={[styles.todayLineWrap, { left: todayOffsetPx }]}
+                >
+                  <View style={[styles.todayDot, { backgroundColor: theme.err }]} />
+                  <View style={[styles.todayLineBar, { backgroundColor: theme.err }]} />
+                </View>
+              )}
+
+              {/* Scheduled Bars (FlatList when primaryScroll, paginated when embedded) */}
+              {primaryScroll ? (
+                <FlatList
+                  data={visibleScheduled}
+                  keyExtractor={(item) => String(item.node.id)}
+                  renderItem={({ item }) => renderGanttRow(item)}
+                  windowSize={7}
+                  initialNumToRender={16}
+                  maxToRenderPerBatch={12}
+                  removeClippedSubviews
+                  style={{ flex: 1 }}
+                  contentContainerStyle={{ paddingTop: 10, paddingBottom: 16, gap: 7 }}
+                  keyboardShouldPersistTaps="handled"
+                />
+              ) : (
+                <View style={{ paddingTop: 10, gap: 7 }}>
+                  {embeddedVisibleScheduled.map((item) => renderGanttRow(item))}
+                </View>
+              )}
             </View>
-          </View>
-        </ScrollView>
+          </ScrollView>
+          {!primaryScroll && visibleScheduled.length > embeddedVisibleScheduled.length && (
+            <Pressable
+              style={[
+                styles.showMoreBtn,
+                { borderColor: theme.border, backgroundColor: theme.bgCard },
+              ]}
+              onPress={() => setEmbeddedGanttLimit((prev) => prev + TIMELINE_EMBEDDED_PAGE_SIZE)}
+            >
+              <Text style={[styles.tinyBtnTxt, { color: theme.accent }]}>
+                Show {Math.min(TIMELINE_EMBEDDED_PAGE_SIZE, visibleScheduled.length - embeddedVisibleScheduled.length)} more ({embeddedVisibleScheduled.length} of {visibleScheduled.length})
+              </Text>
+            </Pressable>
+          )}
+        </>
       ) : (
         <View style={[styles.emptyCard, { borderColor: theme.border, gap: 8 }]}>
           <Text style={[styles.emptySmall, { color: theme.textMuted, textAlign: "center" }]}>
@@ -1835,8 +1988,11 @@ function TimelineCollectionView({
             )}
           </Pressable>
           {showUnscheduled && (
-            <>
-              {unscheduled.slice(0, showAllUnscheduled ? 200 : 12).map((n) => {
+            <ScrollView
+              style={primaryScroll && visibleScheduled.length > 0 ? { maxHeight: 190 } : undefined}
+              nestedScrollEnabled
+            >
+              {unscheduled.slice(0, unschedLimit).map((n) => {
                 const isSel = Boolean(selectMode && selectedRowIds?.has(n.id));
                 return (
                   <View
@@ -1891,28 +2047,29 @@ function TimelineCollectionView({
                 </View>
                 );
               })}
-              {!showAllUnscheduled && unscheduled.length > 12 && (
+              {unscheduled.length > unschedLimit && (
                 <Pressable
                   style={[styles.unschedRow, { borderTopColor: theme.rowSep, justifyContent: "center" }]}
-                  onPress={() => setShowAllUnscheduled(true)}
+                  onPress={() => setUnschedLimit((prev) => prev + TIMELINE_UNSCHEDULED_PAGE_SIZE)}
                 >
                   <Text style={[styles.tinyBtnTxt, { color: theme.accent }]}>
-                    Show all {unscheduled.length} unscheduled
+                    Show {Math.min(TIMELINE_UNSCHEDULED_PAGE_SIZE, unscheduled.length - unschedLimit)} more unscheduled ({unschedLimit} of {unscheduled.length})
                   </Text>
                 </Pressable>
               )}
-            </>
+            </ScrollView>
           )}
         </View>
       )}
 
-      {/* Mobile Quick Schedule Bottom Sheet */}
-      <BottomSheet
-        visible={Boolean(editingNode)}
-        onClose={() => setEditingNodeId(null)}
-        title={editingNode?.title || "Schedule item"}
-        maxHeightFraction={0.72}
-      >
+      {/* Mobile Quick Schedule Bottom Sheet (conditionally mounted only when open) */}
+      {editingNode !== null && (
+        <BottomSheet
+          visible
+          onClose={() => setEditingNodeId(null)}
+          title={editingNode.title || "Schedule item"}
+          maxHeightFraction={0.72}
+        >
         {editingNode && (
           <View style={styles.schedSheetBody}>
             <View style={styles.schedSummaryRow}>
@@ -2095,6 +2252,7 @@ function TimelineCollectionView({
           </View>
         )}
       </BottomSheet>
+      )}
     </View>
   );
 }
@@ -2561,6 +2719,7 @@ function MatrixCollectionView({
   selectMode,
   selectedRowIds,
   onToggleSelectRow,
+  primaryScroll = false,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const selectFields = fields.filter(
@@ -2573,6 +2732,13 @@ function MatrixCollectionView({
   const [movingCard, setMovingCard] = useState<TrackrNode | null>(null);
   const [moveTargetRow, setMoveTargetRow] = useState<string>("");
   const [moveTargetCol, setMoveTargetCol] = useState<string>("");
+  const [colLimit, setColLimit] = useState(MATRIX_COL_PAGE_SIZE);
+  const [embeddedRowLimit, setEmbeddedRowLimit] = useState(MATRIX_EMBEDDED_ROW_PAGE_SIZE);
+
+  useEffect(() => {
+    setColLimit(MATRIX_COL_PAGE_SIZE);
+    setEmbeddedRowLimit(MATRIX_EMBEDDED_ROW_PAGE_SIZE);
+  }, [rowField, colField]);
   const nodeTitleById = useMemo(() => {
     const m = new Map<string, string>();
     for (const n of allNodes ?? []) m.set(String(n.id), n.title || "Untitled");
@@ -2637,15 +2803,152 @@ function MatrixCollectionView({
     };
   }, [rows, rowField, colField, rowFieldSpec?.fieldType, colFieldSpec?.fieldType, nodeTitleById]);
 
+  const visibleColKeys = useMemo(() => colKeys.slice(0, colLimit), [colKeys, colLimit]);
+  const hiddenColCount = Math.max(0, colKeys.length - visibleColKeys.length);
+  const embeddedRowKeys = useMemo(
+    () => (primaryScroll ? rowKeys : rowKeys.slice(0, embeddedRowLimit)),
+    [primaryScroll, rowKeys, embeddedRowLimit],
+  );
+
+  const renderMatrixRow = (rk: string) => (
+    <View key={rk} style={[styles.matrixRow, { borderBottomColor: theme.rowSep }]}>
+      <View style={[styles.matrixRowHead, { borderRightColor: theme.rowSep, backgroundColor: theme.surfaceHover }]}>
+        <Text style={[styles.matrixHeadTxt, { color: theme.textSoft }]} numberOfLines={2}>
+          {rk}
+        </Text>
+      </View>
+      {visibleColKeys.map((ck) => {
+        const items = cells.get(`${rk}\u0000${ck}`) ?? [];
+        const pivotCell = pivotMode ? computePivotCell(items) : null;
+        const handleCellAdd = () => {
+          if (!onAddItem) return;
+          void Haptics.selectionAsync();
+          const initialProps: Record<string, PropValue> = {};
+          if (rowField && rk !== "None" && rk !== "All") initialProps[rowField] = rk;
+          if (colField && ck !== "None" && ck !== "All") initialProps[colField] = ck;
+          onAddItem(block ?? null, initialProps);
+        };
+        return (
+          <View key={ck} style={[styles.matrixCell, { borderRightColor: theme.rowSep }]}>
+            {pivotCell ? (
+              <Text
+                style={[
+                  styles.pivotNum,
+                  { color: pivotCell.active ? theme.accent : theme.textDim },
+                ]}
+              >
+                {pivotCell.display === "—" ? "" : pivotCell.display}
+              </Text>
+            ) : (
+              <View style={{ gap: 4 }}>
+                {items.slice(0, 4).map((it) => {
+                  const isSel = Boolean(selectMode && selectedRowIds?.has(it.id));
+                  return (
+                    <View
+                      key={it.id}
+                      style={[
+                        styles.matrixChip,
+                        {
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 4,
+                          backgroundColor: isSel ? theme.accentBg : theme.bgCard,
+                          borderColor: isSel ? theme.accent : theme.border,
+                        },
+                      ]}
+                    >
+                      <Pressable
+                        style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 4 }}
+                        onPress={() => {
+                          if (selectMode && onToggleSelectRow) {
+                            void Haptics.selectionAsync();
+                            onToggleSelectRow(it.id);
+                          } else {
+                            onOpenRow(it);
+                          }
+                        }}
+                        onLongPress={() => {
+                          if (selectMode) return;
+                          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          setMovingCard(it);
+                          setMoveTargetRow(rk);
+                          setMoveTargetCol(ck);
+                        }}
+                      >
+                        {selectMode &&
+                          (isSel ? (
+                            <IconCheckSquare size={12} color={theme.accent} />
+                          ) : (
+                            <IconSquare size={12} color={theme.textDim} />
+                          ))}
+                        <Text style={[styles.matrixChipTxt, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                          {it.title || "Untitled"}
+                        </Text>
+                      </Pressable>
+                      {!selectMode && (rowKeys.length > 1 || colKeys.length > 1) && (
+                        <Pressable
+                          hitSlop={6}
+                          accessibilityLabel={`Move ${it.title || "item"} to cell`}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            setMovingCard(it);
+                            setMoveTargetRow(rk);
+                            setMoveTargetCol(ck);
+                          }}
+                        >
+                          <IconMove size={11} color={theme.textDim} />
+                        </Pressable>
+                      )}
+                    </View>
+                  );
+                })}
+                {items.length > 4 && (
+                  <Text style={[styles.metaTxt, { color: theme.textMuted }]}>
+                    +{items.length - 4} more
+                  </Text>
+                )}
+                {onAddItem && !selectMode && (
+                  <Pressable
+                    style={[
+                      styles.matrixAddCellBtn,
+                      { borderColor: theme.border, backgroundColor: theme.bgElevated },
+                    ]}
+                    onPress={handleCellAdd}
+                  >
+                    <IconPlus size={11} color={theme.textMuted} />
+                  </Pressable>
+                )}
+              </View>
+            )}
+          </View>
+        );
+      })}
+    </View>
+  );
+
   return (
-    <View style={{ gap: 8 }}>
+    <View style={[{ gap: 8 }, primaryScroll && { flex: 1 }]}>
       <View style={styles.viewInfoRow}>
-        <Text style={[styles.metaTxt, { color: theme.textMuted }]}>
+        <Text style={[styles.metaTxt, { color: theme.textMuted, flex: 1 }]} numberOfLines={1}>
           {rowField || "Rows"} × {colField || "Cols"}
           {pivotMode && matrixMetric !== "count" && matrixValueField
             ? ` · ${matrixMetric.toUpperCase()} ${matrixValueField}`
             : ""}
+          {hiddenColCount > 0 ? ` · ${visibleColKeys.length}/${colKeys.length} cols` : ""}
         </Text>
+        {hiddenColCount > 0 && (
+          <Pressable
+            style={[styles.tinyBtn, { borderColor: theme.accentBorder, backgroundColor: theme.accentBg }]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setColLimit((prev) => prev + MATRIX_COL_PAGE_SIZE);
+            }}
+          >
+            <Text style={[styles.tinyBtnTxt, { color: theme.accent }]}>
+              +{Math.min(MATRIX_COL_PAGE_SIZE, hiddenColCount)} cols
+            </Text>
+          </Pressable>
+        )}
         <View style={styles.segWrap}>
           {(["cards", "pivot"] as const).map((m) => {
             const active = (m === "pivot") === pivotMode;
@@ -2676,16 +2979,21 @@ function MatrixCollectionView({
       <ScrollView
         horizontal
         nestedScrollEnabled
-        style={[styles.matrixBox, { borderColor: theme.border, backgroundColor: theme.bg }]}
+        style={[
+          styles.matrixBox,
+          { borderColor: theme.border, backgroundColor: theme.bg },
+          primaryScroll && { flex: 1 },
+        ]}
+        contentContainerStyle={primaryScroll ? { flexGrow: 1 } : undefined}
       >
-        <View>
+        <View style={primaryScroll ? { flex: 1 } : undefined}>
           <View style={[styles.matrixRow, { backgroundColor: theme.bg, borderBottomColor: theme.border }]}>
             <View style={[styles.matrixRowHead, { borderRightColor: theme.rowSep }]}>
               <Text style={[styles.matrixHeadTxt, { color: theme.textMuted }]} numberOfLines={1}>
                 {rowField || "Group"}
               </Text>
             </View>
-            {colKeys.map((ck) => (
+            {visibleColKeys.map((ck) => (
               <View key={ck} style={[styles.matrixCell, { borderRightColor: theme.rowSep }]}>
                 <Text style={[styles.matrixHeadTxt, { color: theme.textSoft }]} numberOfLines={1}>
                   {ck}
@@ -2694,137 +3002,49 @@ function MatrixCollectionView({
             ))}
           </View>
 
-          {rowKeys.map((rk) => (
-            <View key={rk} style={[styles.matrixRow, { borderBottomColor: theme.rowSep }]}>
-              <View style={[styles.matrixRowHead, { borderRightColor: theme.rowSep, backgroundColor: theme.surfaceHover }]}>
-                <Text style={[styles.matrixHeadTxt, { color: theme.textSoft }]} numberOfLines={2}>
-                  {rk}
-                </Text>
-              </View>
-              {colKeys.map((ck) => {
-                const items = cells.get(`${rk}\u0000${ck}`) ?? [];
-                const pivotCell = pivotMode ? computePivotCell(items) : null;
-                const handleCellAdd = () => {
-                  if (!onAddItem) return;
-                  void Haptics.selectionAsync();
-                  const initialProps: Record<string, PropValue> = {};
-                  if (rowField && rk !== "None" && rk !== "All") initialProps[rowField] = rk;
-                  if (colField && ck !== "None" && ck !== "All") initialProps[colField] = ck;
-                  onAddItem(block ?? null, initialProps);
-                };
-                return (
-                  <View key={ck} style={[styles.matrixCell, { borderRightColor: theme.rowSep }]}>
-                    {pivotCell ? (
-                      <Text
-                        style={[
-                          styles.pivotNum,
-                          { color: pivotCell.active ? theme.accent : theme.textDim },
-                        ]}
-                      >
-                        {pivotCell.display === "—" ? "" : pivotCell.display}
-                      </Text>
-                    ) : (
-                      <View style={{ gap: 4 }}>
-                        {items.slice(0, 4).map((it) => {
-                          const isSel = Boolean(selectMode && selectedRowIds?.has(it.id));
-                          return (
-                            <View
-                              key={it.id}
-                              style={[
-                                styles.matrixChip,
-                                {
-                                  flexDirection: "row",
-                                  alignItems: "center",
-                                  gap: 4,
-                                  backgroundColor: isSel ? theme.accentBg : theme.bgCard,
-                                  borderColor: isSel ? theme.accent : theme.border,
-                                },
-                              ]}
-                            >
-                              <Pressable
-                                style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 4 }}
-                                onPress={() => {
-                                  if (selectMode && onToggleSelectRow) {
-                                    void Haptics.selectionAsync();
-                                    onToggleSelectRow(it.id);
-                                  } else {
-                                    onOpenRow(it);
-                                  }
-                                }}
-                                onLongPress={() => {
-                                  if (selectMode) return;
-                                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                                  setMovingCard(it);
-                                  setMoveTargetRow(rk);
-                                  setMoveTargetCol(ck);
-                                }}
-                              >
-                                {selectMode &&
-                                  (isSel ? (
-                                    <IconCheckSquare size={12} color={theme.accent} />
-                                  ) : (
-                                    <IconSquare size={12} color={theme.textDim} />
-                                  ))}
-                                <Text style={[styles.matrixChipTxt, { color: theme.text, flex: 1 }]} numberOfLines={1}>
-                                  {it.title || "Untitled"}
-                                </Text>
-                              </Pressable>
-                              {!selectMode && (rowKeys.length > 1 || colKeys.length > 1) && (
-                                <Pressable
-                                  hitSlop={6}
-                                  accessibilityLabel={`Move ${it.title || "item"} to cell`}
-                                  onPress={() => {
-                                    void Haptics.selectionAsync();
-                                    setMovingCard(it);
-                                    setMoveTargetRow(rk);
-                                    setMoveTargetCol(ck);
-                                  }}
-                                >
-                                  <IconMove size={11} color={theme.textDim} />
-                                </Pressable>
-                              )}
-                            </View>
-                          );
-                        })}
-                        {items.length > 4 && (
-                          <Text style={[styles.metaTxt, { color: theme.textMuted }]}>
-                            +{items.length - 4} more
-                          </Text>
-                        )}
-                        {onAddItem && !selectMode && (
-                          <Pressable
-                            style={[
-                              styles.matrixAddCellBtn,
-                              { borderColor: theme.border, backgroundColor: theme.bgElevated },
-                            ]}
-                            onPress={handleCellAdd}
-                          >
-                            <IconPlus size={11} color={theme.textMuted} />
-                          </Pressable>
-                        )}
-                      </View>
-                    )}
-                  </View>
-                );
-              })}
-            </View>
-          ))}
+          {primaryScroll ? (
+            <FlatList
+              data={rowKeys}
+              keyExtractor={(rk) => rk}
+              renderItem={({ item: rk }) => renderMatrixRow(rk)}
+              windowSize={5}
+              initialNumToRender={12}
+              maxToRenderPerBatch={8}
+              removeClippedSubviews
+              style={{ flex: 1 }}
+              contentContainerStyle={{ paddingBottom: 24 }}
+              keyboardShouldPersistTaps="handled"
+            />
+          ) : (
+            embeddedRowKeys.map((rk) => renderMatrixRow(rk))
+          )}
         </View>
       </ScrollView>
 
-      <BottomSheet
-        visible={Boolean(movingCard)}
-        onClose={() => setMovingCard(null)}
-        title={`Move "${movingCard?.title || "Item"}"`}
-        maxHeightFraction={0.62}
-      >
-        {movingCard && (
-          <View style={styles.schedSheetBody}>
+      {!primaryScroll && rowKeys.length > embeddedRowKeys.length && (
+        <Pressable
+          style={[styles.showMoreBtn, { borderColor: theme.border, backgroundColor: theme.bgCard }]}
+          onPress={() => setEmbeddedRowLimit((prev) => prev + MATRIX_EMBEDDED_ROW_PAGE_SIZE)}
+        >
+          <Text style={[styles.tinyBtnTxt, { color: theme.accent }]}>
+            Show {Math.min(MATRIX_EMBEDDED_ROW_PAGE_SIZE, rowKeys.length - embeddedRowKeys.length)} more rows ({embeddedRowKeys.length} of {rowKeys.length})
+          </Text>
+        </Pressable>
+      )}
+
+      {movingCard !== null && (
+        <BottomSheet
+          visible
+          onClose={() => setMovingCard(null)}
+          title={`Move "${movingCard.title || "Item"}"`}
+          maxHeightFraction={0.62}
+        >
+          <ScrollView contentContainerStyle={styles.schedSheetBody}>
             {rowField ? (
               <View style={{ gap: 6 }}>
                 <Text style={[styles.schedLabel, { color: theme.textMuted }]}>{rowField}</Text>
-                <View style={styles.schedPillRow}>
-                  {rowKeys.map((rkOpt) => {
+                <View style={[styles.schedPillRow, { flexWrap: "wrap" }]}>
+                  {rowKeys.slice(0, 60).map((rkOpt) => {
                     const active = moveTargetRow === rkOpt;
                     return (
                       <Pressable
@@ -2832,6 +3052,8 @@ function MatrixCollectionView({
                         style={[
                           styles.schedQuickBtn,
                           {
+                            flex: 0,
+                            paddingHorizontal: 10,
                             backgroundColor: active ? theme.accentBg : theme.bgElevated,
                             borderColor: active ? theme.accentBorder : theme.border,
                           },
@@ -2859,8 +3081,8 @@ function MatrixCollectionView({
             {colField ? (
               <View style={{ gap: 6 }}>
                 <Text style={[styles.schedLabel, { color: theme.textMuted }]}>{colField}</Text>
-                <View style={styles.schedPillRow}>
-                  {colKeys.map((ckOpt) => {
+                <View style={[styles.schedPillRow, { flexWrap: "wrap" }]}>
+                  {colKeys.slice(0, 60).map((ckOpt) => {
                     const active = moveTargetCol === ckOpt;
                     return (
                       <Pressable
@@ -2868,6 +3090,8 @@ function MatrixCollectionView({
                         style={[
                           styles.schedQuickBtn,
                           {
+                            flex: 0,
+                            paddingHorizontal: 10,
                             backgroundColor: active ? theme.accentBg : theme.bgElevated,
                             borderColor: active ? theme.accentBorder : theme.border,
                           },
@@ -2911,9 +3135,9 @@ function MatrixCollectionView({
                 Move to cell
               </Text>
             </Pressable>
-          </View>
-        )}
-      </BottomSheet>
+          </ScrollView>
+        </BottomSheet>
+      )}
     </View>
   );
 }
@@ -2928,10 +3152,12 @@ function TreeCollectionView({
   selectMode,
   selectedRowIds,
   onToggleSelectRow,
+  primaryScroll = false,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const parentField = activeSavedView?.treeParentField || "";
   const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
+  const [embeddedLimit, setEmbeddedLimit] = useState(TREE_EMBEDDED_PAGE_SIZE);
 
   const { roots, childrenOf } = useMemo(() => {
     const idSet = new Set(rows.map((r) => r.id));
@@ -3009,69 +3235,104 @@ function TreeCollectionView({
     return out;
   }, [roots, childrenOf, collapsed]);
 
+  const renderTreeRow = (
+    { node, depth, hasKids }: { node: TrackrNode; depth: number; hasKids: boolean },
+    idx: number,
+  ) => {
+    const isClosed = Boolean(collapsed[node.id]);
+    const isSel = Boolean(selectMode && selectedRowIds?.has(node.id));
+    return (
+      <View
+        key={node.id}
+        style={[
+          styles.treeRow,
+          {
+            paddingLeft: 10 + Math.min(depth, 5) * 18,
+            borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
+            borderTopColor: theme.rowSep,
+            backgroundColor: isSel ? theme.accentBg : "transparent",
+          },
+        ]}
+      >
+        {hasKids ? (
+          <Pressable
+            hitSlop={8}
+            style={styles.treeToggle}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setCollapsed((prev) => ({ ...prev, [node.id]: !prev[node.id] }));
+            }}
+          >
+            {isClosed ? (
+              <IconChevronRight size={14} color={theme.textMuted} />
+            ) : (
+              <IconChevronDown size={14} color={theme.textMuted} />
+            )}
+          </Pressable>
+        ) : (
+          <View style={styles.treeToggle}>
+            <View style={[styles.treeDot, { backgroundColor: theme.textDim }]} />
+          </View>
+        )}
+        <Pressable
+          style={{ flex: 1, paddingVertical: 9, flexDirection: "row", alignItems: "center", gap: 7 }}
+          onPress={() => {
+            if (selectMode && onToggleSelectRow) {
+              void Haptics.selectionAsync();
+              onToggleSelectRow(node.id);
+            } else {
+              onOpenRow(node);
+            }
+          }}
+        >
+          {selectMode &&
+            (isSel ? (
+              <IconCheckSquare size={15} color={theme.accent} />
+            ) : (
+              <IconSquare size={15} color={theme.textDim} />
+            ))}
+          <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+            {node.title || "Untitled"}
+          </Text>
+        </Pressable>
+        <IconChevronRight size={13} color={theme.textDim} />
+      </View>
+    );
+  };
+
+  if (primaryScroll) {
+    return (
+      <View style={[styles.subCard, { flex: 1, backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+        <FlatList
+          data={flatRows}
+          keyExtractor={(item) => String(item.node.id)}
+          renderItem={({ item, index }) => renderTreeRow(item, index)}
+          windowSize={7}
+          initialNumToRender={20}
+          maxToRenderPerBatch={14}
+          removeClippedSubviews
+          style={{ flex: 1 }}
+          contentContainerStyle={{ paddingBottom: 24 }}
+          keyboardShouldPersistTaps="handled"
+        />
+      </View>
+    );
+  }
+
+  const visibleRows = flatRows.slice(0, embeddedLimit);
   return (
     <View style={[styles.subCard, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
-      {flatRows.map(({ node, depth, hasKids }, idx) => {
-        const isClosed = Boolean(collapsed[node.id]);
-        const isSel = Boolean(selectMode && selectedRowIds?.has(node.id));
-        return (
-          <View
-            key={node.id}
-            style={[
-              styles.treeRow,
-              {
-                paddingLeft: 10 + Math.min(depth, 5) * 18,
-                borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
-                borderTopColor: theme.rowSep,
-                backgroundColor: isSel ? theme.accentBg : "transparent",
-              },
-            ]}
-          >
-            {hasKids ? (
-              <Pressable
-                hitSlop={8}
-                style={styles.treeToggle}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setCollapsed((prev) => ({ ...prev, [node.id]: !prev[node.id] }));
-                }}
-              >
-                {isClosed ? (
-                  <IconChevronRight size={14} color={theme.textMuted} />
-                ) : (
-                  <IconChevronDown size={14} color={theme.textMuted} />
-                )}
-              </Pressable>
-            ) : (
-              <View style={styles.treeToggle}>
-                <View style={[styles.treeDot, { backgroundColor: theme.textDim }]} />
-              </View>
-            )}
-            <Pressable
-              style={{ flex: 1, paddingVertical: 9, flexDirection: "row", alignItems: "center", gap: 7 }}
-              onPress={() => {
-                if (selectMode && onToggleSelectRow) {
-                  void Haptics.selectionAsync();
-                  onToggleSelectRow(node.id);
-                } else {
-                  onOpenRow(node);
-                }
-              }}
-            >
-              {selectMode &&
-                (isSel ? (
-                  <IconCheckSquare size={15} color={theme.accent} />
-                ) : (
-                  <IconSquare size={15} color={theme.textDim} />
-                ))}
-              <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
-                {node.title || "Untitled"}
-              </Text>
-            </Pressable>
-            <IconChevronRight size={13} color={theme.textDim} />
-          </View>
-        );
-      })}
+      {visibleRows.map((entry, idx) => renderTreeRow(entry, idx))}
+      {flatRows.length > visibleRows.length && (
+        <Pressable
+          style={[styles.unschedRow, { borderTopColor: theme.rowSep, justifyContent: "center" }]}
+          onPress={() => setEmbeddedLimit((prev) => prev + TREE_EMBEDDED_PAGE_SIZE)}
+        >
+          <Text style={[styles.tinyBtnTxt, { color: theme.accent }]}>
+            Show {Math.min(TREE_EMBEDDED_PAGE_SIZE, flatRows.length - visibleRows.length)} more ({visibleRows.length} of {flatRows.length})
+          </Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -3620,25 +3881,41 @@ function LightboxCollectionView({
   selectMode,
   selectedRowIds,
   onToggleSelectRow,
+  primaryScroll = false,
 }: ExtraViewProps) {
   const { theme } = useTheme();
+  const { width: winWidth } = useWindowDimensions();
   const imgField = activeSavedView?.lightboxImageField;
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [embeddedLimit, setEmbeddedLimit] = useState(LIGHTBOX_EMBEDDED_PAGE_SIZE);
   const hydratedRequestedRef = useRef<Set<number>>(new Set());
+  const modalListRef = useRef<FlatList<(typeof items)[number]> | null>(null);
+  const onEnsureNodeBodyRef = useRef(onEnsureNodeBody);
+  onEnsureNodeBodyRef.current = onEnsureNodeBody;
 
-  // Hydrate body_omitted items so body-embedded images render instead of empty placeholders
+  const hydrateNodeIfNeeded = useCallback((node: TrackrNode) => {
+    const ensure = onEnsureNodeBodyRef.current;
+    if (!ensure || !node.body_omitted) return;
+    if (hydratedRequestedRef.current.has(node.id)) return;
+    hydratedRequestedRef.current.add(node.id);
+    ensure(node.id);
+  }, []);
+
+  // Hydrate initial window of body_omitted items so visible body-embedded images render
   useEffect(() => {
     if (!onEnsureNodeBody) return;
+    const cap = primaryScroll ? 16 : embeddedLimit;
     let queued = 0;
-    for (const n of rows) {
-      if (queued >= 24) break;
+    for (let i = 0; i < rows.length && i < cap; i += 1) {
+      if (queued >= 16) break;
+      const n = rows[i];
       if (!n.body_omitted) continue;
       if (hydratedRequestedRef.current.has(n.id)) continue;
       hydratedRequestedRef.current.add(n.id);
       onEnsureNodeBody(n.id);
       queued += 1;
     }
-  }, [rows, onEnsureNodeBody]);
+  }, [rows, onEnsureNodeBody, primaryScroll, embeddedLimit]);
 
   const items = useMemo(
     () =>
@@ -3660,75 +3937,135 @@ function LightboxCollectionView({
     [rows, imgField, server],
   );
 
+  const onGridViewableItemsChangedRef = useRef(
+    ({ viewableItems }: { viewableItems: Array<{ item?: unknown }> }) => {
+      for (let i = 0; i < viewableItems.length; i += 1) {
+        const item = viewableItems[i]?.item as { node?: TrackrNode } | undefined;
+        if (item?.node) hydrateNodeIfNeeded(item.node);
+      }
+    },
+  );
+  const gridViewabilityConfigRef = useRef({ itemVisiblePercentThreshold: 20 });
+
   const current = viewerIndex !== null ? items[viewerIndex] ?? null : null;
+  const slideWidth = Math.max(240, winWidth);
+  const LIGHTBOX_GRID_ROW_HEIGHT = 166;
+
+  const navigateModalTo = (nextIdx: number) => {
+    if (nextIdx < 0 || nextIdx >= items.length) return;
+    setViewerIndex(nextIdx);
+    modalListRef.current?.scrollToIndex({ index: nextIdx, animated: true });
+    const target = items[nextIdx]?.node;
+    if (target) hydrateNodeIfNeeded(target);
+  };
+
+  const renderLightboxCard = (item: (typeof items)[number], idx: number) => {
+    const isSel = Boolean(selectMode && selectedRowIds?.has(item.node.id));
+    return (
+      <Pressable
+        key={item.node.id}
+        style={[
+          styles.lightboxCard,
+          {
+            backgroundColor: isSel ? theme.accentBg : theme.bgCard,
+            borderColor: isSel ? theme.accent : theme.border,
+            borderWidth: isSel ? 1.5 : StyleSheet.hairlineWidth,
+          },
+        ]}
+        onPress={() => {
+          void Haptics.selectionAsync();
+          if (selectMode && onToggleSelectRow) {
+            onToggleSelectRow(item.node.id);
+          } else if (item.imageUrl) {
+            setViewerIndex(idx);
+          } else {
+            onOpenRow(item.node);
+          }
+        }}
+      >
+        {item.imageSource ? (
+          <Image source={item.imageSource} style={styles.lightboxThumb} resizeMode="cover" />
+        ) : (
+          <View style={[styles.lightboxThumbPlaceholder, { backgroundColor: theme.bgElevated }]}>
+            <IconImage size={24} color={theme.textDim} />
+          </View>
+        )}
+        {selectMode && (
+          <View
+            style={[
+              styles.lightboxSelectBadge,
+              { backgroundColor: theme.bgCard, borderColor: isSel ? theme.accent : theme.borderStrong },
+            ]}
+          >
+            {isSel ? (
+              <IconCheckSquare size={15} color={theme.accent} />
+            ) : (
+              <IconSquare size={15} color={theme.textDim} />
+            )}
+          </View>
+        )}
+        <View style={styles.lightboxCaption}>
+          <Text style={[styles.lightboxTitle, { color: theme.text }]} numberOfLines={1}>
+            {item.node.title || "Untitled"}
+          </Text>
+        </View>
+      </Pressable>
+    );
+  };
+
+  const embeddedItems = primaryScroll ? items : items.slice(0, embeddedLimit);
 
   return (
-    <View>
-      <View style={styles.lightboxGrid}>
-        {items.map((item, idx) => {
-          const isSel = Boolean(selectMode && selectedRowIds?.has(item.node.id));
-          return (
+    <View style={primaryScroll ? { flex: 1 } : undefined}>
+      {primaryScroll ? (
+        <FlatList
+          data={items}
+          keyExtractor={(item) => String(item.node.id)}
+          numColumns={2}
+          columnWrapperStyle={styles.lightboxColumnWrap}
+          renderItem={({ item, index }) => renderLightboxCard(item, index)}
+          getItemLayout={(_data, index) => ({
+            length: LIGHTBOX_GRID_ROW_HEIGHT,
+            offset: LIGHTBOX_GRID_ROW_HEIGHT * index,
+            index,
+          })}
+          windowSize={3}
+          maxToRenderPerBatch={2}
+          initialNumToRender={4}
+          removeClippedSubviews
+          onViewableItemsChanged={onGridViewableItemsChangedRef.current}
+          viewabilityConfig={gridViewabilityConfigRef.current}
+          style={{ flex: 1 }}
+          contentContainerStyle={{ gap: 8, paddingBottom: 28 }}
+          keyboardShouldPersistTaps="handled"
+        />
+      ) : (
+        <View style={{ gap: 8 }}>
+          <View style={styles.lightboxGrid}>
+            {embeddedItems.map((item, idx) => renderLightboxCard(item, idx))}
+          </View>
+          {items.length > embeddedItems.length && (
             <Pressable
-              key={item.node.id}
-              style={[
-                styles.lightboxCard,
-                {
-                  backgroundColor: isSel ? theme.accentBg : theme.bgCard,
-                  borderColor: isSel ? theme.accent : theme.border,
-                  borderWidth: isSel ? 1.5 : StyleSheet.hairlineWidth,
-                },
-              ]}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                if (selectMode && onToggleSelectRow) {
-                  onToggleSelectRow(item.node.id);
-                } else if (item.imageUrl) {
-                  setViewerIndex(idx);
-                } else {
-                  onOpenRow(item.node);
-                }
-              }}
+              style={[styles.showMoreBtn, { borderColor: theme.border, backgroundColor: theme.bgCard }]}
+              onPress={() => setEmbeddedLimit((prev) => prev + LIGHTBOX_EMBEDDED_PAGE_SIZE)}
             >
-              {item.imageSource ? (
-                <Image source={item.imageSource} style={styles.lightboxThumb} resizeMode="cover" />
-              ) : (
-                <View style={[styles.lightboxThumbPlaceholder, { backgroundColor: theme.bgElevated }]}>
-                  <IconImage size={24} color={theme.textDim} />
-                </View>
-              )}
-              {selectMode && (
-                <View
-                  style={[
-                    styles.lightboxSelectBadge,
-                    { backgroundColor: theme.bgCard, borderColor: isSel ? theme.accent : theme.borderStrong },
-                  ]}
-                >
-                  {isSel ? (
-                    <IconCheckSquare size={15} color={theme.accent} />
-                  ) : (
-                    <IconSquare size={15} color={theme.textDim} />
-                  )}
-                </View>
-              )}
-              <View style={styles.lightboxCaption}>
-                <Text style={[styles.lightboxTitle, { color: theme.text }]} numberOfLines={1}>
-                  {item.node.title || "Untitled"}
-                </Text>
-              </View>
+              <Text style={[styles.tinyBtnTxt, { color: theme.accent }]}>
+                Show {Math.min(LIGHTBOX_EMBEDDED_PAGE_SIZE, items.length - embeddedItems.length)} more ({embeddedItems.length} of {items.length})
+              </Text>
             </Pressable>
-          );
-        })}
-      </View>
+          )}
+        </View>
+      )}
 
-      <Modal
-        visible={current !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setViewerIndex(null)}
-      >
-        {current && (
+      {viewerIndex !== null && current !== null && (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => setViewerIndex(null)}
+        >
           <View style={styles.lightboxModal}>
-            <View style={styles.lightboxModalTop}>
+            <View style={[styles.lightboxModalTop, { paddingHorizontal: 14 }]}>
               <Text style={styles.lightboxModalTitle} numberOfLines={1}>
                 {current.node.title || "Untitled"}
               </Text>
@@ -3749,31 +4086,67 @@ function LightboxCollectionView({
               </View>
             </View>
 
-            {current.imageSource && (
-              <Image
-                source={current.imageSource}
-                style={styles.lightboxFullImg}
-                resizeMode="contain"
-              />
-            )}
+            <FlatList
+              ref={modalListRef}
+              data={items}
+              horizontal
+              pagingEnabled
+              showsHorizontalScrollIndicator={false}
+              keyExtractor={(item) => String(item.node.id)}
+              initialScrollIndex={viewerIndex}
+              getItemLayout={(_data, index) => ({
+                length: slideWidth,
+                offset: slideWidth * index,
+                index,
+              })}
+              windowSize={3}
+              maxToRenderPerBatch={2}
+              initialNumToRender={2}
+              removeClippedSubviews
+              onMomentumScrollEnd={(evt) => {
+                const nextIdx = Math.max(
+                  0,
+                  Math.min(items.length - 1, Math.round(evt.nativeEvent.contentOffset.x / slideWidth)),
+                );
+                if (nextIdx !== viewerIndex) {
+                  setViewerIndex(nextIdx);
+                  const target = items[nextIdx]?.node;
+                  if (target) hydrateNodeIfNeeded(target);
+                }
+              }}
+              style={{ flex: 1 }}
+              renderItem={({ item }) => (
+                <View style={[styles.lightboxSlide, { width: slideWidth }]}>
+                  {item.imageSource ? (
+                    <Image
+                      source={item.imageSource}
+                      style={styles.lightboxFullImg}
+                      resizeMode="contain"
+                    />
+                  ) : (
+                    <View style={[styles.lightboxThumbPlaceholder, { width: 160, height: 160, borderRadius: 12, backgroundColor: "rgba(255,255,255,0.08)" }]}>
+                      <IconImage size={36} color="#888" />
+                    </View>
+                  )}
+                </View>
+              )}
+            />
 
-            <View style={styles.lightboxNavRow}>
+            <View style={[styles.lightboxNavRow, { paddingHorizontal: 26 }]}>
               <Pressable
                 style={styles.lightboxModalBtn}
                 disabled={viewerIndex === 0}
-                onPress={() => setViewerIndex((i) => (i !== null && i > 0 ? i - 1 : i))}
+                onPress={() => navigateModalTo(viewerIndex - 1)}
               >
                 <IconChevronLeft size={18} color={viewerIndex === 0 ? "#666" : "#fff"} />
               </Pressable>
               <Text style={{ color: "#ccc", fontSize: 13 }}>
-                {(viewerIndex ?? 0) + 1} / {items.length}
+                {viewerIndex + 1} / {items.length}
               </Text>
               <Pressable
                 style={styles.lightboxModalBtn}
                 disabled={viewerIndex === items.length - 1}
-                onPress={() =>
-                  setViewerIndex((i) => (i !== null && i < items.length - 1 ? i + 1 : i))
-                }
+                onPress={() => navigateModalTo(viewerIndex + 1)}
               >
                 <IconChevronRight
                   size={18}
@@ -3782,8 +4155,8 @@ function LightboxCollectionView({
               </Pressable>
             </View>
           </View>
-        )}
-      </Modal>
+        </Modal>
+      )}
     </View>
   );
 }
@@ -3798,9 +4171,11 @@ function TrackerCollectionView({
   selectMode,
   selectedRowIds,
   onToggleSelectRow,
+  primaryScroll = false,
 }: ExtraViewProps) {
   const { theme } = useTheme();
   const [weekOffset, setWeekOffset] = useState(0);
+  const [embeddedLimit, setEmbeddedLimit] = useState(TRACKER_EMBEDDED_PAGE_SIZE);
   const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
   const today = useMemo(() => new Date(), []);
   const todayStr = isoFromDate(today);
@@ -3839,8 +4214,79 @@ function TrackerCollectionView({
   const checkedBorder =
     theme.mode === "light" ? "rgba(15, 123, 108, 0.45)" : "rgba(77, 171, 122, 0.52)";
 
+  const renderTrackerRow = (node: TrackrNode, idx: number) => {
+    const dates = parseCompletedDates(node);
+    const streak = computeStreak(dates, today);
+    const isSel = Boolean(selectMode && selectedRowIds?.has(node.id));
+    return (
+      <View
+        key={node.id}
+        style={[
+          styles.trackerRow,
+          idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.rowSep },
+          isSel && { backgroundColor: theme.accentBg },
+        ]}
+      >
+        <Pressable
+          style={styles.trackerNameCol}
+          onPress={() => {
+            if (selectMode && onToggleSelectRow) {
+              void Haptics.selectionAsync();
+              onToggleSelectRow(node.id);
+            } else {
+              onOpenRow(node);
+            }
+          }}
+        >
+          {selectMode &&
+            (isSel ? (
+              <IconCheckSquare size={15} color={theme.accent} />
+            ) : (
+              <IconSquare size={15} color={theme.textDim} />
+            ))}
+          <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+            {node.title || "Untitled"}
+          </Text>
+          {streak > 0 && (
+            <View style={[styles.streakPill, { backgroundColor: theme.warnBg }]}>
+              <Text style={[styles.streakTxt, { color: theme.warn }]}>{streak}d</Text>
+            </View>
+          )}
+        </Pressable>
+        <View style={styles.trackerDayGroup}>
+          {days.map((d) => {
+            const checked = dates.has(d.iso);
+            return (
+              <Pressable
+                key={d.iso}
+                style={[
+                  styles.trackerCell,
+                  {
+                    backgroundColor: checked ? checkedBg : d.isToday ? theme.accentBg : "transparent",
+                    borderColor: checked ? checkedBorder : d.isToday ? theme.accentBorder : theme.border,
+                  },
+                ]}
+                onPress={() => toggleDate(node, d.iso)}
+              >
+                {checked && <IconCheck size={12} color={theme.ok} strokeWidth={2.5} />}
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+    );
+  };
+
+  const embeddedRows = primaryScroll ? rows : rows.slice(0, embeddedLimit);
+
   return (
-    <View style={[styles.subCard, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+    <View
+      style={[
+        styles.subCard,
+        { backgroundColor: theme.bg, borderColor: theme.border },
+        primaryScroll && { flex: 1 },
+      ]}
+    >
       <View style={[styles.trackerHeader, { borderBottomColor: theme.border, backgroundColor: theme.bg }]}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Pressable
@@ -3898,68 +4344,34 @@ function TrackerCollectionView({
         </View>
       </View>
 
-      {rows.map((node, idx) => {
-        const dates = parseCompletedDates(node);
-        const streak = computeStreak(dates, today);
-        const isSel = Boolean(selectMode && selectedRowIds?.has(node.id));
-        return (
-          <View
-            key={node.id}
-            style={[
-              styles.trackerRow,
-              idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.rowSep },
-              isSel && { backgroundColor: theme.accentBg },
-            ]}
-          >
+      {primaryScroll ? (
+        <FlatList
+          data={rows}
+          keyExtractor={(node) => String(node.id)}
+          renderItem={({ item, index }) => renderTrackerRow(item, index)}
+          windowSize={7}
+          initialNumToRender={16}
+          maxToRenderPerBatch={12}
+          removeClippedSubviews
+          style={{ flex: 1 }}
+          contentContainerStyle={{ paddingBottom: 24 }}
+          keyboardShouldPersistTaps="handled"
+        />
+      ) : (
+        <>
+          {embeddedRows.map((node, idx) => renderTrackerRow(node, idx))}
+          {rows.length > embeddedRows.length && (
             <Pressable
-              style={styles.trackerNameCol}
-              onPress={() => {
-                if (selectMode && onToggleSelectRow) {
-                  void Haptics.selectionAsync();
-                  onToggleSelectRow(node.id);
-                } else {
-                  onOpenRow(node);
-                }
-              }}
+              style={[styles.unschedRow, { borderTopColor: theme.rowSep, justifyContent: "center" }]}
+              onPress={() => setEmbeddedLimit((prev) => prev + TRACKER_EMBEDDED_PAGE_SIZE)}
             >
-              {selectMode &&
-                (isSel ? (
-                  <IconCheckSquare size={15} color={theme.accent} />
-                ) : (
-                  <IconSquare size={15} color={theme.textDim} />
-                ))}
-              <Text style={[styles.rowTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
-                {node.title || "Untitled"}
+              <Text style={[styles.tinyBtnTxt, { color: theme.accent }]}>
+                Show {Math.min(TRACKER_EMBEDDED_PAGE_SIZE, rows.length - embeddedRows.length)} more ({embeddedRows.length} of {rows.length})
               </Text>
-              {streak > 0 && (
-                <View style={[styles.streakPill, { backgroundColor: theme.warnBg }]}>
-                  <Text style={[styles.streakTxt, { color: theme.warn }]}>{streak}d</Text>
-                </View>
-              )}
             </Pressable>
-            <View style={styles.trackerDayGroup}>
-              {days.map((d) => {
-                const checked = dates.has(d.iso);
-                return (
-                  <Pressable
-                    key={d.iso}
-                    style={[
-                      styles.trackerCell,
-                      {
-                        backgroundColor: checked ? checkedBg : d.isToday ? theme.accentBg : "transparent",
-                        borderColor: checked ? checkedBorder : d.isToday ? theme.accentBorder : theme.border,
-                      },
-                    ]}
-                    onPress={() => toggleDate(node, d.iso)}
-                  >
-                    {checked && <IconCheck size={12} color={theme.ok} strokeWidth={2.5} />}
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-        );
-      })}
+          )}
+        </>
+      )}
     </View>
   );
 }
@@ -5137,6 +5549,7 @@ const styles = StyleSheet.create({
   heatCol: { gap: 3 },
   heatCell: { width: 13, height: 13, borderRadius: 3 },
   lightboxGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  lightboxColumnWrap: { justifyContent: "space-between", gap: 8 },
   lightboxCard: {
     width: "48.5%",
     borderRadius: 8,
@@ -5157,7 +5570,19 @@ const styles = StyleSheet.create({
     backgroundColor: "#141414",
     justifyContent: "space-between",
     paddingVertical: 44,
+  },
+  lightboxSlide: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
     paddingHorizontal: 14,
+  },
+  showMoreBtn: {
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingVertical: 10,
+    alignItems: "center",
+    justifyContent: "center",
   },
   lightboxModalTop: {
     flexDirection: "row",
@@ -5174,7 +5599,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  lightboxFullImg: { width: "100%", height: "72%" },
+  lightboxFullImg: { width: "100%", height: "86%" },
   lightboxNavRow: {
     flexDirection: "row",
     alignItems: "center",

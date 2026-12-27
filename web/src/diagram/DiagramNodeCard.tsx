@@ -307,11 +307,8 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
   const isLabel = () => node.type === "text" && node.cardStyle === "label";
   const isSemantic = () => s.semanticZoom() && !isEditing() && !(node.type === "file" && isCanvasImagePath(node.file ?? ""));
   const isFocusConnected = () => Boolean(!isSelected() && s.connectedFocus()?.nodes.has(node.id));
-  const dragOffset = () => s.dragPreview()?.offsets.get(node.id) ?? null;
-  const resizeBox = () => {
-    const rp = s.resizePreview();
-    return rp && rp.nodeId === node.id ? rp : null;
-  };
+  const dragOffset = () => s.nodeDragOffset(node.id);
+  const resizeBox = () => s.nodeResizeBox(node.id);
   const col = () => resolveCanvasColor(node.color);
   const linkedFileNode = createMemo(() => {
     if (node.type !== "file" || !node.file) return null;

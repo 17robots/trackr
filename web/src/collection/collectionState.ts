@@ -8,6 +8,7 @@ import {
   parseCollectionFields,
   parseFlatDcf,
   relationTargetOf,
+  selectSourceCollectionIdOf,
   type BaseSortRule,
   type FormField,
   type ModelForm,
@@ -15,6 +16,7 @@ import {
   type PropValue,
   type SavedBaseView,
   type TrackrNode,
+  type ViewHighlightRule,
 } from "../api";
 import {
   boardGrouping,
@@ -48,6 +50,18 @@ export interface CollectionRefs {
   searchInput?: HTMLInputElement;
   loadMoreBar?: HTMLDivElement;
 }
+
+const EMPTY_BOARD = {
+  groupKey: "",
+  choices: [] as string[],
+  isRelation: false,
+  groupRawValues: new Map<string, PropValue>(),
+  isEditableProp: false,
+  columns: [] as [string, TrackrNode[]][],
+};
+
+const EMPTY_HIGHLIGHT_RULES: readonly ViewHighlightRule[] = [];
+const EMPTY_HIGHLIGHT_MAP = new Map<number, string>();
 
 // The signals, memos and DOM refs of one CollectionViews instance: UI state
 // (open menus, focus, selection, inline editing) and the data derived from
@@ -404,6 +418,15 @@ export function createCollectionState(props: CollectionProps) {
     return null;
   }
 
+  // Only subscribe to workspace-wide `poolNodes()` when a column actually resolves
+  // relations, computed formulas/rollups, or parent page/collection titles — prevents
+  // multi-collection pages from recomputing unaffected collections on unrelated note edits.
+  const fieldNeedsPool = (fname: string): boolean => {
+    if (fname === "page" || fname === "collection") return true;
+    const f = fieldByCol(fname);
+    return Boolean(f && (isComputedField(f) || relationTargetOf(f)));
+  };
+
   const visibleNodes = createMemo(
     () => {
       const cur = activeView();
@@ -414,14 +437,6 @@ export function createCollectionState(props: CollectionProps) {
       const effectiveRules: BaseSortRule[] =
         rules.length > 0 ? rules : [{ field: "title", dir: "asc" }];
 
-      // Only subscribe to workspace-wide `poolNodes()` when a filter, script, search, or sort
-      // actually touches a relation, computed, or page column — prevents multi-collection
-      // pages from re-sorting unaffected collections when editing an unrelated note!
-      const fieldNeedsPool = (fname: string): boolean => {
-        if (fname === "page" || fname === "collection") return true;
-        const f = fieldByCol(fname);
-        return Boolean(f && (isComputedField(f) || relationTargetOf(f)));
-      };
       const needsPool =
         hasScript ||
         Boolean(q) ||
@@ -526,17 +541,23 @@ export function createCollectionState(props: CollectionProps) {
 
   const remainingCount = () => Math.max(0, visibleNodes().length - displayedNodes().length);
 
-  const activeRowGroups = createMemo((): [string, TrackrNode[]][] | null => {
+  const activeRowGroupCol = createMemo(() => {
     const v = activeView() as ExtendedSavedBaseView;
-    if (v.type !== "table" && v.type !== "list") return null;
-    const grpCol = (v.groupBy ?? "").trim();
+    if (v.type !== "table" && v.type !== "list") return "";
+    return (v.groupBy ?? "").trim();
+  });
+
+  const activeRowGroups = createMemo((): [string, TrackrNode[]][] | null => {
+    const grpCol = activeRowGroupCol();
     if (!grpCol) return null;
+    const v = activeView() as ExtendedSavedBaseView;
     const f = fieldByCol(grpCol);
-    const pool = poolNodes();
+    const rows = displayedNodes();
+    const pool = fieldNeedsPool(grpCol) ? poolNodes() : rows;
     const form = effectiveModelForm();
     const bucket = isDateLikeColumn(grpCol, f) ? v.groupByDateBucket : undefined;
     return groupNodesByValue(
-      displayedNodes(),
+      rows,
       bucket && bucket !== "day" ? undefined : f?.choices,
       (n) => fieldValueOf(n, grpCol, pool, form, props.formsByModel, props.collectionNameByNodeId),
       bucket,
@@ -555,21 +576,20 @@ export function createCollectionState(props: CollectionProps) {
     collapsedGroups,
   });
 
+  const isBoardView = createMemo(() => activeView().type === "board");
+
   const board = createMemo(() => {
-    if (activeView().type !== "board") {
-      return {
-        groupKey: "",
-        choices: [] as string[],
-        isRelation: false,
-        groupRawValues: new Map<string, PropValue>(),
-        isEditableProp: false,
-        columns: [] as [string, TrackrNode[]][],
-      };
-    }
+    if (!isBoardView()) return EMPTY_BOARD;
     const v = activeView() as ExtendedSavedBaseView;
     const grpCol = (v.groupBy ?? "").trim();
-    const f = grpCol ? fieldByCol(grpCol) : undefined;
     const form = effectiveModelForm();
+    const defaultSelect = form?.fields.find((x) => x.widget === "select");
+    const effectiveGroupKey = grpCol || defaultSelect?.name || "status";
+    const f = fieldByCol(effectiveGroupKey);
+    const rows = displayedNodes();
+    const hasDynamicSource = Boolean(f && selectSourceCollectionIdOf(f));
+    const needsPool = fieldNeedsPool(effectiveGroupKey) || hasDynamicSource;
+    const pool = needsPool ? poolNodes() : rows;
     let res: {
       groupKey: string;
       choices: string[];
@@ -579,9 +599,8 @@ export function createCollectionState(props: CollectionProps) {
       columns: [string, TrackrNode[]][];
     };
     if (grpCol && isDateLikeColumn(grpCol, f) && v.groupByDateBucket && v.groupByDateBucket !== "day") {
-      const pool = poolNodes();
       const columns = groupNodesByValue(
-        displayedNodes(),
+        rows,
         undefined,
         (n) => fieldValueOf(n, grpCol, pool, form, props.formsByModel, props.collectionNameByNodeId),
         v.groupByDateBucket,
@@ -596,12 +615,12 @@ export function createCollectionState(props: CollectionProps) {
       };
     } else {
       res = boardGrouping(
-        displayedNodes(),
+        rows,
         form,
         v.groupBy,
-        poolNodes(),
+        pool,
         props.collectionNameByNodeId,
-        props.allBlocks,
+        hasDynamicSource ? props.allBlocks : undefined,
         props.formsByModel,
       );
     }
@@ -666,14 +685,21 @@ export function createCollectionState(props: CollectionProps) {
     { equals: shallowArrayEqual },
   );
 
+  const activeHighlightRules = createMemo(
+    () => activeView().highlightRules ?? EMPTY_HIGHLIGHT_RULES,
+    { equals: shallowArrayEqual },
+  );
+
   const highlightClassMap = createMemo(() => {
-    const rules = activeView().highlightRules;
-    const out = new Map<number, string>();
-    if (!rules || rules.length === 0) return out;
-    const all = poolNodes();
+    const rules = activeHighlightRules();
+    if (rules.length === 0) return EMPTY_HIGHLIGHT_MAP;
+    const rows = visibleNodes();
+    const needsPool = rules.some((r) => Boolean(r.field && fieldNeedsPool(r.field)));
+    const all = needsPool ? poolNodes() : rows;
     const form = props.modelForm;
     const forms = props.formsByModel;
-    for (const n of visibleNodes()) {
+    const out = new Map<number, string>();
+    for (const n of rows) {
       const c = matchHighlightColor(n, rules, all, form, forms);
       if (c) out.set(n.id, highlightClass(c));
     }

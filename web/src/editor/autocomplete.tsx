@@ -120,11 +120,20 @@ export function createEditorAutocomplete(
     return setTokenIdxRaw(v);
   }) as typeof setTokenIdxRaw;
 
-  const vaultTags = createMemo(() => collectVaultTags(props.allNodes ?? []));
+  const tagAutocompleteOpen = createMemo(() => tokenSuggest()?.kind === "tag");
+  const vaultTags = createMemo(() => {
+    if (!tagAutocompleteOpen()) return [];
+    return collectVaultTags(props.allNodes ?? []);
+  });
   const tokenMatches = createMemo((): InlineTokenSuggestion[] => {
     const t = tokenSuggest();
     if (!t) return [];
-    return buildInlineTokenSuggestions(t, props.allNodes ?? [], new Date(), vaultTags());
+    return buildInlineTokenSuggestions(
+      t,
+      props.allNodes ?? [],
+      new Date(),
+      t.kind === "tag" ? vaultTags() : undefined,
+    );
   });
 
   // Floating selection formatting toolbar (appears cleanly above selected text)
