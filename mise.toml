@@ -1,11 +1,11 @@
-# Pin the Dyn toolchain for trackr (verified preview 92 SDK assets).
+# Pin the Dyn toolchain for trackr (verified preview 95 SDK assets).
 [tools."github:17robots/dyn"]
-version = "0.1.0-preview.92"
+version = "0.1.0-preview.95"
 prerelease = true
 strip_components = 1
 bin_path = "bin"
 
 [tools."github:17robots/dyn".platforms]
-linux-x64 = { asset_pattern = "dyn-0.1.0-preview.92-linux-x86_64-glibc2.39.tar.gz", checksum = "sha256:cc9aeb6bdcbc0e8211891c5736bc727327da88e0d5ee88bda6f33e6385923a46" }
-macos-arm64 = { asset_pattern = "dyn-0.1.0-preview.92-macos-aarch64.tar.gz", checksum = "sha256:13547e915f16eb2839ff14e9286bb76096d64cfa44b0567dea2e6ec4d2f1243c" }
-windows-x64 = { asset_pattern = "dyn-0.1.0-preview.92-windows-x86_64.zip", checksum = "sha256:1a36892e3557e4fc640697d226ece5bbc277ed72f45ae89bb9ab911451f8d6f5" }
+linux-x64 = { asset_pattern = "dyn-0.1.0-preview.95-linux-x86_64-glibc2.39.tar.gz", checksum = "sha256:64db76ec3a52b981f83af6bcc2b59f7ada2f315e209bc3f8b5bc0c260edcaaf3" }
+macos-arm64 = { asset_pattern = "dyn-0.1.0-preview.95-macos-aarch64.tar.gz", checksum = "sha256:d70a1be799480f0181e96513136da92e102daa2e739c7f94b7e2eb204b5c2551" }
+windows-x64 = { asset_pattern = "dyn-0.1.0-preview.95-windows-x86_64.zip", checksum = "sha256:d3e211164d942723058d47a8a1ce7e7ec89483c2f18edcde0958b40519e15882" }
