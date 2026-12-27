@@ -11,7 +11,7 @@ just build
 
 Or supervise it locally with `desk`:
 ```bash
-mkdir -p /tmp/trackr-relay-local
+mkdir -p ./.local-data/trackr-relay
 desk up deploy/relay/desk.dcf
 ```
 

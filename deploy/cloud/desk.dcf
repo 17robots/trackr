@@ -8,7 +8,7 @@ name = trackr-cloud-cluster
 provider = local
 
 network {
-  ingress_port = 8081
+  ingress_port = 8082
 }
 
 workloads = [

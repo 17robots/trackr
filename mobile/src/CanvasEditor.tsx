@@ -12,7 +12,6 @@ import React, {
 import {
   ActivityIndicator,
   Animated,
-  Linking,
   PanResponder,
   Pressable,
   ScrollView,
@@ -798,6 +797,8 @@ export function buildBatchedCanvasEdgePaths(
 interface CanvasEdgeLayerHandle {
   scheduleDragPreview: (id: string, x: number, y: number) => void;
   clearDragPreview: (id?: string) => void;
+  scheduleResizePreview: (id: string, width: number, height: number) => void;
+  clearResizePreview: (id?: string) => void;
 }
 
 interface CanvasEdgeLayerProps {
@@ -840,14 +841,25 @@ const CanvasEdgeLayer = React.memo(
     const [dragPreview, setDragPreview] = useState<{ id: string; x: number; y: number } | null>(
       null,
     );
+    const [resizePreview, setResizePreview] = useState<{
+      id: string;
+      width: number;
+      height: number;
+    } | null>(null);
     const dragRafRef = useRef<number | null>(null);
     const pendingDragRef = useRef<{ id: string; x: number; y: number } | null>(null);
+    const resizeRafRef = useRef<number | null>(null);
+    const pendingResizeRef = useRef<{ id: string; width: number; height: number } | null>(null);
 
     useEffect(() => {
       return () => {
         if (dragRafRef.current !== null) {
           cancelAnimationFrame(dragRafRef.current);
           dragRafRef.current = null;
+        }
+        if (resizeRafRef.current !== null) {
+          cancelAnimationFrame(resizeRafRef.current);
+          resizeRafRef.current = null;
         }
       };
     }, []);
@@ -877,6 +889,28 @@ const CanvasEdgeLayer = React.memo(
             setDragPreview((cur) => (cur?.id === id ? null : cur));
           }
         },
+        scheduleResizePreview(id: string, width: number, height: number) {
+          pendingResizeRef.current = { id, width, height };
+          if (resizeRafRef.current !== null) return;
+          resizeRafRef.current = requestAnimationFrame(() => {
+            resizeRafRef.current = null;
+            if (pendingResizeRef.current) {
+              setResizePreview(pendingResizeRef.current);
+            }
+          });
+        },
+        clearResizePreview(id?: string) {
+          if (resizeRafRef.current !== null) {
+            cancelAnimationFrame(resizeRafRef.current);
+            resizeRafRef.current = null;
+          }
+          pendingResizeRef.current = null;
+          if (id === undefined) {
+            setResizePreview(null);
+          } else {
+            setResizePreview((cur) => (cur?.id === id ? null : cur));
+          }
+        },
       }),
       [],
     );
@@ -890,18 +924,24 @@ const CanvasEdgeLayer = React.memo(
         const rawFrom = nodeById.get(edge.fromNode);
         const rawTo = nodeById.get(edge.toNode);
         if (!rawFrom || !rawTo) continue;
-        const from =
+        let from =
           dragPreview && dragPreview.id === rawFrom.id
             ? { ...rawFrom, x: dragPreview.x, y: dragPreview.y }
             : rawFrom;
-        const to =
+        if (resizePreview && resizePreview.id === rawFrom.id) {
+          from = { ...from, width: resizePreview.width, height: resizePreview.height };
+        }
+        let to =
           dragPreview && dragPreview.id === rawTo.id
             ? { ...rawTo, x: dragPreview.x, y: dragPreview.y }
             : rawTo;
+        if (resizePreview && resizePreview.id === rawTo.id) {
+          to = { ...to, width: resizePreview.width, height: resizePreview.height };
+        }
         out.push({ edge, geom: edgeCurveBetween(edge, from, to) });
       }
       return out;
-    }, [edges, nodeById, dragPreview, hiddenByCollapsed]);
+    }, [edges, nodeById, dragPreview, resizePreview, hiddenByCollapsed]);
 
     const batched = useMemo(
       () =>
@@ -1023,6 +1063,8 @@ interface DraggableCardProps {
   hasConnectedEdges: boolean;
   groupChildCount?: number;
   onToggleGroupCollapse?: (id: string) => void;
+  onResizePreview?: (id: string, width: number, height: number) => void;
+  onCornerResizeCancel?: (id: string) => void;
   onCornerResizeEnd?: (id: string, width: number, height: number) => void;
   onSelect: (id: string) => void;
   onDragMove: (id: string, x: number, y: number) => void;
@@ -1045,6 +1087,8 @@ const DraggableCard = React.memo(function DraggableCard({
   hasConnectedEdges,
   groupChildCount = 0,
   onToggleGroupCollapse,
+  onResizePreview,
+  onCornerResizeCancel,
   onCornerResizeEnd,
   onSelect,
   onDragMove,
@@ -1088,6 +1132,8 @@ const DraggableCard = React.memo(function DraggableCard({
     onDragEnd,
     onDragCancel,
     onGestureActiveChange,
+    onResizePreview,
+    onCornerResizeCancel,
     onCornerResizeEnd,
   });
   callbacksRef.current = {
@@ -1096,25 +1142,32 @@ const DraggableCard = React.memo(function DraggableCard({
     onDragEnd,
     onDragCancel,
     onGestureActiveChange,
+    onResizePreview,
+    onCornerResizeCancel,
     onCornerResizeEnd,
   };
 
   const resizePanResponder = useRef(
     PanResponder.create({
-      onStartShouldSetPanResponder: () => !readOnlyRef.current,
-      onMoveShouldSetPanResponder: () => !readOnlyRef.current,
-      onPanResponderTerminationRequest: () => false,
+      onStartShouldSetPanResponder: (evt) =>
+        !readOnlyRef.current && (evt.nativeEvent.touches?.length ?? 1) === 1,
+      onMoveShouldSetPanResponder: (evt) =>
+        !readOnlyRef.current && (evt.nativeEvent.touches?.length ?? 1) === 1,
+      onPanResponderTerminationRequest: (evt) => (evt.nativeEvent.touches?.length ?? 1) >= 2,
       onPanResponderGrant: () => {
         resizingRef.current = true;
         callbacksRef.current.onGestureActiveChange?.(true);
       },
-      onPanResponderMove: (_evt, g) => {
-        if (readOnlyRef.current) return;
+      onPanResponderMove: (evt, g) => {
+        if (readOnlyRef.current || (evt.nativeEvent.touches?.length ?? 1) >= 2) return;
         const z = Math.max(0.2, zoomRef.current);
         const nextW = Math.max(120, Math.min(960, nodeSizeRef.current.w + g.dx / z));
         const nextH = Math.max(48, Math.min(800, nodeSizeRef.current.h + g.dy / z));
         cardWidthAnim.setValue(Math.max(24, nextW * z));
         cardHeightAnim.setValue(Math.max(20, nextH * z));
+        if (hasEdgesRef.current) {
+          callbacksRef.current.onResizePreview?.(node.id, Math.round(nextW), Math.round(nextH));
+        }
       },
       onPanResponderRelease: (_evt, g) => {
         resizingRef.current = false;
@@ -1132,26 +1185,29 @@ const DraggableCard = React.memo(function DraggableCard({
         const z = Math.max(0.2, zoomRef.current);
         cardWidthAnim.setValue(Math.max(24, Math.max(120, nodeSizeRef.current.w) * z));
         cardHeightAnim.setValue(Math.max(20, Math.max(48, nodeSizeRef.current.h) * z));
+        callbacksRef.current.onCornerResizeCancel?.(node.id);
       },
     }),
   ).current;
 
   const panResponder = useRef(
     PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: (_evt, g) =>
+      onStartShouldSetPanResponder: (evt) => (evt.nativeEvent.touches?.length ?? 1) === 1,
+      onMoveShouldSetPanResponder: (evt, g) =>
+        (evt.nativeEvent.touches?.length ?? 1) === 1 &&
         !readOnlyRef.current &&
         !connectActiveRef.current &&
-        (Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4),
-      onPanResponderTerminationRequest: () => false,
+        (Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3),
+      onPanResponderTerminationRequest: (evt) => (evt.nativeEvent.touches?.length ?? 1) >= 2,
       onPanResponderGrant: () => {
         dragOriginRef.current = { ...nodePosRef.current };
         movedRef.current = false;
         dragOffset.setValue({ x: 0, y: 0 });
         callbacksRef.current.onGestureActiveChange?.(true);
       },
-      onPanResponderMove: (_evt, g) => {
+      onPanResponderMove: (evt, g) => {
         if (readOnlyRef.current || connectActiveRef.current) return;
+        if ((evt.nativeEvent.touches?.length ?? 1) >= 2) return;
         if (movedRef.current || Math.hypot(g.dx, g.dy) >= 5) {
           movedRef.current = true;
           dragOffset.setValue({ x: g.dx, y: g.dy });
@@ -1282,6 +1338,7 @@ const DraggableCard = React.memo(function DraggableCard({
         {selected && !readOnly && !node.collapsed ? (
           <View
             {...resizePanResponder.panHandlers}
+            hitSlop={10}
             style={[
               styles.cornerResizeHandle,
               { backgroundColor: theme.accent, borderColor: theme.bg },
@@ -1316,37 +1373,37 @@ const DraggableCard = React.memo(function DraggableCard({
         },
       ]}
     >
-      {/* Tinted overlay for preset colors */}
-      {colorStyle && !isLabel ? (
-        <View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            {
-              backgroundColor: cardBg,
-              borderRadius: Math.max(5, Math.round(9 * fontScale)),
-            },
-          ]}
-        />
-      ) : null}
-
-      {/* Top accent bar when colored */}
-      {colorStyle && !isLabel ? (
-        <View
-          style={{
-            height: Math.max(2, Math.round(3 * fontScale)),
-            backgroundColor: colorStyle.stroke,
-            width: "100%",
-          }}
-        />
-      ) : null}
-
       <View
         style={[
           styles.cardInner,
-          { padding: Math.max(5, Math.round(10 * fontScale)) },
+          { borderRadius: Math.max(5, Math.round(9 * fontScale)) },
         ]}
       >
+        {/* Tinted overlay for preset colors */}
+        {colorStyle && !isLabel ? (
+          <View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                backgroundColor: cardBg,
+              },
+            ]}
+          />
+        ) : null}
+
+        {/* Top accent bar when colored */}
+        {colorStyle && !isLabel ? (
+          <View
+            style={{
+              height: Math.max(2, Math.round(3 * fontScale)),
+              backgroundColor: colorStyle.stroke,
+              width: "100%",
+            }}
+          />
+        ) : null}
+
+        <View style={{ flex: 1, padding: Math.max(5, Math.round(10 * fontScale)) }}>
         {isSemantic && semantic ? (
           <View style={{ flex: 1, justifyContent: "center", gap: 3 }}>
             <Text
@@ -1558,10 +1615,12 @@ const DraggableCard = React.memo(function DraggableCard({
             )}
           </View>
         )}
+        </View>
       </View>
       {selected && !readOnly ? (
         <View
           {...resizePanResponder.panHandlers}
+          hitSlop={10}
           style={[
             styles.cornerResizeHandle,
             { backgroundColor: theme.accent, borderColor: theme.bg },
@@ -2810,6 +2869,19 @@ export function CanvasEditor({
             return;
           }
         }
+        if (
+          tappedNode &&
+          (tappedNode.type === "text" || tappedNode.type === "group" || tappedNode.type === "link")
+        ) {
+          setSelectedNodeId(id);
+          if (!effectiveReadOnly) {
+            setEditNodeId(tappedNode.id);
+            if (tappedNode.type === "text") setEditFieldText(tappedNode.text ?? "");
+            else if (tappedNode.type === "group") setEditFieldText(tappedNode.label ?? "");
+            else if (tappedNode.type === "link") setEditFieldText(tappedNode.url ?? "");
+          }
+          return;
+        }
       }
 
       setSelectedNodeId((prev) => (prev === id ? null : id));
@@ -2847,8 +2919,17 @@ export function CanvasEditor({
     setEdgesSheetOpen(true);
   }, []);
 
+  const handleResizePreview = useCallback((id: string, width: number, height: number) => {
+    edgeLayerRef.current?.scheduleResizePreview(id, width, height);
+  }, []);
+
+  const handleCornerResizeCancel = useCallback((id: string) => {
+    edgeLayerRef.current?.clearResizePreview(id);
+  }, []);
+
   const handleCornerResizeEnd = useCallback(
     (id: string, width: number, height: number) => {
+      edgeLayerRef.current?.clearResizePreview();
       commitDoc((prev) => ({
         ...prev,
         nodes: prev.nodes.map((n) => (n.id === id ? { ...n, width, height } : n)),
@@ -3539,6 +3620,8 @@ export function CanvasEditor({
                 hasConnectedEdges={connectedNodeIds.has(node.id)}
                 groupChildCount={node.type === "group" ? (groupChildCountById.get(node.id) ?? 0) : 0}
                 onToggleGroupCollapse={toggleGroupCollapsed}
+                onResizePreview={handleResizePreview}
+                onCornerResizeCancel={handleCornerResizeCancel}
                 onCornerResizeEnd={handleCornerResizeEnd}
                 onSelect={handleSelectCard}
                 onDragMove={handleDragMove}
@@ -3817,6 +3900,7 @@ export function CanvasEditor({
               <View style={styles.colorRow}>
                 <Pressable
                   onPress={() => setNodeColor(selectedNode.id, undefined)}
+                  hitSlop={6}
                   style={[
                     styles.colorDot,
                     {
@@ -3834,6 +3918,7 @@ export function CanvasEditor({
                     <Pressable
                       key={preset.id}
                       onPress={() => setNodeColor(selectedNode.id, preset.id)}
+                      hitSlop={6}
                       style={[
                         styles.colorDot,
                         {
@@ -3854,12 +3939,14 @@ export function CanvasEditor({
                 <Text style={[styles.resizeLabel, { color: theme.textMuted }]}>W</Text>
                 <Pressable
                   onPress={() => resizeNode(selectedNode.id, -40, 0)}
+                  hitSlop={6}
                   style={[styles.resizeBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
                 >
                   <Text style={[styles.resizeBtnText, { color: theme.text }]}>-</Text>
                 </Pressable>
                 <Pressable
                   onPress={() => resizeNode(selectedNode.id, 40, 0)}
+                  hitSlop={6}
                   style={[styles.resizeBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
                 >
                   <Text style={[styles.resizeBtnText, { color: theme.text }]}>+</Text>
@@ -3867,12 +3954,14 @@ export function CanvasEditor({
                 <Text style={[styles.resizeLabel, { color: theme.textMuted, marginLeft: 4 }]}>H</Text>
                 <Pressable
                   onPress={() => resizeNode(selectedNode.id, 0, -30)}
+                  hitSlop={6}
                   style={[styles.resizeBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
                 >
                   <Text style={[styles.resizeBtnText, { color: theme.text }]}>-</Text>
                 </Pressable>
                 <Pressable
                   onPress={() => resizeNode(selectedNode.id, 0, 30)}
+                  hitSlop={6}
                   style={[styles.resizeBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
                 >
                   <Text style={[styles.resizeBtnText, { color: theme.text }]}>+</Text>
@@ -3908,6 +3997,7 @@ export function CanvasEditor({
             onChangeText={setEditFieldText}
             multiline={editingNode?.type === "text"}
             autoFocus
+            keyboardAppearance={theme.mode}
             placeholder={
               editingNode?.type === "link"
                 ? "https://example.com"
@@ -3934,6 +4024,7 @@ export function CanvasEditor({
                 placeholderTextColor={theme.textDim}
                 autoCapitalize="none"
                 autoCorrect={false}
+                keyboardAppearance={theme.mode}
                 style={[
                   styles.sheetInput,
                   { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
@@ -3977,6 +4068,7 @@ export function CanvasEditor({
               onChangeText={setPageSearch}
               placeholder="Search pages (tap to select 1 or many)..."
               placeholderTextColor={theme.textDim}
+              keyboardAppearance={theme.mode}
               style={[styles.searchInput, { color: theme.text }]}
             />
           </View>
@@ -4192,6 +4284,7 @@ export function CanvasEditor({
                     onChangeText={setLinkedTitleDraft}
                     placeholder="Note title"
                     placeholderTextColor={theme.textDim}
+                    keyboardAppearance={theme.mode}
                     style={[
                       styles.linkedTitleInput,
                       {
@@ -4207,6 +4300,7 @@ export function CanvasEditor({
                     placeholder="Write Markdown content..."
                     placeholderTextColor={theme.textDim}
                     multiline
+                    keyboardAppearance={theme.mode}
                     style={[
                       styles.notesInput,
                       {
@@ -4266,6 +4360,7 @@ export function CanvasEditor({
               placeholder="Write freeform Markdown notes for this canvas..."
               placeholderTextColor={theme.textDim}
               multiline
+              keyboardAppearance={theme.mode}
               style={[
                 styles.notesInput,
                 {
@@ -4328,6 +4423,7 @@ export function CanvasEditor({
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"
+            keyboardAppearance={theme.mode}
             placeholder="https://..."
             placeholderTextColor={theme.textDim}
             style={[
@@ -4408,6 +4504,7 @@ export function CanvasEditor({
                           onChangeText={setEdgeLabelDraft}
                           placeholder="Edge label (optional)"
                           placeholderTextColor={theme.textDim}
+                          keyboardAppearance={theme.mode}
                           style={[
                             styles.sheetInput,
                             {
@@ -4561,6 +4658,7 @@ export function CanvasEditor({
                       <View style={styles.colorRow}>
                         <Pressable
                           onPress={() => updateEdge(edge.id, { color: undefined })}
+                          hitSlop={6}
                           style={[
                             styles.colorDot,
                             {
@@ -4578,6 +4676,7 @@ export function CanvasEditor({
                             <Pressable
                               key={preset.id}
                               onPress={() => updateEdge(edge.id, { color: preset.id })}
+                              hitSlop={6}
                               style={[
                                 styles.colorDot,
                                 {
@@ -4701,11 +4800,11 @@ const styles = StyleSheet.create({
   },
   cornerResizeHandle: {
     position: "absolute",
-    right: -6,
-    bottom: -6,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
+    right: -8,
+    bottom: -8,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     borderWidth: 2,
     zIndex: 10,
   },
@@ -4744,7 +4843,6 @@ const styles = StyleSheet.create({
   },
   cardWrap: {
     position: "absolute",
-    overflow: "hidden",
     shadowColor: "#000",
     shadowOpacity: 0.16,
     shadowRadius: 6,
@@ -4753,6 +4851,7 @@ const styles = StyleSheet.create({
   },
   cardInner: {
     flex: 1,
+    overflow: "hidden",
   },
   cardBadgeRow: {
     flexDirection: "row",
@@ -4908,8 +5007,8 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   resizeBtn: {
-    width: 24,
-    height: 24,
+    width: 30,
+    height: 30,
     borderRadius: 6,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",

@@ -223,13 +223,6 @@ pub fn save_blob(
   return att
 }
 
-// Serving metadata for a blob: attachment att_id when it holds these bytes,
-// else the oldest upload of them, so a later upload of identical bytes under
-// another type or name does not change how existing embeds are served.
-pub fn get_blob_meta_by_hash(eng: *const Engine, hash: str, att_id: i64) Attachment!io.IoErr in region {
-  return try get_blob_meta_by_hash_in_workspace(eng, 0, hash, att_id)
-}
-
 // Serving metadata for a blob, optionally scoped to workspace_id (> 0) so a
 // caller in workspace A cannot resolve attachment metadata from workspace B.
 pub fn get_blob_meta_by_hash_in_workspace(
@@ -248,14 +241,14 @@ pub fn get_blob_meta_by_hash_in_workspace(
         workspace_id,
         hash,
         att_id,
-      ) catch (.{})
+      ) catch .{}
     } else {
       att = orm.one_sql<Attachment>(
         &eng.db,
         "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE hash = {} AND id = {}",
         hash,
         att_id,
-      ) catch (.{})
+      ) catch .{}
     }
     if att.id > 0 { return att }
   }
@@ -316,7 +309,7 @@ pub fn delete_attachment(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr in 
     &eng.db,
     "SELECT COUNT(*) AS cnt FROM attachments WHERE hash = {}",
     att.hash,
-  ) catch (.{ cnt: 1 })
+  ) catch .{ cnt: 1 }
   if rem.cnt == 0 {
     fpath := blob_file_path(eng, att.hash) catch ""
     if fpath.len > 0 && fs.exists(fpath) {

@@ -23,6 +23,7 @@ export interface AiComposeSheetProps {
   noteBody: string;
   selectedText?: string;
   isEditing: boolean;
+  connected?: boolean;
   onClose: () => void;
   onInsertText: (text: string) => void;
   onReplaceBody: (text: string) => void;
@@ -92,6 +93,7 @@ export function AiComposeSheet({
   noteBody,
   selectedText,
   isEditing,
+  connected = true,
   onClose,
   onInsertText,
   onReplaceBody,
@@ -130,7 +132,10 @@ export function AiComposeSheet({
   }, []);
 
   useEffect(() => {
-    if (!visible || !workspaceId) return;
+    if (!visible || !workspaceId || !connected) {
+      if (!connected) setLoadingProviders(false);
+      return;
+    }
     let cancelled = false;
     setLoadingProviders(true);
     void trackrApi
@@ -153,7 +158,7 @@ export function AiComposeSheet({
     return () => {
       cancelled = true;
     };
-  }, [visible, server.id, workspaceId]);
+  }, [visible, server.id, workspaceId, connected]);
 
   const stopGeneration = () => {
     if (!abortRef.current) return;
@@ -165,6 +170,10 @@ export function AiComposeSheet({
   };
 
   const runPrompt = async (textPrompt: string, mode?: string) => {
+    if (!connected) {
+      setError("Offline — AI Compose requires a server connection.");
+      return;
+    }
     const clean = textPrompt.trim();
     if (!clean || busy) return;
     void Haptics.selectionAsync();
@@ -226,7 +235,21 @@ export function AiComposeSheet({
         keyboardShouldPersistTaps="handled"
       >
         {/* Provider Selector */}
-        {loadingProviders ? (
+        {!connected ? (
+          <View
+            style={[
+              styles.infoBox,
+              { backgroundColor: theme.warnBg, borderColor: theme.warn, gap: 4 },
+            ]}
+          >
+            <Text style={{ fontSize: 13, fontWeight: "700", color: theme.warn }}>
+              Offline — AI Compose requires a server connection
+            </Text>
+            <Text style={{ fontSize: 12, color: theme.textSoft, lineHeight: 17 }}>
+              Reconnect to your Trackr server to summarize, rewrite, or generate content with your configured AI providers.
+            </Text>
+          </View>
+        ) : loadingProviders ? (
           <View style={styles.providerRow}>
             <ActivityIndicator size="small" color={theme.accent} />
             <Text style={{ fontSize: 12, color: theme.textMuted }}>Checking AI providers…</Text>
@@ -353,13 +376,13 @@ export function AiComposeSheet({
           {AI_PRESETS.map((preset) => (
             <Pressable
               key={preset.id}
-              disabled={busy}
+              disabled={busy || !connected}
               style={[
                 styles.presetChip,
                 {
                   backgroundColor: theme.bgElevated,
                   borderColor: theme.border,
-                  opacity: busy ? 0.55 : 1,
+                  opacity: busy || !connected ? 0.5 : 1,
                 },
               ]}
               onPress={() => {
@@ -387,10 +410,14 @@ export function AiComposeSheet({
             ]}
             value={prompt}
             onChangeText={setPrompt}
+            editable={connected}
+            keyboardAppearance={theme.mode}
             placeholder={
-              hasSelection && scope === "selection"
-                ? "Tell AI what to do with the selected text…"
-                : "Ask AI to write, rewrite, or extract from this note…"
+              !connected
+                ? "Reconnect to use AI Compose…"
+                : hasSelection && scope === "selection"
+                  ? "Tell AI what to do with the selected text…"
+                  : "Ask AI to write, rewrite, or extract from this note…"
             }
             placeholderTextColor={theme.textDim}
             multiline
@@ -418,12 +445,12 @@ export function AiComposeSheet({
             </Pressable>
           ) : (
             <Pressable
-              disabled={!prompt.trim()}
+              disabled={!connected || !prompt.trim()}
               style={[
                 styles.runBtn,
                 {
-                  backgroundColor: prompt.trim() ? theme.accent : theme.bgElevated,
-                  opacity: prompt.trim() ? 1 : 0.55,
+                  backgroundColor: connected && prompt.trim() ? theme.accent : theme.bgElevated,
+                  opacity: connected && prompt.trim() ? 1 : 0.55,
                 },
               ]}
               onPress={() => void runPrompt(prompt)}
@@ -432,7 +459,7 @@ export function AiComposeSheet({
                 style={{
                   fontSize: 13,
                   fontWeight: "700",
-                  color: prompt.trim() ? theme.accentText : theme.textMuted,
+                  color: connected && prompt.trim() ? theme.accentText : theme.textMuted,
                 }}
               >
                 Run

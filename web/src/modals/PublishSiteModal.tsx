@@ -9,6 +9,7 @@ import {
   type PublishTheme,
   type TrackrNode,
 } from "../api";
+import { formatRelativeTime } from "../dates";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 
 export interface PublishSiteModalProps {
@@ -69,18 +70,6 @@ function parseExcludedIds(raw?: string): number[] {
     // ignore malformed
   }
   return [];
-}
-
-function formatRelativeTime(iso?: string): string {
-  if (!iso) return "";
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return iso.slice(0, 10);
-  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (diffSec < 15) return "just now";
-  if (diffSec < 60) return `${diffSec}s ago`;
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  return iso.slice(0, 10);
 }
 
 function suggestSlugFromTitle(title?: string): string {

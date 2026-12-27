@@ -106,8 +106,7 @@
   .tree-action,
   .inline-rename-btn,
   .notion-row-actions,
-  .block-actions,
-  .views-popover .vs-hover-actions {
+  .block-actions {
     opacity: 0.78;
   }
 
@@ -1402,12 +1401,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .base-view-opts-btn {
-    min-height: 32px;
-    min-width: 28px;
-    border-radius: 6px;
   }
 
   .base-header-left {

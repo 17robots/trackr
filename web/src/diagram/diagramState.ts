@@ -5,6 +5,7 @@
 import { createMemo, createSignal, getOwner, onCleanup, untrack, type Accessor, type Setter } from "solid-js";
 import type { HistoryEntry } from "../app/modalState";
 import { undoHost } from "../undoHost";
+export { isTextInput } from "../shortcuts";
 import { getNodeTitleMap, getNodeTitleSet, isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
 import {
   computeCanvasBounds,
@@ -94,12 +95,6 @@ export function cloneDoc(doc: CanvasDocument): CanvasDocument {
     nodes: doc.nodes.map((n) => ({ ...n })),
     edges: doc.edges.map((e) => ({ ...e })),
   };
-}
-
-export function isTextInput(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
 }
 
 export function createDiagramState(deps: DiagramDeps) {

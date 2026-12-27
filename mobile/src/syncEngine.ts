@@ -2,10 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, type AppStateStatus } from "react-native";
 import { Directory, File, Paths } from "expo-file-system";
 import { authHeaders, TrackrHttpError, trackrApi, vaultApiBase } from "./api";
+import { getOfflineAttachmentLocalUri, removeOfflineAttachmentFile } from "./cache";
+import { isLocalServer, pickReachableServerUrl } from "./hosts";
 import type { NewPageInput, PageBlock, PageView, PropValue, SavedServer, TrackrNode } from "./types";
 
 const QUEUE_DIR_NAME = "trackr-sync-queue";
 const QUEUE_FILE_NAME = "mutations_v1.json";
+const OFFLINE_ATT_QUEUE_FILE = "attachments_v1.json";
 
 export class QueuePersistenceError extends Error {
   constructor(message: string) {
@@ -16,19 +19,77 @@ export class QueuePersistenceError extends Error {
 
 export type QueuedMutationType = "updateNode" | "createPage" | "trashNode" | "upsertBlock";
 
-export interface QueuedMutation {
+export interface NodePatchPayload {
+  nodeId?: number;
+  title?: string;
+  body_md?: string;
+  view_mode?: string;
+  parent_id?: number | null;
+  models?: string[];
+  props?: Record<string, PropValue | null>;
+}
+
+export interface UpsertBlockPayload {
+  id?: number;
+  container_id: number;
+  kind: string;
+  config_dcf: string;
+}
+
+export interface TrashNodePayload {
+  nodeId?: number;
+  _cancelledTempCreate?: boolean;
+}
+
+interface QueuedMutationBase {
   id: string;
   ts: number;
   rev: number;
   status?: "pending" | "conflict";
-  type: QueuedMutationType;
   serverId: string;
   vault: string;
   wsId: number;
   nodeId?: number;
   baseUpdatedAt?: string;
-  payload: Record<string, unknown>;
 }
+
+export type UpdateNodeMutation = QueuedMutationBase & {
+  type: "updateNode";
+  payload: NodePatchPayload;
+};
+
+export type CreatePageMutation = QueuedMutationBase & {
+  type: "createPage";
+  payload: NewPageInput;
+};
+
+export type TrashNodeMutation = QueuedMutationBase & {
+  type: "trashNode";
+  payload: TrashNodePayload;
+};
+
+export type UpsertBlockMutation = QueuedMutationBase & {
+  type: "upsertBlock";
+  payload: UpsertBlockPayload;
+};
+
+export type QueuedMutation =
+  | UpdateNodeMutation
+  | CreatePageMutation
+  | TrashNodeMutation
+  | UpsertBlockMutation;
+
+export type EnqueueMutationInput = (
+  | Omit<UpdateNodeMutation, "id" | "ts" | "rev">
+  | Omit<CreatePageMutation, "id" | "ts" | "rev">
+  | Omit<TrashNodeMutation, "id" | "ts" | "rev">
+  | Omit<UpsertBlockMutation, "id" | "ts" | "rev">
+) & {
+  id?: string;
+  ts?: number;
+  /** Set true when explicitly saving a user-chosen conflict resolution with updated baseUpdatedAt. */
+  resolveConflict?: boolean;
+};
 
 export interface SyncConflict {
   nodeId: number;
@@ -38,7 +99,7 @@ export interface SyncConflict {
   remoteUpdatedAt: string;
   mutationId?: string;
   conflictFields?: string[];
-  localPatch?: Record<string, unknown>;
+  localPatch?: NodePatchPayload;
   remoteNode?: TrackrNode;
 }
 
@@ -66,13 +127,7 @@ function formatConflictFieldValue(val: unknown, isLocalPatch: boolean): string {
 }
 
 export function buildConflictFieldDiffs(conflict: SyncConflict): ConflictFieldDiff[] {
-  const patch = (conflict.localPatch ?? {}) as {
-    title?: string;
-    view_mode?: string;
-    parent_id?: number | null;
-    models?: string[];
-    props?: Record<string, unknown>;
-  };
+  const patch: NodePatchPayload = conflict.localPatch ?? {};
   const remote = conflict.remoteNode;
   const fields = conflict.conflictFields ?? [];
   const diffs: ConflictFieldDiff[] = [];
@@ -179,6 +234,8 @@ function queueFile(): File {
 // In-memory cache + promise-chain mutex for serialized queue mutations (MOB-BUG-02 & MOB-PERF-04)
 let queueMemoryCache: QueuedMutation[] | null = null;
 let queueLockChain: Promise<unknown> = Promise.resolve();
+let attQueueMemoryCache: QueuedOfflineAttachment[] | null = null;
+let attQueueLockChain: Promise<unknown> = Promise.resolve();
 let lastTempNodeIdAbs = 0;
 let lastQueueWriteError: string | null = null;
 const queueWriteErrorListeners = new Set<(err: string | null) => void>();
@@ -226,15 +283,23 @@ export function isTempNodeId(nodeId: number | null | undefined): boolean {
  */
 export function resetQueueCacheForTests(): void {
   queueMemoryCache = null;
+  attQueueMemoryCache = null;
   lastQueueWriteError = null;
   lastTempNodeIdAbs = 0;
+}
+
+function cloneMutation(m: QueuedMutation): QueuedMutation {
+  if (m.type === "updateNode") return { ...m, payload: { ...m.payload } };
+  if (m.type === "createPage") return { ...m, payload: { ...m.payload } };
+  if (m.type === "trashNode") return { ...m, payload: { ...m.payload } };
+  return { ...m, payload: { ...m.payload } };
 }
 
 /**
  * Synchronous snapshot of the currently loaded queue cache (for race-free delta filtering).
  */
 export function getCachedMutationQueueSync(): QueuedMutation[] {
-  return queueMemoryCache ? queueMemoryCache.map((m) => ({ ...m, payload: { ...m.payload } })) : [];
+  return queueMemoryCache ? queueMemoryCache.map(cloneMutation) : [];
 }
 
 function withQueueLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -334,10 +399,7 @@ function parseRawQueue(raw: string): QueuedMutation[] {
 
 async function readQueueUnlocked(): Promise<QueuedMutation[]> {
   if (queueMemoryCache !== null) {
-    return queueMemoryCache.map((m) => ({
-      ...m,
-      payload: { ...m.payload },
-    }));
+    return queueMemoryCache.map(cloneMutation);
   }
   try {
     const file = queueFile();
@@ -380,7 +442,7 @@ async function readQueueUnlocked(): Promise<QueuedMutation[]> {
       }
     }
     queueMemoryCache = items;
-    return items.map((m) => ({ ...m, payload: { ...m.payload } }));
+    return items.map(cloneMutation);
   } catch {
     queueMemoryCache = [];
     return [];
@@ -392,12 +454,7 @@ export async function loadMutationQueue(): Promise<QueuedMutation[]> {
 }
 
 export async function enqueueMutation(
-  input: Omit<QueuedMutation, "id" | "ts" | "rev"> & {
-    id?: string;
-    ts?: number;
-    /** Set true when explicitly saving a user-chosen conflict resolution with updated baseUpdatedAt. */
-    resolveConflict?: boolean;
-  },
+  input: EnqueueMutationInput,
 ): Promise<QueuedMutation> {
   return withQueueLock(async () => {
     const queue = await readQueueUnlocked();
@@ -501,47 +558,42 @@ export async function enqueueMutation(
       );
       if (createIdx >= 0) {
         const existing = queue[createIdx];
-        const nextPayload: Record<string, unknown> = { ...existing.payload };
-        const patch = input.payload as {
-          title?: string;
-          body_md?: string;
-          view_mode?: string;
-          parent_id?: number | null;
-          models?: string[];
-          props?: Record<string, unknown>;
-        };
-        if (patch.title !== undefined) nextPayload.title = patch.title;
-        if (patch.body_md !== undefined) nextPayload.body_md = patch.body_md;
-        if (patch.view_mode !== undefined) nextPayload.view_mode = patch.view_mode;
-        if (patch.parent_id !== undefined) nextPayload.parent_id = patch.parent_id;
-        if (patch.models !== undefined) nextPayload.models = patch.models;
-        if (patch.props && typeof patch.props === "object") {
-          const mergedProps: Record<string, unknown> = {
-            ...((existing.payload.props && typeof existing.payload.props === "object"
-              ? (existing.payload.props as Record<string, unknown>)
-              : {})),
-          };
-          for (const [k, v] of Object.entries(patch.props)) {
-            if (v === null) delete mergedProps[k];
-            else mergedProps[k] = v;
+        if (existing.type === "createPage") {
+          const nextPayload: NewPageInput = { ...existing.payload };
+          const patch = input.payload;
+          if (patch.title !== undefined) nextPayload.title = patch.title;
+          if (patch.body_md !== undefined) nextPayload.body_md = patch.body_md;
+          if (patch.view_mode !== undefined) nextPayload.view_mode = patch.view_mode;
+          if (patch.parent_id !== undefined) nextPayload.parent_id = patch.parent_id;
+          if (patch.models !== undefined) nextPayload.models = patch.models;
+          if (patch.props && typeof patch.props === "object") {
+            const mergedProps: Record<string, PropValue | null> = {
+              ...(existing.payload.props && typeof existing.payload.props === "object"
+                ? existing.payload.props
+                : {}),
+            };
+            for (const [k, v] of Object.entries(patch.props)) {
+              if (v === null) delete mergedProps[k];
+              else mergedProps[k] = v;
+            }
+            nextPayload.props = mergedProps;
           }
-          nextPayload.props = mergedProps;
+          const updated: CreatePageMutation = {
+            ...existing,
+            ts: now,
+            rev: (existing.rev ?? 1) + 1,
+            status: "pending",
+            payload: nextPayload,
+          };
+          queue[createIdx] = updated;
+          const ok = await persistQueue(queue);
+          if (!ok) {
+            throw new QueuePersistenceError(
+              `Could not save offline edit to device storage: ${lastQueueWriteError || "storage unavailable"}`,
+            );
+          }
+          return updated;
         }
-        const updated: QueuedMutation = {
-          ...existing,
-          ts: now,
-          rev: (existing.rev ?? 1) + 1,
-          status: "pending",
-          payload: nextPayload,
-        };
-        queue[createIdx] = updated;
-        const ok = await persistQueue(queue);
-        if (!ok) {
-          throw new QueuePersistenceError(
-            `Could not save offline edit to device storage: ${lastQueueWriteError || "storage unavailable"}`,
-          );
-        }
-        return updated;
       }
     }
 
@@ -553,51 +605,53 @@ export async function enqueueMutation(
       );
       if (existingIdx >= 0) {
         const existing = queue[existingIdx];
-        const isExistingConflict = existing.status === "conflict";
-        const isExplicitResolution = Boolean(input.resolveConflict && input.baseUpdatedAt);
+        if (existing.type === "updateNode") {
+          const isExistingConflict = existing.status === "conflict";
+          const isExplicitResolution = Boolean(input.resolveConflict && input.baseUpdatedAt);
 
-        let nextPayload: Record<string, unknown>;
-        if (isExistingConflict && isExplicitResolution) {
-          // Explicit conflict resolution (Keep mine / Merge) replaces the conflicted patch cleanly
-          nextPayload = { ...input.payload };
-        } else {
-          const existingProps =
-            existing.payload.props && typeof existing.payload.props === "object"
-              ? (existing.payload.props as Record<string, unknown>)
-              : undefined;
-          const incomingProps =
-            input.payload.props && typeof input.payload.props === "object"
-              ? (input.payload.props as Record<string, unknown>)
-              : undefined;
-          nextPayload = {
-            ...existing.payload,
-            ...input.payload,
-          };
-          if (existingProps || incomingProps) {
-            nextPayload.props = { ...(existingProps ?? {}), ...(incomingProps ?? {}) };
+          let nextPayload: NodePatchPayload;
+          if (isExistingConflict && isExplicitResolution) {
+            // Explicit conflict resolution (Keep mine / Merge) replaces the conflicted patch cleanly
+            nextPayload = { ...input.payload };
+          } else {
+            const existingProps =
+              existing.payload.props && typeof existing.payload.props === "object"
+                ? existing.payload.props
+                : undefined;
+            const incomingProps =
+              input.payload.props && typeof input.payload.props === "object"
+                ? input.payload.props
+                : undefined;
+            nextPayload = {
+              ...existing.payload,
+              ...input.payload,
+            };
+            if (existingProps || incomingProps) {
+              nextPayload.props = { ...(existingProps ?? {}), ...(incomingProps ?? {}) };
+            }
           }
-        }
 
-        const updated: QueuedMutation = {
-          ...existing,
-          ts: now,
-          rev: (existing.rev ?? 1) + 1,
-          // Never reset a conflicted mutation back to "pending" with a stale baseUpdatedAt;
-          // only transition to "pending" when an explicit conflict resolution updates baseUpdatedAt.
-          status: isExistingConflict && !isExplicitResolution ? "conflict" : "pending",
-          baseUpdatedAt: isExplicitResolution
-            ? input.baseUpdatedAt
-            : existing.baseUpdatedAt || input.baseUpdatedAt,
-          payload: nextPayload,
-        };
-        queue[existingIdx] = updated;
-        const ok = await persistQueue(queue);
-        if (!ok) {
-          throw new QueuePersistenceError(
-            `Could not save offline edit to device storage: ${lastQueueWriteError || "storage unavailable"}`,
-          );
+          const updated: UpdateNodeMutation = {
+            ...existing,
+            ts: now,
+            rev: (existing.rev ?? 1) + 1,
+            // Never reset a conflicted mutation back to "pending" with a stale baseUpdatedAt;
+            // only transition to "pending" when an explicit conflict resolution updates baseUpdatedAt.
+            status: isExistingConflict && !isExplicitResolution ? "conflict" : "pending",
+            baseUpdatedAt: isExplicitResolution
+              ? input.baseUpdatedAt
+              : existing.baseUpdatedAt || input.baseUpdatedAt,
+            payload: nextPayload,
+          };
+          queue[existingIdx] = updated;
+          const ok = await persistQueue(queue);
+          if (!ok) {
+            throw new QueuePersistenceError(
+              `Could not save offline edit to device storage: ${lastQueueWriteError || "storage unavailable"}`,
+            );
+          }
+          return updated;
         }
-        return updated;
       }
     }
 
@@ -610,37 +664,45 @@ export async function enqueueMutation(
       );
       if (existingIdx >= 0) {
         const existing = queue[existingIdx];
-        const updated: QueuedMutation = {
-          ...existing,
-          ts: now,
-          rev: (existing.rev ?? 1) + 1,
-          status: "pending",
-          payload: { ...existing.payload, ...input.payload },
-        };
-        queue[existingIdx] = updated;
-        const ok = await persistQueue(queue);
-        if (!ok) {
-          throw new QueuePersistenceError(
-            `Could not save offline block edit to device storage: ${lastQueueWriteError || "storage unavailable"}`,
-          );
+        if (existing.type === "upsertBlock") {
+          const updated: UpsertBlockMutation = {
+            ...existing,
+            ts: now,
+            rev: (existing.rev ?? 1) + 1,
+            status: "pending",
+            payload: { ...existing.payload, ...input.payload },
+          };
+          queue[existingIdx] = updated;
+          const ok = await persistQueue(queue);
+          if (!ok) {
+            throw new QueuePersistenceError(
+              `Could not save offline block edit to device storage: ${lastQueueWriteError || "storage unavailable"}`,
+            );
+          }
+          return updated;
         }
-        return updated;
       }
     }
 
-    const record: QueuedMutation = {
+    const base: QueuedMutationBase = {
       id: input.id ?? generateMutationId(),
       ts: now,
       rev: 1,
       status: "pending",
-      type: input.type,
       serverId: input.serverId,
       vault: normalizedVault,
       wsId: input.wsId,
       nodeId: input.nodeId,
       baseUpdatedAt: input.baseUpdatedAt,
-      payload: input.payload,
     };
+    const record: QueuedMutation =
+      input.type === "updateNode"
+        ? { ...base, type: "updateNode", payload: input.payload }
+        : input.type === "createPage"
+          ? { ...base, type: "createPage", payload: input.payload }
+          : input.type === "trashNode"
+            ? { ...base, type: "trashNode", payload: input.payload }
+            : { ...base, type: "upsertBlock", payload: input.payload };
     queue.push(record);
     const ok = await persistQueue(queue);
     if (!ok) {
@@ -883,7 +945,7 @@ export function applyQueuedMutationsToWorkspace(
 
   for (const mut of scoped) {
     if (mut.type === "createPage" && typeof mut.nodeId === "number" && mut.nodeId < 0) {
-      const p = mut.payload as unknown as NewPageInput;
+      const p = mut.payload;
       const iso = new Date(mut.ts).toISOString();
       const bodyMd = typeof p.body_md === "string" ? p.body_md : "";
       const optimistic: TrackrNode = {
@@ -917,14 +979,7 @@ export function applyQueuedMutationsToWorkspace(
       const idx = nodeIndexById.get(mut.nodeId);
       if (idx === undefined) continue;
       const cur = nodeList[idx];
-      const p = mut.payload as {
-        title?: string;
-        body_md?: string;
-        view_mode?: string;
-        parent_id?: number | null;
-        models?: string[];
-        props?: Record<string, PropValue | null>;
-      };
+      const p = mut.payload;
       const nextProps = { ...cur.props };
       if (p.props) {
         for (const [k, v] of Object.entries(p.props)) {
@@ -946,12 +1001,7 @@ export function applyQueuedMutationsToWorkspace(
         nextBodies[String(cur.id)] = p.body_md;
       }
     } else if (mut.type === "upsertBlock") {
-      const p = mut.payload as {
-        id?: number;
-        container_id?: number;
-        kind?: string;
-        config_dcf?: string;
-      };
+      const p = mut.payload;
       if (typeof p.container_id !== "number" || typeof p.kind !== "string") continue;
       const blkId = typeof p.id === "number" ? p.id : undefined;
       const existingIdx = blkId !== undefined ? nextBlocks.findIndex((b) => b.id === blkId) : -1;
@@ -1053,41 +1103,71 @@ async function completeCreatePageAndRemapTempId(
         normalizeVault(m.vault) === targetVault &&
         m.wsId === wsId
       ) {
-        let changed = false;
-        let nextNodeId = m.nodeId;
-        const nextPayload = { ...m.payload };
-        if (nextNodeId === tempId) {
-          nextNodeId = realNode.id;
-          changed = true;
+        if (m.type === "updateNode") {
+          let changed = false;
+          let nextNodeId = m.nodeId;
+          const nextPayload: NodePatchPayload = { ...m.payload };
+          if (nextNodeId === tempId) {
+            nextNodeId = realNode.id;
+            changed = true;
+          }
+          if (nextPayload.nodeId === tempId) {
+            nextPayload.nodeId = realNode.id;
+            changed = true;
+          }
+          if (nextPayload.parent_id === tempId) {
+            nextPayload.parent_id = realNode.id;
+            changed = true;
+          }
+          next.push(changed ? { ...m, nodeId: nextNodeId, payload: nextPayload } : m);
+        } else if (m.type === "createPage") {
+          let changed = false;
+          let nextNodeId = m.nodeId;
+          const nextPayload: NewPageInput = { ...m.payload };
+          if (nextNodeId === tempId) {
+            nextNodeId = realNode.id;
+            changed = true;
+          }
+          if (nextPayload.parent_id === tempId) {
+            nextPayload.parent_id = realNode.id;
+            changed = true;
+          }
+          next.push(changed ? { ...m, nodeId: nextNodeId, payload: nextPayload } : m);
+        } else if (m.type === "trashNode") {
+          let changed = false;
+          let nextNodeId = m.nodeId;
+          const nextPayload: TrashNodePayload = { ...m.payload };
+          if (nextNodeId === tempId) {
+            nextNodeId = realNode.id;
+            changed = true;
+          }
+          if (nextPayload.nodeId === tempId) {
+            nextPayload.nodeId = realNode.id;
+            changed = true;
+          }
+          next.push(changed ? { ...m, nodeId: nextNodeId, payload: nextPayload } : m);
+        } else if (m.type === "upsertBlock") {
+          let changed = false;
+          let nextNodeId = m.nodeId;
+          const nextPayload: UpsertBlockPayload = { ...m.payload };
+          if (nextNodeId === tempId) {
+            nextNodeId = realNode.id;
+            changed = true;
+          }
+          if (nextPayload.container_id === tempId) {
+            nextPayload.container_id = realNode.id;
+            changed = true;
+          }
+          next.push(changed ? { ...m, nodeId: nextNodeId, payload: nextPayload } : m);
         }
-        if (nextPayload.nodeId === tempId) {
-          nextPayload.nodeId = realNode.id;
-          changed = true;
-        }
-        if (nextPayload.parent_id === tempId) {
-          nextPayload.parent_id = realNode.id;
-          changed = true;
-        }
-        if (m.type === "upsertBlock" && nextPayload.container_id === tempId) {
-          nextPayload.container_id = realNode.id;
-          changed = true;
-        }
-        next.push(changed ? { ...m, nodeId: nextNodeId, payload: nextPayload } : m);
       } else {
         next.push(m);
       }
     }
 
-    if (hadInFlightEdit && liveMut) {
-      const p = liveMut.payload as {
-        title?: string;
-        body_md?: string;
-        view_mode?: string;
-        parent_id?: number | null;
-        models?: string[];
-        props?: Record<string, unknown>;
-      };
-      const followUpPatch: Record<string, unknown> = {};
+    if (hadInFlightEdit && liveMut && liveMut.type === "createPage") {
+      const p = liveMut.payload;
+      const followUpPatch: NodePatchPayload = {};
       if (p.title !== undefined) followUpPatch.title = p.title;
       if (p.body_md !== undefined) followUpPatch.body_md = p.body_md;
       if (p.view_mode !== undefined) followUpPatch.view_mode = p.view_mode;
@@ -1114,6 +1194,322 @@ async function completeCreatePageAndRemapTempId(
   });
 }
 
+export interface QueuedOfflineAttachment {
+  attId: string;
+  serverId: string;
+  vault: string;
+  wsId: number;
+  nodeId: number;
+  filename: string;
+  mimeType: string;
+  localUri: string;
+  offlineUrl: string;
+  createdAt: string;
+}
+
+function withAttQueueLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = attQueueLockChain.then(fn, fn);
+  attQueueLockChain = next.catch(() => {});
+  return next;
+}
+
+function attQueueFile(): File {
+  const dir = queueDir();
+  if (!dir.exists) {
+    dir.create({ intermediates: true, idempotent: true });
+  }
+  return new File(dir, OFFLINE_ATT_QUEUE_FILE);
+}
+
+function parseRawAttQueue(raw: string): QueuedOfflineAttachment[] {
+  if (!raw) return [];
+  const parsed = JSON.parse(raw) as unknown;
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (item): item is QueuedOfflineAttachment =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      typeof (item as QueuedOfflineAttachment).attId === "string" &&
+      typeof (item as QueuedOfflineAttachment).serverId === "string" &&
+      typeof (item as QueuedOfflineAttachment).wsId === "number" &&
+      typeof (item as QueuedOfflineAttachment).nodeId === "number" &&
+      typeof (item as QueuedOfflineAttachment).offlineUrl === "string",
+  );
+}
+
+async function readAttQueueUnlocked(): Promise<QueuedOfflineAttachment[]> {
+  if (attQueueMemoryCache !== null) {
+    return attQueueMemoryCache.map((item) => ({ ...item }));
+  }
+  try {
+    const file = attQueueFile();
+    if (!file.exists) {
+      attQueueMemoryCache = [];
+      return [];
+    }
+    const raw = await file.text();
+    const items = parseRawAttQueue(raw);
+    attQueueMemoryCache = items;
+    return items.map((item) => ({ ...item }));
+  } catch {
+    attQueueMemoryCache = [];
+    return [];
+  }
+}
+
+async function persistAttQueue(items: QueuedOfflineAttachment[]): Promise<boolean> {
+  const json = JSON.stringify(items);
+  const dir = queueDir();
+  if (!dir.exists) {
+    try {
+      dir.create({ intermediates: true, idempotent: true });
+    } catch {
+      // handled below
+    }
+  }
+  const target = new File(dir, OFFLINE_ATT_QUEUE_FILE);
+  const tmp = new File(
+    dir,
+    `${OFFLINE_ATT_QUEUE_FILE}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
+  );
+  try {
+    tmp.writeSync(json);
+    tmp.moveSync(target, { overwrite: true });
+    attQueueMemoryCache = items;
+    return true;
+  } catch {
+    try {
+      if (tmp.exists) tmp.delete();
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    target.writeSync(json);
+    attQueueMemoryCache = items;
+    return true;
+  } catch {
+    // fallback async
+  }
+  try {
+    await Promise.resolve(target.write(json));
+    attQueueMemoryCache = items;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function enqueueOfflineAttachment(
+  item: Omit<QueuedOfflineAttachment, "createdAt">,
+): Promise<void> {
+  await withAttQueueLock(async () => {
+    const list = await readAttQueueUnlocked();
+    const normalizedVault = normalizeVault(item.vault);
+    const record: QueuedOfflineAttachment = {
+      ...item,
+      vault: normalizedVault,
+      mimeType: item.mimeType || "application/octet-stream",
+      createdAt: new Date().toISOString(),
+    };
+    const idx = list.findIndex((x) => x.attId === item.attId);
+    if (idx >= 0) {
+      list[idx] = record;
+    } else {
+      list.push(record);
+    }
+    await persistAttQueue(list);
+  });
+}
+
+export async function getOfflineAttachmentsForScope(
+  serverId: string,
+  vault: string,
+  wsId: number,
+): Promise<QueuedOfflineAttachment[]> {
+  return withAttQueueLock(async () => {
+    const list = await readAttQueueUnlocked();
+    const targetVault = normalizeVault(vault);
+    return list.filter(
+      (item) =>
+        item.serverId === serverId &&
+        normalizeVault(item.vault) === targetVault &&
+        item.wsId === wsId,
+    );
+  });
+}
+
+export async function migrateOfflineAttachmentsServerId(
+  oldServerId: string,
+  newServerId: string,
+): Promise<number> {
+  if (!oldServerId || !newServerId || oldServerId === newServerId) return 0;
+  return withAttQueueLock(async () => {
+    const list = await readAttQueueUnlocked();
+    let migrated = 0;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].serverId === oldServerId) {
+        list[i] = { ...list[i], serverId: newServerId };
+        migrated += 1;
+      }
+    }
+    if (migrated > 0) await persistAttQueue(list);
+    return migrated;
+  });
+}
+
+export async function clearOfflineAttachments(filter?: {
+  serverId?: string;
+  vault?: string;
+  wsId?: number;
+}): Promise<number> {
+  return withAttQueueLock(async () => {
+    const list = await readAttQueueUnlocked();
+    if (!filter) {
+      for (const item of list) removeOfflineAttachmentFile(item.attId);
+      await persistAttQueue([]);
+      return list.length;
+    }
+    const targetVault = filter.vault !== undefined ? normalizeVault(filter.vault) : undefined;
+    const remaining: QueuedOfflineAttachment[] = [];
+    let removed = 0;
+    for (const item of list) {
+      const matches =
+        (filter.serverId === undefined || item.serverId === filter.serverId) &&
+        (targetVault === undefined || normalizeVault(item.vault) === targetVault) &&
+        (filter.wsId === undefined || item.wsId === filter.wsId);
+      if (matches) {
+        removeOfflineAttachmentFile(item.attId);
+        removed += 1;
+      } else {
+        remaining.push(item);
+      }
+    }
+    if (removed > 0) await persistAttQueue(remaining);
+    return removed;
+  });
+}
+
+async function remapOfflineAttachmentTempIds(
+  serverId: string,
+  vault: string,
+  wsId: number,
+  tempIdMap: Map<number, number>,
+): Promise<void> {
+  if (tempIdMap.size === 0) return;
+  await withAttQueueLock(async () => {
+    const list = await readAttQueueUnlocked();
+    const targetVault = normalizeVault(vault);
+    let changed = false;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (
+        item.serverId === serverId &&
+        normalizeVault(item.vault) === targetVault &&
+        item.wsId === wsId &&
+        item.nodeId < 0
+      ) {
+        const mapped = tempIdMap.get(item.nodeId);
+        if (mapped !== undefined && mapped > 0) {
+          list[i] = { ...item, nodeId: mapped };
+          changed = true;
+        }
+      }
+    }
+    if (changed) await persistAttQueue(list);
+  });
+}
+
+async function removeOfflineAttachmentEntry(attId: string): Promise<void> {
+  await withAttQueueLock(async () => {
+    const list = await readAttQueueUnlocked();
+    const next = list.filter((item) => item.attId !== attId);
+    if (next.length !== list.length) {
+      await persistAttQueue(next);
+    }
+  });
+}
+
+export async function flushOfflineAttachments(
+  server: SavedServer,
+  wsId: number,
+  tempIdMap?: Map<number, number>,
+): Promise<{ uploaded: number; failed: number; updatedNodes: TrackrNode[] }> {
+  const targetVault = normalizeVault(server.activeVault);
+  if (tempIdMap && tempIdMap.size > 0) {
+    await remapOfflineAttachmentTempIds(server.id, targetVault, wsId, tempIdMap);
+  }
+
+  const scoped = await getOfflineAttachmentsForScope(server.id, targetVault, wsId);
+  if (scoped.length === 0) {
+    return { uploaded: 0, failed: 0, updatedNodes: [] };
+  }
+
+  let uploaded = 0;
+  let failed = 0;
+  const updatedNodes: TrackrNode[] = [];
+
+  for (const item of scoped) {
+    const realNodeId =
+      item.nodeId < 0 && tempIdMap?.has(item.nodeId)
+        ? tempIdMap.get(item.nodeId)!
+        : item.nodeId;
+    if (!Number.isFinite(realNodeId) || realNodeId < 0) {
+      continue;
+    }
+
+    const fileUri = getOfflineAttachmentLocalUri(item.attId) || item.localUri;
+    try {
+      const res = await trackrApi.uploadBlob(
+        server,
+        wsId,
+        fileUri,
+        item.filename,
+        item.mimeType || "application/octet-stream",
+        realNodeId,
+      );
+      const uploadedUrl = res?.attachment?.url;
+      if (uploadedUrl && item.offlineUrl) {
+        try {
+          const latest = await trackrApi.getNode(server, wsId, realNodeId);
+          const bodyMd = latest.body_md ?? "";
+          if (bodyMd.includes(item.offlineUrl)) {
+            const nextBody = bodyMd.split(item.offlineUrl).join(uploadedUrl);
+            const updated = await trackrApi.updateNode(server, wsId, realNodeId, {
+              body_md: nextBody,
+            });
+            updatedNodes.push(updated);
+          }
+        } catch (rewriteErr) {
+          if (rewriteErr instanceof TrackrHttpError && rewriteErr.status === 404) {
+            // Node was deleted after upload; still clean up staged entry below
+          } else {
+            throw rewriteErr;
+          }
+        }
+      }
+      removeOfflineAttachmentFile(item.attId);
+      await removeOfflineAttachmentEntry(item.attId);
+      uploaded += 1;
+    } catch (err) {
+      failed += 1;
+      if (err instanceof TrackrHttpError && err.status === 404) {
+        removeOfflineAttachmentFile(item.attId);
+        await removeOfflineAttachmentEntry(item.attId);
+        continue;
+      }
+      if (
+        (err instanceof TrackrHttpError && err.status === 401) ||
+        isNetworkOrTransientError(err)
+      ) {
+        break;
+      }
+    }
+  }
+
+  return { uploaded, failed, updatedNodes };
+}
+
 export async function flushMutationQueue(
   server: SavedServer,
   wsId: number,
@@ -1136,14 +1532,31 @@ export async function flushMutationQueue(
     )
     .sort((a, b) => a.ts - b.ts);
 
+  const tempIdMap = new Map<number, number>();
+
   if (matching.length === 0) {
+    let attUploaded = 0;
+    const pendingAtts = await getOfflineAttachmentsForScope(server.id, targetVault, wsId);
+    if (pendingAtts.length > 0) {
+      const attRes = await flushOfflineAttachments(server, wsId, tempIdMap);
+      attUploaded = attRes.uploaded;
+      for (const updatedNode of attRes.updatedNodes) {
+        onNodeSynced?.(updatedNode);
+      }
+    }
     const remainingCount = all.filter(
       (m) =>
         m.serverId === server.id &&
         normalizeVault(m.vault) === targetVault &&
         m.wsId === wsId,
     ).length;
-    return { synced: 0, conflicts: 0, remaining: remainingCount, failed: false, authExpired: false };
+    return {
+      synced: attUploaded,
+      conflicts: 0,
+      remaining: remainingCount,
+      failed: false,
+      authExpired: false,
+    };
   }
 
   let synced = 0;
@@ -1164,6 +1577,7 @@ export async function flushMutationQueue(
     ) {
       continue;
     }
+    const mutId = mut.id;
     const snapshotRev = mut.rev;
     try {
       if (mut.type === "updateNode") {
@@ -1177,14 +1591,7 @@ export async function flushMutationQueue(
           continue;
         }
 
-        const patch = mut.payload as {
-          title?: string;
-          body_md?: string;
-          view_mode?: string;
-          parent_id?: number | null;
-          models?: string[];
-          props?: Record<string, PropValue | null>;
-        };
+        const patch = mut.payload;
 
         // Conflict detection: compare remote updated_at against baseUpdatedAt before overwriting
         if (mut.baseUpdatedAt) {
@@ -1249,7 +1656,7 @@ export async function flushMutationQueue(
           onNodeSynced?.(updated);
         }
       } else if (mut.type === "createPage") {
-        const input = mut.payload as unknown as NewPageInput;
+        const input = mut.payload;
         // Do not attempt to create a child page whose parent is still an unmapped negative temp ID
         if (typeof input.parent_id === "number" && input.parent_id < 0) {
           continue;
@@ -1267,6 +1674,7 @@ export async function flushMutationQueue(
         );
         synced += 1;
         if (tempId !== undefined) {
+          tempIdMap.set(tempId, made.node.id);
           onTempNodeIdMapped?.(tempId, made.node);
         }
         if (!hasFollowUpEdit) {
@@ -1289,12 +1697,7 @@ export async function flushMutationQueue(
         await removeMutation(mut.id, snapshotRev);
         synced += 1;
       } else if (mut.type === "upsertBlock") {
-        const blockInput = mut.payload as unknown as {
-          id?: number;
-          container_id: number;
-          kind: string;
-          config_dcf: string;
-        };
+        const blockInput = mut.payload;
         if (blockInput.container_id < 0) {
           continue;
         }
@@ -1313,7 +1716,7 @@ export async function flushMutationQueue(
           }
         }
       } else {
-        await removeMutation(mut.id, snapshotRev);
+        await removeMutation(mutId, snapshotRev);
       }
     } catch (err) {
       if (err instanceof TrackrHttpError && !isNetworkOrTransientError(err)) {
@@ -1346,6 +1749,20 @@ export async function flushMutationQueue(
       }
       failed = true;
       break;
+    }
+  }
+
+  if (tempIdMap.size > 0) {
+    await remapOfflineAttachmentTempIds(server.id, targetVault, wsId, tempIdMap);
+  }
+  if (!failed && !authExpired) {
+    const pendingAtts = await getOfflineAttachmentsForScope(server.id, targetVault, wsId);
+    if (pendingAtts.length > 0) {
+      const attRes = await flushOfflineAttachments(server, wsId, tempIdMap);
+      synced += attRes.uploaded;
+      for (const updatedNode of attRes.updatedNodes) {
+        onNodeSynced?.(updatedNode);
+      }
     }
   }
 
@@ -1452,13 +1869,17 @@ export async function executeSyncTick(
 
   const targetVault = normalizeVault(server.activeVault);
   const queueBefore = await loadQueueFn();
-  const hasActivePending = queueBefore.some(
+  const hasActiveMutationPending = queueBefore.some(
     (m) =>
       m.serverId === server.id &&
       normalizeVault(m.vault) === targetVault &&
       m.wsId === wsId &&
       m.status !== "conflict",
   );
+  const hasActiveAttachmentPending =
+    !hasActiveMutationPending &&
+    (await getOfflineAttachmentsForScope(server.id, targetVault, wsId)).length > 0;
+  const hasActivePending = hasActiveMutationPending || hasActiveAttachmentPending;
 
   let flushResult: FlushQueueResult | null = null;
   if (hasActivePending) {
@@ -1587,6 +2008,7 @@ export interface UseLiveDeltaSyncOptions {
   onMutationDropped?: (mutation: QueuedMutation, error: TrackrHttpError) => void;
   onOnlineChange?: (online: boolean) => void;
   onAuthExpired?: () => void;
+  onActiveUrlChanged?: (newUrl: string) => void;
 }
 
 export interface UseLiveDeltaSyncState {
@@ -1595,6 +2017,7 @@ export interface UseLiveDeltaSyncState {
   pendingCount: number;
   conflictCount: number;
   pendingByVault: Record<string, number>;
+  conflictsByVault: Record<string, number>;
   totalServerPendingCount: number;
   authExpired: boolean;
   queuePersistenceError: string | null;
@@ -1610,6 +2033,7 @@ const ACTIVE_POLL_MS = 1500;
 const WARM_POLL_MS = 3000;
 const IDLE_POLL_MS = 5000;
 const ERROR_BACKOFF_MAX_MS = 12000;
+const FAILOVER_COOLDOWN_MS = 15_000;
 
 export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDeltaSyncState {
   const {
@@ -1625,6 +2049,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   const [pendingCount, setPendingCount] = useState(0);
   const [conflictCount, setConflictCount] = useState(0);
   const [pendingByVault, setPendingByVault] = useState<Record<string, number>>({});
+  const [conflictsByVault, setConflictsByVault] = useState<Record<string, number>>({});
   const [totalServerPendingCount, setTotalServerPendingCount] = useState(0);
   const [authExpired, setAuthExpired] = useState(false);
   const [queuePersistenceError, setQueuePersistenceError] = useState<string | null>(() =>
@@ -1644,7 +2069,11 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   const inFlightRef = useRef(false);
   const pendingSyncNowRef = useRef(false);
   const runTickRef = useRef<(() => Promise<boolean>) | null>(null);
+  const scheduleNextRef = useRef<((delayOverride?: number) => void) | null>(null);
   const authExpiredNotifiedRef = useRef(false);
+  const authPausedRef = useRef(false);
+  const lastFailoverAttemptRef = useRef(0);
+  const failoverInFlightRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const wasEditingRef = useRef(isEditing);
@@ -1675,15 +2104,23 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     noopStreakRef.current = 0;
     errorStreakRef.current = 0;
     authExpiredNotifiedRef.current = false;
+    authPausedRef.current = false;
+    lastFailoverAttemptRef.current = 0;
     setAuthExpired(false);
   }, [server?.id, server?.activeVault, wsId]);
 
   // Reset auth-expired guard whenever token changes (e.g. after re-login)
   useEffect(() => {
     authExpiredNotifiedRef.current = false;
+    authPausedRef.current = false;
     errorStreakRef.current = 0;
     setAuthExpired(false);
   }, [server?.token]);
+
+  // Reset failover cooldown when activeUrl changes
+  useEffect(() => {
+    lastFailoverAttemptRef.current = 0;
+  }, [server?.activeUrl]);
 
   // Also adopt updated initialSeq within the same scope when bootstrap completes
   useEffect(() => {
@@ -1700,6 +2137,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
         setPendingCount(0);
         setConflictCount(0);
         setPendingByVault({});
+        setConflictsByVault({});
         setTotalServerPendingCount(0);
       }
       return 0;
@@ -1711,12 +2149,16 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     let scopedConflicts = 0;
     let serverTotal = 0;
     const byVault: Record<string, number> = {};
+    const cByVault: Record<string, number> = {};
 
     for (const m of queue) {
       if (m.serverId !== server.id) continue;
       const mv = normalizeVault(m.vault);
       serverTotal += 1;
       byVault[mv] = (byVault[mv] ?? 0) + 1;
+      if (m.status === "conflict") {
+        cByVault[mv] = (cByVault[mv] ?? 0) + 1;
+      }
       if (mv === targetVault && m.wsId === wsId) {
         scopedCount += 1;
         if (m.status === "conflict") scopedConflicts += 1;
@@ -1727,6 +2169,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       setPendingCount(scopedCount);
       setConflictCount(scopedConflicts);
       setPendingByVault(byVault);
+      setConflictsByVault(cByVault);
       setTotalServerPendingCount(serverTotal);
     }
     return scopedCount;
@@ -1740,8 +2183,37 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     }
   }, []);
 
+  const maybeAttemptFailover = useCallback((srv: SavedServer, tickEpoch: number) => {
+    if (failoverInFlightRef.current) return;
+    if ((srv.urls?.length ?? 0) <= 1) return;
+    const now = Date.now();
+    if (now - lastFailoverAttemptRef.current < FAILOVER_COOLDOWN_MS) return;
+    lastFailoverAttemptRef.current = now;
+    failoverInFlightRef.current = true;
+    void pickReachableServerUrl(srv.urls, srv.token || undefined, {
+      currentUrl: srv.activeUrl,
+      allowHttpDowngrade: srv.allowCleartextFallback,
+    })
+      .then((found) => {
+        if (!mountedRef.current || tickEpoch !== scopeEpochRef.current) return;
+        if (found && found.url && found.url !== srv.activeUrl) {
+          errorStreakRef.current = 0;
+          noopStreakRef.current = 0;
+          callbacksRef.current.onActiveUrlChanged?.(found.url);
+          scheduleNextRef.current?.(250);
+        }
+      })
+      .catch(() => {
+        // non-fatal failover probe error
+      })
+      .finally(() => {
+        failoverInFlightRef.current = false;
+      });
+  }, []);
+
   const runTick = useCallback(async (): Promise<boolean> => {
     if (!server || !wsId || !mountedRef.current) return false;
+    if (isLocalServer(server)) return true;
     if (inFlightRef.current) return onlineRef.current;
 
     const tickEpoch = scopeEpochRef.current;
@@ -1801,6 +2273,11 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       if (!mountedRef.current || tickEpoch !== scopeEpochRef.current) return true;
 
       if (outcome.authExpired) {
+        authPausedRef.current = true;
+        if (timerRef.current) {
+          clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
         errorStreakRef.current = Math.max(errorStreakRef.current + 1, 4);
         updateOnline(false);
         setAuthExpired(true);
@@ -1810,11 +2287,13 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       if (!outcome.ok || !outcome.delta) {
         errorStreakRef.current += 1;
         updateOnline(false);
+        maybeAttemptFailover(server, tickEpoch);
         return false;
       }
 
       errorStreakRef.current = 0;
       authExpiredNotifiedRef.current = false;
+      authPausedRef.current = false;
       setAuthExpired(false);
       updateOnline(true);
       setLastSyncedAt(Date.now());
@@ -1851,18 +2330,25 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     } catch (err) {
       if (!mountedRef.current || tickEpoch !== scopeEpochRef.current) return false;
       errorStreakRef.current += 1;
-      if (err instanceof TrackrHttpError && (err.status === 401 || err.status === 403)) {
-        updateOnline(false);
-        if (err.status === 401) {
-          errorStreakRef.current = Math.max(errorStreakRef.current, 4);
-          setAuthExpired(true);
-          if (!authExpiredNotifiedRef.current) {
-            authExpiredNotifiedRef.current = true;
-            callbacksRef.current.onAuthExpired?.();
-          }
+      if (err instanceof TrackrHttpError && err.status === 401) {
+        authPausedRef.current = true;
+        if (timerRef.current) {
+          clearTimeout(timerRef.current);
+          timerRef.current = null;
         }
+        errorStreakRef.current = Math.max(errorStreakRef.current, 4);
+        updateOnline(false);
+        setAuthExpired(true);
+        if (!authExpiredNotifiedRef.current) {
+          authExpiredNotifiedRef.current = true;
+          callbacksRef.current.onAuthExpired?.();
+        }
+      } else if (err instanceof TrackrHttpError && err.status === 403) {
+        // 403 Forbidden means server is reachable but user lacks permission:
+        // do NOT misreport as offline and do NOT mark auth expired.
       } else if (isNetworkOrTransientError(err)) {
         updateOnline(false);
+        maybeAttemptFailover(server, tickEpoch);
       }
       return false;
     } finally {
@@ -1875,17 +2361,21 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
         void runTickRef.current?.();
       }
     }
-  }, [server, wsId, refreshPendingCount, updateOnline]);
+  }, [server, wsId, refreshPendingCount, updateOnline, maybeAttemptFailover]);
 
   runTickRef.current = runTick;
 
   const syncNow = useCallback(async () => {
     noopStreakRef.current = 0;
+    authPausedRef.current = false;
     if (inFlightRef.current) {
       pendingSyncNowRef.current = true;
       return;
     }
-    await runTickRef.current?.();
+    const ok = await runTickRef.current?.();
+    if (ok && !authPausedRef.current) {
+      scheduleNextRef.current?.();
+    }
   }, [runTick]);
 
   const syncAllVaults = useCallback(async () => {
@@ -1932,7 +2422,8 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     const exitedEditMode = wasEditingRef.current && !isEditing;
     wasEditingRef.current = isEditing;
 
-    if (!enabled || !server || !wsId || isEditing) {
+    if (!enabled || !server || !wsId || isEditing || isLocalServer(server)) {
+      scheduleNextRef.current = null;
       clearTimer();
       return;
     }
@@ -1953,21 +2444,23 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
 
     const scheduleNext = (delayOverride?: number) => {
       clearTimer();
-      if (cancelled || appStateRef.current !== "active") return;
+      if (cancelled || appStateRef.current !== "active" || authPausedRef.current) return;
       const delay = delayOverride ?? nextDelayMs();
       timerRef.current = setTimeout(() => {
-        if (cancelled || appStateRef.current !== "active") return;
+        if (cancelled || appStateRef.current !== "active" || authPausedRef.current) return;
         void runTick().finally(() => {
-          if (!cancelled) scheduleNext();
+          if (!cancelled && !authPausedRef.current) scheduleNext();
         });
       }, delay);
     };
 
-    if (appStateRef.current === "active") {
+    scheduleNextRef.current = scheduleNext;
+
+    if (appStateRef.current === "active" && !authPausedRef.current) {
       if (exitedEditMode) {
         noopStreakRef.current = 0;
         void runTick().finally(() => {
-          if (!cancelled) scheduleNext();
+          if (!cancelled && !authPausedRef.current) scheduleNext();
         });
       } else {
         scheduleNext(ACTIVE_POLL_MS);
@@ -1979,21 +2472,22 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       appStateRef.current = nextState;
       if (nextState !== "active") {
         clearTimer();
-      } else if (prev !== "active" && !cancelled) {
+      } else if (prev !== "active" && !cancelled && !authPausedRef.current) {
         noopStreakRef.current = 0;
         clearTimer();
         void runTick().finally(() => {
-          if (!cancelled) scheduleNext();
+          if (!cancelled && !authPausedRef.current) scheduleNext();
         });
       }
     });
 
     return () => {
       cancelled = true;
+      scheduleNextRef.current = null;
       clearTimer();
       sub.remove();
     };
-  }, [enabled, server, wsId, isEditing, runTick, refreshPendingCount]);
+  }, [enabled, server, server?.token, wsId, isEditing, runTick, refreshPendingCount]);
 
   return {
     isOnline,
@@ -2001,6 +2495,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     pendingCount,
     conflictCount,
     pendingByVault,
+    conflictsByVault,
     totalServerPendingCount,
     authExpired,
     queuePersistenceError,

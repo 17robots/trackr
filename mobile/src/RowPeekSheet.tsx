@@ -10,12 +10,11 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { openSafeExternalUrl } from "./api";
 import { BottomSheet } from "./BottomSheet";
 import {
   pillColorsForOption,
   stripWikilinkBrackets,
-  type ExtendedCollectionFieldSpec,
-  type ExtendedCollectionFieldType,
 } from "./CollectionPropertiesSheet";
 import { RichPropertyWidget } from "./CollectionViewConfigSheet";
 import {
@@ -64,6 +63,9 @@ import {
   pageViewOf,
   parseCheckboxValue,
   parseFlatDcf,
+  parseRelationIds,
+  type CollectionFieldSpec,
+  type CollectionFieldType,
   type NotionColor,
   type PageBlock,
   type PropValue,
@@ -74,13 +76,13 @@ import {
 export interface PeekFieldSpec {
   name: string;
   kind: "select" | "checkbox" | "date" | "number" | "text";
-  fieldType: ExtendedCollectionFieldType;
+  fieldType: CollectionFieldType;
   choices: string[];
   choiceColors?: Record<string, NotionColor>;
   currencySymbol?: string;
   relationTarget?: string;
   computed?: boolean;
-  localComputedSpec?: ExtendedCollectionFieldSpec;
+  localComputedSpec?: CollectionFieldSpec;
 }
 
 export interface RowPeekSheetProps {
@@ -121,14 +123,6 @@ export interface RowPeekSheetProps {
 function isTagFieldName(name: string): boolean {
   const low = name.trim().toLowerCase();
   return low === "tags" || low === "tag";
-}
-
-function parseRelationIds(raw: PropValue | undefined): number[] {
-  if (raw === undefined || raw === null) return [];
-  return String(raw)
-    .split(",")
-    .map((s) => Number(s.trim()))
-    .filter((n) => Number.isInteger(n) && n > 0);
 }
 
 function formatCurrencyInline(raw: PropValue | undefined, symbol = "$"): string {
@@ -911,30 +905,72 @@ export function RowPeekSheet({
     }
 
     if (f.fieldType === "url" || f.fieldType === "email" || f.fieldType === "phone") {
+      const trimmed = strVal.trim();
+      const actionLabel =
+        f.fieldType === "email" ? "Mail" : f.fieldType === "phone" ? "Call" : "Open";
+      const handleLaunchExternal = () => {
+        if (!trimmed) return;
+        void Haptics.selectionAsync();
+        if (f.fieldType === "email") {
+          void openSafeExternalUrl(`mailto:${trimmed}`);
+        } else if (f.fieldType === "phone") {
+          const cleaned = trimmed.replace(/[^\d+*#().\s-]/g, "");
+          if (cleaned) void openSafeExternalUrl(`tel:${cleaned.replace(/\s+/g, "")}`);
+        } else {
+          const target = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+            ? trimmed
+            : `https://${trimmed}`;
+          void openSafeExternalUrl(target);
+        }
+      };
       return (
-        <Pressable
-          disabled={!canEdit && !strVal}
-          style={({ pressed }) => [
-            styles.inlineValueHit,
-            pressed && { backgroundColor: theme.surfaceHover },
-          ]}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            setRichEditorField(f);
-          }}
-        >
-          <Text
-            style={[
-              styles.inlineValueTxt,
-              strVal
-                ? { color: theme.accent, textDecorationLine: "underline" }
-                : { color: theme.textDim },
+        <View style={styles.linkActionRow}>
+          <Pressable
+            disabled={!canEdit && !trimmed}
+            style={({ pressed }) => [
+              styles.inlineValueHit,
+              { flex: 1, minWidth: 0 },
+              pressed && { backgroundColor: theme.surfaceHover },
             ]}
-            numberOfLines={1}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setRichEditorField(f);
+            }}
           >
-            {strVal || "Empty"}
-          </Text>
-        </Pressable>
+            <Text
+              style={[
+                styles.inlineValueTxt,
+                trimmed
+                  ? { color: theme.accent, textDecorationLine: "underline" }
+                  : { color: theme.textDim },
+              ]}
+              numberOfLines={1}
+            >
+              {trimmed || "Empty"}
+            </Text>
+          </Pressable>
+          {trimmed ? (
+            <Pressable
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={`${actionLabel} ${trimmed}`}
+              style={({ pressed }) => [
+                styles.linkLaunchPill,
+                {
+                  backgroundColor: theme.accentBg,
+                  borderColor: theme.accentBorder,
+                  opacity: pressed ? 0.72 : 1,
+                },
+              ]}
+              onPress={handleLaunchExternal}
+            >
+              <IconExternalLink size={11} color={theme.accent} />
+              <Text style={[styles.linkLaunchTxt, { color: theme.accent }]}>
+                {actionLabel}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
       );
     }
 
@@ -944,7 +980,14 @@ export function RowPeekSheet({
         editable={canEdit}
         style={[styles.propTextInput, { color: theme.text }]}
         defaultValue={rawVal !== undefined && rawVal !== null ? String(rawVal) : ""}
-        keyboardType={f.kind === "number" ? "numeric" : "default"}
+        keyboardType={
+          f.kind === "number"
+            ? Platform.OS === "ios"
+              ? "numbers-and-punctuation"
+              : "numeric"
+            : "default"
+        }
+        keyboardAppearance={theme.mode}
         placeholder="Empty"
         placeholderTextColor={theme.textDim}
         returnKeyType="done"
@@ -1013,6 +1056,7 @@ export function RowPeekSheet({
                   onChangeText={(t) => setTitleDraft(t.replace(/[\r\n]+/g, " "))}
                   placeholder="Untitled"
                   placeholderTextColor={theme.textDim}
+                  keyboardAppearance={theme.mode}
                   multiline
                   blurOnSubmit
                   returnKeyType="done"
@@ -1191,6 +1235,7 @@ export function RowPeekSheet({
                     onChangeText={setBodyDraft}
                     placeholder="Write in Markdown…"
                     placeholderTextColor={theme.textDim}
+                    keyboardAppearance={theme.mode}
                     autoFocus
                   />
                   {peekBodyFlow?.ownedBlocks.map((blk) =>
@@ -1390,6 +1435,7 @@ export function RowPeekSheet({
                       onChangeText={setSelectQuery}
                       placeholder={isTags ? "Search or add #tag…" : "Search or create option…"}
                       placeholderTextColor={theme.textDim}
+                      keyboardAppearance={theme.mode}
                       returnKeyType="done"
                       onSubmitEditing={() => {
                         const trimmed = selectQuery.trim();
@@ -1667,6 +1713,24 @@ const styles = StyleSheet.create({
   },
   inlineValueTxt: {
     fontSize: 13.5,
+  },
+  linkActionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  linkLaunchPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  linkLaunchTxt: {
+    fontSize: 11.5,
+    fontWeight: "600",
   },
   pillWrap: {
     flexDirection: "row",

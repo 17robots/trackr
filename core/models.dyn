@@ -63,15 +63,6 @@ pub fn compile_model_schema_scoped(
   return s
 }
 
-pub fn compile_model_schema(
-  eng: *Engine,
-  workspace_id: i64,
-  model_name: str,
-  schema_dcf: str,
-) *const dcf.Schema!io.IoErr in region {
-  return try compile_model_schema_scoped(eng, workspace_id, orm.none<i64>(), model_name, schema_dcf)
-}
-
 pub fn upsert_model(eng: *Engine, in: CreateModel) Model!io.IoErr in region {
   clear_last_error(eng)
   if strings.trim(in.name).len == 0 {
@@ -474,15 +465,6 @@ fn table_append(table: *dcf.Value, key: str, child: *dcf.Value) {
 //    schema defaults for omitted keys).
 // 2. Keys NOT declared by any attached Model are preserved freely as ad-hoc
 //    custom properties!
-pub fn validate_props(
-  eng: *Engine,
-  workspace_id: i64,
-  model_names: []const str,
-  props: []const PropInput,
-) []const PropInput!io.IoErr in region {
-  return try validate_props_for_scope(eng, workspace_id, orm.none<i64>(), model_names, props)
-}
-
 pub fn validate_props_for_scope(
   eng: *Engine,
   workspace_id: i64,

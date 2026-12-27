@@ -91,20 +91,6 @@ export function hasDirtyBodiesFor(baseUrl: string, wsId: number): boolean {
   return false;
 }
 
-/** Synchronously persists every dirty draft across active body-save queues into `offlineEdits`. */
-export function persistAllDirtyDraftsToOffline(): number {
-  let count = 0;
-  for (const q of activeBodySaveQueues) {
-    for (const { key, body } of q.dirtyEntries()) {
-      const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
-      if (!baseUrl || !Number.isFinite(wsId) || !Number.isFinite(nodeId)) continue;
-      queueOfflineBodyEdit(baseUrl, wsId, nodeId, body);
-      count += 1;
-    }
-  }
-  return count;
-}
-
 export function createPageBodyActions(deps: PageBodyDeps) {
   const {
     setNodes, nodesById, setGlobalError, globalError, workspace, client, pushHistory,

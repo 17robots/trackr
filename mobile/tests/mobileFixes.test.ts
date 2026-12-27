@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   buildPageRenderFlow,
   collectPeekCollectionBlockIds,
@@ -29,110 +29,9 @@ import {
 } from "../src/formulas";
 import { activeCollectionLabels, parseSummaryNumber } from "../src/collectionLabels";
 import type { FormField, ModelForm, PageBlock, TrackrNode } from "../src/types";
+import { setupMobileTestMocks } from "./setupMocks";
 
-mock.module("expo-file-system", () => ({
-  Directory: class {},
-  File: class {},
-  Paths: { document: "/tmp/doc", cache: "/tmp/cache" },
-}));
-mock.module("expo-secure-store", () => ({
-  getItemAsync: async () => null,
-  setItemAsync: async () => {},
-  deleteItemAsync: async () => {},
-}));
-mock.module("expo-haptics", () => ({
-  selectionAsync: async () => {},
-  impactAsync: async () => {},
-  notificationAsync: async () => {},
-  ImpactFeedbackStyle: { Light: 0, Medium: 1 },
-  NotificationFeedbackType: { Success: 0, Warning: 1, Error: 2 },
-}));
-mock.module("expo-clipboard", () => ({
-  setStringAsync: async () => {},
-}));
-mock.module("expo-sharing", () => ({
-  isAvailableAsync: async () => false,
-  shareAsync: async () => {},
-}));
-mock.module("expo-image-picker", () => ({
-  requestMediaLibraryPermissionsAsync: async () => ({ granted: false }),
-  launchImageLibraryAsync: async () => ({ canceled: true }),
-}));
-mock.module("expo-camera", () => ({
-  CameraView: () => null,
-  useCameraPermissions: () => [{ granted: false }, async () => ({ granted: false })],
-}));
-mock.module("react-native-svg", () => ({
-  __esModule: true,
-  default: () => null,
-  Svg: () => null,
-  Path: () => null,
-  Circle: () => null,
-  Rect: () => null,
-  Line: () => null,
-  G: () => null,
-  Defs: () => null,
-  LinearGradient: () => null,
-  RadialGradient: () => null,
-  Pattern: () => null,
-  ClipPath: () => null,
-  Ellipse: () => null,
-  Stop: () => null,
-  Text: () => null,
-  TSpan: () => null,
-  Polyline: () => null,
-  Polygon: () => null,
-}));
-mock.module("react-native-safe-area-context", () => ({
-  SafeAreaProvider: ({ children }: { children?: unknown }) => children ?? null,
-  SafeAreaView: ({ children }: { children?: unknown }) => children ?? null,
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
-mock.module("react-native", () => ({
-  Platform: { OS: "ios", select: (m: Record<string, unknown>) => m.ios ?? m.default },
-  StyleSheet: {
-    create: <T,>(s: T): T => s,
-    hairlineWidth: 1,
-    absoluteFill: {},
-    absoluteFillObject: {},
-  },
-  Dimensions: { get: () => ({ width: 390, height: 844 }) },
-  useWindowDimensions: () => ({ width: 390, height: 844 }),
-  Appearance: { getColorScheme: () => "dark", addChangeListener: () => ({ remove: () => {} }) },
-  AppState: { addEventListener: () => ({ remove: () => {} }) },
-  BackHandler: { addEventListener: () => ({ remove: () => {} }) },
-  Keyboard: { addListener: () => ({ remove: () => {} }), dismiss: () => {} },
-  Linking: { openURL: async () => {}, canOpenURL: async () => true },
-  Alert: { alert: () => {} },
-  Share: { share: async () => {} },
-  PanResponder: { create: () => ({ panHandlers: {} }) },
-  Animated: {
-    Value: class {
-      constructor(_v: number) {}
-      setValue() {}
-      interpolate() {
-        return 0;
-      }
-    },
-    View: () => null,
-    timing: () => ({ start: (cb?: (r: { finished: boolean }) => void) => cb?.({ finished: true }) }),
-    spring: () => ({ start: (cb?: (r: { finished: boolean }) => void) => cb?.({ finished: true }) }),
-    parallel: () => ({ start: (cb?: (r: { finished: boolean }) => void) => cb?.({ finished: true }) }),
-  },
-  ActivityIndicator: () => null,
-  FlatList: () => null,
-  Image: () => null,
-  KeyboardAvoidingView: () => null,
-  Modal: () => null,
-  Pressable: () => null,
-  RefreshControl: () => null,
-  ScrollView: () => null,
-  Switch: () => null,
-  Text: () => null,
-  TextInput: () => null,
-  TouchableOpacity: () => null,
-  View: () => null,
-}));
+setupMobileTestMocks();
 
 const { legacyTokenKeyFor, normalizeServerUrl, tokenKeyFor } = await import("../src/hosts");
 const { buildModelDcfSchema, parseModelDcfSchema } = await import("../src/ModelEditorModal");
@@ -169,7 +68,21 @@ function makeBlock(partial: Partial<PageBlock> & { id: number; container_id: num
     workspace_id: 1,
     kind: "collection",
     config_dcf: "",
-    sort_order: 0,
+    ...partial,
+  };
+}
+
+function makeFormField(partial: Partial<FormField> & { name: string }): FormField {
+  return {
+    widget: "text",
+    dcf_type: "string",
+    format: "",
+    doc: "",
+    required: false,
+    default: "",
+    min: "",
+    max: "",
+    choices: [],
     ...partial,
   };
 }
@@ -253,22 +166,23 @@ describe("Mobile fixes: docBlocks negative cell ID alignment & sourceLines", () 
 
 describe("Mobile fixes: formulas chained evaluation & column summaries", () => {
   test("evaluateComputedField resolves formula-to-formula references via formsByModel and catches cycles", () => {
-    const subtotalField: FormField = {
+    const subtotalField = makeFormField({
       name: "subtotal",
       widget: "text",
       doc: "@formula(price * qty)",
-    };
-    const totalField: FormField = {
+    });
+    const totalField = makeFormField({
       name: "total",
       widget: "text",
       doc: "@formula(subtotal * 1.1)",
-    };
-    const cycleA: FormField = { name: "a", widget: "text", doc: "@formula(b + 1)" };
-    const cycleB: FormField = { name: "b", widget: "text", doc: "@formula(a + 1)" };
+    });
+    const cycleA = makeFormField({ name: "a", widget: "text", doc: "@formula(b + 1)" });
+    const cycleB = makeFormField({ name: "b", widget: "text", doc: "@formula(a + 1)" });
 
     const formsByModel: Record<string, ModelForm> = {
       Order: {
-        name: "Order",
+        model: "Order",
+        version: 1,
         fields: [subtotalField, totalField, cycleA, cycleB],
       },
     };
@@ -326,12 +240,14 @@ describe("Mobile fixes: filterEval backing lists, Infinity, hasOwnProperty, id &
   });
 
   test("matchesSavedFilters handles id, created_at, Infinity, and prototype keys safely", () => {
-    const n = makeNode({
-      id: 42,
-      title: "Alpha",
+    const n: TrackrNode & { created_at?: string } = {
+      ...makeNode({
+        id: 42,
+        title: "Alpha",
+        props: { score: "-Infinity" },
+      }),
       created_at: "2026-10-01T12:00:00Z",
-      props: { score: "-Infinity" },
-    });
+    };
 
     // Prototype key "toString" must NOT match is_not_empty
     expect(matchesSavedFilters(n, [{ field: "toString", op: "is_not_empty", value: "" }])).toBe(
@@ -385,9 +301,9 @@ describe("Second-pass audit fixes: hosts, filters, formulas & labels", () => {
 
   test("computed, relation & virtual fields work in saved filters, highlight rules & status labels", () => {
     const project = makeNode({ id: 100, title: "Apollo" });
-    const totalField: FormField = { name: "total", widget: "text", doc: "@formula(hours * rate)" };
+    const totalField = makeFormField({ name: "total", widget: "text", doc: "@formula(hours * rate)" });
     const formsByModel: Record<string, ModelForm> = {
-      Work: { name: "Work", fields: [totalField] },
+      Work: { model: "Work", version: 1, fields: [totalField] },
     };
     const row = makeNode({
       id: 1,
@@ -523,7 +439,7 @@ describe("Second-pass audit fixes: DCF ModelEditor, RunReport & ReportStudio", (
     expect(scoped.map((n) => n.id)).toEqual([11, 12, 13]);
 
     const filtered = resolveSourceRows(
-      { key: "work", collectionBlockId: 50, filterScript: "Hours >= 2" },
+      { id: "work", name: "work", collectionBlockId: 50, filterScript: "Hours >= 2" },
       root,
       [root, sub, row1, row2, backing],
       [colBlk],
@@ -613,7 +529,7 @@ describe("Second-pass audit fixes: Markdown, Checklist, Search, Admin & Automati
     const trig = cleanTrigger({
       kind: "connection_event",
       connection: "outlook",
-      eventType: "email_received",
+      providerEvent: "outlook_mail",
       runExisting: true,
     });
     expect(trig.runExisting).toBe(true);
@@ -636,7 +552,6 @@ describe("Mobile Quick Peek: inline & linked collections and embed preservation"
   const makeBlock = (overrides: Partial<PageBlock> & { id: number; container_id: number; kind: string }): PageBlock => ({
     workspace_id: 1,
     config_dcf: "",
-    order_index: 0,
     ...overrides,
   });
 

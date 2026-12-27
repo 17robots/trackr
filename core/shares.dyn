@@ -10,7 +10,6 @@
 use crypto_core "core/crypto/core"
 use "core/crypto/hmac"
 use "core/crypto/password"
-use "core/crypto/sha256"
 use "core/encoding/hex"
 use "core/io"
 use "core/strings"
@@ -275,11 +274,6 @@ pub fn is_node_trashed_public(eng: *const Engine, workspace_id: i64, node_id: i6
   return is_trashed_node(eng, workspace_id, node_id)
 }
 
-pub fn sha256_hex_str(s: str) str in region {
-  digest: [32]u8
-  return hex.encode_str(sha256.sum(digest[..], s))
-}
-
 pub fn is_share_expired(sh: *const PageShare) bool in region {
   exp := strings.trim(sh.expires_at)
   if exp.len < 10 { return false }
@@ -364,7 +358,7 @@ pub fn upsert_page_share(eng: *Engine, workspace_id: i64, node_id: i64, patch: P
     slug = normalize_publish_slug(patch.slug)
   } else if mode == "site" && slug.len == 0 {
     // Auto-derive a clean default slug when switching to Multi-Page Site mode.
-    node := get_node(eng, workspace_id, node_id) catch (.{})
+    node := get_node(eng, workspace_id, node_id) catch .{}
     base := normalize_publish_slug(node.title)
     if base.len == 0 { base = strings.format("site-{}", node_id) }
     // Ensure uniqueness across this database.

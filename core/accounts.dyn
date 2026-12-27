@@ -764,7 +764,7 @@ pub fn upsert_auth_provider(
 
   // Keep existing client_secret when updating without re-sending the secret.
   if client_secret.len == 0 {
-    prev := get_auth_provider(acc, id) catch (.{})
+    prev := get_auth_provider(acc, id) catch .{}
     if prev.id.len > 0 { client_secret = prev.client_secret }
   }
 
@@ -937,7 +937,7 @@ pub fn suggest_unique_username(acc: *Accounts, preferred: str, email: str) str i
     base = sanitize_external_username(email)
   }
   if valid_username(base) {
-    found := user_by_name(acc, base) catch (.{})
+    found := user_by_name(acc, base) catch .{}
     if found.id == 0 { return base }
   }
   for i in 2..1000 {
@@ -946,7 +946,7 @@ pub fn suggest_unique_username(acc: *Accounts, preferred: str, email: str) str i
       cand := strings.format("{}-{}", base, i)
       if cand.len > 32 { cand = cand[..32] }
       if valid_username(cand) {
-        found := user_by_name(acc, cand) catch (.{})
+        found := user_by_name(acc, cand) catch .{}
         if found.id == 0 { ok = true }
       }
     }

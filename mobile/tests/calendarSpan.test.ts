@@ -14,12 +14,12 @@ function makeNode(id: number, title: string, props: TrackrNode["props"] = {}): T
     id,
     workspace_id: 1,
     parent_id: null,
+    kind: "page",
     title,
     body_md: "",
     view_mode: "text",
     models: [],
     props,
-    created_at: "2026-12-01T00:00:00Z",
     updated_at: "2026-12-01T00:00:00Z",
   };
 }

@@ -468,7 +468,7 @@ pub fn check_and_prepare_create_in_collection(
   }
 
   if collection_block > 0 {
-    blk := get_block(eng, ws_id, collection_block) catch (.{})
+    blk := get_block(eng, ws_id, collection_block) catch .{}
     if blk.id > 0 && blk.kind == "collection" {
       if !has_pol_checked {
         has_pol = has_any_perm_policy(eng, ws_id)
@@ -548,7 +548,7 @@ pub fn default_owner_field_for_create(
   has_pol_checked := false
   has_pol := false
   if collection_block > 0 {
-    blk := get_block(eng, ws_id, collection_block) catch (.{})
+    blk := get_block(eng, ws_id, collection_block) catch .{}
     if blk.id > 0 && blk.kind == "collection" {
       if !has_pol_checked {
         has_pol = has_any_perm_policy(eng, ws_id)
@@ -751,7 +751,7 @@ pub fn check_block_permission_change_full(
   has_old := false
   old_blk := ContainerBlock{}
   if block_id > 0 {
-    old_blk = get_block(eng, ws_id, block_id) catch (.{})
+    old_blk = get_block(eng, ws_id, block_id) catch .{}
     has_old = old_blk.id > 0
   }
   // Automations execute with automation:<id> privileges and can access vault

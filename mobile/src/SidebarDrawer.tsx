@@ -3,10 +3,10 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Animated,
-  Dimensions,
   FlatList,
   PanResponder,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
   TextInput,
@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSheet } from "./BottomSheet";
 import {
   IconCalendar,
+  IconCheckSquare,
   IconChevronDown,
   IconChevronRight,
   IconChevronsUpDown,
@@ -45,8 +46,6 @@ import {
   type TrackrNode,
   type Workspace,
 } from "./types";
-
-export const DRAWER_WIDTH = Math.min(320, Math.round(Dimensions.get("window").width * 0.85));
 
 type SidebarRow =
   | { kind: "fav-head"; key: string }
@@ -89,6 +88,8 @@ export interface SidebarDrawerProps {
   onRevealActivePage?: () => void;
   onOpenBookmarks?: () => void;
   bookmarksCount?: number;
+  onOpenTasks?: () => void;
+  onRefresh?: () => Promise<void> | void;
   onNewPage: (parent: TrackrNode | null) => void;
   onOpenPageSettings: (node: TrackrNode) => void;
   onRenamePage: (node: TrackrNode, nextTitle: string) => Promise<void>;
@@ -120,6 +121,8 @@ export function SidebarDrawer({
   onRevealActivePage,
   onOpenBookmarks,
   bookmarksCount = 0,
+  onOpenTasks,
+  onRefresh,
   onNewPage,
   onOpenPageSettings,
   onRenamePage,
@@ -128,11 +131,12 @@ export function SidebarDrawer({
   onOpenVaultSwitcher,
   isViewer = false,
 }: SidebarDrawerProps) {
-  const { theme, sidebarSort, setSidebarSort } = useTheme();
+  const { theme, scaleFactor, sidebarSort, setSidebarSort } = useTheme();
   const insets = useSafeAreaInsets();
   const { width: winWidth } = useWindowDimensions();
   const drawerWidth = Math.min(320, Math.round(winWidth * 0.85));
   const [filterText, setFilterText] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
   const [hiddenCollapsed, setHiddenCollapsed] = useState(true);
   const [menuNode, setMenuNode] = useState<TrackrNode | null>(null);
   const [renameNode, setRenameNode] = useState<TrackrNode | null>(null);
@@ -412,6 +416,7 @@ export function SidebarDrawer({
             borderRightColor: theme.border,
             paddingTop: insets.top,
             paddingBottom: insets.bottom,
+            paddingLeft: insets.left,
             transform: [{ translateX: drawerTranslateX }],
           },
         ]}
@@ -429,13 +434,20 @@ export function SidebarDrawer({
               style={[styles.filterInput, { color: theme.text }]}
               placeholder="Filter pages..."
               placeholderTextColor={theme.textMuted}
+              keyboardAppearance={theme.mode}
+              accessibilityLabel="Filter sidebar pages"
               value={filterText}
               onChangeText={setFilterText}
               returnKeyType="search"
               autoCorrect={false}
             />
             {filterText ? (
-              <Pressable onPress={() => setFilterText("")} hitSlop={8}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Clear sidebar filter"
+                onPress={() => setFilterText("")}
+                hitSlop={8}
+              >
                 <IconX size={14} color={theme.textMuted} />
               </Pressable>
             ) : null}
@@ -450,6 +462,18 @@ export function SidebarDrawer({
           style={{ flex: 1 }}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.listContent}
+          refreshControl={
+            onRefresh ? (
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => {
+                  setRefreshing(true);
+                  void Promise.resolve(onRefresh()).finally(() => setRefreshing(false));
+                }}
+                tintColor={theme.accent}
+              />
+            ) : undefined
+          }
           onScrollToIndexFailed={(info) => {
             flatListRef.current?.scrollToOffset({
               offset: Math.max(0, info.averageItemLength * info.index - 80),
@@ -835,6 +859,24 @@ export function SidebarDrawer({
           </Pressable>
 
           <View style={styles.footerActions}>
+            {onOpenTasks && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open Tasks Inbox"
+                hitSlop={6}
+                style={({ pressed }) => [
+                  styles.footerIconBtn,
+                  pressed && { backgroundColor: theme.surfaceHover },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onClose();
+                  onOpenTasks();
+                }}
+              >
+                <IconCheckSquare size={15} color={theme.ok} />
+              </Pressable>
+            )}
             {onOpenBookmarks && (
               <Pressable
                 accessibilityRole="button"
@@ -1024,6 +1066,7 @@ export function SidebarDrawer({
               autoFocus
               returnKeyType="done"
               onSubmitEditing={() => commitRename(renameNode, renameDraft)}
+              keyboardAppearance={theme.mode}
             />
             <View style={styles.renameActions}>
               <Pressable
@@ -1076,8 +1119,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    height: 34,
+    minHeight: 36,
     paddingHorizontal: 10,
+    paddingVertical: 4,
     borderRadius: 7,
     borderWidth: StyleSheet.hairlineWidth,
   },
@@ -1200,7 +1244,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 3,
-    height: 32,
+    minHeight: 36,
     paddingHorizontal: 8,
     borderRadius: 7,
   },

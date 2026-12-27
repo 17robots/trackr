@@ -136,18 +136,12 @@ pub fn resolve_ai_provider_config(eng: *const Engine, workspace_id: i64, conn: *
 
   return .{
     protocol: protocol,
-    base_url: trim_trailing_slash(base_url),
+    base_url: trim_trailing_slashes(base_url),
     default_model: def_model,
     allow_local: allow_local,
     custom_base_url: custom_base_url,
     manifest_json: mj,
   }
-}
-
-fn trim_trailing_slash(s: str) str {
-  end := s.len
-  for end > 0 && s[end - 1] == '/' { end -= 1 }
-  return s[..end]
 }
 
 // Finds the first connected AI connection in the workspace when caller didn't name one.
@@ -299,7 +293,7 @@ pub fn ai_build_request_spec(
       return .{ ok: false, error: "AI request payload exceeded serialization buffer" }
     }
   } else if cfg.protocol == "gemini" {
-    url = strings.format("{}/models/{}:generateContent", cfg.base_url, conn_url_encode(model))
+    url = strings.format("{}/models/{}:generateContent", cfg.base_url, url_encode_component(model))
     msgs := normalize_alternating_messages(req.history, user_text, "model", true)
     if msgs.len == 0 { return .{ ok: false, error: "Prompt cannot be empty" } }
     est: usize = 1024 + sys.len * 6
@@ -764,7 +758,7 @@ pub fn gather_vault_context(
 
   // 1. Always include active page first when requested
   if active_node_id > 0 {
-    active := get_node(eng, workspace_id, active_node_id) catch (.{})
+    active := get_node(eng, workspace_id, active_node_id) catch .{}
     if active.id > 0 && active.title.len > 0 {
       #push(&citations, .{
         id: active.id,

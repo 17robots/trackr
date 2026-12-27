@@ -1,4 +1,6 @@
+import { computeLineDiff as computeConflictLineDiff } from "./conflicts";
 import { loadVaultItem, saveVaultItem, vaultKey } from "./workspacePrefs";
+export { formatRelativeTime } from "./dates";
 
 /* ============================================================================
  * Local Page Snapshots & Line Diff Engine
@@ -108,58 +110,13 @@ export function deletePageSnapshot(nodeId: number, snapId: string): PageSnapshot
 }
 
 /**
- * Compute a clean line-by-line diff (LCS for typical documents, linear fallback for huge files).
+ * Compute a clean line-by-line diff using the shared prefix/suffix-trimmed LCS engine.
  */
 export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
-  const a = oldText === "" ? [] : oldText.split(/\r?\n/);
-  const b = newText === "" ? [] : newText.split(/\r?\n/);
-
-  if (a.length * b.length > 400_000) {
-    const out: DiffLine[] = [];
-    const maxLen = Math.max(a.length, b.length);
-    for (let i = 0; i < maxLen; i++) {
-      if (i < a.length && i < b.length && a[i] === b[i]) {
-        out.push({ kind: "same", text: a[i] });
-      } else {
-        if (i < a.length) out.push({ kind: "del", text: a[i] });
-        if (i < b.length) out.push({ kind: "add", text: b[i] });
-      }
-    }
-    return out;
-  }
-
-  const m = a.length;
-  const n = b.length;
-  const dp: Int32Array[] = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
-  }
-
-  const out: DiffLine[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < m && j < n) {
-    if (a[i] === b[j]) {
-      out.push({ kind: "same", text: a[i] });
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      out.push({ kind: "del", text: a[i] });
-      i++;
-    } else {
-      out.push({ kind: "add", text: b[j] });
-      j++;
-    }
-  }
-  while (i < m) {
-    out.push({ kind: "del", text: a[i++] });
-  }
-  while (j < n) {
-    out.push({ kind: "add", text: b[j++] });
-  }
-  return out;
+  if (oldText === "" && newText === "") return [];
+  if (oldText === "") return newText.split(/\r?\n/).map((text) => ({ kind: "add", text }));
+  if (newText === "") return oldText.split(/\r?\n/).map((text) => ({ kind: "del", text }));
+  return computeConflictLineDiff(oldText, newText).lines;
 }
 
 export function diffStats(lines: DiffLine[]): { added: number; removed: number } {
@@ -170,21 +127,4 @@ export function diffStats(lines: DiffLine[]): { added: number; removed: number }
     else if (l.kind === "del") removed++;
   }
   return { added, removed };
-}
-
-export function formatRelativeTime(ts: number): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 15) return "just now";
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const min = Math.floor(diffSec / 60);
-  if (min < 60) return `${min}m ago`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h ago`;
-  const d = new Date(ts);
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 }

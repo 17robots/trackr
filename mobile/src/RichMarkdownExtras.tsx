@@ -177,7 +177,11 @@ export const CalloutBlock = memo(function CalloutBlock({
         return { border: theme.err, bg: theme.errBg, fg: theme.err };
       case "important":
       case "example":
-        return { border: "#9b6fe0", bg: "rgba(155, 111, 224, 0.14)", fg: "#b491f2" };
+        return {
+          border: theme.mode === "light" ? "#7c3aed" : "#9b6fe0",
+          bg: theme.mode === "light" ? "rgba(124, 58, 237, 0.10)" : "rgba(155, 111, 224, 0.14)",
+          fg: theme.mode === "light" ? "#7c3aed" : "#b491f2",
+        };
       case "info":
       case "note":
         return { border: theme.accent, bg: theme.accentBg, fg: theme.accent };
@@ -2129,6 +2133,7 @@ export const TransclusionCard = memo(function TransclusionCard({
             placeholder="Edit synced Markdown content..."
             placeholderTextColor={theme.textDim}
             textAlignVertical="top"
+            keyboardAppearance={theme.mode}
           />
           <View style={styles.syncedEditorActions}>
             <Pressable

@@ -431,7 +431,7 @@ fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, dep
       }
     }
     if src.kind == "page" {
-      shown := get_node(eng, ctx.workspace_id, config_int(cfg, "node_id")) catch (.{})
+      shown := get_node(eng, ctx.workspace_id, config_int(cfg, "node_id")) catch .{}
       lives_elsewhere := shown.id > 0 && (!shown.parent_id.valid || shown.parent_id.value != source_id)
       if !lives_elsewhere {
         page := shown

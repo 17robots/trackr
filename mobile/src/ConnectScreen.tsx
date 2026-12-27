@@ -6,14 +6,17 @@ import {
   Alert,
   BackHandler,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { openSafeExternalUrl, trackrApi } from "./api";
 import {
   extractVaultFromUrl,
@@ -34,10 +37,11 @@ import {
   IconRefresh,
   IconServer,
   IconSquare,
+  IconSun,
   IconTrash,
   IconX,
 } from "./Icons";
-import { MOBILE_THEME_LIST, useTheme } from "./theme";
+import { MOBILE_THEME_LIST, MONO_FONT_FAMILY, useTheme } from "./theme";
 import type { PublicAuthProvider, SavedServer, ServerMeta, ServerVault } from "./types";
 
 interface ConnectScreenProps {
@@ -49,6 +53,7 @@ interface ConnectScreenProps {
   onServerSaved: (server: SavedServer) => void;
   onRemoveServer: (serverId: string) => void;
   onServerUrlUpdated: (serverId: string, url: string) => void;
+  onStartLocalVault?: () => void;
   onClose?: () => void;
 }
 
@@ -65,12 +70,18 @@ export function ConnectScreen({
   onServerSaved,
   onRemoveServer,
   onServerUrlUpdated,
+  onStartLocalVault,
   onClose,
 }: ConnectScreenProps) {
   const { theme, themeId, setThemeId } = useTheme();
+  const insets = useSafeAreaInsets();
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
   const [permission, requestPermission] = useCameraPermissions();
   const [scanning, setScanning] = useState(false);
   const [scannedLock, setScannedLock] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [scanErrorMsg, setScanErrorMsg] = useState("");
+  const [cameraDenied, setCameraDenied] = useState(false);
 
   const [stage, setStage] = useState<ConnectStage>("url");
   // MOB-SEC-06: No hardcoded personal Tailscale URL in initial state
@@ -114,23 +125,47 @@ export function ConnectScreen({
 
   useEffect(() => {
     if (!reauthServer) return;
-    setPrimaryUrl(reauthServer.activeUrl || reauthServer.urls[0] || "");
+    const primary = reauthServer.activeUrl || reauthServer.urls[0] || "";
+    setPrimaryUrl(primary);
     const extraFallback = (reauthServer.urls ?? []).find((u) => u !== reauthServer.activeUrl) ?? "";
     setFallbackUrl(extraFallback);
     setLabel(reauthServer.name || "");
     if (reauthServer.username) setUsername(reauthServer.username);
     if (reauthServer.activeVault) setPreferredVault(reauthServer.activeVault);
-  }, [reauthServer]);
+    // Auto-probe straight into the auth stage so re-authentication never strands the user on URL entry
+    const urls = (reauthServer.urls ?? []).filter(Boolean);
+    if (urls.length > 0) {
+      void inspectAndAdvance(urls, "", reauthServer.activeVault || "", reauthServer.name || "");
+    }
+  }, [reauthServer?.id]);
 
   useEffect(() => {
-    if (!scanning) return;
+    if (!scanning && !demoOpen && stage === "url") return;
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      setScanning(false);
-      setScannedLock(false);
-      return true;
+      if (scanning) {
+        setScanning(false);
+        setScannedLock(false);
+        setTorchOn(false);
+        setScanErrorMsg("");
+        return true;
+      }
+      if (demoOpen) {
+        setDemoOpen(false);
+        return true;
+      }
+      if (stage === "vault") {
+        setStage("auth");
+        return true;
+      }
+      if (stage === "auth") {
+        clearSensitiveState();
+        setStage("url");
+        return true;
+      }
+      return false;
     });
     return () => sub.remove();
-  }, [scanning]);
+  }, [scanning, demoOpen, stage]);
 
   const clearSensitiveState = () => {
     setPassword("");
@@ -461,14 +496,18 @@ export function ConnectScreen({
 
   const openScanner = async () => {
     setErrorMsg("");
+    setCameraDenied(false);
+    setScanErrorMsg("");
     if (!permission?.granted) {
       const res = await requestPermission();
       if (!res.granted) {
+        setCameraDenied(true);
         setErrorMsg("Camera permission is needed to scan a QR code.");
         return;
       }
     }
     setScannedLock(false);
+    setTorchOn(false);
     setScanning(true);
   };
 
@@ -476,9 +515,18 @@ export function ConnectScreen({
   const handleBarcodeScanned = async ({ data }: { data: string }) => {
     if (scannedLock || busy) return;
     const parsed = parseTrackrQr(data);
-    if (!parsed) return;
+    if (!parsed) {
+      if (!scanErrorMsg) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+        setScanErrorMsg("Not a Trackr server QR code — scan the QR shown in Trackr Settings.");
+        setTimeout(() => setScanErrorMsg(""), 2200);
+      }
+      return;
+    }
     setScannedLock(true);
     setScanning(false);
+    setTorchOn(false);
+    setScanErrorMsg("");
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
     const summaryLines = [
@@ -746,14 +794,78 @@ export function ConnectScreen({
             </View>
           )}
 
+          {/* Live Theme Switcher inside Demo Mode (matches Demo Task #2) */}
+          <View style={styles.section}>
+            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>LIVE THEME PALETTE</Text>
+            <View style={styles.themeGrid}>
+              {MOBILE_THEME_LIST.map((t) => {
+                const selected = t.id === themeId;
+                return (
+                  <Pressable
+                    key={t.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Preview ${t.name} theme`}
+                    style={[
+                      styles.themeTile,
+                      {
+                        backgroundColor: t.bgCard,
+                        borderColor: selected ? theme.accent : theme.border,
+                      },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setThemeId(t.id);
+                    }}
+                  >
+                    <View style={styles.swatchRow}>
+                      <View style={[styles.swatch, { backgroundColor: t.bg }]} />
+                      <View style={[styles.swatch, { backgroundColor: t.accent }]} />
+                      <View style={[styles.swatch, { backgroundColor: t.ok }]} />
+                    </View>
+                    <Text style={[styles.themeName, { color: t.text }]} numberOfLines={1}>
+                      {t.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          {onStartLocalVault && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Start a full local vault on this device"
+              style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setDemoOpen(false);
+                onStartLocalVault();
+              }}
+            >
+              <Text style={[styles.primaryTxt, { color: theme.accentText }]}>
+                Start Local Vault (No Server Needed)
+              </Text>
+            </Pressable>
+          )}
+
           <Pressable
-            style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
+            style={[
+              onStartLocalVault ? styles.outlineBtn : styles.primaryBtn,
+              onStartLocalVault
+                ? { borderColor: theme.borderStrong }
+                : { backgroundColor: theme.accent },
+            ]}
             onPress={() => {
               void Haptics.selectionAsync();
               setDemoOpen(false);
             }}
           >
-            <Text style={[styles.primaryTxt, { color: theme.accentText }]}>
+            <Text
+              style={[
+                onStartLocalVault ? styles.outlineTxt : styles.primaryTxt,
+                { color: onStartLocalVault ? theme.text : theme.accentText },
+              ]}
+            >
               Ready? Connect to Your Trackr Server
             </Text>
           </Pressable>
@@ -763,25 +875,74 @@ export function ConnectScreen({
   }
 
   if (scanning) {
+    const boxSize = Math.max(150, Math.min(240, Math.round(Math.min(winWidth, winHeight) * 0.48)));
     return (
       <View style={styles.scannerWrap}>
         <CameraView
           style={StyleSheet.absoluteFill}
+          enableTorch={torchOn}
           barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
           onBarcodeScanned={(ev) => void handleBarcodeScanned(ev)}
         />
-        <View style={styles.scannerOverlay}>
+        <View
+          style={[
+            styles.scannerOverlay,
+            {
+              paddingTop: Math.max(24, insets.top + 16),
+              paddingBottom: Math.max(24, insets.bottom + 16),
+              paddingLeft: Math.max(16, insets.left),
+              paddingRight: Math.max(16, insets.right),
+            },
+          ]}
+        >
           <Text style={styles.scannerTitle}>Scan Trackr Server QR</Text>
-          <View style={styles.scannerBox} />
-          <Pressable
-            style={styles.scannerCancel}
-            onPress={() => {
-              setScanning(false);
-              setScannedLock(false);
-            }}
-          >
-            <Text style={styles.scannerCancelTxt}>Cancel</Text>
-          </Pressable>
+          <View style={[styles.scannerBox, { width: boxSize, height: boxSize }]} />
+          {scanErrorMsg ? (
+            <View
+              style={{
+                paddingHorizontal: 14,
+                paddingVertical: 8,
+                borderRadius: 10,
+                backgroundColor: "rgba(220, 38, 38, 0.88)",
+              }}
+            >
+              <Text style={{ color: "#fff", fontSize: 12.5, fontWeight: "600", textAlign: "center" }}>
+                {scanErrorMsg}
+              </Text>
+            </View>
+          ) : null}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={torchOn ? "Turn off flashlight" : "Turn on flashlight"}
+              style={[
+                styles.scannerCancel,
+                torchOn && { backgroundColor: "rgba(250, 204, 21, 0.3)" },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setTorchOn((v) => !v);
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <IconSun size={15} color="#fff" />
+                <Text style={styles.scannerCancelTxt}>{torchOn ? "Torch On" : "Torch"}</Text>
+              </View>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cancel QR scan"
+              style={styles.scannerCancel}
+              onPress={() => {
+                setScanning(false);
+                setScannedLock(false);
+                setTorchOn(false);
+                setScanErrorMsg("");
+              }}
+            >
+              <Text style={styles.scannerCancelTxt}>Cancel</Text>
+            </Pressable>
+          </View>
         </View>
       </View>
     );
@@ -804,9 +965,21 @@ export function ConnectScreen({
         ) : null}
       </View>
 
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        {/* Saved Servers */}
-        {servers.length > 0 && (
+      <ScrollView
+        contentContainerStyle={[
+          styles.scroll,
+          {
+            paddingLeft: Math.max(14, insets.left),
+            paddingRight: Math.max(14, insets.right),
+            maxWidth: winWidth >= 768 ? 560 : undefined,
+            width: "100%",
+            alignSelf: winWidth >= 768 ? "center" : undefined,
+          },
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Saved Servers (hidden while re-authenticating an expired server so tapping it can't abort re-auth) */}
+        {servers.length > 0 && !reauthServer && (
           <View style={styles.section}>
             <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>SAVED SERVERS</Text>
             <View
@@ -942,6 +1115,7 @@ export function ConnectScreen({
                     autoCapitalize="none"
                     autoCorrect={false}
                     keyboardType="url"
+                    keyboardAppearance={theme.mode}
                   />
                 </View>
 
@@ -965,6 +1139,7 @@ export function ConnectScreen({
                     autoCapitalize="none"
                     autoCorrect={false}
                     keyboardType="url"
+                    keyboardAppearance={theme.mode}
                   />
                 </View>
 
@@ -985,6 +1160,7 @@ export function ConnectScreen({
                     placeholderTextColor={theme.textDim}
                     value={label}
                     onChangeText={setLabel}
+                    keyboardAppearance={theme.mode}
                   />
                 </View>
 
@@ -1009,22 +1185,56 @@ export function ConnectScreen({
                   <Text style={[styles.outlineTxt, { color: theme.text }]}>Scan QR Code</Text>
                 </Pressable>
 
-                {!onClose && (
+                {cameraDenied && (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="Try Offline Demo Preview"
+                    accessibilityLabel="Open device settings to enable camera"
+                    style={[styles.outlineBtn, { borderColor: theme.warn }]}
+                    onPress={() => void Linking.openSettings()}
+                  >
+                    <IconExternalLink size={14} color={theme.warn} />
+                    <Text style={[styles.outlineTxt, { color: theme.warn }]}>
+                      Open Settings for Camera
+                    </Text>
+                  </Pressable>
+                )}
+
+                {!reauthServer && onStartLocalVault && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Start Locally without a server"
                     style={[
                       styles.outlineBtn,
                       { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
                     ]}
                     onPress={() => {
                       void Haptics.selectionAsync();
+                      onStartLocalVault();
+                    }}
+                  >
+                    <IconDatabase size={15} color={theme.accent} />
+                    <Text style={[styles.outlineTxt, { color: theme.accent }]}>
+                      Start Locally (No Server Needed)
+                    </Text>
+                  </Pressable>
+                )}
+
+                {!onClose && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Try Offline Demo Preview"
+                    style={[
+                      styles.outlineBtn,
+                      { borderColor: theme.border },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
                       setDemoOpen(true);
                     }}
                   >
-                    <IconFileText size={15} color={theme.accent} />
-                    <Text style={[styles.outlineTxt, { color: theme.accent }]}>
-                      Try Demo Mode (Offline Preview)
+                    <IconFileText size={15} color={theme.textSoft} />
+                    <Text style={[styles.outlineTxt, { color: theme.textSoft }]}>
+                      Quick Interactive Tour
                     </Text>
                   </Pressable>
                 )}
@@ -1234,6 +1444,7 @@ export function ConnectScreen({
                     onChangeText={setSetupCode}
                     autoCapitalize="none"
                     autoCorrect={false}
+                    keyboardAppearance={theme.mode}
                   />
                 )}
 
@@ -1254,6 +1465,7 @@ export function ConnectScreen({
                     autoCapitalize="none"
                     autoCorrect={false}
                     secureTextEntry
+                    keyboardAppearance={theme.mode}
                   />
                 ) : !passwordHiddenBySso ? (
                   <>
@@ -1277,6 +1489,7 @@ export function ConnectScreen({
                         onChangeText={setInviteCode}
                         autoCapitalize="none"
                         autoCorrect={false}
+                        keyboardAppearance={theme.mode}
                       />
                     )}
 
@@ -1296,6 +1509,7 @@ export function ConnectScreen({
                         onChangeText={setResetToken}
                         autoCapitalize="none"
                         autoCorrect={false}
+                        keyboardAppearance={theme.mode}
                       />
                     ) : (
                       <TextInput
@@ -1313,6 +1527,7 @@ export function ConnectScreen({
                         onChangeText={setUsername}
                         autoCapitalize="none"
                         autoCorrect={false}
+                        keyboardAppearance={theme.mode}
                       />
                     )}
 
@@ -1338,6 +1553,7 @@ export function ConnectScreen({
                         onChangeText={setPassword}
                         secureTextEntry
                         onSubmitEditing={() => void handleSignIn()}
+                        keyboardAppearance={theme.mode}
                       />
                     )}
                   </>
@@ -1623,10 +1839,10 @@ const styles = StyleSheet.create({
   },
   dot: { width: 8, height: 8, borderRadius: 4 },
   hostName: { fontSize: 14, fontWeight: "600" },
-  hostUrl: { fontSize: 11.5, fontFamily: "monospace", marginTop: 1 },
+  hostUrl: { fontSize: 11.5, fontFamily: MONO_FONT_FAMILY, marginTop: 1 },
   smallBtn: {
-    width: 30,
-    height: 30,
+    width: 34,
+    height: 34,
     borderRadius: 8,
     borderWidth: 1,
     alignItems: "center",
@@ -1635,21 +1851,24 @@ const styles = StyleSheet.create({
   helperTxt: { fontSize: 13, lineHeight: 19 },
   fieldLabel: { fontSize: 11.5, fontWeight: "600" },
   input: {
-    height: 40,
+    minHeight: 42,
     borderRadius: 9,
     borderWidth: 1,
     paddingHorizontal: 12,
+    paddingVertical: 8,
     fontSize: 13.5,
   },
   primaryBtn: {
-    height: 42,
+    minHeight: 44,
+    paddingVertical: 10,
     borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
   primaryTxt: { fontSize: 14.5, fontWeight: "600" },
   outlineBtn: {
-    height: 40,
+    minHeight: 42,
+    paddingVertical: 9,
     borderRadius: 10,
     borderWidth: 1,
     flexDirection: "row",
@@ -1664,7 +1883,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  stageUrl: { fontSize: 13, fontFamily: "monospace", fontWeight: "600" },
+  stageUrl: { fontSize: 13, fontFamily: MONO_FONT_FAMILY, fontWeight: "600" },
   segmented: {
     flexDirection: "row",
     padding: 3,
@@ -1688,7 +1907,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   vaultName: { fontSize: 14.5, fontWeight: "600" },
-  vaultSlug: { fontSize: 11.5, fontFamily: "monospace", marginTop: 2 },
+  vaultSlug: { fontSize: 11.5, fontFamily: MONO_FONT_FAMILY, marginTop: 2 },
   errTxt: { fontSize: 12.5, lineHeight: 18 },
   infoTxt: { fontSize: 12.5, lineHeight: 18 },
   themeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },

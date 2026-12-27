@@ -3,6 +3,7 @@
 // instant UI badges, and uploads + rewrites inline markdown URLs on reconnect.
 
 import { HttpError, type Attachment, type TrackrClient, type TrackrNode } from "../api";
+import { normUrl } from "./localVaults";
 import {
   isPermanentClientRejectError,
   recordRejectedOfflineOp,
@@ -39,10 +40,6 @@ function notifyListeners() {
 export function subscribeOfflineAttachments(fn: () => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
-}
-
-function normUrl(url: string | undefined): string {
-  return (url ?? "").trim().replace(/\/+$/, "");
 }
 
 const objectUrlCache = new Map<string, string>();

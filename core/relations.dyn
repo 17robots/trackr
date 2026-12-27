@@ -389,7 +389,7 @@ fn mirror_target_relation_in_tx(
     val_type := PropType.String
     val_num := orm.none<f64>()
     if next_ids.len == 1 {
-      val_type = PropType.Int
+      val_type = .Int
       val_num = orm.some<f64>(#cast(f64, next_ids[0]))
     }
     try upsert_prop_in_tx(eng, workspace_id, target_node_id, .{

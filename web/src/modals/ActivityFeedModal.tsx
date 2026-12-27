@@ -1,5 +1,6 @@
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import type { EventRecord, TrackrNode } from "../api";
+import { formatRelativeTime } from "../dates";
 import { renderUiIcon } from "../Icons";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 
@@ -26,20 +27,6 @@ function describeEvent(ev: EventRecord): { icon: string; label: string; category
   if (t.startsWith("sync.")) return { icon: "⇅", label: t.replace("sync.", "Sync "), category: "sync" };
   if (t.startsWith("workspace.")) return { icon: "settings", label: "Updated workspace settings", category: "pages" };
   return { icon: "•", label: t || "Event", category: "pages" };
-}
-
-function formatRelativeTime(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return iso;
-  const diffSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
-  if (diffSec < 45) return "just now";
-  const mins = Math.round(diffSec / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.round(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  const days = Math.round(hrs / 24);
-  if (days < 14) return `${days}d ago`;
-  return iso.slice(0, 10);
 }
 
 export function ActivityFeedModal(props: ActivityFeedModalProps) {

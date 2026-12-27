@@ -8,6 +8,7 @@ import {
   FlatList,
   Linking,
   PanResponder,
+  Platform,
   Pressable,
   ScrollView,
   Share,
@@ -56,8 +57,6 @@ import {
   removeFieldFromSavedViews,
   renameFieldInSavedViews,
   stripWikilinkBrackets,
-  type ExtendedCollectionFieldSpec,
-  type ExtendedCollectionFieldType,
 } from "./CollectionPropertiesSheet";
 import {
   CollectionViewConfigSheet,
@@ -130,17 +129,18 @@ import {
   canUserRunAutomation,
   effectiveDateGroupBucket,
   encodeFlatDcf,
+  extractIsoDate,
   formatRelativeDate,
   isBackingList,
   isCollectionBlock,
   isInternalPropKey,
   isTemplateNode,
   isTrashedNode,
+  pad2,
   pageViewOf,
   parseAutomationBlock,
   parseCheckboxValue,
   parseCollectionFields,
-  parseRelationIds,
   parseCsvIds,
   parseFlatDcf,
   parseSavedViews,
@@ -166,7 +166,7 @@ type CollectionViewMode = BaseViewStyle;
 interface DerivedField {
   name: string;
   kind: "select" | "checkbox" | "date" | "number" | "text";
-  fieldType: ExtendedCollectionFieldType;
+  fieldType: CollectionFieldType;
   choices: string[];
   choiceColors?: Record<string, NotionColor>;
   currencySymbol?: string;
@@ -175,7 +175,7 @@ interface DerivedField {
   reverseField?: string;
   computed?: boolean;
   modelField?: FormField;
-  localComputedSpec?: ExtendedCollectionFieldSpec;
+  localComputedSpec?: CollectionFieldSpec;
 }
 
 interface SortSpec {
@@ -324,10 +324,6 @@ const SHORT_MONTHS = [
   "Dec",
 ];
 
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
 function toIso(y: number, m0: number, d: number): string {
   const dt = new Date(y, m0, d);
   return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
@@ -338,13 +334,6 @@ function formatAgendaDate(iso: string): string {
   if (parts.length !== 3 || parts.some(Number.isNaN)) return iso;
   const dt = new Date(parts[0], parts[1] - 1, parts[2]);
   return `${WEEKDAYS[dt.getDay()]}, ${SHORT_MONTHS[parts[1] - 1] ?? ""} ${parts[2]}`;
-}
-
-function extractIsoDate(raw: PropValue | undefined): string | null {
-  if (raw === undefined || raw === null) return null;
-  const s = String(raw).trim();
-  const m = s.match(/(\d{4}-\d{2}-\d{2})/);
-  return m ? m[1] : null;
 }
 
 function extractBodySnippet(body: string): string {
@@ -505,7 +494,7 @@ function deriveSchemaFields(
   const add = (
     name: string,
     kind: DerivedField["kind"],
-    fieldType: ExtendedCollectionFieldType,
+    fieldType: CollectionFieldType,
     choices: string[] = [],
     extra?: {
       choiceColors?: Record<string, NotionColor>;
@@ -515,7 +504,7 @@ function deriveSchemaFields(
       reverseField?: string;
       computed?: boolean;
       modelField?: FormField;
-      localComputedSpec?: ExtendedCollectionFieldSpec;
+      localComputedSpec?: CollectionFieldSpec;
     },
   ) => {
     const clean = name.trim();
@@ -540,7 +529,7 @@ function deriveSchemaFields(
   if (modelForm) {
     for (const f of modelForm.fields) {
       const ann = parseModelFieldDocAnnotations(f.doc);
-      const fieldType: ExtendedCollectionFieldType =
+      const fieldType: CollectionFieldType =
         ann.isMultiSelect || f.widget === "tags"
           ? "multiselect"
           : f.widget === "relation" || Boolean(f.relation_model) || Boolean(ann.relationTarget)
@@ -615,42 +604,41 @@ function deriveSchemaFields(
   const cfg = block?.config_dcf ? parseFlatDcf(block.config_dcf) : {};
   const specs = overrideFieldSpecs ?? parseCollectionFields(cfg);
   for (const f of specs) {
-    const extF = f as unknown as ExtendedCollectionFieldSpec;
-    const isLocalComputed = extF.type === "formula" || extF.type === "rollup";
+    const isLocalComputed = f.type === "formula" || f.type === "rollup";
     const kind: DerivedField["kind"] =
-      extF.type === "select" || extF.type === "multiselect"
+      f.type === "select" || f.type === "multiselect"
         ? "select"
-        : extF.type === "checkbox"
+        : f.type === "checkbox"
           ? "checkbox"
-          : extF.type === "date"
+          : f.type === "date"
             ? "date"
-            : extF.type === "number" ||
-                extF.type === "currency" ||
-                extF.type === "rating" ||
-                extF.type === "progress"
+            : f.type === "number" ||
+                f.type === "currency" ||
+                f.type === "rating" ||
+                f.type === "progress"
               ? "number"
               : "text";
     const dynChoices =
-      (extF.type === "select" || extF.type === "multiselect") && extF.sourceCollectionId
-        ? resolveDynamicSourceChoicesMobile(extF.sourceCollectionId, allNodes, allBlocks)
+      (f.type === "select" || f.type === "multiselect") && f.sourceCollectionId
+        ? resolveDynamicSourceChoicesMobile(f.sourceCollectionId, allNodes, allBlocks)
         : [];
     const mergedChoices =
       dynChoices.length > 0
         ? [
             ...dynChoices,
-            ...(extF.choices ?? []).filter(
+            ...(f.choices ?? []).filter(
               (c) => !dynChoices.some((d) => d.toLowerCase() === c.toLowerCase()),
             ),
           ]
-        : (extF.choices ?? []);
-    add(extF.name, kind, extF.type, mergedChoices, {
-      choiceColors: extF.choiceColors,
-      currencySymbol: extF.currencySymbol,
-      relationTarget: extF.relationTarget,
-      twoWay: extF.twoWay,
-      reverseField: extF.reverseField,
+        : (f.choices ?? []);
+    add(f.name, kind, f.type, mergedChoices, {
+      choiceColors: f.choiceColors,
+      currencySymbol: f.currencySymbol,
+      relationTarget: f.relationTarget,
+      twoWay: f.twoWay,
+      reverseField: f.reverseField,
       computed: isLocalComputed,
-      localComputedSpec: isLocalComputed ? extF : undefined,
+      localComputedSpec: isLocalComputed ? f : undefined,
     });
   }
 
@@ -1034,7 +1022,9 @@ export function CollectionView({
   const nowDate = useMemo(() => new Date(), []);
   const [calYear, setCalYear] = useState(nowDate.getFullYear());
   const [calMonth, setCalMonth] = useState(nowDate.getMonth());
+  const [calJumpOpen, setCalJumpOpen] = useState(false);
   const [selectedIso, setSelectedIso] = useState(today);
+  const tableScrollXAnim = useRef(new Animated.Value(0)).current;
 
   // Row action & status picker bottom sheets
   const [actionRow, setActionRow] = useState<TrackrNode | null>(null);
@@ -1298,7 +1288,7 @@ export function CollectionView({
   }, [fields]);
 
   const localComputedFieldMap = useMemo(() => {
-    const map = new Map<string, ExtendedCollectionFieldSpec>();
+    const map = new Map<string, CollectionFieldSpec>();
     for (const f of fields) {
       if (f.localComputedSpec) map.set(f.name, f.localComputedSpec);
     }
@@ -1724,6 +1714,35 @@ export function CollectionView({
       : boardGroups[0]?.key ?? "";
   const activeBoardGroup =
     boardGroups.find((g) => g.key === currentBoardKey) ?? boardGroups[0];
+
+  const boardGroupsRef = useRef(boardGroups);
+  boardGroupsRef.current = boardGroups;
+  const activeBoardKeyRef = useRef(activeBoardGroup?.key ?? "");
+  activeBoardKeyRef.current = activeBoardGroup?.key ?? "";
+  const boardSwipeResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, g) =>
+        boardGroupsRef.current.length > 1 &&
+        Math.abs(g.dx) > 16 &&
+        Math.abs(g.dx) > Math.abs(g.dy) * 1.8,
+      onPanResponderRelease: (_evt, g) => {
+        if (Math.abs(g.dx) > 56 && Math.abs(g.dx) > Math.abs(g.dy) * 1.8) {
+          const groups = boardGroupsRef.current;
+          if (groups.length <= 1) return;
+          const curIdx = Math.max(
+            0,
+            groups.findIndex((grp) => grp.key === activeBoardKeyRef.current),
+          );
+          const nextIdx = curIdx + (g.dx < 0 ? 1 : -1);
+          if (nextIdx >= 0 && nextIdx < groups.length) {
+            void Haptics.selectionAsync();
+            setActiveBoardTab(groups[nextIdx].key);
+          }
+        }
+      },
+    }),
+  ).current;
 
   const calendarSpan: "month" | "week" | "day" =
     activeSavedView?.calendarSpan === "week" || activeSavedView?.calendarSpan === "day"
@@ -2280,6 +2299,105 @@ export function CollectionView({
   }, [extActiveView?.colSummaries, visibleTableCols, filteredAndSortedRows, summaryCellResolver]);
 
   const activeSubItemField = (extActiveView?.tableSubItemField || "").trim();
+
+  type SubRowFlatItem =
+    | { kind: "group"; group: NonNullable<typeof explicitGroups>[number] }
+    | { kind: "row"; entry: MobileSubItemRow };
+  type CardFlatItem =
+    | { kind: "group"; group: NonNullable<typeof explicitGroups>[number] }
+    | { kind: "card"; node: TrackrNode };
+
+  const listFlatItems = useMemo<SubRowFlatItem[]>(() => {
+    if (!primaryScroll || viewMode !== "list") return [];
+    const out: SubRowFlatItem[] = [];
+    if (explicitGroups && explicitGroups.length > 0) {
+      for (const g of explicitGroups) {
+        out.push({ kind: "group", group: g });
+        if (!collapsedGroups[g.key]) {
+          for (const entry of buildMobileSubItemTree(
+            g.items,
+            activeSubItemField,
+            expandedSubParents,
+          )) {
+            out.push({ kind: "row", entry });
+          }
+        }
+      }
+    } else {
+      for (const entry of buildMobileSubItemTree(
+        filteredAndSortedRows,
+        activeSubItemField,
+        expandedSubParents,
+      )) {
+        out.push({ kind: "row", entry });
+      }
+    }
+    return out;
+  }, [
+    primaryScroll,
+    viewMode,
+    explicitGroups,
+    collapsedGroups,
+    activeSubItemField,
+    expandedSubParents,
+    filteredAndSortedRows,
+  ]);
+
+  const tableFlatItems = useMemo<SubRowFlatItem[]>(() => {
+    if (!primaryScroll || viewMode !== "table") return [];
+    const out: SubRowFlatItem[] = [];
+    if (explicitGroups && explicitGroups.length > 0) {
+      for (const g of explicitGroups) {
+        out.push({ kind: "group", group: g });
+        if (!collapsedGroups[g.key]) {
+          for (const entry of buildMobileSubItemTree(
+            g.items,
+            activeSubItemField,
+            expandedSubParents,
+          )) {
+            out.push({ kind: "row", entry });
+          }
+        }
+      }
+    } else {
+      for (const entry of buildMobileSubItemTree(
+        filteredAndSortedRows,
+        activeSubItemField,
+        expandedSubParents,
+      )) {
+        out.push({ kind: "row", entry });
+      }
+    }
+    return out;
+  }, [
+    primaryScroll,
+    viewMode,
+    explicitGroups,
+    collapsedGroups,
+    activeSubItemField,
+    expandedSubParents,
+    filteredAndSortedRows,
+  ]);
+
+  const cardFlatItems = useMemo<CardFlatItem[]>(() => {
+    if (!primaryScroll || viewMode !== "cards") return [];
+    const out: CardFlatItem[] = [];
+    if (explicitGroups && explicitGroups.length > 0) {
+      for (const g of explicitGroups) {
+        out.push({ kind: "group", group: g });
+        if (!collapsedGroups[g.key]) {
+          for (const node of g.items) {
+            out.push({ kind: "card", node });
+          }
+        }
+      }
+    } else {
+      for (const node of filteredAndSortedRows) {
+        out.push({ kind: "card", node });
+      }
+    }
+    return out;
+  }, [primaryScroll, viewMode, explicitGroups, collapsedGroups, filteredAndSortedRows]);
 
   const computeGroupSummaries = useCallback(
     (groupRows: TrackrNode[]): Array<{ col: string; text: string }> => {
@@ -3727,6 +3845,7 @@ export function CollectionView({
               style={[styles.searchInput, { color: theme.text }]}
               placeholder="Search items..."
               placeholderTextColor={theme.textMuted}
+              keyboardAppearance={theme.mode}
               value={query}
               onChangeText={setQuery}
               autoFocus={searchOpen && !query && !activeFilterVal}
@@ -3877,11 +3996,32 @@ export function CollectionView({
               >
                 <IconChevronLeft size={15} color={theme.textSoft} />
               </Pressable>
-              <Text style={[styles.calMonthTitle, { color: theme.text }]}>
-                {calendarSpan === "day"
-                  ? formatAgendaDate(selectedIso)
-                  : `${MONTHS[calMonth]} ${calYear}`}
-              </Text>
+              <Pressable
+                hitSlop={6}
+                disabled={calendarSpan === "day"}
+                style={[
+                  styles.calMonthJumpBtn,
+                  calJumpOpen && calendarSpan !== "day" && {
+                    backgroundColor: theme.accentBg,
+                    borderColor: theme.accentBorder,
+                  },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setCalJumpOpen((v) => !v);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.calMonthTitle,
+                    { color: calJumpOpen && calendarSpan !== "day" ? theme.accent : theme.text },
+                  ]}
+                >
+                  {calendarSpan === "day"
+                    ? formatAgendaDate(selectedIso)
+                    : `${MONTHS[calMonth]} ${calYear} ${calJumpOpen ? "▴" : "▾"}`}
+                </Text>
+              </Pressable>
               <Pressable
                 hitSlop={8}
                 style={[styles.calNavBtn, { borderColor: theme.border }]}
@@ -3928,7 +4068,10 @@ export function CollectionView({
                   styles.todayBtn,
                   { backgroundColor: theme.bgElevated, borderColor: theme.border },
                 ]}
-                onPress={jumpToday}
+                onPress={() => {
+                  setCalJumpOpen(false);
+                  jumpToday();
+                }}
               >
                 <Text style={[styles.todayBtnTxt, { color: theme.textSoft }]}>Today</Text>
               </Pressable>
@@ -3955,6 +4098,78 @@ export function CollectionView({
               ) : null}
             </View>
           </View>
+
+          {/* Quick Year & Month Jump Panel */}
+          {calendarSpan !== "day" && calJumpOpen && (
+            <View
+              style={[
+                styles.calJumpCard,
+                { backgroundColor: theme.bgElevated, borderColor: theme.border },
+              ]}
+            >
+              <View style={styles.calJumpYearRow}>
+                <Pressable
+                  hitSlop={8}
+                  style={[
+                    styles.todayBtn,
+                    { backgroundColor: theme.bgInput, borderColor: theme.border },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setCalYear((y) => y - 1);
+                  }}
+                >
+                  <Text style={[styles.todayBtnTxt, { color: theme.textSoft }]}>-1y</Text>
+                </Pressable>
+                <Text style={[styles.calMonthTitle, { color: theme.text }]}>{calYear}</Text>
+                <Pressable
+                  hitSlop={8}
+                  style={[
+                    styles.todayBtn,
+                    { backgroundColor: theme.bgInput, borderColor: theme.border },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setCalYear((y) => y + 1);
+                  }}
+                >
+                  <Text style={[styles.todayBtnTxt, { color: theme.textSoft }]}>+1y</Text>
+                </Pressable>
+              </View>
+              <View style={styles.calJumpMonthGrid}>
+                {MONTHS.map((mName, mIdx) => {
+                  const active = mIdx === calMonth;
+                  return (
+                    <Pressable
+                      key={mName}
+                      style={[
+                        styles.calJumpMonthCell,
+                        {
+                          backgroundColor: active ? theme.accent : theme.bgInput,
+                          borderColor: active ? theme.accent : theme.border,
+                        },
+                      ]}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setCalMonth(mIdx);
+                        setCalJumpOpen(false);
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: active ? "700" : "500",
+                          color: active ? theme.accentText : theme.text,
+                        }}
+                      >
+                        {mName.slice(0, 3)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          )}
 
           {/* Weekday Headers & Grid (Month or Week) */}
           {calendarSpan !== "day" && (
@@ -4036,6 +4251,11 @@ export function CollectionView({
                                 />
                               );
                             })}
+                            {items.length > 3 && (
+                              <Text style={[styles.calMoreBadge, { color: theme.accent }]}>
+                                +{items.length - 3}
+                              </Text>
+                            )}
                           </View>
                         </Pressable>
                       );
@@ -4564,39 +4784,13 @@ export function CollectionView({
           };
 
           if (primaryScroll) {
-            type ListFlatItem =
-              | { kind: "group"; group: NonNullable<typeof explicitGroups>[number] }
-              | { kind: "row"; entry: MobileSubItemRow };
             const grpField = explicitGroups?.length
               ? fieldsByName.get(explicitGroupFieldName)
               : undefined;
             const isSelectGrp = grpField?.kind === "select";
-            const flatItems: ListFlatItem[] = [];
-            if (explicitGroups && explicitGroups.length > 0) {
-              for (const g of explicitGroups) {
-                flatItems.push({ kind: "group", group: g });
-                if (!collapsedGroups[g.key]) {
-                  for (const entry of buildMobileSubItemTree(
-                    g.items,
-                    activeSubItemField,
-                    expandedSubParents,
-                  )) {
-                    flatItems.push({ kind: "row", entry });
-                  }
-                }
-              }
-            } else {
-              for (const entry of buildMobileSubItemTree(
-                filteredAndSortedRows,
-                activeSubItemField,
-                expandedSubParents,
-              )) {
-                flatItems.push({ kind: "row", entry });
-              }
-            }
             return (
               <FlatList
-                data={flatItems}
+                data={listFlatItems}
                 keyExtractor={(item) =>
                   item.kind === "group" ? `grp-${item.group.key}` : `row-${item.entry.node.id}`
                 }
@@ -4673,6 +4867,16 @@ export function CollectionView({
           const tableNeedsScroll = naturalTableW > availTableW;
           const titleHasRightBorder =
             visibleTableCols.length > 0 || canShowAddCol || hasTableRowActions;
+          const stickyTitleStyle = tableNeedsScroll
+            ? {
+                zIndex: 4,
+                elevation: 2,
+                backgroundColor: theme.bg,
+                borderRightColor: theme.borderStrong,
+                borderRightWidth: 1,
+                transform: [{ translateX: tableScrollXAnim }],
+              }
+            : null;
           const titleCellStyle = [
             styles.tableTitleCell,
             {
@@ -4715,11 +4919,11 @@ export function CollectionView({
                   },
                 ]}
               >
-                <View style={titleCellStyle}>
+                <Animated.View style={[titleCellStyle, stickyTitleStyle]}>
                   <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>
                     Count {filteredAndSortedRows.length}
                   </Text>
-                </View>
+                </Animated.View>
                 {visibleTableCols.map((col, colIdx) => {
                   const label = summaryByCol[col.name] ?? "";
                   const canPickSummary = Boolean(canMutateConfig && !isViewLocked);
@@ -4756,6 +4960,11 @@ export function CollectionView({
           nestedScrollEnabled
           scrollEnabled={tableNeedsScroll}
           showsHorizontalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScroll={(e) => {
+            const x = Math.max(0, e.nativeEvent.contentOffset.x);
+            tableScrollXAnim.setValue(x);
+          }}
           style={[styles.tableOuter, { borderColor: theme.border }, primaryScroll && { flex: 1 }]}
           contentContainerStyle={primaryScroll ? { minWidth: "100%", flexGrow: 1 } : { minWidth: "100%" }}
           onLayout={(e) => {
@@ -4774,30 +4983,32 @@ export function CollectionView({
                 },
               ]}
             >
-              <Pressable
-                style={titleCellStyle}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  const nextDir: "asc" | "desc" =
-                    primarySort?.field === "__title__" && primarySort.dir === "asc"
-                      ? "desc"
-                      : "asc";
-                  if (isViewLocked) {
-                    Alert.alert("View locked", "Unlock this view to change sort order.");
-                    return;
-                  }
-                  setSortRules([{ field: "__title__", dir: nextDir }]);
-                  persistPatchActiveView({
-                    sortField: "title",
-                    sortDir: nextDir,
-                    sorts: [{ field: "title", dir: nextDir }],
-                  });
-                }}
-              >
-                <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>
-                  Name{primarySort?.field === "__title__" ? (primarySort.dir === "asc" ? " ↑" : " ↓") : ""}
-                </Text>
-              </Pressable>
+              <Animated.View style={[titleCellStyle, stickyTitleStyle]}>
+                <Pressable
+                  style={{ flex: 1 }}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    const nextDir: "asc" | "desc" =
+                      primarySort?.field === "__title__" && primarySort.dir === "asc"
+                        ? "desc"
+                        : "asc";
+                    if (isViewLocked) {
+                      Alert.alert("View locked", "Unlock this view to change sort order.");
+                      return;
+                    }
+                    setSortRules([{ field: "__title__", dir: nextDir }]);
+                    persistPatchActiveView({
+                      sortField: "title",
+                      sortDir: nextDir,
+                      sorts: [{ field: "title", dir: nextDir }],
+                    });
+                  }}
+                >
+                  <Text style={[styles.tableHeadTxt, { color: theme.textMuted }]}>
+                    Name{primarySort?.field === "__title__" ? (primarySort.dir === "asc" ? " ↑" : " ↓") : ""}
+                  </Text>
+                </Pressable>
+              </Animated.View>
               {visibleTableCols.map((col, colIdx) => {
                 const isSortedCol = primarySort?.field === col.name;
                 const sortArrow = isSortedCol ? (primarySort.dir === "asc" ? " ↑" : " ↓") : "";
@@ -4867,7 +5078,7 @@ export function CollectionView({
                     key={node.id}
                     style={[styles.tableRow, { borderBottomColor: theme.rowSep }, hlStyle]}
                   >
-                    <View style={titleCellStyle}>
+                    <Animated.View style={[titleCellStyle, stickyTitleStyle]}>
                       <Pressable
                         style={{
                           flex: 1,
@@ -4949,7 +5160,7 @@ export function CollectionView({
                       >
                         <IconMoreHorizontal size={14} color={theme.textDim} />
                       </Pressable>
-                    </View>
+                    </Animated.View>
 
                     {visibleTableCols.map((col, colIdx) => {
                       const raw = getCellValue(node, col);
@@ -5398,31 +5609,13 @@ export function CollectionView({
               };
 
               if (primaryScroll) {
-                type TableFlatItem =
-                  | { kind: "group"; group: NonNullable<typeof explicitGroups>[number] }
-                  | { kind: "row"; entry: MobileSubItemRow };
                 const grpField = explicitGroups?.length
                   ? fieldsByName.get(explicitGroupFieldName)
                   : undefined;
                 const isSelectGrp = grpField?.kind === "select";
-                const flatItems: TableFlatItem[] = [];
-                if (explicitGroups && explicitGroups.length > 0) {
-                  for (const g of explicitGroups) {
-                    flatItems.push({ kind: "group", group: g });
-                    if (!collapsedGroups[g.key]) {
-                      for (const entry of buildSubRows(g.items)) {
-                        flatItems.push({ kind: "row", entry });
-                      }
-                    }
-                  }
-                } else {
-                  for (const entry of buildSubRows(filteredAndSortedRows)) {
-                    flatItems.push({ kind: "row", entry });
-                  }
-                }
                 return (
                   <FlatList
-                    data={flatItems}
+                    data={tableFlatItems}
                     keyExtractor={(item) =>
                       item.kind === "group" ? `tgrp-${item.group.key}` : `trow-${item.entry.node.id}`
                     }
@@ -5549,27 +5742,9 @@ export function CollectionView({
           };
 
           if (primaryScroll) {
-            type CardFlatItem =
-              | { kind: "group"; group: NonNullable<typeof explicitGroups>[number] }
-              | { kind: "card"; node: TrackrNode };
-            const flatItems: CardFlatItem[] = [];
-            if (explicitGroups && explicitGroups.length > 0) {
-              for (const g of explicitGroups) {
-                flatItems.push({ kind: "group", group: g });
-                if (!collapsedGroups[g.key]) {
-                  for (const node of g.items) {
-                    flatItems.push({ kind: "card", node });
-                  }
-                }
-              }
-            } else {
-              for (const node of filteredAndSortedRows) {
-                flatItems.push({ kind: "card", node });
-              }
-            }
             return (
               <FlatList
-                data={flatItems}
+                data={cardFlatItems}
                 keyExtractor={(item) =>
                   item.kind === "group" ? `cgrp-${item.group.key}` : `card-${item.node.id}`
                 }
@@ -5690,6 +5865,10 @@ export function CollectionView({
             })}
           </ScrollView>
 
+          <View
+            {...boardSwipeResponder.panHandlers}
+            style={primaryScroll ? { flex: 1 } : undefined}
+          >
           {primaryScroll ? (
             <FlatList
               data={activeBoardItems}
@@ -5741,6 +5920,7 @@ export function CollectionView({
               {boardAddButton}
             </View>
           )}
+          </View>
         </View>
           );
         })()
@@ -5788,7 +5968,8 @@ export function CollectionView({
             viewMode === "matrix" ||
             viewMode === "tree" ||
             viewMode === "tracker" ||
-            viewMode === "timeline";
+            viewMode === "timeline" ||
+            viewMode === "chronicle";
           return primaryScroll && !selfVirtualizedExtraView ? (
             <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 28 }}>
               {extraViewEl}
@@ -6521,6 +6702,7 @@ export function CollectionView({
             onChangeText={setSubItemDraftTitle}
             placeholder="Sub-item title..."
             placeholderTextColor={theme.textDim}
+            keyboardAppearance={theme.mode}
             autoFocus
             returnKeyType="done"
             onSubmitEditing={handleSubmitSubItem}
@@ -6598,6 +6780,7 @@ export function CollectionView({
                 onChangeText={setStatusOptionQuery}
                 placeholder="Filter or create option..."
                 placeholderTextColor={theme.textDim}
+                keyboardAppearance={theme.mode}
                 returnKeyType="done"
               />
             </View>
@@ -6864,8 +7047,13 @@ export function CollectionView({
                   value={cellTextDraft}
                   onChangeText={setCellTextDraft}
                   keyboardType={
-                    editingCell.field.fieldType === "number" ? "numeric" : "default"
+                    editingCell.field.fieldType === "number"
+                      ? Platform.OS === "ios"
+                        ? "numbers-and-punctuation"
+                        : "numeric"
+                      : "default"
                   }
+                  keyboardAppearance={theme.mode}
                   placeholder={`Enter ${editingCell.field.name}...`}
                   placeholderTextColor={theme.textDim}
                   autoFocus
@@ -7129,6 +7317,7 @@ export function CollectionView({
                     }}
                     placeholder="Or type custom value..."
                     placeholderTextColor={theme.textDim}
+                    keyboardAppearance={theme.mode}
                   />
                 </View>
               ) : isRichBulk && activeBulkField ? (
@@ -7155,7 +7344,14 @@ export function CollectionView({
                   ]}
                   value={bulkPropValue}
                   onChangeText={setBulkPropValue}
-                  keyboardType={activeBulkField?.kind === "number" ? "numeric" : "default"}
+                  keyboardType={
+                    activeBulkField?.kind === "number"
+                      ? Platform.OS === "ios"
+                        ? "numbers-and-punctuation"
+                        : "numeric"
+                      : "default"
+                  }
+                  keyboardAppearance={theme.mode}
                   placeholder="Enter value..."
                   placeholderTextColor={theme.textDim}
                 />
@@ -7239,6 +7435,7 @@ export function CollectionView({
               onChangeText={setBulkMoveQuery}
               placeholder="Search destination page..."
               placeholderTextColor={theme.textDim}
+              keyboardAppearance={theme.mode}
             />
           </View>
           <ScrollView contentContainerStyle={styles.sheetList} keyboardShouldPersistTaps="handled">
@@ -8263,6 +8460,43 @@ const styles = StyleSheet.create({
     width: 5.5,
     height: 5.5,
     borderRadius: 999,
+  },
+  calMoreBadge: {
+    fontSize: 9,
+    fontWeight: "700",
+    lineHeight: 10,
+    marginLeft: 1,
+  },
+  calMonthJumpBtn: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: "transparent",
+  },
+  calJumpCard: {
+    borderRadius: 10,
+    borderWidth: 1,
+    padding: 10,
+    gap: 8,
+  },
+  calJumpYearRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  calJumpMonthGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  calJumpMonthCell: {
+    width: "23%",
+    paddingVertical: 7,
+    borderRadius: 7,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
   },
   agendaCard: {
     borderRadius: 11,

@@ -1,4 +1,4 @@
-import { isInternalPropKey, isTemplateNode, isTrashedNode, parseMultiValue, type TrackrNode } from "./api";
+import { buildBreadcrumb, isInternalPropKey, isTemplateNode, isTrashedNode, parseMultiValue, type TrackrNode } from "./api";
 import { extractCanvasSearchableText, isCanvasPageNode } from "./canvasDiagram";
 import { isBlockMarkerLine } from "./docEmbeds";
 import { pageViewOf, type PageView } from "./pageView";
@@ -182,21 +182,6 @@ function normalizeSearchPath(raw: string): string {
     .replace(/^\/+|\/+$/g, "")
     .trim()
     .toLowerCase();
-}
-
-function buildBreadcrumb(parentId: number | null, byId: Map<number, TrackrNode>): string {
-  if (parentId === null) return "";
-  const parts: string[] = [];
-  const seen = new Set<number>();
-  let cur: number | null = parentId;
-  while (cur !== null && !seen.has(cur)) {
-    seen.add(cur);
-    const n = byId.get(cur);
-    if (!n) break;
-    parts.unshift(n.title);
-    cur = n.parent_id;
-  }
-  return parts.join(" / ");
 }
 
 const indexCache = new WeakMap<TrackrNode[], WorkspaceSearchIndex>();

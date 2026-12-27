@@ -337,13 +337,6 @@ fn encode_report_input_json(snap: *const ReportWorkspaceSnapshot, report_id: i64
   return json.finish(&w) catch { fail .InvalidInput }
 }
 
-// The renderer's input: the report to render, the param values, every live node
-// and block of the workspace, and each model with its form.
-fn report_input_json(eng: *Engine, workspace_id: i64, report_id: i64, params: *const json.Value, filename: str) str!io.IoErr in region {
-  snap := try load_report_workspace_snapshot(eng, workspace_id)
-  return try encode_report_input_json(&snap, report_id, params, filename)
-}
-
 pub struct RenderedReport {
   ok: bool,
   error: str,
@@ -451,11 +444,11 @@ pub fn render_saved_report(eng: *Engine, gate: *sq.Gate, workspace_id: i64, repo
   if report_id <= 0 { return render_failed("report not found") }
   region scratch {
     sq.checkout(gate)
-    blk := get_block(eng, workspace_id, report_id) catch (.{})
+    blk := get_block(eng, workspace_id, report_id) catch .{}
     has_snap := false
     snap := ReportWorkspaceSnapshot{}
     if blk.id > 0 && is_report_block(blk) {
-      snap = load_report_workspace_snapshot(eng, workspace_id) catch (.{})
+      snap = load_report_workspace_snapshot(eng, workspace_id) catch .{}
       has_snap = true
     }
     sq.checkin(gate)
@@ -554,7 +547,7 @@ fn step_generate_report(r: *Runner, step: *const json.Value) in region out {
   region scratch {
     sq.checkout(r.gate)
     report_name := ""
-    blk := get_block(r.eng, r.req.workspace_id, report_id) catch (.{})
+    blk := get_block(r.eng, r.req.workspace_id, report_id) catch .{}
     target_title := ""
     target_ok := true
     if target > 0 {
@@ -570,7 +563,7 @@ fn step_generate_report(r: *Runner, step: *const json.Value) in region out {
     snap := ReportWorkspaceSnapshot{}
     if blk.id > 0 && is_report_block(blk) && target_ok {
       in out { report_name = #clone(report_block_name(blk)) }
-      snap = load_report_workspace_snapshot(r.eng, r.req.workspace_id) catch (.{})
+      snap = load_report_workspace_snapshot(r.eng, r.req.workspace_id) catch .{}
       has_snap = true
     }
     sq.checkin(r.gate)

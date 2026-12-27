@@ -67,7 +67,7 @@ pub fn load_relay_sync_config(eng: *const Engine) RelaySyncConfig in region {
 pub fn cache_relay_device_name(eng: *Engine, device_id: i64, name: str) {
   clean := strings.trim(name)
   if device_id <= 0 || clean.len == 0 { return }
-  _ = ensure_relay_sync_table(&eng.db) catch { return }
+  ensure_relay_sync_table(&eng.db) catch { return }
   _ = orm.exec_sql(
     &eng.db,
     "INSERT OR REPLACE INTO relay_peer_devices (device_id, name) VALUES ({}, {})",

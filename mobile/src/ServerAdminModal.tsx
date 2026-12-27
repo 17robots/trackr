@@ -39,7 +39,7 @@ import {
   IconTrash,
   IconX,
 } from "./Icons";
-import { useTheme } from "./theme";
+import { MONO_FONT_FAMILY, useTheme } from "./theme";
 import {
   formatRelativeDate,
   type SavedServer,
@@ -930,7 +930,7 @@ export function ServerAdminModal({
             paddingBottom: Math.max(8, insets.bottom),
           },
         ]}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
         {/* Top Bar */}
         <View style={[styles.topBar, { borderBottomColor: theme.border }]}>
@@ -1143,6 +1143,7 @@ export function ServerAdminModal({
 
                 <View style={styles.inlineForm}>
                   <TextInput
+                    keyboardAppearance={theme.mode}
                     value={accountEmail}
                     onChangeText={setAccountEmail}
                     placeholder="Recovery email (e.g. you@example.com)"
@@ -1179,6 +1180,7 @@ export function ServerAdminModal({
                 </View>
 
                 <TextInput
+                  keyboardAppearance={theme.mode}
                   value={currentPassword}
                   onChangeText={setCurrentPassword}
                   placeholder="Current password"
@@ -1195,6 +1197,7 @@ export function ServerAdminModal({
                 />
                 <View style={styles.inlineForm}>
                   <TextInput
+                    keyboardAppearance={theme.mode}
                     value={nextPassword}
                     onChangeText={setNextPassword}
                     placeholder="New password (8+ chars)"
@@ -1351,6 +1354,7 @@ export function ServerAdminModal({
                   <>
                     <View style={styles.inlineForm}>
                       <TextInput
+                        keyboardAppearance={theme.mode}
                         value={newKeyName}
                         onChangeText={setNewKeyName}
                         placeholder="New key label (e.g. CLI script)"
@@ -1466,6 +1470,7 @@ export function ServerAdminModal({
                   </View>
                   <View style={styles.inlineForm}>
                     <TextInput
+                      keyboardAppearance={theme.mode}
                       value={newVaultName}
                       onChangeText={setNewVaultName}
                       placeholder="Vault name..."
@@ -1533,6 +1538,7 @@ export function ServerAdminModal({
                       {isRenaming ? (
                         <View style={styles.inlineForm}>
                           <TextInput
+                            keyboardAppearance={theme.mode}
                             value={renameTitle}
                             onChangeText={setRenameTitle}
                             autoFocus
@@ -1651,6 +1657,7 @@ export function ServerAdminModal({
                           {/* Add member */}
                           <View style={styles.inlineForm}>
                             <TextInput
+                              keyboardAppearance={theme.mode}
                               value={draft.username}
                               onChangeText={(val) =>
                                 setMemberDrafts((prev) => ({
@@ -2019,6 +2026,7 @@ export function ServerAdminModal({
                   <Text style={[styles.cardTitle, { color: theme.text }]}>Create User</Text>
                 </View>
                 <TextInput
+                  keyboardAppearance={theme.mode}
                   value={newUsername}
                   onChangeText={setNewUsername}
                   placeholder="Username"
@@ -2034,6 +2042,7 @@ export function ServerAdminModal({
                   ]}
                 />
                 <TextInput
+                  keyboardAppearance={theme.mode}
                   value={newUserPassword}
                   onChangeText={setNewUserPassword}
                   placeholder="Initial password (8+ chars)"
@@ -2095,6 +2104,7 @@ export function ServerAdminModal({
                 >
                   <IconSearch size={14} color={theme.textMuted} />
                   <TextInput
+                    keyboardAppearance={theme.mode}
                     value={userSearch}
                     onChangeText={setUserSearch}
                     placeholder="Filter users..."
@@ -2194,6 +2204,7 @@ export function ServerAdminModal({
                     {resetUserId === u.id ? (
                       <View style={[styles.inlineForm, { marginTop: 8 }]}>
                         <TextInput
+                          keyboardAppearance={theme.mode}
                           value={resetUserPassword}
                           onChangeText={setResetUserPassword}
                           placeholder="New password (8+ chars)"
@@ -2578,12 +2589,12 @@ const styles = StyleSheet.create({
   },
   monoText: {
     fontSize: 12,
-    fontFamily: "monospace",
+    fontFamily: MONO_FONT_FAMILY,
   },
   monoBold: {
     fontSize: 13,
     fontWeight: "700",
-    fontFamily: "monospace",
+    fontFamily: MONO_FONT_FAMILY,
   },
   actionIcons: {
     flexDirection: "row",

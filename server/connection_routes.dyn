@@ -447,11 +447,11 @@ fn prepare_connection_oauth_start(
     "{}{}response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256{}",
     conn.authorize_url,
     sep,
-    url_encode_component(conn.client_id),
-    url_encode_component(redirect_uri),
-    url_encode_component(conn.scopes),
-    url_encode_component(state),
-    url_encode_component(challenge),
+    core.url_encode_component(conn.client_id),
+    core.url_encode_component(redirect_uri),
+    core.url_encode_component(conn.scopes),
+    core.url_encode_component(state),
+    core.url_encode_component(challenge),
     extra,
   )
   return .{ status: 200, authorize_url: auth_loc }
@@ -560,13 +560,13 @@ fn complete_connection_oauth_callback(
   region conn_sec(label: "server.conn_oauth_exchange", limit: 512 * 1024, zero_on_exit: true) {
     form := strings.format(
       "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
-      url_encode_component(code),
-      url_encode_component(pending.redirect_uri),
-      url_encode_component(conn.client_id),
-      url_encode_component(pending.verifier),
+      core.url_encode_component(code),
+      core.url_encode_component(pending.redirect_uri),
+      core.url_encode_component(conn.client_id),
+      core.url_encode_component(pending.verifier),
     )
     if conn.client_secret.len > 0 {
-      form = strings.format("{}&client_secret={}", form, url_encode_component(conn.client_secret))
+      form = strings.format("{}&client_secret={}", form, core.url_encode_component(conn.client_secret))
     }
     tok_hdrs: [2]http.Header = [
       .{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
@@ -602,14 +602,22 @@ fn complete_connection_oauth_callback(
       return
     }
     account_label := fetch_connection_account_label(conn.provider, access_token)
+    save_ok := true
     sq.checkout(&app.db_gate)
-    core.save_connection_tokens(app.engine, pending.ws_id, pending.name, access_token, refresh_token, expires_at, account_label) catch {}
+    core.save_connection_tokens(app.engine, pending.ws_id, pending.name, access_token, refresh_token, expires_at, account_label) catch {
+      save_ok = false
+      core.mark_connection_error(app.engine, pending.ws_id, pending.name, "Could not save connection tokens")
+    }
     sq.checkin(&app.db_gate)
+    if !save_ok {
+      try send_oauth_redirect(res, pending.return_to, "")
+      return
+    }
   }
 
   sep := "?"
   if strings.contains(pending.return_to, "?") { sep = "&" }
-  loc := strings.format("{}{}connected={}", pending.return_to, sep, url_encode_component(pending.name))
+  loc := strings.format("{}{}connected={}", pending.return_to, sep, core.url_encode_component(pending.name))
   try send_oauth_redirect(res, loc, "")
 }
 

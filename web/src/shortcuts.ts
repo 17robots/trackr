@@ -1,6 +1,12 @@
 // Shared keyboard focus & modal guard helpers used across Trackr views.
 import { formatHotkeyDisplay, hotkeyHint } from "./hotkeys";
 
+export function isTextInput(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+}
+
 export function isTypingTarget(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
   if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT") {

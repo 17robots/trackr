@@ -123,11 +123,6 @@ pub fn parse_filters(list: *const json.Value) []FilterRow in region {
   return out[..]
 }
 
-// Whether an op reads no value.
-pub fn op_needs_no_value(op: str) bool {
-  return op == "is_empty" || op == "is_not_empty" || op == "is_today" || op == "is_overdue" || op == "is_today_or_overdue" || op == "this_week" || op == "this_month" || op == "last_week" || op == "last_month"
-}
-
 // --- Clock ---
 
 // Now, in this computer's zone.
@@ -337,11 +332,6 @@ fn shift_moment_opts(clock: *const Clock, m: Moment, n: i64, unit: Unit, need_at
   return .{ valid: true, day: day_of(&local), at: at }
 }
 
-// A moment moved by an amount: a whole day by whole days stays a day.
-pub fn shift_moment(clock: *const Clock, m: Moment, n: i64, unit: Unit) Moment {
-  return shift_moment_opts(clock, m, n, unit, true)
-}
-
 fn word_then(t: str, word: str) bool {
   if t.len < word.len || !strings.equal_ascii_fold(t[..word.len], word) { return false }
   return t.len == word.len || t[word.len] == ' ' || t[word.len] == '+' || t[word.len] == '-'
@@ -490,11 +480,6 @@ fn has_field(item: *const ItemFacts, field: str) bool {
   return field == "title" || field == "created_at" || field == "updated_at"
 }
 
-fn ascii_lower_byte(c: u8) u8 {
-  if c >= 'A' && c <= 'Z' { return c + 32 }
-  return c
-}
-
 // Trimmed, with the yes / no spellings collapsed to "true" / "false" (zero-alloc).
 fn canon_trimmed(text: str) str {
   t := strings.trim(text)
@@ -505,39 +490,6 @@ fn canon_trimmed(text: str) str {
     return "false"
   }
   return t
-}
-
-fn contains_ascii_fold(hay: str, needle: str) bool {
-  if needle.len == 0 { return true }
-  if needle.len > hay.len { return false }
-  first := ascii_lower_byte(needle[0])
-  limit := hay.len - needle.len + 1
-  for i in 0..limit {
-    if ascii_lower_byte(hay[i]) != first { continue }
-    ok := true
-    for j in 1..needle.len {
-      if ascii_lower_byte(hay[i + j]) != ascii_lower_byte(needle[j]) {
-        ok = false
-        break
-      }
-    }
-    if ok { return true }
-  }
-  return false
-}
-
-fn compare_ascii_fold(a: str, b: str) i32 {
-  n := a.len
-  if b.len < n { n = b.len }
-  for i in 0..n {
-    ca := ascii_lower_byte(a[i])
-    cb := ascii_lower_byte(b[i])
-    if ca < cb { return -1 }
-    if ca > cb { return 1 }
-  }
-  if a.len < b.len { return -1 }
-  if a.len > b.len { return 1 }
-  return 0
 }
 
 struct NumberText {
@@ -785,7 +737,7 @@ pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) 
     if expected == "false" && actual.len == 0 { return false }
     return !strings.equal_ascii_fold(actual, expected)
   }
-  if op == "contains" { return contains_ascii_fold(strings.trim(raw), strings.trim(row.value)) }
+  if op == "contains" { return ascii_contains_icase(strings.trim(raw), strings.trim(row.value)) }
   if op == "gt" || op == "lt" {
     a_trim := strings.trim(raw)
     if a_trim.len == 0 { return false }
@@ -805,7 +757,7 @@ pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) 
       if op == "gt" { return c > 0 }
       return c < 0
     }
-    cmp := compare_ascii_fold(a_trim, b_trim)
+    cmp := ascii_compare_icase(a_trim, b_trim)
     if op == "gt" { return cmp > 0 }
     return cmp < 0
   }

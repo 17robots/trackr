@@ -24,7 +24,6 @@ use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/net/http"
-use "std/net/http/evented"
 use "std/process"
 use "std/sync"
 use "std/thread"
@@ -536,9 +535,17 @@ fn handle_create_vault(res: *http.Response, req: *const http.Request) !io.IoErr 
     slot_name := #clone(vault_slot(slot_idx).name)
     slot_title := vault_slot_title(vault_slot(slot_idx))
     if creator.id != 0 {
+      owner_ok := true
       sq.checkout(&accounts_gate)
-      core.set_member(accounts_db(), slot_name, creator.id, "owner") catch {}
+      core.set_member(accounts_db(), slot_name, creator.id, "owner") catch err {
+        console.eprintln("trackr: create vault {}: could not grant owner to {}: {}", slot_name, creator.username, err)
+        owner_ok = false
+      }
       sq.checkin(&accounts_gate)
+      if !owner_ok {
+        try send_json(res, 500, "{\"error\":\"the vault was created but ownership could not be recorded\"}")
+        return
+      }
     }
     console.println("trackr: created vault {} at /v/{}", slot_title, slot_name)
     w := json.writer(#alloc([]u8, 256 + 6 * (2 * name.len + slot_title.len)))
@@ -860,12 +867,6 @@ fn device_label() str in region {
   return label
 }
 
-fn trimmed_url(url: str) str {
-  u := strings.trim(url)
-  for u.len > 0 && u[u.len - 1] == '/' { u = u[..u.len - 1] }
-  return u
-}
-
 // The open copy of the vault at url, or NoVault. Never call with vault_host.lock held.
 fn find_copy_of(url: str) usize {
   idxs: [MaxVaults]usize
@@ -880,7 +881,7 @@ fn find_copy_of(url: str) usize {
       sq.checkout(&vault_slot(idx).app.db_gate)
       remote := core.sync_self(vault_slot(idx).app.engine).remote
       sq.checkin(&vault_slot(idx).app.db_gate)
-      if ascii_equal_ci(trimmed_url(remote), url) { matched = true }
+      if core.ascii_eq_icase(core.trim_trailing_slashes(strings.trim(remote)), url) { matched = true }
     }
     if matched { return idx }
   }
@@ -903,7 +904,7 @@ const vault_file_suffixes: [3]str = ["", "-wal", "-shm"]
 // its sync worker.
 fn make_copy(res: *http.Response, req: *const http.Request, creator: core.User) !io.IoErr in region {
   body := json.parse_borrowed_bytes(req.body) catch &json.Nil
-  url := trimmed_url(json.get<str>(body, "url") catch "")
+  url := core.trim_trailing_slashes(strings.trim(json.get<str>(body, "url") catch ""))
   token := strings.trim(json.get<str>(body, "token") catch "")
   title := strings.trim(json.get<str>(body, "title") catch "")
   if !core.valid_vault_url(url) {
@@ -922,7 +923,7 @@ fn make_copy(res: *http.Response, req: *const http.Request, creator: core.User) 
   authority := strip_scheme(url)
   slash: usize = 0
   for slash < authority.len && authority[slash] != '/' { slash += 1 }
-  if host.len > 0 && ascii_equal_ci(authority[..slash], host) {
+  if host.len > 0 && core.ascii_eq_icase(authority[..slash], host) {
     try send_json(res, 400, "{\"error\":\"that vault is already on this computer\"}")
     return
   }
@@ -993,9 +994,17 @@ fn make_copy(res: *http.Response, req: *const http.Request, creator: core.User) 
 
 fn finish_make_copy(res: *http.Response, slot: *VaultSlot, creator: core.User, url: str, access: str) !io.IoErr in region {
   if creator.id != 0 {
+    owner_ok := true
     sq.checkout(&accounts_gate)
-    core.set_member(accounts_db(), slot.name, creator.id, "owner") catch {}
+    core.set_member(accounts_db(), slot.name, creator.id, "owner") catch err {
+      console.eprintln("trackr: copy vault {}: could not grant owner to {}: {}", slot.name, creator.username, err)
+      owner_ok = false
+    }
     sq.checkin(&accounts_gate)
+    if !owner_ok {
+      try send_json(res, 500, "{\"error\":\"the copy was made but ownership could not be recorded\"}")
+      return
+    }
   }
   in slot.mem {
     start_sync_worker(&slot.app) catch err {
@@ -1441,12 +1450,8 @@ fn startup_vault_slot(slot: *VaultSlot) !io.IoErr in region {
 // Serves every DIR/*.trackr. An empty (or new) DIR gets a "Personal" vault.
 // Loopback only for now: accounts for a shared server come next.
 pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) !io.IoErr {
-  spawner := server_spawner()
-  config := server_config(&spawner)
-  workers_buf: [8]evented.Worker
   worker_count: usize = 8
   if is_desktop_mode() { worker_count = 4 }
-  workers := workers_buf[..worker_count]
   address: socket.Ipv4Address
   // T0 boot region: startup directory scan, config, and initial vault loading; exits before serve().
   region boot(label: "trackr.boot", limit: 16 * 1024 * 1024) {
@@ -1524,7 +1529,7 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     } else if users > 0 {
       console.println("trackr: {} accounts; vaults need a signed-in member", users)
     }
-    console.println("trackr server listening on http://{}:{} ({} vaults in {})", host_label(host), port, initial_count, dir)
+    console.println("trackr server listening on http://{}:{} ({} vaults in {})", normalize_listen_host(host), port, initial_count, dir)
   }
   // T1 process region: long-lived background workers and evented server loop.
   region serve_reg(label: "trackr.serve") {
@@ -1534,6 +1539,6 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
       _ = try thread.spawn<BgWorkerArg>(vaults_background_worker, .{ shard: s, shards: bg_workers }, .{ stack_size: 1 * (1024 * 1024) })
     }
     try start_parent_watch()
-    try evented.serve(workers[..], address, config, vaults_dispatch, &vault_host)
+    try run_evented_server<sync.Locked<VaultHost>>(address, worker_count, vaults_dispatch, &vault_host)
   }
 }

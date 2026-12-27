@@ -476,9 +476,9 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
       for pi in lo..all_props.len {
         p := all_props[pi]
         if p.node_id != node.id { break }
-        if p.key == date_field || (date_val.len == 0 && ascii_equal_ci(p.key, date_field)) {
+        if p.key == date_field || (date_val.len == 0 && core.ascii_eq_icase(p.key, date_field)) {
           date_val = strings.trim(p.val_text)
-        } else if ascii_equal_ci(p.key, "location") {
+        } else if core.ascii_eq_icase(p.key, "location") {
           loc_val = strings.trim(p.val_text)
         }
       }

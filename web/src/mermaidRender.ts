@@ -1,14 +1,7 @@
 // Lightweight, zero-dependency, offline-first Mermaid SVG renderer for Trackr.
 // Supports flowchart/graph (TD/TB/LR/RL/BT), sequenceDiagram, stateDiagram, and pie.
 
-function escXml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+import { escapeXml as escXml } from "./escapeHtml";
 
 function unquote(s: string): string {
   const t = s.trim();

@@ -1,0 +1,984 @@
+import { Directory, File, Paths } from "expo-file-system";
+import {
+  descendantsOfPage,
+  encodeFlatDcf,
+  isTrashedNode,
+  parseFlatDcf,
+  todayIso,
+  type FormField,
+  type MadePage,
+  type Model,
+  type ModelForm,
+  type NewPageInput,
+  type PageBlock,
+  type PropValue,
+  type TrackrNode,
+  type TrashRestored,
+  type TrashStep,
+  type Workspace,
+  type WorkspaceBootstrapResponse,
+} from "./types";
+
+const LOCAL_VAULT_DIR_NAME = "trackr-local-vaults";
+const LOCAL_VAULT_FILE_NAME = "local_vault_v1.json";
+
+interface LocalVaultState {
+  version: number;
+  eventSeq: number;
+  nextWorkspaceId: number;
+  nextNodeId: number;
+  nextBlockId: number;
+  nextModelId: number;
+  workspaces: Workspace[];
+  models: Model[];
+  nodes: TrackrNode[];
+  blocks: PageBlock[];
+}
+
+let memoryState: LocalVaultState | null = null;
+let lockChain: Promise<unknown> = Promise.resolve();
+
+function withLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = lockChain.then(fn, fn);
+  lockChain = next.catch(() => {});
+  return next;
+}
+
+export function resetLocalVaultCacheForTests(): void {
+  memoryState = null;
+}
+
+function localVaultDir(): Directory {
+  const dir = new Directory(Paths.document, LOCAL_VAULT_DIR_NAME);
+  if (!dir.exists) {
+    dir.create({ intermediates: true, idempotent: true });
+  }
+  return dir;
+}
+
+function localVaultFile(): File {
+  return new File(localVaultDir(), LOCAL_VAULT_FILE_NAME);
+}
+
+function cloneState(s: LocalVaultState): LocalVaultState {
+  return JSON.parse(JSON.stringify(s)) as LocalVaultState;
+}
+
+async function persistState(state: LocalVaultState): Promise<void> {
+  const json = JSON.stringify(state);
+  const dir = localVaultDir();
+  const target = new File(dir, LOCAL_VAULT_FILE_NAME);
+  const tmp = new File(
+    dir,
+    `${LOCAL_VAULT_FILE_NAME}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
+  );
+
+  try {
+    tmp.writeSync(json);
+    tmp.moveSync(target, { overwrite: true });
+    memoryState = cloneState(state);
+    return;
+  } catch {
+    try {
+      if (tmp.exists) tmp.delete();
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+
+  try {
+    target.writeSync(json);
+    memoryState = cloneState(state);
+    return;
+  } catch {
+    // fall through to async write
+  }
+
+  await Promise.resolve(target.write(json));
+  memoryState = cloneState(state);
+}
+
+function createStarterState(): LocalVaultState {
+  const now = new Date().toISOString();
+  const today = todayIso(0);
+  const inTwoDays = todayIso(2);
+  const nextWeek = todayIso(5);
+
+  const taskSchema = [
+    "status?: todo | in_progress | done = todo",
+    "priority?: low | medium | high = medium",
+    "due?: string format date",
+    "done?: bool = false",
+  ].join("\n");
+
+  const projectSchema = [
+    "status?: planning | active | paused | done = active",
+    "owner?: string",
+    "target_date?: string format date",
+    "summary?: string",
+  ].join("\n");
+
+  const quickTasksBlockConfig = encodeFlatDcf({
+    title: "Quick Tasks",
+    model: "Task",
+    view: "table",
+    collection_tag: "quick-tasks",
+  });
+
+  const welcomeBody = [
+    "# Welcome to Trackr",
+    "",
+    "> [!tip] Local-first workspace",
+    "> Everything in this vault is stored directly on your device—no server required. You can connect a remote Trackr server anytime from Settings.",
+    "",
+    "## Get Started",
+    "",
+    "- [x] Create your on-device vault",
+    "- [ ] Review your starter tasks in [[Quick Tasks]]",
+    "- [ ] Jot down a thought in [[Daily Notes]]",
+    "- [ ] Try adding a new page or switching collection views (Table, Board, Cards)",
+    "",
+    "> [!note] Wikilinks & Structure",
+    "> Type `[[Page Name]]` anywhere in a note to link pages together, or organize structured items with Models like `Task` and `Project`.",
+  ].join("\n");
+
+  const dailyNotesBody = [
+    "# Daily Notes",
+    "",
+    `> [!note] ${today}`,
+    "> Use this space for meeting notes, scratchpad ideas, and quick daily capture.",
+    "",
+    "## Today's Focus",
+    "",
+    "- [ ] Pick top 3 priorities from [[Quick Tasks]]",
+    "- [ ] Capture notes and link back to [[Welcome to Trackr]]",
+    "",
+    "## Scratchpad",
+    "",
+    "- Ideas, links, and snippets go here.",
+  ].join("\n");
+
+  const workspaces: Workspace[] = [
+    {
+      id: 1,
+      slug: "personal",
+      name: "Personal",
+      created_at: now,
+    },
+  ];
+
+  const models: Model[] = [
+    {
+      id: 1,
+      workspace_id: 1,
+      scope_node_id: null,
+      name: "Task",
+      schema_dcf: taskSchema,
+      version: 1,
+      updated_at: now,
+    },
+    {
+      id: 2,
+      workspace_id: 1,
+      scope_node_id: null,
+      name: "Project",
+      schema_dcf: projectSchema,
+      version: 1,
+      updated_at: now,
+    },
+  ];
+
+  const nodes: TrackrNode[] = [
+    {
+      id: 1,
+      workspace_id: 1,
+      parent_id: null,
+      kind: "page",
+      title: "Welcome to Trackr",
+      body_md: welcomeBody,
+      body_omitted: false,
+      view_mode: "text",
+      updated_at: now,
+      models: [],
+      props: { icon: "sparkles" },
+    },
+    {
+      id: 2,
+      workspace_id: 1,
+      parent_id: null,
+      kind: "page",
+      title: "Quick Tasks",
+      body_md: "Track your everyday tasks across table, board, and calendar views.",
+      body_omitted: false,
+      view_mode: "collection",
+      updated_at: now,
+      models: [],
+      props: { icon: "check-square" },
+    },
+    {
+      id: 3,
+      workspace_id: 1,
+      parent_id: 2,
+      kind: "page",
+      title: "Explore Trackr Mobile offline mode",
+      body_md: "Try editing notes, checking off tasks, and creating pages completely offline.",
+      body_omitted: false,
+      view_mode: "text",
+      updated_at: now,
+      models: ["Task"],
+      props: {
+        _collection: "quick-tasks",
+        status: "in_progress",
+        priority: "high",
+        due: today,
+        done: false,
+      },
+    },
+    {
+      id: 4,
+      workspace_id: 1,
+      parent_id: 2,
+      kind: "page",
+      title: "Create your first custom page or note",
+      body_md: "Tap the + button to add a new note or collection item and link it with [[Welcome to Trackr]].",
+      body_omitted: false,
+      view_mode: "text",
+      updated_at: now,
+      models: ["Task"],
+      props: {
+        _collection: "quick-tasks",
+        status: "todo",
+        priority: "medium",
+        due: inTwoDays,
+        done: false,
+      },
+    },
+    {
+      id: 5,
+      workspace_id: 1,
+      parent_id: 2,
+      kind: "page",
+      title: "Connect a self-hosted Trackr server (optional)",
+      body_md: "When you are ready to sync across devices, add your LAN or Tailscale Trackr server URL.",
+      body_omitted: false,
+      view_mode: "text",
+      updated_at: now,
+      models: ["Task"],
+      props: {
+        _collection: "quick-tasks",
+        status: "todo",
+        priority: "low",
+        due: nextWeek,
+        done: false,
+      },
+    },
+    {
+      id: 6,
+      workspace_id: 1,
+      parent_id: null,
+      kind: "page",
+      title: "Daily Notes",
+      body_md: dailyNotesBody,
+      body_omitted: false,
+      view_mode: "text",
+      updated_at: now,
+      models: [],
+      props: { icon: "calendar" },
+    },
+  ];
+
+  const blocks: PageBlock[] = [
+    {
+      id: 1,
+      workspace_id: 1,
+      container_id: 2,
+      kind: "collection",
+      config_dcf: quickTasksBlockConfig,
+    },
+  ];
+
+  return {
+    version: 1,
+    eventSeq: 1,
+    nextWorkspaceId: 2,
+    nextNodeId: 7,
+    nextBlockId: 2,
+    nextModelId: 3,
+    workspaces,
+    models,
+    nodes,
+    blocks,
+  };
+}
+
+function parseSchemaFieldsForForm(schemaDcf: string): FormField[] {
+  const fields: FormField[] = [];
+  let pendingDoc = "";
+  for (const rawLine of (schemaDcf || "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith("extend ")) {
+      continue;
+    }
+    if (line.startsWith("///")) {
+      pendingDoc = line.slice(3).trim();
+      continue;
+    }
+    const m = line.match(/^([A-Za-z0-9_]+)(\?)?\s*:\s*(.+)$/);
+    if (!m) {
+      pendingDoc = "";
+      continue;
+    }
+    const name = m[1];
+    const required = !m[2];
+    const rest = m[3].trim();
+    let typeExpr = rest;
+    let defaultVal = "";
+    const eqIdx = rest.indexOf("=");
+    if (eqIdx >= 0) {
+      typeExpr = rest.slice(0, eqIdx).trim();
+      defaultVal = rest.slice(eqIdx + 1).trim().replace(/^"(.*)"$/, "$1");
+    }
+
+    let widget: FormField["widget"] = "text";
+    let dcfType = typeExpr;
+    let format = "";
+    let choices: string[] = [];
+
+    if (typeExpr.includes("|")) {
+      widget = "select";
+      choices = typeExpr
+        .split("|")
+        .map((c) => c.trim().replace(/^"(.*)"$/, "$1"))
+        .filter(Boolean);
+      dcfType = "enum";
+    } else if (/^bool\b/i.test(typeExpr)) {
+      widget = "checkbox";
+      dcfType = "bool";
+    } else if (/format\s+date\b/i.test(typeExpr)) {
+      widget = "date";
+      dcfType = "string";
+      format = "date";
+    } else if (/format\s+rfc3339\b/i.test(typeExpr)) {
+      widget = "datetime";
+      dcfType = "string";
+      format = "rfc3339";
+    } else if (/format\s+url\b/i.test(typeExpr)) {
+      widget = "url";
+      dcfType = "string";
+      format = "url";
+    } else if (/format\s+email\b/i.test(typeExpr)) {
+      widget = "email";
+      dcfType = "string";
+      format = "email";
+    } else if (/^(i64|i32|u8|f64|f32|int|float|number)\b/i.test(typeExpr)) {
+      widget = "number";
+      dcfType = typeExpr.split(/\s+/)[0];
+    } else if (/^\[string\]/i.test(typeExpr)) {
+      widget = "tags";
+      dcfType = "[string]";
+    } else if (/^duration\b/i.test(typeExpr)) {
+      widget = "duration";
+      dcfType = "duration";
+    } else if (/^size\b/i.test(typeExpr)) {
+      widget = "size";
+      dcfType = "size";
+    } else if (/^dcf\b/i.test(typeExpr)) {
+      widget = "dcf";
+      dcfType = "dcf";
+    }
+
+    fields.push({
+      name,
+      widget,
+      dcf_type: dcfType,
+      format,
+      doc: pendingDoc,
+      required,
+      default: defaultVal,
+      min: "",
+      max: "",
+      choices,
+    });
+    pendingDoc = "";
+  }
+  return fields;
+}
+
+function buildFormsByModelId(models: Model[]): Record<string, ModelForm> {
+  const out: Record<string, ModelForm> = {};
+  for (const m of models) {
+    out[String(m.id)] = {
+      model: m.name,
+      version: m.version,
+      fields: parseSchemaFieldsForForm(m.schema_dcf),
+    };
+  }
+  return out;
+}
+
+async function readOrSeedStateUnlocked(): Promise<LocalVaultState> {
+  if (memoryState) {
+    return cloneState(memoryState);
+  }
+  try {
+    const file = localVaultFile();
+    if (file.exists) {
+      const raw = await file.text();
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<LocalVaultState>;
+        if (
+          parsed &&
+          Array.isArray(parsed.workspaces) &&
+          parsed.workspaces.length > 0 &&
+          Array.isArray(parsed.nodes) &&
+          Array.isArray(parsed.blocks) &&
+          Array.isArray(parsed.models)
+        ) {
+          const maxWsId = parsed.workspaces.reduce((acc, w) => Math.max(acc, w.id || 0), 0);
+          const maxNodeId = parsed.nodes.reduce((acc, n) => Math.max(acc, n.id || 0), 0);
+          const maxBlockId = parsed.blocks.reduce((acc, b) => Math.max(acc, b.id || 0), 0);
+          const maxModelId = parsed.models.reduce((acc, m) => Math.max(acc, m.id || 0), 0);
+          const hydrated: LocalVaultState = {
+            version: parsed.version ?? 1,
+            eventSeq: parsed.eventSeq ?? 1,
+            nextWorkspaceId: Math.max(parsed.nextWorkspaceId ?? 1, maxWsId + 1),
+            nextNodeId: Math.max(parsed.nextNodeId ?? 1, maxNodeId + 1),
+            nextBlockId: Math.max(parsed.nextBlockId ?? 1, maxBlockId + 1),
+            nextModelId: Math.max(parsed.nextModelId ?? 1, maxModelId + 1),
+            workspaces: parsed.workspaces,
+            models: parsed.models,
+            nodes: parsed.nodes,
+            blocks: parsed.blocks,
+          };
+          memoryState = cloneState(hydrated);
+          return hydrated;
+        }
+      }
+    }
+  } catch {
+    // corrupt or unreadable file -> fall back to starter state
+  }
+
+  const starter = createStarterState();
+  await persistState(starter);
+  return cloneState(starter);
+}
+
+function slugifyName(raw: string): string {
+  return (
+    (raw || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48) || "workspace"
+  );
+}
+
+export async function loadLocalVaultData(wsId?: number): Promise<WorkspaceBootstrapResponse> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const targetWs =
+      (wsId !== undefined && wsId > 0
+        ? state.workspaces.find((w) => w.id === wsId)
+        : undefined) ?? state.workspaces[0];
+    const resolvedWsId = targetWs.id;
+
+    const wsModels = state.models.filter((m) => m.workspace_id === resolvedWsId);
+    const wsNodes = state.nodes.filter((n) => n.workspace_id === resolvedWsId);
+    const wsBlocks = state.blocks.filter((b) => b.workspace_id === resolvedWsId);
+
+    return {
+      name: "On This Device",
+      version: "0.31.8",
+      protocol: "1",
+      auth: "none",
+      workspace_id: resolvedWsId,
+      event_seq: state.eventSeq,
+      bodies_included: true,
+      workspaces: state.workspaces,
+      models: wsModels,
+      forms_by_model_id: buildFormsByModelId(wsModels),
+      nodes: wsNodes,
+      blocks: wsBlocks,
+    };
+  });
+}
+
+export async function createLocalNode(
+  wsId: number,
+  input: NewPageInput,
+): Promise<MadePage> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const now = new Date().toISOString();
+    const id = state.nextNodeId++;
+
+    const props: Record<string, PropValue> = {};
+    if (input.props && typeof input.props === "object") {
+      for (const [k, v] of Object.entries(input.props)) {
+        if (v !== null && v !== undefined) props[k] = v;
+      }
+    }
+
+    let parentId: number | null = input.parent_id ?? null;
+    const models = Array.isArray(input.models) ? [...input.models] : [];
+
+    // If created via a collection block, inherit collection tag, model, and container parent
+    if (typeof input.collection_block === "number" && input.collection_block > 0) {
+      const colBlock = state.blocks.find(
+        (b) => b.workspace_id === wsId && b.id === input.collection_block,
+      );
+      if (colBlock) {
+        if (parentId === null) parentId = colBlock.container_id;
+        const cfg = parseFlatDcf(colBlock.config_dcf);
+        if (cfg.collection_tag && !props._collection) {
+          props._collection = cfg.collection_tag;
+        }
+        if (cfg.model && !models.includes(cfg.model)) {
+          models.push(cfg.model);
+        }
+      }
+    }
+
+    const viewMode =
+      input.view_mode ||
+      (input.table ? "collection" : "text");
+
+    const node: TrackrNode = {
+      id,
+      workspace_id: wsId,
+      parent_id: parentId,
+      kind: "page",
+      title: (input.title || "").trim() || "Untitled",
+      body_md: typeof input.body_md === "string" ? input.body_md : "",
+      body_omitted: false,
+      view_mode: viewMode,
+      updated_at: now,
+      models,
+      props,
+    };
+
+    state.nodes.push(node);
+
+    const createdBlocks: PageBlock[] = [];
+    if (input.table) {
+      const blockId = state.nextBlockId++;
+      const cfgMap: Record<string, string> = {
+        title: node.title,
+        view: "table",
+        collection_tag: `${slugifyName(node.title)}-${blockId}`,
+      };
+      if (input.table.model) cfgMap.model = input.table.model;
+      if (input.table.scope) cfgMap.scope = input.table.scope;
+      const blk: PageBlock = {
+        id: blockId,
+        workspace_id: wsId,
+        container_id: node.id,
+        kind: "collection",
+        config_dcf: encodeFlatDcf(cfgMap),
+      };
+      state.blocks.push(blk);
+      createdBlocks.push(blk);
+    }
+
+    state.eventSeq += 1;
+    await persistState(state);
+    return { node, blocks: createdBlocks, pages: [] };
+  });
+}
+
+export async function updateLocalNode(
+  wsId: number,
+  nodeId: number,
+  patch: {
+    title?: string;
+    body_md?: string;
+    view_mode?: string;
+    parent_id?: number | null;
+    models?: string[];
+    props?: Record<string, PropValue | null>;
+  },
+): Promise<TrackrNode> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const idx = state.nodes.findIndex((n) => n.workspace_id === wsId && n.id === nodeId);
+    if (idx < 0) {
+      throw new Error(`Local node #${nodeId} not found in workspace #${wsId}`);
+    }
+    const cur = state.nodes[idx];
+    const nextProps: Record<string, PropValue> = { ...(cur.props ?? {}) };
+    if (patch.props && typeof patch.props === "object") {
+      for (const [k, v] of Object.entries(patch.props)) {
+        if (v === null) delete nextProps[k];
+        else nextProps[k] = v;
+      }
+    }
+
+    const updated: TrackrNode = {
+      ...cur,
+      title: patch.title !== undefined ? patch.title : cur.title,
+      body_md: patch.body_md !== undefined ? patch.body_md : cur.body_md,
+      body_omitted: false,
+      view_mode: patch.view_mode !== undefined ? patch.view_mode : cur.view_mode,
+      parent_id: patch.parent_id !== undefined ? patch.parent_id : cur.parent_id,
+      models: patch.models !== undefined ? [...patch.models] : cur.models,
+      props: nextProps,
+      updated_at: new Date().toISOString(),
+    };
+
+    state.nodes[idx] = updated;
+    state.eventSeq += 1;
+    await persistState(state);
+    return updated;
+  });
+}
+
+export async function trashLocalNode(wsId: number, nodeId: number): Promise<TrashStep> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const now = new Date().toISOString();
+    const wsNodes = state.nodes.filter((n) => n.workspace_id === wsId);
+    const target = wsNodes.find((n) => n.id === nodeId);
+    if (!target) {
+      return { stamp: now, blocks: [], hosts: [], nodes: [] };
+    }
+
+    const affectedIds = new Set<number>([
+      nodeId,
+      ...descendantsOfPage(wsNodes, nodeId).map((n) => n.id),
+    ]);
+    const updatedNodes: TrackrNode[] = [];
+
+    for (let i = 0; i < state.nodes.length; i++) {
+      const n = state.nodes[i];
+      if (n.workspace_id !== wsId || !affectedIds.has(n.id)) continue;
+      const next: TrackrNode = {
+        ...n,
+        props: { ...(n.props ?? {}), _trashed: true, _trashed_at: now },
+        updated_at: now,
+      };
+      state.nodes[i] = next;
+      updatedNodes.push(next);
+    }
+
+    state.eventSeq += 1;
+    await persistState(state);
+    return {
+      stamp: now,
+      blocks: [],
+      hosts: [],
+      nodes: updatedNodes,
+    };
+  });
+}
+
+export async function restoreLocalNode(wsId: number, nodeId: number): Promise<TrashRestored> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const now = new Date().toISOString();
+    const wsNodes = state.nodes.filter((n) => n.workspace_id === wsId);
+    const target = wsNodes.find((n) => n.id === nodeId);
+    if (!target) {
+      return { blocks: [], hosts: [], nodes: [] };
+    }
+
+    const affectedIds = new Set<number>([
+      nodeId,
+      ...descendantsOfPage(wsNodes, nodeId).map((n) => n.id),
+    ]);
+    const restoredNodes: TrackrNode[] = [];
+
+    for (let i = 0; i < state.nodes.length; i++) {
+      const n = state.nodes[i];
+      if (n.workspace_id !== wsId || !affectedIds.has(n.id)) continue;
+      const nextProps = { ...(n.props ?? {}) };
+      delete nextProps._trashed;
+      delete nextProps._trashed_at;
+      const next: TrackrNode = {
+        ...n,
+        props: nextProps,
+        updated_at: now,
+      };
+      state.nodes[i] = next;
+      restoredNodes.push(next);
+    }
+
+    state.eventSeq += 1;
+    await persistState(state);
+    return {
+      blocks: [],
+      hosts: [],
+      nodes: restoredNodes,
+    };
+  });
+}
+
+export async function purgeLocalNode(wsId: number, nodeId: number): Promise<{ deleted: number }> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const wsNodes = state.nodes.filter((n) => n.workspace_id === wsId);
+    const target = wsNodes.find((n) => n.id === nodeId);
+    if (!target) {
+      return { deleted: 0 };
+    }
+
+    const purgeIds = new Set<number>([
+      nodeId,
+      ...descendantsOfPage(wsNodes, nodeId).map((n) => n.id),
+    ]);
+
+    const prevCount = state.nodes.length;
+    state.nodes = state.nodes.filter(
+      (n) => !(n.workspace_id === wsId && purgeIds.has(n.id)),
+    );
+    state.blocks = state.blocks.filter(
+      (b) => !(b.workspace_id === wsId && purgeIds.has(b.container_id)),
+    );
+    const deleted = prevCount - state.nodes.length;
+
+    if (deleted > 0) {
+      state.eventSeq += 1;
+      await persistState(state);
+    }
+    return { deleted };
+  });
+}
+
+export async function emptyLocalTrash(wsId: number): Promise<{ deleted: number }> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const trashedIds = new Set(
+      state.nodes
+        .filter((n) => n.workspace_id === wsId && isTrashedNode(n))
+        .map((n) => n.id),
+    );
+    if (trashedIds.size === 0) {
+      return { deleted: 0 };
+    }
+    const prevCount = state.nodes.length;
+    state.nodes = state.nodes.filter(
+      (n) => !(n.workspace_id === wsId && trashedIds.has(n.id)),
+    );
+    state.blocks = state.blocks.filter(
+      (b) => !(b.workspace_id === wsId && trashedIds.has(b.container_id)),
+    );
+    const deleted = prevCount - state.nodes.length;
+    if (deleted > 0) {
+      state.eventSeq += 1;
+      await persistState(state);
+    }
+    return { deleted };
+  });
+}
+
+export async function createLocalBlock(
+  wsId: number,
+  input: { id?: number; container_id: number; kind: string; config_dcf: string },
+): Promise<PageBlock & { page?: TrackrNode }> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    if (input.id && input.id > 0) {
+      const existingIdx = state.blocks.findIndex(
+        (b) => b.workspace_id === wsId && b.id === input.id,
+      );
+      if (existingIdx >= 0) {
+        const updated: PageBlock = {
+          ...state.blocks[existingIdx],
+          container_id: input.container_id,
+          kind: input.kind,
+          config_dcf: input.config_dcf,
+        };
+        state.blocks[existingIdx] = updated;
+        state.eventSeq += 1;
+        await persistState(state);
+        const hostPage = state.nodes.find(
+          (n) => n.workspace_id === wsId && n.id === updated.container_id,
+        );
+        return hostPage ? { ...updated, page: hostPage } : updated;
+      }
+    }
+
+    const block: PageBlock = {
+      id: state.nextBlockId++,
+      workspace_id: wsId,
+      container_id: input.container_id,
+      kind: input.kind,
+      config_dcf: input.config_dcf ?? "",
+    };
+    state.blocks.push(block);
+    state.eventSeq += 1;
+    await persistState(state);
+    const hostPage = state.nodes.find(
+      (n) => n.workspace_id === wsId && n.id === block.container_id,
+    );
+    return hostPage ? { ...block, page: hostPage } : block;
+  });
+}
+
+export async function updateLocalBlock(
+  wsId: number,
+  blockId: number,
+  patch: { container_id?: number; kind?: string; config_dcf?: string },
+): Promise<PageBlock> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const idx = state.blocks.findIndex((b) => b.workspace_id === wsId && b.id === blockId);
+    if (idx < 0) {
+      throw new Error(`Local block #${blockId} not found in workspace #${wsId}`);
+    }
+    const cur = state.blocks[idx];
+    const updated: PageBlock = {
+      ...cur,
+      container_id: patch.container_id !== undefined ? patch.container_id : cur.container_id,
+      kind: patch.kind !== undefined ? patch.kind : cur.kind,
+      config_dcf: patch.config_dcf !== undefined ? patch.config_dcf : cur.config_dcf,
+    };
+    state.blocks[idx] = updated;
+    state.eventSeq += 1;
+    await persistState(state);
+    return updated;
+  });
+}
+
+export async function deleteLocalBlock(
+  wsId: number,
+  blockId: number,
+): Promise<{ deleted: boolean }> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const prevLen = state.blocks.length;
+    state.blocks = state.blocks.filter((b) => !(b.workspace_id === wsId && b.id === blockId));
+    const deleted = state.blocks.length < prevLen;
+    if (deleted) {
+      state.eventSeq += 1;
+      await persistState(state);
+    }
+    return { deleted };
+  });
+}
+
+export async function saveLocalModel(
+  wsId: number,
+  input: { id?: number; name: string; schema_dcf: string; scope_node_id?: number | null },
+): Promise<Model> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const now = new Date().toISOString();
+    const cleanName = (input.name || "").trim();
+    if (!cleanName) {
+      throw new Error("Model name is required");
+    }
+    const scopeNodeId = input.scope_node_id ?? null;
+
+    const existingIdx = state.models.findIndex((m) => {
+      if (m.workspace_id !== wsId) return false;
+      if (input.id && input.id > 0 && m.id === input.id) return true;
+      return m.name.toLowerCase() === cleanName.toLowerCase() && (m.scope_node_id ?? null) === scopeNodeId;
+    });
+
+    if (existingIdx >= 0) {
+      const existing = state.models[existingIdx];
+      const updated: Model = {
+        ...existing,
+        name: cleanName,
+        schema_dcf: input.schema_dcf,
+        scope_node_id: scopeNodeId,
+        version: (existing.version || 1) + 1,
+        updated_at: now,
+      };
+      state.models[existingIdx] = updated;
+      state.eventSeq += 1;
+      await persistState(state);
+      return updated;
+    }
+
+    const created: Model = {
+      id: state.nextModelId++,
+      workspace_id: wsId,
+      scope_node_id: scopeNodeId,
+      name: cleanName,
+      schema_dcf: input.schema_dcf,
+      version: 1,
+      updated_at: now,
+    };
+    state.models.push(created);
+    state.eventSeq += 1;
+    await persistState(state);
+    return created;
+  });
+}
+
+export async function createLocalWorkspace(name: string, slug?: string): Promise<Workspace> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const cleanName = (name || "").trim() || "New Workspace";
+    const baseSlug = slugifyName(slug?.trim() || cleanName);
+    let uniqueSlug = baseSlug;
+    let suffix = 2;
+    while (state.workspaces.some((w) => w.slug === uniqueSlug)) {
+      uniqueSlug = `${baseSlug}-${suffix++}`;
+    }
+
+    const now = new Date().toISOString();
+    const ws: Workspace = {
+      id: state.nextWorkspaceId++,
+      slug: uniqueSlug,
+      name: cleanName,
+      created_at: now,
+    };
+    state.workspaces.push(ws);
+    state.eventSeq += 1;
+    await persistState(state);
+    return ws;
+  });
+}
+
+export async function renameLocalWorkspace(
+  wsId: number,
+  patch: string | { name?: string; settings_dcf?: string },
+): Promise<Workspace> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const idx = state.workspaces.findIndex((w) => w.id === wsId);
+    if (idx < 0) {
+      throw new Error(`Local workspace #${wsId} not found`);
+    }
+    const cur = state.workspaces[idx];
+    const nextPatch = typeof patch === "string" ? { name: patch } : patch;
+    const nextName =
+      typeof nextPatch.name === "string" && nextPatch.name.trim()
+        ? nextPatch.name.trim()
+        : cur.name;
+    const updated: Workspace = {
+      ...cur,
+      name: nextName,
+      settings_dcf:
+        nextPatch.settings_dcf !== undefined ? nextPatch.settings_dcf : cur.settings_dcf,
+    };
+    state.workspaces[idx] = updated;
+    state.eventSeq += 1;
+    await persistState(state);
+    return updated;
+  });
+}
+
+export async function deleteLocalWorkspace(wsId: number): Promise<{ deleted: boolean }> {
+  return withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    if (state.workspaces.length <= 1) {
+      return { deleted: false };
+    }
+    const exists = state.workspaces.some((w) => w.id === wsId);
+    if (!exists) {
+      return { deleted: false };
+    }
+    state.workspaces = state.workspaces.filter((w) => w.id !== wsId);
+    state.nodes = state.nodes.filter((n) => n.workspace_id !== wsId);
+    state.blocks = state.blocks.filter((b) => b.workspace_id !== wsId);
+    state.models = state.models.filter((m) => m.workspace_id !== wsId);
+    state.eventSeq += 1;
+    await persistState(state);
+    return { deleted: true };
+  });
+}

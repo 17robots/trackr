@@ -599,6 +599,7 @@ export function MobilePublishPageStudio({
                   }}
                   autoCapitalize="none"
                   autoCorrect={false}
+                  keyboardAppearance={theme.mode}
                 />
                 {slugDirty ? (
                   <Pressable
@@ -742,6 +743,7 @@ export function MobilePublishPageStudio({
                 onEndEditing={() => {
                   if (titleDirty) void savePatch({ site_title: siteTitle.trim() }, "Title saved");
                 }}
+                keyboardAppearance={theme.mode}
               />
               {titleDirty ? (
                 <Pressable
@@ -770,6 +772,7 @@ export function MobilePublishPageStudio({
                 onEndEditing={() => {
                   if (descDirty) void savePatch({ site_description: siteDesc.trim() }, "Description saved");
                 }}
+                keyboardAppearance={theme.mode}
               />
               {descDirty ? (
                 <Pressable
@@ -924,6 +927,7 @@ export function MobilePublishPageStudio({
                     editable={canEdit}
                     autoCapitalize="none"
                     autoCorrect={false}
+                    keyboardAppearance={theme.mode}
                   />
                   {cssDirty ? (
                     <Pressable
@@ -957,6 +961,7 @@ export function MobilePublishPageStudio({
             onChangeText={setNewPassword}
             editable={canEdit}
             returnKeyType="done"
+            keyboardAppearance={theme.mode}
           />
           <View style={styles.btnRow}>
             <Pressable
@@ -1054,6 +1059,7 @@ export function MobilePublishPageStudio({
                 onSubmitEditing={() => {
                   if (domainDirty) void savePatch({ custom_domain: customDomain.trim() }, "Domain saved");
                 }}
+                keyboardAppearance={theme.mode}
               />
               <Pressable
                 style={[
@@ -1095,6 +1101,7 @@ export function MobilePublishPageStudio({
               editable={canEdit}
               autoCapitalize="none"
               autoCorrect={false}
+              keyboardAppearance={theme.mode}
             />
             <TextInput
               style={[
@@ -1114,6 +1121,7 @@ export function MobilePublishPageStudio({
               editable={canEdit}
               autoCapitalize="none"
               autoCorrect={false}
+              keyboardAppearance={theme.mode}
             />
             <TextInput
               style={[
@@ -1128,6 +1136,7 @@ export function MobilePublishPageStudio({
               editable={canEdit}
               autoCapitalize="none"
               autoCorrect={false}
+              keyboardAppearance={theme.mode}
             />
             <View style={styles.btnRow}>
               <Pressable

@@ -12,7 +12,7 @@ import {
   type PropValue,
   type TrackrNode,
 } from "../api";
-import { isoDate } from "../dates";
+import { isoDate, pad2 } from "../dates";
 
 const SKIPPED_MERGE_KEYS = new Set<string>([
   ...TEMPLATE_MARKER_PROPS,
@@ -192,10 +192,6 @@ const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const
 
 const OBSIDIAN_DATE_FORMAT_TOKEN_RE =
   /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|HH|H|hh|h|mm|ss|A|a/g;
-
-function pad2(n: number): string {
-  return n < 10 ? `0${n}` : String(n);
-}
 
 /**
  * Formats a Date using Obsidian / Moment-compatible tokens:

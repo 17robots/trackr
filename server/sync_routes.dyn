@@ -51,13 +51,6 @@ fn set_require_login(v: bool) {
 
 // --- Tokens ---
 
-fn bearer_token(req: *const http.Request) str {
-  head := req.raw[..req.header_length]
-  auth := strings.trim(http.header(head, "Authorization") catch "")
-  if strings.starts_with(auth, "Bearer ") { return strings.trim(auth[7..]) }
-  return ""
-}
-
 fn request_token(req: *const http.Request) str {
   t := bearer_token(req)
   if t.len > 0 || foreign_origin { return t }
@@ -107,6 +100,10 @@ fn check_login(res: *http.Response, req: *const http.Request, app: *ServerApp) b
 }
 
 fn send_with_cookie(res: *http.Response, body: str, cookie: http.Cookie) !io.IoErr {
+  if body == EncodeFailed {
+    try send_json(res, 200, EncodeFailed)
+    return
+  }
   buf: [http.CookieLength]u8
   value := try http.set_cookie(buf[..], cookie)
   headers: [6]http.Header

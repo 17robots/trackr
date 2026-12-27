@@ -1,3 +1,4 @@
+import { parseSummaryNumber } from "./collectionLabels";
 import {
   encodeFlatDcf,
   isBackingList,
@@ -423,31 +424,6 @@ export type MobileColSummaryAgg =
   | "earliest_date"
   | "latest_date"
   | "date_range";
-
-function parseSummaryNumber(raw: string): number {
-  const trimmed = raw.trim();
-  if (!trimmed) return NaN;
-  const cleaned = trimmed.replace(/[$€£¥,%\s]/g, "");
-  if (cleaned !== "") {
-    const plain = Number(cleaned);
-    if (Number.isFinite(plain)) return plain;
-  }
-  const hm =
-    /^(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?(?:\s*(\d+(?:\.\d+)?)\s*m(?:ins?|inutes?)?)?$/i.exec(
-      trimmed,
-    );
-  if (hm) {
-    const hrs = Number(hm[1]);
-    const mins = hm[2] ? Number(hm[2]) : 0;
-    if (Number.isFinite(hrs) && Number.isFinite(mins)) return hrs + mins / 60;
-  }
-  const mm = /^(\d+(?:\.\d+)?)\s*m(?:ins?|inutes?)?$/i.exec(trimmed);
-  if (mm) {
-    const mins = Number(mm[1]);
-    if (Number.isFinite(mins)) return mins / 60;
-  }
-  return NaN;
-}
 
 function fmtSummaryNum(n: number): string {
   if (!Number.isFinite(n)) return "--";

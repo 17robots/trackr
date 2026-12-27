@@ -471,11 +471,6 @@ pub fn fold_sections(eng: *Engine) !io.IoErr in region {
 
 // --- collection_pages ---
 
-struct ChildModelRow {
-  id: i64,
-  name: str,
-}
-
 // The model every row under a page has, or "" (no row, or rows differ).
 fn shared_child_model(eng: *const Engine, workspace_id: i64, page_id: i64) str in region {
   kids := orm.query_sql<IdRow>(

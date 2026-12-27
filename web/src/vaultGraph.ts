@@ -1,6 +1,7 @@
 import { isBackingList, isTemplateNode, isTrashedNode, parseNodeAliases, structuralKeyOf, type ModelForm, type TrackrNode } from "./api";
 import { extractCanvasLinkedTitles, isCanvasPageNode } from "./canvasDiagram";
 import { isBlockMarkerLine, stripAllEmbedMarkers } from "./docEmbeds";
+import { escapeRegExp } from "./escapeHtml";
 import { isCollectionPage, isRow } from "./pageView";
 
 export interface GraphVertex {
@@ -629,10 +630,6 @@ export function analyzeVaultHealth(
     statusCounts,
     typeCounts,
   };
-}
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**

@@ -2,10 +2,15 @@
   "expo": {
     "name": "Trackr",
     "slug": "trackr-mobile",
-    "version": "0.31.7",
+    "scheme": "trackr",
+    "version": "0.31.8",
     "orientation": "default",
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#1e1e1e",
+    "androidNavigationBar": {
+      "barStyle": "light-content",
+      "backgroundColor": "#181818"
+    },
     "icon": "./assets/icon.png",
     "splash": {
       "image": "./assets/splash-icon.png",
@@ -34,6 +39,27 @@
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.INTERNET"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": false,
+          "data": [
+            {
+              "scheme": "trackr"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        },
+        {
+          "action": "SEND",
+          "data": [
+            {
+              "mimeType": "text/plain"
+            }
+          ],
+          "category": ["DEFAULT"]
+        }
       ]
     },
     "plugins": [

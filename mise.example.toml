@@ -5,4 +5,4 @@
 version = "latest"
 strip_components = 1
 bin_path = "bin"
-asset_pattern = "Trackr-*"
+asset_pattern = "Trackr-*.tar.gz"

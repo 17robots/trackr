@@ -10,7 +10,6 @@ import {
   NO_VALUE_OPS,
   parseTaskInlineMeta,
   resolveDashboardScopeNodes,
-  rowHolds,
   toggleMarkdownTaskLine,
   type FilterClock,
 } from "../src/filterEval";

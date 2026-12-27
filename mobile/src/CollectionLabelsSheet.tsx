@@ -144,6 +144,7 @@ export function CollectionLabelsSheet({
             onChangeText={setText}
             placeholder="e.g. Approved, Submitted, Under 40h"
             placeholderTextColor={theme.textDim}
+            keyboardAppearance={theme.mode}
           />
 
           <Text style={[styles.label, { color: theme.textMuted }]}>COLOR</Text>
@@ -218,6 +219,7 @@ export function CollectionLabelsSheet({
                 onChangeText={setField}
                 placeholder="Status or Hours"
                 placeholderTextColor={theme.textDim}
+                keyboardAppearance={theme.mode}
               />
               {fieldNames.length > 0 ? (
                 <ScrollView
@@ -303,6 +305,7 @@ export function CollectionLabelsSheet({
                     : "e.g. Approved"
                 }
                 placeholderTextColor={theme.textDim}
+                keyboardAppearance={theme.mode}
               />
             </>
           ) : null}

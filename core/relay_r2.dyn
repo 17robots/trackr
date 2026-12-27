@@ -13,7 +13,6 @@
 
 use crypto_core "core/crypto/core"
 use "core/crypto/hmac"
-use "core/crypto/sha256"
 use "core/io"
 use "core/slice"
 use "core/encoding/hex"
@@ -84,12 +83,6 @@ fn s3_host_from_endpoint(endpoint: str) str {
   return s
 }
 
-fn s3_sha256_hex(data: []const u8) str in region {
-  d: [32]u8
-  _ = sha256.sum(d[..], data)
-  return hex.encode_str(d[..])
-}
-
 fn s3_hmac(out: []u8, key: []const u8, msg: []const u8) {
   _ = hmac.sha256(out, key, msg)
 }
@@ -145,7 +138,7 @@ pub fn s3_sign_request(
   if !relay_s3_enabled(cfg) || amz_date.len < 16 { fail .InvalidInput }
   date_stamp := amz_date[..8]
   host := s3_host_from_endpoint(cfg.endpoint)
-  payload_hash := s3_sha256_hex(payload)
+  payload_hash := sha256_hex(payload)
 
   canonical_headers := strings.format(
     "host:{}\nx-amz-content-sha256:{}\nx-amz-date:{}\n",
@@ -167,7 +160,7 @@ pub fn s3_sign_request(
     "AWS4-HMAC-SHA256\n{}\n{}\n{}",
     amz_date,
     scope,
-    s3_sha256_hex(canonical_req),
+    sha256_hex(canonical_req),
   )
 
   k_date: [32]u8

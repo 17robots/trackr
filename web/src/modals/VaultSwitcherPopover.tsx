@@ -92,15 +92,6 @@ type GroupState = "loading" | "ready" | "token" | "unreachable" | "blocked";
 // immediately on frame 0 while revalidating quietly in the background.
 const serverMetaCache = new Map<string, ServerMeta>();
 
-export function prefetchVaultSwitcher(origin: string) {
-  if (!origin || serverMetaCache.has(`${origin}|`)) return;
-  void serverCall<ServerMeta>(origin, "GET", "/api/v1/meta")
-    .then((meta) => {
-      serverMetaCache.set(`${origin}|`, meta);
-    })
-    .catch(() => undefined);
-}
-
 /** What the groups share: this computer's copies, desktop mode, and whether it keeps them. */
 interface CopiesHere {
   origin: string;

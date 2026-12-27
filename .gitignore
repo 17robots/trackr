@@ -21,3 +21,6 @@ cli/mcp_server.mjs.gz
 *.db-wal
 *.db-shm
 .local/
+.local-data/
+.draw/
+mobile/dist/

@@ -1,0 +1,396 @@
+// JSON/template rendering, item scope matching, and schedule slot calculation for automations.
+
+use "core/parse"
+use json "core/encoding/json"
+use "core/strings"
+use "std/time"
+use zone "std/time/zone"
+use orm "../deps/dyn_orm/orm"
+
+// --- JSON and template helpers ---
+
+// A JSON value as plain text: strings unquoted, numbers as written, objects
+// and arrays as compact JSON, null and missing as "".
+pub fn json_value_text(v: *const json.Value) str in region {
+  case json.kind(v) {
+    .String => { return json.as<str>(v) catch v.text }
+    .Number => { return v.text }
+    .Bool => {
+      if v.boolean { return "true" }
+      return "false"
+    }
+    .Array, .Object => { return json.encode(v) }
+    _ => { return "" }
+  }
+}
+
+// Follows a dotted path ("user.login", "items.0.id", "properties.*.title.0.plain_text") from v.
+pub fn json_path(v: *const json.Value, path: str) *const json.Value {
+  cur := v
+  rest := strings.trim(path)
+  for rest.len > 0 {
+    dot := strings.find_byte(rest, '.') catch rest.len
+    part := rest[..dot]
+    tail := ""
+    if dot < rest.len { tail = rest[dot + 1..] }
+    if part == "*" && json.is_object(cur) {
+      ch := cur.first
+      for ch != nil {
+        candidate: *const json.Value = ch
+        if tail.len > 0 { candidate = json_path(ch, tail) }
+        k := json.kind(candidate)
+        if k != .Missing && k != .Null {
+          if k != .String || candidate.text.len > 0 { return candidate }
+        }
+        ch = ch.next
+      }
+      return &json.Nil
+    }
+    if json.is_array(cur) {
+      idx := parse.value<usize>(part) catch { return json.object_get(cur, part) }
+      cur = json.at(cur, idx)
+    } else {
+      cur = json.object_get(cur, part)
+    }
+    if dot >= rest.len { break }
+    rest = tail
+  }
+  return cur
+}
+
+pub struct ItemView {
+  valid: bool,
+  id: i64,
+  title: str,
+  body: str,
+  props: []NodeProp,
+}
+
+pub struct HttpResponseView {
+  valid: bool,
+  status: i64,
+  body: str,
+  doc: *const json.Value,
+}
+
+pub struct TemplateScope {
+  automation: str,
+  user: str,
+  inputs: *const json.Value,
+  item: ItemView,
+  created: ItemView,
+  change_key: str,
+  change_from: str,
+  change_to: str,
+  today: str,
+  now: str,
+  secrets: []SecretRow,
+  // Items created by each step (index = step number - 1); invalid when that step created none.
+  steps: []ItemView,
+  // Files made by each generate_report step, indexed the same way.
+  files: []FileView,
+  // HTTP responses captured by send_webhook / HTTP steps, indexed the same way.
+  responses: []HttpResponseView,
+  // Only the url and headers of send_webhook / import_url set this.
+  allow_secrets: bool,
+}
+
+fn item_field(item: *const ItemView, field: str) str in region {
+  if !item.valid { return "" }
+  if field == "id" { return strings.format("{}", item.id) }
+  if field == "title" { return item.title }
+  if field == "body" { return item.body }
+  key := field
+  if strings.starts_with(key, "prop.") { key = key[5..] }
+  for p in item.props {
+    if p.key == key { return p.val_text }
+  }
+  return ""
+}
+
+fn file_field(file: *const FileView, field: str) str in region {
+  if field == "file_url" { return file.url }
+  if field == "filename" { return file.filename }
+  if field == "text" { return file.text }
+  if field == "file_id" { return strings.format("{}", file.id) }
+  return ""
+}
+
+fn response_field(resp: *const HttpResponseView, field: str) str in region {
+  if !resp.valid { return "" }
+  if field == "status" { return strings.format("{}", resp.status) }
+  if field == "body" { return resp.body }
+  if strings.starts_with(field, "response.") {
+    return json_value_text(json_path(resp.doc, field[9..]))
+  }
+  if strings.starts_with(field, "json.") { return json_value_text(json_path(resp.doc, field[5..])) }
+  return json_value_text(json_path(resp.doc, field))
+}
+
+fn template_value(scope: *const TemplateScope, expr: str) str in region {
+  if expr == "automation" { return scope.automation }
+  if expr == "user" || expr == "actor" { return scope.user }
+  if expr == "today" { return scope.today }
+  if expr == "now" { return scope.now }
+  if strings.starts_with(expr, "input.") {
+    path := expr[6..]
+    direct := json_value_text(json.object_get(scope.inputs, path))
+    if direct.len > 0 { return direct }
+    return json_value_text(json_path(scope.inputs, path))
+  }
+  if strings.starts_with(expr, "item.") { return item_field(&scope.item, expr[5..]) }
+  if strings.starts_with(expr, "created.") { return item_field(&scope.created, expr[8..]) }
+  if expr == "change.key" { return scope.change_key }
+  if expr == "change.from" { return scope.change_from }
+  if expr == "change.to" { return scope.change_to }
+  if strings.starts_with(expr, "steps.") || strings.starts_with(expr, "step.") {
+    rest := expr[6..]
+    if strings.starts_with(expr, "step.") { rest = expr[5..] }
+    dot := strings.find_byte(rest, '.') catch rest.len
+    if dot >= rest.len { return "" }
+    n := parse.value<usize>(rest[..dot]) catch 0
+    field := rest[dot + 1..]
+    if n > 0 && n <= scope.files.len && scope.files[n - 1].valid {
+      return file_field(&scope.files[n - 1], field)
+    }
+    if n > 0 && n <= scope.responses.len && scope.responses[n - 1].valid {
+      return response_field(&scope.responses[n - 1], field)
+    }
+    if n == 0 || n > scope.steps.len { return "" }
+    return item_field(&scope.steps[n - 1], field)
+  }
+  if strings.starts_with(expr, "secret.") && scope.allow_secrets {
+    name := expr[7..]
+    for s in scope.secrets {
+      if s.name == name { return s.value }
+    }
+  }
+  return ""
+}
+
+// Whether tpl names a secret ({{secret.NAME}}).
+pub fn has_secret_ref(tpl: str) bool {
+  rest := tpl
+  for rest.len > 0 {
+    open := strings.find(rest, "{{") catch { return false }
+    inner := strings.trim(rest[open + 2..])
+    if strings.starts_with(inner, "secret.") { return true }
+    rest = rest[open + 2..]
+  }
+  return false
+}
+
+// Expands {{...}} in tpl. With json_escape, each inserted value is escaped
+// for use inside a JSON string ("title": "{{item.title}}").
+pub fn render_template(tpl: str, scope: *const TemplateScope, json_escape: bool) str in region {
+  if !strings.contains(tpl, "{{") { return tpl }
+  b := strings.make_builder(tpl.len + 64)
+  i: usize = 0
+  for i < tpl.len {
+    if i + 1 < tpl.len && tpl[i] == '{' && tpl[i + 1] == '{' {
+      j := i + 2
+      found := false
+      for j + 1 < tpl.len {
+        if tpl[j] == '}' && tpl[j + 1] == '}' {
+          found = true
+          break
+        }
+        j += 1
+      }
+      if found {
+        value := template_value(scope, strings.trim(tpl[i + 2..j]))
+        if json_escape {
+          quoted := json.write_string(value)
+          if quoted.len >= 2 { strings.push(&b, quoted[1..quoted.len - 1]) }
+        } else {
+          strings.push(&b, value)
+        }
+        i = j + 2
+        continue
+      }
+    }
+    strings.push_byte(&b, tpl[i])
+    i += 1
+  }
+  return strings.text(&b)
+}
+
+// A property value typed from its text: true/false, plain numbers, or text.
+pub fn prop_from_text(key: str, text: str) PropInput {
+  t := strings.trim(text)
+  if t == "true" || t == "false" {
+    return .{ key: key, val_type: .Bool, val_text: t, val_bool: orm.some<bool>(t == "true"), val_dcf: t }
+  }
+  if looks_numeric(t) {
+    num := parse.value<f64>(t) catch {
+      return .{ key: key, val_type: .String, val_text: t, val_dcf: t }
+    }
+    return .{ key: key, val_type: .Float, val_text: t, val_num: orm.some<f64>(num), val_dcf: t }
+  }
+  return .{ key: key, val_type: .String, val_text: t, val_dcf: t }
+}
+
+// -?digits(.digits)?, without leading zeros that would lose meaning ("007").
+fn looks_numeric(t: str) bool {
+  if t.len == 0 || t.len > 24 { return false }
+  i: usize = 0
+  if t[0] == '-' { i = 1 }
+  if i >= t.len { return false }
+  if t[i] == '0' && i + 1 < t.len && t[i + 1] != '.' { return false }
+  digits := 0
+  dot := false
+  for i < t.len {
+    c := t[i]
+    if c >= '0' && c <= '9' {
+      digits += 1
+    } else if c == '.' && !dot && digits > 0 {
+      dot = true
+    } else {
+      return false
+    }
+    i += 1
+  }
+  return digits > 0 && t[t.len - 1] != '.'
+}
+
+// --- Item scope matching ---
+
+fn item_view(eng: *const Engine, workspace_id: i64, id: i64) ItemView in region {
+  if id <= 0 { return .{} }
+  node := get_node(eng, workspace_id, id) catch { return .{} }
+  props := list_props(eng, id) catch []
+  return .{ valid: true, id: node.id, title: node.title, body: node.body_md, props: props }
+}
+
+fn prop_text(props: []NodeProp, key: str) str {
+  for p in props {
+    if p.key == key { return p.val_text }
+  }
+  return ""
+}
+
+fn inside_container(eng: *const Engine, workspace_id: i64, node: Node, container_id: i64) bool {
+  cur := node.parent_id
+  hops := 0
+  for cur.valid && hops < 64 {
+    if cur.value == container_id { return true }
+    buf: [2048]u8
+    region inside_container_scratch(buf[..]) {
+      parent := orm.one_sql<ParentRow>(
+        &eng.db,
+        "SELECT id, parent_id FROM nodes WHERE workspace_id = {} AND id = {}",
+        workspace_id,
+        cur.value,
+      ) catch { return false }
+      cur = parent.parent_id
+    }
+    hops += 1
+  }
+  return false
+}
+
+// Whether a page event falls inside a trigger's scope (collectionBlock,
+// parent page, collection, model). Every page counts the same; only saved
+// templates are left out, since they are patterns rather than pages anyone works on.
+pub fn item_in_scope(eng: *const Engine, workspace_id: i64, trigger: *const json.Value, node_id: i64) bool in region {
+  node := get_node(eng, workspace_id, node_id) catch { return false }
+  if is_template_page(eng, node.id) { return false }
+  collection_block := json.get<i64>(trigger, "collectionBlock") catch 0
+  if collection_block > 0 {
+    g := load_graph_opts(eng, workspace_id, false, false) catch { return false }
+    defer clear_graph(&g)
+    members := collection_members(&g, collection_block)
+    defer #clear(&members)
+    if !(node.id in members) { return false }
+  }
+  container_id := json.get<i64>(trigger, "containerId") catch 0
+  if container_id > 0 {
+    if json.get<bool>(trigger, "directChildren") catch false {
+      if !node.parent_id.valid || node.parent_id.value != container_id { return false }
+    } else if !inside_container(eng, workspace_id, node, container_id) { return false }
+  }
+  collection := strings.trim(json.get<str>(trigger, "collection") catch "")
+  if collection.len > 0 {
+    props := list_props(eng, node_id) catch []
+    if prop_text(props, "_collection") != collection { return false }
+  }
+  model := strings.trim(json.get<str>(trigger, "model") catch "")
+  if model.len > 0 {
+    names := list_node_models(eng, node_id) catch []
+    has := false
+    for n in names {
+      if n == model { has = true }
+    }
+    if !has { return false }
+  }
+  return true
+}
+
+// --- Schedules ---
+
+fn parse_hhmm(text: str) [2]u8 {
+  t := strings.trim(text)
+  colon := strings.find_byte(t, ':') catch t.len
+  h := parse.value<u8>(t[..colon]) catch 9
+  m: u8 = 0
+  if colon < t.len { m = parse.value<u8>(t[colon + 1..]) catch 0 }
+  if h > 23 { h = 9 }
+  if m > 59 { m = 0 }
+  return [h, m]
+}
+
+const day_keys: [7]str = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
+// The latest moment at or before now (unix seconds) when the schedule should
+// have run, or -1 when it has none (for example a week schedule with no days).
+pub fn latest_schedule_slot(trigger: *const json.Value, tz: *const zone.Zone, now_unix: i64, last_run: i64) i64 {
+  every := json.get<str>(trigger, "every") catch "day"
+  if every == "minutes" {
+    interval := json.get<i64>(trigger, "interval") catch 60
+    if interval < 5 { interval = 5 }
+    slot := last_run + interval * 60
+    if slot <= now_unix { return slot }
+    return last_run
+  }
+  hm := parse_hhmm(json.get<str>(trigger, "at") catch "09:00")
+  local_now := zone.local(tz, .{ seconds: now_unix })
+  if every == "hour" {
+    // "at" is the minute past each hour: "45" or ":45".
+    at := strings.trim(json.get<str>(trigger, "at") catch "0")
+    colon := strings.find_byte(at, ':') catch at.len
+    if colon < at.len { at = at[colon + 1..] }
+    minute := parse.value<u8>(at) catch 0
+    if minute > 59 { minute = 0 }
+    dt := local_now.value
+    dt.minute = minute
+    dt.second = 0
+    dt.nanosecond = 0
+    slot := zone.instant_of_local(tz, &dt).seconds
+    if slot > now_unix {
+      prev_dt := zone.local(tz, .{ seconds: now_unix - 3600 }).value
+      prev_dt.minute = minute
+      prev_dt.second = 0
+      prev_dt.nanosecond = 0
+      slot = zone.instant_of_local(tz, &prev_dt).seconds
+      if slot > now_unix { slot -= 3600 }
+    }
+    return slot
+  }
+  days := json.get<str>(trigger, "days") catch ""
+  today_days := time.days_from_civil(local_now.value.year, local_now.value.month, local_now.value.day)
+  for back in 0..8 {
+    day := time.civil_from_days(today_days - #cast(i64, back))
+    day.hour = hm[0]
+    day.minute = hm[1]
+    day.second = 0
+    day.nanosecond = 0
+    if every == "week" {
+      wd := #cast(usize, time.weekday(&day))
+      if !ascii_contains_icase(days, day_keys[wd]) { continue }
+    }
+    slot := zone.instant_of_local(tz, &day).seconds
+    if slot <= now_unix { return slot }
+  }
+  return -1
+}
+

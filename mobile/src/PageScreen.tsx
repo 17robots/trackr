@@ -9,6 +9,7 @@ import {
   Alert,
   AppState,
   Image,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -30,9 +31,9 @@ import {
   trackrApi,
   vaultApiBase,
 } from "./api";
-import { AddBlockSheet, BlockSettingsModal } from "./BlockStudioModals";
+import { AddBlockSheet, BlockSettingsModal, type StudioBlockKind } from "./BlockStudioModals";
 import { AiComposeSheet } from "./AiComposeSheet";
-import { nodeCoversIsoDate } from "./calendarSpan";
+import { nodeCoversIsoDate, parseDateRangeStr, shiftIsoDay } from "./calendarSpan";
 import {
   ButtonBlockWidget,
   FormBlockCard,
@@ -42,7 +43,12 @@ import {
   TasksBlockCard,
 } from "./BlockWidgets";
 import { BottomSheet } from "./BottomSheet";
-import { cleanupTempExportFile, writeTempExportFile } from "./cache";
+import {
+  cleanupTempExportFile,
+  stageOfflineAttachmentFile,
+  writeTempExportFile,
+} from "./cache";
+import { enqueueOfflineAttachment } from "./syncEngine";
 import { canvasHasCards, CanvasEditor } from "./CanvasEditor";
 import {
   CollectionPropertyEditorForm,
@@ -52,8 +58,6 @@ import {
   removeFieldFromSavedViews,
   renameFieldInSavedViews,
   stripWikilinkBrackets,
-  type ExtendedCollectionFieldSpec,
-  type ExtendedCollectionFieldType,
 } from "./CollectionPropertiesSheet";
 import {
   CollectionView,
@@ -151,11 +155,15 @@ import {
   saveLocalPageSnapshot,
 } from "./PageExtrasModals";
 import type { SaveStatus } from "./TabBar";
-import { useTheme } from "./theme";
+import {
+  getEditorFontFamily,
+  MONO_FONT_FAMILY,
+  scaledFont,
+  useTheme,
+} from "./theme";
 import {
   canUserEditRow,
   encodeFlatDcf,
-  formatRelativeDate,
   isBackingList,
   isCanvasPage,
   isCollectionBlock,
@@ -177,7 +185,6 @@ import {
   parsePagePolicy,
   parseReportBlock,
   parseSavedViews,
-  pillColorsForValue,
   resolveModelsForScope,
   resolvePagePolicy,
   todayIso,
@@ -198,7 +205,7 @@ import {
 
 interface PropRowSpec {
   key: string;
-  widget: ExtendedCollectionFieldType;
+  widget: CollectionFieldType;
   choices: string[];
   choiceColors?: Record<string, NotionColor>;
   relationTarget?: string;
@@ -207,7 +214,7 @@ interface PropRowSpec {
   collectionBlock?: PageBlock;
   fieldSpec?: CollectionFieldSpec;
   computedField?: FormField;
-  localComputedSpec?: ExtendedCollectionFieldSpec;
+  localComputedSpec?: CollectionFieldSpec;
 }
 
 function isTagPropKey(name: string): boolean {
@@ -276,6 +283,7 @@ function renderPagePropIcon(spec: PropRowSpec, color: string) {
 export interface PageHeaderActions {
   toggleEdit: () => void;
   openMenu: () => void;
+  scrollToTop: () => void;
 }
 
 export interface PageHeaderState {
@@ -284,17 +292,26 @@ export interface PageHeaderState {
   uploading: boolean;
   viewerCount: number;
   singleViewerName?: string;
+  titleScrolledPast?: boolean;
 }
 
 const SLASH_COMMANDS: {
   id: string;
   label: string;
   desc: string;
-  kind: "snippet" | "row" | "template" | "callout";
+  kind: "snippet" | "row" | "template" | "callout" | "block" | "photo" | "date";
   snippet?: string;
+  blockKind?: StudioBlockKind;
   cols?: number;
   rows?: number;
 }[] = [
+  { id: "collection", label: "/collection", desc: "Embedded database view", kind: "block", blockKind: "collection" },
+  { id: "metric", label: "/metric", desc: "Live KPI metric card", kind: "block", blockKind: "metric" },
+  { id: "query", label: "/query", desc: "Saved search query block", kind: "block", blockKind: "query" },
+  { id: "button", label: "/button", desc: "Action or automation button", kind: "block", blockKind: "button" },
+  { id: "photo", label: "/photo", desc: "Camera or library photo", kind: "photo" },
+  { id: "date", label: "/date", desc: "Insert today's @date chip", kind: "date" },
+  { id: "mermaid", label: "/mermaid", desc: "Mermaid flowchart diagram", kind: "snippet", snippet: "\n```mermaid\ngraph TD\n  A[Start] --> B[End]\n```\n" },
   { id: "callout", label: "/callout", desc: "Obsidian callout block", kind: "callout" },
   { id: "template", label: "/template", desc: "Insert template with tokens", kind: "template" },
   { id: "heading", label: "/heading", desc: "Section heading (##)", kind: "snippet", snippet: "\n## " },
@@ -373,11 +390,13 @@ function indentWidth(line: string): number {
 }
 
 export function countMarkdownChecklist(md: string): { total: number; done: number } {
-  const lines = (md || "").split("\n");
+  if (!md || !md.includes("[")) return { total: 0, done: 0 };
+  const lines = md.split("\n");
   let total = 0;
   let done = 0;
   let fence: { char: string; len: number } | null = null;
-  for (const l of lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const l = lines[i];
     const f = updateFenceState(l, fence);
     fence = f.nextFence;
     if (f.isFenceLine || fence) continue;
@@ -388,6 +407,75 @@ export function countMarkdownChecklist(md: string): { total: number; done: numbe
     }
   }
   return { total, done };
+}
+
+const EMPTY_WORD_STATS = { words: 0, chars: 0, readMins: 0 };
+
+function isAgendaItemDone(n: TrackrNode): boolean {
+  const p = n.props;
+  if (!p) return false;
+  for (const key of ["Done", "done", "Completed", "completed", "Checked", "checked"]) {
+    if (p[key] !== undefined && parseCheckboxValue(p[key])) return true;
+  }
+  const status = String(p.Status ?? p.status ?? "").trim().toLowerCase();
+  return status === "done" || status === "completed" || status === "closed" || status === "cancelled";
+}
+
+function findAgendaPrimaryDateProp(n: TrackrNode): { key: string; iso: string } | null {
+  const p = n.props;
+  if (!p) return null;
+  const preferredKeys = ["Due", "due", "Due Date", "due_date", "Date", "date", "Scheduled", "scheduled", "Deadline", "deadline"];
+  for (const key of preferredKeys) {
+    const v = p[key];
+    if (typeof v === "string") {
+      const span = parseDateRangeStr(v);
+      if (span?.start) return { key, iso: span.end || span.start };
+    }
+  }
+  for (const [k, v] of Object.entries(p)) {
+    if (k.startsWith("_") || typeof v !== "string") continue;
+    const span = parseDateRangeStr(v);
+    if (span?.start) return { key: k, iso: span.end || span.start };
+  }
+  return null;
+}
+
+function extractAgendaTimeMinutes(n: TrackrNode): { minutes: number | null; label: string } {
+  const p = n.props;
+  if (!p) return { minutes: null, label: "" };
+  const rawTime = p.Time ?? p.time ?? p["Start Time"] ?? p.start_time;
+  if (typeof rawTime === "string" && rawTime.trim()) {
+    const t = rawTime.trim();
+    const m = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(t);
+    if (m) {
+      let hr = Number(m[1]);
+      const min = m[2] ? Number(m[2]) : 0;
+      const ap = m[3]?.toLowerCase();
+      if (ap === "pm" && hr < 12) hr += 12;
+      if (ap === "am" && hr === 12) hr = 0;
+      if (hr >= 0 && hr <= 23 && min >= 0 && min <= 59) {
+        return {
+          minutes: hr * 60 + min,
+          label: `${String(hr).padStart(2, "0")}:${String(min).padStart(2, "0")}`,
+        };
+      }
+    }
+    return { minutes: null, label: t };
+  }
+  for (const key of ["Date", "date", "Due", "due", "Scheduled", "scheduled"]) {
+    const v = p[key];
+    if (typeof v === "string") {
+      const tm = /[T ](\d{2}):(\d{2})/.exec(v);
+      if (tm) {
+        const hr = Number(tm[1]);
+        const min = Number(tm[2]);
+        if (hr >= 0 && hr <= 23 && min >= 0 && min <= 59) {
+          return { minutes: hr * 60 + min, label: `${tm[1]}:${tm[2]}` };
+        }
+      }
+    }
+  }
+  return { minutes: null, label: "" };
 }
 
 export function sortMarkdownChecklist(md: string): string {
@@ -795,6 +883,8 @@ export interface PageScreenProps {
   onSaveStatusChange?: (status: SaveStatus) => void;
   pageHeaderActionsRef?: React.MutableRefObject<PageHeaderActions | null>;
   onHeaderStateChange?: (state: PageHeaderState) => void;
+  onOpenAiSettings?: () => void;
+  extraTopOffset?: number;
   autoEdit?: boolean;
   onAutoEditConsumed?: () => void;
 }
@@ -861,10 +951,12 @@ const PageScreenInner = function PageScreen({
   onSaveStatusChange,
   pageHeaderActionsRef,
   onHeaderStateChange,
+  onOpenAiSettings,
+  extraTopOffset = 0,
   autoEdit = false,
   onAutoEditConsumed,
 }: PageScreenProps) {
-  const { theme, editorFont, lineHeightMult } = useTheme();
+  const { theme, editorFont, lineHeightMult, scaleFactor } = useTheme();
   const insets = useSafeAreaInsets();
   const { width: winWidth } = useWindowDimensions();
   const isWideLayout = winWidth >= 680;
@@ -894,7 +986,32 @@ const PageScreenInner = function PageScreen({
   const [editingTextCell, setEditingTextCell] = useState<{ cellId: number; text: string } | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
+  const [findMatchIndex, setFindMatchIndex] = useState(0);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [replaceQuery, setReplaceQuery] = useState("");
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
+  const [slashDismissedKey, setSlashDismissedKey] = useState<string | null>(null);
+  const [kbVisible, setKbVisible] = useState(false);
+  const [titleScrolledPast, setTitleScrolledPast] = useState(false);
+  const titleScrolledPastRef = useRef(false);
+  const [programmaticSelection, setProgrammaticSelection] = useState<
+    { start: number; end: number } | undefined
+  >(undefined);
+  const programmaticSelectionRef = useRef<{ start: number; end: number } | undefined>(undefined);
+  const savingExitRef = useRef(false);
+  const inlineBlockEditRef = useRef<{
+    nodeId: number;
+    startLine: number;
+    endLine: number;
+    draft: string;
+  } | null>(null);
+  const editingTextCellRef = useRef<{ nodeId: number; cellId: number; text: string } | null>(null);
+  const pageBlocksByIdRef = useRef<Map<number, PageBlock>>(new Map());
+  const lastPageFlowRef = useRef<{
+    nodeId: number;
+    blocks: PageBlock[];
+    result: ReturnType<typeof buildPageRenderFlow>;
+  } | null>(null);
   const [undoDepth, setUndoDepth] = useState(0);
   const [redoDepth, setRedoDepth] = useState(0);
   const undoStackRef = useRef<string[]>([]);
@@ -969,6 +1086,7 @@ const PageScreenInner = function PageScreen({
   const [shareLoading, setShareLoading] = useState(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [addBlockOpen, setAddBlockOpen] = useState(false);
+  const [addBlockInitialKind, setAddBlockInitialKind] = useState<StudioBlockKind>("collection");
   const [editingBlock, setEditingBlock] = useState<PageBlock | null>(null);
   const [coverSheetOpen, setCoverSheetOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -1031,6 +1149,50 @@ const PageScreenInner = function PageScreen({
       saveTimerRef.current = null;
     }
     const curId = lastNodeIdRef.current;
+
+    // Flush any in-progress inline block edit or layout text-cell edit so navigating away
+    // or backgrounding never silently drops edits.
+    if (
+      inlineBlockEditRef.current &&
+      inlineBlockEditRef.current.nodeId === curId &&
+      latestDraftRef.current.nodeId === curId &&
+      !latestDraftRef.current.bodyOmitted
+    ) {
+      const ib = inlineBlockEditRef.current;
+      inlineBlockEditRef.current = null;
+      const lines = (latestDraftRef.current.body || "").replace(/\r\n/g, "\n").split("\n");
+      const count = Math.max(0, ib.endLine - ib.startLine + 1);
+      if (ib.startLine >= 0 && ib.startLine <= lines.length) {
+        lines.splice(ib.startLine, count, ...ib.draft.split("\n"));
+        const merged = lines.join("\n");
+        if (merged !== latestDraftRef.current.body) {
+          draftVersionRef.current += 1;
+          latestDraftRef.current = { ...latestDraftRef.current, body: merged };
+          dirtyRef.current = true;
+        }
+      }
+    }
+    if (
+      editingTextCellRef.current &&
+      editingTextCellRef.current.nodeId === curId &&
+      latestDraftRef.current.nodeId === curId &&
+      !latestDraftRef.current.bodyOmitted
+    ) {
+      const tc = editingTextCellRef.current;
+      editingTextCellRef.current = null;
+      const merged = setTextCell(
+        latestDraftRef.current.body,
+        tc.cellId,
+        tc.text,
+        (id) => pageBlocksByIdRef.current.has(id),
+      );
+      if (merged !== latestDraftRef.current.body) {
+        draftVersionRef.current += 1;
+        latestDraftRef.current = { ...latestDraftRef.current, body: merged };
+        dirtyRef.current = true;
+      }
+    }
+
     const patch: { title?: string; body_md?: string; props?: Record<string, PropValue | null> } = {};
     let hasChanges = false;
     let flushingDraft = false;
@@ -1155,7 +1317,18 @@ const PageScreenInner = function PageScreen({
       setUndoDepth(0);
       setRedoDepth(0);
       setEditing(false);
+      inlineBlockEditRef.current = null;
       setInlineBlockEdit(null);
+      editingTextCellRef.current = null;
+      setEditingTextCell(null);
+      titleScrolledPastRef.current = false;
+      setTitleScrolledPast(false);
+      programmaticSelectionRef.current = undefined;
+      setProgrammaticSelection(undefined);
+      setSlashDismissedKey(null);
+      setFindMatchIndex(0);
+      setReplaceOpen(false);
+      setReplaceQuery("");
       setTemplatePromptModal(null);
       setExtractModal(null);
       setMergeModalOpen(false);
@@ -1222,6 +1395,31 @@ const PageScreenInner = function PageScreen({
     flushPendingDraftsSync,
     onEditingChange,
   ]);
+
+  // Track keyboard visibility for safe-area bottom padding on formatBar
+  useEffect(() => {
+    const showEvent = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEvent = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const showSub = Keyboard.addListener(showEvent, () => setKbVisible(true));
+    const hideSub = Keyboard.addListener(hideEvent, () => setKbVisible(false));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
+  // Keep refs in sync with inlineBlockEdit & editingTextCell for synchronous flush on nav/background
+  useEffect(() => {
+    inlineBlockEditRef.current = inlineBlockEdit
+      ? { nodeId: node.id, ...inlineBlockEdit }
+      : null;
+  }, [inlineBlockEdit, node.id]);
+
+  useEffect(() => {
+    editingTextCellRef.current = editingTextCell
+      ? { nodeId: node.id, ...editingTextCell }
+      : null;
+  }, [editingTextCell, node.id]);
 
   // Reset scroll offset before paint on page switch to eliminate 1-frame stale scroll jumps.
   const lastScrolledNodeIdRef = useRef<number>(node.id);
@@ -1305,10 +1503,22 @@ const PageScreenInner = function PageScreen({
 
   const nodesById = useMemo(() => new Map(allNodes.map((n) => [n.id, n])), [allNodes]);
 
-  const pageFlow = useMemo(
-    () => buildPageRenderFlow(displayBody, blocks, node.id),
-    [displayBody, blocks, node.id],
-  );
+  const pageFlow = useMemo(() => {
+    if (displayEditing) {
+      const cached = lastPageFlowRef.current;
+      if (cached && cached.nodeId === node.id && cached.blocks === blocks) {
+        return cached.result;
+      }
+      const light = buildPageRenderFlow("", blocks, node.id);
+      lastPageFlowRef.current = { nodeId: node.id, blocks, result: light };
+      return light;
+    }
+    const next = buildPageRenderFlow(displayBody, blocks, node.id);
+    lastPageFlowRef.current = { nodeId: node.id, blocks, result: next };
+    return next;
+  }, [displayEditing, displayBody, blocks, node.id]);
+
+  pageBlocksByIdRef.current = pageFlow.blocksById;
 
   const collectionBlocks = useMemo(
     () => pageFlow.ownedBlocks.filter(isCollectionBlock),
@@ -1379,15 +1589,16 @@ const PageScreenInner = function PageScreen({
     [displayTitle],
   );
 
-  // Word / character / reading-time stats for quiet inline status pill
+  // Word / character / reading-time stats gated behind actionsOpen so typing does zero extra regex work
   const wordStats = useMemo(() => {
+    if (!actionsOpen) return EMPTY_WORD_STATS;
     const clean = stripAllEmbedMarkers(displayBody || "");
     const chars = clean.length;
     const trimmed = clean.trim();
     const words = trimmed ? trimmed.split(/\s+/).length : 0;
     const readMins = words > 0 ? Math.max(1, Math.ceil(words / 225)) : 0;
     return { words, chars, readMins };
-  }, [displayBody]);
+  }, [actionsOpen, displayBody]);
 
   // Compute merged absolute Y positions for all measured headings across prose segments.
   // Cached in measuredHeadingsCacheRef and invalidated ONLY when heading/segment layout changes,
@@ -1463,6 +1674,11 @@ const PageScreenInner = function PageScreen({
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const scrollY = e.nativeEvent.contentOffset.y;
       currentScrollYRef.current = scrollY;
+      const past = scrollY > 56;
+      if (past !== titleScrolledPastRef.current) {
+        titleScrolledPastRef.current = past;
+        setTitleScrolledPast(past);
+      }
       if (!onActiveHeadingChange || expandedBlock) return;
       const entries = getMeasuredHeadingsAbs();
       if (entries.length === 0) return;
@@ -1485,12 +1701,54 @@ const PageScreenInner = function PageScreen({
   const dailyAgendaItems = useMemo(() => {
     if (!isDailyNote) return [];
     const target = node.title.trim();
-    return allNodes
-      .filter((n) => {
-        if (n.id === node.id || isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
-        return nodeCoversIsoDate(n.props, target);
-      })
-      .slice(0, 12);
+    const today = todayIso();
+    const isToday = target === today;
+    const entries: Array<{
+      node: TrackrNode;
+      isOverdue: boolean;
+      done: boolean;
+      dateKey: string;
+      dueIso: string;
+      timeMinutes: number | null;
+      timeLabel: string;
+    }> = [];
+
+    for (const n of allNodes) {
+      if (n.id === node.id || isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
+      const done = isAgendaItemDone(n);
+      const primaryDate = findAgendaPrimaryDateProp(n);
+      const coversTarget = nodeCoversIsoDate(n.props, target);
+      let isOverdue = false;
+      if (!coversTarget) {
+        if (!isToday || done || !primaryDate || primaryDate.iso >= today) continue;
+        isOverdue = true;
+      }
+      const { minutes, label } = extractAgendaTimeMinutes(n);
+      entries.push({
+        node: n,
+        isOverdue,
+        done,
+        dateKey: primaryDate?.key ?? "Due",
+        dueIso: primaryDate?.iso ?? target,
+        timeMinutes: minutes,
+        timeLabel: label,
+      });
+    }
+
+    entries.sort((a, b) => {
+      // Timed items first chronologically, then untimed items (overdue first, then title)
+      const aTimed = a.timeMinutes !== null ? 0 : 1;
+      const bTimed = b.timeMinutes !== null ? 0 : 1;
+      if (aTimed !== bTimed) return aTimed - bTimed;
+      if (a.timeMinutes !== null && b.timeMinutes !== null && a.timeMinutes !== b.timeMinutes) {
+        return a.timeMinutes - b.timeMinutes;
+      }
+      if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      return (a.node.title || "").localeCompare(b.node.title || "");
+    });
+
+    return entries.slice(0, 20);
   }, [isDailyNote, node.id, node.title, allNodes]);
 
   const parentCollectionBlocks = useMemo(() => {
@@ -1546,6 +1804,38 @@ const PageScreenInner = function PageScreen({
   const userPageLocked = node.props?._page_locked === "true";
   const pageLocked = !pageEditPolicy.allowed || isViewer || userPageLocked;
   const bodyUnavailable = loadingBody || Boolean(node.body_omitted);
+
+  const handleToggleAgendaDone = useCallback(
+    (item: TrackrNode, currentlyDone: boolean) => {
+      if (pageLocked) return;
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      const p = item.props ?? {};
+      const nextDone = !currentlyDone;
+      const patchProps: Record<string, PropValue | null> = {};
+      if ("Done" in p) patchProps.Done = nextDone;
+      else if ("done" in p) patchProps.done = nextDone;
+      else if ("Completed" in p) patchProps.Completed = nextDone;
+      else if ("completed" in p) patchProps.completed = nextDone;
+      else if ("Status" in p) patchProps.Status = nextDone ? "Done" : "Open";
+      else if ("status" in p) patchProps.status = nextDone ? "Done" : "Open";
+      else patchProps.Done = nextDone;
+      void onSavePatch(item.id, { props: patchProps });
+    },
+    [pageLocked, onSavePatch],
+  );
+
+  const handleDeferAgendaItem = useCallback(
+    (item: TrackrNode, dateKey: string, deltaDays: number) => {
+      if (pageLocked) return;
+      void Haptics.selectionAsync();
+      const nextIso = shiftIsoDay(todayIso(), deltaDays);
+      void onSavePatch(item.id, { props: { [dateKey]: nextIso } });
+      onNotify?.(
+        `Deferred "${item.title || "Item"}" to ${deltaDays === 1 ? "tomorrow" : nextIso}`,
+      );
+    },
+    [pageLocked, onSavePatch, onNotify],
+  );
 
   // Combine model fields + parent collection schema fields + custom props for inline properties panel
   const propRows: PropRowSpec[] = useMemo(() => {
@@ -1643,14 +1933,13 @@ const PageScreenInner = function PageScreen({
       for (const cf of parseCollectionFields(cfg)) {
         if (isInternalPropKey(cf.name) || seen.has(cf.name)) continue;
         seen.add(cf.name);
-        const extCf = cf as unknown as ExtendedCollectionFieldSpec;
         const dynChoices = cf.sourceCollectionId
           ? resolveDynamicSourceChoicesMobile(cf.sourceCollectionId, allNodes, blocks)
           : [];
-        const isLocalComp = extCf.type === "formula" || extCf.type === "rollup";
+        const isLocalComp = cf.type === "formula" || cf.type === "rollup";
         out.push({
           key: cf.name,
-          widget: extCf.type,
+          widget: cf.type,
           choices: dynChoices.length > 0 ? dynChoices : cf.choices ?? [],
           choiceColors: cf.choiceColors,
           relationTarget: cf.relationTarget,
@@ -1658,7 +1947,7 @@ const PageScreenInner = function PageScreen({
           source: "collection",
           collectionBlock: pb,
           fieldSpec: cf,
-          localComputedSpec: isLocalComp ? extCf : undefined,
+          localComputedSpec: isLocalComp ? cf : undefined,
         });
       }
       if (cfg.extra_fields) {
@@ -1895,18 +2184,27 @@ const PageScreenInner = function PageScreen({
   }, [autoEdit, node.id, pageLocked, bodyUnavailable, onAutoEditConsumed, onEditingChange]);
 
   const exitEditMode = async () => {
-    void Haptics.selectionAsync();
-    if (dirtyRef.current) {
-      await flushSave(titleDraft, bodyDraft);
+    if (savingExitRef.current) return;
+    savingExitRef.current = true;
+    try {
+      void Haptics.selectionAsync();
+      if (dirtyRef.current) {
+        await flushSave(titleDraft, bodyDraft);
+      }
+      setEditing(false);
+      setSlashMenuOpen(false);
+      setSlashDismissedKey(null);
+      onEditingChange?.(false);
+    } finally {
+      savingExitRef.current = false;
     }
-    setEditing(false);
-    setSlashMenuOpen(false);
-    onEditingChange?.(false);
   };
 
   const updateEditorSelection = useCallback((nextSel: { start: number; end: number }) => {
     prevSelectionRef.current = nextSel;
     setSelection(nextSel);
+    programmaticSelectionRef.current = nextSel;
+    setProgrammaticSelection(nextSel);
   }, []);
 
   const insertSnippet = (before: string, after = "") => {
@@ -1934,6 +2232,13 @@ const PageScreenInner = function PageScreen({
     () => (editing ? getSlashFilterContext(bodyDraft, selection.start) : null),
     [editing, bodyDraft, selection.start],
   );
+
+  const slashTokenKey = slashFilterCtx ? String(slashFilterCtx.start) : null;
+  useEffect(() => {
+    if (slashTokenKey === null && slashDismissedKey !== null) {
+      setSlashDismissedKey(null);
+    }
+  }, [slashTokenKey, slashDismissedKey]);
 
   const filteredSlashCommands = useMemo(() => {
     const q = (slashFilterCtx?.query ?? "").trim().toLowerCase();
@@ -2036,9 +2341,16 @@ const PageScreenInner = function PageScreen({
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
+      const versionAtStart = draftVersionRef.current;
+      const nodeIdAtStart = node.id;
       try {
-        await onSavePatch(node.id, patchPayload);
-        dirtyRef.current = false;
+        await onSavePatch(nodeIdAtStart, patchPayload);
+        if (
+          draftVersionRef.current === versionAtStart &&
+          lastNodeIdRef.current === nodeIdAtStart
+        ) {
+          dirtyRef.current = false;
+        }
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         onNotify?.(`Inserted template "${tpl.title || "Template"}"`);
       } catch (err) {
@@ -2111,12 +2423,41 @@ const PageScreenInner = function PageScreen({
 
   const executeSlashCommand = (cmd: (typeof SLASH_COMMANDS)[number]) => {
     setSlashMenuOpen(false);
+    setSlashDismissedKey(null);
     const curPos = Math.min(selection.start, bodyDraft.length);
     const ctx = getSlashFilterContext(bodyDraft, curPos);
     const insertAt = ctx ? ctx.start : curPos;
     const baseBody = ctx
       ? bodyDraft.slice(0, ctx.start) + bodyDraft.slice(ctx.end)
       : bodyDraft;
+
+    if (cmd.kind === "block") {
+      if (ctx) {
+        applyBodyChange(baseBody, { immediate: true });
+        updateEditorSelection({ start: insertAt, end: insertAt });
+      }
+      setAddBlockInitialKind(cmd.blockKind ?? "collection");
+      setAddBlockOpen(true);
+      return;
+    }
+
+    if (cmd.kind === "photo") {
+      if (ctx) {
+        applyBodyChange(baseBody, { immediate: true });
+        updateEditorSelection({ start: insertAt, end: insertAt });
+      }
+      handleAttachPhoto();
+      return;
+    }
+
+    if (cmd.kind === "date") {
+      const token = `@${todayIso()} `;
+      const next = baseBody.slice(0, insertAt) + token + baseBody.slice(insertAt);
+      applyBodyChange(next, { immediate: true });
+      const nextPos = insertAt + token.length;
+      updateEditorSelection({ start: nextPos, end: nextPos });
+      return;
+    }
 
     if (cmd.kind === "template") {
       if (ctx) {
@@ -2248,8 +2589,15 @@ const PageScreenInner = function PageScreen({
           clearTimeout(saveTimerRef.current);
           saveTimerRef.current = null;
         }
-        await onSavePatch(node.id, { body_md: updatedSourceBody });
-        dirtyRef.current = false;
+        const versionAtStart = draftVersionRef.current;
+        const nodeIdAtStart = node.id;
+        await onSavePatch(nodeIdAtStart, { body_md: updatedSourceBody });
+        if (
+          draftVersionRef.current === versionAtStart &&
+          lastNodeIdRef.current === nodeIdAtStart
+        ) {
+          dirtyRef.current = false;
+        }
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
     } catch (err) {
@@ -2298,20 +2646,210 @@ const PageScreenInner = function PageScreen({
     }
   };
 
-  const findMatchCount = useMemo(() => {
+  const findMatches = useMemo<Array<{ start: number; end: number }>>(() => {
     const q = findQuery.trim().toLowerCase();
-    if (!findOpen || !q) return 0;
-    const hay = `${titleDraft}\n${bodyDraft}`.toLowerCase();
-    let count = 0;
+    if (!findOpen || !q) return [];
+    const hay = (bodyDraft || "").toLowerCase();
+    const out: Array<{ start: number; end: number }> = [];
     let idx = 0;
     while ((idx = hay.indexOf(q, idx)) !== -1) {
-      count++;
+      out.push({ start: idx, end: idx + q.length });
       idx += q.length;
     }
-    return count;
-  }, [findOpen, findQuery, titleDraft, bodyDraft]);
+    return out;
+  }, [findOpen, findQuery, bodyDraft]);
 
-  const handleAttachPhoto = async () => {
+  const findMatchCount = findMatches.length;
+
+  useEffect(() => {
+    setFindMatchIndex(0);
+  }, [findQuery, node.id]);
+
+  useEffect(() => {
+    if (findMatchIndex >= findMatches.length && findMatches.length > 0) {
+      setFindMatchIndex(0);
+    }
+  }, [findMatchIndex, findMatches.length]);
+
+  const focusFindMatch = useCallback(
+    (targetIdx: number) => {
+      if (findMatches.length === 0) return;
+      const safeIdx = ((targetIdx % findMatches.length) + findMatches.length) % findMatches.length;
+      const m = findMatches[safeIdx];
+      setFindMatchIndex(safeIdx);
+      void Haptics.selectionAsync();
+
+      const totalChars = Math.max(1, bodyDraft.length);
+      const lineBefore = bodyDraft.slice(0, m.start).split("\n").length - 1;
+      const approxY = Math.max(0, lineBefore * Math.round(scaledFont(15, scaleFactor) * lineHeightMult) - 60);
+
+      if (!editing && !pageLocked && !bodyUnavailable && !isCollectionPage(node) && !isCanvasPage(node)) {
+        enterEditMode();
+        setTimeout(() => {
+          updateEditorSelection({ start: m.start, end: m.end });
+          bodyInputRef.current?.focus();
+          scrollViewRef.current?.scrollTo({ y: approxY, animated: true });
+        }, 80);
+      } else if (editing) {
+        updateEditorSelection({ start: m.start, end: m.end });
+        bodyInputRef.current?.focus();
+        scrollViewRef.current?.scrollTo({ y: approxY, animated: true });
+      } else {
+        const ratio = m.start / totalChars;
+        scrollViewRef.current?.scrollTo({ y: Math.max(0, Math.round(ratio * 1200)), animated: true });
+      }
+    },
+    [findMatches, bodyDraft, scaleFactor, lineHeightMult, editing, pageLocked, bodyUnavailable, node, enterEditMode, updateEditorSelection],
+  );
+
+  const handleReplaceCurrentMatch = useCallback(() => {
+    if (pageLocked || bodyUnavailable || findMatches.length === 0) return;
+    const safeIdx = Math.max(0, Math.min(findMatches.length - 1, findMatchIndex));
+    const m = findMatches[safeIdx];
+    const next = bodyDraft.slice(0, m.start) + replaceQuery + bodyDraft.slice(m.end);
+    applyBodyChange(next, { immediate: true });
+    const nextSelEnd = m.start + replaceQuery.length;
+    if (editing) {
+      updateEditorSelection({ start: m.start, end: nextSelEnd });
+    }
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  }, [pageLocked, bodyUnavailable, findMatches, findMatchIndex, bodyDraft, replaceQuery, applyBodyChange, editing, updateEditorSelection]);
+
+  const handleReplaceAllMatches = useCallback(() => {
+    const q = findQuery.trim();
+    if (pageLocked || bodyUnavailable || !q || findMatches.length === 0) return;
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const count = findMatches.length;
+    const next = bodyDraft.replace(new RegExp(escaped, "gi"), () => replaceQuery);
+    if (next !== bodyDraft) {
+      applyBodyChange(next, { immediate: true });
+      setFindMatchIndex(0);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      onNotify?.(`Replaced ${count} match${count === 1 ? "" : "es"}`);
+    }
+  }, [pageLocked, bodyUnavailable, findQuery, findMatches.length, bodyDraft, replaceQuery, applyBodyChange, onNotify]);
+
+  const processPickedPhotoAsset = async (
+    asset: ImagePicker.ImagePickerAsset,
+    targetNodeId: number,
+  ) => {
+    setUploading(true);
+    onSaveStatusChange?.("saving");
+    try {
+      const mime = asset.mimeType || "image/jpeg";
+      const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
+      const fname = asset.fileName || `photo-${Date.now()}.${ext}`;
+
+      const insertMarkdownImage = async (altName: string, url: string) => {
+        if (lastNodeIdRef.current !== targetNodeId) {
+          onNotify?.(`Attached ${altName}`);
+          return;
+        }
+        const curBody =
+          latestDraftRef.current.nodeId === targetNodeId ? latestDraftRef.current.body : bodyDraft;
+        const curTitle =
+          latestDraftRef.current.nodeId === targetNodeId ? latestDraftRef.current.title : titleDraft;
+
+        let nextBody: string;
+        let nextCursor: number | null = null;
+        if (displayEditing) {
+          const pos = Math.max(0, Math.min(curBody.length, prevSelectionRef.current.start));
+          const lead = pos > 0 && curBody[pos - 1] !== "\n" ? "\n" : "";
+          const trail = pos < curBody.length && curBody[pos] !== "\n" ? "\n" : "";
+          const snippet = `${lead}![${altName}](${url})${trail}`;
+          nextBody = curBody.slice(0, pos) + snippet + curBody.slice(pos);
+          nextCursor = pos + snippet.length;
+        } else {
+          const mdImg = `\n![${altName}](${url})\n`;
+          nextBody = `${curBody}${mdImg}`;
+        }
+
+        draftVersionRef.current += 1;
+        const ver = draftVersionRef.current;
+        latestDraftRef.current = {
+          nodeId: targetNodeId,
+          title: curTitle,
+          body: nextBody,
+          bodyOmitted: false,
+        };
+        setBodyDraft(nextBody);
+        if (nextCursor !== null) {
+          updateEditorSelection({ start: nextCursor, end: nextCursor });
+        }
+        await flushSave(curTitle, nextBody, targetNodeId, ver);
+      };
+
+      if (!connected || targetNodeId < 0) {
+        const staged = await stageOfflineAttachmentFile(asset.uri, fname, mime);
+        await enqueueOfflineAttachment({
+          attId: staged.attId,
+          serverId: server.id,
+          vault: server.activeVault,
+          wsId: workspaceId,
+          nodeId: targetNodeId,
+          filename: fname,
+          mimeType: mime,
+          localUri: staged.localUri,
+          offlineUrl: staged.offlineUrl,
+        });
+        await insertMarkdownImage(fname, staged.offlineUrl);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        onNotify?.("Photo staged offline — will upload when connected");
+        return;
+      }
+
+      const { attachment } = await trackrApi.uploadBlob(
+        server,
+        workspaceId,
+        asset.uri,
+        fname,
+        mime,
+        targetNodeId,
+      );
+      if (lastNodeIdRef.current === targetNodeId) {
+        setAttachments((prev) => [attachment, ...prev]);
+      }
+      await insertMarkdownImage(attachment.filename, attachment.url);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (err) {
+      onSaveStatusChange?.("error");
+      Alert.alert("Upload failed", err instanceof Error ? err.message : "Could not upload image.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const launchPhotoSource = async (source: "camera" | "library", targetNodeId: number) => {
+    if (source === "camera") {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert("Permission needed", "Allow camera access to take a photo.");
+        return;
+      }
+      const picked = await ImagePicker.launchCameraAsync({
+        mediaTypes: ["images"],
+        quality: 0.8,
+        exif: false,
+      });
+      if (picked.canceled || !picked.assets?.length) return;
+      await processPickedPhotoAsset(picked.assets[0], targetNodeId);
+    } else {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert("Permission needed", "Allow photo library access to attach images.");
+        return;
+      }
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        quality: 0.8,
+        exif: false,
+      });
+      if (picked.canceled || !picked.assets?.length) return;
+      await processPickedPhotoAsset(picked.assets[0], targetNodeId);
+    }
+  };
+
+  const handleAttachPhoto = () => {
     setActionsOpen(false);
     if (pageLocked) {
       Alert.alert("Page Locked", pageEditPolicy.reason || "Cannot attach photo to a locked page.");
@@ -2327,68 +2865,17 @@ const PageScreenInner = function PageScreen({
       return;
     }
     const targetNodeId = node.id;
-    if (!connected || targetNodeId < 0) {
-      Alert.alert(
-        "Connection required",
-        targetNodeId < 0
-          ? "Wait until this offline page syncs to the server before attaching photos."
-          : "Photo attachments require an active connection to the server.",
-      );
-      return;
-    }
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      Alert.alert("Permission needed", "Allow photo library access to attach images.");
-      return;
-    }
-    const picked = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      quality: 0.8,
-      exif: false,
-    });
-    if (picked.canceled || !picked.assets?.length) return;
-    const asset = picked.assets[0];
-    setUploading(true);
-    onSaveStatusChange?.("saving");
-    try {
-      const mime = asset.mimeType || "image/jpeg";
-      const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
-      const fname = asset.fileName || `photo-${Date.now()}.${ext}`;
-      const { attachment } = await trackrApi.uploadBlob(
-        server,
-        workspaceId,
-        asset.uri,
-        fname,
-        mime,
-        targetNodeId,
-      );
-      // MOB-BUG-03: Guard against page switches and stale draft closures while upload was in flight
-      if (lastNodeIdRef.current !== targetNodeId) {
-        onNotify?.(`Uploaded ${attachment.filename}`);
-        return;
-      }
-      const mdImg = `\n![${attachment.filename}](${attachment.url})\n`;
-      const curBody = latestDraftRef.current.nodeId === targetNodeId ? latestDraftRef.current.body : bodyDraft;
-      const curTitle = latestDraftRef.current.nodeId === targetNodeId ? latestDraftRef.current.title : titleDraft;
-      const nextBody = `${curBody}${mdImg}`;
-      draftVersionRef.current += 1;
-      const ver = draftVersionRef.current;
-      latestDraftRef.current = {
-        nodeId: targetNodeId,
-        title: curTitle,
-        body: nextBody,
-        bodyOmitted: false,
-      };
-      setBodyDraft(nextBody);
-      setAttachments((prev) => [attachment, ...prev]);
-      await flushSave(curTitle, nextBody, targetNodeId, ver);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } catch (err) {
-      onSaveStatusChange?.("error");
-      Alert.alert("Upload failed", err instanceof Error ? err.message : "Could not upload image.");
-    } finally {
-      setUploading(false);
-    }
+    Alert.alert("Add Photo", "Choose a photo source", [
+      {
+        text: "Take Photo",
+        onPress: () => void launchPhotoSource("camera", targetNodeId),
+      },
+      {
+        text: "Choose from Library",
+        onPress: () => void launchPhotoSource("library", targetNodeId),
+      },
+      { text: "Cancel", style: "cancel" },
+    ]);
   };
 
   const handleToggleTask = (lineIndex: number) => {
@@ -2654,6 +3141,7 @@ const PageScreenInner = function PageScreen({
     pageHeaderActionsRef.current = {
       toggleEdit: () => toggleEditRef.current(),
       openMenu: () => setActionsOpen(true),
+      scrollToTop: () => scrollViewRef.current?.scrollTo({ y: 0, animated: true }),
     };
     return () => {
       pageHeaderActionsRef.current = null;
@@ -2671,6 +3159,7 @@ const PageScreenInner = function PageScreen({
       uploading,
       viewerCount,
       singleViewerName,
+      titleScrolledPast,
     });
   }, [
     onHeaderStateChange,
@@ -2679,6 +3168,7 @@ const PageScreenInner = function PageScreen({
     uploading,
     viewerCount,
     singleViewerName,
+    titleScrolledPast,
   ]);
 
   const { filledPropRows, emptyPropRows } = useMemo(() => {
@@ -3668,6 +4158,7 @@ const PageScreenInner = function PageScreen({
                         placeholder="Empty"
                         placeholderTextColor={theme.textDim}
                         keyboardType={spec.widget === "number" ? "numeric" : "default"}
+                        keyboardAppearance={theme.mode}
                         onEndEditing={(e) => {
                           if (pageLocked) return;
                           const next = e.nativeEvent.text.trim();
@@ -3747,8 +4238,186 @@ const PageScreenInner = function PageScreen({
     <KeyboardAvoidingView
       style={[styles.wrap, { backgroundColor: theme.bg }]}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={Platform.OS === "ios" ? 88 : 0}
+      keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 44 + extraTopOffset : 0}
     >
+      {/* Sticky In-Page Find & Replace Bar */}
+      {!expandedBlock && findOpen && (
+        <View
+          style={{
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            gap: 6,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: theme.borderStrong,
+            backgroundColor: theme.surface,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <IconSearch size={14} color={theme.textMuted} />
+            <TextInput
+              style={{
+                flex: 1,
+                fontSize: 13.5,
+                color: theme.text,
+                paddingVertical: 4,
+                paddingHorizontal: 8,
+                borderRadius: 7,
+                backgroundColor: theme.bgInput,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: theme.border,
+              }}
+              value={findQuery}
+              onChangeText={setFindQuery}
+              placeholder="Find in page..."
+              placeholderTextColor={theme.textDim}
+              keyboardAppearance={theme.mode}
+              autoFocus
+              returnKeyType="search"
+              onSubmitEditing={() => focusFindMatch(findMatchIndex)}
+            />
+            {findQuery.trim().length > 0 && (
+              <Text
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: "600",
+                  color: findMatchCount > 0 ? theme.ok : theme.err,
+                  minWidth: 34,
+                  textAlign: "center",
+                }}
+              >
+                {findMatchCount > 0 ? `${findMatchIndex + 1}/${findMatchCount}` : "0/0"}
+              </Text>
+            )}
+            <Pressable
+              disabled={findMatchCount === 0}
+              onPress={() => focusFindMatch(findMatchIndex - 1)}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="Previous match"
+              style={{
+                paddingHorizontal: 7,
+                paddingVertical: 4,
+                borderRadius: 6,
+                backgroundColor: theme.bgElevated,
+                opacity: findMatchCount > 0 ? 1 : 0.4,
+              }}
+            >
+              <Text style={{ fontSize: 15, fontWeight: "700", color: theme.text }}>‹</Text>
+            </Pressable>
+            <Pressable
+              disabled={findMatchCount === 0}
+              onPress={() => focusFindMatch(findMatchIndex + 1)}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="Next match"
+              style={{
+                paddingHorizontal: 7,
+                paddingVertical: 4,
+                borderRadius: 6,
+                backgroundColor: theme.bgElevated,
+                opacity: findMatchCount > 0 ? 1 : 0.4,
+              }}
+            >
+              <Text style={{ fontSize: 15, fontWeight: "700", color: theme.text }}>›</Text>
+            </Pressable>
+            {!pageLocked && !bodyUnavailable && !isFullCollection && !isCanvas && (
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setReplaceOpen((v) => !v);
+                }}
+                hitSlop={6}
+                style={{
+                  paddingHorizontal: 7,
+                  paddingVertical: 4,
+                  borderRadius: 6,
+                  backgroundColor: replaceOpen ? theme.accentBg : theme.bgElevated,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: replaceOpen ? theme.accentBorder : theme.border,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: "600",
+                    color: replaceOpen ? theme.accent : theme.textSoft,
+                  }}
+                >
+                  Replace
+                </Text>
+              </Pressable>
+            )}
+            <Pressable
+              onPress={() => {
+                setFindOpen(false);
+                setFindQuery("");
+                setFindMatchIndex(0);
+                setReplaceOpen(false);
+                setReplaceQuery("");
+              }}
+              hitSlop={8}
+            >
+              <IconX size={16} color={theme.textMuted} />
+            </Pressable>
+          </View>
+
+          {replaceOpen && !pageLocked && !bodyUnavailable && (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 20 }}>
+              <TextInput
+                style={{
+                  flex: 1,
+                  fontSize: 13.5,
+                  color: theme.text,
+                  paddingVertical: 4,
+                  paddingHorizontal: 8,
+                  borderRadius: 7,
+                  backgroundColor: theme.bgInput,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.border,
+                }}
+                value={replaceQuery}
+                onChangeText={setReplaceQuery}
+                placeholder="Replace with..."
+                placeholderTextColor={theme.textDim}
+                keyboardAppearance={theme.mode}
+                returnKeyType="done"
+                onSubmitEditing={handleReplaceCurrentMatch}
+              />
+              <Pressable
+                disabled={findMatchCount === 0}
+                onPress={handleReplaceCurrentMatch}
+                style={{
+                  paddingHorizontal: 9,
+                  paddingVertical: 5,
+                  borderRadius: 6,
+                  backgroundColor: theme.bgElevated,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.borderStrong,
+                  opacity: findMatchCount > 0 ? 1 : 0.4,
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: "600", color: theme.text }}>Replace</Text>
+              </Pressable>
+              <Pressable
+                disabled={findMatchCount === 0}
+                onPress={handleReplaceAllMatches}
+                style={{
+                  paddingHorizontal: 9,
+                  paddingVertical: 5,
+                  borderRadius: 6,
+                  backgroundColor: theme.accent,
+                  opacity: findMatchCount > 0 ? 1 : 0.4,
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: "700", color: theme.accentText }}>
+                  Replace all
+                </Text>
+              </Pressable>
+            </View>
+          )}
+        </View>
+      )}
+
       {expandedBlock ? (
         <View style={[styles.pageScroll, { flex: 1, paddingBottom: 0 }]}>
           {/* Expanded Inline Collection Full-Mode Header Bar */}
@@ -3846,6 +4515,7 @@ const PageScreenInner = function PageScreen({
         ref={scrollViewRef}
         style={{ flex: 1 }}
         scrollEnabled={!canvasGestureActive}
+        keyboardDismissMode="interactive"
         onScroll={handlePageScroll}
         scrollEventThrottle={120}
         contentContainerStyle={[
@@ -3981,11 +4651,21 @@ const PageScreenInner = function PageScreen({
                   </Pressable>
                 ) : null}
                 <TextInput
-                  style={[styles.inlineTitleInput, { flex: 1, color: theme.text }]}
+                  style={[
+                    styles.inlineTitleInput,
+                    {
+                      flex: 1,
+                      color: theme.text,
+                      fontSize: scaledFont(26, scaleFactor),
+                      lineHeight: Math.round(scaledFont(26, scaleFactor) * 1.24),
+                      fontFamily: getEditorFontFamily(editorFont),
+                    },
+                  ]}
                   value={displayTitle}
                   editable={!pageLocked}
                   placeholder="Untitled"
                   placeholderTextColor={theme.textDim}
+                  keyboardAppearance={theme.mode}
                   multiline
                   blurOnSubmit
                   returnKeyType="next"
@@ -4012,7 +4692,9 @@ const PageScreenInner = function PageScreen({
                 <TextInput
                   ref={descInputRef}
                   style={{
-                    fontSize: 14,
+                    fontSize: scaledFont(14, scaleFactor),
+                    lineHeight: Math.round(scaledFont(14, scaleFactor) * 1.45),
+                    fontFamily: getEditorFontFamily(editorFont),
                     color: theme.textSoft,
                     paddingVertical: 2,
                     marginTop: -2,
@@ -4021,6 +4703,7 @@ const PageScreenInner = function PageScreen({
                   editable={!pageLocked}
                   placeholder="Add a description..."
                   placeholderTextColor={theme.textDim}
+                  keyboardAppearance={theme.mode}
                   onChangeText={(t) => {
                     descDraftRef.current = t;
                     setDescDraft(t);
@@ -4090,47 +4773,6 @@ const PageScreenInner = function PageScreen({
           );
         })()}
 
-        {/* In-page Find bar */}
-        {findOpen && (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 8,
-              paddingHorizontal: 10,
-              paddingVertical: 6,
-              borderRadius: 9,
-              borderWidth: 1,
-              borderColor: theme.borderStrong,
-              backgroundColor: theme.bgCard,
-            }}
-          >
-            <IconSearch size={14} color={theme.textMuted} />
-            <TextInput
-              style={{ flex: 1, fontSize: 13.5, color: theme.text, paddingVertical: 2 }}
-              value={findQuery}
-              onChangeText={setFindQuery}
-              placeholder="Find in page..."
-              placeholderTextColor={theme.textDim}
-              autoFocus
-            />
-            {findQuery.trim().length > 0 && (
-              <Text style={{ fontSize: 12, fontWeight: "600", color: findMatchCount > 0 ? theme.ok : theme.err }}>
-                {findMatchCount} match{findMatchCount === 1 ? "" : "es"}
-              </Text>
-            )}
-            <Pressable
-              onPress={() => {
-                setFindOpen(false);
-                setFindQuery("");
-              }}
-              hitSlop={8}
-            >
-              <IconX size={15} color={theme.textMuted} />
-            </Pressable>
-          </View>
-        )}
-
         {/* Checklist Progress + Sort/Clear Controls */}
         {!isFullCollection && !isCanvas && checklistStats.total > 0 && (
           <View
@@ -4183,7 +4825,7 @@ const PageScreenInner = function PageScreen({
         {/* Inline Collapsible Properties Panel */}
         {renderInlineProperties()}
 
-        {/* Daily Agenda Strip for YYYY-MM-DD Daily Notes */}
+        {/* Actionable Daily Agenda Strip for YYYY-MM-DD Daily Notes */}
         {isDailyNote && dailyAgendaItems.length > 0 && (
           <View
             style={[
@@ -4193,26 +4835,129 @@ const PageScreenInner = function PageScreen({
           >
             <View style={styles.sectionHeadRow}>
               <IconCalendar size={13} color={theme.accent} />
-              <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>
-                Scheduled for {node.title}
+              <Text style={[styles.sectionHeadTxt, { color: theme.textMuted, flex: 1 }]}>
+                Agenda · {node.title} ({dailyAgendaItems.length})
               </Text>
             </View>
-            {dailyAgendaItems.map((item) => (
-              <Pressable
-                key={item.id}
-                style={[styles.childRow, { borderTopColor: theme.rowSep }]}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  onSelectNode(item);
-                }}
-              >
-                <IconFileText size={14} color={theme.textMuted} />
-                <Text style={[styles.childTitle, { color: theme.text }]} numberOfLines={1}>
-                  {item.title || "Untitled"}
-                </Text>
-                <IconChevronRight size={14} color={theme.textDim} />
-              </Pressable>
-            ))}
+            {dailyAgendaItems.map((entry) => {
+              const item = entry.node;
+              return (
+                <View
+                  key={item.id}
+                  style={[
+                    styles.childRow,
+                    {
+                      borderTopColor: theme.rowSep,
+                      flexDirection: "column",
+                      alignItems: "stretch",
+                      gap: 6,
+                      paddingVertical: 9,
+                    },
+                  ]}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Pressable
+                      disabled={pageLocked}
+                      hitSlop={8}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: entry.done }}
+                      onPress={() => handleToggleAgendaDone(item, entry.done)}
+                    >
+                      {entry.done ? (
+                        <IconCheckSquare size={17} color={theme.ok} />
+                      ) : (
+                        <IconSquare size={17} color={theme.textMuted} />
+                      )}
+                    </Pressable>
+                    <Pressable
+                      style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        onSelectNode(item);
+                      }}
+                    >
+                      {entry.timeLabel ? (
+                        <View
+                          style={{
+                            paddingHorizontal: 6,
+                            paddingVertical: 1.5,
+                            borderRadius: 5,
+                            backgroundColor: theme.pillBg,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: "700", color: theme.accent }}>
+                            {entry.timeLabel}
+                          </Text>
+                        </View>
+                      ) : null}
+                      <Text
+                        style={[
+                          styles.childTitle,
+                          {
+                            color: entry.done ? theme.textMuted : theme.text,
+                            textDecorationLine: entry.done ? "line-through" : "none",
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {item.title || "Untitled"}
+                      </Text>
+                      {entry.isOverdue && (
+                        <View
+                          style={{
+                            paddingHorizontal: 6,
+                            paddingVertical: 1.5,
+                            borderRadius: 5,
+                            backgroundColor: theme.warnBg,
+                            borderWidth: StyleSheet.hairlineWidth,
+                            borderColor: theme.warn,
+                          }}
+                        >
+                          <Text style={{ fontSize: 10.5, fontWeight: "700", color: theme.warn }}>
+                            Overdue
+                          </Text>
+                        </View>
+                      )}
+                    </Pressable>
+                    <IconChevronRight size={14} color={theme.textDim} />
+                  </View>
+                  {!pageLocked && !entry.done && (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 25 }}>
+                      <Pressable
+                        onPress={() => handleDeferAgendaItem(item, entry.dateKey, 1)}
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: 6,
+                          backgroundColor: theme.bgElevated,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: theme.border,
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: "600", color: theme.textSoft }}>
+                          Tomorrow
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => handleDeferAgendaItem(item, entry.dateKey, 7)}
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: 6,
+                          backgroundColor: theme.bgElevated,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: theme.border,
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: "600", color: theme.textSoft }}>
+                          +7d
+                        </Text>
+                      </Pressable>
+                    </View>
+                  )}
+                </View>
+              );
+            })}
           </View>
         )}
 
@@ -4314,19 +5059,21 @@ const PageScreenInner = function PageScreen({
               styles.inlineBodyEditor,
               {
                 color: theme.text,
-                fontFamily:
-                  editorFont === "serif"
-                    ? "Georgia"
-                    : editorFont === "mono"
-                      ? "monospace"
-                      : undefined,
-                lineHeight: Math.round(15 * lineHeightMult),
+                fontFamily: getEditorFontFamily(editorFont),
+                fontSize: scaledFont(15, scaleFactor),
+                lineHeight: Math.round(scaledFont(15, scaleFactor) * lineHeightMult),
               },
             ]}
             placeholder="Write in Markdown... (type / for blocks, # for tags, or [[ to link)"
             placeholderTextColor={theme.textDim}
+            keyboardAppearance={theme.mode}
             value={displayBody}
+            selection={programmaticSelection}
             onChangeText={(t) => {
+              if (programmaticSelectionRef.current !== undefined) {
+                programmaticSelectionRef.current = undefined;
+                setProgrammaticSelection(undefined);
+              }
               const prevText = bodyDraft;
               const prevSel = prevSelectionRef.current;
 
@@ -4375,6 +5122,10 @@ const PageScreenInner = function PageScreen({
               const sel = e.nativeEvent.selection;
               prevSelectionRef.current = sel;
               setSelection(sel);
+              if (programmaticSelectionRef.current !== undefined) {
+                programmaticSelectionRef.current = undefined;
+                setProgrammaticSelection(undefined);
+              }
             }}
             multiline
             textAlignVertical="top"
@@ -4392,73 +5143,6 @@ const PageScreenInner = function PageScreen({
               }
             }}
           >
-            {/* Tap-in-Place Block Editor (Obsidian/Notion Mobile feel: edit a single block without leaving formatted view) */}
-            {inlineBlockEdit && !pageLocked && (
-              <View
-                style={{
-                  borderWidth: 1,
-                  borderColor: theme.accent,
-                  backgroundColor: theme.bgElevated,
-                  borderRadius: 10,
-                  padding: 10,
-                  gap: 8,
-                }}
-              >
-                <TextInput
-                  autoFocus
-                  multiline
-                  value={inlineBlockEdit.draft}
-                  onChangeText={(t) =>
-                    setInlineBlockEdit((cur) => (cur ? { ...cur, draft: t } : null))
-                  }
-                  style={{
-                    color: theme.text,
-                    fontSize: 15,
-                    lineHeight: 22,
-                    minHeight: 44,
-                    textAlignVertical: "top",
-                  }}
-                />
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <Pressable
-                    onPress={() => {
-                      const lines = (bodyDraft || "").replace(/\r\n/g, "\n").split("\n");
-                      const cur = inlineBlockEdit;
-                      lines.splice(cur.startLine, cur.endLine - cur.startLine + 1, ...cur.draft.split("\n"));
-                      applyBodyChange(lines.join("\n"));
-                      setInlineBlockEdit(null);
-                      enterEditMode();
-                    }}
-                    style={{ paddingVertical: 5, paddingHorizontal: 8, borderRadius: 6, backgroundColor: theme.surface }}
-                  >
-                    <Text style={{ fontSize: 12, color: theme.textMuted, fontWeight: "600" }}>
-                      Full Markdown
-                    </Text>
-                  </Pressable>
-                  <View style={{ flexDirection: "row", gap: 6 }}>
-                    <Pressable
-                      onPress={() => setInlineBlockEdit(null)}
-                      style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 6 }}
-                    >
-                      <Text style={{ fontSize: 12.5, color: theme.textMuted }}>Cancel</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => {
-                        const lines = (bodyDraft || "").replace(/\r\n/g, "\n").split("\n");
-                        const cur = inlineBlockEdit;
-                        lines.splice(cur.startLine, cur.endLine - cur.startLine + 1, ...cur.draft.split("\n"));
-                        applyBodyChange(lines.join("\n"));
-                        setInlineBlockEdit(null);
-                        void Haptics.selectionAsync();
-                      }}
-                      style={{ paddingVertical: 5, paddingHorizontal: 12, borderRadius: 6, backgroundColor: theme.accent }}
-                    >
-                      <Text style={{ fontSize: 12.5, color: "#fff", fontWeight: "600" }}>Done</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              </View>
-            )}
             {pageFlow.segments.length > 0 ? (
               pageFlow.segments.map((seg, idx) => {
                 if (seg.kind === "row") {
@@ -4472,10 +5156,133 @@ const PageScreenInner = function PageScreen({
                     : undefined;
                 const smallText = node.props?._small_text === "true";
 
+                const renderInlineBlockEditor =
+                  inlineBlockEdit && !pageLocked
+                    ? () => (
+                        <View
+                          style={{
+                            borderWidth: 1,
+                            borderColor: theme.accent,
+                            backgroundColor: theme.bgElevated,
+                            borderRadius: 10,
+                            padding: 10,
+                            gap: 8,
+                          }}
+                        >
+                          <TextInput
+                            autoFocus
+                            multiline
+                            keyboardAppearance={theme.mode}
+                            value={inlineBlockEdit.draft}
+                            onChangeText={(t) =>
+                              setInlineBlockEdit((cur) => (cur ? { ...cur, draft: t } : null))
+                            }
+                            style={{
+                              color: theme.text,
+                              fontFamily: getEditorFontFamily(pageFont ?? editorFont),
+                              fontSize: scaledFont(15, scaleFactor),
+                              lineHeight: Math.round(scaledFont(15, scaleFactor) * lineHeightMult),
+                              minHeight: 44,
+                              textAlignVertical: "top",
+                            }}
+                          />
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 8,
+                            }}
+                          >
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                              <Pressable
+                                onPress={() => {
+                                  const lines = (bodyDraft || "").replace(/\r\n/g, "\n").split("\n");
+                                  const cur = inlineBlockEdit;
+                                  lines.splice(
+                                    cur.startLine,
+                                    cur.endLine - cur.startLine + 1,
+                                    ...cur.draft.split("\n"),
+                                  );
+                                  applyBodyChange(lines.join("\n"));
+                                  inlineBlockEditRef.current = null;
+                                  setInlineBlockEdit(null);
+                                  enterEditMode();
+                                }}
+                                style={{
+                                  paddingVertical: 5,
+                                  paddingHorizontal: 8,
+                                  borderRadius: 6,
+                                  backgroundColor: theme.surface,
+                                }}
+                              >
+                                <Text style={{ fontSize: 12, color: theme.textMuted, fontWeight: "600" }}>
+                                  Full Markdown
+                                </Text>
+                              </Pressable>
+                              <Pressable
+                                onPress={() => {
+                                  void Clipboard.setStringAsync(inlineBlockEdit.draft);
+                                  void Haptics.selectionAsync();
+                                  onNotify?.("Copied block");
+                                }}
+                                style={{
+                                  paddingVertical: 5,
+                                  paddingHorizontal: 8,
+                                  borderRadius: 6,
+                                  backgroundColor: theme.surface,
+                                }}
+                              >
+                                <Text style={{ fontSize: 12, color: theme.textSoft, fontWeight: "600" }}>
+                                  Copy
+                                </Text>
+                              </Pressable>
+                            </View>
+                            <View style={{ flexDirection: "row", gap: 6 }}>
+                              <Pressable
+                                onPress={() => {
+                                  inlineBlockEditRef.current = null;
+                                  setInlineBlockEdit(null);
+                                }}
+                                style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 6 }}
+                              >
+                                <Text style={{ fontSize: 12.5, color: theme.textMuted }}>Cancel</Text>
+                              </Pressable>
+                              <Pressable
+                                onPress={() => {
+                                  const lines = (bodyDraft || "").replace(/\r\n/g, "\n").split("\n");
+                                  const cur = inlineBlockEdit;
+                                  lines.splice(
+                                    cur.startLine,
+                                    cur.endLine - cur.startLine + 1,
+                                    ...cur.draft.split("\n"),
+                                  );
+                                  applyBodyChange(lines.join("\n"));
+                                  inlineBlockEditRef.current = null;
+                                  setInlineBlockEdit(null);
+                                  void Haptics.selectionAsync();
+                                }}
+                                style={{
+                                  paddingVertical: 5,
+                                  paddingHorizontal: 12,
+                                  borderRadius: 6,
+                                  backgroundColor: theme.accent,
+                                }}
+                              >
+                                <Text style={{ fontSize: 12.5, color: theme.accentText, fontWeight: "600" }}>
+                                  Done
+                                </Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        </View>
+                      )
+                    : undefined;
+
                 return (
                   <Pressable
                     key={`prose-${idx}`}
-                    onPress={enterEditMode}
+                    onPress={inlineBlockEdit ? undefined : enterEditMode}
                     onLayout={(e) => {
                       const nextY = e.nativeEvent.layout.y;
                       if (segmentYMapRef.current[idx] !== nextY) {
@@ -4493,11 +5300,29 @@ const PageScreenInner = function PageScreen({
                       sourceLines={seg.sourceLines}
                       pageFont={pageFont}
                       smallText={smallText}
+                      editingBlockRange={
+                        inlineBlockEdit && !pageLocked
+                          ? { startLine: inlineBlockEdit.startLine, endLine: inlineBlockEdit.endLine }
+                          : null
+                      }
+                      renderInlineBlockEditor={renderInlineBlockEditor}
                       onTapBlock={
                         pageLocked
                           ? undefined
                           : (realStart, realEnd) => {
-                              const lines = (bodyDraft || "").replace(/\r\n/g, "\n").split("\n");
+                              // Commit any previously open inline block edit before switching blocks
+                              let baseBody = bodyDraft || "";
+                              if (inlineBlockEdit) {
+                                const prevLines = baseBody.replace(/\r\n/g, "\n").split("\n");
+                                prevLines.splice(
+                                  inlineBlockEdit.startLine,
+                                  inlineBlockEdit.endLine - inlineBlockEdit.startLine + 1,
+                                  ...inlineBlockEdit.draft.split("\n"),
+                                );
+                                baseBody = prevLines.join("\n");
+                                applyBodyChange(baseBody);
+                              }
+                              const lines = baseBody.replace(/\r\n/g, "\n").split("\n");
                               const slice = lines.slice(realStart, realEnd + 1).join("\n");
                               void Haptics.selectionAsync();
                               setInlineBlockEdit({
@@ -4732,8 +5557,12 @@ const PageScreenInner = function PageScreen({
                   const startIdx = before.lastIndexOf("[[");
                   if (startIdx >= 0) {
                     const insertVal = cand.insertValue ?? cand.title;
-                    const next = `${bodyDraft.slice(0, startIdx)}[[${insertVal}]]${bodyDraft.slice(pos)}`;
-                    applyBodyChange(next);
+                    const inserted = `[[${insertVal}]]`;
+                    const next = `${bodyDraft.slice(0, startIdx)}${inserted}${bodyDraft.slice(pos)}`;
+                    applyBodyChange(next, { immediate: true });
+                    const nextPos = startIdx + inserted.length;
+                    updateEditorSelection({ start: nextPos, end: nextPos });
+                    void Haptics.selectionAsync();
                   }
                 }}
               >
@@ -4799,7 +5628,11 @@ const PageScreenInner = function PageScreen({
       )}
 
       {/* / Slash Command Strip (with live /query filtering) while editing */}
-      {editing && (slashMenuOpen || (slashFilterCtx !== null && filteredSlashCommands.length > 0)) && (
+      {editing &&
+        (slashMenuOpen ||
+          (slashFilterCtx !== null &&
+            slashDismissedKey !== String(slashFilterCtx.start) &&
+            filteredSlashCommands.length > 0)) && (
         <View
           style={{
             borderTopWidth: StyleSheet.hairlineWidth,
@@ -4816,7 +5649,15 @@ const PageScreenInner = function PageScreen({
                 ? `SLASH COMMANDS · /${slashFilterCtx.query}`
                 : "SLASH COMMANDS"}
             </Text>
-            <Pressable onPress={() => setSlashMenuOpen(false)} hitSlop={8}>
+            <Pressable
+              onPress={() => {
+                setSlashMenuOpen(false);
+                if (slashFilterCtx) {
+                  setSlashDismissedKey(String(slashFilterCtx.start));
+                }
+              }}
+              hitSlop={8}
+            >
               <IconX size={14} color={theme.textMuted} />
             </Pressable>
           </View>
@@ -4853,7 +5694,11 @@ const PageScreenInner = function PageScreen({
         <View
           style={[
             styles.formatBar,
-            { backgroundColor: theme.surface, borderTopColor: theme.borderStrong },
+            {
+              backgroundColor: theme.surface,
+              borderTopColor: theme.borderStrong,
+              paddingBottom: kbVisible ? 6 : Math.max(6, insets.bottom),
+            },
           ]}
         >
           <ScrollView
@@ -4870,7 +5715,10 @@ const PageScreenInner = function PageScreen({
                   backgroundColor: slashMenuOpen || slashFilterCtx !== null ? theme.accentBg : theme.bg,
                 },
               ]}
-              onPress={() => setSlashMenuOpen((v) => !v)}
+              onPress={() => {
+                setSlashDismissedKey(null);
+                setSlashMenuOpen((v) => !v);
+              }}
             >
               <Text style={[styles.fmtBold, { color: slashMenuOpen || slashFilterCtx !== null ? theme.accent : theme.text }]}>/</Text>
             </Pressable>
@@ -5069,6 +5917,24 @@ const PageScreenInner = function PageScreen({
             </Pressable>
           </ScrollView>
 
+          {kbVisible && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss keyboard"
+              hitSlop={6}
+              style={[
+                styles.fmtBtn,
+                { borderColor: theme.border, backgroundColor: theme.bg, minWidth: 34, paddingHorizontal: 7 },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                Keyboard.dismiss();
+              }}
+            >
+              <IconChevronDown size={15} color={theme.textSoft} />
+            </Pressable>
+          )}
+
           <Pressable
             style={[styles.doneEditBtn, { backgroundColor: theme.accent }]}
             onPress={() => void exitEditMode()}
@@ -5157,6 +6023,7 @@ const PageScreenInner = function PageScreen({
                       ]}
                       placeholder="Custom option..."
                       placeholderTextColor={theme.textMuted}
+                      keyboardAppearance={theme.mode}
                       value={customChoiceDraft}
                       onChangeText={setCustomChoiceDraft}
                       returnKeyType="done"
@@ -5284,6 +6151,7 @@ const PageScreenInner = function PageScreen({
                   ]}
                   placeholder="e.g. Era, Author, Year, Notes..."
                   placeholderTextColor={theme.textDim}
+                  keyboardAppearance={theme.mode}
                   value={newPropKey}
                   onChangeText={setNewPropKey}
                   autoFocus
@@ -5381,6 +6249,7 @@ const PageScreenInner = function PageScreen({
                     }
                     placeholderTextColor={theme.textDim}
                     keyboardType={newPropType === "number" ? "numeric" : "default"}
+                    keyboardAppearance={theme.mode}
                     value={newPropVal}
                     onChangeText={setNewPropVal}
                     returnKeyType="done"
@@ -5523,6 +6392,7 @@ const PageScreenInner = function PageScreen({
                     onChangeText={setRenameCustomKeyDraft}
                     placeholder="Property name"
                     placeholderTextColor={theme.textDim}
+                    keyboardAppearance={theme.mode}
                     returnKeyType="done"
                   />
                 </View>
@@ -5746,7 +6616,12 @@ const PageScreenInner = function PageScreen({
           {!isFullCollection && !isCanvas && !pageLocked && (
             <Pressable
               style={styles.sheetRow}
-              onPress={() => closeActionsThen(() => setAddBlockOpen(true))}
+              onPress={() =>
+                closeActionsThen(() => {
+                  setAddBlockInitialKind("collection");
+                  setAddBlockOpen(true);
+                })
+              }
             >
               <IconPlus size={16} color={theme.accent} />
               <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Add block…</Text>
@@ -6104,6 +6979,7 @@ const PageScreenInner = function PageScreen({
       {addBlockOpen && (
         <AddBlockSheet
           visible={addBlockOpen}
+          initialKind={addBlockInitialKind}
           allNodes={allNodes}
           allBlocks={blocks}
           models={scopedModels}
@@ -6303,7 +7179,16 @@ const PageScreenInner = function PageScreen({
           workspaceId={workspaceId}
           noteTitle={titleDraft || node.title}
           noteBody={bodyDraft}
+          selectedText={
+            editing && selection.end > selection.start
+              ? bodyDraft.slice(
+                  Math.max(0, Math.min(bodyDraft.length, selection.start)),
+                  Math.max(0, Math.min(bodyDraft.length, selection.end)),
+                )
+              : undefined
+          }
           isEditing={editing}
+          connected={connected}
           onClose={() => setAiSheetOpen(false)}
           onInsertText={(text) => {
             if (editing) {
@@ -6314,10 +7199,19 @@ const PageScreenInner = function PageScreen({
             }
             onNotify?.("Inserted AI output");
           }}
+          onReplaceSelection={(text) => {
+            const start = Math.max(0, Math.min(bodyDraft.length, Math.min(selection.start, selection.end)));
+            const end = Math.max(start, Math.min(bodyDraft.length, Math.max(selection.start, selection.end)));
+            const next = bodyDraft.slice(0, start) + text + bodyDraft.slice(end);
+            applyBodyChange(next, { immediate: true });
+            updateEditorSelection({ start, end: start + text.length });
+            onNotify?.("Replaced selection with AI output");
+          }}
           onReplaceBody={(text) => {
             applyBodyChange(text);
             onNotify?.("Replaced note with AI output");
           }}
+          onOpenAiSettings={onOpenAiSettings}
           onNotify={onNotify}
         />
       )}
@@ -6382,6 +7276,7 @@ const PageScreenInner = function PageScreen({
                   value={templatePromptModal.values[p.key] ?? ""}
                   placeholder={p.defaultValue || `Enter ${p.label}...`}
                   placeholderTextColor={theme.textDim}
+                  keyboardAppearance={theme.mode}
                   onChangeText={(val) =>
                     setTemplatePromptModal((cur) =>
                       cur ? { ...cur, values: { ...cur.values, [p.key]: val } } : null,
@@ -6497,6 +7392,7 @@ const PageScreenInner = function PageScreen({
                 }
                 placeholder="Note title..."
                 placeholderTextColor={theme.textDim}
+                keyboardAppearance={theme.mode}
                 autoFocus
                 returnKeyType="done"
                 onSubmitEditing={() => void handleConfirmExtract()}
@@ -6559,6 +7455,7 @@ const PageScreenInner = function PageScreen({
             onChangeText={setMergeSearch}
             placeholder="Filter target note..."
             placeholderTextColor={theme.textDim}
+            keyboardAppearance={theme.mode}
             autoCorrect={false}
           />
           <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={styles.sheetList} keyboardShouldPersistTaps="handled">
@@ -6670,6 +7567,7 @@ const PageScreenInner = function PageScreen({
               }}
               multiline
               autoFocus
+              keyboardAppearance={theme.mode}
               value={editingTextCell.text}
               onChangeText={(t) =>
                 setEditingTextCell((prev) => (prev ? { ...prev, text: t } : null))
@@ -7095,7 +7993,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   fmtTxt: { fontSize: 12.5, fontWeight: "600" },
-  fmtMono: { fontSize: 12.5, fontFamily: "monospace", fontWeight: "700" },
+  fmtMono: { fontSize: 12.5, fontFamily: MONO_FONT_FAMILY, fontWeight: "700" },
   fmtBold: { fontSize: 14, fontWeight: "800" },
   fmtItalic: { fontSize: 14, fontStyle: "italic", fontWeight: "700" },
   doneEditBtn: {

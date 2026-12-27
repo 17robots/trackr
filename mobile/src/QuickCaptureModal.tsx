@@ -64,6 +64,8 @@ export interface QuickCaptureModalProps {
   defaultCollectionBlock?: PageBlock | null;
   defaultModel?: string | null;
   defaultInitialProps?: Record<string, PropValue> | null;
+  defaultTitle?: string | null;
+  defaultBody?: string | null;
   onClose: () => void;
   onSubmit: (input: NewPageInput) => Promise<TrackrNode | null>;
   onAttachPhotos?: (node: TrackrNode, photos: CapturePhotoAsset[]) => Promise<void>;
@@ -80,6 +82,8 @@ export function QuickCaptureModal({
   defaultCollectionBlock,
   defaultModel,
   defaultInitialProps,
+  defaultTitle,
+  defaultBody,
   onClose,
   onSubmit,
   onAttachPhotos,
@@ -117,8 +121,8 @@ export function QuickCaptureModal({
     const justOpened = visible && !wasVisibleRef.current;
     wasVisibleRef.current = visible;
     if (!justOpened) return;
-    setTitle("");
-    setBody("");
+    setTitle(defaultTitle ?? "");
+    setBody(defaultBody ?? "");
     setErr("");
     setParentQuery("");
     setCollectionQuery("");
@@ -157,7 +161,16 @@ export function QuickCaptureModal({
       setSelectedBlockId(null);
       setSelectedParentId(defaultParentId ?? null);
     }
-  }, [visible, defaultParentId, defaultCollectionBlock, defaultModel, defaultInitialProps, blocks]);
+  }, [
+    visible,
+    defaultParentId,
+    defaultCollectionBlock,
+    defaultModel,
+    defaultInitialProps,
+    defaultTitle,
+    defaultBody,
+    blocks,
+  ]);
 
   const liveHostNodes = useMemo(
     () =>
@@ -289,10 +302,10 @@ export function QuickCaptureModal({
   };
 
   const handlePickPhoto = async (source: "camera" | "library") => {
-    if (!connected || !onAttachPhotos) {
+    if (!onAttachPhotos) {
       Alert.alert(
-        "Connection required",
-        "Photo attachments require an active connection to your Trackr server.",
+        "Unavailable",
+        "Photo attachments are not available right now.",
       );
       return;
     }
@@ -452,14 +465,14 @@ export function QuickCaptureModal({
 
       const created = await onSubmit(input);
       if (created) {
-        if (pendingPhotos.length > 0 && onAttachPhotos && created.id > 0 && connected) {
+        if (pendingPhotos.length > 0 && onAttachPhotos) {
           try {
             await onAttachPhotos(created, pendingPhotos);
           } catch (uploadErr) {
             setErr(
               uploadErr instanceof Error
-                ? `Saved note, but photo upload failed: ${uploadErr.message}`
-                : "Saved note, but photo upload failed.",
+                ? `Saved note, but photo attachment failed: ${uploadErr.message}`
+                : "Saved note, but photo attachment failed.",
             );
           }
         }
@@ -581,6 +594,7 @@ export function QuickCaptureModal({
           onChangeText={setTitle}
           returnKeyType="next"
           onSubmitEditing={() => bodyInputRef.current?.focus()}
+          keyboardAppearance={theme.mode}
         />
 
         {/* Target selector */}
@@ -609,6 +623,7 @@ export function QuickCaptureModal({
                       onChangeText={setCollectionQuery}
                       autoCapitalize="none"
                       autoCorrect={false}
+                      keyboardAppearance={theme.mode}
                     />
                     {collectionQuery.length > 0 && (
                       <Pressable onPress={() => setCollectionQuery("")} hitSlop={8}>
@@ -683,6 +698,7 @@ export function QuickCaptureModal({
                   onChangeText={setParentQuery}
                   autoCapitalize="none"
                   autoCorrect={false}
+                  keyboardAppearance={theme.mode}
                 />
                 {parentQuery.length > 0 && (
                   <Pressable onPress={() => setParentQuery("")} hitSlop={8}>
@@ -705,7 +721,10 @@ export function QuickCaptureModal({
                       backgroundColor: selectedParentId === null ? theme.accentBg : theme.bg,
                     },
                   ]}
-                  onPress={() => setSelectedParentId(null)}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setSelectedParentId(null);
+                  }}
                 >
                   <Text
                     style={[
@@ -729,7 +748,10 @@ export function QuickCaptureModal({
                         backgroundColor: active ? theme.accentBg : theme.bg,
                       },
                     ]}
-                    onPress={() => setSelectedParentId(p.id)}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setSelectedParentId(p.id);
+                    }}
                   >
                     <Text
                       style={[
@@ -776,7 +798,10 @@ export function QuickCaptureModal({
                     backgroundColor: selectedTemplateId === null ? theme.accentBg : theme.bg,
                   },
                 ]}
-                onPress={() => setSelectedTemplateId(null)}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setSelectedTemplateId(null);
+                }}
               >
                 <Text
                   style={[
@@ -909,6 +934,7 @@ export function QuickCaptureModal({
                         : field.default || `Enter ${field.name}`
                     }
                     placeholderTextColor={theme.textMuted}
+                    keyboardAppearance={theme.mode}
                     value={val !== undefined ? String(val) : ""}
                     keyboardType={
                       field.widget === "number"
@@ -944,7 +970,6 @@ export function QuickCaptureModal({
                     {
                       backgroundColor: theme.bg,
                       borderColor: theme.border,
-                      opacity: connected ? 1 : 0.45,
                     },
                   ]}
                   onPress={() => void handlePickPhoto("camera")}
@@ -960,7 +985,6 @@ export function QuickCaptureModal({
                     {
                       backgroundColor: theme.bg,
                       borderColor: theme.border,
-                      opacity: connected ? 1 : 0.45,
                     },
                   ]}
                   onPress={() => void handlePickPhoto("library")}
@@ -979,6 +1003,7 @@ export function QuickCaptureModal({
             ]}
             placeholder="Write markdown notes..."
             placeholderTextColor={theme.textMuted}
+            keyboardAppearance={theme.mode}
             value={body}
             onChangeText={setBody}
             multiline
@@ -999,6 +1024,7 @@ export function QuickCaptureModal({
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={`Remove photo ${photo.filename}`}
+                    hitSlop={10}
                     style={[styles.photoRemoveBtn, { backgroundColor: theme.bg }]}
                     onPress={() =>
                       setPendingPhotos((prev) => prev.filter((_, i) => i !== idx))
@@ -1084,10 +1110,11 @@ const styles = StyleSheet.create({
   },
   segTxt: { fontSize: 13, fontWeight: "600" },
   titleInput: {
-    height: 44,
+    minHeight: 44,
     borderRadius: 8,
     borderWidth: 1,
     paddingHorizontal: 12,
+    paddingVertical: 8,
     fontSize: 16,
     fontWeight: "600",
   },
@@ -1103,10 +1130,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    height: 36,
+    minHeight: 38,
     borderRadius: 8,
     borderWidth: 1,
     paddingHorizontal: 10,
+    paddingVertical: 4,
   },
   pickerSearchInput: {
     flex: 1,
@@ -1177,10 +1205,11 @@ const styles = StyleSheet.create({
   },
   propLabel: { fontSize: 13.5, fontWeight: "500" },
   input: {
-    height: 40,
+    minHeight: 42,
     borderRadius: 8,
     borderWidth: 1,
     paddingHorizontal: 11,
+    paddingVertical: 8,
     fontSize: 14,
   },
   bodyInput: {

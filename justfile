@@ -8,10 +8,12 @@ ensure-ui-bundle:
 # Check all Dyn packages
 check: ensure-ui-bundle
     {{dyn}} check .
+    {{dyn}} check desktop
 
 # Run Dyn unit tests
 test: ensure-ui-bundle
     {{dyn}} test core
+    {{dyn}} test server
 
 # Build the trackr binary (atomic swap so a running server isn't disrupted)
 build: ensure-ui-bundle
@@ -31,9 +33,10 @@ build-all: build-web build
 test-e2e: build-all
     cd web && bun run test:e2e
 
-# Run backend + frontend unit + browser E2E tests
+# Run backend + frontend + mobile unit + browser E2E tests
 test-all: test
     cd web && bun run typecheck && bun run test
+    cd mobile && bun run typecheck && bun test
     just test-e2e
 
 # Build optimized release binary
@@ -87,9 +90,9 @@ package-linux: build-web release build-desktop-release
 mobile-start:
     cd mobile && bun install && bun start
 
-# Typecheck the native Expo mobile app
+# Typecheck and test the native Expo mobile app
 mobile-check:
-    cd mobile && bun run typecheck
+    cd mobile && bun run typecheck && bun test
 
 # Initialize a dev workspace and start the server (serves built UI at http://127.0.0.1:{{port}}).
 # host=0.0.0.0 lets other computers in (needs `./build/trackr token new {{db}}` first).
@@ -99,6 +102,7 @@ serve db="dev.trackr" port="7331" host="127.0.0.1": build-all
 # Open Trackr in the default browser (starts server if not already listening)
 open db="dev.trackr" port="7331":
     @if ! curl -sf "http://127.0.0.1:{{port}}/api/v1/meta" >/dev/null 2>&1; then \
+      [ -x ./build/trackr ] || { echo "build/trackr not found. Run 'just build-all' first." >&2; exit 1; }; \
       echo "Starting Trackr on http://127.0.0.1:{{port}} ..."; \
       STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/trackr"; \
       mkdir -p "$STATE_DIR"; \
@@ -129,6 +133,7 @@ mcp url="http://127.0.0.1:7331":
 
 # Sync vendored dyn-orm from sibling ../dyn/dyn-orm
 sync-orm:
+    @[ -d ../dyn/dyn-orm ] || { echo "Error: sibling ../dyn/dyn-orm directory not found" >&2; exit 1; }
     rm -rf deps/dyn_orm/orm deps/dyn_orm/sqlite
     cp -r ../dyn/dyn-orm/orm ../dyn/dyn-orm/sqlite deps/dyn_orm/
 
@@ -138,4 +143,8 @@ fmt:
     {{dyn}} fmt core
     {{dyn}} fmt server
     {{dyn}} fmt cli
+
+# Lint TypeScript/TSX across web, mobile, shared, and MCP with Biome
+lint:
+    bunx @biomejs/biome lint .
     {{dyn}} fmt desktop

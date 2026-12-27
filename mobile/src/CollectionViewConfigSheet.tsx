@@ -45,7 +45,6 @@ import {
   IconGraph,
   IconHeatmap,
   IconImage,
-  IconLayout,
   IconLayoutGrid,
   IconLink,
   IconList,
@@ -54,7 +53,6 @@ import {
   IconMatrix,
   IconPlus,
   IconSearch,
-  IconSliders,
   IconSplit,
   IconSquare,
   IconStar,
@@ -66,7 +64,7 @@ import {
   IconTree,
   IconX,
 } from "./Icons";
-import { useTheme } from "./theme";
+import { MONO_FONT_FAMILY, useTheme } from "./theme";
 import {
   effectiveDateGroupBucket,
   isBackingList,
@@ -471,15 +469,6 @@ function normalizeSorts(view: ExtendedSavedBaseView): BaseSortRule[] {
     return [{ field: view.sortField, dir: view.sortDir === "desc" ? "desc" : "asc" }];
   }
   return [];
-}
-
-function shiftIsoDate(daysOffset: number): string {
-  const now = new Date();
-  now.setDate(now.getDate() + daysOffset);
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
 }
 
 /**
@@ -1130,6 +1119,7 @@ function LayoutSubSettingsPanel({
               placeholderTextColor={theme.textDim}
               autoCapitalize="none"
               autoCorrect={false}
+              keyboardAppearance={theme.mode}
             />
           </View>
           <View style={styles.twoColRow}>
@@ -1146,6 +1136,7 @@ function LayoutSubSettingsPanel({
                 placeholderTextColor={theme.textDim}
                 autoCapitalize="none"
                 autoCorrect={false}
+                keyboardAppearance={theme.mode}
               />
             </View>
             <View style={{ flex: 1 }}>
@@ -1161,6 +1152,7 @@ function LayoutSubSettingsPanel({
                 placeholderTextColor={theme.textDim}
                 autoCapitalize="none"
                 autoCorrect={false}
+                keyboardAppearance={theme.mode}
               />
             </View>
           </View>
@@ -1785,6 +1777,7 @@ export function CollectionViewsSheet({
                         onBlur={flushPendingEditSave}
                         placeholder="View name"
                         placeholderTextColor={theme.textDim}
+                        keyboardAppearance={theme.mode}
                       />
                     </View>
                     <View style={{ width: 132 }}>
@@ -2058,6 +2051,7 @@ export function CollectionViewsSheet({
                   onChangeText={setNewViewName}
                   placeholder={VIEW_TYPE_DEFS.find((d) => d.type === newViewType)?.label ?? "View name"}
                   placeholderTextColor={theme.textDim}
+                  keyboardAppearance={theme.mode}
                 />
                 {(() => {
                   const recs = recommendMobileViews(
@@ -2296,6 +2290,7 @@ export function CollectionViewsSheet({
                         <>
                           <Pressable
                             disabled={idx === 0}
+                            hitSlop={8}
                             accessibilityLabel="Move view up"
                             style={[
                               styles.miniIconBtn,
@@ -2309,6 +2304,7 @@ export function CollectionViewsSheet({
                           </Pressable>
                           <Pressable
                             disabled={idx === effectiveViews.length - 1}
+                            hitSlop={8}
                             accessibilityLabel="Move view down"
                             style={[
                               styles.miniIconBtn,
@@ -3188,6 +3184,7 @@ export function CollectionViewConfigSheet({
                                     : "Value, {{user}}, me(), or today"
                               }
                               placeholderTextColor={theme.textDim}
+                              keyboardAppearance={theme.mode}
                             />
                             {fieldChoices.length > 0 && !isAmount && (
                               <View style={styles.hintChipRow}>
@@ -3297,7 +3294,7 @@ export function CollectionViewConfigSheet({
                     {
                       minHeight: 68,
                       textAlignVertical: "top",
-                      fontFamily: "monospace",
+                      fontFamily: MONO_FONT_FAMILY,
                       backgroundColor: theme.bgInput,
                       borderColor: theme.borderStrong,
                       color: theme.text,
@@ -3312,6 +3309,7 @@ export function CollectionViewConfigSheet({
                   placeholderTextColor={theme.textDim}
                   autoCapitalize="none"
                   autoCorrect={false}
+                  keyboardAppearance={theme.mode}
                 />
                 {(() => {
                   const raw = (activeView.filterScript || "").trim();
@@ -3366,6 +3364,7 @@ export function CollectionViewConfigSheet({
                       <View style={styles.rowIconActions}>
                         <Pressable
                           disabled={idx === 0}
+                          hitSlop={8}
                           style={[styles.miniIconBtn, { opacity: idx === 0 ? 0.3 : 1, borderColor: theme.border }]}
                           onPress={() => handleMoveSort(idx, -1)}
                         >
@@ -3375,6 +3374,7 @@ export function CollectionViewConfigSheet({
                         </Pressable>
                         <Pressable
                           disabled={idx === sorts.length - 1}
+                          hitSlop={8}
                           style={[
                             styles.miniIconBtn,
                             { opacity: idx === sorts.length - 1 ? 0.3 : 1, borderColor: theme.border },
@@ -3634,6 +3634,7 @@ export function CollectionViewConfigSheet({
                         <View style={styles.rowIconActions}>
                           <Pressable
                             disabled={idx === 0}
+                            hitSlop={8}
                             style={[styles.miniIconBtn, { opacity: idx === 0 ? 0.3 : 1, borderColor: theme.border }]}
                             onPress={() => moveColumn(col, -1)}
                           >
@@ -3643,6 +3644,7 @@ export function CollectionViewConfigSheet({
                           </Pressable>
                           <Pressable
                             disabled={idx === orderedColumns.length - 1}
+                            hitSlop={8}
                             style={[
                               styles.miniIconBtn,
                               { opacity: idx === orderedColumns.length - 1 ? 0.3 : 1, borderColor: theme.border },
@@ -3805,6 +3807,7 @@ export function CollectionViewConfigSheet({
                             onChangeText={(val) => handleUpdateHighlight(rule.id, { value: val }, true)}
                             placeholder="e.g. High, Blocked, {{user}}"
                             placeholderTextColor={theme.textDim}
+                            keyboardAppearance={theme.mode}
                           />
                         </View>
                       )}
@@ -3958,6 +3961,7 @@ export function RelationPickerSheet({
             onChangeText={setQuery}
             placeholder="Search pages by title, model, or ID..."
             placeholderTextColor={theme.textDim}
+            keyboardAppearance={theme.mode}
           />
           {query.length > 0 && (
             <Pressable onPress={() => setQuery("")} hitSlop={8}>
@@ -4090,6 +4094,7 @@ function InlineMonthCalendarGrid({
   const initialAnchor = parseIsoParts(startDate) ?? parseIsoParts(today) ?? [2026, 1, 1];
   const [viewYear, setViewYear] = useState(initialAnchor[0]);
   const [viewMonth0, setViewMonth0] = useState(initialAnchor[1] - 1);
+  const [jumpOpen, setJumpOpen] = useState(false);
 
   const shiftMonth = (delta: number) => {
     void Haptics.selectionAsync();
@@ -4157,13 +4162,28 @@ function InlineMonthCalendarGrid({
         >
           <IconChevronLeft size={13} color={theme.textSoft} />
         </Pressable>
-        <Text style={[styles.calMonthLabel, { color: theme.text }]}>
-          {CAL_MONTH_NAMES[viewMonth0]} {viewYear}
-        </Text>
+        <Pressable
+          hitSlop={6}
+          style={[
+            styles.calMonthJumpBtn,
+            jumpOpen && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+          ]}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setJumpOpen((v) => !v);
+          }}
+        >
+          <Text style={[styles.calMonthLabel, { color: jumpOpen ? theme.accent : theme.text }]}>
+            {CAL_MONTH_NAMES[viewMonth0]} {viewYear} {jumpOpen ? "▴" : "▾"}
+          </Text>
+        </Pressable>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Pressable
             style={[styles.calTodayBtn, { borderColor: theme.accentBorder, backgroundColor: theme.accentBg }]}
-            onPress={jumpToToday}
+            onPress={() => {
+              setJumpOpen(false);
+              jumpToToday();
+            }}
           >
             <Text style={{ fontSize: 11, fontWeight: "600", color: theme.accent }}>Today</Text>
           </Pressable>
@@ -4176,6 +4196,67 @@ function InlineMonthCalendarGrid({
           </Pressable>
         </View>
       </View>
+
+      {jumpOpen ? (
+        <View style={{ gap: 8, paddingTop: 2 }}>
+          <View style={styles.calYearJumpRow}>
+            <Pressable
+              hitSlop={6}
+              style={[styles.hintChip, { backgroundColor: theme.bgInput, borderColor: theme.border }]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setViewYear((y) => y - 1);
+              }}
+            >
+              <Text style={[styles.hintChipText, { color: theme.textSoft }]}>-1y</Text>
+            </Pressable>
+            <Text style={[styles.calMonthLabel, { color: theme.text }]}>{viewYear}</Text>
+            <Pressable
+              hitSlop={6}
+              style={[styles.hintChip, { backgroundColor: theme.bgInput, borderColor: theme.border }]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setViewYear((y) => y + 1);
+              }}
+            >
+              <Text style={[styles.hintChipText, { color: theme.textSoft }]}>+1y</Text>
+            </Pressable>
+          </View>
+          <View style={styles.calMonthGrid}>
+            {CAL_MONTH_NAMES.map((mName, mIdx) => {
+              const active = mIdx === viewMonth0;
+              return (
+                <Pressable
+                  key={mName}
+                  style={[
+                    styles.calMonthGridCell,
+                    {
+                      backgroundColor: active ? theme.accent : theme.bgInput,
+                      borderColor: active ? theme.accent : theme.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setViewMonth0(mIdx);
+                    setJumpOpen(false);
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: active ? "700" : "500",
+                      color: active ? theme.accentText : theme.text,
+                    }}
+                  >
+                    {mName}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ) : (
+        <>
 
       {hasRange && (
         <View style={styles.calRangeTargetRow}>
@@ -4265,6 +4346,8 @@ function InlineMonthCalendarGrid({
           );
         })}
       </View>
+        </>
+      )}
     </View>
   );
 }
@@ -4313,10 +4396,18 @@ export function RichPropertyWidget({
 
   const [numDraft, setNumDraft] = useState<string>(externalNumText);
   const numFocusedRef = useRef(false);
+  const [progressDraft, setProgressDraft] = useState<string>(() => {
+    const n = Number(strVal.replace(/%/g, "").trim());
+    return Number.isFinite(n) ? String(Math.max(0, Math.min(100, Math.round(n)))) : "0";
+  });
+  const progressFocusedRef = useRef(false);
 
   useEffect(() => {
     numFocusedRef.current = false;
+    progressFocusedRef.current = false;
     setNumDraft(externalNumText);
+    const n = Number(strVal.replace(/%/g, "").trim());
+    setProgressDraft(Number.isFinite(n) ? String(Math.max(0, Math.min(100, Math.round(n)))) : "0");
     setEditingLink(false);
   }, [field.name, field.type, excludeNodeId]);
 
@@ -4324,7 +4415,11 @@ export function RichPropertyWidget({
     if (!numFocusedRef.current) {
       setNumDraft(externalNumText);
     }
-  }, [externalNumText]);
+    if (!progressFocusedRef.current && field.type === "progress") {
+      const n = Number(strVal.replace(/%/g, "").trim());
+      setProgressDraft(Number.isFinite(n) ? String(Math.max(0, Math.min(100, Math.round(n)))) : "0");
+    }
+  }, [externalNumText, field.type, strVal]);
 
   const handleNumericChange = (txt: string) => {
     setNumDraft(txt);
@@ -4455,6 +4550,44 @@ export function RichPropertyWidget({
                 </Text>
               </Pressable>
             ))}
+            <View
+              style={[
+                styles.progressExactWrap,
+                { backgroundColor: theme.bgInput, borderColor: theme.borderStrong },
+              ]}
+            >
+              <TextInput
+                style={[styles.progressExactInput, { color: theme.text }]}
+                value={progressDraft}
+                keyboardType={numericKeyboardType}
+                keyboardAppearance={theme.mode}
+                maxLength={3}
+                selectTextOnFocus
+                onFocus={() => {
+                  progressFocusedRef.current = true;
+                }}
+                onChangeText={(txt) => {
+                  const digits = txt.replace(/[^\d]/g, "");
+                  setProgressDraft(digits);
+                  if (digits.length > 0) {
+                    const clamped = Math.max(0, Math.min(100, Number(digits)));
+                    onChange(clamped);
+                  }
+                }}
+                onBlur={() => {
+                  progressFocusedRef.current = false;
+                  const parsed = Number(progressDraft);
+                  const clamped = Number.isFinite(parsed)
+                    ? Math.max(0, Math.min(100, Math.round(parsed)))
+                    : 0;
+                  setProgressDraft(String(clamped));
+                  onChange(clamped);
+                }}
+                placeholder="0-100"
+                placeholderTextColor={theme.textDim}
+              />
+              <Text style={{ fontSize: 11, fontWeight: "600", color: theme.textMuted }}>%</Text>
+            </View>
           </View>
         )}
       </View>
@@ -4483,6 +4616,7 @@ export function RichPropertyWidget({
             style={[styles.currencyInput, { color: theme.text }]}
             editable={!readonly}
             keyboardType={numericKeyboardType}
+            keyboardAppearance={theme.mode}
             value={numDraft}
             onFocus={() => {
               numFocusedRef.current = true;
@@ -4549,6 +4683,7 @@ export function RichPropertyWidget({
               autoCapitalize="none"
               autoCorrect={false}
               keyboardType="url"
+              keyboardAppearance={theme.mode}
               onBlur={() => setEditingLink(false)}
             />
             {editingLink && (
@@ -4614,6 +4749,7 @@ export function RichPropertyWidget({
               autoCapitalize="none"
               autoCorrect={false}
               keyboardType="email-address"
+              keyboardAppearance={theme.mode}
               onBlur={() => setEditingLink(false)}
             />
             {editingLink && (
@@ -4678,6 +4814,7 @@ export function RichPropertyWidget({
               placeholder="+1 (555) 123-4567"
               placeholderTextColor={theme.textDim}
               keyboardType="phone-pad"
+              keyboardAppearance={theme.mode}
               onBlur={() => setEditingLink(false)}
             />
             {editingLink && (
@@ -4717,6 +4854,28 @@ export function RichPropertyWidget({
     const toggleRange = () => {
       pickDate(buildToggledDateRangeValue(strVal));
     };
+    const activeTimeMatch = strVal.match(/T(\d{2}):(\d{2})/);
+    const activeTimeStr = activeTimeMatch ? `${activeTimeMatch[1]}:${activeTimeMatch[2]}` : "09:00";
+    const applyTimeValue = (hhmm: string) => {
+      const base = strVal.trim() || todayIso();
+      if (hasRange) {
+        const parts = base.split(/\s*(?:->|\.\.)\s*/);
+        const startDay = (parts[0] || todayIso()).slice(0, 10);
+        const endPart = (parts[1] || startDay).trim();
+        const endFormatted = /T\d{2}:\d{2}/.test(endPart) ? endPart : `${endPart.slice(0, 10)}T17:00`;
+        pickDate(`${startDay}T${hhmm} -> ${endFormatted}`);
+      } else {
+        pickDate(`${base.slice(0, 10)}T${hhmm}`);
+      }
+    };
+    const stepTimeMinutes = (deltaMin: number) => {
+      const [hStr, mStr] = activeTimeStr.split(":");
+      const curMin = (Number(hStr) || 0) * 60 + (Number(mStr) || 0);
+      const nextMin = Math.max(0, Math.min(23 * 60 + 59, curMin + deltaMin));
+      const nh = String(Math.floor(nextMin / 60)).padStart(2, "0");
+      const nm = String(nextMin % 60).padStart(2, "0");
+      applyTimeValue(`${nh}:${nm}`);
+    };
     return (
       <View style={styles.richCol}>
         <View style={[styles.currencyInputWrap, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong }]}>
@@ -4730,6 +4889,7 @@ export function RichPropertyWidget({
             placeholderTextColor={theme.textDim}
             autoCapitalize="none"
             autoCorrect={false}
+            keyboardAppearance={theme.mode}
           />
         </View>
         {!readonly && (
@@ -4738,6 +4898,70 @@ export function RichPropertyWidget({
               valueStr={strVal}
               onPickDateStr={(next) => pickDate(next)}
             />
+            {hasTime && (
+              <View style={[styles.timePickerBox, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
+                <View style={styles.hintChipRow}>
+                  {(["09:00", "12:00", "14:00", "17:00", "19:00"] as const).map((preset) => {
+                    const active = activeTimeStr === preset;
+                    return (
+                      <Pressable
+                        key={preset}
+                        style={[
+                          styles.hintChip,
+                          {
+                            backgroundColor: active ? theme.accentBg : theme.pillBg,
+                            borderColor: active ? theme.accentBorder : theme.border,
+                          },
+                        ]}
+                        onPress={() => applyTimeValue(preset)}
+                      >
+                        <Text
+                          style={[
+                            styles.hintChipText,
+                            { color: active ? theme.accent : theme.textSoft },
+                          ]}
+                        >
+                          {preset}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <View style={styles.hintChipRow}>
+                  {(
+                    [
+                      { label: "-1h", delta: -60 },
+                      { label: "-15m", delta: -15 },
+                      { label: "+15m", delta: 15 },
+                      { label: "+1h", delta: 60 },
+                    ] as const
+                  ).map((step) => (
+                    <Pressable
+                      key={step.label}
+                      hitSlop={4}
+                      style={[
+                        styles.hintChip,
+                        { backgroundColor: theme.bgInput, borderColor: theme.borderStrong },
+                      ]}
+                      onPress={() => stepTimeMinutes(step.delta)}
+                    >
+                      <Text style={[styles.hintChipText, { color: theme.text }]}>{step.label}</Text>
+                    </Pressable>
+                  ))}
+                  <Text
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: "600",
+                      color: theme.accent,
+                      alignSelf: "center",
+                      marginLeft: 2,
+                    }}
+                  >
+                    {activeTimeStr}
+                  </Text>
+                </View>
+              </View>
+            )}
             <View style={styles.hintChipRow}>
               <Pressable
                 style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
@@ -4747,13 +4971,13 @@ export function RichPropertyWidget({
               </Pressable>
               <Pressable
                 style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
-                onPress={() => pickDate(shiftIsoDate(1))}
+                onPress={() => pickDate(todayIso(1))}
               >
                 <Text style={[styles.hintChipText, { color: theme.textSoft }]}>Tomorrow</Text>
               </Pressable>
               <Pressable
                 style={[styles.hintChip, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
-                onPress={() => pickDate(shiftIsoDate(7))}
+                onPress={() => pickDate(todayIso(7))}
               >
                 <Text style={[styles.hintChipText, { color: theme.textSoft }]}>+7d</Text>
               </Pressable>
@@ -4910,6 +5134,7 @@ export function RichPropertyWidget({
         ]}
         editable={!readonly}
         keyboardType={numericKeyboardType}
+        keyboardAppearance={theme.mode}
         value={numDraft}
         onFocus={() => {
           numFocusedRef.current = true;
@@ -4930,6 +5155,7 @@ export function RichPropertyWidget({
       ]}
       editable={!readonly}
       keyboardType="default"
+      keyboardAppearance={theme.mode}
       value={strVal}
       onChangeText={(txt) => {
         if (!txt.trim()) onChange(null);
@@ -5593,6 +5819,54 @@ const styles = StyleSheet.create({
   calMonthLabel: {
     fontSize: 13,
     fontWeight: "600",
+  },
+  calMonthJumpBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: "transparent",
+  },
+  calYearJumpRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 4,
+  },
+  calMonthGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  calMonthGridCell: {
+    width: "23%",
+    paddingVertical: 7,
+    borderRadius: 7,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  progressExactWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: 7,
+    height: 28,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  progressExactInput: {
+    width: 34,
+    fontSize: 12,
+    fontWeight: "600",
+    paddingVertical: 0,
+    textAlign: "right",
+  },
+  timePickerBox: {
+    borderRadius: 10,
+    borderWidth: 1,
+    padding: 8,
+    gap: 6,
   },
   calRangeTargetRow: {
     flexDirection: "row",

@@ -204,19 +204,6 @@ function ensureGlobalDragCleanup() {
   });
 }
 
-export function startProseDrag(e: DragEvent, line: number): void {
-  ensureGlobalDragCleanup();
-  setActiveProseDrag(line);
-  if (e.dataTransfer) {
-    try {
-      e.dataTransfer.setData(PROSE_DRAG_TYPE, String(line));
-      e.dataTransfer.effectAllowed = "move";
-    } catch {
-      // ignore synthetic events
-    }
-  }
-}
-
 export function clearProseDrag(): void {
   setActiveProseDrag(null);
 }

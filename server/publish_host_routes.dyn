@@ -9,8 +9,6 @@ use json "core/encoding/json"
 use "core/strings"
 use "std/console"
 use "std/net/http"
-use "std/net/http/evented"
-use "std/net/socket"
 use core "../core"
 use sq "vendor/sqlite"
 
@@ -18,12 +16,6 @@ nocopy struct PublishHostApp {
   store: *core.PublishHostStore,
   db_gate: sq.Gate,
   allow_signup: bool,
-}
-
-fn ph_extract_bearer(req: *const http.Request) str {
-  auth := strings.trim(http.header(req.raw[..req.header_length], "Authorization") catch "")
-  if auth.len > 7 && ascii_equal_ci(auth[..7], "Bearer ") { return strings.trim(auth[7..]) }
-  return ""
 }
 
 fn ph_render_pages_from_store(rows: []const core.PublishHostPage) []PublishRenderPage in region {
@@ -238,7 +230,7 @@ fn handle_ph_login(res: *http.Response, req: *const http.Request, app: *PublishH
 
 fn handle_ph_list_sites(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
   region req_reg(label: "publish_host.list_sites", limit: 16 * 1024 * 1024) {
-    tok := ph_extract_bearer(req)
+    tok := bearer_token(req)
     authed := true
     acc: core.PublishHostAccount
     sites: []core.PublishHostSite
@@ -278,7 +270,7 @@ fn handle_ph_list_sites(res: *http.Response, req: *const http.Request, app: *Pub
 
 fn handle_ph_sync_site(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
   region req_reg(label: "publish_host.sync", limit: 64 * 1024 * 1024) {
-    tok := ph_extract_bearer(req)
+    tok := bearer_token(req)
     slug_param := http.param(req, "slug") catch ""
     doc := json.parse_borrowed(#cast(str, req.body)) catch {
       try send_json(res, 400, encode_error("invalid json"))
@@ -410,7 +402,7 @@ fn ph_put_blob_checked(app: *PublishHostApp, tok: str, slug: str, hash: str, ct:
 
 fn handle_ph_put_blob(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
   region req_reg(label: "publish_host.put_blob", limit: 32 * 1024 * 1024) {
-    tok := ph_extract_bearer(req)
+    tok := bearer_token(req)
     slug := http.param(req, "slug") catch ""
     hash := http.param(req, "hash") catch ""
     ct := strings.trim(http.header(req.raw[..req.header_length], "Content-Type") catch "application/octet-stream")
@@ -440,7 +432,7 @@ fn ph_delete_site_checked(app: *PublishHostApp, tok: str, slug: str, err_msg: *s
 
 fn handle_ph_delete_site(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
   region req_reg(label: "publish_host.delete", limit: 4 * 1024 * 1024) {
-    tok := ph_extract_bearer(req)
+    tok := bearer_token(req)
     slug := http.param(req, "slug") catch ""
     err_msg := ""
     err_status := ph_delete_site_checked(app, tok, slug, &err_msg)
@@ -529,34 +521,8 @@ fn serve_ph_unlock(
     }
     base := "/"
     if !is_domain { base = strings.format("/p/{}", site_row.slug) }
-    pw := parse_form_field(#cast(str, req.body), "password")
-    if !core.verify_share_password(site_row.password_hash, pw) {
-      headers: [2]http.Header = [
-        .{ name: "Location", value: strings.format("{}?err=1", base) },
-        .{ name: "Cache-Control", value: "no-store" },
-      ]
-      try http.respond(res, "", .{ status: 303, content_type: "text/plain", headers: headers[..] })
-      return
-    }
     skey := strings.format("phsite{:08}", site_row.id)
-    sig := core.sign_share_unlock_cookie(skey, site_row.password_hash)
-    cname := strings.format("trackr_pub_{}", skey[..8])
-    cbuf: [http.CookieLength]u8
-    cval := try http.set_cookie(cbuf[..], .{
-      name: cname,
-      value: sig,
-      path: "/",
-      http_only: true,
-      secure: cookie_is_secure(req),
-      same_site: .Lax,
-      max_age: 7 * 24 * 3600,
-    })
-    headers: [3]http.Header = [
-      .{ name: "Location", value: base },
-      .{ name: "Set-Cookie", value: cval },
-      .{ name: "Cache-Control", value: "no-store" },
-    ]
-    try http.respond(res, "", .{ status: 303, content_type: "text/plain", headers: headers[..] })
+    try respond_publish_password_unlock(res, req, skey, site_row.password_hash, base)
   }
 }
 
@@ -705,15 +671,8 @@ pub fn serve_publish_host_http(
   port: u16,
   allow_signup: bool,
 ) !io.IoErr {
-  spawner := server_spawner()
-  config := server_config(&spawner)
-  workers: [4]evented.Worker
-  address: socket.Ipv4Address
-  bind_host := host
-  if bind_host.len == 0 || ascii_equal_ci(bind_host, "localhost") { bind_host = "127.0.0.1" }
-  region boot(label: "publish_host.boot", limit: 256 * 1024) {
-    address = try socket.parse_ipv4(strings.format("{}:{}", bind_host, port))
-  }
+  bind_host := normalize_listen_host(host)
+  address := try parse_listen_address(bind_host, port)
   region serve_reg(label: "publish_host.serve") {
     app := PublishHostApp{
       store: store,
@@ -731,6 +690,6 @@ pub fn serve_publish_host_http(
       console.println("trackr-publish: open signup enabled (--allow-signup)")
     }
     if router.failed { fail router.failure }
-    try evented.serve(workers[..], address, config, ph_dispatch, &router)
+    try run_evented_server<http.Router<PublishHostApp>>(address, 4, ph_dispatch, &router)
   }
 }

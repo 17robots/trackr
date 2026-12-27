@@ -23,6 +23,7 @@ import {
   isBackingList,
   isTemplateNode,
   isTrashedNode,
+  makeSnippet,
   parseMobilePageComments,
   parseNodeAliases,
   type AiCitation,
@@ -174,13 +175,6 @@ function maskNonProseRanges(body: string): string {
     .replace(/!\[[^\]]*\]\([^)]+\)/g, blank)
     .replace(/\[[^\]]+\]\([^)]+\)/g, blank)
     .replace(/https?:\/\/\S+/gi, blank);
-}
-
-function makeSnippet(text: string, idx: number, matchLen: number): string {
-  const start = Math.max(0, idx - 38);
-  const end = Math.min(text.length, idx + matchLen + 56);
-  const core = text.slice(start, end).replace(/\s+/g, " ").trim();
-  return `${start > 0 ? "…" : ""}${core}${end < text.length ? "…" : ""}`;
 }
 
 function buildWordMatchRegex(term: string): RegExp {
@@ -459,6 +453,8 @@ export interface RightInspectorDrawerProps {
     matchedText: string,
   ) => void | Promise<void>;
   onSelectTag?: (tag: string) => void;
+  connected?: boolean;
+  scopeKey?: string;
 }
 
 export function RightInspectorDrawer({
@@ -484,6 +480,8 @@ export function RightInspectorDrawer({
   onLinkAllMentions,
   onLinkOutgoingMention,
   onSelectTag,
+  connected = true,
+  scopeKey,
 }: RightInspectorDrawerProps) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
@@ -524,6 +522,18 @@ export function RightInspectorDrawer({
       aiAbortRef.current = null;
     };
   }, []);
+
+  // Reset Ask Vault conversation & drafts when switching vaults/workspaces so cross-vault context never leaks
+  useEffect(() => {
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    setAiTurns([]);
+    setAiQuestion("");
+    setAiBusy(false);
+    setCommentDraft("");
+    setOutlineFilter("");
+    setTagFilter("");
+  }, [scopeKey, currentNode?.workspace_id]);
 
   useEffect(() => {
     if (!visible || activeTab !== "ai" || !onLoadAiProviders) return;
@@ -903,6 +913,10 @@ export function RightInspectorDrawer({
               return (
                 <Pressable
                   key={t.id}
+                  accessibilityRole="tab"
+                  accessibilityLabel={t.label}
+                  accessibilityState={{ selected: active }}
+                  hitSlop={4}
                   onPress={() => {
                     void Haptics.selectionAsync();
                     setActiveTab(t.id);
@@ -925,7 +939,13 @@ export function RightInspectorDrawer({
               );
             })}
           </ScrollView>
-          <Pressable onPress={onClose} style={styles.closeBtn} hitSlop={8}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close inspector drawer"
+            onPress={onClose}
+            style={styles.closeBtn}
+            hitSlop={8}
+          >
             <IconX size={16} color={theme.textMuted} />
           </Pressable>
         </View>
@@ -946,10 +966,17 @@ export function RightInspectorDrawer({
                     onChangeText={setOutlineFilter}
                     placeholder="Filter headings..."
                     placeholderTextColor={theme.textDim}
+                    keyboardAppearance={theme.mode}
+                    accessibilityLabel="Filter outline headings"
                     style={[styles.filterInput, { color: theme.text }]}
                   />
                   {outlineFilter ? (
-                    <Pressable onPress={() => setOutlineFilter("")} hitSlop={6}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Clear heading filter"
+                      onPress={() => setOutlineFilter("")}
+                      hitSlop={6}
+                    >
                       <IconX size={13} color={theme.textMuted} />
                     </Pressable>
                   ) : null}
@@ -1398,6 +1425,7 @@ export function RightInspectorDrawer({
                   placeholder="Filter #tags..."
                   placeholderTextColor={theme.textDim}
                   style={[styles.filterInput, { color: theme.text }]}
+                  keyboardAppearance={theme.mode}
                 />
                 {tagFilter ? (
                   <Pressable onPress={() => setTagFilter("")} hitSlop={6}>
@@ -1554,6 +1582,10 @@ export function RightInspectorDrawer({
                       </Text>
                       {onSaveComments && (
                         <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Resolve comment by ${c.author}`}
+                          hitSlop={10}
+                          style={{ paddingVertical: 4, paddingHorizontal: 6 }}
                           onPress={() =>
                             commitComments(
                               comments.map((x) =>
@@ -1562,7 +1594,7 @@ export function RightInspectorDrawer({
                             )
                           }
                         >
-                          <Text style={{ fontSize: 12, color: theme.accent }}>✓ Resolve</Text>
+                          <Text style={{ fontSize: 12, color: theme.accent, fontWeight: "600" }}>✓ Resolve</Text>
                         </Pressable>
                       )}
                     </View>
@@ -1584,11 +1616,15 @@ export function RightInspectorDrawer({
                     ]}
                     placeholder="Add a comment…"
                     placeholderTextColor={theme.textDim}
+                    keyboardAppearance={theme.mode}
+                    accessibilityLabel="Add a comment"
                     value={commentDraft}
                     onChangeText={setCommentDraft}
                     multiline
                   />
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Post comment"
                     onPress={handleAddComment}
                     disabled={!commentDraft.trim()}
                     style={[
@@ -1600,7 +1636,7 @@ export function RightInspectorDrawer({
                   >
                     <Text
                       style={{
-                        color: commentDraft.trim() ? "#fff" : theme.textMuted,
+                        color: commentDraft.trim() ? theme.accentText : theme.textMuted,
                         fontWeight: "600",
                         fontSize: 13,
                       }}
@@ -1813,6 +1849,7 @@ export function RightInspectorDrawer({
                       backgroundColor: theme.bgInput,
                       fontSize: 12,
                     }}
+                    keyboardAppearance={theme.mode}
                   />
 
                   <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -1848,6 +1885,7 @@ export function RightInspectorDrawer({
                     backgroundColor: theme.bgInput,
                     fontSize: 13,
                   }}
+                  keyboardAppearance={theme.mode}
                 />
                 {aiBusy ? (
                   <Pressable

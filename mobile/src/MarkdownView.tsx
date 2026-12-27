@@ -1,16 +1,28 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import React, { memo, useEffect, useMemo, useRef, useState } from "react";
+import * as Sharing from "expo-sharing";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
+  Animated,
+  Dimensions,
   Image,
   Modal,
+  PanResponder,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { authenticatedImageSource, openSafeExternalUrl } from "./api";
+import {
+  cacheImageLocally,
+  getCachedImageUri,
+  getOfflineAttachmentLocalUri,
+} from "./cache";
 import {
   fetchMobileUnfurl,
   getCachedUnfurl,
@@ -22,9 +34,12 @@ import {
   IconCheck,
   IconCheckSquare,
   IconChevronDown,
+  IconChevronLeft,
   IconChevronRight,
   IconCopy,
   IconExternalLink,
+  IconImage,
+  IconShare,
   IconSquare,
   IconX,
 } from "./Icons";
@@ -35,15 +50,23 @@ import {
   MermaidBlock,
   TransclusionCard,
 } from "./RichMarkdownExtras";
-import { useTheme } from "./theme";
+import {
+  getEditorFontFamily,
+  MONO_FONT_FAMILY,
+  scaledFont,
+  useTheme,
+} from "./theme";
 import {
   isBackingList,
   isTemplateNode,
   isTrashedNode,
   parseNodeAliases,
+  slugifyHeading,
   type SavedServer,
   type TrackrNode,
 } from "./types";
+
+export { slugifyHeading } from "./types";
 
 type ListItem = {
   lineIndex: number;
@@ -61,7 +84,7 @@ export type MdBlock =
   | { type: "toc"; startLine?: number; endLine?: number }
   | { type: "table"; headers: string[]; rows: string[][]; startLine?: number; endLine?: number }
   | { type: "heading"; level: number; text: string; slug: string; startLine?: number; endLine?: number }
-  | { type: "callout"; kind: string; title: string; text: string; collapsible: boolean; defaultCollapsed: boolean; startLine?: number; endLine?: number }
+  | { type: "callout"; kind: string; title: string; text: string; collapsible: boolean; defaultCollapsed: boolean; startLine?: number; endLine?: number; bodyStartLine?: number }
   | { type: "quote"; text: string; startLine?: number; endLine?: number }
   | { type: "hr"; startLine?: number; endLine?: number }
   | { type: "list"; items: ListItem[]; startLine?: number; endLine?: number }
@@ -244,16 +267,6 @@ export function computeHeadingFoldState(
   return { visibleIndices, foldableHeadings };
 }
 
-export function slugifyHeading(text: string): string {
-  return (text || "")
-    .toLowerCase()
-    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, a) => (a || t).trim())
-    .replace(/[*_~`]/g, "")
-    .replace(/[^\p{L}\p{M}\p{N}\s-]/gu, "")
-    .trim()
-    .replace(/\s+/g, "-");
-}
-
 function stripObsidianComments(raw: string): string {
   // Strip %% ... %% comments outside fenced code blocks
   const lines = (raw || "").replace(/\r\n/g, "\n").split("\n");
@@ -407,15 +420,16 @@ export function parseBlocksAndFootnotes(raw: string): {
         buf.push(lines[i]);
         i += 1;
       }
+      const endLine = Math.min(lines.length - 1, i);
       if (i < lines.length) i += 1;
-      blocks.push({ type: "code", lang, text: buf.join("\n") });
+      blocks.push({ type: "code", lang, text: buf.join("\n"), startLine: startI, endLine });
       continue;
     }
 
     // Display math block: $$...$$
     if (trimmed.startsWith("$$")) {
       if (trimmed.length > 4 && trimmed.endsWith("$$")) {
-        blocks.push({ type: "math", latex: trimmed.slice(2, -2).trim() });
+        blocks.push({ type: "math", latex: trimmed.slice(2, -2).trim(), startLine: startI, endLine: startI });
         i += 1;
         continue;
       }
@@ -427,12 +441,13 @@ export function parseBlocksAndFootnotes(raw: string): {
         buf.push(lines[i]);
         i += 1;
       }
+      const endLine = Math.min(lines.length - 1, i);
       if (i < lines.length) {
         const lastRest = lines[i].trim().slice(0, -2).trim();
         if (lastRest) buf.push(lastRest);
         i += 1;
       }
-      blocks.push({ type: "math", latex: buf.join("\n").trim() });
+      blocks.push({ type: "math", latex: buf.join("\n").trim(), startLine: startI, endLine });
       continue;
     }
 
@@ -538,7 +553,7 @@ export function parseBlocksAndFootnotes(raw: string): {
 
     // Horizontal rule
     if (/^([-*_])\1{2,}$/.test(trimmed)) {
-      blocks.push({ type: "hr" });
+      blocks.push({ type: "hr", startLine: startI, endLine: startI });
       i += 1;
       continue;
     }
@@ -571,7 +586,7 @@ export function parseBlocksAndFootnotes(raw: string): {
         rows.push(parseTableRow(lines[i]));
         i += 1;
       }
-      blocks.push({ type: "table", headers, rows });
+      blocks.push({ type: "table", headers, rows, startLine: startI, endLine: Math.max(startI, i - 1) });
       continue;
     }
 
@@ -582,22 +597,31 @@ export function parseBlocksAndFootnotes(raw: string): {
         qLines.push(lines[i].trim().replace(/^>\s?/, ""));
         i += 1;
       }
+      const endLine = Math.max(startI, i - 1);
       const first = qLines[0] ?? "";
       const cMatch = CALLOUT_RE.exec(first.trim());
       if (cMatch) {
         const kind = cMatch[1].toLowerCase();
         const foldFlag = cMatch[2];
         const title = (cMatch[3] || "").trim();
+        const bodyLines = qLines.slice(1);
+        let firstNonEmpty = 0;
+        while (firstNonEmpty < bodyLines.length && !bodyLines[firstNonEmpty].trim()) {
+          firstNonEmpty += 1;
+        }
         blocks.push({
           type: "callout",
           kind,
           title,
-          text: qLines.slice(1).join("\n").trim(),
+          text: bodyLines.join("\n").trim(),
           collapsible: foldFlag === "-" || foldFlag === "+" || true,
           defaultCollapsed: foldFlag === "-",
+          startLine: startI,
+          endLine,
+          bodyStartLine: startI + 1 + firstNonEmpty,
         });
       } else {
-        blocks.push({ type: "quote", text: qLines.join("\n") });
+        blocks.push({ type: "quote", text: qLines.join("\n"), startLine: startI, endLine });
       }
       continue;
     }
@@ -705,7 +729,7 @@ export function toggleTaskCheckboxInMarkdown(bodyMd: string, lineIndex: number):
 }
 
 const CodeBlock = memo(function CodeBlock({ lang, code }: { lang?: string; code: string }) {
-  const { theme } = useTheme();
+  const { theme, scaleFactor } = useTheme();
   const [copied, setCopied] = useState(false);
 
   const onCopy = async () => {
@@ -718,7 +742,9 @@ const CodeBlock = memo(function CodeBlock({ lang, code }: { lang?: string; code:
   return (
     <View style={[styles.codeBox, { borderColor: theme.border, backgroundColor: theme.bgCode }]}>
       <View style={[styles.codeHeader, { borderBottomColor: theme.border }]}>
-        <Text style={[styles.codeLang, { color: theme.textMuted }]}>{lang || "code"}</Text>
+        <Text style={[styles.codeLang, { color: theme.textMuted, fontSize: scaledFont(11.5, scaleFactor) }]}>
+          {lang || "code"}
+        </Text>
         <Pressable
           onPress={() => void onCopy()}
           hitSlop={8}
@@ -735,11 +761,467 @@ const CodeBlock = memo(function CodeBlock({ lang, code }: { lang?: string; code:
         </Pressable>
       </View>
       <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}>
-        <Text selectable style={[styles.codeText, { color: theme.text }]}>
+        <Text
+          selectable
+          style={[
+            styles.codeText,
+            {
+              color: theme.text,
+              fontSize: scaledFont(12.5, scaleFactor),
+              lineHeight: Math.round(scaledFont(12.5, scaleFactor) * 1.52),
+            },
+          ]}
+        >
           {code}
         </Text>
       </ScrollView>
     </View>
+  );
+});
+
+interface LightboxImageItem {
+  source: { uri: string; headers?: Record<string, string> };
+  alt: string;
+  rawUrl?: string;
+}
+
+function resolveMarkdownImageSource(
+  rawUrl: string,
+  server?: SavedServer | null,
+): { uri: string; headers?: Record<string, string> } | null {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("trackr-offline://")) {
+    const localUri = getOfflineAttachmentLocalUri(trimmed);
+    return localUri ? { uri: localUri } : null;
+  }
+  if (server) {
+    return authenticatedImageSource(server, trimmed);
+  }
+  if (/^https?:\/\//i.test(trimmed) || /^data:image\//i.test(trimmed) || /^file:\/\//i.test(trimmed)) {
+    return { uri: trimmed };
+  }
+  return null;
+}
+
+const CachedAuthImage = memo(function CachedAuthImage({
+  source,
+  alt,
+  style,
+  resizeMode = "contain",
+  onResolvedUri,
+}: {
+  source: { uri: string; headers?: Record<string, string> };
+  alt?: string;
+  style: object;
+  resizeMode?: "contain" | "cover";
+  onResolvedUri?: (localUri: string) => void;
+}) {
+  const { theme } = useTheme();
+  const [resolvedSource, setResolvedSource] = useState<{ uri: string; headers?: Record<string, string> }>(source);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setResolvedSource(source);
+    setFailed(false);
+    setLoading(true);
+    const uri = source.uri || "";
+    if (!uri || /^file:\/\//i.test(uri) || /^data:image\//i.test(uri)) {
+      return;
+    }
+    let alive = true;
+    const authHeader = source.headers?.Authorization || source.headers?.authorization || "";
+    const token = authHeader.replace(/^Bearer\s+/i, "").trim() || undefined;
+    void (async () => {
+      const cached = await getCachedImageUri(uri).catch(() => null);
+      if (alive && cached) {
+        setResolvedSource({ uri: cached });
+        onResolvedUri?.(cached);
+        return;
+      }
+      const downloaded = await cacheImageLocally(uri, token).catch(() => null);
+      if (alive && downloaded) {
+        setResolvedSource({ uri: downloaded });
+        onResolvedUri?.(downloaded);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [source.uri, source.headers?.Authorization]);
+
+  if (failed) {
+    return (
+      <View
+        style={[
+          style,
+          styles.imageFallback,
+          { backgroundColor: theme.bgElevated },
+        ]}
+      >
+        <IconImage size={22} color={theme.textDim} />
+        <Text style={{ fontSize: 12, color: theme.textMuted }} numberOfLines={2}>
+          {alt && alt !== "Image" ? `Image unavailable: ${alt}` : "Image unavailable"}
+        </Text>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[style, styles.imageLoaderHost]}>
+      {loading && (
+        <View
+          pointerEvents="none"
+          style={[
+            StyleSheet.absoluteFill,
+            styles.imageLoadingOverlay,
+            { backgroundColor: theme.bgElevated },
+          ]}
+        >
+          <ActivityIndicator size="small" color={theme.textMuted} />
+        </View>
+      )}
+      <Image
+        source={resolvedSource}
+        style={StyleSheet.absoluteFill}
+        resizeMode={resizeMode}
+        onLoadStart={() => setLoading(true)}
+        onLoadEnd={() => setLoading(false)}
+        onError={() => {
+          setLoading(false);
+          setFailed(true);
+        }}
+      />
+    </View>
+  );
+});
+
+const ImageLightboxModal = memo(function ImageLightboxModal({
+  items,
+  initialIndex,
+  onClose,
+}: {
+  items: LightboxImageItem[];
+  initialIndex: number;
+  onClose: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const [index, setIndex] = useState(Math.max(0, Math.min(items.length - 1, initialIndex)));
+  const [sharing, setSharing] = useState(false);
+
+  const scaleAnim = useRef(new Animated.Value(1)).current;
+  const panXAnim = useRef(new Animated.Value(0)).current;
+  const panYAnim = useRef(new Animated.Value(0)).current;
+
+  const scaleRef = useRef(1);
+  const panRef = useRef({ x: 0, y: 0 });
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartScaleRef = useRef(1);
+  const panStartRef = useRef({ x: 0, y: 0 });
+  const lastTapRef = useRef(0);
+  const movedRef = useRef(false);
+  const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const item = items[index] ?? items[0];
+  const hasMultiple = items.length > 1;
+  const win = Dimensions.get("window");
+
+  const resetZoom = useCallback(
+    (animated = true) => {
+      scaleRef.current = 1;
+      panRef.current = { x: 0, y: 0 };
+      if (animated) {
+        Animated.parallel([
+          Animated.spring(scaleAnim, { toValue: 1, useNativeDriver: true }),
+          Animated.spring(panXAnim, { toValue: 0, useNativeDriver: true }),
+          Animated.spring(panYAnim, { toValue: 0, useNativeDriver: true }),
+        ]).start();
+      } else {
+        scaleAnim.setValue(1);
+        panXAnim.setValue(0);
+        panYAnim.setValue(0);
+      }
+    },
+    [scaleAnim, panXAnim, panYAnim],
+  );
+
+  useEffect(() => {
+    setIndex(Math.max(0, Math.min(items.length - 1, initialIndex)));
+    resetZoom(false);
+  }, [initialIndex, items.length, resetZoom]);
+
+  useEffect(
+    () => () => {
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+    },
+    [],
+  );
+
+  const goPrev = useCallback(() => {
+    if (items.length <= 1) return;
+    void Haptics.selectionAsync();
+    resetZoom(false);
+    setIndex((cur) => (cur - 1 + items.length) % items.length);
+  }, [items.length, resetZoom]);
+
+  const goNext = useCallback(() => {
+    if (items.length <= 1) return;
+    void Haptics.selectionAsync();
+    resetZoom(false);
+    setIndex((cur) => (cur + 1) % items.length);
+  }, [items.length, resetZoom]);
+
+  const goPrevRef = useRef(goPrev);
+  goPrevRef.current = goPrev;
+  const goNextRef = useRef(goNext);
+  goNextRef.current = goNext;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: (_evt, g) =>
+          Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
+        onPanResponderGrant: (evt) => {
+          movedRef.current = false;
+          panStartRef.current = { ...panRef.current };
+          const touches = evt.nativeEvent.touches;
+          if (touches && touches.length >= 2) {
+            const dx = touches[0].pageX - touches[1].pageX;
+            const dy = touches[0].pageY - touches[1].pageY;
+            pinchStartDistRef.current = Math.hypot(dx, dy) || 1;
+            pinchStartScaleRef.current = scaleRef.current;
+          } else {
+            pinchStartDistRef.current = null;
+          }
+        },
+        onPanResponderMove: (evt, g) => {
+          const touches = evt.nativeEvent.touches;
+          if (touches && touches.length >= 2) {
+            movedRef.current = true;
+            const dx = touches[0].pageX - touches[1].pageX;
+            const dy = touches[0].pageY - touches[1].pageY;
+            const dist = Math.hypot(dx, dy) || 1;
+            if (pinchStartDistRef.current === null) {
+              pinchStartDistRef.current = dist;
+              pinchStartScaleRef.current = scaleRef.current;
+            }
+            const nextScale = Math.max(
+              1,
+              Math.min(4.5, pinchStartScaleRef.current * (dist / pinchStartDistRef.current)),
+            );
+            scaleRef.current = nextScale;
+            scaleAnim.setValue(nextScale);
+            if (nextScale <= 1.02) {
+              panRef.current = { x: 0, y: 0 };
+              panXAnim.setValue(0);
+              panYAnim.setValue(0);
+            }
+            return;
+          }
+
+          if (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6) {
+            movedRef.current = true;
+          }
+
+          if (scaleRef.current > 1.02) {
+            const maxX = ((scaleRef.current - 1) * win.width) / 2;
+            const maxY = ((scaleRef.current - 1) * win.height) / 3;
+            const nx = Math.max(-maxX, Math.min(maxX, panStartRef.current.x + g.dx));
+            const ny = Math.max(-maxY, Math.min(maxY, panStartRef.current.y + g.dy));
+            panRef.current = { x: nx, y: ny };
+            panXAnim.setValue(nx);
+            panYAnim.setValue(ny);
+          } else {
+            panXAnim.setValue(g.dx * 0.45);
+          }
+        },
+        onPanResponderRelease: (_evt, g) => {
+          pinchStartDistRef.current = null;
+          if (!movedRef.current) {
+            const now = Date.now();
+            if (now - lastTapRef.current < 280) {
+              if (singleTapTimerRef.current) {
+                clearTimeout(singleTapTimerRef.current);
+                singleTapTimerRef.current = null;
+              }
+              lastTapRef.current = 0;
+              if (scaleRef.current > 1.05) {
+                resetZoom(true);
+              } else {
+                scaleRef.current = 2.4;
+                Animated.spring(scaleAnim, { toValue: 2.4, useNativeDriver: true }).start();
+              }
+              return;
+            }
+            lastTapRef.current = now;
+            if (scaleRef.current <= 1.05) {
+              if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+              singleTapTimerRef.current = setTimeout(() => {
+                singleTapTimerRef.current = null;
+                onCloseRef.current();
+              }, 290);
+            }
+            return;
+          }
+
+          if (scaleRef.current <= 1.02) {
+            if (items.length > 1 && Math.abs(g.dx) > 60) {
+              if (g.dx < 0) goNextRef.current();
+              else goPrevRef.current();
+            } else if (Math.abs(g.dy) > 120) {
+              onCloseRef.current();
+            } else {
+              Animated.spring(panXAnim, { toValue: 0, useNativeDriver: true }).start();
+            }
+          }
+        },
+      }),
+    [items.length, panXAnim, panYAnim, resetZoom, scaleAnim, win.height, win.width],
+  );
+
+  const handleShareImage = async () => {
+    if (!item || sharing) return;
+    setSharing(true);
+    try {
+      let localUri: string | null = null;
+      const uri = item.source.uri || "";
+      if (/^file:\/\//i.test(uri)) {
+        localUri = uri;
+      } else if (item.rawUrl?.startsWith("trackr-offline://")) {
+        localUri = getOfflineAttachmentLocalUri(item.rawUrl);
+      } else if (uri) {
+        const authHeader = item.source.headers?.Authorization || item.source.headers?.authorization || "";
+        const token = authHeader.replace(/^Bearer\s+/i, "").trim() || undefined;
+        localUri =
+          (await getCachedImageUri(uri).catch(() => null)) ||
+          (await cacheImageLocally(uri, token).catch(() => null));
+      }
+
+      const canShare = await Sharing.isAvailableAsync().catch(() => false);
+      if (localUri && canShare) {
+        await Sharing.shareAsync(localUri, {
+          dialogTitle: item.alt || "Share image",
+        });
+        return;
+      }
+      await Share.share({
+        title: item.alt || "Image",
+        message: item.alt ? `${item.alt}\n${uri}` : uri,
+        url: localUri || uri,
+      });
+    } catch {
+      // user cancelled
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  if (!item) return null;
+
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.lightboxBackdrop}>
+        {/* Safe-area Top Bar */}
+        <View
+          style={[
+            styles.lightboxTopBar,
+            { paddingTop: Math.max(16, insets.top + 8) },
+          ]}
+        >
+          <View style={styles.lightboxCounterPill}>
+            <Text style={styles.lightboxCounterTxt}>
+              {hasMultiple ? `${index + 1} / ${items.length}` : "1 / 1"}
+            </Text>
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <Pressable
+              style={styles.lightboxIconBtn}
+              onPress={() => void handleShareImage()}
+              disabled={sharing}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Share or save image"
+            >
+              {sharing ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <IconShare size={18} color="#ffffff" />
+              )}
+            </Pressable>
+            <Pressable
+              style={styles.lightboxIconBtn}
+              onPress={onClose}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Close image viewer"
+            >
+              <IconX size={20} color="#ffffff" />
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Cross-platform Zoomable & Swipeable Stage */}
+        <View style={styles.lightboxStage} {...panResponder.panHandlers}>
+          <Animated.View
+            style={[
+              styles.lightboxImgWrap,
+              {
+                transform: [
+                  { translateX: panXAnim },
+                  { translateY: panYAnim },
+                  { scale: scaleAnim },
+                ],
+              },
+            ]}
+          >
+            <CachedAuthImage
+              source={item.source}
+              alt={item.alt}
+              style={{ width: win.width * 0.96, height: win.height * 0.68 }}
+              resizeMode="contain"
+            />
+          </Animated.View>
+        </View>
+
+        {/* Prev / Next Controls for Multi-Image Galleries */}
+        {hasMultiple && (
+          <>
+            <Pressable
+              style={[styles.lightboxNavBtn, styles.lightboxNavLeft]}
+              onPress={goPrev}
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel="Previous image"
+            >
+              <IconChevronLeft size={22} color="#ffffff" />
+            </Pressable>
+            <Pressable
+              style={[styles.lightboxNavBtn, styles.lightboxNavRight]}
+              onPress={goNext}
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel="Next image"
+            >
+              <IconChevronRight size={22} color="#ffffff" />
+            </Pressable>
+          </>
+        )}
+
+        {/* Caption & Gesture Hint */}
+        <View style={{ paddingBottom: Math.max(22, insets.bottom + 12), paddingHorizontal: 20, alignItems: "center", gap: 4 }}>
+          {item.alt && item.alt !== "Image" ? (
+            <Text style={styles.lightboxCaption}>{item.alt}</Text>
+          ) : null}
+          <Text style={styles.lightboxHint}>
+            Double-tap or pinch to zoom · Tap backdrop to close
+          </Text>
+        </View>
+      </View>
+    </Modal>
   );
 });
 
@@ -907,11 +1389,18 @@ export interface MarkdownViewProps {
   onRenderEmbedBlock?: (blockId: number) => React.ReactNode;
   /** Tap-in-place block editing callback (maps block start/end lines to real bodyMd lines). */
   onTapBlock?: (realStartLine: number, realEndLine: number) => void;
+  /** Currently active inline block edit range (in real bodyMd line numbers). */
+  editingBlockRange?: { startLine: number; endLine: number } | null;
+  /** Renders the inline block editor directly in place of the tapped block. */
+  renderInlineBlockEditor?: () => React.ReactNode;
   pageFont?: "sans" | "serif" | "mono";
   smallText?: boolean;
-  /** Internal recursion guard for nested toggle blocks. */
+  /** Internal recursion guard for nested toggle/callout blocks. */
   _nestDepth?: number;
 }
+
+const INLINE_MD_SPLIT_RE =
+  /(\{c:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/c\}|\{bg:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/bg\}|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[\^[^\]]+\]|`[^`\n]+`|(?<!\\)(?<!\$)\$(?!\$|\s)(?:[^$\n]*?[^\s$\\])\$(?!\d|\$)|\*\*\*(?!\s)(?:(?!\*\*\*).)+?(?<!\s)\*\*\*|\*\*(?!\s)(?:(?!\*\*(?!\*)).)+?(?<!\s)\*\*(?!\*)|(?<![A-Za-z0-9_])__(?!\s)(?:(?!__(?!_)).)+?(?<!\s)__(?!_)(?![A-Za-z0-9_])|==(?!=)[^=\n]+==|~~(?!~)[^~\n]+~~|\*(?!\s|\*)[^*\n]+?(?<!\s)\*(?!\*)|(?<![A-Za-z0-9_])_(?!\s|_)[^_\n]+?(?<!\s)_(?![A-Za-z0-9_])|(?:^|(?<=\s))@\d{4}-\d{2}-\d{2}\b|(?:^|(?<=\s))#[A-Za-z][A-Za-z0-9_/-]*)/g;
 
 export const MarkdownView = memo(function MarkdownView({
   text,
@@ -930,19 +1419,21 @@ export const MarkdownView = memo(function MarkdownView({
   sourceLines,
   onRenderEmbedBlock,
   onTapBlock,
+  editingBlockRange,
+  renderInlineBlockEditor,
   pageFont,
   smallText = false,
   _nestDepth = 0,
 }: MarkdownViewProps) {
-  const { theme, editorFont, lineHeightMult } = useTheme();
+  const { theme, editorFont, lineHeightMult, scaleFactor } = useTheme();
   const effectiveFont = pageFont ?? editorFont;
   const { blocks, footnotes } = useMemo(() => parseBlocksAndFootnotes(text || ""), [text]);
   const [toggleOpenMap, setToggleOpenMap] = useState<Record<number, boolean>>({});
   const [collapsedHeadings, setCollapsedHeadings] = useState<Record<number, boolean>>({});
   const headingPositionsRef = useRef<Record<string, number>>({});
-  const [zoomImage, setZoomImage] = useState<{
-    source: { uri: string; headers?: Record<string, string> };
-    alt: string;
+  const [lightboxState, setLightboxState] = useState<{
+    items: LightboxImageItem[];
+    index: number;
   } | null>(null);
 
   useEffect(() => {
@@ -956,15 +1447,30 @@ export const MarkdownView = memo(function MarkdownView({
     [blocks, collapsedHeadings],
   );
 
-  const fontFamilyStyle =
-    effectiveFont === "serif"
-      ? { fontFamily: "Georgia" as const }
-      : effectiveFont === "mono"
-        ? { fontFamily: "monospace" as const }
-        : undefined;
-  const bodyFontSize = smallText ? 13.5 : 15;
+  // Collect all images in this MarkdownView so tapping any image opens a swipeable gallery
+  const galleryImages = useMemo<LightboxImageItem[]>(() => {
+    const out: LightboxImageItem[] = [];
+    for (const b of blocks) {
+      if (b.type !== "image") continue;
+      const src = resolveMarkdownImageSource(b.url, server);
+      if (!src) continue;
+      const widthMatch = /^(.*?)\|(\d{2,4})(?:x\d{2,4})?$/.exec(b.alt || "");
+      const cleanAlt = widthMatch ? widthMatch[1].trim() : b.alt;
+      out.push({ source: src, alt: cleanAlt, rawUrl: b.url });
+    }
+    return out;
+  }, [blocks, server]);
+
+  const resolvedFontFamily = getEditorFontFamily(effectiveFont);
+  const fontFamilyStyle = resolvedFontFamily ? { fontFamily: resolvedFontFamily } : undefined;
+  const bodyFontSize = scaledFont(smallText ? 13.5 : 15, scaleFactor);
   const bodyLineHeight = Math.round(bodyFontSize * lineHeightMult);
   const bodyTextStyle = { fontSize: bodyFontSize, lineHeight: bodyLineHeight };
+  const quoteFontSize = scaledFont(smallText ? 13 : 14.5, scaleFactor);
+  const quoteTextStyle = {
+    fontSize: quoteFontSize,
+    lineHeight: Math.round(quoteFontSize * lineHeightMult),
+  };
 
   const mapBlockRange = (startLine?: number, endLine?: number): [number, number] | null => {
     if (startLine === undefined || endLine === undefined) return null;
@@ -975,13 +1481,21 @@ export const MarkdownView = memo(function MarkdownView({
     return [rs, re];
   };
 
+  const isBlockBeingEdited = (range: [number, number] | null): boolean =>
+    Boolean(
+      editingBlockRange &&
+        renderInlineBlockEditor &&
+        range &&
+        range[0] === editingBlockRange.startLine &&
+        range[1] === editingBlockRange.endLine,
+    );
+
   if (blocks.length === 0 && footnotes.length === 0) return null;
 
-  const renderInline = (input: string): React.ReactNode[] => {
-    // Splits on color/bg, [[wikilink]], [label](url), [^footnote], ==highlight==, `code`, $inline math$, **bold**, ~~strike~~, *italic*, @YYYY-MM-DD, #tag
-    const parts = input.split(
-      /(\{c:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/c\}|\{bg:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/bg\}|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[\^[^\]]+\]|==[^=\n]+==|`[^`]+`|(?<!\\)(?<!\$)\$(?!\$|\s)(?:[^$\n]*?[^\s$\\])\$(?!\d|\$)|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|(?:^|(?<=\s))@\d{4}-\d{2}-\d{2}\b|(?:^|(?<=\s))#[A-Za-z][A-Za-z0-9_/-]*)/g,
-    );
+  const renderInline = (input: string, depth = 0): React.ReactNode[] => {
+    if (!input) return [];
+    if (depth > 4) return [<Text key="leaf">{input}</Text>];
+    const parts = input.split(INLINE_MD_SPLIT_RE);
     return parts.map((part, idx) => {
       if (!part) return null;
 
@@ -1027,7 +1541,7 @@ export const MarkdownView = memo(function MarkdownView({
               color: chipColor,
               backgroundColor: theme.bgElevated,
               fontWeight: "600",
-              fontSize: 13,
+              fontSize: scaledFont(13, scaleFactor),
             }}
           >
             {` 📅 ${label} `}
@@ -1040,7 +1554,7 @@ export const MarkdownView = memo(function MarkdownView({
       if (colorMatch) {
         return (
           <Text key={idx} style={{ color: MOBILE_TEXT_COLORS[colorMatch[1]] ?? theme.text }}>
-            {colorMatch[2]}
+            {renderInline(colorMatch[2], depth + 1)}
           </Text>
         );
       }
@@ -1059,7 +1573,7 @@ export const MarkdownView = memo(function MarkdownView({
               },
             ]}
           >
-            {bgMatch[2]}
+            {renderInline(bgMatch[2], depth + 1)}
           </Text>
         );
       }
@@ -1129,7 +1643,7 @@ export const MarkdownView = memo(function MarkdownView({
               }
             }}
           >
-            {label}
+            {renderInline(label, depth + 1)}
           </Text>
         );
       }
@@ -1147,7 +1661,7 @@ export const MarkdownView = memo(function MarkdownView({
               },
             ]}
           >
-            {part.slice(2, -2)}
+            {renderInline(part.slice(2, -2), depth + 1)}
           </Text>
         );
       }
@@ -1159,7 +1673,11 @@ export const MarkdownView = memo(function MarkdownView({
             key={idx}
             style={[
               styles.tagPill,
-              { color: theme.accent, backgroundColor: theme.accentBg },
+              {
+                color: theme.accent,
+                backgroundColor: theme.accentBg,
+                fontSize: scaledFont(13, scaleFactor),
+              },
             ]}
             onPress={() => {
               void Haptics.selectionAsync();
@@ -1178,7 +1696,11 @@ export const MarkdownView = memo(function MarkdownView({
             key={idx}
             style={[
               styles.inlineCode,
-              { backgroundColor: theme.bgCode, color: theme.accent },
+              {
+                backgroundColor: theme.bgCode,
+                color: theme.accent,
+                fontSize: scaledFont(13, scaleFactor),
+              },
             ]}
           >
             {formatLatexMath(part.slice(1, -1))}
@@ -1193,7 +1715,11 @@ export const MarkdownView = memo(function MarkdownView({
             key={idx}
             style={[
               styles.inlineCode,
-              { backgroundColor: theme.bgCode, color: theme.text },
+              {
+                backgroundColor: theme.bgCode,
+                color: theme.text,
+                fontSize: scaledFont(13, scaleFactor),
+              },
             ]}
           >
             {part.slice(1, -1)}
@@ -1201,29 +1727,46 @@ export const MarkdownView = memo(function MarkdownView({
         );
       }
 
-      // **bold**
-      if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+      // ***bold italic***
+      if (part.startsWith("***") && part.endsWith("***") && part.length >= 7) {
+        return (
+          <Text key={idx} style={[styles.bold, styles.italic, { color: theme.text }]}>
+            {renderInline(part.slice(3, -3), depth + 1)}
+          </Text>
+        );
+      }
+
+      // **bold** or __bold__
+      if (
+        ((part.startsWith("**") && part.endsWith("**")) ||
+          (part.startsWith("__") && part.endsWith("__"))) &&
+        part.length >= 5
+      ) {
         return (
           <Text key={idx} style={[styles.bold, { color: theme.text }]}>
-            {part.slice(2, -2)}
+            {renderInline(part.slice(2, -2), depth + 1)}
           </Text>
         );
       }
 
       // ~~strike~~
-      if (part.startsWith("~~") && part.endsWith("~~") && part.length >= 4) {
+      if (part.startsWith("~~") && part.endsWith("~~") && part.length >= 5) {
         return (
           <Text key={idx} style={[styles.strike, { color: theme.textMuted }]}>
-            {part.slice(2, -2)}
+            {renderInline(part.slice(2, -2), depth + 1)}
           </Text>
         );
       }
 
-      // *italic*
-      if (part.startsWith("*") && part.endsWith("*") && part.length >= 2) {
+      // *italic* or _italic_
+      if (
+        ((part.startsWith("*") && part.endsWith("*")) ||
+          (part.startsWith("_") && part.endsWith("_"))) &&
+        part.length >= 3
+      ) {
         return (
           <Text key={idx} style={styles.italic}>
-            {part.slice(1, -1)}
+            {renderInline(part.slice(1, -1), depth + 1)}
           </Text>
         );
       }
@@ -1236,6 +1779,12 @@ export const MarkdownView = memo(function MarkdownView({
     <View style={styles.root}>
       {blocks.map((block, bIdx) => {
         if (!visibleIndices.has(bIdx)) return null;
+        if ("startLine" in block && "endLine" in block) {
+          const blockRange = mapBlockRange(block.startLine, block.endLine);
+          if (isBlockBeingEdited(blockRange)) {
+            return <View key={bIdx}>{renderInlineBlockEditor!()}</View>;
+          }
+        }
         switch (block.type) {
           case "embed": {
             const rendered = onRenderEmbedBlock?.(block.blockId);
@@ -1255,7 +1804,10 @@ export const MarkdownView = memo(function MarkdownView({
                       : block.level === 5
                         ? 13.5
                         : 12.5;
-            const fontSize = smallText ? Math.max(12, baseFontSize - 2) : baseFontSize;
+            const fontSize = scaledFont(
+              smallText ? Math.max(12, baseFontSize - 2) : baseFontSize,
+              scaleFactor,
+            );
             const range = mapBlockRange(block.startLine, block.endLine);
             const isFoldable = foldableHeadings.has(bIdx);
             const isCollapsed = Boolean(collapsedHeadings[bIdx]);
@@ -1387,9 +1939,10 @@ export const MarkdownView = memo(function MarkdownView({
                   : toggleHeadingLevel === 3
                     ? 15.5
                     : 15;
-            const summaryFontSize = smallText
-              ? Math.max(12.5, summaryBaseSize - 1.5)
-              : summaryBaseSize;
+            const summaryFontSize = scaledFont(
+              smallText ? Math.max(12.5, summaryBaseSize - 1.5) : summaryBaseSize,
+              scaleFactor,
+            );
             const bodyStart =
               (block as Extract<MdBlock, { type: "toggle" }> & { bodyStartLine?: number })
                 .bodyStartLine ?? (block.startLine !== undefined ? block.startLine + 1 : undefined);
@@ -1460,6 +2013,9 @@ export const MarkdownView = memo(function MarkdownView({
                         onToggleTask={onToggleTask}
                         sourceLines={nestedSourceLines}
                         onRenderEmbedBlock={onRenderEmbedBlock}
+                        onTapBlock={onTapBlock}
+                        editingBlockRange={editingBlockRange}
+                        renderInlineBlockEditor={renderInlineBlockEditor}
                         pageFont={pageFont}
                         smallText={smallText}
                         _nestDepth={_nestDepth + 1}
@@ -1537,29 +2093,49 @@ export const MarkdownView = memo(function MarkdownView({
                 onOpenWikilink={onOpenWikilink}
                 onHydrateNode={onHydrateNode}
                 onSaveSyncedBody={onSaveSyncedBody}
-                onZoomImage={(source, alt) => setZoomImage({ source, alt })}
+                onZoomImage={(source, alt) =>
+                  setLightboxState({ items: [{ source, alt }], index: 0 })
+                }
               />
             );
 
           case "hr":
             return <View key={bIdx} style={[styles.hr, { backgroundColor: theme.border }]} />;
 
-          case "quote":
+          case "quote": {
+            const range = mapBlockRange(block.startLine, block.endLine);
             return (
-              <View
+              <Pressable
                 key={bIdx}
+                disabled={!onTapBlock || !range}
+                onPress={() => {
+                  if (onTapBlock && range) onTapBlock(range[0], range[1]);
+                }}
                 style={[
                   styles.quote,
                   { borderLeftColor: theme.borderStrong, backgroundColor: theme.bgCard },
                 ]}
               >
-                <Text selectable style={[styles.quoteText, { color: theme.textSoft }]}>
+                <Text
+                  selectable={!onTapBlock}
+                  style={[styles.quoteText, fontFamilyStyle, quoteTextStyle, { color: theme.textSoft }]}
+                >
                   {renderInline(block.text)}
                 </Text>
-              </View>
+              </Pressable>
             );
+          }
 
-          case "callout":
+          case "callout": {
+            const calloutBodyStart = block.bodyStartLine;
+            const calloutSourceLines =
+              calloutBodyStart !== undefined && block.text
+                ? block.text.split("\n").map((_, idx) => {
+                    const localIdx = calloutBodyStart + idx;
+                    if (!sourceLines) return localIdx;
+                    return localIdx < sourceLines.length ? sourceLines[localIdx] : -1;
+                  })
+                : undefined;
             return (
               <CalloutBlock
                 key={bIdx}
@@ -1569,12 +2145,37 @@ export const MarkdownView = memo(function MarkdownView({
                 defaultCollapsed={block.defaultCollapsed}
               >
                 {block.text ? (
-                  <Text selectable style={[styles.quoteText, { color: theme.textSoft }]}>
-                    {renderInline(block.text)}
-                  </Text>
+                  _nestDepth < 6 ? (
+                    <MarkdownView
+                      text={block.text}
+                      server={server}
+                      allNodes={allNodes}
+                      currentNode={currentNode}
+                      onOpenNode={onOpenNode}
+                      onOpenWikilink={onOpenWikilink}
+                      onOpenTag={onOpenTag}
+                      onJumpToHeading={onJumpToHeading}
+                      onHydrateNode={onHydrateNode}
+                      onSaveSyncedBody={onSaveSyncedBody}
+                      onToggleTask={onToggleTask}
+                      sourceLines={calloutSourceLines}
+                      onRenderEmbedBlock={onRenderEmbedBlock}
+                      pageFont={pageFont}
+                      smallText={smallText}
+                      _nestDepth={_nestDepth + 1}
+                    />
+                  ) : (
+                    <Text
+                      selectable
+                      style={[styles.quoteText, fontFamilyStyle, quoteTextStyle, { color: theme.textSoft }]}
+                    >
+                      {renderInline(block.text)}
+                    </Text>
+                  )
                 ) : null}
               </CalloutBlock>
             );
+          }
 
           case "list":
             return (
@@ -1617,7 +2218,16 @@ export const MarkdownView = memo(function MarkdownView({
                         </View>
                       )
                     ) : (
-                      <Text style={[styles.listMarker, { color: theme.textMuted }]}>
+                      <Text
+                        style={[
+                          styles.listMarker,
+                          {
+                            color: theme.textMuted,
+                            fontSize: scaledFont(14.5, scaleFactor),
+                            lineHeight: bodyLineHeight,
+                          },
+                        ]}
+                      >
                         {item.marker}
                       </Text>
                     )}
@@ -1625,6 +2235,8 @@ export const MarkdownView = memo(function MarkdownView({
                       selectable
                       style={[
                         styles.listText,
+                        fontFamilyStyle,
+                        bodyTextStyle,
                         {
                           color: item.task?.checked ? theme.textMuted : theme.textSoft,
                           textDecorationLine: item.task?.checked ? "line-through" : "none",
@@ -1638,12 +2250,23 @@ export const MarkdownView = memo(function MarkdownView({
               </View>
             );
 
-          case "table":
+          case "table": {
+            const tableFontSize = scaledFont(smallText ? 12 : 13, scaleFactor);
+            const tableLineHeight = Math.round(tableFontSize * lineHeightMult);
+            const colWidths = block.headers.map((h, ci) => {
+              let maxLen = h.length;
+              for (const r of block.rows) {
+                const cellLen = (r[ci] ?? "").length;
+                if (cellLen > maxLen) maxLen = cellLen;
+              }
+              return Math.max(100, Math.min(220, Math.round((maxLen * 7.8 + 24) * scaleFactor)));
+            });
             return (
               <ScrollView
                 key={bIdx}
                 horizontal
-                showsHorizontalScrollIndicator={false}
+                nestedScrollEnabled
+                showsHorizontalScrollIndicator
                 style={[styles.tableWrap, { borderColor: theme.border }]}
               >
                 <View>
@@ -1657,7 +2280,17 @@ export const MarkdownView = memo(function MarkdownView({
                       <Text
                         key={ci}
                         selectable
-                        style={[styles.tableCell, styles.tableHeadCell, { color: theme.text }]}
+                        style={[
+                          styles.tableCell,
+                          styles.tableHeadCell,
+                          fontFamilyStyle,
+                          {
+                            width: colWidths[ci],
+                            fontSize: tableFontSize,
+                            lineHeight: tableLineHeight,
+                            color: theme.text,
+                          },
+                        ]}
                       >
                         {renderInline(h)}
                       </Text>
@@ -1678,7 +2311,16 @@ export const MarkdownView = memo(function MarkdownView({
                         <Text
                           key={ci}
                           selectable
-                          style={[styles.tableCell, { color: theme.textSoft }]}
+                          style={[
+                            styles.tableCell,
+                            fontFamilyStyle,
+                            {
+                              width: colWidths[ci],
+                              fontSize: tableFontSize,
+                              lineHeight: tableLineHeight,
+                              color: theme.textSoft,
+                            },
+                          ]}
                         >
                           {renderInline(row[ci] ?? "")}
                         </Text>
@@ -1688,33 +2330,43 @@ export const MarkdownView = memo(function MarkdownView({
                 </View>
               </ScrollView>
             );
+          }
 
           case "externalEmbed":
             return <ExternalEmbedCard key={bIdx} embed={block.embed} server={server} />;
 
           case "image": {
             // MOB-SEC-01: Only attach Bearer auth header on exact same-origin server URLs
-            const source = server
-              ? authenticatedImageSource(server, block.url)
-              : /^https?:\/\//i.test(block.url) || /^data:image\//i.test(block.url)
-                ? { uri: block.url }
-                : null;
+            const source = resolveMarkdownImageSource(block.url, server);
             if (!source) return null;
             const widthMatch = /^(.*?)\|(\d{2,4})(?:x\d{2,4})?$/.exec(block.alt || "");
             const cleanAlt = widthMatch ? widthMatch[1].trim() : block.alt;
             const customWidth = widthMatch ? Math.max(80, Math.min(360, Number(widthMatch[2]))) : undefined;
+            const galleryIdx = galleryImages.findIndex(
+              (g) => g.rawUrl === block.url && g.alt === cleanAlt,
+            );
             return (
               <Pressable
                 key={bIdx}
-                onPress={() => setZoomImage({ source, alt: cleanAlt })}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setLightboxState({
+                    items:
+                      galleryImages.length > 0
+                        ? galleryImages
+                        : [{ source, alt: cleanAlt, rawUrl: block.url }],
+                    index: galleryIdx >= 0 ? galleryIdx : 0,
+                  });
+                }}
                 style={[
                   styles.imageWrap,
                   { borderColor: theme.border, backgroundColor: theme.bgCard },
                   customWidth ? { maxWidth: customWidth, alignSelf: "flex-start" as const } : null,
                 ]}
               >
-                <Image
+                <CachedAuthImage
                   source={source}
+                  alt={cleanAlt}
                   style={styles.image}
                   resizeMode="contain"
                 />
@@ -1738,7 +2390,18 @@ export const MarkdownView = memo(function MarkdownView({
           {footnotes.map((fn) => (
             <View key={fn.id} style={styles.footnoteRow}>
               <Text style={[styles.footnoteKey, { color: theme.accent }]}>[{fn.id}]</Text>
-              <Text selectable style={[styles.footnoteText, { color: theme.textMuted }]}>
+              <Text
+                selectable
+                style={[
+                  styles.footnoteText,
+                  fontFamilyStyle,
+                  {
+                    color: theme.textMuted,
+                    fontSize: scaledFont(13, scaleFactor),
+                    lineHeight: Math.round(scaledFont(13, scaleFactor) * 1.46),
+                  },
+                ]}
+              >
                 {renderInline(fn.text)}
               </Text>
             </View>
@@ -1746,39 +2409,13 @@ export const MarkdownView = memo(function MarkdownView({
         </View>
       )}
 
-      {/* Image Tap-to-Zoom Lightbox */}
-      {zoomImage ? (
-        <Modal
-          visible
-          transparent
-          animationType="fade"
-          onRequestClose={() => setZoomImage(null)}
-        >
-          <View style={styles.lightboxBackdrop}>
-            <Pressable
-              style={styles.lightboxClose}
-              onPress={() => setZoomImage(null)}
-              hitSlop={12}
-            >
-              <IconX size={20} color="#ffffff" />
-            </Pressable>
-            <ScrollView
-              maximumZoomScale={4}
-              minimumZoomScale={1}
-              contentContainerStyle={styles.lightboxScroll}
-              centerContent
-            >
-              <Image
-                source={zoomImage.source}
-                style={styles.lightboxImg}
-                resizeMode="contain"
-              />
-            </ScrollView>
-            {zoomImage.alt && zoomImage.alt !== "Image" ? (
-              <Text style={styles.lightboxCaption}>{zoomImage.alt}</Text>
-            ) : null}
-          </View>
-        </Modal>
+      {/* Cross-Platform Swipeable & Zoomable Image Gallery Lightbox */}
+      {lightboxState ? (
+        <ImageLightboxModal
+          items={lightboxState.items}
+          initialIndex={lightboxState.index}
+          onClose={() => setLightboxState(null)}
+        />
       ) : null}
     </View>
   );
@@ -1832,7 +2469,7 @@ const styles = StyleSheet.create({
     textDecorationStyle: "dashed",
   },
   inlineCode: {
-    fontFamily: "monospace",
+    fontFamily: MONO_FONT_FAMILY,
     fontSize: 13,
     paddingHorizontal: 5,
     borderRadius: 4,
@@ -1850,10 +2487,10 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  codeLang: { fontSize: 11.5, fontFamily: "monospace", fontWeight: "600" },
+  codeLang: { fontSize: 11.5, fontFamily: MONO_FONT_FAMILY, fontWeight: "600" },
   codeCopy: { fontSize: 11.5, fontWeight: "600" },
   codeText: {
-    fontFamily: "monospace",
+    fontFamily: MONO_FONT_FAMILY,
     fontSize: 12.5,
     lineHeight: 19,
     padding: 12,
@@ -1898,6 +2535,21 @@ const styles = StyleSheet.create({
   image: {
     width: "100%",
     height: 220,
+  },
+  imageLoaderHost: {
+    position: "relative",
+    overflow: "hidden",
+  },
+  imageLoadingOverlay: {
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 1,
+  },
+  imageFallback: {
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: 16,
   },
   imageCaption: {
     fontSize: 12,
@@ -2043,15 +2695,29 @@ const styles = StyleSheet.create({
   },
   lightboxBackdrop: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.92)",
-    justifyContent: "center",
-    alignItems: "center",
+    backgroundColor: "rgba(0,0,0,0.94)",
+    justifyContent: "space-between",
   },
-  lightboxClose: {
-    position: "absolute",
-    top: 48,
-    right: 20,
-    zIndex: 10,
+  lightboxTopBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+    zIndex: 20,
+  },
+  lightboxCounterPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: "rgba(255,255,255,0.14)",
+  },
+  lightboxCounterTxt: {
+    color: "#ffffff",
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  lightboxIconBtn: {
     width: 38,
     height: 38,
     borderRadius: 19,
@@ -2059,21 +2725,42 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  lightboxScroll: {
-    flexGrow: 1,
+  lightboxStage: {
+    flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    width: "100%",
+    overflow: "hidden",
   },
-  lightboxImg: {
-    width: "96%",
-    height: 440,
+  lightboxImgWrap: {
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  lightboxNavBtn: {
+    position: "absolute",
+    top: "50%",
+    marginTop: -22,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "rgba(255,255,255,0.16)",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 20,
+  },
+  lightboxNavLeft: {
+    left: 12,
+  },
+  lightboxNavRight: {
+    right: 12,
   },
   lightboxCaption: {
-    color: "rgba(255,255,255,0.78)",
-    fontSize: 13,
-    paddingBottom: 34,
-    paddingHorizontal: 20,
+    color: "rgba(255,255,255,0.88)",
+    fontSize: 13.5,
+    textAlign: "center",
+  },
+  lightboxHint: {
+    color: "rgba(255,255,255,0.48)",
+    fontSize: 11.5,
     textAlign: "center",
   },
 });

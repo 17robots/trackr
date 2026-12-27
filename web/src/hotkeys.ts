@@ -132,11 +132,6 @@ export function hotkeyHint(id: HotkeyActionId, mac = isMacPlatform()): string {
   return formatHotkeyDisplay(effectiveCombo(id, currentCustomHotkeys), mac);
 }
 
-/** Pure helper returning the formatted hotkey label for a given custom map. */
-export function hotkeyHintFrom(id: HotkeyActionId, custom: CustomHotkeysMap, mac = isMacPlatform()): string {
-  return formatHotkeyDisplay(effectiveCombo(id, custom), mac);
-}
-
 /** Format a single key cap segment for OS-aware display (`⌘`/`Ctrl`, `⇧`/`Shift`, arrows). */
 export function formatKeyCap(part: string, mac = isMacPlatform()): string {
   if (part === "Mod" || part === "⌘") return mac ? "⌘" : "Ctrl";

@@ -1,6 +1,6 @@
 {
   "name": "trackr-mobile",
-  "version": "0.31.7",
+  "version": "0.31.8",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -27,6 +27,7 @@
     "react-native-svg": "15.16.0"
   },
   "devDependencies": {
+    "@types/bun": "^1.4.5",
     "@types/react": "~19.3.0",
     "typescript": "~6.0.3"
   }

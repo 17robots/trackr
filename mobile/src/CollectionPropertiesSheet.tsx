@@ -51,22 +51,8 @@ import {
    Shared Property Types, Colors & Schema Helpers
    ============================================================================ */
 
-export type ExtendedCollectionFieldType =
-  | CollectionFieldType
-  | "phone"
-  | "formula"
-  | "rollup";
-
-export interface ExtendedCollectionFieldSpec extends Omit<CollectionFieldSpec, "type"> {
-  type: ExtendedCollectionFieldType;
-  formulaExpr?: string;
-  rollupRelation?: string;
-  rollupProp?: string;
-  rollupAgg?: RollupAgg;
-}
-
 export interface PropertyTypeDef {
-  type: ExtendedCollectionFieldType;
+  type: CollectionFieldType;
   label: string;
   glyph: string;
 }
@@ -416,18 +402,18 @@ export function parseModelFieldDocAnnotations(doc?: string): ModelFieldDocAnnota
 }
 
 export function propertyTypeMeta(
-  type: ExtendedCollectionFieldType | string | undefined,
+  type: CollectionFieldType | string | undefined,
 ): PropertyTypeDef {
   return ALL_PROPERTY_TYPES.find((p) => p.type === type) ?? ALL_PROPERTY_TYPES[0];
 }
 
 export function inferCollectionFieldType(
   colName: string,
-  spec: CollectionFieldSpec | ExtendedCollectionFieldSpec | undefined,
+  spec: CollectionFieldSpec | undefined,
   modelForm: ModelForm | null | undefined,
   rows: TrackrNode[],
-): ExtendedCollectionFieldType {
-  if (spec?.type) return spec.type as ExtendedCollectionFieldType;
+): CollectionFieldType {
+  if (spec?.type) return spec.type;
   const mf = modelForm?.fields.find((f) => f.name === colName);
   if (mf) {
     if (formulaExprOf(mf) !== null) return "formula";
@@ -643,7 +629,7 @@ function makeOptionDrafts(
 
 export interface CollectionPropertyEditorFormProps {
   mode: "create" | "edit";
-  initialSpec?: CollectionFieldSpec | ExtendedCollectionFieldSpec;
+  initialSpec?: CollectionFieldSpec;
   existingChoices?: string[];
   existingRelationFields?: string[];
   availableModels?: Model[];
@@ -678,12 +664,9 @@ export function CollectionPropertyEditorForm({
 }: CollectionPropertyEditorFormProps) {
   const { theme } = useTheme();
   const prevName = mode === "edit" ? initialSpec?.name : undefined;
-  const initExt = initialSpec as ExtendedCollectionFieldSpec | undefined;
 
   const [name, setName] = useState(initialSpec?.name ?? "");
-  const [propType, setPropType] = useState<ExtendedCollectionFieldType>(
-    (initExt?.type ?? "text") as ExtendedCollectionFieldType,
-  );
+  const [propType, setPropType] = useState<CollectionFieldType>(initialSpec?.type ?? "text");
   const [options, setOptions] = useState<OptionDraft[]>(() => {
     const seed =
       initialSpec?.choices && initialSpec.choices.length > 0
@@ -707,18 +690,17 @@ export function CollectionPropertyEditorForm({
     initialSpec?.reverseBlockId ?? null,
   );
   const [reverseField, setReverseField] = useState(initialSpec?.reverseField ?? "");
-  const [formulaExpr, setFormulaExpr] = useState(initExt?.formulaExpr ?? "");
+  const [formulaExpr, setFormulaExpr] = useState(initialSpec?.formulaExpr ?? "");
   const [rollupRelation, setRollupRelation] = useState(
-    initExt?.rollupRelation ?? existingRelationFields[0] ?? "",
+    initialSpec?.rollupRelation ?? existingRelationFields[0] ?? "",
   );
-  const [rollupProp, setRollupProp] = useState(initExt?.rollupProp ?? "");
-  const [rollupAgg, setRollupAgg] = useState<RollupAgg>(initExt?.rollupAgg ?? "count");
+  const [rollupProp, setRollupProp] = useState(initialSpec?.rollupProp ?? "");
+  const [rollupAgg, setRollupAgg] = useState<RollupAgg>(initialSpec?.rollupAgg ?? "count");
   const [defaultValue, setDefaultValue] = useState(initialSpec?.defaultValue ?? "");
 
   useEffect(() => {
-    const ext = initialSpec as ExtendedCollectionFieldSpec | undefined;
     setName(initialSpec?.name ?? "");
-    setPropType((ext?.type ?? "text") as ExtendedCollectionFieldType);
+    setPropType(initialSpec?.type ?? "text");
     const seed =
       initialSpec?.choices && initialSpec.choices.length > 0
         ? initialSpec.choices
@@ -738,10 +720,10 @@ export function CollectionPropertyEditorForm({
     setTwoWay(Boolean(initialSpec?.twoWay || initialSpec?.reverseField));
     setReverseBlockId(initialSpec?.reverseBlockId ?? null);
     setReverseField(initialSpec?.reverseField ?? "");
-    setFormulaExpr(ext?.formulaExpr ?? "");
-    setRollupRelation(ext?.rollupRelation ?? existingRelationFields[0] ?? "");
-    setRollupProp(ext?.rollupProp ?? "");
-    setRollupAgg(ext?.rollupAgg ?? "count");
+    setFormulaExpr(initialSpec?.formulaExpr ?? "");
+    setRollupRelation(initialSpec?.rollupRelation ?? existingRelationFields[0] ?? "");
+    setRollupProp(initialSpec?.rollupProp ?? "");
+    setRollupAgg(initialSpec?.rollupAgg ?? "count");
     setDefaultValue(initialSpec?.defaultValue ?? "");
   }, [initialSpec?.name, mode]);
 
@@ -851,7 +833,7 @@ export function CollectionPropertyEditorForm({
       Alert.alert("Relation required", "Pick or enter the relation field to roll up.");
       return;
     }
-    const spec: ExtendedCollectionFieldSpec = {
+    const spec: CollectionFieldSpec = {
       name: cleanName,
       type: propType,
       ...(choices !== undefined ? { choices, choiceColors } : {}),
@@ -883,7 +865,7 @@ export function CollectionPropertyEditorForm({
     };
 
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    onSubmit(spec as unknown as CollectionFieldSpec, prevName, choiceRenames);
+    onSubmit(spec, prevName, choiceRenames);
   };
 
   const relOptions: Array<{ value: string; label: string }> = useMemo(() => {
@@ -919,6 +901,7 @@ export function CollectionPropertyEditorForm({
           placeholderTextColor={theme.textDim}
           autoFocus={mode === "create"}
           returnKeyType="done"
+          keyboardAppearance={theme.mode}
         />
       </View>
 
@@ -1035,6 +1018,7 @@ export function CollectionPropertyEditorForm({
                             prev.map((x) => (x.id === item.id ? { ...x, label: txt } : x)),
                           )
                         }
+                        keyboardAppearance={theme.mode}
                       />
                       {options.length > 1 && (
                         <>
@@ -1132,6 +1116,7 @@ export function CollectionPropertyEditorForm({
               placeholderTextColor={theme.textDim}
               returnKeyType="done"
               onSubmitEditing={addOptionDraft}
+              keyboardAppearance={theme.mode}
             />
             <Pressable
               style={[
@@ -1418,6 +1403,7 @@ export function CollectionPropertyEditorForm({
                     placeholder="e.g. Tasks, Projects, Related..."
                     placeholderTextColor={theme.textDim}
                     returnKeyType="done"
+                    keyboardAppearance={theme.mode}
                   />
                 </View>
               </View>
@@ -1456,6 +1442,7 @@ export function CollectionPropertyEditorForm({
             placeholderTextColor={theme.textDim}
             autoCapitalize="none"
             autoCorrect={false}
+            keyboardAppearance={theme.mode}
           />
           {formulaExpr.trim().length > 0 && (() => {
             const check = compileFilterScript(formulaExpr);
@@ -1556,6 +1543,7 @@ export function CollectionPropertyEditorForm({
               placeholderTextColor={theme.textDim}
               autoCapitalize="none"
               autoCorrect={false}
+              keyboardAppearance={theme.mode}
             />
           </View>
 
@@ -1618,6 +1606,7 @@ export function CollectionPropertyEditorForm({
                 placeholderTextColor={theme.textDim}
                 autoCapitalize="none"
                 autoCorrect={false}
+                keyboardAppearance={theme.mode}
               />
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                 {["title", "status", "done", "date"].map((preset) => (
@@ -1748,6 +1737,7 @@ export function CollectionPropertyEditorForm({
               onChangeText={setDefaultValue}
               placeholder="YYYY-MM-DD or today"
               placeholderTextColor={theme.textDim}
+              keyboardAppearance={theme.mode}
             />
             <Pressable
               style={[
@@ -1791,6 +1781,7 @@ export function CollectionPropertyEditorForm({
                     : "Default value for new items..."
             }
             placeholderTextColor={theme.textDim}
+            keyboardAppearance={theme.mode}
           />
         )}
       </View>
@@ -1943,7 +1934,7 @@ export function CollectionPropertiesSheet({
       if (col === "page" || col === "collection" || sharedModelCols.has(col)) continue;
       const cleanName = col.trim().replace(/[^A-Za-z0-9_]/g, "_");
       if (!cleanName) continue;
-      const spec = specByName.get(col) as ExtendedCollectionFieldSpec | undefined;
+      const spec = specByName.get(col);
       const ftype = inferCollectionFieldType(col, spec, modelForm, rows);
       const choices = spec?.choices?.length ? spec.choices : existingChoicesFor(col);
       const annots: string[] = [];
@@ -2087,9 +2078,9 @@ export function CollectionPropertiesSheet({
   const isAdd = screen === "add";
   const isGraduate = screen === "graduate";
   const editingCol = typeof screen === "object" ? screen.editCol : null;
-  const editingInitialSpec: ExtendedCollectionFieldSpec | undefined = useMemo(() => {
+  const editingInitialSpec: CollectionFieldSpec | undefined = useMemo(() => {
     if (!editingCol) return undefined;
-    const existing = specByName.get(editingCol) as ExtendedCollectionFieldSpec | undefined;
+    const existing = specByName.get(editingCol);
     if (existing) return existing;
     return {
       name: editingCol,
@@ -2174,6 +2165,7 @@ export function CollectionPropertiesSheet({
               autoCapitalize="none"
               autoCorrect={false}
               autoFocus
+              keyboardAppearance={theme.mode}
             />
             <Pressable
               disabled={!gradModelName.trim() || gradSaving}

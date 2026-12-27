@@ -1,0 +1,235 @@
+// Blob and attachment HTTP routes.
+
+use "core/io"
+use "core/parse"
+use "core/strings"
+use "std/fs"
+use "std/net/http"
+use core "../core"
+use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
+
+fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.upload_blob", limit: 64 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    if req.body.len == 0 {
+      try send_json(res, 400, encode_error("empty file upload"))
+      return
+    }
+    // query_or decodes the value; decoding again would turn 100%25 into 100%.
+    fbuf := #alloc([]u8, 1024)
+    fname := http.query_or(req, "filename", fbuf, "file") catch "file"
+
+    nbuf := #alloc([]u8, 64)
+    nstr := http.query_or(req, "node_id", nbuf, "") catch ""
+    node_opt: orm.Null<i64> = orm.none<i64>()
+    if nstr.len > 0 {
+      nid := parse.value<i64>(nstr) catch 0
+      if nid > 0 { node_opt = orm.some<i64>(nid) }
+    }
+
+    header_ct := http.header(req.raw[..req.header_length], "Content-Type") catch ""
+
+    att: core.Attachment
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      if node_opt.valid {
+        caller_user := current_vault_username()
+        perm_err := core.check_edit_node_collections(app.engine, ws_id, node_opt.value, [], [], false, vault_access, caller_user, vault_is_admin)
+        if perm_err.len > 0 {
+          err_status = 403
+          err_msg = #clone(perm_err)
+        }
+      }
+      if err_status == 0 {
+        for _ in 0..1 {
+          att = core.save_blob(app.engine, ws_id, node_opt, fname, header_ct, req.body) catch {
+            err_status = 400
+            msg := core.last_error(app.engine)
+            if msg.len == 0 { msg = "failed to save attachment" }
+            err_msg = #clone(msg)
+            break
+          }
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 201, encode_attachment(att))
+  }
+}
+
+fn handle_list_attachments(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.list_attachments", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    nbuf := #alloc([]u8, 64)
+    nstr := http.query_or(req, "node_id", nbuf, "") catch ""
+    node_opt: orm.Null<i64> = orm.none<i64>()
+    if nstr.len > 0 {
+      nid := parse.value<i64>(nstr) catch 0
+      if nid > 0 { node_opt = orm.some<i64>(nid) }
+    }
+    list: []core.Attachment
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        list = core.list_attachments(app.engine, ws_id, node_opt) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to list attachments"))
+      return
+    }
+    try send_json(res, 200, encode_attachments(list))
+  }
+}
+
+fn handle_delete_attachment(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.delete_attachment", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    att_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid attachment id"))
+      return
+    }
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      att_row := core.Attachment{}
+      for _ in 0..1 {
+        att_row = orm.one_sql<core.Attachment>(
+          &app.engine.db,
+          "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} AND id = {}",
+          ws_id,
+          att_id,
+        ) catch {
+          err_status = 404
+          err_msg = "attachment not found"
+          break
+        }
+      }
+      if err_status == 0 && att_row.node_id.valid {
+        caller_user := current_vault_username()
+        perm_err := core.check_edit_node_collections(app.engine, ws_id, att_row.node_id.value, [], [], false, vault_access, caller_user, vault_is_admin)
+        if perm_err.len > 0 {
+          err_status = 403
+          err_msg = #clone(perm_err)
+        }
+      }
+      if err_status == 0 {
+        core.delete_attachment(app.engine, ws_id, att_id) catch {
+          err_status = 404
+          err_msg = "attachment not found"
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, "{\"deleted\":true}")
+  }
+}
+
+fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.get_blob", limit: 64 * 1024 * 1024) {
+    hash := http.param(req, "hash") catch {
+      try send_json(res, 400, encode_error("missing hash"))
+      return
+    }
+    if !core.is_valid_blob_hash(hash) {
+      try send_json(res, 400, encode_error("invalid blob hash"))
+      return
+    }
+
+    abuf: [32]u8
+    astr := http.query_or(req, "att", abuf[..], "") catch ""
+    att_id := parse.value<i64>(astr) catch 0
+    wbuf: [32]u8
+    wstr := http.query_or(req, "ws", wbuf[..], "") catch ""
+    ws_scope := parse.value<i64>(wstr) catch 0
+
+    mime: str = ""
+    fname: str = hash
+    bdir: str = ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      bdir = core.blobs_dir(app.engine)
+      meta := core.get_blob_meta_by_hash_in_workspace(app.engine, ws_scope, hash, att_id) catch .{}
+      mime = core.normalize_mime_type(meta.mime_type)
+      if meta.filename.len > 0 { fname = meta.filename }
+    }
+    if mime.len == 0 { mime = "application/octet-stream" }
+    if bdir.len == 0 {
+      try send_json(res, 404, encode_error("blob not found"))
+      return
+    }
+    f := fs.open_in(.{ path: bdir }, hash) catch {
+      try send_json(res, 404, encode_error("blob not found"))
+      return
+    }
+    defer fs.close(&f)
+    info := fs.file_metadata(&f) catch {
+      try send_json(res, 404, encode_error("blob not found"))
+      return
+    }
+    if !fs.is_file(info) {
+      try send_json(res, 404, encode_error("blob not found"))
+      return
+    }
+    max_bytes: usize = 16 * (1024 * 1024)
+    fsize := #cast(usize, info.size)
+    if fsize > max_bytes {
+      try send_json(res, 413, encode_error("blob exceeds size limit"))
+      return
+    }
+
+    // Only allowlisted types render inline unsandboxed. Everything else gets
+    // the sandbox CSP, and types that can carry script are downloads, so an
+    // upload can never run script on Trackr's origin.
+    disposition: str = "inline"
+    if core.blob_active(mime) { disposition = "attachment" }
+    disp := strings.format("{}; filename=\"{}\"", disposition, core.sanitize_blob_filename(fname))
+    headers: [8]http.Header
+    headers[0] = .{ name: "Cache-Control", value: "private, max-age=31536000, immutable" }
+    headers[1] = .{ name: "Content-Disposition", value: disp }
+    headers[2] = .{ name: "X-Content-Type-Options", value: "nosniff" }
+    n: usize = 3
+    if !core.blob_inline_safe(mime) {
+      headers[n] = .{ name: "Content-Security-Policy", value: "sandbox" }
+      n += 1
+    }
+    n = add_cors_headers(headers[..], n)
+    stream_open_file_response(res, &f, .{
+      status: 200,
+      content_type: mime,
+      headers: headers[..n],
+    }) catch {
+      if !res.finished {
+        try send_json(res, 500, encode_error("failed to read blob"))
+      }
+    }
+  }
+}
+

@@ -14,10 +14,11 @@ function mkNode(overrides: Partial<TrackrNode> & { id: number; title: string }):
   return {
     workspace_id: 1,
     parent_id: null,
+    kind: "page",
     body_md: "",
+    view_mode: "text",
     models: [],
     props: {},
-    created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
     ...overrides,
   };
@@ -180,10 +181,12 @@ describe("mobile starter automation recipes", () => {
       name: "Hacker News",
       tier: "community",
       version: "1.0.0",
+      author: "",
       description: "",
-      category: "News",
+      source_url: "",
       enabled: true,
       installed: true,
+      updated_at: "2026-01-01T00:00:00Z",
       manifest: {
         schema_version: 1,
         id: "hacker_news",

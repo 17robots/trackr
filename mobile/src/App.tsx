@@ -7,15 +7,18 @@ import {
   Alert,
   Animated,
   BackHandler,
+  Keyboard,
+  Linking,
   PanResponder,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
   View,
 } from "react-native";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MAX_BATCH_BODY_FETCH, trackrApi, TrackrHttpError } from "./api";
 import { AutomationInputsSheet } from "./BlockWidgets";
 import { BottomSheet } from "./BottomSheet";
@@ -23,15 +26,20 @@ import {
   clearServerOfflineData,
   deleteCachedNodeBody,
   loadCachedSnapshot,
+  loadPersistedTabs,
   migrateServerOfflineData,
   saveCachedSnapshot,
+  savePersistedTabs,
   scheduleCachedSnapshotSave,
+  stageOfflineAttachmentFile,
   updateCachedNodeBody,
 } from "./cache";
 import { ConnectScreen } from "./ConnectScreen";
 import { computeTwoWayMirrorDeltas } from "./databaseDepth";
 import {
   clearServerMetaRecords,
+  ensureLocalServer,
+  isLocalServer,
   loadFavoriteIds,
   loadLastWorkspaceId,
   loadRecentIds,
@@ -41,12 +49,30 @@ import {
   saveLastWorkspaceId,
   saveRecentIds,
   saveSavedServers,
+  updateServerUrls,
 } from "./hosts";
+import {
+  createLocalBlock,
+  createLocalNode,
+  createLocalWorkspace,
+  deleteLocalBlock,
+  deleteLocalWorkspace,
+  emptyLocalTrash,
+  loadLocalVaultData,
+  purgeLocalNode,
+  renameLocalWorkspace,
+  restoreLocalNode,
+  saveLocalModel,
+  trashLocalNode,
+  updateLocalBlock,
+  updateLocalNode,
+} from "./localVaultStore";
 import {
   IconAlertCircle,
   IconCalendar,
   IconCanvas,
   IconCheck,
+  IconCheckSquare,
   IconClock,
   IconDatabase,
   IconEdit,
@@ -59,6 +85,8 @@ import {
   IconZap,
 } from "./Icons";
 import { MobileNavBar } from "./MobileNavBar";
+import { OpenTasksModal } from "./OpenTasksModal";
+import { PageSkeleton } from "./Skeleton";
 import { slugifyHeading } from "./MarkdownView";
 import {
   mergeNotesContent,
@@ -81,8 +109,10 @@ import {
   allocateTempNodeId,
   applyQueuedMutationsToWorkspace,
   enqueueMutation,
+  enqueueOfflineAttachment,
   filterDeltaForProtectedNodes,
   getCachedMutationQueueSync,
+  isNetworkOrTransientError,
   isTempNodeId,
   loadMutationQueue,
   QueuePersistenceError,
@@ -138,6 +168,21 @@ import { VaultSwitcherSheet } from "./VaultSwitcherSheet";
 
 function metaScopeKey(serverId: string, vault: string): string {
   return `${serverId}::${vault}`;
+}
+
+/** Keeps BottomSheet-backed modals mounted for 220ms after close so exit animations finish smoothly,
+ *  while staying unmounted when closed (preserving zero closed-modal background work). */
+function useSheetMounted(open: boolean, closeDelayMs = 220): boolean {
+  const [mounted, setMounted] = useState(open);
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      return;
+    }
+    const timer = setTimeout(() => setMounted(false), closeDelayMs);
+    return () => clearTimeout(timer);
+  }, [open, closeDelayMs]);
+  return open || mounted;
 }
 
 const BOOKMARKS_META_FILE = "bookmarks_v1.json";
@@ -225,14 +270,6 @@ function linkFirstUnlinkedOccurrence(
   return { body: nextBody, changed: true };
 }
 
-function isNetworkOrTransientError(err: unknown): boolean {
-  if (err instanceof TrackrHttpError) {
-    // Only queue offline on transient server/timeout/rate-limit errors, NOT 400/401/403/404/409/422
-    return err.status === 408 || err.status === 429 || err.status >= 500;
-  }
-  return true;
-}
-
 let tabCounter = 1;
 function makeTabId(): string {
   tabCounter += 1;
@@ -313,13 +350,29 @@ function TrackrMobileInner() {
   const [connectSheetOpen, setConnectSheetOpen] = useState(false);
   const [connectReauthServer, setConnectReauthServer] = useState<SavedServer | null>(null);
   const [trashOpen, setTrashOpen] = useState(false);
+  const [openTasksOpen, setOpenTasksOpen] = useState(false);
   const [captureOpen, setCaptureOpen] = useState(false);
+  const lastRootBackPressRef = useRef<number>(0);
+  const insets = useSafeAreaInsets();
+  const tabsHydratedScopeRef = useRef<string>("");
+
+  // Smooth BottomSheet exit animations without keeping closed heavy modals permanently mounted
+  const captureMounted = useSheetMounted(captureOpen);
+  const searchMounted = useSheetMounted(searchOpen);
+  const paletteMounted = useSheetMounted(paletteOpen);
+  const settingsMounted = useSheetMounted(settingsOpen);
+  const trashMounted = useSheetMounted(trashOpen);
+  const openTasksMounted = useSheetMounted(openTasksOpen);
+  const connectSheetMounted = useSheetMounted(connectSheetOpen);
+  const workspaceAutomationsMounted = useSheetMounted(workspaceAutomationsOpen);
   const [captureParentId, setCaptureParentId] = useState<number | null>(null);
   const [captureBlock, setCaptureBlock] = useState<PageBlock | null>(null);
   const [captureModel, setCaptureModel] = useState<string | null>(null);
   const [captureInitialProps, setCaptureInitialProps] = useState<Record<string, PropValue> | null>(
     null,
   );
+  const [captureInitialTitle, setCaptureInitialTitle] = useState<string | null>(null);
+  const [captureInitialBody, setCaptureInitialBody] = useState<string | null>(null);
 
   // Automation execution & toast feedback
   const [runningAutomationKey, setRunningAutomationKey] = useState<string | null>(null);
@@ -638,6 +691,7 @@ function TrackrMobileInner() {
 
   // Spring Drawer helpers + live left-edge swipe gesture
   const openDrawer = useCallback(() => {
+    Keyboard.dismiss();
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setDrawerOpen(true);
     Animated.spring(drawerAnim, {
@@ -650,6 +704,7 @@ function TrackrMobileInner() {
   }, [drawerAnim]);
 
   const snapDrawerOpen = useCallback(() => {
+    Keyboard.dismiss();
     setDrawerOpen(true);
     Animated.spring(drawerAnim, {
       toValue: 1,
@@ -722,11 +777,12 @@ function TrackrMobileInner() {
   const rightDrawerAnim = useRef(new Animated.Value(0)).current;
   const rightDrawerOpenRef = useRef(false);
   rightDrawerOpenRef.current = rightDrawerOpen;
-  const rightDrawerWidth = Math.min(340, Math.round(winWidth * 0.84));
+  const rightDrawerWidth = Math.min(350, Math.round(winWidth * 0.86));
   const rightDrawerWidthRef = useRef(rightDrawerWidth);
   rightDrawerWidthRef.current = rightDrawerWidth;
 
   const snapRightDrawerOpen = useCallback(() => {
+    Keyboard.dismiss();
     setRightDrawerOpen(true);
     Animated.spring(rightDrawerAnim, {
       toValue: 1,
@@ -806,7 +862,7 @@ function TrackrMobileInner() {
     [],
   );
 
-  // Android hardware Back button: close sidebar/inspector drawer or pop tab back-stack before exiting
+  // Android hardware Back button: exit edit mode, close drawers, pop back-stack, or double-back to exit
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
       if (rightDrawerOpen) {
@@ -817,11 +873,22 @@ function TrackrMobileInner() {
         closeDrawer();
         return true;
       }
+      if (isEditingPage) {
+        Keyboard.dismiss();
+        pageHeaderActionsRef.current?.toggleEdit();
+        return true;
+      }
       if (activeExpandedBlock !== null || (activeTab?.backStack.length ?? 0) > 0) {
         goBackInActiveTab();
         return true;
       }
-      return false;
+      const now = Date.now();
+      if (now - lastRootBackPressRef.current < 2000) {
+        return false;
+      }
+      lastRootBackPressRef.current = now;
+      showToast("Press back again to exit", "info");
+      return true;
     });
     return () => sub.remove();
   }, [
@@ -829,9 +896,11 @@ function TrackrMobileInner() {
     closeRightDrawer,
     drawerOpen,
     closeDrawer,
+    isEditingPage,
     activeExpandedBlock,
     activeTab?.backStack.length,
     goBackInActiveTab,
+    showToast,
   ]);
 
   // Initial load from SecureStore
@@ -935,6 +1004,64 @@ function TrackrMobileInner() {
         if (savedWs && savedWs > 0) resolvedWsId = savedWs;
       }
 
+      // 0. Local-only device vault (`local://device`): zero network required
+      if (isLocalServer(server)) {
+        try {
+          const boot = await loadLocalVaultData(resolvedWsId);
+          if (isStale()) return;
+          const nextBodies: Record<string, string> = {};
+          for (const n of boot.nodes) {
+            if (!n.body_omitted) nextBodies[String(n.id)] = n.body_md;
+          }
+          bodiesCacheRef.current = nextBodies;
+          lastBootstrapRef.current = boot;
+          setConnected(true);
+          setAuthExpired(false);
+          setWorkspaces(boot.workspaces ?? []);
+          setActiveWsId(boot.workspace_id);
+          void saveLastWorkspaceId(server.id, server.activeVault, boot.workspace_id);
+          setInitialEventSeq(boot.event_seq ?? 0);
+          setModels(boot.models ?? []);
+          setFormsByModelId(boot.forms_by_model_id ?? {});
+          setBlocks(boot.blocks ?? []);
+          setNodes(boot.nodes ?? []);
+          const tabScope = `${server.id}::${server.activeVault}::${boot.workspace_id}`;
+          if (tabsHydratedScopeRef.current !== tabScope) {
+            tabsHydratedScopeRef.current = tabScope;
+            const persisted = await loadPersistedTabs(server.id, server.activeVault, boot.workspace_id);
+            if (!isStale() && persisted && persisted.tabs.length > 0) {
+              const validIds = new Set(
+                boot.nodes
+                  .filter((n) => !isTrashedNode(n) && !isBackingList(n))
+                  .map((n) => n.id),
+              );
+              const restoredTabs = persisted.tabs.map((t) => ({
+                ...t,
+                nodeId: t.nodeId !== null && validIds.has(t.nodeId) ? t.nodeId : null,
+                backStack: (t.backStack ?? []).filter((id) => validIds.has(id)),
+              }));
+              if (restoredTabs.some((t) => t.nodeId !== null)) {
+                setTabs(restoredTabs);
+                setActiveTabId(
+                  restoredTabs.some((t) => t.id === persisted.activeTabId)
+                    ? persisted.activeTabId
+                    : restoredTabs[0].id,
+                );
+              } else {
+                ensureDefaultNodeSelected(boot.nodes);
+              }
+            } else if (!isStale()) {
+              ensureDefaultNodeSelected(boot.nodes);
+            }
+          } else {
+            ensureDefaultNodeSelected(boot.nodes);
+          }
+        } finally {
+          if (!isStale() && !opts?.silent) setRefreshing(false);
+        }
+        return;
+      }
+
       // 1. Instant offline snapshot hydration (keyed by server + username + vault + wsId)
       if (!opts?.silent) {
         const cached = await loadCachedSnapshot(
@@ -972,7 +1099,41 @@ function TrackrMobileInner() {
           setFormsByModelId(cached.bootstrap.forms_by_model_id ?? {});
           setBlocks(overlaid.blocks);
           setNodes(overlaid.nodes);
-          ensureDefaultNodeSelected(overlaid.nodes);
+          const tabScope = `${server.id}::${server.activeVault}::${cached.bootstrap.workspace_id}`;
+          if (tabsHydratedScopeRef.current !== tabScope) {
+            tabsHydratedScopeRef.current = tabScope;
+            const persisted = await loadPersistedTabs(
+              server.id,
+              server.activeVault,
+              cached.bootstrap.workspace_id,
+            );
+            if (!isStale() && persisted && persisted.tabs.length > 0) {
+              const validIds = new Set(
+                overlaid.nodes
+                  .filter((n) => !isTrashedNode(n) && !isBackingList(n))
+                  .map((n) => n.id),
+              );
+              const restoredTabs = persisted.tabs.map((t) => ({
+                ...t,
+                nodeId: t.nodeId !== null && validIds.has(t.nodeId) ? t.nodeId : null,
+                backStack: (t.backStack ?? []).filter((id) => validIds.has(id)),
+              }));
+              if (restoredTabs.some((t) => t.nodeId !== null)) {
+                setTabs(restoredTabs);
+                setActiveTabId(
+                  restoredTabs.some((t) => t.id === persisted.activeTabId)
+                    ? persisted.activeTabId
+                    : restoredTabs[0].id,
+                );
+              } else {
+                ensureDefaultNodeSelected(overlaid.nodes);
+              }
+            } else if (!isStale()) {
+              ensureDefaultNodeSelected(overlaid.nodes);
+            }
+          } else {
+            ensureDefaultNodeSelected(overlaid.nodes);
+          }
         }
       }
 
@@ -1583,6 +1744,13 @@ function TrackrMobileInner() {
       const job = prevChain
         .catch(() => undefined)
         .then(async () => {
+          if (isLocalServer(srv)) {
+            const updated = await updateLocalNode(wsId, nodeId, patch);
+            if (epoch !== scopeEpochRef.current) return;
+            bodiesCacheRef.current[String(updated.id)] = updated.body_md;
+            setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+            return;
+          }
           // Offline-created temp node: coalesce edit directly into its queued createPage mutation
           // without hitting the server with a negative ID.
           if (isTempNodeId(nodeId)) {
@@ -1837,11 +2005,17 @@ function TrackrMobileInner() {
       const srv = activeServer;
       const wsId = activeWsId;
       const epoch = scopeEpochRef.current;
-      const saved = await trackrApi.upsertBlock(srv, wsId, {
-        container_id: containerId,
-        kind,
-        config_dcf: configDcf,
-      });
+      const saved = isLocalServer(srv)
+        ? await createLocalBlock(wsId, {
+            container_id: containerId,
+            kind,
+            config_dcf: configDcf,
+          })
+        : await trackrApi.upsertBlock(srv, wsId, {
+            container_id: containerId,
+            kind,
+            config_dcf: configDcf,
+          });
       if (saved.page) {
         void updateCachedNodeBody(
           srv.id,
@@ -1911,7 +2085,12 @@ function TrackrMobileInner() {
         .catch(() => undefined)
         .then(async () => {
           try {
-            const saved = await trackrApi.upsertBlock(srv, wsId, savePayload);
+            const saved = isLocalServer(srv)
+              ? await updateLocalBlock(wsId, nextBlock.id, {
+                  kind: savePayload.kind,
+                  config_dcf: savePayload.config_dcf,
+                })
+              : await trackrApi.upsertBlock(srv, wsId, savePayload);
             if (epoch !== scopeEpochRef.current) return;
             setConnected(true);
             if (blockSaveSeqRef.current.get(saved.id) !== seq) return;
@@ -1979,6 +2158,13 @@ function TrackrMobileInner() {
     async (blk: PageBlock) => {
       if (!activeServer || activeWsId <= 0) return;
       try {
+        if (isLocalServer(activeServer)) {
+          await deleteLocalBlock(activeWsId, blk.id);
+          setBlocks((prev) => prev.filter((b) => b.id !== blk.id));
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          showToast("Removed from page", "info");
+          return;
+        }
         const step = await trackrApi.trashBlock(activeServer, activeWsId, blk.id);
         const removedIds = new Set(step.blocks.length > 0 ? step.blocks : [blk.id]);
         setBlocks((prev) => prev.filter((b) => !removedIds.has(b.id)));
@@ -2024,7 +2210,11 @@ function TrackrMobileInner() {
     async (rowIds: number[], targetParentId: number | null) => {
       if (!activeServer || activeWsId <= 0 || rowIds.length === 0) return;
       try {
-        if (targetParentId !== null) {
+        if (isLocalServer(activeServer)) {
+          for (const id of rowIds) {
+            await updateLocalNode(activeWsId, id, { parent_id: targetParentId });
+          }
+        } else if (targetParentId !== null) {
           await trackrApi.movePages(activeServer, activeWsId, rowIds, { page: targetParentId });
         } else {
           for (const id of rowIds) {
@@ -2044,7 +2234,13 @@ function TrackrMobileInner() {
     async (rowIds: number[]) => {
       if (!activeServer || activeWsId <= 0 || rowIds.length === 0) return;
       try {
-        await trackrApi.trashItems(activeServer, activeWsId, { nodeIds: rowIds });
+        if (isLocalServer(activeServer)) {
+          for (const id of rowIds) {
+            await trashLocalNode(activeWsId, id);
+          }
+        } else {
+          await trackrApi.trashItems(activeServer, activeWsId, { nodeIds: rowIds });
+        }
         const idSet = new Set(rowIds);
         setNodes((prev) =>
           prev.map((n) => (idSet.has(n.id) ? { ...n, props: { ...n.props, _trashed: true } } : n)),
@@ -2078,11 +2274,19 @@ function TrackrMobileInner() {
     async (name: string, schemaDcf: string, scopeNodeId: number | null = null) => {
       if (!activeServer || activeWsId <= 0) return;
       try {
-        await trackrApi.upsertModel(activeServer, activeWsId, {
-          name,
-          schema_dcf: schemaDcf,
-          scope_node_id: scopeNodeId,
-        });
+        if (isLocalServer(activeServer)) {
+          await saveLocalModel(activeWsId, {
+            name,
+            schema_dcf: schemaDcf,
+            scope_node_id: scopeNodeId,
+          });
+        } else {
+          await trackrApi.upsertModel(activeServer, activeWsId, {
+            name,
+            schema_dcf: schemaDcf,
+            scope_node_id: scopeNodeId,
+          });
+        }
         showToast(`Saved model "${name}"`, "ok");
         void loadVault(activeServer, activeWsId, { silent: true });
       } catch (err) {
@@ -2146,7 +2350,9 @@ function TrackrMobileInner() {
   const handleCreateWorkspace = useCallback(
     async (name: string) => {
       if (!activeServer) return;
-      const ws = await trackrApi.createWorkspace(activeServer, name);
+      const ws = isLocalServer(activeServer)
+        ? await createLocalWorkspace(name)
+        : await trackrApi.createWorkspace(activeServer, name);
       setWorkspaces((prev) => [...prev, ws]);
       showToast(`Created workspace "${ws.name}"`, "ok");
       void loadVault(activeServer, ws.id, { resetScope: true });
@@ -2157,7 +2363,9 @@ function TrackrMobileInner() {
   const handleRenameWorkspace = useCallback(
     async (wsTarget: Workspace, name: string) => {
       if (!activeServer) return;
-      const ws = await trackrApi.updateWorkspace(activeServer, wsTarget.id, { name });
+      const ws = isLocalServer(activeServer)
+        ? await renameLocalWorkspace(wsTarget.id, { name })
+        : await trackrApi.updateWorkspace(activeServer, wsTarget.id, { name });
       setWorkspaces((prev) => prev.map((w) => (w.id === ws.id ? ws : w)));
       showToast(`Renamed workspace to "${ws.name}"`, "ok");
     },
@@ -2167,7 +2375,15 @@ function TrackrMobileInner() {
   const handleDeleteWorkspace = useCallback(
     async (wsTarget: Workspace) => {
       if (!activeServer) return;
-      await trackrApi.deleteWorkspace(activeServer, wsTarget.id);
+      if (isLocalServer(activeServer)) {
+        const res = await deleteLocalWorkspace(wsTarget.id);
+        if (!res.deleted) {
+          showToast("Cannot delete the last workspace", "error");
+          return;
+        }
+      } else {
+        await trackrApi.deleteWorkspace(activeServer, wsTarget.id);
+      }
       const remaining = workspaces.filter((w) => w.id !== wsTarget.id);
       setWorkspaces(remaining);
       showToast("Deleted workspace", "info");
@@ -2180,34 +2396,87 @@ function TrackrMobileInner() {
 
   const handleAttachCapturePhotos = useCallback(
     async (node: TrackrNode, photos: CapturePhotoAsset[]) => {
-      if (!activeServer || activeWsId <= 0 || node.id <= 0 || photos.length === 0) return;
+      if (!activeServer || activeWsId <= 0 || photos.length === 0) return;
       const srv = activeServer;
       const wsId = activeWsId;
       const epoch = scopeEpochRef.current;
       const mdLines: string[] = [];
+
+      // Local vault or offline / temp node: stage photos locally via trackr-offline:// so they are never dropped
+      if (isLocalServer(srv) || !connected || node.id <= 0) {
+        for (const photo of photos) {
+          const staged = await stageOfflineAttachmentFile(photo.uri, photo.filename, photo.mimeType);
+          if (!isLocalServer(srv)) {
+            await enqueueOfflineAttachment({
+              attId: staged.attId,
+              serverId: srv.id,
+              vault: srv.activeVault,
+              wsId,
+              nodeId: node.id,
+              filename: photo.filename,
+              mimeType: photo.mimeType,
+              localUri: staged.localUri,
+              offlineUrl: staged.offlineUrl,
+            });
+          }
+          mdLines.push(`![${photo.filename}](${staged.offlineUrl})`);
+        }
+        if (mdLines.length === 0) return;
+        const currentBody = bodiesCacheRef.current[String(node.id)] ?? node.body_md ?? "";
+        const nextBody = currentBody.trim()
+          ? `${currentBody.trimEnd()}\n\n${mdLines.join("\n")}\n`
+          : `${mdLines.join("\n")}\n`;
+        await handleSavePatch(node.id, { body_md: nextBody });
+        return;
+      }
+
       for (const photo of photos) {
-        const { attachment } = await trackrApi.uploadBlob(
-          srv,
-          wsId,
-          photo.uri,
-          photo.filename,
-          photo.mimeType,
-          node.id,
-        );
-        mdLines.push(`![${attachment.filename}](${attachment.url})`);
+        try {
+          const { attachment } = await trackrApi.uploadBlob(
+            srv,
+            wsId,
+            photo.uri,
+            photo.filename,
+            photo.mimeType,
+            node.id,
+          );
+          mdLines.push(`![${attachment.filename}](${attachment.url})`);
+        } catch (err) {
+          if (isNetworkOrTransientError(err)) {
+            const staged = await stageOfflineAttachmentFile(photo.uri, photo.filename, photo.mimeType);
+            await enqueueOfflineAttachment({
+              attId: staged.attId,
+              serverId: srv.id,
+              vault: srv.activeVault,
+              wsId,
+              nodeId: node.id,
+              filename: photo.filename,
+              mimeType: photo.mimeType,
+              localUri: staged.localUri,
+              offlineUrl: staged.offlineUrl,
+            });
+            mdLines.push(`![${photo.filename}](${staged.offlineUrl})`);
+          } else {
+            throw err;
+          }
+        }
       }
       if (mdLines.length === 0) return;
       const currentBody = bodiesCacheRef.current[String(node.id)] ?? node.body_md ?? "";
       const nextBody = currentBody.trim()
         ? `${currentBody.trimEnd()}\n\n${mdLines.join("\n")}\n`
         : `${mdLines.join("\n")}\n`;
+      if (mdLines.some((l) => l.includes("trackr-offline://"))) {
+        await handleSavePatch(node.id, { body_md: nextBody });
+        return;
+      }
       const updated = await trackrApi.updateNode(srv, wsId, node.id, { body_md: nextBody });
       void updateCachedNodeBody(srv.id, srv.activeVault, wsId, updated, srv.username);
       if (epoch !== scopeEpochRef.current) return;
       bodiesCacheRef.current[String(updated.id)] = updated.body_md;
       setNodes((prev) => prev.map((n) => (n.id === updated.id ? { ...n, ...updated } : n)));
     },
-    [activeServer, activeWsId],
+    [activeServer, activeWsId, connected, handleSavePatch],
   );
 
   const handleCreatePage = useCallback(
@@ -2221,7 +2490,9 @@ function TrackrMobileInner() {
       const wsId = activeWsId;
       const epoch = scopeEpochRef.current;
       try {
-        const made = await trackrApi.createPage(srv, wsId, input);
+        const made = isLocalServer(srv)
+          ? await createLocalNode(wsId, input)
+          : await trackrApi.createPage(srv, wsId, input);
         void updateCachedNodeBody(
           srv.id,
           srv.activeVault,
@@ -2278,7 +2549,7 @@ function TrackrMobileInner() {
               vault: srv.activeVault,
               wsId,
               nodeId: tempId,
-              payload: input as unknown as Record<string, unknown>,
+              payload: input,
             });
           } catch (qErr) {
             if (epoch === scopeEpochRef.current) {
@@ -2325,7 +2596,6 @@ function TrackrMobileInner() {
             }
             void refreshPendingCountRef.current?.();
             setConnected(false);
-            setCaptureOpen(false);
             showToast(
               `Saved "${optimisticNode.title}" offline — will sync when online`,
               "info",
@@ -2883,6 +3153,17 @@ function TrackrMobileInner() {
         );
       };
 
+      // Local-only vault trash
+      if (isLocalServer(srv)) {
+        const step = await trashLocalNode(wsId, node.id);
+        if (epoch !== scopeEpochRef.current) return;
+        const updatedMap = new Map(step.nodes.map((n) => [n.id, n]));
+        const trashedBlockIds = new Set<number>(step.blocks ?? []);
+        applyLocalTrash(updatedMap, trashedBlockIds);
+        showToast(`Moved "${node.title || "Untitled"}" to Trash`, "ok");
+        return;
+      }
+
       // Unsynced offline-created temp node: cancel its queued create + updates locally
       if (isTempNodeId(node.id)) {
         try {
@@ -2995,7 +3276,9 @@ function TrackrMobileInner() {
       const wsId = activeWsId;
       const epoch = scopeEpochRef.current;
       try {
-        const res = await trackrApi.restoreNode(srv, wsId, node.id);
+        const res = isLocalServer(srv)
+          ? await restoreLocalNode(wsId, node.id)
+          : await trackrApi.restoreNode(srv, wsId, node.id);
         if (epoch !== scopeEpochRef.current) return;
         const updatedMap = new Map(res.nodes.map((n) => [n.id, n]));
         setNodes((prev) => {
@@ -3017,20 +3300,25 @@ function TrackrMobileInner() {
           });
         }
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        showToast(`Restored "${node.title || "Untitled"}"`, "ok");
       } catch (err) {
         if (epoch === scopeEpochRef.current) {
           Alert.alert("Restore failed", err instanceof Error ? err.message : "Error");
         }
       }
     },
-    [activeServer, activeWsId],
+    [activeServer, activeWsId, showToast],
   );
 
   const handlePurgeNode = useCallback(
     async (node: TrackrNode) => {
       if (!activeServer || activeWsId <= 0) return;
       try {
-        await trackrApi.purgeNode(activeServer, activeWsId, node.id);
+        if (isLocalServer(activeServer)) {
+          await purgeLocalNode(activeWsId, node.id);
+        } else {
+          await trackrApi.purgeNode(activeServer, activeWsId, node.id);
+        }
         delete bodiesCacheRef.current[String(node.id)];
         deleteCachedNodeBody(
           activeServer.id,
@@ -3040,11 +3328,12 @@ function TrackrMobileInner() {
           activeServer.username,
         );
         setNodes((prev) => prev.filter((n) => n.id !== node.id));
+        showToast(`Deleted "${node.title || "Untitled"}" permanently`, "info");
       } catch (err) {
         Alert.alert("Delete failed", err instanceof Error ? err.message : "Error");
       }
     },
-    [activeServer, activeWsId],
+    [activeServer, activeWsId, showToast],
   );
 
   const handleEmptyTrash = useCallback(async (): Promise<boolean> => {
@@ -3053,7 +3342,11 @@ function TrackrMobileInner() {
     const wsId = activeWsId;
     const epoch = scopeEpochRef.current;
     try {
-      await trackrApi.emptyTrash(srv, wsId);
+      if (isLocalServer(srv)) {
+        await emptyLocalTrash(wsId);
+      } else {
+        await trackrApi.emptyTrash(srv, wsId);
+      }
       if (epoch !== scopeEpochRef.current) return true;
       setNodes((prev) => {
         for (const n of prev) {
@@ -3160,10 +3453,156 @@ function TrackrMobileInner() {
     persistServers(next, nextActive);
   };
 
-  const handleServerUrlUpdated = (serverId: string, url: string) => {
-    const next = servers.map((s) => (s.id === serverId ? { ...s, activeUrl: url } : s));
-    persistServers(next, activeServerId);
-  };
+  const handleServerUrlUpdated = useCallback((serverId: string, url: string) => {
+    setServers((prev) => {
+      const next = prev.map((s) => (s.id === serverId ? { ...s, activeUrl: url } : s));
+      void saveSavedServers(next, activeServerId);
+      return next;
+    });
+  }, [activeServerId]);
+
+  const handleUpdateServerUrls = useCallback(async (serverId: string, urls: string[]) => {
+    const next = await updateServerUrls(serverId, urls);
+    setServers(next);
+  }, []);
+
+  const handleStartLocalVault = useCallback(async () => {
+    const localSrv = await ensureLocalServer();
+    const { servers: updated } = await loadSavedServers();
+    persistServers(updated, localSrv.id);
+    setConnectSheetOpen(false);
+    setConnectReauthServer(null);
+    showToast("Local vault ready on this device", "ok");
+  }, [persistServers, showToast]);
+
+  const handleDownloadVaultOffline = useCallback(async (): Promise<{ downloaded: number }> => {
+    if (!activeServer || activeWsId <= 0 || isLocalServer(activeServer)) {
+      return { downloaded: nodesRef.current.length };
+    }
+    const boot = await trackrApi.bootstrap(activeServer, activeWsId, "1");
+    const nextBodies: Record<string, string> = { ...bodiesCacheRef.current };
+    let count = 0;
+    for (const n of boot.nodes) {
+      if (!n.body_omitted) {
+        nextBodies[String(n.id)] = n.body_md;
+        count += 1;
+      }
+    }
+    bodiesCacheRef.current = nextBodies;
+    lastBootstrapRef.current = boot;
+    await saveCachedSnapshot(
+      activeServer.id,
+      activeServer.activeVault,
+      boot,
+      nextBodies,
+      boot.workspace_id,
+      activeServer.username,
+    );
+    setNodes(boot.nodes);
+    setBlocks(boot.blocks ?? []);
+    return { downloaded: count };
+  }, [activeServer, activeWsId]);
+
+  const handleCloseOtherTabs = useCallback((keepTabId: string) => {
+    setTabs((prev) => {
+      const keep = prev.find((t) => t.id === keepTabId) ?? prev[0];
+      return keep ? [keep] : [createInitialTab(null)];
+    });
+    setActiveTabId(keepTabId);
+  }, []);
+
+  const handleToggleOpenTaskCheckbox = useCallback(
+    (node: TrackrNode, lineIdx: number) => {
+      const body = bodiesCacheRef.current[String(node.id)] ?? node.body_md ?? "";
+      const lines = body.replace(/\r\n/g, "\n").split("\n");
+      if (lineIdx < 0 || lineIdx >= lines.length) return;
+      lines[lineIdx] = lines[lineIdx].replace(/^(\s*[-*+]\s+)\[\s\](\s+)/, "$1[x]$2");
+      void handleSavePatch(node.id, { body_md: lines.join("\n") });
+      showToast("Task completed", "ok");
+    },
+    [handleSavePatch, showToast],
+  );
+
+  const handleCompleteOpenTaskNode = useCallback(
+    (node: TrackrNode) => {
+      const propsPatch: Record<string, PropValue> = {};
+      if ("Done" in (node.props ?? {})) propsPatch.Done = true;
+      else if ("done" in (node.props ?? {})) propsPatch.done = true;
+      else if ("Status" in (node.props ?? {})) propsPatch.Status = "Done";
+      else if ("status" in (node.props ?? {})) propsPatch.status = "Done";
+      else propsPatch.Done = true;
+      void handleSavePatch(node.id, { props: propsPatch });
+      showToast(`Completed "${node.title || "task"}"`, "ok");
+    },
+    [handleSavePatch, showToast],
+  );
+
+  // Persist open tabs & active tab per server/vault/workspace across app restarts
+  useEffect(() => {
+    if (booting || !activeServer || activeWsId <= 0) return;
+    const scope = `${activeServer.id}::${activeServer.activeVault}::${activeWsId}`;
+    if (tabsHydratedScopeRef.current !== scope) return;
+    const timer = setTimeout(() => {
+      savePersistedTabs(activeServer.id, activeServer.activeVault, activeWsId, {
+        tabs,
+        activeTabId,
+      });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [booting, activeServer?.id, activeServer?.activeVault, activeWsId, tabs, activeTabId]);
+
+  // Deep link handler: trackr://daily, trackr://capture, trackr://tasks, trackr://search, trackr://page/<id>, trackr://connect
+  const handleDeepLinkUrl = useCallback(
+    (rawUrl: string | null | undefined) => {
+      if (!rawUrl || !rawUrl.toLowerCase().startsWith("trackr://")) return;
+      try {
+        const parsed = new URL(rawUrl);
+        const host = (parsed.hostname || "").toLowerCase();
+        const pathParts = parsed.pathname.split("/").filter(Boolean);
+        if (host === "connect") {
+          setConnectSheetOpen(true);
+          return;
+        }
+        if (!activeServerRef.current) return;
+        if (host === "daily") {
+          void handleOpenOrCreateToday();
+        } else if (host === "tasks") {
+          setOpenTasksOpen(true);
+        } else if (host === "search") {
+          const q = parsed.searchParams.get("q") || "";
+          setSearchInitialQuery(q);
+          setSearchOpen(true);
+        } else if (host === "capture") {
+          setCaptureBlock(null);
+          setCaptureParentId(null);
+          setCaptureModel(null);
+          setCaptureInitialProps(null);
+          setCaptureInitialTitle(parsed.searchParams.get("title"));
+          setCaptureInitialBody(parsed.searchParams.get("body"));
+          setCaptureOpen(true);
+        } else if (host === "page" && pathParts[0]) {
+          const id = Number(pathParts[0]);
+          if (Number.isFinite(id) && id > 0) {
+            openNodeInCurrentTab(id);
+          }
+        }
+      } catch {
+        // ignore malformed deep link
+      }
+    },
+    [handleOpenOrCreateToday, openNodeInCurrentTab],
+  );
+
+  useEffect(() => {
+    if (booting) return;
+    void Linking.getInitialURL().then((url) => {
+      if (url) handleDeepLinkUrl(url);
+    });
+    const sub = Linking.addEventListener("url", (ev) => {
+      handleDeepLinkUrl(ev.url);
+    });
+    return () => sub.remove();
+  }, [booting, handleDeepLinkUrl]);
 
   const handleToggleCleartextFallback = (serverId: string, allow: boolean) => {
     const next = servers.map((s) =>
@@ -3498,11 +3937,16 @@ function TrackrMobileInner() {
               : "Offline page edit";
       const msg = `${label} was rejected by the server (${err.status}): ${err.message}`;
       showToast(msg, "error");
-      Alert.alert("Offline Change Rejected", msg);
     },
     onOnlineChange: (online) => {
       setConnected(online);
       if (online) setAuthExpired(false);
+    },
+    onActiveUrlChanged: (nextUrl) => {
+      const curSrv = activeServerRef.current;
+      if (!curSrv || curSrv.activeUrl === nextUrl) return;
+      handleServerUrlUpdated(curSrv.id, nextUrl);
+      showToast("Reconnected via fallback server URL", "info");
     },
     onAuthExpired: () => {
       setConnected(false);
@@ -3521,6 +3965,20 @@ function TrackrMobileInner() {
       void loadVault(activeServerRef.current, activeWsIdRef.current || undefined);
     }
   }, [loadVault]);
+
+  const handleAutoEditConsumed = useCallback(() => {
+    setAutoEditNodeId((cur) => (cur === selectedNodeId ? null : cur));
+  }, [selectedNodeId]);
+
+  const handleOpenAiSettingsCb = useCallback(() => {
+    const targetId = selectedNodeId ?? nodesRef.current.find((n) => !isTrashedNode(n))?.id ?? null;
+    if (targetId !== null) {
+      setPageSettingsInitialTab("connections");
+      setPageSettingsNodeId(targetId);
+    } else {
+      showToast("Open or create a page to configure AI connections", "info");
+    }
+  }, [selectedNodeId, showToast]);
 
   const handleSelectNodeCb = useCallback(
     (n: TrackrNode) => openNodeInCurrentTab(n.id),
@@ -3664,11 +4122,16 @@ function TrackrMobileInner() {
   const navVaultLabel =
     activeWorkspace?.name || activeServer?.activeVaultTitle || activeServer?.name || "Vault";
 
+  const activeBannerOffset =
+    ((authExpired || liveSync.authExpired) && activeServer ? 44 : 0) +
+    (liveSync.queuePersistenceError ? 38 : 0) +
+    (!activeConflict && (liveSync.conflictCount > 0 || dismissedConflicts.length > 0) ? 40 : 0);
+
   if (booting) {
     return (
-      <SafeAreaView style={[styles.centerWrap, { backgroundColor: theme.bg }]}>
+      <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]}>
         <StatusBar style={theme.mode === "light" ? "dark" : "light"} />
-        <ActivityIndicator size="small" color={theme.accent} />
+        <PageSkeleton />
       </SafeAreaView>
     );
   }
@@ -3685,6 +4148,7 @@ function TrackrMobileInner() {
           onServerSaved={handleServerSaved}
           onRemoveServer={handleRemoveServer}
           onServerUrlUpdated={handleServerUrlUpdated}
+          onStartLocalVault={() => void handleStartLocalVault()}
         />
       </SafeAreaView>
     );
@@ -3712,6 +4176,7 @@ function TrackrMobileInner() {
           canGoBack={activeExpandedBlock !== null || (activeTab?.backStack.length ?? 0) > 0}
           saveStatus={effectiveSaveStatus}
           isPageOpen={Boolean(selectedNode && !activeExpandedBlock)}
+          titleScrolledPast={Boolean(pageHeaderState.titleScrolledPast)}
           headerRightControls={
             selectedNode && !activeExpandedBlock ? (
               <>
@@ -3742,7 +4207,7 @@ function TrackrMobileInner() {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={isEditingPage ? "Switch to reading view" : "Edit page"}
-                    hitSlop={8}
+                    hitSlop={4}
                     style={({ pressed }) => [
                       {
                         width: 32,
@@ -3770,7 +4235,7 @@ function TrackrMobileInner() {
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Open inspector"
-                  hitSlop={8}
+                  hitSlop={4}
                   style={({ pressed }) => [
                     {
                       width: 32,
@@ -3793,7 +4258,7 @@ function TrackrMobileInner() {
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Page menu"
-                  hitSlop={8}
+                  hitSlop={4}
                   style={({ pressed }) => [
                     {
                       width: 32,
@@ -3817,11 +4282,22 @@ function TrackrMobileInner() {
           resolveNode={(id) => (id !== null ? nodesById.get(id) ?? null : null)}
           onToggleSidebar={toggleDrawer}
           onGoBack={goBackInActiveTab}
-          onOpenBreadcrumb={(crumb) => openNodeInCurrentTab(crumb.id)}
-          onActivateTab={(tabId) => setActiveTabId(tabId)}
+          onOpenBreadcrumb={(crumb) => {
+            Keyboard.dismiss();
+            openNodeInCurrentTab(crumb.id);
+          }}
+          onActivateTab={(tabId) => {
+            Keyboard.dismiss();
+            setActiveTabId(tabId);
+          }}
           onCloseTab={closeTab}
-          onNewTab={openBlankNewTab}
+          onCloseOtherTabs={handleCloseOtherTabs}
+          onNewTab={() => {
+            Keyboard.dismiss();
+            openBlankNewTab();
+          }}
           onRetryConnect={() => void loadVault(activeServer, activeWsId || undefined)}
+          onScrollToTop={() => pageHeaderActionsRef.current?.scrollToTop()}
         />
       </View>
 
@@ -4010,19 +4486,34 @@ function TrackrMobileInner() {
             onSaveStatusChange={handleSaveStatusChange}
             pageHeaderActionsRef={pageHeaderActionsRef}
             onHeaderStateChange={setPageHeaderState}
+            extraTopOffset={activeBannerOffset}
+            onOpenAiSettings={handleOpenAiSettingsCb}
             autoEdit={autoEditNodeId === selectedNode.id}
-            onAutoEditConsumed={() =>
-              setAutoEditNodeId((cur) => (cur === selectedNode.id ? null : cur))
-            }
+            onAutoEditConsumed={handleAutoEditConsumed}
           />
         ) : (
           /* Trackr Blank / New Tab Picker View */
-          <ScrollView contentContainerStyle={styles.newTabScroll}>
+          <ScrollView
+            contentContainerStyle={[
+              styles.newTabScroll,
+              {
+                paddingLeft: Math.max(18, insets.left),
+                paddingRight: Math.max(18, insets.right),
+                maxWidth: winWidth >= 768 ? 640 : undefined,
+                width: "100%",
+                alignSelf: winWidth >= 768 ? "center" : undefined,
+              },
+            ]}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={handleRefreshActive}
+                tintColor={theme.accent}
+              />
+            }
+          >
             {refreshing && nodes.length === 0 ? (
-              <View style={styles.emptyCenter}>
-                <ActivityIndicator size="small" color={theme.accent} />
-                <Text style={[styles.emptySub, { color: theme.textMuted }]}>Loading vault...</Text>
-              </View>
+              <PageSkeleton />
             ) : (
               <>
                 <View style={styles.newTabHero}>
@@ -4065,6 +4556,17 @@ function TrackrMobileInner() {
                       <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Daily</Text>
                     </Pressable>
                   )}
+
+                  <Pressable
+                    style={[
+                      styles.outlineBtn,
+                      { borderColor: theme.borderStrong, backgroundColor: theme.bgCard },
+                    ]}
+                    onPress={() => setOpenTasksOpen(true)}
+                  >
+                    <IconCheckSquare size={15} color={theme.text} />
+                    <Text style={[styles.outlineBtnTxt, { color: theme.text }]}>Tasks</Text>
+                  </Pressable>
 
                   <Pressable
                     style={[
@@ -4246,12 +4748,14 @@ function TrackrMobileInner() {
           pointerEvents={!drawerOpen || drawerDragging ? "box-only" : "none"}
         />
 
-        {/* Invisible right-edge swipe catcher for pulling RightInspectorDrawer open. */}
-        <View
-          {...rightEdgeSwipeResponder.panHandlers}
-          style={styles.rightEdgeSwipeCatcher}
-          pointerEvents={!rightDrawerOpen || rightDrawerDragging ? "box-only" : "none"}
-        />
+        {/* Invisible right-edge swipe catcher for pulling RightInspectorDrawer open (only when a page is open). */}
+        {selectedNode !== null && (
+          <View
+            {...rightEdgeSwipeResponder.panHandlers}
+            style={styles.rightEdgeSwipeCatcher}
+            pointerEvents={!rightDrawerOpen || rightDrawerDragging ? "box-only" : "none"}
+          />
+        )}
 
         {/* Sleek Floating Toast Banner above MobileNavBar */}
         {toast && (
@@ -4313,10 +4817,16 @@ function TrackrMobileInner() {
         isViewer={isViewer}
         onToggleDrawer={toggleDrawer}
         onOpenSearch={() => {
+          Keyboard.dismiss();
           closeDrawer();
           setPaletteOpen(true);
         }}
+        onOpenDaily={() => {
+          Keyboard.dismiss();
+          void handleOpenOrCreateToday();
+        }}
         onOpenCapture={() => {
+          Keyboard.dismiss();
           closeDrawer();
           if (selectedNode && isCollectionPage(selectedNode)) {
             const primaryCol = blocks.find(
@@ -4366,6 +4876,8 @@ function TrackrMobileInner() {
         allNodes={nodes}
         username={activeServer?.username}
         activeHeading={activeHeadingSlug}
+        connected={connected}
+        scopeKey={metaScopeKey(activeServer.id, activeServer.activeVault)}
         onClose={closeRightDrawer}
         onSnapOpen={snapRightDrawerOpen}
         onOpenNode={(n) => openNodeInCurrentTab(n.id)}
@@ -4481,6 +4993,8 @@ function TrackrMobileInner() {
         onCollapseAll={() => setExpandedIds({})}
         onRevealActivePage={handleRevealActivePage}
         onOpenBookmarks={() => setBookmarksOpen(true)}
+        onOpenTasks={() => setOpenTasksOpen(true)}
+        onRefresh={handleRefreshActive}
         onNewPage={(parent) => {
           setCaptureBlock(null);
           setCaptureParentId(parent?.id ?? null);
@@ -4506,6 +5020,7 @@ function TrackrMobileInner() {
         activeWsId={activeWsId}
         connected={connected}
         pendingByVault={liveSync.pendingByVault}
+        conflictsByVault={liveSync.conflictsByVault}
         totalServerPendingCount={liveSync.totalServerPendingCount}
         onSyncAllVaults={() => {
           void liveSync.syncAllVaults().then(() => {
@@ -4520,6 +5035,7 @@ function TrackrMobileInner() {
         onAddServer={() => setConnectSheetOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenServerAdmin={() => setServerAdminOpen(true)}
+        onOpenTasks={() => setOpenTasksOpen(true)}
         onOpenGraph={() => setGraphOpen(true)}
         onOpenActivity={() => setActivityOpen(true)}
         onOpenVaultHealth={() => setVaultHealthOpen(true)}
@@ -4532,7 +5048,7 @@ function TrackrMobileInner() {
         }}
       />
 
-      {captureOpen && (
+      {captureMounted && (
         <QuickCaptureModal
           visible={captureOpen}
           nodes={nodes}
@@ -4544,7 +5060,13 @@ function TrackrMobileInner() {
           defaultCollectionBlock={captureBlock}
           defaultModel={captureModel}
           defaultInitialProps={captureInitialProps}
-          onClose={() => setCaptureOpen(false)}
+          defaultTitle={captureInitialTitle}
+          defaultBody={captureInitialBody}
+          onClose={() => {
+            setCaptureOpen(false);
+            setCaptureInitialTitle(null);
+            setCaptureInitialBody(null);
+          }}
           onSubmit={handleCreatePage}
           onAttachPhotos={handleAttachCapturePhotos}
         />
@@ -4580,13 +5102,14 @@ function TrackrMobileInner() {
         }}
       />
 
-      {/* MOB-PERF-01: Conditionally mount heavy modals so closed modals do zero work */}
-      {searchOpen && (
+      {/* MOB-PERF-01: Conditionally mount heavy modals with exit-animation grace window */}
+      {searchMounted && (
         <SearchModal
           visible={searchOpen}
           server={activeServer}
           workspaceId={activeWsId}
           nodes={nodes}
+          connected={connected}
           initialQuery={searchInitialQuery}
           onClose={() => {
             setSearchOpen(false);
@@ -4644,7 +5167,7 @@ function TrackrMobileInner() {
         />
       )}
 
-      {paletteOpen && (
+      {paletteMounted && (
         <CommandPaletteModal
           visible={paletteOpen}
           onClose={() => setPaletteOpen(false)}
@@ -4710,6 +5233,7 @@ function TrackrMobileInner() {
             })
           }
           onDailyNote={dailyNotesEnabled ? () => void handleOpenOrCreateToday() : undefined}
+          onOpenTasks={() => deferAfterModalClose(() => setOpenTasksOpen(true))}
           onPageSettings={
             selectedNode
               ? () => {
@@ -4737,7 +5261,7 @@ function TrackrMobileInner() {
         />
       )}
 
-      {workspaceAutomationsOpen && (
+      {workspaceAutomationsMounted && (
         <WorkspaceAutomationsModal
           visible={workspaceAutomationsOpen}
           onClose={() => setWorkspaceAutomationsOpen(false)}
@@ -5102,7 +5626,7 @@ function TrackrMobileInner() {
         />
       )}
 
-      {settingsOpen && (
+      {settingsMounted && (
         <SettingsModal
           visible={settingsOpen}
           servers={servers}
@@ -5122,13 +5646,16 @@ function TrackrMobileInner() {
           onAddServer={() => deferAfterModalClose(() => setConnectSheetOpen(true))}
           onRemoveServer={handleRemoveServer}
           onServerUrlUpdated={handleServerUrlUpdated}
+          onUpdateServerUrls={handleUpdateServerUrls}
           onToggleCleartextFallback={handleToggleCleartextFallback}
           onOpenServerAdmin={() => deferAfterModalClose(() => setServerAdminOpen(true))}
           onCacheCleared={() => {
             bodiesCacheRef.current = {};
           }}
+          onDownloadVaultOffline={handleDownloadVaultOffline}
           pendingOfflineCount={pendingOfflineCount}
           pendingByVault={liveSync.pendingByVault}
+          conflictsByVault={liveSync.conflictsByVault}
           totalServerPendingCount={liveSync.totalServerPendingCount}
           onSyncAllVaults={() => {
             void liveSync.syncAllVaults().then(() => {
@@ -5143,7 +5670,19 @@ function TrackrMobileInner() {
         />
       )}
 
-      {trashOpen && (
+      {openTasksMounted && (
+        <OpenTasksModal
+          visible={openTasksOpen}
+          nodes={nodes}
+          isViewer={isViewer}
+          onClose={() => setOpenTasksOpen(false)}
+          onOpenNode={(n) => openNodeInCurrentTab(n.id)}
+          onToggleCheckboxTask={handleToggleOpenTaskCheckbox}
+          onCompleteNodeTask={handleCompleteOpenTaskNode}
+        />
+      )}
+
+      {trashMounted && (
         <TrashModal
           visible={trashOpen}
           trashedNodes={trashedNodes}
@@ -5152,6 +5691,7 @@ function TrackrMobileInner() {
           isViewer={isViewer}
           isVaultOwner={isVaultOwner}
           onClose={() => setTrashOpen(false)}
+          onRefresh={handleRefreshActive}
           onRestore={(n) => void handleRestoreNode(n)}
           onPurge={(n) => void handlePurgeNode(n)}
           onRestoreBlock={async (blk) => {
@@ -5166,7 +5706,7 @@ function TrackrMobileInner() {
         />
       )}
 
-      {connectSheetOpen && (
+      {connectSheetMounted && (
         <BottomSheet
           visible={connectSheetOpen}
           onClose={() => {
@@ -5184,6 +5724,7 @@ function TrackrMobileInner() {
             onServerSaved={handleServerSaved}
             onRemoveServer={handleRemoveServer}
             onServerUrlUpdated={handleServerUrlUpdated}
+            onStartLocalVault={() => void handleStartLocalVault()}
             onClose={() => {
               setConnectSheetOpen(false);
               setConnectReauthServer(null);
@@ -5214,7 +5755,7 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     left: 0,
-    width: 28,
+    width: 16,
     zIndex: 10,
   },
   rightEdgeSwipeCatcher: {
@@ -5222,7 +5763,7 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     right: 0,
-    width: 28,
+    width: 16,
     zIndex: 10,
   },
   emptyCenter: {

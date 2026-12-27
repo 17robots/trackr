@@ -89,7 +89,7 @@ fn test_connection_input_compile_filter_and_enrich() {
     testing.expect(strings.contains(gh_spec.url, "/repos/17robots/trackr/issues"), "repo URL compiled")
     testing.expect(strings.contains(gh_spec.url, "labels=bug"), "label query encoded")
     gh_pr := json.parse("{\"id\":10,\"title\":\"Fix\",\"pull_request\":{\"url\":\"https://x\"}}") catch &json.Nil
-    gh_issue := json.parse("{\"id\":11,\"number\":42,\"title\":\"Crash\",\"state\":\"open\",\"user\":{\"login\":\"mdray\"},\"labels\":[{\"name\":\"bug\"},{\"name\":\"desktop\"}],\"html_url\":\"https://github.com/17robots/trackr/issues/42\"}") catch &json.Nil
+    gh_issue := json.parse("{\"id\":11,\"number\":42,\"title\":\"Crash\",\"state\":\"open\",\"user\":{\"login\":\"alex\"},\"labels\":[{\"name\":\"bug\"},{\"name\":\"desktop\"}],\"html_url\":\"https://github.com/17robots/trackr/issues/42\"}") catch &json.Nil
     testing.expect(!input_item_matches_filters("github_issues", gh_cfg, gh_pr), "PR excluded from issues")
     testing.expect(input_item_matches_filters("github_issues", gh_cfg, gh_issue), "issue passes")
     gh_en := json.parse(enrich_input_item_json("github_issues", gh_cfg, "{\"id\":11}", gh_issue)) catch &json.Nil

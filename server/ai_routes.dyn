@@ -103,7 +103,7 @@ fn handle_ai_providers(res: *http.Response, req: *const http.Request, app: *Serv
         is_ai := core.is_ai_provider_id(c.provider)
         mj := core.get_integration_pack_manifest(app.engine, ws_id, c.provider)
         if !is_ai && !core.is_ai_manifest(mj) { continue }
-        full_conn := core.get_connection(app.engine, ws_id, c.name) catch (.{})
+        full_conn := core.get_connection(app.engine, ws_id, c.name) catch .{}
         cfg := core.resolve_ai_provider_config(app.engine, ws_id, &full_conn)
         json.object_begin(&w)
         json.field(&w, "name", c.name)

@@ -1,8 +1,9 @@
 import { Directory, File, Paths } from "expo-file-system";
 import * as SecureStore from "expo-secure-store";
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import * as RN from "react-native";
 
-export type MobileThemeId =
+export type ConcreteMobileThemeId =
   | "notion"
   | "notion-light"
   | "paper"
@@ -11,6 +12,22 @@ export type MobileThemeId =
   | "tokyo-night"
   | "catppuccin"
   | "rosepine";
+
+export type MobileThemeId = "system" | ConcreteMobileThemeId;
+
+const IS_IOS = RN.Platform?.OS === "ios";
+export const MONO_FONT_FAMILY = IS_IOS ? "Menlo" : "monospace";
+export const SERIF_FONT_FAMILY = IS_IOS ? "Georgia" : "serif";
+
+export function getEditorFontFamily(font: MobileEditorFont): string | undefined {
+  if (font === "serif") return SERIF_FONT_FAMILY;
+  if (font === "mono") return MONO_FONT_FAMILY;
+  return undefined;
+}
+
+export function scaledFont(base: number, scaleFactor: number): number {
+  return Math.round(base * scaleFactor * 10) / 10;
+}
 
 export type MobileUiScale = "compact" | "comfortable" | "spacious";
 export type MobileEditorFont = "sans" | "serif" | "mono";
@@ -30,7 +47,7 @@ export const EDITOR_LINE_HEIGHT_MULT: Record<MobileLineHeight, number> = {
 };
 
 export interface ThemePalette {
-  id: MobileThemeId;
+  id: ConcreteMobileThemeId;
   name: string;
   mode: "dark" | "light";
   bg: string;
@@ -63,7 +80,7 @@ export interface ThemePalette {
   backdrop: string;
 }
 
-export const MOBILE_THEMES: Record<MobileThemeId, ThemePalette> = {
+export const MOBILE_THEMES: Record<ConcreteMobileThemeId, ThemePalette> = {
   notion: {
     id: "notion",
     name: "Notion Dark",
@@ -86,7 +103,7 @@ export const MOBILE_THEMES: Record<MobileThemeId, ThemePalette> = {
     textMuted: "rgba(255, 255, 255, 0.48)",
     textDim: "rgba(255, 255, 255, 0.32)",
     accent: "#7aa2e3",
-    accentText: "#ffffff",
+    accentText: "#0d1526",
     accentBg: "rgba(122, 162, 227, 0.12)",
     accentBorder: "rgba(122, 162, 227, 0.28)",
     ok: "#4dab7a",
@@ -118,10 +135,10 @@ export const MOBILE_THEMES: Record<MobileThemeId, ThemePalette> = {
     textSoft: "rgba(55, 53, 47, 0.82)",
     textMuted: "rgba(55, 53, 47, 0.72)",
     textDim: "rgba(55, 53, 47, 0.42)",
-    accent: "#2383e2",
+    accent: "#1a6ec7",
     accentText: "#ffffff",
-    accentBg: "rgba(35, 131, 226, 0.1)",
-    accentBorder: "rgba(35, 131, 226, 0.35)",
+    accentBg: "rgba(26, 110, 199, 0.1)",
+    accentBorder: "rgba(26, 110, 199, 0.35)",
     ok: "#0f7b6c",
     okBg: "rgba(15, 123, 108, 0.12)",
     warn: "#c4683b",
@@ -148,9 +165,9 @@ export const MOBILE_THEMES: Record<MobileThemeId, ThemePalette> = {
     border: "rgba(68, 56, 38, 0.12)",
     borderStrong: "rgba(68, 56, 38, 0.22)",
     text: "#2c2418",
-    textSoft: "rgba(44, 36, 24, 0.74)",
-    textMuted: "rgba(44, 36, 24, 0.52)",
-    textDim: "rgba(44, 36, 24, 0.36)",
+    textSoft: "rgba(44, 36, 24, 0.78)",
+    textMuted: "rgba(44, 36, 24, 0.68)",
+    textDim: "rgba(44, 36, 24, 0.44)",
     accent: "#b45309",
     accentText: "#ffffff",
     accentBg: "rgba(180, 83, 9, 0.11)",
@@ -341,8 +358,6 @@ export const MOBILE_THEME_LIST: ThemePalette[] = [
   MOBILE_THEMES.rosepine,
 ];
 
-export const COLORS: ThemePalette = MOBILE_THEMES.notion;
-
 const LEGACY_THEME_KEY = "trackr.mobile.theme.v2";
 const LEGACY_THEME_V1 = "trackr.mobile.theme.v1";
 
@@ -353,11 +368,22 @@ function prefsFile(): File {
 }
 
 function resolveThemeId(raw: string | null | undefined): MobileThemeId {
-  if (!raw) return "notion";
-  if (raw in MOBILE_THEMES) return raw as MobileThemeId;
+  if (!raw) return "system";
+  if (raw === "system") return "system";
+  if (raw in MOBILE_THEMES) return raw as ConcreteMobileThemeId;
   if (raw === "nord") return "nordic";
   if (raw === "rose-pine") return "rosepine";
-  return "notion";
+  return "system";
+}
+
+export function resolveEffectiveTheme(
+  themeId: MobileThemeId,
+  colorScheme: "light" | "dark" | null | undefined,
+): ThemePalette {
+  if (themeId === "system") {
+    return colorScheme === "light" ? MOBILE_THEMES["notion-light"] : MOBILE_THEMES.notion;
+  }
+  return MOBILE_THEMES[themeId] ?? MOBILE_THEMES.notion;
 }
 
 function resolveUiScale(raw: string | null | undefined): MobileUiScale {
@@ -452,7 +478,7 @@ function readInitialUiPrefsSync(): InitialUiPrefs {
     // fall through to defaults / async legacy fallback
   }
   return {
-    themeId: "notion",
+    themeId: "system",
     uiScale: "comfortable",
     editorFont: "sans",
     editorLineHeight: "normal",
@@ -463,6 +489,7 @@ function readInitialUiPrefsSync(): InitialUiPrefs {
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
+  const systemColorScheme = typeof RN.useColorScheme === "function" ? RN.useColorScheme() : null;
   const initialPrefs = React.useRef(readInitialUiPrefsSync()).current;
   const [themeId, setThemeIdState] = useState<MobileThemeId>(initialPrefs.themeId);
   const [uiScale, setUiScaleState] = useState<MobileUiScale>(initialPrefs.uiScale);
@@ -527,76 +554,126 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     })();
   }, [initialPrefs.found]);
 
-  const persist = (next: {
-    themeId: MobileThemeId;
-    uiScale: MobileUiScale;
-    editorFont: MobileEditorFont;
-    editorLineHeight: MobileLineHeight;
-    sidebarSort: MobileSidebarSort;
-    dailyNotesEnabled: boolean;
-  }) => {
-    try {
-      prefsFile().write(JSON.stringify(next));
-    } catch {
-      // ignore
-    }
-  };
-
-  const setThemeId = (id: MobileThemeId) => {
-    setThemeIdState(id);
-    persist({ themeId: id, uiScale, editorFont, editorLineHeight, sidebarSort, dailyNotesEnabled });
-  };
-
-  const setUiScale = (scale: MobileUiScale) => {
-    setUiScaleState(scale);
-    persist({ themeId, uiScale: scale, editorFont, editorLineHeight, sidebarSort, dailyNotesEnabled });
-  };
-
-  const setEditorFont = (font: MobileEditorFont) => {
-    setEditorFontState(font);
-    persist({ themeId, uiScale, editorFont: font, editorLineHeight, sidebarSort, dailyNotesEnabled });
-  };
-
-  const setEditorLineHeight = (lh: MobileLineHeight) => {
-    setEditorLineHeightState(lh);
-    persist({ themeId, uiScale, editorFont, editorLineHeight: lh, sidebarSort, dailyNotesEnabled });
-  };
-
-  const setSidebarSort = (sort: MobileSidebarSort) => {
-    setSidebarSortState(sort);
-    persist({ themeId, uiScale, editorFont, editorLineHeight, sidebarSort: sort, dailyNotesEnabled });
-  };
-
-  const setDailyNotesEnabled = (enabled: boolean) => {
-    setDailyNotesEnabledState(enabled);
-    persist({ themeId, uiScale, editorFont, editorLineHeight, sidebarSort, dailyNotesEnabled: enabled });
-  };
-
-  return React.createElement(
-    ThemeCtx.Provider,
-    {
-      value: {
-        theme: MOBILE_THEMES[themeId],
-        themeId,
-        setThemeId,
-        uiScale,
-        scaleFactor: UI_SCALE_FACTOR[uiScale],
-        setUiScale,
-        editorFont,
-        setEditorFont,
-        editorLineHeight,
-        lineHeightMult: EDITOR_LINE_HEIGHT_MULT[editorLineHeight],
-        setEditorLineHeight,
-        sidebarSort,
-        setSidebarSort,
-        dailyNotesEnabled,
-        setDailyNotesEnabled,
-      },
+  const persist = useCallback(
+    (next: {
+      themeId: MobileThemeId;
+      uiScale: MobileUiScale;
+      editorFont: MobileEditorFont;
+      editorLineHeight: MobileLineHeight;
+      sidebarSort: MobileSidebarSort;
+      dailyNotesEnabled: boolean;
+    }) => {
+      try {
+        prefsFile().write(JSON.stringify(next));
+      } catch {
+        // ignore
+      }
     },
-    children,
+    [],
   );
+
+  const setThemeId = useCallback(
+    (id: MobileThemeId) => {
+      setThemeIdState(id);
+      persist({ themeId: id, uiScale, editorFont, editorLineHeight, sidebarSort, dailyNotesEnabled });
+    },
+    [persist, uiScale, editorFont, editorLineHeight, sidebarSort, dailyNotesEnabled],
+  );
+
+  const setUiScale = useCallback(
+    (scale: MobileUiScale) => {
+      setUiScaleState(scale);
+      persist({ themeId, uiScale: scale, editorFont, editorLineHeight, sidebarSort, dailyNotesEnabled });
+    },
+    [persist, themeId, editorFont, editorLineHeight, sidebarSort, dailyNotesEnabled],
+  );
+
+  const setEditorFont = useCallback(
+    (font: MobileEditorFont) => {
+      setEditorFontState(font);
+      persist({ themeId, uiScale, editorFont: font, editorLineHeight, sidebarSort, dailyNotesEnabled });
+    },
+    [persist, themeId, uiScale, editorLineHeight, sidebarSort, dailyNotesEnabled],
+  );
+
+  const setEditorLineHeight = useCallback(
+    (lh: MobileLineHeight) => {
+      setEditorLineHeightState(lh);
+      persist({ themeId, uiScale, editorFont, editorLineHeight: lh, sidebarSort, dailyNotesEnabled });
+    },
+    [persist, themeId, uiScale, editorFont, sidebarSort, dailyNotesEnabled],
+  );
+
+  const setSidebarSort = useCallback(
+    (sort: MobileSidebarSort) => {
+      setSidebarSortState(sort);
+      persist({ themeId, uiScale, editorFont, editorLineHeight, sidebarSort: sort, dailyNotesEnabled });
+    },
+    [persist, themeId, uiScale, editorFont, editorLineHeight, dailyNotesEnabled],
+  );
+
+  const setDailyNotesEnabled = useCallback(
+    (enabled: boolean) => {
+      setDailyNotesEnabledState(enabled);
+      persist({ themeId, uiScale, editorFont, editorLineHeight, sidebarSort, dailyNotesEnabled: enabled });
+    },
+    [persist, themeId, uiScale, editorFont, editorLineHeight, sidebarSort],
+  );
+
+  const resolvedTheme = useMemo(
+    () => resolveEffectiveTheme(themeId, systemColorScheme),
+    [themeId, systemColorScheme],
+  );
+
+  const ctxValue = useMemo<ThemeCtxValue>(
+    () => ({
+      theme: resolvedTheme,
+      themeId,
+      setThemeId,
+      uiScale,
+      scaleFactor: UI_SCALE_FACTOR[uiScale],
+      setUiScale,
+      editorFont,
+      setEditorFont,
+      editorLineHeight,
+      lineHeightMult: EDITOR_LINE_HEIGHT_MULT[editorLineHeight],
+      setEditorLineHeight,
+      sidebarSort,
+      setSidebarSort,
+      dailyNotesEnabled,
+      setDailyNotesEnabled,
+    }),
+    [
+      resolvedTheme,
+      themeId,
+      setThemeId,
+      uiScale,
+      setUiScale,
+      editorFont,
+      setEditorFont,
+      editorLineHeight,
+      setEditorLineHeight,
+      sidebarSort,
+      setSidebarSort,
+      dailyNotesEnabled,
+      setDailyNotesEnabled,
+    ],
+  );
+
+  return React.createElement(ThemeCtx.Provider, { value: ctxValue }, children);
 }
 
 export function useTheme(): ThemeCtxValue {
   return useContext(ThemeCtx);
+}
+
+export type NamedStyles<T> = {
+  [P in keyof T]: RN.ViewStyle | RN.TextStyle | RN.ImageStyle;
+};
+
+export function useThemedStyles<T extends NamedStyles<T>>(
+  factory: (theme: ThemePalette) => T,
+): Readonly<T> {
+  const { theme } = useTheme();
+  return useMemo(() => RN.StyleSheet.create(factory(theme)), [theme, factory]);
 }

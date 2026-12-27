@@ -109,16 +109,10 @@ fn valid_http_origin(origin: str) bool {
   return true
 }
 
-fn strip_trailing_slashes(s: str) str {
-  n := s.len
-  for n > 1 && s[n - 1] == '/' { n -= 1 }
-  return s[..n]
-}
-
 fn register_remote_token(origin: str, token: str) {
   rt := sync.acquire(&remote_tokens)
   defer sync.release(&remote_tokens)
-  clean := strip_trailing_slashes(origin)
+  clean := core.trim_trailing_slashes(origin)
   for i in 0..rt.count {
     e := &rt.entries[i]
     if #cast(str, e.origin_buf[..e.origin_len]) == clean {
@@ -137,7 +131,7 @@ fn register_remote_token(origin: str, token: str) {
 }
 
 fn lookup_remote_token(origin: str) str in region {
-  clean := strip_trailing_slashes(origin)
+  clean := core.trim_trailing_slashes(origin)
   buf: [512]u8
   n: usize = 0
   {
@@ -158,7 +152,7 @@ fn lookup_remote_token(origin: str) str in region {
 fn remote_origin_registered(origin: str) bool {
   rt := sync.acquire(&remote_tokens)
   defer sync.release(&remote_tokens)
-  clean := strip_trailing_slashes(origin)
+  clean := core.trim_trailing_slashes(origin)
   for i in 0..rt.count {
     e := &rt.entries[i]
     if #cast(str, e.origin_buf[..e.origin_len]) == clean { return true }
@@ -173,7 +167,7 @@ fn handle_remote_register(res: *http.Response, req: *const http.Request) !io.IoE
     return
   }
   body := json.parse_borrowed_bytes(req.body) catch &json.Nil
-  origin := strip_trailing_slashes(strings.trim(json.get<str>(body, "origin") catch ""))
+  origin := core.trim_trailing_slashes(strings.trim(json.get<str>(body, "origin") catch ""))
   token := strings.trim(json.get<str>(body, "token") catch "")
   if !valid_http_origin(origin) {
     try send_json(res, 400, "{\"error\":\"invalid server origin\"}")
@@ -215,7 +209,7 @@ fn handle_remote_blob(res: *http.Response, req: *const http.Request) !io.IoErr i
   }
   obuf := #alloc([]u8, 512)
   pbuf := #alloc([]u8, 1024)
-  origin := strip_trailing_slashes(strings.trim(http.query_or(req, "origin", obuf, "") catch ""))
+  origin := core.trim_trailing_slashes(strings.trim(http.query_or(req, "origin", obuf, "") catch ""))
   rpath := strings.trim(http.query_or(req, "path", pbuf, "") catch "")
   if !valid_http_origin(origin) || !remote_origin_registered(origin) || !safe_remote_blob_path(rpath) {
     try send_json(res, 403, "{\"error\":\"remote blob not allowed\"}")
@@ -265,12 +259,12 @@ fn handle_remote_blob(res: *http.Response, req: *const http.Request) !io.IoErr i
 fn expand_user_path(raw: str) str in region {
   s := strings.trim(raw)
   if s.len == 0 { return "" }
-  if s == "~" { return strip_trailing_slashes(process.environment_or("HOME", "")) }
+  if s == "~" { return core.trim_trailing_path_slashes(process.environment_or("HOME", "")) }
   if strings.starts_with(s, "~/") {
-    home := strip_trailing_slashes(process.environment_or("HOME", ""))
-    if home.len > 0 { return strip_trailing_slashes(strings.format("{}{}", home, s[1..])) }
+    home := core.trim_trailing_path_slashes(process.environment_or("HOME", ""))
+    if home.len > 0 { return core.trim_trailing_path_slashes(strings.format("{}{}", home, s[1..])) }
   }
-  return strip_trailing_slashes(s)
+  return core.trim_trailing_path_slashes(s)
 }
 
 fn path_basename(path: str) str {
@@ -724,7 +718,7 @@ fn load_desktop_state() in region {
       next_item = next_item.next
       if next_count >= MaxRemoteOrigins { break }
       if !json.is_object(item) { continue }
-      url := strip_trailing_slashes(strings.trim(json.get<str>(item, "url") catch ""))
+      url := core.trim_trailing_slashes(strings.trim(json.get<str>(item, "url") catch ""))
       if !valid_http_origin(url) { continue }
       label := strings.trim(json.get<str>(item, "label") catch "")
       if label.len == 0 { label = url }
@@ -739,7 +733,7 @@ fn load_desktop_state() in region {
       }
     }
   }
-  lv := strip_trailing_slashes(strings.trim(json.get<str>(doc, "last_vault") catch ""))
+  lv := core.trim_trailing_slashes(strings.trim(json.get<str>(doc, "last_vault") catch ""))
   st := sync.acquire(&desktop_state)
   defer sync.release(&desktop_state)
   st.servers_count = next_count
@@ -764,7 +758,7 @@ fn desktop_root_redirect(first_vault: str) str in region {
     }
     lv := #cast(str, lv_buf[..lv_len])
     if strings.starts_with(lv, "/v/") {
-      name := strip_trailing_slashes(lv[3..])
+      name := core.trim_trailing_slashes(lv[3..])
       if name.len > 0 && find_vault(name) != NoVault { return strings.format("/v/{}/", name) }
     }
     if strings.starts_with(lv, "http://") || strings.starts_with(lv, "https://") {
@@ -805,7 +799,7 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr
       next_item = next_item.next
       if next_count >= MaxRemoteOrigins { break }
       if !json.is_object(item) { continue }
-      url := strip_trailing_slashes(strings.trim(json.get<str>(item, "url") catch ""))
+      url := core.trim_trailing_slashes(strings.trim(json.get<str>(item, "url") catch ""))
       if !valid_http_origin(url) { continue }
       label := strings.trim(json.get<str>(item, "label") catch "")
       if label.len == 0 { label = url }
@@ -824,7 +818,7 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr
   has_lv := json.is_string(lv_v)
   next_lv := ""
   if has_lv {
-    lv := strip_trailing_slashes(strings.trim(lv_v.text))
+    lv := core.trim_trailing_slashes(strings.trim(lv_v.text))
     if lv.len > 0 && lv.len <= 512 { next_lv = lv }
   }
   snap := #alloc(DesktopStateSnapshot)
@@ -933,16 +927,16 @@ fn count_local_host_vaults() usize {
 }
 
 fn load_sharing_config() DesktopSharingConfig in region {
-  cfg := DesktopSharingConfig{ enabled: is_exposed(), host: "0.0.0.0", port: 8080, public_url: "" }
+  cfg := DesktopSharingConfig{ enabled: is_exposed(), host: "0.0.0.0", port: 7331, public_url: "" }
   raw := fs.read_text_bounded(sharing_config_path(), 65536) catch { return cfg }
   doc := json.parse_borrowed(raw) catch &json.Nil
   if !json.is_object(doc) { return cfg }
   cfg.enabled = json.get<bool>(doc, "enabled") catch false
   h := strings.trim(json.get<str>(doc, "host") catch "")
   if h.len > 0 { cfg.host = h }
-  p := json.get<i64>(doc, "port") catch 8080
+  p := json.get<i64>(doc, "port") catch 7331
   if p >= 1024 && p <= 65535 { cfg.port = p }
-  pub_url := strip_trailing_slashes(strings.trim(json.get<str>(doc, "public_url") catch ""))
+  pub_url := core.trim_trailing_slashes(strings.trim(json.get<str>(doc, "public_url") catch ""))
   if valid_http_origin(pub_url) { cfg.public_url = pub_url }
   return cfg
 }
@@ -1088,7 +1082,7 @@ fn handle_desktop_sharing(res: *http.Response, req: *const http.Request) !io.IoE
   }
   pub_v := json.object_get(doc, "public_url")
   if json.is_string(pub_v) {
-    pub_s := strip_trailing_slashes(strings.trim(pub_v.text))
+    pub_s := core.trim_trailing_slashes(strings.trim(pub_v.text))
     if pub_s.len > 0 && !valid_http_origin(pub_s) {
       try send_json(res, 400, "{\"error\":\"public_url must start with http:// or https://\"}")
       return

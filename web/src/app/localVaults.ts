@@ -49,12 +49,16 @@ export function isLocalVaultUrl(url: string | undefined): boolean {
   return (url ?? "").trim().toLowerCase().startsWith("local://");
 }
 
+export function isRelayVaultUrl(url: string | undefined): boolean {
+  return (url ?? "").trim().toLowerCase().startsWith("relay://");
+}
+
 export function localVaultIdFromUrl(url: string): string {
   return url.trim().replace(/^local:\/\//i, "").replace(/\/+$/, "");
 }
 
-function normUrl(url: string): string {
-  return url.trim().replace(/\/+$/, "");
+export function normUrl(url: string | undefined): string {
+  return (url ?? "").trim().replace(/\/+$/, "");
 }
 
 function makeLocalId(): string {

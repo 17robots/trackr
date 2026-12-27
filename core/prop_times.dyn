@@ -49,14 +49,3 @@ pub fn prop_times_of(eng: *const Engine, node_id: i64) []PropTime in region {
   }
   return out
 }
-
-// Sets when a property last changed value (tests, and imports that know it).
-pub fn set_prop_time(eng: *Engine, node_id: i64, key: str, at: str) !io.IoErr {
-  _ = try orm.exec_sql(
-    &eng.db,
-    "INSERT INTO prop_times (node_id, key, changed_at) VALUES ({}, {}, {}) ON CONFLICT (node_id, key) DO UPDATE SET changed_at = excluded.changed_at",
-    node_id,
-    key,
-    at,
-  )
-}

@@ -442,6 +442,7 @@ export function RunReportModal({
                       placeholderTextColor={theme.textDim}
                       autoCapitalize="none"
                       autoCorrect={false}
+                      keyboardAppearance={theme.mode}
                     />
                     <ScrollView
                       horizontal
@@ -516,6 +517,7 @@ export function RunReportModal({
                     }
                     placeholderTextColor={theme.textDim}
                     keyboardType={p.type === "number" ? "numeric" : "default"}
+                    keyboardAppearance={theme.mode}
                   />
                 </View>
               );
@@ -537,6 +539,7 @@ export function RunReportModal({
             placeholder={`${meta.name}.${meta.kind || "pdf"}`}
             placeholderTextColor={theme.textDim}
             autoCapitalize="none"
+            keyboardAppearance={theme.mode}
           />
         </View>
 

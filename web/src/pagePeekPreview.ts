@@ -112,7 +112,7 @@ export function peekCollectionRows(
     const views = parseSavedViews(cfg, "table");
     const view = views.find((v) => v.id === cfg.active_view) ?? views[0];
     hidden = new Set(view.hiddenCols ?? []);
-    const valueOf = (n: TrackrNode, field: string) => fieldValueOf(n, field, allNodes, form, formsByModel);
+    const getValue = (n: TrackrNode, field: string) => fieldValueOf(n, field, allNodes, form, formsByModel);
     rows = resolveCollectionNodes(block, allNodes, allBlocks).filter(
       (n) => view.filters.length === 0 || matchesFilters(n, view.filters, allNodes, form, formsByModel),
     );
@@ -120,7 +120,7 @@ export function peekCollectionRows(
       rows = sortByManualOrder(rows, view.manualOrder);
     } else {
       const rules = view.sorts?.length ? view.sorts : [{ field: view.sortField || "title", dir: view.sortDir || "asc" }];
-      rows = sortByRules(rows, rules, valueOf);
+      rows = sortByRules(rows, rules, getValue);
     }
   } else {
     rows = allNodes

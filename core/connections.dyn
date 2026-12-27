@@ -346,22 +346,6 @@ pub fn delete_connection(eng: *Engine, workspace_id: i64, name: str) !io.IoErr {
   _ = try orm.exec_sql(&eng.db, "DELETE FROM connections WHERE workspace_id = {} AND name = {}", workspace_id, name)
 }
 
-fn conn_url_encode(raw: str) str in region {
-  hex_chars := "0123456789ABCDEF"
-  b := strings.make_builder(raw.len * 3 + 4)
-  for c in raw {
-    unreserved := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
-    if unreserved {
-      strings.push_byte(&b, c)
-    } else {
-      strings.push_byte(&b, '%')
-      strings.push_byte(&b, hex_chars[c >> 4])
-      strings.push_byte(&b, hex_chars[c & 0x0F])
-    }
-  }
-  return strings.text(&b)
-}
-
 // Returns a valid access token for the named connection, transparently
 // refreshing via OAuth2 refresh_token when expired (or within 60 seconds).
 // Caller must NOT hold lock.
@@ -400,14 +384,14 @@ pub fn resolve_connection_token(
   region refresh_sec(label: "core.conn_token_refresh", limit: 512 * 1024, zero_on_exit: true) {
     form := strings.format(
       "grant_type=refresh_token&refresh_token={}&client_id={}",
-      conn_url_encode(conn.refresh_token),
-      conn_url_encode(conn.client_id),
+      url_encode_component(conn.refresh_token),
+      url_encode_component(conn.client_id),
     )
     if conn.client_secret.len > 0 {
-      form = strings.format("{}&client_secret={}", form, conn_url_encode(conn.client_secret))
+      form = strings.format("{}&client_secret={}", form, url_encode_component(conn.client_secret))
     }
     if conn.scopes.len > 0 {
-      form = strings.format("{}&scope={}", form, conn_url_encode(conn.scopes))
+      form = strings.format("{}&scope={}", form, url_encode_component(conn.scopes))
     }
     hdrs: [2]http.Header = [
       .{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
@@ -449,7 +433,12 @@ pub fn resolve_connection_token(
     if expires_in > 0 { next_exp = now_unix + expires_in }
 
     sq.checkout(gate)
-    save_connection_tokens(eng, workspace_id, clean, new_access, new_refresh, next_exp, "") catch {}
+    save_connection_tokens(eng, workspace_id, clean, new_access, new_refresh, next_exp, "") catch {
+      err := "Could not save refreshed connection tokens"
+      mark_connection_error(eng, workspace_id, clean, err)
+      sq.checkin(gate)
+      return .{ ok: false, error: err }
+    }
     sq.checkin(gate)
     in out { return .{ ok: true, token: #clone(new_access), auth_kind: conn.auth_kind } }
   }
@@ -566,7 +555,7 @@ pub fn probe_connection_health(
     "home_assistant" => {
       allow_local = true
       if conn.token_url.len > 0 && parse_url_origin(conn.token_url).valid {
-        probe_url = strings.format("{}/api/", trim_trailing_slash(strings.trim(conn.token_url)))
+        probe_url = strings.format("{}/api/", trim_trailing_slashes(strings.trim(conn.token_url)))
       } else {
         return .{ ok: false, status: 400, message: "Set endpoint URL on the Home Assistant connection to test connectivity", latency_ms: 0 }
       }

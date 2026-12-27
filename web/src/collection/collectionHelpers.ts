@@ -50,12 +50,12 @@ export function sortByManualOrder(nodes: TrackrNode[], manualOrder: number[]): T
 export function sortByRules(
   nodes: TrackrNode[],
   rules: BaseSortRule[],
-  valueOf: (node: TrackrNode, field: string) => string,
+  getValue: (node: TrackrNode, field: string) => string,
 ): TrackrNode[] {
   // Schwartzian transform: extract each sort key once per row O(N) instead of O(N log N)
   const decorated = nodes.map((n) => {
     const keys = rules.map((rule) => {
-      const raw = valueOf(n, rule.field).trim();
+      const raw = getValue(n, rule.field).trim();
       const num = raw === "" ? NaN : Number(raw.replace(/%$/, ""));
       return { raw, num, isNum: raw !== "" && !Number.isNaN(num) };
     });
@@ -209,7 +209,7 @@ export interface GroupNodesOptions {
 export function groupNodesByValue(
   nodes: TrackrNode[],
   choices: string[] | undefined,
-  valueOf: (node: TrackrNode) => string,
+  getValue: (node: TrackrNode) => string,
   dateBucket?: DateGroupBucket,
   options?: GroupNodesOptions,
 ): [string, TrackrNode[]][] {
@@ -219,7 +219,7 @@ export function groupNodesByValue(
   if (dateBucket && dateBucket !== "day") {
     const byKey = new Map<string, { sortKey: string; label: string; list: TrackrNode[] }>();
     for (const n of nodes) {
-      const val = valueOf(n).trim();
+      const val = getValue(n).trim();
       const b = val ? dateBucketForValue(val, dateBucket) : null;
       const sortKey = b ? b.sortKey : "";
       const label = b ? b.label : val || UNASSIGNED_GROUP;
@@ -249,7 +249,7 @@ export function groupNodesByValue(
     for (const ch of choices) buckets.set(ch, []);
   }
   for (const n of nodes) {
-    const val = valueOf(n).trim();
+    const val = getValue(n).trim();
     const key = val || UNASSIGNED_GROUP;
     const list = buckets.get(key) ?? [];
     list.push(n);
@@ -293,11 +293,11 @@ export function summarizeColumn(
   rows: TrackrNode[],
   col: string,
   agg: ColumnSummaryAgg | ExtendedColumnSummaryAgg,
-  valueOf: (node: TrackrNode) => string,
+  getValue: (node: TrackrNode) => string,
 ): string {
   if (agg === "none") return "";
   if (agg === "count") return `${rows.length}`;
-  const vals = rows.map((n) => valueOf(n).trim());
+  const vals = rows.map((n) => getValue(n).trim());
   if (agg === "filled") return `${vals.filter((v) => v !== "").length} filled`;
   if (agg === "empty") return `${vals.filter((v) => v === "").length} empty`;
   if (agg === "pct_filled") {

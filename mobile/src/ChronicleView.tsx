@@ -446,13 +446,26 @@ export function ChronicleView({
     };
   }, []);
 
+  const lastScrollSyncPxRef = useRef<number>(-9999);
+  const lastScrollSyncTsRef = useRef<number>(0);
+
   const handleStageScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const pos = isHorizontal ? e.nativeEvent.contentOffset.x : e.nativeEvent.contentOffset.y;
     scrollPosRef.current = pos;
-    if (Math.abs(pos - windowAnchorPx) >= 140) {
-      setWindowAnchorPx(pos);
+    const quantizedPos = Math.round(pos / 48) * 48;
+    if (Math.abs(quantizedPos - windowAnchorPx) >= 144) {
+      setWindowAnchorPx(quantizedPos);
     }
     if (suppressSyncRef.current) return;
+    const now = Date.now();
+    if (
+      Math.abs(quantizedPos - lastScrollSyncPxRef.current) < 48 &&
+      now - lastScrollSyncTsRef.current < 80
+    ) {
+      return;
+    }
+    lastScrollSyncPxRef.current = quantizedPos;
+    lastScrollSyncTsRef.current = now;
     const centerPx = pos + viewportSpan * 0.5;
     const nearest = findNearestCluster(layout.clusters, centerPx);
     if (!nearest) return;
@@ -697,28 +710,28 @@ export function ChronicleView({
             <View style={{ flexDirection: "row", gap: 4 }}>
               <Pressable
                 style={[styles.miniBtn, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
-                hitSlop={4}
+                hitSlop={8}
                 onPress={() => cycleInsideStack(cluster, -1)}
               >
                 <IconChevronLeft size={11} color={theme.text} />
               </Pressable>
               <Pressable
                 style={[styles.miniBtn, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
-                hitSlop={4}
+                hitSlop={8}
                 onPress={() => cycleInsideStack(cluster, 1)}
               >
                 <IconChevronRight size={11} color={theme.text} />
               </Pressable>
               <Pressable
                 style={[styles.miniBtn, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
-                hitSlop={4}
+                hitSlop={8}
                 onPress={() => setStackSheetClusterId(cluster.id)}
               >
                 <IconChevronDown size={11} color={theme.text} />
               </Pressable>
               <Pressable
                 style={[styles.miniBtn, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
-                hitSlop={4}
+                hitSlop={8}
                 onPress={() => {
                   setExpandedStackNodeId(null);
                   setStackSheetClusterId(null);
@@ -808,6 +821,7 @@ export function ChronicleView({
             placeholderTextColor={theme.textDim}
             style={[styles.searchInput, { color: theme.text }]}
             autoCorrect={false}
+            keyboardAppearance={theme.mode}
           />
           {(searchQuery.length > 0 || searchOpen) && (
             <Pressable

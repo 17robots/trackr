@@ -17,6 +17,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { leaveCollectionEdge } from "./collection/viewKeys";
+import { isTextInput } from "./shortcuts";
 import {
   extractChronicleExcerpt,
   findNearestCluster,
@@ -61,12 +62,6 @@ const NOTION_COLOR_HEX: Record<NotionColor, string> = {
   pink: "#ec4899",
   red: "#ef4444",
 };
-
-function isTextInput(el: EventTarget | null): boolean {
-  if (!(el instanceof HTMLElement)) return false;
-  const tag = el.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
-}
 
 export interface ChronicleViewProps {
   nodes: TrackrNode[];

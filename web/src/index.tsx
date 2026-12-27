@@ -75,9 +75,8 @@ function applyNoPasswordManagerTree(node: Node) {
 }
 
 function installPreInsertionNoPasswordManagerHooks() {
-  const win = window as unknown as { __trackrNoPwHooksInstalled?: boolean };
-  if (win.__trackrNoPwHooksInstalled) return;
-  win.__trackrNoPwHooksInstalled = true;
+  if (window.__trackrNoPwHooksInstalled) return;
+  window.__trackrNoPwHooksInstalled = true;
 
   // Stamp SolidJS template roots once before their first clone/import so every
   // cloned <input>/<textarea>/<select>/<form> ALREADY has data-bwignore BEFORE
@@ -197,7 +196,7 @@ async function needsLogin(): Promise<LoginKind | null> {
       if (res.ok) {
         const meta = await res.json().catch(() => null);
         if (meta) {
-          (window as unknown as { __trackrBootMeta?: unknown }).__trackrBootMeta = meta;
+          window.__trackrBootMeta = meta;
         }
       }
       return null;
@@ -211,7 +210,7 @@ async function needsLogin(): Promise<LoginKind | null> {
       if (res.ok) {
         const meta = await res.json().catch(() => null);
         if (meta) {
-          (window as unknown as { __trackrBootMeta?: unknown }).__trackrBootMeta = meta;
+          window.__trackrBootMeta = meta;
         }
       }
       return null;

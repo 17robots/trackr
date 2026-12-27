@@ -72,7 +72,15 @@ import {
   type TrackrNode,
 } from "./types";
 
-export type StudioBlockKind = "collection" | "button" | "page" | "metric" | "query" | "canvas";
+export type StudioBlockKind =
+  | "collection"
+  | "button"
+  | "page"
+  | "metric"
+  | "query"
+  | "canvas"
+  | "tasks"
+  | "form";
 
 type CollectionScopeChoice = "local" | "subtree" | "global" | "custom";
 type ButtonActionChoice = "create" | "automation" | "open" | "daily" | "report";
@@ -254,6 +262,8 @@ function normalizeBlockKind(block: PageBlock): StudioBlockKind {
   if (k === "button") return "button";
   if (k === "metric") return "metric";
   if (k === "query") return "query";
+  if (k === "tasks") return "tasks";
+  if (k === "form") return "form";
   return "collection";
 }
 
@@ -325,6 +335,7 @@ function InlinePagePicker({
           onChangeText={setSearch}
           placeholder={placeholder}
           placeholderTextColor={theme.textDim}
+          keyboardAppearance={theme.mode}
         />
         {search.length > 0 && (
           <Pressable onPress={() => setSearch("")} hitSlop={8}>
@@ -699,6 +710,7 @@ export function AddBlockSheet({
                 onChangeText={setCanvasTitle}
                 placeholder="e.g. System Architecture"
                 placeholderTextColor={theme.textDim}
+                keyboardAppearance={theme.mode}
               />
               <Text style={[styles.helperText, { color: theme.textMuted }]}>
                 Creates a new Canvas diagram sub-page linked inside this page.
@@ -718,6 +730,7 @@ export function AddBlockSheet({
                 onChangeText={setColTitle}
                 placeholder="e.g. Tasks, Contacts, Reading List..."
                 placeholderTextColor={theme.textDim}
+                keyboardAppearance={theme.mode}
               />
             </View>
 
@@ -841,6 +854,7 @@ export function AddBlockSheet({
                 onChangeText={setBtnLabel}
                 placeholder="e.g. New Task, Run Sync, Open Dashboard..."
                 placeholderTextColor={theme.textDim}
+                keyboardAppearance={theme.mode}
               />
             </View>
 
@@ -1050,6 +1064,7 @@ export function AddBlockSheet({
                 onChangeText={setTileTitle}
                 placeholder="Defaults to target page title"
                 placeholderTextColor={theme.textDim}
+                keyboardAppearance={theme.mode}
               />
             </View>
           </View>
@@ -1066,6 +1081,7 @@ export function AddBlockSheet({
                 onChangeText={setMetricTitle}
                 placeholder="e.g. Open Tasks, Sprint Progress, Total Budget"
                 placeholderTextColor={theme.textDim}
+                keyboardAppearance={theme.mode}
               />
             </View>
 
@@ -1108,6 +1124,7 @@ export function AddBlockSheet({
                   placeholder={metricAgg === "pct_done" ? "status (or leave blank for auto)" : "e.g. amount, hours, score"}
                   placeholderTextColor={theme.textDim}
                   autoCapitalize="none"
+                  keyboardAppearance={theme.mode}
                 />
               </View>
             )}
@@ -1205,6 +1222,7 @@ export function AddBlockSheet({
                   onChangeText={setMetricPrefix}
                   placeholder="$"
                   placeholderTextColor={theme.textDim}
+                  keyboardAppearance={theme.mode}
                 />
               </View>
               <View style={{ flex: 1 }}>
@@ -1215,6 +1233,7 @@ export function AddBlockSheet({
                   onChangeText={setMetricSuffix}
                   placeholder="% / hrs"
                   placeholderTextColor={theme.textDim}
+                  keyboardAppearance={theme.mode}
                 />
               </View>
             </View>
@@ -1259,6 +1278,7 @@ export function AddBlockSheet({
                 onChangeText={setQueryTitle}
                 placeholder="e.g. Urgent Bugs, Recent Notes"
                 placeholderTextColor={theme.textDim}
+                keyboardAppearance={theme.mode}
               />
             </View>
 
@@ -1271,6 +1291,7 @@ export function AddBlockSheet({
                 placeholder="e.g. status:open #urgent model:Task"
                 placeholderTextColor={theme.textDim}
                 autoCapitalize="none"
+                keyboardAppearance={theme.mode}
               />
             </View>
 
@@ -1284,6 +1305,7 @@ export function AddBlockSheet({
                   keyboardType="number-pad"
                   placeholder="8"
                   placeholderTextColor={theme.textDim}
+                  keyboardAppearance={theme.mode}
                 />
               </View>
               <View style={{ flex: 1.5 }}>
@@ -1445,6 +1467,20 @@ export function BlockSettingsModal({
   const [widgetSort, setWidgetSort] = useState<QuerySortChoice>("updated_desc");
   const [widgetLimit, setWidgetLimit] = useState("8");
 
+  // Tasks Rollup fields
+  const [tasksScope, setTasksScope] = useState<"local" | "subtree" | "global">("subtree");
+  const [tasksQuery, setTasksQuery] = useState("");
+  const [tasksLimit, setTasksLimit] = useState("50");
+  const [tasksShowCompleted, setTasksShowCompleted] = useState(false);
+
+  // Quick Form fields
+  const [formTargetKind, setFormTargetKind] = useState<"collection" | "automation">("collection");
+  const [formColBlockId, setFormColBlockId] = useState("");
+  const [formModel, setFormModel] = useState("");
+  const [formAutoId, setFormAutoId] = useState("");
+  const [formSubmitLabel, setFormSubmitLabel] = useState("");
+  const [formIncludeBody, setFormIncludeBody] = useState(false);
+
   // Collapsible sections for collection
   const [containersOpen, setContainersOpen] = useState(false);
   const [rowActionsOpen, setRowActionsOpen] = useState(false);
@@ -1576,6 +1612,22 @@ export function BlockSettingsModal({
     const srt = (cfg.sort || "updated_desc").trim();
     setWidgetSort(srt === "title_asc" || srt === "title_desc" ? srt : "updated_desc");
     setWidgetLimit(cfg.limit || "8");
+
+    // Tasks Rollup init
+    const tScope = (cfg.scope || "subtree").trim();
+    setTasksScope(tScope === "local" || tScope === "global" ? tScope : "subtree");
+    setTasksQuery(cfg.query || "");
+    setTasksLimit(cfg.limit || "50");
+    setTasksShowCompleted(cfg.show_completed === "true");
+
+    // Quick Form init
+    const fKind = (cfg.target_kind || cfg.mode || "collection").trim();
+    setFormTargetKind(fKind === "automation" ? "automation" : "collection");
+    setFormColBlockId(cfg.collection_block_id || cfg.target_collection || "");
+    setFormModel(cfg.model || "");
+    setFormAutoId(cfg.automation_id || (curAutos[0] ? String(curAutos[0].id) : ""));
+    setFormSubmitLabel(cfg.submit_label || "");
+    setFormIncludeBody(cfg.include_body === "true" || cfg.show_notes === "true");
   }, [visible, block?.id]);
 
   const manualRowAutomations = useMemo(() => {
@@ -1677,6 +1729,25 @@ export function BlockSettingsModal({
       cfg.filter_value = widgetFilterField.trim() ? widgetFilterValue : "";
       cfg.sort = widgetSort;
       cfg.limit = String(Math.max(1, Math.min(100, Number(widgetLimit) || 8)));
+    } else if (kind === "tasks") {
+      cfg.title = title.trim() || "Tasks";
+      cfg.scope = tasksScope;
+      cfg.query = tasksQuery.trim();
+      cfg.limit = String(Math.max(1, Math.min(200, Number(tasksLimit) || 50)));
+      cfg.show_completed = tasksShowCompleted ? "true" : "false";
+    } else if (kind === "form") {
+      cfg.title = title.trim() || "Quick Form";
+      cfg.target_kind = formTargetKind;
+      if (formTargetKind === "collection") {
+        cfg.collection_block_id = formColBlockId.trim();
+        cfg.model = formModel.trim();
+        cfg.automation_id = "";
+      } else {
+        cfg.automation_id = formAutoId.trim();
+        cfg.collection_block_id = "";
+      }
+      cfg.submit_label = formSubmitLabel.trim();
+      cfg.include_body = formIncludeBody ? "true" : "false";
     }
 
     setSaving(true);
@@ -1722,7 +1793,12 @@ export function BlockSettingsModal({
     );
   };
 
-  const kindHeading = BLOCK_KIND_TABS.find((k) => k.kind === kind)?.label ?? block.kind;
+  const kindHeading =
+    kind === "tasks"
+      ? "Tasks Rollup"
+      : kind === "form"
+        ? "Quick Form"
+        : BLOCK_KIND_TABS.find((k) => k.kind === kind)?.label ?? block.kind;
 
   return (
     <BottomSheet
@@ -1767,6 +1843,7 @@ export function BlockSettingsModal({
               onChangeText={setTitle}
               placeholder={kind === "button" ? "Button label" : "Block title"}
               placeholderTextColor={theme.textDim}
+              keyboardAppearance={theme.mode}
             />
           </View>
 
@@ -1899,6 +1976,7 @@ export function BlockSettingsModal({
                   placeholder="e.g. col_tasks (isolates local items)"
                   placeholderTextColor={theme.textDim}
                   autoCapitalize="none"
+                  keyboardAppearance={theme.mode}
                 />
               </View>
 
@@ -1911,6 +1989,7 @@ export function BlockSettingsModal({
                   placeholder="e.g. owner, priority, estimate"
                   placeholderTextColor={theme.textDim}
                   autoCapitalize="none"
+                  keyboardAppearance={theme.mode}
                 />
               </View>
 
@@ -2167,6 +2246,7 @@ export function BlockSettingsModal({
                             onChangeText={setOwnerField}
                             placeholder="e.g. Owner, Assignee, Employee"
                             placeholderTextColor={theme.textDim}
+                            keyboardAppearance={theme.mode}
                           />
                         </View>
 
@@ -2188,6 +2268,7 @@ export function BlockSettingsModal({
                               onChangeText={setLockField}
                               placeholder="e.g. status"
                               placeholderTextColor={theme.textDim}
+                              keyboardAppearance={theme.mode}
                             />
                           </View>
                           <View style={{ flex: 1 }}>
@@ -2207,6 +2288,7 @@ export function BlockSettingsModal({
                               onChangeText={setLockValues}
                               placeholder="Approved, Closed"
                               placeholderTextColor={theme.textDim}
+                              keyboardAppearance={theme.mode}
                             />
                           </View>
                         </View>
@@ -2518,6 +2600,7 @@ export function BlockSettingsModal({
                     placeholder="e.g. amount, hours, status"
                     placeholderTextColor={theme.textDim}
                     autoCapitalize="none"
+                    keyboardAppearance={theme.mode}
                   />
                 </View>
               )}
@@ -2569,6 +2652,7 @@ export function BlockSettingsModal({
                   placeholder="Optional collection_tag"
                   placeholderTextColor={theme.textDim}
                   autoCapitalize="none"
+                  keyboardAppearance={theme.mode}
                 />
               </View>
 
@@ -2624,6 +2708,7 @@ export function BlockSettingsModal({
                   placeholder="Filter field (e.g. status, priority)"
                   placeholderTextColor={theme.textDim}
                   autoCapitalize="none"
+                  keyboardAppearance={theme.mode}
                 />
                 {widgetFilterField.trim().length > 0 && (
                   <>
@@ -2655,6 +2740,7 @@ export function BlockSettingsModal({
                       onChangeText={setWidgetFilterValue}
                       placeholder="Filter value"
                       placeholderTextColor={theme.textDim}
+                      keyboardAppearance={theme.mode}
                     />
                   </>
                 )}
@@ -2669,6 +2755,7 @@ export function BlockSettingsModal({
                     onChangeText={setWidgetPrefix}
                     placeholder="$"
                     placeholderTextColor={theme.textDim}
+                    keyboardAppearance={theme.mode}
                   />
                 </View>
                 <View style={{ flex: 1 }}>
@@ -2679,6 +2766,7 @@ export function BlockSettingsModal({
                     onChangeText={setWidgetSuffix}
                     placeholder="% / hrs"
                     placeholderTextColor={theme.textDim}
+                    keyboardAppearance={theme.mode}
                   />
                 </View>
               </View>
@@ -2691,6 +2779,7 @@ export function BlockSettingsModal({
                   onChangeText={setWidgetSubtitle}
                   placeholder="e.g. this sprint"
                   placeholderTextColor={theme.textDim}
+                  keyboardAppearance={theme.mode}
                 />
               </View>
 
@@ -2735,6 +2824,7 @@ export function BlockSettingsModal({
                   placeholder="e.g. status:open #urgent"
                   placeholderTextColor={theme.textDim}
                   autoCapitalize="none"
+                  keyboardAppearance={theme.mode}
                 />
               </View>
 
@@ -2832,6 +2922,7 @@ export function BlockSettingsModal({
                     keyboardType="number-pad"
                     placeholder="8"
                     placeholderTextColor={theme.textDim}
+                    keyboardAppearance={theme.mode}
                   />
                 </View>
                 <View style={{ flex: 1.5 }}>
@@ -2862,6 +2953,258 @@ export function BlockSettingsModal({
                     })}
                   </View>
                 </View>
+              </View>
+            </>
+          )}
+
+          {/* ---- TASKS ROLLUP SETTINGS ---- */}
+          {kind === "tasks" && (
+            <>
+              <View style={styles.fieldGroup}>
+                <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Task Scope</Text>
+                <View style={[styles.segRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+                  {(
+                    [
+                      { value: "local", label: "This Page" },
+                      { value: "subtree", label: "Subtree" },
+                      { value: "global", label: "Workspace" },
+                    ] as const
+                  ).map((sc) => {
+                    const active = tasksScope === sc.value;
+                    return (
+                      <Pressable
+                        key={sc.value}
+                        style={[
+                          styles.segBtn,
+                          active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                        ]}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setTasksScope(sc.value);
+                        }}
+                      >
+                        <Text style={[styles.segBtnText, { color: active ? theme.accent : theme.textSoft }]}>
+                          {sc.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View style={styles.fieldGroup}>
+                <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Filter Query</Text>
+                <TextInput
+                  style={[styles.textInput, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text }]}
+                  value={tasksQuery}
+                  onChangeText={setTasksQuery}
+                  placeholder="Optional filter (e.g. #urgent, @today)"
+                  placeholderTextColor={theme.textDim}
+                  autoCapitalize="none"
+                  keyboardAppearance={theme.mode}
+                />
+              </View>
+
+              <View style={styles.fieldGroup}>
+                <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Max Tasks</Text>
+                <TextInput
+                  style={[styles.textInput, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text }]}
+                  value={tasksLimit}
+                  onChangeText={setTasksLimit}
+                  keyboardType="number-pad"
+                  keyboardAppearance={theme.mode}
+                  placeholder="50"
+                  placeholderTextColor={theme.textDim}
+                />
+              </View>
+
+              <View style={[styles.sectionCard, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
+                <View style={styles.switchRow}>
+                  <Text style={[styles.switchLabel, { color: theme.text }]}>
+                    Show completed tasks
+                  </Text>
+                  <Switch
+                    value={tasksShowCompleted}
+                    onValueChange={setTasksShowCompleted}
+                    trackColor={{ false: theme.borderStrong, true: theme.accent }}
+                  />
+                </View>
+              </View>
+            </>
+          )}
+
+          {/* ---- QUICK FORM SETTINGS ---- */}
+          {kind === "form" && (
+            <>
+              <View style={styles.fieldGroup}>
+                <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Form Target</Text>
+                <View style={[styles.segRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}>
+                  {(
+                    [
+                      { value: "collection", label: "Collection" },
+                      { value: "automation", label: "Automation" },
+                    ] as const
+                  ).map((tk) => {
+                    const active = formTargetKind === tk.value;
+                    return (
+                      <Pressable
+                        key={tk.value}
+                        style={[
+                          styles.segBtn,
+                          active && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                        ]}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setFormTargetKind(tk.value);
+                        }}
+                      >
+                        <Text style={[styles.segBtnText, { color: active ? theme.accent : theme.textSoft }]}>
+                          {tk.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {formTargetKind === "collection" ? (
+                <>
+                  {collectionSources.length > 0 && (
+                    <View style={styles.fieldGroup}>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Target Collection</Text>
+                      <View style={styles.chipWrap}>
+                        {collectionSources.map((src) => {
+                          const active = formColBlockId === String(src.blockId);
+                          return (
+                            <Pressable
+                              key={src.blockId}
+                              style={[
+                                styles.chip,
+                                {
+                                  backgroundColor: active ? theme.accentBg : theme.bgInput,
+                                  borderColor: active ? theme.accentBorder : theme.border,
+                                },
+                              ]}
+                              onPress={() => {
+                                void Haptics.selectionAsync();
+                                setFormColBlockId(active ? "" : String(src.blockId));
+                              }}
+                            >
+                              <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
+                                {src.title}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  )}
+
+                  {models.length > 0 && (
+                    <View style={styles.fieldGroup}>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Target Model (Optional)</Text>
+                      <View style={styles.chipWrap}>
+                        <Pressable
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor: !formModel ? theme.accentBg : theme.bgInput,
+                              borderColor: !formModel ? theme.accentBorder : theme.border,
+                            },
+                          ]}
+                          onPress={() => setFormModel("")}
+                        >
+                          <Text style={[styles.chipText, { color: !formModel ? theme.accent : theme.textSoft }]}>
+                            From Collection
+                          </Text>
+                        </Pressable>
+                        {models.map((m) => {
+                          const active = formModel === m.name;
+                          return (
+                            <Pressable
+                              key={m.id}
+                              style={[
+                                styles.chip,
+                                {
+                                  backgroundColor: active ? theme.accentBg : theme.bgInput,
+                                  borderColor: active ? theme.accentBorder : theme.border,
+                                },
+                              ]}
+                              onPress={() => {
+                                void Haptics.selectionAsync();
+                                setFormModel(m.name);
+                              }}
+                            >
+                              <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
+                                {m.name}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  )}
+
+                  <View style={[styles.sectionCard, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
+                    <View style={styles.switchRow}>
+                      <Text style={[styles.switchLabel, { color: theme.text }]}>
+                        Include notes body field
+                      </Text>
+                      <Switch
+                        value={formIncludeBody}
+                        onValueChange={setFormIncludeBody}
+                        trackColor={{ false: theme.borderStrong, true: theme.accent }}
+                      />
+                    </View>
+                  </View>
+                </>
+              ) : (
+                <View style={styles.fieldGroup}>
+                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Target Automation</Text>
+                  <View style={styles.chipWrap}>
+                    {resolvedAutomations.length === 0 ? (
+                      <Text style={[styles.helperText, { color: theme.textMuted }]}>
+                        No automations available in this workspace.
+                      </Text>
+                    ) : (
+                      resolvedAutomations.map((auto) => {
+                        const active = formAutoId === String(auto.id);
+                        return (
+                          <Pressable
+                            key={auto.id}
+                            style={[
+                              styles.chip,
+                              {
+                                backgroundColor: active ? theme.accentBg : theme.bgInput,
+                                borderColor: active ? theme.accentBorder : theme.border,
+                              },
+                            ]}
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              setFormAutoId(String(auto.id));
+                            }}
+                          >
+                            <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
+                              {auto.name}
+                            </Text>
+                          </Pressable>
+                        );
+                      })
+                    )}
+                  </View>
+                </View>
+              )}
+
+              <View style={styles.fieldGroup}>
+                <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Submit Button Label</Text>
+                <TextInput
+                  style={[styles.textInput, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text }]}
+                  value={formSubmitLabel}
+                  onChangeText={setFormSubmitLabel}
+                  placeholder={formTargetKind === "automation" ? "Run" : "Submit"}
+                  placeholderTextColor={theme.textDim}
+                  keyboardAppearance={theme.mode}
+                />
               </View>
             </>
           )}

@@ -43,20 +43,8 @@ fn header_list_has(list: str, want: str) bool {
   for start <= list.len {
     end := start
     for end < list.len && list[end] != ',' { end += 1 }
-    if ascii_equal_fold(strings.trim(list[start..end]), want) { return true }
+    if ascii_eq_icase(strings.trim(list[start..end]), want) { return true }
     start = end + 1
   }
   return false
-}
-
-fn ascii_equal_fold(a: str, b: str) bool {
-  if a.len != b.len { return false }
-  for i in 0..a.len {
-    x := a[i]
-    y := b[i]
-    if x >= 'A' && x <= 'Z' { x = x + 32 }
-    if y >= 'A' && y <= 'Z' { y = y + 32 }
-    if x != y { return false }
-  }
-  return true
 }

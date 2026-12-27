@@ -7,7 +7,6 @@ use "core/io"
 use "core/strings"
 use "std/fs"
 use "std/process"
-use vaultname "../core/vaultname"
 
 const SigUsr1: c.int = 10
 const SigUsr2: c.int = 12
@@ -24,41 +23,6 @@ thread_local pid_file_registered: bool = false
 thread_local url_file_registered: bool = false
 thread_local default_launch_url_buf: [1024]u8
 thread_local default_launch_url_len: usize = 0
-
-fn ascii_lower_byte(b: u8) u8 {
-  if b >= 'A' && b <= 'Z' { return b + 32 }
-  return b
-}
-
-fn eq_ascii_icase(a: str, b: str) bool {
-  if a.len != b.len { return false }
-  for i in 0..a.len {
-    if ascii_lower_byte(a[i]) != ascii_lower_byte(b[i]) { return false }
-  }
-  return true
-}
-
-fn starts_with_icase(s: str, prefix: str) bool {
-  if s.len < prefix.len { return false }
-  return eq_ascii_icase(s[..prefix.len], prefix)
-}
-
-fn extract_origin(url: str) str {
-  prefix_len: usize = 0
-  if starts_with_icase(url, "http://") {
-    prefix_len = 7
-  } else if starts_with_icase(url, "https://") {
-    prefix_len = 8
-  } else {
-    return ""
-  }
-  i := prefix_len
-  for i < url.len && url[i] != '/' && url[i] != '?' && url[i] != '#' {
-    i += 1
-  }
-  if i == prefix_len { return "" }
-  return url[..i]
-}
 
 fn set_allowed_origin(url: str) {
   origin := extract_origin(url)
@@ -274,13 +238,9 @@ fn platform_url_file_path() str in region {
 
 fn write_desktop_url_file(url: str) {
   region {
-    origin := extract_origin(url)
-    if origin.len == 0 { return }
-    path := platform_url_file_path()
-    if path.len == 0 { return }
-    content := strings.format("{}\n", origin)
-    fs.write_all(path, #cast([]const u8, content)) catch { return }
-    url_file_registered = true
+    if write_desktop_url_at(platform_url_file_path(), url) {
+      url_file_registered = true
+    }
   }
 }
 
@@ -288,9 +248,7 @@ fn remove_desktop_url_file() {
   if !url_file_registered { return }
   url_file_registered = false
   region {
-    path := platform_url_file_path()
-    if path.len == 0 { return }
-    fs.remove(path) catch {}
+    remove_desktop_url_at(platform_url_file_path())
   }
 }
 
@@ -361,13 +319,7 @@ fn platform_self_exe(argv0: str) str in region {
 fn platform_default_folder() str!io.IoErr in region {
   home := trimmed_slashes(try process.environment("HOME"))
   earlier := strings.format("{}/Trackr", home)
-  if fs.exists(strings.format("{}/.trackr-linked.json", earlier)) ||
-    fs.exists(strings.format("{}/.trackr-server.db", earlier)) {
-    return earlier
-  }
-  for e in fs.list(earlier) catch [] {
-    if strings.ends_with(e.name, vaultname.Extension) { return earlier }
-  }
+  if has_earlier_vault_folder(earlier) { return earlier }
   data := process.environment_or("XDG_DATA_HOME", "")
   if data.len > 0 && data[0] == '/' {
     return strings.format("{}/trackr/vaults", trimmed_slashes(data))
