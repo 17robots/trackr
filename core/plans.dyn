@@ -296,7 +296,7 @@ pub fn enforce_plans_enabled(acc: *Accounts) bool in region {
   return rows[0].value == "1"
 }
 
-pub fn set_enforce_plans(acc: *Accounts, enabled: bool) !io.IoErr in region {
+pub fn set_enforce_plans(acc: *Accounts, enabled: bool) !io.IoErr {
   val: str = "0"
   if enabled { val = "1" }
   _ = try orm.exec_sql(

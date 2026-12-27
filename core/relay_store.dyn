@@ -5,9 +5,11 @@
 // passphrases, vault keys, page titles, markdown bodies, or plaintext hashes.
 
 use "core/bytes"
+use crypto_core "core/crypto/core"
 use "core/crypto/password"
 use "core/crypto/sha256"
 use "core/io"
+use "core/slice"
 use "core/encoding/hex"
 use "core/strings"
 use "std/crypto/random"
@@ -135,9 +137,11 @@ struct RelayIntRow {
 
 fn relay_hash_password(pw: str) str!io.IoErr in region {
   salt: [16]u8
+  defer crypto_core.zeroize(salt[..])
   random.fill(salt[..]) catch { fail .Unsupported }
   params := password.Argon2Recommended
   digest: [32]u8
+  defer crypto_core.zeroize(digest[..])
   region argon_work(label: "core.relay_argon2_hash", limit: 128 * 1024 * 1024) {
     work := #try_alloc([]u64, password.argon2id_workspace_words(params)) catch { fail .Capacity }
     password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
@@ -156,12 +160,14 @@ fn relay_verify_password(encoded: str, pw: str) bool {
 
 fn relay_token_hash(token: str) str in region {
   digest: [32]u8
+  defer crypto_core.zeroize(digest[..])
   _ = sha256.sum(digest[..], token)
   return hex.encode_str(digest[..])
 }
 
 fn relay_random_token() str!io.IoErr in region {
   raw: [32]u8
+  defer crypto_core.zeroize(raw[..])
   random.fill(raw[..]) catch { fail .Unsupported }
   return hex.encode_str(raw[..])
 }
@@ -189,7 +195,7 @@ pub fn relay_valid_email(raw: str) bool {
 }
 
 pub fn open_relay_store(path: str) *RelayStore!io.IoErr in region {
-  db := try sqlitedb.open(path)
+  db := try sqlitedb.open_with_options(path, .{ caller_serialized: true })
   _ = try orm.exec_sql(&db, "PRAGMA journal_mode = WAL")
   _ = try orm.exec_sql(&db, "PRAGMA synchronous = NORMAL")
   _ = try orm.exec_sql(&db, "PRAGMA foreign_keys = ON")
@@ -633,7 +639,7 @@ fn relay_seen_record(st: *RelayStore, uid: str, device_id: i64, now_sec: i64) {
   if uid.len == 0 || uid.len > 64 { return }
   idx := relay_seen_slot_index(uid, device_id)
   slot := &st.seen_cache[idx]
-  for i in 0..uid.len { slot.uid_buf[i] = uid[i] }
+  _ = slice.copy(slot.uid_buf[..], uid)
   slot.uid_len = #cast(u8, uid.len)
   slot.device_id = device_id
   slot.last_written = now_sec
@@ -1052,11 +1058,33 @@ pub fn relay_get_blob_path(
   uid: str,
   blob_id: str,
 ) str!io.IoErr in region {
-  if !is_valid_blob_hash(blob_id) { fail .InvalidInput }
+  if !relay_valid_id(uid) || !is_valid_blob_hash(blob_id) { fail .InvalidInput }
   _ = try relay_get_owned_vault(st, account_id, uid)
-  fpath := strings.format("{}/{}/{}", st.blobs_dir, uid, blob_id)
-  if !fs.exists(fpath) { fail .NotFound }
-  return fpath
+  rel := strings.format("{}/{}", uid, blob_id)
+  info := fs.metadata_in(fs.Root{ path: st.blobs_dir }, rel) catch { fail .NotFound }
+  if !fs.is_file(info) { fail .NotFound }
+  return strings.format("{}/{}", st.blobs_dir, rel)
+}
+
+pub fn relay_open_blob(
+  st: *RelayStore,
+  account_id: i64,
+  uid: str,
+  blob_id: str,
+) fs.File!io.IoErr in region {
+  if !relay_valid_id(uid) || !is_valid_blob_hash(blob_id) { fail .InvalidInput }
+  _ = try relay_get_owned_vault(st, account_id, uid)
+  rel := strings.format("{}/{}", uid, blob_id)
+  f := fs.open_in(fs.Root{ path: st.blobs_dir }, rel) catch { fail .NotFound }
+  info := fs.file_metadata(&f) catch {
+    fs.close(&f)
+    fail .NotFound
+  }
+  if !fs.is_file(info) {
+    fs.close(&f)
+    fail .NotFound
+  }
+  return #take(&f)
 }
 
 pub fn relay_get_blob(
@@ -1065,6 +1093,7 @@ pub fn relay_get_blob(
   uid: str,
   blob_id: str,
 ) []u8!io.IoErr in region {
-  fpath := try relay_get_blob_path(st, account_id, uid, blob_id)
-  return try fs.read_all(fpath, 64 * (1024 * 1024))
+  f := try relay_open_blob(st, account_id, uid, blob_id)
+  defer fs.close(&f)
+  return try fs.read_contents(&f, 64 * (1024 * 1024))
 }

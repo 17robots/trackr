@@ -1,0 +1,691 @@
+#raw
+// Linux desktop shell FFI boundary: GTK 3 + WebKitGTK 4.1 + tray + signals.
+#target(kernel: linux)
+
+use "core/c"
+use "core/sync/atomic"
+use "std/console"
+use "std/process"
+use "std/time"
+
+#link("gtk-3")
+#link("gdk-3")
+#link("gobject-2.0")
+#link("glib-2.0")
+#link("webkit2gtk-4.1")
+#link("c")
+
+extern fn set_program_name "g_set_prgname"(name: cstr)
+extern fn gtk_start "gtk_init_check"(argc: rawptr, argv: rawptr) c.int
+extern fn window_new "gtk_window_new"(kind: c.int) rawptr
+extern fn window_set_title "gtk_window_set_title"(window: rawptr, title: cstr)
+extern fn window_set_icon_name "gtk_window_set_icon_name"(window: rawptr, name: cstr)
+extern fn window_set_default_size "gtk_window_set_default_size"(window: rawptr, width: c.int, height: c.int)
+extern fn window_maximize "gtk_window_maximize"(window: rawptr)
+extern fn window_deiconify "gtk_window_deiconify"(window: rawptr)
+extern fn window_present "gtk_window_present"(window: rawptr)
+extern fn window_get_size "gtk_window_get_size"(window: rawptr, width: *c.int, height: *c.int)
+extern fn window_is_maximized "gtk_window_is_maximized"(window: rawptr) c.int
+extern fn container_add "gtk_container_add"(container: rawptr, widget: rawptr)
+extern fn widget_show_all "gtk_widget_show_all"(widget: rawptr)
+extern fn widget_hide "gtk_widget_hide"(widget: rawptr)
+extern fn widget_destroy "gtk_widget_destroy"(widget: rawptr)
+extern fn widget_visible "gtk_widget_get_visible"(widget: rawptr) c.int
+extern fn main_iteration "gtk_main_iteration_do"(blocking: c.int) c.int
+extern fn menu_new "gtk_menu_new"() rawptr
+extern fn menu_shell_append "gtk_menu_shell_append"(shell: rawptr, child: rawptr)
+extern fn menu_item_new_with_label "gtk_menu_item_new_with_label"(label: cstr) rawptr
+extern fn check_menu_item_new_with_label "gtk_check_menu_item_new_with_label"(label: cstr) rawptr
+extern fn check_menu_item_set_active "gtk_check_menu_item_set_active"(item: rawptr, is_active: c.int)
+extern fn check_menu_item_get_active "gtk_check_menu_item_get_active"(item: rawptr) c.int
+extern fn separator_menu_item_new "gtk_separator_menu_item_new"() rawptr
+extern fn menu_popup_at_pointer "gtk_menu_popup_at_pointer"(menu: rawptr, trigger_event: rawptr)
+extern fn status_icon_new_from_icon_name "gtk_status_icon_new_from_icon_name"(icon_name: cstr) rawptr
+extern fn status_icon_set_tooltip_text "gtk_status_icon_set_tooltip_text"(icon: rawptr, text: cstr)
+extern fn g_timeout_add "g_timeout_add"(interval_ms: u32, func: rawptr, data: rawptr) u32
+extern fn posix_dlopen "dlopen"(filename: cstr, flags: c.int) rawptr
+extern fn posix_dlsym "dlsym"(handle: rawptr, symbol: cstr) rawptr
+extern fn posix_kill "kill"(pid: c.int, sig: c.int) c.int
+extern fn posix_signal "signal"(signum: c.int, handler: rawptr) rawptr
+extern fn object_unref "g_object_unref"(object: rawptr)
+extern fn g_free "g_free"(mem: rawptr)
+extern fn g_get_user_special_dir "g_get_user_special_dir"(directory: c.int) cstr
+extern fn signal_connect_data "g_signal_connect_data"(instance: rawptr, signal: cstr, handler: rawptr, data: rawptr, destroy_data: rawptr, flags: c.int) usize
+extern fn file_chooser_native_new "gtk_file_chooser_native_new"(title: cstr, parent: rawptr, action: c.int, accept_label: cstr, cancel_label: cstr) rawptr
+extern fn file_chooser_set_do_overwrite_confirmation "gtk_file_chooser_set_do_overwrite_confirmation"(chooser: rawptr, confirm: c.int)
+extern fn file_chooser_set_current_folder "gtk_file_chooser_set_current_folder"(chooser: rawptr, filename: cstr) c.int
+extern fn file_chooser_set_current_name "gtk_file_chooser_set_current_name"(chooser: rawptr, name: cstr)
+extern fn file_chooser_get_uri "gtk_file_chooser_get_uri"(chooser: rawptr) rawptr
+extern fn native_dialog_run "gtk_native_dialog_run"(dialog: rawptr) c.int
+extern fn show_uri_on_window "gtk_show_uri_on_window"(parent: rawptr, uri: cstr, timestamp: u32, err: rawptr) c.int
+extern fn posix_chmod "g_chmod"(path: cstr, mode: c.int) c.int
+
+struct GdkRGBA {
+  red: f64,
+  green: f64,
+  blue: f64,
+  alpha: f64,
+}
+
+struct GdkEventKey {
+  kind: c.int,
+  _pad0: c.int,
+  window: rawptr,
+  send_event: i8,
+  _pad1: u8,
+  _pad2: u16,
+  time: u32,
+  state: u32,
+  keyval: u32,
+}
+
+extern fn web_view_new "webkit_web_view_new"() rawptr
+extern fn web_view_load "webkit_web_view_load_uri"(view: rawptr, uri: cstr)
+extern fn web_view_load_html "webkit_web_view_load_html"(view: rawptr, content: cstr, base_uri: cstr)
+extern fn web_view_get_title "webkit_web_view_get_title"(view: rawptr) cstr
+extern fn web_view_get_uri "webkit_web_view_get_uri"(view: rawptr) cstr
+extern fn web_view_get_zoom_level "webkit_web_view_get_zoom_level"(view: rawptr) f64
+extern fn web_view_set_zoom_level "webkit_web_view_set_zoom_level"(view: rawptr, zoom_level: f64)
+extern fn web_view_settings "webkit_web_view_get_settings"(view: rawptr) rawptr
+extern fn web_view_set_background_color "webkit_web_view_set_background_color"(view: rawptr, rgba: *const GdkRGBA)
+extern fn event_get_button "gdk_event_get_button"(event: rawptr, button: *u32) c.int
+extern fn web_view_eval_js "webkit_web_view_evaluate_javascript"(view: rawptr, script: cstr, length: isize, world_name: cstr, source_uri: cstr, cancellable: rawptr, callback: rawptr, user_data: rawptr)
+extern fn web_context_get_default "webkit_web_context_get_default"() rawptr
+extern fn web_context_set_cache_model "webkit_web_context_set_cache_model"(ctx: rawptr, model: c.int)
+extern fn web_context_get_cookie_manager "webkit_web_context_get_cookie_manager"(ctx: rawptr) rawptr
+extern fn download_set_destination "webkit_download_set_destination"(download: rawptr, destination: rawptr)
+extern fn download_set_allow_overwrite "webkit_download_set_allow_overwrite"(download: rawptr, allowed: c.int)
+extern fn download_cancel "webkit_download_cancel"(download: rawptr)
+extern fn navigation_policy_decision_get_navigation_action "webkit_navigation_policy_decision_get_navigation_action"(decision: rawptr) rawptr
+extern fn navigation_action_get_request "webkit_navigation_action_get_request"(action: rawptr) rawptr
+extern fn navigation_action_get_navigation_type "webkit_navigation_action_get_navigation_type"(action: rawptr) c.int
+extern fn navigation_action_is_user_gesture "webkit_navigation_action_is_user_gesture"(action: rawptr) c.int
+extern fn policy_decision_use "webkit_policy_decision_use"(decision: rawptr)
+extern fn policy_decision_ignore "webkit_policy_decision_ignore"(decision: rawptr)
+extern fn uri_request_get_uri "webkit_uri_request_get_uri"(request: rawptr) cstr
+extern fn memory_pressure_settings_new "webkit_memory_pressure_settings_new"() rawptr
+extern fn memory_pressure_settings_set_memory_limit "webkit_memory_pressure_settings_set_memory_limit"(settings: rawptr, limit_mb: u32)
+extern fn memory_pressure_settings_set_conservative_threshold "webkit_memory_pressure_settings_set_conservative_threshold"(settings: rawptr, value: f64)
+extern fn memory_pressure_settings_set_strict_threshold "webkit_memory_pressure_settings_set_strict_threshold"(settings: rawptr, value: f64)
+extern fn memory_pressure_settings_set_poll_interval "webkit_memory_pressure_settings_set_poll_interval"(settings: rawptr, value: f64)
+extern fn memory_pressure_settings_free "webkit_memory_pressure_settings_free"(settings: rawptr)
+extern fn website_data_manager_set_memory_pressure_settings "webkit_website_data_manager_set_memory_pressure_settings"(settings: rawptr)
+extern fn cookie_manager_set_persistent_storage "webkit_cookie_manager_set_persistent_storage"(mgr: rawptr, filename: cstr, storage: c.int)
+extern fn settings_clipboard "webkit_settings_set_javascript_can_access_clipboard"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_page_cache "webkit_settings_set_enable_page_cache"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_smooth_scrolling "webkit_settings_set_enable_smooth_scrolling"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_webgl "webkit_settings_set_enable_webgl"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_webaudio "webkit_settings_set_enable_webaudio"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_media_stream "webkit_settings_set_enable_media_stream"(settings: rawptr, enabled: c.int)
+extern fn settings_enable_dns_prefetching "webkit_settings_set_enable_dns_prefetching"(settings: rawptr, enabled: c.int)
+extern fn settings_developer_extras "webkit_settings_set_enable_developer_extras"(settings: rawptr, enabled: c.int)
+
+// GTK / GLib / WebKitGTK constants.
+const GtkFileChooserActionSave: c.int = 1
+const GtkResponseAccept: c.int = -3
+const GUserDirectoryDownload: c.int = 2
+const WebKitPolicyDecisionTypeNavigationAction: c.int = 0
+const WebKitPolicyDecisionTypeNewWindowAction: c.int = 1
+const WebKitPolicyDecisionTypeResponse: c.int = 2
+const WebKitNavigationTypeLinkClicked: c.int = 0
+const GdkShiftMask: u32 = 1
+const GdkControlMask: u32 = 4
+const GdkKeyPlus: u32 = 0x002b
+const GdkKeyMinus: u32 = 0x002d
+const GdkKeyEqual: u32 = 0x003d
+const GdkKeyUnderscore: u32 = 0x005f
+const GdkKey0: u32 = 0x0030
+const GdkKeyNUpper: u32 = 0x004e
+const GdkKeyNLower: u32 = 0x006e
+const GdkKeyQUpper: u32 = 0x0051
+const GdkKeyQLower: u32 = 0x0071
+const GdkKeyKpAdd: u32 = 0xffab
+const GdkKeyKpSubtract: u32 = 0xffad
+const GdkKeyKp0: u32 = 0xffb0
+const RtldLazyLocal: c.int = 1
+
+thread_local open_window_count: c.int = 0
+thread_local tray_active: bool = false
+thread_local quit_requested: bool = false
+thread_local primary_window: rawptr = nil
+thread_local tray_menu_ref: rawptr = nil
+thread_local tray_toggle_item_ref: rawptr = nil
+thread_local tray_indicator_ref: rawptr = nil
+thread_local tray_status_icon_ref: rawptr = nil
+summon_signal_mode: atomic.AtomicU32
+
+fn raw_chmod(path: str, mode: c.int) {
+  region {
+    p_c := c.cstr_from_str(path) catch nil
+    if p_c != nil { _ = posix_chmod(p_c, mode) }
+  }
+}
+
+fn raw_kill(pid: c.int, sig: c.int) bool {
+  return posix_kill(pid, sig) == 0
+}
+
+fn close_to_tray_enabled() bool {
+  return tray_active && (saved_close_to_tray != 0 || force_tray_mode)
+}
+
+fn present_primary_window() {
+  if primary_window == nil { return }
+  widget_show_all(primary_window)
+  window_deiconify(primary_window)
+  window_present(primary_window)
+}
+
+fn toggle_primary_window() {
+  if primary_window == nil { return }
+  if widget_visible(primary_window) != 0 {
+    widget_hide(primary_window)
+  } else {
+    present_primary_window()
+  }
+}
+
+fn on_sig_usr1(sig: c.int) {
+  _ = sig
+  atomic.store_u32(&summon_signal_mode, 1, atomic.Release)
+}
+
+fn on_sig_usr2(sig: c.int) {
+  _ = sig
+  atomic.store_u32(&summon_signal_mode, 2, atomic.Release)
+}
+
+fn on_summon_poll_tick(user_data: rawptr) c.int {
+  _ = user_data
+  mode := atomic.exchange_u32(&summon_signal_mode, 0, atomic.AcqRel)
+  if mode != 0 {
+    if mode == 2 {
+      toggle_primary_window()
+    } else {
+      present_primary_window()
+    }
+  }
+  return 1
+}
+
+fn on_tray_toggle_window(item: rawptr, user_data: rawptr) {
+  _ = item
+  _ = user_data
+  toggle_primary_window()
+}
+
+fn on_tray_new_window(item: rawptr, user_data: rawptr) {
+  _ = item
+  _ = user_data
+  target := default_launch_url()
+  if target.len > 0 {
+    _ = create_trackr_window(target, "", false)
+  }
+}
+
+fn on_tray_toggle_keep_running(item: rawptr, user_data: rawptr) {
+  _ = user_data
+  if item == nil { return }
+  active := check_menu_item_get_active(item)
+  if active != 0 {
+    saved_close_to_tray = 1
+  } else {
+    saved_close_to_tray = 0
+    force_tray_mode = false
+  }
+  save_window_state()
+}
+
+fn on_tray_quit(item: rawptr, user_data: rawptr) {
+  _ = item
+  _ = user_data
+  quit_requested = true
+  if primary_window != nil {
+    widget_destroy(primary_window)
+    primary_window = nil
+  }
+  open_window_count = 0
+}
+
+fn on_status_icon_activate(icon: rawptr, user_data: rawptr) {
+  _ = icon
+  _ = user_data
+  toggle_primary_window()
+}
+
+fn on_status_icon_popup(icon: rawptr, button: u32, activate_time: u32, user_data: rawptr) {
+  _ = icon
+  _ = button
+  _ = activate_time
+  if user_data != nil {
+    menu_popup_at_pointer(user_data, nil)
+  }
+}
+
+fn build_tray_menu() rawptr {
+  menu := menu_new()
+  if menu == nil { return nil }
+
+  toggle_item := menu_item_new_with_label("Show / Hide Trackr")
+  _ = signal_connect_data(toggle_item, "activate", #cast(rawptr, on_tray_toggle_window), nil, nil, 0)
+  menu_shell_append(menu, toggle_item)
+  tray_toggle_item_ref = toggle_item
+
+  new_win_item := menu_item_new_with_label("New Window")
+  _ = signal_connect_data(new_win_item, "activate", #cast(rawptr, on_tray_new_window), nil, nil, 0)
+  menu_shell_append(menu, new_win_item)
+
+  keep_item := check_menu_item_new_with_label("Keep in Tray on Close")
+  if saved_close_to_tray != 0 || force_tray_mode {
+    check_menu_item_set_active(keep_item, 1)
+  }
+  _ = signal_connect_data(keep_item, "toggled", #cast(rawptr, on_tray_toggle_keep_running), nil, nil, 0)
+  menu_shell_append(menu, keep_item)
+
+  menu_shell_append(menu, separator_menu_item_new())
+
+  quit_item := menu_item_new_with_label("Quit Trackr")
+  _ = signal_connect_data(quit_item, "activate", #cast(rawptr, on_tray_quit), nil, nil, 0)
+  menu_shell_append(menu, quit_item)
+
+  widget_show_all(menu)
+  tray_menu_ref = menu
+  return menu
+}
+
+fn init_linux_tray() in region {
+  if process.environment_or("TRACKR_NO_TRAY", "").len > 0 { return }
+  if process.environment_or("TRACKR_TRAY", "").len > 0 {
+    force_tray_mode = true
+  }
+  menu := build_tray_menu()
+  if menu == nil { return }
+
+  // Prefer Ayatana AppIndicator / AppIndicator3 via runtime dlopen (zero build-time link dep).
+  lib := posix_dlopen("libayatana-appindicator3.so.1", RtldLazyLocal)
+  if lib == nil {
+    lib = posix_dlopen("libappindicator3.so.1", RtldLazyLocal)
+  }
+  if lib != nil {
+    sym_new := posix_dlsym(lib, "app_indicator_new")
+    sym_status := posix_dlsym(lib, "app_indicator_set_status")
+    sym_menu := posix_dlsym(lib, "app_indicator_set_menu")
+    if sym_new != nil && sym_status != nil && sym_menu != nil {
+      fn_new := #cast(fn(cstr, cstr, c.int) rawptr, sym_new)
+      fn_status := #cast(fn(rawptr, c.int), sym_status)
+      fn_menu := #cast(fn(rawptr, rawptr), sym_menu)
+      ind := fn_new("trackr", "trackr", 0)
+      if ind != nil {
+        fn_status(ind, 1)
+        fn_menu(ind, menu)
+        sym_sec := posix_dlsym(lib, "app_indicator_set_secondary_activate_target")
+        if sym_sec != nil && tray_toggle_item_ref != nil {
+          fn_sec := #cast(fn(rawptr, rawptr), sym_sec)
+          fn_sec(ind, tray_toggle_item_ref)
+        }
+        tray_indicator_ref = ind
+        tray_active = true
+        return
+      }
+    }
+  }
+
+  // Fallback to GTK 3 StatusIcon (built into libgtk-3; works on X11 & XEmbed trays).
+  icon := status_icon_new_from_icon_name("trackr")
+  if icon != nil {
+    status_icon_set_tooltip_text(icon, "Trackr")
+    _ = signal_connect_data(icon, "activate", #cast(rawptr, on_status_icon_activate), nil, nil, 0)
+    _ = signal_connect_data(icon, "popup-menu", #cast(rawptr, on_status_icon_popup), menu, nil, 0)
+    tray_status_icon_ref = icon
+    tray_active = true
+  }
+}
+
+fn on_title_changed(view: rawptr, pspec: rawptr, user_data: rawptr) {
+  _ = pspec
+  if view == nil || user_data == nil { return }
+  title := web_view_get_title(view)
+  if title != nil {
+    t_str := c.str_from_cstr(title, 512) catch ""
+    if t_str.len > 0 {
+      window_set_title(user_data, title)
+      return
+    }
+  }
+  window_set_title(user_data, "Trackr")
+}
+
+fn on_window_delete(window: rawptr, event: rawptr, user_data: rawptr) c.int {
+  _ = event
+  if window != nil {
+    is_max := window_is_maximized(window)
+    if is_max != 0 {
+      saved_win_max = 1
+    } else {
+      saved_win_max = 0
+    }
+    if is_max == 0 {
+      w: c.int = 0
+      h: c.int = 0
+      window_get_size(window, &w, &h)
+      if w >= 400 && h >= 300 {
+        saved_win_w = clamp_int(w, 640, 4096)
+        saved_win_h = clamp_int(h, 480, 2560)
+      }
+    }
+  }
+  if user_data != nil {
+    z := web_view_get_zoom_level(user_data)
+    pct := #cast(c.int, z * 100.0 + 0.5)
+    saved_zoom_pct = clamp_int(pct, 50, 250)
+  }
+  save_window_state()
+  if close_to_tray_enabled() && !quit_requested && window != nil && window == primary_window && open_window_count <= 1 {
+    widget_hide(window)
+    return 1
+  }
+  return 0
+}
+
+fn on_window_destroy(window: rawptr, user_data: rawptr) {
+  _ = user_data
+  if window == primary_window {
+    primary_window = nil
+  }
+  if open_window_count > 0 {
+    open_window_count -= 1
+  }
+}
+
+fn on_window_key_press(window: rawptr, event: *GdkEventKey, user_data: rawptr) c.int {
+  _ = window
+  if event == nil || user_data == nil { return 0 }
+  mods := event.state
+  ctrl := (mods & GdkControlMask) != 0
+  shift := (mods & GdkShiftMask) != 0
+  if !ctrl { return 0 }
+  kv := event.keyval
+  if kv == GdkKeyPlus || kv == GdkKeyEqual || kv == GdkKeyKpAdd {
+    cur := web_view_get_zoom_level(user_data)
+    next := cur + 0.1
+    if next > 2.5 { next = 2.5 }
+    web_view_set_zoom_level(user_data, next)
+    saved_zoom_pct = clamp_int(#cast(c.int, next * 100.0 + 0.5), 50, 250)
+    save_window_state()
+    return 1
+  }
+  if kv == GdkKeyMinus || kv == GdkKeyUnderscore || kv == GdkKeyKpSubtract {
+    cur := web_view_get_zoom_level(user_data)
+    next := cur - 0.1
+    if next < 0.5 { next = 0.5 }
+    web_view_set_zoom_level(user_data, next)
+    saved_zoom_pct = clamp_int(#cast(c.int, next * 100.0 + 0.5), 50, 250)
+    save_window_state()
+    return 1
+  }
+  if !shift && (kv == GdkKey0 || kv == GdkKeyKp0) {
+    web_view_set_zoom_level(user_data, 1.0)
+    saved_zoom_pct = 100
+    save_window_state()
+    return 1
+  }
+  if shift && (kv == GdkKeyNUpper || kv == GdkKeyNLower) {
+    uri_c := web_view_get_uri(user_data)
+    target := default_launch_url()
+    if uri_c != nil {
+      u := c.str_from_cstr(uri_c, 2048) catch ""
+      if is_popout_app_uri(u) { target = u }
+    }
+    if target.len > 0 {
+      _ = create_trackr_window(target, "", false)
+    }
+    return 1
+  }
+  if !shift && (kv == GdkKeyQUpper || kv == GdkKeyQLower) {
+    save_window_state()
+    quit_requested = true
+    if primary_window != nil {
+      widget_destroy(primary_window)
+      primary_window = nil
+    }
+    open_window_count = 0
+    return 1
+  }
+  return 0
+}
+
+fn on_web_view_button_press(view: rawptr, event: rawptr, user_data: rawptr) c.int {
+  _ = user_data
+  if view == nil || event == nil { return 0 }
+  btn: u32 = 0
+  if event_get_button(event, &btn) == 0 { return 0 }
+  if btn == 8 {
+    web_view_eval_js(view, "window.dispatchEvent(new CustomEvent('trackr:mouse-nav',{detail:'back'}))", -1, nil, nil, nil, nil, nil)
+    return 1
+  }
+  if btn == 9 {
+    web_view_eval_js(view, "window.dispatchEvent(new CustomEvent('trackr:mouse-nav',{detail:'forward'}))", -1, nil, nil, nil, nil, nil)
+    return 1
+  }
+  return 0
+}
+
+fn on_decide_policy(view: rawptr, decision: rawptr, decision_type: c.int, user_data: rawptr) c.int {
+  _ = view
+  if decision == nil { return 0 }
+  if decision_type == WebKitPolicyDecisionTypeResponse { return 0 }
+  if decision_type == WebKitPolicyDecisionTypeNavigationAction ||
+    decision_type == WebKitPolicyDecisionTypeNewWindowAction {
+    action := navigation_policy_decision_get_navigation_action(decision)
+    if action == nil {
+      policy_decision_ignore(decision)
+      return 1
+    }
+    req := navigation_action_get_request(action)
+    if req == nil {
+      policy_decision_ignore(decision)
+      return 1
+    }
+    uri := uri_request_get_uri(req)
+    if uri == nil {
+      policy_decision_ignore(decision)
+      return 1
+    }
+    uri_str := c.str_from_cstr(uri, 8192) catch ""
+    if decision_type == WebKitPolicyDecisionTypeNavigationAction &&
+      (is_allowed_webview_uri(uri_str) ||
+        (navigation_action_get_navigation_type(action) != WebKitNavigationTypeLinkClicked &&
+        is_allowed_embed_iframe_uri(uri_str))) {
+      policy_decision_use(decision)
+      return 1
+    }
+    policy_decision_ignore(decision)
+    if decision_type == WebKitPolicyDecisionTypeNewWindowAction && is_popout_app_uri(uri_str) {
+      _ = create_trackr_window(uri_str, "", false)
+      return 1
+    }
+    if is_safe_http_url(uri_str) {
+      if decision_type == WebKitPolicyDecisionTypeNewWindowAction ||
+        navigation_action_get_navigation_type(action) == WebKitNavigationTypeLinkClicked ||
+        navigation_action_is_user_gesture(action) != 0 {
+        _ = show_uri_on_window(user_data, uri, 0, nil)
+      }
+    }
+    return 1
+  }
+  return 0
+}
+
+fn on_decide_destination(download: rawptr, suggested_filename: cstr, user_data: rawptr) c.int {
+  chooser := file_chooser_native_new("Save File", user_data, GtkFileChooserActionSave, "_Save", "_Cancel")
+  if chooser == nil { return 0 }
+  defer object_unref(chooser)
+
+  file_chooser_set_do_overwrite_confirmation(chooser, 1)
+  dl_dir := g_get_user_special_dir(GUserDirectoryDownload)
+  if dl_dir != nil {
+    _ = file_chooser_set_current_folder(chooser, dl_dir)
+  }
+  if suggested_filename != nil {
+    file_chooser_set_current_name(chooser, suggested_filename)
+  } else {
+    file_chooser_set_current_name(chooser, "download")
+  }
+
+  resp := native_dialog_run(chooser)
+  if resp == GtkResponseAccept {
+    uri := file_chooser_get_uri(chooser)
+    if uri != nil {
+      download_set_allow_overwrite(download, 1)
+      download_set_destination(download, uri)
+      g_free(uri)
+      return 1
+    }
+  }
+  download_cancel(download)
+  return 1
+}
+
+fn on_download_started(ctx: rawptr, download: rawptr, user_data: rawptr) {
+  _ = ctx
+  if download == nil { return }
+  _ = signal_connect_data(download, "decide-destination", #cast(rawptr, on_decide_destination), user_data, nil, 0)
+}
+
+fn on_web_view_create(view: rawptr, action: rawptr, user_data: rawptr) rawptr {
+  _ = view
+  if action != nil {
+    req := navigation_action_get_request(action)
+    if req != nil {
+      uri := uri_request_get_uri(req)
+      if uri != nil {
+        uri_str := c.str_from_cstr(uri, 8192) catch ""
+        // Pop out same-origin Trackr pages into a native secondary Trackr window.
+        if is_popout_app_uri(uri_str) {
+          _ = create_trackr_window(uri_str, "", false)
+          return nil
+        }
+        // Only open http:// and https:// links externally (API-SEC-19).
+        if is_safe_http_url(uri_str) {
+          _ = show_uri_on_window(user_data, uri, 0, nil)
+        }
+      }
+    }
+  }
+  return nil
+}
+
+fn create_trackr_window(url: str, problem: str, restore_maximized: bool) rawptr {
+  region {
+    window := window_new(0)
+    window_set_title(window, "Trackr")
+    window_set_icon_name(window, "trackr")
+    window_set_default_size(window, saved_win_w, saved_win_h)
+    view := web_view_new()
+    _ = signal_connect_data(view, "notify::title", #cast(rawptr, on_title_changed), window, nil, 0)
+    // Route mouse Back (button 8) and Forward (button 9) to the SPA's history arrows instead of WebKitGTK's page history.
+    _ = signal_connect_data(view, "button-press-event", #cast(rawptr, on_web_view_button_press), nil, nil, 0)
+    // Restrict in-WebView navigations to Trackr's own origin; open external http(s) links in the OS browser.
+    _ = signal_connect_data(view, "decide-policy", #cast(rawptr, on_decide_policy), window, nil, 0)
+    // Pop out same-origin windows natively; open external target="_blank" links in the OS browser.
+    _ = signal_connect_data(view, "create", #cast(rawptr, on_web_view_create), window, nil, 0)
+    // Save window size, maximized state & zoom on close; handle native zoom & new window shortcuts.
+    _ = signal_connect_data(window, "delete-event", #cast(rawptr, on_window_delete), view, nil, 0)
+    _ = signal_connect_data(window, "destroy", #cast(rawptr, on_window_destroy), nil, nil, 0)
+    _ = signal_connect_data(window, "key-press-event", #cast(rawptr, on_window_key_press), view, nil, 0)
+    // Paint dark background immediately before HTML/CSS loads to match Notion Dark (--bg: #1e1e1e) and eliminate startup flash.
+    bg := GdkRGBA{ red: 0.118, green: 0.118, blue: 0.118, alpha: 1.0 }
+    web_view_set_background_color(view, &bg)
+    if saved_zoom_pct != 100 {
+      web_view_set_zoom_level(view, #cast(f64, saved_zoom_pct) / 100.0)
+    }
+    settings := web_view_settings(view)
+    settings_clipboard(settings, 1)
+    settings_enable_page_cache(settings, 0)
+    // Enable WebKitGTK smooth scrolling and disable unused browser subsystems to trim idle RAM.
+    settings_enable_smooth_scrolling(settings, 1)
+    settings_enable_webgl(settings, 0)
+    settings_enable_webaudio(settings, 0)
+    settings_enable_media_stream(settings, 0)
+    settings_enable_dns_prefetching(settings, 0)
+    if process.environment_or("TRACKR_DEVTOOLS", "").len > 0 {
+      settings_developer_extras(settings, 1)
+    }
+    container_add(window, view)
+    if problem.len > 0 {
+      web_view_load_html(view, c.cstr_from_str(problem_page(problem)) catch nil, nil)
+    } else {
+      web_view_load(view, c.cstr_from_str(url) catch nil)
+    }
+    open_window_count += 1
+    widget_show_all(window)
+    if restore_maximized && saved_win_max != 0 {
+      window_maximize(window)
+    }
+    return window
+  }
+}
+
+// Shows url, or when problem is set, a page saying it.
+fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in region {
+  set_program_name("trackr")
+  if gtk_start(nil, nil) == 0 {
+    console.eprintln("trackr-desktop: no display to open a window on")
+    return 1
+  }
+  load_window_state()
+  set_allowed_origin(url)
+  set_default_launch_url(url)
+  // Tune WebKitGTK memory model for a local SPA and persist session
+  // cookies to SQLite across desktop app restarts.
+  // Note: webkit_website_data_manager_set_memory_pressure_settings is a static
+  // 1-arg function that must be called BEFORE the default WebContext/DataManager
+  // is instantiated.
+  mps := memory_pressure_settings_new()
+  if mps != nil {
+    memory_pressure_settings_set_memory_limit(mps, 384)
+    memory_pressure_settings_set_conservative_threshold(mps, 0.55)
+    memory_pressure_settings_set_strict_threshold(mps, 0.75)
+    memory_pressure_settings_set_poll_interval(mps, 15.0)
+    website_data_manager_set_memory_pressure_settings(mps)
+    memory_pressure_settings_free(mps)
+  }
+  ctx := web_context_get_default()
+  if ctx != nil {
+    // 0 == WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER (avoids multi-tab browser RAM bloat)
+    web_context_set_cache_model(ctx, 0)
+    cookie_path := platform_cookie_path()
+    if cookie_path.len > 0 {
+      cm := web_context_get_cookie_manager(ctx)
+      if cm != nil {
+        // 1 == WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE
+        cookie_manager_set_persistent_storage(cm, c.cstr_from_str(cookie_path) catch nil, 1)
+      }
+    }
+  }
+  window := create_trackr_window(url, problem, true)
+  primary_window = window
+  if ctx != nil {
+    // Native Save As dialog for report & file downloads instead of silent drops into ~/Downloads.
+    _ = signal_connect_data(ctx, "download-started", #cast(rawptr, on_download_started), window, nil, 0)
+  }
+  if problem.len == 0 {
+    init_linux_tray()
+    _ = posix_signal(SigUsr1, #cast(rawptr, on_sig_usr1))
+    _ = posix_signal(SigUsr2, #cast(rawptr, on_sig_usr2))
+    _ = g_timeout_add(120, #cast(rawptr, on_summon_poll_tick), nil)
+    write_desktop_pid_file()
+  }
+  defer remove_desktop_pid_file()
+
+  last_check := time.realtime_now().seconds
+  for open_window_count > 0 && !quit_requested {
+    _ = main_iteration(1)
+    now := time.realtime_now().seconds
+    if now != last_check {
+      last_check = now
+      if server_has_exited(server) { return 1 }
+    }
+  }
+  return 0
+}

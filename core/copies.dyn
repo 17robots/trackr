@@ -162,7 +162,7 @@ pub fn free_vault_name(taken: []const str, base: str) str in region {
 }
 
 // The files a vault called name has in dir, beside DIR/name.trackr itself.
-removed_suffixes: [6]str = [".trackr", ".trackr-wal", ".trackr-shm", ".trackr.blobs", ".trackr.backups", ".trackr.sync-snapshot"]
+const removed_suffixes: [6]str = [".trackr", ".trackr-wal", ".trackr-shm", ".trackr.blobs", ".trackr.backups", ".trackr.sync-snapshot"]
 
 // Moves DIR/name.trackr and its side files (-wal, -shm, .blobs, .backups)
 // into DIR/.removed/, as name.trackr or, when that is taken, name-2.trackr

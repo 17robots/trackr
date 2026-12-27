@@ -109,14 +109,14 @@ fn upload_encrypted_blobs_for(
     if h in seen { continue }
     seen[h] = true
     region scratch(label: "server.relay_upload_blob", limit: 160 * 1024 * 1024) {
-      fpath: str = ""
+      bdir: str = ""
       {
         sq.checkout(&app.db_gate)
         defer sq.checkin(&app.db_gate)
-        fpath = core.blob_file_path(app.engine, h) catch ""
+        bdir = core.blobs_dir(app.engine)
       }
-      if fpath.len == 0 || !fs.exists(fpath) { fail .NotFound }
-      plain := try fs.read_all(fpath, 64 * (1024 * 1024))
+      if bdir.len == 0 || !core.is_valid_blob_hash(h) { fail .NotFound }
+      plain := fs.read_in(fs.Root{ path: bdir }, h, 64 * (1024 * 1024)) catch { fail .NotFound }
       enc := try core.seal_blob(keys, cfg.vault_uid, h, plain)
       bid := core.blind_blob_id(keys, h)
       path := strings.format("/relay/v1/vaults/{}/blobs/{}", cfg.vault_uid, bid)
@@ -183,12 +183,13 @@ fn download_missing_encrypted_blobs(
 fn cache_relay_devices_json(app: *ServerApp, body: []const u8) in region {
   doc := json.parse_borrowed_bytes(body) catch &json.Nil
   arr := json.object_get(doc, "devices")
-  n := json.count(arr)
-  if n == 0 { return }
+  if !json.is_array(arr) || json.count(arr) == 0 { return }
   sq.checkout(&app.db_gate)
   defer sq.checkin(&app.db_gate)
-  for i in 0..n {
-    d := json.at(arr, i)
+  next_d := arr.first
+  for next_d != nil {
+    d := next_d
+    next_d = next_d.next
     did := json.get<i64>(d, "device_id") catch 0
     dname := json.get<str>(d, "name") catch ""
     if did > 0 && dname.len > 0 {
@@ -218,7 +219,7 @@ fn ensure_relay_device_name_cached(
   }
 }
 
-fn record_relay_sync_err(app: *ServerApp, cfg: *const core.RelaySyncConfig, pulled: i64, msg: str) str in region {
+fn record_relay_sync_err(app: *ServerApp, cfg: *const core.RelaySyncConfig, pulled: i64, msg: str) str {
   relay_note_sync_error(app)
   if cfg.last_error != msg || cfg.pulled_seq != pulled {
     sq.checkout(&app.db_gate)
@@ -292,10 +293,11 @@ fn relay_pull_deltas(
       page_head := json.get<i64>(doc, "head") catch remote_head
       if remote_head > page_head { page_head = remote_head }
       deltas := json.object_get(doc, "deltas")
-      count := json.count(deltas)
+      count: usize = 0
+      if json.is_array(deltas) { count = json.count(deltas) }
       first_seq: i64 = 0
-      if count > 0 {
-        first_seq = json.get<i64>(json.at(deltas, 0), "seq") catch 0
+      if count > 0 && deltas.first != nil {
+        first_seq = json.get<i64>(deltas.first, "seq") catch 0
       }
       // If deltas between pulled.* and first_seq (or page_head) were compacted away
       // on the Relay server, hydrate from the latest encrypted snapshot first.
@@ -314,9 +316,11 @@ fn relay_pull_deltas(
         if count == 0 {
           done = true
         } else {
-          for i in 0..count {
+          next_d := deltas.first
+          for next_d != nil {
+            d := next_d
+            next_d = next_d.next
             region delta_scratch(label: "server.relay_pull_delta", limit: 16 * 1024 * 1024) {
-              d := json.at(deltas, i)
               seq := json.get<i64>(d, "seq") catch 0
               sender_dev := json.get<i64>(d, "device_id") catch 0
               env_b64 := json.get<str>(d, "envelope_b64") catch ""
@@ -895,40 +899,47 @@ fn handle_vault_relay_list_vaults(res: *http.Response, req: *const http.Request,
     }
     vdoc := json.parse_borrowed_bytes(vresp.body) catch &json.Nil
     arr := json.object_get(vdoc, "vaults")
-    n := json.count(arr)
+    n: usize = 0
+    if json.is_array(arr) { n = json.count(arr) }
     // Cap PBKDF2 vault unlock iterations so a huge relay vault list cannot DoS HTTP workers (API-SEC-14).
     if n > 64 { n = 64 }
     w := json.writer(#alloc([]u8, 512 + n * 1024))
     json.object_begin(&w)
     json.key(&w, "vaults")
     json.array_begin(&w)
-    for i in 0..n {
-      v := json.at(arr, i)
-      uid := json.get<str>(v, "uid") catch ""
-      salt_hex := json.get<str>(v, "salt_hex") catch ""
-      key_check := json.get<str>(v, "key_check_hex") catch ""
-      name_enc := json.get<str>(v, "name_enc") catch ""
-      bytes_used := json.get<i64>(v, "bytes_used") catch 0
-      created_at := json.get<str>(v, "created_at") catch ""
-      label: str = ""
-      unlocked := false
-      if passphrase.len > 0 && salt_hex.len > 0 {
-        k := core.derive_vault_keys(passphrase, salt_hex) catch .{}
-        defer core.wipe_vault_keys(&k)
-        if core.verify_key_check(&k, key_check) {
-          unlocked = true
-          if name_enc.len > 0 {
-            label = core.open_meta_b64(&k, uid, name_enc) catch ""
+    if json.is_array(arr) {
+      next_v := arr.first
+      seen_v: usize = 0
+      for next_v != nil && seen_v < n {
+        v := next_v
+        next_v = next_v.next
+        seen_v += 1
+        uid := json.get<str>(v, "uid") catch ""
+        salt_hex := json.get<str>(v, "salt_hex") catch ""
+        key_check := json.get<str>(v, "key_check_hex") catch ""
+        name_enc := json.get<str>(v, "name_enc") catch ""
+        bytes_used := json.get<i64>(v, "bytes_used") catch 0
+        created_at := json.get<str>(v, "created_at") catch ""
+        label: str = ""
+        unlocked := false
+        if passphrase.len > 0 && salt_hex.len > 0 {
+          k := core.derive_vault_keys(passphrase, salt_hex) catch .{}
+          defer core.wipe_vault_keys(&k)
+          if core.verify_key_check(&k, key_check) {
+            unlocked = true
+            if name_enc.len > 0 {
+              label = core.open_meta_b64(&k, uid, name_enc) catch ""
+            }
           }
         }
+        json.object_begin(&w)
+        json.field(&w, "uid", uid)
+        json.field(&w, "name", label)
+        json.field(&w, "unlocked", unlocked)
+        json.field(&w, "bytes_used", bytes_used)
+        json.field(&w, "created_at", created_at)
+        json.object_end(&w)
       }
-      json.object_begin(&w)
-      json.field(&w, "uid", uid)
-      json.field(&w, "name", label)
-      json.field(&w, "unlocked", unlocked)
-      json.field(&w, "bytes_used", bytes_used)
-      json.field(&w, "created_at", created_at)
-      json.object_end(&w)
     }
     json.array_end(&w)
     json.object_end(&w)

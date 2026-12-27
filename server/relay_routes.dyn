@@ -14,6 +14,7 @@ use "core/parse"
 use json "core/encoding/json"
 use "core/strings"
 use "std/console"
+use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/net/socket"
@@ -1010,28 +1011,29 @@ fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *Re
       try relay_send_bytes(res, 200, s3_data)
       return
     }
-    fpath: str = ""
+    bf: fs.File
     blob_ok := true
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       for _ in 0..1 {
-        fpath = core.relay_get_blob_path(app.store, acc.id, uid, blob_id) catch {
+        bf = core.relay_open_blob(app.store, acc.id, uid, blob_id) catch {
           blob_ok = false
           break
         }
       }
     }
-    if !blob_ok || fpath.len == 0 {
+    if !blob_ok || !fs.is_open(&bf) {
       try relay_send_json(res, 404, "{\"error\":\"blob not found\"}")
       return
     }
+    defer fs.close(&bf)
     headers: [3]http.Header = [
       .{ name: "Cache-Control", value: "no-store" },
       .{ name: "Access-Control-Allow-Origin", value: "*" },
       .{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type, X-Trackr-Device-Id" },
     ]
-    stream_file_response(res, fpath, .{
+    stream_open_file_response(res, &bf, .{
       status: 200,
       content_type: "application/octet-stream",
       headers: headers[..],
@@ -1108,26 +1110,31 @@ fn relay_dispatch(res: *http.Response, req: *const http.Request, table: *http.Ro
   try http.dispatch(table, res, req)
 }
 
-relay_routes: [18]http.Route<RelayApp> = [
-  http.get("/relay/v1/meta", handle_relay_meta),
-  http.post("/relay/v1/accounts/register", handle_relay_register),
-  http.post("/relay/v1/accounts/login", handle_relay_login),
-  http.get("/relay/v1/account", handle_relay_account),
-  http.post("/relay/v1/account/password", handle_relay_change_password),
-  http.post("/relay/v1/vaults", handle_relay_create_vault),
-  http.get("/relay/v1/vaults", handle_relay_list_vaults),
-  http.post("/relay/v1/vaults/:uid/devices", handle_relay_join_device),
-  http.get("/relay/v1/vaults/:uid/devices", handle_relay_list_devices),
-  http.delete("/relay/v1/vaults/:uid/devices/:device_id", handle_relay_revoke_device),
-  http.get("/relay/v1/vaults/:uid/head", handle_relay_head),
-  http.put("/relay/v1/vaults/:uid/snapshot", handle_relay_put_snapshot),
-  http.get("/relay/v1/vaults/:uid/snapshot", handle_relay_get_snapshot),
-  http.post("/relay/v1/vaults/:uid/deltas", handle_relay_push_delta),
-  http.get("/relay/v1/vaults/:uid/deltas", handle_relay_pull_deltas),
-  http.put("/relay/v1/vaults/:uid/blobs/:blob_id", handle_relay_put_blob),
-  http.get("/relay/v1/vaults/:uid/blobs/:blob_id", handle_relay_get_blob),
-  http.post("/relay/v1/webhooks/stripe", handle_relay_stripe_webhook),
-]
+fn make_relay_routes() []http.Route<RelayApp> in region {
+  raw: [18]http.Route<RelayApp> = [
+    http.get("/relay/v1/meta", handle_relay_meta),
+    http.post("/relay/v1/accounts/register", handle_relay_register),
+    http.post("/relay/v1/accounts/login", handle_relay_login),
+    http.get("/relay/v1/account", handle_relay_account),
+    http.post("/relay/v1/account/password", handle_relay_change_password),
+    http.post("/relay/v1/vaults", handle_relay_create_vault),
+    http.get("/relay/v1/vaults", handle_relay_list_vaults),
+    http.post("/relay/v1/vaults/:uid/devices", handle_relay_join_device),
+    http.get("/relay/v1/vaults/:uid/devices", handle_relay_list_devices),
+    http.delete("/relay/v1/vaults/:uid/devices/:device_id", handle_relay_revoke_device),
+    http.get("/relay/v1/vaults/:uid/head", handle_relay_head),
+    http.put("/relay/v1/vaults/:uid/snapshot", handle_relay_put_snapshot),
+    http.get("/relay/v1/vaults/:uid/snapshot", handle_relay_get_snapshot),
+    http.post("/relay/v1/vaults/:uid/deltas", handle_relay_push_delta),
+    http.get("/relay/v1/vaults/:uid/deltas", handle_relay_pull_deltas),
+    http.put("/relay/v1/vaults/:uid/blobs/:blob_id", handle_relay_put_blob),
+    http.get("/relay/v1/vaults/:uid/blobs/:blob_id", handle_relay_get_blob),
+    http.post("/relay/v1/webhooks/stripe", handle_relay_stripe_webhook),
+  ]
+  out := #alloc([]http.Route<RelayApp>, raw.len)
+  for i in 0..raw.len { out[i] = raw[i] }
+  return out
+}
 
 pub fn serve_relay_http(
   store: *core.RelayStore,
@@ -1160,7 +1167,7 @@ pub fn serve_relay_http(
       s3: s3,
       stripe_secret: stripe_sec,
     }
-    router := http.router(relay_routes[..], &app)
+    router := http.router(make_relay_routes(), &app)
     router.fallback = handle_relay_fallback
 
     console.println("trackr-relay (E2EE zero-knowledge) listening on http://{}:{}", bind_host, port)

@@ -327,7 +327,10 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
       <div
         class="cd-world"
         style={{
-          transform: `translate(${tx()}px, ${ty()}px) scale(${zoom()})`,
+          transform:
+            zoom() === 1
+              ? `translate(${Math.round(tx())}px, ${Math.round(ty())}px)`
+              : `translate(${tx()}px, ${ty()}px) scale(${zoom()})`,
         }}
       >
         <DiagramEdgesSvg state={state} />

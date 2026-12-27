@@ -344,6 +344,8 @@ export function SelectionToolbar(props: {
 }) {
   const [subMenu, setSubMenu] = createSignal<"none" | "turn" | "color" | "comment">("none");
   const [commentDraft, setCommentDraft] = createSignal("");
+  const [barWidth, setBarWidth] = createSignal(280);
+  let barEl: HTMLDivElement | undefined;
 
   createEffect(
     () => props.bar,
@@ -351,6 +353,10 @@ export function SelectionToolbar(props: {
       if (!bar) {
         setSubMenu("none");
         setCommentDraft("");
+      } else {
+        queueMicrotask(() => {
+          if (barEl && barEl.offsetWidth > 0) setBarWidth(barEl.offsetWidth);
+        });
       }
     },
   );
@@ -366,17 +372,32 @@ export function SelectionToolbar(props: {
 
   return (
     <Show when={props.bar}>
-      {(bar) => (
+      {(bar) => {
+        const leftPx = () => {
+          const w = barWidth();
+          const raw = Math.round(bar().left - w / 2);
+          return typeof window !== "undefined"
+            ? Math.max(8, Math.min(raw, window.innerWidth - w - 8))
+            : raw;
+        };
+        return (
         <div
           class="editor-selection-bar-wrap"
           style={{
             position: "fixed",
-            left: `${bar().left}px`,
-            top: `${bar().top}px`,
+            left: `${leftPx()}px`,
+            top: `${Math.round(bar().top)}px`,
             "z-index": "96",
           }}
         >
-          <div class="editor-selection-bar" onMouseDown={(e) => e.preventDefault()}>
+          <div
+            ref={(el) => {
+              barEl = el;
+              if (el.offsetWidth > 0) setBarWidth(el.offsetWidth);
+            }}
+            class="editor-selection-bar"
+            onMouseDown={(e) => e.preventDefault()}
+          >
             <button
               type="button"
               class={subMenu() === "turn" ? "sel-bar-btn sel-bar-pill active" : "sel-bar-btn sel-bar-pill"}
@@ -590,7 +611,8 @@ export function SelectionToolbar(props: {
             </form>
           </Show>
         </div>
-      )}
+        );
+      }}
     </Show>
   );
 }

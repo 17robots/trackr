@@ -17,8 +17,13 @@ fn parse_ai_history(body: *const json.Value) []core.AiMessage in region {
   n := json.count(arr)
   if n > 20 { n = 20 }
   out: [..]core.AiMessage
-  for i in 0..n {
-    item := json.at(arr, i)
+  #reserve(&out, n)
+  next_item := arr.first
+  seen: usize = 0
+  for next_item != nil && seen < n {
+    item := next_item
+    next_item = next_item.next
+    seen += 1
     role := strings.trim(json.get<str>(item, "role") catch "user")
     content := json.get<str>(item, "content") catch ""
     if strings.trim(content).len == 0 { continue }
@@ -94,21 +99,23 @@ fn handle_ai_providers(res: *http.Response, req: *const http.Request, app: *Serv
     json.key(&w, "connections")
     json.array_begin(&w)
     for c in conns {
-      is_ai := core.is_ai_provider_id(c.provider)
-      mj := core.get_integration_pack_manifest(app.engine, ws_id, c.provider)
-      if !is_ai && !core.is_ai_manifest(mj) { continue }
-      full_conn := core.get_connection(app.engine, ws_id, c.name) catch (.{})
-      cfg := core.resolve_ai_provider_config(app.engine, ws_id, &full_conn)
-      json.object_begin(&w)
-      json.field(&w, "name", c.name)
-      json.field(&w, "provider", c.provider)
-      json.field(&w, "status", c.status)
-      json.field(&w, "protocol", cfg.protocol)
-      json.field(&w, "base_url", cfg.base_url)
-      json.field(&w, "default_model", cfg.default_model)
-      json.field(&w, "allow_local", cfg.allow_local)
-      json.field(&w, "account_label", c.account_label)
-      json.object_end(&w)
+      region conn_scratch(block: 64 * 1024) {
+        is_ai := core.is_ai_provider_id(c.provider)
+        mj := core.get_integration_pack_manifest(app.engine, ws_id, c.provider)
+        if !is_ai && !core.is_ai_manifest(mj) { continue }
+        full_conn := core.get_connection(app.engine, ws_id, c.name) catch (.{})
+        cfg := core.resolve_ai_provider_config(app.engine, ws_id, &full_conn)
+        json.object_begin(&w)
+        json.field(&w, "name", c.name)
+        json.field(&w, "provider", c.provider)
+        json.field(&w, "status", c.status)
+        json.field(&w, "protocol", cfg.protocol)
+        json.field(&w, "base_url", cfg.base_url)
+        json.field(&w, "default_model", cfg.default_model)
+        json.field(&w, "allow_local", cfg.allow_local)
+        json.field(&w, "account_label", c.account_label)
+        json.object_end(&w)
+      }
     }
     json.array_end(&w)
 

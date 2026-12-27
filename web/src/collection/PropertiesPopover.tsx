@@ -30,8 +30,10 @@ export function PropertiesPopover(props: PropertiesPopoverProps) {
   const [modelNameDraft, setModelNameDraft] = createSignal("");
   const [savingModel, setSavingModel] = createSignal(false);
 
+  const isBuiltinCol = (c: string) => c === "page" || c === "collection" || c === "view";
+
   const localCustomCols = () =>
-    props.allColumns.filter((c) => c !== "page" && c !== "collection" && !props.isSharedModelField(c));
+    props.allColumns.filter((c) => !isBuiltinCol(c) && !props.isSharedModelField(c));
 
   async function submitPromote(e: SubmitEvent) {
     e.preventDefault();
@@ -107,7 +109,7 @@ export function PropertiesPopover(props: PropertiesPopoverProps) {
               const visible = () => !props.hiddenCols.includes(col);
               const isShared = () => props.isSharedModelField(col);
               const canEditLocal = () =>
-                col !== "page" && col !== "collection" && !isShared() && props.canEditLocalProps;
+                !isBuiltinCol(col) && !isShared() && props.canEditLocalProps;
               return (
                 <div class="popover-prop-row">
                   <label class="popover-check-row" style="flex: 1; min-width: 0">
@@ -172,7 +174,7 @@ export function PropertiesPopover(props: PropertiesPopoverProps) {
                         ❖
                       </button>
                     </Show>
-                    <Show when={col !== "page" && col !== "collection" && !isShared() && props.canDeleteProperty}>
+                    <Show when={!isBuiltinCol(col) && !isShared() && props.canDeleteProperty}>
                       <button
                         type="button"
                         class="icon-btn danger-hover"

@@ -53,7 +53,7 @@ fn encode_page_share_json(sh: *const core.PageShare, node_title: str) str in reg
   return finish_or_fail(&w)
 }
 
-fn encode_unshared_json() str in region {
+fn encode_unshared_json() str {
   return "{\"shared\":false}"
 }
 
@@ -61,10 +61,14 @@ fn parse_excluded_ids_set(raw_json: str) map[i64]bool in region {
   out: map[i64]bool
   doc := json.parse_borrowed(raw_json) catch { return #take(&out) }
   if !json.is_array(doc) { return #take(&out) }
-  n := json.count(doc)
-  for i in 0..n {
-    v := json.at(doc, i)
-    id := parse.value<i64>(strings.trim(core.json_value_text(v))) catch 0
+  next_v := doc.first
+  for next_v != nil {
+    v := next_v
+    next_v = next_v.next
+    id: i64 = 0
+    region scratch(block: 4 * 1024) {
+      id = parse.value<i64>(strings.trim(core.json_value_text(v))) catch 0
+    }
     if id > 0 { out[id] = true }
   }
   return #take(&out)
@@ -163,9 +167,14 @@ fn parse_share_patch_body(body: str) core.PageSharePatch in region {
     if json.is_array(arr) { n = json.count(arr) }
     bw := json.writer(#alloc([]u8, 64 + n * 24))
     json.array_begin(&bw)
-    for i in 0..n {
-      id := parse.value<i64>(strings.trim(core.json_value_text(json.at(arr, i)))) catch 0
-      if id > 0 { json.integer(&bw, id) }
+    if json.is_array(arr) {
+      next_el := arr.first
+      for next_el != nil {
+        el := next_el
+        next_el = next_el.next
+        id := parse.value<i64>(strings.trim(core.json_value_text(el))) catch 0
+        if id > 0 { json.integer(&bw, id) }
+      }
     }
     json.array_end(&bw)
     patch.has_excluded_node_ids_json = true
@@ -392,7 +401,7 @@ struct AssembledPublishedSite {
   allowed_blobs: map[str]bool,
 }
 
-fn build_site_render_spec(sh: *const core.PageShare, base_path: str, static_export: bool) PublishRenderSite in region {
+fn build_site_render_spec(sh: *const core.PageShare, base_path: str, static_export: bool) PublishRenderSite {
   return .{
     site_key: sh.token,
     slug: sh.slug,
@@ -439,7 +448,7 @@ fn assemble_live_published_site(
   sh: *const core.PageShare,
   base_path: str,
   static_export: bool,
-) AssembledPublishedSite!io.IoErr in region {
+) AssembledPublishedSite!io.IoErr in region out {
   root := try core.get_node(eng, sh.workspace_id, sh.node_id)
   if core.is_node_trashed_public(eng, sh.workspace_id, sh.node_id) { fail .NotFound }
 
@@ -477,6 +486,7 @@ fn assemble_live_published_site(
   included: [..]core.Node
   included_ids: map[i64]bool
   #reserve(&included_ids, candidates.len)
+  #reserve(&included, candidates.len)
   for n in candidates[..] {
     if n.id != root.id {
       if is_ancestor_excluded(n.id, root.id, &parent_map, &excluded_ids) { continue }
@@ -521,9 +531,7 @@ fn assemble_live_published_site(
     vis_props: [..]PublishRenderProp
     for p in nprops {
       v := strings.trim(p.val_text)
-      if p.key == "cover" { cover = v }
-      else if p.key == "description" { desc = v }
-      else if !is_hidden_share_prop(p.key) && v.len > 0 {
+      if p.key == "cover" { cover = v } else if p.key == "description" { desc = v } else if !is_hidden_share_prop(p.key) && v.len > 0 {
         #push(&vis_props, .{ key: p.key, value: v })
       }
     }
@@ -532,67 +540,77 @@ fn assemble_live_published_site(
     // Render any local collection blocks on this page (restricted strictly to included/subtree rows).
     cols: [..]PublishRenderCollection
     blocks := core.list_blocks(eng, sh.workspace_id, n.id) catch []
+    #reserve(&cols, blocks.len)
     for bi in 0..blocks.len {
       blk := blocks[bi]
       if !share_block_is_local_collection(&blk) { continue }
-      raw_rows := core.collection_rows(eng, sh.workspace_id, blk.id) catch []
-      col_title := "Collection"
-      if blk.config_dcf.len > 0 {
-        cfg_root := dcf.parse_value(blk.config_dcf) catch nil
-        if cfg_root != nil {
-          pt := strings.trim(dcf.text(dcf.get(cfg_root, "title")))
-          if pt.len > 0 { col_title = pt }
-        }
-      }
-      // Restrict rows strictly to the shared subtree and non-excluded nodes.
-      vis_rows: [..]core.Node
-      for rn in raw_rows {
-        if sh.mode == "site" {
-          if !(rn.id in included_ids) { continue }
-        } else {
-          // Single-page mode: allow direct child rows of this page unless explicitly excluded or draft.
-          if rn.id != root.id && !(rn.parent_id.valid && rn.parent_id.value == n.id) { continue }
-          if rn.id in excluded_ids { continue }
-        }
-        #push(&vis_rows, rn)
-      }
-      row_props := core.list_props_for_nodes(eng, sh.workspace_id, vis_rows[..]) catch []
-      col_keys: [..]str
-      for rn in vis_rows[..] {
-        if col_keys.len >= 5 { break }
-        rprops := node_props_slice(row_props, rn.id)
-        for rp in rprops {
-          if col_keys.len >= 5 { break }
-          if is_hidden_share_prop(rp.key) || strings.trim(rp.val_text).len == 0 { continue }
-          seen := false
-          for ck in col_keys[..] {
-            if ck == rp.key {
-              seen = true
-              break
-            }
+      region col_scratch(block: 64 * 1024) {
+        raw_rows := core.collection_rows(eng, sh.workspace_id, blk.id) catch []
+        col_title := "Collection"
+        if blk.config_dcf.len > 0 {
+          cfg_root := dcf.parse_value(blk.config_dcf) catch nil
+          if cfg_root != nil {
+            pt := strings.trim(dcf.text(dcf.get(cfg_root, "title")))
+            if pt.len > 0 { col_title = pt }
           }
-          if !seen { #push(&col_keys, rp.key) }
         }
-      }
-      out_rows: [..]PublishRenderCollectionRow
-      for rn in vis_rows[..] {
-        rprops := node_props_slice(row_props, rn.id)
-        cells := #alloc([]str, col_keys.len)
-        for ci in 0..col_keys.len {
+        // Restrict rows strictly to the shared subtree and non-excluded nodes.
+        vis_rows: [..]core.Node
+        #reserve(&vis_rows, raw_rows.len)
+        for rn in raw_rows {
+          if sh.mode == "site" {
+            if !(rn.id in included_ids) { continue }
+          } else {
+            // Single-page mode: allow direct child rows of this page unless explicitly excluded or draft.
+            if rn.id != root.id && !(rn.parent_id.valid && rn.parent_id.value == n.id) { continue }
+            if rn.id in excluded_ids { continue }
+          }
+          #push(&vis_rows, rn)
+        }
+        row_props := core.list_props_for_nodes(eng, sh.workspace_id, vis_rows[..]) catch []
+        col_keys_tmp: [..]str
+        #reserve(&col_keys_tmp, 5)
+        for rn in vis_rows[..] {
+          if col_keys_tmp.len >= 5 { break }
+          rprops := node_props_slice(row_props, rn.id)
           for rp in rprops {
-            if rp.key == col_keys[ci] {
-              cells[ci] = strings.trim(rp.val_text)
-              break
+            if col_keys_tmp.len >= 5 { break }
+            if is_hidden_share_prop(rp.key) || strings.trim(rp.val_text).len == 0 { continue }
+            seen := false
+            for ck in col_keys_tmp[..] {
+              if ck == rp.key {
+                seen = true
+                break
+              }
             }
+            if !seen { #push(&col_keys_tmp, rp.key) }
           }
         }
-        rslug := ""
-        if sh.mode == "site" && (rn.id in slug_by_id) {
-          rslug = slug_by_id[rn.id] catch ""
+        in out {
+          col_keys := #alloc([]str, col_keys_tmp.len)
+          for ci in 0..col_keys_tmp.len { col_keys[ci] = #clone(col_keys_tmp[ci]) }
+          out_rows: [..]PublishRenderCollectionRow
+          #reserve(&out_rows, vis_rows.len)
+          for rn in vis_rows[..] {
+            rprops := node_props_slice(row_props, rn.id)
+            cells := #alloc([]str, col_keys.len)
+            for ci in 0..col_keys.len {
+              for rp in rprops {
+                if rp.key == col_keys[ci] {
+                  cells[ci] = #clone(strings.trim(rp.val_text))
+                  break
+                }
+              }
+            }
+            rslug := ""
+            if sh.mode == "site" && (rn.id in slug_by_id) {
+              rslug = slug_by_id[rn.id] catch ""
+            }
+            #push(&out_rows, .{ title: #clone(rn.title), page_slug: rslug, cells: cells })
+          }
+          #push(&cols, .{ title: #clone(col_title), columns: col_keys, rows: out_rows[..] })
         }
-        #push(&out_rows, .{ title: rn.title, page_slug: rslug, cells: cells })
       }
-      #push(&cols, .{ title: col_title, columns: col_keys[..], rows: out_rows[..] })
     }
 
     pslug := ""
@@ -629,7 +647,7 @@ fn assemble_live_published_site(
 
 // --- Password Cookie Helper ---
 
-fn extract_cookie_value(req: *const http.Request, name: str) str in region {
+fn extract_cookie_value(req: *const http.Request, name: str) str {
   hdr := http.header(req.raw[..req.header_length], "Cookie") catch ""
   if hdr.len == 0 { return "" }
   pos: usize = 0
@@ -766,9 +784,7 @@ fn send_publish_site_response(
 
 fn resolve_live_base_path(prefix: str, key: str) str in region {
   vname := current_vault_name()
-  if vname.len > 0 {
-    return strings.format("/v/{}/{}/{}", vname, prefix, key)
-  }
+  if vname.len > 0 { return strings.format("/v/{}/{}/{}", vname, prefix, key) }
   return strings.format("/{}/{}", prefix, key)
 }
 
@@ -901,6 +917,7 @@ fn serve_live_unlock(
       value: sig,
       path: "/",
       http_only: true,
+      secure: cookie_is_secure(req),
       same_site: .Lax,
       max_age: 7 * 24 * 3600,
     })
@@ -927,6 +944,28 @@ fn handle_public_slug_unlock(res: *http.Response, req: *const http.Request, app:
   }
 }
 
+fn resolve_published_share_blob(
+  eng: *const core.Engine,
+  sh: *const core.PageShare,
+  hash: str,
+  bdir_out: *str,
+  mime_out: *str,
+) bool in region out {
+  region scratch(block: 64 * 1024) {
+    assembled := assemble_live_published_site(eng, sh, "", false) catch { return false }
+    defer #clear(&assembled.allowed_blobs)
+    if !(hash in assembled.allowed_blobs) { return false }
+    bdir := core.blobs_dir(eng)
+    meta := core.get_blob_meta_by_hash_in_workspace(eng, sh.workspace_id, hash, 0) catch (.{})
+    m := core.normalize_mime_type(meta.mime_type)
+    in out {
+      bdir_out.* = #clone(bdir)
+      if m.len > 0 { mime_out.* = #clone(m) }
+    }
+    return true
+  }
+}
+
 fn serve_live_blob(
   res: *http.Response,
   req: *const http.Request,
@@ -941,7 +980,7 @@ fn serve_live_blob(
       return
     }
     allowed := false
-    fpath := ""
+    bdir := ""
     mime := "application/octet-stream"
     {
       sq.checkout(&app.db_gate)
@@ -970,24 +1009,28 @@ fn serve_live_blob(
           pw_ok = core.verify_share_unlock_cookie(sh.token, sh.password_hash, cval)
         }
         if pw_ok {
-          for _ in 0..1 {
-            assembled := assemble_live_published_site(app.engine, &sh, "", false) catch { break }
-            if hash in assembled.allowed_blobs {
-              allowed = true
-              fpath = core.blob_file_path(app.engine, hash) catch ""
-              meta := core.get_blob_meta_by_hash_in_workspace(app.engine, sh.workspace_id, hash, 0) catch (.{})
-              m := core.normalize_mime_type(meta.mime_type)
-              if m.len > 0 { mime = m }
-            }
-          }
+          allowed = resolve_published_share_blob(app.engine, &sh, hash, &bdir, &mime)
         }
       }
     }
-    if !allowed || fpath.len == 0 || !fs.exists(fpath) {
+    if !allowed || bdir.len == 0 {
       try send_json(res, 404, encode_error("blob not found"))
       return
     }
-    data := fs.read_all(fpath, 16 * 1024 * 1024) catch {
+    f := fs.open_in(fs.Root{ path: bdir }, hash) catch {
+      try send_json(res, 404, encode_error("blob not found"))
+      return
+    }
+    defer fs.close(&f)
+    info := fs.file_metadata(&f) catch {
+      try send_json(res, 404, encode_error("blob not found"))
+      return
+    }
+    if !fs.is_file(info) {
+      try send_json(res, 404, encode_error("blob not found"))
+      return
+    }
+    data := fs.read_contents(&f, 16 * 1024 * 1024) catch {
       try send_json(res, 404, encode_error("blob read failed"))
       return
     }
@@ -1294,10 +1337,12 @@ fn handle_publish_push(res: *http.Response, req: *const http.Request, app: *Serv
             err_msg = "could not assemble published site"
             break
           }
+          blobs_root := fs.Root{ path: core.blobs_dir(app.engine) }
           for bh, _ in assembled.allowed_blobs {
-            fp := core.blob_file_path(app.engine, bh) catch ""
-            if fp.len > 0 && fs.exists(fp) {
-              blob_paths[bh] = fp
+            if !core.is_valid_blob_hash(bh) { continue }
+            binfo := fs.metadata_in(blobs_root, bh) catch { continue }
+            if fs.is_file(binfo) {
+              blob_paths[bh] = bh
               meta := core.get_blob_meta_by_hash_in_workspace(app.engine, ws_id, bh, 0) catch (.{})
               m := core.normalize_mime_type(meta.mime_type)
               if m.len == 0 { m = "application/octet-stream" }
@@ -1322,8 +1367,10 @@ fn handle_publish_push(res: *http.Response, req: *const http.Request, app: *Serv
     if sh.last_synced_hashes_json.len > 2 {
       pdoc := json.parse_borrowed(sh.last_synced_hashes_json) catch nil
       if pdoc != nil && json.is_array(pdoc) {
-        for pi in 0..json.count(pdoc) {
-          it := json.at(pdoc, pi)
+        next_it := pdoc.first
+        for next_it != nil {
+          it := next_it
+          next_it = next_it.next
           pk := json.get<str>(it, "slug") catch ""
           pv := json.get<str>(it, "hash") catch ""
           if pk.len > 0 && pv.len > 0 { prev_hashes[pk] = pv }
@@ -1338,6 +1385,7 @@ fn handle_publish_push(res: *http.Response, req: *const http.Request, app: *Serv
     page_hashes := #alloc([]str, assembled.pages.len)
     skipped: i64 = 0
 
+    #reserve(&next_hashes, assembled.pages.len)
     for i in 0..assembled.pages.len {
       pg := assembled.pages[i]
       pj := encode_render_props_json(pg.props)
@@ -1435,17 +1483,20 @@ fn handle_publish_push(res: *http.Response, req: *const http.Request, app: *Serv
 
     // Upload any referenced blobs for this site.
     blobs_uploaded: i64 = 0
-    for bh, fp in blob_paths {
-      bdata := fs.read_all(fp, 16 * 1024 * 1024) catch { continue }
-      burl := strings.format("{}/publish/v1/sites/{}/blobs/{}", sh.remote_host_url, target_slug, bh)
-      bmime := blob_mimes[bh] catch "application/octet-stream"
-      bhdrs: [3]http.Header = [
-        .{ name: "Authorization", value: strings.format("Bearer {}", sh.remote_api_token) },
-        .{ name: "Content-Type", value: bmime },
-        .{ name: "User-Agent", value: "trackr-publish" },
-      ]
-      bresp := core.safe_http_request(burl, "PUT", bhdrs[..], bdata, true) catch { continue }
-      if bresp.status < 300 { blobs_uploaded += 1 }
+    upload_blobs_root := fs.Root{ path: core.blobs_dir(app.engine) }
+    for bh, _ in blob_paths {
+      region blob_scratch(block: 64 * 1024, limit: 24 * 1024 * 1024) {
+        bdata := fs.read_in(upload_blobs_root, bh, 16 * 1024 * 1024) catch { continue }
+        burl := strings.format("{}/publish/v1/sites/{}/blobs/{}", sh.remote_host_url, target_slug, bh)
+        bmime := blob_mimes[bh] catch "application/octet-stream"
+        bhdrs: [3]http.Header = [
+          .{ name: "Authorization", value: strings.format("Bearer {}", sh.remote_api_token) },
+          .{ name: "Content-Type", value: bmime },
+          .{ name: "User-Agent", value: "trackr-publish" },
+        ]
+        bresp := core.safe_http_request(burl, "PUT", bhdrs[..], bdata, true) catch { continue }
+        if bresp.status < 300 { blobs_uploaded += 1 }
+      }
     }
 
     // Persist synced hash list + timestamp.

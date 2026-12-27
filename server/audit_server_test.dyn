@@ -183,3 +183,49 @@ fn test_server_pillar_b_mirror_error_surfaced() {
     testing.expect(core.list_mirror_statuses(eng).len == 0, "disabling mirror clears mirror_status")
   }
 }
+
+fn test_server_publish_render_indexed_graph_and_nav() {
+  region {
+    site := PublishRenderSite{
+      site_key: "demo",
+      slug: "demo",
+      mode: "site",
+      title: "Demo Site",
+      theme: "dark",
+      show_nav: true,
+      show_toc: true,
+      show_graph: true,
+      show_backlinks: true,
+      show_search: true,
+      base_path: "/p/demo",
+    }
+    pages: [3]PublishRenderPage = [
+      .{
+        node_id: 1,
+        slug: "index",
+        parent_slug: "",
+        title: "Home",
+        body_md: "See [[Guide]] and [[guide]] and [[deep-note|Deep]].\n",
+      },
+      .{
+        node_id: 2,
+        slug: "guide",
+        parent_slug: "index",
+        title: "Guide",
+        body_md: "Back to [[Home]] and child [[Deep Note]].\n",
+      },
+      .{
+        node_id: 3,
+        slug: "deep-note",
+        parent_slug: "guide",
+        title: "Deep Note",
+        body_md: "Leaf referencing [[Guide]].\n",
+      },
+    ]
+    html := render_publish_site_html(&site, pages[..], 1, "testnonce")
+    testing.expect(strings.contains(html, "data-preview-slug=\"deep-note\""), "wikilink resolves child page")
+    testing.expect(strings.contains(html, "data-slug=\"deep-note\""), "nav tree renders nested descendant")
+    testing.expect(strings.contains(html, "edges:[[0,1],[0,2],[1,0],[1,2],[2,1]]"), "link graph deduplicates repeated wikilink edges")
+    testing.expect(strings.contains(html, "<h3>Backlinks</h3>"), "backlinks section rendered for target page")
+  }
+}

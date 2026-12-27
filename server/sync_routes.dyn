@@ -407,8 +407,8 @@ fn handle_sync_snapshot(res: *http.Response, req: *const http.Request, app: *Ser
   region req_reg(label: "server.sync_snapshot", limit: 128 * 1024 * 1024) {
     device := try sync_device(res, req, app)
     if device == 0 { return }
-    obuf := #alloc([]u8, 32)
-    offset := parse.value<usize>(http.query_or(req, "offset", obuf, "0") catch "0") catch 0
+    obuf: [32]u8
+    offset := parse.value<usize>(http.query_or(req, "offset", obuf[..], "0") catch "0") catch 0
     spath := snapshot_path_for(app, device)
     is_per_device := true
     if !fs.exists(spath) {
@@ -486,10 +486,10 @@ fn handle_sync_pull(res: *http.Response, req: *const http.Request, app: *ServerA
   region req_reg(label: "server.sync_pull", limit: 64 * 1024 * 1024) {
     device := try sync_device(res, req, app)
     if device == 0 { return }
-    sbuf := #alloc([]u8, 32)
-    lbuf := #alloc([]u8, 32)
-    since := parse.value<i64>(http.query_or(req, "since", sbuf, "0") catch "0") catch 0
-    limit := parse.value<i64>(http.query_or(req, "limit", lbuf, "500") catch "500") catch 500
+    sbuf: [32]u8
+    lbuf: [32]u8
+    since := parse.value<i64>(http.query_or(req, "since", sbuf[..], "0") catch "0") catch 0
+    limit := parse.value<i64>(http.query_or(req, "limit", lbuf[..], "500") catch "500") catch 500
     if limit < 1 || limit > 2000 { limit = 500 }
     page: core.PullPage
     ok := true
@@ -698,10 +698,11 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
       if batch.count == 0 {
         done = true
       } else {
+        blobs_root := fs.Root{ path: core.blobs_dir(app.engine) }
         for h in hashes {
+          if !core.is_valid_blob_hash(h) { continue }
           region sync_blob_scratch(block: 64 * 1024) {
-            path := strings.format("{}/{}", core.blobs_dir(app.engine), h)
-            data := fs.read_all(path, 64 * (1024 * 1024)) catch { continue }
+            data := fs.read_in(blobs_root, h, 64 * (1024 * 1024)) catch { continue }
             sent := home_call(&me, "PUT", strings.format("/api/v1/sync/blobs/{}", h), data) catch err {
               in dst { return round_problem(strings.format("can't reach home ({})", err)) }
             }
@@ -726,7 +727,7 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
               if push_problem.len == 0 { push_problem = #clone(err_str) }
             }
             sq.checkout(&app.db_gate)
-            quarantined := core.quarantine_first_pending_row(app.engine, #cast(i64, reply.status), err_str) catch false
+            quarantined := core.quarantine_first_pending_row(app.engine, reply.status, err_str) catch false
             if !quarantined {
               // No sync_log row remained (rejected events only): advance events cursor so we don't wedge.
               core.set_events_pushed(app.engine, batch.last_event) catch {}
@@ -831,9 +832,7 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
       sq.checkin(&app.db_gate)
     }
   }
-  if push_problem.len > 0 {
-    return round_problem(push_problem)
-  }
+  if push_problem.len > 0 { return round_problem(push_problem) }
   if !sends {
     pending: i64 = 0
     {
@@ -901,7 +900,7 @@ pub fn start_sync_worker(app: *ServerApp) !io.IoErr in region {
     app.sync.running = true
     sync.unlock(&app.lock)
   }
-  t := thread.spawn<ServerApp>(sync_worker, app, .{ stack_size: 1 * (1024 * 1024) }) catch err {
+  t := spawn_shared_ptr<ServerApp>(sync_worker, app, 1 * (1024 * 1024)) catch err {
     sync.lock(&app.lock)
     app.sync.running = false
     sync.unlock(&app.lock)
@@ -996,6 +995,7 @@ pub fn join_home(url: str, token: str, name: str, db_path: str) JoinOutcome in r
   out_file := fs.create_private(db_path) catch err {
     return join_failed(strings.format("creating {}: {}", db_path, err))
   }
+  defer fs.close(&out_file)
   written: i64 = 0
   err_buf: [512]u8
   err_len: usize = 0

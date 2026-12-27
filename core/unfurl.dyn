@@ -123,11 +123,11 @@ fn unfurl_decode_entities(raw: str, max_len: usize) str in region {
             for k in 2..ent.len {
               c := ent[k]
               if c >= '0' && c <= '9' {
-                cp = cp * 16 + #cast(u32, c - '0')
+                cp = cp * 16 + (c - '0')
               } else if c >= 'a' && c <= 'f' {
-                cp = cp * 16 + #cast(u32, c - 'a' + 10)
+                cp = cp * 16 + (c - 'a' + 10)
               } else if c >= 'A' && c <= 'F' {
-                cp = cp * 16 + #cast(u32, c - 'A' + 10)
+                cp = cp * 16 + (c - 'A' + 10)
               } else {
                 valid_num = false
                 break
@@ -142,7 +142,7 @@ fn unfurl_decode_entities(raw: str, max_len: usize) str in region {
             for k in 1..ent.len {
               c := ent[k]
               if c >= '0' && c <= '9' {
-                cp = cp * 10 + #cast(u32, c - '0')
+                cp = cp * 10 + (c - '0')
               } else {
                 valid_num = false
                 break
@@ -219,9 +219,7 @@ fn unfurl_tag_attr(tag_inner: str, attr_name: str) str {
         val = tag_inner[vstart..i]
       }
     }
-    if unfurl_eq_icase(name, attr_name) {
-      return val
-    }
+    if unfurl_eq_icase(name, attr_name) { return val }
   }
   return ""
 }
@@ -229,9 +227,7 @@ fn unfurl_tag_attr(tag_inner: str, attr_name: str) str {
 fn unfurl_resolve_http_url(base_url: str, raw_ref: str) str in region {
   ref := strings.trim(raw_ref)
   if ref.len == 0 || ref.len > 2048 || has_crlf_or_nul(ref) { return "" }
-  if unfurl_starts_icase(ref, "https://") || unfurl_starts_icase(ref, "http://") {
-    return ref
-  }
+  if unfurl_starts_icase(ref, "https://") || unfurl_starts_icase(ref, "http://") { return ref }
   if strings.starts_with(ref, "//") {
     orig := parse_url_origin(base_url)
     if !orig.valid { return "" }
@@ -245,9 +241,7 @@ fn unfurl_resolve_http_url(base_url: str, raw_ref: str) str in region {
   }
   orig := parse_url_origin(base_url)
   if !orig.valid { return "" }
-  if ref[0] == '/' {
-    return strings.format("{}://{}{}", orig.scheme, orig.authority, ref)
-  }
+  if ref[0] == '/' { return strings.format("{}://{}{}", orig.scheme, orig.authority, ref) }
   // Relative path against base_url directory.
   after_scheme := orig.scheme.len + 3 + orig.authority.len
   path_part: str = "/"
@@ -326,9 +320,7 @@ pub fn parse_html_unfurl(page_url: str, html: str) UnfurlMeta in region {
         if c == in_quote { in_quote = 0 }
       } else if c == '"' || c == '\'' {
         in_quote = c
-      } else if c == '>' {
-        break
-      }
+      } else if c == '>' { break }
       j += 1
     }
     if j >= src.len { break }
@@ -337,9 +329,7 @@ pub fn parse_html_unfurl(page_url: str, html: str) UnfurlMeta in region {
     if inner.len == 0 { continue }
 
     // Stop scanning once </head> is reached if we already have title & description.
-    if unfurl_starts_icase(inner, "/head") && (og_title.len > 0 || html_title.len > 0) {
-      break
-    }
+    if unfurl_starts_icase(inner, "/head") && (og_title.len > 0 || html_title.len > 0) { break }
 
     // <title>...</title>
     if unfurl_starts_icase(inner, "title") &&

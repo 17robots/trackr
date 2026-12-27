@@ -25,6 +25,7 @@ pub struct StripeWebhookResult {
 pub fn compute_stripe_v1_sig(secret: str, timestamp_str: str, body: str) str in region {
   signed_payload := strings.format("{}.{}", timestamp_str, body)
   mac: [32]u8
+  defer crypto_core.zeroize(mac[..])
   _ = hmac.sha256(mac[..], secret, signed_payload)
   return hex.encode_str(mac[..])
 }

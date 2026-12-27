@@ -83,6 +83,7 @@
 // loop; items_match looks at pages as they are, but runs once per page per
 // match. Only a vault's home runs automations (runs_automations).
 
+use crypto_core "core/crypto/core"
 use "core/io"
 use "core/parse"
 use "core/slice"
@@ -101,7 +102,7 @@ pub const ImportLimitMax: i64 = 1000
 
 // --- Storage ---
 
-pub fn ensure_automation_tables(db: *const orm.Db) !io.IoErr in region {
+pub fn ensure_automation_tables(db: *const orm.Db) !io.IoErr {
   _ = try orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS secrets (workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, name))",
@@ -183,7 +184,7 @@ pub fn claim_secret(eng: *Engine, workspace_id: i64, name: str, value: str) bool
   return constant_time_equal(row.value, value)
 }
 
-pub fn delete_secret(eng: *Engine, workspace_id: i64, name: str) !io.IoErr in region {
+pub fn delete_secret(eng: *Engine, workspace_id: i64, name: str) !io.IoErr {
   _ = try orm.exec_sql(&eng.db, "DELETE FROM secrets WHERE workspace_id = {} AND name = {}", workspace_id, name)
 }
 
@@ -304,7 +305,7 @@ fn insert_run(eng: *Engine, run: AutomationRun) i64!io.IoErr in region {
 
 // Keeps the RunHistoryLimit newest runs of one workspace. Run ids are shared by
 // every workspace, so the cut-off is that workspace's own Nth-newest run.
-pub fn prune_runs(eng: *Engine, workspace_id: i64) in region {
+pub fn prune_runs(eng: *Engine, workspace_id: i64) {
   _ = orm.exec_sql(
     &eng.db,
     "DELETE FROM automation_runs WHERE workspace_id = {} AND id <= (SELECT id FROM automation_runs WHERE workspace_id = {} ORDER BY id DESC LIMIT 1 OFFSET {})",
@@ -343,7 +344,7 @@ pub fn automation_cursor(eng: *Engine, workspace_id: i64) i64 in region {
   return row.last_seq
 }
 
-pub fn set_automation_cursor(eng: *Engine, workspace_id: i64, seq: i64) in region {
+pub fn set_automation_cursor(eng: *Engine, workspace_id: i64, seq: i64) {
   _ = orm.exec_sql(
     &eng.db,
     "INSERT INTO automation_cursor (workspace_id, last_seq) VALUES ({}, {}) ON CONFLICT(workspace_id) DO UPDATE SET last_seq = excluded.last_seq",
@@ -362,7 +363,7 @@ pub fn schedule_last_run(eng: *const Engine, automation_id: i64) i64 in region {
   return row.last_run
 }
 
-pub fn set_schedule_last_run(eng: *Engine, automation_id: i64, unix: i64) in region {
+pub fn set_schedule_last_run(eng: *Engine, automation_id: i64, unix: i64) {
   _ = orm.exec_sql(
     &eng.db,
     "INSERT INTO automation_schedule (automation_id, last_run) VALUES ({}, {}) ON CONFLICT(automation_id) DO UPDATE SET last_run = excluded.last_run",
@@ -394,8 +395,11 @@ pub fn parse_run_users(perms: *const json.Value) str in region {
   if !json.is_array(u) { return "" }
   b := strings.make_builder(64)
   first := true
-  for i in 0..json.count(u) {
-    v := strings.trim(json_value_text(json.at(u, i)))
+  next_el := u.first
+  for next_el != nil {
+    el := next_el
+    next_el = next_el.next
+    v := strings.trim(json_value_text(el))
     if v.len == 0 { continue }
     if !first { strings.push_byte(&b, ',') }
     first = false
@@ -521,10 +525,7 @@ pub fn trigger_token_ok(eng: *const Engine, workspace_id: i64, def: *const Autom
 }
 
 pub fn constant_time_equal(a: str, b: str) bool {
-  if a.len != b.len { return false }
-  diff: u8 = 0
-  for i in 0..a.len { diff |= a[i] ^ b[i] }
-  return diff == 0
+  return crypto_core.equal_constant_time(a, b)
 }
 
 // --- JSON and template helpers ---
@@ -560,9 +561,7 @@ pub fn json_path(v: *const json.Value, path: str) *const json.Value {
         if tail.len > 0 { candidate = json_path(ch, tail) }
         k := json.kind(candidate)
         if k != .Missing && k != .Null {
-          if k != .String || candidate.text.len > 0 {
-            return candidate
-          }
+          if k != .String || candidate.text.len > 0 { return candidate }
         }
         ch = ch.next
       }
@@ -645,9 +644,7 @@ fn response_field(resp: *const HttpResponseView, field: str) str in region {
   if strings.starts_with(field, "response.") {
     return json_value_text(json_path(resp.doc, field[9..]))
   }
-  if strings.starts_with(field, "json.") {
-    return json_value_text(json_path(resp.doc, field[5..]))
-  }
+  if strings.starts_with(field, "json.") { return json_value_text(json_path(resp.doc, field[5..])) }
   return json_value_text(json_path(resp.doc, field))
 }
 
@@ -1572,8 +1569,10 @@ fn rendered_headers(r: *Runner, step: *const json.Value, json_body: bool, auth_t
   }
   hs := json.object_get(step, "headers")
   if json.is_array(hs) {
-    for i in 0..json.count(hs) {
-      h := json.at(hs, i)
+    next_h := hs.first
+    for next_h != nil {
+      h := next_h
+      next_h = next_h.next
       name := strings.trim(json.get<str>(h, "name") catch "")
       if name.len == 0 { continue }
       val := strings.trim(tpl_secret(r, json.get<str>(h, "value") catch ""))
@@ -1804,6 +1803,7 @@ fn step_connection_output(r: *Runner, step: *const json.Value) in region {
 
   pack_doc := json.parse_borrowed(pack_mj) catch &json.Nil
   hdrs: [..]http.Header
+  #reserve(&hdrs, 3 + compiled.headers.len)
   #push(&hdrs, .{ name: "User-Agent", value: "trackr" })
   if compiled.body.len > 0 {
     #push(&hdrs, .{ name: "Content-Type", value: "application/json" })
@@ -1960,10 +1960,13 @@ fn step_import_url(r: *Runner, step: *const json.Value) in region {
   skipped := 0
   failed := 0
   first_error: str = ""
-  n := json.count(items)
-  for i in 0..n {
+  next_rec := items.first
+  i: usize = 0
+  for next_rec != nil {
+    rec := next_rec
+    next_rec = next_rec.next
     if #cast(i64, i) >= limit { break }
-    rec := json.at(items, i)
+    i += 1
     title := strings.trim(json_value_text(json_path(rec, title_field)))
     if title.len == 0 {
       skipped += 1
@@ -2138,10 +2141,14 @@ pub fn run_automation(eng: *Engine, gate: *sq.Gate, req: RunRequest) AutomationR
     r.scope.steps = r.step_items[..]
     r.scope.files = r.step_files[..]
     r.scope.responses = r.step_responses[..]
-    for i in 0..run_steps {
+    next_step := steps.first
+    i: usize = 0
+    for next_step != nil && i < run_steps {
+      step := next_step
+      next_step = next_step.next
       if r.failed { break }
       r.step_index = i
-      step := json.at(steps, i)
+      i += 1
       kind := json.get<str>(step, "kind") catch ""
       case kind {
         "create_item" => step_create_item(&r, step)

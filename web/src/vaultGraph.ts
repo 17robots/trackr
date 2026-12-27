@@ -76,6 +76,45 @@ const nodeLinkCache = new WeakMap<TrackrNode, NodeLinkCacheEntry>();
 const nodeAliasCache = new WeakMap<TrackrNode, NodeAliasCacheEntry>();
 const nodeMentionCache = new WeakMap<TrackrNode, NodeMentionCacheEntry>();
 
+interface NodeUnresolvedBodyCacheEntry {
+  body: string;
+  items: Array<{ target: string; snippet: string }>;
+}
+const nodeUnresolvedBodyCache = new WeakMap<TrackrNode, NodeUnresolvedBodyCacheEntry>();
+
+// Memoize buildWorkspaceGraph by (allNodes, formsByModel, includeUnresolved) so
+// GraphModal, RightSidebar, and VaultHealthModal share a single graph build.
+const workspaceGraphDefaultCache = new WeakMap<readonly TrackrNode[], WorkspaceGraph>();
+const workspaceGraphUnresolvedCache = new WeakMap<readonly TrackrNode[], WorkspaceGraph>();
+const workspaceGraphFormsCache = new WeakMap<
+  readonly TrackrNode[],
+  WeakMap<Record<string, ModelForm>, { plain?: WorkspaceGraph; unresolved?: WorkspaceGraph }>
+>();
+const graphAdjacencyCache = new WeakMap<readonly GraphEdge[], Map<number, number[]>>();
+
+function getGraphAdjacency(edges: readonly GraphEdge[]): Map<number, number[]> {
+  let adj = graphAdjacencyCache.get(edges);
+  if (adj) return adj;
+  adj = new Map<number, number[]>();
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    let sList = adj.get(e.source);
+    if (!sList) {
+      sList = [];
+      adj.set(e.source, sList);
+    }
+    let tList = adj.get(e.target);
+    if (!tList) {
+      tList = [];
+      adj.set(e.target, tList);
+    }
+    sList.push(e.target);
+    tList.push(e.source);
+  }
+  graphAdjacencyCache.set(edges, adj);
+  return adj;
+}
+
 function extractWikilinkTargets(text: string): string[] {
   if (!text || !text.includes("[[")) return [];
   const out: string[] = [];
@@ -178,6 +217,18 @@ export function buildWorkspaceGraph(
   formsByModel?: Record<string, ModelForm>,
   opts?: { includeUnresolved?: boolean },
 ): WorkspaceGraph {
+  const includeUnresolved = Boolean(opts?.includeUnresolved);
+  if (!formsByModel) {
+    const cache = includeUnresolved ? workspaceGraphUnresolvedCache : workspaceGraphDefaultCache;
+    const hit = cache.get(allNodes);
+    if (hit) return hit;
+  } else {
+    const byForms = workspaceGraphFormsCache.get(allNodes);
+    const entry = byForms?.get(formsByModel);
+    const hit = includeUnresolved ? entry?.unresolved : entry?.plain;
+    if (hit) return hit;
+  }
+
   const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
   const titleIdx = buildTitleIndex(active);
   const byId = new Map<number, GraphVertex>();
@@ -273,11 +324,29 @@ export function buildWorkspaceGraph(
     }
   }
 
-  return {
+  const result: WorkspaceGraph = {
     vertices: Array.from(byId.values()),
     edges,
     byId,
   };
+  if (!formsByModel) {
+    const cache = includeUnresolved ? workspaceGraphUnresolvedCache : workspaceGraphDefaultCache;
+    cache.set(allNodes, result);
+  } else {
+    let byForms = workspaceGraphFormsCache.get(allNodes);
+    if (!byForms) {
+      byForms = new WeakMap();
+      workspaceGraphFormsCache.set(allNodes, byForms);
+    }
+    let entry = byForms.get(formsByModel);
+    if (!entry) {
+      entry = {};
+      byForms.set(formsByModel, entry);
+    }
+    if (includeUnresolved) entry.unresolved = result;
+    else entry.plain = result;
+  }
+  return result;
 }
 
 export function extractLocalSubgraph(
@@ -288,13 +357,7 @@ export function extractLocalSubgraph(
   if (!graph.byId.has(centerId)) {
     return { vertices: [], edges: [], byId: new Map() };
   }
-  const adj = new Map<number, number[]>();
-  for (const e of graph.edges) {
-    if (!adj.has(e.source)) adj.set(e.source, []);
-    if (!adj.has(e.target)) adj.set(e.target, []);
-    adj.get(e.source)!.push(e.target);
-    adj.get(e.target)!.push(e.source);
-  }
+  const adj = getGraphAdjacency(graph.edges);
 
   const visited = new Set<number>([centerId]);
   let frontier = [centerId];
@@ -380,29 +443,63 @@ export function resolveSafeStubParentId(
   return null;
 }
 
+function getNodeBodyWikilinkSnippets(node: TrackrNode): Array<{ target: string; snippet: string }> {
+  const body = node.body_md;
+  if (!body || !body.includes("[[")) return [];
+  const hit = nodeUnresolvedBodyCache.get(node);
+  if (hit && hit.body === body) return hit.items;
+
+  const excluded: [number, number][] = [];
+  WIKILINK_EXCLUDED_RE.lastIndex = 0;
+  let ex: RegExpExecArray | null;
+  while ((ex = WIKILINK_EXCLUDED_RE.exec(body)) !== null) {
+    excluded.push([ex.index, ex.index + ex[0].length]);
+  }
+  const isExcluded = (start: number, end: number) =>
+    excluded.some(([a, b]) => start < b && end > a);
+
+  const items: Array<{ target: string; snippet: string }> = [];
+  WIKILINK_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = WIKILINK_RE.exec(body)) !== null) {
+    if (isExcluded(m.index, m.index + m[0].length)) continue;
+    const target = m[1].trim();
+    if (!isValidWikilinkStubTitle(target)) continue;
+    items.push({ target, snippet: makeLineSnippet(body, m.index) });
+  }
+  nodeUnresolvedBodyCache.set(node, { body, items });
+  return items;
+}
+
+const vaultUnresolvedCache = new WeakMap<readonly TrackrNode[], UnresolvedLinkReport[]>();
+
 /**
  * Extracts all unresolved (phantom) `[[wikilinks]]` across the vault, skipping
  * trashed pages, templates, private backing lists, Canvas diagrams, code fences,
  * inline code, and Trackr embed directives.
  */
 export function extractVaultUnresolvedLinks(allNodes: TrackrNode[]): UnresolvedLinkReport[] {
+  const cached = vaultUnresolvedCache.get(allNodes);
+  if (cached) return cached;
+
   const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
   const titleIdx = buildTitleIndex(active);
 
   const unresolvedMap = new Map<
     string,
-    { display: string; count: number; sources: { nodeId: number; title: string; snippet: string }[] }
+    { display: string; count: number; sources: { nodeId: number; title: string; snippet: string }[]; sourceIds: Set<number> }
   >();
 
   const recordUnresolved = (target: string, src: TrackrNode, snippet: string) => {
     const key = target.toLowerCase();
     let entry = unresolvedMap.get(key);
     if (!entry) {
-      entry = { display: target, count: 0, sources: [] };
+      entry = { display: target, count: 0, sources: [], sourceIds: new Set() };
       unresolvedMap.set(key, entry);
     }
     entry.count += 1;
-    if (!entry.sources.some((s) => s.nodeId === src.id)) {
+    if (!entry.sourceIds.has(src.id)) {
+      entry.sourceIds.add(src.id);
       entry.sources.push({ nodeId: src.id, title: src.title || "Untitled", snippet });
     }
   };
@@ -411,23 +508,11 @@ export function extractVaultUnresolvedLinks(allNodes: TrackrNode[]): UnresolvedL
     if (isBackingList(n) || isCanvasPageNode(n)) continue;
 
     if (n.body_md) {
-      const excluded: [number, number][] = [];
-      WIKILINK_EXCLUDED_RE.lastIndex = 0;
-      let ex: RegExpExecArray | null;
-      while ((ex = WIKILINK_EXCLUDED_RE.exec(n.body_md)) !== null) {
-        excluded.push([ex.index, ex.index + ex[0].length]);
-      }
-      const isExcluded = (start: number, end: number) =>
-        excluded.some(([a, b]) => start < b && end > a);
-
-      WIKILINK_RE.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = WIKILINK_RE.exec(n.body_md)) !== null) {
-        if (isExcluded(m.index, m.index + m[0].length)) continue;
-        const target = m[1].trim();
-        if (!isValidWikilinkStubTitle(target)) continue;
-        if (!titleIdx.has(target.toLowerCase())) {
-          recordUnresolved(target, n, makeLineSnippet(n.body_md, m.index));
+      const bodyItems = getNodeBodyWikilinkSnippets(n);
+      for (let i = 0; i < bodyItems.length; i++) {
+        const item = bodyItems[i];
+        if (!titleIdx.has(item.target.toLowerCase())) {
+          recordUnresolved(item.target, n, item.snippet);
         }
       }
     }
@@ -441,9 +526,11 @@ export function extractVaultUnresolvedLinks(allNodes: TrackrNode[]): UnresolvedL
     }
   }
 
-  return Array.from(unresolvedMap.values())
+  const out = Array.from(unresolvedMap.values())
     .map((v) => ({ target: v.display, count: v.count, sources: v.sources }))
     .sort((a, b) => b.count - a.count || a.target.localeCompare(b.target));
+  vaultUnresolvedCache.set(allNodes, out);
+  return out;
 }
 
 /** Alias for `extractVaultUnresolvedLinks` for Quick Switcher and Graph consumers. */

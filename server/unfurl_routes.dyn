@@ -26,15 +26,18 @@ struct UnfurlCacheEntry {
   json_buf: [UnfurlMaxJsonLen]u8,
 }
 
-unfurl_cache_lock: sync.Mutex
-unfurl_cache: [UnfurlCacheSlots]UnfurlCacheEntry
-unfurl_cache_next: usize = 0
+struct UnfurlCacheState {
+  entries: [UnfurlCacheSlots]UnfurlCacheEntry,
+  next: usize,
+}
+
+unfurl_cache: sync.Locked<UnfurlCacheState>
 
 fn unfurl_cache_get(url: str, now: i64, out_buf: []u8) usize {
-  sync.lock(&unfurl_cache_lock)
-  defer sync.unlock(&unfurl_cache_lock)
+  st := sync.acquire(&unfurl_cache)
+  defer sync.release(&unfurl_cache)
   for i in 0..UnfurlCacheSlots {
-    e := &unfurl_cache[i]
+    e := &st.entries[i]
     if !e.used || e.expires_at < now || e.url_len != url.len { continue }
     if #cast(str, e.url_buf[..e.url_len]) == url {
       n := e.json_len
@@ -49,11 +52,11 @@ fn unfurl_cache_get(url: str, now: i64, out_buf: []u8) usize {
 fn unfurl_cache_put(url: str, payload: str, now: i64) {
   if url.len == 0 || url.len > UnfurlMaxUrlLen { return }
   if payload.len == 0 || payload.len > UnfurlMaxJsonLen { return }
-  sync.lock(&unfurl_cache_lock)
-  defer sync.unlock(&unfurl_cache_lock)
+  st := sync.acquire(&unfurl_cache)
+  defer sync.release(&unfurl_cache)
   slot: usize = UnfurlCacheSlots
   for i in 0..UnfurlCacheSlots {
-    e := &unfurl_cache[i]
+    e := &st.entries[i]
     if e.used && e.url_len == url.len && #cast(str, e.url_buf[..e.url_len]) == url {
       slot = i
       break
@@ -63,10 +66,10 @@ fn unfurl_cache_put(url: str, payload: str, now: i64) {
     }
   }
   if slot == UnfurlCacheSlots {
-    slot = unfurl_cache_next % UnfurlCacheSlots
-    unfurl_cache_next = (unfurl_cache_next + 1) % UnfurlCacheSlots
+    slot = st.next % UnfurlCacheSlots
+    st.next = (st.next + 1) % UnfurlCacheSlots
   }
-  e := &unfurl_cache[slot]
+  e := &st.entries[slot]
   e.used = true
   e.expires_at = now + UnfurlCacheTtlSec
   e.url_len = slice.copy(e.url_buf[..], #cast([]const u8, url))

@@ -11,9 +11,11 @@ fn test_place_vectors_put_a_block_back_where_it_stood() {
   region {
     doc := json.parse_borrowed_bytes(#load("testdata/place_vectors.json")) catch &json.Nil
     testing.expect(json.is_array(doc) && json.count(doc) >= 10, "the vectors load")
-    for i in 0..json.count(doc) {
+    next_v := doc.first
+    for next_v != nil {
+      v := next_v
+      next_v = next_v.next
       region scratch(block: 64 * 1024) {
-        v := json.at(doc, i)
         name := json.get<str>(v, "name") catch ""
         before := json.get<str>(v, "before") catch ""
         id := json.get<i64>(v, "remove") catch 0

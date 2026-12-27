@@ -204,6 +204,47 @@ describe("Track 1A — Two-Way Relations integrity & Undo/Redo rollback", () => 
     expect(targetAfterDelete.reverseBlockId).toBeUndefined();
   });
 
+  test("deleteExtraFieldOnBlock ignores built-in synthetic columns (view, page, collection)", async () => {
+    const ws: Workspace = { id: 1, slug: "test", name: "Test", settings_dcf: "", created_at: "" };
+    const initialViews = JSON.stringify([
+      { id: "v1", name: "Table", type: "table", hiddenCols: ["view"] },
+    ]);
+    const worldsBlock = makeBlock({
+      id: 300,
+      container_id: 30,
+      config_dcf: encodeFlatDcf({ title: "Worlds", views_json: initialViews }),
+    });
+    let blocks: PageBlock[] = [worldsBlock];
+    let committed = 0;
+    const toasts: string[] = [];
+    const fakeClient = {
+      updateNode: async () => {
+        throw new Error("should not update nodes for built-in column deletion");
+      },
+    } as unknown as TrackrClient;
+
+    const actions = createCollectionFieldActions({
+      allBlocks: () => blocks,
+      commitBlock: async (updated) => {
+        committed += 1;
+        blocks = blocks.map((b) => (b.id === updated.id ? updated : b));
+      },
+      workspace: () => ws,
+      nodes: () => [],
+      setNodes: () => {},
+      client: () => fakeClient,
+      showToast: (msg) => toasts.push(msg),
+    });
+
+    await actions.deleteExtraFieldOnBlock(worldsBlock, "view");
+    await actions.deleteExtraFieldOnBlock(worldsBlock, "page");
+    await actions.deleteExtraFieldOnBlock(worldsBlock, "collection");
+
+    expect(committed).toBe(0);
+    expect(toasts).toEqual([]);
+    expect(parseFlatDcf(blocks[0].config_dcf).views_json).toBe(initialViews);
+  });
+
   test("handleQuickPropsChange scopes two-way rules by collection membership + reverseBlockId and rolls back mirrored targets on Undo/Redo/Error", async () => {
     const ws: Workspace = { id: 1, slug: "test", name: "Test", settings_dcf: "", created_at: "" };
     const tasksCol = makeNode({ id: 10, title: "Tasks", view_mode: "collection" });

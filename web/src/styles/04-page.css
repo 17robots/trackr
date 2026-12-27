@@ -382,8 +382,9 @@
 .reverse-rel-unlink {
   position: absolute;
   right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 0;
+  bottom: 0;
+  margin-block: auto;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -3433,7 +3434,6 @@ table.md-table tbody tr:hover td {
 /* --- Floating Selection Formatting Toolbar --- */
 
 .editor-selection-bar {
-  transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -4109,6 +4109,15 @@ table.md-table tbody tr:hover td {
   z-index: 10;
 }
 
+/* When the workspace StatusBar is visible (desktop, non-Zen), it already shows
+   the Vim mode pill and cursor position; keep PageBody's .vim-bottom-bar only
+   as a fallback in Zen mode or narrow viewports where StatusBar is hidden. */
+@media (min-width: 761px) {
+  .shell:not(.zen-mode) .vim-bottom-bar:not(.inline-vim-bar) {
+    display: none;
+  }
+}
+
 .vim-bottom-bar.inline-vim-bar {
   height: 20px;
   padding: 0 2px;
@@ -4689,11 +4698,13 @@ table.md-table tbody tr:hover td {
 /* `:` command line outside the text editor (app/keyboard.ts) */
 .vim-ex-line {
   position: fixed;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  bottom: 34px;
+  width: fit-content;
+  margin-inline: auto;
   min-width: 160px;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   padding: 6px 12px;
   background: var(--popover);
@@ -6113,9 +6124,10 @@ select.input.dash-tasks-target,
 
 .page-cover-reposition-hint {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  inset: 0;
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
   padding: 5px 12px;
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.62);

@@ -37,8 +37,11 @@ fn ids_field(doc: *const json.Value, key: str) []i64 in region {
   out: [..]i64
   list := json.object_get(doc, key)
   if !json.is_array(list) { return out[..] }
-  for i in 0..json.count(list) {
-    item := json.at(list, i)
+  #reserve(&out, json.count(list))
+  next_item := list.first
+  for next_item != nil {
+    item := next_item
+    next_item = next_item.next
     if !json.is_number(item) { continue }
     id := json.as<i64>(item) catch 0
     if id > 0 { #push(&out, id) }

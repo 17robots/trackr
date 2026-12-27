@@ -18,9 +18,17 @@ import {
   computeGraphSpatialCellSize,
   computeGraphSpread,
   computeGraphViewportBounds,
+  FlatSpatialGrid,
+  GRAPH_CANVAS_EDGE_THRESHOLD,
+  GRAPH_CANVAS_NODE_THRESHOLD,
   isEdgeInViewport,
   isNodeInViewport,
 } from "./collectionViewsEngine";
+import {
+  buildWorkspaceGraph,
+  extractLocalSubgraph,
+  extractVaultUnresolvedLinks,
+} from "./vaultGraph";
 import { docRows } from "./editor/embedBlocks";
 import {
   buildCodeFenceMap,
@@ -239,6 +247,56 @@ describe("Wave 2B — Pillar A Web Performance & Large-Vault Fixes", () => {
       expect(res.width).toBeGreaterThan(2000);
       expect(res.height).toBeGreaterThan(1500);
       expect(elapsed).toBeLessThan(800);
+    });
+
+    test("FlatSpatialGrid handles negative coordinates, reuse across clear(), and dispose()", () => {
+      const grid = new FlatSpatialGrid();
+      grid.ensureCapacity(64);
+      grid.clear();
+      grid.insert(0, -12, -7);
+      grid.insert(1, -12, -7);
+      grid.insert(2, 15, 22);
+
+      const negHits: number[] = [];
+      let cur = grid.headOf(-12, -7);
+      while (cur !== -1) {
+        negHits.push(cur);
+        cur = grid.nextOf(cur);
+      }
+      expect(negHits.sort((a, b) => a - b)).toEqual([0, 1]);
+      expect(grid.headOf(15, 22)).toBe(2);
+      expect(grid.headOf(0, 0)).toBe(-1);
+
+      grid.clear();
+      expect(grid.headOf(-12, -7)).toBe(-1);
+      expect(grid.headOf(15, 22)).toBe(-1);
+      grid.insert(3, 0, 0);
+      expect(grid.headOf(0, 0)).toBe(3);
+
+      grid.dispose();
+      expect(grid.headOf(0, 0)).toBe(-1);
+    });
+
+    test("vaultGraph memoizes buildWorkspaceGraph and extractVaultUnresolvedLinks by snapshot", () => {
+      const vault = [
+        mkNode(1, "Alpha", { body_md: "See [[Beta]] and [[Missing Page]]" }),
+        mkNode(2, "Beta", { body_md: "Links to [[Gamma]]" }),
+        mkNode(3, "Gamma", { body_md: "Leaf" }),
+      ];
+      const g1 = buildWorkspaceGraph(vault);
+      const g2 = buildWorkspaceGraph(vault);
+      expect(g2).toBe(g1);
+
+      const u1 = extractVaultUnresolvedLinks(vault);
+      const u2 = extractVaultUnresolvedLinks(vault);
+      expect(u2).toBe(u1);
+      expect(u1.map((r) => r.target)).toEqual(["Missing Page"]);
+
+      const sub = extractLocalSubgraph(g1, 1, 2);
+      expect(sub.vertices.map((v) => v.id).sort((a, b) => a - b)).toEqual([1, 2, 3]);
+
+      expect(GRAPH_CANVAS_NODE_THRESHOLD).toBeLessThanOrEqual(100);
+      expect(GRAPH_CANVAS_EDGE_THRESHOLD).toBeLessThanOrEqual(250);
     });
   });
 

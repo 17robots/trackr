@@ -13,7 +13,7 @@ fn v1r_page(eng: *Engine, ws: i64, parent: i64, title: str, view_mode: str) i64 
   return id
 }
 
-fn v1r_prop(eng: *Engine, ws: i64, node: i64, key: str, value: str) in region {
+fn v1r_prop(eng: *Engine, ws: i64, node: i64, key: str, value: str) {
   _ = orm.exec_sql(&eng.db, "INSERT INTO node_props (node_id, workspace_id, key, val_type, val_text, val_dcf) VALUES ({}, {}, {}, 'string', {}, '')", node, ws, key, value) catch 0
 }
 

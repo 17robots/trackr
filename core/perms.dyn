@@ -913,7 +913,7 @@ pub fn check_subtree_trash_perms(
       strings.push(&b, "WITH RECURSIVE sub(id, parent_id) AS (SELECT id, parent_id FROM nodes WHERE workspace_id = {} AND id IN (")
       append_i64_list(&b, chunk)
       strings.push(&b, ") UNION SELECT n.id, n.parent_id FROM nodes n INNER JOIN sub s ON n.parent_id = s.id WHERE n.workspace_id = {}) SELECT id, parent_id FROM sub")
-      params: [2]orm.Value = [orm.val(ws_id), orm.val(ws_id)]
+      params: [2]orm.Value = [.Int(ws_id), .Int(ws_id)]
       rows := orm.query_expr<ParentRow>(&eng.db, .{ sql: strings.text(&b), params: params[..] }) catch []
       in out {
         for r in rows {
@@ -1012,7 +1012,7 @@ pub fn check_subtree_trash_perms(
         strings.push(&b, "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = {} AND trashed = '' AND kind IN ('collection', 'automation') AND container_id IN (")
         append_i64_list(&b, chunk)
         strings.push(&b, ")")
-        params: [1]orm.Value = [orm.val(ws_id)]
+        params: [1]orm.Value = [.Int(ws_id)]
         blocks := orm.query_expr<ContainerBlock>(&eng.db, .{ sql: strings.text(&b), params: params[..] }) catch []
         for blk in blocks {
           if blk.kind == "automation" { return "Only vault owners can delete automations" }

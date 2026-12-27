@@ -566,6 +566,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
   async function deleteExtraFieldOnBlock(b: PageBlock, fieldName: string) {
     const ws = workspace();
     if (!ws || !fieldName) return;
+    if (fieldName === "page" || fieldName === "collection" || fieldName === "view") return;
     const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
     const cfg = parseFlatDcf(fresh.config_dcf);
     let blockChanged = false;

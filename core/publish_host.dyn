@@ -7,6 +7,7 @@
 // Stores ONLY explicitly published pages and their referenced blobs pushed by
 // Trackr Desktop, Mobile, or CLI. Private vault data never touches this store.
 
+use crypto_core "core/crypto/core"
 use "core/crypto/sha256"
 use "core/encoding/hex"
 use "core/io"
@@ -146,12 +147,13 @@ const PhSiteSelectCols: str =
 
 fn ph_random_token() str!io.IoErr in region {
   raw: [32]u8
+  defer crypto_core.zeroize(raw[..])
   random.fill(raw[..]) catch { fail .Unsupported }
   return strings.format("trpub_{}", hex.encode_str(raw[..]))
 }
 
 pub fn open_publish_host(path: str, enforce_plans: bool) *PublishHostStore!io.IoErr in region {
-  db := try sqlitedb.open(path)
+  db := try sqlitedb.open_with_options(path, .{ caller_serialized: true })
   _ = try orm.exec_sql(&db, "PRAGMA journal_mode = WAL")
   _ = try orm.exec_sql(&db, "PRAGMA synchronous = NORMAL")
   _ = try orm.exec_sql(&db, "PRAGMA foreign_keys = ON")
@@ -407,9 +409,7 @@ pub fn ph_sync_site(
     dom = normalize_custom_domain(site_in.custom_domain)
     if dom.len == 0 { fail .InvalidInput }
   }
-  if store.enforce_plans && dom.len > 0 && account.custom_domains == 0 {
-    fail .PermissionDenied
-  }
+  if store.enforce_plans && dom.len > 0 && account.custom_domains == 0 { fail .PermissionDenied }
 
   theme := "auto"
   if site_in.theme == "dark" || site_in.theme == "light" { theme = site_in.theme }
@@ -597,6 +597,5 @@ pub fn ph_get_blob(
   if rows.len == 0 { fail .NotFound }
   out_content_type.* = rows[0].content_type
   if store.blobs_dir.len == 0 { fail .NotFound }
-  fpath := strings.format("{}/{}", store.blobs_dir, hash_in)
-  return try fs.read_all(fpath, 32 * 1024 * 1024)
+  return try fs.read_in(fs.Root{ path: store.blobs_dir }, hash_in, 32 * 1024 * 1024)
 }

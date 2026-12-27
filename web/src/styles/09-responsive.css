@@ -305,11 +305,14 @@
 
   /* Rubber-band pull-to-refresh floating indicator */
   .mobile-ptr-pill {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     gap: 6px;
     position: fixed;
-    left: 50%;
+    left: 0;
+    right: 0;
+    width: fit-content;
+    margin-inline: auto;
     top: calc(10px + env(safe-area-inset-top, 0px));
     z-index: 99;
     padding: 6px 12px;
@@ -1230,7 +1233,6 @@
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     animation: mobileSheetSlideUp 240ms cubic-bezier(0.32, 0.72, 0, 1);
-    will-change: transform;
   }
 
   /* Keep modal/capture headers & close buttons sticky and easy to tap on phones */
@@ -1259,7 +1261,6 @@
     padding-top: 18px !important;
     overscroll-behavior: contain;
     animation: mobileSheetSlideUp 220ms cubic-bezier(0.32, 0.72, 0, 1);
-    will-change: transform;
   }
 
   /* Centered iOS drag-handle pill on every bottom sheet & mobile popover */
@@ -1333,7 +1334,6 @@
     z-index: 98 !important;
     overscroll-behavior: contain;
     animation: mobilePopoverRise 200ms cubic-bezier(0.32, 0.72, 0, 1);
-    will-change: transform, opacity;
   }
 
   .toast-pill {

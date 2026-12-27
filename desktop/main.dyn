@@ -14,6 +14,7 @@
 // it when the window closes.
 
 use "core/io"
+use "core/slice"
 use json "core/encoding/json"
 use "core/strings"
 use "std/console"
@@ -35,7 +36,7 @@ const PortTries: u16 = 40
 
 // Environment passed on to the local server: enough for backups, PDF reports,
 // native pickers (Wayland/X11/portal/macOS/Windows), and time zones.
-forwarded_names: [24]str = [
+const forwarded_names: [24]str = [
   "HOME", "PATH", "USER", "LANG", "LC_ALL", "TZ",
   "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
   "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_DATA_DIRS",
@@ -45,8 +46,8 @@ forwarded_names: [24]str = [
 ]
 
 // Why the local server couldn't start, for the window to show; set by tell.
-told_buf: [512]u8
-told_len: usize
+thread_local told_buf: [512]u8
+thread_local told_len: usize
 
 fn told_text() str {
   return #cast(str, told_buf[..told_len])
@@ -56,10 +57,7 @@ fn told_text() str {
 // window.
 fn tell(message: str) {
   console.eprintln("trackr-desktop: {}", message)
-  n := message.len
-  if n > told_buf.len { n = told_buf.len }
-  for i in 0..n { told_buf[i] = message[i] }
-  told_len = n
+  told_len = slice.copy(told_buf[..], message)
 }
 
 // running is false when no local server was started (a --url window).
@@ -231,8 +229,8 @@ struct SharingLaunch {
 
 fn read_sharing_launch(folder: str) SharingLaunch in region {
   out := SharingLaunch{ enabled: false, host: "0.0.0.0", port: 8080 }
-  raw := fs.read_text_bounded(strings.format("{}/.trackr-sharing.json", folder), 65536) catch { return out }
-  doc := json.parse_borrowed(raw) catch &json.Nil
+  raw_bytes := fs.read_in(fs.Root{ path: folder }, ".trackr-sharing.json", 65536) catch { return out }
+  doc := json.parse_borrowed(#cast(str, raw_bytes)) catch &json.Nil
   if !json.is_object(doc) { return out }
   out.enabled = json.get<bool>(doc, "enabled") catch false
   h := strings.trim(json.get<str>(doc, "host") catch "")

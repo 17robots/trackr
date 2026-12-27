@@ -979,7 +979,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       if (e.shiftKey && focusedColIdx() > 0 && props.onDeleteProperty) {
         if (activeView().locked) return;
         const col = visibleColumns()[focusedColIdx() - 1];
-        if (col && col !== "page" && !isSharedModelField(col)) {
+        if (col && col !== "page" && col !== "collection" && col !== "view" && !isSharedModelField(col)) {
           e.preventDefault();
           e.stopPropagation();
           props.onDeleteProperty(col);

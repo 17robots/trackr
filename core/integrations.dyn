@@ -44,7 +44,7 @@ pub struct IntegrationPackInfo {
   updated_at: str,
 }
 
-pub fn ensure_integration_tables(db: *const orm.Db) !io.IoErr in region {
+pub fn ensure_integration_tables(db: *const orm.Db) !io.IoErr {
   _ = try orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS integration_packs (workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, id TEXT NOT NULL, name TEXT NOT NULL, tier TEXT NOT NULL DEFAULT 'custom', version TEXT NOT NULL DEFAULT '1.0.0', author TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, manifest_json TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, id))",
@@ -187,8 +187,9 @@ pub fn list_integration_packs(eng: *const Engine, workspace_id: i64) []Integrati
     workspace_id,
   )
 
-  out: [..]IntegrationPackInfo
   officials := official_pack_manifests()
+  out: [..]IntegrationPackInfo
+  #reserve(&out, officials.len + rows.len)
   for mj in officials {
     base := pack_info_from_manifest(mj, "official", "", false, false, "")
     found_override := false
@@ -252,15 +253,23 @@ pub fn find_pack_manifest_for_kind(eng: *const Engine, workspace_id: i64, kind_i
   for p in packs {
     if !p.enabled { continue }
     if p.manifest_json.len <= 2 { continue }
-    doc := json.parse_borrowed(p.manifest_json) catch &json.Nil
-    arr := json.object_get(doc, arr_key)
-    if !json.is_array(arr) { continue }
-    for i in 0..json.count(arr) {
-      item := json.at(arr, i)
-      if strings.trim(json.get<str>(item, "id") catch "") == clean {
-        return p.manifest_json
+    matched := false
+    region scratch(block: 64 * 1024) {
+      doc := json.parse_borrowed(p.manifest_json) catch &json.Nil
+      arr := json.object_get(doc, arr_key)
+      if json.is_array(arr) {
+        next_item := arr.first
+        for next_item != nil {
+          item := next_item
+          next_item = next_item.next
+          if strings.trim(json.get<str>(item, "id") catch "") == clean {
+            matched = true
+            break
+          }
+        }
       }
     }
+    if matched { return p.manifest_json }
   }
   return ""
 }
@@ -302,9 +311,16 @@ pub fn validate_integration_manifest(manifest_json: str) str in region {
   if !json.is_array(hosts) || json.count(hosts) == 0 {
     return "Manifest must declare a non-empty 'allowed_hosts' array (for token security)"
   }
-  for i in 0..json.count(hosts) {
-    h := strings.trim(json.get<str>(json.at(hosts, i), "") catch json_value_text(json.at(hosts, i)))
-    if h.len == 0 { return "allowed_hosts entries must be non-empty hostnames" }
+  next_h := hosts.first
+  for next_h != nil {
+    h_val := next_h
+    next_h = next_h.next
+    empty_host := false
+    region scratch(block: 4 * 1024) {
+      h := strings.trim(json.get<str>(h_val, "") catch json_value_text(h_val))
+      empty_host = h.len == 0
+    }
+    if empty_host { return "allowed_hosts entries must be non-empty hostnames" }
   }
   return ""
 }
@@ -348,7 +364,7 @@ pub fn save_integration_pack(
   return info
 }
 
-pub fn delete_integration_pack(eng: *Engine, workspace_id: i64, id: str) !io.IoErr in region {
+pub fn delete_integration_pack(eng: *Engine, workspace_id: i64, id: str) !io.IoErr {
   _ = try orm.exec_sql(&eng.db, "DELETE FROM integration_packs WHERE workspace_id = {} AND id = {}", workspace_id, strings.trim(id))
 }
 
@@ -383,11 +399,16 @@ pub fn integration_url_check(manifest_doc: *const json.Value, url: str) str in r
   }
   hosts := json.object_get(manifest_doc, "allowed_hosts")
   if !json.is_array(hosts) || json.count(hosts) == 0 { return "" }
-  for i in 0..json.count(hosts) {
-    pat := strings.trim(json_value_text(json.at(hosts, i)))
-    if pat.len > 0 && host_matches_pattern(origin.host, pat) {
-      return ""
+  next_h := hosts.first
+  for next_h != nil {
+    h_val := next_h
+    next_h = next_h.next
+    matched := false
+    region scratch(block: 4 * 1024) {
+      pat := strings.trim(json_value_text(h_val))
+      matched = pat.len > 0 && host_matches_pattern(origin.host, pat)
     }
+    if matched { return "" }
   }
   pack_id := strings.trim(json.get<str>(manifest_doc, "id") catch "pack")
   return strings.format("Blocked by integration allowed_hosts: '{}' is not permitted by '{}'", origin.host, pack_id)
@@ -411,8 +432,10 @@ pub fn integration_extra_headers(manifest_doc: *const json.Value) []CompiledHead
   auth := json.object_get(manifest_doc, "auth")
   hdrs := json.object_get(auth, "headers")
   if json.is_array(hdrs) {
-    for i in 0..json.count(hdrs) {
-      h := json.at(hdrs, i)
+    next_h := hdrs.first
+    for next_h != nil {
+      h := next_h
+      next_h = next_h.next
       nm := strings.trim(json.get<str>(h, "name") catch "")
       vl := json.get<str>(h, "value") catch ""
       if header_name_safe(nm) && header_value_safe(vl) {
@@ -458,9 +481,7 @@ fn pack_config_value(
     fallback = key_spec[pipe + 1..]
   }
   raw := cs_render_value(cs_str(cfg, key), params, account_email, account_tz, scope, has_scope)
-  if strings.trim(raw).len == 0 && fallback.len > 0 {
-    return fallback
-  }
+  if strings.trim(raw).len == 0 && fallback.len > 0 { return fallback }
   return raw
 }
 
@@ -484,9 +505,7 @@ fn strip_empty_query_params(url: str) str in region {
       start = i + 1
       if part.len == 0 { continue }
       eq := strings.find_byte(part, '=') catch part.len
-      if eq < part.len && part[eq + 1..].len == 0 {
-        continue
-      }
+      if eq < part.len && part[eq + 1..].len == 0 { continue }
       if kept == 0 {
         strings.push_byte(&b, '?')
       } else {
@@ -510,11 +529,16 @@ fn omit_empty_json_object_fields(body: str, fields_arr: *const json.Value) str i
   for ch != nil {
     skip := false
     if json.is_string(ch) && strings.trim(json_value_text(ch)).len == 0 {
-      for i in 0..json.count(fields_arr) {
-        fname := strings.trim(json_value_text(json.at(fields_arr, i)))
-        if fname == ch.key {
-          skip = true
-          break
+      next_f := fields_arr.first
+      for next_f != nil {
+        fel := next_f
+        next_f = next_f.next
+        region scratch(block: 4 * 1024) {
+          fname := strings.trim(json_value_text(fel))
+          if fname == ch.key {
+            skip = true
+            break
+          }
         }
       }
     }
@@ -581,8 +605,10 @@ fn pack_render_template(
 fn find_manifest_entry(manifest_doc: *const json.Value, arr_key: str, id: str) *const json.Value {
   arr := json.object_get(manifest_doc, arr_key)
   if !json.is_array(arr) { return &json.Nil }
-  for i in 0..json.count(arr) {
-    row := json.at(arr, i)
+  next_row := arr.first
+  for next_row != nil {
+    row := next_row
+    next_row = next_row.next
     if strings.trim(json.get<str>(row, "id") catch "") == id { return row }
   }
   return &json.Nil
@@ -599,8 +625,10 @@ pub fn discover_pack_resources(
   auth_hdr := integration_auth_header(manifest_doc, token)
   extras := integration_extra_headers(manifest_doc)
 
-  for i in 0..json.count(res_arr) {
-    spec := json.at(res_arr, i)
+  next_spec := res_arr.first
+  for next_spec != nil {
+    spec := next_spec
+    next_spec = next_spec.next
     gkey := strings.trim(json.get<str>(spec, "key") catch "")
     glabel := strings.trim(json.get<str>(spec, "label") catch gkey)
     url := strings.trim(json.get<str>(spec, "url") catch "")
@@ -613,6 +641,7 @@ pub fn discover_pack_resources(
     if integration_url_check(manifest_doc, url).len > 0 { continue }
 
     hdrs: [..]http.Header
+    #reserve(&hdrs, 4 + extras.len)
     if token.len > 0 { #push(&hdrs, auth_hdr) }
     #push(&hdrs, .{ name: "Accept", value: "application/json" })
     #push(&hdrs, .{ name: "User-Agent", value: "trackr" })
@@ -634,8 +663,12 @@ pub fn discover_pack_resources(
       if json.is_array(arr) {
         lim := json.count(arr)
         if lim > 40 { lim = 40 }
-        for k in 0..lim {
-          row := json.at(arr, k)
+        next_row := arr.first
+        seen: usize = 0
+        for next_row != nil && seen < lim {
+          row := next_row
+          next_row = next_row.next
+          seen += 1
           rid := strings.trim(json_value_text(json_path(row, id_path)))
           rlbl := strings.trim(json_value_text(json_path(row, label_path)))
           if rlbl.len == 0 { rlbl = rid }
@@ -688,8 +721,10 @@ pub fn extract_pack_input_variables(manifest_doc: *const json.Value, event_kind:
   if json.is_object(entry) {
     vlist := json.object_get(entry, "variables")
     if json.is_array(vlist) {
-      for i in 0..json.count(vlist) {
-        v := json.at(vlist, i)
+      next_v := vlist.first
+      for next_v != nil {
+        v := next_v
+        next_v = next_v.next
         nm := strings.trim(json.get<str>(v, "name") catch "")
         pth := strings.trim(json.get<str>(v, "path") catch "")
         if nm.len > 0 && pth.len > 0 {
@@ -701,8 +736,10 @@ pub fn extract_pack_input_variables(manifest_doc: *const json.Value, event_kind:
   // Also apply user-defined custom field mappings from cfg.variables
   extra := json.object_get(cfg, "variables")
   if json.is_array(extra) {
-    for i in 0..json.count(extra) {
-      row := json.at(extra, i)
+    next_row := extra.first
+    for next_row != nil {
+      row := next_row
+      next_row = next_row.next
       nm := cs_str(row, "name")
       pth := cs_str(row, "path")
       if nm.len > 0 && pth.len > 0 {
@@ -749,13 +786,17 @@ pub fn compile_pack_output_request(
   }
 
   hdrs: [..]CompiledHeader
-  for eh in integration_extra_headers(manifest_doc) {
+  extra_hdrs := integration_extra_headers(manifest_doc)
+  #reserve(&hdrs, extra_hdrs.len + 4)
+  for eh in extra_hdrs {
     #push(&hdrs, eh)
   }
   req_hdrs := json.object_get(req, "headers")
   if json.is_array(req_hdrs) {
-    for i in 0..json.count(req_hdrs) {
-      h := json.at(req_hdrs, i)
+    next_h := req_hdrs.first
+    for next_h != nil {
+      h := next_h
+      next_h = next_h.next
       nm := strings.trim(json.get<str>(h, "name") catch "")
       vl := pack_render_template(json.get<str>(h, "value") catch "", cfg, params, account_email, account_tz, scope, has_scope)
       if header_name_safe(nm) && header_value_safe(vl) {
@@ -787,8 +828,10 @@ pub fn extract_pack_output_returns(
   if json.is_object(entry) {
     rlist := json.object_get(entry, "returns")
     if json.is_array(rlist) {
-      for i in 0..json.count(rlist) {
-        r := json.at(rlist, i)
+      next_r := rlist.first
+      for next_r != nil {
+        r := next_r
+        next_r = next_r.next
         nm := strings.trim(json.get<str>(r, "name") catch "")
         pth := strings.trim(json.get<str>(r, "path") catch "")
         if nm.len > 0 && pth.len > 0 {
@@ -799,8 +842,10 @@ pub fn extract_pack_output_returns(
   }
   extra := json.object_get(cfg, "returns")
   if json.is_array(extra) {
-    for i in 0..json.count(extra) {
-      row := json.at(extra, i)
+    next_row := extra.first
+    for next_row != nil {
+      row := next_row
+      next_row = next_row.next
       nm := cs_str(row, "name")
       pth := cs_str(row, "path")
       if nm.len > 0 && pth.len > 0 {

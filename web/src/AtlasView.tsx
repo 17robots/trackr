@@ -433,7 +433,10 @@ export function AtlasView(props: AtlasViewProps) {
           ref={canvasRef}
           class="atlas-canvas"
           style={{
-            transform: `translate3d(${pan().x}px, ${pan().y}px, 0) scale(${zoom()})`,
+            transform:
+              zoom() === 1
+                ? `translate(${Math.round(pan().x)}px, ${Math.round(pan().y)}px)`
+                : `translate3d(${pan().x}px, ${pan().y}px, 0) scale(${zoom()})`,
           }}
         >
           <Show

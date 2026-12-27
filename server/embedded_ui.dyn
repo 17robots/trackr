@@ -18,13 +18,19 @@ const EmbeddedUiBundle: []const u8 = #load("ui_bundle.bin")
 const MaxUiEntries: usize = 256
 
 struct UiEntry {
-  path: str,
-  body: []const u8,
+  path_off: u32,
+  path_len: u32,
+  body_off: u32,
+  body_len: u32,
 }
 
-ui_index_once: sync.Once
-ui_entries: [MaxUiEntries]UiEntry
-ui_entry_count: usize = 0
+struct UiIndexState {
+  ready: bool,
+  entries: [MaxUiEntries]UiEntry,
+  count: usize,
+}
+
+ui_index: sync.Locked<UiIndexState>
 
 fn read_u32_le(buf: []const u8, off: usize) u32 {
   b0 := #cast(u32, buf[off])
@@ -34,55 +40,74 @@ fn read_u32_le(buf: []const u8, off: usize) u32 {
   return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
 }
 
-fn ensure_ui_index() {
-  if sync.once_begin(&ui_index_once) {
-    if EmbeddedUiBundle.len >= 8 && #cast(str, EmbeddedUiBundle[0..4]) == "TKUI" {
-      count := #cast(usize, read_u32_le(EmbeddedUiBundle, 4))
-      off: usize = 8
-      n: usize = 0
-      for _ in 0..count {
-        if off + 4 > EmbeddedUiBundle.len { break }
-        plen := #cast(usize, read_u32_le(EmbeddedUiBundle, off))
-        off += 4
-        if off + plen + 4 > EmbeddedUiBundle.len { break }
-        epath := #cast(str, EmbeddedUiBundle[off..off + plen])
-        off += plen
-        blen := #cast(usize, read_u32_le(EmbeddedUiBundle, off))
-        off += 4
-        if off + blen > EmbeddedUiBundle.len { break }
-        ebody := EmbeddedUiBundle[off..off + blen]
-        off += blen
-        if n < MaxUiEntries {
-          ui_entries[n] = .{ path: epath, body: ebody }
-          n += 1
+fn init_ui_index_locked(idx: *UiIndexState) {
+  if idx.ready { return }
+  if EmbeddedUiBundle.len >= 8 && #cast(str, EmbeddedUiBundle[0..4]) == "TKUI" {
+    count := #cast(usize, read_u32_le(EmbeddedUiBundle, 4))
+    off: usize = 8
+    n: usize = 0
+    for _ in 0..count {
+      if off + 4 > EmbeddedUiBundle.len { break }
+      plen := #cast(usize, read_u32_le(EmbeddedUiBundle, off))
+      off += 4
+      if off + plen + 4 > EmbeddedUiBundle.len { break }
+      poff := off
+      off += plen
+      blen := #cast(usize, read_u32_le(EmbeddedUiBundle, off))
+      off += 4
+      if off + blen > EmbeddedUiBundle.len { break }
+      boff := off
+      off += blen
+      if n < MaxUiEntries {
+        idx.entries[n] = .{
+          path_off: #cast(u32, poff),
+          path_len: #cast(u32, plen),
+          body_off: #cast(u32, boff),
+          body_len: #cast(u32, blen),
         }
+        n += 1
       }
-      ui_entry_count = n
     }
-    sync.once_complete(&ui_index_once)
+    idx.count = n
   }
+  idx.ready = true
+}
+
+fn embedded_ui_count() usize {
+  idx := sync.acquire(&ui_index)
+  defer sync.release(&ui_index)
+  init_ui_index_locked(idx)
+  return idx.count
 }
 
 pub fn has_embedded_ui() bool {
-  ensure_ui_index()
-  return ui_entry_count > 0
+  return embedded_ui_count() > 0
 }
 
 fn find_embedded_ui(path: str) []const u8 {
-  ensure_ui_index()
-  for i in 0..ui_entry_count {
-    if ui_entries[i].path == path { return ui_entries[i].body }
+  idx := sync.acquire(&ui_index)
+  defer sync.release(&ui_index)
+  init_ui_index_locked(idx)
+  for i in 0..idx.count {
+    e := idx.entries[i]
+    poff := #cast(usize, e.path_off)
+    plen := #cast(usize, e.path_len)
+    if #cast(str, EmbeddedUiBundle[poff..poff + plen]) == path {
+      boff := #cast(usize, e.body_off)
+      blen := #cast(usize, e.body_len)
+      return EmbeddedUiBundle[boff..boff + blen]
+    }
   }
   return []
 }
 
 fn try_serve_embedded_ui(res: *http.Response, req: *const http.Request, path: str, immutable: bool) bool !io.IoErr in region {
-  ensure_ui_index()
+  entry_count := embedded_ui_count()
   mime := static_mime_for_path(path)
   cache: str = "no-cache"
   if immutable { cache = "public, max-age=31536000, immutable" }
   head := req.raw[..req.header_length]
-  etag := strings.format("W/\"{}-{}\"", Version, ui_entry_count)
+  etag := strings.format("W/\"{}-{}\"", Version, entry_count)
   inm := strings.trim(http.header(head, "If-None-Match") catch "")
   if inm.len > 0 && inm == etag {
     // Confirm the asset exists before returning 304.

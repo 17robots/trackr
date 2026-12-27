@@ -20,16 +20,16 @@ const OldViewColumn: str = "kind"
 const ViewColumn: str = "view"
 
 // JSON keys whose value names one column, or a list of them.
-column_keys: [12]str = [
+const column_keys: [12]str = [
   "field", "sortField", "groupBy", "dateField", "startDateField", "endDateField",
   "chartGroupBy", "chartValueField", "hiddenCols", "colOrder", "sourceField", "filterField",
 ]
 
 // JSON keys whose value is an expression, or a comma-separated column list.
-expression_keys: [5]str = ["formula", "filterScript", "expr", "evalExpr", "fields"]
+const expression_keys: [5]str = ["formula", "filterScript", "expr", "evalExpr", "fields"]
 
 // Block config keys that hold JSON naming columns.
-json_config_keys: [3]str = ["views_json", "fields_json", "report_json"]
+const json_config_keys: [3]str = ["views_json", "fields_json", "report_json"]
 
 struct SweepRow {
   name: str,

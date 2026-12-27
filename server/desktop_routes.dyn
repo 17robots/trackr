@@ -37,12 +37,15 @@ struct SavedDesktopServer {
   token_len: usize,
 }
 
-desktop_state_lock: sync.Mutex
+struct DesktopState {
+  servers_count: usize,
+  servers: [MaxRemoteOrigins]SavedDesktopServer,
+  last_vault_buf: [512]u8,
+  last_vault_len: usize,
+}
+
+desktop_state: sync.Locked<DesktopState>
 desktop_state_gen: atomic.AtomicU64
-desktop_servers_count: usize
-desktop_servers: [MaxRemoteOrigins]SavedDesktopServer
-desktop_last_vault_buf: [512]u8
-desktop_last_vault_len: usize
 
 struct RemoteTokenEntry {
   origin_buf: [256]u8,
@@ -51,9 +54,12 @@ struct RemoteTokenEntry {
   token_len: usize,
 }
 
-remote_tokens_lock: sync.Mutex
-remote_tokens_count: usize
-remote_tokens: [MaxRemoteOrigins]RemoteTokenEntry
+struct RemoteTokensState {
+  count: usize,
+  entries: [MaxRemoteOrigins]RemoteTokenEntry,
+}
+
+remote_tokens: sync.Locked<RemoteTokensState>
 
 fn require_local_same_origin(res: *http.Response, req: *const http.Request) bool !io.IoErr {
   // Enforce exact host:port same-origin (preventing cross-port localhost apps from
@@ -65,7 +71,7 @@ fn require_local_same_origin(res: *http.Response, req: *const http.Request) bool
   if is_exposed() {
     // When Desktop Sync & Sharing is enabled (exposed && desktop_mode), allow
     // authenticated admin same-origin requests so desktop state persistence keeps working (BUG-16).
-    if !desktop_mode {
+    if !is_desktop_mode() {
       try send_json(res, 403, "{\"error\":\"only available on this computer\"}")
       return false
     }
@@ -110,22 +116,22 @@ fn strip_trailing_slashes(s: str) str {
 }
 
 fn register_remote_token(origin: str, token: str) {
-  sync.lock(&remote_tokens_lock)
-  defer sync.unlock(&remote_tokens_lock)
+  rt := sync.acquire(&remote_tokens)
+  defer sync.release(&remote_tokens)
   clean := strip_trailing_slashes(origin)
-  for i in 0..remote_tokens_count {
-    e := &remote_tokens[i]
+  for i in 0..rt.count {
+    e := &rt.entries[i]
     if #cast(str, e.origin_buf[..e.origin_len]) == clean {
       e.token_len = copy_fixed(e.token_buf[..], token)
       return
     }
   }
   idx: usize = 0
-  if remote_tokens_count < MaxRemoteOrigins {
-    idx = remote_tokens_count
-    remote_tokens_count += 1
+  if rt.count < MaxRemoteOrigins {
+    idx = rt.count
+    rt.count += 1
   }
-  e := &remote_tokens[idx]
+  e := &rt.entries[idx]
   e.origin_len = copy_fixed(e.origin_buf[..], clean)
   e.token_len = copy_fixed(e.token_buf[..], token)
 }
@@ -135,10 +141,10 @@ fn lookup_remote_token(origin: str) str in region {
   buf: [512]u8
   n: usize = 0
   {
-    sync.lock(&remote_tokens_lock)
-    defer sync.unlock(&remote_tokens_lock)
-    for i in 0..remote_tokens_count {
-      e := &remote_tokens[i]
+    rt := sync.acquire(&remote_tokens)
+    defer sync.release(&remote_tokens)
+    for i in 0..rt.count {
+      e := &rt.entries[i]
       if #cast(str, e.origin_buf[..e.origin_len]) == clean {
         n = slice.copy(buf[..], e.token_buf[..e.token_len])
         break
@@ -150,11 +156,11 @@ fn lookup_remote_token(origin: str) str in region {
 }
 
 fn remote_origin_registered(origin: str) bool {
-  sync.lock(&remote_tokens_lock)
-  defer sync.unlock(&remote_tokens_lock)
+  rt := sync.acquire(&remote_tokens)
+  defer sync.release(&remote_tokens)
   clean := strip_trailing_slashes(origin)
-  for i in 0..remote_tokens_count {
-    e := &remote_tokens[i]
+  for i in 0..rt.count {
+    e := &rt.entries[i]
     if #cast(str, e.origin_buf[..e.origin_len]) == clean { return true }
   }
   return false
@@ -254,7 +260,7 @@ fn handle_remote_blob(res: *http.Response, req: *const http.Request) !io.IoErr i
   }
 }
 
-// --- External linked vaults (.trackr files outside vault_host.dir) ---
+// --- External linked vaults (.trackr files outside vault_dir()) ---
 
 fn expand_user_path(raw: str) str in region {
   s := strings.trim(raw)
@@ -277,7 +283,7 @@ fn path_basename(path: str) str {
 }
 
 fn linked_registry_path() str in region {
-  return strings.format("{}/{}", vault_host.dir, LinkedRegistryFile)
+  return strings.format("{}/{}", vault_dir(), LinkedRegistryFile)
 }
 
 // Writes all live external vault paths to DIR/.trackr-linked.json.
@@ -287,15 +293,15 @@ fn save_linked_vaults() in region {
   n := snapshot_vault_indices(&idxs)
   size: usize = 128
   for i in 0..n {
-    idx := idxs[i]
-    if !vault_host.slots[idx].removed && vault_host.slots[idx].external { size += 16 + vault_host.slots[idx].full_path.len * 6 }
+    slot := vault_slot(idxs[i])
+    if !slot.removed && slot.external { size += 16 + slot.full_path.len * 6 }
   }
   w := json.writer(#alloc([]u8, size))
   json.array_begin(&w)
   for i in 0..n {
-    idx := idxs[i]
-    if !vault_host.slots[idx].removed && vault_host.slots[idx].external && vault_host.slots[idx].full_path.len > 0 {
-      json.text(&w, vault_host.slots[idx].full_path)
+    slot := vault_slot(idxs[i])
+    if !slot.removed && slot.external && slot.full_path.len > 0 {
+      json.text(&w, slot.full_path)
     }
   }
   json.array_end(&w)
@@ -319,10 +325,11 @@ fn unique_vault_slug_gated(stem: str) str in region {
 
 // Finds a live slot already serving full_path, or NoVault.
 fn find_slot_by_path(full_path: str) usize {
-  sync.lock(&vault_host.lock)
-  defer sync.unlock(&vault_host.lock)
-  for i in 0..vault_host.count {
-    if !vault_host.slots[i].removed && vault_host.slots[i].full_path == full_path { return i }
+  vh := sync.acquire(&vault_host)
+  defer sync.release(&vault_host)
+  for i in 0..vh.count {
+    s := vault_slot_from_addr(vh.slot_addrs[i])
+    if !s.removed && s.full_path == full_path { return i }
   }
   return NoVault
 }
@@ -348,31 +355,31 @@ fn open_or_find_external_vault(full_path: str, allow_create: bool) usize!io.IoEr
     if fs.is_directory(info) { fail .InvalidInput }
   }
 
-  sq.checkout(&vault_host.open_gate)
+  sq.checkout(&vault_open_gate)
   existing := find_slot_by_path(full_path)
   if existing != NoVault {
-    sq.checkin(&vault_host.open_gate)
+    sq.checkin(&vault_open_gate)
     return existing
   }
   base_file := path_basename(full_path)
   stem := vaultname.stem_of(base_file)
   if stem.len == 0 {
-    sq.checkin(&vault_host.open_gate)
+    sq.checkin(&vault_open_gate)
     fail .InvalidInput
   }
   slug := unique_vault_slug_gated(stem)
   if slug.len == 0 {
-    sq.checkin(&vault_host.open_gate)
+    sq.checkin(&vault_open_gate)
     fail .Capacity
   }
   slot_idx := open_vault_path_gated(slug, stem, full_path, stem, true) catch err {
-    sq.checkin(&vault_host.open_gate)
+    sq.checkin(&vault_open_gate)
     fail err
   }
   save_linked_vaults()
-  sq.checkin(&vault_host.open_gate)
+  sq.checkin(&vault_open_gate)
 
-  finish_open_external_slot(vault_host.slots[slot_idx], full_path)
+  finish_open_external_slot(vault_slot(slot_idx), full_path)
   return slot_idx
 }
 
@@ -383,10 +390,11 @@ fn load_linked_vaults() in region {
   raw := fs.read_text_bounded(reg, 256 * 1024) catch { return }
   arr := json.parse_borrowed(raw) catch { return }
   if !json.is_array(arr) { return }
-  count := json.count(arr)
-  for i in 0..count {
+  next_item := arr.first
+  for next_item != nil {
+    item := next_item
+    next_item = next_item.next
     region linked_vault_scratch(block: 64 * 1024) {
-      item := json.at(arr, i)
       if !json.is_string(item) { continue }
       p := item.text
       if p.len == 0 || !strings.ends_with(p, vaultname.Extension) || !fs.exists(p) { continue }
@@ -454,11 +462,11 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoE
     w := json.writer(#alloc([]u8, 512 + opened_n * 512))
     json.object_begin(&w)
     json.key(&w, "vault")
-    write_vault_summary_json(&w, vault_host.slots[opened[0]])
+    write_vault_summary_json(&w, vault_slot(opened[0]))
     json.key(&w, "vaults")
     json.array_begin(&w)
     for i in 0..opened_n {
-      write_vault_summary_json(&w, vault_host.slots[opened[i]])
+      write_vault_summary_json(&w, vault_slot(opened[i]))
     }
     json.array_end(&w)
     json.object_end(&w)
@@ -478,10 +486,11 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoE
     try send_json(res, 400, encode_error(strings.format("could not open that vault: {}", err)))
     return
   }
-  w := json.writer(#alloc([]u8, 512 + vault_host.slots[slot_idx].full_path.len * 6))
+  slot := vault_slot(slot_idx)
+  w := json.writer(#alloc([]u8, 512 + slot.full_path.len * 6))
   json.object_begin(&w)
   json.key(&w, "vault")
-  write_vault_summary_json(&w, vault_host.slots[slot_idx])
+  write_vault_summary_json(&w, slot)
   json.object_end(&w)
   try send_json(res, 200, json.finish(&w) catch EncodeFailed)
 }
@@ -498,30 +507,31 @@ fn handle_unlink_vault(res: *http.Response, req: *const http.Request, name: str)
     return
   }
   defer release_vault_idx(found)
-  if !vault_host.slots[found].external {
+  slot := vault_slot(found)
+  if !slot.external {
     try send_json(res, 400, "{\"error\":\"only external vaults can be unlinked\"}")
     return
   }
   // Stop background workers, drain in-flight requests, and close SQLite cleanly (API-BUG-07, BUG-13).
-  _ = stop_sync_worker(&vault_host.slots[found].app)
-  _ = stop_automation_worker(&vault_host.slots[found].app)
-  if !mark_and_drain_vault_slot(vault_host.slots[found], 1) {
+  _ = stop_sync_worker(&slot.app)
+  _ = stop_automation_worker(&slot.app)
+  if !mark_and_drain_vault_slot(slot, 1) {
     try send_json(res, 503, "{\"error\":\"vault is busy with an active request; try again in a moment\"}")
     return
   }
   {
-    sq.checkout(&vault_host.slots[found].app.db_gate)
-    defer sq.checkin(&vault_host.slots[found].app.db_gate)
-    if vault_host.slots[found].app.engine != nil {
-      core.close_engine(vault_host.slots[found].app.engine)
-      vault_host.slots[found].app.engine = nil
+    sq.checkout(&slot.app.db_gate)
+    defer sq.checkin(&slot.app.db_gate)
+    if slot.app.engine != nil {
+      core.close_engine(slot.app.engine)
+      slot.app.engine = nil
     }
-    #clear(&vault_host.slots[found].mem)
+    #clear(&slot.mem)
   }
-  mark_vault_slot_drained(vault_host.slots[found])
-  sq.checkout(&vault_host.open_gate)
+  mark_vault_slot_drained(slot)
+  sq.checkout(&vault_open_gate)
   save_linked_vaults()
-  sq.checkin(&vault_host.open_gate)
+  sq.checkin(&vault_open_gate)
   try send_json(res, 200, "{\"ok\":true}")
 }
 
@@ -532,7 +542,7 @@ struct PickResult {
   path: str,
 }
 
-picker_env_names: [25]str = [
+const picker_env_names: [25]str = [
   "HOME", "PATH", "USER", "LANG", "LC_ALL", "TZ",
   "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
   "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_DATA_DIRS",
@@ -647,7 +657,7 @@ fn handle_desktop_pick(res: *http.Response, req: *const http.Request) !io.IoErr 
 // so desktop restarts, cache clears, and browser vs desktop share one state.
 
 fn desktop_state_path() str in region {
-  return strings.format("{}/{}", vault_host.dir, DesktopStateFile)
+  return strings.format("{}/{}", vault_dir(), DesktopStateFile)
 }
 
 nocopy struct DesktopStateSnapshot {
@@ -658,15 +668,14 @@ nocopy struct DesktopStateSnapshot {
 }
 
 fn snapshot_desktop_state_with_gen(out: *DesktopStateSnapshot) u64 {
-  sync.lock(&desktop_state_lock)
-  out.servers_count = desktop_servers_count
-  for i in 0..desktop_servers_count {
-    out.servers[i] = desktop_servers[i]
+  st := sync.acquire(&desktop_state)
+  defer sync.release(&desktop_state)
+  out.servers_count = st.servers_count
+  for i in 0..st.servers_count {
+    out.servers[i] = st.servers[i]
   }
-  out.last_vault_len = slice.copy(out.last_vault_buf[..], desktop_last_vault_buf[..desktop_last_vault_len])
-  gen := atomic.load_u64(&desktop_state_gen, atomic.Acquire)
-  sync.unlock(&desktop_state_lock)
-  return gen
+  out.last_vault_len = slice.copy(out.last_vault_buf[..], st.last_vault_buf[..st.last_vault_len])
+  return atomic.load_u64(&desktop_state_gen, atomic.Acquire)
 }
 
 fn snapshot_desktop_state(out: *DesktopStateSnapshot) {
@@ -709,10 +718,11 @@ fn load_desktop_state() in region {
   next_count: usize = 0
   arr := json.object_get(doc, "servers")
   if json.is_array(arr) {
-    n := json.count(arr)
-    for i in 0..n {
+    next_item := arr.first
+    for next_item != nil {
+      item := next_item
+      next_item = next_item.next
       if next_count >= MaxRemoteOrigins { break }
-      item := json.at(arr, i)
       if !json.is_object(item) { continue }
       url := strip_trailing_slashes(strings.trim(json.get<str>(item, "url") catch ""))
       if !valid_http_origin(url) { continue }
@@ -730,26 +740,28 @@ fn load_desktop_state() in region {
     }
   }
   lv := strip_trailing_slashes(strings.trim(json.get<str>(doc, "last_vault") catch ""))
-  sync.lock(&desktop_state_lock)
-  desktop_servers_count = next_count
+  st := sync.acquire(&desktop_state)
+  defer sync.release(&desktop_state)
+  st.servers_count = next_count
   for i in 0..next_count {
-    desktop_servers[i] = next_servers[i]
+    st.servers[i] = next_servers[i]
   }
   if lv.len > 0 && lv.len <= 512 {
-    desktop_last_vault_len = copy_fixed(desktop_last_vault_buf[..], lv)
+    st.last_vault_len = copy_fixed(st.last_vault_buf[..], lv)
   } else {
-    desktop_last_vault_len = 0
+    st.last_vault_len = 0
   }
-  sync.unlock(&desktop_state_lock)
 }
 
 fn desktop_root_redirect(first_vault: str) str in region {
-  if desktop_mode {
+  if is_desktop_mode() {
     lv_buf: [512]u8
     lv_len: usize = 0
-    sync.lock(&desktop_state_lock)
-    lv_len = slice.copy(lv_buf[..], desktop_last_vault_buf[..desktop_last_vault_len])
-    sync.unlock(&desktop_state_lock)
+    {
+      st := sync.acquire(&desktop_state)
+      defer sync.release(&desktop_state)
+      lv_len = slice.copy(lv_buf[..], st.last_vault_buf[..st.last_vault_len])
+    }
     lv := #cast(str, lv_buf[..lv_len])
     if strings.starts_with(lv, "/v/") {
       name := strip_trailing_slashes(lv[3..])
@@ -787,10 +799,11 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr
   next_servers := #alloc([]SavedDesktopServer, MaxRemoteOrigins)
   next_count: usize = 0
   if has_servers {
-    n := json.count(servers_v)
-    for i in 0..n {
+    next_item := servers_v.first
+    for next_item != nil {
+      item := next_item
+      next_item = next_item.next
       if next_count >= MaxRemoteOrigins { break }
-      item := json.at(servers_v, i)
       if !json.is_object(item) { continue }
       url := strip_trailing_slashes(strings.trim(json.get<str>(item, "url") catch ""))
       if !valid_http_origin(url) { continue }
@@ -815,27 +828,30 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr
     if lv.len > 0 && lv.len <= 512 { next_lv = lv }
   }
   snap := #alloc(DesktopStateSnapshot)
-  sync.lock(&desktop_state_lock)
-  if has_servers {
-    desktop_servers_count = next_count
-    for i in 0..next_count {
-      desktop_servers[i] = next_servers[i]
+  my_gen: u64 = 0
+  {
+    st := sync.acquire(&desktop_state)
+    defer sync.release(&desktop_state)
+    if has_servers {
+      st.servers_count = next_count
+      for i in 0..next_count {
+        st.servers[i] = next_servers[i]
+      }
     }
-  }
-  if has_lv {
-    if next_lv.len > 0 {
-      desktop_last_vault_len = copy_fixed(desktop_last_vault_buf[..], next_lv)
-    } else {
-      desktop_last_vault_len = 0
+    if has_lv {
+      if next_lv.len > 0 {
+        st.last_vault_len = copy_fixed(st.last_vault_buf[..], next_lv)
+      } else {
+        st.last_vault_len = 0
+      }
     }
+    my_gen = atomic.fetch_add_u64(&desktop_state_gen, 1, atomic.AcqRel) + 1
+    snap.servers_count = st.servers_count
+    for i in 0..st.servers_count {
+      snap.servers[i] = st.servers[i]
+    }
+    snap.last_vault_len = slice.copy(snap.last_vault_buf[..], st.last_vault_buf[..st.last_vault_len])
   }
-  my_gen := atomic.fetch_add_u64(&desktop_state_gen, 1, atomic.AcqRel) + 1
-  snap.servers_count = desktop_servers_count
-  for i in 0..desktop_servers_count {
-    snap.servers[i] = desktop_servers[i]
-  }
-  snap.last_vault_len = slice.copy(snap.last_vault_buf[..], desktop_last_vault_buf[..desktop_last_vault_len])
-  sync.unlock(&desktop_state_lock)
 
   out := encode_desktop_state_snap(snap)
   // Write .trackr-desktop.json atomically outside locks with a unique temp file
@@ -900,16 +916,17 @@ struct DesktopSharingConfig {
 }
 
 fn sharing_config_path() str in region {
-  return strings.format("{}/{}", vault_host.dir, SharingConfigFile)
+  return strings.format("{}/{}", vault_dir(), SharingConfigFile)
 }
 
 fn count_local_host_vaults() usize {
-  sync.lock(&vault_host.lock)
-  defer sync.unlock(&vault_host.lock)
+  vh := sync.acquire(&vault_host)
+  defer sync.release(&vault_host)
   n: usize = 0
-  for i in 0..vault_host.count {
-    if vault_host.slots[i].removed { continue }
-    if core.is_device(vault_host.slots[i].app.engine) { continue }
+  for i in 0..vh.count {
+    s := vault_slot_from_addr(vh.slot_addrs[i])
+    if s.removed { continue }
+    if core.is_device(s.app.engine) { continue }
     n += 1
   }
   return n
@@ -1016,7 +1033,7 @@ fn encode_sharing_status(cfg: DesktopSharingConfig, new_token: str) str in regio
   json.object_begin(&w)
   json.field(&w, "enabled", cfg.enabled)
   json.field(&w, "exposed", is_exposed())
-  json.field(&w, "desktop", desktop_mode)
+  json.field(&w, "desktop", is_desktop_mode())
   json.field(&w, "host", cfg.host)
   json.field(&w, "port", cfg.port)
   json.field(&w, "public_url", cfg.public_url)
@@ -1026,7 +1043,7 @@ fn encode_sharing_status(cfg: DesktopSharingConfig, new_token: str) str in regio
   json.field(&w, "accounts_active", active)
   json.field(&w, "local_vault_count", #cast(i64, local_vaults))
   json.field(&w, "needs_restart", needs_restart)
-  json.field(&w, "vaults_dir", vault_host.dir)
+  json.field(&w, "vaults_dir", vault_dir())
   if new_token.len > 0 {
     json.field(&w, "token", new_token)
   }
@@ -1085,7 +1102,7 @@ fn handle_desktop_sharing(res: *http.Response, req: *const http.Request) !io.IoE
   }
 
   new_token: str = ""
-  if cfg.enabled && accounts_holder.acc != nil && !accounts_active() {
+  if cfg.enabled && accounts_db() != nil && !accounts_active() {
     admin_user := strings.trim(json.get<str>(doc, "admin_username") catch "")
     admin_pw := json.get<str>(doc, "admin_password") catch ""
     if !core.valid_username(admin_user) {
@@ -1102,15 +1119,15 @@ fn handle_desktop_sharing(res: *http.Response, req: *const http.Request) !io.IoE
     }
     names := snapshot_vault_names()
     sq.checkout(&accounts_gate)
-    created := core.create_user_with_hash(accounts_holder.acc, admin_user, pw_hash, true, true) catch {
+    created := core.create_user_with_hash(accounts_db(), admin_user, pw_hash, true, true) catch {
       sq.checkin(&accounts_gate)
       try send_json(res, 500, "{\"error\":\"could not create the admin account\"}")
       return
     }
     for i in 0..names.len {
-      core.set_member(accounts_holder.acc, names[i], created.id, "owner") catch {}
+      core.set_member(accounts_db(), names[i], created.id, "owner") catch {}
     }
-    new_token = core.start_session(accounts_holder.acc, created.id) catch ""
+    new_token = core.start_session(accounts_db(), created.id) catch ""
     sq.checkin(&accounts_gate)
   }
 

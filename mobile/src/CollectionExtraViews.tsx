@@ -3079,6 +3079,24 @@ function TreeCollectionView({
 /* ============================================================================
  * 7. GRAPH VIEW (Interactive SVG relation & wikilink graph)
  * ============================================================================ */
+const colGraphBodyLinksCache = new WeakMap<TrackrNode, { body: string; targets: string[] }>();
+
+function getCollectionRowWikilinks(row: TrackrNode): string[] {
+  const body = row.body_md || "";
+  if (!body || !body.includes("[[")) return [];
+  const hit = colGraphBodyLinksCache.get(row);
+  if (hit && hit.body === body) return hit.targets;
+  const targets: string[] = [];
+  const re = /\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(body)) !== null) {
+    const clean = m[1].trim().toLowerCase();
+    if (clean) targets.push(clean);
+  }
+  colGraphBodyLinksCache.set(row, { body, targets });
+  return targets;
+}
+
 function GraphCollectionView({
   rows,
   fields,
@@ -3146,11 +3164,10 @@ function GraphCollectionView({
           }
         }
       }
-      // Wikilinks in body
-      const re = /\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(r.body_md || "")) !== null) {
-        const target = titleMap.get(m[1].trim().toLowerCase());
+      // Wikilinks in body (cached per row body)
+      const bodyLinks = getCollectionRowWikilinks(r);
+      for (let bi = 0; bi < bodyLinks.length; bi += 1) {
+        const target = titleMap.get(bodyLinks[bi]);
         if (target) addEdge(r.id, target);
       }
     }
@@ -3255,6 +3272,28 @@ function GraphCollectionView({
   const byId = useMemo(() => new Map(positioned.map((p) => [p.node.id, p])), [positioned]);
   const selected = selectedId ? byId.get(selectedId) ?? null : null;
 
+  // Batch edges into at most 2 SVG <Path> layers instead of mounting N individual <Line> native views
+  const { normalEdgePath, highlightedEdgePath } = useMemo(() => {
+    const normalParts: string[] = [];
+    const hiParts: string[] = [];
+    for (let i = 0; i < edges.length; i += 1) {
+      const e = edges[i];
+      const a = byId.get(e.from);
+      const b = byId.get(e.to);
+      if (!a || !b) continue;
+      const seg = `M${a.x.toFixed(1)} ${a.y.toFixed(1)}L${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+      if (selectedId !== null && (selectedId === e.from || selectedId === e.to)) {
+        hiParts.push(seg);
+      } else {
+        normalParts.push(seg);
+      }
+    }
+    return {
+      normalEdgePath: normalParts.join(""),
+      highlightedEdgePath: hiParts.join(""),
+    };
+  }, [edges, byId, selectedId]);
+
   return (
     <View style={{ gap: 8 }}>
       <View
@@ -3264,24 +3303,24 @@ function GraphCollectionView({
         ]}
       >
         <Svg width="100%" height={260} viewBox="0 0 320 260">
-          {edges.map((e, i) => {
-            const a = byId.get(e.from);
-            const b = byId.get(e.to);
-            if (!a || !b) return null;
-            const highlighted = selectedId === e.from || selectedId === e.to;
-            return (
-              <Line
-                key={i}
-                x1={a.x}
-                y1={a.y}
-                x2={b.x}
-                y2={b.y}
-                stroke={highlighted ? theme.accent : theme.borderStrong}
-                strokeWidth={highlighted ? 1.8 : 1}
-                strokeOpacity={highlighted ? 0.9 : 0.55}
-              />
-            );
-          })}
+          {normalEdgePath ? (
+            <Path
+              d={normalEdgePath}
+              fill="none"
+              stroke={theme.borderStrong}
+              strokeWidth={1}
+              strokeOpacity={selectedId !== null ? 0.25 : 0.55}
+            />
+          ) : null}
+          {highlightedEdgePath ? (
+            <Path
+              d={highlightedEdgePath}
+              fill="none"
+              stroke={theme.accent}
+              strokeWidth={1.8}
+              strokeOpacity={0.9}
+            />
+          ) : null}
           {positioned.map((p) => {
             const isSel = Boolean(selectMode && selectedRowIds?.has(p.node.id));
             const active = selectedId === p.node.id || isSel;

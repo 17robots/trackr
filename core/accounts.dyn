@@ -11,6 +11,7 @@
 // browser or app, "tka_..." for MCP and scripts (only for accounts allowed
 // to use them).
 
+use crypto_core "core/crypto/core"
 use "core/crypto/password"
 use "core/io"
 use "core/encoding/hex"
@@ -112,7 +113,7 @@ struct VaultRow {
 }
 
 pub fn open_accounts(path: str) *Accounts!io.IoErr in region {
-  db := try sqlitedb.open(path)
+  db := try sqlitedb.open_with_options(path, .{ caller_serialized: true })
   stmts: [26]str = [
     "PRAGMA foreign_keys = ON",
     "PRAGMA journal_mode = WAL",
@@ -184,9 +185,11 @@ pub fn user_count(acc: *Accounts) i64 in region {
 
 fn hash_password(pw: str) str!io.IoErr in region {
   salt: [16]u8
+  defer crypto_core.zeroize(salt[..])
   random.fill(salt[..]) catch { fail .Unsupported }
   params := password.Argon2Recommended
   digest: [32]u8
+  defer crypto_core.zeroize(digest[..])
   region argon_work(label: "core.argon2_hash", limit: 128 * 1024 * 1024) {
     work := #try_alloc([]u64, password.argon2id_workspace_words(params)) catch { fail .Capacity }
     password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
@@ -301,7 +304,7 @@ pub fn check_password(acc: *Accounts, username: str, pw: str) User!io.IoErr in r
   return user
 }
 
-pub fn set_password_hash(acc: *Accounts, user_id: i64, pw_hash: str) !io.IoErr in region {
+pub fn set_password_hash(acc: *Accounts, user_id: i64, pw_hash: str) !io.IoErr {
   if pw_hash.len == 0 { fail .InvalidInput }
   tx := try orm.begin(&acc.db)
   defer orm.rollback_if_open(&tx)
@@ -355,6 +358,7 @@ pub fn delete_user(acc: *Accounts, user_id: i64) !io.IoErr in region {
 
 fn new_token(prefix: str) str!io.IoErr in region {
   raw: [32]u8
+  defer crypto_core.zeroize(raw[..])
   random.fill(raw[..]) catch { fail .Unsupported }
   return strings.format("{}{}", prefix, hex.encode_str(raw[..]))
 }
@@ -441,7 +445,7 @@ pub fn list_api_keys(acc: *Accounts, user_id: i64) []ApiKey!io.IoErr in region {
   return try orm.query_sql<ApiKey>(&acc.db, "SELECT name, created_at FROM api_keys WHERE user_id = {} ORDER BY name", user_id)
 }
 
-pub fn revoke_api_key(acc: *Accounts, user_id: i64, name: str) !io.IoErr in region {
+pub fn revoke_api_key(acc: *Accounts, user_id: i64, name: str) !io.IoErr {
   _ = try orm.exec_sql(&acc.db, "DELETE FROM api_keys WHERE user_id = {} AND name = {}", user_id, name)
 }
 
@@ -472,7 +476,7 @@ pub fn vault_role(acc: *Accounts, vault: str, user_id: i64) str in region {
   return org_vault_role(acc, vault, user_id)
 }
 
-pub fn set_member(acc: *Accounts, vault: str, user_id: i64, role: str) !io.IoErr in region {
+pub fn set_member(acc: *Accounts, vault: str, user_id: i64, role: str) !io.IoErr {
   if !valid_role(role) { fail .InvalidInput }
   _ = try orm.exec_sql(
     &acc.db,
@@ -483,7 +487,7 @@ pub fn set_member(acc: *Accounts, vault: str, user_id: i64, role: str) !io.IoErr
   )
 }
 
-pub fn remove_member(acc: *Accounts, vault: str, user_id: i64) !io.IoErr in region {
+pub fn remove_member(acc: *Accounts, vault: str, user_id: i64) !io.IoErr {
   _ = try orm.exec_sql(&acc.db, "DELETE FROM vault_members WHERE vault = {} AND user_id = {}", vault, user_id)
 }
 
@@ -588,7 +592,7 @@ pub fn open_signup_enabled(acc: *Accounts) bool in region {
   return rows[0].value == "1"
 }
 
-pub fn set_open_signup(acc: *Accounts, enabled: bool) !io.IoErr in region {
+pub fn set_open_signup(acc: *Accounts, enabled: bool) !io.IoErr {
   val: str = "0"
   if enabled { val = "1" }
   _ = try orm.exec_sql(
@@ -600,6 +604,7 @@ pub fn set_open_signup(acc: *Accounts, enabled: bool) !io.IoErr in region {
 
 fn new_invite_code() str!io.IoErr in region {
   raw: [5]u8
+  defer crypto_core.zeroize(raw[..])
   random.fill(raw[..]) catch { fail .Unsupported }
   return hex.encode_str(raw[..])
 }
@@ -682,7 +687,7 @@ pub fn consume_invite(acc: *Accounts, code_in: str) Invite!io.IoErr in region {
   return inv
 }
 
-pub fn revoke_invite(acc: *Accounts, code_in: str) !io.IoErr in region {
+pub fn revoke_invite(acc: *Accounts, code_in: str) !io.IoErr {
   _ = try orm.exec_sql(&acc.db, "DELETE FROM invites WHERE code = {}", strings.trim(code_in))
 }
 
@@ -808,7 +813,7 @@ pub fn list_enabled_auth_providers(acc: *Accounts) []AuthProvider!io.IoErr in re
   )
 }
 
-pub fn delete_auth_provider(acc: *Accounts, id: str) !io.IoErr in region {
+pub fn delete_auth_provider(acc: *Accounts, id: str) !io.IoErr {
   _ = try orm.exec_sql(&acc.db, "DELETE FROM auth_providers WHERE id = {}", strings.trim(id))
 }
 
@@ -871,7 +876,7 @@ pub fn link_user_identity(
   return rows[0]
 }
 
-pub fn unlink_user_identity(acc: *Accounts, user_id: i64, provider_in: str) !io.IoErr in region {
+pub fn unlink_user_identity(acc: *Accounts, user_id: i64, provider_in: str) !io.IoErr {
   provider := strings.trim(provider_in)
   if provider.len == 0 || user_id <= 0 { fail .InvalidInput }
   _ = try orm.exec_sql(
@@ -1003,7 +1008,7 @@ pub fn create_external_user(
 // Removes all membership, organization ownership, and pending invite rows for
 // an archived/deleted vault in one transaction so reusing the vault name later
 // never grants stale cross-tenant access (SEC-11).
-pub fn cleanup_vault_access_records(acc: *Accounts, vault_name: str) !io.IoErr in region {
+pub fn cleanup_vault_access_records(acc: *Accounts, vault_name: str) !io.IoErr {
   v := strings.trim(vault_name)
   if v.len == 0 { return }
   tx := try orm.begin(&acc.db)

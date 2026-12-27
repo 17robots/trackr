@@ -79,7 +79,7 @@ pub struct VarPair {
   value: str,
 }
 
-pub fn ensure_connection_studio_tables(db: *const orm.Db) !io.IoErr in region {
+pub fn ensure_connection_studio_tables(db: *const orm.Db) !io.IoErr {
   _ = try orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS connection_inputs (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, connection_name TEXT NOT NULL DEFAULT '', container_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, event_kind TEXT NOT NULL DEFAULT 'custom_poll', config_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL)",
@@ -165,7 +165,7 @@ pub fn save_connection_input(eng: *Engine, workspace_id: i64, id: i64, input: Sa
   return try get_connection_input(eng, workspace_id, id_row.id)
 }
 
-pub fn delete_connection_input(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr in region {
+pub fn delete_connection_input(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr {
   _ = try orm.exec_sql(&eng.db, "DELETE FROM connection_inputs WHERE workspace_id = {} AND id = {}", workspace_id, id)
 }
 
@@ -238,7 +238,7 @@ pub fn save_connection_output(eng: *Engine, workspace_id: i64, id: i64, input: S
   return try get_connection_output(eng, workspace_id, id_row.id)
 }
 
-pub fn delete_connection_output(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr in region {
+pub fn delete_connection_output(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr {
   _ = try orm.exec_sql(&eng.db, "DELETE FROM connection_outputs WHERE workspace_id = {} AND id = {}", workspace_id, id)
 }
 
@@ -266,7 +266,7 @@ pub fn save_cached_connection_resources(eng: *Engine, workspace_id: i64, connect
   ) catch 0
 }
 
-pub fn invalidate_connection_resources(eng: *Engine, workspace_id: i64, connection_name: str) in region {
+pub fn invalidate_connection_resources(eng: *Engine, workspace_id: i64, connection_name: str) {
   _ = orm.exec_sql(
     &eng.db,
     "DELETE FROM connection_resources WHERE workspace_id = {} AND connection_name = {}",
@@ -275,7 +275,7 @@ pub fn invalidate_connection_resources(eng: *Engine, workspace_id: i64, connecti
   ) catch 0
 }
 
-fn cached_resources_fresh(cached: *const ConnectionResourcesRow, now_unix: i64) bool in region {
+fn cached_resources_fresh(cached: *const ConnectionResourcesRow, now_unix: i64) bool {
   if cached.resources_json.len <= 2 || cached.updated_at.len == 0 { return false }
   utc := zone.utc()
   clk := Clock{ now: now_unix, tz: &utc }
@@ -368,11 +368,7 @@ pub fn cs_markdown_to_email_html(md: str) str in region {
       continue
     }
     c := md[i]
-    if c == '&' { strings.push(&b, "&amp;") }
-    else if c == '<' { strings.push(&b, "&lt;") }
-    else if c == '>' { strings.push(&b, "&gt;") }
-    else if c == '\n' { strings.push(&b, "<br/>") }
-    else { strings.push_byte(&b, c) }
+    if c == '&' { strings.push(&b, "&amp;") } else if c == '<' { strings.push(&b, "&lt;") } else if c == '>' { strings.push(&b, "&gt;") } else if c == '\n' { strings.push(&b, "<br/>") } else { strings.push_byte(&b, c) }
     i += 1
   }
   if in_bold { strings.push(&b, "</strong>") }
@@ -524,9 +520,7 @@ pub fn is_native_input_kind(event_kind: str) bool {
 }
 
 pub fn compile_connection_input_poll_for_ws(eng: *const Engine, workspace_id: i64, event_kind: str, cfg: *const json.Value) DeltaPollSpec in region {
-  if is_native_input_kind(event_kind) {
-    return compile_connection_input_poll(event_kind, cfg)
-  }
+  if is_native_input_kind(event_kind) { return compile_connection_input_poll(event_kind, cfg) }
   mj := find_pack_manifest_for_kind(eng, workspace_id, event_kind, false)
   if mj.len > 2 {
     doc := json.parse_borrowed(mj) catch &json.Nil
@@ -596,8 +590,11 @@ fn github_labels_csv(item: *const json.Value) str in region {
   if !json.is_array(lbls) { return "" }
   b := strings.make_builder(64)
   wrote := 0
-  for i in 0..json.count(lbls) {
-    nm := strings.trim(json_value_text(json_path(json.at(lbls, i), "name")))
+  next_lbl := lbls.first
+  for next_lbl != nil {
+    lbl := next_lbl
+    next_lbl = next_lbl.next
+    nm := strings.trim(json_value_text(json_path(lbl, "name")))
     if nm.len == 0 { continue }
     if wrote > 0 { strings.push(&b, ", ") }
     strings.push(&b, nm)
@@ -660,8 +657,10 @@ pub fn extract_input_variables(event_kind: str, cfg: *const json.Value, item: *c
   // User-configured extra field mappings: [{ name: "Custom Var", path: "nested.field" }]
   extra := json.object_get(cfg, "variables")
   if json.is_array(extra) {
-    for i in 0..json.count(extra) {
-      row := json.at(extra, i)
+    next_row := extra.first
+    for next_row != nil {
+      row := next_row
+      next_row = next_row.next
       nm := cs_str(row, "name")
       pth := cs_str(row, "path")
       if nm.len > 0 && pth.len > 0 {
@@ -704,9 +703,7 @@ pub fn enrich_input_item_json(event_kind: str, cfg: *const json.Value, raw_json:
 }
 
 pub fn extract_input_variables_for_ws(eng: *const Engine, workspace_id: i64, event_kind: str, cfg: *const json.Value, item: *const json.Value) []VarPair in region {
-  if is_native_input_kind(event_kind) {
-    return extract_input_variables(event_kind, cfg, item)
-  }
+  if is_native_input_kind(event_kind) { return extract_input_variables(event_kind, cfg, item) }
   mj := find_pack_manifest_for_kind(eng, workspace_id, event_kind, false)
   if mj.len > 2 {
     doc := json.parse_borrowed(mj) catch &json.Nil
@@ -1136,8 +1133,7 @@ pub fn compile_connection_output_request(
       if ch.len == 0 { return .{ ok: false, error: "Slack Message requires a Channel" } }
       if text.len == 0 && title.len == 0 { return .{ ok: false, error: "Slack Message requires a message body" } }
       fallback := text
-      if title.len > 0 && text.len > 0 { fallback = strings.format("*{}*\n{}", title, text) }
-      else if title.len > 0 { fallback = title }
+      if title.len > 0 && text.len > 0 { fallback = strings.format("*{}*\n{}", title, text) } else if title.len > 0 { fallback = title }
       w := json.writer(#alloc([]u8, (ch.len + fallback.len) * 6 + 256))
       json.object_begin(&w)
       json.field(&w, "channel", ch)
@@ -1200,8 +1196,10 @@ pub fn extract_output_returns(action_kind: str, cfg: *const json.Value, status: 
   }
   extra := json.object_get(cfg, "returns")
   if json.is_array(extra) {
-    for i in 0..json.count(extra) {
-      row := json.at(extra, i)
+    next_row := extra.first
+    for next_row != nil {
+      row := next_row
+      next_row = next_row.next
       nm := cs_str(row, "name")
       pth := cs_str(row, "path")
       if nm.len > 0 && pth.len > 0 {
@@ -1339,9 +1337,7 @@ pub fn discover_connection_resources(
   pack_manifest_json := get_integration_pack_manifest(eng, workspace_id, conn.provider)
   sq.checkin(gate)
 
-  if !force_refresh && cached_resources_fresh(&cached, now_unix) {
-    return cached.resources_json
-  }
+  if !force_refresh && cached_resources_fresh(&cached, now_unix) { return cached.resources_json }
 
   account := conn.account_label
   timezone := "UTC"
@@ -1373,8 +1369,10 @@ pub fn discover_connection_resources(
         fdoc := cs_fetch_json("https://graph.microsoft.com/v1.0/me/mailFolders?$top=25&$select=id,displayName", tok.token)
         farr := json.object_get(fdoc, "value")
         if json.is_array(farr) {
-          for i in 0..json.count(farr) {
-            row := json.at(farr, i)
+          next_row := farr.first
+          for next_row != nil {
+            row := next_row
+            next_row = next_row.next
             fid := cs_str(row, "id")
             fnm := cs_str(row, "displayName")
             if fid.len > 0 && fnm.len > 0 { #push(&grp1, .{ name: fid, value: fnm }) }
@@ -1383,8 +1381,10 @@ pub fn discover_connection_resources(
         cdoc := cs_fetch_json("https://graph.microsoft.com/v1.0/me/calendars?$top=25&$select=id,name,isDefaultCalendar", tok.token)
         carr := json.object_get(cdoc, "value")
         if json.is_array(carr) {
-          for i in 0..json.count(carr) {
-            row := json.at(carr, i)
+          next_row := carr.first
+          for next_row != nil {
+            row := next_row
+            next_row = next_row.next
             cid := cs_str(row, "id")
             cnm := cs_str(row, "name")
             if cid.len > 0 && cnm.len > 0 { #push(&grp2, .{ name: cid, value: cnm }) }
@@ -1399,8 +1399,10 @@ pub fn discover_connection_resources(
         if login.len > 0 { account = strings.format("@{}", login) }
         rdoc := cs_fetch_json("https://api.github.com/user/repos?sort=updated&per_page=30", tok.token)
         if json.is_array(rdoc) {
-          for i in 0..json.count(rdoc) {
-            row := json.at(rdoc, i)
+          next_row := rdoc.first
+          for next_row != nil {
+            row := next_row
+            next_row = next_row.next
             full := cs_str(row, "full_name")
             if full.len > 0 { #push(&grp1, .{ name: full, value: full }) }
           }
@@ -1417,8 +1419,10 @@ pub fn discover_connection_resources(
         cdoc := cs_fetch_json("https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=25", tok.token)
         carr := json.object_get(cdoc, "items")
         if json.is_array(carr) {
-          for i in 0..json.count(carr) {
-            row := json.at(carr, i)
+          next_row := carr.first
+          for next_row != nil {
+            row := next_row
+            next_row = next_row.next
             cid := cs_str(row, "id")
             cnm := cs_str(row, "summary")
             if cid.len > 0 && cnm.len > 0 { #push(&grp1, .{ name: cid, value: cnm }) }
@@ -1433,8 +1437,12 @@ pub fn discover_connection_resources(
         if json.is_array(larr) {
           limit := json.count(larr)
           if limit > 30 { limit = 30 }
-          for i in 0..limit {
-            row := json.at(larr, i)
+          next_row := larr.first
+          seen: usize = 0
+          for next_row != nil && seen < limit {
+            row := next_row
+            next_row = next_row.next
+            seen += 1
             lid := cs_str(row, "id")
             lnm := cs_str(row, "name")
             if lid.len > 0 && lnm.len > 0 { #push(&grp2, .{ name: lid, value: lnm }) }
@@ -1451,8 +1459,10 @@ pub fn discover_connection_resources(
         cdoc := cs_fetch_json("https://slack.com/api/conversations.list?types=public_channel,private_channel&limit=40", tok.token)
         carr := json.object_get(cdoc, "channels")
         if json.is_array(carr) {
-          for i in 0..json.count(carr) {
-            row := json.at(carr, i)
+          next_row := carr.first
+          for next_row != nil {
+            row := next_row
+            next_row = next_row.next
             cid := cs_str(row, "id")
             cnm := cs_str(row, "name")
             if cid.len > 0 && cnm.len > 0 { #push(&grp1, .{ name: cid, value: strings.format("#{}", cnm) }) }

@@ -1,3 +1,4 @@
+#raw
 // macOS desktop shell: Cocoa NSWindow + WKWebView via tiny native Objective-C shim.
 #target(kernel: darwin)
 

@@ -525,8 +525,11 @@ pub fn parse_str_array(obj: *const json.Value, key: str) []const str in region {
   if !json.is_array(arr) { return [] }
   n := json.count(arr)
   out: [..]str
-  for i in 0..n {
-    item := json.at(arr, i)
+  #reserve(&out, n)
+  next_item := arr.first
+  for next_item != nil {
+    item := next_item
+    next_item = next_item.next
     if json.is_string(item) {
       #push(&out, item.text)
     }

@@ -1876,7 +1876,7 @@ describe("Workspace Tab & Split Persistence (workspacePrefs)", () => {
       }),
     ];
     const cols = collectColumns(sampleNodes, undefined, ["_collection", "priority"]);
-    expect(cols).toEqual(["view", "priority", "type", "category"]);
+    expect(cols).toEqual(["priority", "type", "category"]);
   });
 
   test("a collection over several pages names each row's page in the built-in page column", () => {

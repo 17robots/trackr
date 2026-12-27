@@ -8,6 +8,7 @@
 //   GET    /api/v1/workspaces/:ws/connections/:name/oauth/start  begin OAuth2+PKCE flow
 //   GET    /api/v1/connections/oauth/callback                  finish OAuth2+PKCE flow
 
+use crypto_core "core/crypto/core"
 use "core/crypto/sha256"
 use "core/io"
 use "core/encoding/hex"
@@ -57,8 +58,7 @@ nocopy struct ConnOAuthStore {
   states: [128]StoredConnOAuthState,
 }
 
-conn_oauth_lock: sync.Mutex
-conn_oauth_store: ConnOAuthStore
+conn_oauth_store: sync.Locked<ConnOAuthStore>
 
 // Stores an OAuth state entry without evicting live unexpired states (API-SEC-24).
 // Returns false if all slots are currently occupied by live states.
@@ -72,18 +72,18 @@ fn store_conn_oauth_state(
   redirect_uri: str,
   return_to: str,
 ) bool {
-  sync.lock(&conn_oauth_lock)
-  defer sync.unlock(&conn_oauth_lock)
+  store := sync.acquire(&conn_oauth_store)
+  defer sync.release(&conn_oauth_store)
   now := time.realtime_now().seconds
   idx := MaxConnOAuthStates
   for i in 0..MaxConnOAuthStates {
-    if !conn_oauth_store.states[i].used || conn_oauth_store.states[i].expires_at <= now {
+    if !store.states[i].used || store.states[i].expires_at <= now {
       idx = i
       break
     }
   }
   if idx >= MaxConnOAuthStates { return false }
-  slot := &conn_oauth_store.states[idx]
+  slot := &store.states[idx]
   slot.used = true
   slot.ws_id = ws_id
   slot.user_id = user_id
@@ -101,14 +101,14 @@ fn take_conn_oauth_state(state: str, expect_vault: str, expect_user: i64, check_
   matched: StoredConnOAuthState
   found := false
   {
-    sync.lock(&conn_oauth_lock)
-    defer sync.unlock(&conn_oauth_lock)
+    store := sync.acquire(&conn_oauth_store)
+    defer sync.release(&conn_oauth_store)
     now := time.realtime_now().seconds
-    for i in 0..conn_oauth_store.states.len {
-      slot := &conn_oauth_store.states[i]
+    for i in 0..store.states.len {
+      slot := &store.states[i]
       if !slot.used { continue }
       if slot.expires_at <= now {
-        slot.used = false
+        crypto_core.zeroize_value(slot)
         continue
       }
       stored := #cast(str, slot.state_buf[..slot.state_len])
@@ -123,12 +123,14 @@ fn take_conn_oauth_state(state: str, expect_vault: str, expect_user: i64, check_
           break
         }
         matched = #take(slot)
+        crypto_core.zeroize_value(slot)
         found = true
         break
       }
     }
   }
   if !found { return .{} }
+  defer crypto_core.zeroize_value(&matched)
   return .{
     used: true,
     ws_id: matched.ws_id,
@@ -403,7 +405,9 @@ fn prepare_connection_oauth_start(
     return .{ status: 400, error: "invalid authorize_url" }
   }
   state_raw: [16]u8
+  defer crypto_core.zeroize(state_raw[..])
   ver_raw: [32]u8
+  defer crypto_core.zeroize(ver_raw[..])
   random.fill(state_raw[..]) catch {
     return .{ status: 500, error: "could not generate OAuth state" }
   }
@@ -413,6 +417,7 @@ fn prepare_connection_oauth_start(
   state := hex.encode_str(state_raw[..])
   verifier := base64url_encode(ver_raw[..])
   digest: [32]u8
+  defer crypto_core.zeroize(digest[..])
   _ = sha256.sum(digest[..], verifier)
   challenge := base64url_encode(digest[..])
 
@@ -550,53 +555,57 @@ fn complete_connection_oauth_callback(
     return
   }
 
-  form := strings.format(
-    "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
-    url_encode_component(code),
-    url_encode_component(pending.redirect_uri),
-    url_encode_component(conn.client_id),
-    url_encode_component(pending.verifier),
-  )
-  if conn.client_secret.len > 0 {
-    form = strings.format("{}&client_secret={}", form, url_encode_component(conn.client_secret))
-  }
-  tok_hdrs: [2]http.Header = [
-    .{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
-    .{ name: "Accept", value: "application/json" },
-  ]
-  // Never follow redirects on OAuth token exchange so client_secret/code can never be forwarded (SEC-12).
-  tok_reply := core.safe_http_request_no_redirect(conn.token_url, "POST", tok_hdrs[..], form, false) catch {
+  // Isolate authorization code, PKCE verifier, client_secret, and raw OAuth
+  // tokens in a tight zero-on-exit region so secrets are volatile-scrubbed.
+  region conn_sec(label: "server.conn_oauth_exchange", limit: 512 * 1024, zero_on_exit: true) {
+    form := strings.format(
+      "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
+      url_encode_component(code),
+      url_encode_component(pending.redirect_uri),
+      url_encode_component(conn.client_id),
+      url_encode_component(pending.verifier),
+    )
+    if conn.client_secret.len > 0 {
+      form = strings.format("{}&client_secret={}", form, url_encode_component(conn.client_secret))
+    }
+    tok_hdrs: [2]http.Header = [
+      .{ name: "Content-Type", value: "application/x-www-form-urlencoded" },
+      .{ name: "Accept", value: "application/json" },
+    ]
+    // Never follow redirects on OAuth token exchange so client_secret/code can never be forwarded (SEC-12).
+    tok_reply := core.safe_http_request_no_redirect(conn.token_url, "POST", tok_hdrs[..], form, false) catch {
+      sq.checkout(&app.db_gate)
+      core.mark_connection_error(app.engine, pending.ws_id, pending.name, "Could not reach token endpoint")
+      sq.checkin(&app.db_gate)
+      try send_oauth_redirect(res, pending.return_to, "")
+      return
+    }
+    if tok_reply.status < 200 || tok_reply.status >= 300 {
+      err_msg := strings.format("Token exchange failed ({})", tok_reply.status)
+      sq.checkout(&app.db_gate)
+      core.mark_connection_error(app.engine, pending.ws_id, pending.name, err_msg)
+      sq.checkin(&app.db_gate)
+      try send_oauth_redirect(res, pending.return_to, "")
+      return
+    }
+    tok_doc := json.parse_borrowed_bytes(tok_reply.body) catch &json.Nil
+    access_token := strings.trim(json.get<str>(tok_doc, "access_token") catch "")
+    refresh_token := strings.trim(json.get<str>(tok_doc, "refresh_token") catch "")
+    expires_in := json.get<i64>(tok_doc, "expires_in") catch 0
+    expires_at: i64 = 0
+    if expires_in > 0 { expires_at = time.realtime_now().seconds + expires_in }
+    if access_token.len == 0 {
+      sq.checkout(&app.db_gate)
+      core.mark_connection_error(app.engine, pending.ws_id, pending.name, "Provider did not return an access_token")
+      sq.checkin(&app.db_gate)
+      try send_oauth_redirect(res, pending.return_to, "")
+      return
+    }
+    account_label := fetch_connection_account_label(conn.provider, access_token)
     sq.checkout(&app.db_gate)
-    core.mark_connection_error(app.engine, pending.ws_id, pending.name, "Could not reach token endpoint")
+    core.save_connection_tokens(app.engine, pending.ws_id, pending.name, access_token, refresh_token, expires_at, account_label) catch {}
     sq.checkin(&app.db_gate)
-    try send_oauth_redirect(res, pending.return_to, "")
-    return
   }
-  if tok_reply.status < 200 || tok_reply.status >= 300 {
-    err_msg := strings.format("Token exchange failed ({})", tok_reply.status)
-    sq.checkout(&app.db_gate)
-    core.mark_connection_error(app.engine, pending.ws_id, pending.name, err_msg)
-    sq.checkin(&app.db_gate)
-    try send_oauth_redirect(res, pending.return_to, "")
-    return
-  }
-  tok_doc := json.parse_borrowed_bytes(tok_reply.body) catch &json.Nil
-  access_token := strings.trim(json.get<str>(tok_doc, "access_token") catch "")
-  refresh_token := strings.trim(json.get<str>(tok_doc, "refresh_token") catch "")
-  expires_in := json.get<i64>(tok_doc, "expires_in") catch 0
-  expires_at: i64 = 0
-  if expires_in > 0 { expires_at = time.realtime_now().seconds + expires_in }
-  if access_token.len == 0 {
-    sq.checkout(&app.db_gate)
-    core.mark_connection_error(app.engine, pending.ws_id, pending.name, "Provider did not return an access_token")
-    sq.checkin(&app.db_gate)
-    try send_oauth_redirect(res, pending.return_to, "")
-    return
-  }
-  account_label := fetch_connection_account_label(conn.provider, access_token)
-  sq.checkout(&app.db_gate)
-  core.save_connection_tokens(app.engine, pending.ws_id, pending.name, access_token, refresh_token, expires_at, account_label) catch {}
-  sq.checkin(&app.db_gate)
 
   sep := "?"
   if strings.contains(pending.return_to, "?") { sep = "&" }
@@ -640,7 +649,7 @@ fn handle_root_connection_oauth_callback(res: *http.Response, req: *const http.R
   }
   if active && caller.is_admin == 0 {
     sq.checkout(&accounts_gate)
-    role := core.vault_role(accounts_holder.acc, pending.vault_name, caller.id)
+    role := core.vault_role(accounts_db(), pending.vault_name, caller.id)
     sq.checkin(&accounts_gate)
     if role != "owner" {
       try send_json(res, 403, "{\"error\":\"vault owner permission required\"}")
@@ -653,5 +662,5 @@ fn handle_root_connection_oauth_callback(res: *http.Response, req: *const http.R
     return
   }
   defer release_vault_idx(idx)
-  try complete_connection_oauth_callback(res, req, &vault_host.slots[idx].app, pending)
+  try complete_connection_oauth_callback(res, req, &vault_slot(idx).app, pending)
 }

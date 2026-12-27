@@ -23,7 +23,7 @@ pub struct MirrorStatus {
   last_error_at: i64,
 }
 
-fn ensure_mirror_status_table(db: *const orm.Db) in region {
+fn ensure_mirror_status_table(db: *const orm.Db) {
   _ = orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS mirror_status (workspace_id INTEGER PRIMARY KEY, dir_path TEXT NOT NULL DEFAULT '', last_ok INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', last_error_at INTEGER NOT NULL DEFAULT 0)",
@@ -37,7 +37,7 @@ pub fn record_mirror_status(
   last_ok: i64,
   last_error: str,
   last_error_at: i64,
-) in region {
+) {
   ensure_mirror_status_table(&eng.db)
   _ = orm.exec_sql(
     &eng.db,
@@ -50,7 +50,7 @@ pub fn record_mirror_status(
   ) catch 0
 }
 
-pub fn clear_mirror_status(eng: *Engine, workspace_id: i64) in region {
+pub fn clear_mirror_status(eng: *Engine, workspace_id: i64) {
   ensure_mirror_status_table(&eng.db)
   _ = orm.exec_sql(&eng.db, "DELETE FROM mirror_status WHERE workspace_id = {}", workspace_id) catch 0
 }
@@ -577,17 +577,26 @@ fn workspace_origin(eng: *const Engine, workspace_id: i64) str in region {
   return ""
 }
 
+// Reads a regular file inside `root` without following any symlinks under root.
+fn read_text_in_root(root: fs.Root, rel: str, max_bytes: usize) str!io.IoErr in region {
+  f := try fs.open_in(root, rel)
+  defer fs.close(&f)
+  info := try fs.file_metadata(&f)
+  if !fs.is_file(info) { fail .InvalidInput }
+  raw := try fs.read_contents(&f, max_bytes)
+  return #cast(str, raw)
+}
+
 // The origin a folder's .trackr/sync.dcf (or legacy _sync.dcf) records, or "".
 fn read_sync_origin(dir: str) str in region {
-  dot_dir := strings.format("{}/.trackr", dir)
-  path := strings.format("{}/sync.dcf", dot_dir)
-  if !fs.exists(path) || is_symlink_path(dot_dir) || is_symlink_path(path) {
-    path = strings.format("{}/_sync.dcf", dir)
-    if !fs.exists(path) || is_symlink_path(path) { return "" }
+  if dir.len == 0 || is_symlink_path(dir) { return "" }
+  root := fs.Root{ path: dir }
+  src := read_text_in_root(root, ".trackr/sync.dcf", 64 * 1024) catch ""
+  if src.len == 0 {
+    src = read_text_in_root(root, "_sync.dcf", 64 * 1024) catch { return "" }
   }
-  src := fs.read_text_bounded(path, 64 * 1024) catch { return "" }
-  root := dcf.parse_value(src) catch { return "" }
-  return dcf.text(dcf.get(root, "origin"))
+  parsed := dcf.parse_value(src) catch { return "" }
+  return dcf.text(dcf.get(parsed, "origin"))
 }
 
 // Checks that no path segment from root_dir down to target_path is a symlink (SEC-14).
@@ -682,7 +691,9 @@ fn safe_copy_file_under(root_dir: str, src_path: str, dest_path: str) bool!io.Io
   tmp_path := strings.format("{}/.trackr-copy-{}.tmp", pdir, random_token() catch "t")
   moved := false
   defer {
-    if !moved { fs.remove(tmp_path) catch {} }
+    if !moved {
+      fs.remove(tmp_path) catch {}
+    }
   }
   src_f := try fs.open(src_path)
   defer fs.close(&src_f)
@@ -727,9 +738,7 @@ fn is_safe_manifest_rel(rel: str) bool {
 
 fn is_fingerprinted_rel(rel: str) bool {
   if rel.len == 0 { return false }
-  if strings.starts_with(rel, ".trackr/models/") {
-    return strings.ends_with(rel, ".schema.dcf")
-  }
+  if strings.starts_with(rel, ".trackr/models/") { return strings.ends_with(rel, ".schema.dcf") }
   if rel[0] == '.' { return false }
   if strings.starts_with(rel, "assets/") {
     rest := rel[7..]
@@ -738,11 +747,8 @@ fn is_fingerprinted_rel(rel: str) bool {
   return strings.ends_with(rel, ".md") || strings.ends_with(rel, ".dcf") || strings.ends_with(rel, ".canvas")
 }
 
-fn fingerprinted_file_fp(rel: str, full_path: str) u64 {
-  if !is_fingerprinted_rel(rel) { return 0 }
-  if is_symlink_path(full_path) { return 0 }
-  info := fs.metadata(full_path) catch { return 0 }
-  if fs.is_directory(info) { return 0 }
+fn fingerprinted_info_fp(rel: str, info: fs.Metadata) u64 {
+  if !is_fingerprinted_rel(rel) || !fs.is_file(info) { return 0 }
   fh: u64 = 14695981039346656037
   fh = fnv1a_str(fh, rel)
   fh = fnv1a_i64(fh, #cast(i64, info.size))
@@ -751,12 +757,17 @@ fn fingerprinted_file_fp(rel: str, full_path: str) u64 {
   return fh
 }
 
+fn fingerprinted_file_fp(rel: str, full_path: str) u64 {
+  if !is_fingerprinted_rel(rel) { return 0 }
+  info := fs.link_metadata(full_path) catch { return 0 }
+  if fs.is_symbolic_link(info) { return 0 }
+  return fingerprinted_info_fp(rel, info)
+}
+
 fn load_mirror_manifest_hashes(root_dir: str) map[str]str in region dst {
   out: map[str]str
-  dot_dir := strings.format("{}/.trackr", root_dir)
-  path := strings.format("{}/mirror_manifest.json", dot_dir)
-  if !fs.exists(path) || is_symlink_path(dot_dir) || is_symlink_path(path) { return #take(&out) }
-  raw := fs.read_text_bounded(path, 8 * (1024 * 1024)) catch { return #take(&out) }
+  if root_dir.len == 0 || is_symlink_path(root_dir) { return #take(&out) }
+  raw := read_text_in_root(fs.Root{ path: root_dir }, ".trackr/mirror_manifest.json", 8 * (1024 * 1024)) catch { return #take(&out) }
   doc := json.parse_borrowed(raw) catch &json.Nil
   files := json.object_get(doc, "files")
   if json.kind(files) != .Object { return #take(&out) }
@@ -771,17 +782,24 @@ fn load_mirror_manifest_hashes(root_dir: str) map[str]str in region dst {
   return #take(&out)
 }
 
-fn try_remove_empty_ancestor_dirs(root_dir: str, rel: str, keep_dirs: *const map[str]bool) in region {
+fn try_remove_empty_ancestor_dirs(root_dir: str, rel: str, keep_dirs: *const map[str]bool) {
   cur := parent_dir_of(rel)
   guard: i32 = 0
   for cur.len > 0 && guard < 32 {
     if cur == ".trackr" || cur == ".trackr/models" || strings.starts_with(cur, ".trackr/") { break }
     if cur in keep_dirs.* { break }
-    full := strings.format("{}/{}", root_dir, cur)
-    if is_symlink_path(full) { break }
-    entries := fs.list(full) catch { break }
-    if entries.len > 0 { break }
-    fs.remove_directory(full) catch { break }
+    removed := false
+    region scratch(block: 16 * 1024) {
+      full := strings.format("{}/{}", root_dir, cur)
+      if !is_symlink_path(full) {
+        entries := fs.list(full) catch { break }
+        if entries.len == 0 {
+          fs.remove_directory(full) catch { break }
+          removed = true
+        }
+      }
+    }
+    if !removed { break }
     cur = parent_dir_of(cur)
     guard += 1
   }
@@ -793,10 +811,8 @@ fn prune_stale_mirror_entries(
   keep_dirs: *const map[str]bool,
   fp_delta: *u64,
 ) in region {
-  dot_dir := strings.format("{}/.trackr", root_dir)
-  path := strings.format("{}/mirror_manifest.json", dot_dir)
-  if !fs.exists(path) || is_symlink_path(dot_dir) || is_symlink_path(path) { return }
-  raw := fs.read_text_bounded(path, 8 * (1024 * 1024)) catch { return }
+  if root_dir.len == 0 || is_symlink_path(root_dir) { return }
+  raw := read_text_in_root(fs.Root{ path: root_dir }, ".trackr/mirror_manifest.json", 8 * (1024 * 1024)) catch { return }
   doc := json.parse_borrowed(raw) catch &json.Nil
   files := json.object_get(doc, "files")
   if json.kind(files) == .Object {
@@ -818,13 +834,17 @@ fn prune_stale_mirror_entries(
     }
   }
   dirs := json.object_get(doc, "dirs")
-  n_dirs := json.count(dirs)
+  n_dirs: usize = 0
+  if json.is_array(dirs) { n_dirs = json.count(dirs) }
   if n_dirs > 0 {
     // Collect and sort deepest-first by byte length so child dirs remove before parents.
     dlist: [..]str
     #reserve(&dlist, n_dirs)
-    for i in 0..n_dirs {
-      d := json.as<str>(json.at(dirs, i)) catch ""
+    next_d := dirs.first
+    for next_d != nil {
+      del := next_d
+      next_d = next_d.next
+      d := json.as<str>(del) catch ""
       if d.len > 0 && !(d in keep_dirs.*) && is_safe_manifest_rel(d) && !strings.starts_with(d, ".trackr") {
         #push(&dlist, d)
       }
@@ -1524,14 +1544,22 @@ fn same_null_i64(a: orm.Null<i64>, b: orm.Null<i64>) bool {
   return a.value == b.value
 }
 
-fn would_create_parent_cycle(eng: *const Engine, workspace_id: i64, node_id: i64, new_parent: orm.Null<i64>) bool in region {
+fn would_create_parent_cycle(eng: *const Engine, workspace_id: i64, node_id: i64, new_parent: orm.Null<i64>) bool {
   if !new_parent.valid || node_id <= 0 { return false }
   cur_id := new_parent.value
   for _ in 0..64 {
     if cur_id == node_id { return true }
-    p := get_node(eng, workspace_id, cur_id) catch { return false }
-    if !p.parent_id.valid { return false }
-    cur_id = p.parent_id.value
+    next_id: i64 = 0
+    has_parent := false
+    region scratch(block: 16 * 1024) {
+      p := get_node(eng, workspace_id, cur_id) catch { break }
+      if p.parent_id.valid {
+        has_parent = true
+        next_id = p.parent_id.value
+      }
+    }
+    if !has_parent { return false }
+    cur_id = next_id
   }
   return true
 }
@@ -1774,12 +1802,8 @@ fn import_markdown_file(
       // the last export, let the DB edit win cleanly without conflict; otherwise
       // both DB and disk edited this node — preserve the disk edit as a
       // conflicted copy instead of silently overwriting it on export.
-      if disk_file_matches_manifest(manifest_hashes, rel_path, raw_content) {
-        return
-      }
-      if titles_match_normalized(cur.title, title) && body_same {
-        return
-      }
+      if disk_file_matches_manifest(manifest_hashes, rel_path, raw_content) { return }
+      if titles_match_normalized(cur.title, title) && body_same { return }
       conflict_title := strings.format("{} (conflicted copy from disk)", title)
       _ = try create_page(eng, .{
         workspace_id: workspace_id,
@@ -1886,10 +1910,8 @@ struct ContainerMeta {
 // Reads folder metadata from hidden .trackr/folders.dcf (zero plumbing files inside user folders).
 fn load_folders_meta_map(root_dir: str) map[str]ContainerMeta in region {
   out: map[str]ContainerMeta
-  dot_dir := strings.format("{}/.trackr", root_dir)
-  path := strings.format("{}/folders.dcf", dot_dir)
-  if !fs.exists(path) || is_symlink_path(dot_dir) || is_symlink_path(path) { return #take(&out) }
-  src := fs.read_text_bounded(path, 2 * (1024 * 1024)) catch { return #take(&out) }
+  if root_dir.len == 0 || is_symlink_path(root_dir) { return #take(&out) }
+  src := read_text_in_root(fs.Root{ path: root_dir }, ".trackr/folders.dcf", 2 * (1024 * 1024)) catch { return #take(&out) }
   root := dcf.parse_value(src) catch { return #take(&out) }
   list := dcf.get(root, "folders")
   count := dcf.length(list)
@@ -1922,9 +1944,8 @@ fn read_folder_meta(root_dir: str, rel_path: str) ContainerMeta in region {
 
 // Legacy fallback: id and title from a folder's _container.dcf, when it has one.
 fn read_container_meta(dir: str) ContainerMeta in region {
-  path := strings.format("{}/_container.dcf", dir)
-  if !fs.exists(path) || is_symlink_path(dir) || is_symlink_path(path) { return .{} }
-  src := fs.read_text_bounded(path, 1 * (1024 * 1024)) catch { return .{} }
+  if dir.len == 0 || is_symlink_path(dir) { return .{} }
+  src := read_text_in_root(fs.Root{ path: dir }, "_container.dcf", 1 * (1024 * 1024)) catch { return .{} }
   root := dcf.parse_value(src) catch { return .{ found: true } }
   return .{
     found: true,
@@ -1971,14 +1992,14 @@ fn import_container(
   return try ensure_container_by_title(eng, workspace_id, parent_id, title, view, report)
 }
 
-fn read_md_or_empty(path: str) str in region {
-  if !fs.exists(path) || is_symlink_path(path) { return "" }
-  return fs.read_text_bounded(path, 4 * (1024 * 1024)) catch { return "" }
+fn read_md_in_root(root: fs.Root, rel: str) str in region {
+  return read_text_in_root(root, rel, 4 * (1024 * 1024)) catch { return "" }
 }
 
 // Legacy fallback: a folder's _page.md (its page's properties and body), or "".
 fn read_folder_page(dir: str) str in region {
-  return read_md_or_empty(strings.format("{}/_page.md", dir))
+  if dir.len == 0 || is_symlink_path(dir) { return "" }
+  return read_md_in_root(fs.Root{ path: dir }, "_page.md")
 }
 
 struct CollectionFileMeta {
@@ -1993,20 +2014,19 @@ struct CollectionFileMeta {
   body_md: str,
 }
 
-fn read_collection_dcf_file(path: str) CollectionFileMeta in region {
-  if !fs.exists(path) || is_symlink_path(path) { return .{} }
-  src := fs.read_text_bounded(path, 2 * (1024 * 1024)) catch { return .{} }
-  root := dcf.parse_value(src) catch { return .{ found: true } }
+fn read_collection_dcf_in_root(root: fs.Root, rel: str) CollectionFileMeta in region {
+  src := read_text_in_root(root, rel, 2 * (1024 * 1024)) catch { return .{} }
+  parsed := dcf.parse_value(src) catch { return .{ found: true } }
   return .{
     found: true,
-    id: dcf.int64(dcf.get(root, "id")),
-    host_id: dcf.int64(dcf.get(root, "host_id")),
-    block_id: dcf.int64(dcf.get(root, "block_id")),
-    title: dcf.text(dcf.get(root, "title")),
-    view: dcf.text(dcf.get(root, "view_mode")),
-    collection_tag: strings.trim(dcf.text(dcf.get(root, "collection_tag"))),
-    config_dcf: dcf.text(dcf.get(root, "config_dcf")),
-    body_md: dcf.text(dcf.get(root, "body_md")),
+    id: dcf.int64(dcf.get(parsed, "id")),
+    host_id: dcf.int64(dcf.get(parsed, "host_id")),
+    block_id: dcf.int64(dcf.get(parsed, "block_id")),
+    title: dcf.text(dcf.get(parsed, "title")),
+    view: dcf.text(dcf.get(parsed, "view_mode")),
+    collection_tag: strings.trim(dcf.text(dcf.get(parsed, "collection_tag"))),
+    config_dcf: dcf.text(dcf.get(parsed, "config_dcf")),
+    body_md: dcf.text(dcf.get(parsed, "body_md")),
   }
 }
 
@@ -2269,6 +2289,7 @@ fn walk_import_dir(
   report: *SyncReport,
 ) !io.IoErr {
   if depth > 32 || is_symlink_path(dir_path) { return }
+  dir_root := fs.Root{ path: dir_path }
   region dir_reg {
     entries := try fs.list(dir_path)
     handled_md: map[str]bool
@@ -2283,14 +2304,13 @@ fn walk_import_dir(
       if entry.kind == .Symlink { continue }
       region scratch(label: "core.sync_import_dir", limit: 8 * 1024 * 1024) {
         full := strings.format("{}/{}", dir_path, name)
-        if is_symlink_path(full) { continue }
-        info := fs.metadata(full) catch { continue }
-        if !fs.is_directory(info) { continue }
+        info := fs.link_metadata(full) catch { continue }
+        if fs.is_symbolic_link(info) || !fs.is_directory(info) { continue }
 
         rel := name
         if rel_prefix.len > 0 { rel = strings.format("{}/{}", rel_prefix, name) }
-        col_dcf_path := strings.format("{}/{}.collection.dcf", dir_path, name)
-        col_meta := read_collection_dcf_file(col_dcf_path)
+        col_dcf_name := strings.format("{}.collection.dcf", name)
+        col_meta := read_collection_dcf_in_root(dir_root, col_dcf_name)
         if col_meta.found {
           lower_name := unicode_fold_key(name)
           in dir_reg { handled_col[#clone(lower_name)] = true }
@@ -2311,8 +2331,9 @@ fn walk_import_dir(
           }
         }
 
-        sibling_md_path := strings.format("{}/{}.md", dir_path, name)
-        has_sibling_md := fs.exists(sibling_md_path) && !is_symlink_path(sibling_md_path)
+        sibling_md_name := strings.format("{}.md", name)
+        sibling_md_info := fs.metadata_in(dir_root, sibling_md_name) catch .{}
+        has_sibling_md := fs.is_file(sibling_md_info)
 
         // Skip root assets/ (mirrored attachments) and legacy root models/ (if not a real user page).
         if is_root && name == "assets" && !meta.found && !has_sibling_md { continue }
@@ -2356,7 +2377,7 @@ fn walk_import_dir(
         if has_sibling_md {
           lower_name := unicode_fold_key(name)
           in dir_reg { handled_md[#clone(lower_name)] = true }
-          page_raw = read_md_or_empty(sibling_md_path)
+          page_raw = read_md_in_root(dir_root, sibling_md_name)
           page_rel = strings.format("{}.md", rel)
         } else {
           page_raw = read_folder_page(full)
@@ -2435,11 +2456,7 @@ fn walk_import_dir(
       stem := name[..name.len - 15]
       region scratch(label: "core.sync_import_col", limit: 8 * 1024 * 1024) {
         if unicode_fold_key(stem) in handled_col { continue }
-        full := strings.format("{}/{}", dir_path, name)
-        if is_symlink_path(full) { continue }
-        info := fs.metadata(full) catch { continue }
-        if fs.is_directory(info) { continue }
-        col_meta := read_collection_dcf_file(full)
+        col_meta := read_collection_dcf_in_root(dir_root, name)
         if !col_meta.found { continue }
         if gate != nil { sq.checkout(gate) }
         if col_meta.collection_tag.len > 0 {
@@ -2493,23 +2510,18 @@ fn walk_import_dir(
       if !strings.ends_with(name, ".canvas") { continue }
       stem := name[..name.len - 7]
       region scratch(label: "core.sync_import_canvas", limit: 8 * 1024 * 1024) {
-        full := strings.format("{}/{}", dir_path, name)
-        if is_symlink_path(full) { continue }
-        info := fs.metadata(full) catch { continue }
-        if fs.is_directory(info) { continue }
-        canvas_raw := fs.read_text_bounded(full, 4 * (1024 * 1024)) catch { continue }
+        canvas_raw := read_text_in_root(dir_root, name, 4 * (1024 * 1024)) catch { continue }
         rel_canvas := name
         rel_md := strings.format("{}.md", stem)
         if rel_prefix.len > 0 {
           rel_canvas = strings.format("{}/{}", rel_prefix, name)
           rel_md = strings.format("{}/{}.md", rel_prefix, stem)
         }
-        sibling_md_path := strings.format("{}/{}.md", dir_path, stem)
-        sibling_md_raw := ""
-        if fs.exists(sibling_md_path) && !is_symlink_path(sibling_md_path) {
+        sibling_md_name := strings.format("{}.md", stem)
+        sibling_md_raw := read_text_in_root(dir_root, sibling_md_name, 4 * (1024 * 1024)) catch ""
+        if sibling_md_raw.len > 0 || fs.is_file(fs.metadata_in(dir_root, sibling_md_name) catch .{}) {
           lower_stem := unicode_fold_key(stem)
           in dir_reg { handled_md[#clone(lower_stem)] = true }
-          sibling_md_raw = read_md_or_empty(sibling_md_path)
         }
         if gate != nil { sq.checkout(gate) }
         import_canvas_file(
@@ -2544,11 +2556,7 @@ fn walk_import_dir(
       stem := name[..name.len - 3]
       region scratch(label: "core.sync_import_md", limit: 8 * 1024 * 1024) {
         if unicode_fold_key(stem) in handled_md { continue }
-        full := strings.format("{}/{}", dir_path, name)
-        if is_symlink_path(full) { continue }
-        info := fs.metadata(full) catch { continue }
-        if fs.is_directory(info) { continue }
-        raw := fs.read_text_bounded(full, 4 * (1024 * 1024)) catch { continue }
+        raw := read_text_in_root(dir_root, name, 4 * (1024 * 1024)) catch { continue }
         rel_md := name
         if rel_prefix.len > 0 { rel_md = strings.format("{}/{}", rel_prefix, name) }
         if gate != nil { sq.checkout(gate) }
@@ -2577,15 +2585,16 @@ fn walk_import_dir(
 
 fn import_assets_from_dir(eng: *Engine, gate: *sq.Gate, workspace_id: i64, assets_dir: str) in region {
   if !fs.exists(assets_dir) || is_symlink_path(assets_dir) { return }
+  assets_root := fs.Root{ path: assets_dir }
   entries := fs.list(assets_dir) catch []
   for e in entries {
     if e.name.len == 0 || e.name[0] == '.' || e.kind == .Symlink { continue }
     region scratch(label: "core.sync_import_asset", limit: 72 * 1024 * 1024) {
-      full := strings.format("{}/{}", assets_dir, e.name)
-      if is_symlink_path(full) { continue }
-      info := fs.metadata(full) catch { continue }
-      if fs.is_directory(info) || info.size == 0 || info.size > 64 * 1024 * 1024 { continue }
-      data := fs.read_all(full, 64 * (1024 * 1024)) catch { continue }
+      f := fs.open_in(assets_root, e.name) catch { continue }
+      defer fs.close(&f)
+      info := fs.file_metadata(&f) catch { continue }
+      if !fs.is_file(info) || info.size == 0 || info.size > 64 * 1024 * 1024 { continue }
+      data := fs.read_contents(&f, 64 * (1024 * 1024)) catch { continue }
       if data.len == 0 { continue }
       digest: [32]u8
       hash_hex := hex.encode_str(sha256.sum(digest[..], data))
@@ -2606,14 +2615,13 @@ fn import_assets_from_dir(eng: *Engine, gate: *sq.Gate, workspace_id: i64, asset
 
 fn import_models_from_dir(eng: *Engine, gate: *sq.Gate, workspace_id: i64, models_dir: str, report: *SyncReport) in region {
   if !fs.exists(models_dir) || is_symlink_path(models_dir) { return }
+  models_root := fs.Root{ path: models_dir }
   mentries := fs.list(models_dir) catch []
   for e in mentries {
     if e.kind == .Symlink { continue }
     if strings.ends_with(e.name, ".schema.dcf") {
       mname := e.name[..e.name.len - 11]
-      mpath := strings.format("{}/{}", models_dir, e.name)
-      if is_symlink_path(mpath) { continue }
-      src := fs.read_text_bounded(mpath, 1 * (1024 * 1024)) catch { continue }
+      src := read_text_in_root(models_root, e.name, 1 * (1024 * 1024)) catch { continue }
       if gate != nil { sq.checkout(gate) }
       _ = upsert_model(eng, .{
         workspace_id: workspace_id,
@@ -2877,16 +2885,32 @@ fn walk_dir_fingerprint(dir_path: str, prefix: str, depth: i32) u64 {
       name := entry.name
       if name.len == 0 || name[0] == '.' { continue }
       if entry.kind == .Symlink { continue }
-      region scratch(label: "core.sync_fingerprint", limit: 64 * 1024) {
-        full := strings.format("{}/{}", dir_path, name)
-        if is_symlink_path(full) { continue }
-        rel := name
-        if prefix.len > 0 { rel = strings.format("{}/{}", prefix, name) }
-        info := fs.metadata(full) catch { continue }
-        if fs.is_directory(info) {
-          acc ^= walk_dir_fingerprint(full, rel, depth + 1)
-        } else if is_fingerprinted_rel(rel) {
-          acc ^= fingerprinted_file_fp(rel, full)
+      if dir_path.len + prefix.len + name.len * 2 + 16 <= 2048 {
+        buf: [2048]u8
+        region scratch(buf[..]) {
+          full := strings.format("{}/{}", dir_path, name)
+          info := fs.link_metadata(full) catch { continue }
+          if fs.is_symbolic_link(info) { continue }
+          rel := name
+          if prefix.len > 0 { rel = strings.format("{}/{}", prefix, name) }
+          if fs.is_directory(info) {
+            acc ^= walk_dir_fingerprint(full, rel, depth + 1)
+          } else if is_fingerprinted_rel(rel) {
+            acc ^= fingerprinted_info_fp(rel, info)
+          }
+        }
+      } else {
+        region scratch(label: "core.sync_fingerprint", limit: 64 * 1024) {
+          full := strings.format("{}/{}", dir_path, name)
+          info := fs.link_metadata(full) catch { continue }
+          if fs.is_symbolic_link(info) { continue }
+          rel := name
+          if prefix.len > 0 { rel = strings.format("{}/{}", prefix, name) }
+          if fs.is_directory(info) {
+            acc ^= walk_dir_fingerprint(full, rel, depth + 1)
+          } else if is_fingerprinted_rel(rel) {
+            acc ^= fingerprinted_info_fp(rel, info)
+          }
         }
       }
     }

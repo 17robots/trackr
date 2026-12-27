@@ -331,6 +331,9 @@ export function computeGraphViewportBounds(
   };
 }
 
+export const GRAPH_CANVAS_NODE_THRESHOLD = 80;
+export const GRAPH_CANVAS_EDGE_THRESHOLD = 200;
+
 export function isNodeInViewport(x: number, y: number, r: number, bounds: GraphViewportBounds): boolean {
   return x + r >= bounds.minX && x - r <= bounds.maxX && y + r >= bounds.minY && y - r <= bounds.maxY;
 }
@@ -347,6 +350,127 @@ export function isEdgeInViewport(
   if (ay < bounds.minY && by < bounds.minY) return false;
   if (ay > bounds.maxY && by > bounds.maxY) return false;
   return true;
+}
+
+/**
+ * Zero-allocation open-addressed spatial hash grid backed by flat Int32Arrays.
+ * Avoids per-frame `new Map` + bucket `Array` churn in force simulations and hit-testing.
+ */
+export class FlatSpatialGrid {
+  private tableSize = 0;
+  private mask = 0;
+  private keys = new Int32Array(0);
+  private heads = new Int32Array(0);
+  private next = new Int32Array(0);
+  private cellX = new Int32Array(0);
+  private cellY = new Int32Array(0);
+  private usedSlots = new Int32Array(0);
+  private usedCount = 0;
+
+  ensureCapacity(itemCount: number): void {
+    const needed = Math.max(64, itemCount);
+    let size = 256;
+    while (size < needed * 4) size <<= 1;
+    if (size > this.tableSize) {
+      this.tableSize = size;
+      this.mask = size - 1;
+      this.keys = new Int32Array(size);
+      this.heads = new Int32Array(size);
+      this.heads.fill(-1);
+      this.usedSlots = new Int32Array(size);
+      this.usedCount = 0;
+    }
+    if (needed > this.next.length) {
+      this.next = new Int32Array(needed);
+      this.cellX = new Int32Array(needed);
+      this.cellY = new Int32Array(needed);
+    }
+  }
+
+  clear(): void {
+    const heads = this.heads;
+    const used = this.usedSlots;
+    for (let i = 0; i < this.usedCount; i++) {
+      heads[used[i]] = -1;
+    }
+    this.usedCount = 0;
+  }
+
+  dispose(): void {
+    this.tableSize = 0;
+    this.mask = 0;
+    this.usedCount = 0;
+    this.keys = new Int32Array(0);
+    this.heads = new Int32Array(0);
+    this.next = new Int32Array(0);
+    this.cellX = new Int32Array(0);
+    this.cellY = new Int32Array(0);
+    this.usedSlots = new Int32Array(0);
+  }
+
+  private packKey(cx: number, cy: number): number {
+    // 16-bit signed cell coords packed into 32-bit int (valid for coords in [-32768, 32767])
+    return ((cx & 0xffff) << 16) | (cy & 0xffff);
+  }
+
+  private hashSlot(key: number): number {
+    let h = Math.imul(key ^ (key >>> 16), 0x45d9f3b);
+    h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
+    return (h ^ (h >>> 16)) & this.mask;
+  }
+
+  insert(index: number, cx: number, cy: number): void {
+    this.cellX[index] = cx;
+    this.cellY[index] = cy;
+    const key = this.packKey(cx, cy);
+    const keys = this.keys;
+    const heads = this.heads;
+    const mask = this.mask;
+    let slot = this.hashSlot(key);
+    while (true) {
+      const h = heads[slot];
+      if (h === -1) {
+        keys[slot] = key;
+        heads[slot] = index;
+        this.next[index] = -1;
+        this.usedSlots[this.usedCount++] = slot;
+        return;
+      }
+      if (keys[slot] === key) {
+        this.next[index] = h;
+        heads[slot] = index;
+        return;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  headOf(cx: number, cy: number): number {
+    if (this.usedCount === 0) return -1;
+    const key = this.packKey(cx, cy);
+    const keys = this.keys;
+    const heads = this.heads;
+    const mask = this.mask;
+    let slot = this.hashSlot(key);
+    while (true) {
+      const h = heads[slot];
+      if (h === -1) return -1;
+      if (keys[slot] === key) return h;
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  nextOf(index: number): number {
+    return this.next[index];
+  }
+
+  cellXOf(index: number): number {
+    return this.cellX[index];
+  }
+
+  cellYOf(index: number): number {
+    return this.cellY[index];
+  }
 }
 
 export function buildCollectionGraph(opts: {
@@ -531,18 +655,40 @@ export function buildCollectionGraph(opts: {
       }
     }
   } else {
-    // Deterministic Fruchterman-Reingold style force layout (75 iterations)
+    // Deterministic Fruchterman-Reingold style force layout
     const idxById = new Map<number, number>();
     gNodes.forEach((gn, idx) => idxById.set(gn.node.id, idx));
     const nCount = gNodes.length;
+    const px = new Float64Array(nCount);
+    const py = new Float64Array(nCount);
+    for (let i = 0; i < nCount; i++) {
+      px[i] = gNodes[i].x;
+      py[i] = gNodes[i].y;
+    }
     const vx = new Float64Array(nCount);
     const vy = new Float64Array(nCount);
     const kDist = Math.sqrt((width * height) / Math.max(1, nCount)) * 0.65;
+    const kDist2 = kDist * kDist;
+    const invKDist = 1 / (kDist * 1.8);
     const iters = nCount > 1500 ? 15 : nCount > 300 ? 25 : nCount > 80 ? 40 : 75;
 
+    // Pre-index edge endpoints once instead of Map lookups inside every iteration
+    const edgeSrc = new Int32Array(edges.length);
+    const edgeTgt = new Int32Array(edges.length);
+    let edgeCount = 0;
+    for (let ei = 0; ei < edges.length; ei++) {
+      const si = idxById.get(edges[ei].sourceId);
+      const ti = idxById.get(edges[ei].targetId);
+      if (si !== undefined && ti !== undefined) {
+        edgeSrc[edgeCount] = si;
+        edgeTgt[edgeCount] = ti;
+        edgeCount++;
+      }
+    }
+
     const repulsePair = (i: number, j: number, maxDist2: number) => {
-      let dx = gNodes[i].x - gNodes[j].x;
-      let dy = gNodes[i].y - gNodes[j].y;
+      let dx = px[i] - px[j];
+      let dy = py[i] - py[j];
       const d2 = dx * dx + dy * dy;
       if (maxDist2 > 0 && d2 > maxDist2) return;
       let dist = Math.sqrt(d2);
@@ -551,47 +697,45 @@ export function buildCollectionGraph(opts: {
         dy = (j % 2 === 0 ? -1 : 1) * 1.5;
         dist = Math.hypot(dx, dy);
       }
-      const force = (kDist * kDist) / dist;
-      const fx = (dx / dist) * force * 0.25;
-      const fy = (dy / dist) * force * 0.25;
+      const scale = (kDist2 / (dist * dist)) * 0.25;
+      const fx = dx * scale;
+      const fy = dy * scale;
       vx[i] += fx;
       vy[i] += fy;
       vx[j] -= fx;
       vy[j] -= fy;
     };
 
-    const useGrid = nCount > 300;
+    const useGrid = nCount > 160;
     const cellSize = Math.max(60, Math.min(220, kDist * 2.8));
+    const invCell = 1 / cellSize;
     const maxDist2 = useGrid ? cellSize * cellSize : 0;
-    const cellKey = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
+    const grid = useGrid ? new FlatSpatialGrid() : null;
+    if (grid) grid.ensureCapacity(nCount);
+
+    const halfW = width / 2;
+    const halfH = height / 2;
+    const maxX = width - 64;
+    const maxY = height - 52;
 
     for (let iter = 0; iter < iters; iter++) {
       vx.fill(0);
       vy.fill(0);
-      // Repulsion: spatial grid cell cutoff for large graphs (>300 nodes) so it scales ~O(N).
-      if (useGrid) {
-        const grid = new Map<number, number[]>();
+      // Repulsion: zero-allocation spatial grid cell cutoff for larger graphs so it scales ~O(N).
+      if (grid) {
+        grid.clear();
         for (let i = 0; i < nCount; i++) {
-          const cx = Math.floor(gNodes[i].x / cellSize);
-          const cy = Math.floor(gNodes[i].y / cellSize);
-          const k = cellKey(cx, cy);
-          let bucket = grid.get(k);
-          if (!bucket) {
-            bucket = [];
-            grid.set(k, bucket);
-          }
-          bucket.push(i);
+          grid.insert(i, Math.floor(px[i] * invCell), Math.floor(py[i] * invCell));
         }
         for (let i = 0; i < nCount; i++) {
-          const cx = Math.floor(gNodes[i].x / cellSize);
-          const cy = Math.floor(gNodes[i].y / cellSize);
+          const cx = grid.cellXOf(i);
+          const cy = grid.cellYOf(i);
           for (let ox = -1; ox <= 1; ox++) {
             for (let oy = -1; oy <= 1; oy++) {
-              const bucket = grid.get(cellKey(cx + ox, cy + oy));
-              if (!bucket) continue;
-              for (let bi = 0; bi < bucket.length; bi++) {
-                const j = bucket[bi];
+              let j = grid.headOf(cx + ox, cy + oy);
+              while (j !== -1) {
                 if (j > i) repulsePair(i, j, maxDist2);
+                j = grid.nextOf(j);
               }
             }
           }
@@ -604,16 +748,15 @@ export function buildCollectionGraph(opts: {
         }
       }
       // Edge spring attraction
-      for (const e of edges) {
-        const si = idxById.get(e.sourceId);
-        const ti = idxById.get(e.targetId);
-        if (si === undefined || ti === undefined) continue;
-        const dx = gNodes[ti].x - gNodes[si].x;
-        const dy = gNodes[ti].y - gNodes[si].y;
+      for (let ei = 0; ei < edgeCount; ei++) {
+        const si = edgeSrc[ei];
+        const ti = edgeTgt[ei];
+        const dx = px[ti] - px[si];
+        const dy = py[ti] - py[si];
         const dist = Math.max(1, Math.hypot(dx, dy));
-        const force = (dist * dist) / (kDist * 1.8);
-        const fx = (dx / dist) * force * 0.14;
-        const fy = (dy / dist) * force * 0.14;
+        const scale = dist * invKDist * 0.14;
+        const fx = dx * scale;
+        const fy = dy * scale;
         vx[si] += fx;
         vy[si] += fy;
         vx[ti] -= fx;
@@ -622,16 +765,24 @@ export function buildCollectionGraph(opts: {
       // Gentle center gravity + step clamp
       const temp = Math.max(2, 26 * (1 - iter / iters));
       for (let i = 0; i < nCount; i++) {
-        vx[i] += (width / 2 - gNodes[i].x) * 0.04;
-        vy[i] += (height / 2 - gNodes[i].y) * 0.04;
-        const mag = Math.hypot(vx[i], vy[i]);
+        const vxi = vx[i] + (halfW - px[i]) * 0.04;
+        const vyi = vy[i] + (halfH - py[i]) * 0.04;
+        const mag = Math.hypot(vxi, vyi);
         if (mag > 0.001) {
-          const step = Math.min(mag, temp);
-          gNodes[i].x = Math.max(64, Math.min(width - 64, gNodes[i].x + (vx[i] / mag) * step));
-          gNodes[i].y = Math.max(52, Math.min(height - 52, gNodes[i].y + (vy[i] / mag) * step));
+          const step = Math.min(mag, temp) / mag;
+          const nx = px[i] + vxi * step;
+          const ny = py[i] + vyi * step;
+          px[i] = nx < 64 ? 64 : nx > maxX ? maxX : nx;
+          py[i] = ny < 52 ? 52 : ny > maxY ? maxY : ny;
         }
       }
     }
+
+    for (let i = 0; i < nCount; i++) {
+      gNodes[i].x = px[i];
+      gNodes[i].y = py[i];
+    }
+    grid?.dispose();
   }
 
   return { nodes: gNodes, edges, width, height };

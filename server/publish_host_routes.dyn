@@ -20,11 +20,9 @@ nocopy struct PublishHostApp {
   allow_signup: bool,
 }
 
-fn ph_extract_bearer(req: *const http.Request) str in region {
+fn ph_extract_bearer(req: *const http.Request) str {
   auth := strings.trim(http.header(req.raw[..req.header_length], "Authorization") catch "")
-  if auth.len > 7 && ascii_equal_ci(auth[..7], "Bearer ") {
-    return strings.trim(auth[7..])
-  }
+  if auth.len > 7 && ascii_equal_ci(auth[..7], "Bearer ") { return strings.trim(auth[7..]) }
   return ""
 }
 
@@ -35,9 +33,11 @@ fn ph_render_pages_from_store(rows: []const core.PublishHostPage) []PublishRende
     props: [..]PublishRenderProp
     pdoc := json.parse_borrowed(r.props_json) catch nil
     if pdoc != nil && json.is_array(pdoc) {
-      pn := json.count(pdoc)
-      for i in 0..pn {
-        it := json.at(pdoc, i)
+      #reserve(&props, json.count(pdoc))
+      next_it := pdoc.first
+      for next_it != nil {
+        it := next_it
+        next_it = next_it.next
         k := json.get<str>(it, "key") catch ""
         v := json.get<str>(it, "value") catch ""
         if k.len > 0 && v.len > 0 { #push(&props, .{ key: k, value: v }) }
@@ -46,33 +46,46 @@ fn ph_render_pages_from_store(rows: []const core.PublishHostPage) []PublishRende
     cols: [..]PublishRenderCollection
     cdoc := json.parse_borrowed(r.collections_json) catch nil
     if cdoc != nil && json.is_array(cdoc) {
-      cn := json.count(cdoc)
-      for i in 0..cn {
-        co := json.at(cdoc, i)
+      #reserve(&cols, json.count(cdoc))
+      next_co := cdoc.first
+      for next_co != nil {
+        co := next_co
+        next_co = next_co.next
         ctitle := json.get<str>(co, "title") catch "Collection"
         col_arr := json.object_get(co, "columns")
-        ccnt: usize = 0
-        if json.is_array(col_arr) { ccnt = json.count(col_arr) }
         col_names: [..]str
-        for ci in 0..ccnt {
-          #push(&col_names, core.json_value_text(json.at(col_arr, ci)))
+        if json.is_array(col_arr) {
+          #reserve(&col_names, json.count(col_arr))
+          next_col := col_arr.first
+          for next_col != nil {
+            col_el := next_col
+            next_col = next_col.next
+            #push(&col_names, core.json_value_text(col_el))
+          }
         }
         row_arr := json.object_get(co, "rows")
-        rcnt: usize = 0
-        if json.is_array(row_arr) { rcnt = json.count(row_arr) }
         crows: [..]PublishRenderCollectionRow
-        for ri in 0..rcnt {
-          ro := json.at(row_arr, ri)
-          rt := json.get<str>(ro, "title") catch ""
-          rs := json.get<str>(ro, "page_slug") catch ""
-          ca := json.object_get(ro, "cells")
-          clen: usize = 0
-          if json.is_array(ca) { clen = json.count(ca) }
-          cells: [..]str
-          for ci in 0..clen {
-            #push(&cells, core.json_value_text(json.at(ca, ci)))
+        if json.is_array(row_arr) {
+          #reserve(&crows, json.count(row_arr))
+          next_ro := row_arr.first
+          for next_ro != nil {
+            ro := next_ro
+            next_ro = next_ro.next
+            rt := json.get<str>(ro, "title") catch ""
+            rs := json.get<str>(ro, "page_slug") catch ""
+            ca := json.object_get(ro, "cells")
+            cells: [..]str
+            if json.is_array(ca) {
+              #reserve(&cells, json.count(ca))
+              next_cell := ca.first
+              for next_cell != nil {
+                cell_el := next_cell
+                next_cell = next_cell.next
+                #push(&cells, core.json_value_text(cell_el))
+              }
+            }
+            #push(&crows, .{ title: rt, page_slug: rs, cells: cells[..] })
           }
-          #push(&crows, .{ title: rt, page_slug: rs, cells: cells[..] })
         }
         #push(&cols, .{ title: ctitle, columns: col_names[..], rows: crows[..] })
       }
@@ -145,7 +158,7 @@ fn handle_ph_tls_allow(res: *http.Response, req: *const http.Request, app: *Publ
 }
 
 fn handle_ph_signup(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
-  region req_reg(label: "publish_host.signup", limit: 128 * 1024 * 1024) {
+  region req_reg(label: "publish_host.signup", limit: 512 * 1024, zero_on_exit: true) {
     if !app.allow_signup {
       try send_json(res, 403, encode_error("signups are disabled on this publish host"))
       return
@@ -190,7 +203,7 @@ fn handle_ph_signup(res: *http.Response, req: *const http.Request, app: *Publish
 }
 
 fn handle_ph_login(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
-  region req_reg(label: "publish_host.login", limit: 128 * 1024 * 1024) {
+  region req_reg(label: "publish_host.login", limit: 512 * 1024, zero_on_exit: true) {
     doc := json.parse_borrowed(#cast(str, req.body)) catch {
       try send_json(res, 400, encode_error("invalid json"))
       return
@@ -292,33 +305,39 @@ fn handle_ph_sync_site(res: *http.Response, req: *const http.Request, app: *Publ
     }
 
     p_arr := json.object_get(doc, "pages")
-    p_len: usize = 0
-    if json.is_array(p_arr) { p_len = json.count(p_arr) }
     pages_in: [..]core.PublishHostSyncPageInput
-    #reserve(&pages_in, p_len)
-    for i in 0..p_len {
-      po := json.at(p_arr, i)
-      #push(&pages_in, .{
-        page_slug: json.get<str>(po, "page_slug") catch "index",
-        node_id: json.get<i64>(po, "node_id") catch 0,
-        parent_slug: json.get<str>(po, "parent_slug") catch "",
-        title: json.get<str>(po, "title") catch "",
-        description: json.get<str>(po, "description") catch "",
-        cover: json.get<str>(po, "cover") catch "",
-        body_md: json.get<str>(po, "body_md") catch "",
-        props_json: json.get<str>(po, "props_json") catch "[]",
-        collections_json: json.get<str>(po, "collections_json") catch "[]",
-        sort_order: json.get<i64>(po, "sort_order") catch 0,
-        content_hash: json.get<str>(po, "content_hash") catch "",
-      })
+    if json.is_array(p_arr) {
+      #reserve(&pages_in, json.count(p_arr))
+      next_po := p_arr.first
+      for next_po != nil {
+        po := next_po
+        next_po = next_po.next
+        #push(&pages_in, .{
+          page_slug: json.get<str>(po, "page_slug") catch "index",
+          node_id: json.get<i64>(po, "node_id") catch 0,
+          parent_slug: json.get<str>(po, "parent_slug") catch "",
+          title: json.get<str>(po, "title") catch "",
+          description: json.get<str>(po, "description") catch "",
+          cover: json.get<str>(po, "cover") catch "",
+          body_md: json.get<str>(po, "body_md") catch "",
+          props_json: json.get<str>(po, "props_json") catch "[]",
+          collections_json: json.get<str>(po, "collections_json") catch "[]",
+          sort_order: json.get<i64>(po, "sort_order") catch 0,
+          content_hash: json.get<str>(po, "content_hash") catch "",
+        })
+      }
     }
 
     r_arr := json.object_get(doc, "removed_slugs")
-    r_len: usize = 0
-    if json.is_array(r_arr) { r_len = json.count(r_arr) }
     rem: [..]str
-    for i in 0..r_len {
-      #push(&rem, core.json_value_text(json.at(r_arr, i)))
+    if json.is_array(r_arr) {
+      #reserve(&rem, json.count(r_arr))
+      next_rem := r_arr.first
+      for next_rem != nil {
+        rel := next_rem
+        next_rem = next_rem.next
+        #push(&rem, core.json_value_text(rel))
+      }
     }
 
     err_status: u16 = 0
@@ -367,40 +386,36 @@ fn handle_ph_sync_site(res: *http.Response, req: *const http.Request, app: *Publ
   }
 }
 
+fn ph_put_blob_checked(app: *PublishHostApp, tok: str, slug: str, hash: str, ct: str, body: []const u8, err_msg: *str) u16 in region {
+  sq.checkout(&app.db_gate)
+  defer sq.checkin(&app.db_gate)
+  acc := core.ph_auth_token(app.store, tok) catch {
+    err_msg.* = "unauthorized"
+    return 401
+  }
+  site := core.ph_get_site_by_slug(app.store, slug) catch {
+    err_msg.* = "site not found"
+    return 404
+  }
+  if site.account_id != acc.id {
+    err_msg.* = "forbidden"
+    return 403
+  }
+  core.ph_put_blob(app.store, site.id, hash, ct, body) catch {
+    err_msg.* = "blob hash mismatch or write failed"
+    return 400
+  }
+  return 0
+}
+
 fn handle_ph_put_blob(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
   region req_reg(label: "publish_host.put_blob", limit: 32 * 1024 * 1024) {
     tok := ph_extract_bearer(req)
     slug := http.param(req, "slug") catch ""
     hash := http.param(req, "hash") catch ""
     ct := strings.trim(http.header(req.raw[..req.header_length], "Content-Type") catch "application/octet-stream")
-    err_status: u16 = 0
     err_msg := ""
-    {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      for _ in 0..1 {
-        acc := core.ph_auth_token(app.store, tok) catch {
-          err_status = 401
-          err_msg = "unauthorized"
-          break
-        }
-        site := core.ph_get_site_by_slug(app.store, slug) catch {
-          err_status = 404
-          err_msg = "site not found"
-          break
-        }
-        if site.account_id != acc.id {
-          err_status = 403
-          err_msg = "forbidden"
-          break
-        }
-        core.ph_put_blob(app.store, site.id, hash, ct, req.body) catch {
-          err_status = 400
-          err_msg = "blob hash mismatch or write failed"
-          break
-        }
-      }
-    }
+    err_status := ph_put_blob_checked(app, tok, slug, hash, ct, req.body, &err_msg)
     if err_status != 0 {
       try send_json(res, err_status, encode_error(err_msg))
       return
@@ -409,28 +424,26 @@ fn handle_ph_put_blob(res: *http.Response, req: *const http.Request, app: *Publi
   }
 }
 
+fn ph_delete_site_checked(app: *PublishHostApp, tok: str, slug: str, err_msg: *str) u16 in region {
+  sq.checkout(&app.db_gate)
+  defer sq.checkin(&app.db_gate)
+  acc := core.ph_auth_token(app.store, tok) catch {
+    err_msg.* = "unauthorized"
+    return 401
+  }
+  core.ph_delete_site(app.store, acc.id, slug) catch {
+    err_msg.* = "site not found"
+    return 404
+  }
+  return 0
+}
+
 fn handle_ph_delete_site(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
   region req_reg(label: "publish_host.delete", limit: 4 * 1024 * 1024) {
     tok := ph_extract_bearer(req)
     slug := http.param(req, "slug") catch ""
-    err_status: u16 = 0
     err_msg := ""
-    {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      for _ in 0..1 {
-        acc := core.ph_auth_token(app.store, tok) catch {
-          err_status = 401
-          err_msg = "unauthorized"
-          break
-        }
-        core.ph_delete_site(app.store, acc.id, slug) catch {
-          err_status = 404
-          err_msg = "site not found"
-          break
-        }
-      }
-    }
+    err_status := ph_delete_site_checked(app, tok, slug, &err_msg)
     if err_status != 0 {
       try send_json(res, err_status, encode_error(err_msg))
       return
@@ -490,7 +503,7 @@ fn serve_ph_unlock(
   key: str,
   is_domain: bool,
 ) !io.IoErr {
-  region req_reg(label: "publish_host.unlock", limit: 128 * 1024 * 1024) {
+  region req_reg(label: "publish_host.unlock", limit: 512 * 1024, zero_on_exit: true) {
     found := true
     site_row: core.PublishHostSite
     {
@@ -534,6 +547,7 @@ fn serve_ph_unlock(
       value: sig,
       path: "/",
       http_only: true,
+      secure: cookie_is_secure(req),
       same_site: .Lax,
       max_age: 7 * 24 * 3600,
     })
@@ -575,10 +589,14 @@ fn serve_ph_blob(
           }
         }
         if site_row.password_hash.len > 0 {
-          skey := strings.format("phsite{:08}", site_row.id)
-          cname := strings.format("trackr_pub_{}", skey[..8])
-          cval := extract_cookie_value(req, cname)
-          if !core.verify_share_unlock_cookie(skey, site_row.password_hash, cval) {
+          pw_ok := false
+          region pw_scratch(block: 8 * 1024) {
+            skey := strings.format("phsite{:08}", site_row.id)
+            cname := strings.format("trackr_pub_{}", skey[..8])
+            cval := extract_cookie_value(req, cname)
+            pw_ok = core.verify_share_unlock_cookie(skey, site_row.password_hash, cval)
+          }
+          if !pw_ok {
             found = false
             break
           }
@@ -661,20 +679,25 @@ fn ph_dispatch(res: *http.Response, req: *const http.Request, table: *http.Route
   try http.dispatch(table, res, req)
 }
 
-publish_host_routes: [12]http.Route<PublishHostApp> = [
-  http.get("/publish/v1/health", handle_ph_health),
-  http.get("/publish/v1/tls-allow", handle_ph_tls_allow),
-  http.post("/publish/v1/auth/signup", handle_ph_signup),
-  http.post("/publish/v1/auth/login", handle_ph_login),
-  http.get("/publish/v1/sites", handle_ph_list_sites),
-  http.post("/publish/v1/sites/:slug/sync", handle_ph_sync_site),
-  http.put("/publish/v1/sites/:slug/blobs/:hash", handle_ph_put_blob),
-  http.delete("/publish/v1/sites/:slug", handle_ph_delete_site),
-  http.get("/p/:slug", handle_ph_slug_root),
-  http.post("/p/:slug/unlock", handle_ph_slug_unlock),
-  http.get("/p/:slug/blob/:hash", handle_ph_slug_blob),
-  http.get("/p/:slug/:page", handle_ph_slug_sub),
-]
+fn make_publish_host_routes() []http.Route<PublishHostApp> in region {
+  raw: [12]http.Route<PublishHostApp> = [
+    http.get("/publish/v1/health", handle_ph_health),
+    http.get("/publish/v1/tls-allow", handle_ph_tls_allow),
+    http.post("/publish/v1/auth/signup", handle_ph_signup),
+    http.post("/publish/v1/auth/login", handle_ph_login),
+    http.get("/publish/v1/sites", handle_ph_list_sites),
+    http.post("/publish/v1/sites/:slug/sync", handle_ph_sync_site),
+    http.put("/publish/v1/sites/:slug/blobs/:hash", handle_ph_put_blob),
+    http.delete("/publish/v1/sites/:slug", handle_ph_delete_site),
+    http.get("/p/:slug", handle_ph_slug_root),
+    http.post("/p/:slug/unlock", handle_ph_slug_unlock),
+    http.get("/p/:slug/blob/:hash", handle_ph_slug_blob),
+    http.get("/p/:slug/:page", handle_ph_slug_sub),
+  ]
+  out := #alloc([]http.Route<PublishHostApp>, raw.len)
+  for i in 0..raw.len { out[i] = raw[i] }
+  return out
+}
 
 pub fn serve_publish_host_http(
   store: *core.PublishHostStore,
@@ -696,7 +719,7 @@ pub fn serve_publish_host_http(
       store: store,
       allow_signup: allow_signup,
     }
-    router := http.router(publish_host_routes[..], &app)
+    router := http.router(make_publish_host_routes(), &app)
     router.fallback = handle_publish_host_fallback
     console.println("trackr-publish listening on http://{}:{}", bind_host, port)
     if store.enforce_plans {

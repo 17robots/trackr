@@ -54,7 +54,7 @@ fn sweep_pending(eng: *const Engine, name: str) bool in region {
   return rows.len > 0
 }
 
-fn sweep_done(eng: *Engine, name: str) !io.IoErr in region {
+fn sweep_done(eng: *Engine, name: str) !io.IoErr {
   _ = try orm.exec_sql(&eng.db, "DELETE FROM pending_sweeps WHERE name = {}", name)
 }
 

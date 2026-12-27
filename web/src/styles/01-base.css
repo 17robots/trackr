@@ -209,7 +209,7 @@
 /* --- Display Scale Tokens (Obsidian-crisp default rhythm) --- */
 :root,
 :root[data-scale="comfortable"] {
-  --fs-base: 14.5px;
+  --fs-base: 14px;
   --fs-sm: 13px;
   --fs-xs: 12px;
   --fs-title: 18px;
@@ -225,10 +225,10 @@
 }
 
 :root[data-scale="compact"] {
-  --fs-base: 13.5px;
+  --fs-base: 13px;
   --fs-sm: 12px;
   --fs-xs: 11px;
-  --fs-title: 15.5px;
+  --fs-title: 16px;
   --sidebar-w: 240px;
   --btn-h: 28px;
   --icon-btn: 24px;
@@ -242,8 +242,8 @@
 
 :root[data-scale="spacious"] {
   --fs-base: 16px;
-  --fs-sm: 14.5px;
-  --fs-xs: 12.5px;
+  --fs-sm: 14px;
+  --fs-xs: 13px;
   --fs-title: 20px;
   --sidebar-w: 284px;
   --btn-h: 36px;
@@ -268,9 +268,16 @@ body,
   background: var(--bg);
   color: var(--text);
   font-size: var(--fs-base);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+}
+
+@media (-webkit-min-device-pixel-ratio: 1.5), (min-resolution: 1.5dppx) {
+  html,
+  body,
+  #root {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
 }
 
 ::selection {

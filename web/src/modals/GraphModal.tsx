@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "../api";
 import { entryMatchesQuery, getSearchIndex, parseSearchQuery } from "../searchEngine";
 import {
@@ -75,6 +75,7 @@ import {
   computeGraphSpatialCellSize,
   computeGraphSpread,
   computeGraphViewportBounds,
+  FlatSpatialGrid,
   isEdgeInViewport,
   isNodeInViewport,
 } from "../collectionViewsEngine";
@@ -173,16 +174,14 @@ interface ExtendedGraph {
   byId: Map<number, ExtendedGraphVertex>;
 }
 
-function extractLocalSubgraphHops(
-  graph: ExtendedGraph,
-  centerId: number,
-  depth: 1 | 2 | 3 | 4,
-): ExtendedGraph {
-  if (!graph.byId.has(centerId)) {
-    return { vertices: [], edges: [], byId: new Map() };
-  }
-  const adj = new Map<number, number[]>();
-  for (const e of graph.edges) {
+const extendedAdjCache = new WeakMap<readonly ExtendedGraphEdge[], Map<number, number[]>>();
+
+function getExtendedAdjacency(edges: readonly ExtendedGraphEdge[]): Map<number, number[]> {
+  let adj = extendedAdjCache.get(edges);
+  if (adj) return adj;
+  adj = new Map<number, number[]>();
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
     let sList = adj.get(e.source);
     if (!sList) {
       sList = [];
@@ -196,6 +195,19 @@ function extractLocalSubgraphHops(
     sList.push(e.target);
     tList.push(e.source);
   }
+  extendedAdjCache.set(edges, adj);
+  return adj;
+}
+
+function extractLocalSubgraphHops(
+  graph: ExtendedGraph,
+  centerId: number,
+  depth: 1 | 2 | 3 | 4,
+): ExtendedGraph {
+  if (!graph.byId.has(centerId)) {
+    return { vertices: [], edges: [], byId: new Map() };
+  }
+  const adj = getExtendedAdjacency(graph.edges);
 
   const visited = new Set<number>([centerId]);
   let frontier = [centerId];
@@ -262,6 +274,9 @@ function colorForType(t: string): string {
 interface SimNode {
   id: number;
   v: ExtendedGraphVertex;
+  titleLow: string;
+  shortLabel: string;
+  fillColor: string;
   x: number;
   y: number;
   vx: number;
@@ -275,17 +290,43 @@ export function GraphModal(props: GraphModalProps) {
   );
   const [depth, setDepth] = createSignal<1 | 2 | 3 | 4>(1);
   const [query, setQuery] = createSignal("");
+  const [debouncedQuery, setDebouncedQuery] = createSignal("");
   const [settings, setSettings] = createSignal<GraphSettings>(loadGraphSettings());
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [hiddenTypes, setHiddenTypes] = createSignal<Set<string>>(new Set());
   const [activeTag, setActiveTag] = createSignal<string>("");
-  const [hovered, setHovered] = createSignal<{ v: ExtendedGraphVertex; x: number; y: number } | null>(null);
+  const [hoveredVertex, setHoveredVertex] = createSignal<ExtendedGraphVertex | null>(null);
   const [selectedId, setSelectedId] = createSignal<number | null>(props.initialFocusNodeId ?? null);
   const [unresolvedPrompt, setUnresolvedPrompt] = createSignal<UnresolvedLinkReport | null>(null);
   const [copiedPhantom, setCopiedPhantom] = createSignal(false);
 
   let canvasEl: HTMLCanvasElement | undefined;
   let stageEl: HTMLDivElement | undefined;
+  let tooltipEl: HTMLDivElement | undefined;
+  let queryDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function handleQueryInput(nextVal: string) {
+    setQuery(nextVal);
+    if (queryDebounceTimer !== null) {
+      clearTimeout(queryDebounceTimer);
+      queryDebounceTimer = null;
+    }
+    if (!nextVal.trim()) {
+      setDebouncedQuery("");
+      return;
+    }
+    queryDebounceTimer = setTimeout(() => {
+      queryDebounceTimer = null;
+      setDebouncedQuery(nextVal);
+    }, 90);
+  }
+
+  onCleanup(() => {
+    if (queryDebounceTimer !== null) {
+      clearTimeout(queryDebounceTimer);
+      queryDebounceTimer = null;
+    }
+  });
 
   function updateSettings(updater: (prev: GraphSettings) => GraphSettings, reheat = false) {
     setSettings((prev) => {
@@ -345,20 +386,79 @@ export function GraphModal(props: GraphModalProps) {
     );
   }
 
+  const showArrows = createMemo(() => settings().showArrows);
+  const showOrphans = createMemo(() => settings().showOrphans);
+  const showUnresolved = createMemo(() => settings().showUnresolved);
+  const showTags = createMemo(() => settings().showTags);
+  const colorGroups = createMemo(() => settings().colorGroups);
+
   const baseWorkspaceGraph = createMemo(() => buildWorkspaceGraph(props.allNodes));
-  const searchIndex = createMemo(() => getSearchIndex(props.allNodes));
-  const topTags = createMemo(() => searchIndex().topTags.slice(0, 10));
+  const nodeByIdMap = createMemo(() => {
+    const m = new Map<number, TrackrNode>();
+    for (let i = 0; i < props.allNodes.length; i++) {
+      const n = props.allNodes[i];
+      m.set(n.id, n);
+    }
+    return m;
+  });
+  // Lazily build the heavy vault SearchIndex only when graph features that need it are active
+  const needsSearchIndex = createMemo(
+    () =>
+      showTags() ||
+      colorGroups().length > 0 ||
+      activeTag().trim().length > 0 ||
+      debouncedQuery().trim().length > 0,
+  );
+  const searchIndex = createMemo(() => (needsSearchIndex() ? getSearchIndex(props.allNodes) : null));
+  // Lightweight tag frequency scan for the legend bar (avoids building the full SearchIndex on mount)
+  const topTags = createMemo(() => {
+    const idx = searchIndex();
+    if (idx) return idx.topTags.slice(0, 10);
+    const counts = new Map<string, number>();
+    const tagRe = /(?:^|[\s,(])#([a-zA-Z][\w/-]{0,40})/g;
+    for (let i = 0; i < props.allNodes.length; i++) {
+      const n = props.allNodes[i];
+      const rawTags = n.props?.tags;
+      if (typeof rawTags === "string" && rawTags) {
+        const parts = rawTags.split(/[\s,;]+/);
+        for (let p = 0; p < parts.length; p++) {
+          const clean = parts[p].replace(/^#/, "").trim().toLowerCase();
+          if (clean) counts.set(clean, (counts.get(clean) ?? 0) + 1);
+        }
+      } else if (Array.isArray(rawTags)) {
+        for (let p = 0; p < rawTags.length; p++) {
+          const clean = String(rawTags[p] ?? "").replace(/^#/, "").trim().toLowerCase();
+          if (clean) counts.set(clean, (counts.get(clean) ?? 0) + 1);
+        }
+      }
+      const body = n.body_md;
+      if (body && body.includes("#")) {
+        tagRe.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = tagRe.exec(body)) !== null) {
+          const clean = m[1].toLowerCase();
+          counts.set(clean, (counts.get(clean) ?? 0) + 1);
+        }
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 10)
+      .map(([t]) => t);
+  });
 
   // Augment base graph with optional Unresolved/Phantom nodes and #tag nodes
   const fullGraph = createMemo<ExtendedGraph>(() => {
     const raw = baseWorkspaceGraph();
-    const s = settings();
+    const includeUnresolved = showUnresolved();
+    const includeTags = showTags();
     const byId = new Map<number, ExtendedGraphVertex>();
-    const vertices: ExtendedGraphVertex[] = [];
-    for (const v of raw.vertices) {
+    const vertices: ExtendedGraphVertex[] = new Array(raw.vertices.length);
+    for (let i = 0; i < raw.vertices.length; i++) {
+      const v = raw.vertices[i];
       const ext: ExtendedGraphVertex = { ...v, vertexKind: "node" };
       byId.set(ext.id, ext);
-      vertices.push(ext);
+      vertices[i] = ext;
     }
     const edges: ExtendedGraphEdge[] = raw.edges.map((e) => ({
       source: e.source,
@@ -366,7 +466,7 @@ export function GraphModal(props: GraphModalProps) {
       kind: e.kind,
     }));
 
-    if (s.showUnresolved) {
+    if (includeUnresolved) {
       const unresolvedReports = extractVaultUnresolvedLinks(props.allNodes);
       for (let i = 0; i < unresolvedReports.length; i++) {
         const rep = unresolvedReports[i];
@@ -394,8 +494,8 @@ export function GraphModal(props: GraphModalProps) {
       }
     }
 
-    if (s.showTags) {
-      const idx = searchIndex();
+    if (includeTags) {
+      const idx = searchIndex() ?? getSearchIndex(props.allNodes);
       const tagToNodeIds = new Map<string, number[]>();
       for (const entry of idx.entries) {
         if (!byId.has(entry.node.id)) continue;
@@ -439,10 +539,12 @@ export function GraphModal(props: GraphModalProps) {
 
   // Evaluate custom Color Groups (first matching group wins)
   const colorGroupEval = createMemo(() => {
-    const groups = settings().colorGroups;
+    const groups = colorGroups();
     const nodeColors = new Map<number, string>();
     const groupCounts = new Map<string, number>();
     if (groups.length === 0) return { nodeColors, groupCounts };
+    const idx = searchIndex();
+    if (!idx) return { nodeColors, groupCounts };
 
     const compiled = groups
       .map((g) => ({
@@ -451,7 +553,7 @@ export function GraphModal(props: GraphModalProps) {
       }))
       .filter((item) => item.parsed !== null && item.parsed.regexErrors.length === 0);
 
-    for (const entry of searchIndex().entries) {
+    for (const entry of idx.entries) {
       for (const item of compiled) {
         if (entryMatchesQuery(entry, item.parsed!, false, true)) {
           nodeColors.set(entry.node.id, item.group.color);
@@ -479,13 +581,13 @@ export function GraphModal(props: GraphModalProps) {
       scope() === "local" && selectedId() !== null
         ? extractLocalSubgraphHops(fullGraph(), selectedId()!, depth())
         : fullGraph();
-    const rawQ = query().trim();
+    const rawQ = debouncedQuery().trim();
     const q = rawQ.toLowerCase();
     const parsedQ = rawQ ? parseSearchQuery(rawQ, false) : null;
     const hidden = hiddenTypes();
     const tagFilter = activeTag().trim().toLowerCase();
-    const idxById = searchIndex().byId;
-    const dropOrphans = scope() === "global" && !settings().showOrphans;
+    const idxById = searchIndex()?.byId;
+    const dropOrphans = scope() === "global" && !showOrphans();
 
     const keptIds = new Set<number>();
     for (const v of base.vertices) {
@@ -507,7 +609,7 @@ export function GraphModal(props: GraphModalProps) {
         continue;
       }
 
-      const idxEntry = idxById.get(v.id);
+      const idxEntry = idxById?.get(v.id);
       if (tagFilter && (!idxEntry || !idxEntry.tagsLow.has(tagFilter))) continue;
       if (rawQ) {
         if (parsedQ && idxEntry && parsedQ.regexErrors.length === 0) {
@@ -544,13 +646,29 @@ export function GraphModal(props: GraphModalProps) {
   let camX = 0;
   let camY = 0;
   let camScale = 1;
+  let hasInitializedCamera = false;
+  let lastScopeKey = "";
   let simNodes: SimNode[] = [];
+  let labelPriorityNodes: SimNode[] = [];
   let simById = new Map<number, SimNode>();
+  let simAdj = new Map<number, number[]>();
   let simEdges: { a: SimNode; b: SimNode; kind: ExtendedEdgeKind }[] = [];
-  let hitGrid = new Map<number, SimNode[]>();
+  let hasTagEdges = false;
+  let hasUnresolvedEdges = false;
+  let hasPropEdges = false;
+  let hasWikilinkEdges = false;
+
+  // Reusable zero-allocation scratch structures for physics, hit-testing, and rendering
+  const physicsGrid = new FlatSpatialGrid();
+  const hitGrid = new FlatSpatialGrid();
   const HIT_CELL_SIZE = 80;
+  const INV_HIT_CELL = 1 / HIT_CELL_SIZE;
   let hitGridDirty = true;
-  const gridCellKey = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
+  const activeSet = new Set<number>();
+  const colorBuckets = new Map<string, SimNode[]>();
+  const dimmedBuckets = new Map<string, SimNode[]>();
+  const labelOccupiedCells = new Set<number>();
+
   let dragNode: SimNode | null = null;
   let panning = false;
   let panStartX = 0;
@@ -559,19 +677,48 @@ export function GraphModal(props: GraphModalProps) {
   let panCamStartY = 0;
   let movedDuringDrag = false;
   let graphPinch: { dist: number; midX: number; midY: number } | null = null;
+  let hoveredNodeId: number | null = null;
+  let lastTooltipX = 0;
+  let lastTooltipY = 0;
+  let cachedCanvasRect: DOMRect | null = null;
   let rafId = 0;
   let disposed = false;
   let stageW = 600;
   let stageH = 400;
   let alpha = 1;
 
+  function isPageVisible(): boolean {
+    if (props.paneActive === false) return false;
+    if (typeof document !== "undefined" && document.hidden) return false;
+    return true;
+  }
+
   function needsNextFrame(): boolean {
+    if (!isPageVisible()) return false;
     return alpha >= 0.015 || dragNode !== null || panning || graphPinch !== null;
   }
 
   function kickRender() {
-    if (disposed || rafId) return;
+    if (disposed || rafId || !isPageVisible()) return;
     rafId = requestAnimationFrame(drawFrame);
+  }
+
+  function getCanvasRect(): DOMRect | null {
+    if (!canvasEl) return null;
+    if (!cachedCanvasRect) {
+      cachedCanvasRect = canvasEl.getBoundingClientRect();
+    }
+    return cachedCanvasRect;
+  }
+
+  function positionTooltip(x: number, y: number) {
+    lastTooltipX = x;
+    lastTooltipY = y;
+    if (!tooltipEl) return;
+    const maxX = Math.max(8, stageW - 224);
+    const tx = Math.min(x + 14, maxX);
+    const ty = Math.max(10, y - 12);
+    tooltipEl.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
   }
 
   function screenToWorld(sx: number, sy: number, w: number, h: number) {
@@ -583,86 +730,103 @@ export function GraphModal(props: GraphModalProps) {
 
   function ensureHitGrid() {
     if (!hitGridDirty) return;
-    hitGrid = new Map<number, SimNode[]>();
-    for (let i = 0; i < simNodes.length; i++) {
+    const nLen = simNodes.length;
+    hitGrid.ensureCapacity(nLen);
+    hitGrid.clear();
+    for (let i = 0; i < nLen; i++) {
       const n = simNodes[i];
-      const cx = Math.floor(n.x / HIT_CELL_SIZE);
-      const cy = Math.floor(n.y / HIT_CELL_SIZE);
-      const k = gridCellKey(cx, cy);
-      let bucket = hitGrid.get(k);
-      if (!bucket) {
-        bucket = [];
-        hitGrid.set(k, bucket);
-      }
-      bucket.push(n);
+      hitGrid.insert(i, Math.floor(n.x * INV_HIT_CELL), Math.floor(n.y * INV_HIT_CELL));
     }
     hitGridDirty = false;
   }
 
   function findNodeAt(sx: number, sy: number): SimNode | null {
-    if (!canvasEl) return null;
-    const rect = canvasEl.getBoundingClientRect();
+    const rect = getCanvasRect();
+    if (!rect) return null;
     const pt = screenToWorld(sx - rect.left, sy - rect.top, rect.width, rect.height);
-    const maxHitR = Math.max(24, 13 / Math.max(0.05, camScale));
-    const cellSpan = Math.ceil(maxHitR / HIT_CELL_SIZE);
+    const invScale = 1 / Math.max(0.05, camScale);
+    const minHitR = 13 * invScale;
+    const maxHitR = Math.max(24, minHitR);
+    const cellSpan = Math.ceil(maxHitR * INV_HIT_CELL);
     let best: SimNode | null = null;
-    let bestDist = Infinity;
+    let bestDist2 = Infinity;
 
-    if (simNodes.length > 120 && cellSpan <= 4) {
+    if (simNodes.length > 100 && cellSpan <= 4) {
       ensureHitGrid();
-      const cx = Math.floor(pt.x / HIT_CELL_SIZE);
-      const cy = Math.floor(pt.y / HIT_CELL_SIZE);
+      const cx = Math.floor(pt.x * INV_HIT_CELL);
+      const cy = Math.floor(pt.y * INV_HIT_CELL);
       for (let ox = -cellSpan; ox <= cellSpan; ox++) {
         for (let oy = -cellSpan; oy <= cellSpan; oy++) {
-          const bucket = hitGrid.get(gridCellKey(cx + ox, cy + oy));
-          if (!bucket) continue;
-          for (let i = 0; i < bucket.length; i++) {
-            const n = bucket[i];
-            const hitR = Math.max(n.radius + 9, 13 / camScale);
+          let idx = hitGrid.headOf(cx + ox, cy + oy);
+          while (idx !== -1) {
+            const n = simNodes[idx];
+            const hitR = Math.max(n.radius + 9, minHitR);
             const dx = n.x - pt.x;
             const dy = n.y - pt.y;
-            const d = Math.hypot(dx, dy);
-            if (d <= hitR && d < bestDist) {
+            const d2 = dx * dx + dy * dy;
+            if (d2 <= hitR * hitR && d2 < bestDist2) {
               best = n;
-              bestDist = d;
+              bestDist2 = d2;
             }
+            idx = hitGrid.nextOf(idx);
           }
         }
       }
       return best;
     }
 
-    for (const n of simNodes) {
-      const hitR = Math.max(n.radius + 9, 13 / camScale);
+    for (let i = 0; i < simNodes.length; i++) {
+      const n = simNodes[i];
+      const hitR = Math.max(n.radius + 9, minHitR);
       const dx = n.x - pt.x;
       const dy = n.y - pt.y;
-      const d = Math.hypot(dx, dy);
-      if (d <= hitR && d < bestDist) {
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= hitR * hitR && d2 < bestDist2) {
         best = n;
-        bestDist = d;
+        bestDist2 = d2;
       }
     }
     return best;
   }
 
-  function rebuildSimulation() {
+  function syncSimNodeColors() {
+    const colorOverrides = colorGroupEval().nodeColors;
+    for (let i = 0; i < simNodes.length; i++) {
+      const n = simNodes[i];
+      n.fillColor = colorOverrides.get(n.id) ?? colorForType(n.v.type);
+    }
+  }
+
+  function rebuildSimulation(forceResetCamera = false) {
     const g = activeGraph();
-    const prevPos = new Map(simNodes.map((n) => [n.id, { x: n.x, y: n.y }]));
+    const prevPos = new Map<number, { x: number; y: number }>();
+    for (let i = 0; i < simNodes.length; i++) {
+      const n = simNodes[i];
+      prevPos.set(n.id, { x: n.x, y: n.y });
+    }
     const count = Math.max(1, g.vertices.length);
     const spread = computeGraphSpread(count);
+    const curSelId = selectedId();
+    const colorOverrides = colorGroupEval().nodeColors;
+    let reusedCount = 0;
 
     simNodes = g.vertices.map((v, i) => {
-      const old = prevPos.get(v.id);
+      const old = forceResetCamera ? undefined : prevPos.get(v.id);
+      if (old) reusedCount++;
       const angle = count > 30 ? i * 2.399963229728653 : (i / count) * Math.PI * 2;
       const r =
-        v.id === selectedId()
+        v.id === curSelId
           ? 0
           : count > 30
             ? spread * Math.sqrt((i + 0.5) / count)
             : spread * (0.45 + (0.55 * ((i * 7) % 11)) / 11);
+      const title = v.title || "Untitled";
       return {
         id: v.id,
         v,
+        titleLow: title.toLowerCase(),
+        shortLabel: title.length > 26 ? `${title.slice(0, 24)}…` : title,
+        fillColor: colorOverrides.get(v.id) ?? colorForType(v.type),
         x: old ? old.x : Math.cos(angle) * r,
         y: old ? old.y : Math.sin(angle) * r,
         vx: 0,
@@ -670,74 +834,113 @@ export function GraphModal(props: GraphModalProps) {
         radius: Math.min(13, 4.2 + Math.sqrt(v.degree) * 1.85),
       };
     });
-    simById = new Map(simNodes.map((n) => [n.id, n]));
+
+    // Pre-sort highest-degree nodes once for priority label rendering
+    labelPriorityNodes = [...simNodes].sort((a, b) => b.v.degree - a.v.degree);
+
+    simById = new Map<number, SimNode>();
+    simAdj = new Map<number, number[]>();
+    for (let i = 0; i < simNodes.length; i++) {
+      const n = simNodes[i];
+      simById.set(n.id, n);
+    }
+
     simEdges = [];
-    for (const e of g.edges) {
+    hasWikilinkEdges = false;
+    hasPropEdges = false;
+    hasTagEdges = false;
+    hasUnresolvedEdges = false;
+    for (let i = 0; i < g.edges.length; i++) {
+      const e = g.edges[i];
       const a = simById.get(e.source);
       const b = simById.get(e.target);
-      if (a && b) simEdges.push({ a, b, kind: e.kind });
+      if (!a || !b) continue;
+      simEdges.push({ a, b, kind: e.kind });
+      if (e.kind === "wikilink") hasWikilinkEdges = true;
+      else if (e.kind === "prop") hasPropEdges = true;
+      else if (e.kind === "tag") hasTagEdges = true;
+      else if (e.kind === "unresolved") hasUnresolvedEdges = true;
+
+      let aList = simAdj.get(a.id);
+      if (!aList) {
+        aList = [];
+        simAdj.set(a.id, aList);
+      }
+      let bList = simAdj.get(b.id);
+      if (!bList) {
+        bList = [];
+        simAdj.set(b.id, bList);
+      }
+      aList.push(b.id);
+      bList.push(a.id);
     }
-    camX = 0;
-    camY = 0;
-    camScale =
-      count > 2000 ? 0.25 : count > 500 ? 0.45 : count > 120 ? 0.78 : count > 40 ? 0.95 : 1.15;
-    alpha = 1;
+
+    const scopeKey = `${scope()}:${scope() === "local" ? (curSelId ?? "none") : "all"}`;
+    const shouldResetCam = forceResetCamera || !hasInitializedCamera || scopeKey !== lastScopeKey;
+    if (shouldResetCam) {
+      camX = 0;
+      camY = 0;
+      camScale =
+        count > 2000 ? 0.25 : count > 500 ? 0.45 : count > 120 ? 0.78 : count > 40 ? 0.95 : 1.15;
+      hasInitializedCamera = true;
+      lastScopeKey = scopeKey;
+    }
+
+    // Gentle reheat if most node positions were preserved across a filter/toggle update
+    alpha = !forceResetCamera && reusedCount > simNodes.length * 0.65 && simNodes.length > 0 ? 0.42 : 1;
     hitGridDirty = true;
     kickRender();
   }
 
-  function applyRepulsionPair(a: SimNode, b: SimNode, repulse: number, cutoffDist2: number) {
-    let dx = b.x - a.x;
-    let dy = b.y - a.y;
+  function applyRepulsionPair(a: SimNode, b: SimNode, repulseAlpha: number, cutoffDist2: number) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
     const d2 = dx * dx + dy * dy + 0.01;
     if (d2 > cutoffDist2) return;
-    const f = (repulse / d2) * alpha;
-    const d = Math.sqrt(d2);
-    dx /= d;
-    dy /= d;
-    a.vx -= dx * f;
-    a.vy -= dy * f;
-    b.vx += dx * f;
-    b.vy += dy * f;
+    const invD = 1 / Math.sqrt(d2);
+    const f = (repulseAlpha / d2) * invD;
+    const fx = dx * f;
+    const fy = dy * f;
+    a.vx -= fx;
+    a.vy -= fy;
+    b.vx += fx;
+    b.vy += fy;
   }
 
   function stepPhysics() {
     if (alpha < 0.015 && !dragNode) return;
     const nLen = simNodes.length;
+    if (nLen === 0) {
+      alpha = 0;
+      return;
+    }
     const forces = settings().forces;
-    const repulse = forces.repelForce;
+    const repulseAlpha = forces.repelForce * alpha;
     const springLen = forces.linkDistance;
-    const springK = forces.linkForce;
-    const centerK = nLen > 500 ? forces.centerForce / Math.sqrt(nLen / 200) : forces.centerForce;
+    const springKAlpha = forces.linkForce * alpha;
+    const centerKAlpha =
+      (nLen > 500 ? forces.centerForce / Math.sqrt(nLen / 200) : forces.centerForce) * alpha;
     const { cellSize, cutoffDist2 } = computeGraphSpatialCellSize(nLen);
+    const invCellSize = 1 / cellSize;
 
-    // Pairwise repulsion: spatial hash grid cutoff for large graphs (>300 nodes) so force
-    // scales ~O(N) instead of O(N^2), exact pairwise loop for smaller graphs.
-    if (nLen > 300) {
-      const grid = new Map<number, number[]>();
+    // Pairwise repulsion: zero-allocation flat spatial hash grid for >200 nodes, exact loop for smaller graphs.
+    if (nLen > 200) {
+      physicsGrid.ensureCapacity(nLen);
+      physicsGrid.clear();
       for (let i = 0; i < nLen; i++) {
         const n = simNodes[i];
-        const cx = Math.floor(n.x / cellSize);
-        const cy = Math.floor(n.y / cellSize);
-        const k = gridCellKey(cx, cy);
-        let bucket = grid.get(k);
-        if (!bucket) {
-          bucket = [];
-          grid.set(k, bucket);
-        }
-        bucket.push(i);
+        physicsGrid.insert(i, Math.floor(n.x * invCellSize), Math.floor(n.y * invCellSize));
       }
       for (let i = 0; i < nLen; i++) {
         const a = simNodes[i];
-        const cx = Math.floor(a.x / cellSize);
-        const cy = Math.floor(a.y / cellSize);
+        const cx = physicsGrid.cellXOf(i);
+        const cy = physicsGrid.cellYOf(i);
         for (let ox = -1; ox <= 1; ox++) {
           for (let oy = -1; oy <= 1; oy++) {
-            const bucket = grid.get(gridCellKey(cx + ox, cy + oy));
-            if (!bucket) continue;
-            for (let bi = 0; bi < bucket.length; bi++) {
-              const j = bucket[bi];
-              if (j > i) applyRepulsionPair(a, simNodes[j], repulse, cutoffDist2);
+            let j = physicsGrid.headOf(cx + ox, cy + oy);
+            while (j !== -1) {
+              if (j > i) applyRepulsionPair(a, simNodes[j], repulseAlpha, cutoffDist2);
+              j = physicsGrid.nextOf(j);
             }
           }
         }
@@ -746,19 +949,21 @@ export function GraphModal(props: GraphModalProps) {
       for (let i = 0; i < nLen; i++) {
         const a = simNodes[i];
         for (let j = i + 1; j < nLen; j++) {
-          applyRepulsionPair(a, simNodes[j], repulse, cutoffDist2);
+          applyRepulsionPair(a, simNodes[j], repulseAlpha, cutoffDist2);
         }
       }
     }
 
     // Spring attraction along edges
-    for (const e of simEdges) {
+    const eLen = simEdges.length;
+    for (let i = 0; i < eLen; i++) {
+      const e = simEdges[i];
       const dx = e.b.x - e.a.x;
       const dy = e.b.y - e.a.y;
-      const d = Math.hypot(dx, dy) || 0.01;
-      const force = (d - springLen) * springK * alpha;
-      const fx = (dx / d) * force;
-      const fy = (dy / d) * force;
+      const d = Math.sqrt(dx * dx + dy * dy) || 0.01;
+      const force = ((d - springLen) * springKAlpha) / d;
+      const fx = dx * force;
+      const fy = dy * force;
       e.a.vx += fx;
       e.a.vy += fy;
       e.b.vx -= fx;
@@ -766,15 +971,23 @@ export function GraphModal(props: GraphModalProps) {
     }
 
     // Gentle gravity + damping
-    for (const n of simNodes) {
+    for (let i = 0; i < nLen; i++) {
+      const n = simNodes[i];
       if (n === dragNode) continue;
-      n.vx = (n.vx - n.x * centerK * alpha) * 0.82;
-      n.vy = (n.vy - n.y * centerK * alpha) * 0.82;
-      n.x += Math.max(-18, Math.min(18, n.vx));
-      n.y += Math.max(-18, Math.min(18, n.vy));
+      let vx = (n.vx - n.x * centerKAlpha) * 0.82;
+      let vy = (n.vy - n.y * centerKAlpha) * 0.82;
+      n.vx = vx;
+      n.vy = vy;
+      if (vx > 18) vx = 18;
+      else if (vx < -18) vx = -18;
+      if (vy > 18) vy = 18;
+      else if (vy < -18) vy = -18;
+      n.x += vx;
+      n.y += vy;
     }
     hitGridDirty = true;
-    alpha *= 0.986;
+    // Faster cooling on large graphs so dense vaults settle crisply without burning CPU for 5s
+    alpha *= nLen > 600 ? 0.962 : nLen > 200 ? 0.972 : 0.982;
   }
 
   function traceArrowhead(
@@ -788,10 +1001,11 @@ export function GraphModal(props: GraphModalProps) {
   ) {
     const dx = bx - ax;
     const dy = by - ay;
-    const d = Math.hypot(dx, dy);
+    const d = Math.sqrt(dx * dx + dy * dy);
     if (d < targetRadius + headLen + 4) return;
-    const ux = dx / d;
-    const uy = dy / d;
+    const invD = 1 / d;
+    const ux = dx * invD;
+    const uy = dy * invD;
     const tipX = bx - ux * (targetRadius + 2 / camScale);
     const tipY = by - uy * (targetRadius + 2 / camScale);
     const wing = headLen * 0.48;
@@ -806,12 +1020,16 @@ export function GraphModal(props: GraphModalProps) {
   function drawFrame() {
     rafId = 0;
     if (disposed || !canvasEl || !stageEl) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(200, Math.floor(stageW));
     const h = Math.max(200, Math.floor(stageH));
-    if (canvasEl.width !== Math.floor(w * dpr) || canvasEl.height !== Math.floor(h * dpr)) {
-      canvasEl.width = Math.floor(w * dpr);
-      canvasEl.height = Math.floor(h * dpr);
+    // Cap DPR to 1.5 on large dense stages to save ~44% backing-bitmap VRAM/RAM & raster cost
+    const rawDpr = window.devicePixelRatio || 1;
+    const dpr = w * h > 500_000 && simNodes.length > 400 ? Math.min(rawDpr, 1.5) : Math.min(rawDpr, 2);
+    const targetW = Math.floor(w * dpr);
+    const targetH = Math.floor(h * dpr);
+    if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
+      canvasEl.width = targetW;
+      canvasEl.height = targetH;
     }
 
     const ctx = canvasEl.getContext("2d");
@@ -829,39 +1047,59 @@ export function GraphModal(props: GraphModalProps) {
 
     const curSettings = settings();
     const viewBounds = computeGraphViewportBounds(camX, camY, camScale, w, h);
-    const showArrows = curSettings.showArrows;
+    const eLen = simEdges.length;
+    const nLen = simNodes.length;
+    const inMotion = panning || graphPinch !== null || dragNode !== null || alpha >= 0.08;
+    const showArrows = curSettings.showArrows && (!inMotion || eLen <= 1200);
     const arrowLen = Math.max(4.2, Math.min(8.5, 6.5 / Math.sqrt(camScale)));
-    const hovId = hovered()?.v.id ?? null;
+    const hovId = hoveredNodeId;
     const selId = selectedId();
-    const activeSet = new Set<number>();
+
+    // O(degree) neighbor lookup using prebuilt adjacency map (zero allocation)
+    activeSet.clear();
     if (hovId !== null) {
       activeSet.add(hovId);
-      for (const e of simEdges) {
-        if (e.a.id === hovId) activeSet.add(e.b.id);
-        else if (e.b.id === hovId) activeSet.add(e.a.id);
+      const nbrs = simAdj.get(hovId);
+      if (nbrs) {
+        for (let i = 0; i < nbrs.length; i++) activeSet.add(nbrs[i]);
       }
     }
+
+    // Keep non-highlighted edges <= 1 physical device pixel so Skia/Cairo/CoreGraphics
+    // uses its fast 1px hairline rasterizer instead of polygon-extruding thousands of lines.
+    const hairlineWorld = Math.min(0.95, 1 / dpr) / camScale;
+    const minEdgeLenWorld = eLen > 600 ? 1.8 / camScale : 0;
+    const minEdgeLen2 = minEdgeLenWorld * minEdgeLenWorld;
+    // During active motion on huge dense graphs, stride background edges smoothly and draw 100% once settled
+    const edgeStep = inMotion && eLen > 5000 ? Math.max(1, Math.ceil(eLen / 4200)) : 1;
 
     // Batched edges (frustum-culled to visible viewport)
     if (hovId !== null) {
       ctx.beginPath();
-      for (const e of simEdges) {
+      for (let i = 0; i < eLen; i += edgeStep) {
+        const e = simEdges[i];
         if (e.a.id === hovId || e.b.id === hovId) continue;
         if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
+        if (minEdgeLen2 > 0) {
+          const dx = e.b.x - e.a.x;
+          const dy = e.b.y - e.a.y;
+          if (dx * dx + dy * dy < minEdgeLen2) continue;
+        }
         ctx.moveTo(e.a.x, e.a.y);
         ctx.lineTo(e.b.x, e.b.y);
       }
-      ctx.lineWidth = 0.9 / camScale;
+      ctx.lineWidth = hairlineWorld;
       ctx.strokeStyle = "rgba(148, 163, 184, 0.08)";
       ctx.stroke();
 
       ctx.beginPath();
-      for (const e of simEdges) {
+      for (let i = 0; i < eLen; i++) {
+        const e = simEdges[i];
         if (e.a.id !== hovId && e.b.id !== hovId) continue;
         if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
         ctx.moveTo(e.a.x, e.a.y);
         ctx.lineTo(e.b.x, e.b.y);
-        if (showArrows && e.kind !== "tag") {
+        if (curSettings.showArrows && e.kind !== "tag") {
           traceArrowhead(ctx, e.a.x, e.a.y, e.b.x, e.b.y, e.b.radius, arrowLen);
         }
       }
@@ -869,86 +1107,182 @@ export function GraphModal(props: GraphModalProps) {
       ctx.strokeStyle = "rgba(96, 165, 250, 0.82)";
       ctx.stroke();
     } else {
-      ctx.lineWidth = 0.9 / camScale;
+      ctx.lineWidth = hairlineWorld;
 
-      // Standard wikilink edges
-      ctx.beginPath();
-      for (const e of simEdges) {
-        if (e.kind !== "wikilink") continue;
-        if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
-        ctx.moveTo(e.a.x, e.a.y);
-        ctx.lineTo(e.b.x, e.b.y);
-        if (showArrows) {
-          traceArrowhead(ctx, e.a.x, e.a.y, e.b.x, e.b.y, e.b.radius, arrowLen);
-        }
-      }
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
-      ctx.stroke();
-
-      // Property edges
-      ctx.beginPath();
-      for (const e of simEdges) {
-        if (e.kind !== "prop") continue;
-        if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
-        ctx.moveTo(e.a.x, e.a.y);
-        ctx.lineTo(e.b.x, e.b.y);
-        if (showArrows) {
-          traceArrowhead(ctx, e.a.x, e.a.y, e.b.x, e.b.y, e.b.radius, arrowLen);
-        }
-      }
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.26)";
-      ctx.stroke();
-
-      // Tag edges
-      ctx.beginPath();
-      for (const e of simEdges) {
-        if (e.kind !== "tag") continue;
-        if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
-        ctx.moveTo(e.a.x, e.a.y);
-        ctx.lineTo(e.b.x, e.b.y);
-      }
-      ctx.strokeStyle = "rgba(16, 185, 129, 0.22)";
-      ctx.stroke();
-
-      // Unresolved / phantom edges (dashed)
-      ctx.save();
-      ctx.setLineDash([3.5 / camScale, 3 / camScale]);
-      ctx.beginPath();
-      for (const e of simEdges) {
-        if (e.kind !== "unresolved") continue;
-        if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
-        ctx.moveTo(e.a.x, e.a.y);
-        ctx.lineTo(e.b.x, e.b.y);
-      }
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.28)";
-      ctx.stroke();
-      ctx.restore();
-
-      if (showArrows) {
+      if (hasWikilinkEdges) {
         ctx.beginPath();
-        for (const e of simEdges) {
+        for (let i = 0; i < eLen; i += edgeStep) {
+          const e = simEdges[i];
+          if (e.kind !== "wikilink") continue;
+          if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
+          if (minEdgeLen2 > 0) {
+            const dx = e.b.x - e.a.x;
+            const dy = e.b.y - e.a.y;
+            if (dx * dx + dy * dy < minEdgeLen2) continue;
+          }
+          ctx.moveTo(e.a.x, e.a.y);
+          ctx.lineTo(e.b.x, e.b.y);
+          if (showArrows) {
+            traceArrowhead(ctx, e.a.x, e.a.y, e.b.x, e.b.y, e.b.radius, arrowLen);
+          }
+        }
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
+        ctx.stroke();
+      }
+
+      if (hasPropEdges) {
+        ctx.beginPath();
+        for (let i = 0; i < eLen; i += edgeStep) {
+          const e = simEdges[i];
+          if (e.kind !== "prop") continue;
+          if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
+          if (minEdgeLen2 > 0) {
+            const dx = e.b.x - e.a.x;
+            const dy = e.b.y - e.a.y;
+            if (dx * dx + dy * dy < minEdgeLen2) continue;
+          }
+          ctx.moveTo(e.a.x, e.a.y);
+          ctx.lineTo(e.b.x, e.b.y);
+          if (showArrows) {
+            traceArrowhead(ctx, e.a.x, e.a.y, e.b.x, e.b.y, e.b.radius, arrowLen);
+          }
+        }
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.28)";
+        ctx.stroke();
+      }
+
+      if (hasTagEdges) {
+        ctx.beginPath();
+        for (let i = 0; i < eLen; i += edgeStep) {
+          const e = simEdges[i];
+          if (e.kind !== "tag") continue;
+          if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
+          if (minEdgeLen2 > 0) {
+            const dx = e.b.x - e.a.x;
+            const dy = e.b.y - e.a.y;
+            if (dx * dx + dy * dy < minEdgeLen2) continue;
+          }
+          ctx.moveTo(e.a.x, e.a.y);
+          ctx.lineTo(e.b.x, e.b.y);
+        }
+        ctx.strokeStyle = "rgba(16, 185, 129, 0.24)";
+        ctx.stroke();
+      }
+
+      if (hasUnresolvedEdges) {
+        const useDash = !inMotion || eLen <= 2500;
+        if (useDash) {
+          ctx.save();
+          ctx.setLineDash([3.5 / camScale, 3 / camScale]);
+        }
+        ctx.beginPath();
+        for (let i = 0; i < eLen; i += edgeStep) {
+          const e = simEdges[i];
           if (e.kind !== "unresolved") continue;
           if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
-          traceArrowhead(ctx, e.a.x, e.a.y, e.b.x, e.b.y, e.b.radius, arrowLen);
+          ctx.moveTo(e.a.x, e.a.y);
+          ctx.lineTo(e.b.x, e.b.y);
         }
-        ctx.strokeStyle = "rgba(148, 163, 184, 0.36)";
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.28)";
         ctx.stroke();
+        if (useDash) ctx.restore();
+
+        if (showArrows) {
+          ctx.beginPath();
+          for (let i = 0; i < eLen; i += edgeStep) {
+            const e = simEdges[i];
+            if (e.kind !== "unresolved") continue;
+            if (!isEdgeInViewport(e.a.x, e.a.y, e.b.x, e.b.y, viewBounds)) continue;
+            traceArrowhead(ctx, e.a.x, e.a.y, e.b.x, e.b.y, e.b.radius, arrowLen);
+          }
+          ctx.strokeStyle = "rgba(148, 163, 184, 0.36)";
+          ctx.stroke();
+        }
       }
     }
 
-    // Nodes (frustum-culled to visible viewport)
+    // Batched nodes by color (frustum-culled to visible viewport, zero per-frame allocations)
     const q = query().trim().toLowerCase();
-    const colorOverrides = colorGroupEval().nodeColors;
-    for (const n of simNodes) {
+    const PI2 = Math.PI * 2;
+    for (const arr of colorBuckets.values()) arr.length = 0;
+    for (const arr of dimmedBuckets.values()) arr.length = 0;
+    const highlightNodes: SimNode[] = [];
+    const specialNodes: SimNode[] = [];
+
+    for (let i = 0; i < nLen; i++) {
+      const n = simNodes[i];
       if (!isNodeInViewport(n.x, n.y, n.radius, viewBounds)) continue;
+      if (n.v.vertexKind !== "node") {
+        specialNodes.push(n);
+        continue;
+      }
+      const isLit = hovId === null || activeSet.has(n.id);
+      const map = isLit ? colorBuckets : dimmedBuckets;
+      let bucket = map.get(n.fillColor);
+      if (!bucket) {
+        bucket = [];
+        map.set(n.fillColor, bucket);
+      }
+      bucket.push(n);
+      if (selId === n.id || hovId === n.id || (q.length > 0 && n.titleLow.includes(q))) {
+        highlightNodes.push(n);
+      }
+    }
+
+    // Dimmed regular nodes (if hovering)
+    if (hovId !== null) {
+      ctx.globalAlpha = 0.18;
+      for (const [color, bucket] of dimmedBuckets) {
+        if (bucket.length === 0) continue;
+        ctx.beginPath();
+        for (let i = 0; i < bucket.length; i++) {
+          const n = bucket[i];
+          ctx.moveTo(n.x + n.radius, n.y);
+          ctx.arc(n.x, n.y, n.radius, 0, PI2);
+        }
+        ctx.fillStyle = color;
+        ctx.fill();
+      }
+    }
+
+    // Lit regular nodes (batched per color)
+    ctx.globalAlpha = 0.95;
+    for (const [color, bucket] of colorBuckets) {
+      if (bucket.length === 0) continue;
+      ctx.beginPath();
+      for (let i = 0; i < bucket.length; i++) {
+        const n = bucket[i];
+        ctx.moveTo(n.x + n.radius, n.y);
+        ctx.arc(n.x, n.y, n.radius, 0, PI2);
+      }
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+
+    // Highlight rings (selected / hovered / search match)
+    if (highlightNodes.length > 0) {
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      for (let i = 0; i < highlightNodes.length; i++) {
+        const n = highlightNodes[i];
+        ctx.moveTo(n.x + n.radius, n.y);
+        ctx.arc(n.x, n.y, n.radius, 0, PI2);
+      }
+      ctx.lineWidth = 2.2 / camScale;
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+    }
+
+    // Special nodes (unresolved phantoms & tag diamonds)
+    for (let i = 0; i < specialNodes.length; i++) {
+      const n = specialNodes[i];
       const isLit = hovId === null || activeSet.has(n.id);
       const isSel = selId === n.id;
-      const isMatch = q.length > 0 && n.v.title.toLowerCase().includes(q);
-
+      const isMatch = q.length > 0 && n.titleLow.includes(q);
       if (n.v.vertexKind === "unresolved") {
         ctx.save();
         ctx.beginPath();
-        ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
+        ctx.arc(n.x, n.y, n.radius, 0, PI2);
         ctx.fillStyle = "rgba(148, 163, 184, 0.14)";
         ctx.globalAlpha = isLit ? 0.9 : 0.18;
         ctx.fill();
@@ -957,10 +1291,7 @@ export function GraphModal(props: GraphModalProps) {
         ctx.strokeStyle = isSel || hovId === n.id ? "#ffffff" : "rgba(148, 163, 184, 0.78)";
         ctx.stroke();
         ctx.restore();
-        continue;
-      }
-
-      if (n.v.vertexKind === "tag") {
+      } else if (n.v.vertexKind === "tag") {
         const r = Math.max(4.8, n.radius * 0.95);
         ctx.beginPath();
         ctx.moveTo(n.x, n.y - r);
@@ -974,38 +1305,36 @@ export function GraphModal(props: GraphModalProps) {
         ctx.lineWidth = (isSel || isMatch || hovId === n.id ? 2 : 1.1) / camScale;
         ctx.strokeStyle = isSel || isMatch || hovId === n.id ? "#ffffff" : "rgba(255, 255, 255, 0.45)";
         ctx.stroke();
-        continue;
-      }
-
-      ctx.beginPath();
-      ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
-      ctx.fillStyle = colorOverrides.get(n.id) ?? colorForType(n.v.type);
-      ctx.globalAlpha = isLit ? 0.95 : 0.18;
-      ctx.fill();
-      if (isSel || isMatch || hovId === n.id) {
-        ctx.lineWidth = 2.2 / camScale;
-        ctx.strokeStyle = "#ffffff";
-        ctx.stroke();
       }
     }
 
-    // Labels (always show when zoomed in, hovered, selected, matched, or high-degree; frustum-culled)
+    // Priority-ordered, collision-avoided labels (frustum-culled & budgeted)
     ctx.globalAlpha = 1;
     const fontSize = Math.max(9.5, Math.min(12, 11 / Math.sqrt(camScale)));
     ctx.font = `500 ${fontSize}px system-ui, -apple-system, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    const showAllLabels = simNodes.length <= 45 || camScale >= 1.15;
-    for (const n of simNodes) {
-      if (!isNodeInViewport(n.x, n.y, n.radius + 48, viewBounds)) continue;
-      const isKey =
-        n.id === hovId ||
-        n.id === selId ||
-        (hovId !== null && activeSet.has(n.id)) ||
-        (q.length > 0 && n.v.title.toLowerCase().includes(q)) ||
-        n.v.degree >= 5;
-      if (!showAllLabels && !isKey) continue;
-      if (hovId !== null && !activeSet.has(n.id)) continue;
+    const showAllLabels = nLen <= 45 || camScale >= 1.15;
+    const maxLabels = nLen <= 45 ? nLen : inMotion ? 48 : 96;
+    const halfW = w * 0.5;
+    const halfH = h * 0.5;
+    labelOccupiedCells.clear();
+    let labelsDrawn = 0;
+
+    const tryDrawLabel = (n: SimNode, force: boolean) => {
+      if (!force && labelsDrawn >= maxLabels) return;
+      if (!isNodeInViewport(n.x, n.y, n.radius + 48, viewBounds)) return;
+      if (hovId !== null && !activeSet.has(n.id)) return;
+      if (!force && nLen > 45) {
+        // Lightweight screen-space grid deduplication (~84x18px cells) so dense clusters stay legible
+        const sx = (n.x + camX) * camScale + halfW;
+        const sy = (n.y + n.radius + 3 + camY) * camScale + halfH;
+        const gx = Math.floor(sx / 84);
+        const gy = Math.floor(sy / 18);
+        const cellKey = ((gx & 0xffff) << 16) | (gy & 0xffff);
+        if (labelOccupiedCells.has(cellKey)) return;
+        labelOccupiedCells.add(cellKey);
+      }
       if (n.v.vertexKind === "unresolved") {
         ctx.fillStyle = n.id === hovId ? "#e2e8f0" : "rgba(148, 163, 184, 0.76)";
       } else if (n.v.vertexKind === "tag") {
@@ -1013,8 +1342,41 @@ export function GraphModal(props: GraphModalProps) {
       } else {
         ctx.fillStyle = n.id === hovId || n.id === selId ? "#ffffff" : "rgba(226, 232, 240, 0.85)";
       }
-      const label = n.v.title.length > 26 ? `${n.v.title.slice(0, 24)}…` : n.v.title;
-      ctx.fillText(label, n.x, n.y + n.radius + 3);
+      ctx.fillText(n.shortLabel, n.x, n.y + n.radius + 3);
+      labelsDrawn++;
+    };
+
+    // Pass 1: Always draw hovered, selected, and hovered neighbors first
+    if (hovId !== null) {
+      const hn = simById.get(hovId);
+      if (hn) tryDrawLabel(hn, true);
+    }
+    if (selId !== null && selId !== hovId) {
+      const sn = simById.get(selId);
+      if (sn) tryDrawLabel(sn, true);
+    }
+    if (hovId !== null) {
+      const nbrs = simAdj.get(hovId);
+      if (nbrs) {
+        for (let i = 0; i < nbrs.length && labelsDrawn < maxLabels; i++) {
+          const nb = simById.get(nbrs[i]);
+          if (nb && nb.id !== selId) tryDrawLabel(nb, false);
+        }
+      }
+    }
+
+    // Pass 2: Search matches and highest-degree / zoomed-in nodes up to budget
+    if (labelsDrawn < maxLabels) {
+      for (let i = 0; i < labelPriorityNodes.length && labelsDrawn < maxLabels; i++) {
+        const n = labelPriorityNodes[i];
+        if (n.id === hovId || n.id === selId) continue;
+        const isMatch = q.length > 0 && n.titleLow.includes(q);
+        if (!showAllLabels && !isMatch && n.v.degree < 5) {
+          if (q.length === 0) break; // labelPriorityNodes is sorted descending by degree
+          continue;
+        }
+        tryDrawLabel(n, isMatch && labelsDrawn < maxLabels);
+      }
     }
 
     ctx.restore();
@@ -1045,7 +1407,15 @@ export function GraphModal(props: GraphModalProps) {
 
   // Redraw on demand when visual-only signals change while physics is settled.
   createEffect(
-    () => [query(), selectedId(), hovered()?.v.id ?? null, settings().showArrows, colorGroupEval()] as const,
+    () => colorGroupEval(),
+    () => {
+      syncSimNodeColors();
+      kickRender();
+    },
+  );
+
+  createEffect(
+    () => [query(), selectedId(), showArrows(), props.paneActive] as const,
     () => {
       kickRender();
     },
@@ -1056,6 +1426,7 @@ export function GraphModal(props: GraphModalProps) {
     const measureStage = () => {
       if (!stageEl) return;
       const r = stageEl.getBoundingClientRect();
+      cachedCanvasRect = null;
       if (r.width > 0 && r.height > 0) {
         stageW = r.width;
         stageH = r.height;
@@ -1068,6 +1439,7 @@ export function GraphModal(props: GraphModalProps) {
       ro = new ResizeObserver((entries) => {
         const entry = entries[0];
         if (entry) {
+          cachedCanvasRect = null;
           stageW = entry.contentRect.width;
           stageH = entry.contentRect.height;
           kickRender();
@@ -1075,6 +1447,12 @@ export function GraphModal(props: GraphModalProps) {
       });
       ro.observe(stageEl);
     }
+    const invalidateRect = () => {
+      cachedCanvasRect = null;
+    };
+    const onVisibility = () => {
+      if (!document.hidden) kickRender();
+    };
     const onKey = (e: KeyboardEvent) => {
       if (props.paneActive === false) return;
       if (e.defaultPrevented) return;
@@ -1112,20 +1490,42 @@ export function GraphModal(props: GraphModalProps) {
       }
     };
     window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", invalidateRect, { passive: true });
+    document.addEventListener("visibilitychange", onVisibility);
     kickRender();
     return () => {
       disposed = true;
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", invalidateRect);
+      document.removeEventListener("visibilitychange", onVisibility);
       ro?.disconnect();
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
       }
+      // Explicitly release canvas backing bitmap VRAM/RAM and large simulation buffers
+      if (canvasEl) {
+        canvasEl.width = 0;
+        canvasEl.height = 0;
+      }
+      cachedCanvasRect = null;
+      simNodes = [];
+      labelPriorityNodes = [];
+      simEdges = [];
+      simById.clear();
+      simAdj.clear();
+      activeSet.clear();
+      colorBuckets.clear();
+      dimmedBuckets.clear();
+      labelOccupiedCells.clear();
+      physicsGrid.dispose();
+      hitGrid.dispose();
     };
   });
 
   function handlePointerDown(e: PointerEvent) {
     if (!canvasEl || graphPinch) return;
+    cachedCanvasRect = canvasEl.getBoundingClientRect();
     canvasEl.setPointerCapture(e.pointerId);
     movedDuringDrag = false;
     const hit = findNodeAt(e.clientX, e.clientY);
@@ -1144,7 +1544,8 @@ export function GraphModal(props: GraphModalProps) {
 
   function handlePointerMove(e: PointerEvent) {
     if (!canvasEl || graphPinch) return;
-    const rect = canvasEl.getBoundingClientRect();
+    const rect = getCanvasRect();
+    if (!rect) return;
     if (dragNode) {
       movedDuringDrag = true;
       const pt = screenToWorld(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
@@ -1153,14 +1554,18 @@ export function GraphModal(props: GraphModalProps) {
       dragNode.vx = 0;
       dragNode.vy = 0;
       hitGridDirty = true;
-      setHovered({ v: dragNode.v, x: e.clientX - rect.left, y: e.clientY - rect.top });
+      if (hoveredNodeId !== dragNode.id) {
+        hoveredNodeId = dragNode.id;
+        setHoveredVertex(dragNode.v);
+      }
+      positionTooltip(e.clientX - rect.left, e.clientY - rect.top);
       kickRender();
       return;
     }
     if (panning) {
       const dx = e.clientX - panStartX;
       const dy = e.clientY - panStartY;
-      if (Math.hypot(dx, dy) > 3) movedDuringDrag = true;
+      if (dx * dx + dy * dy > 9) movedDuringDrag = true;
       camX = panCamStartX + dx / camScale;
       camY = panCamStartY + dy / camScale;
       kickRender();
@@ -1168,9 +1573,16 @@ export function GraphModal(props: GraphModalProps) {
     }
     const hit = findNodeAt(e.clientX, e.clientY);
     if (hit) {
-      setHovered({ v: hit.v, x: e.clientX - rect.left, y: e.clientY - rect.top });
-    } else if (hovered() !== null) {
-      setHovered(null);
+      positionTooltip(e.clientX - rect.left, e.clientY - rect.top);
+      if (hoveredNodeId !== hit.id) {
+        hoveredNodeId = hit.id;
+        setHoveredVertex(hit.v);
+        kickRender();
+      }
+    } else if (hoveredNodeId !== null) {
+      hoveredNodeId = null;
+      setHoveredVertex(null);
+      kickRender();
     }
   }
 
@@ -1196,7 +1608,7 @@ export function GraphModal(props: GraphModalProps) {
         }
         return;
       }
-      const target = props.allNodes.find((n) => n.id === clickedNode.id);
+      const target = nodeByIdMap().get(clickedNode.id);
       if (target) {
         if (e.shiftKey) {
           // Shift-click focuses the local graph on that node!
@@ -1309,7 +1721,7 @@ export function GraphModal(props: GraphModalProps) {
             style="width: 195px"
             placeholder="Filter pages, #tag, path:, -…"
             value={query()}
-            onInput={(e) => setQuery(e.currentTarget.value)}
+            onInput={(e) => handleQueryInput(e.currentTarget.value)}
           />
           <Show when={scope() === "global"}>
             <label class="row muted" style="gap: 5px; font-size: 12px; cursor: pointer">
@@ -1342,7 +1754,7 @@ export function GraphModal(props: GraphModalProps) {
             type="button"
             class="ghost-tool"
             title="Reset zoom & layout"
-            onClick={() => rebuildSimulation()}
+            onClick={() => rebuildSimulation(true)}
           >
             ↺
           </button>
@@ -1692,7 +2104,7 @@ export function GraphModal(props: GraphModalProps) {
             <div
               role="dialog"
               aria-label="Unresolved note"
-              style="position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 11; width: min(360px, calc(100% - 28px)); border-radius: 10px; border: 1px solid var(--border-strong, var(--border)); background: var(--surface-elevated, var(--surface)); box-shadow: 0 10px 28px var(--shadow); padding: 11px 13px; display: flex; flex-direction: column; gap: 8px; font-size: 12px"
+              style="position: absolute; left: 0; right: 0; bottom: 16px; margin-inline: auto; z-index: 11; width: min(360px, calc(100% - 28px)); border-radius: 10px; border: 1px solid var(--border-strong, var(--border)); background: var(--surface-elevated, var(--surface)); box-shadow: 0 10px 28px var(--shadow); padding: 11px 13px; display: flex; flex-direction: column; gap: 8px; font-size: 12px"
             >
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
                 <div style="font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
@@ -1768,32 +2180,36 @@ export function GraphModal(props: GraphModalProps) {
           )}
         </Show>
 
-        <Show when={hovered()}>
-          {(h) => (
+        <Show when={hoveredVertex()}>
+          {(hv) => (
             <div
+              ref={(el) => {
+                tooltipEl = el;
+                positionTooltip(lastTooltipX, lastTooltipY);
+              }}
               class="graph-tooltip"
-              style={`left: ${Math.min(h().x + 14, (stageEl?.clientWidth ?? 600) - 220)}px; top: ${Math.max(10, h().y - 12)}px`}
+              style="left: 0; top: 0; will-change: transform"
             >
-              <div class="graph-tooltip-title">{h().v.title}</div>
+              <div class="graph-tooltip-title">{hv().title}</div>
               <div class="graph-tooltip-meta">
                 <span>
-                  {h().v.vertexKind === "unresolved"
+                  {hv().vertexKind === "unresolved"
                     ? "unresolved"
-                    : h().v.vertexKind === "tag"
+                    : hv().vertexKind === "tag"
                       ? "tag"
-                      : h().v.type || h().v.kind}
+                      : hv().type || hv().kind}
                 </span>
-                <Show when={h().v.status}>
-                  <span>· {h().v.status}</span>
+                <Show when={hv().status}>
+                  <span>· {hv().status}</span>
                 </Show>
                 <span>
-                  · {h().v.degree} {h().v.degree === 1 ? "link" : "links"}
+                  · {hv().degree} {hv().degree === 1 ? "link" : "links"}
                 </span>
               </div>
               <div class="graph-tooltip-hint">
-                {h().v.vertexKind === "unresolved"
+                {hv().vertexKind === "unresolved"
                   ? "Click to create or inspect references"
-                  : h().v.vertexKind === "tag"
+                  : hv().vertexKind === "tag"
                     ? "Click filter by tag · Shift-click focus local"
                     : "Click open · ⌘-click new tab · Shift-click focus local"}
               </div>

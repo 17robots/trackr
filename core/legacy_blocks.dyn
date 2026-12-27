@@ -105,19 +105,27 @@ fn input_automation(blk: LegacyBlockRow, p: *const json.Value) str in region {
   props := strings.make_builder(64)
   strings.push(&props, "{")
   n: usize = 0
-  for i in 0..json.count(fields) {
-    id := v1_input_id(json.at(fields, i), i)
-    if id == title_field {
-      has_title = true
-      continue
+  if json.is_array(fields) {
+    next_f := fields.first
+    i: usize = 0
+    for next_f != nil {
+      f := next_f
+      next_f = next_f.next
+      idx := i
+      i += 1
+      id := v1_input_id(f, idx)
+      if id == title_field {
+        has_title = true
+        continue
+      }
+      if id == body_field {
+        has_body = true
+        continue
+      }
+      if n > 0 { strings.push(&props, ",") }
+      strings.push_format(&props, "{}:{}", js(id), js(strings.format("{{{{input.{}}}}}", id)))
+      n += 1
     }
-    if id == body_field {
-      has_body = true
-      continue
-    }
-    if n > 0 { strings.push(&props, ",") }
-    strings.push_format(&props, "{}:{}", js(id), js(strings.format("{{{{input.{}}}}}", id)))
-    n += 1
   }
   strings.push(&props, "}")
   lead: str = ""

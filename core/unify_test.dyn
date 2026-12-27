@@ -17,7 +17,7 @@ fn shape_vault() *Engine in region {
   }
 }
 
-fn ask_sweeps(eng: *Engine) in region {
+fn ask_sweeps(eng: *Engine) {
   for name in ShapeSweeps {
     _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ({})", name) catch 0
   }
@@ -368,52 +368,85 @@ fn test_collection_vectors_list_the_same_pages_as_the_web_client() {
     cases := json.object_get(doc, "cases")
     testing.expect(json.count(cases) >= 8, "the vectors load")
     g := Graph{ nodes: #alloc([]GraphNode, json.count(nodes)), blocks: #alloc([]ContainerBlock, json.count(blocks)) }
-    for i in 0..json.count(nodes) {
-      n := json.at(nodes, i)
-      id := json.get<i64>(n, "id") catch 0
-      parent := json.get<i64>(n, "parent_id") catch 0
-      node := Node{ id: id, title: json.get<str>(n, "title") catch "", view_mode: json.get<str>(n, "view_mode") catch "" }
-      if parent > 0 { node.parent_id = orm.some<i64>(parent) }
-      gn := GraphNode{ node: node }
-      ms := json.object_get(n, "models")
-      model_names := #alloc([]str, json.count(ms))
-      for k in 0..json.count(ms) { model_names[k] = json.as<str>(json.at(ms, k)) catch "" }
-      gn.models = model_names
-      props := json.object_get(n, "props")
-      gn.tag = strings.trim(json.get<str>(props, "_collection") catch "")
-      gn.trashed = (json.get<str>(props, "_trashed") catch "") == "true"
-      gn.template = (json.get<str>(props, "_page_template") catch "") == "true"
-      g.nodes[i] = gn
-      g.index[id] = i
+    if json.is_array(nodes) {
+      next_n := nodes.first
+      i: usize = 0
+      for next_n != nil {
+        n := next_n
+        next_n = next_n.next
+        idx := i
+        i += 1
+        id := json.get<i64>(n, "id") catch 0
+        parent := json.get<i64>(n, "parent_id") catch 0
+        node := Node{ id: id, title: json.get<str>(n, "title") catch "", view_mode: json.get<str>(n, "view_mode") catch "" }
+        if parent > 0 { node.parent_id = orm.some<i64>(parent) }
+        gn := GraphNode{ node: node }
+        ms := json.object_get(n, "models")
+        model_names := #alloc([]str, json.count(ms))
+        if json.is_array(ms) {
+          next_m := ms.first
+          k: usize = 0
+          for next_m != nil {
+            m_el := next_m
+            next_m = next_m.next
+            model_names[k] = json.as<str>(m_el) catch ""
+            k += 1
+          }
+        }
+        gn.models = model_names
+        props := json.object_get(n, "props")
+        gn.tag = strings.trim(json.get<str>(props, "_collection") catch "")
+        gn.trashed = (json.get<str>(props, "_trashed") catch "") == "true"
+        gn.template = (json.get<str>(props, "_page_template") catch "") == "true"
+        g.nodes[idx] = gn
+        g.index[id] = idx
+      }
     }
-    for i in 0..json.count(blocks) {
-      b := json.at(blocks, i)
-      g.blocks[i] = .{ id: json.get<i64>(b, "id") catch 0, container_id: json.get<i64>(b, "container_id") catch 0, kind: json.get<str>(b, "kind") catch "", config_dcf: json.get<str>(b, "config_dcf") catch "" }
+    if json.is_array(blocks) {
+      next_b := blocks.first
+      i: usize = 0
+      for next_b != nil {
+        b := next_b
+        next_b = next_b.next
+        g.blocks[i] = .{ id: json.get<i64>(b, "id") catch 0, container_id: json.get<i64>(b, "container_id") catch 0, kind: json.get<str>(b, "kind") catch "", config_dcf: json.get<str>(b, "config_dcf") catch "" }
+        i += 1
+      }
     }
     for i in 0..g.blocks.len {
       if g.blocks[i].kind != "page" { continue }
       at := (g.index[config_int(g.blocks[i].config_dcf, "node_id")] catch g.nodes.len)
       if at < g.nodes.len { g.nodes[at].tiled = true }
     }
-    for i in 0..json.count(cases) {
-      region scratch {
-        c := json.at(cases, i)
-        name := json.get<str>(c, "name") catch ""
-        members := collection_members(&g, json.get<i64>(c, "block") catch 0)
-        defer #clear(&members)
-        want := json.object_get(c, "rows")
-        got := strings.make_builder(64)
-        for gn in g.nodes {
-          if !(gn.node.id in members) { continue }
-          if strings.text(&got).len > 0 { strings.push_byte(&got, ',') }
-          strings.push_format(&got, "{}", gn.node.id)
+    if json.is_array(cases) {
+      next_c := cases.first
+      for next_c != nil {
+        c := next_c
+        next_c = next_c.next
+        region scratch {
+          name := json.get<str>(c, "name") catch ""
+          members := collection_members(&g, json.get<i64>(c, "block") catch 0)
+          defer #clear(&members)
+          want := json.object_get(c, "rows")
+          got := strings.make_builder(64)
+          for gn in g.nodes {
+            if !(gn.node.id in members) { continue }
+            if strings.text(&got).len > 0 { strings.push_byte(&got, ',') }
+            strings.push_format(&got, "{}", gn.node.id)
+          }
+          wanted := strings.make_builder(64)
+          if json.is_array(want) {
+            next_w := want.first
+            k: usize = 0
+            for next_w != nil {
+              w_el := next_w
+              next_w = next_w.next
+              if k > 0 { strings.push_byte(&wanted, ',') }
+              strings.push_format(&wanted, "{}", json.as<i64>(w_el) catch 0)
+              k += 1
+            }
+          }
+          testing.expect(strings.text(&got) == strings.text(&wanted), strings.format("{}: lists {} (want {})", name, strings.text(&got), strings.text(&wanted)))
         }
-        wanted := strings.make_builder(64)
-        for k in 0..json.count(want) {
-          if k > 0 { strings.push_byte(&wanted, ',') }
-          strings.push_format(&wanted, "{}", json.as<i64>(json.at(want, k)) catch 0)
-        }
-        testing.expect(strings.text(&got) == strings.text(&wanted), strings.format("{}: lists {} (want {})", name, strings.text(&got), strings.text(&wanted)))
       }
     }
   }
@@ -623,60 +656,72 @@ fn test_model_scope_vectors_match_the_web_client() {
 
     node_ids: map[i64]i64
     #reserve(&node_ids, json.count(nodes_j))
-    for i in 0..json.count(nodes_j) {
-      nj := json.at(nodes_j, i)
-      vid := json.get<i64>(nj, "id") catch 0
-      vpid := json.get<i64>(nj, "parent_id") catch 0
-      parent := orm.none<i64>()
-      if vpid > 0 { parent = orm.some<i64>((node_ids[vpid] catch 0)) }
-      created_id: i64 = 0
-      region scratch {
-        created := create_node(eng, .{
-          workspace_id: ws.id,
-          parent_id: parent,
-          title: json.get<str>(nj, "title") catch "",
-        }) catch (.{})
-        created_id = created.id
+    if json.is_array(nodes_j) {
+      next_nj := nodes_j.first
+      for next_nj != nil {
+        nj := next_nj
+        next_nj = next_nj.next
+        vid := json.get<i64>(nj, "id") catch 0
+        vpid := json.get<i64>(nj, "parent_id") catch 0
+        parent := orm.none<i64>()
+        if vpid > 0 { parent = orm.some<i64>((node_ids[vpid] catch 0)) }
+        created_id: i64 = 0
+        region scratch {
+          created := create_node(eng, .{
+            workspace_id: ws.id,
+            parent_id: parent,
+            title: json.get<str>(nj, "title") catch "",
+          }) catch (.{})
+          created_id = created.id
+        }
+        node_ids[vid] = created_id
       }
-      node_ids[vid] = created_id
     }
 
     model_key_by_id: map[i64]str
     #reserve(&model_key_by_id, json.count(models_j))
-    for i in 0..json.count(models_j) {
-      mj := json.at(models_j, i)
-      key := json.get<str>(mj, "key") catch ""
-      vscope := json.get<i64>(mj, "scope_node_id") catch 0
-      scope := orm.none<i64>()
-      if vscope > 0 { scope = orm.some<i64>((node_ids[vscope] catch 0)) }
-      m_id: i64 = 0
-      region scratch {
-        m := upsert_model(eng, .{
-          workspace_id: ws.id,
-          scope_node_id: scope,
-          name: json.get<str>(mj, "name") catch "",
-          schema_dcf: json.get<str>(mj, "schema_dcf") catch "",
-        }) catch (.{})
-        m_id = m.id
-      }
-      model_key_by_id[m_id] = key
-    }
-
-    for i in 0..json.count(cases_j) {
-      region scratch {
-        cj := json.at(cases_j, i)
-        cname := json.get<str>(cj, "name") catch ""
-        vscope := json.get<i64>(cj, "scope_node_id") catch 0
+    if json.is_array(models_j) {
+      next_mj := models_j.first
+      for next_mj != nil {
+        mj := next_mj
+        next_mj = next_mj.next
+        key := json.get<str>(mj, "key") catch ""
+        vscope := json.get<i64>(mj, "scope_node_id") catch 0
         scope := orm.none<i64>()
         if vscope > 0 { scope = orm.some<i64>((node_ids[vscope] catch 0)) }
-        mname := json.get<str>(cj, "model") catch ""
-        want := json.get<str>(cj, "want") catch ""
-        got := resolve_model_for_scope(eng, ws.id, scope, mname) catch {
-          testing.expect(false, strings.format("{}: resolve failed", cname))
-          continue
+        m_id: i64 = 0
+        region scratch {
+          m := upsert_model(eng, .{
+            workspace_id: ws.id,
+            scope_node_id: scope,
+            name: json.get<str>(mj, "name") catch "",
+            schema_dcf: json.get<str>(mj, "schema_dcf") catch "",
+          }) catch (.{})
+          m_id = m.id
         }
-        got_key := (model_key_by_id[got.id] catch "")
-        testing.expect(got_key == want, strings.format("{}: got {} want {}", cname, got_key, want))
+        model_key_by_id[m_id] = key
+      }
+    }
+
+    if json.is_array(cases_j) {
+      next_cj := cases_j.first
+      for next_cj != nil {
+        cj := next_cj
+        next_cj = next_cj.next
+        region scratch {
+          cname := json.get<str>(cj, "name") catch ""
+          vscope := json.get<i64>(cj, "scope_node_id") catch 0
+          scope := orm.none<i64>()
+          if vscope > 0 { scope = orm.some<i64>((node_ids[vscope] catch 0)) }
+          mname := json.get<str>(cj, "model") catch ""
+          want := json.get<str>(cj, "want") catch ""
+          got := resolve_model_for_scope(eng, ws.id, scope, mname) catch {
+            testing.expect(false, strings.format("{}: resolve failed", cname))
+            continue
+          }
+          got_key := (model_key_by_id[got.id] catch "")
+          testing.expect(got_key == want, strings.format("{}: got {} want {}", cname, got_key, want))
+        }
       }
     }
   }

@@ -107,8 +107,10 @@ pub fn parse_filters(list: *const json.Value) []FilterRow in region {
   if !json.is_array(list) { return out[..] }
   n := json.count(list)
   #reserve(&out, n)
-  for i in 0..n {
-    row := json.at(list, i)
+  next_row := list.first
+  for next_row != nil {
+    row := next_row
+    next_row = next_row.next
     if json.get<bool>(row, "disabled") catch false { continue }
     field := strings.trim(json.get<str>(row, "field") catch "")
     op := strings.trim(json.get<str>(row, "op") catch "")
@@ -628,19 +630,19 @@ fn recurs_on_day(start_day: i64, rule: RecurrenceKind, target_day: i64) bool {
     .Monthly => {
       s := time.civil_from_days(start_day)
       t := time.civil_from_days(target_day)
-      max_d := days_in_month(#cast(i64, t.year), #cast(i64, t.month))
+      max_d := days_in_month(t.year, t.month)
       want_d := #cast(i64, s.day)
       if want_d > max_d { want_d = max_d }
-      return #cast(i64, t.day) == want_d
+      return t.day == want_d
     }
     .Yearly => {
       s := time.civil_from_days(start_day)
       t := time.civil_from_days(target_day)
       if t.month != s.month { return false }
-      max_d := days_in_month(#cast(i64, t.year), #cast(i64, t.month))
+      max_d := days_in_month(t.year, t.month)
       want_d := #cast(i64, s.day)
       if want_d > max_d { want_d = max_d }
-      return #cast(i64, t.day) == want_d
+      return t.day == want_d
     }
     _ => { return false }
   }
@@ -696,7 +698,7 @@ pub fn row_matches(item: *const ItemFacts, row: FilterRow, clock: *const Clock) 
     c := time.civil_from_days(today)
     if op == "this_month" {
       start := time.days_from_civil(c.year, c.month, 1)
-      end := start + days_in_month(#cast(i64, c.year), #cast(i64, c.month)) - 1
+      end := start + days_in_month(c.year, c.month) - 1
       if m.day >= start && m.day <= end { return true }
       return m.day < start && recurs_in_range(m.day, item_recurrence(item), start, end)
     }

@@ -68,7 +68,7 @@ fn test_server_pillar_c_connection_health_and_error_snippets() {
     found_test := false
     found_delta := false
     found_reset := false
-    for r in routes {
+    for r in make_server_routes() {
       if r.pattern == "/api/v1/workspaces/:ws/connections/:name/test" { found_test = true }
       if r.pattern == "/api/v1/workspaces/:ws/automations/delta-state" { found_delta = true }
       if r.pattern == "/api/v1/workspaces/:ws/automations/:id/reset-delta" { found_reset = true }

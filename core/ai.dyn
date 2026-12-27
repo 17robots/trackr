@@ -158,8 +158,12 @@ pub fn find_default_ai_connection_name(eng: *const Engine, workspace_id: i64) st
       continue
     }
     if is_ai_provider_id(c.provider) { return c.name }
-    mj := get_integration_pack_manifest(eng, workspace_id, c.provider)
-    if is_ai_manifest(mj) { return c.name }
+    matched := false
+    region scratch(block: 64 * 1024) {
+      mj := get_integration_pack_manifest(eng, workspace_id, c.provider)
+      matched = is_ai_manifest(mj)
+    }
+    if matched { return c.name }
   }
   return ""
 }
@@ -195,9 +199,7 @@ fn format_temp(temp_pct: i64) str in region {
   if clamped > 200 { clamped = 200 }
   whole := clamped / 100
   frac := clamped % 100
-  if frac < 10 {
-    return strings.format("{}.0{}", whole, frac)
-  }
+  if frac < 10 { return strings.format("{}.0{}", whole, frac) }
   return strings.format("{}.{}", whole, frac)
 }
 
@@ -240,9 +242,7 @@ pub fn ai_build_request_spec(
 ) AiRequestSpec in region {
   model := strings.trim(req.model)
   if model.len == 0 { model = cfg.default_model }
-  if model.len == 0 {
-    return .{ ok: false, error: "No AI model configured for this connection" }
-  }
+  if model.len == 0 { return .{ ok: false, error: "No AI model configured for this connection" } }
   if cfg.base_url.len == 0 {
     return .{ ok: false, error: "No AI endpoint URL configured for this connection" }
   }
@@ -273,9 +273,7 @@ pub fn ai_build_request_spec(
   if cfg.protocol == "anthropic" {
     url = strings.format("{}/messages", cfg.base_url)
     msgs := normalize_alternating_messages(req.history, user_text, "assistant", true)
-    if msgs.len == 0 {
-      return .{ ok: false, error: "Prompt cannot be empty" }
-    }
+    if msgs.len == 0 { return .{ ok: false, error: "Prompt cannot be empty" } }
     est: usize = 1024 + sys.len * 6 + model.len * 6
     for m in msgs { est += m.content.len * 6 + 96 }
     w := json.writer(#alloc([]u8, est))
@@ -303,9 +301,7 @@ pub fn ai_build_request_spec(
   } else if cfg.protocol == "gemini" {
     url = strings.format("{}/models/{}:generateContent", cfg.base_url, conn_url_encode(model))
     msgs := normalize_alternating_messages(req.history, user_text, "model", true)
-    if msgs.len == 0 {
-      return .{ ok: false, error: "Prompt cannot be empty" }
-    }
+    if msgs.len == 0 { return .{ ok: false, error: "Prompt cannot be empty" } }
     est: usize = 1024 + sys.len * 6
     for m in msgs { est += m.content.len * 6 + 128 }
     w := json.writer(#alloc([]u8, est))
@@ -393,17 +389,13 @@ pub fn ai_build_request_spec(
   manifest_doc := json.parse_borrowed(cfg.manifest_json) catch &json.Nil
   if cfg.custom_base_url {
     origin := parse_url_origin(url)
-    if !origin.valid {
-      return .{ ok: false, error: "Invalid AI endpoint URL" }
-    }
+    if !origin.valid { return .{ ok: false, error: "Invalid AI endpoint URL" } }
     if origin.scheme != "https" && !(cfg.allow_local && origin.scheme == "http") {
       return .{ ok: false, error: "Custom AI endpoint URL must use https:// (use Local AI / Ollama for http://)" }
     }
   } else {
     host_err := integration_url_check(manifest_doc, url)
-    if host_err.len > 0 {
-      return .{ ok: false, error: host_err }
-    }
+    if host_err.len > 0 { return .{ ok: false, error: host_err } }
   }
 
   hdrs: [..]http.Header
@@ -447,8 +439,10 @@ pub fn ai_extract_response_text(protocol: str, raw_body: str) str in region {
     if json.is_array(content) && json.count(content) > 0 {
       b := strings.make_builder(512)
       wrote := false
-      for i in 0..json.count(content) {
-        part := json.at(content, i)
+      next_part := content.first
+      for next_part != nil {
+        part := next_part
+        next_part = next_part.next
         txt := json.get<str>(part, "text") catch ""
         if txt.len > 0 {
           if wrote { strings.push(&b, "\n") }
@@ -465,8 +459,11 @@ pub fn ai_extract_response_text(protocol: str, raw_body: str) str in region {
     if json.is_array(parts) && json.count(parts) > 0 {
       b := strings.make_builder(512)
       wrote := false
-      for i in 0..json.count(parts) {
-        txt := json.get<str>(json.at(parts, i), "text") catch ""
+      next_part := parts.first
+      for next_part != nil {
+        part := next_part
+        next_part = next_part.next
+        txt := json.get<str>(part, "text") catch ""
         if txt.len > 0 {
           if wrote { strings.push(&b, "\n") }
           strings.push(&b, txt)
@@ -658,9 +655,7 @@ fn compact_snippet(body: str, max_len: usize) str in region {
     i += clen
   }
   out := strings.trim(strings.text(&b))
-  if truncated && out.len > 0 {
-    return strings.format("{}…", out)
-  }
+  if truncated && out.len > 0 { return strings.format("{}…", out) }
   return out
 }
 
@@ -759,7 +754,7 @@ pub fn gather_vault_context(
   question: str,
   active_node_id: i64,
   max_sources_in: i64,
-) VaultContextBundle in region {
+) VaultContextBundle in region out {
   max_sources := max_sources_in
   if max_sources <= 0 { max_sources = 8 }
   if max_sources > 16 { max_sources = 16 }
@@ -802,16 +797,20 @@ pub fn gather_vault_context(
           word := strings.trim(kw[start..i])
           start = i + 1
           if word.len < 3 || citations.len >= max_sources { continue }
-          more := search_nodes(eng, workspace_id, word, 4) catch []
-          for n in more {
-            if citations.len >= max_sources { break }
-            if n.id == 0 || citation_already_present(citations[..], n.id) { continue }
-            #push(&citations, .{
-              id: n.id,
-              title: n.title,
-              snippet: compact_snippet(n.body_md, 160),
-            })
-            strings.push(&ctx, strings.format("### [[{}]]\n{}\n\n", n.title, trim_note_for_prompt(n.body_md, 1400)))
+          region word_scratch(block: 64 * 1024) {
+            more := search_nodes(eng, workspace_id, word, 4) catch []
+            for n in more {
+              if citations.len >= max_sources { break }
+              if n.id == 0 || citation_already_present(citations[..], n.id) { continue }
+              in out {
+                #push(&citations, .{
+                  id: n.id,
+                  title: #clone(n.title),
+                  snippet: compact_snippet(n.body_md, 160),
+                })
+                strings.push(&ctx, strings.format("### [[{}]]\n{}\n\n", n.title, trim_note_for_prompt(n.body_md, 1400)))
+              }
+            }
           }
         }
       }
@@ -838,9 +837,7 @@ pub fn ai_ask_vault(
   max_sources: i64,
 ) AiCompleteResult in region {
   q := strings.trim(question)
-  if q.len == 0 {
-    return .{ ok: false, error: "Question cannot be empty" }
-  }
+  if q.len == 0 { return .{ ok: false, error: "Question cannot be empty" } }
   sq.checkout(gate)
   bundle := gather_vault_context(eng, workspace_id, q, active_node_id, max_sources)
   sq.checkin(gate)
@@ -867,9 +864,22 @@ pub fn ai_ask_vault(
 
   // Put notes explicitly cited via [[Title]] first, followed by remaining retrieved sources.
   ordered: [..]AiCitation
+  #reserve(&ordered, bundle.citations.len)
   for c in bundle.citations {
-    tag := strings.format("[[{}]]", c.title)
-    if strings.contains(res.text, tag) {
+    cited := false
+    if c.title.len <= 480 {
+      tbuf: [512]u8
+      region tag_scratch(tbuf[..]) {
+        tag := strings.format("[[{}]]", c.title)
+        cited = strings.contains(res.text, tag)
+      }
+    } else {
+      region tag_scratch(block: 4 * 1024) {
+        tag := strings.format("[[{}]]", c.title)
+        cited = strings.contains(res.text, tag)
+      }
+    }
+    if cited {
       #push(&ordered, c)
     }
   }

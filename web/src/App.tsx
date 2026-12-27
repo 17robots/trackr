@@ -2669,7 +2669,7 @@ export function App() {
       <Show when={pullState() !== "idle"}>
         <div
           class={`mobile-ptr-pill ${pullState()}`}
-          style={{ transform: `translate3d(-50%, ${pullY()}px, 0)` }}
+          style={{ transform: `translateY(${Math.round(pullY())}px)` }}
           aria-live="polite"
         >
           <span class="mobile-ptr-icon" aria-hidden="true">
