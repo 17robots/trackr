@@ -588,7 +588,9 @@ export class TrackrClient {
       const chunk = unique.slice(offset, offset + CHUNK);
       try {
         const res = await this.request<{
-          bodies?: Array<{ id: number; body_md: string; updated_at?: string }>;
+          bodies?:
+            | Record<string, string | { body_md?: string; updated_at?: string }>
+            | Array<{ id: number; body_md: string; updated_at?: string }>;
           nodes?: TrackrNode[];
         }>(
           `/api/v1/workspaces/${wsId}/nodes/bodies`,
@@ -605,6 +607,20 @@ export class TrackrClient {
                 id: item.id,
                 body_md: typeof item.body_md === "string" ? item.body_md : "",
                 updated_at: item.updated_at,
+              });
+            }
+          }
+        } else if (res?.bodies && typeof res.bodies === "object") {
+          for (const [rawId, val] of Object.entries(res.bodies)) {
+            const id = Number(rawId);
+            if (!Number.isInteger(id) || id <= 0) continue;
+            if (typeof val === "string") {
+              out.push({ id, body_md: val });
+            } else if (val && typeof val === "object") {
+              out.push({
+                id,
+                body_md: typeof val.body_md === "string" ? val.body_md : "",
+                updated_at: typeof val.updated_at === "string" ? val.updated_at : undefined,
               });
             }
           }

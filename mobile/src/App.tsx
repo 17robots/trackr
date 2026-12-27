@@ -1016,6 +1016,12 @@ function TrackrMobileInner() {
 
         if (isStale()) return;
 
+        const prevHydratedById = new Map<number, TrackrNode>();
+        if (!opts?.resetScope) {
+          for (const prev of nodesRef.current) {
+            if (!prev.body_omitted) prevHydratedById.set(prev.id, prev);
+          }
+        }
         const mergedBodies: Record<string, string> = { ...bodiesCacheRef.current };
         const pendingAfterBoot = await loadMutationQueue().catch(() => [] as QueuedMutation[]);
         if (isStale()) return;
@@ -1023,6 +1029,11 @@ function TrackrMobileInner() {
           if (!n.body_omitted) {
             mergedBodies[String(n.id)] = n.body_md;
             return n;
+          }
+          const prev = prevHydratedById.get(n.id);
+          if (prev && prev.updated_at === n.updated_at) {
+            mergedBodies[String(n.id)] = prev.body_md;
+            return { ...n, body_md: prev.body_md, body_omitted: false };
           }
           const localBody = mergedBodies[String(n.id)];
           return localBody !== undefined ? { ...n, body_md: localBody } : n;

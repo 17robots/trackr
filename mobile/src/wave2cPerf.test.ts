@@ -377,4 +377,70 @@ describe("Wave 2C: Mobile Performance & Large-Vault Stress Fixes", () => {
     expect(authFailRes).toEqual([]);
     expect(singleCalled).toBe(0);
   });
+
+  test("buildPageRenderFlow and resolveCollectionBlockRows render Main-style row/embed pages with linked collections", async () => {
+    const { buildPageRenderFlow } = await import("./docBlocks");
+    const { resolveCollectionBlockRows } = await import("./filterEval");
+
+    const blocks = [
+      {
+        id: 52,
+        workspace_id: 1,
+        container_id: 974,
+        kind: "collection",
+        config_dcf: 'title = Schedule\nscope = local\ncollection_tag = col_sched\n',
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 4,
+      },
+      {
+        id: 193,
+        workspace_id: 1,
+        container_id: 707,
+        kind: "collection",
+        config_dcf: 'title = "Upcoming Schedule"\nscope = none\nsource_collections = 52\ninclude_own = false\n',
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 4,
+      },
+      {
+        id: 199,
+        workspace_id: 1,
+        container_id: 707,
+        kind: "collection",
+        config_dcf: 'title = Tasks\nscope = none\nsource_collections = 52\ninclude_own = false\n',
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 4,
+      },
+      {
+        id: 201,
+        workspace_id: 1,
+        container_id: 707,
+        kind: "collection",
+        config_dcf: 'title = Habits\nscope = none\nsource_collections = 52\ninclude_own = false\n',
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 4,
+      },
+    ];
+
+    const bodyMd = ":::trackr-row 7:199 5:193:::\n\n:::trackr-embed 201:::\n";
+    const flow = buildPageRenderFlow(bodyMd, blocks, 707);
+    expect(flow.segments.map((s) => s.kind)).toEqual(["row", "row"]);
+    expect(flow.ownedBlocks.map((b) => b.id)).toEqual([193, 199, 201]);
+
+    const scheduleItem = makeNode({
+      id: 118,
+      parent_id: 974,
+      title: "New Year's Day",
+      props: { _collection: "col_sched" },
+    });
+    const resolved = resolveCollectionBlockRows(blocks[1], [scheduleItem], blocks);
+    expect(resolved.map((n) => n.id)).toEqual([118]);
+  });
 });

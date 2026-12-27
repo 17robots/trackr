@@ -416,6 +416,30 @@ describe("Wave 2B — Pillar A Web Performance & Large-Vault Fixes", () => {
       expect(calls.sort((a, b) => a - b)).toEqual([3, 5, 7]);
       expect(res.bodies.map((b) => b.id).sort((a, b) => a - b)).toEqual([3, 5, 7]);
     });
+
+    test("TrackrClient.getNodeBodies parses server Record<string, string> bodies map response", async () => {
+      const client = new TrackrClient("http://127.0.0.1:7331");
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            bodies: {
+              "707": ":::trackr-row 7:199 5:193:::\n\n:::trackr-embed 201:::\n",
+              "1041": "# Kitchen\n",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )) as unknown as typeof fetch;
+      try {
+        const res = await client.getNodeBodies(1, [707, 1041]);
+        expect(res.bodies).toEqual([
+          { id: 707, body_md: ":::trackr-row 7:199 5:193:::\n\n:::trackr-embed 201:::\n" },
+          { id: 1041, body_md: "# Kitchen\n" },
+        ]);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    });
   });
 
   describe("serverSync.mergeDeltaBlocks & computeIncomingRelations candidate sorting opt-out", () => {

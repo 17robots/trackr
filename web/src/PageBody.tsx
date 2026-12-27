@@ -337,7 +337,7 @@ export function createPageBody(props: PageBodyProps) {
   // `how`: typed in the editor, or rows changed outside the text (one undo step either way).
   function save(text: string, owner = loaded.owner(), keepDraft = false, how?: BodyChangeHow) {
     setDraft(keepDraft ? text : null);
-    if (!owner) return;
+    if (!owner || owner.body_omitted) return;
     const next = toBody(text, owner.body_md);
     if (next !== owner.body_md) {
       if (owner.body_md.trim().length > 0) savePageSnapshot(owner.id, owner.title, owner.body_md);
@@ -356,7 +356,7 @@ export function createPageBody(props: PageBodyProps) {
   const flushOnUnload = () => {
     const owner = loaded.owner();
     const d = draft();
-    if (owner && d !== null) {
+    if (owner && !owner.body_omitted && d !== null) {
       const next = toBody(d, owner.body_md);
       if (next !== owner.body_md && owner.workspace_id > 0) {
         queueOfflineBodyEdit(props.blobBaseUrl ?? "", owner.workspace_id, owner.id, next, owner.updated_at);
@@ -1618,7 +1618,7 @@ export function createPageBody(props: PageBodyProps) {
               value={editorText()}
               mode={noteMode()}
               expanded={true}
-              locked={props.locked}
+              locked={Boolean(props.locked || props.node.body_omitted)}
               foldHeadings={true}
               hideOutline={true}
               tailPad={!proseOnly()}
@@ -1627,7 +1627,11 @@ export function createPageBody(props: PageBodyProps) {
               vimMode={props.vimMode}
               onVimStatusChange={proseOnly() ? undefined : setVimBarInfo}
               undoTarget={mainUndoTarget()}
-              placeholder="Start writing… Type / for commands, [[ to link a page, # for headings"
+              placeholder={
+                props.node.body_omitted
+                  ? "Loading page…"
+                  : "Start writing… Type / for commands, [[ to link a page, # for headings"
+              }
               allNodes={props.allNodes}
               currentNode={props.node}
               backlinks={backlinks()}
