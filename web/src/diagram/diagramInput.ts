@@ -5,6 +5,7 @@
 // zoom, add cards and groups, Tab cycling, Enter to edit or open, and
 // arrows/hjkl to nudge the selection or pan.
 
+import { getOwner, onCleanup } from "solid-js";
 import {
   anchorPointForSide,
   canvasFileDisplayTitle,
@@ -29,30 +30,68 @@ import {
   type ResizeHandle,
 } from "./diagramState";
 
-/** Follow a single pointer until it is released or cancelled anywhere on the page. */
-function trackPointer(
+/**
+ * Follow a single pointer until it is released or cancelled anywhere on the page.
+ * Coalesces `pointermove` updates with `requestAnimationFrame` (at most once per frame)
+ * and flushes the latest coordinates synchronously on `pointerup`/`pointercancel`.
+ */
+export function trackPointer(
   onMove: (ev: PointerEvent) => void,
   onUp: (ev: PointerEvent) => void,
   pointerId?: number,
-) {
+  registry?: Set<() => void>,
+): () => void {
   let active = true;
-  const move = (ev: PointerEvent) => {
-    if (!active) return;
-    if (pointerId !== undefined && ev.pointerId !== pointerId) return;
-    onMove(ev);
+  let rafId: number | null = null;
+  let pendingMove: PointerEvent | null = null;
+
+  const cancelFrame = () => {
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = null;
   };
+
   const cleanup = () => {
+    if (!active) return;
     active = false;
+    cancelFrame();
+    pendingMove = null;
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
     window.removeEventListener("pointercancel", up);
+    registry?.delete(cleanup);
   };
+
+  const move = (ev: PointerEvent) => {
+    if (!active) return;
+    if (pointerId !== undefined && ev.pointerId !== pointerId) return;
+    if (typeof requestAnimationFrame !== "function") {
+      onMove(ev);
+      return;
+    }
+    pendingMove = ev;
+    if (rafId === null) {
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (!active) return;
+        const latest = pendingMove;
+        pendingMove = null;
+        if (latest) onMove(latest);
+      });
+    }
+  };
+
   const up = (ev: PointerEvent) => {
     if (!active) return;
     if (pointerId !== undefined && ev.pointerId !== pointerId) return;
+    const flushEv = pendingMove;
     cleanup();
+    if (flushEv) onMove(flushEv);
     onUp(ev);
   };
+
+  registry?.add(cleanup);
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
   window.addEventListener("pointercancel", up);
@@ -69,8 +108,25 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
     notePickerOpen, setNotePickerOpen, linkPromptOpen, setLinkPromptOpen,
     setContextMenu, setExportMenuOpen, setAlignMenuOpen, setLayoutMenuOpen,
     isInline, inlineInteractive, setInlineInteractive,
-    commitDoc, updateDocLive, pushUndo, screenToWorld, zoomByFactor, viewport, focusViewport,
+    commitDoc, updateDocLive, pushUndo, screenToWorld, getViewportRect, zoomByFactor, viewport, focusViewport,
   } = state;
+
+  const activePointerCleanups = new Set<() => void>();
+  let cancelActivePan: (() => void) | null = null;
+  let pinchState: { dist: number; midX: number; midY: number } | null = null;
+
+  function dispose() {
+    for (const stop of Array.from(activePointerCleanups)) {
+      stop();
+    }
+    activePointerCleanups.clear();
+    cancelActivePan = null;
+    pinchState = null;
+  }
+
+  if (getOwner()) {
+    onCleanup(dispose);
+  }
 
   function handleViewportWheel(e: WheelEvent) {
     // Allow scrolling inside an editing textarea or scrollable card without hijacking
@@ -95,8 +151,9 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
     setExportMenuOpen(false);
     setAlignMenuOpen(false);
     setLayoutMenuOpen(false);
-    setExportMenuOpen(false);
-    setAlignMenuOpen(false);
+
+    // Refresh cached viewport rect once on pointerdown so pointermove never forces layout
+    getViewportRect(true);
 
     // Focus the viewport for keyboard shortcuts
     if (!isTextInput(e.target)) focusViewport();
@@ -140,6 +197,8 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
           setSelectedNodeIds(hits);
           setSelectedEdgeId(null);
         },
+        e.pointerId,
+        activePointerCleanups,
       );
       return;
     }
@@ -149,9 +208,6 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
     setSelectedEdgeId(null);
     startPan(e);
   }
-
-  let cancelActivePan: (() => void) | null = null;
-  let pinchState: { dist: number; midX: number; midY: number } | null = null;
 
   function handleViewportTouchStart(e: TouchEvent) {
     if (e.touches.length === 2) {
@@ -210,20 +266,21 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
         cancelActivePan = null;
       },
       e.pointerId,
+      activePointerCleanups,
     );
   }
 
   function handleViewportDblClick(e: MouseEvent) {
     if (isReadOnly()) return;
     if (e.target !== viewport() && !(e.target as HTMLElement).classList.contains("cd-world")) return;
-    const pt = screenToWorld(e.clientX, e.clientY);
+    const pt = screenToWorld(e.clientX, e.clientY, getViewportRect(true));
     actions.addTextCard(pt.x, pt.y, true);
   }
 
   function handleViewportContextMenu(e: MouseEvent) {
     e.preventDefault();
     focusViewport();
-    const w = screenToWorld(e.clientX, e.clientY);
+    const w = screenToWorld(e.clientX, e.clientY, getViewportRect(true));
     setContextMenu({
       clientX: e.clientX,
       clientY: e.clientY,
@@ -275,6 +332,8 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
       }
     }
 
+    // Cache viewport rect once on pointerdown so pointermove never forces layout
+    getViewportRect(true);
     const startWorld = screenToWorld(e.clientX, e.clientY);
     const origPositions = new Map<string, { x: number; y: number }>();
     const staticNodes: CanvasNode[] = [];
@@ -349,6 +408,8 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
           pushUndo(beforeSnapshot);
         }
       },
+      e.pointerId,
+      activePointerCleanups,
     );
   }
 
@@ -356,6 +417,7 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
     if (e.button !== 0 || isReadOnly()) return;
     e.stopPropagation();
     e.preventDefault();
+    getViewportRect(true);
     const startWorld = screenToWorld(e.clientX, e.clientY);
     const orig = { x: node.x, y: node.y, w: node.width, h: node.height };
     const beforeSnapshot = cloneDoc(doc());
@@ -405,6 +467,8 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
           pushUndo(beforeSnapshot);
         }
       },
+      e.pointerId,
+      activePointerCleanups,
     );
   }
 
@@ -412,6 +476,7 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
     if (e.button !== 0 || isReadOnly()) return;
     e.stopPropagation();
     e.preventDefault();
+    getViewportRect(true);
     const anchor = anchorPointForSide(node, side);
     setConnectDrag({
       fromNodeId: node.id,
@@ -507,6 +572,8 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
           setEditingNodeId(newNode.id);
         }
       },
+      e.pointerId,
+      activePointerCleanups,
     );
   }
 
@@ -521,6 +588,7 @@ export function createDiagramPointerHandlers(state: DiagramState, actions: Diagr
     handleNodePointerDown,
     handleResizePointerDown,
     handleConnectPointerDown,
+    dispose,
   };
 }
 

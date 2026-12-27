@@ -112,9 +112,12 @@ export function TableView(p: { ctx: CollectionCtx }) {
   } = p.ctx;
 
   let cleanupColResize: (() => void) | null = null;
+  let cleanupCellFillDrag: (() => void) | null = null;
   onCleanup(() => {
     cleanupColResize?.();
     cleanupColResize = null;
+    cleanupCellFillDrag?.();
+    cleanupCellFillDrag = null;
   });
 
   const isLocked = () => Boolean(activeView().locked);
@@ -189,10 +192,19 @@ export function TableView(p: { ctx: CollectionCtx }) {
     return defaultWidthForTableCol(col);
   }
 
+  function colNeedsPool(col: string): boolean {
+    if (col === "page" || col === "collection") return true;
+    const f = fieldByCol(col);
+    return Boolean(f && (isComputedField(f) || relationTargetOf(f)));
+  }
+
   function computeColSummary(col: string, agg: ColumnSummaryAgg | ExtendedColumnSummaryAgg): string {
     if (agg === "none") return "";
-    return summarizeColumn(visibleNodes(), col, agg, (n) =>
-      fieldValueOf(n, col, poolNodes(), effectiveModelForm(), props.formsByModel, props.collectionNameByNodeId),
+    const rows = visibleNodes();
+    const form = effectiveModelForm();
+    const pool = colNeedsPool(col) ? poolNodes() : rows;
+    return summarizeColumn(rows, col, agg, (n) =>
+      fieldValueOf(n, col, pool, form, props.formsByModel, props.collectionNameByNodeId),
     );
   }
 
@@ -314,6 +326,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
     const sourceVal = sourceNode.props[col] ?? "";
     e.preventDefault();
     e.stopPropagation();
+    cleanupCellFillDrag?.();
     setTableRangeSel(null);
 
     let currentTargets: TrackrNode[] = [];
@@ -329,18 +342,27 @@ export function TableView(p: { ctx: CollectionCtx }) {
       currentTargets = rows.slice(lo, hi + 1).filter((r) => r.id !== srcId);
       setFillTargetIds({ colIdx, rowIds: new Set(currentTargets.map((r) => r.id)) });
     };
-    const onUp = () => {
+    const detach = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      cleanupCellFillDrag = null;
       setFillTargetIds(null);
-      for (const target of currentTargets) {
+    };
+    const onCancel = () => {
+      detach();
+    };
+    const onUp = () => {
+      const targets = currentTargets;
+      detach();
+      for (const target of targets) {
         props.onQuickPropChange?.(target, col, sourceVal);
       }
     };
+    cleanupCellFillDrag = detach;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointercancel", onCancel);
   }
 
   function handleTableShiftClick(e: MouseEvent) {
@@ -997,22 +1019,28 @@ export function TableView(p: { ctx: CollectionCtx }) {
               const isPillGroup = () =>
                 groupLabel !== UNASSIGNED_GROUP &&
                 isStatusLikeCol(grpCol(), fieldByCol(grpCol()));
-              const groupSummaries = () => {
+              const groupSummaries = createMemo(() => {
                 const summaries = activeView().colSummaries;
                 if (!summaries) return [];
+                const activeCols = visibleColumns().filter((col) => {
+                  const agg = summaries[col];
+                  return Boolean(agg && agg !== "none");
+                });
+                if (activeCols.length === 0) return [];
                 const groupRows =
                   activeRowGroups()?.find(([lbl]) => lbl === groupLabel)?.[1] ?? [];
                 if (groupRows.length === 0) return [];
+                const form = effectiveModelForm();
                 const out: { col: string; text: string }[] = [];
-                for (const col of visibleColumns()) {
-                  const agg = summaries[col];
-                  if (!agg || agg === "none") continue;
+                for (const col of activeCols) {
+                  const agg = summaries[col]!;
+                  const pool = colNeedsPool(col) ? poolNodes() : groupRows;
                   const text = summarizeColumn(groupRows, col, agg, (n) =>
                     fieldValueOf(
                       n,
                       col,
-                      poolNodes(),
-                      effectiveModelForm(),
+                      pool,
+                      form,
                       props.formsByModel,
                       props.collectionNameByNodeId,
                     ),
@@ -1020,7 +1048,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   if (text && text !== "—") out.push({ col, text });
                 }
                 return out;
-              };
+              });
               return (
                 <tr
                   class={dragOverGroupLabel() === groupLabel ? "table-group-row row-drag-over" : "table-group-row"}
@@ -1403,46 +1431,67 @@ export function TableView(p: { ctx: CollectionCtx }) {
               <For each={visibleColumns()}>
                 {(col) => {
                   const fld = () => fieldByCol(col);
-                  const agg = (): ExtendedColumnSummaryAgg =>
-                    (activeView().colSummaries?.[col] as ExtendedColumnSummaryAgg | undefined) ?? "none";
-                  const isNum = () => fld()?.widget === "number";
-                  const isComputed = () => Boolean(fld() && isComputedField(fld()!));
+                  const agg = createMemo(
+                    (): ExtendedColumnSummaryAgg =>
+                      (activeView().colSummaries?.[col] as ExtendedColumnSummaryAgg | undefined) ?? "none",
+                  );
                   const isCheck = () => fld()?.widget === "checkbox";
-                  const isDate = () =>
-                    isDateLikeColumn(col, fld()) ||
-                    visibleNodes().some((n) => {
-                      const v = fieldValueOf(
-                        n,
-                        col,
-                        poolNodes(),
-                        effectiveModelForm(),
-                        props.formsByModel,
-                        props.collectionNameByNodeId,
-                      ).trim();
-                      return /^\d{4}-\d{2}-\d{2}/.test(v);
-                    });
-                  const hasNumericData = () =>
-                    isNum() ||
-                    (isComputed() &&
-                      visibleNodes().some((n) =>
-                        Number.isFinite(
-                          parseSummaryNumber(
-                            fieldValueOf(
-                              n,
-                              col,
-                              poolNodes(),
-                              effectiveModelForm(),
-                              props.formsByModel,
-                              props.collectionNameByNodeId,
-                            ),
-                          ),
-                        ),
-                      )) ||
-                    visibleNodes().some((n) => {
-                      const raw = String(n.props[col] ?? "").trim();
-                      return raw !== "" && Number.isFinite(parseSummaryNumber(raw));
-                    });
-                  const display = () => computeColSummary(col, agg());
+                  const [summaryOptsProbed, setSummaryOptsProbed] = createSignal(false);
+                  const summaryCaps = createMemo(
+                    () => {
+                      const f = fld();
+                      const a = agg();
+                      const schemaDate = isDateLikeColumn(col, f);
+                      const schemaNum = f?.widget === "number";
+                      const aggIsDate = a === "earliest" || a === "latest" || a === "date_range";
+                      const aggIsNum =
+                        a === "sum" ||
+                        a === "avg" ||
+                        a === "median" ||
+                        a === "min" ||
+                        a === "max" ||
+                        a === "range";
+                      let foundDate = schemaDate || aggIsDate;
+                      let foundNum = schemaNum || aggIsNum;
+                      // Defer full-column type probing until the user interacts with this
+                      // column's summary selector so idle tables never scan N rows × M columns.
+                      if (!summaryOptsProbed() || (foundDate && foundNum) || f?.widget === "checkbox") {
+                        return { isDate: foundDate, hasNumericData: foundNum };
+                      }
+                      const rows = visibleNodes();
+                      const needsPool = colNeedsPool(col);
+                      const isComputed = Boolean(f && isComputedField(f));
+                      const pool = needsPool ? poolNodes() : rows;
+                      const form = effectiveModelForm();
+                      for (let i = 0; i < rows.length && !(foundDate && foundNum); i++) {
+                        const n = rows[i];
+                        if (!foundDate) {
+                          const v = needsPool
+                            ? fieldValueOf(n, col, pool, form, props.formsByModel, props.collectionNameByNodeId).trim()
+                            : String(n.props[col] ?? "").trim();
+                          if (/^\d{4}-\d{2}-\d{2}/.test(v)) foundDate = true;
+                        }
+                        if (!foundNum) {
+                          const raw = isComputed
+                            ? fieldValueOf(n, col, pool, form, props.formsByModel, props.collectionNameByNodeId).trim()
+                            : String(n.props[col] ?? "").trim();
+                          if (raw !== "" && Number.isFinite(parseSummaryNumber(raw))) foundNum = true;
+                        }
+                      }
+                      return { isDate: foundDate, hasNumericData: foundNum };
+                    },
+                    { equals: (a, b) => a.isDate === b.isDate && a.hasNumericData === b.hasNumericData },
+                  );
+                  const isDate = () => summaryCaps().isDate;
+                  const hasNumericData = () => summaryCaps().hasNumericData;
+                  const display = createMemo(() => {
+                    const a = agg();
+                    if (a === "none") return "";
+                    return computeColSummary(col, a);
+                  });
+                  const probeSummaryOpts = () => {
+                    if (!summaryOptsProbed()) setSummaryOptsProbed(true);
+                  };
                   return (
                     <td class="table-summary-cell">
                       <div class="table-summary-wrap">
@@ -1464,6 +1513,9 @@ export function TableView(p: { ctx: CollectionCtx }) {
                             class="table-summary-select"
                             title={`Summary for "${col}"`}
                             value={agg()}
+                            onPointerDown={probeSummaryOpts}
+                            onFocus={probeSummaryOpts}
+                            onMouseEnter={probeSummaryOpts}
                             onChange={(e) =>
                               setColSummary(col, e.currentTarget.value as ExtendedColumnSummaryAgg)
                             }

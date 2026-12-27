@@ -66,7 +66,7 @@ import {
   parseWikilinkTarget,
   rewriteIncomingWikilinks,
 } from "./obsidianUtils";
-import { KnowledgeGraphModal } from "./PageExtrasModals";
+import { clearLocalSnapMetaCache, KnowledgeGraphModal } from "./PageExtrasModals";
 import { PageScreen, type PageHeaderActions, type PageHeaderState } from "./PageScreen";
 import { PageSettingsModal, type PageSettingsTab } from "./PageSettingsModal";
 import { QuickCaptureModal } from "./QuickCaptureModal";
@@ -3068,11 +3068,13 @@ function TrackrMobileInner() {
 
   const handleSelectServer = (srv: SavedServer) => {
     activePageFlushRef.current?.();
+    clearLocalSnapMetaCache();
     persistServers(servers, srv.id);
   };
 
   const handleRemoveServer = (serverId: string) => {
     activePageFlushRef.current?.();
+    clearLocalSnapMetaCache(serverId);
     const removedSrv = servers.find((s) => s.id === serverId);
     if (removedSrv && removedSrv.token) {
       void trackrApi.logout(removedSrv).catch(() => {});
@@ -3130,6 +3132,7 @@ function TrackrMobileInner() {
   const handleSwitchVault = (vault: ServerVault) => {
     if (!activeServer) return;
     activePageFlushRef.current?.();
+    clearLocalSnapMetaCache();
     const next = servers.map((s) =>
       s.id === activeServer.id
         ? { ...s, activeVault: vault.name, activeVaultTitle: vault.title || vault.name }
@@ -4486,19 +4489,21 @@ function TrackrMobileInner() {
         }}
       />
 
-      <QuickCaptureModal
-        visible={captureOpen}
-        nodes={nodes}
-        blocks={blocks}
-        models={models}
-        formsByModelId={formsByModelId}
-        defaultParentId={captureParentId}
-        defaultCollectionBlock={captureBlock}
-        defaultModel={captureModel}
-        defaultInitialProps={captureInitialProps}
-        onClose={() => setCaptureOpen(false)}
-        onSubmit={handleCreatePage}
-      />
+      {captureOpen && (
+        <QuickCaptureModal
+          visible={captureOpen}
+          nodes={nodes}
+          blocks={blocks}
+          models={models}
+          formsByModelId={formsByModelId}
+          defaultParentId={captureParentId}
+          defaultCollectionBlock={captureBlock}
+          defaultModel={captureModel}
+          defaultInitialProps={captureInitialProps}
+          onClose={() => setCaptureOpen(false)}
+          onSubmit={handleCreatePage}
+        />
+      )}
 
       <AutomationInputsSheet
         automation={pendingAutomation?.automation ?? null}

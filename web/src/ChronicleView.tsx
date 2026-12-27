@@ -24,7 +24,11 @@ import {
   prepareChronicleData,
   type ChronicleCluster,
   type ChronicleItem,
+  type ChronicleLayout,
+  type ChronicleTick,
+  type PreparedChronicleData,
 } from "./chronicleEngine";
+import { shallowArrayEqual } from "./reactive";
 import { getNodeBodyFetcher } from "./reportStudio/evaluate";
 import { matchChronicleSearchItems, resolveNodeWithHydratedBody } from "./chronicleHydration";
 
@@ -213,16 +217,61 @@ export function ChronicleView(props: ChronicleViewProps) {
   const visibleWinMin = () => Math.max(0, windowAnchorPx() - WINDOW_OVERSCAN_PX);
   const visibleWinMax = () => windowAnchorPx() + viewportSpan() + WINDOW_OVERSCAN_PX;
 
-  // Stage 2 (pure arithmetic + windowed ticks): microsecond updates during zoom
+  // Stage 2 (pure arithmetic): stable geometry across scroll — depends only on
+  // data, orientation, zoom, and viewportSpan (NEVER scroll position) so cluster
+  // and era-band object references stay identical while scrolling.
   const layout = createMemo(() =>
     layoutChronicleViewport(prepared(), {
       orientation: effectiveOrientation(),
       zoom: zoom(),
       viewportSpan: viewportSpan(),
-      winMinPx: visibleWinMin(),
-      winMaxPx: visibleWinMax(),
       eagerExcerpts: false,
     }),
+  );
+
+  // Windowed axis ticks computed independently of `layout()` so scrolling does
+  // not recreate cluster/item/era-band objects or tear down visible cluster DOM.
+  let prevTickLayout: ChronicleLayout | null = null;
+  let prevTickByKey = new Map<string, ChronicleTick>();
+  const visibleTicks = createMemo(
+    () => {
+      const lay = layout();
+      const data = prepared();
+      const minPx = visibleWinMin();
+      const maxPx = visibleWinMax();
+      if (data.effectiveScale === "even") {
+        if (lay.ticks.length <= 48) return lay.ticks;
+        return lay.ticks.filter((t) => t.px >= minPx && t.px <= maxPx);
+      }
+      if (data.entries.length < 2) return lay.ticks;
+      const spanProxy: PreparedChronicleData = {
+        ...data,
+        entries: [data.entries[0], data.entries[data.entries.length - 1]],
+      };
+      const rawTicks = layoutChronicleViewport(spanProxy, {
+        orientation: effectiveOrientation(),
+        zoom: zoom(),
+        viewportSpan: viewportSpan(),
+        winMinPx: minPx,
+        winMaxPx: maxPx,
+        eagerExcerpts: false,
+      }).ticks;
+      if (prevTickLayout !== lay) {
+        prevTickLayout = lay;
+        prevTickByKey = new Map();
+      }
+      const nextByKey = new Map<string, ChronicleTick>();
+      const out: ChronicleTick[] = [];
+      for (const t of rawTicks) {
+        const key = `${Math.round(t.px)}|${t.major ? 1 : 0}|${t.label}`;
+        const reused = prevTickByKey.get(key) ?? t;
+        nextByKey.set(key, reused);
+        out.push(reused);
+      }
+      prevTickByKey = nextByKey;
+      return out;
+    },
+    { equals: shallowArrayEqual },
   );
 
   const itemByNodeId = createMemo(() => {
@@ -239,36 +288,43 @@ export function ChronicleView(props: ChronicleViewProps) {
     return map;
   });
 
-  // Virtualized branches: only mount clusters inside the visible scroll window (+ active/open cluster)
-  const visibleClusters = createMemo(() => {
-    const all = layout().clusters;
-    if (all.length <= 24) return all;
-    const minPx = visibleWinMin();
-    const maxPx = visibleWinMax();
-    const activeId = focusedNodeId();
-    const expId = expandedStackNodeId();
-    const pickerId = openStackPickerId();
-    const out: ChronicleCluster[] = [];
-    for (const c of all) {
-      if (
-        (c.px >= minPx && c.px <= maxPx) ||
-        c.id === pickerId ||
-        (activeId !== null && c.items.some((it) => it.node.id === activeId)) ||
-        (expId !== null && c.items.some((it) => it.node.id === expId))
-      ) {
-        out.push(c);
+  // Virtualized branches: slice stable cluster objects from `layout().clusters`
+  // so already-visible cluster subtrees keep identical references across scroll ticks.
+  const visibleClusters = createMemo(
+    () => {
+      const all = layout().clusters;
+      if (all.length <= 24) return all;
+      const minPx = visibleWinMin();
+      const maxPx = visibleWinMax();
+      const activeId = focusedNodeId();
+      const expId = expandedStackNodeId();
+      const pickerId = openStackPickerId();
+      const out: ChronicleCluster[] = [];
+      for (const c of all) {
+        if (
+          (c.px >= minPx && c.px <= maxPx) ||
+          c.id === pickerId ||
+          (activeId !== null && c.items.some((it) => it.node.id === activeId)) ||
+          (expId !== null && c.items.some((it) => it.node.id === expId))
+        ) {
+          out.push(c);
+        }
       }
-    }
-    return out;
-  });
+      return out;
+    },
+    { equals: shallowArrayEqual },
+  );
 
-  const visibleEraBands = createMemo(() => {
-    const all = layout().eraBands;
-    if (all.length <= 16) return all;
-    const minPx = visibleWinMin();
-    const maxPx = visibleWinMax();
-    return all.filter((b) => b.endPx >= minPx && b.startPx <= maxPx);
-  });
+  const visibleEraBands = createMemo(
+    () => {
+      const all = layout().eraBands;
+      if (all.length <= 16) return all;
+      const minPx = visibleWinMin();
+      const maxPx = visibleWinMax();
+      return all.filter((b) => b.endPx >= minPx && b.startPx <= maxPx);
+    },
+    { equals: shallowArrayEqual },
+  );
 
   const activeItem = createMemo<ChronicleItem | null>(() => {
     const id = focusedNodeId();
@@ -1151,7 +1207,7 @@ export function ChronicleView(props: ChronicleViewProps) {
               </For>
 
               {/* Windowed Graduated axis ticks */}
-              <For each={layout().ticks}>
+              <For each={visibleTicks()}>
                 {(tick) => (
                   <>
                     <div

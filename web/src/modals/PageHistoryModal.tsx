@@ -33,13 +33,38 @@ export function PageHistoryModal(props: PageHistoryModalProps) {
     return list.find((s) => s.id === id) ?? list[0] ?? null;
   });
 
-  const diffLines = createMemo(() => {
-    const snap = activeSnapshot();
-    if (!snap) return [];
-    return computeLineDiff(snap.body_md, props.currentBody);
+  // Memoize O(M*N) LCS diffs per (snapshot, currentBody) so each snapshot is diffed at most once
+  // and switching active snapshots reuses the cached lines + summary stats.
+  const diffCacheByBody = createMemo(() => {
+    const currentBody = props.currentBody;
+    const cache = new Map<
+      string,
+      { lines: ReturnType<typeof computeLineDiff>; stats: ReturnType<typeof diffStats> }
+    >();
+    return {
+      get(snap: PageSnapshot) {
+        const hit = cache.get(snap.id);
+        if (hit) return hit;
+        const entry =
+          snap.body_md === currentBody
+            ? { lines: [] as ReturnType<typeof computeLineDiff>, stats: { added: 0, removed: 0 } }
+            : (() => {
+                const lines = computeLineDiff(snap.body_md, currentBody);
+                return { lines, stats: diffStats(lines) };
+              })();
+        cache.set(snap.id, entry);
+        return entry;
+      },
+    };
   });
 
-  const stats = createMemo(() => diffStats(diffLines()));
+  const activeDiff = createMemo(() => {
+    const snap = activeSnapshot();
+    return snap ? diffCacheByBody().get(snap) : null;
+  });
+
+  const diffLines = () => activeDiff()?.lines ?? [];
+  const stats = () => activeDiff()?.stats ?? { added: 0, removed: 0 };
 
   onSettled(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -122,7 +147,8 @@ export function PageHistoryModal(props: PageHistoryModalProps) {
               <For each={snapshots()}>
                 {(snap) => {
                   const isActive = () => activeSnapshot()?.id === snap.id;
-                  const delta = () => diffStats(computeLineDiff(snap.body_md, props.currentBody));
+                  const delta = createMemo(() => diffCacheByBody().get(snap).stats);
+                  const lineCount = snap.body_md.split(/\r?\n/).length;
                   return (
                     <div
                       class={isActive() ? "history-item active" : "history-item"}
@@ -149,7 +175,7 @@ export function PageHistoryModal(props: PageHistoryModalProps) {
                         </div>
                       </Show>
                       <div class="history-item-meta">
-                        <span>{snap.body_md.split(/\r?\n/).length} lines</span>
+                        <span>{lineCount} lines</span>
                         <Show when={delta().added > 0 || delta().removed > 0} fallback={<span>identical</span>}>
                           <span class="history-delta-add">+{delta().added}</span>
                           <span class="history-delta-del">-{delta().removed}</span>

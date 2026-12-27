@@ -30,7 +30,7 @@ const IDB_KEY_STORE = "relay_keys";
 const PROFILES_KEY = "trackr.relayProfiles.v1";
 const IDB_REV_PREFIX = "trackr.idbRev.v1.";
 export const MAX_RELAY_BLOB_CACHE_BYTES = 32 * 1024 * 1024; // 32 MB in-memory LRU cap
-const MAX_RELAY_OBJECT_URLS = 100;
+export const MAX_RELAY_OBJECT_URLS = 100;
 
 export interface RawWorkspaceRow {
   id: number;
@@ -192,6 +192,7 @@ function lruGetBlob(key: string): Uint8Array | undefined {
 export function clearLocalRelayBlobCache(): void {
   blobLru.clear();
   blobLruBytes = 0;
+  clearRelayBlobObjectUrls();
 }
 
 export function getLocalRelayBlobCacheStats(): { count: number; bytes: number } {
@@ -217,6 +218,9 @@ export function parseRelayBlobUrl(rawUrl: string): { vaultUid: string; hash: str
 // Synchronous Object URL cache for `relay-blob://<vaultUid>/<hash>` URLs so
 // `resolveBlobUrl` renders local/relay attachments immediately without broken `blob:` links.
 const relayBlobObjectUrls = new Map<string, string>();
+// Tracks `blob:` URLs created/owned by this store (e.g. via `resolveRelayBlobUrl`) so
+// externally-owned URLs (such as `RelayLocalClient`'s own pool) are never double-revoked.
+const relayBlobOwnedObjectUrls = new Set<string>();
 const relayBlobResolving = new Set<string>();
 const relayBlobUrlListeners = new Set<() => void>();
 
@@ -235,8 +239,45 @@ export function subscribeRelayBlobUrls(fn: () => void): () => void {
   return () => relayBlobUrlListeners.delete(fn);
 }
 
-export function cacheRelayBlobObjectUrl(vaultUid: string, hash: string, objectUrl: string): void {
+function isRelayObjectUrlReferenced(url: string): boolean {
+  for (const val of relayBlobObjectUrls.values()) {
+    if (val === url) return true;
+  }
+  return false;
+}
+
+function safeRevokeRelayObjectUrl(url: string | undefined): void {
+  if (!url || !url.startsWith("blob:")) return;
+  if (!relayBlobOwnedObjectUrls.has(url)) return;
+  if (isRelayObjectUrlReferenced(url)) return;
+  relayBlobOwnedObjectUrls.delete(url);
+  if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // ignore revoke errors
+  }
+}
+
+export function clearRelayBlobObjectUrls(): void {
+  if (relayBlobObjectUrls.size === 0 && relayBlobOwnedObjectUrls.size === 0) return;
+  const urls = new Set([...relayBlobObjectUrls.values(), ...relayBlobOwnedObjectUrls]);
+  relayBlobObjectUrls.clear();
+  for (const url of urls) {
+    safeRevokeRelayObjectUrl(url);
+  }
+}
+
+export function cacheRelayBlobObjectUrl(
+  vaultUid: string,
+  hash: string,
+  objectUrl: string,
+  owned = false,
+): void {
   const key = blobStoreKey(vaultUid, hash);
+  if (owned && objectUrl.startsWith("blob:")) {
+    relayBlobOwnedObjectUrls.add(objectUrl);
+  }
   const existing = relayBlobObjectUrls.get(key);
   if (existing === objectUrl) {
     relayBlobObjectUrls.delete(key);
@@ -247,21 +288,37 @@ export function cacheRelayBlobObjectUrl(vaultUid: string, hash: string, objectUr
     relayBlobObjectUrls.delete(key);
   }
   relayBlobObjectUrls.set(key, objectUrl);
+  if (existing) {
+    safeRevokeRelayObjectUrl(existing);
+  }
   while (relayBlobObjectUrls.size > MAX_RELAY_OBJECT_URLS) {
     const oldest = relayBlobObjectUrls.entries().next().value as [string, string] | undefined;
     if (!oldest) break;
     relayBlobObjectUrls.delete(oldest[0]);
+    safeRevokeRelayObjectUrl(oldest[1]);
   }
 }
 
 export function uncacheRelayBlobObjectUrl(vaultUid: string, hash?: string): void {
   if (hash !== undefined) {
-    relayBlobObjectUrls.delete(blobStoreKey(vaultUid, hash));
+    const key = blobStoreKey(vaultUid, hash);
+    const existing = relayBlobObjectUrls.get(key);
+    if (existing !== undefined) {
+      relayBlobObjectUrls.delete(key);
+      safeRevokeRelayObjectUrl(existing);
+    }
     return;
   }
   const prefix = `${vaultUid}:`;
-  for (const k of Array.from(relayBlobObjectUrls.keys())) {
-    if (k.startsWith(prefix)) relayBlobObjectUrls.delete(k);
+  const removed: string[] = [];
+  for (const [k, url] of Array.from(relayBlobObjectUrls.entries())) {
+    if (k.startsWith(prefix)) {
+      relayBlobObjectUrls.delete(k);
+      removed.push(url);
+    }
+  }
+  for (const url of new Set(removed)) {
+    safeRevokeRelayObjectUrl(url);
   }
 }
 
@@ -271,7 +328,12 @@ export function peekRelayBlobObjectUrl(rawUrl: string): string | null {
   if (!parsed) return null;
   const key = blobStoreKey(parsed.vaultUid, parsed.hash);
   const hit = relayBlobObjectUrls.get(key);
-  if (hit) return hit;
+  if (hit) {
+    // Refresh LRU recency
+    relayBlobObjectUrls.delete(key);
+    relayBlobObjectUrls.set(key, hit);
+    return hit;
+  }
   // Trigger best-effort async hydration from IndexedDB on cache miss.
   if (!relayBlobResolving.has(key)) {
     void resolveRelayBlobUrl(rawUrl);
@@ -288,16 +350,22 @@ export async function resolveRelayBlobUrl(
   if (!parsed) return null;
   const key = blobStoreKey(parsed.vaultUid, parsed.hash);
   const cached = relayBlobObjectUrls.get(key);
-  if (cached) return cached;
+  if (cached) {
+    relayBlobObjectUrls.delete(key);
+    relayBlobObjectUrls.set(key, cached);
+    return cached;
+  }
   if (relayBlobResolving.has(key)) return null;
   relayBlobResolving.add(key);
   try {
     const bytes = await getLocalRelayBlob(parsed.vaultUid, parsed.hash);
     if (!bytes) return null;
+    const alreadyCached = relayBlobObjectUrls.get(key);
+    if (alreadyCached) return alreadyCached;
     if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return null;
     const blob = new Blob([bytes as BlobPart], { type: mimeType || "application/octet-stream" });
     const objUrl = URL.createObjectURL(blob);
-    cacheRelayBlobObjectUrl(parsed.vaultUid, parsed.hash, objUrl);
+    cacheRelayBlobObjectUrl(parsed.vaultUid, parsed.hash, objUrl, true);
     notifyRelayBlobUrlListeners();
     return objUrl;
   } catch {

@@ -1,4 +1,4 @@
-import { isBackingList, isTemplateNode, isTrashedNode, parseNodeAliases, type ModelForm, type TrackrNode } from "./api";
+import { isBackingList, isTemplateNode, isTrashedNode, parseNodeAliases, structuralKeyOf, type ModelForm, type TrackrNode } from "./api";
 import { extractCanvasLinkedTitles, isCanvasPageNode } from "./canvasDiagram";
 import { isBlockMarkerLine, stripAllEmbedMarkers } from "./docEmbeds";
 import { isCollectionPage, isRow } from "./pageView";
@@ -74,7 +74,17 @@ interface NodeMentionCacheEntry {
 
 const nodeLinkCache = new WeakMap<TrackrNode, NodeLinkCacheEntry>();
 const nodeAliasCache = new WeakMap<TrackrNode, NodeAliasCacheEntry>();
-const nodeMentionCache = new WeakMap<TrackrNode, NodeMentionCacheEntry>();
+
+/** Bounded LRU limits for lowercased body copies used by unlinked-mention scans. */
+export const MENTION_CACHE_MAX_ENTRIES = 256;
+export const MENTION_CACHE_MAX_CHARS = 2 * 1024 * 1024;
+const nodeMentionCache = new Map<TrackrNode, NodeMentionCacheEntry>();
+let nodeMentionCacheChars = 0;
+
+/** Returns current bounded entry and character counts for the unlinked-mention cache. */
+export function getMentionCacheStats(): { entries: number; chars: number } {
+  return { entries: nodeMentionCache.size, chars: nodeMentionCacheChars };
+}
 
 interface NodeUnresolvedBodyCacheEntry {
   body: string;
@@ -158,13 +168,39 @@ function getNodeAliases(node: TrackrNode): string[] {
 
 function getNodeMentionCache(node: TrackrNode, body: string): NodeMentionCacheEntry {
   const hit = nodeMentionCache.get(node);
-  if (hit && hit.body === body) return hit;
+  if (hit && hit.body === body) {
+    // Refresh LRU recency
+    nodeMentionCache.delete(node);
+    nodeMentionCache.set(node, hit);
+    return hit;
+  }
+  if (hit) {
+    nodeMentionCacheChars = Math.max(0, nodeMentionCacheChars - hit.lowerBody.length);
+    nodeMentionCache.delete(node);
+  }
   const entry: NodeMentionCacheEntry = {
     body,
     lowerBody: body.toLowerCase(),
     excluded: null,
   };
-  nodeMentionCache.set(node, entry);
+  const len = entry.lowerBody.length;
+  if (len <= MENTION_CACHE_MAX_CHARS) {
+    while (
+      nodeMentionCache.size > 0 &&
+      (nodeMentionCache.size >= MENTION_CACHE_MAX_ENTRIES ||
+        nodeMentionCacheChars + len > MENTION_CACHE_MAX_CHARS)
+    ) {
+      const oldestKey = nodeMentionCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = nodeMentionCache.get(oldestKey);
+      nodeMentionCache.delete(oldestKey);
+      if (oldest) {
+        nodeMentionCacheChars = Math.max(0, nodeMentionCacheChars - oldest.lowerBody.length);
+      }
+    }
+    nodeMentionCache.set(node, entry);
+    nodeMentionCacheChars += len;
+  }
   return entry;
 }
 
@@ -536,12 +572,24 @@ export function extractVaultUnresolvedLinks(allNodes: TrackrNode[]): UnresolvedL
 /** Alias for `extractVaultUnresolvedLinks` for Quick Switcher and Graph consumers. */
 export const extractUnresolvedLinks = extractVaultUnresolvedLinks;
 
+const vaultTitleIndexCache = new WeakMap<readonly TrackrNode[], Map<string, TrackrNode>>();
+
+function getCachedVaultTitleIndex(allNodes: readonly TrackrNode[]): Map<string, TrackrNode> {
+  const key = structuralKeyOf(allNodes);
+  let cached = vaultTitleIndexCache.get(key);
+  if (!cached) {
+    const active = key.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
+    cached = buildTitleIndex(active);
+    vaultTitleIndexCache.set(key, cached);
+  }
+  return cached;
+}
+
 /** True when `target` matches any active page's title or alias (case-insensitive). */
 export function hasMatchingVaultTitle(target: string, allNodes: TrackrNode[]): boolean {
   const key = target.trim().toLowerCase();
   if (!key) return false;
-  const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
-  return buildTitleIndex(active).has(key);
+  return getCachedVaultTitleIndex(allNodes).has(key);
 }
 
 export function analyzeVaultHealth(
@@ -549,7 +597,8 @@ export function analyzeVaultHealth(
   formsByModel?: Record<string, ModelForm>,
 ): VaultHealthReport {
   const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
-  const graph = buildWorkspaceGraph(active, formsByModel);
+  // Pass `allNodes` directly so `buildWorkspaceGraph` hits its WeakMap cache shared with GraphModal/RightSidebar.
+  const graph = buildWorkspaceGraph(allNodes, formsByModel);
   const unresolvedLinks = extractVaultUnresolvedLinks(allNodes);
 
   const statusCounts = { canon: 0, draft: 0, stub: 0, other: 0 };
@@ -675,12 +724,16 @@ export interface OutgoingLinksResult {
  * Extracts all unique outgoing [[wikilinks]] from a note's body and string properties,
  * partitioned into resolved vault pages (matching title or alias) and unresolved phantom targets.
  */
+export function hasOutgoingWikilinkTargets(node: TrackrNode): boolean {
+  const linkCache = getNodeWikilinkCache(node);
+  return linkCache.bodyTargets.length > 0 || linkCache.propTargets.length > 0;
+}
+
 export function extractOutgoingLinks(
   node: TrackrNode,
   allNodes: TrackrNode[],
 ): OutgoingLinksResult {
-  const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
-  const titleIdx = buildTitleIndex(active);
+  const titleIdx = getCachedVaultTitleIndex(allNodes);
   const linkCache = getNodeWikilinkCache(node);
   const rawTargets: string[] = [...linkCache.bodyTargets];
   for (const entry of linkCache.propTargets) {
@@ -746,12 +799,58 @@ const OPEN_TASK_LINE_RE = /^\s*[-*+]\s+\[ \]\s+(.+)$/;
 const HEADING_CTX_RE = /^#{1,6}\s+(.+?)\s*#*\s*$/;
 const CODE_FENCE_RE = /^\s*(`{3,}|~{3,})/;
 
+interface NodeOpenTasksCacheEntry {
+  body: string;
+  tasks: VaultOpenTask[];
+}
+const nodeOpenTasksCache = new WeakMap<TrackrNode, NodeOpenTasksCacheEntry>();
+const vaultOpenTasksCache = new WeakMap<readonly TrackrNode[], VaultOpenTask[]>();
+
+function getNodeOpenTasks(node: TrackrNode): VaultOpenTask[] {
+  const body = node.body_md;
+  if (!body || !body.includes("[ ]")) return [];
+  const hit = nodeOpenTasksCache.get(node);
+  if (hit && hit.body === body) return hit.tasks;
+
+  const tasks: VaultOpenTask[] = [];
+  const lines = body.split(/\r?\n/);
+  let fence = "";
+  let heading: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (isBlockMarkerLine(line)) continue;
+    const fm = line.match(CODE_FENCE_RE);
+    if (fm) {
+      if (!fence) fence = fm[1][0];
+      else if (line.trim().startsWith(fence.repeat(3))) fence = "";
+      continue;
+    }
+    if (fence) continue;
+    const hm = line.match(HEADING_CTX_RE);
+    if (hm) {
+      heading = hm[1].trim();
+      continue;
+    }
+    const tm = line.match(OPEN_TASK_LINE_RE);
+    if (tm) {
+      const text = tm[1].trim();
+      if (text) tasks.push({ node, lineIdx: i, text, heading });
+    }
+  }
+  nodeOpenTasksCache.set(node, { body, tasks });
+  return tasks;
+}
+
 /**
  * Extracts all unchecked `- [ ]` tasks across active vault pages (skipping Canvas
  * diagrams, private backing lists, templates, trash, code fences, and block markers),
  * preserving 0-based line index and enclosing Markdown heading for context.
+ * Cached both per-node and per-snapshot via WeakMaps so unchanged notes aren't rescanned.
  */
 export function extractVaultOpenTasks(allNodes: TrackrNode[]): VaultOpenTask[] {
+  const cached = vaultOpenTasksCache.get(allNodes);
+  if (cached) return cached;
+
   const out: VaultOpenTask[] = [];
   for (const node of allNodes) {
     if (
@@ -762,33 +861,12 @@ export function extractVaultOpenTasks(allNodes: TrackrNode[]): VaultOpenTask[] {
     ) {
       continue;
     }
-    const body = node.body_md;
-    if (!body || !body.includes("[ ]")) continue;
-    const lines = body.split(/\r?\n/);
-    let fence = "";
-    let heading: string | null = null;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (isBlockMarkerLine(line)) continue;
-      const fm = line.match(CODE_FENCE_RE);
-      if (fm) {
-        if (!fence) fence = fm[1][0];
-        else if (line.trim().startsWith(fence.repeat(3))) fence = "";
-        continue;
-      }
-      if (fence) continue;
-      const hm = line.match(HEADING_CTX_RE);
-      if (hm) {
-        heading = hm[1].trim();
-        continue;
-      }
-      const tm = line.match(OPEN_TASK_LINE_RE);
-      if (tm) {
-        const text = tm[1].trim();
-        if (text) out.push({ node, lineIdx: i, text, heading });
-      }
+    const tasks = getNodeOpenTasks(node);
+    for (let i = 0; i < tasks.length; i++) {
+      out.push(tasks[i]);
     }
   }
+  vaultOpenTasksCache.set(allNodes, out);
   return out;
 }
 

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show, type Accessor } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, type Accessor } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { isInternalPropKey, type TrackrNode } from "./api";
 import {
@@ -71,6 +71,16 @@ export function PageHoverPreview(props: PageHoverPreviewProps) {
   let nestedHideTimer: number | undefined;
   let pendingNestedTriggerEl: HTMLElement | null = null;
   let overNestedCard = false;
+  let stopHeaderDrag: (() => void) | null = null;
+
+  const cleanupHeaderDrag = () => {
+    if (stopHeaderDrag) {
+      const fn = stopHeaderDrag;
+      stopHeaderDrag = null;
+      fn();
+    }
+  };
+  onCleanup(cleanupHeaderDrag);
 
   const clearNestedTimers = () => {
     if (nestedShowTimer !== undefined) {
@@ -103,6 +113,7 @@ export function PageHoverPreview(props: PageHoverPreviewProps) {
 
   const closePreview = (force = false) => {
     if (pinned() && !force) return;
+    cleanupHeaderDrag();
     clearTimers();
     closeNested();
     pendingTriggerEl = null;
@@ -523,11 +534,17 @@ export function PageHoverPreview(props: PageHoverPreviewProps) {
                     );
                   };
                   const onUp = () => {
+                    cleanupHeaderDrag();
+                  };
+                  cleanupHeaderDrag();
+                  stopHeaderDrag = () => {
                     window.removeEventListener("pointermove", onMove);
                     window.removeEventListener("pointerup", onUp);
+                    window.removeEventListener("pointercancel", onUp);
                   };
                   window.addEventListener("pointermove", onMove);
                   window.addEventListener("pointerup", onUp);
+                  window.addEventListener("pointercancel", onUp);
                 }}
               >
                 <div class="wikilink-hover-title-col">

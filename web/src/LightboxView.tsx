@@ -11,6 +11,7 @@ import { type TrackrNode } from "./api";
 import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { resolveLightboxMedia } from "./collectionViewsEngine";
 import { extractPlainMarkdownExcerpt } from "./markdownHelpers";
+import { createKeySelector, shallowArrayEqual } from "./reactive";
 
 const EDITORIAL_ACCENTS = [
   "#7aa2e3", // soft slate-blue
@@ -70,26 +71,36 @@ export function LightboxView(props: LightboxViewProps) {
     return idx >= 0 ? media()[idx] : null;
   });
 
+  const activeNodeId = createMemo(() => activeItem()?.node.id ?? null);
+  const isThumbSelected = createKeySelector(activeNodeId);
+
   // Window large filmstrips (±30 items around active index) so full-res image bitmaps
   // don't flood WebKit / browser memory when a collection has hundreds of photos.
-  const filmstripWindow = createMemo(() => {
-    const list = media();
-    if (list.length <= FILMSTRIP_WINDOW_THRESHOLD) {
-      return {
-        start: 0,
-        end: list.length,
-        entries: list.map((m, index) => ({ m, index })),
-      };
-    }
-    const center = Math.max(0, activeIdx());
-    const start = Math.max(0, center - FILMSTRIP_WINDOW_RADIUS);
-    const end = Math.min(list.length, center + FILMSTRIP_WINDOW_RADIUS + 1);
-    const entries: { m: (typeof list)[number]; index: number }[] = [];
-    for (let i = start; i < end; i++) {
-      entries.push({ m: list[i], index: i });
-    }
-    return { start, end, entries };
-  });
+  // Keep direct references to `media()` items (no fresh wrapper objects) so Solid `<For>`
+  // only mounts/unmounts entering/exiting thumbnails instead of remounting all 61 images.
+  const filmstripBounds = createMemo(
+    () => {
+      const len = media().length;
+      if (len <= FILMSTRIP_WINDOW_THRESHOLD) {
+        return { start: 0, end: len };
+      }
+      const center = Math.max(0, activeIdx());
+      const start = Math.max(0, center - FILMSTRIP_WINDOW_RADIUS);
+      const end = Math.min(len, center + FILMSTRIP_WINDOW_RADIUS + 1);
+      return { start, end };
+    },
+    { equals: (a, b) => a.start === b.start && a.end === b.end },
+  );
+
+  const filmstripItems = createMemo(
+    () => {
+      const list = media();
+      const { start, end } = filmstripBounds();
+      if (start === 0 && end === list.length) return list;
+      return list.slice(start, end);
+    },
+    { equals: shallowArrayEqual },
+  );
 
   function selectIdx(nextIdx: number) {
     const list = media();
@@ -263,21 +274,19 @@ export function LightboxView(props: LightboxViewProps) {
             </div>
 
             <div class="lb-filmstrip">
-              <Show when={filmstripWindow().start > 0}>
+              <Show when={filmstripBounds().start > 0}>
                 <button
                   type="button"
                   class="lb-thumb lb-thumb-more"
-                  title={`Show earlier items (${filmstripWindow().start} before)`}
-                  onClick={() => selectIdx(Math.max(0, filmstripWindow().start - 1))}
+                  title={`Show earlier items (${filmstripBounds().start} before)`}
+                  onClick={() => selectIdx(Math.max(0, filmstripBounds().start - 1))}
                 >
-                  <span class="lb-thumb-label">‹ +{filmstripWindow().start}</span>
+                  <span class="lb-thumb-label">‹ +{filmstripBounds().start}</span>
                 </button>
               </Show>
-              <For each={filmstripWindow().entries}>
-                {(entry) => {
-                  const m = entry.m;
-                  const idx = entry.index;
-                  const isSel = () => idx === activeIdx();
+              <For each={filmstripItems()}>
+                {(m, i) => {
+                  const isSel = () => isThumbSelected(m.node.id);
                   return (
                     <button
                       type="button"
@@ -296,7 +305,7 @@ export function LightboxView(props: LightboxViewProps) {
                             ? { "--lb-accent": editorialAccent(m.node.id) }
                             : undefined
                       }
-                      onClick={() => selectIdx(idx)}
+                      onClick={() => selectIdx(filmstripBounds().start + i())}
                       onDblClick={() => props.onOpenNode(m.node)}
                     >
                       <Show
@@ -323,14 +332,14 @@ export function LightboxView(props: LightboxViewProps) {
                   );
                 }}
               </For>
-              <Show when={filmstripWindow().end < media().length}>
+              <Show when={filmstripBounds().end < media().length}>
                 <button
                   type="button"
                   class="lb-thumb lb-thumb-more"
-                  title={`Show later items (${media().length - filmstripWindow().end} more)`}
-                  onClick={() => selectIdx(Math.min(media().length - 1, filmstripWindow().end))}
+                  title={`Show later items (${media().length - filmstripBounds().end} more)`}
+                  onClick={() => selectIdx(Math.min(media().length - 1, filmstripBounds().end))}
                 >
-                  <span class="lb-thumb-label">+{media().length - filmstripWindow().end} ›</span>
+                  <span class="lb-thumb-label">+{media().length - filmstripBounds().end} ›</span>
                 </button>
               </Show>
             </div>

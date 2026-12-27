@@ -1,7 +1,7 @@
 // The screen-space chrome over the diagram: the floating selection toolbar,
 // the creation dock, and the zoom/grid/history controls.
 
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Attachment, TrackrNode } from "../api";
 import {
   CANVAS_COLOR_PRESETS,
@@ -30,64 +30,105 @@ export function DiagramSelectionBar(props: ChromeProps) {
   const s = props.state;
   const a = props.actions;
 
-  // Compute screen-space anchor for the floating selection toolbar
-  const selectionToolbarPos = createMemo(() => {
-    const selNodes = s.doc().nodes.filter((n) => s.selectedNodeIds().has(n.id));
-    if (selNodes.length > 0) {
-      const b = computeCanvasBounds(selNodes)!;
-      return {
-        kind: "nodes" as const,
-        left: b.cx * s.zoom() + s.tx(),
-        top: b.minY * s.zoom() + s.ty() - 12,
-        singleNode: selNodes.length === 1 ? selNodes[0] : null,
-      };
-    }
-    const selEdge = s.doc().edges.find((e) => e.id === s.selectedEdgeId());
-    if (selEdge) {
-      const fn = s.nodeById().get(selEdge.fromNode);
-      const tn = s.nodeById().get(selEdge.toNode);
-      if (fn && tn) {
-        const curve = edgeCurveBetween(selEdge, fn, tn);
+  // World-space selection target (only recomputed when selection or doc changes, NOT on pan/zoom)
+  const selectionTarget = createMemo(() => {
+    const selIds = s.selectedNodeIds();
+    if (selIds.size > 0) {
+      const selNodes = s.doc().nodes.filter((n) => selIds.has(n.id));
+      if (selNodes.length > 0) {
+        const b = computeCanvasBounds(selNodes)!;
         return {
-          kind: "edge" as const,
-          left: curve.mx * s.zoom() + s.tx(),
-          top: curve.my * s.zoom() + s.ty() - 16,
-          edge: selEdge,
+          kind: "nodes" as const,
+          worldX: b.cx,
+          worldY: b.minY,
+          offsetY: -12,
+          singleNode: selNodes.length === 1 ? selNodes[0] : null,
         };
+      }
+    }
+    const selEdgeId = s.selectedEdgeId();
+    if (selEdgeId) {
+      const selEdge = s.doc().edges.find((e) => e.id === selEdgeId);
+      if (selEdge) {
+        const fn = s.nodeById().get(selEdge.fromNode);
+        const tn = s.nodeById().get(selEdge.toNode);
+        if (fn && tn) {
+          const curve = edgeCurveBetween(selEdge, fn, tn);
+          return {
+            kind: "edge" as const,
+            worldX: curve.mx,
+            worldY: curve.my,
+            offsetY: -16,
+            edge: selEdge,
+          };
+        }
       }
     }
     return null;
   });
 
+  // Lightweight screen-space anchor derived purely from cached world anchor + pan/zoom
+  const selectionScreenPos = createMemo(() => {
+    const target = selectionTarget();
+    if (!target) return null;
+    const z = s.zoom();
+    return {
+      left: target.worldX * z + s.tx(),
+      top: target.worldY * z + s.ty() + target.offsetY,
+    };
+  });
+
   const [barSize, setBarSize] = createSignal({ w: 320, h: 36 });
-  let barEl: HTMLDivElement | undefined;
-  const syncBarSize = () => {
-    if (!barEl) return;
-    const w = barEl.offsetWidth;
-    const h = barEl.offsetHeight;
-    if (w > 0 && h > 0) {
-      setBarSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+  let barRo: ResizeObserver | null = null;
+  const disconnectBarRo = () => {
+    if (barRo) {
+      barRo.disconnect();
+      barRo = null;
     }
   };
+  onCleanup(disconnectBarRo);
+
+  const attachBarEl = (el: HTMLDivElement) => {
+    disconnectBarRo();
+    const updateSize = (w: number, h: number) => {
+      const rw = Math.round(w);
+      const rh = Math.round(h);
+      if (rw > 0 && rh > 0) {
+        setBarSize((prev) => (prev.w === rw && prev.h === rh ? prev : { w: rw, h: rh }));
+      }
+    };
+    updateSize(el.offsetWidth, el.offsetHeight);
+    if (typeof ResizeObserver !== "undefined") {
+      barRo = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const box = Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize;
+        if (box && box.inlineSize > 0 && box.blockSize > 0) {
+          updateSize(box.inlineSize, box.blockSize);
+        } else if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+          updateSize(entry.contentRect.width, entry.contentRect.height);
+        }
+      });
+      barRo.observe(el);
+    }
+  };
+
   createEffect(
-    () => selectionToolbarPos(),
-    (pos) => {
-      if (pos) queueMicrotask(syncBarSize);
+    () => Boolean(!s.editingNodeId() && !s.isReadOnly() && selectionTarget()),
+    (shown) => {
+      if (!shown) disconnectBarRo();
     },
   );
 
   return (
-    <Show when={!s.editingNodeId() && !s.isReadOnly() ? selectionToolbarPos() : null}>
+    <Show when={!s.editingNodeId() && !s.isReadOnly() ? selectionTarget() : null}>
       {(tb) => (
         <div
-          ref={(el) => {
-            barEl = el;
-            syncBarSize();
-          }}
+          ref={attachBarEl}
           class="cd-selection-bar"
           style={{
-            left: `${Math.max(8, Math.round(tb().left - barSize().w / 2))}px`,
-            top: `${Math.max(10, Math.round(tb().top - barSize().h))}px`,
+            left: `${Math.max(8, Math.round((selectionScreenPos()?.left ?? 0) - barSize().w / 2))}px`,
+            top: `${Math.max(10, Math.round((selectionScreenPos()?.top ?? 0) - barSize().h))}px`,
           }}
           onPointerDown={(e) => e.stopPropagation()}
         >
@@ -812,39 +853,129 @@ export function DiagramMinimap(props: { state: DiagramState }) {
   const W = 176;
   const H = 114;
 
-  const mapGeom = createMemo(() => {
+  // Static content-derived minimap transform: ONLY recomputes when nodes change, never on pan/zoom.
+  const contentGeom = createMemo(() => {
     const nodes = s.doc().nodes;
-    const vs = s.viewportSize();
-    const vpWorldMinX = -s.tx() / s.zoom();
-    const vpWorldMinY = -s.ty() / s.zoom();
-    const vpWorldW = vs.width / s.zoom();
-    const vpWorldH = vs.height / s.zoom();
     const nodeBounds = computeCanvasBounds(nodes);
-    const minX = nodeBounds ? Math.min(nodeBounds.minX, vpWorldMinX) - 120 : vpWorldMinX - 120;
-    const minY = nodeBounds ? Math.min(nodeBounds.minY, vpWorldMinY) - 120 : vpWorldMinY - 120;
-    const maxX = nodeBounds ? Math.max(nodeBounds.maxX, vpWorldMinX + vpWorldW) + 120 : vpWorldMinX + vpWorldW + 120;
-    const maxY = nodeBounds ? Math.max(nodeBounds.maxY, vpWorldMinY + vpWorldH) + 120 : vpWorldMinY + vpWorldH + 120;
+    if (!nodeBounds) {
+      return { scale: 1, offX: W / 2, offY: H / 2 };
+    }
+    const pad = 160;
+    const minX = nodeBounds.minX - pad;
+    const minY = nodeBounds.minY - pad;
+    const maxX = nodeBounds.maxX + pad;
+    const maxY = nodeBounds.maxY + pad;
     const spanW = Math.max(200, maxX - minX);
     const spanH = Math.max(150, maxY - minY);
     const scale = Math.min((W - 12) / spanW, (H - 12) / spanH);
     const offX = (W - spanW * scale) / 2 - minX * scale;
     const offY = (H - spanH * scale) / 2 - minY * scale;
-    return {
-      scale,
-      offX,
-      offY,
-      vpX: vpWorldMinX * scale + offX,
-      vpY: vpWorldMinY * scale + offY,
-      vpW: Math.max(10, vpWorldW * scale),
-      vpH: Math.max(8, vpWorldH * scale),
-    };
+    return { scale, offX, offY };
   });
 
-  function panToClientPos(svgEl: SVGSVGElement, clientX: number, clientY: number) {
-    const rect = svgEl.getBoundingClientRect();
+  const groupRects = createMemo(() => {
+    const { scale, offX, offY } = contentGeom();
+    const out: Array<{
+      id: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      fill: string;
+      stroke: string;
+    }> = [];
+    for (const g of s.doc().nodes) {
+      if (g.type !== "group") continue;
+      const col = resolveCanvasColor(g.color);
+      out.push({
+        id: g.id,
+        x: g.x * scale + offX,
+        y: g.y * scale + offY,
+        width: Math.max(4, g.width * scale),
+        height: Math.max(4, g.height * scale),
+        fill: col ? col.bg : "rgba(128,128,128,0.12)",
+        stroke: col ? col.border : "var(--border)",
+      });
+    }
+    return out;
+  });
+
+  const edgeLines = createMemo(() => {
+    const { scale, offX, offY } = contentGeom();
+    const map = s.nodeById();
+    const out: Array<{ id: string; x1: number; y1: number; x2: number; y2: number }> = [];
+    for (const e of s.doc().edges) {
+      const fn = map.get(e.fromNode);
+      const tn = map.get(e.toNode);
+      if (!fn || !tn) continue;
+      out.push({
+        id: e.id,
+        x1: (fn.x + fn.width / 2) * scale + offX,
+        y1: (fn.y + fn.height / 2) * scale + offY,
+        x2: (tn.x + tn.width / 2) * scale + offX,
+        y2: (tn.y + tn.height / 2) * scale + offY,
+      });
+    }
+    return out;
+  });
+
+  const cardRects = createMemo(() => {
+    const { scale, offX, offY } = contentGeom();
+    const out: Array<{
+      id: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      baseFill: string;
+    }> = [];
+    for (const n of s.doc().nodes) {
+      if (n.type === "group") continue;
+      const col = resolveCanvasColor(n.color);
+      out.push({
+        id: n.id,
+        x: n.x * scale + offX,
+        y: n.y * scale + offY,
+        width: Math.max(3, n.width * scale),
+        height: Math.max(3, n.height * scale),
+        baseFill: col ? col.stroke : "var(--text-soft, var(--muted))",
+      });
+    }
+    return out;
+  });
+
+  // Lightweight live viewport indicator: the ONLY element reacting to pan/zoom.
+  const vpRect = createMemo(() => {
+    const { scale, offX, offY } = contentGeom();
+    const vs = s.viewportSize();
+    const z = s.zoom();
+    const vpWorldMinX = -s.tx() / z;
+    const vpWorldMinY = -s.ty() / z;
+    const vpWorldW = vs.width / z;
+    const vpWorldH = vs.height / z;
+    const width = Math.min(W - 2, Math.max(10, vpWorldW * scale));
+    const height = Math.min(H - 2, Math.max(8, vpWorldH * scale));
+    const rawX = vpWorldMinX * scale + offX;
+    const rawY = vpWorldMinY * scale + offY;
+    const x = Math.max(-width + 6, Math.min(W - 6, rawX));
+    const y = Math.max(-height + 6, Math.min(H - 6, rawY));
+    return { x, y, width, height };
+  });
+
+  let stopMinimapDrag: (() => void) | null = null;
+  const cleanupMinimapDrag = () => {
+    if (stopMinimapDrag) {
+      const fn = stopMinimapDrag;
+      stopMinimapDrag = null;
+      fn();
+    }
+  };
+  onCleanup(cleanupMinimapDrag);
+
+  function panToClientPos(rect: DOMRect, clientX: number, clientY: number) {
     const mx = clientX - rect.left;
     const my = clientY - rect.top;
-    const g = mapGeom();
+    const g = contentGeom();
     const wx = (mx - g.offX) / g.scale;
     const wy = (my - g.offY) / g.scale;
     const vs = s.viewportSize();
@@ -861,75 +992,96 @@ export function DiagramMinimap(props: { state: DiagramState }) {
           class="cd-minimap-svg"
           onPointerDown={(e) => {
             e.stopPropagation();
-            const svgEl = e.currentTarget;
-            panToClientPos(svgEl, e.clientX, e.clientY);
-            const move = (ev: PointerEvent) => panToClientPos(svgEl, ev.clientX, ev.clientY);
-            const up = () => {
+            cleanupMinimapDrag();
+            const svgRect = e.currentTarget.getBoundingClientRect();
+            panToClientPos(svgRect, e.clientX, e.clientY);
+            let rafId: number | null = null;
+            let pendingEv: PointerEvent | null = null;
+            const move = (ev: PointerEvent) => {
+              if (typeof requestAnimationFrame !== "function") {
+                panToClientPos(svgRect, ev.clientX, ev.clientY);
+                return;
+              }
+              pendingEv = ev;
+              if (rafId === null) {
+                rafId = requestAnimationFrame(() => {
+                  rafId = null;
+                  const latest = pendingEv;
+                  pendingEv = null;
+                  if (latest) panToClientPos(svgRect, latest.clientX, latest.clientY);
+                });
+              }
+            };
+            const stop = () => {
+              if (rafId !== null && typeof cancelAnimationFrame === "function") {
+                cancelAnimationFrame(rafId);
+              }
+              rafId = null;
+              pendingEv = null;
               window.removeEventListener("pointermove", move);
               window.removeEventListener("pointerup", up);
+              window.removeEventListener("pointercancel", up);
             };
+            const up = () => {
+              const flushEv = pendingEv;
+              cleanupMinimapDrag();
+              if (flushEv) panToClientPos(svgRect, flushEv.clientX, flushEv.clientY);
+            };
+            stopMinimapDrag = stop;
             window.addEventListener("pointermove", move);
             window.addEventListener("pointerup", up);
+            window.addEventListener("pointercancel", up);
           }}
         >
-          <For each={s.doc().nodes.filter((n) => n.type === "group")}>
-            {(g) => {
-              const col = resolveCanvasColor(g.color);
-              return (
-                <rect
-                  x={g.x * mapGeom().scale + mapGeom().offX}
-                  y={g.y * mapGeom().scale + mapGeom().offY}
-                  width={Math.max(4, g.width * mapGeom().scale)}
-                  height={Math.max(4, g.height * mapGeom().scale)}
-                  rx={2}
-                  fill={col ? col.bg : "rgba(128,128,128,0.12)"}
-                  stroke={col ? col.border : "var(--border)"}
-                  stroke-width={0.75}
-                />
-              );
-            }}
+          <For each={groupRects()}>
+            {(g) => (
+              <rect
+                x={g.x}
+                y={g.y}
+                width={g.width}
+                height={g.height}
+                rx={2}
+                fill={g.fill}
+                stroke={g.stroke}
+                stroke-width={0.75}
+              />
+            )}
           </For>
-          <For each={s.doc().edges}>
-            {(e) => {
-              const fn = s.nodeById().get(e.fromNode);
-              const tn = s.nodeById().get(e.toNode);
-              if (!fn || !tn) return null;
-              return (
-                <line
-                  x1={(fn.x + fn.width / 2) * mapGeom().scale + mapGeom().offX}
-                  y1={(fn.y + fn.height / 2) * mapGeom().scale + mapGeom().offY}
-                  x2={(tn.x + tn.width / 2) * mapGeom().scale + mapGeom().offX}
-                  y2={(tn.y + tn.height / 2) * mapGeom().scale + mapGeom().offY}
-                  stroke="var(--muted)"
-                  stroke-width={0.8}
-                  stroke-opacity={0.5}
-                />
-              );
-            }}
+          <For each={edgeLines()}>
+            {(e) => (
+              <line
+                x1={e.x1}
+                y1={e.y1}
+                x2={e.x2}
+                y2={e.y2}
+                stroke="var(--muted)"
+                stroke-width={0.8}
+                stroke-opacity={0.5}
+              />
+            )}
           </For>
-          <For each={s.doc().nodes.filter((n) => n.type !== "group")}>
+          <For each={cardRects()}>
             {(n) => {
-              const col = resolveCanvasColor(n.color);
-              const sel = s.selectedNodeIds().has(n.id);
+              const sel = () => s.selectedNodeIds().has(n.id);
               return (
                 <rect
-                  x={n.x * mapGeom().scale + mapGeom().offX}
-                  y={n.y * mapGeom().scale + mapGeom().offY}
-                  width={Math.max(3, n.width * mapGeom().scale)}
-                  height={Math.max(3, n.height * mapGeom().scale)}
+                  x={n.x}
+                  y={n.y}
+                  width={n.width}
+                  height={n.height}
                   rx={1.5}
-                  fill={sel ? "var(--accent)" : col ? col.stroke : "var(--text-soft, var(--muted))"}
-                  fill-opacity={sel ? 0.95 : 0.65}
+                  fill={sel() ? "var(--accent)" : n.baseFill}
+                  fill-opacity={sel() ? 0.95 : 0.65}
                 />
               );
             }}
           </For>
           <rect
             class="cd-minimap-vp"
-            x={mapGeom().vpX}
-            y={mapGeom().vpY}
-            width={mapGeom().vpW}
-            height={mapGeom().vpH}
+            x={vpRect().x}
+            y={vpRect().y}
+            width={vpRect().width}
+            height={vpRect().height}
             rx={2}
           />
         </svg>

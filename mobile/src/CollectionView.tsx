@@ -5780,9 +5780,16 @@ export function CollectionView({
           selectMode={selectMode}
           selectedRowIds={selectedRowIdSet}
           onToggleSelectRow={toggleRowSelected}
+          primaryScroll={primaryScroll}
         />
           );
-          return primaryScroll ? (
+          const selfVirtualizedExtraView =
+            viewMode === "lightbox" ||
+            viewMode === "matrix" ||
+            viewMode === "tree" ||
+            viewMode === "tracker" ||
+            viewMode === "timeline";
+          return primaryScroll && !selfVirtualizedExtraView ? (
             <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 28 }}>
               {extraViewEl}
             </ScrollView>
@@ -5935,65 +5942,70 @@ export function CollectionView({
         )}
 
       {/* Left View Button Sheet: Switch, Create, Rename, Reorder, Duplicate, Delete Views + Per-Layout Sub-Settings in Edit/New */}
-      <CollectionViewsSheet
-        visible={viewsSheetOpen}
-        views={effectiveViews}
-        activeViewId={baseActiveSavedView?.id ?? "default"}
-        activeViewMode={viewMode}
-        allColumns={fields.map((f) => f.name)}
-        numericColumns={fields.filter((f) => f.kind === "number").map((f) => f.name)}
-        fieldSpecs={effectiveFieldSpecs}
-        modelForm={modelForm}
-        defaultChronicleAxis={detectDefaultChronicleAxis(
-          fields.map((f) => f.name),
-          primaryDateField,
-        )}
-        canManageViews={canMutateConfig && !isViewLocked}
-        server={server}
-        workspaceId={workspaceId}
-        onClose={() => setViewsSheetOpen(false)}
-        onSelectLayout={(mode) => {
-          if (isViewLocked) {
-            Alert.alert("View locked", "Unlock this view to change layout.");
-            return;
-          }
-          setViewMode(mode);
-          setLocalViewOverrides((prev) => ({ ...prev, type: mode }));
-        }}
-        onPatchActiveView={persistPatchActiveView}
-        onSaveViews={handleSaveViewsList}
-      />
+      {viewsSheetOpen && (
+        <CollectionViewsSheet
+          visible
+          views={effectiveViews}
+          activeViewId={baseActiveSavedView?.id ?? "default"}
+          activeViewMode={viewMode}
+          allColumns={fields.map((f) => f.name)}
+          numericColumns={fields.filter((f) => f.kind === "number").map((f) => f.name)}
+          fieldSpecs={effectiveFieldSpecs}
+          modelForm={modelForm}
+          defaultChronicleAxis={detectDefaultChronicleAxis(
+            fields.map((f) => f.name),
+            primaryDateField,
+          )}
+          canManageViews={canMutateConfig && !isViewLocked}
+          server={server}
+          workspaceId={workspaceId}
+          onClose={() => setViewsSheetOpen(false)}
+          onSelectLayout={(mode) => {
+            if (isViewLocked) {
+              Alert.alert("View locked", "Unlock this view to change layout.");
+              return;
+            }
+            setViewMode(mode);
+            setLocalViewOverrides((prev) => ({ ...prev, type: mode }));
+          }}
+          onPatchActiveView={persistPatchActiveView}
+          onSaveViews={handleSaveViewsList}
+        />
+      )}
 
       {/* Dedicated Properties Sheet: View, Toggle Visibility, Reorder, Add, Edit & Delete Properties */}
-      <CollectionPropertiesSheet
-        visible={propsSheetOpen}
-        allColumns={fields.map((f) => f.name)}
-        hiddenCols={activeSavedView?.hiddenCols ?? []}
-        colOrder={activeSavedView?.colOrder ?? []}
-        fieldSpecs={effectiveFieldSpecs}
-        modelForm={modelForm}
-        rows={rows}
-        allNodes={effectiveAllNodes}
-        allBlocks={allBlocks}
-        currentBlockId={block?.id}
-        currentCollectionTitle={title || blockCfg.title || undefined}
-        availableModels={availableModels}
-        canMutateSchema={canMutateConfig}
-        locked={isViewLocked}
-        onToggleLock={canMutateConfig ? handleToggleViewLock : undefined}
-        initialMode={propsSheetInitialMode}
-        onClose={() => setPropsSheetOpen(false)}
-        onToggleColumn={toggleColumnVisibility}
-        onShowAllColumns={showAllColumns}
-        onMoveColumn={moveColumnOrder}
-        onSaveFieldSpec={handleSaveFieldSpec}
-        onDeleteFieldSpec={handleDeleteFieldSpec}
-        onSaveSchemaAsModel={onSaveSchemaAsModel}
-      />
+      {propsSheetOpen && (
+        <CollectionPropertiesSheet
+          visible
+          allColumns={fields.map((f) => f.name)}
+          hiddenCols={activeSavedView?.hiddenCols ?? []}
+          colOrder={activeSavedView?.colOrder ?? []}
+          fieldSpecs={effectiveFieldSpecs}
+          modelForm={modelForm}
+          rows={rows}
+          allNodes={effectiveAllNodes}
+          allBlocks={allBlocks}
+          currentBlockId={block?.id}
+          currentCollectionTitle={title || blockCfg.title || undefined}
+          availableModels={availableModels}
+          canMutateSchema={canMutateConfig}
+          locked={isViewLocked}
+          onToggleLock={canMutateConfig ? handleToggleViewLock : undefined}
+          initialMode={propsSheetInitialMode}
+          onClose={() => setPropsSheetOpen(false)}
+          onToggleColumn={toggleColumnVisibility}
+          onShowAllColumns={showAllColumns}
+          onMoveColumn={moveColumnOrder}
+          onSaveFieldSpec={handleSaveFieldSpec}
+          onDeleteFieldSpec={handleDeleteFieldSpec}
+          onSaveSchemaAsModel={onSaveSchemaAsModel}
+        />
+      )}
 
       {/* Collection Tools Bottom Sheet (replaces cramped toolbar icon soup) */}
+      {toolsSheetOpen && (
       <BottomSheet
-        visible={toolsSheetOpen}
+        visible
         onClose={() => setToolsSheetOpen(false)}
         title="Collection tools"
       >
@@ -6227,27 +6239,31 @@ export function CollectionView({
           )}
         </ScrollView>
       </BottomSheet>
+      )}
 
       {/* Right Sliders Button Sheet: Filters, Multi-Sort, Columns, Summaries, Highlights */}
-      <CollectionViewConfigSheet
-        visible={configSheetOpen}
-        views={effectiveViews}
-        activeViewId={baseActiveSavedView?.id ?? "default"}
-        allColumns={fields.map((f) => f.name)}
-        numericColumns={fields.filter((f) => f.kind === "number").map((f) => f.name)}
-        fieldSpecs={effectiveFieldSpecs}
-        modelForm={modelForm}
-        rows={rows}
-        locked={isViewLocked}
-        onToggleLock={canMutateConfig ? handleToggleViewLock : undefined}
-        initialTab={configInitialTab}
-        onClose={() => setConfigSheetOpen(false)}
-        onSaveViews={handleSaveViewsList}
-      />
+      {configSheetOpen && (
+        <CollectionViewConfigSheet
+          visible
+          views={effectiveViews}
+          activeViewId={baseActiveSavedView?.id ?? "default"}
+          allColumns={fields.map((f) => f.name)}
+          numericColumns={fields.filter((f) => f.kind === "number").map((f) => f.name)}
+          fieldSpecs={effectiveFieldSpecs}
+          modelForm={modelForm}
+          rows={rows}
+          locked={isViewLocked}
+          onToggleLock={canMutateConfig ? handleToggleViewLock : undefined}
+          initialTab={configInitialTab}
+          onClose={() => setConfigSheetOpen(false)}
+          onSaveViews={handleSaveViewsList}
+        />
+      )}
 
       {/* Sort Picker Bottom Sheet */}
+      {sortSheetOpen && (
       <BottomSheet
-        visible={sortSheetOpen}
+        visible
         onClose={() => setSortSheetOpen(false)}
         title="Sort by"
       >
@@ -6330,12 +6346,14 @@ export function CollectionView({
           })}
         </ScrollView>
       </BottomSheet>
+      )}
 
       {/* Row Action Bottom Sheet (⋯) */}
+      {actionRow !== null && (
       <BottomSheet
-        visible={actionRow !== null}
+        visible
         onClose={() => setActionRow(null)}
-        title={actionRow?.title || "Item"}
+        title={actionRow.title || "Item"}
       >
         {actionRow && (
           <View style={styles.sheetList}>
@@ -6475,15 +6493,17 @@ export function CollectionView({
           </View>
         )}
       </BottomSheet>
+      )}
 
       {/* Quick Add Sub-item Bottom Sheet */}
+      {subItemParent !== null && (
       <BottomSheet
-        visible={subItemParent !== null}
+        visible
         onClose={() => {
           setSubItemParent(null);
           setSubItemDraftTitle("");
         }}
-        title={subItemParent ? `Sub-item under "${subItemParent.title || "Untitled"}"` : "Add sub-item"}
+        title={`Sub-item under "${subItemParent.title || "Untitled"}"`}
       >
         <View style={{ padding: 14, gap: 12 }}>
           <TextInput
@@ -6549,15 +6569,17 @@ export function CollectionView({
           </View>
         </View>
       </BottomSheet>
+      )}
 
       {/* Select / Multi-Select Option Picker Bottom Sheet (with inline + Create option) */}
+      {statusPickerRow !== null && (
       <BottomSheet
-        visible={statusPickerRow !== null}
+        visible
         onClose={() => {
           setStatusPickerRow(null);
           setStatusOptionQuery("");
         }}
-        title={statusPickerRow ? `${statusPickerRow.field.name}` : "Select"}
+        title={`${statusPickerRow.field.name}`}
       >
         {statusPickerRow && (
           <View style={{ maxHeight: 420 }}>
@@ -6773,16 +6795,14 @@ export function CollectionView({
           </View>
         )}
       </BottomSheet>
+      )}
 
       {/* Inline Table Cell Property Value Editor Sheet */}
+      {editingCell !== null && (
       <BottomSheet
-        visible={editingCell !== null}
+        visible
         onClose={() => setEditingCell(null)}
-        title={
-          editingCell
-            ? `${editingCell.field.name} · ${editingCell.row.title || "Item"}`
-            : "Edit property"
-        }
+        title={`${editingCell.field.name} · ${editingCell.row.title || "Item"}`}
       >
         {editingCell && (
           <View style={styles.cellEditorBody}>
@@ -6914,18 +6934,22 @@ export function CollectionView({
           </View>
         )}
       </BottomSheet>
+      )}
 
-      <CollectionLabelsSheet
-        visible={labelsSheetOpen}
-        labels={collectionLabels}
-        fieldNames={fields.map((f) => f.name)}
-        onClose={() => setLabelsSheetOpen(false)}
-        onSave={handleSaveLabels}
-      />
+      {labelsSheetOpen && (
+        <CollectionLabelsSheet
+          visible
+          labels={collectionLabels}
+          fieldNames={fields.map((f) => f.name)}
+          onClose={() => setLabelsSheetOpen(false)}
+          onSave={handleSaveLabels}
+        />
+      )}
 
       {/* Typed Bulk Set Property BottomSheet */}
+      {bulkPropSheetOpen && (
       <BottomSheet
-        visible={bulkPropSheetOpen}
+        visible
         onClose={() => setBulkPropSheetOpen(false)}
         title={`Set Property (${editableSelectedRows.length} editable${lockedSelectedCount > 0 ? ` · ${lockedSelectedCount} locked skipped` : ""})`}
       >
@@ -7187,10 +7211,12 @@ export function CollectionView({
           );
         })()}
       </BottomSheet>
+      )}
 
       {/* Bulk Move BottomSheet (with search) */}
+      {bulkMoveSheetOpen && (
       <BottomSheet
-        visible={bulkMoveSheetOpen}
+        visible
         onClose={() => {
           setBulkMoveSheetOpen(false);
           setBulkMoveQuery("");
@@ -7284,10 +7310,12 @@ export function CollectionView({
           </ScrollView>
         </View>
       </BottomSheet>
+      )}
 
       {/* Row Template Picker BottomSheet (hydrates omitted body + expands template tokens) */}
+      {rowTemplateSheetOpen && (
       <BottomSheet
-        visible={rowTemplateSheetOpen}
+        visible
         onClose={() => setRowTemplateSheetOpen(false)}
         title="New item from template"
       >
@@ -7361,12 +7389,14 @@ export function CollectionView({
           ))}
         </ScrollView>
       </BottomSheet>
+      )}
 
       {/* Table Column Header Actions Sheet */}
+      {columnMenuCol !== null && (
       <BottomSheet
-        visible={columnMenuCol !== null}
+        visible
         onClose={() => setColumnMenuCol(null)}
-        title={columnMenuCol ? `Column: ${columnMenuCol.name}` : "Column"}
+        title={`Column: ${columnMenuCol.name}`}
       >
         {columnMenuCol && (
           <View style={styles.sheetList}>
@@ -7472,12 +7502,14 @@ export function CollectionView({
           </View>
         )}
       </BottomSheet>
+      )}
 
       {/* Table Footer Column Summary Picker Sheet */}
+      {summaryPickerCol !== null && (
       <BottomSheet
-        visible={summaryPickerCol !== null}
+        visible
         onClose={() => setSummaryPickerCol(null)}
-        title={summaryPickerCol ? `Summary: ${summaryPickerCol.name}` : "Summary"}
+        title={`Summary: ${summaryPickerCol.name}`}
       >
         {summaryPickerCol && (
           <ScrollView style={{ maxHeight: 400 }} contentContainerStyle={styles.sheetList}>
@@ -7560,10 +7592,12 @@ export function CollectionView({
           </ScrollView>
         )}
       </BottomSheet>
+      )}
 
       {/* Export Collection View BottomSheet (CSV / JSON / Markdown) */}
+      {exportSheetOpen && (
       <BottomSheet
-        visible={exportSheetOpen}
+        visible
         onClose={() => setExportSheetOpen(false)}
         title={`Export ${title || activeViewLabel}`}
       >
@@ -7668,11 +7702,12 @@ export function CollectionView({
           ))}
         </View>
       </BottomSheet>
+      )}
 
       {/* Database Quick Peek / Quick Edit BottomSheet (open_in: center | side) */}
-      {!disablePeek && (
+      {!disablePeek && peekRowId !== null && (
         <RowPeekSheet
-          visible={peekRowId !== null}
+          visible
           row={activePeekRow}
           siblingRows={
             viewMode === "calendar" &&

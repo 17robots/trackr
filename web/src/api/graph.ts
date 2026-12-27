@@ -794,6 +794,66 @@ export interface UnresolvedWikilinkEntry {
 const UNRESOLVED_IGNORED_EXT_RE =
   /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico|pdf|mp3|wav|mp4|webm|mov|csv|json|zip)$/i;
 
+interface NodeUnresolvedTargetsEntry {
+  body: string;
+  props: TrackrNode["props"];
+  bodyTargets: Array<{ clean: string; low: string }>;
+  propTargets: Array<{ propCol: string; clean: string; low: string }>;
+}
+
+const nodeUnresolvedTargetsCache = new WeakMap<TrackrNode, NodeUnresolvedTargetsEntry>();
+
+function getNodeUnresolvedTargets(n: TrackrNode): NodeUnresolvedTargetsEntry {
+  const body = n.body_md ?? "";
+  const props = n.props;
+  const hit = nodeUnresolvedTargetsCache.get(n);
+  if (hit && hit.body === body && hit.props === props) return hit;
+
+  const bodyTargets: Array<{ clean: string; low: string }> = [];
+  if (body && body.includes("[[")) {
+    const seenBody = new Set<string>();
+    for (const t of extractWikilinks(body)) {
+      const clean = t.trim();
+      if (!clean || UNRESOLVED_IGNORED_EXT_RE.test(clean)) continue;
+      const low = clean.toLowerCase();
+      if (seenBody.has(low)) continue;
+      seenBody.add(low);
+      bodyTargets.push({ clean, low });
+    }
+  }
+
+  const propTargets: Array<{ propCol: string; clean: string; low: string }> = [];
+  if (props) {
+    for (const [k, v] of Object.entries(props)) {
+      if (k.startsWith("_") || typeof v !== "string" || !v.includes("[[")) continue;
+      const seenProp = new Set<string>();
+      for (const t of extractWikilinks(v)) {
+        const clean = t.trim();
+        if (!clean || UNRESOLVED_IGNORED_EXT_RE.test(clean)) continue;
+        const low = clean.toLowerCase();
+        if (seenProp.has(low)) continue;
+        seenProp.add(low);
+        propTargets.push({ propCol: k, clean, low });
+      }
+    }
+  }
+
+  const entry: NodeUnresolvedTargetsEntry = { body, props, bodyTargets, propTargets };
+  nodeUnresolvedTargetsCache.set(n, entry);
+  return entry;
+}
+
+function sameWikilinkTargetList(
+  a: readonly { low: string }[],
+  b: readonly { low: string }[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].low !== b[i].low) return false;
+  }
+  return true;
+}
+
 const unresolvedWikilinksCache = new WeakMap<
   readonly TrackrNode[],
   UnresolvedWikilinkEntry[]
@@ -802,26 +862,50 @@ const unresolvedWikilinksCache = new WeakMap<
 /**
  * Collects every `[[Target]]` referenced in any active node's body or properties that
  * does NOT yet have a matching page (Obsidian-style phantom / uncreated references).
- * Cached per `allNodes` snapshot so `[[` autocomplete stays O(1) after first lookup.
+ * Uses per-node WeakMap caching + structural diff fast-path so editing one note never
+ * re-parses the entire vault.
  */
 export function getUnresolvedWikilinkTargets(
   allNodes: readonly TrackrNode[] | undefined,
 ): UnresolvedWikilinkEntry[] {
   if (!allNodes || allNodes.length === 0) return [];
-  const link = structuralLinkMap.get(allNodes);
-  if (link && link.bodyDiff.size === 0) {
-    return getUnresolvedWikilinkTargets(link.structural);
-  }
   const cached = unresolvedWikilinksCache.get(allNodes);
   if (cached) return cached;
+
+  const link = structuralLinkMap.get(allNodes);
+  if (link) {
+    if (link.bodyDiff.size === 0) {
+      const base = getUnresolvedWikilinkTargets(link.structural);
+      unresolvedWikilinksCache.set(allNodes, base);
+      return base;
+    }
+    const baseById = getNodeByIdMap(link.structural);
+    let bodyLinksChanged = false;
+    for (const fresh of link.bodyDiff.values()) {
+      if (isTrashedNode(fresh) || isTemplateNode(fresh)) continue;
+      const prev = baseById.get(fresh.id);
+      if (
+        !prev ||
+        !sameWikilinkTargetList(
+          getNodeUnresolvedTargets(fresh).bodyTargets,
+          getNodeUnresolvedTargets(prev).bodyTargets,
+        )
+      ) {
+        bodyLinksChanged = true;
+        break;
+      }
+    }
+    if (!bodyLinksChanged) {
+      const base = getUnresolvedWikilinkTargets(link.structural);
+      unresolvedWikilinksCache.set(allNodes, base);
+      return base;
+    }
+  }
 
   const existingTitles = getNodeTitleSet(allNodes);
   const byLow = new Map<string, UnresolvedWikilinkEntry>();
 
-  const record = (rawTitle: string, propCol: string | null) => {
-    const clean = rawTitle.trim();
-    if (!clean || UNRESOLVED_IGNORED_EXT_RE.test(clean)) return;
-    const low = clean.toLowerCase();
+  const record = (clean: string, low: string, propCol: string | null) => {
     if (existingTitles.has(low)) return;
     let entry = byLow.get(low);
     if (!entry) {
@@ -834,26 +918,14 @@ export function getUnresolvedWikilinkTargets(
 
   for (const n of allNodes) {
     if (isTrashedNode(n) || isTemplateNode(n)) continue;
-    if (n.body_md && n.body_md.includes("[[")) {
-      const seenBody = new Set<string>();
-      for (const t of extractWikilinks(n.body_md)) {
-        const low = t.toLowerCase();
-        if (seenBody.has(low)) continue;
-        seenBody.add(low);
-        record(t, null);
-      }
+    const targets = getNodeUnresolvedTargets(n);
+    const bt = targets.bodyTargets;
+    for (let i = 0; i < bt.length; i++) {
+      record(bt[i].clean, bt[i].low, null);
     }
-    if (n.props) {
-      for (const [k, v] of Object.entries(n.props)) {
-        if (k.startsWith("_") || typeof v !== "string" || !v.includes("[[")) continue;
-        const seenProp = new Set<string>();
-        for (const t of extractWikilinks(v)) {
-          const low = t.toLowerCase();
-          if (seenProp.has(low)) continue;
-          seenProp.add(low);
-          record(t, k);
-        }
-      }
+    const pt = targets.propTargets;
+    for (let i = 0; i < pt.length; i++) {
+      record(pt[i].clean, pt[i].low, pt[i].propCol);
     }
   }
 
@@ -989,7 +1061,7 @@ export function getNodeTitleMap(
 
 export type WikilinkBacklinkIndex = Map<string, { node: TrackrNode; propKey: string | null }[]>;
 const wikilinkBacklinkIndexCache = new WeakMap<readonly TrackrNode[], WikilinkBacklinkIndex>();
-const nodeBodyLinksCache = new WeakMap<TrackrNode, string[]>();
+const nodeBodyLinksCache = new WeakMap<TrackrNode, { body: string; links: string[] }>();
 type RelationBacklinkIndex = Map<number, { node: TrackrNode; detail: string }[]>;
 const relationBacklinkIndexCache = new WeakMap<
   readonly TrackrNode[],
@@ -997,37 +1069,38 @@ const relationBacklinkIndexCache = new WeakMap<
 >();
 
 function bodyWikilinksFor(n: TrackrNode): string[] {
+  const body = n.body_md ?? "";
   const cached = nodeBodyLinksCache.get(n);
-  if (cached) return cached;
-  if (!n.body_md) {
-    nodeBodyLinksCache.set(n, []);
+  if (cached && cached.body === body) return cached.links;
+  if (!body) {
+    nodeBodyLinksCache.set(n, { body, links: [] });
     return [];
   }
   const seen = new Set<string>();
   const out: string[] = [];
   if (explicitView(n) === "canvas") {
-    for (const title of extractCanvasLinkedTitles(n.body_md)) {
+    for (const title of extractCanvasLinkedTitles(body)) {
       const low = title.toLowerCase();
       if (!seen.has(low)) {
         seen.add(low);
         out.push(low);
       }
     }
-    nodeBodyLinksCache.set(n, out);
+    nodeBodyLinksCache.set(n, { body, links: out });
     return out;
   }
-  if (!n.body_md.includes("[[")) {
-    nodeBodyLinksCache.set(n, []);
+  if (!body.includes("[[")) {
+    nodeBodyLinksCache.set(n, { body, links: [] });
     return [];
   }
-  for (const l of extractWikilinks(n.body_md)) {
+  for (const l of extractWikilinks(body)) {
     const low = l.toLowerCase();
     if (!seen.has(low)) {
       seen.add(low);
       out.push(low);
     }
   }
-  nodeBodyLinksCache.set(n, out);
+  nodeBodyLinksCache.set(n, { body, links: out });
   return out;
 }
 
@@ -1300,6 +1373,93 @@ export function computeBacklinks(
   return out;
 }
 
+/**
+ * Fast backlink counter matching `computeBacklinks(...).length` without extracting
+ * body snippets, computing line numbers, or allocating BacklinkEntry objects.
+ */
+export function countBacklinks(
+  target: TrackrNode,
+  allNodes: TrackrNode[],
+  formsByModel: Record<string, ModelForm>,
+): number {
+  let count = 0;
+  const targetTitleLower = target.title.trim().toLowerCase();
+
+  const matchKeys = new Set<string>();
+  if (targetTitleLower) matchKeys.add(targetTitleLower);
+  const aliases = parseNodeAliases(target);
+  if (aliases.length > 0) {
+    const titleMap = getNodeTitleMap(allNodes);
+    for (const alias of aliases) {
+      const low = alias.toLowerCase();
+      if (!low || matchKeys.has(low)) continue;
+      const owner = titleMap.get(low);
+      if (!owner || owner.id === target.id) {
+        matchKeys.add(low);
+      }
+    }
+  }
+
+  if (matchKeys.size > 0) {
+    const link = structuralLinkMap.get(allNodes);
+    const baseKey = link ? link.structural : allNodes;
+    const baseIndex = getWikilinkBacklinkIndex(baseKey);
+    const bodyDiff = link?.bodyDiff;
+
+    const seenWikilinkSources = new Set<string>();
+    const addHit = (srcId: number, propKey: string | null) => {
+      if (srcId === target.id) return;
+      const dedupeKey = propKey ? `${srcId}:${propKey}` : `${srcId}:`;
+      if (seenWikilinkSources.has(dedupeKey)) return;
+      seenWikilinkSources.add(dedupeKey);
+      count += 1;
+    };
+
+    for (const key of matchKeys) {
+      const hits = baseIndex.get(key);
+      if (!hits) continue;
+      for (const h of hits) {
+        if (h.node.id === target.id) continue;
+        if (bodyDiff && bodyDiff.has(h.node.id)) continue;
+        addHit(h.node.id, h.propKey);
+      }
+    }
+
+    if (bodyDiff && bodyDiff.size > 0) {
+      for (const fresh of bodyDiff.values()) {
+        if (fresh.id === target.id) continue;
+        for (const low of bodyWikilinksFor(fresh)) {
+          if (matchKeys.has(low)) {
+            addHit(fresh.id, null);
+            break;
+          }
+        }
+        const propsObj = fresh.props;
+        if (propsObj) {
+          for (const [k, v] of Object.entries(propsObj)) {
+            if (k.startsWith("_") || typeof v !== "string" || !v.includes("[[")) continue;
+            for (const l of extractWikilinks(v)) {
+              if (matchKeys.has(l.toLowerCase())) {
+                addHit(fresh.id, k);
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const relHits = getRelationBacklinkIndex(allNodes, formsByModel).get(target.id);
+  if (relHits) {
+    for (const h of relHits) {
+      if (h.node.id !== target.id) count += 1;
+    }
+  }
+
+  return count;
+}
+
 const OUTGOING_MENTION_EXCLUDED_RE =
   /^(?:---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$))|```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|%%[\s\S]*?%%|!?\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\([^)\n]+\)|https?:\/\/\S+|:::trackr-(?:embed|row)\b[^\n]*:::|^:::trackr-row\b[^\n]*$|^:::$|^\s*::block\[\d+\]\s*$/gm;
 
@@ -1484,6 +1644,229 @@ function relationTargetMatchesNode(relationTarget: string, target: TrackrNode): 
   return target.models.some((m) => m.trim().toLowerCase() === want);
 }
 
+const EMPTY_BLOCKS_KEY: readonly PageBlock[] = [];
+
+const nodeRelationIdsCache = new WeakMap<
+  TrackrNode,
+  { props: TrackrNode["props"]; byField: Map<string, number[]> }
+>();
+
+function getCachedRelationIds(node: TrackrNode, fieldName: string): number[] {
+  const props = node.props;
+  let entry = nodeRelationIdsCache.get(node);
+  if (!entry || entry.props !== props) {
+    entry = { props, byField: new Map() };
+    nodeRelationIdsCache.set(node, entry);
+  }
+  let ids = entry.byField.get(fieldName);
+  if (!ids) {
+    ids = parseRelationIds(props[fieldName]);
+    entry.byField.set(fieldName, ids);
+  }
+  return ids;
+}
+
+interface CollectionRelBlockMeta {
+  configDcf: string;
+  cfgTitle: string;
+  relSpecs: Array<{ fieldName: string; relationTarget: string }>;
+  sourceModel?: string;
+  srcContainers: number[];
+  createExtraProps?: Record<string, PropValue>;
+}
+
+const collectionRelBlockMetaCache = new WeakMap<PageBlock, CollectionRelBlockMeta>();
+
+function getCollectionRelBlockMeta(blk: PageBlock): CollectionRelBlockMeta {
+  const hit = collectionRelBlockMetaCache.get(blk);
+  if (hit && hit.configDcf === blk.config_dcf) return hit;
+
+  const cfg = parseFlatDcf(blk.config_dcf);
+  const fields = parseCollectionFields(cfg);
+  const relSpecs = fields
+    .filter((f) => f.type === "relation" && f.name.trim())
+    .map((f) => ({
+      fieldName: f.name.trim(),
+      relationTarget: (f.relationTarget || "any").trim() || "any",
+    }));
+  const cfgModels = parseCsvStrings(cfg.models);
+  const sourceModel = cfgModels.length === 1 ? cfgModels[0] : undefined;
+  const srcContainers = parseCsvIds(cfg.source_containers);
+  const extraProps: Record<string, PropValue> = {};
+  if (cfg.collection_tag && cfg.collection_tag.trim()) {
+    extraProps._collection_tag = cfg.collection_tag.trim();
+  }
+  const meta: CollectionRelBlockMeta = {
+    configDcf: blk.config_dcf,
+    cfgTitle: cfg.title || "",
+    relSpecs,
+    sourceModel,
+    srcContainers,
+    createExtraProps: Object.keys(extraProps).length > 0 ? extraProps : undefined,
+  };
+  collectionRelBlockMetaCache.set(blk, meta);
+  return meta;
+}
+
+interface IndexedCollectionRelSpec {
+  fieldName: string;
+  relationTarget: string;
+  itemsByTargetId: Map<number, TrackrNode[]>;
+}
+
+interface IndexedCollectionRelSource {
+  blk: PageBlock;
+  sourceLabel: string;
+  sourceModel?: string;
+  createParentId: number;
+  createExtraProps?: Record<string, PropValue>;
+  pool: TrackrNode[];
+  specs: IndexedCollectionRelSpec[];
+}
+
+interface IndexedModelRelSource {
+  modelName: string;
+  fieldName: string;
+  sig: string;
+  relationTarget: string;
+  modelNodes: TrackrNode[];
+  itemsByTargetId: Map<number, TrackrNode[]>;
+}
+
+interface IncomingRelationsIndex {
+  collectionSources: IndexedCollectionRelSource[];
+  modelSources: IndexedModelRelSource[];
+  targetCache: Map<string, IncomingRelationGroup[]>;
+}
+
+const incomingRelationsIndexCache = new WeakMap<
+  readonly TrackrNode[],
+  WeakMap<Record<string, ModelForm>, WeakMap<readonly PageBlock[], IncomingRelationsIndex>>
+>();
+
+function getIncomingRelationsIndex(
+  baseNodes: readonly TrackrNode[],
+  formsByModel: Record<string, ModelForm>,
+  blocksKey: readonly PageBlock[],
+): IncomingRelationsIndex {
+  let byForms = incomingRelationsIndexCache.get(baseNodes);
+  if (!byForms) {
+    byForms = new WeakMap();
+    incomingRelationsIndexCache.set(baseNodes, byForms);
+  }
+  let byBlocks = byForms.get(formsByModel);
+  if (!byBlocks) {
+    byBlocks = new WeakMap();
+    byForms.set(formsByModel, byBlocks);
+  }
+  let index = byBlocks.get(blocksKey);
+  if (index) return index;
+
+  const nodesById = getNodeByIdMap(baseNodes);
+  const collectionSources: IndexedCollectionRelSource[] = [];
+
+  for (const blk of blocksKey) {
+    if (blk.kind !== "collection") continue;
+    const meta = getCollectionRelBlockMeta(blk);
+    if (meta.relSpecs.length === 0) continue;
+
+    const host = nodesById.get(blk.container_id);
+    if (host && (isTrashedNode(host) || isTemplateNode(host) || isBackingList(host))) continue;
+
+    const sourceLabel = (meta.cfgTitle || host?.title || "Collection").trim();
+    const createParentId = meta.srcContainers[0] ?? blk.container_id;
+    const pool = resolveCollectionNodes(
+      blk,
+      baseNodes as TrackrNode[],
+      blocksKey as PageBlock[],
+    ).filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
+
+    const specs: IndexedCollectionRelSpec[] = meta.relSpecs.map((spec) => {
+      const itemsByTargetId = new Map<number, TrackrNode[]>();
+      for (const n of pool) {
+        const ids = getCachedRelationIds(n, spec.fieldName);
+        for (let i = 0; i < ids.length; i++) {
+          const tid = ids[i];
+          if (tid === n.id) continue;
+          let list = itemsByTargetId.get(tid);
+          if (!list) {
+            list = [];
+            itemsByTargetId.set(tid, list);
+          }
+          list.push(n);
+        }
+      }
+      return {
+        fieldName: spec.fieldName,
+        relationTarget: spec.relationTarget,
+        itemsByTargetId,
+      };
+    });
+
+    collectionSources.push({
+      blk,
+      sourceLabel,
+      sourceModel: meta.sourceModel,
+      createParentId,
+      createExtraProps: meta.createExtraProps,
+      pool,
+      specs,
+    });
+  }
+
+  const activeByModel = new Map<string, TrackrNode[]>();
+  for (const n of baseNodes) {
+    if (isTrashedNode(n) || isTemplateNode(n) || n.models.length === 0) continue;
+    for (const m of n.models) {
+      let list = activeByModel.get(m);
+      if (!list) {
+        list = [];
+        activeByModel.set(m, list);
+      }
+      list.push(n);
+    }
+  }
+
+  const modelSources: IndexedModelRelSource[] = [];
+  for (const [modelName, form] of Object.entries(formsByModel)) {
+    for (const field of form.fields) {
+      const relTarget = relationTargetOf(field);
+      if (!relTarget) continue;
+      const modelNodes = activeByModel.get(modelName) ?? [];
+      const itemsByTargetId = new Map<number, TrackrNode[]>();
+      for (const n of modelNodes) {
+        const ids = getCachedRelationIds(n, field.name);
+        for (let i = 0; i < ids.length; i++) {
+          const tid = ids[i];
+          if (tid === n.id) continue;
+          let list = itemsByTargetId.get(tid);
+          if (!list) {
+            list = [];
+            itemsByTargetId.set(tid, list);
+          }
+          list.push(n);
+        }
+      }
+      modelSources.push({
+        modelName,
+        fieldName: field.name,
+        sig: `${modelName.toLowerCase()}::${field.name.toLowerCase()}`,
+        relationTarget: relTarget,
+        modelNodes,
+        itemsByTargetId,
+      });
+    }
+  }
+
+  index = {
+    collectionSources,
+    modelSources,
+    targetCache: new Map(),
+  };
+  byBlocks.set(blocksKey, index);
+  return index;
+}
+
 /**
  * Computes structured incoming / reverse relation groups pointing at `target`,
  * spanning both typed Model relation fields and Collection-scoped relation columns.
@@ -1501,66 +1884,72 @@ export function computeIncomingRelations(
 ): IncomingRelationGroup[] {
   const sortCandidates = opts?.sortCandidates ?? true;
   if (isTrashedNode(target) || isTemplateNode(target)) return [];
+
+  const link = structuralLinkMap.get(allNodes);
+  const baseNodes = link ? link.structural : allNodes;
+  const bodyDiff = link?.bodyDiff;
+  const blocksKey = allBlocks.length === 0 ? EMPTY_BLOCKS_KEY : allBlocks;
+  const index = getIncomingRelationsIndex(baseNodes, formsByModel, blocksKey);
+
+  // If no node OTHER than `target` has a body-diff overlay, every item/candidate reference
+  // in the structural index is already identical to `allNodes` and we can reuse targetCache.
+  const hasOtherBodyDiff = Boolean(
+    bodyDiff && (bodyDiff.size > 1 || (bodyDiff.size === 1 && !bodyDiff.has(target.id))),
+  );
+  const targetCacheKey = `${target.id}:${sortCandidates ? 1 : 0}:${target.models.join("\0")}`;
+  if (!hasOtherBodyDiff) {
+    const cachedGroups = index.targetCache.get(targetCacheKey);
+    if (cachedGroups) return cachedGroups;
+  }
+
+  const resolveFresh = (n: TrackrNode): TrackrNode =>
+    hasOtherBodyDiff ? (bodyDiff!.get(n.id) ?? n) : n;
+
   const groups: IncomingRelationGroup[] = [];
   const coveredModelFields = new Set<string>();
-  const nodesById = getNodeByIdMap(allNodes);
 
   // 1. Collection-scoped relation fields (checked first so collection title + container win for create!)
-  for (const blk of allBlocks) {
-    if (blk.kind !== "collection") continue;
-    const cfg = parseFlatDcf(blk.config_dcf);
-    const fields = parseCollectionFields(cfg);
-    const relSpecs = fields.filter((f) => f.type === "relation" && f.name.trim());
-    if (relSpecs.length === 0) continue;
+  for (const src of index.collectionSources) {
+    for (const spec of src.specs) {
+      const rawItems = spec.itemsByTargetId.get(target.id);
+      const matchesSchema = relationTargetMatchesNode(spec.relationTarget, target);
+      if ((!rawItems || rawItems.length === 0) && !matchesSchema) continue;
 
-    const host = nodesById.get(blk.container_id);
-    if (host && (isTrashedNode(host) || isTemplateNode(host) || isBackingList(host))) continue;
-
-    const sourceLabel = (cfg.title || host?.title || "Collection").trim();
-    const cfgModels = parseCsvStrings(cfg.models);
-    const sourceModel = cfgModels.length === 1 ? cfgModels[0] : undefined;
-    const srcContainers = parseCsvIds(cfg.source_containers);
-    const createParentId = srcContainers[0] ?? blk.container_id;
-    const createExtraProps: Record<string, PropValue> = {};
-    if (cfg.collection_tag && cfg.collection_tag.trim()) {
-      createExtraProps._collection_tag = cfg.collection_tag.trim();
-    }
-
-    const pool = resolveCollectionNodes(blk, allNodes, allBlocks).filter(
-      (n) => n.id !== target.id && !isTrashedNode(n) && !isTemplateNode(n),
-    );
-
-    for (const spec of relSpecs) {
-      const fieldName = spec.name.trim();
-      const relTarget = (spec.relationTarget || "any").trim() || "any";
       const items: TrackrNode[] = [];
-      const candidates: TrackrNode[] = [];
-      for (const n of pool) {
-        if (parseRelationIds(n.props[fieldName]).includes(target.id)) {
-          items.push(n);
-        } else {
-          candidates.push(n);
+      const itemIdSet = new Set<number>();
+      if (rawItems) {
+        for (let i = 0; i < rawItems.length; i++) {
+          const n = rawItems[i];
+          if (n.id === target.id) continue;
+          itemIdSet.add(n.id);
+          items.push(resolveFresh(n));
         }
       }
-      const matchesSchema = relationTargetMatchesNode(relTarget, target);
       if (items.length === 0 && !matchesSchema) continue;
 
-      if (sourceModel) {
-        coveredModelFields.add(`${sourceModel.toLowerCase()}::${fieldName.toLowerCase()}`);
+      const candidates: TrackrNode[] = [];
+      for (let i = 0; i < src.pool.length; i++) {
+        const n = src.pool[i];
+        if (n.id === target.id || itemIdSet.has(n.id)) continue;
+        candidates.push(resolveFresh(n));
+      }
+
+      if (src.sourceModel) {
+        coveredModelFields.add(`${src.sourceModel.toLowerCase()}::${spec.fieldName.toLowerCase()}`);
       }
       items.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
       if (sortCandidates) {
         candidates.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
       }
       groups.push({
-        key: `col:${blk.id}:${fieldName}`,
-        sourceLabel,
-        fieldName,
-        sourceModel,
-        sourceBlock: blk,
-        createParentId,
-        createExtraProps: Object.keys(createExtraProps).length > 0 ? createExtraProps : undefined,
-        relationTarget: relTarget,
+        key: `col:${src.blk.id}:${spec.fieldName}`,
+        sourceLabel: src.sourceLabel,
+        fieldName: spec.fieldName,
+        sourceModel: src.sourceModel,
+        sourceBlock: src.blk,
+        createParentId: src.createParentId,
+        createExtraProps: src.createExtraProps,
+        relationTarget: spec.relationTarget,
         items,
         candidates,
       });
@@ -1568,41 +1957,44 @@ export function computeIncomingRelations(
   }
 
   // 2. Typed Model relation fields not already represented by a single-model collection column
-  const activeNodes = allNodes.filter((n) => n.id !== target.id && !isTrashedNode(n) && !isTemplateNode(n));
-  for (const [modelName, form] of Object.entries(formsByModel)) {
-    for (const field of form.fields) {
-      const relTarget = relationTargetOf(field);
-      if (!relTarget) continue;
-      const sig = `${modelName.toLowerCase()}::${field.name.toLowerCase()}`;
-      if (coveredModelFields.has(sig)) continue;
+  for (const src of index.modelSources) {
+    if (coveredModelFields.has(src.sig)) continue;
+    const rawItems = src.itemsByTargetId.get(target.id);
+    const matchesSchema = relationTargetMatchesNode(src.relationTarget, target);
+    if ((!rawItems || rawItems.length === 0) && !matchesSchema) continue;
 
-      const items: TrackrNode[] = [];
-      const candidates: TrackrNode[] = [];
-      for (const n of activeNodes) {
-        if (!n.models.includes(modelName)) continue;
-        if (parseRelationIds(n.props[field.name]).includes(target.id)) {
-          items.push(n);
-        } else {
-          candidates.push(n);
-        }
+    const items: TrackrNode[] = [];
+    const itemIdSet = new Set<number>();
+    if (rawItems) {
+      for (let i = 0; i < rawItems.length; i++) {
+        const n = rawItems[i];
+        if (n.id === target.id) continue;
+        itemIdSet.add(n.id);
+        items.push(resolveFresh(n));
       }
-      const matchesSchema = relationTargetMatchesNode(relTarget, target);
-      if (items.length === 0 && !matchesSchema) continue;
-
-      items.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
-      if (sortCandidates) {
-        candidates.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
-      }
-      groups.push({
-        key: `model:${modelName}:${field.name}`,
-        sourceLabel: modelName,
-        fieldName: field.name,
-        sourceModel: modelName,
-        relationTarget: relTarget,
-        items,
-        candidates,
-      });
     }
+    if (items.length === 0 && !matchesSchema) continue;
+
+    const candidates: TrackrNode[] = [];
+    for (let i = 0; i < src.modelNodes.length; i++) {
+      const n = src.modelNodes[i];
+      if (n.id === target.id || itemIdSet.has(n.id)) continue;
+      candidates.push(resolveFresh(n));
+    }
+
+    items.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
+    if (sortCandidates) {
+      candidates.sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }));
+    }
+    groups.push({
+      key: `model:${src.modelName}:${src.fieldName}`,
+      sourceLabel: src.modelName,
+      fieldName: src.fieldName,
+      sourceModel: src.modelName,
+      relationTarget: src.relationTarget,
+      items,
+      candidates,
+    });
   }
 
   groups.sort(
@@ -1610,5 +2002,8 @@ export function computeIncomingRelations(
       b.items.length - a.items.length ||
       a.sourceLabel.localeCompare(b.sourceLabel, undefined, { sensitivity: "base" }),
   );
+  if (!hasOtherBodyDiff) {
+    index.targetCache.set(targetCacheKey, groups);
+  }
   return groups;
 }
