@@ -1,0 +1,51 @@
+// Real-time WebSocket Page Co-Editing Room (`GET /api/v1/workspaces/:ws/nodes/:id/collab`).
+//
+// Upgrades HTTP connections via Dyn's native `evented.upgrade` onto a per-page
+// pub/sub topic. Simultaneous editors exchange live cursor/selection positions
+// and CRDT/text update frames with zero blocking on worker threads.
+
+use "core/io"
+use "core/strings"
+use "std/net/http"
+use "std/net/http/evented"
+use core "../core"
+
+fn collab_topic(boot_nonce: u64, ws_id: i64, node_id: i64) u64 {
+  h := topic_mix_u64(boot_nonce ^ 0x517cc1b727220a95, #cast(u64, ws_id))
+  h = topic_mix_u64(h, #cast(u64, node_id))
+  // Set bit 0 and bit 1 so collab topics never collide with workspace SSE topics.
+  return h | 3
+}
+
+fn handle_page_collab_ws(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.page_collab_ws", limit: 1 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+    allowed := true
+    {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      if !caller_has_unrestricted_read() && !core.can_user_read_node(rlease.engine, ws_id, node_id, current_vault_username(), false) {
+        allowed = false
+      }
+    }
+    if !allowed {
+      try send_json(res, 403, encode_error("access denied to this page"))
+      return
+    }
+    topic := collab_topic(app.engine.boot_nonce, ws_id, node_id)
+    peer := evented.upgrade(res, req, topic) catch {
+      try send_json(res, 400, encode_error("websocket upgrade required"))
+      return
+    }
+    room_count := register_collab_peer(peer, topic, ws_id, node_id)
+    welcome := strings.format("{{\"type\":\"joined\",\"ws_id\":{},\"node_id\":{},\"peers\":{}}}", ws_id, node_id, room_count)
+    send_sse_peer(peer, #cast([]const u8, welcome))
+  }
+}

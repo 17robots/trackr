@@ -36,7 +36,7 @@ function renderTableCellInlineDom(
   });
   if (!raw.trim()) {
     const empty = document.createElement("span");
-    empty.className = "obsidian-tbl-placeholder";
+    empty.className = "md-tbl-placeholder";
     empty.textContent = "\u00a0";
     el.appendChild(empty);
   }
@@ -80,7 +80,7 @@ export class MarkdownTableWidget extends WidgetType {
   }
   toDOM(view: EditorView) {
     const wrap = document.createElement("div");
-    wrap.className = "md-table-wrap cm-md-table-widget obsidian-table-wrap";
+    wrap.className = "md-table-wrap cm-md-table-widget md-edit-table-wrap";
 
     const data: MarkdownTableData = {
       headers: [...this.headers],
@@ -161,10 +161,10 @@ export class MarkdownTableWidget extends WidgetType {
 
     // Floating hover tools (raw Markdown toggle)
     const tools = document.createElement("div");
-    tools.className = "obsidian-table-tools";
+    tools.className = "md-edit-table-tools";
     const rawBtn = document.createElement("button");
     rawBtn.type = "button";
-    rawBtn.className = "obsidian-table-tool-btn";
+    rawBtn.className = "md-edit-table-tool-btn";
     rawBtn.title = "Edit raw Markdown pipes";
     rawBtn.textContent = "</>";
     rawBtn.addEventListener("mousedown", (e) => {
@@ -178,10 +178,10 @@ export class MarkdownTableWidget extends WidgetType {
     wrap.appendChild(tools);
 
     const gridRow = document.createElement("div");
-    gridRow.className = "obsidian-table-grid";
+    gridRow.className = "md-edit-table-grid";
 
     const table = document.createElement("table");
-    table.className = "md-table obsidian-table";
+    table.className = "md-table md-edit-table";
 
     const cellEls = new Map<string, HTMLElement>();
     const cellKey = (r: number, c: number) => `${r}:${c}`;
@@ -241,7 +241,7 @@ export class MarkdownTableWidget extends WidgetType {
       cellEl.classList.add("editing");
 
       const ta = document.createElement("textarea");
-      ta.className = "obsidian-tbl-editor";
+      ta.className = "md-tbl-editor";
       ta.rows = 1;
       ta.value = editableText;
       ta.style.textAlign = data.alignments[col] ?? "left";
@@ -268,7 +268,7 @@ export class MarkdownTableWidget extends WidgetType {
             nr -= 1;
           }
           if (nr >= rowCount) {
-            // Tab past last cell appends a new row (just like Obsidian!)
+            // Tab past last cell appends a new row
             const val = ta.value.replace(/\r\n?/g, "\n").replace(/\n/g, "<br>").trim();
             if (activeEditor) activeEditor.committed = true;
             activeEditor = null;
@@ -362,19 +362,19 @@ export class MarkdownTableWidget extends WidgetType {
     ) => {
       closeMenu();
       const menu = document.createElement("div");
-      menu.className = "obsidian-tbl-menu";
+      menu.className = "md-tbl-menu";
       for (const it of items) {
         if (it.sep) {
           const hr = document.createElement("div");
-          hr.className = "obsidian-tbl-menu-sep";
+          hr.className = "md-tbl-menu-sep";
           menu.appendChild(hr);
           continue;
         }
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = it.danger
-          ? "obsidian-tbl-menu-item danger"
-          : "obsidian-tbl-menu-item";
+          ? "md-tbl-menu-item danger"
+          : "md-tbl-menu-item";
         btn.textContent = it.label;
         btn.disabled = Boolean(it.disabled);
         btn.addEventListener("mousedown", (e) => {
@@ -404,17 +404,17 @@ export class MarkdownTableWidget extends WidgetType {
     const thead = document.createElement("thead");
     const htr = document.createElement("tr");
     const cornerTh = document.createElement("th");
-    cornerTh.className = "obsidian-tbl-row-gutter corner";
+    cornerTh.className = "md-tbl-row-gutter corner";
     htr.appendChild(cornerTh);
 
     data.headers.forEach((h, cIdx) => {
       const th = document.createElement("th");
-      th.className = "obsidian-tbl-th";
+      th.className = "md-tbl-th";
       th.style.textAlign = data.alignments[cIdx] ?? "left";
 
       const colMenuBtn = document.createElement("button");
       colMenuBtn.type = "button";
-      colMenuBtn.className = "obsidian-tbl-col-menu-btn";
+      colMenuBtn.className = "md-tbl-col-menu-btn";
       colMenuBtn.title = "Column options";
       colMenuBtn.textContent = "⋯";
       colMenuBtn.addEventListener("mousedown", (e) => {
@@ -466,7 +466,7 @@ export class MarkdownTableWidget extends WidgetType {
       th.appendChild(colMenuBtn);
 
       const cell = document.createElement("div");
-      cell.className = "obsidian-tbl-cell";
+      cell.className = "md-tbl-cell";
       renderTableCellInlineDom(cell, h, opts);
       cell.addEventListener("mousedown", (e) => {
         if ((e.target as HTMLElement | null)?.closest("a, button")) return;
@@ -486,10 +486,10 @@ export class MarkdownTableWidget extends WidgetType {
     data.rows.forEach((row, rIdx) => {
       const tr = document.createElement("tr");
       const gutterTd = document.createElement("td");
-      gutterTd.className = "obsidian-tbl-row-gutter";
+      gutterTd.className = "md-tbl-row-gutter";
       const rowMenuBtn = document.createElement("button");
       rowMenuBtn.type = "button";
-      rowMenuBtn.className = "obsidian-tbl-row-menu-btn";
+      rowMenuBtn.className = "md-tbl-row-menu-btn";
       rowMenuBtn.title = "Row options";
       rowMenuBtn.textContent = "⋮";
       rowMenuBtn.addEventListener("mousedown", (e) => {
@@ -533,10 +533,10 @@ export class MarkdownTableWidget extends WidgetType {
 
       row.forEach((cellVal, cIdx) => {
         const td = document.createElement("td");
-        td.className = "obsidian-tbl-td";
+        td.className = "md-tbl-td";
         td.style.textAlign = data.alignments[cIdx] ?? "left";
         const cell = document.createElement("div");
-        cell.className = "obsidian-tbl-cell";
+        cell.className = "md-tbl-cell";
         renderTableCellInlineDom(cell, cellVal, opts);
         cell.addEventListener("mousedown", (e) => {
           if ((e.target as HTMLElement | null)?.closest("a, button")) return;
@@ -556,7 +556,7 @@ export class MarkdownTableWidget extends WidgetType {
     // Right-edge + column button
     const addColBtn = document.createElement("button");
     addColBtn.type = "button";
-    addColBtn.className = "obsidian-tbl-add-col";
+    addColBtn.className = "md-tbl-add-col";
     addColBtn.title = "Add column";
     addColBtn.textContent = "+";
     addColBtn.addEventListener("mousedown", (e) => {
@@ -574,7 +574,7 @@ export class MarkdownTableWidget extends WidgetType {
     // Bottom-edge + row button
     const addRowBtn = document.createElement("button");
     addRowBtn.type = "button";
-    addRowBtn.className = "obsidian-tbl-add-row";
+    addRowBtn.className = "md-tbl-add-row";
     addRowBtn.title = "Add row";
     addRowBtn.textContent = "+";
     addRowBtn.addEventListener("mousedown", (e) => {

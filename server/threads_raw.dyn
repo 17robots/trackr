@@ -5,6 +5,7 @@
 // (SQLite/GTK/WebKit), and on macOS/Windows uses native pthreads / Win32 threads.
 
 use "core/io"
+use "std/net/http/evented"
 use "std/sync"
 use "std/thread"
 use core "../core"
@@ -76,4 +77,146 @@ fn accounts_db() *core.Accounts {
   ah := sync.acquire(&accounts_holder)
   defer sync.release(&accounts_holder)
   return #cast(*core.Accounts, #cast(usize, ah.acc))
+}
+
+// Live evented worker registry for zero-allocation SSE push broadcasts.
+struct SseBroker {
+  workers: []evented.Worker,
+  active: bool,
+}
+sse_broker: sync.Locked<SseBroker>
+
+fn setup_sse_broker(workers: []evented.Worker) {
+  b := sync.acquire(&sse_broker)
+  b.workers = workers
+  b.active = true
+  sync.release(&sse_broker)
+  core.set_event_hook(publish_workspace_head)
+}
+
+fn teardown_sse_broker() {
+  core.set_event_hook(nil)
+  b := sync.acquire(&sse_broker)
+  b.active = false
+  b.workers = []
+  sync.release(&sse_broker)
+}
+
+fn publish_workspace_sse_frame(boot_nonce: u64, ws_id: i64, frame: []const u8) {
+  if frame.len == 0 { return }
+  topic := sse_topic(boot_nonce, ws_id)
+  b := sync.acquire(&sse_broker)
+  defer sync.release(&sse_broker)
+  if !b.active || b.workers.len == 0 { return }
+  _ = evented.publish(b.workers, topic, frame, false) catch {}
+}
+
+fn send_sse_peer(peer: evented.Peer, frame: []const u8) {
+  if frame.len == 0 { return }
+  b := sync.acquire(&sse_broker)
+  defer sync.release(&sse_broker)
+  if !b.active || b.workers.len == 0 { return }
+  _ = evented.send(b.workers, peer, frame, false) catch {}
+}
+
+// Per-page WebSocket co-editing peer registry (relays text/CRDT frames by topic).
+const MaxCollabPeers: usize = 256
+
+struct CollabPeerSlot {
+  active: bool,
+  peer: evented.Peer,
+  topic: u64,
+  ws_id: i64,
+  node_id: i64,
+}
+
+struct CollabRegistry {
+  slots: [MaxCollabPeers]CollabPeerSlot,
+}
+
+collab_registry: sync.Locked<CollabRegistry>
+
+fn peer_eq(a: evented.Peer, b: evented.Peer) bool {
+  return a.worker == b.worker && a.index == b.index && a.generation == b.generation && a.stream == b.stream
+}
+
+fn register_collab_peer(peer: evented.Peer, topic: u64, ws_id: i64, node_id: i64) usize {
+  reg := sync.acquire(&collab_registry)
+  defer sync.release(&collab_registry)
+  free_idx: usize = MaxCollabPeers
+  for i in 0..MaxCollabPeers {
+    if reg.slots[i].active && peer_eq(reg.slots[i].peer, peer) {
+      reg.slots[i].topic = topic
+      reg.slots[i].ws_id = ws_id
+      reg.slots[i].node_id = node_id
+      free_idx = i
+      break
+    }
+    if !reg.slots[i].active && free_idx == MaxCollabPeers {
+      free_idx = i
+    }
+  }
+  if free_idx < MaxCollabPeers {
+    reg.slots[free_idx] = .{
+      active: true,
+      peer: peer,
+      topic: topic,
+      ws_id: ws_id,
+      node_id: node_id,
+    }
+  }
+  count: usize = 0
+  for i in 0..MaxCollabPeers {
+    if reg.slots[i].active && reg.slots[i].topic == topic { count += 1 }
+  }
+  return count
+}
+
+fn unregister_collab_peer(peer: evented.Peer) u64 {
+  reg := sync.acquire(&collab_registry)
+  defer sync.release(&collab_registry)
+  for i in 0..MaxCollabPeers {
+    if reg.slots[i].active && peer_eq(reg.slots[i].peer, peer) {
+      topic := reg.slots[i].topic
+      reg.slots[i].active = false
+      reg.slots[i].topic = 0
+      return topic
+    }
+  }
+  return 0
+}
+
+fn lookup_collab_topic(peer: evented.Peer) u64 {
+  reg := sync.acquire(&collab_registry)
+  defer sync.release(&collab_registry)
+  for i in 0..MaxCollabPeers {
+    if reg.slots[i].active && peer_eq(reg.slots[i].peer, peer) {
+      return reg.slots[i].topic
+    }
+  }
+  return 0
+}
+
+fn publish_topic_frame(topic: u64, payload: []const u8, binary: bool) {
+  if topic == 0 || payload.len == 0 { return }
+  b := sync.acquire(&sse_broker)
+  defer sync.release(&sse_broker)
+  if !b.active || b.workers.len == 0 { return }
+  _ = evented.publish(b.workers, topic, payload, binary) catch {}
+}
+
+fn on_collab_ws_message(msg: *const evented.Message) {
+  if msg == nil { return }
+  if msg.kind == .Closed {
+    topic := unregister_collab_peer(msg.peer)
+    if topic != 0 {
+      publish_topic_frame(topic, #cast([]const u8, "{\"type\":\"peer_left\"}"), false)
+    }
+    return
+  }
+  // Cap single co-edit frame at 256 KiB to protect worker inbox capacity.
+  if msg.payload.len == 0 || msg.payload.len > 256 * 1024 { return }
+  topic := lookup_collab_topic(msg.peer)
+  if topic == 0 { return }
+  publish_topic_frame(topic, msg.payload, msg.kind == .Binary)
 }

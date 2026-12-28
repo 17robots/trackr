@@ -1,0 +1,199 @@
+// Public Intake Forms (/f/:token):
+// Lets external users submit structured rows directly into a Trackr collection
+// without signing in. Fields are automatically derived from the collection's
+// DCF Model schema (plus Title and Notes).
+
+use "core/encoding/hex"
+use "core/io"
+use "core/strings"
+use random "std/crypto/random"
+use orm "../deps/dyn_orm/orm"
+
+pub struct PublicForm {
+  token: str,
+  workspace_id: i64,
+  block_id: i64,
+  title: str,
+  description: str,
+  submit_label: str,
+  success_message: str,
+  enabled: i64,
+  expires_at: str,
+  submissions_count: i64,
+  created_at: str,
+  updated_at: str,
+}
+
+pub struct PublicFormPatch {
+  has_title: bool,
+  title: str,
+  has_description: bool,
+  description: str,
+  has_submit_label: bool,
+  submit_label: str,
+  has_success_message: bool,
+  success_message: str,
+  has_enabled: bool,
+  enabled: i64,
+  has_expires_at: bool,
+  expires_at: str,
+}
+
+pub fn ensure_public_form_tables(db: *const orm.Db) !io.IoErr {
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS public_forms (token TEXT PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, block_id INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', submit_label TEXT NOT NULL DEFAULT 'Submit', success_message TEXT NOT NULL DEFAULT 'Thank you — your response has been recorded.', enabled INTEGER NOT NULL DEFAULT 1, expires_at TEXT NOT NULL DEFAULT '', submissions_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+  )
+  _ = orm.exec_sql(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_public_forms_ws_block ON public_forms(workspace_id, block_id)") catch 0
+}
+
+fn generate_public_form_token() str!io.IoErr in region {
+  raw: [18]u8
+  random.fill(raw[..]) catch { fail .Unsupported }
+  return hex.encode_str(raw[..])
+}
+
+pub fn get_public_form_by_block(eng: *const Engine, workspace_id: i64, block_id: i64) PublicForm!io.IoErr in region {
+  return try orm.one_sql<PublicForm>(
+    &eng.db,
+    "SELECT token, workspace_id, block_id, title, description, submit_label, success_message, enabled, expires_at, submissions_count, created_at, updated_at FROM public_forms WHERE workspace_id = {} AND block_id = {} LIMIT 1",
+    workspace_id,
+    block_id,
+  )
+}
+
+pub fn get_public_form_by_token(eng: *const Engine, token: str) PublicForm!io.IoErr in region {
+  t := strings.trim(token)
+  if t.len == 0 || t.len > 96 { fail .NotFound }
+  return try orm.one_sql<PublicForm>(
+    &eng.db,
+    "SELECT token, workspace_id, block_id, title, description, submit_label, success_message, enabled, expires_at, submissions_count, created_at, updated_at FROM public_forms WHERE token = {} LIMIT 1",
+    t,
+  )
+}
+
+pub fn list_public_forms(eng: *const Engine, workspace_id: i64) []PublicForm!io.IoErr in region {
+  return try orm.query_sql<PublicForm>(
+    &eng.db,
+    "SELECT token, workspace_id, block_id, title, description, submit_label, success_message, enabled, expires_at, submissions_count, created_at, updated_at FROM public_forms WHERE workspace_id = {} ORDER BY created_at DESC",
+    workspace_id,
+  )
+}
+
+pub fn upsert_public_form(eng: *Engine, workspace_id: i64, block_id: i64, patch: PublicFormPatch) PublicForm!io.IoErr in region {
+  blk := try get_block(eng, workspace_id, block_id)
+  if blk.kind != "collection" {
+    set_last_error(eng, "public forms can only target collection blocks")
+    fail .InvalidInput
+  }
+  now := now_iso()
+  existing := get_public_form_by_block(eng, workspace_id, block_id) catch {
+    tok := try generate_public_form_token()
+    default_title := strings.trim(config_text(blk.config_dcf, "title"))
+    if default_title.len == 0 { default_title = "Submit Response" }
+    title := default_title
+    if patch.has_title && strings.trim(patch.title).len > 0 { title = strings.trim(patch.title) }
+    desc := ""
+    if patch.has_description { desc = strings.trim(patch.description) }
+    submit_label := "Submit"
+    if patch.has_submit_label && strings.trim(patch.submit_label).len > 0 {
+      submit_label = strings.trim(patch.submit_label)
+    }
+    success_msg := "Thank you — your response has been recorded."
+    if patch.has_success_message && strings.trim(patch.success_message).len > 0 {
+      success_msg = strings.trim(patch.success_message)
+    }
+    enabled: i64 = 1
+    if patch.has_enabled { enabled = patch.enabled }
+    expires_at := ""
+    if patch.has_expires_at { expires_at = strings.trim(patch.expires_at) }
+    _ = try orm.exec_sql(
+      &eng.db,
+      "INSERT INTO public_forms (token, workspace_id, block_id, title, description, submit_label, success_message, enabled, expires_at, submissions_count, created_at, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, 0, {}, {})",
+      tok,
+      workspace_id,
+      block_id,
+      title,
+      desc,
+      submit_label,
+      success_msg,
+      enabled,
+      expires_at,
+      now,
+      now,
+    )
+    return try get_public_form_by_block(eng, workspace_id, block_id)
+  }
+
+  title := existing.title
+  if patch.has_title { title = strings.trim(patch.title) }
+  desc := existing.description
+  if patch.has_description { desc = strings.trim(patch.description) }
+  submit_label := existing.submit_label
+  if patch.has_submit_label && strings.trim(patch.submit_label).len > 0 {
+    submit_label = strings.trim(patch.submit_label)
+  }
+  success_msg := existing.success_message
+  if patch.has_success_message && strings.trim(patch.success_message).len > 0 {
+    success_msg = strings.trim(patch.success_message)
+  }
+  enabled := existing.enabled
+  if patch.has_enabled { enabled = patch.enabled }
+  expires_at := existing.expires_at
+  if patch.has_expires_at { expires_at = strings.trim(patch.expires_at) }
+
+  _ = try orm.exec_sql(
+    &eng.db,
+    "UPDATE public_forms SET title = {}, description = {}, submit_label = {}, success_message = {}, enabled = {}, expires_at = {}, updated_at = {} WHERE token = {}",
+    title,
+    desc,
+    submit_label,
+    success_msg,
+    enabled,
+    expires_at,
+    now,
+    existing.token,
+  )
+  return try get_public_form_by_block(eng, workspace_id, block_id)
+}
+
+pub fn delete_public_form(eng: *Engine, workspace_id: i64, block_id: i64) !io.IoErr {
+  _ = try orm.exec_sql(
+    &eng.db,
+    "DELETE FROM public_forms WHERE workspace_id = {} AND block_id = {}",
+    workspace_id,
+    block_id,
+  )
+}
+
+pub fn public_form_is_active(f: *const PublicForm) bool in region {
+  if f.enabled == 0 { return false }
+  if f.expires_at.len > 0 {
+    now := now_iso()
+    if strings.compare(now, f.expires_at) > 0 { return false }
+  }
+  return true
+}
+
+pub fn record_public_form_submission(eng: *Engine, token: str) !io.IoErr in region {
+  _ = try orm.exec_sql(
+    &eng.db,
+    "UPDATE public_forms SET submissions_count = submissions_count + 1, updated_at = {} WHERE token = {}",
+    now_iso(),
+    token,
+  )
+}
+
+// Introspects the collection block's primary DCF Model to build form field descriptors.
+pub fn describe_public_form_fields(eng: *Engine, workspace_id: i64, block_id: i64) []FormField!io.IoErr in region {
+  blk := try get_block(eng, workspace_id, block_id)
+  mnames := block_models(blk.config_dcf)
+  if mnames.len == 0 { return [] }
+  m := resolve_model_for_scope(eng, workspace_id, orm.some<i64>(blk.container_id), mnames[0]) catch {
+    return []
+  }
+  mf := describe_model_form_from_model(eng, workspace_id, &m) catch {
+    return []
+  }
+  return mf.fields
+}

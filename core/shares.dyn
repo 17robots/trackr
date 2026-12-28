@@ -1,4 +1,4 @@
-// Public read-only page shares & Obsidian-Publish-style multi-page sites.
+// Public read-only page shares & published multi-page sites.
 //
 // Each published page/site lives in `page_shares` (home-server-only, excluded
 // from replica sync) and can be accessed via:

@@ -1,0 +1,74 @@
+use "core/strings"
+use "std/testing"
+
+fn test_console_css_embedded() {
+  css := console_css()
+  testing.expect(css.len > 4000, "shared console.css is embedded")
+  testing.expect(strings.contains(css, "data-app=\"dial\""), "dial accent present")
+  testing.expect(strings.contains(css, "data-app=\"door\""), "door accent present")
+  testing.expect(strings.contains(css, "data-app=\"desk\""), "desk accent present")
+  testing.expect(strings.contains(css, "data-app=\"deck\""), "deck accent present")
+  testing.expect(strings.contains(css, "data-theme=\"warm\""), "warm theme present")
+  testing.expect(strings.contains(css, ".suite-chip"), "suite switcher CSS present")
+  testing.expect(strings.contains(css, ".btn.ghost-danger"), "ghost-danger button CSS present")
+  testing.expect(strings.contains(css, ".actions-cell"), "single-line actions-cell CSS present")
+  testing.expect(strings.contains(css, ".sidebar-toggle"), "zero-JS mobile sidebar toggle CSS present")
+  testing.expect(strings.contains(css, "details.sidebar-drawer"), "zero-JS details sidebar drawer CSS present")
+  testing.expect(strings.contains(css, "@media (max-width: 600px)"), "narrow-screen toast/search media query present")
+  testing.expect(strings.contains(sidebar_toggle_input(), "id=\"kit-nav-toggle\""), "sidebar_toggle_input helper")
+  testing.expect(strings.contains(sidebar_toggle_label(), "for=\"kit-nav-toggle\""), "sidebar_toggle_label helper")
+  js := console_js()
+  testing.expect(js.len > 1500, "shared console.js is embedded")
+  testing.expect(strings.contains(js, "global.KitUI"), "KitUI global exported")
+  testing.expect(strings.contains(js, "initMobileSidebar"), "initMobileSidebar present")
+  testing.expect(strings.contains(js, "renderSuiteLinks"), "renderSuiteLinks present")
+  testing.expect(strings.contains(js, "confirmInline"), "confirmInline present")
+  testing.expect(strings.contains(js, "initShortcuts"), "initShortcuts present")
+  testing.expect(strings.contains(js, "ESC_MAP"), "esc uses hoisted ESC_MAP")
+  testing.expect(strings.contains(js, "Intl.DateTimeFormat"), "fmtTime/fmtDateTime cache Intl.DateTimeFormat")
+}
+
+fn test_suite_url_validation_and_rendering() {
+  region {
+    testing.expect(suite_url_safe("  https://dial.home.arpa:8200/ui ") == "https://dial.home.arpa:8200/ui", "accepts https")
+    testing.expect(suite_url_safe("http://127.0.0.1:7443/ui") == "http://127.0.0.1:7443/ui", "accepts http")
+    testing.expect(suite_url_safe("javascript:alert(1)").len == 0, "rejects javascript:")
+    testing.expect(suite_url_safe("https://a.com/\"onclick=x").len == 0, "rejects quotes")
+    testing.expect(suite_url_safe("https://a.com/<script>").len == 0, "rejects angle brackets")
+
+    empty := SuiteLinks{}
+    testing.expect(!suite_links_any(&empty), "empty links")
+    testing.expect(suite_links_html("deck", &empty).len == 0, "empty html")
+    testing.expect(suite_links_json(&empty) == "{}", "empty json")
+
+    links := SuiteLinks{
+      dial: "https://dial.home.arpa:8200/ui",
+      door: "javascript:bad",
+      desk: "https://desk.home.arpa:7443/ui",
+    }
+    js := suite_links_json(&links)
+    testing.expect(strings.contains(js, "\"dial\":\"https://dial.home.arpa:8200/ui\""), "json has dial")
+    testing.expect(strings.contains(js, "\"desk\":\"https://desk.home.arpa:7443/ui\""), "json has desk")
+    testing.expect(!strings.contains(js, "door"), "json omits invalid door url")
+
+    h := suite_links_html("deck", &links)
+    testing.expect(strings.contains(h, "suite-chip current"), "marks current app")
+    testing.expect(strings.contains(h, "href=\"https://dial.home.arpa:8200/ui\""), "links dial")
+    testing.expect(!strings.contains(h, "javascript:"), "never emits unsafe url")
+
+    dev := default_dev_suite_links()
+    testing.expect(dev.desk == "http://127.0.0.1:7443/ui", "dev default desk port 7443")
+    testing.expect(dev.dial == "http://127.0.0.1:8200/ui", "dev default dial port 8200")
+    testing.expect(dev.door == "http://127.0.0.1:9200/ui", "dev default door port 9200")
+    testing.expect(dev.deck == "http://127.0.0.1:9300/ui", "dev default deck port 9300")
+
+    merged := suite_links_with_dev_defaults(.{ dial: "https://custom.dial:8200/ui" }, true)
+    testing.expect(merged.dial == "https://custom.dial:8200/ui", "explicit env url preserved in dev mode")
+    testing.expect(merged.desk == "http://127.0.0.1:7443/ui", "unset desk filled with dev default")
+    testing.expect(merged.door == "http://127.0.0.1:9200/ui", "unset door filled with dev default")
+    testing.expect(merged.deck == "http://127.0.0.1:9300/ui", "unset deck filled with dev default")
+
+    non_dev := suite_links_with_dev_defaults(.{}, false)
+    testing.expect(!suite_links_any(&non_dev), "non-dev leaves unset urls empty")
+  }
+}

@@ -10,7 +10,7 @@ import {
   type CollectionFieldSpec,
   type CollectionFieldType,
   type FormField,
-  type NotionColor,
+  type TagColor,
   type PageBlock,
   type TrackrNode,
 } from "../api";
@@ -47,7 +47,7 @@ export interface ColumnMenuPopoverProps {
   isSharedCol: boolean;
   sharedModelName?: string;
   existingChoices: string[];
-  colors: Record<string, NotionColor> | undefined;
+  colors: Record<string, TagColor> | undefined;
   availableModels?: string[];
   poolNodes: TrackrNode[];
   allBlocks?: PageBlock[];

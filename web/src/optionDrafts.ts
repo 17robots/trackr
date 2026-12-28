@@ -1,10 +1,10 @@
-import { notionColorForValue, type NotionColor } from "./api";
+import { tagColorForValue, type TagColor } from "./api";
 
 export type OptionDraft = {
   id: string;
   origLabel?: string;
   label: string;
-  color: NotionColor;
+  color: TagColor;
 };
 
 let optDraftSeq = 0;
@@ -15,7 +15,7 @@ export function nextOptDraftId(): string {
 
 export function makeOptionDrafts(
   choices: string[],
-  customColors?: Record<string, NotionColor>,
+  customColors?: Record<string, TagColor>,
 ): OptionDraft[] {
   const seen = new Set<string>();
   const out: OptionDraft[] = [];
@@ -27,7 +27,7 @@ export function makeOptionDrafts(
       id: nextOptDraftId(),
       origLabel: label,
       label,
-      color: notionColorForValue(label, customColors),
+      color: tagColorForValue(label, customColors),
     });
   }
   return out;
@@ -35,11 +35,11 @@ export function makeOptionDrafts(
 
 export function optionDraftsToResult(drafts: OptionDraft[]): {
   choices: string[];
-  choiceColors: Record<string, NotionColor>;
+  choiceColors: Record<string, TagColor>;
   choiceRenames: Record<string, string>;
 } {
   const choices: string[] = [];
-  const choiceColors: Record<string, NotionColor> = {};
+  const choiceColors: Record<string, TagColor> = {};
   const choiceRenames: Record<string, string> = {};
   const seen = new Set<string>();
   for (const d of drafts) {

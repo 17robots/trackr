@@ -46,7 +46,7 @@ import { applyTranscludedBodyEditPreservingEmbeds } from "./editor/transclusion"
 import { canEdit } from "./app/access";
 
 const MarkdownPreview = lazy(() => import("./editor/ReadingView"), { export: "MarkdownPreview" });
-const ObsidianEditor = lazy(() => import("./ObsidianEditor"), { export: "ObsidianEditor" });
+const MarkdownEditor = lazy(() => import("./MarkdownEditor"), { export: "MarkdownEditor" });
 
 /** A key the full page should act on once the peek has opened it. */
 export type PeekEditKey = "i" | "a" | "o" | "c";
@@ -841,7 +841,7 @@ export function PagePeek(props: PagePeekProps) {
                         </div>
                       </div>
                       <Loading fallback={<div class="page-peek-empty">Loading editor…</div>}>
-                        <ObsidianEditor
+                        <MarkdownEditor
                           value={bodyDraft() ?? node().body_md}
                           mode="live"
                           compact={true}

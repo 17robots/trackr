@@ -1,0 +1,198 @@
+// Two-Way External Sync Bindings HTTP routes:
+//   GET    /api/v1/workspaces/:ws/sync-bindings
+//   PUT    /api/v1/workspaces/:ws/sync-bindings
+//   DELETE /api/v1/workspaces/:ws/sync-bindings/:id
+//   POST   /api/v1/workspaces/:ws/sync-bindings/reconcile
+
+use "core/io"
+use json "core/encoding/json"
+use "core/strings"
+use "std/net/http"
+use core "../core"
+use sq "vendor/sqlite"
+
+fn write_sync_link(w: *json.Writer, s: core.ExternalSyncLink) {
+  json.object_begin(w)
+  json.field(w, "id", s.id)
+  json.field(w, "workspace_id", s.workspace_id)
+  json.field(w, "node_id", s.node_id)
+  json.field(w, "connection_name", s.connection_name)
+  json.field(w, "external_id", s.external_id)
+  json.field(w, "external_url", s.external_url)
+  json.field(w, "remote_etag", s.remote_etag)
+  json.field(w, "remote_updated_at", s.remote_updated_at)
+  json.field(w, "local_updated_at", s.local_updated_at)
+  json.field(w, "conflict_policy", s.conflict_policy)
+  json.field(w, "field_map_json", s.field_map_json)
+  json.field(w, "last_synced_at", s.last_synced_at)
+  json.object_end(w)
+}
+
+fn handle_list_sync_bindings(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.list_sync_bindings", limit: 4 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    cbuf: [128]u8
+    conn := http.query_or(req, "connection", cbuf[..], "") catch ""
+    links: []const core.ExternalSyncLink
+    ok := true
+    {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      for _ in 0..1 {
+        links = core.list_sync_links(rlease.engine, ws_id, conn) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to list sync bindings"))
+      return
+    }
+    size: usize = 64
+    for l in links {
+      size += 256 + jsize(l.connection_name) + jsize(l.external_id) + jsize(l.external_url) + jsize(l.field_map_json)
+    }
+    w := json.writer(#alloc([]u8, size))
+    json.object_begin(&w)
+    json.key(&w, "bindings")
+    json.array_begin(&w)
+    for l in links { write_sync_link(&w, l) }
+    json.array_end(&w)
+    json.object_end(&w)
+    try send_json(res, 200, finish_or_fail(&w))
+  }
+}
+
+fn handle_upsert_sync_binding(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.upsert_sync_binding", limit: 2 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    node_id := json.get<i64>(doc, "node_id") catch 0
+    conn := json.get<str>(doc, "connection_name") catch ""
+    ext_id := json.get<str>(doc, "external_id") catch ""
+    ext_url := json.get<str>(doc, "external_url") catch ""
+    remote_etag := json.get<str>(doc, "remote_etag") catch ""
+    remote_updated := json.get<str>(doc, "remote_updated_at") catch ""
+    policy := json.get<str>(doc, "conflict_policy") catch "newest"
+    field_map := json.get<str>(doc, "field_map_json") catch "{}"
+
+    saved := core.ExternalSyncLink{}
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        saved = core.upsert_sync_link(app.engine, .{
+          workspace_id: ws_id,
+          node_id: node_id,
+          connection_name: conn,
+          external_id: ext_id,
+          external_url: ext_url,
+          remote_etag: remote_etag,
+          remote_updated_at: remote_updated,
+          conflict_policy: policy,
+          field_map_json: field_map,
+        }) catch {
+          err_status = 400
+          m := core.last_error(app.engine)
+          if m.len == 0 { m = "failed to save sync binding" }
+          err_msg = #clone(m)
+          break
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    w := json.writer(#alloc([]u8, 512 + jsize(saved.field_map_json)))
+    json.object_begin(&w)
+    json.key(&w, "binding")
+    write_sync_link(&w, saved)
+    json.object_end(&w)
+    try send_json(res, 200, finish_or_fail(&w))
+  }
+}
+
+fn handle_delete_sync_binding(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.delete_sync_binding", limit: 1 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid binding id"))
+      return
+    }
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      _ = core.delete_sync_link(app.engine, ws_id, id) catch {}
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+  }
+}
+
+fn handle_reconcile_sync_binding(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.reconcile_sync_binding", limit: 2 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    conn := strings.trim(json.get<str>(doc, "connection_name") catch "")
+    ext_id := strings.trim(json.get<str>(doc, "external_id") catch "")
+    remote_updated := strings.trim(json.get<str>(doc, "remote_updated_at") catch "")
+    remote_etag := strings.trim(json.get<str>(doc, "remote_etag") catch "")
+
+    found := false
+    dir_str: str = "in_sync"
+    reason: str = ""
+    node_id: i64 = 0
+    {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      links := core.list_sync_links(rlease.engine, ws_id, conn) catch []
+      for l in links {
+        if l.external_id == ext_id {
+          found = true
+          node_id = l.node_id
+          node := core.get_node(rlease.engine, ws_id, l.node_id) catch .{}
+          dec := core.decide_sync_direction(&l, node.updated_at, remote_updated, remote_etag)
+          case dec.direction {
+            .InSync => { dir_str = "in_sync" }
+            .PushLocal => { dir_str = "push_local" }
+            .PullRemote => { dir_str = "pull_remote" }
+          }
+          reason = dec.reason
+          break
+        }
+      }
+    }
+    if !found {
+      try send_json(res, 404, encode_error("sync binding not found"))
+      return
+    }
+    w := json.writer(#alloc([]u8, 256))
+    json.object_begin(&w)
+    json.field(&w, "node_id", node_id)
+    json.field(&w, "direction", dir_str)
+    json.field(&w, "reason", reason)
+    json.object_end(&w)
+    try send_json(res, 200, finish_or_fail(&w))
+  }
+}

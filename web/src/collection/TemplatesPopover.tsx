@@ -2,6 +2,7 @@ import { For, Show } from "solid-js";
 import type { PageTemplate } from "../api";
 import { type PageView, viewIcon, VIEW_LABELS } from "../pageView";
 import { IconPencil } from "../Icons";
+import { usePopoverAlign } from "./popoverAlign";
 
 export interface TemplatesPopoverProps {
   templates: PageTemplate[];
@@ -20,13 +21,14 @@ export interface TemplatesPopoverProps {
 const NEW_VIEWS: PageView[] = ["text", "canvas", "collection"];
 
 export function TemplatesPopover(props: TemplatesPopoverProps) {
+  const popoverPos = usePopoverAlign(276);
   const activeDefaultTpl = () =>
     props.defaultTemplateId
       ? props.templates.find((t) => t.id === props.defaultTemplateId) ?? null
       : null;
 
   return (
-    <div class="base-popover tpl-menu-popover" style="right: 0; min-width: 276px">
+    <div ref={popoverPos.ref} class="base-popover tpl-menu-popover" style={`${popoverPos.alignStyle()}; min-width: 276px`}>
       <Show when={props.onAddWithView}>
         <div class="popover-label">New row as</div>
         <div class="popover-list new-view-list">

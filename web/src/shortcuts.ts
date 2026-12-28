@@ -88,7 +88,7 @@ export function componentOwnsKey(scope: ShortcutScope, key: string): boolean {
 }
 
 const KBD_FOCUSED_BLOCK =
-  ".notion-block.kbd-focused[data-block-id]";
+  ".doc-block.kbd-focused[data-block-id]";
 
 /**
  * The keyboard-focused canvas block in the active pane. With a split view both panes can
@@ -103,7 +103,6 @@ export function kbdFocusedBlockEl(): HTMLElement | null {
 /* --- Single shortcut metadata registry (shared by CommandPalette & ShortcutsModal) --- */
 
 export const COMMAND_SHORTCUTS = {
-  get capture() { return hotkeyHint("quickCapture"); },
   get move() { return hotkeyHint("movePage"); },
   get renamePage() { return formatHotkeyDisplay("Shift+R"); },
   togglePin: "*",
@@ -143,8 +142,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ["⌘", "O"], desc: "Quick Open pages, collections & canvases (Alt+1–4 filter · ⌘↵ tab · ⇧↵ split · ⌘N create)" },
       { keys: ["⌘", "P"], desc: "Command Palette (last-used command pinned on top · ↵ repeats)" },
-      { keys: ["⌘", "J"], desc: "Quick Capture: a Text, Canvas or Collection page (Alt+L dest · Alt+T template)" },
-      { keys: ["⌘", "N"], desc: "New document in a new tab (works anywhere, never overwrites the current tab)" },
+      { keys: ["⌘", "N"], desc: "New page or item (pick name & location)" },
       { keys: ["⌘", "⇧", "O"], desc: "Jump to any heading or embedded section on the current page (also gs)" },
       { keys: ["⌘", "D"], desc: "Open Today's Daily Note" },
       { keys: ["⌘", "M"], desc: "Move the open page under another page or into a collection" },

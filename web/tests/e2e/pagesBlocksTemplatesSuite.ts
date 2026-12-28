@@ -184,14 +184,14 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
     await openPage(hub.id);
     const clicked = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      for (let i = 0; i < 40 && !document.querySelector('.notion-db-block'); i++) await sleep(100);
-      const block = document.querySelector('.notion-db-block');
+      for (let i = 0; i < 40 && !document.querySelector('.collection-block'); i++) await sleep(100);
+      const block = document.querySelector('.collection-block');
       const r = block.getBoundingClientRect();
       block.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 10 }));
       await sleep(200);
       const item = Array.from(document.querySelectorAll('.popover-item')).find((b) => b.textContent.includes('Turn into full page'));
       item?.click();
-      for (let i = 0; i < 40 && !document.querySelector('.notion-page-row'); i++) await sleep(100);
+      for (let i = 0; i < 40 && !document.querySelector('.subpage-row'); i++) await sleep(100);
       return Boolean(item);
     })()`);
     assert(clicked, "the block menu offers Turn into full page");
@@ -203,11 +203,11 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
     assert(nodes.find((n) => n.title === "P95 Loose")?.parent_id === hub.id, "other pages stay on the hub");
     const moved = (await api("GET", `${wsPath}/containers/${page.id}/blocks`)) as { blocks: any[] };
     assert(moved.blocks.some((b) => b.id === blockId), "the block keeps its id on the new page");
-    const link = await cdp.eval(`document.querySelector('.notion-page-row .notion-page-title')?.textContent ?? ''`);
+    const link = await cdp.eval(`document.querySelector('.subpage-row .subpage-title')?.textContent ?? ''`);
     assert(link === "P95 Days", `the hub shows a link where the block was: ${link}`);
     const opened = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      document.querySelector('.notion-page-link').click();
+      document.querySelector('.subpage-link').click();
       for (let i = 0; i < 40 && location.hash !== '#node/${page.id}'; i++) await sleep(100);
       for (let i = 0; i < 40 && !document.querySelector('.base-wrap tbody tr'); i++) await sleep(100);
       return { hash: location.hash, rows: Array.from(document.querySelectorAll('.editable-title-text')).map((el) => el.textContent.trim()) };
@@ -321,7 +321,7 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
       document.querySelector('.page-view-popover .page-view-option[data-view="collection"]').click();
       for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="collection"]'); i++) await sleep(100);
       const toCollection = document.querySelector('.page-header[data-view="collection"] .page-title-input')?.value ?? '';
-      const onCollection = Boolean(document.querySelector('.notion-fullpage-db'));
+      const onCollection = Boolean(document.querySelector('.fullpage-db'));
       await sleep(200);
       document.querySelector('.page-header .page-menu-anchor button').click();
       await sleep(150);
@@ -767,9 +767,9 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
         .filter((el) => el.querySelector('.page-tile'))
         .map((el) => ({
           id: Number(el.dataset.blockId),
-          title: el.querySelector('.page-tile .notion-page-title')?.textContent.trim() ?? '',
-          meta: el.querySelector('.page-tile .notion-page-meta')?.textContent.trim() ?? '',
-          inline: Boolean(el.querySelector('.notion-inline-doc-card')),
+          title: el.querySelector('.page-tile .subpage-title')?.textContent.trim() ?? '',
+          meta: el.querySelector('.page-tile .subpage-meta')?.textContent.trim() ?? '',
+          inline: Boolean(el.querySelector('.inline-doc-card')),
         }));
     })()`) as Promise<{ id: number; title: string; meta: string; inline: boolean }[]>;
   // The labels of a block's context menu, closed again after reading.
@@ -1234,10 +1234,10 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
       for (let i = 0; i < 40 && !document.querySelector('button[title="Toggle description notes above this collection"]'); i++) await sleep(100);
       document.querySelector('button[title="Toggle description notes above this collection"]')?.click();
     })()`);
-    assert((await waitForEditor(".notion-fullpage-db .page-body-prose .cm-editor")) === true, "the collection page should show its text editor once Notes is opened");
+    assert((await waitForEditor(".fullpage-db .page-body-prose .cm-editor")) === true, "the collection page should show its text editor once Notes is opened");
     const shown = (await cdp.eval(`(async () => {
-      const body = document.querySelector('.notion-fullpage-db .page-body-prose');
-      const rows = document.querySelector('.notion-fullpage-db .base-wrap');
+      const body = document.querySelector('.fullpage-db .page-body-prose');
+      const rows = document.querySelector('.fullpage-db .base-wrap');
       return {
         placeholder: body?.querySelector('.cm-placeholder')?.textContent || '',
         height: Math.round(body?.getBoundingClientRect().height ?? 0),
@@ -1367,7 +1367,7 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
     };
     for (const [id, main, label] of [
       [chart.id, ".cd-viewport", "canvas"],
-      [shelf.id, ".notion-fullpage-db .base-wrap", "collection"],
+      [shelf.id, ".fullpage-db .base-wrap", "collection"],
     ] as const) {
       await openPage(id);
       await enableFooterLinks();
@@ -1399,7 +1399,7 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
     const { id, ids: [a, b] } = await rowPage("R121", ([a, b]) => `R121 intro\n\n:::trackr-embed ${a}:::\n\n:::trackr-embed ${b}:::\n\nR121 outro`);
     const dropped = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      const grip = document.querySelector('.cm-embed-slot [data-block-id="${b}"] > .notion-gutter-grip');
+      const grip = document.querySelector('.cm-embed-slot [data-block-id="${b}"] > .doc-gutter-grip');
       const target = document.querySelector('.cm-embed-slot [data-block-id="${a}"]');
       if (!grip || !target) return 'missing';
       const dt = new DataTransfer();
@@ -1450,8 +1450,8 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
     const { id, ids: [a, b] } = await rowPage("R123", ([a, b]) => `R123 intro\n\n:::trackr-row 6:${a} 6:${b}:::\n\nR123 outro`);
     const moved = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      const divider = document.querySelector('.cm-embed-slot .notion-col-divider');
-      const row = divider?.closest('.notion-row');
+      const divider = document.querySelector('.cm-embed-slot .doc-col-divider');
+      const row = divider?.closest('.doc-row');
       if (!divider || !row) return 'missing';
       const d = divider.getBoundingClientRect();
       const unit = row.getBoundingClientRect().width / 12;
@@ -1461,7 +1461,7 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
       await sleep(30);
       window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: x + unit * 2, clientY: y }));
       await sleep(60);
-      const live = [...row.querySelectorAll(':scope > .notion-col')].map((c) => c.style.flex.split(' ')[0]).join('/');
+      const live = [...row.querySelectorAll(':scope > .doc-col')].map((c) => c.style.flex.split(' ')[0]).join('/');
       window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: x + unit * 2, clientY: y }));
       return live;
     })()`);
@@ -1704,12 +1704,12 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
       await sleep(150);
       Array.from(modal.querySelectorAll('button')).find((b) => b.textContent.includes('Create page')).click();
       for (let i = 0; i < 40 && document.querySelector('.new-page-modal'); i++) await sleep(100);
-      for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="collection"] .notion-fullpage-db, .notion-fullpage-db'); i++) await sleep(100);
+      for (let i = 0; i < 40 && !document.querySelector('.page-header[data-view="collection"] .fullpage-db, .fullpage-db'); i++) await sleep(100);
       return {
         step: 'done',
         options,
         title: document.title.split(' —')[0],
-        table: Boolean(document.querySelector('.notion-fullpage-db')),
+        table: Boolean(document.querySelector('.fullpage-db')),
       };
     })()`)) as { step: string; options: string[]; title: string; table: boolean };
     assert(made.step === "done", `New page makes a page from the template: ${JSON.stringify(made)}`);

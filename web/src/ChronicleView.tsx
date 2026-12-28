@@ -13,7 +13,7 @@ import {
   displayWikilinkLabel,
   type ChronicleOrientation,
   type ChronicleScale,
-  type NotionColor,
+  type TagColor,
   type TrackrNode,
 } from "./api";
 import { leaveCollectionEdge } from "./collection/viewKeys";
@@ -51,7 +51,7 @@ const ERA_PALETTE = [
   "#84cc16",
 ];
 
-const NOTION_COLOR_HEX: Record<NotionColor, string> = {
+const TAG_COLOR_HEX: Record<TagColor, string> = {
   gray: "#8b929e",
   brown: "#b48361",
   orange: "#f97316",
@@ -76,7 +76,7 @@ export interface ChronicleViewProps {
   /** Currently visible columns from the collection's Properties popover. */
   visibleCols: string[];
   /** Color map for eraField options if backed by a select model field. */
-  eraColors?: Record<string, NotionColor>;
+  eraColors?: Record<string, TagColor>;
   /** Saved view orientation ("horizontal" | "vertical"). Mobile defaults to vertical automatically unless explicitly set. */
   orientation?: ChronicleOrientation;
   /** Saved spacing scale ("proportional" | "even"). */
@@ -406,7 +406,7 @@ export function ChronicleView(props: ChronicleViewProps) {
   function eraAccentColor(era: string, fallbackIdx = 0): string {
     if (era && props.eraColors && props.eraColors[era]) {
       const nc = props.eraColors[era];
-      return NOTION_COLOR_HEX[nc] ?? ERA_PALETTE[fallbackIdx % ERA_PALETTE.length];
+      return TAG_COLOR_HEX[nc] ?? ERA_PALETTE[fallbackIdx % ERA_PALETTE.length];
     }
     if (!era) return "var(--accent)";
     let hash = fallbackIdx;

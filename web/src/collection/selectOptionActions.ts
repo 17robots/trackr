@@ -5,7 +5,7 @@ import {
   parseMultiValue,
   resolveDynamicSelectChoices,
   selectSourceCollectionIdOf,
-  type NotionColor,
+  type TagColor,
 } from "../api";
 import type { CollectionState } from "./collectionState";
 
@@ -35,7 +35,7 @@ export function createSelectOptionActions(deps: CollectionState) {
     type: "select" | "multiselect";
     choices: string[];
     manualChoices: string[];
-    colors: Record<string, NotionColor>;
+    colors: Record<string, TagColor>;
     sourceCollectionId: number | null;
     sourceTitle: string;
   } {
@@ -110,10 +110,10 @@ export function createSelectOptionActions(deps: CollectionState) {
     updater: (cur: {
       type: "select" | "multiselect";
       choices: string[];
-      colors: Record<string, NotionColor>;
+      colors: Record<string, TagColor>;
     }) => {
       choices: string[];
-      colors: Record<string, NotionColor>;
+      colors: Record<string, TagColor>;
       choiceRenames?: Record<string, string>;
     },
   ) {

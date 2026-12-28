@@ -7,10 +7,10 @@ import {
   Show,
 } from "solid-js";
 import {
-  notionColorForValue,
+  tagColorForValue,
   type ChartMetric,
   type MatrixMode,
-  type NotionColor,
+  type TagColor,
   type PropValue,
   type TrackrNode,
 } from "./api";
@@ -24,8 +24,8 @@ export interface MatrixViewProps {
   colField: string;
   rowChoices: string[];
   colChoices: string[];
-  rowColors?: Record<string, NotionColor>;
-  colColors?: Record<string, NotionColor>;
+  rowColors?: Record<string, TagColor>;
+  colColors?: Record<string, TagColor>;
   mode: MatrixMode;
   metric: ChartMetric;
   valueField: string;
@@ -223,7 +223,7 @@ export function MatrixView(props: MatrixViewProps) {
               <For each={grid().colKeys}>
                 {(ck) => {
                   const color = () =>
-                    ck === UNASSIGNED_GROUP ? "gray" : notionColorForValue(ck, props.colColors);
+                    ck === UNASSIGNED_GROUP ? "gray" : tagColorForValue(ck, props.colColors);
                   return (
                     <th class="matrix-col-hdr">
                       <span class={`npill npill-${color()}`}>{ck}</span>
@@ -243,7 +243,7 @@ export function MatrixView(props: MatrixViewProps) {
             <For each={grid().rowKeys}>
               {(rk, rIdx) => {
                 const rowColor = () =>
-                  rk === UNASSIGNED_GROUP ? "gray" : notionColorForValue(rk, props.rowColors);
+                  rk === UNASSIGNED_GROUP ? "gray" : tagColorForValue(rk, props.rowColors);
                 return (
                   <tr>
                     <td class="matrix-row-hdr">

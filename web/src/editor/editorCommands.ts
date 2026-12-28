@@ -87,7 +87,7 @@ export interface OpenExtractDetail {
 /**
  * Dispatches an editor or page-level command to the currently active page
  * surface (peek modal, focused split pane, or primary pane). Targets
- * `.obsidian-wrap[data-main-editor="true"]` first so the editor handles
+ * `.md-editor-wrap[data-main-editor="true"]` first so the editor handles
  * fold/jump/link/extract commands directly and mode/page commands bubble up
  * through `.page-body` to `.node-page-shell` / `.page-peek`.
  */
@@ -108,7 +108,7 @@ export function dispatchPaneEditorCommand(
         ".canvas-primary-pane.pane-active, .canvas-split-pane.pane-active",
       ) ?? document);
   const target =
-    root.querySelector<HTMLElement>('.page-body .obsidian-wrap[data-main-editor="true"]') ??
+    root.querySelector<HTMLElement>('.page-body .md-editor-wrap[data-main-editor="true"]') ??
     root.querySelector<HTMLElement>(".page-body") ??
     root.querySelector<HTMLElement>(".node-page-shell, .page-peek");
   if (!target) return { handled: false };

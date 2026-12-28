@@ -1,0 +1,194 @@
+// Shared embedded web console design system (`kit/ui`) for dial, door, desk, and deck.
+// Served at `/ui/style.css` by every server portal so all four apps share one cohesive
+// Dark / Light / Warm look with per-tool accents and zero external dependencies.
+
+use "core/strings"
+use "std/process"
+
+const ConsoleCssSrc: str = #load("console.css")
+const ConsoleJsSrc: str = #load("console.js")
+
+/// Returns the shared console stylesheet (`text/css; charset=utf-8`).
+pub fn console_css() str {
+  return ConsoleCssSrc
+}
+
+/// Returns the shared browser console helper script (`application/javascript; charset=utf-8`).
+pub fn console_js() str {
+  return ConsoleJsSrc
+}
+
+const SidebarToggleInputHtml: str = "<input type=\"checkbox\" id=\"kit-nav-toggle\" class=\"sidebar-toggle\" aria-label=\"Toggle navigation menu\">"
+const SidebarToggleLabelHtml: str = "<label for=\"kit-nav-toggle\" class=\"sidebar-menu-btn\"><span class=\"sidebar-menu-icon\" aria-hidden=\"true\"></span><span>Menu</span></label>"
+
+/// Returns the pure-CSS zero-JS mobile sidebar checkbox input (place as first child of `.sidebar`).
+pub fn sidebar_toggle_input() str {
+  return SidebarToggleInputHtml
+}
+
+/// Returns the pure-CSS zero-JS mobile sidebar toggle label (place inside `.brand-row`).
+pub fn sidebar_toggle_label() str {
+  return SidebarToggleLabelHtml
+}
+
+/// Optional URLs for the four 17robots web portals, read from `DIAL_UI_URL`, `DOOR_UI_URL`,
+/// `DESK_UI_URL`, and `DECK_UI_URL`. Invalid or non-http(s) URLs are discarded.
+pub struct SuiteLinks {
+  dial: str,
+  door: str,
+  desk: str,
+  deck: str,
+}
+
+/// Returns a trimmed, validated `http://` or `https://` URL (or "" if unsafe/empty).
+pub fn suite_url_safe(raw: str) str {
+  s := trim_ascii(raw)
+  if s.len == 0 || s.len > 512 { return "" }
+  if !strings.starts_with(s, "http://") && !strings.starts_with(s, "https://") { return "" }
+  for c in s {
+    if c <= 0x20 || c >= 0x7f || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\' { return "" }
+  }
+  return s
+}
+
+fn env_suite_url(key: str) str in region out {
+  region scratch(label: "kit.ui.env_url", limit: 16 * 1024) {
+    v := process.environment(key) catch ""
+    safe := suite_url_safe(v)
+    if safe.len == 0 { return "" }
+    in out { return #clone(safe) }
+  }
+}
+
+/// Reads safe portal URLs from `DIAL_UI_URL`, `DOOR_UI_URL`, `DESK_UI_URL`, and `DECK_UI_URL`.
+pub fn suite_links_from_env() SuiteLinks in region {
+  return .{
+    dial: env_suite_url("DIAL_UI_URL"),
+    door: env_suite_url("DOOR_UI_URL"),
+    desk: env_suite_url("DESK_UI_URL"),
+    deck: env_suite_url("DECK_UI_URL"),
+  }
+}
+
+/// Default localhost URLs for the four 17robots web portals in `--dev` mode:
+/// `desk` (7443), `dial` (8200), `door` (9200), `deck` (9300).
+pub fn default_dev_suite_links() SuiteLinks {
+  return .{
+    dial: "http://127.0.0.1:8200/ui",
+    door: "http://127.0.0.1:9200/ui",
+    desk: "http://127.0.0.1:7443/ui",
+    deck: "http://127.0.0.1:9300/ui",
+  }
+}
+
+/// Fills any empty URLs in `links` with `default_dev_suite_links()` when `dev_mode` is true.
+pub fn suite_links_with_dev_defaults(links: SuiteLinks, dev_mode: bool) SuiteLinks {
+  if !dev_mode { return links }
+  defs := default_dev_suite_links()
+  out := links
+  if out.dial.len == 0 { out.dial = defs.dial }
+  if out.door.len == 0 { out.door = defs.door }
+  if out.desk.len == 0 { out.desk = defs.desk }
+  if out.deck.len == 0 { out.deck = defs.deck }
+  return out
+}
+
+/// Reads safe portal URLs from `DIAL_UI_URL`, `DOOR_UI_URL`, `DESK_UI_URL`, and `DECK_UI_URL`,
+/// automatically filling unset portals with `default_dev_suite_links()` when `dev_mode` is true.
+pub fn suite_links_from_env_or_dev(dev_mode: bool) SuiteLinks in region {
+  return suite_links_with_dev_defaults(suite_links_from_env(), dev_mode)
+}
+
+/// True when at least one suite portal URL is configured.
+pub fn suite_links_any(l: *const SuiteLinks) bool {
+  return l.dial.len > 0 || l.door.len > 0 || l.desk.len > 0 || l.deck.len > 0
+}
+
+const SuiteNames: [4]str = ["dial", "door", "desk", "deck"]
+
+fn safe_suite_urls(l: *const SuiteLinks) [4]str {
+  return [
+    suite_url_safe(l.dial),
+    suite_url_safe(l.door),
+    suite_url_safe(l.desk),
+    suite_url_safe(l.deck),
+  ]
+}
+
+/// Serializes safe SuiteLinks as a compact JSON object (`{"dial":"...","door":"...","desk":"...","deck":"..."}`).
+pub fn suite_links_json(l: *const SuiteLinks) str in region {
+  urls := safe_suite_urls(l)
+  cap: usize = 2
+  count: usize = 0
+  for i in 0..4 {
+    if urls[i].len == 0 { continue }
+    if count > 0 { cap += 1 }
+    // "\"name\":\"url\"" = name.len + url.len + 5
+    cap += SuiteNames[i].len + urls[i].len + 5
+    count += 1
+  }
+  b := strings.make_builder(cap)
+  strings.push_byte(&b, '{')
+  first := true
+  for i in 0..4 {
+    u := urls[i]
+    if u.len == 0 { continue }
+    if !first { strings.push_byte(&b, ',') }
+    first = false
+    strings.push_byte(&b, '"')
+    strings.push(&b, SuiteNames[i])
+    strings.push(&b, "\":\"")
+    strings.push(&b, u)
+    strings.push_byte(&b, '"')
+  }
+  strings.push_byte(&b, '}')
+  return strings.text(&b)
+}
+
+/// Renders a zero-JS HTML sidebar switcher block when at least one sibling portal URL is set.
+/// Returns "" when no sibling URLs are configured.
+pub fn suite_links_html(current: str, l: *const SuiteLinks) str in region {
+  urls := safe_suite_urls(l)
+  sibling_count: usize = 0
+  cap: usize = 94 + 12 // wrapper open + close
+  for i in 0..4 {
+    name := SuiteNames[i]
+    u := urls[i]
+    if name == current {
+      cap += 72 + name.len * 2
+    } else if u.len > 0 {
+      sibling_count += 1
+      cap += 93 + u.len + name.len * 2
+    }
+  }
+  if sibling_count == 0 { return "" }
+  b := strings.make_builder(cap)
+  strings.push(&b, "<div class=\"suite-links\"><div class=\"nav-label\">17robots suite</div><div class=\"suite-grid\">")
+  for i in 0..4 {
+    name := SuiteNames[i]
+    u := urls[i]
+    if name == current {
+      strings.push(&b, "<span class=\"suite-chip current\"><span class=\"suite-dot ")
+      strings.push(&b, name)
+      strings.push(&b, "\"></span>")
+      strings.push(&b, name)
+      strings.push(&b, "</span>")
+    } else if u.len > 0 {
+      strings.push(&b, "<a class=\"suite-chip\" href=\"")
+      for bi in 0..u.len {
+        if u[bi] == '&' {
+          strings.push(&b, "&amp;")
+        } else {
+          strings.push_byte(&b, u[bi])
+        }
+      }
+      strings.push(&b, "\" rel=\"noopener noreferrer\"><span class=\"suite-dot ")
+      strings.push(&b, name)
+      strings.push(&b, "\"></span>")
+      strings.push(&b, name)
+      strings.push(&b, "</a>")
+    }
+  }
+  strings.push(&b, "</div></div>")
+  return strings.text(&b)
+}

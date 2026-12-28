@@ -10,7 +10,7 @@ import {
 } from "../../api";
 import { IconLock, IconUnlock } from "../../Icons";
 import { isLocalVaultUrl } from "../../app/localVaults";
-import { foreignBearerFor, isForeignUrl } from "../../servers";
+import { foreignBearerFor, isForeignUrl, serverCall, serverOrigin } from "../../servers";
 import { DesktopSharingPanel } from "../DesktopSharingPanel";
 import type { ShowItemFn } from "./types";
 
@@ -18,6 +18,7 @@ export interface SyncMirrorTabProps {
   activeUrl: string;
   connected: boolean;
   workspace: Workspace | null;
+  focusMirror?: boolean;
   onSetMirrorDir?: (dir: string) => void;
   onSetMirrorGitAuto?: (enabled: boolean) => void;
   onGetRelayStatus?: () => Promise<RelaySyncStatus>;
@@ -74,6 +75,57 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
     status?: string;
   } | null>(null);
   const [mirrorDraft, setMirrorDraft] = createSignal(activeMirrorDir());
+  const [pickingMirror, setPickingMirror] = createSignal(false);
+  const [mirrorPickError, setMirrorPickError] = createSignal("");
+  let mirrorFieldRef: HTMLDivElement | undefined;
+  let mirrorInputRef: HTMLInputElement | undefined;
+
+  const mirrorServerOrigin = () => {
+    const origin = serverOrigin(props.activeUrl);
+    if (origin) return origin;
+    if (typeof window !== "undefined" && /^https?:$/i.test(window.location.protocol)) {
+      return window.location.origin;
+    }
+    return "";
+  };
+  const canBrowseMirrorFolder = () => {
+    const origin = mirrorServerOrigin();
+    return Boolean(origin) && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(origin) && !isForeignUrl(origin);
+  };
+
+  async function pickMirrorFolder() {
+    const origin = mirrorServerOrigin();
+    if (!origin || pickingMirror()) return;
+    setPickingMirror(true);
+    setMirrorPickError("");
+    try {
+      const res = await serverCall<{ path?: string; cancelled?: boolean; unsupported?: boolean }>(
+        origin,
+        "POST",
+        "/api/v1/desktop/pick",
+        { body: { kind: "folder" } },
+      );
+      if (res.path) {
+        setMirrorDraft(res.path);
+        mirrorInputRef?.focus();
+      } else if (res.unsupported) {
+        setMirrorPickError("No native folder picker found on this machine — paste a folder path above.");
+      }
+    } catch (err) {
+      setMirrorPickError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPickingMirror(false);
+    }
+  }
+
+  onSettled(() => {
+    if (props.focusMirror) {
+      queueMicrotask(() => {
+        mirrorFieldRef?.scrollIntoView({ behavior: "smooth", block: "center" });
+        mirrorInputRef?.focus();
+      });
+    }
+  });
 
   createEffect(
     () => activeMirrorDir(),
@@ -579,8 +631,12 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
         </details>
       </Show>
 
-      <Show when={props.connected && props.workspace && props.onSetMirrorDir && props.showItem("sync", "live folder mirror markdown git obsidian auto commit")}>
-        <div class="field" style="margin-top: 10px">
+      <Show when={props.connected && props.workspace && props.onSetMirrorDir && props.showItem("sync", "live folder mirror markdown git auto commit browse")}>
+        <div
+          ref={mirrorFieldRef}
+          class={props.focusMirror ? "field settings-mirror-highlight" : "field"}
+          style="margin-top: 10px"
+        >
           <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
             <span>Live Folder Mirror</span>
             <span
@@ -592,10 +648,14 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
           </label>
           <div class="row" style="gap: 6px; align-items: center">
             <input
+              ref={mirrorInputRef}
               type="text"
               placeholder="~/Notes/Personal"
               value={mirrorDraft()}
-              onInput={(e) => setMirrorDraft(e.currentTarget.value)}
+              onInput={(e) => {
+                setMirrorDraft(e.currentTarget.value);
+                if (mirrorPickError()) setMirrorPickError("");
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
@@ -604,6 +664,17 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
               }}
               style="flex: 1; font-family: var(--mono); font-size: 12px"
             />
+            <Show when={canBrowseMirrorFolder()}>
+              <button
+                type="button"
+                class="btn compact"
+                disabled={pickingMirror()}
+                title="Choose a local folder using the native OS folder picker"
+                onClick={() => void pickMirrorFolder()}
+              >
+                {pickingMirror() ? "Opening…" : "Browse…"}
+              </button>
+            </Show>
             <button
               type="button"
               class="btn compact primary"
@@ -625,6 +696,11 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
               </button>
             </Show>
           </div>
+          <Show when={mirrorPickError()}>
+            <div class="login-error" style="font-size: 11px; margin-top: 6px">
+              {mirrorPickError()}
+            </div>
+          </Show>
           <Show when={activeMirrorDir() && props.onSetMirrorGitAuto}>
             <label style="display: flex; align-items: center; gap: 7px; margin-top: 6px; font-size: 12px; font-weight: 400; cursor: pointer">
               <input
@@ -642,7 +718,7 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
           </Show>
           <div class="muted" style="font-size: 11px; margin-top: 4px; line-height: 1.4">
             Mirrors this vault live on the server as clean <code>.md</code>, <code>.collection.dcf</code>,{" "}
-            <code>.canvas</code>, and <code>assets/</code> files. Ready for Git, Obsidian, or any editor.
+            <code>.canvas</code>, and <code>assets/</code> files. Ready for Git or any Markdown editor.
           </div>
         </div>
       </Show>

@@ -115,3 +115,127 @@ export function makeEmbedBlockExtension(
   });
   return [field, EditorView.atomicRanges.of((view) => view.state.field(field))];
 }
+
+export const TRACKR_LAYOUT_DIRECTIVE_TOOLTIP =
+  "Trackr layout block — keep intact to preserve columns";
+
+type LayoutDirectiveKind = "row" | "embed" | "text" | "close";
+
+class LayoutDirectiveBadgeWidget extends WidgetType {
+  readonly label: string;
+
+  constructor(kind: LayoutDirectiveKind) {
+    super();
+    if (kind === "embed") {
+      this.label = "Trackr embed";
+    } else if (kind === "text") {
+      this.label = "Column break";
+    } else if (kind === "close") {
+      this.label = "End layout";
+    } else {
+      this.label = "Trackr layout";
+    }
+  }
+
+  eq(other: LayoutDirectiveBadgeWidget) {
+    return other.label === this.label;
+  }
+
+  toDOM() {
+    const pill = document.createElement("span");
+    pill.className = "cm-trackr-directive-badge";
+    pill.textContent = this.label;
+    pill.title = TRACKR_LAYOUT_DIRECTIVE_TOOLTIP;
+    pill.setAttribute("aria-label", TRACKR_LAYOUT_DIRECTIVE_TOOLTIP);
+    return pill;
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+}
+
+const layoutDirectiveLineDeco = Decoration.line({
+  attributes: {
+    class: "cm-trackr-directive-line",
+    title: TRACKR_LAYOUT_DIRECTIVE_TOOLTIP,
+  },
+});
+
+/** Identify whether a raw Markdown line is a Trackr layout directive (outside fenced code). */
+export function classifyTrackrLayoutDirectiveLine(
+  trimmed: string,
+  inOpenRow: boolean,
+): { kind: LayoutDirectiveKind; nextOpenRow: boolean } | null {
+  if (inOpenRow) {
+    if (trimmed === ":::") return { kind: "close", nextOpenRow: false };
+    if (trimmed === ":::trackr-text:::") return { kind: "text", nextOpenRow: true };
+    return null;
+  }
+  if (/^:::trackr-embed\s+\d+:::$/.test(trimmed)) {
+    return { kind: "embed", nextOpenRow: false };
+  }
+  if (/^:::trackr-row(?:\s|$)/.test(trimmed)) {
+    const closed = trimmed.endsWith(":::");
+    return { kind: "row", nextOpenRow: !closed };
+  }
+  return null;
+}
+
+function buildSourceLayoutGuardDecorations(doc: EditorState["doc"]): DecorationSet {
+  const ranges: Range<Decoration>[] = [];
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let inOpenRow = false;
+
+  for (let ln = 1; ln <= doc.lines; ln++) {
+    const line = doc.line(ln);
+    const trimmed = line.text.trim();
+    if (!inFence) {
+      const m = trimmed.match(/^(`{3,}|~{3,})/);
+      if (m) {
+        inFence = true;
+        fenceChar = m[1][0];
+        fenceLen = m[1].length;
+        continue;
+      }
+    } else {
+      const closeRe = fenceChar === "`" ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/;
+      const m = trimmed.match(closeRe);
+      if (m && m[1].length >= fenceLen) {
+        inFence = false;
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    const hit = classifyTrackrLayoutDirectiveLine(trimmed, inOpenRow);
+    if (!hit) continue;
+    inOpenRow = hit.nextOpenRow;
+    ranges.push(layoutDirectiveLineDeco.range(line.from));
+    ranges.push(
+      Decoration.widget({
+        widget: new LayoutDirectiveBadgeWidget(hit.kind),
+        side: 1,
+      }).range(line.to),
+    );
+  }
+  return Decoration.set(ranges, true);
+}
+
+/** Source-mode CodeMirror extension that subtly highlights and guards `:::trackr-row` / `:::trackr-embed` lines. */
+export function makeSourceLayoutGuardExtension() {
+  const field = StateField.define<DecorationSet>({
+    create(state) {
+      return buildSourceLayoutGuardDecorations(state.doc);
+    },
+    update(decos, tr) {
+      if (!tr.docChanged) return decos;
+      return buildSourceLayoutGuardDecorations(tr.state.doc);
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+  return [field];
+}

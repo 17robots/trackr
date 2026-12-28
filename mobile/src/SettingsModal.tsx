@@ -436,8 +436,8 @@ export function SettingsModal({
             }}
           >
             <View style={styles.swatchRow}>
-              <View style={[styles.swatch, { backgroundColor: MOBILE_THEMES["notion-light"].bg, borderWidth: 1, borderColor: theme.borderStrong }]} />
-              <View style={[styles.swatch, { backgroundColor: MOBILE_THEMES.notion.bg, borderWidth: 1, borderColor: theme.borderStrong }]} />
+              <View style={[styles.swatch, { backgroundColor: MOBILE_THEMES.light.bg, borderWidth: 1, borderColor: theme.borderStrong }]} />
+              <View style={[styles.swatch, { backgroundColor: MOBILE_THEMES.dark.bg, borderWidth: 1, borderColor: theme.borderStrong }]} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={[styles.themeName, { color: theme.text }]}>System (Auto)</Text>

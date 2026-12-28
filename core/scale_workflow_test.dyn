@@ -1,0 +1,407 @@
+// Tests for scalability & workflow upgrades:
+//   - Concurrent WAL read-only SQLite engine (open_sqlite_readonly)
+//   - Server-side collection query engine (filters, sort, group aggregations, pagination)
+//   - Public intake forms (token, DCF model fields, active state, submissions)
+//   - Subtree read ACLs (wildcard deny, per-user override, collection query isolation)
+//   - @mentions extraction & Notifications Inbox
+//   - Attachment full-text indexing (plain text + PDF) integrated into FTS5 search
+
+use "core/strings"
+use "std/fs"
+use "std/testing"
+use orm "../deps/dyn_orm/orm"
+
+fn test_wal_readonly_reader_sees_writes_and_blocks_mutations() {
+  region r(label: "test.wal_readonly", limit: 32 * 1024 * 1024) {
+    path := "/tmp/trackr_wal_ro_test.trackr"
+    fs.remove(path) catch {}
+    fs.remove(strings.format("{}-wal", path)) catch {}
+    fs.remove(strings.format("{}-shm", path)) catch {}
+    defer {
+      fs.remove(path) catch {}
+      fs.remove(strings.format("{}-wal", path)) catch {}
+      fs.remove(strings.format("{}-shm", path)) catch {}
+    }
+
+    writer := open_sqlite(path) catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer close_engine(writer)
+    ws := ensure_workspace(writer, "default", "Main") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    reader := open_sqlite_readonly(path, writer.boot_nonce) catch {
+      testing.expect(false, "open_sqlite_readonly failed")
+      return
+    }
+    defer close_engine(reader)
+
+    created := create_node(writer, .{
+      workspace_id: ws.id,
+      title: "WAL Visibility Note",
+      body_md: "Written on primary",
+    }) catch {
+      testing.expect(false, "create_node failed")
+      return
+    }
+
+    fetched := get_node(reader, ws.id, created.id) catch {
+      testing.expect(false, "reader failed to see committed write")
+      return
+    }
+    testing.expect_equal(fetched.title, "WAL Visibility Note", "reader sees writer commit")
+
+    // Reader must reject writes (PRAGMA query_only = ON).
+    write_failed := false
+    for _ in 0..1 {
+      _ = create_node(reader, .{
+        workspace_id: ws.id,
+        title: "Should Fail",
+      }) catch {
+        write_failed = true
+        break
+      }
+    }
+    testing.expect(write_failed, "readonly reader rejects mutations")
+  }
+}
+
+struct DealSeed {
+  t: str,
+  st: str,
+  amt: str,
+  num: f64,
+}
+
+fn test_server_side_collection_query_filter_sort_group_paginate() {
+  region r(label: "test.collection_query", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Work") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Deals" }) catch {
+      testing.expect(false, "host create failed")
+      return
+    }
+    blk := upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: host.id,
+      kind: "collection",
+      config_dcf: "title = \"Deals\"\nscope = \"local\"\n",
+    }, "test") catch {
+      testing.expect(false, "block create failed")
+      return
+    }
+
+    items: [4]DealSeed = [
+      .{ t: "Acme", st: "Won", amt: "100", num: 100.0 },
+      .{ t: "Beta", st: "Won", amt: "300", num: 300.0 },
+      .{ t: "Gamma", st: "Open", amt: "200", num: 200.0 },
+      .{ t: "Delta", st: "Won", amt: "50", num: 50.0 },
+    ]
+    for it in items {
+      _ = create_page(eng, .{
+        workspace_id: ws.id,
+        title: it.t,
+        collection_block: blk.id,
+        props: [
+          .{ key: "Status", val_type: .String, val_text: it.st, val_dcf: it.st },
+          .{ key: "Amount", val_type: .Float, val_text: it.amt, val_num: orm.some<f64>(it.num), val_dcf: it.amt },
+        ],
+      }) catch {
+        testing.expect(false, "row create failed")
+        return
+      }
+    }
+
+    // Filter Status=Won, sort Amount desc, paginate limit=2 offset=0, group by Status + aggregate Amount.
+    res := run_block_collection_query(eng, .{
+      workspace_id: ws.id,
+      block_id: blk.id,
+      filters: [.{ field: "Status", op: "is", value: "Won" }],
+      sort_field: "Amount",
+      sort_desc: true,
+      group_by: "Status",
+      agg_field: "Amount",
+      offset: 0,
+      limit: 2,
+      omit_body: true,
+      unrestricted_read: true,
+    }) catch {
+      testing.expect(false, "run_block_collection_query failed")
+      return
+    }
+    testing.expect_equal(res.total, 3, "3 Won deals matched")
+    testing.expect(res.has_more, "page 1 has_more = true")
+    testing.expect_equal(res.nodes.len, 2, "limit=2 returns 2 rows")
+    testing.expect_equal(res.nodes[0].title, "Beta", "highest Amount first (300)")
+    testing.expect_equal(res.nodes[1].title, "Acme", "second highest Amount (100)")
+    testing.expect_equal(res.summary.count, 3, "summary count is 3")
+    testing.expect(res.summary.sum == 450.0, "summary sum is 450")
+    testing.expect(res.summary.avg == 150.0, "summary avg is 150")
+    testing.expect(res.summary.min == 50.0, "summary min is 50")
+    testing.expect(res.summary.max == 300.0, "summary max is 300")
+    testing.expect_equal(res.groups.len, 1, "one group bucket for Won")
+    testing.expect_equal(res.groups[0].stats.count, 3, "group count is 3")
+
+    // Second page (offset=2) returns the remaining row.
+    res2 := run_block_collection_query(eng, .{
+      workspace_id: ws.id,
+      block_id: blk.id,
+      filters: [.{ field: "Status", op: "is", value: "Won" }],
+      sort_field: "Amount",
+      sort_desc: true,
+      offset: 2,
+      limit: 2,
+      omit_body: true,
+      unrestricted_read: true,
+    }) catch {
+      testing.expect(false, "page 2 failed")
+      return
+    }
+    testing.expect(!res2.has_more, "page 2 has_more = false")
+    testing.expect_equal(res2.nodes.len, 1, "page 2 returns 1 row")
+    testing.expect_equal(res2.nodes[0].title, "Delta", "lowest Amount last (50)")
+  }
+}
+
+fn test_public_forms_lifecycle_and_model_fields() {
+  region r(label: "test.public_forms", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Intake") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+    _ = upsert_model(eng, .{
+      workspace_id: ws.id,
+      name: "bug_report",
+      schema_dcf: "severity: \"Low\" | \"High\" = \"Low\"\nemail: string\n",
+    }) catch {
+      testing.expect(false, "upsert_model failed")
+      return
+    }
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Bugs" }) catch {
+      testing.expect(false, "host create failed")
+      return
+    }
+    blk := upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: host.id,
+      kind: "collection",
+      config_dcf: "title = \"Bugs\"\nmodel = \"bug_report\"\nscope = \"local\"\n",
+    }, "test") catch {
+      testing.expect(false, "block create failed")
+      return
+    }
+
+    form := upsert_public_form(eng, ws.id, blk.id, .{
+      has_title: true,
+      title: "Report a Bug",
+      has_description: true,
+      description: "Tell us what broke",
+    }) catch {
+      testing.expect(false, "upsert_public_form failed")
+      return
+    }
+    testing.expect(form.token.len >= 32, "generated secure random token")
+    testing.expect(public_form_is_active(&form), "form starts active")
+
+    fields := describe_public_form_fields(eng, ws.id, blk.id) catch []
+    testing.expect(fields.len >= 2, "derived DCF model fields for public form")
+
+    record_public_form_submission(eng, form.token) catch {
+      testing.expect(false, "record_public_form_submission failed")
+      return
+    }
+    reloaded := get_public_form_by_token(eng, form.token) catch {
+      testing.expect(false, "get_public_form_by_token failed")
+      return
+    }
+    testing.expect_equal(reloaded.submissions_count, 1, "submission count incremented")
+  }
+}
+
+fn test_subtree_read_acls_and_query_isolation() {
+  region r(label: "test.page_acl", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Company") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+    pub_page := create_node(eng, .{ workspace_id: ws.id, title: "Handbook" }) catch {
+      testing.expect(false, "pub_page failed")
+      return
+    }
+    hr_folder := create_node(eng, .{ workspace_id: ws.id, title: "HR Private" }) catch {
+      testing.expect(false, "hr_folder failed")
+      return
+    }
+    hr_child := create_node(eng, .{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(hr_folder.id),
+      title: "Salaries 2026",
+    }) catch {
+      testing.expect(false, "hr_child failed")
+      return
+    }
+
+    // Hide HR Private subtree from everyone except alice and owners/admins.
+    _ = set_page_acl(eng, ws.id, hr_folder.id, "*", "none") catch {
+      testing.expect(false, "set wildcard acl failed")
+      return
+    }
+    _ = set_page_acl(eng, ws.id, hr_folder.id, "alice", "view") catch {
+      testing.expect(false, "set alice acl failed")
+      return
+    }
+
+    testing.expect(can_user_read_node(eng, ws.id, pub_page.id, "bob", false), "bob reads public page")
+    testing.expect(!can_user_read_node(eng, ws.id, hr_folder.id, "bob", false), "bob blocked from HR folder")
+    testing.expect(!can_user_read_node(eng, ws.id, hr_child.id, "bob", false), "bob blocked from inherited HR child")
+    testing.expect(can_user_read_node(eng, ws.id, hr_child.id, "alice", false), "alice explicitly granted HR subtree")
+    testing.expect(can_user_read_node(eng, ws.id, hr_child.id, "bob", true), "owners/admins always see everything")
+  }
+}
+
+fn test_mentions_extraction_and_notifications_inbox() {
+  region r(label: "test.notifications", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Team") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Launch Plan" }) catch {
+      testing.expect(false, "create_node failed")
+      return
+    }
+
+    body1 := "Hey @alice and @bob, ignore email test@example.com and code:\n```\n@ghost\n```\nAlso @carlos."
+    found := extract_mentions(body1)
+    testing.expect_equal(found.len, 3, "extracts alice, bob, carlos and skips email + code fence")
+
+    // Notify from actor 'alice' (self-mention skipped; bob & carlos notified).
+    n1 := notify_new_mentions(eng, ws.id, page.id, page.title, "alice", "mention", "", body1)
+    testing.expect_equal(n1, 2, "notifies bob and carlos, skips self-mention alice")
+    testing.expect_equal(count_unread_notifications(eng, ws.id, "bob"), 1, "bob has 1 unread notification")
+    testing.expect_equal(count_unread_notifications(eng, ws.id, "alice"), 0, "alice not self-notified")
+
+    // Editing page with existing @bob + new @dana only notifies dana.
+    body2 := strings.format("{}\nCC @dana", body1)
+    n2 := notify_new_mentions(eng, ws.id, page.id, page.title, "alice", "mention", body1, body2)
+    testing.expect_equal(n2, 1, "only newly added @dana notified")
+    testing.expect_equal(count_unread_notifications(eng, ws.id, "bob"), 1, "bob not double-notified")
+    testing.expect_equal(count_unread_notifications(eng, ws.id, "dana"), 1, "dana notified")
+
+    mark_all_notifications_read(eng, ws.id, "bob") catch {
+      testing.expect(false, "mark_all_notifications_read failed")
+      return
+    }
+    testing.expect_equal(count_unread_notifications(eng, ws.id, "bob"), 0, "bob unread count cleared")
+  }
+}
+
+fn test_attachment_text_and_pdf_indexing_in_search() {
+  region r(label: "test.attachment_fts", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Research") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Q4 Packet", body_md: "See attached docs." }) catch {
+      testing.expect(false, "create_node failed")
+      return
+    }
+
+    // Upload a plain text attachment and a minimal PDF with literal text runs.
+    _ = save_blob(eng, ws.id, orm.some<i64>(page.id), "notes.txt", "text/plain", #cast([]const u8, "Supernova telemetry milestone achieved")) catch {
+      testing.expect(false, "save_blob txt failed")
+      return
+    }
+    _ = save_blob(eng, ws.id, orm.some<i64>(page.id), "report.pdf", "application/pdf", #cast([]const u8, "%PDF-1.4\nBT (Zephyr Quantum Revenue) Tj ET\n")) catch {
+      testing.expect(false, "save_blob pdf failed")
+      return
+    }
+
+    hits_txt := search_nodes(eng, ws.id, "Supernova", 20) catch []
+    testing.expect_equal(hits_txt.len, 1, "search finds page by indexed .txt attachment content")
+    testing.expect_equal(hits_txt[0].id, page.id, "matched expected page for .txt")
+
+    hits_pdf := search_nodes(eng, ws.id, "Zephyr", 20) catch []
+    testing.expect_equal(hits_pdf.len, 1, "search finds page by indexed .pdf literal text")
+    testing.expect_equal(hits_pdf[0].id, page.id, "matched expected page for .pdf")
+  }
+}
+
+fn test_two_way_sync_bindings_and_conflict_reconciliation() {
+  region r(label: "test.sync_bindings", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Engineering") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+    issue := create_node(eng, .{ workspace_id: ws.id, title: "Fix mobile cold boot" }) catch {
+      testing.expect(false, "create_node failed")
+      return
+    }
+
+    link := upsert_sync_link(eng, .{
+      workspace_id: ws.id,
+      node_id: issue.id,
+      connection_name: "github",
+      external_id: "17robots/trackr#42",
+      external_url: "https://github.com/17robots/trackr/issues/42",
+      remote_etag: "etag-v1",
+      remote_updated_at: "2026-12-28T10:00:00Z",
+      conflict_policy: "newest",
+    }) catch {
+      testing.expect(false, "upsert_sync_link failed")
+      return
+    }
+
+    // No changes -> InSync
+    d0 := decide_sync_direction(&link, link.local_updated_at, "2026-12-28T10:00:00Z", "etag-v1")
+    testing.expect(d0.direction == .InSync, "unchanged stays in sync")
+
+    // Only remote changed -> PullRemote
+    d1 := decide_sync_direction(&link, link.local_updated_at, "2026-12-28T11:00:00Z", "etag-v2")
+    testing.expect(d1.direction == .PullRemote, "remote change pulls remote")
+
+    // Both changed, local newer -> PushLocal
+    d2 := decide_sync_direction(&link, "2026-12-28T12:30:00Z", "2026-12-28T11:00:00Z", "etag-v2")
+    testing.expect(d2.direction == .PushLocal, "newest policy picks newer local change")
+
+    // Both changed, remote policy -> PullRemote even if local is newer
+    link_remote := link
+    link_remote.conflict_policy = "remote"
+    d3 := decide_sync_direction(&link_remote, "2026-12-28T12:30:00Z", "2026-12-28T11:00:00Z", "etag-v2")
+    testing.expect(d3.direction == .PullRemote, "remote policy always pulls remote on conflict")
+  }
+}

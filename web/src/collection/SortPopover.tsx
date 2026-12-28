@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
+import { usePopoverAlign } from "./popoverAlign";
 
 interface SortRule {
   field: string;
@@ -25,6 +26,7 @@ export interface SortPopoverProps {
 
 export function SortPopover(props: SortPopoverProps) {
   const hoverGuard = createPointerHoverGuard();
+  const popoverPos = usePopoverAlign(280, () => props.activeSorts.length);
   const allSortableFields = () => ["title", "updated_at", ...props.allColumns];
   const availableSortFields = () => {
     const used = new Set(props.activeSorts.map((s) => s.field));
@@ -33,8 +35,9 @@ export function SortPopover(props: SortPopoverProps) {
 
   return (
     <div
+      ref={popoverPos.ref}
       class="base-popover sort-popover"
-      style="right: 0; min-width: 280px"
+      style={`${popoverPos.alignStyle()}; min-width: 280px`}
       onKeyDown={(e) => {
         const pop = e.currentTarget;
         const items = Array.from(pop.querySelectorAll<HTMLElement>("[data-sort-key]"));
@@ -105,7 +108,6 @@ export function SortPopover(props: SortPopoverProps) {
           <button
             type="button"
             class="link-btn"
-            style="font-size: 11px"
             onClick={props.onResetSorts}
           >
             Reset

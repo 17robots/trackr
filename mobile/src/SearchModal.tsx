@@ -417,7 +417,7 @@ function nodeHasTag(node: TrackrNode, tagLower: string): boolean {
   return tagsProp.includes(tagLower);
 }
 
-/** Evaluates a node against a parsed Obsidian search query, returning highlighted line matches if it matches or null otherwise. */
+/** Evaluates a node against a parsed search query, returning highlighted line matches if it matches or null otherwise. */
 export function evaluateNodeSearch(
   node: TrackrNode,
   parsed: ParsedSearchQuery,

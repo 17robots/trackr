@@ -12,6 +12,7 @@ import { isZeroArgFilterOp, makeViewId } from "../collectionEngine";
 import { AMOUNT_OPS, DATE_EXPR_OPS } from "../filterEval";
 import { compileFilterScript, filtersToScript, type FormulaVal } from "../formulas";
 import { currentUser } from "../app/access";
+import { usePopoverAlign } from "./popoverAlign";
 
 export const FILTER_OPERATOR_OPTIONS: { value: string; label: string }[] = [
   { value: "is", label: "is" },
@@ -86,6 +87,7 @@ export function FilterPopover(props: FilterPopoverProps) {
   const [filterScriptDraft, setFilterScriptDraft] = createSignal<string | null>(null);
   let filterScriptEl: HTMLTextAreaElement | undefined;
   let filterScriptTimer: number | undefined;
+  const popoverPos = usePopoverAlign(520, () => [props.activeView.filters.length, props.filterTab]);
 
   onCleanup(() => {
     if (filterScriptTimer !== undefined) window.clearTimeout(filterScriptTimer);
@@ -412,8 +414,9 @@ export function FilterPopover(props: FilterPopoverProps) {
 
   return (
     <div
+      ref={popoverPos.ref}
       class="base-popover filter-popover"
-      style="right: 0; min-width: 380px; max-width: 440px"
+      style={`${popoverPos.alignStyle()}; width: max-content; min-width: 480px; max-width: min(640px, calc(100vw - 24px))`}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -565,7 +568,7 @@ export function FilterPopover(props: FilterPopoverProps) {
               <Show when={props.activeView.filters.length > 0}>
                 <select
                   class="input compact"
-                  style="width: 58px; flex-shrink: 0"
+                  style="width: 66px; flex-shrink: 0"
                   aria-label="Combine with previous filter"
                   value={draftJoin()}
                   onChange={(e) => setDraftJoin(e.currentTarget.value as "and" | "or")}
@@ -576,6 +579,7 @@ export function FilterPopover(props: FilterPopoverProps) {
               </Show>
               <select
                 class="input compact"
+                style="min-width: 0; max-width: 128px; flex: 0 1 auto"
                 value={draftField()}
                 onChange={(e) => {
                   setDraftField(e.currentTarget.value);
@@ -590,6 +594,7 @@ export function FilterPopover(props: FilterPopoverProps) {
               </select>
               <select
                 class="input compact"
+                style="min-width: 0; max-width: 132px; flex: 0 1 auto"
                 value={draftOp()}
                 onChange={(e) => setDraftOp(e.currentTarget.value)}
               >
@@ -610,7 +615,6 @@ export function FilterPopover(props: FilterPopoverProps) {
                 <button
                   type="button"
                   class="link-btn"
-                  style="font-size: 11.5px"
                   title="Convert visual rules into an editable filter script"
                   onClick={() => {
                     const generated = filtersToScript(props.activeView.filters);
@@ -630,7 +634,6 @@ export function FilterPopover(props: FilterPopoverProps) {
                 <button
                   type="button"
                   class="link-btn"
-                  style="font-size: 11.5px"
                   onClick={() => props.onPatchActiveView({ filters: [] })}
                 >
                   Clear rules

@@ -1,0 +1,358 @@
+// Server-side collection query engine: filters (reusing core/filters.dyn),
+// substring search, typed/text sorting, grouping with numeric aggregations,
+// and offset/limit pagination over a collection block's rows.
+
+use "core/io"
+use "core/parse"
+use sorting "core/sort"
+use "core/strings"
+use orm "../deps/dyn_orm/orm"
+
+pub const CollectionQueryDefaultLimit: i64 = 100
+pub const CollectionQueryMaxLimit: i64 = 1000
+
+pub struct BlockCollectionQuery {
+  workspace_id: i64,
+  block_id: i64,
+  filters: []const FilterRow,
+  search: str,
+  sort_field: str,
+  sort_desc: bool,
+  group_by: str,
+  agg_field: str,
+  offset: i64,
+  limit: i64,
+  omit_body: bool,
+  viewer_username: str,
+  unrestricted_read: bool,
+}
+
+pub struct QueryAggStats {
+  count: i64,
+  num_count: i64,
+  sum: f64,
+  avg: f64,
+  min: f64,
+  max: f64,
+}
+
+pub struct QueryGroupBucket {
+  value: str,
+  stats: QueryAggStats,
+}
+
+pub struct BlockCollectionQueryResult {
+  total: i64,
+  offset: i64,
+  limit: i64,
+  has_more: bool,
+  summary: QueryAggStats,
+  groups: []QueryGroupBucket,
+  nodes: []Node,
+  body_omitted: []bool,
+  models: []NodeModelRow,
+  props: []NodeProp,
+}
+
+struct QueryRowEntry {
+  idx: usize,
+  node_id: i64,
+  sort_key: str,
+  sort_has_num: bool,
+  sort_num: f64,
+  group_val: str,
+  agg_has_num: bool,
+  agg_num: f64,
+}
+
+fn prop_slice_for_node(all_props: []const NodeProp, node_id: i64) []const NodeProp in region {
+  out: [..]NodeProp
+  for p in all_props {
+    if p.node_id == node_id {
+      #push(&out, p)
+    }
+  }
+  return out[..]
+}
+
+fn find_prop_text(props: []const NodeProp, key: str) str {
+  for p in props {
+    if strings.equal_ascii_fold(p.key, key) {
+      if p.val_text.len > 0 { return p.val_text }
+      return p.val_dcf
+    }
+  }
+  return ""
+}
+
+fn find_prop_num(props: []const NodeProp, key: str, ok_out: *bool) f64 {
+  for p in props {
+    if strings.equal_ascii_fold(p.key, key) {
+      if p.val_num.valid {
+        ok_out.* = true
+        return p.val_num.value
+      }
+      txt := strings.trim(p.val_text)
+      if txt.len == 0 { txt = strings.trim(p.val_dcf) }
+      if txt.len > 0 {
+        parsed := parse.value<f64>(txt) catch {
+          ok_out.* = false
+          return 0.0
+        }
+        ok_out.* = true
+        return parsed
+      }
+    }
+  }
+  ok_out.* = false
+  return 0.0
+}
+
+fn row_matches_search(node: *const Node, props: []const NodeProp, needle: str) bool {
+  if needle.len == 0 { return true }
+  if ascii_contains_icase(node.title, needle) { return true }
+  for p in props {
+    if strings.starts_with(p.key, "_") { continue }
+    if ascii_contains_icase(p.val_text, needle) { return true }
+  }
+  return false
+}
+
+fn extract_sort_value(node: *const Node, props: []const NodeProp, field: str, has_num: *bool, num_out: *f64) str {
+  has_num.* = false
+  num_out.* = 0.0
+  if field.len == 0 || strings.equal_ascii_fold(field, "id") {
+    has_num.* = true
+    num_out.* = #cast(f64, node.id)
+    return ""
+  }
+  if strings.equal_ascii_fold(field, "title") {
+    return node.title
+  }
+  if strings.equal_ascii_fold(field, "updated_at") {
+    return node.updated_at
+  }
+  val := find_prop_text(props, field)
+  ok := false
+  n := find_prop_num(props, field, &ok)
+  if ok {
+    has_num.* = true
+    num_out.* = n
+  }
+  return val
+}
+
+fn ascii_cmp_icase(a: str, b: str) i64 {
+  n := a.len
+  if b.len < n { n = b.len }
+  for i in 0..n {
+    ca := a[i]
+    cb := b[i]
+    if ca >= 'A' && ca <= 'Z' { ca = ca + 32 }
+    if cb >= 'A' && cb <= 'Z' { cb = cb + 32 }
+    if ca < cb { return -1 }
+    if ca > cb { return 1 }
+  }
+  if a.len < b.len { return -1 }
+  if a.len > b.len { return 1 }
+  return 0
+}
+
+fn compare_query_entries_asc(a: QueryRowEntry, b: QueryRowEntry) bool {
+  if a.sort_has_num && b.sort_has_num {
+    if a.sort_num != b.sort_num { return a.sort_num < b.sort_num }
+    return a.node_id < b.node_id
+  }
+  a_empty := a.sort_key.len == 0 && !a.sort_has_num
+  b_empty := b.sort_key.len == 0 && !b.sort_has_num
+  if a_empty != b_empty { return !a_empty }
+  c := ascii_cmp_icase(a.sort_key, b.sort_key)
+  if c != 0 { return c < 0 }
+  return a.node_id < b.node_id
+}
+
+fn compare_query_entries_desc(a: QueryRowEntry, b: QueryRowEntry) bool {
+  if a.sort_has_num && b.sort_has_num {
+    if a.sort_num != b.sort_num { return a.sort_num > b.sort_num }
+    return a.node_id > b.node_id
+  }
+  a_empty := a.sort_key.len == 0 && !a.sort_has_num
+  b_empty := b.sort_key.len == 0 && !b.sort_has_num
+  if a_empty != b_empty { return !a_empty }
+  c := ascii_cmp_icase(a.sort_key, b.sort_key)
+  if c != 0 { return c > 0 }
+  return a.node_id > b.node_id
+}
+
+fn add_agg_sample(s: *QueryAggStats, has_num: bool, val: f64) {
+  s.count += 1
+  if !has_num { return }
+  if s.num_count == 0 {
+    s.min = val
+    s.max = val
+  } else {
+    if val < s.min { s.min = val }
+    if val > s.max { s.max = val }
+  }
+  s.sum += val
+  s.num_count += 1
+}
+
+fn finalize_agg(s: *QueryAggStats) {
+  if s.num_count > 0 {
+    s.avg = s.sum / #cast(f64, s.num_count)
+  }
+}
+
+pub fn run_block_collection_query(eng: *const Engine, q: BlockCollectionQuery) BlockCollectionQueryResult!io.IoErr in region {
+  pre := try collection_rows_preloaded(eng, q.workspace_id, q.block_id, q.omit_body)
+  limit := q.limit
+  if limit <= 0 { limit = CollectionQueryDefaultLimit }
+  if limit > CollectionQueryMaxLimit { limit = CollectionQueryMaxLimit }
+  offset := q.offset
+  if offset < 0 { offset = 0 }
+
+  clock := system_clock()
+  needle := strings.trim(q.search)
+  sort_field := strings.trim(q.sort_field)
+  group_by := strings.trim(q.group_by)
+  agg_field := strings.trim(q.agg_field)
+
+  matched: [..]QueryRowEntry
+  #reserve(&matched, pre.nodes.len)
+
+  summary := QueryAggStats{}
+  group_list: [..]QueryGroupBucket
+  hidden := hidden_node_ids_for_user(eng, q.workspace_id, q.viewer_username, q.unrestricted_read)
+  defer #clear(&hidden)
+
+  for i in 0..pre.nodes.len {
+    n := pre.nodes[i]
+    if hidden.len > 0 {
+      is_hid := hidden[n.id] catch false
+      if is_hid { continue }
+    }
+    nprops := prop_slice_for_node(pre.props, n.id)
+    if needle.len > 0 && !row_matches_search(&n, nprops, needle) { continue }
+    if q.filters.len > 0 {
+      facts := ItemFacts{
+        id: n.id,
+        title: n.title,
+        created_at: n.updated_at,
+        updated_at: n.updated_at,
+        props: nprops,
+        times: [],
+      }
+      if !item_matches(&facts, q.filters, &clock) { continue }
+    }
+    sort_has_num := false
+    sort_num: f64 = 0.0
+    sort_key := extract_sort_value(&n, nprops, sort_field, &sort_has_num, &sort_num)
+
+    agg_has_num := false
+    agg_num: f64 = 0.0
+    if agg_field.len > 0 {
+      agg_num = find_prop_num(nprops, agg_field, &agg_has_num)
+    }
+
+    gval: str = ""
+    if group_by.len > 0 {
+      gval = strings.trim(find_prop_text(nprops, group_by))
+      if gval.len == 0 { gval = "(Empty)" }
+    }
+
+    add_agg_sample(&summary, agg_has_num, agg_num)
+    if group_by.len > 0 {
+      found_g := false
+      for gi in 0..group_list.len {
+        if strings.equal_ascii_fold(group_list[gi].value, gval) {
+          add_agg_sample(&group_list[gi].stats, agg_has_num, agg_num)
+          found_g = true
+          break
+        }
+      }
+      if !found_g {
+        b := QueryGroupBucket{ value: gval, stats: .{} }
+        add_agg_sample(&b.stats, agg_has_num, agg_num)
+        #push(&group_list, b)
+      }
+    }
+
+    #push(&matched, .{
+      idx: i,
+      node_id: n.id,
+      sort_key: sort_key,
+      sort_has_num: sort_has_num,
+      sort_num: sort_num,
+      group_val: gval,
+      agg_has_num: agg_has_num,
+      agg_num: agg_num,
+    })
+  }
+
+  finalize_agg(&summary)
+  for gi in 0..group_list.len {
+    finalize_agg(&group_list[gi].stats)
+  }
+
+  if matched.len > 1 {
+    if q.sort_desc {
+      sorting.sort_by(matched[..], compare_query_entries_desc)
+    } else {
+      sorting.sort_by(matched[..], compare_query_entries_asc)
+    }
+  }
+
+  total := #cast(i64, matched.len)
+  start_u: usize = #cast(usize, offset)
+  if start_u > matched.len { start_u = matched.len }
+  end_u := start_u + #cast(usize, limit)
+  if end_u > matched.len { end_u = matched.len }
+
+  page_len := end_u - start_u
+  page_nodes := #alloc([]Node, page_len)
+  page_omitted := #alloc([]bool, page_len)
+  page_ids := #alloc([]i64, page_len)
+  for j in 0..page_len {
+    orig_i := matched[start_u + j].idx
+    page_nodes[j] = pre.nodes[orig_i]
+    if orig_i < pre.body_omitted.len {
+      page_omitted[j] = pre.body_omitted[orig_i]
+    }
+    page_ids[j] = pre.nodes[orig_i].id
+  }
+
+  page_models: [..]NodeModelRow
+  page_props: [..]NodeProp
+  if page_len > 0 {
+    for m in pre.models {
+      for pid in page_ids {
+        if m.node_id == pid {
+          #push(&page_models, m)
+          break
+        }
+      }
+    }
+    for p in pre.props {
+      for pid in page_ids {
+        if p.node_id == pid {
+          #push(&page_props, p)
+          break
+        }
+      }
+    }
+  }
+
+  return .{
+    total: total,
+    offset: offset,
+    limit: limit,
+    has_more: #cast(i64, end_u) < total,
+    summary: summary,
+    groups: group_list[..],
+    nodes: page_nodes,
+    body_omitted: page_omitted,
+    models: page_models[..],
+    props: page_props[..],
+  }
+}

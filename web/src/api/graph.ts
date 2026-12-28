@@ -883,7 +883,7 @@ const unresolvedWikilinksCache = new WeakMap<
 
 /**
  * Collects every `[[Target]]` referenced in any active node's body or properties that
- * does NOT yet have a matching page (Obsidian-style phantom / uncreated references).
+ * does NOT yet have a matching page (phantom / uncreated references).
  * Uses per-node WeakMap caching + structural diff fast-path so editing one note never
  * re-parses the entire vault.
  */
@@ -1005,7 +1005,7 @@ export function getNodeByIdMap(
   return cached;
 }
 
-/** Parse Obsidian-style `aliases` / `alias` property on a node into clean alias strings. */
+/** Parse `aliases` / `alias` property on a node into clean alias strings. */
 export function parseNodeAliases(node: TrackrNode): string[] {
   const raw =
     node.props?.aliases ??

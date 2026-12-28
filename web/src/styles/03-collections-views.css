@@ -15,7 +15,7 @@
   max-height: 560px;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage) .split-view {
+:is(.expanded-block, .collection-block.fullpage) .split-view {
   flex: 1 1 auto;
   min-height: 0;
   max-height: none;
@@ -356,7 +356,7 @@
   background: var(--bg);
 }
 
-:is(.expanded-block, .notion-db-block.fullpage) .atlas-view {
+:is(.expanded-block, .collection-block.fullpage) .atlas-view {
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
@@ -386,7 +386,7 @@
   cursor: crosshair;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage) .atlas-stage {
+:is(.expanded-block, .collection-block.fullpage) .atlas-stage {
   flex: 1 1 auto;
   height: auto;
   min-height: 340px;
@@ -977,7 +977,7 @@
   background: var(--bg);
 }
 
-:is(.expanded-block, .notion-db-block.fullpage) .cgraph-view {
+:is(.expanded-block, .collection-block.fullpage) .cgraph-view {
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
@@ -1003,7 +1003,7 @@
   touch-action: none;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage) .cgraph-stage {
+:is(.expanded-block, .collection-block.fullpage) .cgraph-stage {
   flex: 1 1 auto;
   height: auto;
   min-height: 340px;
@@ -1245,7 +1245,7 @@
   gap: 10px;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage) .lightbox-view {
+:is(.expanded-block, .collection-block.fullpage) .lightbox-view {
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
@@ -1275,7 +1275,7 @@
   background-size: 100% 100%, 22px 22px;
 }
 
-:is(.expanded-block, .notion-db-block.fullpage) .lb-stage {
+:is(.expanded-block, .collection-block.fullpage) .lb-stage {
   flex: 1 1 auto;
   height: auto;
   min-height: 300px;

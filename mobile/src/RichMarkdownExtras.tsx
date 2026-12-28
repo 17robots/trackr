@@ -50,7 +50,7 @@ import {
 } from "./types";
 
 // ============================================================================
-// 1. CalloutBlock (GitHub / Obsidian Callouts)
+// 1. CalloutBlock (Markdown Callouts)
 // ============================================================================
 
 export type CalloutKind =

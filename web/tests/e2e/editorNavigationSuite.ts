@@ -585,7 +585,7 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
     await Bun.sleep(600);
     assert((await pageTitle()) === "E61 Alpha renamed", `Alt+[ should go back: ${await pageTitle()}`);
     await cdp.eval(`(async () => {
-      const host = document.querySelector('.obsidian-cm-host');
+      const host = document.querySelector('.md-cm-host');
       host.dispatchEvent(new CustomEvent('trackr:editor-focus-edge', { detail: { edge: 'start', vimInsert: 'i' } }));
       await new Promise(r => setTimeout(r, 150));
     })()`);
@@ -652,7 +652,7 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
         return realFetch(input, init);
       };
       try {
-        const host = document.querySelector('.obsidian-cm-host');
+        const host = document.querySelector('.md-cm-host');
         host.dispatchEvent(new CustomEvent('trackr:editor-focus-edge', { detail: { edge: 'end', vimInsert: 'i' } }));
         await sleep(150);
         const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
@@ -723,7 +723,7 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
         return realFetch(input, init);
       };
       try {
-        const host = document.querySelector('.obsidian-cm-host');
+        const host = document.querySelector('.md-cm-host');
         host.dispatchEvent(new CustomEvent('trackr:editor-focus-edge', { detail: { edge: 'end', vimInsert: 'i' } }));
         await sleep(150);
         const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));

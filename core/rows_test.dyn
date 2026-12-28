@@ -281,3 +281,40 @@ fn test_text_cells_are_searched_and_mirrored() {
     testing.expect(back.body_md == body, strings.format("the body reads back unchanged:\n{}", back.body_md))
   }
 }
+
+fn test_strip_layout_directives_and_clean_export() {
+  region {
+    raw := "# Title\n\n:::trackr-embed 7:::\n\n:::trackr-row 6:1,2 6:3:::\n\n:::trackr-row 8:4 4:text\n\nColumn prose here.\n\n:::trackr-text:::\n\nSecond column.\n\n:::\n\n```md\n:::trackr-embed 99:::\n```\n\nFooter."
+    clean := strip_layout_directives(raw)
+    testing.expect(!strings.contains(clean, ":::trackr-embed 7:::"), "single-line embed stripped")
+    testing.expect(!strings.contains(clean, ":::trackr-row 6:1,2"), "single-line row stripped")
+    testing.expect(!strings.contains(clean, ":::trackr-text:::"), "text separator stripped")
+    testing.expect(strings.contains(clean, "Column prose here."), "first text cell preserved")
+    testing.expect(strings.contains(clean, "Second column."), "second text cell preserved")
+    testing.expect(strings.contains(clean, ":::trackr-embed 99:::"), "fenced code block directive preserved")
+    testing.expect(strings.contains(clean, "Footer."), "trailing prose preserved")
+
+    eng := open_sqlite(":memory:") catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch .{}
+    _ = create_page(eng, .{
+      workspace_id: ws.id,
+      title: "CleanNote",
+      body_md: "# CleanNote\n\n:::trackr-embed 5:::\n\nHello clean export.",
+      actor: "test",
+    }) catch .{}
+    dir := "/tmp/trackr_clean_md_export_test"
+    fs.remove_tree_in(dir) catch {}
+    defer { fs.remove_tree_in(dir) catch {} }
+    _ = export_workspace_dir_clean(eng, ws.id, dir) catch {
+      testing.expect(false, "export_workspace_dir_clean failed")
+      return
+    }
+    md := fs.read_text_bounded(strings.format("{}/CleanNote.md", dir), 64 * 1024) catch ""
+    testing.expect(!strings.contains(md, ":::trackr-embed"), "clean export strips layout directives")
+    testing.expect(strings.contains(md, "Hello clean export."), "clean export keeps prose")
+  }
+}

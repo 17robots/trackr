@@ -5,6 +5,7 @@ import {
   parseCsvIds,
   parseCsvStrings,
   parseFlatDcf,
+  TrackrClient,
   type PageBlock,
   type Model,
   type TrackrNode,
@@ -30,6 +31,10 @@ import { NO_VALUE_OPS } from "../filterEval";
 
 export function BlockSettingsModal(props: {
   block: PageBlock;
+  workspaceId?: number | null;
+  apiBaseUrl?: string;
+  client?: () => TrackrClient;
+  onNotify?: (msg: string) => void;
   models: Model[];
   /** Pages a page tile can point at. */
   docs: TrackrNode[];
@@ -89,6 +94,105 @@ export function BlockSettingsModal(props: {
     parseCsvIds(initial.row_actions),
   );
   const [rowActionsOpen, setRowActionsOpen] = createSignal(parseCsvIds(initial.row_actions).length > 0);
+
+  // Public Intake Form (/f/:token) state for collection blocks
+  const [pubFormOpen, setPubFormOpen] = createSignal(false);
+  const [pubFormBusy, setPubFormBusy] = createSignal(false);
+  const [pubFormLoaded, setPubFormLoaded] = createSignal(false);
+  const [pubFormToken, setPubFormToken] = createSignal("");
+  const [pubFormPath, setPubFormPath] = createSignal("");
+  const [pubFormEnabled, setPubFormEnabled] = createSignal(false);
+  const [pubFormTitle, setPubFormTitle] = createSignal(initial.title || "");
+  const [pubFormDesc, setPubFormDesc] = createSignal("");
+  const [pubFormSubmitLabel, setPubFormSubmitLabel] = createSignal("Submit");
+  const [pubFormSuccessMsg, setPubFormSuccessMsg] = createSignal(
+    "Thank you — your response has been recorded.",
+  );
+  const [pubFormCount, setPubFormCount] = createSignal(0);
+
+  const pubFormClient = () =>
+    props.client ? props.client() : props.apiBaseUrl ? new TrackrClient(props.apiBaseUrl) : null;
+
+  const pubFormFullUrl = () => {
+    const p = pubFormPath();
+    if (!p) return "";
+    const base = (props.apiBaseUrl || (typeof window !== "undefined" ? window.location.origin : "")).replace(/\/+$/, "");
+    return `${base}${p}`;
+  };
+
+  async function loadPublicFormConfig() {
+    const wsId = props.workspaceId;
+    const c = pubFormClient();
+    if (!wsId || !c || props.block.kind !== "collection") return;
+    setPubFormBusy(true);
+    try {
+      const res = await c.getBlockPublicForm(wsId, props.block.id);
+      if (res.form) {
+        setPubFormToken(res.form.token);
+        setPubFormPath(res.form.path);
+        setPubFormEnabled(res.form.enabled);
+        setPubFormTitle(res.form.title || title() || "Submit Response");
+        setPubFormDesc(res.form.description || "");
+        setPubFormSubmitLabel(res.form.submit_label || "Submit");
+        setPubFormSuccessMsg(res.form.success_message || "Thank you — your response has been recorded.");
+        setPubFormCount(res.form.submissions_count ?? 0);
+      } else {
+        setPubFormToken("");
+        setPubFormPath("");
+        setPubFormEnabled(false);
+      }
+      setPubFormLoaded(true);
+    } catch {
+      // ignore if offline or unsupported
+    } finally {
+      setPubFormBusy(false);
+    }
+  }
+
+  async function savePublicFormConfig(nextEnabled?: boolean) {
+    const wsId = props.workspaceId;
+    const c = pubFormClient();
+    if (!wsId || !c) return;
+    setPubFormBusy(true);
+    try {
+      const enabled = nextEnabled !== undefined ? nextEnabled : pubFormEnabled();
+      const res = await c.upsertBlockPublicForm(wsId, props.block.id, {
+        title: pubFormTitle().trim() || title().trim() || "Submit Response",
+        description: pubFormDesc().trim(),
+        submit_label: pubFormSubmitLabel().trim() || "Submit",
+        success_message: pubFormSuccessMsg().trim() || "Thank you — your response has been recorded.",
+        enabled,
+      });
+      setPubFormToken(res.form.token);
+      setPubFormPath(res.form.path);
+      setPubFormEnabled(res.form.enabled);
+      setPubFormLoaded(true);
+      props.onNotify?.(enabled ? "Public form saved" : "Public form paused");
+    } catch (e) {
+      props.onNotify?.(e instanceof Error ? e.message : "Failed to save public form");
+    } finally {
+      setPubFormBusy(false);
+    }
+  }
+
+  async function revokePublicForm() {
+    const wsId = props.workspaceId;
+    const c = pubFormClient();
+    if (!wsId || !c) return;
+    setPubFormBusy(true);
+    try {
+      await c.deleteBlockPublicForm(wsId, props.block.id);
+      setPubFormToken("");
+      setPubFormPath("");
+      setPubFormEnabled(false);
+      setPubFormCount(0);
+      props.onNotify?.("Public form revoked");
+    } catch (e) {
+      props.onNotify?.(e instanceof Error ? e.message : "Failed to revoke public form");
+    } finally {
+      setPubFormBusy(false);
+    }
+  }
   const rowActionChoices = () => {
     const picked = new Set(selectedRowActions());
     return props.automations.filter(
@@ -407,10 +511,10 @@ export function BlockSettingsModal(props: {
               <span>Open entries in</span>
               <span>
                 {openIn() === "full"
-                  ? "Full Obsidian document"
+                  ? "Full document"
                   : openIn() === "side"
                     ? "Side drawer"
-                    : "Trello-style card"}
+                    : "Centered card"}
               </span>
             </label>
             <div class="segmented" style="width: 100%">
@@ -717,6 +821,150 @@ export function BlockSettingsModal(props: {
               </div>
             </Show>
           </div>
+
+          <Show when={props.workspaceId && pubFormClient()}>
+            <div class="sources-box">
+              <div class="perm-collapsible-head">
+                <div>
+                  <div class="row" style="gap: 6px; flex-wrap: wrap">
+                    <strong style="font-size: 12.5px">Public Intake Form</strong>
+                    <span class={pubFormEnabled() && pubFormToken() ? "npill npill-purple" : "subtle-tag"}>
+                      {pubFormEnabled() && pubFormToken()
+                        ? `Live · ${pubFormCount()} ${pubFormCount() === 1 ? "submission" : "submissions"}`
+                        : pubFormToken()
+                          ? "Paused"
+                          : "Off"}
+                    </span>
+                  </div>
+                  <div class="muted" style="font-size: 11.5px; margin-top: 2px">
+                    Share a public /f/… link so anyone can submit rows into this collection without signing in.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="btn compact"
+                  onClick={() => {
+                    const next = !pubFormOpen();
+                    setPubFormOpen(next);
+                    if (next && !pubFormLoaded()) void loadPublicFormConfig();
+                  }}
+                >
+                  {pubFormOpen() ? "Hide" : "Configure…"}
+                </button>
+              </div>
+              <Show when={pubFormOpen()}>
+                <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px">
+                  <Show
+                    when={pubFormToken()}
+                    fallback={
+                      <button
+                        type="button"
+                        class="btn primary compact"
+                        disabled={pubFormBusy()}
+                        onClick={() => void savePublicFormConfig(true)}
+                      >
+                        {pubFormBusy() ? "Enabling…" : "Enable Public Form Link"}
+                      </button>
+                    }
+                  >
+                    <div class="row" style="gap: 6px; align-items: center; flex-wrap: wrap">
+                      <input
+                        class="input"
+                        style="flex: 1; min-width: 180px; font-size: 12px"
+                        readonly
+                        value={pubFormFullUrl()}
+                        onClick={(e) => e.currentTarget.select()}
+                      />
+                      <button
+                        type="button"
+                        class="btn compact"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(pubFormFullUrl());
+                          props.onNotify?.("Copied public form link");
+                        }}
+                      >
+                        Copy URL
+                      </button>
+                      <a
+                        class="btn compact"
+                        href={pubFormFullUrl()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Open ↗
+                      </a>
+                    </div>
+                    <div class="field-grid">
+                      <div class="field">
+                        <label><span>Form title</span></label>
+                        <input
+                          class="input"
+                          value={pubFormTitle()}
+                          onInput={(e) => setPubFormTitle(e.currentTarget.value)}
+                          placeholder="Submit Response"
+                        />
+                      </div>
+                      <div class="field">
+                        <label><span>Submit button</span></label>
+                        <input
+                          class="input"
+                          value={pubFormSubmitLabel()}
+                          onInput={(e) => setPubFormSubmitLabel(e.currentTarget.value)}
+                          placeholder="Submit"
+                        />
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label><span>Description</span></label>
+                      <input
+                        class="input"
+                        value={pubFormDesc()}
+                        onInput={(e) => setPubFormDesc(e.currentTarget.value)}
+                        placeholder="Optional instructions shown above the form"
+                      />
+                    </div>
+                    <div class="field">
+                      <label><span>Confirmation message</span></label>
+                      <input
+                        class="input"
+                        value={pubFormSuccessMsg()}
+                        onInput={(e) => setPubFormSuccessMsg(e.currentTarget.value)}
+                        placeholder="Thank you — your response has been recorded."
+                      />
+                    </div>
+                    <div class="row" style="gap: 6px; justify-content: space-between; flex-wrap: wrap">
+                      <div class="row" style="gap: 6px">
+                        <button
+                          type="button"
+                          class="btn primary compact"
+                          disabled={pubFormBusy()}
+                          onClick={() => void savePublicFormConfig()}
+                        >
+                          Save Form
+                        </button>
+                        <button
+                          type="button"
+                          class="btn compact"
+                          disabled={pubFormBusy()}
+                          onClick={() => void savePublicFormConfig(!pubFormEnabled())}
+                        >
+                          {pubFormEnabled() ? "Pause" : "Resume"}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn danger compact"
+                        disabled={pubFormBusy()}
+                        onClick={() => void revokePublicForm()}
+                      >
+                        Revoke Link
+                      </button>
+                    </div>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          </Show>
 
           <div class="sources-box">
             <div class="perm-collapsible-head">
@@ -1580,5 +1828,5 @@ export function BlockSettingsModal(props: {
   );
 }
 
-/* --- Graphical + DCF Code Model Editor Modal (Notion-style Builder -> DCF 0.6!) --- */
+/* --- Graphical + DCF Code Model Editor Modal (Visual Builder -> DCF 0.6!) --- */
 

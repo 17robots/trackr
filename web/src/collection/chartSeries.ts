@@ -1,7 +1,7 @@
 import {
-  notionColorForValue,
+  tagColorForValue,
   type ChartMetric,
-  type NotionColor,
+  type TagColor,
   type TrackrNode,
 } from "../api";
 import { UNASSIGNED_GROUP } from "../collectionEngine";
@@ -10,7 +10,7 @@ export interface ChartSegment {
   series: string;
   value: number;
   count: number;
-  color: NotionColor;
+  color: TagColor;
   nodes: TrackrNode[];
 }
 
@@ -19,14 +19,14 @@ export interface ChartBucket {
   value: number;
   stackedTotal: number;
   count: number;
-  color: NotionColor;
+  color: TagColor;
   nodes: TrackrNode[];
   segments: ChartSegment[];
 }
 
 export interface ChartSeriesMeta {
   key: string;
-  color: NotionColor;
+  color: TagColor;
   total: number;
   count: number;
 }
@@ -76,8 +76,8 @@ export function buildChartSeries(opts: {
   splitBy?: string;
   metric: ChartMetric;
   valueField: string;
-  colorMap?: Record<string, NotionColor>;
-  splitColorMap?: Record<string, NotionColor>;
+  colorMap?: Record<string, TagColor>;
+  splitColorMap?: Record<string, TagColor>;
   labelOf: (node: TrackrNode, field: string) => string;
   numberOf?: (node: TrackrNode, field: string) => number | undefined;
 }): ChartSeriesResult {
@@ -105,10 +105,10 @@ export function buildChartSeries(opts: {
     }
   }
 
-  const seriesColorMap = new Map<string, NotionColor>();
+  const seriesColorMap = new Map<string, TagColor>();
   const seriesTotals = new Map<string, { total: number; count: number }>();
   for (const sk of seriesOrder) {
-    seriesColorMap.set(sk, notionColorForValue(sk, opts.splitColorMap));
+    seriesColorMap.set(sk, tagColorForValue(sk, opts.splitColorMap));
     seriesTotals.set(sk, { total: 0, count: 0 });
   }
 
@@ -157,7 +157,7 @@ export function buildChartSeries(opts: {
       value,
       stackedTotal,
       count: list.length,
-      color: notionColorForValue(label, opts.colorMap),
+      color: tagColorForValue(label, opts.colorMap),
       nodes: list,
       segments,
     });

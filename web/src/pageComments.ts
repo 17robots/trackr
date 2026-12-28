@@ -25,7 +25,7 @@ export interface PageComment {
   text: string;
   createdAt: string;
   resolved?: boolean;
-  /** Optional selected text excerpt this comment is anchored to (Notion-style inline comment). */
+  /** Optional selected text excerpt this comment is anchored to (inline comment). */
   quote?: string;
   replies?: PageCommentReply[];
 }

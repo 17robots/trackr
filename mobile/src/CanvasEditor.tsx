@@ -51,7 +51,7 @@ import {
   extractMarkdownSubpath,
   parseAliases,
   parseWikilinkTarget,
-} from "./obsidianUtils";
+} from "./markdownUtils";
 import {
   IconAlertCircle,
   IconCanvas,
@@ -139,7 +139,7 @@ export interface CanvasColorPreset {
   border: string;
 }
 
-/** Official Obsidian / JSON Canvas 1.0 color presets (1..6). */
+/** JSON Canvas 1.0 color presets (1..6). */
 export const CANVAS_COLOR_PRESETS: CanvasColorPreset[] = [
   {
     id: "1",

@@ -859,7 +859,7 @@ export function MarkdownPreview(props: MarkdownPreviewProps) {
                               parseCanvasDocument(resolved.sourceNode!.body_md),
                               {
                                 theme:
-                                  document.documentElement.dataset.theme === "notion-light" ||
+                                  document.documentElement.dataset.theme === "light" ||
                                   document.documentElement.dataset.theme === "paper"
                                     ? "light"
                                     : "dark",

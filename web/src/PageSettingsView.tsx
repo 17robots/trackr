@@ -596,6 +596,8 @@ export function PageSettingsView(props: PageSettingsViewProps) {
         <Show when={props.section === "permissions"}>
           <PagePermissionsPanel
             page={props.page}
+            workspaceId={props.workspaceId}
+            apiBaseUrl={props.apiBaseUrl}
             allNodes={props.allNodes}
             canvasBlocks={props.canvasBlocks}
             automations={props.automationProps.automations}

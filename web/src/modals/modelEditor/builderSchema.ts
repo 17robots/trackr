@@ -10,7 +10,7 @@ import {
   relationTargetOf,
   rollupSpecOf,
   type FormField,
-  type NotionColor,
+  type TagColor,
   type RollupAgg,
 } from "../../api";
 import { makeOptionDrafts, optionDraftsToResult, type OptionDraft } from "../../optionDrafts";
@@ -49,7 +49,7 @@ export interface BuilderField {
 
 export type PresetFieldSeed = Omit<BuilderField, "id" | "options"> & {
   choices: string;
-  choiceColors: Record<string, NotionColor>;
+  choiceColors: Record<string, TagColor>;
 };
 
 export function formFieldToBuilder(f: FormField, id: number): BuilderField {

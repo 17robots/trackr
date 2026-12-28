@@ -277,7 +277,7 @@ export function WikilinkInput(props: {
       });
     }
 
-    // 2. Obsidian-style previously referenced uncreated [[targets]] (phantom links)
+    // 2. Previously referenced uncreated [[targets]] (phantom links)
     const unresolved = getUnresolvedWikilinkTargets(props.allNodes);
     for (const u of unresolved) {
       const low = u.title.toLowerCase();

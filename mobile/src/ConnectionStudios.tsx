@@ -62,8 +62,8 @@ export interface MobileStudioActions {
   }) => Promise<TestConnectionOutputResult | null>;
 }
 
-/** Quiet inline Obsidian-style select row that opens a clean command menu right below it. */
-function ObsidianInlineSelect({
+/** Quiet inline select row that opens a clean command menu right below it. */
+function InlineSelect({
   icon,
   label,
   value,
@@ -174,8 +174,8 @@ function ObsidianInlineSelect({
   );
 }
 
-/** One quiet Obsidian-style frontmatter Property row. */
-function ObsidianPropField({
+/** One quiet frontmatter Property row. */
+function PropField({
   field,
   value,
   resources,
@@ -216,7 +216,7 @@ function ObsidianPropField({
 
   if (field.kind === "select") {
     return (
-      <ObsidianInlineSelect
+      <InlineSelect
         icon={field.icon}
         label={field.label}
         value={strVal}
@@ -231,7 +231,7 @@ function ObsidianPropField({
 
   if (field.kind === "resource" && resOpts.length > 0) {
     return (
-      <ObsidianInlineSelect
+      <InlineSelect
         icon={field.icon}
         label={field.label}
         value={strVal}
@@ -269,7 +269,7 @@ function ObsidianPropField({
 }
 
 /* =========================================================================
- * INPUT STUDIO (Obsidian Properties + Live Sample & Emitted Variables)
+ * INPUT STUDIO (Properties + Live Sample & Emitted Variables)
  * ========================================================================= */
 
 export function MobileInputStudio({
@@ -520,7 +520,7 @@ export function MobileInputStudio({
         </View>
 
         {connections.length > 0 && (
-          <ObsidianInlineSelect
+          <InlineSelect
             icon="⇄"
             label="connection"
             value={connName}
@@ -532,7 +532,7 @@ export function MobileInputStudio({
           />
         )}
 
-        <ObsidianInlineSelect
+        <InlineSelect
           icon="◎"
           label="event_kind"
           value={kindId}
@@ -541,7 +541,7 @@ export function MobileInputStudio({
         />
 
         {kindSpec.fields.map((f) => (
-          <ObsidianPropField
+          <PropField
             key={f.key}
             field={f}
             value={config[f.key]}
@@ -632,7 +632,7 @@ export function MobileInputStudio({
 }
 
 /* =========================================================================
- * OUTPUT STUDIO (Obsidian Properties + Markdown Composer + Tabbed Inspector)
+ * OUTPUT STUDIO (Properties + Markdown Composer + Tabbed Inspector)
  * ========================================================================= */
 
 export function MobileOutputStudio({
@@ -838,7 +838,7 @@ export function MobileOutputStudio({
         </View>
 
         {connections.length > 0 && (
-          <ObsidianInlineSelect
+          <InlineSelect
             icon="⇄"
             label="connection"
             value={connName}
@@ -850,7 +850,7 @@ export function MobileOutputStudio({
           />
         )}
 
-        <ObsidianInlineSelect
+        <InlineSelect
           icon="◎"
           label="output_kind"
           value={kindId}
@@ -859,7 +859,7 @@ export function MobileOutputStudio({
         />
 
         {kindSpec.fields.map((f) => (
-          <ObsidianPropField
+          <PropField
             key={f.key}
             field={f}
             value={config[f.key]}
@@ -913,7 +913,7 @@ export function MobileOutputStudio({
         </View>
       ) : null}
 
-      {/* Quiet Obsidian Inspector (Stacked for Mobile) */}
+      {/* Quiet Inspector (Stacked for Mobile) */}
       <View style={[styles.inspector, { borderTopColor: theme.border }]}>
         <View style={[styles.inspTabs, { borderBottomColor: theme.border }]}>
           {(
@@ -1381,7 +1381,7 @@ export function MobileConnectionDetailStudio({
         </View>
       </View>
 
-      {/* Auto-Loaded Live Account Variables (Obsidian Properties Style) */}
+      {/* Auto-Loaded Live Account Variables (Properties Style) */}
       <View style={[styles.propsBlock, { borderColor: theme.border }]}>
         <View style={styles.propsHead}>
           <Text style={[styles.propsHeadTitle, { color: theme.textMuted }]}>

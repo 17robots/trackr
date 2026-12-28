@@ -58,7 +58,7 @@ function parseDimNumber(raw: string | undefined): number | null {
 }
 
 /**
- * Parses Obsidian wiki-image embed syntax from pre-split `target` + `alias`
+ * Parses wiki-image embed syntax from pre-split `target` + `alias`
  * (e.g. `![[img.png]]`, `![[img.png|300]]`, `![[img.png|300x200]]`,
  * `![[path/to/photo.webp|Alt text|400]]`, `![[https://...|300]]`,
  * `![[/api/files/...|300]]`). Returns null if `target` is not an image.

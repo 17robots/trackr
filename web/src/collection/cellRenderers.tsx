@@ -14,7 +14,7 @@ import {
   isProgressField,
   isRatingField,
   multiSelectChoicesOf,
-  notionColorForValue,
+  tagColorForValue,
   parseCheckboxValue,
   parseMultiValue,
   parseProgressValue,
@@ -103,7 +103,7 @@ export function createCellRenderers(deps: CollectionActions) {
     props.onQuickRename?.(node, clean);
   }
 
-  // Reusable inline title (with Notion-style Open ↗ pill in Table view + hover rename & delete!)
+  // Reusable inline title (with Open ↗ pill in Table view + hover rename & delete!)
   function renderEditableTitle(node: TrackrNode, tableMode = false) {
     const isRenaming = () => isRowRenaming(node.id);
     return (
@@ -278,7 +278,7 @@ export function createCellRenderers(deps: CollectionActions) {
           <For each={opts}>
             {(opt) => {
               const active = () => selected().includes(opt);
-              const color = () => notionColorForValue(opt, colMap);
+              const color = () => tagColorForValue(opt, colMap);
               return (
                 <button
                   type="button"
@@ -550,7 +550,7 @@ export function createCellRenderers(deps: CollectionActions) {
         <span class="compact-prop-group">
           <For each={vals}>
             {(v) => (
-              <span class={`compact-prop-pill npill-${notionColorForValue(v, cMap)}`}>
+              <span class={`compact-prop-pill npill-${tagColorForValue(v, cMap)}`}>
                 <SelectPillLabel
                   value={v}
                   allNodes={poolNodes()}
@@ -607,7 +607,7 @@ export function createCellRenderers(deps: CollectionActions) {
       }
       const cMap = colorsForCol(col);
       return (
-        <span class={`compact-prop-pill npill-${notionColorForValue(val, cMap)}`} title={`${col}: ${val}`}>
+        <span class={`compact-prop-pill npill-${tagColorForValue(val, cMap)}`} title={`${col}: ${val}`}>
           <SelectPillLabel
             value={val}
             allNodes={poolNodes()}
@@ -893,7 +893,7 @@ export function createCellRenderers(deps: CollectionActions) {
             >
               <For each={vals}>
                 {(v) => {
-                  const color = notionColorForValue(v, colMap);
+                  const color = tagColorForValue(v, colMap);
                   return (
                     <span class={`npill npill-${color} clickable`}>
                       <span class={`status-mini-dot ndot-${color}`} />
@@ -914,7 +914,7 @@ export function createCellRenderers(deps: CollectionActions) {
       const hasVal = raw !== undefined && String(raw) !== "";
       if (hasVal && isStatusLikeCol(col, f)) {
         const valText = String(raw);
-        const color = notionColorForValue(valText, colorsForCol(col));
+        const color = tagColorForValue(valText, colorsForCol(col));
         return (
           <span
             role="button"
@@ -1283,7 +1283,7 @@ export function createCellRenderers(deps: CollectionActions) {
             <div class="multi-pills-wrap">
               <For each={vals}>
                 {(v) => {
-                  const color = notionColorForValue(v, colMap);
+                  const color = tagColorForValue(v, colMap);
                   return (
                     <span class={`npill npill-${color}`}>
                       <span class={`status-mini-dot ndot-${color}`} />
@@ -1346,7 +1346,7 @@ export function createCellRenderers(deps: CollectionActions) {
           >
             {(() => {
               const valText = String(raw);
-              const color = notionColorForValue(valText, colorsForCol(col));
+              const color = tagColorForValue(valText, colorsForCol(col));
               return (
                 <span class={`npill npill-${color}`}>
                   <span class={`status-mini-dot ndot-${color}`} />

@@ -942,8 +942,8 @@ class TransclusionWidget extends WidgetType {
         const wrap = document.createElement("div");
         wrap.className = "cd-transclusion-svg-wrap";
         wrap.title = `Open canvas "${this.resolvedTitle}"`;
-        const t = document.documentElement.dataset.theme ?? "notion";
-        const theme = t === "notion-light" || t === "paper" ? "light" : "dark";
+        const t = document.documentElement.dataset.theme ?? "dark";
+        const theme = t === "light" || t === "paper" ? "light" : "dark";
         wrap.innerHTML = exportCanvasToSvg(parseCanvasDocument(this.sourceNode.body_md), {
           theme,
           padding: 28,
@@ -1325,7 +1325,7 @@ function buildRichBlockDecorations(
       continue;
     }
 
-    // 2c. Lightweight Notion-style Toggle (`<details [open]><summary>...</summary>...</details>`)
+    // 2c. Lightweight Toggle (`<details [open]><summary>...</summary>...</details>`)
     if (/^<details(?:\s+open)?>/i.test(trimmed)) {
       const open = /\bopen\b/i.test(trimmed);
       let summary = "Toggle";

@@ -1,7 +1,7 @@
 // SSRF-guarded, in-memory cached bookmark unfurl endpoint:
 //   GET /api/v1/unfurl?url=https://...
 // Returns { url, title, description, site_name, image, favicon } for rich
-// Notion-style Web Bookmark cards on desktop, web, and mobile.
+// Rich Web Bookmark cards on desktop, web, and mobile.
 
 use json "core/encoding/json"
 use "core/io"

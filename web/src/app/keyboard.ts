@@ -33,6 +33,7 @@ import type {
 import { isCollectionPage } from "../pageView";
 import { pageTileTarget } from "../pageTile";
 import { isCanvasPageNode } from "../canvasDiagram";
+import type { AppSettingsSection } from "./overlayState";
 import { canEdit, VIEW_ONLY_MESSAGE } from "./access";
 
 export interface AppKeyDeps {
@@ -59,7 +60,7 @@ export interface AppKeyDeps {
   vaultOpen: Accessor<boolean>;
   setAppSettingsOpen: Setter<boolean>;
   appSettingsOpen: Accessor<boolean>;
-  setAppSettingsSection: Setter<"general" | "vaults" | "integrations" | "publish">;
+  setAppSettingsSection: Setter<AppSettingsSection>;
   allBlocks: Accessor<PageBlock[]>;
   nodes: Accessor<TrackrNode[]>;
   nodesById: Accessor<Map<number, TrackrNode>>;
@@ -86,8 +87,8 @@ export interface AppKeyDeps {
   openGraphView: (focusNodeId: number | null, opts?: { inNewTab?: boolean; inSplit?: boolean; } | undefined) => void;
   closeGraphView: () => void;
   handleReopenClosedTab: () => void;
-  setQuickCaptureOpen: Setter<boolean>;
-  quickCaptureOpen: Accessor<boolean>;
+  setNewItemOpen: Setter<boolean>;
+  newItemOpen: Accessor<boolean>;
   setMoveNodeTarget: Setter<TrackrNode | null>;
   moveNodeTarget: Accessor<TrackrNode | null>;
   moveParentTarget: Accessor<MoveParentTarget | null>;
@@ -138,7 +139,6 @@ export interface AppKeyDeps {
   performRedo: () => Promise<void>;
   hasOpenModal: () => boolean;
   openNode: (n: TrackrNode) => void;
-  newChildPageOnScreen: () => void;
   peekNode: () => TrackrNode | null;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
 }
@@ -159,18 +159,18 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab,
     focusedTab, patchTabById, openBlankTab, closeSplitPane, closeTab,
     activatePrimaryTabByIndex, stepOpenTab, swapSplitPanes, toggleActivePaneFocus,
-    toggleSplitView, openGraphView, closeGraphView, handleReopenClosedTab, setQuickCaptureOpen,
-    quickCaptureOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
+    toggleSplitView, openGraphView, closeGraphView, handleReopenClosedTab, setNewItemOpen,
+    newItemOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
     openDailyNote, dailyNotesEnabled,
-    nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
+    autoModal,
     runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
     setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
     setGlobalSearchOpen, setGlobalSearchInitialTab, globalSearchOpen, openTabInNewWindow, navJumpBack, navJumpForward, vimMode,
-    setShortcutsOpen, shortcutsOpen, editBlockModal, setEditBlockModal, addBlockKind,
+    setShortcutsOpen, shortcutsOpen, editBlockModal, addBlockKind,
     setAddBlockKind, openAddBlock, newPageModal, setNewPageModal, createModal,
     modelModal, peekState, setPeekState, blueprintModal,
     setBlueprintModal, pageMenu, setPageMenu, showToast, performUndo,
-    performRedo, hasOpenModal, openNode, newChildPageOnScreen, peekNode, handleDeletePageNode,
+    performRedo, hasOpenModal, openNode, peekNode, handleDeletePageNode,
   } = deps;
 
   // With a split view, shortcuts act on the pane that has focus, not the primary pane.
@@ -241,24 +241,15 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     switch (action) {
       case "quickOpen":
         setShortcutsOpen(false);
-        setQuickCaptureOpen(false);
+        setNewItemOpen(false);
         setMoveNodeTarget(null);
         setPaletteMode(paletteMode() === "open" ? null : "open");
         return true;
       case "commandPalette":
         setShortcutsOpen(false);
-        setQuickCaptureOpen(false);
+        setNewItemOpen(false);
         setMoveNodeTarget(null);
         setPaletteMode(paletteMode() === "commands" ? null : "commands");
-        return true;
-      case "quickCapture":
-        if (!canEdit()) {
-          showToast(VIEW_ONLY_MESSAGE);
-          return true;
-        }
-        setPaletteOpen(false);
-        setShortcutsOpen(false);
-        setQuickCaptureOpen(!quickCaptureOpen());
         return true;
       case "dailyNote":
         if (dailyNotesEnabled && !dailyNotesEnabled()) return false;
@@ -297,14 +288,14 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       case "globalSearch":
         setPaletteOpen(false);
         setShortcutsOpen(false);
-        setQuickCaptureOpen(false);
+        setNewItemOpen(false);
         setGlobalSearchInitialTab?.("search");
         setGlobalSearchOpen(!globalSearchOpen());
         return true;
       case "vaultReplace":
         setPaletteOpen(false);
         setShortcutsOpen(false);
-        setQuickCaptureOpen(false);
+        setNewItemOpen(false);
         setGlobalSearchInitialTab?.("replace");
         setGlobalSearchOpen(true);
         return true;
@@ -332,12 +323,14 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         handleReopenClosedTab();
         return true;
       case "newPage":
-        if (hasOpenModal()) return false;
+        if (hasOpenModal() && !newItemOpen()) return false;
         if (!canEdit()) {
           showToast(VIEW_ONLY_MESSAGE);
           return true;
         }
-        newChildPageOnScreen();
+        setPaletteOpen(false);
+        setShortcutsOpen(false);
+        setNewItemOpen(!newItemOpen());
         return true;
       case "movePage": {
         if (hasOpenModal()) return false;
@@ -349,7 +342,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       case "appSettings":
         setPaletteOpen(false);
         setShortcutsOpen(false);
-        setQuickCaptureOpen(false);
+        setNewItemOpen(false);
         setVaultOpen(false);
         setAppSettingsSection("general");
         setAppSettingsOpen(!appSettingsOpen());
@@ -431,7 +424,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       e.preventDefault();
       e.stopPropagation();
       setShortcutsOpen(false);
-      setQuickCaptureOpen(false);
+      setNewItemOpen(false);
       setMoveNodeTarget(null);
       setPaletteMode(paletteMode() === "open" ? null : "open");
       return;
@@ -441,10 +434,28 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       e.preventDefault();
       e.stopPropagation();
       setShortcutsOpen(false);
-      setQuickCaptureOpen(false);
+      setNewItemOpen(false);
       setMoveNodeTarget(null);
       setPaletteMode(paletteMode() === "commands" ? null : "commands");
       return;
+    }
+    // Ctrl/⌘+K -> Command Palette alias alongside Ctrl/⌘+P (matches 17robots/duet muscle memory)
+    // outside CodeMirror; inside CodeMirror keeps Ctrl/⌘+K as Insert Link (Command-K preset overrides quickOpen to Mod+K everywhere above).
+    if (mod && !e.altKey && !e.shiftKey && (low === "k" || e.code === "KeyK")) {
+      const t =
+        typeof HTMLElement !== "undefined" && e.target instanceof HTMLElement ? e.target : null;
+      const inEditorText = Boolean(
+        (t?.closest(".cm-editor") && !t.closest(".cm-embed-slot")) || t?.closest(".cm-content"),
+      );
+      if (!inEditorText) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShortcutsOpen(false);
+        setNewItemOpen(false);
+        setMoveNodeTarget(null);
+        setPaletteMode(paletteMode() === "commands" ? null : "commands");
+        return;
+      }
     }
     // Ctrl/⌘+M and Alt+M -> Move the page on screen under another page or into a collection (works even while editing!)
     if (((mod && !e.altKey) || (e.altKey && !mod)) && !e.shiftKey && !hasOpenModal() && (low === "m" || e.code === "KeyM")) {
@@ -475,7 +486,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       e.stopPropagation();
       setPaletteOpen(false);
       setShortcutsOpen(false);
-      setQuickCaptureOpen(false);
+      setNewItemOpen(false);
       setGlobalSearchInitialTab?.("search");
       setGlobalSearchOpen(!globalSearchOpen());
       return;
@@ -494,7 +505,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       e.stopPropagation();
       setPaletteOpen(false);
       setShortcutsOpen(false);
-      setQuickCaptureOpen(false);
+      setNewItemOpen(false);
       setGlobalSearchInitialTab?.("replace");
       setGlobalSearchOpen(true);
       return;
@@ -671,11 +682,11 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         return;
       }
     }
-    // Alt+N / Ctrl/⌘+N -> New page (works anywhere, including while typing in a note!)
+    // Alt+N / Ctrl/⌘+N -> New page or item modal (Name + Location)
     if (
       ((e.altKey && !mod) || (mod && !e.altKey)) &&
       !e.shiftKey &&
-      !hasOpenModal() &&
+      (!hasOpenModal() || newItemOpen()) &&
       (low === "n" || e.code === "KeyN")
     ) {
       e.preventDefault();
@@ -684,7 +695,9 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         showToast(VIEW_ONLY_MESSAGE);
         return;
       }
-      newChildPageOnScreen();
+      setPaletteOpen(false);
+      setShortcutsOpen(false);
+      setNewItemOpen(!newItemOpen());
       return;
     }
     // Ctrl/⌘+D and Alt+D -> Open Today's Daily Note (when Daily Notes are enabled;
@@ -728,19 +741,6 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         return;
       }
     }
-    // Alt+Q -> Toggle Quick Capture (works anywhere, including while typing!)
-    if (e.altKey && !mod && !e.shiftKey && (low === "q" || e.code === "KeyQ")) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!canEdit()) {
-        showToast(VIEW_ONLY_MESSAGE);
-        return;
-      }
-      setPaletteOpen(false);
-      setShortcutsOpen(false);
-      setQuickCaptureOpen(!quickCaptureOpen());
-      return;
-    }
     // Alt+0 and Ctrl/⌘+Shift+0 -> Focus Sidebar tree (leaves Ctrl/⌘+0 free for native zoom reset)
     if (
       ((e.altKey && !mod && !e.shiftKey) || (mod && e.shiftKey && !e.altKey)) &&
@@ -754,14 +754,6 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         const first = document.querySelector(".sidebar .tree-item");
         if (first instanceof HTMLElement) first.focus();
       });
-      return;
-    }
-    if (mod && !e.altKey && (low === "j" || e.code === "KeyJ")) {
-      e.preventDefault();
-      e.stopPropagation();
-      setPaletteOpen(false);
-      setShortcutsOpen(false);
-      setQuickCaptureOpen(!quickCaptureOpen());
       return;
     }
     // Alt+Z -> Toggle Focus / Zen Mode (hides sidebar & tab bar for distraction-free writing)
@@ -784,10 +776,9 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       }
       return;
     }
-    // Ctrl/⌘+Shift+, -> Trackr Settings (app-wide: theme, size, servers, shortcuts)
+    // Ctrl/⌘+, and Ctrl/⌘+Shift+, -> Trackr Settings (matches 17robots/duet muscle memory)
     if (
       mod &&
-      e.shiftKey &&
       !e.altKey &&
       (e.key === "," || e.key === "<" || e.code === "Comma")
     ) {
@@ -795,105 +786,10 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       e.stopPropagation();
       setPaletteOpen(false);
       setShortcutsOpen(false);
-      setQuickCaptureOpen(false);
+      setNewItemOpen(false);
       setVaultOpen(false);
       setAppSettingsSection("general");
       setAppSettingsOpen(!appSettingsOpen());
-      return;
-    }
-
-    // Ctrl/⌘+, -> Context-aware Settings for the currently selected thing
-    // (open Peek/Page -> Item Inspector · expanded/focused Collection or Block -> Block Settings · Container -> Container Settings)
-    if (mod && !e.shiftKey && !e.altKey && (e.key === "," || e.code === "Comma")) {
-      e.preventDefault();
-      e.stopPropagation();
-      setAppSettingsOpen(false);
-      setPaletteOpen(false);
-      setShortcutsOpen(false);
-
-      // 1. Toggle off if already editing block or viewing page settings
-      if (editBlockModal()) {
-        setEditBlockModal(null);
-        return;
-      }
-      if (nodeSettingsId() !== null) {
-        setNodeSettingsId(null);
-        return;
-      }
-
-      // 2. Expanded full-page Collection / Block -> its Block Settings (when not peeking another page)
-      if (peekNode() === null) {
-        const expId = expandedBlockId();
-        if (expId !== null) {
-          const blk = allBlocks().find((b) => b.id === expId);
-          if (blk) {
-            setEditBlockModal(blk);
-            return;
-          }
-        }
-      }
-
-      // 3. Focused inline Collection or keyboard-focused block (in peek, split pane, or primary pane)
-      const focusScope: ParentNode | null =
-        peekNode() !== null
-          ? document.querySelector(".peek-panel")
-          : (document.querySelector(".canvas-primary-pane.pane-active, .canvas-split-pane.pane-active") ?? document);
-      if (focusScope) {
-        const activeEl =
-          document.activeElement instanceof HTMLElement && focusScope.contains(document.activeElement)
-            ? document.activeElement
-            : null;
-        // Direct focus inside an inline collection (either a collection block or a linked collection page card)
-        const activeColWrap = activeEl?.closest(".base-wrap[data-collection-block-id]");
-        if (
-          activeColWrap instanceof HTMLElement &&
-          !activeColWrap.closest(".notion-db-block.fullpage")
-        ) {
-          const cid = Number(activeColWrap.dataset.collectionBlockId || 0);
-          const colBlk = cid > 0 ? allBlocks().find((b) => b.id === cid) : undefined;
-          if (colBlk) {
-            setEditBlockModal(colBlk);
-            return;
-          }
-        }
-        // Focus on or inside a block or its outer embed slot (Level 1 selection)
-        const slotEl = activeEl?.closest(".cm-embed-slot");
-        const kbdEl = kbdFocusedBlockEl();
-        const focusedBlockEl =
-          activeEl?.closest("[data-block-id]") ??
-          (slotEl instanceof HTMLElement
-            ? (slotEl.querySelector(".notion-block.kbd-focused[data-block-id]") ??
-                slotEl.querySelector("[data-block-id]"))
-            : null) ??
-          (kbdEl && focusScope.contains(kbdEl) ? kbdEl : null);
-        if (focusedBlockEl instanceof HTMLElement) {
-          const innerCol = focusedBlockEl.querySelector(".base-wrap[data-collection-block-id]");
-          if (innerCol instanceof HTMLElement && !innerCol.closest(".notion-db-block.fullpage")) {
-            const cid = Number(innerCol.dataset.collectionBlockId || 0);
-            const colBlk = cid > 0 ? allBlocks().find((b) => b.id === cid) : undefined;
-            if (colBlk) {
-              setEditBlockModal(colBlk);
-              return;
-            }
-          }
-          const bid = Number(focusedBlockEl.dataset.blockId || 0);
-          const blk = bid > 0 ? allBlocks().find((b) => b.id === bid) : undefined;
-          if (blk) {
-            setEditBlockModal(blk);
-            return;
-          }
-        }
-      }
-
-      // 4. Fallback -> the page on screen (peek, split pane, or primary pane) opens its Page settings
-      const targetPage = peekNode() ?? currentPage();
-      if (targetPage) {
-        if (peekNode() === null && !(splitTabId() && activePane() === "split") && !isCollectionPage(targetPage)) {
-          setContainerTab("page");
-        }
-        setSettingsSection("general");
-        setNodeSettingsId(targetPage.id);
-      }
       return;
     }
 
@@ -901,14 +797,17 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       e.preventDefault();
       e.stopPropagation();
       const next: ThemeId =
-        theme() === "notion-light" || theme() === "paper" ? "notion" : "notion-light";
+        theme() === "light" || theme() === "paper" ? "dark" : "light";
       selectTheme(next);
-      showToast(`Theme: ${next === "notion" ? "Notion Dark" : "Notion Light"}`);
+      showToast(`Theme: ${next === "dark" ? "Dark" : "Light"}`);
       return;
     }
     // The diagram takes its undo keys itself (diagramInput.ts) and hands them to
     // the same app stack: not here too, or one key would undo twice.
-    const inDiagram = e.target instanceof HTMLElement && Boolean(e.target.closest(".cd-viewport"));
+    const inDiagram =
+      typeof HTMLElement !== "undefined" &&
+      e.target instanceof HTMLElement &&
+      Boolean(e.target.closest(".cd-viewport"));
     if (mod && low === "z" && !isTypingTarget(e.target) && !inDiagram) {
       e.preventDefault();
       if (!canEdit()) {
@@ -970,7 +869,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       else if (globalSearchOpen()) setGlobalSearchOpen(false);
       else if (moveParentTarget() !== null) setMoveParentTarget(null);
       else if (moveNodeTarget() !== null) setMoveNodeTarget(null);
-      else if (quickCaptureOpen()) return;
+      else if (newItemOpen()) return;
       else if (splitPickerOpen()) setSplitPickerOpen(false);
       else if (newTabPickerOpen()) setNewTabPickerOpen(false);
       else if (shortcutsOpen()) setShortcutsOpen(false);

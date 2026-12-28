@@ -371,7 +371,7 @@ export async function runAutomationsAndFeaturesSuite(ctx: E2eFullCtx) {
     const blocks = await blocksOf(made[0].id);
     const cfg = parseFlatDcf(blocks.find((b) => b.kind === "collection")?.config_dcf ?? "");
     assert(cfg.scope === "global" && cfg.model === "m165", `its table is global, filtered to the model: ${JSON.stringify(cfg)}`);
-    await until("it opens, listing the model's pages from anywhere", () => safeEval(`document.querySelector('.notion-db-block.fullpage')?.textContent ?? ''`, ""), (t) => t.includes("M165 One") && t.includes("M165 Two"));
+    await until("it opens, listing the model's pages from anywhere", () => safeEval(`document.querySelector('.collection-block.fullpage')?.textContent ?? ''`, ""), (t) => t.includes("M165 One") && t.includes("M165 Two"));
     assert((await browse()) === "ok", "Browse All again");
     await until("the same page opens", () => safeEval(`location.hash`, ""), (h) => h === `#node/${made[0].id}`);
     assert((await pagesTitled()).length === 1, "no second page is made");
@@ -444,11 +444,11 @@ export async function runAutomationsAndFeaturesSuite(ctx: E2eFullCtx) {
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
 
-  await test("168. [Capture] Browser Web Clipper (#capture?...) pre-fills Quick Capture, and trackr capture CLI works locally and against a server", async () => {
-    // 1. Browser Web Clipper hash opens Quick Capture pre-filled with title, URL, and selection body.
+  await test("168. [Capture] Browser Web Clipper (#capture?...) pre-fills New modal, and trackr capture CLI works locally and against a server", async () => {
+    // 1. Browser Web Clipper hash opens New modal pre-filled with title (and forwards URL/selection body on create).
     await cdp.navigate(`${baseUrl}/#capture?title=Clipped%20Article&url=https%3A%2F%2Fexample.org%2Fpost&body=Key%20quote`);
-    await until("Quick Capture modal opens pre-filled", () => safeEval(`({ title: document.querySelector('.qc-title-input')?.value ?? '', body: document.querySelector('.qc-body-input')?.value ?? '' })`, { title: "", body: "" }), (v) => v.title === "Clipped Article" && v.body.includes("https://example.org/post") && v.body.includes("Key quote"));
-    await cdp.eval(`document.querySelector('.quick-capture-card .btn.primary')?.click()`);
+    await until("New modal opens pre-filled", () => safeEval(`({ title: document.querySelector('.new-item-name-input')?.value ?? '' })`, { title: "" }), (v) => v.title === "Clipped Article");
+    await cdp.eval(`document.querySelector('.new-item-modal .btn.primary')?.click()`);
     await until("clipped page appears in workspace", async () => {
       const res = (await (await fetch(`${baseUrl}${wsPath}/nodes`)).json()) as { nodes: { title: string; body_md: string }[] };
       return res.nodes.find((n) => n.title === "Clipped Article") ?? null;
@@ -474,7 +474,7 @@ export async function runAutomationsAndFeaturesSuite(ctx: E2eFullCtx) {
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
 
-  await test("169. [Mobile PWA] iPhone viewport shows bottom nav, slide-over drawer + backdrop, bottom-sheet Quick Capture, and touch editor formatting bar", async () => {
+  await test("169. [Mobile PWA] iPhone viewport shows bottom nav, slide-over drawer + backdrop, bottom-sheet New modal, and touch editor formatting bar", async () => {
     await cdp.send("Emulation.setDeviceMetricsOverride", {
       width: 390,
       height: 844,
@@ -502,12 +502,12 @@ export async function runAutomationsAndFeaturesSuite(ctx: E2eFullCtx) {
       await cdp.eval(`document.querySelector('.mobile-drawer-backdrop').click()`);
       await until("backdrop dismisses drawer", () => safeEval(`!!document.querySelector('.shell.collapsed')`, false), (v) => v);
 
-      // Quick Capture button opens as bottom sheet; dismissing it while title input is focused
+      // New button opens as bottom sheet; dismissing it while title input is focused
       // must clear mobile-editing-open and bring the mobile bottom bar back immediately.
-      await cdp.eval(`document.querySelector('.mobile-bottom-bar button[aria-label="Quick Capture"]').click()`);
-      await until("Quick Capture bottom sheet opens with focused title input", () =>
+      await cdp.eval(`document.querySelector('.mobile-bottom-bar button[aria-label="New page or item"]').click()`);
+      await until("New modal bottom sheet opens with focused title input", () =>
         safeEval(`(() => {
-          const inp = document.querySelector('.qc-title-input');
+          const inp = document.querySelector('.new-item-name-input');
           if (!inp) return false;
           if (document.activeElement !== inp) inp.focus();
           return document.documentElement.classList.contains('mobile-editing-open');
@@ -515,10 +515,10 @@ export async function runAutomationsAndFeaturesSuite(ctx: E2eFullCtx) {
         (v) => v,
       );
       // Simulate swipe-down / backdrop dismiss unmounting the focused input without prior manual blur.
-      await cdp.eval(`document.querySelector('.quick-capture-backdrop').click()`);
-      await until("bottom nav bar returns after dismissing Quick Capture", () =>
+      await cdp.eval(`document.querySelector('.new-item-backdrop').click()`);
+      await until("bottom nav bar returns after dismissing New modal", () =>
         safeEval(`(() => {
-          const modal = document.querySelector('.quick-capture-card');
+          const modal = document.querySelector('.new-item-modal');
           const nav = document.querySelector('.mobile-nav-wrap');
           return !modal &&
             !document.documentElement.classList.contains('mobile-editing-open') &&
@@ -528,16 +528,16 @@ export async function runAutomationsAndFeaturesSuite(ctx: E2eFullCtx) {
         (v) => v,
       );
 
-      // Re-open Quick Capture and create a note, verifying bottom nav returns after submit too.
-      await cdp.eval(`document.querySelector('.mobile-bottom-bar button[aria-label="Quick Capture"]').click()`);
-      await until("Quick Capture bottom sheet re-opens", () => safeEval(`!!document.querySelector('.qc-title-input')`, false), (v) => v);
-      await fill([[".qc-title-input", "iPhone Mobile Note"]]);
-      await cdp.eval(`document.querySelector('.quick-capture-card .btn.primary').click()`);
-      const mobileNode = await until("captured mobile note exists", async () => {
+      // Re-open New modal and create a note, verifying bottom nav returns after submit too.
+      await cdp.eval(`document.querySelector('.mobile-bottom-bar button[aria-label="New page or item"]').click()`);
+      await until("New modal bottom sheet re-opens", () => safeEval(`!!document.querySelector('.new-item-name-input')`, false), (v) => v);
+      await fill([[".new-item-name-input", "iPhone Mobile Note"]]);
+      await cdp.eval(`document.querySelector('.new-item-modal .btn.primary').click()`);
+      const mobileNode = await until("created mobile note exists", async () => {
         const res = (await (await fetch(`${baseUrl}${wsPath}/nodes`)).json()) as { nodes: { id: number; title: string }[] };
         return res.nodes.find((n) => n.title === "iPhone Mobile Note") ?? null;
       }, (n) => !!n);
-      await until("bottom nav bar returns after Quick Capture submit", () =>
+      await until("bottom nav bar returns after New modal submit", () =>
         safeEval(`(() => {
           const nav = document.querySelector('.mobile-nav-wrap');
           return !document.documentElement.classList.contains('mobile-editing-open') &&

@@ -1,0 +1,263 @@
+// Shared site data structures, URL routing, heading slugification, and search indexing.
+
+use "core/bytes"
+use "core/path"
+use "core/strings"
+
+pub struct NavLink {
+  href: str,
+  label: str,
+  section: str,
+}
+
+pub struct PathRule {
+  source: str,
+  output: str,
+}
+
+pub struct Config {
+  tool: str,
+  brand: str,
+  repository: str,
+  tagline: str,
+  logo_svg: str,
+  search_placeholder: str,
+  default_version: str,
+  top_tabs: []const NavLink,
+  side_links: []const NavLink,
+  path_overrides: []const PathRule,
+  reference_groups: []const str,
+}
+
+pub struct Page {
+  source: str,
+  output: str,
+  section: str,
+  group: str,
+  label: str,
+  title: str,
+}
+
+fn page_section(cfg: *const Config, group: str) str {
+  if cfg.reference_groups.len == 0 {
+    if group == "Reference" { return "reference" }
+    return "guide"
+  }
+  for g in cfg.reference_groups {
+    if group == g { return "reference" }
+  }
+  return "guide"
+}
+
+struct Entry {
+  page: usize,
+  anchor: str,
+  title: str,
+  excerpt: str,
+}
+
+pub nocopy struct Site {
+  cfg: *const Config,
+  root: str,
+  output: str,
+  version: str,
+  pages: []Page,
+  entries: [..]Entry,
+}
+
+struct Heading {
+  level: usize,
+  id: str,
+  title: str,
+}
+
+nocopy struct Render {
+  site: *const Site,
+  page: usize,
+  headings: [..]Heading,
+  ids: map[str]usize,
+  entries: [..]Entry,
+  awaiting_excerpt: bool,
+  excerpt_entry: usize,
+  description: str,
+}
+
+fn root_prefix(output: str) str in region {
+  depth := strings.count_occurrences(output, "/")
+  if depth == 0 { return "" }
+  if depth == 1 { return "../" }
+  if depth == 2 { return "../../" }
+  b := strings.make_builder(depth * 3)
+  for _ in 0..depth {
+    strings.push(&b, "../")
+  }
+  return strings.text(&b)
+}
+
+fn output_path(cfg: *const Config, source: str) str in region {
+  for rule in cfg.path_overrides {
+    if source == rule.source { return rule.output }
+  }
+  name := path.basename(source)
+  stem := name[..name.len - path.extension(name).len]
+  return strings.format("docs/{}.html", stem)
+}
+
+fn heading_id(r: *Render, title: str) str in region {
+  b := strings.make_builder(title.len)
+  for byte in title {
+    if bytes.ascii_is_alpha(byte) || bytes.ascii_is_digit(byte) || byte == '-' || byte == '_' || byte >= 0x80 {
+      strings.push_byte(&b, bytes.ascii_lower(byte))
+    } else if byte == ' ' {
+      strings.push_byte(&b, '-')
+    }
+  }
+  return unique_id(r, strings.text(&b))
+}
+
+fn unique_id(r: *Render, wanted: str) str in region out {
+  next := r.ids[wanted] catch 0
+  if next == 0 {
+    r.ids[wanted] = 1
+    return wanted
+  }
+  repeat := next
+  for {
+    region probe(label: "kit.site.id_probe", limit: 64 * 1024) {
+      id := strings.format("{}-{}", wanted, repeat)
+      if (r.ids[id] catch 0) == 0 {
+        in out {
+          kept := #clone(id)
+          r.ids[wanted] = repeat + 1
+          r.ids[kept] = 1
+          return kept
+        }
+      }
+    }
+    repeat += 1
+  }
+}
+
+fn add_entry(r: *Render, anchor: str, title: str) in region {
+  #push(&r.entries, .{
+    page: r.page,
+    anchor: anchor,
+    title: title,
+  })
+  r.awaiting_excerpt = true
+  r.excerpt_entry = r.entries.len - 1
+}
+
+const ExcerptBytes: usize = 160
+
+fn excerpt(words: str) str {
+  if words.len <= ExcerptBytes { return words }
+  cut := ExcerptBytes
+  for cut > ExcerptBytes / 2 && words[cut] != ' ' {
+    cut -= 1
+  }
+  for cut > 0 && (words[cut] & 0xc0) == 0x80 {
+    cut -= 1
+  }
+  return words[..cut]
+}
+
+fn paragraph_words(r: *Render, words: str) {
+  ex := excerpt(words)
+  if r.description.len == 0 {
+    r.description = ex
+  }
+  if r.awaiting_excerpt {
+    r.entries[r.excerpt_entry].excerpt = ex
+    r.awaiting_excerpt = false
+  }
+}
+
+fn write_resolved_link(r: *const Render, o: *Out, href: str) in region out {
+  if href.len == 0 || href[0] == '#' {
+    text(o, href)
+    return
+  }
+  if has_scheme(href) {
+    if is_safe_scheme(href) {
+      text(o, href[scheme_start(href)..])
+    } else {
+      // Neutralize unsafe URI schemes (javascript:, data:, vbscript:, etc.).
+      text(o, "#")
+    }
+    return
+  }
+  hash := strings.find_byte(href, '#') catch href.len
+  target := href[..hash]
+  fragment := href[hash..]
+  page := r.site.pages[r.page]
+  dir := path.dirname(page.source)
+  region link_scratch(label: "kit.site.link", limit: 64 * 1024) {
+    joined: str = ""
+    if dir.len != 0 && dir != "." {
+      joined = path.clean(path.join(dir, target))
+    } else {
+      joined = path.clean(target)
+    }
+    if strings.starts_with(joined, "..") {
+      in out { text(o, href) }
+      return
+    }
+    for other in r.site.pages {
+      if other.source == joined {
+        prefix := root_prefix(page.output)
+        in out {
+          text(o, prefix)
+          text(o, other.output)
+          text(o, fragment)
+        }
+        return
+      }
+    }
+    kind := "/blob/main/"
+    if path.extension(joined).len == 0 { kind = "/tree/main/" }
+    in out {
+      text(o, r.site.cfg.repository)
+      raw(o, kind)
+      text(o, joined)
+      text(o, fragment)
+    }
+  }
+}
+
+fn scheme_start(href: str) usize {
+  i: usize = 0
+  for i < href.len && href[i] <= 0x20 { i += 1 }
+  return i
+}
+
+fn is_safe_scheme(href: str) bool {
+  s := href[scheme_start(href)..]
+  return (s.len >= 5 && strings.equal_ascii_fold(s[..5], "http:")) ||
+    (s.len >= 6 && strings.equal_ascii_fold(s[..6], "https:")) ||
+    (s.len >= 7 && strings.equal_ascii_fold(s[..7], "mailto:"))
+}
+
+fn has_scheme(href: str) bool {
+  start := scheme_start(href)
+  for i in start..href.len {
+    byte := href[i]
+    if byte == ':' { return i > start }
+    if !(bytes.ascii_is_alpha(byte) || bytes.ascii_is_digit(byte) || byte == '+' || byte == '-' || byte == '.') {
+      return false
+    }
+  }
+  return false
+}
+
+fn is_safe_rel_path(p: str) bool {
+  if p.len == 0 || p[0] == '/' || p[0] == '\\' { return false }
+  for c in p {
+    if c == '\\' || c < 0x20 || c == 0x7f { return false }
+  }
+  parts := strings.splitter(p, "/")
+  for strings.next(&parts) {
+    if parts.item == ".." { return false }
+  }
+  return true
+}

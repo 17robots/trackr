@@ -165,7 +165,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     return (
       <Show when={props.editMode}>
         <span
-          class="notion-gutter-grip"
+          class="doc-gutter-grip"
           title="Drag to move or drop beside another block for columns"
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => {
@@ -210,7 +210,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
       const rr = rowEl.getBoundingClientRect();
       if (x < rr.left - 16 || x > rr.right + 16 || y < rr.top - 6 || y > rr.bottom + 6) return null;
       const srcId = payload.kind === "block" ? payload.blockId : null;
-      const blockEls = rowEl.querySelectorAll<HTMLElement>(":scope > .notion-col > .notion-block[data-block-id]");
+      const blockEls = rowEl.querySelectorAll<HTMLElement>(":scope > .doc-col > .doc-block[data-block-id]");
       for (const el of Array.from(blockEls)) {
         const rect = el.getBoundingClientRect();
         if (x >= rect.left - 12 && x <= rect.right + 12 && y >= rect.top - 4 && y <= rect.bottom + 4) {
@@ -231,7 +231,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
       }
       if (columns().length > 1) {
         if (payload.kind === "prose" && !ops.dropProseAtColumnEnd) return null;
-        const colEls = rowEl.querySelectorAll<HTMLElement>(":scope > .notion-col[data-col-idx]");
+        const colEls = rowEl.querySelectorAll<HTMLElement>(":scope > .doc-col[data-col-idx]");
         for (const colEl of Array.from(colEls)) {
           const rect = colEl.getBoundingClientRect();
           if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
@@ -289,7 +289,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
     onCleanup(unregisterRowDrop);
 
     return (
-      <div ref={rowEl} class={columns().length > 1 ? "notion-row multi-col" : "notion-row"}>
+      <div ref={rowEl} class={columns().length > 1 ? "doc-row multi-col" : "doc-row"}>
         <For each={colKeys()}>
           {(colKey, colIdx) => {
             const col = () => columns()[colIdx()] ?? { w: 12, ids: [] };
@@ -300,7 +300,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
               <>
                 <div
                   data-col-idx={colIdx()}
-                  class={isTailHovered() ? "notion-col tail-drop" : "notion-col"}
+                  class={isTailHovered() ? "doc-col tail-drop" : "doc-col"}
                   style={columns().length > 1 ? { flex: `${widthForCol(col())} 1 0%` } : { flex: "1 1 100%" }}
                   onDragOver={(e) => {
                     // Empty space below a column's blocks drops at the end of that column.
@@ -352,7 +352,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                         <Show when={hasBlock()}>
                           <div
                             data-block-id={blockId}
-                            class={`notion-block${isText ? " row-text-cell" : ""}${isBlockDragging(blockId) ? " is-dragging" : ""}${hintZone() ? ` drop-${hintZone()}` : ""}${isFocused() ? " kbd-focused" : ""}${nodeDropBlockId() === blockId ? " embed-drop-target" : ""}`}
+                            class={`doc-block${isText ? " row-text-cell" : ""}${isBlockDragging(blockId) ? " is-dragging" : ""}${hintZone() ? ` drop-${hintZone()}` : ""}${isFocused() ? " kbd-focused" : ""}${nodeDropBlockId() === blockId ? " embed-drop-target" : ""}`}
                             onClick={() => setFocusedBlockId(blockId)}
                             onDragOver={(e) => {
                               if (nodeDropTarget(blockId)) {
@@ -444,10 +444,10 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                       <div
                         class={
                           !props.editMode
-                            ? "notion-col-divider locked"
+                            ? "doc-col-divider locked"
                             : isResizing()
-                              ? "notion-col-divider is-resizing"
-                              : "notion-col-divider"
+                              ? "doc-col-divider is-resizing"
+                              : "doc-col-divider"
                         }
                         title={`Drag to resize columns (${leftPct()}% / ${rightPct()}%) · Double-click to equalize 50/50`}
                         onPointerDown={(e) => {
@@ -460,7 +460,7 @@ export function createCanvasDragDrop(deps: CanvasDragDropDeps) {
                         }}
                       >
                         <Show when={props.editMode}>
-                          <span class="notion-col-divider-badge" aria-hidden="true">
+                          <span class="doc-col-divider-badge" aria-hidden="true">
                             {leftPct()}% · {rightPct()}%
                           </span>
                         </Show>

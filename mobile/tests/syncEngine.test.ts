@@ -846,13 +846,15 @@ describe("Wave 1C: Mobile Sync Engine, Offline Queue & Cache", () => {
       activeTabId: "tab-2",
       tabs: [
         { id: "tab-1", nodeId: 10, backStack: [1, 2] },
-        { id: "tab-2", nodeId: 20, backStack: [10], expandedBlockId: 5 },
+        { id: "tab-2", nodeId: 20, backStack: [10], forwardStack: [30], expandedBlockId: 5 },
       ],
     });
     const loaded = await cacheMod.loadPersistedTabs("srv-tabs", "personal", 1);
     expect(loaded).not.toBeNull();
     expect(loaded?.activeTabId).toBe("tab-2");
     expect(loaded?.tabs.length).toBe(2);
+    expect(loaded?.tabs[0].forwardStack).toEqual([]);
+    expect(loaded?.tabs[1].forwardStack).toEqual([30]);
     expect(loaded?.tabs[1].expandedBlockId).toBe(5);
 
     const stats = cacheMod.getOfflineCacheStats();

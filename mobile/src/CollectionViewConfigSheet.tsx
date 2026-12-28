@@ -2245,7 +2245,7 @@ export function CollectionViewsSheet({
               </View>
             </View>
           ) : (
-            /* Clean Saved Views Selector List (Obsidian Bases-style: tap to switch, › to configure) */
+            /* Clean Saved Views Selector List (tap to switch, › to configure) */
             <View style={styles.sectionStack}>
               {effectiveViews.map((v, idx) => {
                 const isActive = v.id === currentId;

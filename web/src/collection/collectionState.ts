@@ -12,7 +12,7 @@ import {
   type BaseSortRule,
   type FormField,
   type ModelForm,
-  type NotionColor,
+  type TagColor,
   type PropValue,
   type SavedBaseView,
   type TrackrNode,
@@ -99,10 +99,10 @@ export function createCollectionState(props: CollectionProps) {
   // Column header property menu (click any column header or Properties ✎ to rename/retype/options/sort/hide/delete)
   const [colMenu, setColMenu] = createSignal<{ col: string; left: number; top: number } | null>(null);
 
-  // Notion-style "+ Add Property" typed popover (from Table '+' or Properties menu)
+  // "+ Add Property" typed popover (from Table '+' or Properties menu)
   const [addPropMenu, setAddPropMenu] = createSignal<{ left: number; top: number } | null>(null);
 
-  // Floating Notion-style Select / Multi-Select Cell Picker (search, create, rename, recolor, delete!)
+  // Floating Select / Multi-Select Cell Picker (search, create, rename, recolor, delete!)
   const [optionPicker, setOptionPicker] = createSignal<{
     nodeId: number;
     col: string;
@@ -251,7 +251,7 @@ export function createCollectionState(props: CollectionProps) {
   const fieldByCol = (col: string): FormField | undefined => fieldMap().get(col);
 
   const colorsByCol = createMemo(() => {
-    const m = new Map<string, Record<string, NotionColor>>();
+    const m = new Map<string, Record<string, TagColor>>();
     for (const f of effectiveModelForm()?.fields ?? []) {
       const map = choiceColorsOf(f);
       if (Object.keys(map).length > 0) m.set(f.name, map);
@@ -259,7 +259,7 @@ export function createCollectionState(props: CollectionProps) {
     return m;
   });
 
-  const colorsForCol = (col: string): Record<string, NotionColor> | undefined =>
+  const colorsForCol = (col: string): Record<string, TagColor> | undefined =>
     colorsByCol().get(col);
 
   const statusFieldObj = createMemo(() =>

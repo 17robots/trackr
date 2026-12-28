@@ -9,7 +9,7 @@ import {
 } from "solid-js";
 import {
   isComputedField,
-  notionColorForValue,
+  tagColorForValue,
   relationTargetOf,
   type CalendarSpan,
   type CollectionFieldSpec,
@@ -384,7 +384,7 @@ export function CollectionViews(rawProps: CollectionProps) {
       }}
       onKeyDown={handleTriageKeyDown}
     >
-      {/* Unified Single-Row Obsidian Bases Header */}
+      {/* Unified Single-Row Collection Header */}
       <CollectionToolbar ctx={ctx} />
 
       {/* Quiet Active & Pinned Filter + Multi-Sort Strip */}
@@ -570,7 +570,7 @@ export function CollectionViews(rawProps: CollectionProps) {
                     }
                     return {
                       choices: [...cur.choices, clean],
-                      colors: { ...cur.colors, [clean]: notionColorForValue(clean) },
+                      colors: { ...cur.colors, [clean]: tagColorForValue(clean) },
                     };
                   });
                 }}
@@ -647,7 +647,7 @@ export function CollectionViews(rawProps: CollectionProps) {
           </Loading>
         </Show>
 
-        {/* TIMELINE VIEW (Notion-style Gantt bars, drag to shift/resize dates, Week/Month/Quarter zoom!) */}
+        {/* TIMELINE VIEW (Gantt bars, drag to shift/resize dates, Week/Month/Quarter zoom!) */}
         <Show when={activeView().type === "timeline"}>
           <Loading fallback={<div class="muted" style="padding: 16px">Loading timeline...</div>}>
             <TimelineView

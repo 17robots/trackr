@@ -66,7 +66,7 @@ import {
   parseRelationIds,
   type CollectionFieldSpec,
   type CollectionFieldType,
-  type NotionColor,
+  type TagColor,
   type PageBlock,
   type PropValue,
   type SavedServer,
@@ -78,7 +78,7 @@ export interface PeekFieldSpec {
   kind: "select" | "checkbox" | "date" | "number" | "text";
   fieldType: CollectionFieldType;
   choices: string[];
-  choiceColors?: Record<string, NotionColor>;
+  choiceColors?: Record<string, TagColor>;
   currencySymbol?: string;
   relationTarget?: string;
   computed?: boolean;
@@ -389,7 +389,7 @@ export function RowPeekSheet({
       ]),
     );
 
-  // Obsidian-style minimal top bar: quiet breadcrumb + sibling stepper on left, ghost icons on right
+  // Minimal top bar: quiet breadcrumb + sibling stepper on left, ghost icons on right
   const headerLeft = row ? (
     <View style={styles.topLeftGroup}>
       {siblingIdx >= 0 && siblingRows && onSelectSibling && (
@@ -1038,7 +1038,7 @@ export function RowPeekSheet({
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
           >
-            {/* Obsidian Inline Title */}
+            {/* Inline Title */}
             <View style={styles.titleWrap}>
               {rawIcon ? <Text style={styles.titleIcon}>{rawIcon}</Text> : null}
               {canEdit && onUpdateRow ? (
@@ -1080,7 +1080,7 @@ export function RowPeekSheet({
               )}
             </View>
 
-            {/* Obsidian Collapsible Properties (Frontmatter) */}
+            {/* Collapsible Properties (Frontmatter) */}
             {fields.length > 0 && (
               <View style={styles.propsBlock}>
                 <Pressable
@@ -1155,7 +1155,7 @@ export function RowPeekSheet({
               </View>
             )}
 
-            {/* Document Body: Reading View + Live Obsidian Bases + Frameless Editor */}
+            {/* Document Body: Reading View + Live Collections + Frameless Editor */}
             <View style={styles.bodySection}>
               {row.body_omitted ? (
                 <View style={styles.loadingRow}>
@@ -1309,7 +1309,7 @@ export function RowPeekSheet({
               )}
             </View>
 
-            {/* Obsidian Collapsible Backlinks Footer */}
+            {/* Collapsible Backlinks Footer */}
             {backlinks.length > 0 && (
               <View style={[styles.backlinksSection, { borderTopColor: theme.rowSep }]}>
                 <Pressable

@@ -16,9 +16,10 @@
     <script>
       try {
         var root = document.documentElement;
-        var t = localStorage.getItem("trackr.theme.v2") || "notion";
+        var rawTheme = localStorage.getItem("trackr.theme.v2") || "dark";
+        var bgs = { dark:"#1e1e1e", light:"#ffffff", graphite:"#111110", nordic:"#0d1114", rosepine:"#13111c", paper:"#f5f2eb", "tokyo-night":"#13141c", catppuccin:"#11111b" };
+        var t = rawTheme.endsWith("-light") ? "light" : (bgs[rawTheme] ? rawTheme : "dark");
         root.dataset.theme = t;
-        var bgs = { notion:"#1e1e1e", "notion-light":"#ffffff", graphite:"#111110", nordic:"#0d1114", rosepine:"#13111c", paper:"#f5f2eb", "tokyo-night":"#13141c", catppuccin:"#11111b" };
         var bg = bgs[t] || "#1e1e1e";
         root.style.backgroundColor = bg;
         var tc = document.querySelector('meta[name="theme-color"]');

@@ -262,7 +262,7 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
 
-  await test("8. Revamped Ctrl+P MRU top command, Ctrl+O filter pills & fuzzy highlight, Ctrl+J Page-first & templates", async () => {
+  await test("8. Revamped Ctrl+P MRU top command, Ctrl+O filter pills & fuzzy highlight, Ctrl+N Name + Location modal", async () => {
     // Make Vault Health the last command run from Ctrl+P
     await openPage(fixture.pageId);
     await cdp.eval(`(async () => {
@@ -303,36 +303,24 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await sleep(80);
 
-      // 3) Ctrl+J should show the Text/Layout/Canvas/Collection view picker, Template picker, and allow saving a template
+      // 3) Ctrl+N opens the lean Name + Location modal (Ctrl+J is gone)
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', ctrlKey: true, bubbles: true, cancelable: true }));
+      await sleep(80);
+      const ctrlJOpenedAnything = Boolean(document.querySelector('.new-item-modal, .modal'));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', ctrlKey: true, bubbles: true, cancelable: true }));
       await sleep(220);
-      const viewTabs = document.querySelectorAll('.qc-view-tab').length;
-      // The one template picker, beside the button that saves the draft as a template.
-      const tplPicker = document.querySelector('.qc-tpl-wrap select.template-picker');
-      const hasSaveTplBtn = Boolean(tplPicker) && Array.from(document.querySelectorAll('.qc-tpl-action-btn')).some(
-        b => b.title?.includes('Save')
-      );
-      // Save current draft as a new template
-      const qcTitle = document.querySelector('.qc-title-input');
-      if (qcTitle) {
-        qcTitle.value = 'E2E Scene Template';
-        qcTitle.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-      const qcBody = document.querySelector('.qc-body-input');
-      if (qcBody) {
-        qcBody.value = '## Scene Beat\\n\\n- Goal';
-        qcBody.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-      await sleep(60);
-      const saveBtn = document.querySelector('.qc-tpl-action-btn');
-      saveBtn?.click();
-      await sleep(240);
-      const picked = document.querySelector('.qc-tpl-wrap select.template-picker');
-      const activeTplName = picked?.selectedOptions?.[0]?.dataset.name || '';
+      const hasNameInput = Boolean(document.querySelector('.new-item-name-input'));
+      const hasLocTrigger = Boolean(document.querySelector('.new-item-loc-trigger'));
+      document.querySelector('.new-item-loc-trigger')?.click();
+      await sleep(100);
+      const locOptionsCount = document.querySelectorAll('.new-item-loc-item').length;
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await sleep(80);
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await sleep(80);
+      const closedCleanly = !document.querySelector('.new-item-modal');
 
-      return { topCmdLabel, topCmdBadge, filterCount, firstFuzzyLabel, hasHighlight, viewTabs, hasSaveTplBtn, activeTplName };
+      return { topCmdLabel, topCmdBadge, filterCount, firstFuzzyLabel, hasHighlight, ctrlJOpenedAnything, hasNameInput, hasLocTrigger, locOptionsCount, closedCleanly };
     })()`);
     assert(
       res.topCmdLabel.includes("Vault Health") && res.topCmdBadge === "Last used",
@@ -343,8 +331,8 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
       `Revamped Ctrl+O failed: ${JSON.stringify(res)}`,
     );
     assert(
-      res.viewTabs === 3 && res.hasSaveTplBtn && res.activeTplName === "E2E Scene Template",
-      `Revamped Ctrl+J & template save failed: ${JSON.stringify(res)}`,
+      !res.ctrlJOpenedAnything && res.hasNameInput && res.hasLocTrigger && res.locOptionsCount > 0 && res.closedCleanly,
+      `Ctrl+N Name + Location modal failed: ${JSON.stringify(res)}`,
     );
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
@@ -422,7 +410,7 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
     const res = await cdp.eval(`(async () => {
       const sleep = ms => new Promise(r => setTimeout(r, ms));
       // We are on E2E World page from test 9. Focus CodeMirror editor and open Find & Replace (Ctrl+H)
-      const cm = document.querySelector('.obsidian-cm-host .cm-content');
+      const cm = document.querySelector('.md-cm-host .cm-content');
       cm?.focus();
       await sleep(60);
       cm?.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', code: 'KeyH', ctrlKey: true, bubbles: true, cancelable: true }));
@@ -1071,7 +1059,7 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
       await sleep(450);
 
       const bannerText = document.querySelector('.template-edit-banner')?.textContent?.trim() || '';
-      const tplBlockTitles = Array.from(document.querySelectorAll('.notion-db-title')).map(
+      const tplBlockTitles = Array.from(document.querySelectorAll('.collection-block-title')).map(
         (el) => el.textContent?.trim() || ''
       );
 
@@ -1085,7 +1073,7 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
 
       const newHeroTitle = document.querySelector('.page-header[data-view="text"] .page-title-input')?.value || '';
       const newHasBanner = Boolean(document.querySelector('.template-edit-banner'));
-      const clonedBlockTitles = Array.from(document.querySelectorAll('.notion-db-title')).map(
+      const clonedBlockTitles = Array.from(document.querySelectorAll('.collection-block-title')).map(
         (el) => el.textContent?.trim() || ''
       );
 

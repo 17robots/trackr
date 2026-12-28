@@ -2,8 +2,8 @@ import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import type { EditorView } from "@codemirror/view";
 import {
-  NOTION_COLOR_NAMES,
-  type NotionColorName,
+  TEXT_COLOR_NAMES,
+  type TextColorName,
 } from "../markdownHelpers";
 import { safeMediaUrl } from "../urlSafety";
 import { redo as cmRedo, undo as cmUndo } from "@codemirror/commands";
@@ -15,7 +15,7 @@ import {
   wrapAsLink,
   type BlockTurnTarget,
 } from "./commands";
-import { IconChevronDown, IconPaperclip, IconSquare } from "../Icons";
+import { IconChevronsUpDown, IconPaperclip, IconSquare } from "../Icons";
 
 const TURN_INTO_OPTIONS: ReadonlyArray<{ id: BlockTurnTarget; label: string; icon: string }> = [
   { id: "text", label: "Text", icon: "T" },
@@ -31,7 +31,7 @@ const TURN_INTO_OPTIONS: ReadonlyArray<{ id: BlockTurnTarget; label: string; ico
   { id: "code", label: "Code block", icon: "</>" },
 ];
 
-/** Floating formatting toolbar shown above a non-empty selection (Notion + Obsidian hybrid). */
+/** Floating formatting toolbar shown above a non-empty selection. */
 export function SelectionToolbar(props: {
   bar: { left: number; top: number } | null;
   run: (command: (view: EditorView) => boolean) => void;
@@ -100,7 +100,7 @@ export function SelectionToolbar(props: {
               title="Turn block into…"
               onClick={() => setSubMenu((m) => (m === "turn" ? "none" : "turn"))}
             >
-              Turn into <IconChevronDown size={10} />
+              Turn into <IconChevronsUpDown size={11} class="base-caret" />
             </button>
             <span class="sel-bar-sep" />
             <button
@@ -149,7 +149,7 @@ export function SelectionToolbar(props: {
               title="Text & background color"
               onClick={() => setSubMenu((m) => (m === "color" ? "none" : "color"))}
             >
-              A <IconChevronDown size={10} />
+              A <IconChevronsUpDown size={11} class="base-caret" />
             </button>
             <span class="sel-bar-sep" />
             <button
@@ -230,7 +230,7 @@ export function SelectionToolbar(props: {
                 >
                   A
                 </button>
-                <For each={NOTION_COLOR_NAMES}>
+                <For each={TEXT_COLOR_NAMES}>
                   {(col) => (
                     <button
                       type="button"
@@ -259,7 +259,7 @@ export function SelectionToolbar(props: {
                 >
                   ∅
                 </button>
-                <For each={NOTION_COLOR_NAMES}>
+                <For each={TEXT_COLOR_NAMES}>
                   {(col) => (
                     <button
                       type="button"
@@ -313,12 +313,12 @@ export function SelectionToolbar(props: {
   );
 }
 
-/** Notion-style Block Action Menu opened by clicking the prose gutter `⋮⋮` handle. */
+/** Block Action Menu opened by clicking the prose gutter `⋮⋮` handle. */
 export function ProseBlockMenu(props: {
   menu: { left: number; top: number; startLine: number; endLine: number } | null;
   onClose: () => void;
   onTurnInto: (target: BlockTurnTarget) => void;
-  onApplyColor: (kind: "c" | "bg", color: NotionColorName | "default") => void;
+  onApplyColor: (kind: "c" | "bg", color: TextColorName | "default") => void;
   onDuplicate: () => void;
   onCopyBlockLink: () => void;
   onExtract?: () => void;
@@ -488,7 +488,7 @@ export function ProseBlockMenu(props: {
                     >
                       A
                     </button>
-                    <For each={NOTION_COLOR_NAMES}>
+                    <For each={TEXT_COLOR_NAMES}>
                       {(col) => (
                         <button
                           type="button"
@@ -517,7 +517,7 @@ export function ProseBlockMenu(props: {
                     >
                       ∅
                     </button>
-                    <For each={NOTION_COLOR_NAMES}>
+                    <For each={TEXT_COLOR_NAMES}>
                       {(col) => (
                         <button
                           type="button"

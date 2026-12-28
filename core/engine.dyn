@@ -8,6 +8,7 @@ use "core/slice"
 use sorting "core/sort"
 use "core/sync/atomic"
 use "core/strings"
+use "std/sync"
 use "std/time"
 use json "core/encoding/json"
 use orm "../deps/dyn_orm/orm"
@@ -15,6 +16,9 @@ use sqlitedb "../deps/dyn_orm/sqlite"
 
 pub nocopy struct Engine {
   db: orm.Db,
+  db_path_buf: [512]u8,
+  db_path_len: usize,
+  is_readonly: bool,
   blobs_dir_buf: [512]u8,
   blobs_dir_len: usize,
   backups_dir_buf: [512]u8,
@@ -34,11 +38,36 @@ pub nocopy struct Engine {
   form_cache_valid: bool,
   form_cache_json_buf: [65536]u8,
   form_cache_json_len: usize,
+  // Bumped whenever models change on the primary engine so WAL reader engines invalidate cached forms.
+  model_epoch: atomic.AtomicU64,
+  last_model_epoch: u64,
   // Unique per-open nonce so ETag mutation versions cannot collide across restarts.
   boot_nonce: u64,
 }
 
 engine_open_seq: atomic.AtomicU64
+
+pub type EventHook = fn(u64, i64, i64)
+
+struct EventHookState {
+  cb: EventHook,
+}
+event_hook_state: sync.Locked<EventHookState>
+
+pub fn set_event_hook(cb: EventHook) {
+  st := sync.acquire(&event_hook_state)
+  st.cb = cb
+  sync.release(&event_hook_state)
+}
+
+fn notify_event_hook(boot_nonce: u64, workspace_id: i64, seq: i64) {
+  st := sync.acquire(&event_hook_state)
+  cb := st.cb
+  sync.release(&event_hook_state)
+  if cb != nil && seq > 0 {
+    cb(boot_nonce, workspace_id, seq)
+  }
+}
 
 fn next_engine_boot_nonce() u64 {
   seq := atomic.fetch_add_u64(&engine_open_seq, 1, atomic.Relaxed) + 1
@@ -76,6 +105,21 @@ pub fn invalidate_model_form_cache(eng: *Engine) {
   eng.form_cache_valid = false
   eng.form_cache_ws = 0
   eng.form_cache_json_len = 0
+  _ = atomic.fetch_add_u64(&eng.model_epoch, 1, atomic.Release)
+}
+
+pub fn sync_reader_model_cache(reader: *Engine, writer: *const Engine) {
+  epoch := atomic.load_u64(&writer.model_epoch, atomic.Acquire)
+  if reader.last_model_epoch != epoch {
+    reader.form_cache_valid = false
+    reader.form_cache_ws = 0
+    reader.form_cache_json_len = 0
+    reader.last_model_epoch = epoch
+  }
+}
+
+pub fn db_path(eng: *const Engine) str {
+  return #cast(str, eng.db_path_buf[..eng.db_path_len])
 }
 
 pub fn events_dirty(eng: *const Engine) bool {
@@ -149,6 +193,9 @@ pub fn open_sqlite(path: str) *Engine!io.IoErr in region {
     blobs_dirty: true,
     boot_nonce: next_engine_boot_nonce(),
   }
+  if path.len > 0 && path != ":memory:" {
+    eng.db_path_len = slice.copy(eng.db_path_buf[..], path)
+  }
   region engine_sweeps {
     bdir: str = "/tmp/trackr_memory_blobs"
     bkdir: str = ""
@@ -186,6 +233,31 @@ pub fn open_sqlite(path: str) *Engine!io.IoErr in region {
 
 pub fn open_memory() *Engine!io.IoErr in region {
   return try open_sqlite(":memory:")
+}
+
+// Opens a concurrent read-only SQLite connection against an existing WAL-mode
+// vault file. Safe for parallel reads alongside a single writer engine.
+pub fn open_sqlite_readonly(path: str, boot_nonce: u64) *Engine!io.IoErr in region {
+  if path.len == 0 || path == ":memory:" { fail .InvalidInput }
+  db := try sqlitedb.open_with_options(path, .{ caller_serialized: true })
+  region ro_pragmas {
+    _ = orm.exec_sql(&db, "PRAGMA query_only = ON") catch err {
+      orm.close(&db)
+      fail err
+    }
+    _ = orm.exec_sql(&db, "PRAGMA busy_timeout = 5000") catch 0
+    _ = orm.exec_sql(&db, "PRAGMA cache_size = -16000") catch 0
+    _ = orm.exec_sql(&db, "PRAGMA temp_store = MEMORY") catch 0
+    _ = orm.exec_sql(&db, "PRAGMA mmap_size = 0") catch 0
+  }
+  eng := #alloc(Engine)
+  eng.* = .{
+    db: db,
+    is_readonly: true,
+    boot_nonce: boot_nonce,
+  }
+  eng.db_path_len = slice.copy(eng.db_path_buf[..], path)
+  return eng
 }
 
 pub fn close_engine(eng: *Engine) {
@@ -458,6 +530,9 @@ fn emit_event(
     seq_row := orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id") catch (.{})
     if seq_row.id > EventLogRetainRows && (seq_row.id % EventLogPruneInterval) == 0 {
       _ = prune_events_log_before(eng, seq_row.id - EventLogRetainRows)
+    }
+    if seq_row.id > 0 {
+      notify_event_hook(eng.boot_nonce, workspace_id, seq_row.id)
     }
   }
 }
@@ -1500,7 +1575,9 @@ pub fn search_nodes(
     fts_ran := false
     fts_rows: []Node
     if eng.db.dialect == .Sqlite {
-      fts_params: [7]orm.Value = [
+      fts_params: [9]orm.Value = [
+        .Text(fts_q),
+        .Int(workspace_id),
         .Text(fts_q),
         .Int(workspace_id),
         .Text(fts_q),
@@ -1513,7 +1590,7 @@ pub fn search_nodes(
       for _ in 0..1 {
         fts_rows = sqlite_scan_nodes(
           eng,
-          "WITH fts_hits AS (SELECT nodes_fts.rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts INNER JOIN nodes n ON n.id = nodes_fts.rowid WHERE nodes_fts MATCH ? AND n.workspace_id = ? LIMIT 500), prop_hits AS (SELECT np.node_id AS id, 0.0 AS rank FROM node_props_fts pf INNER JOIN node_props np ON np.rowid = pf.rowid WHERE node_props_fts MATCH ? AND np.workspace_id = ? LIMIT 500), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT id, rank FROM prop_hits) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT ?",
+          "WITH fts_hits AS (SELECT nodes_fts.rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts INNER JOIN nodes n ON n.id = nodes_fts.rowid WHERE nodes_fts MATCH ? AND n.workspace_id = ? LIMIT 500), prop_hits AS (SELECT np.node_id AS id, 0.0 AS rank FROM node_props_fts pf INNER JOIN node_props np ON np.rowid = pf.rowid WHERE node_props_fts MATCH ? AND np.workspace_id = ? LIMIT 500), att_hits AS (SELECT at.node_id AS id, 0.5 AS rank FROM attachment_text_fts af INNER JOIN attachment_text at ON at.attachment_id = af.rowid WHERE attachment_text_fts MATCH ? AND at.workspace_id = ? AND at.node_id IS NOT NULL LIMIT 500), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT id, rank FROM prop_hits UNION ALL SELECT id, rank FROM att_hits) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT ?",
           fts_params[..],
         ) catch {
           fts_ran = false

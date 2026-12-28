@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { BottomSheet } from "../BottomSheet";
 import { IconCheck, IconChevronDown, IconChevronRight, IconEdit, IconFolder, IconPlus, IconSearch, IconStar, IconTrash, IconX } from "../Icons";
-import { extractNoteBlocks, extractNoteHeadings } from "../obsidianUtils";
+import { extractNoteBlocks, extractNoteHeadings } from "../markdownUtils";
 import { useTheme } from "../theme";
 import { isBackingList, isTemplateNode, isTrashedNode, type TrackrNode } from "../types";
 import { styles } from "./workspaceToolsStyles";

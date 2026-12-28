@@ -5,7 +5,7 @@ import {
   type VaultConnection,
   type Workspace,
 } from "./api";
-import { IconChevron, IconPlus, IconTrash } from "./Icons";
+import { IconChevron, IconChevronsUpDown, IconPlus, IconTrash } from "./Icons";
 import { hotkeyHint } from "./hotkeys";
 import { extractDocumentHeadings, stripInlineColorMarkup } from "./markdownHelpers";
 import type { AccountsTab } from "./modals/ServerAccountsModal";
@@ -1373,7 +1373,7 @@ export function Sidebar(props: SidebarProps) {
           </div>
         </Show>
 
-        {/* Saved Workspaces (Obsidian layout snapshots — shown once at least one is saved) */}
+        {/* Saved Workspaces (layout snapshots — shown once at least one is saved) */}
         <Show when={!filterTerm() && props.onSaveWorkspaceLayout && (props.savedWorkspaces?.length ?? 0) > 0}>
           <div class="sidebar-section">
             <div class="sidebar-heading sidebar-heading-row">
@@ -1753,7 +1753,9 @@ export function Sidebar(props: SidebarProps) {
                 </span>
               </div>
             </div>
-            <span class="muted">⇅</span>
+            <span class="base-caret" aria-hidden="true">
+              <IconChevronsUpDown size={13} />
+            </span>
           </button>
 
           <button

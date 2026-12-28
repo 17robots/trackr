@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { FlatList, Pressable, Text, TextInput, View } from "react-native";
 import { BottomSheet } from "../BottomSheet";
 import { IconCalendar, IconCheckSquare, IconClock, IconDatabase, IconExternalLink, IconFileText, IconGraph, IconLayers, IconLayoutGrid, IconLink, IconPlus, IconSearch, IconServer, IconSettings, IconShield, IconSliders, IconStar, IconTrash, IconX, IconZap } from "../Icons";
-import { extractNoteBlocks, extractNoteHeadings, extractUnresolvedLinks, parseAliases } from "../obsidianUtils";
+import { extractNoteBlocks, extractNoteHeadings, extractUnresolvedLinks, parseAliases } from "../markdownUtils";
 import { useTheme } from "../theme";
 import { formatRelativeDate, isBackingList, isCollectionPage, isTemplateNode, isTrashedNode, parseAutomationBlock, type Automation, type PageBlock, type TrackrNode } from "../types";
 import { styles } from "./workspaceToolsStyles";

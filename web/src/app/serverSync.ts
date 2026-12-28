@@ -165,6 +165,11 @@ export function createServerSync(deps: ServerSyncDeps) {
     let consecutiveNoops = 0;
     let consecutiveNetworkErrors = 0;
     let syncTimer: number | undefined;
+    let sseRetryTimer: number | undefined;
+    let sseSource: EventSource | null = null;
+    let sseOriginKey = "";
+    let sseConnected = false;
+    let pendingPushedSeq = 0;
     const liveChannel = ensureChannel();
 
     const noteActivity = () => {
@@ -172,7 +177,25 @@ export function createServerSync(deps: ServerSyncDeps) {
       if (consecutiveNoops > 2) consecutiveNoops = 2;
     };
 
+    const closeSse = () => {
+      if (sseRetryTimer !== undefined) {
+        window.clearTimeout(sseRetryTimer);
+        sseRetryTimer = undefined;
+      }
+      if (sseSource) {
+        try {
+          sseSource.close();
+        } catch {
+          // ignore close errors
+        }
+        sseSource = null;
+      }
+      sseOriginKey = "";
+      sseConnected = false;
+    };
+
     const nextPollDelay = () => {
+      if (sseConnected) return 30_000;
       const mobile = isNarrowViewport();
       const idleMs = Date.now() - lastActivityAt;
       if (idleMs > 60_000) return mobile ? 6_000 : 3_500;
@@ -182,7 +205,63 @@ export function createServerSync(deps: ServerSyncDeps) {
       return mobile ? 5_000 : 3_500;
     };
 
+    const ensureSseConnected = () => {
+      if (typeof EventSource === "undefined") return;
+      const ws = workspace();
+      if (!ws || !connected() || connecting()) {
+        closeSse();
+        return;
+      }
+      const originUrl = activeUrl().replace(/\/+$/, "");
+      if (originUrl.startsWith("relay://") || originUrl.startsWith("local://")) {
+        closeSse();
+        return;
+      }
+      const key = `${originUrl}|${ws.id}`;
+      if (sseSource && sseOriginKey === key) return;
+      closeSse();
+      sseOriginKey = key;
+      try {
+        const streamUrl = `${originUrl}/api/v1/workspaces/${ws.id}/events/stream`;
+        const es = new EventSource(streamUrl);
+        sseSource = es;
+        es.onopen = () => {
+          if (sseSource !== es) return;
+          sseConnected = true;
+          consecutiveNetworkErrors = 0;
+        };
+        const onHeadEvent = (ev: MessageEvent) => {
+          if (sseSource !== es) return;
+          sseConnected = true;
+          try {
+            const parsed = JSON.parse(String(ev.data || "{}")) as { seq?: number };
+            const pushed = typeof parsed.seq === "number" ? parsed.seq : 0;
+            if (pushed > lastSyncedEventSeq) {
+              pendingPushedSeq = Math.max(pendingPushedSeq, pushed);
+              consecutiveNoops = 0;
+              void pollExternalEvents();
+            }
+          } catch {
+            // ignore malformed SSE payload
+          }
+        };
+        es.addEventListener("ready", onHeadEvent as EventListener);
+        es.addEventListener("head", onHeadEvent as EventListener);
+        es.addEventListener("notify", () => {
+          if (sseSource !== es) return;
+          window.dispatchEvent(new CustomEvent("trackr:notify"));
+        });
+        es.onerror = () => {
+          if (sseSource !== es) return;
+          sseConnected = false;
+        };
+      } catch {
+        sseConnected = false;
+      }
+    };
+
     const scheduleNext = () => {
+      ensureSseConnected();
       if (syncTimer !== undefined) window.clearTimeout(syncTimer);
       syncTimer = window.setTimeout(() => {
         void pollExternalEvents().finally(() => {
@@ -347,6 +426,17 @@ export function createServerSync(deps: ServerSyncDeps) {
         }
       } finally {
         syncBusy = false;
+        if (pendingPushedSeq > lastSyncedEventSeq && sseRetryTimer === undefined) {
+          sseRetryTimer = window.setTimeout(() => {
+            sseRetryTimer = undefined;
+            if (pendingPushedSeq > lastSyncedEventSeq) {
+              pendingPushedSeq = 0;
+              void pollExternalEvents();
+            }
+          }, 65);
+        } else if (lastSyncedEventSeq >= pendingPushedSeq) {
+          pendingPushedSeq = 0;
+        }
       }
     };
     scheduleNext();
@@ -394,6 +484,7 @@ export function createServerSync(deps: ServerSyncDeps) {
     window.addEventListener("keydown", noteActivity, { passive: true });
     liveChannel?.addEventListener("message", onBroadcast);
     return () => {
+      closeSse();
       if (syncTimer !== undefined) {
         window.clearTimeout(syncTimer);
         syncTimer = undefined;

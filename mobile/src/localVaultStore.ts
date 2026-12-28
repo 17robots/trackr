@@ -490,7 +490,7 @@ export async function loadLocalVaultData(wsId?: number): Promise<WorkspaceBootst
 
     return {
       name: "On This Device",
-      version: "0.31.8",
+      version: "0.31.9",
       protocol: "1",
       auth: "none",
       workspace_id: resolvedWsId,

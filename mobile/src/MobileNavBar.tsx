@@ -2,39 +2,48 @@ import * as Haptics from "expo-haptics";
 import React, { useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { IconDailyNav, IconLayers, IconPagesNav, IconPlus, IconSearch } from "./Icons";
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconPlus,
+  IconSearch,
+} from "./Icons";
 import { useTheme } from "./theme";
 
 export interface MobileNavBarProps {
-  drawerOpen: boolean;
+  tabsOpen?: boolean;
+  tabsCount: number;
+  canGoBack: boolean;
+  canGoForward: boolean;
   connected: boolean;
   pendingOfflineCount: number;
-  vaultName: string;
   hidden?: boolean;
-  onToggleDrawer: () => void;
-  onOpenSearch: () => void;
+  onGoBack: () => void;
+  onGoForward: () => void;
   onOpenCapture: () => void;
-  onOpenVault: () => void;
-  onOpenDaily?: () => void;
+  onOpenSearch: () => void;
+  onOpenTabs: () => void;
   onRetrySync?: () => void;
   isViewer?: boolean;
 }
 
 export function MobileNavBar({
-  drawerOpen,
+  tabsOpen = false,
+  tabsCount,
+  canGoBack,
+  canGoForward,
   connected,
   pendingOfflineCount,
-  vaultName,
   hidden,
-  onToggleDrawer,
-  onOpenSearch,
+  onGoBack,
+  onGoForward,
   onOpenCapture,
-  onOpenVault,
-  onOpenDaily,
+  onOpenSearch,
+  onOpenTabs,
   onRetrySync,
   isViewer = false,
 }: MobileNavBarProps) {
-  const { theme, dailyNotesEnabled } = useTheme();
+  const { theme } = useTheme();
   const insets = useSafeAreaInsets();
   const [kbVisible, setKbVisible] = useState(false);
 
@@ -52,6 +61,7 @@ export function MobileNavBar({
   if (hidden || kbVisible) return null;
 
   const showOfflineStrip = !connected || pendingOfflineCount > 0;
+  const displayTabCount = tabsCount > 99 ? "99+" : String(Math.max(1, tabsCount));
 
   return (
     <View style={styles.wrap}>
@@ -75,7 +85,9 @@ export function MobileNavBar({
           {onRetrySync && (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={connected ? "Sync queued offline changes now" : "Retry server connection"}
+              accessibilityLabel={
+                connected ? "Sync queued offline changes now" : "Retry server connection"
+              }
               style={[
                 styles.retryBtn,
                 {
@@ -98,7 +110,7 @@ export function MobileNavBar({
 
       <View
         style={[
-          styles.bar,
+          styles.rail,
           {
             backgroundColor: theme.sidebar,
             borderTopColor: theme.border,
@@ -108,76 +120,69 @@ export function MobileNavBar({
           },
         ]}
       >
-        {/* 1. Pages / Sidebar */}
+        {/* 1. Back */}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={drawerOpen ? "Close Pages sidebar" : "Open Pages sidebar"}
-          accessibilityState={{ selected: drawerOpen }}
-          style={({ pressed }) => [
-            styles.navBtn,
-            drawerOpen && { backgroundColor: theme.accentBg },
-            pressed && styles.pressed,
-          ]}
+          accessibilityLabel="Navigate back"
+          accessibilityState={{ disabled: !canGoBack }}
+          disabled={!canGoBack}
+          hitSlop={4}
+          style={({ pressed }) => [styles.railBtn, canGoBack && pressed && styles.pressed]}
           onPress={() => {
             void Haptics.selectionAsync();
-            onToggleDrawer();
+            onGoBack();
           }}
         >
-          <View style={styles.iconSlot}>
-            <IconPagesNav
-              size={20}
-              color={drawerOpen ? theme.accent : theme.textMuted}
-              strokeWidth={1.85}
-            />
-          </View>
-          <Text
-            style={[
-              styles.navLabel,
-              { color: drawerOpen ? theme.accent : theme.textMuted },
-            ]}
-            numberOfLines={1}
-          >
-            Pages
-          </Text>
+          <IconChevronLeft
+            size={20}
+            color={canGoBack ? theme.textSoft : theme.textDim}
+            strokeWidth={1.95}
+          />
         </Pressable>
 
-        {/* 2. Today's Daily Note (shown when Daily Notes setting is enabled) */}
-        {dailyNotesEnabled && onOpenDaily && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Open Today's Daily Note"
-            style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              onOpenDaily();
-            }}
-          >
-            <View style={styles.iconSlot}>
-              <IconDailyNav size={20} color={theme.textMuted} strokeWidth={1.85} />
-            </View>
-            <Text style={[styles.navLabel, { color: theme.textMuted }]} numberOfLines={1}>
-              Today
-            </Text>
-          </Pressable>
-        )}
+        {/* 2. Forward */}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Navigate forward"
+          accessibilityState={{ disabled: !canGoForward }}
+          disabled={!canGoForward}
+          hitSlop={4}
+          style={({ pressed }) => [styles.railBtn, canGoForward && pressed && styles.pressed]}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            onGoForward();
+          }}
+        >
+          <IconChevronRight
+            size={20}
+            color={canGoForward ? theme.textSoft : theme.textDim}
+            strokeWidth={1.95}
+          />
+        </Pressable>
 
-        {/* 3. Capture (center accent pill) */}
+        {/* 3. Capture / New (+) */}
         {!isViewer && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Quick Capture new note, task, or item"
-            style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
+            accessibilityLabel="New page or item"
+            hitSlop={4}
+            style={({ pressed }) => [styles.railBtn, pressed && styles.pressed]}
             onPress={() => {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
               onOpenCapture();
             }}
           >
-            <View style={[styles.capturePill, { backgroundColor: theme.accent }]}>
-              <IconPlus size={16} color={theme.accentText} strokeWidth={2.4} />
+            <View
+              style={[
+                styles.plusRing,
+                {
+                  backgroundColor: theme.accentBg,
+                  borderColor: theme.accentBorder,
+                },
+              ]}
+            >
+              <IconPlus size={17} color={theme.accent} strokeWidth={2.2} />
             </View>
-            <Text style={[styles.navLabel, { color: theme.accent }]} numberOfLines={1}>
-              Capture
-            </Text>
           </Pressable>
         )}
 
@@ -185,49 +190,47 @@ export function MobileNavBar({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Search pages and commands"
-          style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
+          hitSlop={4}
+          style={({ pressed }) => [styles.railBtn, pressed && styles.pressed]}
           onPress={() => {
             void Haptics.selectionAsync();
             onOpenSearch();
           }}
         >
-          <View style={styles.iconSlot}>
-            <IconSearch size={20} color={theme.textMuted} strokeWidth={1.85} />
-          </View>
-          <Text style={[styles.navLabel, { color: theme.textMuted }]} numberOfLines={1}>
-            Search
-          </Text>
+          <IconSearch size={19} color={theme.textSoft} strokeWidth={1.9} />
         </Pressable>
 
-        {/* 5. Vault & Settings (with live connection indicator dot) */}
+        {/* 5. Tabs Switcher ([N]) */}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={
-            vaultName
-              ? `${vaultName} — Vaults and Settings (${connected ? "connected" : "offline"})`
-              : `Vaults and Settings (${connected ? "connected" : "offline"})`
-          }
-          style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
+          accessibilityLabel={`Open tabs (${tabsCount})`}
+          accessibilityState={{ selected: tabsOpen }}
+          hitSlop={4}
+          style={({ pressed }) => [styles.railBtn, pressed && styles.pressed]}
           onPress={() => {
             void Haptics.selectionAsync();
-            onOpenVault();
+            onOpenTabs();
           }}
         >
-          <View style={styles.iconSlot}>
-            <IconLayers size={19} color={theme.textMuted} strokeWidth={1.85} />
-            <View
+          {tabsOpen && (
+            <View style={[styles.activeTick, { backgroundColor: theme.accent }]} />
+          )}
+          <View
+            style={[
+              styles.tabBox,
+              { borderColor: tabsOpen ? theme.accent : theme.textSoft },
+            ]}
+          >
+            <Text
               style={[
-                styles.statusDotBadge,
-                {
-                  backgroundColor: connected ? theme.ok : theme.textDim,
-                  borderColor: theme.sidebar,
-                },
+                styles.tabBoxTxt,
+                { color: tabsOpen ? theme.accent : theme.textSoft },
               ]}
-            />
+              numberOfLines={1}
+            >
+              {displayTabCount}
+            </Text>
           </View>
-          <Text style={[styles.navLabel, { color: theme.textMuted }]} numberOfLines={1}>
-            {vaultName || "Vaults"}
-          </Text>
         </Pressable>
       </View>
     </View>
@@ -262,55 +265,55 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: "600",
   },
-  bar: {
+  rail: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "space-around",
     paddingTop: 4,
     paddingHorizontal: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
     gap: 4,
   },
-  navBtn: {
+  railBtn: {
     flex: 1,
+    height: 44,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
-    minHeight: 48,
-    paddingVertical: 4,
-    paddingHorizontal: 2,
-    borderRadius: 10,
+    position: "relative",
     minWidth: 0,
-    gap: 2,
   },
-  navLabel: {
-    fontSize: 10,
-    fontWeight: "600",
-    letterSpacing: 0.15,
+  activeTick: {
+    position: "absolute",
+    top: 0,
+    width: 20,
+    height: 2.5,
+    borderRadius: 999,
   },
   pressed: {
-    opacity: 0.72,
-    transform: [{ scale: 0.95 }],
+    opacity: 0.68,
+    transform: [{ scale: 0.92 }],
   },
-  iconSlot: {
-    position: "relative",
-    width: 26,
-    height: 24,
+  plusRing: {
+    width: 30,
+    height: 30,
+    borderRadius: 999,
+    borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
   },
-  capturePill: {
-    width: 36,
-    height: 24,
-    borderRadius: 999,
+  tabBox: {
+    minWidth: 21,
+    height: 21,
+    paddingHorizontal: 4,
+    borderRadius: 6,
+    borderWidth: 1.75,
     alignItems: "center",
     justifyContent: "center",
   },
-  statusDotBadge: {
-    position: "absolute",
-    top: 3,
-    right: 2,
-    width: 7,
-    height: 7,
-    borderRadius: 999,
-    borderWidth: 1.5,
+  tabBoxTxt: {
+    fontSize: 10.5,
+    fontWeight: "700",
+    fontVariant: ["tabular-nums"],
   },
 });

@@ -1,6 +1,6 @@
 /* Page: header, properties, the body editor (live preview, reading view, Vim, find), peek and backlinks. */
 
-/* --- Obsidian-style Markdown Editor & Quiet Mode Toggle --- */
+/* --- Markdown Editor & Quiet Mode Toggle --- */
 
 .doc-mode-pills {
   display: inline-flex;
@@ -8,7 +8,7 @@
   gap: 1px;
 }
 
-.obsidian-wrap {
+.md-editor-wrap {
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -184,17 +184,17 @@
   position: absolute;
   left: 0;
   bottom: 12px;
-  min-width: 240px;
+  min-width: 236px;
   max-width: 340px;
   background: var(--popover);
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  padding: 6px;
-  box-shadow: 0 18px 42px var(--shadow);
+  border-radius: 8px;
+  padding: 5px;
+  box-shadow: 0 10px 30px var(--shadow);
   z-index: 70;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   animation: none;
   transform-origin: top center;
 }
@@ -253,16 +253,16 @@
 .backlink-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 8px;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 5px;
   border: 1px solid var(--border);
   background: var(--subtle-bg);
   color: var(--text-soft);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
+  transition: border-color 100ms ease, background 100ms ease, color 100ms ease;
 }
 
 .backlink-chip:hover {
@@ -506,7 +506,7 @@
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
 }
 
-.obsidian-wrap.editor-drop-active {
+.md-editor-wrap.editor-drop-active {
   outline: 2px dashed var(--accent);
   outline-offset: 4px;
   border-radius: 8px;
@@ -802,7 +802,7 @@
   transition: opacity 140ms ease;
 }
 
-/* At rest, keep only the back breadcrumb & overflow menu gently visible (Obsidian-clean pane header).
+/* At rest, keep only the back breadcrumb & overflow menu gently visible (clean pane header).
    All secondary actions glide in on header hover or focus. */
 .page-header:not(.in-peek) .page-header-bar-left > :not(.page-back-btn),
 .page-header:not(.in-peek) .page-header-bar-right > :not(.page-menu-anchor):not(.page-timer-pill):not(.presence-stack):not(.active),
@@ -953,13 +953,13 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-top: 14px;
-  padding: 10px 12px;
-  border-radius: 8px;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 10px;
+  border-radius: 7px;
   border: 1px dashed var(--border);
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 12px;
   opacity: 0.78;
   transition: opacity 140ms ease, border-color 140ms ease;
 }
@@ -979,26 +979,26 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .blank-page-ghost-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 9px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--surface-raised);
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: var(--subtle-bg);
   color: var(--text-soft);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  transition: border-color 110ms ease, color 110ms ease, background 110ms ease;
+  transition: border-color 100ms ease, color 100ms ease, background 100ms ease;
 }
 
 .blank-page-ghost-chip:hover {
-  border-color: var(--accent-border);
+  border-color: transparent;
   color: var(--text);
   background: var(--surface-hover);
 }
@@ -1062,13 +1062,13 @@
 }
 
 /* Global Readable Line Length toggle (`trackr:readable-line-length` -> data-readable-width="on|off") */
-:root[data-readable-width="off"] .node-page-inner:not(.notion-fullpage-db),
+:root[data-readable-width="off"] .node-page-inner:not(.fullpage-db),
 :root[data-readable-width="off"] .md-preview.expanded,
 :root[data-readable-width="off"] .backlinks-panel {
   max-width: 100%;
 }
 
-.node-page-inner.notion-fullpage-db {
+.node-page-inner.fullpage-db {
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
@@ -1079,7 +1079,7 @@
   gap: 2px;
 }
 
-.node-page-inner.notion-fullpage-db > .page-header {
+.node-page-inner.fullpage-db > .page-header {
   padding-bottom: 2px;
   margin-bottom: 0;
 }
@@ -1338,13 +1338,13 @@
 .prop-pill-empty {
   display: inline-flex;
   align-items: center;
-  padding: 3px 8px;
+  padding: 2px 6px;
   margin-left: -4px;
   border-radius: 5px;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--muted);
   opacity: 0.65;
-  transition: opacity 110ms ease, background 110ms ease, color 110ms ease;
+  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
 }
 
 .prop-picker-trigger:hover .prop-pill-empty {
@@ -1413,9 +1413,9 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  min-height: 28px;
-  padding: 2px 4px;
+  gap: 4px;
+  min-height: 26px;
+  padding: 1px 4px;
   border-radius: 5px;
 }
 
@@ -1467,14 +1467,14 @@
   flex: 1;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 4px 8px;
-  min-height: 30px;
-  line-height: 1.4;
+  border-radius: 5px;
+  padding: 2px 6px;
+  min-height: 26px;
+  line-height: 1.38;
   box-sizing: border-box;
   color: var(--text);
   font: inherit;
-  font-size: 13.5px;
+  font-size: 13px;
   min-width: 0;
   transition: background 100ms ease, border-color 100ms ease;
 }
@@ -1501,10 +1501,10 @@
 }
 
 /* ============================================================================
- * Obsidian Live Preview (CodeMirror 6 Hybrid Markdown Editor)
+ * Live Preview (CodeMirror 6 Hybrid Markdown Editor)
  * ============================================================================ */
 
-.obsidian-cm-host {
+.md-cm-host {
   position: relative;
   width: 100%;
   min-height: 36px;
@@ -1653,7 +1653,7 @@
   cursor: grabbing;
 }
 
-/* Notion-style Prose Block Action Menu & Rich Selection Toolbar popovers */
+/* Prose Block Action Menu & Rich Selection Toolbar popovers */
 .prose-block-menu {
   width: 228px;
   padding: 5px;
@@ -1840,7 +1840,7 @@
   padding: 4px 8px;
 }
 
-/* Notion-style inline text & highlight colors (Dark + Light safe) */
+/* Inline text & highlight colors (Dark + Light safe) */
 .md-color-gray { color: #9b9a97; }
 .md-color-brown { color: #b58367; }
 .md-color-orange { color: #e29248; }
@@ -1861,7 +1861,7 @@
 .md-bg-pink { background: rgba(226, 120, 168, 0.24); color: inherit; border-radius: 3px; padding: 0 3px; }
 .md-bg-red { background: rgba(224, 108, 117, 0.24); color: inherit; border-radius: 3px; padding: 0 3px; }
 
-/* Obsidian ^block-id badge & Inline comment highlight anchor */
+/* ^block-id badge & Inline comment highlight anchor */
 .cm-md-block-id {
   font-family: var(--mono);
   font-size: 0.76em;
@@ -2187,15 +2187,15 @@ body.trackr-dragging-layout * {
   opacity: 0.94;
 }
 
-.obsidian-tail-pad.block-drop-tail {
+.md-tail-pad.block-drop-tail {
   border-top: 3px solid var(--accent);
 }
 
-.obsidian-cm-host.expanded {
+.md-cm-host.expanded {
   min-height: 36px;
 }
 
-.obsidian-cm-host .cm-editor {
+.md-cm-host .cm-editor {
   background: transparent;
   color: var(--text);
   font-family: var(--font-sans, inherit);
@@ -2204,24 +2204,24 @@ body.trackr-dragging-layout * {
   outline: none !important;
 }
 
-.obsidian-cm-host.mode-source .cm-editor {
+.md-cm-host.mode-source .cm-editor {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 13.5px;
   line-height: 1.65;
 }
 
-.obsidian-cm-host .cm-editor.cm-focused {
+.md-cm-host .cm-editor.cm-focused {
   outline: none !important;
 }
 
-.obsidian-cm-host .cm-scroller {
+.md-cm-host .cm-scroller {
   font-family: inherit;
   line-height: inherit;
   overflow: visible;
   width: 100%;
 }
 
-.obsidian-cm-host .cm-content {
+.md-cm-host .cm-content {
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
@@ -2229,14 +2229,14 @@ body.trackr-dragging-layout * {
   caret-color: var(--text);
 }
 
-.obsidian-tail-pad {
+.md-tail-pad {
   flex: 1 0 96px;
   min-height: 96px;
   padding: 6px 2px 48px;
   cursor: text;
 }
 
-.obsidian-tail-hint {
+.md-tail-hint {
   font-size: 13px;
   color: var(--muted);
   opacity: 0;
@@ -2244,35 +2244,63 @@ body.trackr-dragging-layout * {
   user-select: none;
 }
 
-.obsidian-tail-pad:hover .obsidian-tail-hint {
+.md-tail-pad:hover .md-tail-hint {
   opacity: 0.58;
 }
 
-.obsidian-cm-host .cm-line {
+.md-cm-host .cm-line {
   padding: 1px 0;
 }
 
-.obsidian-cm-host .cm-cursor:not(.cm-fat-cursor),
-.obsidian-cm-host .cm-dropCursor {
+.md-cm-host .cm-line.cm-trackr-directive-line {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 3px;
+  padding-left: 8px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.88em;
+}
+
+.cm-trackr-directive-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface-2, var(--bg-soft)) 82%, var(--accent) 18%);
+  border: 1px solid color-mix(in srgb, var(--border) 80%, var(--accent) 20%);
+  user-select: none;
+  cursor: help;
+  vertical-align: middle;
+}
+
+.md-cm-host .cm-cursor:not(.cm-fat-cursor),
+.md-cm-host .cm-dropCursor {
   border-left: 1.5px solid var(--text) !important;
   margin-left: -0.5px;
 }
 
-.obsidian-cm-host .cm-editor:has(.cm-embed-slot:focus-within) .cm-cursorLayer,
-.obsidian-cm-host .cm-editor:not(.cm-focused) .cm-cursorLayer {
+.md-cm-host .cm-editor:has(.cm-embed-slot:focus-within) .cm-cursorLayer,
+.md-cm-host .cm-editor:not(.cm-focused) .cm-cursorLayer {
   opacity: 0 !important;
 }
 
-.obsidian-cm-host .cm-selectionBackground,
-.obsidian-cm-host .cm-editor.cm-focused .cm-selectionBackground {
+.md-cm-host .cm-selectionBackground,
+.md-cm-host .cm-editor.cm-focused .cm-selectionBackground {
   background: rgba(59, 130, 246, 0.3) !important;
 }
 
-.obsidian-cm-host .cm-content ::selection {
+.md-cm-host .cm-content ::selection {
   background: rgba(59, 130, 246, 0.3);
 }
 
-.obsidian-cm-host .cm-placeholder {
+.md-cm-host .cm-placeholder {
   color: var(--muted);
   opacity: 0.7;
 }
@@ -2445,7 +2473,7 @@ body.trackr-dragging-layout * {
   font-style: normal;
 }
 
-/* Obsidian Callouts (Live Preview + Reading Mode) */
+/* Markdown Callouts (Live Preview + Reading Mode) */
 .cm-line.cm-md-callout {
   border-left: 3px solid var(--accent);
   background: var(--accent-soft);
@@ -2703,7 +2731,7 @@ table.md-table tbody tr:hover td {
   vertical-align: middle;
 }
 
-/* Fenced Code Blocks (Obsidian-clean container & hover copy button) */
+/* Fenced Code Blocks (clean container & hover copy button) */
 .cm-line.cm-md-code-line {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 13px;
@@ -2857,7 +2885,7 @@ table.md-table tbody tr:hover td {
   margin-top: 8px;
 }
 
-/* Ordered Lists & Nested List Indentation Guides (Obsidian-style vertical rails) */
+/* Ordered Lists & Nested List Indentation Guides (vertical rails) */
 .cm-line.cm-md-list-nested {
   padding-left: calc(var(--md-indent, 0) * 20px + 6px) !important;
   position: relative;
@@ -2876,16 +2904,16 @@ table.md-table tbody tr:hover td {
 }
 
 /* Focus Mode (Active Paragraph Spotlight) */
-.obsidian-wrap.focus-spotlight-mode .cm-line:not(.cm-focus-active) {
+.md-editor-wrap.focus-spotlight-mode .cm-line:not(.cm-focus-active) {
   opacity: 0.32;
   transition: opacity 150ms ease;
 }
 
-.obsidian-wrap.focus-spotlight-mode .cm-line:not(.cm-focus-active):hover {
+.md-editor-wrap.focus-spotlight-mode .cm-line:not(.cm-focus-active):hover {
   opacity: 0.78;
 }
 
-.obsidian-wrap.focus-spotlight-mode .cm-line.cm-focus-active {
+.md-editor-wrap.focus-spotlight-mode .cm-line.cm-focus-active {
   opacity: 1;
   transition: opacity 120ms ease;
 }
@@ -3023,12 +3051,12 @@ table.md-table tbody tr:hover td {
   margin: 0;
 }
 
-/* Same gap the table had as margin (.obsidian-table-wrap). */
+/* Same gap the table had as margin (.md-edit-table-wrap). */
 .cm-block-gap.cm-table-gap {
   padding: 10px 0 12px;
 }
 
-/* Note Embeds / Transclusions (![[Page]]) — Obsidian clean left-rail embed */
+/* Note Embeds / Transclusions (![[Page]]) — clean left-rail embed */
 .md-transclusion-card {
   margin: 6px 0;
   border: none;
@@ -3169,7 +3197,7 @@ table.md-table tbody tr:hover td {
   flex-shrink: 0;
 }
 
-/* Obsidian Comments (%% hidden %%) */
+/* Markdown Comments (%% hidden %%) */
 .cm-md-comment,
 .cm-line.cm-md-comment-line {
   color: var(--muted);
@@ -3299,14 +3327,14 @@ table.md-table tbody tr:hover td {
   box-shadow: 0 14px 36px var(--shadow);
 }
 
-/* --- Notion-Style Floating / Slash Command Menu --- */
+/* --- Floating / Slash Command Menu --- */
 
 .slash-menu.floating {
-  width: 268px;
+  width: 262px;
   background: var(--popover);
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  box-shadow: 0 14px 38px var(--shadow);
+  border-radius: 8px;
+  box-shadow: 0 10px 30px var(--shadow);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -3317,7 +3345,7 @@ table.md-table tbody tr:hover td {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 5px 9px;
   border-bottom: 1px solid var(--border);
   font-size: 11px;
   font-weight: 600;
@@ -3373,15 +3401,15 @@ table.md-table tbody tr:hover td {
 .slash-item {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   width: 100%;
-  padding: 5px 8px;
+  padding: 4.5px 7px;
   border: none;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   text-align: left;
   cursor: pointer;
   transition: background 75ms ease;
@@ -3434,9 +3462,9 @@ table.md-table tbody tr:hover td {
 .editor-selection-bar {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 4px;
-  border-radius: 9px;
+  gap: 1px;
+  padding: 3px;
+  border-radius: 8px;
   border: 1px solid var(--border-strong);
   background: var(--popover);
   box-shadow: 0 10px 28px var(--shadow);
@@ -3444,11 +3472,11 @@ table.md-table tbody tr:hover td {
 }
 
 .sel-bar-btn {
-  min-width: 27px;
-  height: 26px;
+  min-width: 25px;
+  height: 24px;
   padding: 0 6px;
   border: none;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -3483,8 +3511,8 @@ table.md-table tbody tr:hover td {
 
 .node-page-shell .page-notes-wrap,
 .node-page-shell .page-editor-wrap,
-.node-page-shell .obsidian-wrap,
-.expanded-block .obsidian-wrap {
+.node-page-shell .md-editor-wrap,
+.expanded-block .md-editor-wrap {
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;
@@ -3492,8 +3520,8 @@ table.md-table tbody tr:hover td {
   min-height: 0;
 }
 
-.node-page-shell .obsidian-cm-host,
-.expanded-block .obsidian-cm-host {
+.node-page-shell .md-cm-host,
+.expanded-block .md-cm-host {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
@@ -3568,7 +3596,7 @@ table.md-table tbody tr:hover td {
   flex-shrink: 0;
 }
 
-/* --- Center Peek (Trello Card Modal) & Side Peek (Notion Drawer) --- */
+/* --- Center Peek (Card Modal) & Side Peek (Drawer) --- */
 .peek-backdrop {
   position: fixed;
   inset: 0;
@@ -3825,11 +3853,11 @@ table.md-table tbody tr:hover td {
   gap: 0;
 }
 
-.obsidian-cm-host.compact {
+.md-cm-host.compact {
   min-height: 24px !important;
 }
 
-.obsidian-cm-host.compact .cm-content {
+.md-cm-host.compact .cm-content {
   padding: 0 0 8px !important;
 }
 
@@ -3840,7 +3868,7 @@ table.md-table tbody tr:hover td {
   min-height: 220px;
 }
 
-.page-flow-seg-tail > .obsidian-wrap {
+.page-flow-seg-tail > .md-editor-wrap {
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;
@@ -3848,7 +3876,7 @@ table.md-table tbody tr:hover td {
   min-height: 220px;
 }
 
-.page-flow-seg-tail .obsidian-cm-host {
+.page-flow-seg-tail .md-cm-host {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
@@ -3856,8 +3884,8 @@ table.md-table tbody tr:hover td {
   min-height: 36px;
 }
 
-.page-flow-seg-tail .obsidian-cm-host .cm-editor,
-.page-flow-seg-tail .obsidian-cm-host .cm-scroller {
+.page-flow-seg-tail .md-cm-host .cm-editor,
+.page-flow-seg-tail .md-cm-host .cm-scroller {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
@@ -3866,7 +3894,7 @@ table.md-table tbody tr:hover td {
   height: auto;
 }
 
-.page-flow-seg-tail .obsidian-cm-host .cm-content {
+.page-flow-seg-tail .md-cm-host .cm-content {
   flex: 0 0 auto;
   display: block;
   width: 100%;
@@ -3957,7 +3985,7 @@ table.md-table tbody tr:hover td {
   outline: none;
 }
 
-/* --- Obsidian-style [[Wikilinks]] inside Text Fields --- */
+/* --- [[Wikilinks]] inside Text Fields --- */
 
 .wikilink-text {
   display: inline;
@@ -4162,14 +4190,14 @@ table.md-table tbody tr:hover td {
   flex-shrink: 0;
 }
 
-.obsidian-cm-host .cm-panels.cm-panels-bottom {
+.md-cm-host .cm-panels.cm-panels-bottom {
   position: sticky;
   bottom: 0;
   z-index: 12;
   background: var(--surface);
 }
 
-.obsidian-cm-host .cm-vim-panel {
+.md-cm-host .cm-vim-panel {
   background: var(--surface) !important;
   color: var(--text) !important;
   border-top: 1px solid var(--border-strong) !important;
@@ -4178,14 +4206,14 @@ table.md-table tbody tr:hover td {
   font-size: 12.5px !important;
 }
 
-.obsidian-cm-host .cm-vim-panel input {
+.md-cm-host .cm-vim-panel input {
   color: var(--text) !important;
   background: transparent !important;
   font: inherit !important;
 }
 
-/* Obsidian-style Vim block cursor: clean translucent neutral block, no double left-border or salmon ghost outline */
-.obsidian-cm-host .cm-fat-cursor {
+/* Vim block cursor: clean translucent neutral block, no double left-border or salmon ghost outline */
+.md-cm-host .cm-fat-cursor {
   border: none !important;
   border-left: none !important;
   border-radius: 2px;
@@ -4195,7 +4223,7 @@ table.md-table tbody tr:hover td {
   box-shadow: none !important;
 }
 
-.obsidian-cm-host .cm-editor:not(.cm-focused) .cm-fat-cursor {
+.md-cm-host .cm-editor:not(.cm-focused) .cm-fat-cursor {
   background: transparent !important;
   outline: none !important;
   opacity: 0 !important;
@@ -4275,7 +4303,7 @@ table.md-table tbody tr:hover td {
 
 .page-body-prose .page-editor-wrap,
 .page-body-prose .page-flow-seg-tail,
-.page-body-prose .page-flow-seg-tail .obsidian-wrap {
+.page-body-prose .page-flow-seg-tail .md-editor-wrap {
   min-height: 0;
 }
 
@@ -4292,8 +4320,8 @@ table.md-table tbody tr:hover td {
   opacity: 0.72;
 }
 
-/* ===== Obsidian-Style Interactive Live Preview Markdown Tables ===== */
-.obsidian-table-wrap {
+/* ===== Interactive Live Preview Markdown Tables ===== */
+.md-edit-table-wrap {
   position: relative;
   margin: 6px 0 8px;
   padding-top: 4px;
@@ -4303,7 +4331,7 @@ table.md-table tbody tr:hover td {
   background: transparent;
 }
 
-.obsidian-table-tools {
+.md-edit-table-tools {
   position: absolute;
   top: -8px;
   right: 26px;
@@ -4315,12 +4343,12 @@ table.md-table tbody tr:hover td {
   transition: opacity 120ms ease;
 }
 
-.obsidian-table-wrap:hover .obsidian-table-tools,
-.obsidian-table-wrap:focus-within .obsidian-table-tools {
+.md-edit-table-wrap:hover .md-edit-table-tools,
+.md-edit-table-wrap:focus-within .md-edit-table-tools {
   opacity: 1;
 }
 
-.obsidian-table-tool-btn {
+.md-edit-table-tool-btn {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--muted);
@@ -4332,20 +4360,20 @@ table.md-table tbody tr:hover td {
   line-height: 1.5;
 }
 
-.obsidian-table-tool-btn:hover {
+.md-edit-table-tool-btn:hover {
   color: var(--text);
   border-color: var(--accent-border, var(--accent));
   background: var(--surface-hover);
 }
 
-.obsidian-table-grid {
+.md-edit-table-grid {
   display: flex;
   align-items: stretch;
   gap: 4px;
   overflow-x: auto;
 }
 
-.obsidian-table {
+.md-edit-table {
   flex: 1 1 auto;
   border-collapse: collapse;
   width: auto;
@@ -4354,8 +4382,8 @@ table.md-table tbody tr:hover td {
   margin: 0;
 }
 
-.obsidian-table th.obsidian-tbl-th,
-.obsidian-table td.obsidian-tbl-td {
+.md-edit-table th.md-tbl-th,
+.md-edit-table td.md-tbl-td {
   position: relative;
   padding: 0;
   min-width: 84px;
@@ -4364,13 +4392,13 @@ table.md-table tbody tr:hover td {
   border-bottom: 1px solid var(--row-sep);
 }
 
-.obsidian-table th.obsidian-tbl-th {
+.md-edit-table th.md-tbl-th {
   background: transparent;
   border-top: 1px solid var(--row-sep);
   border-bottom: 1px solid var(--border);
 }
 
-.obsidian-tbl-row-gutter {
+.md-tbl-row-gutter {
   width: 22px;
   min-width: 22px;
   max-width: 22px;
@@ -4381,8 +4409,8 @@ table.md-table tbody tr:hover td {
   text-align: center;
 }
 
-.obsidian-tbl-row-menu-btn,
-.obsidian-tbl-col-menu-btn {
+.md-tbl-row-menu-btn,
+.md-tbl-col-menu-btn {
   border: none;
   background: transparent;
   color: var(--muted);
@@ -4395,27 +4423,27 @@ table.md-table tbody tr:hover td {
   transition: opacity 110ms ease, background 110ms ease, color 110ms ease;
 }
 
-.obsidian-tbl-col-menu-btn {
+.md-tbl-col-menu-btn {
   position: absolute;
   top: 2px;
   right: 2px;
   z-index: 2;
 }
 
-.obsidian-table tr:hover .obsidian-tbl-row-menu-btn,
-.obsidian-table th.obsidian-tbl-th:hover .obsidian-tbl-col-menu-btn,
-.obsidian-tbl-row-menu-btn:focus-visible,
-.obsidian-tbl-col-menu-btn:focus-visible {
+.md-edit-table tr:hover .md-tbl-row-menu-btn,
+.md-edit-table th.md-tbl-th:hover .md-tbl-col-menu-btn,
+.md-tbl-row-menu-btn:focus-visible,
+.md-tbl-col-menu-btn:focus-visible {
   opacity: 1;
 }
 
-.obsidian-tbl-row-menu-btn:hover,
-.obsidian-tbl-col-menu-btn:hover {
+.md-tbl-row-menu-btn:hover,
+.md-tbl-col-menu-btn:hover {
   background: var(--surface-hover);
   color: var(--text);
 }
 
-.obsidian-tbl-cell {
+.md-tbl-cell {
   min-height: 30px;
   padding: 6px 10px;
   cursor: text;
@@ -4423,22 +4451,22 @@ table.md-table tbody tr:hover td {
   word-break: break-word;
 }
 
-.obsidian-tbl-th .obsidian-tbl-cell {
+.md-tbl-th .md-tbl-cell {
   padding-right: 24px;
   font-weight: 600;
 }
 
-.obsidian-tbl-cell:hover {
+.md-tbl-cell:hover {
   background: color-mix(in srgb, var(--accent-soft, rgba(120, 120, 140, 0.12)) 40%, transparent);
 }
 
-.obsidian-tbl-cell.editing {
+.md-tbl-cell.editing {
   padding: 3px 6px;
   background: var(--bg);
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 
-.obsidian-tbl-editor {
+.md-tbl-editor {
   display: block;
   width: 100%;
   min-height: 22px;
@@ -4454,12 +4482,12 @@ table.md-table tbody tr:hover td {
   line-height: 1.45;
 }
 
-.obsidian-tbl-placeholder {
+.md-tbl-placeholder {
   opacity: 0;
   pointer-events: none;
 }
 
-.obsidian-tbl-add-col {
+.md-tbl-add-col {
   flex: 0 0 20px;
   width: 20px;
   border: 1px dashed var(--border);
@@ -4472,7 +4500,7 @@ table.md-table tbody tr:hover td {
   transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
 }
 
-.obsidian-tbl-add-row {
+.md-tbl-add-row {
   display: block;
   width: calc(100% - 46px);
   margin: 4px 0 0 22px;
@@ -4488,24 +4516,24 @@ table.md-table tbody tr:hover td {
   transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
 }
 
-.obsidian-table-wrap:hover .obsidian-tbl-add-col,
-.obsidian-table-wrap:hover .obsidian-tbl-add-row,
-.obsidian-table-wrap:focus-within .obsidian-tbl-add-col,
-.obsidian-table-wrap:focus-within .obsidian-tbl-add-row,
-.obsidian-tbl-add-col:focus-visible,
-.obsidian-tbl-add-row:focus-visible {
+.md-edit-table-wrap:hover .md-tbl-add-col,
+.md-edit-table-wrap:hover .md-tbl-add-row,
+.md-edit-table-wrap:focus-within .md-tbl-add-col,
+.md-edit-table-wrap:focus-within .md-tbl-add-row,
+.md-tbl-add-col:focus-visible,
+.md-tbl-add-row:focus-visible {
   opacity: 0.72;
 }
 
-.obsidian-tbl-add-col:hover,
-.obsidian-tbl-add-row:hover {
+.md-tbl-add-col:hover,
+.md-tbl-add-row:hover {
   opacity: 1 !important;
   background: var(--surface-hover);
   border-color: var(--accent-border, var(--accent));
   color: var(--text);
 }
 
-.obsidian-tbl-menu {
+.md-tbl-menu {
   position: absolute;
   z-index: 40;
   min-width: 170px;
@@ -4519,7 +4547,7 @@ table.md-table tbody tr:hover td {
   gap: 1px;
 }
 
-.obsidian-tbl-menu-item {
+.md-tbl-menu-item {
   width: 100%;
   border: none;
   background: transparent;
@@ -4531,21 +4559,21 @@ table.md-table tbody tr:hover td {
   cursor: pointer;
 }
 
-.obsidian-tbl-menu-item:hover:not(:disabled) {
+.md-tbl-menu-item:hover:not(:disabled) {
   background: var(--surface-hover);
 }
 
-.obsidian-tbl-menu-item:disabled {
+.md-tbl-menu-item:disabled {
   opacity: 0.4;
   cursor: default;
 }
 
-.obsidian-tbl-menu-item.danger:hover:not(:disabled) {
+.md-tbl-menu-item.danger:hover:not(:disabled) {
   color: var(--danger, #e5534b);
   background: color-mix(in srgb, var(--danger, #e5534b) 12%, transparent);
 }
 
-.obsidian-tbl-menu-sep {
+.md-tbl-menu-sep {
   height: 1px;
   background: var(--border);
   margin: 3px 4px;
@@ -4562,15 +4590,15 @@ table.md-table tbody tr:hover td {
   z-index: 35;
   margin-left: auto;
   margin-bottom: 8px;
-  width: min(390px, 100%);
-  padding: 6px 8px;
-  border-radius: 9px;
+  width: min(376px, 100%);
+  padding: 5px 7px;
+  border-radius: 8px;
   border: 1px solid var(--border-strong);
   background: var(--popover);
-  box-shadow: 0 12px 30px var(--shadow);
+  box-shadow: 0 10px 30px var(--shadow);
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .editor-find-row {
@@ -5127,7 +5155,7 @@ table.md-table tbody tr:hover td {
   flex-shrink: 0;
 }
 
-/* Notion-style URL paste choice popover */
+/* URL paste choice popover */
 .paste-embed-popover {
   display: inline-flex;
   align-items: center;
@@ -5198,7 +5226,7 @@ table.md-table tbody tr:hover td {
   background: var(--surface-2);
 }
 
-.page-peek-inline-editor .obsidian-wrap {
+.page-peek-inline-editor .md-editor-wrap {
   padding: 8px 10px;
   min-height: 120px;
 }
@@ -5924,7 +5952,7 @@ select.input.dash-tasks-target,
   font-size: 12.5px;
 }
 
-/* Lightweight Notion-style Toggle blocks (<details><summary>) */
+/* Lightweight Toggle blocks (<details><summary>) */
 .md-toggle-block {
   margin: 4px 0;
   padding: 2px 0;
@@ -6080,7 +6108,7 @@ select.input.dash-tasks-target,
   margin-top: 6px;
 }
 
-/* Notion Page Typography (Sans / Serif / Mono + Small Text) & Cover Repositioning */
+/* Page Typography (Sans / Serif / Mono + Small Text) & Cover Repositioning */
 .node-page-shell.page-font-serif,
 .node-page-shell.page-font-serif .cm-editor,
 .node-page-shell.page-font-serif .page-title-input,
@@ -6129,7 +6157,7 @@ select.input.dash-tasks-target,
   opacity: 1 !important;
 }
 
-/* --- Notion-Style Template Editing Banner & Sibling Navigation --- */
+/* --- Template Editing Banner & Sibling Navigation --- */
 
 .template-edit-banner {
   display: flex;

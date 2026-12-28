@@ -10,10 +10,10 @@ import {
 } from "../api";
 import { isCanvasPageNode } from "../canvasDiagram";
 import { getNodeTreeIndex } from "../formulas";
-import type { ObsidianMode } from "../ObsidianEditor";
+import type { EditorMode } from "../MarkdownEditor";
 import type { BlockSurfaceProps } from "./blockSurface";
 import type { CollectionBlockActions } from "./collectionBlocks";
-import { ObsidianEditor } from "./lazyObsidianEditor";
+import { MarkdownEditor } from "./lazyMarkdownEditor";
 import { isCollectionPage, pageIcon } from "../pageView";
 import { isPageTile, pageTileDisplay, pageTileTargetId, withTileDisplay, type TileDisplaySetting } from "../pageTile";
 import { reportIdOfButton } from "../reports";
@@ -55,7 +55,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
 
   // Per-block independent doc draft & editor mode maps
   const [docDrafts, setDocDrafts] = createSignal<Record<number, string>>({});
-  const [docModes, setDocModes] = createSignal<Record<number, ObsidianMode>>({});
+  const [docModes, setDocModes] = createSignal<Record<number, EditorMode>>({});
   // The button that just ran
   const [btnFlashId, setBtnFlashId] = createSignal<number | null>(null);
 
@@ -78,18 +78,18 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     return { pageId: nodeId, label: `Edit "${title}"`, bodyFor: (doc: string) => doc };
   }
 
-  function docModeForBlock(b: PageBlock): ObsidianMode {
+  function docModeForBlock(b: PageBlock): EditorMode {
     return docModes()[b.id] ?? "live";
   }
 
-  function renderDocModeToggle(b: PageBlock, mode: ObsidianMode) {
+  function renderDocModeToggle(b: PageBlock, mode: EditorMode) {
     return (
       <div class="doc-mode-pills">
         <button
           type="button"
           class={mode === "live" ? "ghost-pill active" : "ghost-pill"}
           onClick={() => setDocModes((prev) => ({ ...prev, [b.id]: "live" }))}
-          title="Obsidian Live Preview"
+          title="Live Preview"
         >
           Live
         </button>
@@ -210,10 +210,10 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     const flashed = () => btnFlashId() === blockId;
 
     return (
-      <div class="notion-btn-row" onContextMenu={(e) => openBlockMenuFromContext(live(), e)}>
+      <div class="doc-btn-row" onContextMenu={(e) => openBlockMenuFromContext(live(), e)}>
         <button
           type="button"
-          class={flashed() ? "notion-inline-btn flashed" : "notion-inline-btn"}
+          class={flashed() ? "doc-inline-btn flashed" : "doc-inline-btn"}
           onClick={() => {
             setBtnFlashId(blockId);
             setTimeout(() => {
@@ -230,7 +230,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
           </Show>
           <span>{cfg().label || "+ Action"}</span>
         </button>
-        <div class="notion-row-actions" onPointerDown={(e) => e.stopPropagation()}>
+        <div class="doc-row-actions" onPointerDown={(e) => e.stopPropagation()}>
           <button
             type="button"
             class="icon-btn block-dots-btn"
@@ -252,7 +252,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
   ) {
     return (
       <section
-        class="notion-db-block"
+        class="collection-block"
         onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
       >
         {renderCollectionBase(initialBlock, false)}
@@ -327,7 +327,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     const titleLink = () => (
       <button
         type="button"
-        class="notion-page-link"
+        class="subpage-link"
         data-preview-node-id={target()?.id}
         onClick={(e) => {
           const inNewTab = e.metaKey || e.ctrlKey;
@@ -341,19 +341,19 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
           }
         }}
       >
-        <span class="notion-page-icon">{icon()}</span>
-        <span class="notion-page-title">{title()}</span>
+        <span class="subpage-icon">{icon()}</span>
+        <span class="subpage-title">{title()}</span>
         <Show
           when={childCount() > 0}
           fallback={
-            <Show when={wordCount() > 0} fallback={<Show when={isDiagram()}><span class="notion-page-meta">diagram</span></Show>}>
-              <span class="notion-page-meta">
+            <Show when={wordCount() > 0} fallback={<Show when={isDiagram()}><span class="subpage-meta">diagram</span></Show>}>
+              <span class="subpage-meta">
                 {wordCount()} {wordCount() === 1 ? "word" : "words"}
               </span>
             </Show>
           }
         >
-          <span class="notion-page-meta">
+          <span class="subpage-meta">
             {childCount()} {childCount() === 1 ? "page" : "pages"}
           </span>
         </Show>
@@ -361,9 +361,9 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
     );
 
     const linkRow = () => (
-      <div class="notion-page-row page-tile" onContextMenu={(e) => openBlockMenuFromContext(live(), e)}>
+      <div class="subpage-row page-tile" onContextMenu={(e) => openBlockMenuFromContext(live(), e)}>
         {titleLink()}
-        <div class="notion-row-actions" onPointerDown={(e) => e.stopPropagation()}>
+        <div class="doc-row-actions" onPointerDown={(e) => e.stopPropagation()}>
           {dotsButton()}
         </div>
       </div>
@@ -371,12 +371,12 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
 
     const inlinePage = () => (
       <div
-        class={display() === "seamless" ? "notion-inline-doc-card page-tile is-seamless" : "notion-inline-doc-card page-tile"}
+        class={display() === "seamless" ? "inline-doc-card page-tile is-seamless" : "inline-doc-card page-tile"}
         onContextMenu={(e) => openBlockMenuFromContext(live(), e)}
       >
-        <div class="notion-inline-doc-head">
+        <div class="inline-doc-head">
           {titleLink()}
-          <div class="notion-row-actions" onPointerDown={(e) => e.stopPropagation()}>
+          <div class="doc-row-actions" onPointerDown={(e) => e.stopPropagation()}>
             <button type="button" class="ghost-tool" title="Show as a link row" onClick={() => setDisplay("")}>
               ⊟ As link
             </button>
@@ -400,12 +400,12 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             </For>
           </div>
         </Show>
-        <div class="notion-inline-doc-body">
+        <div class="inline-doc-body">
           <Show
             when={isDiagram() && target()}
             fallback={
               <Loading fallback={<div class="muted" style="padding: 8px 0">Loading note…</div>}>
-                <ObsidianEditor
+                <MarkdownEditor
                   value={docText()}
                   mode={docModes()[blockId] ?? "live"}
                   compact={true}
@@ -508,7 +508,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
           const initDb = props.allBlocks.find((x) => x.id === dbId);
           return (
             <Show when={initDb}>
-              <section class="notion-db-block" onContextMenu={(e) => openBlockMenuFromContext(live(), e)}>
+              <section class="collection-block" onContextMenu={(e) => openBlockMenuFromContext(live(), e)}>
                 {renderCollectionBase(initDb!, false, live())}
               </section>
             </Show>
@@ -602,7 +602,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
         <div class={isDoc() ? "expanded-body" : "expanded-body flush"}>
           <Show when={isDoc()} fallback={renderCollectionBase(initialExp, true)}>
             <Loading fallback={<div class="muted" style="padding: 16px">Loading editor...</div>}>
-              <ObsidianEditor
+              <MarkdownEditor
                 value={docText()}
                 mode={docMode()}
                 expanded={true}

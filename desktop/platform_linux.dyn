@@ -1,0 +1,39 @@
+// Linux default vault folder and desktop.url discovery paths.
+#target(kernel: linux)
+
+use "core/io"
+use "core/strings"
+use "std/fs"
+use "std/process"
+use kitwebview "../deps/kit/webview"
+
+fn platform_self_exe(argv0: str) str in region {
+  return kitwebview.self_executable_path(argv0, "trackr-desktop")
+}
+
+fn platform_desktop_url_path() str in region {
+  data := process.environment_or("XDG_DATA_HOME", "")
+  base: str = ""
+  if data.len > 0 && data[0] == '/' {
+    base = strings.format("{}/trackr", kitwebview.trimmed_slashes(data))
+  } else {
+    home := process.environment_or("HOME", "")
+    if home.len == 0 { return "" }
+    base = strings.format("{}/.local/share/trackr", kitwebview.trimmed_slashes(home))
+  }
+  fs.make_directory_all(base) catch { return "" }
+  return strings.format("{}/desktop.url", base)
+}
+
+// ~/Trackr when it holds any .trackr file (the folder earlier versions
+// opened), else $XDG_DATA_HOME/trackr/vaults or ~/.local/share/trackr/vaults.
+fn platform_default_folder() str!io.IoErr in region {
+  home := kitwebview.trimmed_slashes(try process.environment("HOME"))
+  earlier := strings.format("{}/Trackr", home)
+  if has_earlier_vault_folder(earlier) { return earlier }
+  data := process.environment_or("XDG_DATA_HOME", "")
+  if data.len > 0 && data[0] == '/' {
+    return strings.format("{}/trackr/vaults", kitwebview.trimmed_slashes(data))
+  }
+  return strings.format("{}/.local/share/trackr/vaults", home)
+}

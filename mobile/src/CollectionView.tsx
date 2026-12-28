@@ -121,7 +121,7 @@ import {
 } from "./Icons";
 import { MarkdownView } from "./MarkdownView";
 import { RowPeekSheet } from "./RowPeekSheet";
-import { expandTemplateContent, mergeTemplateProperties } from "./obsidianUtils";
+import { expandTemplateContent, mergeTemplateProperties } from "./markdownUtils";
 import { useTheme } from "./theme";
 import {
   canUserCreateRow,
@@ -153,7 +153,7 @@ import {
   type FormField,
   type Model,
   type ModelForm,
-  type NotionColor,
+  type TagColor,
   type PageBlock,
   type PropValue,
   type SavedBaseView,
@@ -168,7 +168,7 @@ interface DerivedField {
   kind: "select" | "checkbox" | "date" | "number" | "text";
   fieldType: CollectionFieldType;
   choices: string[];
-  choiceColors?: Record<string, NotionColor>;
+  choiceColors?: Record<string, TagColor>;
   currencySymbol?: string;
   relationTarget?: string;
   twoWay?: boolean;
@@ -285,7 +285,7 @@ export interface CollectionViewProps {
   resolveModelFormForBlock?: (block: PageBlock) => ModelForm | null;
   /** Suppress nested Quick Peek sheets when rendered inline inside another Peek. */
   disablePeek?: boolean;
-  /** Quiet Obsidian Bases-style chrome when embedded inside a Peek note sheet. */
+  /** Quiet collection chrome when embedded inside a Peek note sheet. */
   peekEmbedded?: boolean;
   onAddItem: (
     block?: PageBlock | null,
@@ -497,7 +497,7 @@ function deriveSchemaFields(
     fieldType: CollectionFieldType,
     choices: string[] = [],
     extra?: {
-      choiceColors?: Record<string, NotionColor>;
+      choiceColors?: Record<string, TagColor>;
       currencySymbol?: string;
       relationTarget?: string;
       twoWay?: boolean;
@@ -3224,7 +3224,7 @@ export function CollectionView({
       ) : null}
 
       <View style={styles.toolbarRow}>
-        {/* Left: Obsidian Bases-style View Switcher Button (opens Views manager & switcher) */}
+        {/* Left: View Switcher Button (opens Views manager & switcher) */}
         <Pressable
           accessibilityLabel="Switch, edit, or add views"
           style={({ pressed }) => [
@@ -3831,7 +3831,7 @@ export function CollectionView({
         </View>
       )}
 
-      {/* On-Demand Search Bar + Quick Status Chips (Obsidian Bases mobile style: hidden at rest) */}
+      {/* On-Demand Search Bar + Quick Status Chips (hidden at rest on mobile) */}
       {(searchOpen || query.length > 0 || activeFilterVal !== null) && (
         <View style={styles.filterToolbar}>
           <View
@@ -4840,7 +4840,7 @@ export function CollectionView({
           );
         })()
       ) : viewMode === "table" ? (
-        /* 2. Table View: Full-width Obsidian Bases table (expands to fill phone width, scrolls horizontally only when columns overflow) */
+        /* 2. Table View: Full-width collection table (expands to fill phone width, scrolls horizontally only when columns overflow) */
         (() => {
           const BASE_TITLE_W = 172;
           const BASE_PROP_W = 122;

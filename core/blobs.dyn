@@ -149,6 +149,112 @@ pub fn blob_file_path(eng: *const Engine, hash: str) str!io.IoErr in region {
   return strings.format("{}/{}", blobs_dir(eng), hash)
 }
 
+const MaxIndexedAttachmentBytes: usize = 128 * 1024
+
+fn is_plain_text_attachment(mime: str, filename: str) bool {
+  if strings.starts_with(mime, "text/") { return true }
+  if mime == "application/json" || mime == "application/xml" || mime == "application/javascript" { return true }
+  return ends_with_ci(filename, ".md") ||
+    ends_with_ci(filename, ".txt") ||
+    ends_with_ci(filename, ".csv") ||
+    ends_with_ci(filename, ".json") ||
+    ends_with_ci(filename, ".dcf") ||
+    ends_with_ci(filename, ".yaml") ||
+    ends_with_ci(filename, ".yml") ||
+    ends_with_ci(filename, ".toml") ||
+    ends_with_ci(filename, ".log")
+}
+
+// Extracts searchable plain text from uploaded text documents or uncompressed
+// PDF text literals (bounded to MaxIndexedAttachmentBytes).
+pub fn extract_attachment_index_text(mime: str, filename: str, data: []const u8) str in region {
+  if data.len == 0 { return "" }
+  out: [..]u8
+  if is_plain_text_attachment(mime, filename) {
+    limit := data.len
+    if limit > MaxIndexedAttachmentBytes { limit = MaxIndexedAttachmentBytes }
+    #reserve(&out, limit)
+    for i in 0..limit {
+      b := data[i]
+      if b == 0 { continue }
+      #push(&out, b)
+    }
+    return strings.trim(#cast(str, out[..]))
+  }
+  if mime == "application/pdf" || ends_with_ci(filename, ".pdf") {
+    // Lightweight zero-dependency extraction of literal PDF text runs (...) between BT/ET or Tj/TJ.
+    limit := data.len
+    if limit > 4 * 1024 * 1024 { limit = 4 * 1024 * 1024 }
+    i: usize = 0
+    for i < limit && out.len < MaxIndexedAttachmentBytes {
+      if data[i] == '(' {
+        i += 1
+        start_len := out.len
+        depth: i64 = 1
+        for i < limit && depth > 0 && out.len < MaxIndexedAttachmentBytes {
+          c := data[i]
+          if c == '\\' && i + 1 < limit {
+            nxt := data[i + 1]
+            if nxt == 'n' || nxt == 'r' { #push(&out, ' ') }
+            else if nxt == 't' { #push(&out, ' ') }
+            else if nxt >= 32 && nxt <= 126 { #push(&out, nxt) }
+            i += 2
+            continue
+          }
+          if c == '(' {
+            depth += 1
+            i += 1
+            continue
+          }
+          if c == ')' {
+            depth -= 1
+            i += 1
+            break
+          }
+          if (c >= 32 && c <= 126) || c == '\t' {
+            #push(&out, c)
+          }
+          i += 1
+        }
+        if out.len > start_len {
+          #push(&out, ' ')
+        }
+        continue
+      }
+      i += 1
+    }
+    return strings.trim(#cast(str, out[..]))
+  }
+  return ""
+}
+
+fn index_attachment_text(eng: *Engine, att: Attachment, data: []const u8) !io.IoErr in region {
+  text := extract_attachment_index_text(att.mime_type, att.filename, data)
+  now := now_iso()
+  if att.node_id.valid {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "INSERT OR REPLACE INTO attachment_text (attachment_id, workspace_id, node_id, filename, content_text, updated_at) VALUES ({}, {}, {}, {}, {}, {})",
+      att.id,
+      att.workspace_id,
+      att.node_id.value,
+      att.filename,
+      text,
+      now,
+    )
+  } else {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "INSERT OR REPLACE INTO attachment_text (attachment_id, workspace_id, node_id, filename, content_text, updated_at) VALUES ({}, {}, NULL, {}, {}, {})",
+      att.id,
+      att.workspace_id,
+      att.filename,
+      text,
+      now,
+    )
+  }
+}
+
 pub fn save_blob(
   eng: *Engine,
   workspace_id: i64,
@@ -218,6 +324,7 @@ pub fn save_blob(
     "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE id = {}",
     id_row.id,
   )
+  index_attachment_text(eng, att, data) catch {}
   emit_event(eng, workspace_id, "blob_uploaded", node_id, "local", safe_name) catch {}
   eng.blobs_dirty = true
   return att

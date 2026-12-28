@@ -4,7 +4,7 @@ use "core/io"
 use orm "../deps/dyn_orm/orm"
 
 pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
-  const VaultSchemaStamp: i64 = 1821
+  const VaultSchemaStamp: i64 = 1823
   if db.dialect == .Sqlite {
     _ = try orm.exec_sql(db, "PRAGMA foreign_keys = ON")
     _ = try orm.exec_sql(db, "PRAGMA journal_mode = WAL")
@@ -47,6 +47,11 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     db,
     "CREATE TABLE IF NOT EXISTS attachments (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER REFERENCES nodes(id) ON DELETE SET NULL, hash TEXT NOT NULL, filename TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL)",
   )
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS attachment_text (attachment_id INTEGER PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER REFERENCES nodes(id) ON DELETE SET NULL, filename TEXT NOT NULL DEFAULT '', content_text TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)",
+  )
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachment_text_ws_node ON attachment_text(workspace_id, node_id)") catch 0
   _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_attachments_node") catch 0
   _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_node ON attachments(node_id)") catch 0
   _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_ws_node ON attachments(workspace_id, node_id)") catch 0
@@ -105,8 +110,12 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
   // Remote access tokens, and syncing with other computers (replica.dyn).
   try ensure_access_tables(db)
 
-  // Public read-only page share links (shares.dyn).
+  // Public read-only page share links (shares.dyn), public intake forms, page ACLs, notifications, and two-way sync bindings.
   try ensure_share_tables(db)
+  try ensure_public_form_tables(db)
+  try ensure_page_acl_tables(db)
+  try ensure_notification_tables(db)
+  try ensure_sync_binding_tables(db)
 
   // Optional FTS5 full-text index on nodes(title, body_md) with automatic sync triggers.
   // Safe on existing vaults and gracefully skipped if SQLite lacks FTS5.
@@ -188,10 +197,52 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
           _ = orm.exec_sql(db, "INSERT INTO node_props_fts(node_props_fts) VALUES('rebuild')") catch 0
         }
       }
+
+      // FTS5 full-text index on attachment_text(filename, content_text) so uploaded
+      // notes, CSVs, JSON, and PDFs show up in workspace search & Ask Vault.
+      att_fts_had_triggers := true
+      for _ in 0..1 {
+        _ = orm.one_sql<IdRow>(
+          db,
+          "SELECT 1 AS id FROM sqlite_master WHERE type = 'trigger' AND name = 'attachment_text_fts_au' LIMIT 1",
+        ) catch {
+          att_fts_had_triggers = false
+          break
+        }
+      }
+      att_fts_ok := true
+      for _ in 0..1 {
+        _ = orm.exec_sql(
+          db,
+          "CREATE VIRTUAL TABLE IF NOT EXISTS attachment_text_fts USING fts5(filename, content_text, content='attachment_text', content_rowid='attachment_id')",
+        ) catch {
+          att_fts_ok = false
+          break
+        }
+      }
+      if att_fts_ok {
+        _ = orm.exec_sql(
+          db,
+          "CREATE TRIGGER IF NOT EXISTS attachment_text_fts_ai AFTER INSERT ON attachment_text BEGIN INSERT INTO attachment_text_fts(rowid, filename, content_text) VALUES (new.attachment_id, new.filename, new.content_text); END",
+        ) catch 0
+        _ = orm.exec_sql(
+          db,
+          "CREATE TRIGGER IF NOT EXISTS attachment_text_fts_ad AFTER DELETE ON attachment_text BEGIN INSERT INTO attachment_text_fts(attachment_text_fts, rowid, filename, content_text) VALUES('delete', old.attachment_id, old.filename, old.content_text); END",
+        ) catch 0
+        _ = orm.exec_sql(
+          db,
+          "CREATE TRIGGER IF NOT EXISTS attachment_text_fts_au AFTER UPDATE OF filename, content_text ON attachment_text BEGIN INSERT INTO attachment_text_fts(attachment_text_fts, rowid, filename, content_text) VALUES('delete', old.attachment_id, old.filename, old.content_text); INSERT INTO attachment_text_fts(rowid, filename, content_text) VALUES (new.attachment_id, new.filename, new.content_text); END",
+        ) catch 0
+        if !att_fts_had_triggers {
+          _ = orm.exec_sql(db, "INSERT INTO attachment_text_fts(attachment_text_fts) VALUES('rebuild')") catch 0
+        }
+      }
     }
     // Covering / ordering indexes eliminating TEMP B-TREE sorts on bootstrap, node lists, and blocks.
     _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_nodes_ws_id ON nodes(workspace_id, id)") catch 0
     _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_props_ws_node_key ON node_props(workspace_id, node_id, key)") catch 0
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_node_props_ws_key_text ON node_props(workspace_id, key, val_text)") catch 0
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_node_props_ws_key_num ON node_props(workspace_id, key, val_num)") catch 0
   }
 
   // Change-log triggers read the current columns, so they go in last. Before
@@ -217,7 +268,32 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     try ensure_prop_time_triggers(db)
     _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('block_templates')") catch 0
     _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('columns_blocks')") catch 0
-    _ = orm.exec_sql(db, "PRAGMA user_version = 1821") catch 0
+    _ = orm.exec_sql(db, "PRAGMA user_version = 1823") catch 0
     try orm.commit(&tx)
+  }
+}
+
+pub struct SqliteHealth {
+  journal_mode: str,
+  integrity: str,
+  ok: bool,
+}
+
+struct PragmaTextRow {
+  val: str,
+}
+
+/// Inspects SQLite WAL journal mode and runs `PRAGMA quick_check` on the opened vault.
+pub fn check_sqlite_health(eng: *const Engine) SqliteHealth in region {
+  jm_rows := orm.query_sql<PragmaTextRow>(&eng.db, "PRAGMA journal_mode") catch []
+  jm: str = "unknown"
+  if jm_rows.len > 0 && jm_rows[0].val.len > 0 { jm = jm_rows[0].val }
+  qc_rows := orm.query_sql<PragmaTextRow>(&eng.db, "PRAGMA quick_check") catch []
+  qc: str = "error"
+  if qc_rows.len > 0 && qc_rows[0].val.len > 0 { qc = qc_rows[0].val }
+  return .{
+    journal_mode: jm,
+    integrity: qc,
+    ok: qc == "ok",
   }
 }

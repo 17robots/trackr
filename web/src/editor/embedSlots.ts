@@ -3,7 +3,7 @@ import { EditorView } from "@codemirror/view";
 import { createSignal } from "solid-js";
 import { parseStandaloneExternalEmbedLine, parseStandaloneMediaLine } from "../mediaEmbeds";
 import { docRows, rowEndingAt, rowStartingAt } from "./embedBlocks";
-import type { ObsidianEditorProps } from "./types";
+import type { MarkdownEditorProps } from "./types";
 import { exitVimInsertIfLoaded } from "./vim";
 
 const mediaWidgetCache = new WeakMap<Text, boolean>();
@@ -90,7 +90,7 @@ function docHasIframeOrMediaWidget(view: EditorView, transactions?: readonly Tra
  * the current view through getView() when it runs.
  */
 export function createEmbedSlots(
-  props: Pick<ObsidianEditorProps, "embedBlockIds" | "mode" | "onExitUp" | "onRowKey" | "onRowSelect" | "rowCell">,
+  props: Pick<MarkdownEditorProps, "embedBlockIds" | "mode" | "onExitUp" | "onRowKey" | "onRowSelect" | "rowCell">,
   getView: () => EditorView | undefined,
 ) {
   /** The rows in the editor's text. */
@@ -152,7 +152,7 @@ export function createEmbedSlots(
           if (btn instanceof HTMLElement && el!.contains(btn)) {
             btn.focus({ preventScroll: true });
           } else {
-            const clickedBlock = t?.closest(".notion-block");
+            const clickedBlock = t?.closest(".doc-block");
             const baseWrap =
               t?.closest(".base-wrap") ??
               (clickedBlock ? clickedBlock.querySelector(".base-wrap") : el!.querySelector(".base-wrap"));
@@ -180,7 +180,7 @@ export function createEmbedSlots(
         }
         const active = document.activeElement;
         if (!active || !el!.contains(active)) {
-          const clickedBlock = t?.closest(".notion-block");
+          const clickedBlock = t?.closest(".doc-block");
           const baseWrap =
             t?.closest(".base-wrap") ??
             (clickedBlock ? clickedBlock.querySelector(".base-wrap") : el!.querySelector(".base-wrap"));
@@ -514,7 +514,7 @@ export function createEmbedSlots(
         return true;
       }
       const compactBtn = scope.querySelector(
-        ".doc-embedded-collapsed-main, .notion-page-link, .notion-inline-btn",
+        ".doc-embedded-collapsed-main, .subpage-link, .doc-inline-btn",
       );
       if (compactBtn instanceof HTMLElement) {
         compactBtn.click();

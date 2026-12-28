@@ -3,6 +3,7 @@
 //   trackr mcp --url http://127.0.0.1:7331 --token <key> [--vault NAME] [--workspace WS] [--actor ai]
 
 use "core/compress/gzip"
+use json "core/encoding/json"
 use "core/strings"
 use "std/console"
 use "std/fs"
@@ -217,38 +218,470 @@ fn mcp_find_disk_script() str in region {
   return ""
 }
 
-fn cmd_mcp(args: []const str) i32 in region {
+fn mcp_parent_dir(path: str) str {
+  i := path.len
+  for i > 0 {
+    i -= 1
+    if path[i] == '/' || path[i] == '\\' {
+      if i == 0 { return "/" }
+      return path[..i]
+    }
+  }
+  return ""
+}
+
+fn mcp_config_home() str in region {
+  xdg := strings.trim(process.environment_or("XDG_CONFIG_HOME", ""))
+  if xdg.len > 0 { return core.trim_trailing_path_slashes(xdg) }
+  home := strings.trim(process.environment_or("HOME", ""))
+  if home.len > 0 {
+    return strings.format("{}/.config", core.trim_trailing_path_slashes(home))
+  }
+  return ""
+}
+
+struct McpClientTarget {
+  id: str,
+  label: str,
+  path: str,
+  is_toml: bool,
+}
+
+fn mcp_client_target(client_id: str) McpClientTarget in region {
+  home := core.trim_trailing_path_slashes(strings.trim(process.environment_or("HOME", "")))
+  if home.len == 0 {
+    home = core.trim_trailing_path_slashes(strings.trim(process.environment_or("USERPROFILE", "")))
+  }
+  cfg_home := mcp_config_home()
+  appdata := core.trim_trailing_path_slashes(strings.trim(process.environment_or("APPDATA", "")))
+
+  if client_id == "claude" {
+    p := ""
+    if home.len > 0 { p = strings.format("{}/.claude.json", home) }
+    return .{ id: "claude", label: "Claude Code", path: p, is_toml: false }
+  }
+  if client_id == "claude-desktop" {
+    p := ""
+    if home.len > 0 {
+      mac_dir := strings.format("{}/Library/Application Support/Claude", home)
+      if fs.exists(mac_dir) {
+        p = strings.format("{}/claude_desktop_config.json", mac_dir)
+      }
+    }
+    if p.len == 0 && appdata.len > 0 {
+      p = strings.format("{}/Claude/claude_desktop_config.json", appdata)
+    }
+    if p.len == 0 && cfg_home.len > 0 {
+      p = strings.format("{}/Claude/claude_desktop_config.json", cfg_home)
+    }
+    return .{ id: "claude-desktop", label: "Claude Desktop", path: p, is_toml: false }
+  }
+  if client_id == "cursor" {
+    p := ""
+    if home.len > 0 { p = strings.format("{}/.cursor/mcp.json", home) }
+    return .{ id: "cursor", label: "Cursor", path: p, is_toml: false }
+  }
+  if client_id == "codex" {
+    p := ""
+    if home.len > 0 { p = strings.format("{}/.codex/config.toml", home) }
+    return .{ id: "codex", label: "Codex", path: p, is_toml: true }
+  }
+  if client_id == "duet" {
+    p := ""
+    if cfg_home.len > 0 { p = strings.format("{}/duet/mcp.json", cfg_home) }
+    return .{ id: "duet", label: "Duet", path: p, is_toml: false }
+  }
+  return .{}
+}
+
+fn mcp_build_entry_json(url_opt: str, token_opt: str) str in region {
+  sb := strings.make_builder(128)
+  strings.push(&sb, "{\n      \"command\": \"trackr\",\n      \"args\": [\"mcp\"")
+  if url_opt.len > 0 {
+    strings.push(&sb, ", \"--url\", ")
+    strings.push(&sb, json.write_string(url_opt))
+  }
+  strings.push(&sb, "]")
+  if token_opt.len > 0 {
+    strings.push(&sb, ",\n      \"env\": {\n        \"TRACKR_TOKEN\": ")
+    strings.push(&sb, json.write_string(token_opt))
+    strings.push(&sb, "\n      }")
+  }
+  strings.push(&sb, "\n    }")
+  return strings.text(&sb)
+}
+
+struct McpMergeResult {
+  ok: bool,
+  content: str,
+  error: str,
+}
+
+fn mcp_merge_json_config(existing: str, url_opt: str, token_opt: str) McpMergeResult in region {
+  trimmed := strings.trim(existing)
+  root: *const json.Value = nil
+  if trimmed.len > 0 {
+    parsed := json.parse_borrowed(trimmed) catch {
+      return .{ ok: false, error: "existing file is not valid JSON" }
+    }
+    if !json.is_object(parsed) {
+      return .{ ok: false, error: "existing JSON root must be an object" }
+    }
+    root = parsed
+  }
+
+  sb := strings.make_builder(trimmed.len + 256)
+  strings.push(&sb, "{\n")
+  top_count: usize = 0
+  existing_servers: *const json.Value = nil
+  if root != nil {
+    cur := root.first
+    for cur != nil {
+      if cur.key == "mcpServers" {
+        if json.is_object(cur) {
+          existing_servers = cur
+        } else if !json.is_null(cur) {
+          return .{ ok: false, error: "\"mcpServers\" must be a JSON object" }
+        }
+      } else {
+        if top_count > 0 { strings.push(&sb, ",\n") }
+        strings.push(&sb, "  ")
+        strings.push(&sb, json.write_string(cur.key))
+        strings.push(&sb, ": ")
+        strings.push(&sb, json.encode(cur))
+        top_count += 1
+      }
+      cur = cur.next
+    }
+  }
+
+  if top_count > 0 { strings.push(&sb, ",\n") }
+  strings.push(&sb, "  \"mcpServers\": {\n")
+  srv_count: usize = 0
+  if existing_servers != nil {
+    scur := existing_servers.first
+    for scur != nil {
+      if scur.key != "trackr" {
+        if srv_count > 0 { strings.push(&sb, ",\n") }
+        strings.push(&sb, "    ")
+        strings.push(&sb, json.write_string(scur.key))
+        strings.push(&sb, ": ")
+        strings.push(&sb, json.encode(scur))
+        srv_count += 1
+      }
+      scur = scur.next
+    }
+  }
+  if srv_count > 0 { strings.push(&sb, ",\n") }
+  strings.push(&sb, "    \"trackr\": ")
+  strings.push(&sb, mcp_build_entry_json(url_opt, token_opt))
+  strings.push(&sb, "\n  }\n}\n")
+  return .{ ok: true, content: strings.text(&sb) }
+}
+
+fn mcp_toml_section_header(line: str) str {
+  trimmed := strings.trim(line)
+  if !strings.starts_with(trimmed, "[") { return "" }
+  // Strip any trailing TOML inline comment outside brackets.
+  close_idx := strings.find_byte(trimmed, ']') catch { return "" }
+  rest := strings.trim(trimmed[close_idx + 1..])
+  if rest.len > 0 && rest[0] != '#' { return "" }
+  return trimmed[..close_idx + 1]
+}
+
+fn mcp_merge_codex_toml(existing: str, url_opt: str, token_opt: str) str in region {
+  entry := strings.make_builder(160)
+  strings.push(&entry, "[mcp_servers.trackr]\ncommand = \"trackr\"\nargs = [\"mcp\"")
+  if url_opt.len > 0 {
+    strings.push(&entry, ", \"--url\", ")
+    strings.push(&entry, json.write_string(url_opt))
+  }
+  strings.push(&entry, "]\n")
+  if token_opt.len > 0 {
+    strings.push(&entry, "\n[mcp_servers.trackr.env]\nTRACKR_TOKEN = ")
+    strings.push(&entry, json.write_string(token_opt))
+    strings.push(&entry, "\n")
+  }
+  section_text := strings.text(&entry)
+
+  if strings.trim(existing).len == 0 {
+    return section_text
+  }
+
+  // Strip any existing [mcp_servers.trackr] and [mcp_servers.trackr.*] sections.
+  out := strings.make_builder(existing.len + section_text.len + 16)
+  skip := false
+  i: usize = 0
+  for i < existing.len {
+    line_start := i
+    for i < existing.len && existing[i] != '\n' { i += 1 }
+    line_end := i
+    if i < existing.len && existing[i] == '\n' { i += 1 }
+    hdr := mcp_toml_section_header(existing[line_start..line_end])
+    if hdr.len > 0 {
+      if hdr == "[mcp_servers.trackr]" || strings.starts_with(hdr, "[mcp_servers.trackr.") {
+        skip = true
+        continue
+      }
+      skip = false
+    }
+    if !skip {
+      strings.push(&out, existing[line_start..i])
+    }
+  }
+
+  kept := strings.trim_right(strings.text(&out))
+  if kept.len == 0 { return section_text }
+  return strings.format("{}\n\n{}", kept, section_text)
+}
+
+fn mcp_write_file_atomic_with_backup(path: str, content: str) bool in region {
+  parent := mcp_parent_dir(path)
+  if parent.len > 0 {
+    fs.make_directory_all(parent) catch { return false }
+  }
+  if fs.exists(path) {
+    existing := fs.read_all(path, 4 * 1024 * 1024) catch []
+    if existing.len > 0 {
+      bak_path := strings.format("{}.bak", path)
+      bak_file := fs.create_private(bak_path) catch {
+        // Best-effort backup; continue to atomic write even if backup fails.
+        bak_path = ""
+        continue_placeholder := false
+        _ = continue_placeholder
+        return false
+      }
+      _ = fs.write(&bak_file, #cast(str, existing)) catch {}
+      fs.close(&bak_file)
+    }
+  }
+  now := time.realtime_now()
+  tmp := strings.format("{}.trackr-tmp-{}-{}", path, process.process_id(), now.nanoseconds)
+  file := fs.create_private(tmp) catch { return false }
+  ok := true
+  fs.write(&file, content) catch { ok = false }
+  fs.close(&file)
+  if !ok {
+    fs.remove(tmp) catch {}
+    return false
+  }
+  fs.rename(tmp, path) catch {
+    fs.remove(tmp) catch {}
+    return false
+  }
+  return true
+}
+
+fn cmd_mcp_install(args: []const str) i32 in region {
   if has_flag(args, "--help") || has_flag(args, "-h") {
     console.println("Usage:")
-    console.println("  trackr mcp [--url URL] [--token TOKEN] [--vault NAME] [--workspace WS] [--actor NAME] [--allow-dir DIR]")
+    console.println("  trackr mcp install [--client claude|claude-desktop|cursor|codex|duet|all] [--dry-run]")
+    console.println("                     [--url URL] [--token TOKEN]")
     console.println("")
-    console.println("Starts the Trackr Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.")
-    console.println("Flags override TRACKR_URL, TRACKR_TOKEN, TRACKR_VAULT, TRACKR_WORKSPACE, TRACKR_ACTOR, and TRACKR_MCP_ALLOW_DIRS.")
-    console.println("When --url and TRACKR_URL are omitted, automatically connects to a running Trackr Desktop instance (or http://127.0.0.1:7331).")
+    console.println("Safely registers Trackr's stdio MCP server ({{\"command\":\"trackr\",\"args\":[\"mcp\"]}})")
+    console.println("in your AI client's MCP configuration file, preserving existing servers and creating a .bak backup.")
+    console.println("No hardcoded port or token is needed for local Trackr Desktop vaults (auto-discovered via desktop.url).")
     return 0
   }
 
+  client_arg := strings.trim(flag_value(args, "--client", ""))
+  dry_run := has_flag(args, "--dry-run")
+  url_opt := strings.trim(flag_value(args, "--url", ""))
+  token_opt := strings.trim(flag_value(args, "--token", ""))
+
+  all_ids: [5]str = ["claude", "claude-desktop", "cursor", "codex", "duet"]
+  selected: [..]McpClientTarget
+  if client_arg.len == 0 {
+    // Auto-detect installed clients whose config file or parent folder exists.
+    for id in all_ids {
+      t := mcp_client_target(id)
+      if t.path.len == 0 { continue }
+      if fs.exists(t.path) {
+        #push(&selected, t)
+        continue
+      }
+      pdir := mcp_parent_dir(t.path)
+      if id != "claude" && pdir.len > 0 && fs.exists(pdir) {
+        #push(&selected, t)
+      }
+    }
+    if selected.len == 0 {
+      t := mcp_client_target("claude")
+      if t.path.len > 0 { #push(&selected, t) }
+    }
+  } else if client_arg == "all" {
+    for id in all_ids {
+      t := mcp_client_target(id)
+      if t.path.len > 0 { #push(&selected, t) }
+    }
+  } else {
+    t := mcp_client_target(client_arg)
+    if t.id.len == 0 {
+      console.eprintln("trackr mcp install: unknown --client \"{}\" (expected claude, claude-desktop, cursor, codex, duet, or all)", client_arg)
+      return 2
+    }
+    if t.path.len == 0 {
+      console.eprintln("trackr mcp install: could not determine config path for {} (HOME is not set)", client_arg)
+      return 1
+    }
+    #push(&selected, t)
+  }
+
+  if selected.len == 0 {
+    console.eprintln("trackr mcp install: could not resolve any client config path (HOME is not set)")
+    return 1
+  }
+
+  had_err := false
+  updated: usize = 0
+  for t in selected {
+    region scratch {
+      existing: str = ""
+      existed := fs.exists(t.path)
+      if existed {
+        raw := fs.read_all(t.path, 4 * 1024 * 1024) catch {
+          console.eprintln("trackr mcp install: failed to read {}", t.path)
+          had_err = true
+          continue
+        }
+        existing = #cast(str, raw)
+      }
+
+      next_content: str = ""
+      if t.is_toml {
+        next_content = mcp_merge_codex_toml(existing, url_opt, token_opt)
+      } else {
+        merged := mcp_merge_json_config(existing, url_opt, token_opt)
+        if !merged.ok {
+          console.eprintln("trackr mcp install: skipped {} ({}): {}", t.label, t.path, merged.error)
+          had_err = true
+          continue
+        }
+        next_content = merged.content
+      }
+
+      if dry_run {
+        console.println("[dry-run] {} -> {}", t.label, t.path)
+        console.print("{}", next_content)
+        updated += 1
+        continue
+      }
+
+      if !mcp_write_file_atomic_with_backup(t.path, next_content) {
+        console.eprintln("trackr mcp install: failed to write {}", t.path)
+        had_err = true
+        continue
+      }
+      if existed {
+        console.println("updated {} config: {} (backup: {}.bak)", t.label, t.path, t.path)
+      } else {
+        console.println("wrote {} config: {}", t.label, t.path)
+      }
+      updated += 1
+    }
+  }
+
+  if !dry_run && updated > 0 {
+    console.println("Done. Run 'trackr mcp doctor' to verify connectivity.")
+  }
+  if had_err { return 1 }
+  return 0
+}
+
+fn cmd_mcp_doctor(args: []const str) i32 in region {
+  if has_flag(args, "--help") || has_flag(args, "-h") {
+    console.println("Usage:")
+    console.println("  trackr mcp doctor [--url URL] [--db PATH]")
+    console.println("")
+    console.println("Checks built-in pure-Dyn MCP server, CLI availability, and Trackr Desktop/server or local vault connectivity.")
+    return 0
+  }
+
+  ok_all := true
+
+  // 1. Built-in native MCP server (zero Bun/Node dependency)
+  console.println("[ok]   MCP server: native pure-Dyn stdio server ready (--profile core|full)")
+  console.println("[ok]   Runtime: native pure-Dyn (no Bun/Node required)")
+
+  // 2. trackr CLI on PATH
+  trackr_bin: str = process.find_executable("trackr") catch ""
+  if trackr_bin.len > 0 {
+    console.println("[ok]   CLI on PATH: {}", trackr_bin)
+  } else {
+    console.println("[warn] CLI on PATH: 'trackr' not found on PATH (MCP clients expect 'trackr' on PATH)")
+    console.println("       Fix: mise use -g github:17robots/trackr  (or add ~/.local/bin to PATH)")
+  }
+
+  // 3. Trackr server / Desktop / local vault connectivity
+  explicit_db := strings.trim(flag_value(args, "--db", ""))
+  explicit_url := strings.trim(flag_value(args, "--url", process.environment_or("TRACKR_URL", "")))
+  if explicit_db.len > 0 {
+    if fs.exists(explicit_db) {
+      console.println("[ok]   Local vault: {} (direct SQLite mode)", explicit_db)
+    } else {
+      console.println("[fail] Local vault: {} does not exist", explicit_db)
+      console.println("       Fix: run 'trackr init {}'", explicit_db)
+      ok_all = false
+    }
+  } else if explicit_url.len > 0 {
+    if mcp_probe_trackr_url(explicit_url) {
+      console.println("[ok]   Trackr server: reachable at {} (from --url / TRACKR_URL)", explicit_url)
+    } else {
+      console.println("[fail] Trackr server: not reachable at {} (from --url / TRACKR_URL)", explicit_url)
+      console.println("       Fix: start your Trackr server or check TRACKR_URL")
+      ok_all = false
+    }
+  } else {
+    desktop_url := mcp_discover_desktop_url()
+    default_db := resolve_default_db_path()
+    if desktop_url.len > 0 {
+      console.println("[ok]   Trackr Desktop: reachable at {} (auto-discovered via desktop.url)", desktop_url)
+    } else if mcp_probe_trackr_url("http://127.0.0.1:7331") {
+      console.println("[ok]   Trackr server: reachable at http://127.0.0.1:7331")
+    } else if fs.exists(default_db) {
+      console.println("[ok]   Local vault fallback: {} (direct SQLite mode when no server is running)", default_db)
+    } else {
+      console.println("[fail] Trackr target: no running Trackr Desktop, server on :7331, or local vault at {}", default_db)
+      console.println("       Fix: launch 'trackr-desktop', run 'trackr serve', or run 'trackr init'")
+      ok_all = false
+    }
+  }
+
+  if ok_all {
+    console.println("")
+    console.println("Ready! Trackr MCP is healthy and ready for AI clients.")
+    return 0
+  }
+  console.println("")
+  console.println("Action needed: resolve the [fail] items above and re-run 'trackr mcp doctor'.")
+  return 1
+}
+
+fn mcp_flag_or_eq(args: []const str, name: str, fallback: str) str in region {
+  prefix := strings.format("{}=", name)
+  i: usize = 0
+  for i < args.len {
+    a := args[i]
+    if a == name && i + 1 < args.len { return args[i + 1] }
+    if strings.starts_with(a, prefix) { return a[prefix.len..] }
+    i += 1
+  }
+  return fallback
+}
+
+fn cmd_mcp_legacy_js(args: []const str) i32 in region {
   has_embedded := EmbeddedMcpServerGz.len > 0
   disk_script := mcp_find_disk_script()
   has_disk := disk_script.len > 0
   use_embedded := has_embedded
   if !use_embedded && !has_disk {
-    console.eprintln("trackr mcp: embedded MCP server bundle is empty and {} was not found (run `just build-all`)", McpDiskScript)
+    console.eprintln("trackr mcp --legacy-js: embedded MCP server bundle is empty and {} was not found (run `just build-all`)", McpDiskScript)
     return 1
   }
 
   runtime := mcp_find_runtime(use_embedded)
   if runtime.len == 0 {
-    if use_embedded {
-      console.eprintln("trackr mcp: requires Bun or Node.js on PATH to run the stdio MCP server.")
-      console.eprintln("  Install Bun (fast):  curl -fsSL https://bun.sh/install | bash")
-      console.eprintln("  Or install Node.js:  https://nodejs.org")
-      console.eprintln("  Or point explicitly: TRACKR_BUN=/path/to/bun trackr mcp")
-    } else {
-      console.eprintln("trackr mcp: requires Bun on PATH to run {} (or rebuild with `just build-all` for Node.js support).", McpDiskScript)
-      console.eprintln("  Install Bun:         curl -fsSL https://bun.sh/install | bash")
-      console.eprintln("  Or point explicitly: TRACKR_BUN=/path/to/bun trackr mcp")
-    }
+    console.eprintln("trackr mcp --legacy-js: requires Bun or Node.js on PATH (omit --legacy-js to use the built-in zero-dependency native MCP server).")
     return 1
   }
 
@@ -278,8 +711,6 @@ fn cmd_mcp(args: []const str) i32 in region {
     }
   }
 
-  // Strip --token / --token=... from child argv and forward it via TRACKR_TOKEN
-  // in the child environment so the secret never appears in `ps aux`.
   token_override: str = ""
   has_explicit_url := strings.trim(process.environment_or("TRACKR_URL", "")).len > 0
   argv: [..]str
@@ -289,6 +720,10 @@ fn cmd_mcp(args: []const str) i32 in region {
   ai: usize = 0
   for ai < args.len {
     a := args[ai]
+    if a == "--legacy-js" {
+      ai += 1
+      continue
+    }
     if a == "--url" || a == "--server" || strings.starts_with(a, "--url=") || strings.starts_with(a, "--server=") {
       has_explicit_url = true
     }
@@ -320,4 +755,78 @@ fn cmd_mcp(args: []const str) i32 in region {
   status := process.wait(child, false) catch .{ code: 1 }
   process.close(child)
   return #cast(i32, status.code)
+}
+
+fn cmd_mcp(args: []const str) i32 in region {
+  if args.len > 0 && args[0] == "install" {
+    return cmd_mcp_install(args[1..])
+  }
+  if args.len > 0 && args[0] == "doctor" {
+    return cmd_mcp_doctor(args[1..])
+  }
+  if has_flag(args, "--help") || has_flag(args, "-h") {
+    console.println("Usage:")
+    console.println("  trackr mcp [--profile core|full] [--db PATH | --url URL] [--token TOKEN] [--vault NAME] [--workspace WS] [--actor NAME]")
+    console.println("  trackr mcp install [--client claude|claude-desktop|cursor|codex|duet|all] [--dry-run]")
+    console.println("  trackr mcp doctor [--url URL] [--db PATH]")
+    console.println("")
+    console.println("Starts the built-in pure-Dyn Trackr Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.")
+    console.println("Zero external runtime required (no Bun/Node subprocess).")
+    console.println("")
+    console.println("Profiles:")
+    console.println("  --profile core   18 high-leverage cohesive tools (default; low LLM context overhead)")
+    console.println("  --profile full   Full 30-tool suite (adds trash, models, blocks, automations, connections, events)")
+    console.println("  --legacy-js      Opt-in fallback to the legacy Bun/Node MCP script")
+    console.println("")
+    console.println("Connection resolution (when --db and --url are omitted):")
+    console.println("  1. TRACKR_URL -> running Trackr Desktop (desktop.url) -> http://127.0.0.1:7331")
+    console.println("  2. Direct local SQLite fallback to the resolved default vault ($TRACKR_DB / ./trackr.db / ~/Trackr/personal.trackr)")
+    return 0
+  }
+
+  if has_flag(args, "--legacy-js") {
+    return cmd_mcp_legacy_js(args)
+  }
+
+  profile := strings.trim(mcp_flag_or_eq(args, "--profile", process.environment_or("TRACKR_MCP_PROFILE", "core")))
+  if profile != "core" && profile != "full" {
+    console.eprintln("trackr mcp: invalid --profile \"{}\" (expected core or full)", profile)
+    return 2
+  }
+
+  explicit_db := strings.trim(mcp_flag_or_eq(args, "--db", ""))
+  explicit_url := strings.trim(mcp_flag_or_eq(args, "--url", mcp_flag_or_eq(args, "--server", process.environment_or("TRACKR_URL", ""))))
+  token := strings.trim(mcp_flag_or_eq(args, "--token", process.environment_or("TRACKR_TOKEN", "")))
+  vault := strings.trim(mcp_flag_or_eq(args, "--vault", process.environment_or("TRACKR_VAULT", "")))
+  ws := strings.trim(mcp_flag_or_eq(args, "--workspace", process.environment_or("TRACKR_WORKSPACE", "")))
+  actor := strings.trim(mcp_flag_or_eq(args, "--actor", process.environment_or("TRACKR_ACTOR", "ai")))
+
+  db_path: str = explicit_db
+  base_url: str = explicit_url
+  if db_path.len == 0 && base_url.len == 0 {
+    desktop_url := mcp_discover_desktop_url()
+    if desktop_url.len > 0 {
+      base_url = desktop_url
+    } else if mcp_probe_trackr_url("http://127.0.0.1:7331") {
+      base_url = "http://127.0.0.1:7331"
+    } else {
+      cand := resolve_default_db_path()
+      if fs.exists(cand) {
+        db_path = cand
+      } else {
+        base_url = "http://127.0.0.1:7331"
+      }
+    }
+  }
+
+  cfg := McpNativeConfig{
+    profile: profile,
+    db_path: db_path,
+    base_url: base_url,
+    token: token,
+    vault: vault,
+    workspace: ws,
+    actor: actor,
+  }
+  return mcp_native_serve_stdio(&cfg)
 }

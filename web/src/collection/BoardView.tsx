@@ -8,10 +8,10 @@ import {
   displayWikilinkLabel,
   getNodeTitleSet,
   isMultiSelectField,
-  notionColorForValue,
+  tagColorForValue,
   parseWikilinkValue,
   type FormField,
-  type NotionColor,
+  type TagColor,
   type PropValue,
   type TrackrNode,
 } from "../api";
@@ -51,7 +51,7 @@ export interface BoardViewProps {
   onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
   addLabel?: string;
   groupField: FormField | undefined;
-  groupColors: Record<string, NotionColor> | undefined;
+  groupColors: Record<string, TagColor> | undefined;
   canEditGroupOptions: boolean;
   canQuickPropChange: boolean;
   canQuickCreate: boolean;
@@ -472,7 +472,7 @@ export function BoardView(props: BoardViewProps) {
                           <For each={props.colNames}>
                             {(targetCol) => {
                               const isCurrent = () => targetCol === colName;
-                              const tColor = () => notionColorForValue(targetCol, props.groupColors);
+                              const tColor = () => tagColorForValue(targetCol, props.groupColors);
                               return (
                                 <button
                                   type="button"
@@ -530,15 +530,15 @@ export function BoardView(props: BoardViewProps) {
           </div>
         </Show>
         <Show when={hasNotes() || stats().total > 0}>
-          <div class="trello-card-badges">
+          <div class="board-card-badges">
             <Show when={hasNotes()}>
-              <span class="trello-badge" title="Has notes">
+              <span class="board-card-badge" title="Has notes">
                 ≡
               </span>
             </Show>
             <Show when={stats().total > 0}>
               <span
-                class={stats().done === stats().total ? "trello-badge done" : "trello-badge"}
+                class={stats().done === stats().total ? "board-card-badge done" : "board-card-badge"}
                 title={`${stats().done} of ${stats().total} checklist items done`}
               >
                 ✓ {stats().done}/{stats().total}
@@ -624,7 +624,7 @@ export function BoardView(props: BoardViewProps) {
             <For each={props.colNames}>
               {(colName) => {
                 const count = () => (props.colMap.get(colName) ?? []).length;
-                const colColor = () => notionColorForValue(colName, props.groupColors);
+                const colColor = () => tagColorForValue(colName, props.groupColors);
                 const over = () => wipLimitOf(colName) > 0 && count() > wipLimitOf(colName);
                 return (
                   <div class={over() ? "board-swimlane-colhead wip-exceeded" : "board-swimlane-colhead"}>
@@ -645,7 +645,7 @@ export function BoardView(props: BoardViewProps) {
           <For each={swimlanes()}>
             {(lane) => {
               const isCollapsed = () => collapsedLanes().has(lane.name);
-              const laneColor = () => notionColorForValue(lane.name);
+              const laneColor = () => tagColorForValue(lane.name);
               return (
                 <div class="board-swimlane-row">
                   <button
@@ -785,7 +785,7 @@ export function BoardView(props: BoardViewProps) {
             (props.choices.length === 0 ||
               props.choices.includes(colName) ||
               colName === UNASSIGNED_GROUP);
-          const colColor = () => notionColorForValue(colName, props.groupColors);
+          const colColor = () => tagColorForValue(colName, props.groupColors);
           const canEditThisOpt = () => colName !== UNASSIGNED_GROUP && canEditLocalSelectGroup();
           const colScroll = createElementScrollWindow({
             enabled: () => items().length >= VIRTUAL_BOARD_COL_MIN,

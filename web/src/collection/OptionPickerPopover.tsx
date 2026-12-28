@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import {
-  ALL_NOTION_COLORS,
+  ALL_TAG_COLORS,
   displayWikilinkLabel,
   formatMultiValue,
   formatWikilinkOption,
@@ -9,11 +9,11 @@ import {
   isMultiSelectField,
   isTemplateNode,
   isTrashedNode,
-  notionColorForValue,
+  tagColorForValue,
   parseMultiValue,
   parseWikilinkValue,
   type FormField,
-  type NotionColor,
+  type TagColor,
   type TrackrNode,
 } from "../api";
 import { isNarrowViewport } from "../app/mobile";
@@ -24,14 +24,14 @@ import { createPointerHoverGuard } from "../pointerHoverGuard";
 interface SelectOptionState {
   type: "select" | "multiselect";
   choices: string[];
-  colors: Record<string, NotionColor>;
+  colors: Record<string, TagColor>;
   sourceCollectionId?: number | null;
   sourceTitle?: string;
 }
 
 interface SelectOptionMutation {
   choices: string[];
-  colors: Record<string, NotionColor>;
+  colors: Record<string, TagColor>;
   choiceRenames?: Record<string, string>;
 }
 
@@ -193,7 +193,7 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
       if (cur.choices.some((c) => c.toLowerCase() === clean.toLowerCase())) return cur;
       return {
         choices: [...cur.choices, clean],
-        colors: { ...cur.colors, [clean]: notionColorForValue(clean) },
+        colors: { ...cur.colors, [clean]: tagColorForValue(clean) },
       };
     });
     setOptionSearch("");
@@ -234,7 +234,7 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
           <div class="opt-selected-bar">
             <For each={selectedVals()}>
               {(sv) => {
-                const color = () => notionColorForValue(sv, props.optInfo.colors);
+                const color = () => tagColorForValue(sv, props.optInfo.colors);
                 return (
                   <span class={`npill npill-${color()} opt-sel-pill`}>
                     <span class={`status-mini-dot ndot-${color()}`} />
@@ -364,7 +364,7 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
         <For each={filteredOpts()}>
           {(opt, optIdx) => {
             const isSelected = () => selectedVals().includes(opt);
-            const color = () => notionColorForValue(opt, props.optInfo.colors);
+            const color = () => tagColorForValue(opt, props.optInfo.colors);
             const isEditingThis = () => editingOptName() === opt;
             return (
               <div class="opt-picker-item">
@@ -454,7 +454,7 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
                             c === opt ? nextLabel : c,
                           );
                           const nextColors = { ...cur.colors };
-                          const oldCol = nextColors[opt] ?? notionColorForValue(opt);
+                          const oldCol = nextColors[opt] ?? tagColorForValue(opt);
                           delete nextColors[opt];
                           nextColors[nextLabel] = oldCol;
                           return {
@@ -479,7 +479,7 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
                     </form>
 
                     <div class="opt-swatch-row">
-                      <For each={ALL_NOTION_COLORS}>
+                      <For each={ALL_TAG_COLORS}>
                         {(c) => (
                           <button
                             type="button"
@@ -514,7 +514,7 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
                             ? cur.choices.filter((c) => c !== opt)
                             : cur.choices.map((c) => (c === opt ? nextLabel : c));
                           const nextColors = { ...cur.colors };
-                          const oldCol = nextColors[opt] ?? notionColorForValue(opt);
+                          const oldCol = nextColors[opt] ?? tagColorForValue(opt);
                           delete nextColors[opt];
                           nextColors[nextLabel] = oldCol;
                           return {
@@ -645,7 +645,7 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
             }}
           >
             <span class="muted">+ Add to</span>
-            <span class={`npill npill-${notionColorForValue(formatWikilinkOption(cleanSearchName()))}`}>
+            <span class={`npill npill-${tagColorForValue(formatWikilinkOption(cleanSearchName()))}`}>
               <span>⊞ {props.optInfo.sourceTitle}: {cleanSearchName()}</span>
             </span>
           </button>
@@ -658,8 +658,8 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
             onClick={() => createAndSelect(cleanSearchName())}
           >
             <span class="muted">Create</span>
-            <span class={`npill npill-${notionColorForValue(cleanSearchName())}`}>
-              <span class={`status-mini-dot ndot-${notionColorForValue(cleanSearchName())}`} />
+            <span class={`npill npill-${tagColorForValue(cleanSearchName())}`}>
+              <span class={`status-mini-dot ndot-${tagColorForValue(cleanSearchName())}`} />
               <span>{cleanSearchName()}</span>
             </span>
           </button>
@@ -673,9 +673,9 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
             onClick={() => createAndSelect(formatWikilinkOption(cleanSearchName()))}
           >
             <span class="muted">Link</span>
-            <span class={`npill npill-${notionColorForValue(formatWikilinkOption(cleanSearchName()))}`}>
+            <span class={`npill npill-${tagColorForValue(formatWikilinkOption(cleanSearchName()))}`}>
               <span
-                class={`status-mini-dot ndot-${notionColorForValue(formatWikilinkOption(cleanSearchName()))}`}
+                class={`status-mini-dot ndot-${tagColorForValue(formatWikilinkOption(cleanSearchName()))}`}
               />
               <span class="pill-wl-label unresolved">{cleanSearchName()}</span>
               <span class="pill-wl-badge unresolved">◌</span>

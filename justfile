@@ -14,6 +14,7 @@ check: ensure-ui-bundle
 test: ensure-ui-bundle
     {{dyn}} test core
     {{dyn}} test server
+    {{dyn}} test cli
 
 # Build the trackr binary (atomic swap so a running server isn't disrupted)
 build: ensure-ui-bundle
@@ -23,6 +24,7 @@ build: ensure-ui-bundle
 
 # Build frontend production bundle and pack it into server/ui_bundle.bin
 build-web:
+    [ -d web/node_modules ] || (cd web && bun install)
     cd web && bun run build
     bun web/scripts/pack-ui.ts
 
@@ -96,13 +98,15 @@ mobile-check:
 
 # Initialize a dev workspace and start the server (serves built UI at http://127.0.0.1:{{port}}).
 # host=0.0.0.0 lets other computers in (needs `./build/trackr token new {{db}}` first).
-serve db="dev.trackr" port="7331" host="127.0.0.1": build-all
+serve db=".local-data/dev.trackr" port="7331" host="127.0.0.1": build-all
+    mkdir -p "$(dirname "{{db}}")"
     ./build/trackr serve "{{db}}" --port "{{port}}" --host "{{host}}"
 
 # Open Trackr in the default browser (starts server if not already listening)
-open db="dev.trackr" port="7331":
+open db=".local-data/dev.trackr" port="7331":
     @if ! curl -sf "http://127.0.0.1:{{port}}/api/v1/meta" >/dev/null 2>&1; then \
       [ -x ./build/trackr ] || { echo "build/trackr not found. Run 'just build-all' first." >&2; exit 1; }; \
+      mkdir -p "$(dirname "{{db}}")"; \
       echo "Starting Trackr on http://127.0.0.1:{{port}} ..."; \
       STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/trackr"; \
       mkdir -p "$STATE_DIR"; \
@@ -112,8 +116,8 @@ open db="dev.trackr" port="7331":
     @(xdg-open "http://127.0.0.1:{{port}}" >/dev/null 2>&1 || open "http://127.0.0.1:{{port}}" >/dev/null 2>&1 || echo "Open http://127.0.0.1:{{port}}")
 
 # Install a systemd --user service so Trackr stays running automatically on login
-install-service db="dev.trackr" port="7331": build-all
-    mkdir -p "$HOME/.config/systemd/user"
+install-service db=(env('HOME') / ".local/share/trackr/personal.trackr") port="7331": build-all
+    mkdir -p "$HOME/.config/systemd/user" "$(dirname "{{db}}")"
     printf '[Unit]\nDescription=Trackr Local Workspace Server\nAfter=network.target\n\n[Service]\nType=simple\nWorkingDirectory="%s"\nExecStart="%s/build/trackr" serve "%s" --port "%s"\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n' "$(pwd)" "$(pwd)" "{{db}}" "{{port}}" > "$HOME/.config/systemd/user/trackr.service"
     systemctl --user daemon-reload
     systemctl --user enable trackr.service
@@ -127,9 +131,9 @@ install-service db="dev.trackr" port="7331": build-all
       echo "Installed & started trackr.service at http://127.0.0.1:{{port}}"; \
     fi
 
-# Run the Trackr MCP server (stdio) against a running Trackr server
-mcp url="http://127.0.0.1:7331":
-    TRACKR_URL="{{url}}" bun mcp/trackr-mcp.ts
+# Run the native Trackr MCP server (stdio) against a running Trackr server or local vault
+mcp url="http://127.0.0.1:7331" profile="core": build
+    ./build/trackr mcp --url "{{url}}" --profile "{{profile}}"
 
 # Sync vendored dyn-orm from sibling ../dyn/dyn-orm
 sync-orm:
@@ -143,8 +147,9 @@ fmt:
     {{dyn}} fmt core
     {{dyn}} fmt server
     {{dyn}} fmt cli
+    {{dyn}} fmt desktop
 
-# Lint TypeScript/TSX across web, mobile, shared, and MCP with Biome
+# Lint TypeScript/TSX across web, mobile, shared, and MCP with Biome + check Dyn formatting
 lint:
     bunx @biomejs/biome lint .
-    {{dyn}} fmt desktop
+    {{dyn}} fmt --check desktop

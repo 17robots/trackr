@@ -1,8 +1,8 @@
 import type { EditorView } from "@codemirror/view";
-import { BLOCK_ID_TAIL_RE, generateBlockId, type NotionColorName } from "../markdownHelpers";
+import { BLOCK_ID_TAIL_RE, generateBlockId, type TextColorName } from "../markdownHelpers";
 
 /* ============================================================================
- * Smart Obsidian Key Commands (Bold/Italic wrap, Smart List Enter, Tab Indent)
+ * Smart Markdown Key Commands (Bold/Italic wrap, Smart List Enter, Tab Indent)
  * ============================================================================ */
 
 export function toggleWrapSelection(view: EditorView, marker: string): boolean {
@@ -330,7 +330,7 @@ export function toggleTaskLine(view: EditorView): boolean {
 const LINE_COMMENT_RE = /^(\s*)%%\s?(.*?)\s?%%(\s*)$/;
 
 /**
- * Toggles Obsidian `%% ... %%` comments:
+ * Toggles Markdown `%% ... %%` comments:
  * - Single-line non-empty selection: wraps/unwraps the selected range.
  * - Multi-line selection: wraps/unwraps every non-blank selected line.
  * - Empty selection (cursor only): wraps/unwraps the current line.
@@ -547,7 +547,7 @@ function stripBlockLinePrefix(text: string): { indent: string; body: string } {
   return { indent: m[1] ?? "", body: text.slice(m[0].length) };
 }
 
-/** Transform a 0-based line (or range of lines) into a target Notion-style block type. */
+/** Transform a 0-based line (or range of lines) into a target block type. */
 export function turnLineRangeInto(
   view: EditorView,
   startLine0: number,
@@ -611,11 +611,11 @@ export function turnLineRangeInto(
   return true;
 }
 
-/** Apply or clear a Notion-style inline text color (`{c:red}...{/c}`) or highlight (`{bg:yellow}...{/bg}`). */
+/** Apply or clear an inline text color (`{c:red}...{/c}`) or highlight (`{bg:yellow}...{/bg}`). */
 export function applyInlineColor(
   view: EditorView,
   kind: "c" | "bg",
-  color: NotionColorName | "default",
+  color: TextColorName | "default",
   lineRange0?: { start: number; end: number },
 ): boolean {
   const doc = view.state.doc;
@@ -714,7 +714,7 @@ export function deleteLineRange(view: EditorView, startLine0: number, endLine0: 
   return true;
 }
 
-/** Ensure a 0-based line ends with an Obsidian `^blockid` anchor and return the block ID. */
+/** Ensure a 0-based line ends with a `^blockid` anchor and return the block ID. */
 export function ensureLineBlockId(view: EditorView, line0: number): string {
   const doc = view.state.doc;
   const ln = Math.max(1, Math.min(doc.lines, line0 + 1));

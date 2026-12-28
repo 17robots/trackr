@@ -15,6 +15,7 @@ import {
   type Workspace,
 } from "../api";
 import { parseNodeIdFromHash } from "../workspacePrefs";
+import { isNarrowViewport } from "./mobile";
 import {
   buildSavedServersPayload,
   isForeignUrl,
@@ -411,7 +412,8 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     const snapPromise = hadLoadedView
       ? Promise.resolve(null)
       : readVaultSnapshot(normUrl, preferredWsId).catch(() => null);
-    const cacheDelayMs = typeof navigator !== "undefined" && !navigator.onLine ? 0 : 140;
+    const cacheDelayMs =
+      (typeof navigator !== "undefined" && !navigator.onLine) || isNarrowViewport() ? 0 : 140;
     const cacheTimer = hadLoadedView
       ? undefined
       : window.setTimeout(() => {
@@ -421,13 +423,19 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
 
     try {
       // Single-request bootstrap collapses meta + models + forms + nodes + blocks + event cursor
-      // into 1 gzipped round-trip. Falls back cleanly for RelayLocalClient, LocalVaultClient or older servers.
+      // into 1 gzipped round-trip. On narrow mobile viewports (without full-offline mode), omit
+      // bodies up front ("0") so initial load is 10-30x smaller and only the open page hydrates.
+      const mobileBootstrapMode = isMobileOfflineEnabled(normUrl)
+        ? "1"
+        : isNarrowViewport()
+          ? "0"
+          : "auto";
       const fetchInitial = async () => {
         let boot: Awaited<ReturnType<TrackrClient["bootstrap"]>> | null = null;
         if (!isRelayVaultUrl(normUrl) && !isLocalVaultUrl(normUrl)) {
           try {
             boot = await c.bootstrap(preferredWsId, {
-              includeBodies: isMobileOfflineEnabled(normUrl) ? "1" : "auto",
+              includeBodies: mobileBootstrapMode,
             });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -491,7 +499,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           ? [{ models: boot!.models ?? [] }, { nodes: boot!.nodes ?? [] }]
           : await Promise.all([
               c.listModels(ws.id),
-              c.listNodes(ws.id, { includeBodies: isMobileOfflineEnabled(normUrl) ? "1" : "auto" }),
+              c.listNodes(ws.id, { includeBodies: mobileBootstrapMode }),
             ]);
         if (isStale()) return;
         setModels(mRes.models);

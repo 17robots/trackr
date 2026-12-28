@@ -23,7 +23,7 @@ function mkNode(
   };
 }
 
-describe("searchEngine Obsidian operators & snippets", () => {
+describe("searchEngine operators & snippets", () => {
   const workFolder = mkNode({ id: 10, title: "Work" });
   const year2026 = mkNode({ id: 11, parent_id: 10, title: "2026" });
   const archiveFolder = mkNode({ id: 12, title: "Archive" });

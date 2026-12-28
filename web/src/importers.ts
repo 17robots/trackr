@@ -1,12 +1,12 @@
 import {
   formatDateRangeValue,
   isImageMime,
-  notionColorForValue,
+  tagColorForValue,
   parseDateRange,
   type BaseSortRule,
   type BaseViewStyle,
   type CollectionFieldSpec,
-  type NotionColor,
+  type TagColor,
   type PropValue,
   type SavedBaseView,
 } from "./api";
@@ -413,8 +413,8 @@ function inferCollectionFieldsFromItems(items: PlannedDoc[]): CollectionFieldSpe
       unique.length <= 16 &&
       (ENUM_LIKE_KEYS.has(low) || (vals.length >= 3 && unique.length <= Math.max(4, Math.floor(vals.length * 0.45))))
     ) {
-      const choiceColors: Record<string, NotionColor> = {};
-      for (const c of unique) choiceColors[c] = notionColorForValue(c);
+      const choiceColors: Record<string, TagColor> = {};
+      for (const c of unique) choiceColors[c] = tagColorForValue(c);
       return { name, type: "select", choices: unique, choiceColors };
     }
 

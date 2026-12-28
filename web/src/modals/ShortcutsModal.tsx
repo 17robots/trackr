@@ -13,7 +13,6 @@ import { backdropCloser, useDialogA11y } from "./backdropCloser";
 const DEFAULT_KEYS_TO_HOTKEY_ID: Record<string, HotkeyActionId> = {
   "⌘+O": "quickOpen",
   "⌘+P": "commandPalette",
-  "⌘+J": "quickCapture",
   "⌘+N": "newPage",
   "⌘+D": "dailyNote",
   "⌘+M": "movePage",

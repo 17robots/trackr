@@ -1,0 +1,351 @@
+// Shared pure-Dyn native HTTP/HTTPS client for 17robots tools (zero `curl` subprocess).
+// Follows up to 5 redirects while dropping `Authorization` on cross-origin hops
+// and refusing `https://` -> `http://` TLS downgrades, and provides `HttpClient` /
+// `http_do_with_pool` for persistent keep-alive TCP/TLS connection reuse.
+
+use "core/io"
+use "core/slice"
+use "core/strings"
+use "std/net/http"
+use "std/time"
+
+pub struct HttpResp {
+  status: u16,
+  raw: []u8,
+  body: []u8,
+  ok: bool,
+}
+
+/// Returns the response body as a `str` view over `resp.body`.
+pub fn body_str(resp: *const HttpResp) str {
+  return #cast(str, resp.body)
+}
+
+/// Reusable HTTP/HTTPS client wrapping a persistent `http.ClientPool` and cached
+/// OS TLS root anchors. Release with `http_client_release` when finished.
+pub nocopy struct HttpClient {
+  pool: http.ClientPool,
+  roots_mem: region = region(label: "kit.http.roots", limit: 8 * 1024 * 1024),
+}
+
+/// Creates a reusable `HttpClient` with keep-alive pooling.
+pub fn http_client_make(tls_verify: bool, timeout_secs: i64) HttpClient {
+  t_ns := 30 * time.Second
+  if timeout_secs > 0 { t_ns = timeout_secs * time.Second }
+  c: HttpClient
+  c.pool.tls_insecure_skip_verify = !tls_verify
+  c.pool.timeout_ns = t_ns
+  return #take(&c)
+}
+
+/// Closes pooled connections and releases cached root anchors owned by `client`.
+pub fn http_client_release(client: *HttpClient) {
+  http.pool_close(&client.pool)
+  client.pool.tls_anchors = []
+  #clear(&client.roots_mem)
+}
+
+fn is_https_url(url: str) bool {
+  return url.len >= 8 && strings.equal_ascii_fold(url[..8], "https://")
+}
+
+fn ensure_client_https_roots(client: *HttpClient, url: str) {
+  if !client.pool.tls_insecure_skip_verify && client.pool.tls_anchors.len == 0 && is_https_url(url) {
+    in client.roots_mem {
+      http.pool_load_system_roots(&client.pool) catch {}
+    }
+  }
+}
+
+/// Performs an HTTP/HTTPS request using `client`'s persistent connection pool.
+pub fn http_client_do(
+  client: *HttpClient,
+  method: str,
+  url: str,
+  headers: []const http.Header,
+  body: []const u8,
+) HttpResp!io.IoErr in region {
+  return try http_do_pooled(nil, client, method, url, headers, body)
+}
+
+/// Performs a single-hop HTTP/HTTPS request using `client`'s persistent connection pool
+/// without following any 3xx redirects.
+pub fn http_client_do_no_redirect(
+  client: *HttpClient,
+  method: str,
+  url: str,
+  headers: []const http.Header,
+  body: []const u8,
+) HttpResp!io.IoErr in region {
+  ensure_client_https_roots(client, url)
+  resp := try http.client_fetch(&client.pool, url, method, headers, body, 0)
+  return wrap_http_resp(resp)
+}
+
+/// Performs an HTTP/HTTPS request using a caller-owned `http.ClientPool`, with
+/// redirect protection (max 5 hops, drops `Authorization` across origins, refuses
+/// `https` -> `http` downgrade).
+pub fn http_do_with_pool(
+  pool: *http.ClientPool,
+  method: str,
+  url: str,
+  headers: []const http.Header,
+  body: []const u8,
+) HttpResp!io.IoErr in region {
+  return try http_do_pooled(pool, nil, method, url, headers, body)
+}
+
+/// Performs an HTTP/HTTPS request with redirect protection (max 5 hops, drops
+/// `Authorization` across origins, refuses `https` -> `http` downgrade).
+pub fn http_do(
+  method: str,
+  url: str,
+  headers: []const http.Header,
+  body: []const u8,
+  tls_verify: bool,
+  timeout_secs: i64,
+) HttpResp!io.IoErr in region {
+  client := http_client_make(tls_verify, timeout_secs)
+  defer http_client_release(&client)
+
+  return try http_client_do(&client, method, url, headers, body)
+}
+
+fn is_redirect_status(status: u16) bool {
+  return status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+fn clone_http_resp(resp: http.ClientResponse) HttpResp in region {
+  if resp.raw.len >= resp.body.len {
+    head_len := resp.raw.len - resp.body.len
+    final_raw := #alloc([]u8, resp.raw.len)
+    if resp.raw.len > 0 { _ = slice.copy(final_raw, resp.raw) }
+    return .{
+      status: resp.status,
+      raw: final_raw,
+      body: final_raw[head_len..],
+      ok: resp.status >= 200 && resp.status < 300,
+    }
+  }
+  final_raw := #clone(resp.raw)
+  final_body := #clone(resp.body)
+  return .{
+    status: resp.status,
+    raw: final_raw,
+    body: final_body,
+    ok: resp.status >= 200 && resp.status < 300,
+  }
+}
+
+fn wrap_http_resp(resp: http.ClientResponse) HttpResp {
+  return .{
+    status: resp.status,
+    raw: resp.raw,
+    body: resp.body,
+    ok: resp.status >= 200 && resp.status < 300,
+  }
+}
+
+struct RedirectPolicy {
+  downgrade: bool,
+  same_origin: bool,
+}
+
+fn inspect_redirect(from: str, to: str) RedirectPolicy {
+  uf := http.parse_url(from) catch { return .{ downgrade: false, same_origin: false } }
+  ut := http.parse_url(to) catch { return .{ downgrade: uf.secure, same_origin: false } }
+  return .{
+    downgrade: uf.secure && !ut.secure,
+    same_origin: uf.secure == ut.secure && uf.port == ut.port && strings.equal_ascii_fold(uf.host, ut.host),
+  }
+}
+
+fn http_do_pooled(
+  ext_pool: *http.ClientPool,
+  client: *HttpClient,
+  method: str,
+  url: str,
+  headers: []const http.Header,
+  body: []const u8,
+) HttpResp!io.IoErr in region out {
+  pool := ext_pool
+  if client != nil { pool = &client.pool }
+  region req_mem(label: "kit.http.redirect", limit: 512 * 1024) {
+    cur_url: str = url
+    cur_method: str = method
+    cur_body: []const u8 = body
+    cur_hdrs: []const http.Header = headers
+
+    hop: u32 = 0
+    for {
+      if client != nil {
+        ensure_client_https_roots(client, cur_url)
+      }
+      hop_mem: region = region(label: "kit.http.hop")
+      resp: http.ClientResponse
+      in hop_mem {
+        resp = try http.client_fetch(pool, cur_url, cur_method, cur_hdrs, cur_body, 0)
+      }
+      if !is_redirect_status(resp.status) || hop >= 5 {
+        in out {
+          return clone_http_resp(resp)
+        }
+      }
+      loc := http.client_header(&resp, "Location") catch ""
+      if loc.len == 0 {
+        in out {
+          return clone_http_resp(resp)
+        }
+      }
+      next_url: str = ""
+      in req_mem {
+        next_url = resolve_location(cur_url, loc)
+      }
+      hop_policy := inspect_redirect(cur_url, next_url)
+      if hop_policy.downgrade {
+        in out {
+          return clone_http_resp(resp)
+        }
+      }
+      if !hop_policy.same_origin {
+        in req_mem {
+          cur_hdrs = without_authorization(cur_hdrs)
+        }
+      }
+      if (resp.status == 303 && cur_method != "GET" && cur_method != "HEAD") ||
+        ((resp.status == 301 || resp.status == 302) && cur_method == "POST") {
+        cur_method = "GET"
+        cur_body = []
+        in req_mem {
+          cur_hdrs = without_body_headers(cur_hdrs)
+        }
+      }
+      cur_url = next_url
+      hop += 1
+    }
+  }
+}
+
+fn is_sensitive_redirect_header(name: str) bool {
+  return strings.equal_ascii_fold(name, "Authorization") ||
+    strings.equal_ascii_fold(name, "Proxy-Authorization") ||
+    strings.equal_ascii_fold(name, "Cookie")
+}
+
+fn without_authorization(headers: []const http.Header) []const http.Header in region {
+  keep: usize = 0
+  for h in headers {
+    if !is_sensitive_redirect_header(h.name) { keep += 1 }
+  }
+  if keep == headers.len { return headers }
+  if keep == 0 { return [] }
+  out := #alloc([]http.Header, keep)
+  idx: usize = 0
+  for h in headers {
+    if !is_sensitive_redirect_header(h.name) {
+      out[idx] = h
+      idx += 1
+    }
+  }
+  return out
+}
+
+fn is_body_header(name: str) bool {
+  return strings.equal_ascii_fold(name, "Content-Type") ||
+    strings.equal_ascii_fold(name, "Content-Length")
+}
+
+fn without_body_headers(headers: []const http.Header) []const http.Header in region {
+  keep: usize = 0
+  for h in headers {
+    if !is_body_header(h.name) { keep += 1 }
+  }
+  if keep == headers.len { return headers }
+  if keep == 0 { return [] }
+  out := #alloc([]http.Header, keep)
+  idx: usize = 0
+  for h in headers {
+    if !is_body_header(h.name) {
+      out[idx] = h
+      idx += 1
+    }
+  }
+  return out
+}
+
+/// True when `a` and `b` have the same scheme, host (case-insensitive), and port.
+pub fn same_origin(a: str, b: str) bool {
+  ua := http.parse_url(a) catch { return false }
+  ub := http.parse_url(b) catch { return false }
+  return ua.secure == ub.secure && ua.port == ub.port && strings.equal_ascii_fold(ua.host, ub.host)
+}
+
+/// True when moving from `from` to `to` drops TLS (`https` -> `http` or unparsable).
+pub fn is_tls_downgrade(from: str, to: str) bool {
+  uf := http.parse_url(from) catch { return false }
+  if !uf.secure { return false }
+  ut := http.parse_url(to) catch { return true }
+  return !ut.secure
+}
+
+fn url_origin(url: str) str {
+  sep := strings.find(url, "://") catch url.len
+  if sep >= url.len { return "" }
+  end := sep + 3
+  for end < url.len && url[end] != '/' && url[end] != '?' && url[end] != '#' { end += 1 }
+  return url[..end]
+}
+
+fn concat2(a: str, b: str) str in region {
+  buf := #alloc([]u8, a.len + b.len)
+  if a.len > 0 { _ = slice.copy(buf[..a.len], a) }
+  if b.len > 0 { _ = slice.copy(buf[a.len..], b) }
+  return #cast(str, buf)
+}
+
+fn concat3(a: str, b: str, c: str) str in region {
+  buf := #alloc([]u8, a.len + b.len + c.len)
+  if a.len > 0 { _ = slice.copy(buf[..a.len], a) }
+  if b.len > 0 { _ = slice.copy(buf[a.len..a.len + b.len], b) }
+  if c.len > 0 { _ = slice.copy(buf[a.len + b.len..], c) }
+  return #cast(str, buf)
+}
+
+fn has_valid_uri_scheme(loc: str) bool {
+  sep := strings.find(loc, "://") catch { return false }
+  if sep == 0 { return false }
+  first := loc[0]
+  if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) { return false }
+  for i in 1..sep {
+    c := loc[i]
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.' {
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+/// Resolves a `Location` header value against `base`.
+pub fn resolve_location(base: str, loc: str) str in region {
+  if has_valid_uri_scheme(loc) { return #clone(loc) }
+  origin := url_origin(base)
+  if strings.starts_with(loc, "//") {
+    sep := strings.find(base, "://") catch 0
+    return concat3(base[..sep], ":", loc)
+  }
+  if loc.len > 0 && loc[0] == '/' { return concat2(origin, loc) }
+  path := base[origin.len..]
+  q := strings.find_byte(path, '?') catch path.len
+  path = path[..q]
+  if loc.len > 0 && loc[0] == '?' { return concat3(origin, path, loc) }
+  slash := strings.find_last_byte(path, '/') catch path.len
+  if slash >= path.len { return concat3(origin, "/", loc) }
+  return concat3(origin, path[..slash + 1], loc)
+}
+
+/// Returns the value of response header `name` (case-insensitive), or `""` when absent.
+pub fn http_header(resp: *const HttpResp, name: str) str {
+  cr := http.ClientResponse{ raw: resp.raw, body: resp.body, status: resp.status }
+  return http.client_header(&cr, name) catch ""
+}

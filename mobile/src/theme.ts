@@ -4,8 +4,8 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import * as RN from "react-native";
 
 export type ConcreteMobileThemeId =
-  | "notion"
-  | "notion-light"
+  | "dark"
+  | "light"
   | "paper"
   | "graphite"
   | "nordic"
@@ -81,9 +81,9 @@ export interface ThemePalette {
 }
 
 export const MOBILE_THEMES: Record<ConcreteMobileThemeId, ThemePalette> = {
-  notion: {
-    id: "notion",
-    name: "Notion Dark",
+  dark: {
+    id: "dark",
+    name: "Dark",
     mode: "dark",
     bg: "#1e1e1e",
     sidebar: "#181818",
@@ -114,9 +114,9 @@ export const MOBILE_THEMES: Record<ConcreteMobileThemeId, ThemePalette> = {
     errBg: "rgba(224, 108, 117, 0.14)",
     backdrop: "rgba(12, 12, 12, 0.65)",
   },
-  "notion-light": {
-    id: "notion-light",
-    name: "Notion Light",
+  light: {
+    id: "light",
+    name: "Light",
     mode: "light",
     bg: "#ffffff",
     sidebar: "#f7f7f5",
@@ -348,8 +348,8 @@ export const MOBILE_THEMES: Record<ConcreteMobileThemeId, ThemePalette> = {
 };
 
 export const MOBILE_THEME_LIST: ThemePalette[] = [
-  MOBILE_THEMES.notion,
-  MOBILE_THEMES["notion-light"],
+  MOBILE_THEMES.dark,
+  MOBILE_THEMES.light,
   MOBILE_THEMES.paper,
   MOBILE_THEMES.graphite,
   MOBILE_THEMES.nordic,
@@ -371,8 +371,10 @@ function resolveThemeId(raw: string | null | undefined): MobileThemeId {
   if (!raw) return "system";
   if (raw === "system") return "system";
   if (raw in MOBILE_THEMES) return raw as ConcreteMobileThemeId;
+  if (raw.endsWith("-light")) return "light";
   if (raw === "nord") return "nordic";
   if (raw === "rose-pine") return "rosepine";
+  if (raw === "notion") return "dark";
   return "system";
 }
 
@@ -381,9 +383,9 @@ export function resolveEffectiveTheme(
   colorScheme: "light" | "dark" | null | undefined,
 ): ThemePalette {
   if (themeId === "system") {
-    return colorScheme === "light" ? MOBILE_THEMES["notion-light"] : MOBILE_THEMES.notion;
+    return colorScheme === "light" ? MOBILE_THEMES.light : MOBILE_THEMES.dark;
   }
-  return MOBILE_THEMES[themeId] ?? MOBILE_THEMES.notion;
+  return MOBILE_THEMES[themeId] ?? MOBILE_THEMES.dark;
 }
 
 function resolveUiScale(raw: string | null | undefined): MobileUiScale {
@@ -425,8 +427,8 @@ interface ThemeCtxValue {
 }
 
 const ThemeCtx = createContext<ThemeCtxValue>({
-  theme: MOBILE_THEMES.notion,
-  themeId: "notion",
+  theme: MOBILE_THEMES.dark,
+  themeId: "dark",
   setThemeId: () => {},
   uiScale: "comfortable",
   scaleFactor: 1.0,

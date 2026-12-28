@@ -1,0 +1,154 @@
+// Unit tests for pure-Dyn native Trackr MCP server (`--profile core|full`) and `trackr doctor`.
+
+use json "core/encoding/json"
+use "core/strings"
+use "std/fs"
+use "std/process"
+use "std/testing"
+use "std/time"
+
+fn mcp_test_dir(tag: str) str in region {
+  now := time.realtime_now()
+  dir := strings.format("/tmp/trackr-mcp-native-{}-{}-{}", tag, process.process_id(), now.nanoseconds)
+  fs.make_directory_all(dir) catch {}
+  return dir
+}
+
+fn mcp_cleanup_dir(dir: str) in region {
+  for e in fs.list(dir) catch [] {
+    region scratch {
+      fs.remove(strings.format("{}/{}", dir, e.name)) catch {}
+    }
+  }
+  fs.remove_directory(dir) catch {}
+}
+
+fn count_json_array(v: *const json.Value) usize {
+  if v == nil || v.kind != .Array { return 0 }
+  n: usize = 0
+  cur := v.first
+  for cur != nil {
+    n += 1
+    cur = cur.next
+  }
+  return n
+}
+
+fn test_mcp_native_initialize_and_profiles() {
+  region {
+    core_cfg := McpNativeConfig{ profile: "core", db_path: ":memory:", actor: "test" }
+    full_cfg := McpNativeConfig{ profile: "full", db_path: ":memory:", actor: "test" }
+
+    // 1. initialize
+    init_resp := mcp_native_process_request(&core_cfg, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+    init_doc := json.parse_borrowed(init_resp) catch &json.Nil
+    init_res := json.object_get(init_doc, "result")
+    testing.expect((json.get<str>(init_res, "protocolVersion") catch "") == "2024-11-05", "initialize returns protocolVersion 2024-11-05")
+    srv_info := json.object_get(init_res, "serverInfo")
+    testing.expect((json.get<str>(srv_info, "name") catch "") == "trackr-mcp", "serverInfo.name is trackr-mcp")
+    instr := json.get<str>(init_res, "instructions") catch ""
+    testing.expect(strings.contains(instr, "--profile core"), "instructions document --profile core|full")
+
+    // 2. notifications/initialized produces no response
+    notif := mcp_native_process_request(&core_cfg, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+    testing.expect(notif.len == 0, "notification yields empty response")
+
+    // 3. tools/list (--profile core vs --profile full)
+    core_list := mcp_native_process_request(&core_cfg, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+    core_doc := json.parse_borrowed(core_list) catch &json.Nil
+    core_tools := json.object_get(json.object_get(core_doc, "result"), "tools")
+    core_n := count_json_array(core_tools)
+    testing.expect(core_n == 18, strings.format("core profile exposes 18 tools, got {}", core_n))
+    testing.expect(strings.contains(core_list, `"trackr_search"`), "core includes trackr_search")
+    testing.expect(strings.contains(core_list, `"trackr_daily_note"`), "core includes trackr_daily_note")
+    testing.expect(strings.contains(core_list, `"trackr_backlinks"`), "core includes trackr_backlinks")
+    testing.expect(strings.contains(core_list, `"trackr_vault_health"`), "core includes trackr_vault_health")
+    testing.expect(!strings.contains(core_list, `"trackr_delete_model"`), "core omits extended management tools")
+
+    full_list := mcp_native_process_request(&full_cfg, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)
+    full_doc := json.parse_borrowed(full_list) catch &json.Nil
+    full_tools := json.object_get(json.object_get(full_doc, "result"), "tools")
+    full_n := count_json_array(full_tools)
+    testing.expect(full_n == 30, strings.format("full profile exposes 30 tools, got {}", full_n))
+    testing.expect(strings.contains(full_list, `"trackr_delete_model"`), "full includes extended management tools")
+    testing.expect(strings.contains(full_list, `"trackr_list_trash"`), "full includes trackr_list_trash")
+    testing.expect(strings.contains(full_list, `"trackr_list_events"`), "full includes trackr_list_events")
+
+    // 4. Unknown method returns -32601
+    unk := mcp_native_process_request(&core_cfg, `{"jsonrpc":"2.0","id":9,"method":"nonexistent/method"}`)
+    testing.expect(strings.contains(unk, "-32601"), "unknown method returns -32601")
+  }
+}
+
+fn test_mcp_native_tools_call_roundtrip_and_doctor() {
+  region {
+    dir := mcp_test_dir("roundtrip")
+    db := strings.format("{}/vault.trackr", dir)
+    defer mcp_cleanup_dir(dir)
+
+    // Initialize vault via CLI
+    init_args: [5]str = ["trackr", "init", db, "--name", "Personal"]
+    testing.expect(run(init_args[..]) == 0, "trackr init succeeds")
+
+    cfg := McpNativeConfig{ profile: "full", db_path: db, actor: "mcp-test" }
+
+    // Create two interlinked pages via tools/call
+    r1 := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"trackr_create_node","arguments":{"title":"Architecture","body_md":"See [[Roadmap]] #design"}}}`,
+    )
+    testing.expect(strings.contains(r1, `"isError":false`), "trackr_create_node succeeds")
+
+    r2 := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"trackr_create_node","arguments":{"title":"Roadmap","body_md":"Back to [[Architecture]] #planning"}}}`,
+    )
+    testing.expect(strings.contains(r2, `"isError":false`), "second trackr_create_node succeeds")
+
+    // Search
+    rs := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"trackr_search","arguments":{"query":"Architecture"}}}`,
+    )
+    testing.expect(strings.contains(rs, `"isError":false`) && strings.contains(rs, "Architecture"), "trackr_search finds Architecture")
+
+    // Backlinks & outgoing wikilinks
+    rb := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"trackr_backlinks","arguments":{"title":"Roadmap"}}}`,
+    )
+    testing.expect(strings.contains(rb, `"isError":false`) && strings.contains(rb, "Architecture"), "trackr_backlinks reports incoming link from Architecture")
+
+    // Tags
+    rt := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"trackr_list_tags","arguments":{}}}`,
+    )
+    testing.expect(strings.contains(rt, `"isError":false`) && strings.contains(rt, "design") && strings.contains(rt, "planning"), "trackr_list_tags lists inline tags")
+
+    // Daily note append + read
+    rd1 := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"trackr_daily_note","arguments":{"date":"2026-12-28","append":"Shipped pure-Dyn MCP"}}}`,
+    )
+    testing.expect(strings.contains(rd1, `"isError":false`) && strings.contains(rd1, "Shipped pure-Dyn MCP"), "trackr_daily_note creates and appends entry")
+
+    // Quick capture
+    rq := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"trackr_quick_capture","arguments":{"title":"Idea","body_md":"Native MCP","tags":["fast","dyn"]}}}`,
+    )
+    testing.expect(strings.contains(rq, `"isError":false`) && strings.contains(rq, "Idea"), "trackr_quick_capture succeeds")
+
+    // Vault health
+    rh := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"trackr_vault_health","arguments":{}}}`,
+    )
+    testing.expect(strings.contains(rh, `"isError":false`) && strings.contains(rh, "wal"), "trackr_vault_health reports WAL SQLite health")
+
+    // trackr doctor --json against this initialized vault exits 0
+    doc_args: [5]str = ["trackr", "doctor", "--db", db, "--json"]
+    testing.expect(run(doc_args[..]) == 0, "trackr doctor --json exits 0 on healthy vault")
+  }
+}

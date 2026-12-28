@@ -16,7 +16,7 @@ import {
 import { flushText } from "./deletion";
 import type { HistoryEntry } from "./modalState";
 import { pageBefore, type MoveRecord, type MoveUndo, type PageBefore } from "./moveUndo";
-import type { CaptureCollectionTarget } from "../QuickCaptureModal";
+import type { CaptureCollectionTarget } from "../paletteHelpers";
 import type { WorkspaceTab } from "../workspacePrefs";
 import { type NodesUpdate } from "./workspaceHelpers";
 import type { WorkspaceSettingsPatch } from "./workspaceSettings";

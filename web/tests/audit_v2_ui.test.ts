@@ -445,7 +445,7 @@ describe("UX-03, UX-04 & UX-14: Mobile z-index layering, LoginScreen autofill, a
 
   test("all themes meet WCAG AA >= 4.5:1 contrast for --muted against --bg and --surface", () => {
     const css = readFileSync(join(WEB_SRC, "styles", "01-base.css"), "utf8");
-    const themes = ["notion", "notion-light", "graphite", "nordic", "rosepine", "paper"];
+    const themes = ["dark", "light", "graphite", "nordic", "rosepine", "paper"];
     for (const theme of themes) {
       const re = new RegExp(`:root\\[data-theme="${theme}"\\]\\s*\\{([\\s\\S]*?)\\n\\}`);
       const m = re.exec(css);
@@ -493,7 +493,7 @@ describe("UX-03, UX-04 & UX-14: Mobile z-index layering, LoginScreen autofill, a
       [pageCss, ".page-cover-reposition-hint"],
       [blocksCss, ".drag-extract-dock"],
       [blocksCss, ".cm-md-image-size-badge"],
-      [blocksCss, ".notion-col-divider-badge"],
+      [blocksCss, ".doc-col-divider-badge"],
       [canvasCss, ".cd-dock"],
       [canvasCss, ".cd-dock-popover"],
       [canvasCss, ".cd-bar-popover"],

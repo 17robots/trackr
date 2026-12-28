@@ -80,49 +80,60 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
         // Check If-None-Match against SQLite's exact mutation stamp BEFORE
         // querying models, nodes, props, blocks, or serializing bootstrap JSON.
         ver := core.db_mutation_version(app.engine)
+        acl_user := ""
+        if !caller_has_unrestricted_read() { acl_user = current_vault_username() }
         boot_etag = strings.format(
-          "\"bs-{}-{x}-{}-{}-{}-{}\"",
+          "\"bs-{}-{x}-{}-{}-{}-{}-{}\"",
           Version,
           ver.boot_nonce,
           ws_id,
           mode_tag,
           ver.data_version,
           ver.total_changes,
+          acl_user,
         )
         if inm.len > 0 && (inm == boot_etag || inm == strings.format("W/{}", boot_etag)) {
           not_modified = true
-        } else if ws_id > 0 {
-          event_seq = core.latest_event_seq(app.engine, ws_id) catch 0
-          models = core.list_models(app.engine, ws_id) catch []
-          max_body_bytes = resolve_sql_body_limit(app.engine, ws_id, body_mode)
-          if models.len > 0 {
-            forms_json = core.workspace_model_forms_json(app.engine, ws_id, models)
-          }
-          cap_bytes: i64 = 0
-          if max_body_bytes > 0 { cap_bytes = max_body_bytes }
-          res_nodes := core.NodesWithOmitted{}
-          for _ in 0..1 {
-            res_nodes = core.query_collection_with_omitted( app.engine, .{
-              workspace_id: ws_id,
-              scope: .Global,
-              omit_bodies: max_body_bytes == 0,
-              max_body_bytes: cap_bytes,
-              limit: core.NoLimit,
-            }) catch {
-              load_err = 2
-              break
-            }
-          }
-          if load_err == 0 {
-            nodes = res_nodes.nodes
-            body_omitted = res_nodes.body_omitted
-            if nodes.len > 0 {
-              all_models = core.list_workspace_node_models(app.engine, ws_id) catch []
-              all_props = core.list_workspace_props(app.engine, ws_id) catch []
-            }
-            blocks = core.list_all_blocks(app.engine, ws_id) catch []
-          }
         }
+      }
+    }
+    // Run the heavy workspace scan on the concurrent WAL reader pool so writers
+    // never block on multi-MB bootstrap queries.
+    if load_err == 0 && !not_modified && ws_id > 0 {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      reng := rlease.engine
+      event_seq = core.latest_event_seq(reng, ws_id) catch 0
+      models = core.list_models(reng, ws_id) catch []
+      max_body_bytes = resolve_sql_body_limit(reng, ws_id, body_mode)
+      if models.len > 0 {
+        forms_json = core.workspace_model_forms_json(reng, ws_id, models)
+      }
+      cap_bytes: i64 = 0
+      if max_body_bytes > 0 { cap_bytes = max_body_bytes }
+      res_nodes := core.NodesWithOmitted{}
+      for _ in 0..1 {
+        res_nodes = core.query_collection_with_omitted( reng, .{
+          workspace_id: ws_id,
+          scope: .Global,
+          omit_bodies: max_body_bytes == 0,
+          max_body_bytes: cap_bytes,
+          limit: core.NoLimit,
+        }) catch {
+          load_err = 2
+          break
+        }
+      }
+      if load_err == 0 {
+        filtered := filter_nodes_with_omitted_by_acl(reng, ws_id, res_nodes.nodes, res_nodes.body_omitted)
+        nodes = filtered.nodes
+        body_omitted = filtered.body_omitted
+        if nodes.len > 0 {
+          all_models = core.list_workspace_node_models(reng, ws_id) catch []
+          all_props = core.list_workspace_props(reng, ws_id) catch []
+        }
+        raw_blocks := core.list_all_blocks(reng, ws_id) catch []
+        blocks = filter_blocks_by_acl(reng, ws_id, raw_blocks)
       }
     }
     if load_err == 1 {
@@ -216,14 +227,15 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
     max_body_bytes: i64 = -1
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      max_body_bytes = resolve_sql_body_limit(app.engine, ws_id, body_mode)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      reng := rlease.engine
+      max_body_bytes = resolve_sql_body_limit(reng, ws_id, body_mode)
       cap_bytes: i64 = 0
       if max_body_bytes > 0 { cap_bytes = max_body_bytes }
       res_nodes := core.NodesWithOmitted{}
       for _ in 0..1 {
-        res_nodes = core.query_collection_with_omitted( app.engine, .{
+        res_nodes = core.query_collection_with_omitted( reng, .{
           workspace_id: ws_id,
           scope: .Global,
           omit_bodies: max_body_bytes == 0,
@@ -235,11 +247,12 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
         }
       }
       if ok {
-        nodes = res_nodes.nodes
-        body_omitted = res_nodes.body_omitted
+        filtered := filter_nodes_with_omitted_by_acl(reng, ws_id, res_nodes.nodes, res_nodes.body_omitted)
+        nodes = filtered.nodes
+        body_omitted = filtered.body_omitted
         if nodes.len > 0 {
-          all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
-          all_props = core.list_props_for_nodes(app.engine, ws_id, nodes) catch []
+          all_models = core.list_node_models_for_nodes(reng, ws_id, nodes) catch []
+          all_props = core.list_props_for_nodes(reng, ws_id, nodes) catch []
         }
       }
     }
@@ -345,6 +358,12 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
           }
         }
         if err_status == 0 {
+          if strings.contains(body_md, "@") {
+            who := caller_user
+            if who.len == 0 { who = request_actor(req) }
+            n_notifs := core.notify_new_mentions(app.engine, ws_id, made.node.id, made.node.title, who, "mention", "", body_md)
+            if n_notifs > 0 { publish_notify_sse(app.engine.boot_nonce, ws_id, made.node.id) }
+          }
           preloaded = preload_made_page(app.engine, made)
         }
       }
@@ -457,12 +476,15 @@ fn handle_batch_node_bodies(res: *http.Response, req: *const http.Request, app: 
     rows: []const core.NodeBodyRow
     ok := true
     if ids.len > 0 {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      for _ in 0..1 {
-        rows = core.list_node_bodies_by_ids(app.engine, ws_id, ids) catch {
-          ok = false
-          break
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      allowed_ids := filter_ids_by_acl(rlease.engine, ws_id, ids)
+      if allowed_ids.len > 0 {
+        for _ in 0..1 {
+          rows = core.list_node_bodies_by_ids(rlease.engine, ws_id, allowed_ids) catch {
+            ok = false
+            break
+          }
         }
       }
     }
@@ -488,19 +510,29 @@ fn handle_get_node(res: *http.Response, req: *const http.Request, app: *ServerAp
     mnames: []const str
     props: []const core.NodeProp
     found := true
+    denied := false
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      for _ in 0..1 {
-        node = core.get_node(app.engine, ws_id, node_id) catch {
-          found = false
-          break
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      reng := rlease.engine
+      if !caller_has_unrestricted_read() && !core.can_user_read_node(reng, ws_id, node_id, current_vault_username(), false) {
+        denied = true
+      } else {
+        for _ in 0..1 {
+          node = core.get_node(reng, ws_id, node_id) catch {
+            found = false
+            break
+          }
+        }
+        if found {
+          mnames = core.list_node_models(reng, node.id) catch []
+          props = core.list_props(reng, node.id) catch []
         }
       }
-      if found {
-        mnames = core.list_node_models(app.engine, node.id) catch []
-        props = core.list_props(app.engine, node.id) catch []
-      }
+    }
+    if denied {
+      try send_json(res, 403, encode_error("access denied to this page"))
+      return
     }
     if !found {
       try send_json(res, 404, encode_error("node not found"))
@@ -604,6 +636,31 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
         err_status = 403
         err_msg = perm_err
       } else {
+        prev_body := ""
+        prev_comments := ""
+        new_comments := ""
+        has_new_comments := false
+        for p in patch_props {
+          if p.key == "_comments" && strings.contains(p.val_text, "@") {
+            has_new_comments = true
+            new_comments = p.val_text
+            break
+          }
+        }
+        need_prev_body := upd.body_md.valid && strings.contains(upd.body_md.value, "@")
+        if need_prev_body {
+          prev_n := core.get_node(app.engine, ws_id, node_id) catch .{}
+          prev_body = prev_n.body_md
+        }
+        if has_new_comments {
+          old_props := core.list_props(app.engine, node_id) catch []
+          for op in old_props {
+            if op.key == "_comments" {
+              prev_comments = op.val_text
+              break
+            }
+          }
+        }
         for _ in 0..1 {
           node = core.patch_node( app.engine, .{
             update: upd,
@@ -624,6 +681,18 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
           }
         }
         if err_status == 0 {
+          who := caller_user
+          if who.len == 0 { who = request_actor(req) }
+          notified: i64 = 0
+          if need_prev_body {
+            notified += core.notify_new_mentions(app.engine, ws_id, node.id, node.title, who, "mention", prev_body, upd.body_md.value)
+          }
+          if has_new_comments {
+            notified += core.notify_new_mentions(app.engine, ws_id, node.id, node.title, who, "comment_mention", prev_comments, new_comments)
+          }
+          if notified > 0 {
+            publish_notify_sse(app.engine.boot_nonce, ws_id, node.id)
+          }
           mnames = core.list_node_models(app.engine, node.id) catch []
           props = core.list_props(app.engine, node.id) catch []
         }
@@ -690,17 +759,22 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
     all_props: []const core.NodeProp
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      reng := rlease.engine
       for _ in 0..1 {
-        nodes = core.query_collection(app.engine, q) catch {
+        nodes = core.query_collection(reng, q) catch {
           ok = false
           break
         }
       }
+      if ok {
+        filtered := filter_nodes_with_omitted_by_acl(reng, ws_id, nodes, [])
+        nodes = filtered.nodes
+      }
       if ok && nodes.len > 0 {
-        all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
-        all_props = core.list_props_for_nodes(app.engine, ws_id, nodes) catch []
+        all_models = core.list_node_models_for_nodes(reng, ws_id, nodes) catch []
+        all_props = core.list_props_for_nodes(reng, ws_id, nodes) catch []
       }
     }
     if !ok {
@@ -720,10 +794,10 @@ fn handle_list_all_blocks(res: *http.Response, req: *const http.Request, app: *S
     blocks: []const core.ContainerBlock
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        blocks = core.list_all_blocks(app.engine, ws_id) catch {
+        blocks = core.list_all_blocks(rlease.engine, ws_id) catch {
           ok = false
           break
         }
@@ -750,10 +824,10 @@ fn handle_list_blocks(res: *http.Response, req: *const http.Request, app: *Serve
     blocks: []const core.ContainerBlock
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        blocks = core.list_blocks(app.engine, ws_id, cid) catch {
+        blocks = core.list_blocks(rlease.engine, ws_id, cid) catch {
           ok = false
           break
         }
@@ -881,13 +955,18 @@ fn handle_collection_rows(res: *http.Response, req: *const http.Request, app: *S
     res_rows := core.CollectionRowsPreloaded{}
     found := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        res_rows = core.collection_rows_preloaded(app.engine, ws_id, bid, omit_body) catch {
+        res_rows = core.collection_rows_preloaded(rlease.engine, ws_id, bid, omit_body) catch {
           found = false
           break
         }
+      }
+      if found {
+        filtered := filter_nodes_with_omitted_by_acl(rlease.engine, ws_id, res_rows.nodes, res_rows.body_omitted)
+        res_rows.nodes = filtered.nodes
+        res_rows.body_omitted = filtered.body_omitted
       }
     }
     if !found {
@@ -897,6 +976,121 @@ fn handle_collection_rows(res: *http.Response, req: *const http.Request, app: *S
     max_body_bytes: i64 = -1
     if omit_body { max_body_bytes = 0 }
     try send_json(res, 200, encode_nodes_preloaded_with_omitted(res_rows.nodes, res_rows.models, res_rows.props, max_body_bytes, res_rows.body_omitted))
+  }
+}
+
+fn write_query_agg_stats(w: *json.Writer, s: core.QueryAggStats) {
+  json.object_begin(w)
+  json.field(w, "count", s.count)
+  json.field(w, "num_count", s.num_count)
+  if s.num_count > 0 {
+    json.field(w, "sum", s.sum)
+    json.field(w, "avg", s.avg)
+    json.field(w, "min", s.min)
+    json.field(w, "max", s.max)
+  }
+  json.object_end(w)
+}
+
+fn encode_collection_query_result(r: *const core.BlockCollectionQueryResult, omit_body: bool) str in region {
+  size: usize = 512 + r.groups.len * 160
+  for n in r.nodes {
+    size += core.node_json_size_opts(n, omit_body)
+  }
+  for m in r.models {
+    size += jsize(m.name)
+  }
+  for p in r.props {
+    size += core.prop_json_size(p)
+  }
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.field(&w, "total", r.total)
+  json.field(&w, "offset", r.offset)
+  json.field(&w, "limit", r.limit)
+  json.field(&w, "has_more", r.has_more)
+  json.key(&w, "summary")
+  write_query_agg_stats(&w, r.summary)
+  json.key(&w, "groups")
+  json.array_begin(&w)
+  for g in r.groups {
+    json.object_begin(&w)
+    json.field(&w, "value", g.value)
+    json.key(&w, "stats")
+    write_query_agg_stats(&w, g.stats)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.key(&w, "nodes")
+  json.array_begin(&w)
+  for i in 0..r.nodes.len {
+    n := r.nodes[i]
+    om := omit_body
+    if i < r.body_omitted.len { om = r.body_omitted[i] }
+    core.write_node_preloaded_opts(&w, n, r.models, r.props, om)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return finish_or_fail(&w)
+}
+
+// Server-side collection query: filters, substring search, sorting, group
+// aggregations, and cursor/offset pagination executed on the WAL reader pool.
+fn handle_collection_query(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.collection_query", limit: 64 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    bid := parse_id_param(req, "bid") catch {
+      try send_json(res, 400, encode_error("invalid block id"))
+      return
+    }
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    filters := core.parse_filters(json.object_get(doc, "filters"))
+    search := json.get<str>(doc, "search") catch ""
+    sort_field := json.get<str>(doc, "sort_field") catch ""
+    sort_desc := json.get<bool>(doc, "sort_desc") catch false
+    group_by := json.get<str>(doc, "group_by") catch ""
+    agg_field := json.get<str>(doc, "agg_field") catch ""
+    offset := json.get<i64>(doc, "offset") catch 0
+    limit := json.get<i64>(doc, "limit") catch core.CollectionQueryDefaultLimit
+    omit_body := json.get<bool>(doc, "omit_body") catch true
+
+    result := core.BlockCollectionQueryResult{}
+    found := true
+    {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      for _ in 0..1 {
+        result = core.run_block_collection_query(rlease.engine, .{
+          workspace_id: ws_id,
+          block_id: bid,
+          filters: filters,
+          search: search,
+          sort_field: sort_field,
+          sort_desc: sort_desc,
+          group_by: group_by,
+          agg_field: agg_field,
+          offset: offset,
+          limit: limit,
+          omit_body: omit_body,
+          viewer_username: current_vault_username(),
+          unrestricted_read: caller_has_unrestricted_read(),
+        }) catch {
+          found = false
+          break
+        }
+      }
+    }
+    if !found {
+      try send_json(res, 404, encode_error("collection not found"))
+      return
+    }
+    try send_json(res, 200, encode_collection_query_result(&result, omit_body))
   }
 }
 
@@ -1037,17 +1231,22 @@ fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *Serv
     all_props: []const core.NodeProp
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      reng := rlease.engine
       for _ in 0..1 {
-        nodes = core.search_nodes(app.engine, ws_id, q, limit) catch {
+        nodes = core.search_nodes(reng, ws_id, q, limit) catch {
           ok = false
           break
         }
       }
+      if ok {
+        filtered := filter_nodes_with_omitted_by_acl(reng, ws_id, nodes, [])
+        nodes = filtered.nodes
+      }
       if ok && nodes.len > 0 {
-        all_models = core.list_node_models_for_nodes(app.engine, ws_id, nodes) catch []
-        all_props = core.list_props_for_nodes(app.engine, ws_id, nodes) catch []
+        all_models = core.list_node_models_for_nodes(reng, ws_id, nodes) catch []
+        all_props = core.list_props_for_nodes(reng, ws_id, nodes) catch []
       }
     }
     if !ok {
@@ -1077,18 +1276,19 @@ fn handle_list_events(res: *http.Response, req: *const http.Request, app: *Serve
     events: []const core.EventRecord
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      reng := rlease.engine
       if order == "desc" {
         for _ in 0..1 {
-          events = core.list_recent_events(app.engine, ws_id, limit) catch {
+          events = core.list_recent_events(reng, ws_id, limit) catch {
             ok = false
             break
           }
         }
       } else {
         for _ in 0..1 {
-          events = core.list_events(app.engine, ws_id, since_seq, limit) catch {
+          events = core.list_events(reng, ws_id, since_seq, limit) catch {
             ok = false
             break
           }

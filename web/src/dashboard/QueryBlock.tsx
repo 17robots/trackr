@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { notionColorForValue, type PageBlock, type TrackrNode } from "../api";
+import { tagColorForValue, type PageBlock, type TrackrNode } from "../api";
 import { currentUser } from "../app/access";
 import { pageIcon } from "../pageView";
 import { evaluateQueryWidget } from "./dashboardEngine";
@@ -119,7 +119,7 @@ export function QueryBlock(props: QueryBlockProps) {
                   <span class="dash-query-ico">{pageIcon(n)}</span>
                   <span class="dash-query-title">{n.title}</span>
                   <Show when={statusVal()}>
-                    <span class={`compact-prop-pill npill-${notionColorForValue(statusVal())}`}>
+                    <span class={`compact-prop-pill npill-${tagColorForValue(statusVal())}`}>
                       {statusVal()}
                     </span>
                   </Show>

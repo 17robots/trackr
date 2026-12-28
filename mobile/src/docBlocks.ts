@@ -1175,7 +1175,7 @@ function parseIsoDatePart(part: string): {
 }
 
 /**
- * Formats an ISO date or date-range property value into a compact Obsidian-style
+ * Formats an ISO date or date-range property value into a compact
  * single-line string (e.g. `Apr 20, 2026`, `Apr 20, 2026 · 09:30`, `Apr 20 → Apr 22, 2026`).
  */
 export function formatPeekDateDisplay(raw: string): string {
@@ -1212,7 +1212,7 @@ export function formatPeekDateDisplay(raw: string): string {
 }
 
 /**
- * Walks parent_id ancestors for an Obsidian-style top-of-note breadcrumb trail
+ * Walks parent_id ancestors for a top-of-note breadcrumb trail
  * (ordered outermost → immediate parent), skipping hidden backing-list nodes.
  */
 export function resolvePeekBreadcrumb(
@@ -1247,7 +1247,7 @@ function escapeRegExpStr(s: string): string {
 }
 
 /**
- * Finds active notes that reference `target` via Obsidian `[[Wikilinks]]` in body
+ * Finds active notes that reference `target` via `[[Wikilinks]]` in body
  * markdown or via wikilinks in frontmatter properties.
  */
 export function findPeekBacklinks(

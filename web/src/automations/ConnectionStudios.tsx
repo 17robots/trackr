@@ -43,8 +43,8 @@ export interface StudioActions {
   }) => Promise<TestConnectionOutputResult | null>;
 }
 
-/** One quiet Obsidian-style frontmatter Property row. */
-function ObsidianPropField(props: {
+/** One quiet frontmatter Property row. */
+function PropField(props: {
   field: StudioPropField;
   value: unknown;
   resources?: ConnectionResources | null;
@@ -168,7 +168,7 @@ function ObsidianPropField(props: {
 }
 
 /* =========================================================================
- * INPUT STUDIO (Obsidian Properties + Live Sample & Emitted Variables)
+ * INPUT STUDIO (Properties + Live Sample & Emitted Variables)
  * ========================================================================= */
 
 export function InputStudioView(props: {
@@ -375,7 +375,7 @@ export function InputStudioView(props: {
 
         <For each={kindSpec().fields}>
           {(f) => (
-            <ObsidianPropField
+            <PropField
               field={f}
               value={config()[f.key]}
               resources={liveRes()}
@@ -454,7 +454,7 @@ export function InputStudioView(props: {
 }
 
 /* =========================================================================
- * OUTPUT STUDIO (Obsidian Properties + Markdown Body + Quiet Inspector)
+ * OUTPUT STUDIO (Properties + Markdown Body + Quiet Inspector)
  * ========================================================================= */
 
 export function OutputStudioView(props: {
@@ -653,7 +653,7 @@ export function OutputStudioView(props: {
 
           <For each={kindSpec().fields}>
             {(f) => (
-              <ObsidianPropField
+              <PropField
                 field={f}
                 value={config()[f.key]}
                 resources={liveRes()}
@@ -683,7 +683,7 @@ export function OutputStudioView(props: {
         </Show>
       </div>
 
-      {/* Quiet Obsidian-style Right Inspector */}
+      {/* Quiet Right Inspector */}
       <aside class="obs-inspector">
         <div class="obs-insp-tabs">
           <button type="button" class={inspTab() === "preview" ? "obs-insp-tab active" : "obs-insp-tab"} onClick={() => setInspTab("preview")}>
@@ -953,7 +953,7 @@ export function ConnectionDetailStudio(props: {
           </span>
         </div>
 
-        {/* Auto-Loaded Live Account Variables in Obsidian Frontmatter Properties Style */}
+        {/* Auto-Loaded Live Account Variables in Frontmatter Properties Style */}
         <div class="obs-props">
           <div class="obs-props-head">
             <span>Properties · Live Account Variables</span>

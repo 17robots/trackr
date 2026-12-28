@@ -1,0 +1,226 @@
+// Subtree Read/Write Page ACL routes & server-side read visibility filters.
+//
+//   GET    /api/v1/workspaces/:ws/nodes/:id/acl
+//   PUT    /api/v1/workspaces/:ws/nodes/:id/acl
+//   DELETE /api/v1/workspaces/:ws/nodes/:id/acl/:username
+
+use "core/io"
+use json "core/encoding/json"
+use "core/strings"
+use "std/net/http"
+use core "../core"
+use sq "vendor/sqlite"
+
+fn caller_has_unrestricted_read() bool {
+  if vault_is_admin || vault_access == "owner" { return true }
+  return strings.trim(current_vault_username()).len == 0
+}
+
+struct FilteredNodesResult {
+  nodes: []core.Node,
+  body_omitted: []bool,
+}
+
+fn filter_nodes_with_omitted_by_acl(
+  eng: *const core.Engine,
+  ws_id: i64,
+  nodes: []const core.Node,
+  body_omitted: []const bool,
+) FilteredNodesResult in region {
+  if caller_has_unrestricted_read() || nodes.len == 0 {
+    out_n := #alloc([]core.Node, nodes.len)
+    for i in 0..nodes.len { out_n[i] = nodes[i] }
+    out_o := #alloc([]bool, body_omitted.len)
+    for i in 0..body_omitted.len { out_o[i] = body_omitted[i] }
+    return .{ nodes: out_n, body_omitted: out_o }
+  }
+  hidden := core.hidden_node_ids_for_user(eng, ws_id, current_vault_username(), false)
+  defer #clear(&hidden)
+  if hidden.len == 0 {
+    out_n := #alloc([]core.Node, nodes.len)
+    for i in 0..nodes.len { out_n[i] = nodes[i] }
+    out_o := #alloc([]bool, body_omitted.len)
+    for i in 0..body_omitted.len { out_o[i] = body_omitted[i] }
+    return .{ nodes: out_n, body_omitted: out_o }
+  }
+  kept_n: [..]core.Node
+  kept_o: [..]bool
+  #reserve(&kept_n, nodes.len)
+  #reserve(&kept_o, body_omitted.len)
+  for i in 0..nodes.len {
+    is_hid := hidden[nodes[i].id] catch false
+    if is_hid { continue }
+    #push(&kept_n, nodes[i])
+    if i < body_omitted.len { #push(&kept_o, body_omitted[i]) }
+  }
+  return .{ nodes: kept_n[..], body_omitted: kept_o[..] }
+}
+
+fn filter_blocks_by_acl(
+  eng: *const core.Engine,
+  ws_id: i64,
+  blocks: []const core.ContainerBlock,
+) []core.ContainerBlock in region {
+  if caller_has_unrestricted_read() || blocks.len == 0 {
+    out := #alloc([]core.ContainerBlock, blocks.len)
+    for i in 0..blocks.len { out[i] = blocks[i] }
+    return out
+  }
+  hidden := core.hidden_node_ids_for_user(eng, ws_id, current_vault_username(), false)
+  defer #clear(&hidden)
+  if hidden.len == 0 {
+    out := #alloc([]core.ContainerBlock, blocks.len)
+    for i in 0..blocks.len { out[i] = blocks[i] }
+    return out
+  }
+  kept: [..]core.ContainerBlock
+  #reserve(&kept, blocks.len)
+  for b in blocks {
+    is_hid := hidden[b.container_id] catch false
+    if is_hid { continue }
+    #push(&kept, b)
+  }
+  return kept[..]
+}
+
+fn filter_ids_by_acl(eng: *const core.Engine, ws_id: i64, ids: []const i64) []i64 in region {
+  if caller_has_unrestricted_read() || ids.len == 0 {
+    out := #alloc([]i64, ids.len)
+    for i in 0..ids.len { out[i] = ids[i] }
+    return out
+  }
+  hidden := core.hidden_node_ids_for_user(eng, ws_id, current_vault_username(), false)
+  defer #clear(&hidden)
+  if hidden.len == 0 {
+    out := #alloc([]i64, ids.len)
+    for i in 0..ids.len { out[i] = ids[i] }
+    return out
+  }
+  kept: [..]i64
+  #reserve(&kept, ids.len)
+  for id in ids {
+    is_hid := hidden[id] catch false
+    if is_hid { continue }
+    #push(&kept, id)
+  }
+  return kept[..]
+}
+
+fn encode_acl_rules(rules: []const core.PageAclRule) str in region {
+  size: usize = 64
+  for r in rules {
+    size += 128 + jsize(r.username) + jsize(r.role) + jsize(r.updated_at)
+  }
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.key(&w, "rules")
+  json.array_begin(&w)
+  for r in rules {
+    json.object_begin(&w)
+    json.field(&w, "workspace_id", r.workspace_id)
+    json.field(&w, "node_id", r.node_id)
+    json.field(&w, "username", r.username)
+    json.field(&w, "role", r.role)
+    json.field(&w, "updated_at", r.updated_at)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return finish_or_fail(&w)
+}
+
+fn handle_list_page_acl(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.list_page_acl", limit: 2 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+    rules: []const core.PageAclRule
+    ok := true
+    {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      for _ in 0..1 {
+        rules = core.list_page_acl(rlease.engine, ws_id, node_id) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to load page ACL"))
+      return
+    }
+    try send_json(res, 200, encode_acl_rules(rules))
+  }
+}
+
+fn handle_upsert_page_acl(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.upsert_page_acl", limit: 2 * 1024 * 1024) {
+    if !(try require_vault_owner(res)) { return }
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    username := strings.trim(json.get<str>(doc, "username") catch "")
+    role := strings.trim(json.get<str>(doc, "role") catch "")
+    rules: []const core.PageAclRule
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        _ = core.set_page_acl(app.engine, ws_id, node_id, username, role) catch {
+          err_status = 400
+          m := core.last_error(app.engine)
+          if m.len == 0 { m = "failed to update page ACL" }
+          err_msg = #clone(m)
+          break
+        }
+      }
+      if err_status == 0 {
+        rules = core.list_page_acl(app.engine, ws_id, node_id) catch []
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, encode_acl_rules(rules))
+  }
+}
+
+fn handle_delete_page_acl(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.delete_page_acl", limit: 2 * 1024 * 1024) {
+    if !(try require_vault_owner(res)) { return }
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+    raw_user := http.param(req, "username") catch ""
+    username := decode_url_segment(raw_user)
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      _ = core.delete_page_acl(app.engine, ws_id, node_id, username) catch {}
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+  }
+}

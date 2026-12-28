@@ -7,7 +7,7 @@ import {
   Show,
   type Element as SolidElement,
 } from "solid-js";
-import { notionColorForValue, type NotionColor, type PropValue, type TrackrNode } from "./api";
+import { tagColorForValue, type TagColor, type PropValue, type TrackrNode } from "./api";
 import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { MarkdownPreview } from "./editor/ReadingView";
 import { toggleMarkdownTaskLine } from "./markdownHelpers";
@@ -17,7 +17,7 @@ export interface SplitViewProps {
   allNodes?: TrackrNode[];
   visibleCols: string[];
   statusField?: string;
-  statusColors?: Record<string, NotionColor>;
+  statusColors?: Record<string, TagColor>;
   blobBaseUrl?: string;
   addLabel?: string;
   keyboardActive?: boolean;
@@ -114,10 +114,10 @@ export function SplitView(props: SplitViewProps) {
   function dotColorFor(n: TrackrNode): string {
     const sf = props.statusField;
     if (sf && n.props[sf] !== undefined && n.props[sf] !== "") {
-      return notionColorForValue(String(n.props[sf]), props.statusColors);
+      return tagColorForValue(String(n.props[sf]), props.statusColors);
     }
-    if (n.props.status) return notionColorForValue(String(n.props.status), props.statusColors);
-    return notionColorForValue(n.models[0] ?? "item");
+    if (n.props.status) return tagColorForValue(String(n.props.status), props.statusColors);
+    return tagColorForValue(n.models[0] ?? "item");
   }
 
   function leaveCollection(dir: 1 | -1): boolean {

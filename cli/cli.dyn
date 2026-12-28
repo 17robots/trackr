@@ -27,14 +27,20 @@ fn print_help() i32 {
   console.println("Capture & Query:")
   console.println("  trackr capture TITLE [--body MD] [--url URL] [--parent ID] [--model M] [--prop K=V]")
   console.println("               [--db PATH | --server URL [--vault NAME] [--token T]] [--json]")
-  console.println("                                               Quick-capture a note (also reads piped stdin)")
-  console.println("  trackr search [DB] --query Q [--workspace W] [--limit N] [--json]")
+  console.println("                                               Quick-capture a note (alias: trackr add)")
+  console.println("  trackr daily [TEXT] [--date YYYY-MM-DD] [--db PATH] [--workspace W] [--json]")
+  console.println("                                               Print today's daily note or append a bullet")
+  console.println("  trackr open [VAULT] [--url] [--capture]      Summon Trackr Desktop or print its URL")
+  console.println("  trackr search [DB] --query Q [--db PATH] [--workspace W] [--limit N] [--json]")
   console.println("                                               Full-text search across notes")
-  console.println("  trackr node <list|get|add|update|delete> [DB] [...]")
+  console.println("  trackr node <list|get|add|update|delete> [DB] [--db PATH] [...]")
   console.println("                                               Inspect or edit pages from the CLI")
-  console.println("  trackr workspace list [DB] [--json]          List workspaces in a vault")
-  console.println("  trackr model <list|add> [DB] [...]           List or register typed DCF models")
-  console.println("  trackr blueprint [DB] [--workspace W]        Export workspace.dcf blueprint to stdout")
+  console.println("  trackr workspace list [DB] [--db PATH] [--json]")
+  console.println("                                               List workspaces in a vault")
+  console.println("  trackr model <list|add> [DB] [--db PATH] [...]")
+  console.println("                                               List or register typed DCF models")
+  console.println("  trackr blueprint [DB] [--db PATH] [--workspace W]")
+  console.println("                                               Export workspace.dcf blueprint to stdout")
   console.println("")
   console.println("Server & Sync:")
   console.println("  trackr user <add|list|passwd|remove|grant> DIR [...]")
@@ -54,14 +60,18 @@ fn print_help() i32 {
   console.println("  trackr publish user <add|plan> [DB] [...]")
   console.println("")
   console.println("AI / MCP:")
-  console.println("  trackr mcp [--url URL] [--token T] [--vault NAME] [--workspace W] [--actor A]")
-  console.println("                                               Run the stdio MCP server for AI assistants")
+  console.println("  trackr mcp [--profile core|full] [--db PATH | --url URL] [--token T] [--vault NAME] [--workspace W]")
+  console.println("                                               Run the built-in pure-Dyn stdio MCP server")
+  console.println("  trackr mcp install [--client claude|claude-desktop|cursor|codex|duet|all] [--dry-run]")
+  console.println("                                               Register Trackr in your AI client MCP config")
+  console.println("  trackr mcp doctor                            Verify MCP server and Trackr connectivity")
   console.println("")
   console.println("Other:")
+  console.println("  trackr doctor [--db PATH] [--json]           Check vault integrity, tools, and server status")
   console.println("  trackr version                               Show version")
   console.println("  trackr help                                  Show this help (or `<cmd> --help`)")
   console.println("")
-  console.println("Defaults: DB = personal.trackr (or ./trackr.db), port = 7331, --workspace = default (id or slug)")
+  console.println("Defaults: DB = $TRACKR_DB -> ./trackr.db (if present) -> ~/Trackr/personal.trackr, port = 7331, --workspace = default")
   return 0
 }
 
@@ -100,8 +110,38 @@ fn positional_db(args: []const str, fallback: str) str {
   return fallback
 }
 
+fn db_from_args(args: []const str, fallback: str) str {
+  explicit := strings.trim(flag_value(args, "--db", ""))
+  if explicit.len > 0 { return explicit }
+  return positional_db(args, fallback)
+}
+
+fn ensure_db_parent_dir(db_path: str) {
+  if db_path.len == 0 || db_path == ":memory:" { return }
+  i := db_path.len
+  for i > 0 {
+    i -= 1
+    if db_path[i] == '/' || db_path[i] == '\\' {
+      parent := db_path[..i]
+      if parent.len > 0 && parent != "." {
+        fs.make_directory_all(parent) catch {}
+      }
+      return
+    }
+  }
+}
+
+fn open_existing_vault(db_path: str) *core.Engine in region {
+  if !fs.exists(db_path) {
+    console.eprintln("trackr: no Trackr vault found at {}; run 'trackr init' or pass --db PATH / set TRACKR_DB", db_path)
+    return nil
+  }
+  return open_or_report(db_path)
+}
+
 fn resolve_workspace(eng: *core.Engine, args: []const str) core.Workspace!io.IoErr in region {
   ws_flag := flag_value(args, "--workspace", "")
+  if ws_flag.len == 0 { ws_flag = flag_value(args, "-w", "") }
   if ws_flag.len == 0 { return try core.ensure_workspace(eng, "default", "Personal") }
   all := try core.list_workspaces(eng)
   want_id := parse.value<i64>(ws_flag) catch 0
@@ -243,13 +283,15 @@ fn cmd_init(args: []const str) i32 in region {
     console.println("  trackr init [DB] [--name NAME]")
     console.println("")
     console.println("Initialize a new .trackr SQLite vault with starter pages and a default workspace.")
-    console.println("  DB            Path to vault file (default: trackr.db)")
+    console.println("  DB            Path to vault file (default: $TRACKR_DB -> ./trackr.db -> ~/Trackr/personal.trackr)")
+    console.println("  --db PATH     Explicit vault file path")
     console.println("  --name NAME   Initial workspace display name (default: Personal)")
     return 0
   }
-  db_path := positional_db(args, "trackr.db")
+  db_path := db_from_args(args, resolve_default_db_path())
   ws_name := flag_value(args, "--name", "Personal")
 
+  ensure_db_parent_dir(db_path)
   eng := core.open_sqlite(db_path) catch err {
     console.eprintln("trackr: open {}: {}", db_path, err)
     return 1
@@ -296,9 +338,10 @@ fn cmd_serve(args: []const str) i32 in region {
     console.println("  --allow-origin URL    Extra CORS/Origin allowed (repeatable, or TRACKR_ALLOW_ORIGINS)")
     console.println("  --allow-signup        Allow self-registration on a --vaults server")
     console.println("  --ui DIR | --no-ui    Override web UI directory or run API-only")
+    console.println("  DB                    Vault path (default: $TRACKR_DB -> ./trackr.db -> ~/Trackr/personal.trackr)")
     return 0
   }
-  db_path := positional_db(args, "trackr.db")
+  db_path := db_from_args(args, resolve_default_db_path())
   port_str := flag_value(args, "--port", "7331")
   port := parse.value<u16>(port_str) catch 7331
   host := flag_value(args, "--host", process.environment_or("TRACKR_HOST", "127.0.0.1"))
@@ -323,6 +366,7 @@ fn cmd_serve(args: []const str) i32 in region {
     return 0
   }
 
+  ensure_db_parent_dir(db_path)
   eng := core.open_sqlite(db_path) catch err {
     console.eprintln("trackr: open {}: {}", db_path, err)
     return 1
@@ -353,21 +397,18 @@ fn cmd_serve(args: []const str) i32 in region {
 
 fn cmd_workspace(args: []const str) i32 in region {
   if args.len < 1 {
-    console.eprintln("usage: trackr workspace list [DB] [--json]")
+    console.eprintln("usage: trackr workspace list [DB] [--db PATH] [--json]")
     return 2
   }
   sub := args[0]
   rest := args[1..]
-  db_path := positional_db(rest, "trackr.db")
+  db_path := db_from_args(rest, default_capture_db())
   as_json := has_flag(rest, "--json")
 
-  eng := core.open_sqlite(db_path) catch err {
-    console.eprintln("trackr: open {}: {}", db_path, err)
-    return 1
-  }
-  defer core.close_engine(eng)
-
   if sub == "list" {
+    eng := open_existing_vault(db_path)
+    if eng == nil { return 1 }
+    defer core.close_engine(eng)
     list := core.list_workspaces(eng) catch {
       console.eprintln("trackr: failed to list workspaces")
       return 1
@@ -392,33 +433,61 @@ fn cmd_workspace(args: []const str) i32 in region {
 fn cmd_search(args: []const str) i32 in region {
   if has_flag(args, "--help") || has_flag(args, "-h") {
     console.println("Usage:")
-    console.println("  trackr search [DB] --query TEXT [--workspace W] [--limit N] [--json]")
-    console.println("  trackr search DB TEXT [--workspace W] [--limit N] [--json]")
+    console.println("  trackr search [DB] --query TEXT [--db PATH] [--workspace W] [--limit N] [--json]")
+    console.println("  trackr search [DB] TEXT [--db PATH] [--workspace W] [--limit N] [--json]")
     console.println("")
     console.println("Full-text search across titles, bodies, and properties in a local vault.")
     console.println("  --query TEXT    Search query string")
+    console.println("  --db PATH       Path to .trackr vault (default: $TRACKR_DB -> ./trackr.db -> ~/Trackr/personal.trackr)")
     console.println("  --workspace W   Workspace id, slug, or name (default: default)")
     console.println("  --limit N       Maximum results to return (default: 30)")
     console.println("  --json          Output matching nodes as JSON")
     return 0
   }
-  db_path := positional_db(args, "trackr.db")
+  pos: [..]str
+  #reserve(&pos, args.len)
+  si: usize = 0
+  for si < args.len {
+    a := args[si]
+    if a == "--query" || a == "--workspace" || a == "-w" || a == "--limit" || a == "--db" {
+      si += 2
+      continue
+    }
+    if a.len > 0 && a[0] == '-' {
+      si += 1
+      continue
+    }
+    #push(&pos, a)
+    si += 1
+  }
+  explicit_db := strings.trim(flag_value(args, "--db", ""))
   query := flag_value(args, "--query", "")
-  if query.len == 0 && args.len >= 2 && args[1].len > 0 && args[1][0] != '-' {
-    query = args[1]
+  db_path: str = explicit_db
+  if query.len > 0 {
+    if db_path.len == 0 {
+      if pos.len >= 1 {
+        db_path = pos[0]
+      } else {
+        db_path = default_capture_db()
+      }
+    }
+  } else if pos.len >= 2 {
+    if db_path.len == 0 { db_path = pos[0] }
+    query = pos[1]
+  } else if pos.len == 1 {
+    query = pos[0]
+    if db_path.len == 0 { db_path = default_capture_db() }
   }
   if query.len == 0 {
-    console.eprintln("usage: trackr search [DB] --query TEXT [--workspace W] [--limit N] [--json]")
+    console.eprintln("usage: trackr search [DB] --query TEXT [--db PATH] [--workspace W] [--limit N] [--json]")
     return 2
   }
   limit_s := flag_value(args, "--limit", "30")
   limit := parse.value<i64>(limit_s) catch 30
   as_json := has_flag(args, "--json")
 
-  eng := core.open_sqlite(db_path) catch err {
-    console.eprintln("trackr: open {}: {}", db_path, err)
-    return 1
-  }
+  eng := open_existing_vault(db_path)
+  if eng == nil { return 1 }
   defer core.close_engine(eng)
 
   ws := resolve_workspace(eng, args) catch {
@@ -452,14 +521,14 @@ fn cmd_model(args: []const str) i32 in region {
   rest := args[1..]
   as_json := has_flag(rest, "--json")
 
-  // Collect positional arguments (skipping flags like --workspace W, --json)
+  // Collect positional arguments (skipping flags like --workspace W, --db PATH, --json)
   // BEFORE opening SQLite so `trackr model add NAME` never creates `./NAME`.
   pos: [..]str
   #reserve(&pos, rest.len)
   pi: usize = 0
   for pi < rest.len {
     a := rest[pi]
-    if a == "--workspace" || a == "-w" {
+    if a == "--workspace" || a == "-w" || a == "--db" {
       pi += 2
       continue
     }
@@ -471,15 +540,23 @@ fn cmd_model(args: []const str) i32 in region {
     pi += 1
   }
 
-  db_path: str = "trackr.db"
+  explicit_db := strings.trim(flag_value(rest, "--db", ""))
+  db_path: str = explicit_db
+  if db_path.len == 0 { db_path = default_capture_db() }
   add_name: str = ""
   add_schema: str = ""
   if sub == "list" {
-    if pos.len >= 1 { db_path = pos[0] }
+    if explicit_db.len == 0 && pos.len >= 1 { db_path = pos[0] }
   } else if sub == "add" {
-    // Support: trackr model add [DB] NAME [SCHEMA]
-    // If pos.len == 1 -> db=trackr.db, name=pos[0]
-    if pos.len == 1 {
+    // Support: trackr model add [DB] NAME [SCHEMA] [--db PATH]
+    if explicit_db.len > 0 {
+      if pos.len < 1 {
+        console.eprintln("usage: trackr model add [DB] NAME [SCHEMA_DCF]")
+        return 2
+      }
+      add_name = pos[0]
+      if pos.len >= 2 { add_schema = pos[1] }
+    } else if pos.len == 1 {
       add_name = pos[0]
     } else if pos.len >= 2 {
       db_path = pos[0]
@@ -494,10 +571,13 @@ fn cmd_model(args: []const str) i32 in region {
     return 2
   }
 
-  eng := core.open_sqlite(db_path) catch err {
-    console.eprintln("trackr: open {}: {}", db_path, err)
-    return 1
+  eng: *core.Engine = nil
+  if sub == "list" {
+    eng = open_existing_vault(db_path)
+  } else {
+    eng = open_or_report(db_path)
   }
+  if eng == nil { return 1 }
   defer core.close_engine(eng)
 
   ws := resolve_workspace(eng, rest) catch {
@@ -746,11 +826,11 @@ fn cmd_node_delete(eng: *core.Engine, ws: core.Workspace, rest: []const str, as_
 fn cmd_node(args: []const str) i32 in region {
   if args.len < 1 || has_flag(args, "--help") || has_flag(args, "-h") {
     console.println("Usage:")
-    console.println("  trackr node list [DB] [--has-children|--no-children] [--model M] [--workspace W] [--json]")
-    console.println("  trackr node get [DB] --id ID [--workspace W] [--json]")
-    console.println("  trackr node add [DB] --title T [--view V] [--parent ID] [--model M] [--body MD] [--prop K=V] [--json]")
-    console.println("  trackr node update [DB] --id ID [--title T] [--body MD] [--append MD] [--prop K=V] [--json]")
-    console.println("  trackr node delete [DB] --id ID [--workspace W] [--json]")
+    console.println("  trackr node list [DB] [--db PATH] [--has-children|--no-children] [--model M] [--workspace W] [--json]")
+    console.println("  trackr node get [DB] [--db PATH] --id ID [--workspace W] [--json]")
+    console.println("  trackr node add [DB] [--db PATH] --title T [--view V] [--parent ID] [--model M] [--body MD] [--prop K=V] [--json]")
+    console.println("  trackr node update [DB] [--db PATH] --id ID [--title T] [--body MD] [--append MD] [--prop K=V] [--json]")
+    console.println("  trackr node delete [DB] [--db PATH] --id ID [--workspace W] [--json]")
     console.println("")
     console.println("Inspect, create, update, or trash pages directly in a local .trackr vault.")
     if args.len < 1 { return 2 }
@@ -758,13 +838,20 @@ fn cmd_node(args: []const str) i32 in region {
   }
   sub := args[0]
   rest := args[1..]
-  db_path := positional_db(rest, "trackr.db")
+  if sub != "list" && sub != "get" && sub != "add" && sub != "update" && sub != "delete" {
+    console.eprintln("unknown node subcommand: {}", sub)
+    return 2
+  }
+  db_path := db_from_args(rest, default_capture_db())
   as_json := has_flag(rest, "--json")
 
-  eng := core.open_sqlite(db_path) catch err {
-    console.eprintln("trackr: open {}: {}", db_path, err)
-    return 1
+  eng: *core.Engine = nil
+  if sub == "add" {
+    eng = open_or_report(db_path)
+  } else {
+    eng = open_existing_vault(db_path)
   }
+  if eng == nil { return 1 }
   defer core.close_engine(eng)
 
   ws := resolve_workspace(eng, rest) catch {
@@ -776,21 +863,25 @@ fn cmd_node(args: []const str) i32 in region {
   if sub == "get" { return cmd_node_get(eng, ws, rest, as_json) }
   if sub == "add" { return cmd_node_add(eng, ws, rest, as_json) }
   if sub == "update" { return cmd_node_update(eng, ws, rest, as_json) }
-  if sub == "delete" { return cmd_node_delete(eng, ws, rest, as_json) }
-
-  console.eprintln("unknown node subcommand: {}", sub)
-  return 2
+  return cmd_node_delete(eng, ws, rest, as_json)
 }
 
 fn cmd_blueprint(args: []const str) i32 in region {
-  db_path := positional_db(args, "trackr.db")
-  eng := core.open_sqlite(db_path) catch err {
-    console.eprintln("trackr: open {}: {}", db_path, err)
-    return 1
+  if has_flag(args, "--help") || has_flag(args, "-h") {
+    console.println("Usage:")
+    console.println("  trackr blueprint [list] [DB] [--db PATH] [--workspace W]")
+    return 0
   }
+  rest := args
+  if rest.len > 0 && rest[0] == "list" {
+    rest = rest[1..]
+  }
+  db_path := db_from_args(rest, default_capture_db())
+  eng := open_existing_vault(db_path)
+  if eng == nil { return 1 }
   defer core.close_engine(eng)
 
-  ws := resolve_workspace(eng, args) catch {
+  ws := resolve_workspace(eng, rest) catch {
     console.eprintln("trackr: workspace not found")
     return 1
   }
@@ -810,17 +901,20 @@ fn cmd_sync(args: []const str) i32 in region {
     if args[0] == "remove" { return cmd_sync_remove(args[1..]) }
   }
   if args.len < 2 {
-    console.eprintln("usage: trackr sync <export|import|watch> <DIR> [DB] [--workspace W] [--interval MS]")
+    console.eprintln("usage: trackr sync <export|import|watch> <DIR> [DB] [--db PATH] [--workspace W] [--interval MS] [--clean-md]")
     return 2
   }
   sub := args[0]
   dir_path := args[1]
-  db_path := positional_db(args[2..], "trackr.db")
+  db_path := db_from_args(args[2..], default_capture_db())
 
-  eng := core.open_sqlite(db_path) catch err {
-    console.eprintln("trackr: open {}: {}", db_path, err)
-    return 1
+  eng: *core.Engine = nil
+  if sub == "export" {
+    eng = open_existing_vault(db_path)
+  } else {
+    eng = open_or_report(db_path)
   }
+  if eng == nil { return 1 }
   defer core.close_engine(eng)
 
   ws := resolve_workspace(eng, args[2..]) catch {
@@ -829,9 +923,18 @@ fn cmd_sync(args: []const str) i32 in region {
   }
 
   if sub == "export" {
-    rep := core.export_workspace_dir(eng, ws.id, dir_path) catch err {
-      console.eprintln("trackr: sync export failed: {}", err)
-      return 1
+    clean_md := has_flag(args[2..], "--clean-md")
+    rep: core.SyncReport
+    if clean_md {
+      rep = core.export_workspace_dir_clean(eng, ws.id, dir_path) catch err {
+        console.eprintln("trackr: sync export failed: {}", err)
+        return 1
+      }
+    } else {
+      rep = core.export_workspace_dir(eng, ws.id, dir_path) catch err {
+        console.eprintln("trackr: sync export failed: {}", err)
+        return 1
+      }
     }
     console.println("exported {} models, {} nodes to {}", rep.models_synced, rep.nodes_exported, dir_path)
     return 0
@@ -916,6 +1019,7 @@ fn cmd_sync(args: []const str) i32 in region {
 }
 
 fn open_or_report(db_path: str) *core.Engine in region {
+  ensure_db_parent_dir(db_path)
   eng := core.open_sqlite(db_path) catch err {
     console.eprintln("trackr: open {}: {}", db_path, err)
     return nil
@@ -925,12 +1029,21 @@ fn open_or_report(db_path: str) *core.Engine in region {
 
 fn cmd_token(args: []const str) i32 in region {
   if args.len < 1 {
-    console.eprintln("usage: trackr token <new|list|revoke> [DB] [--name NAME]")
+    console.eprintln("usage: trackr token <new|list|revoke> [DB] [--db PATH] [--name NAME]")
     return 2
   }
   sub := args[0]
-  db_path := positional_db(args[1..], "trackr.db")
-  eng := open_or_report(db_path)
+  if sub != "new" && sub != "list" && sub != "revoke" {
+    console.eprintln("unknown token subcommand: {} (expected new, list or revoke)", sub)
+    return 2
+  }
+  db_path := db_from_args(args[1..], default_capture_db())
+  eng: *core.Engine = nil
+  if sub == "new" {
+    eng = open_or_report(db_path)
+  } else {
+    eng = open_existing_vault(db_path)
+  }
   if eng == nil { return 1 }
   defer core.close_engine(eng)
   if sub == "new" {
@@ -1078,7 +1191,7 @@ fn cmd_sync_join(args: []const str) i32 in region {
     return 2
   }
   url := core.trim_trailing_slashes(strings.trim(args[0]))
-  db_path := positional_db(args[1..], "trackr.db")
+  db_path := db_from_args(args[1..], default_capture_db())
   token := flag_value(args, "--token", process.environment_or("TRACKR_TOKEN", ""))
   name := flag_value(args, "--name", "device")
   if token.len == 0 {
@@ -1101,8 +1214,8 @@ fn cmd_sync_join(args: []const str) i32 in region {
 }
 
 fn cmd_sync_status(args: []const str) i32 in region {
-  db_path := positional_db(args, "trackr.db")
-  eng := open_or_report(db_path)
+  db_path := db_from_args(args, default_capture_db())
+  eng := open_existing_vault(db_path)
   if eng == nil { return 1 }
   defer core.close_engine(eng)
   me := core.sync_self(eng)
@@ -1117,8 +1230,8 @@ fn cmd_sync_status(args: []const str) i32 in region {
 }
 
 fn cmd_sync_devices(args: []const str) i32 in region {
-  db_path := positional_db(args, "trackr.db")
-  eng := open_or_report(db_path)
+  db_path := db_from_args(args, default_capture_db())
+  eng := open_existing_vault(db_path)
   if eng == nil { return 1 }
   defer core.close_engine(eng)
   devices := core.list_devices(eng) catch []
@@ -1134,9 +1247,9 @@ fn cmd_sync_devices(args: []const str) i32 in region {
 }
 
 fn cmd_sync_remove(args: []const str) i32 in region {
-  db_path := positional_db(args, "trackr.db")
+  db_path := db_from_args(args, default_capture_db())
   device := parse.value<i64>(flag_value(args, "--device", "0")) catch 0
-  eng := open_or_report(db_path)
+  eng := open_existing_vault(db_path)
   if eng == nil { return 1 }
   defer core.close_engine(eng)
   core.revoke_device(eng, device) catch {
@@ -1162,9 +1275,27 @@ fn find_vault_in_dir(dir: str) str in region {
   return ""
 }
 
-fn default_capture_db() str in region {
-  env_db := process.environment_or("TRACKR_DB", "")
+fn os_default_vault_path() str in region {
+  home := strings.trim(process.environment_or("HOME", ""))
+  if home.len == 0 {
+    home = strings.trim(process.environment_or("USERPROFILE", ""))
+  }
+  if home.len > 0 {
+    return strings.format("{}/Trackr/personal.trackr", core.trim_trailing_slashes(home))
+  }
+  return "personal.trackr"
+}
+
+/// Canonical default vault DB path resolver shared across all CLI subcommands:
+///   1. $TRACKR_DB (if set)
+///   2. ./trackr.db (if present, for backward compatibility)
+///   3. Existing vault in OS default vaults folder (XDG / Application Support / ~/Trackr)
+///   4. ~/Trackr/personal.trackr (OS default vault location)
+pub fn resolve_default_db_path() str in region {
+  env_db := strings.trim(process.environment_or("TRACKR_DB", ""))
   if env_db.len > 0 { return env_db }
+
+  if fs.exists("trackr.db") { return "trackr.db" }
 
   xdg_data := strings.trim(process.environment_or("XDG_DATA_HOME", ""))
   if xdg_data.len > 0 {
@@ -1175,7 +1306,7 @@ fn default_capture_db() str in region {
   home := strings.trim(process.environment_or("HOME", ""))
   if home.len > 0 {
     h := core.trim_trailing_slashes(home)
-    // Check OS default vaults directories (Linux XDG, macOS Application Support) and legacy ~/Trackr.
+    // Check OS default vaults directories (Linux XDG, macOS Application Support) and ~/Trackr.
     linux_found := find_vault_in_dir(strings.format("{}/.local/share/trackr/vaults", h))
     if linux_found.len > 0 { return linux_found }
     macos_found := find_vault_in_dir(strings.format("{}/Library/Application Support/Trackr/vaults", h))
@@ -1190,7 +1321,11 @@ fn default_capture_db() str in region {
     if win_found.len > 0 { return win_found }
   }
 
-  return "trackr.db"
+  return os_default_vault_path()
+}
+
+fn default_capture_db() str in region {
+  return resolve_default_db_path()
 }
 
 fn capture_positional_title(args: []const str) str {
@@ -1224,8 +1359,8 @@ fn cmd_capture(args: []const str) i32 in region {
     console.println("Vault discovery order (when --db and --server are omitted):")
     console.println("  1. TRACKR_URL / --server (remote HTTP server)")
     console.println("  2. TRACKR_DB / --db")
-    console.println("  3. OS default vaults folder (personal.trackr or first .trackr)")
-    console.println("  4. ./trackr.db")
+    console.println("  3. ./trackr.db (if present)")
+    console.println("  4. OS default vaults folder or ~/Trackr/personal.trackr")
     return 0
   }
   title := strings.trim(flag_value(args, "--title", capture_positional_title(args)))
@@ -1422,6 +1557,340 @@ fn cmd_capture(args: []const str) i32 in region {
     return 0
   }
   console.println("captured #{} \"{}\" ({})", made.node.id, made.node.title, db_path)
+  return 0
+}
+
+fn pad2_i32(v: i32) str in region {
+  if v < 10 { return strings.format("0{}", v) }
+  return strings.format("{}", v)
+}
+
+fn today_iso_date() str in region {
+  dt := time.date_time(time.realtime_now(), 0)
+  return strings.format("{}-{}-{}", dt.year, pad2_i32(dt.month), pad2_i32(dt.day))
+}
+
+fn daily_collect_text(args: []const str) str in region {
+  parts: [..]str
+  #reserve(&parts, args.len)
+  after_sep := false
+  i: usize = 0
+  for i < args.len {
+    a := args[i]
+    if !after_sep {
+      if a == "--" {
+        after_sep = true
+        i += 1
+        continue
+      }
+      if a == "--db" || a == "--workspace" || a == "-w" || a == "--date" || a == "--body" {
+        i += 2
+        continue
+      }
+      if a == "--json" || a == "--help" || a == "-h" {
+        i += 1
+        continue
+      }
+      if a.len >= 2 && a[0] == '-' && a[1] != ' ' {
+        i += 1
+        continue
+      }
+    }
+    #push(&parts, a)
+    i += 1
+  }
+  if parts.len == 0 { return "" }
+  return strings.trim(strings.join(parts[..], " "))
+}
+
+fn cmd_daily(args: []const str) i32 in region {
+  if has_flag(args, "--help") || has_flag(args, "-h") {
+    console.println("Usage:")
+    console.println("  trackr daily [TEXT...] [--date YYYY-MM-DD] [--db PATH] [--workspace W] [--json]")
+    console.println("")
+    console.println("Print today's daily note (when TEXT is omitted) or append a bullet/entry to it.")
+    console.println("Creates today's daily note (YYYY-MM-DD) when appending if it doesn't exist yet.")
+    return 0
+  }
+  date_str := strings.trim(flag_value(args, "--date", today_iso_date()))
+  if date_str.len == 0 { date_str = today_iso_date() }
+  as_json := has_flag(args, "--json")
+
+  entry := strings.trim(flag_value(args, "--body", daily_collect_text(args)))
+  if entry == "-" {
+    piped := console.read_all(4 * 1024 * 1024) catch []
+    entry = strings.trim(core.trim_trailing_newlines(#cast(str, piped)))
+  }
+
+  explicit_db := strings.trim(flag_value(args, "--db", ""))
+  db_path := explicit_db
+  if db_path.len == 0 { db_path = default_capture_db() }
+
+  // Read-only mode (no TEXT) never creates a new empty vault file.
+  eng: *core.Engine = nil
+  if entry.len == 0 || (explicit_db.len == 0 && !fs.exists(db_path)) {
+    eng = open_existing_vault(db_path)
+  } else {
+    eng = open_or_report(db_path)
+  }
+  if eng == nil { return 1 }
+  defer core.close_engine(eng)
+
+  ws := resolve_workspace(eng, args) catch {
+    console.eprintln("trackr: workspace not found")
+    return 1
+  }
+
+  all_nodes := core.query_collection(eng, .{
+    workspace_id: ws.id,
+    scope: .Global,
+    live_only: true,
+    limit: core.NoLimit,
+  }) catch []
+
+  found_idx: isize = -1
+  daily_parent_id: i64 = 0
+  for i in 0..all_nodes.len {
+    n := all_nodes[i]
+    t := strings.trim(n.title)
+    if t == date_str {
+      found_idx = #cast(isize, i)
+      break
+    }
+    if daily_parent_id == 0 &&
+      (core.ascii_eq_icase(t, "Daily Notes") || core.ascii_eq_icase(t, "Journal") || core.ascii_eq_icase(t, "Daily")) {
+      daily_parent_id = n.id
+    }
+  }
+
+  if entry.len == 0 {
+    if found_idx < 0 {
+      if as_json {
+        console.println("{{\"date\":{},\"exists\":false}}", json.write_string(date_str))
+        return 0
+      }
+      console.println("(no daily note for {} yet)", date_str)
+      return 0
+    }
+    existing := all_nodes[#cast(usize, found_idx)]
+    if as_json {
+      console.println("{}", srv.encode_node(eng, existing))
+      return 0
+    }
+    if existing.body_md.len > 0 {
+      if strings.starts_with(existing.body_md, "# ") {
+        console.println("{}", existing.body_md)
+      } else {
+        console.println("# {}\n\n{}", existing.title, existing.body_md)
+      }
+    } else {
+      console.println("# {}", existing.title)
+    }
+    return 0
+  }
+
+  line := entry
+  if !strings.starts_with(entry, "- ") && !strings.starts_with(entry, "* ") && !strings.starts_with(entry, "#") {
+    line = strings.format("- {}", entry)
+  }
+
+  if found_idx >= 0 {
+    existing := all_nodes[#cast(usize, found_idx)]
+    next_body := line
+    if existing.body_md.len > 0 {
+      trimmed_body := core.trim_trailing_newlines(existing.body_md)
+      next_body = strings.format("{}\n{}", trimmed_body, line)
+    }
+    updated := core.update_node(eng, .{
+      workspace_id: ws.id,
+      id: existing.id,
+      body_md: orm.some<str>(next_body),
+      actor: "cli",
+    }) catch {
+      console.eprintln("trackr: failed to update daily note {}", date_str)
+      return 1
+    }
+    if as_json {
+      console.println("{}", srv.encode_node(eng, updated))
+      return 0
+    }
+    console.println("appended to daily note {} (#{})", updated.title, updated.id)
+    return 0
+  }
+
+  parent_opt := orm.none<i64>()
+  if daily_parent_id > 0 {
+    parent_opt = orm.some<i64>(daily_parent_id)
+  }
+  made := core.create_page(eng, .{
+    workspace_id: ws.id,
+    parent_id: parent_opt,
+    title: date_str,
+    body_md: strings.format("# {}\n\n{}", date_str, line),
+    actor: "cli",
+  }) catch {
+    msg := core.last_error(eng)
+    if msg.len > 0 {
+      console.eprintln("trackr: {}", msg)
+    } else {
+      console.eprintln("trackr: failed to create daily note {}", date_str)
+    }
+    return 1
+  }
+  if as_json {
+    console.println("{}", srv.encode_node(eng, made.node))
+    return 0
+  }
+  console.println("created daily note {} (#{})", made.node.title, made.node.id)
+  return 0
+}
+
+fn find_desktop_exe() str in region {
+  raw_args := process.arguments() catch []
+  if raw_args.len > 0 && raw_args[0].len > 0 {
+    exe := raw_args[0]
+    slash := exe.len
+    for slash > 0 {
+      slash -= 1
+      if exe[slash] == '/' || exe[slash] == '\\' {
+        cand := strings.format("{}/trackr-desktop", exe[..slash])
+        if fs.is_executable(cand) { return cand }
+        cand_exe := strings.format("{}/trackr-desktop.exe", exe[..slash])
+        if fs.exists(cand_exe) { return cand_exe }
+        break
+      }
+    }
+  }
+  found: str = process.find_executable("trackr-desktop") catch ""
+  if found.len > 0 { return found }
+  return process.find_executable("trackr-desktop.exe") catch ""
+}
+
+fn find_named_vault_file(vault_name: str) str in region {
+  if !is_valid_vault_name(vault_name) { return "" }
+  dirs: [5]str = ["", "", "", "", ""]
+  n: usize = 0
+  xdg_data := strings.trim(process.environment_or("XDG_DATA_HOME", ""))
+  if xdg_data.len > 0 {
+    dirs[n] = strings.format("{}/trackr/vaults", core.trim_trailing_slashes(xdg_data))
+    n += 1
+  }
+  home := strings.trim(process.environment_or("HOME", ""))
+  if home.len > 0 {
+    h := core.trim_trailing_slashes(home)
+    dirs[n] = strings.format("{}/.local/share/trackr/vaults", h)
+    n += 1
+    dirs[n] = strings.format("{}/Library/Application Support/Trackr/vaults", h)
+    n += 1
+    dirs[n] = strings.format("{}/Trackr", h)
+    n += 1
+  }
+  local_app := strings.trim(process.environment_or("LOCALAPPDATA", ""))
+  if local_app.len > 0 {
+    dirs[n] = strings.format("{}/Trackr/vaults", core.trim_trailing_slashes(local_app))
+    n += 1
+  }
+  for i in 0..n {
+    d := dirs[i]
+    if d.len == 0 { continue }
+    cand := strings.format("{}/{}.trackr", d, vault_name)
+    if fs.exists(cand) { return cand }
+  }
+  return ""
+}
+
+fn format_open_url(base_url: str, vault: str, capture: bool) str in region {
+  out := core.trim_trailing_path_slashes(base_url)
+  if vault.len > 0 && is_valid_vault_name(vault) && !strings.ends_with(vault, ".trackr") {
+    out = strings.format("{}/v/{}/", out, core.url_encode_component(vault))
+  }
+  if capture {
+    out = strings.format("{}#capture", out)
+  }
+  return out
+}
+
+fn cmd_open(args: []const str) i32 in region {
+  if has_flag(args, "--help") || has_flag(args, "-h") {
+    console.println("Usage:")
+    console.println("  trackr open [VAULT] [--url] [--capture]")
+    console.println("")
+    console.println("Summon Trackr Desktop (or print the running desktop/server URL).")
+    console.println("  VAULT       Optional vault name (e.g. personal) or path to a .trackr file / folder")
+    console.println("  --url       Print the running Trackr URL without launching a GUI window")
+    console.println("  --capture   Open directly to Quick Capture")
+    return 0
+  }
+  print_url_only := has_flag(args, "--url") || env_truthy("TRACKR_OPEN_PRINT_ONLY")
+  capture := has_flag(args, "--capture")
+  vault: str = ""
+  for a in args {
+    if a.len > 0 && a[0] != '-' {
+      vault = a
+      break
+    }
+  }
+
+  running_url := mcp_discover_desktop_url()
+  if running_url.len == 0 && mcp_probe_trackr_url("http://127.0.0.1:7331") {
+    running_url = "http://127.0.0.1:7331"
+  }
+
+  if print_url_only {
+    if running_url.len > 0 {
+      console.println("{}", format_open_url(running_url, vault, capture))
+      return 0
+    }
+    console.eprintln("trackr open: no running Trackr Desktop or local server found; start 'trackr-desktop' or 'trackr serve'")
+    return 1
+  }
+
+  desktop_exe := find_desktop_exe()
+  if desktop_exe.len == 0 {
+    if running_url.len > 0 {
+      console.println("{}", format_open_url(running_url, vault, capture))
+      return 0
+    }
+    console.eprintln("trackr open: 'trackr-desktop' not found on PATH and no Trackr server is running; run 'trackr-desktop' or 'trackr serve'")
+    return 1
+  }
+
+  argv: [..]str
+  #push(&argv, desktop_exe)
+  if capture {
+    #push(&argv, "--capture")
+  }
+  if vault.len > 0 {
+    if fs.exists(vault) {
+      #push(&argv, vault)
+    } else {
+      named := find_named_vault_file(vault)
+      if named.len > 0 {
+        #push(&argv, named)
+      } else if running_url.len > 0 {
+        #push(&argv, "--url")
+        #push(&argv, format_open_url(running_url, vault, capture))
+      } else {
+        #push(&argv, vault)
+      }
+    }
+  }
+
+  child := process.spawn(desktop_exe, argv[..], .{}) catch {
+    if running_url.len > 0 {
+      console.println("{}", format_open_url(running_url, vault, capture))
+      return 0
+    }
+    console.eprintln("trackr open: failed to launch {}", desktop_exe)
+    return 1
+  }
+  // Detach immediately so `trackr open` never blocks waiting for the desktop GUI to exit.
+  process.close(child)
+  if running_url.len > 0 {
+    console.println("{}", format_open_url(running_url, vault, capture))
+  } else {
+    console.println("opening Trackr Desktop...")
+  }
   return 0
 }
 
@@ -1693,7 +2162,9 @@ pub fn run(args: []const str) i32 in region {
 
   if cmd == "init" { return cmd_init(rest) }
   if cmd == "serve" { return cmd_serve(rest) }
-  if cmd == "capture" { return cmd_capture(rest) }
+  if cmd == "capture" || cmd == "add" { return cmd_capture(rest) }
+  if cmd == "daily" { return cmd_daily(rest) }
+  if cmd == "open" { return cmd_open(rest) }
   if cmd == "workspace" { return cmd_workspace(rest) }
   if cmd == "search" { return cmd_search(rest) }
   if cmd == "model" { return cmd_model(rest) }
@@ -1705,6 +2176,7 @@ pub fn run(args: []const str) i32 in region {
   if cmd == "token" { return cmd_token(rest) }
   if cmd == "user" { return cmd_user(rest) }
   if cmd == "mcp" { return cmd_mcp(rest) }
+  if cmd == "doctor" { return cmd_doctor(rest) }
   if cmd == "version" || cmd == "--version" || cmd == "-V" {
     console.println("trackr {}", srv.Version)
     return 0

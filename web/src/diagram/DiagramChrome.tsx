@@ -15,7 +15,7 @@ import {
 } from "../canvasDiagram";
 import type { DiagramActions } from "./diagramActions";
 import type { DiagramState } from "./diagramState";
-import { IconChevronDown, IconPencil } from "../Icons";
+import { IconChevronsUpDown, IconPencil } from "../Icons";
 
 interface ChromeProps {
   state: DiagramState;
@@ -281,7 +281,7 @@ export function DiagramSelectionBar(props: ChromeProps) {
                   title="Align, distribute & match size"
                   onClick={() => s.setAlignMenuOpen(!s.alignMenuOpen())}
                 >
-                  Align <IconChevronDown size={10} />
+                  Align <IconChevronsUpDown size={11} class="base-caret" />
                 </button>
                 <Show when={s.alignMenuOpen()}>
                   <div class="cd-bar-popover" onPointerDown={(e) => e.stopPropagation()}>
@@ -480,7 +480,7 @@ export function DiagramSelectionBar(props: ChromeProps) {
   );
 }
 
-/** Bottom-center creation dock (Obsidian-style). */
+/** Bottom-center creation dock. */
 export function DiagramDock(props: ChromeProps) {
   const s = props.state;
   const a = props.actions;
@@ -679,8 +679,8 @@ export function DiagramControls(props: { state: DiagramState; actions: DiagramAc
   const s = props.state;
   const a = props.actions;
   const exportTheme = () => {
-    const t = document.documentElement.dataset.theme ?? "notion";
-    return t === "notion-light" || t === "paper" ? ("light" as const) : ("dark" as const);
+    const t = document.documentElement.dataset.theme ?? "dark";
+    return t === "light" || t === "paper" ? ("light" as const) : ("dark" as const);
   };
   return (
     <div class="cd-controls" onPointerDown={(e) => e.stopPropagation()}>
@@ -818,7 +818,7 @@ export function DiagramControls(props: { state: DiagramState; actions: DiagramAc
                 downloadCanvasFile(props.title, s.doc());
               }}
             >
-              <span>❖ Obsidian JSON Canvas (.canvas)</span>
+              <span>❖ JSON Canvas (.canvas)</span>
             </button>
             <button
               type="button"

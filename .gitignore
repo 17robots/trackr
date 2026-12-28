@@ -24,3 +24,5 @@ cli/mcp_server.mjs.gz
 .local-data/
 .draw/
 mobile/dist/
+__pycache__/
+*.pyc

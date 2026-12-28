@@ -644,7 +644,7 @@ export async function runSyncAuthRowsSuite(ctx: E2eFullCtx) {
       // Text being typed here is not replaced by what home sends meanwhile;
       // once typing stops, sync merges both.
       await cdp.eval(`(async () => {
-        document.querySelector('.obsidian-cm-host').dispatchEvent(new CustomEvent('trackr:editor-focus-edge', { detail: { edge: 'start' } }));
+        document.querySelector('.md-cm-host').dispatchEvent(new CustomEvent('trackr:editor-focus-edge', { detail: { edge: 'start' } }));
         await new Promise(r => setTimeout(r, 150));
       })()`);
       await cdp.send("Input.insertText", { text: "typed here " });
@@ -691,7 +691,7 @@ export async function runSyncAuthRowsSuite(ctx: E2eFullCtx) {
       if (!s?.classList?.contains('cm-embed-slot')) return 'none';
       const cell = s.querySelector('[data-block-id].kbd-focused');
       if (cell) return cell.getAttribute('data-block-id');
-      const all = s.querySelectorAll('.notion-row > .notion-col > [data-block-id]');
+      const all = s.querySelectorAll('.doc-row > .doc-col > [data-block-id]');
       return all.length === 1 ? all[0].getAttribute('data-block-id') : 'row of ' + all.length;
     })()`) as Promise<string>;
     const KEYS: Record<string, [string, number]> = {
@@ -805,7 +805,7 @@ export async function runSyncAuthRowsSuite(ctx: E2eFullCtx) {
     // Add text beside the collection: a new column with an editor of its own, focused.
     const added = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      const block = document.querySelector('.cm-embed-slot [data-block-id="${a}"] .notion-db-block') ?? document.querySelector('.cm-embed-slot [data-block-id="${a}"]');
+      const block = document.querySelector('.cm-embed-slot [data-block-id="${a}"] .collection-block') ?? document.querySelector('.cm-embed-slot [data-block-id="${a}"]');
       const r = block.getBoundingClientRect();
       block.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 10 }));
       await sleep(200);
@@ -890,7 +890,7 @@ export async function runSyncAuthRowsSuite(ctx: E2eFullCtx) {
     // A text cell drags like a block: dropped on the right edge of A.
     const dragged = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      const grip = document.querySelector('.cm-embed-slot [data-block-id="-1"] > .notion-gutter-grip');
+      const grip = document.querySelector('.cm-embed-slot [data-block-id="-1"] > .doc-gutter-grip');
       const target = document.querySelector('.cm-embed-slot [data-block-id="${a}"]');
       if (!grip || !target) return 'missing';
       const dt = new DataTransfer();
@@ -948,7 +948,7 @@ export async function runSyncAuthRowsSuite(ctx: E2eFullCtx) {
       assert(!view.text.includes(":::"), `no row markup shows: ${view.text}`);
       await shot("g5-6-viewer");
       // Delete on a selected block does nothing for a viewer but the one view-only toast.
-      await cdp.eval(`document.querySelector('.page-editor-wrap .obsidian-cm-host').dispatchEvent(new CustomEvent('trackr:editor-select-block', { detail: { blockId: ${block.id} } }))`);
+      await cdp.eval(`document.querySelector('.page-editor-wrap .md-cm-host').dispatchEvent(new CustomEvent('trackr:editor-select-block', { detail: { blockId: ${block.id} } }))`);
       await until("the viewer selects the block", () => safeEval(`!!document.activeElement?.classList?.contains('cm-embed-slot')`, false), (v) => v);
       await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });
       await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 });

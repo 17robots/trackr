@@ -1,9 +1,9 @@
 // Import parsers: CSV rows and Markdown notes with YAML frontmatter. Writers live in exporting.ts.
 
 import {
-  notionColorForValue,
+  tagColorForValue,
   type CollectionFieldSpec,
-  type NotionColor,
+  type TagColor,
   type PropValue,
 } from "./api";
 
@@ -157,8 +157,8 @@ export function inferCsvColumnType(name: string, sampleValues: readonly string[]
   }
   const hasRepeats = unique.length < nonEmpty.length;
   if (shortAndSingleLine && nonEmpty.length >= 2 && hasRepeats && unique.length >= 1 && unique.length <= 12) {
-    const choiceColors: Record<string, NotionColor> = {};
-    for (const c of unique) choiceColors[c] = notionColorForValue(c);
+    const choiceColors: Record<string, TagColor> = {};
+    for (const c of unique) choiceColors[c] = tagColorForValue(c);
     return { name, type: "select", choices: unique, choiceColors };
   }
 
@@ -372,7 +372,7 @@ interface FrontmatterEntry {
   map?: { key: string; value: string }[];
 }
 
-/** The subset of YAML frontmatter Trackr and Obsidian write: scalars, inline and block lists, one nested map. */
+/** The subset of YAML frontmatter Trackr reads and writes: scalars, inline and block lists, one nested map. */
 export function parseFrontmatterEntries(block: string): FrontmatterEntry[] {
   const entries: FrontmatterEntry[] = [];
   let cur: FrontmatterEntry | null = null;

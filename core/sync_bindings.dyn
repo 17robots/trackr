@@ -1,0 +1,170 @@
+// Two-Way External Sync Bindings (`external_sync_links`).
+//
+// Maps Trackr pages/rows 1:1 to external provider records (GitHub Issues,
+// Linear Issues, Google/Outlook Calendar events, Todoist tasks) with remote
+// ETag/timestamp tracking and deterministic conflict reconciliation:
+//   - "newest" (default): compares local_updated_at vs remote_updated_at
+//   - "local":  Trackr wins on conflict (push local -> remote)
+//   - "remote": External provider wins on conflict (pull remote -> local)
+
+use "core/io"
+use "core/strings"
+use orm "../deps/dyn_orm/orm"
+
+pub struct ExternalSyncLink {
+  id: i64,
+  workspace_id: i64,
+  node_id: i64,
+  connection_name: str,
+  external_id: str,
+  external_url: str,
+  remote_etag: str,
+  remote_updated_at: str,
+  local_updated_at: str,
+  conflict_policy: str,
+  field_map_json: str,
+  last_synced_at: str,
+}
+
+pub struct UpsertSyncLink {
+  workspace_id: i64,
+  node_id: i64,
+  connection_name: str,
+  external_id: str,
+  external_url: str,
+  remote_etag: str,
+  remote_updated_at: str,
+  conflict_policy: str,
+  field_map_json: str,
+}
+
+pub enum SyncDirection {
+  InSync,
+  PushLocal,
+  PullRemote,
+}
+
+pub struct ReconcileDecision {
+  direction: SyncDirection,
+  reason: str,
+}
+
+pub fn ensure_sync_binding_tables(db: *const orm.Db) !io.IoErr {
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS external_sync_links (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, connection_name TEXT NOT NULL, external_id TEXT NOT NULL, external_url TEXT NOT NULL DEFAULT '', remote_etag TEXT NOT NULL DEFAULT '', remote_updated_at TEXT NOT NULL DEFAULT '', local_updated_at TEXT NOT NULL DEFAULT '', conflict_policy TEXT NOT NULL DEFAULT 'newest', field_map_json TEXT NOT NULL DEFAULT '{}', last_synced_at TEXT NOT NULL DEFAULT '')",
+  )
+  _ = orm.exec_sql(
+    db,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_ext_sync_ws_conn_ext ON external_sync_links(workspace_id, connection_name, external_id)",
+  ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_ext_sync_ws_node ON external_sync_links(workspace_id, node_id)",
+  ) catch 0
+}
+
+pub fn normalize_conflict_policy(raw: str) str {
+  s := strings.trim(raw)
+  if strings.equal_ascii_fold(s, "local") { return "local" }
+  if strings.equal_ascii_fold(s, "remote") { return "remote" }
+  return "newest"
+}
+
+pub fn upsert_sync_link(eng: *Engine, in: UpsertSyncLink) ExternalSyncLink!io.IoErr in region {
+  node := try get_node(eng, in.workspace_id, in.node_id)
+  conn := strings.trim(in.connection_name)
+  ext_id := strings.trim(in.external_id)
+  if conn.len == 0 || ext_id.len == 0 {
+    set_last_error(eng, "connection_name and external_id are required")
+    fail .InvalidInput
+  }
+  policy := normalize_conflict_policy(in.conflict_policy)
+  fmap := strings.trim(in.field_map_json)
+  if fmap.len == 0 { fmap = "{}" }
+  now := now_iso()
+
+  _ = try orm.exec_sql(
+    &eng.db,
+    "INSERT INTO external_sync_links (workspace_id, node_id, connection_name, external_id, external_url, remote_etag, remote_updated_at, local_updated_at, conflict_policy, field_map_json, last_synced_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(workspace_id, connection_name, external_id) DO UPDATE SET node_id = excluded.node_id, external_url = excluded.external_url, remote_etag = excluded.remote_etag, remote_updated_at = excluded.remote_updated_at, local_updated_at = excluded.local_updated_at, conflict_policy = excluded.conflict_policy, field_map_json = excluded.field_map_json, last_synced_at = excluded.last_synced_at",
+    in.workspace_id,
+    in.node_id,
+    conn,
+    ext_id,
+    strings.trim(in.external_url),
+    strings.trim(in.remote_etag),
+    strings.trim(in.remote_updated_at),
+    node.updated_at,
+    policy,
+    fmap,
+    now,
+  )
+  return try orm.one_sql<ExternalSyncLink>(
+    &eng.db,
+    "SELECT id, workspace_id, node_id, connection_name, external_id, external_url, remote_etag, remote_updated_at, local_updated_at, conflict_policy, field_map_json, last_synced_at FROM external_sync_links WHERE workspace_id = {} AND connection_name = {} AND external_id = {} LIMIT 1",
+    in.workspace_id,
+    conn,
+    ext_id,
+  )
+}
+
+pub fn list_sync_links(eng: *const Engine, workspace_id: i64, connection_name: str) []ExternalSyncLink!io.IoErr in region {
+  conn := strings.trim(connection_name)
+  if conn.len > 0 {
+    return try orm.query_sql<ExternalSyncLink>(
+      &eng.db,
+      "SELECT id, workspace_id, node_id, connection_name, external_id, external_url, remote_etag, remote_updated_at, local_updated_at, conflict_policy, field_map_json, last_synced_at FROM external_sync_links WHERE workspace_id = {} AND connection_name = {} ORDER BY id DESC",
+      workspace_id,
+      conn,
+    )
+  }
+  return try orm.query_sql<ExternalSyncLink>(
+    &eng.db,
+    "SELECT id, workspace_id, node_id, connection_name, external_id, external_url, remote_etag, remote_updated_at, local_updated_at, conflict_policy, field_map_json, last_synced_at FROM external_sync_links WHERE workspace_id = {} ORDER BY id DESC",
+    workspace_id,
+  )
+}
+
+pub fn delete_sync_link(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr {
+  _ = try orm.exec_sql(
+    &eng.db,
+    "DELETE FROM external_sync_links WHERE workspace_id = {} AND id = {}",
+    workspace_id,
+    id,
+  )
+}
+
+// Decides whether a bound Trackr page should push to remote, pull from remote,
+// or stay in sync given the current local and remote timestamps/ETags.
+pub fn decide_sync_direction(
+  link: *const ExternalSyncLink,
+  current_local_updated_at: str,
+  incoming_remote_updated_at: str,
+  incoming_remote_etag: str,
+) ReconcileDecision {
+  local_changed := current_local_updated_at.len > 0 && current_local_updated_at != link.local_updated_at
+  remote_changed := (incoming_remote_etag.len > 0 && incoming_remote_etag != link.remote_etag) ||
+    (incoming_remote_updated_at.len > 0 && incoming_remote_updated_at != link.remote_updated_at)
+
+  if !local_changed && !remote_changed {
+    return .{ direction: .InSync, reason: "no local or remote changes" }
+  }
+  if local_changed && !remote_changed {
+    return .{ direction: .PushLocal, reason: "only local page changed" }
+  }
+  if !local_changed && remote_changed {
+    return .{ direction: .PullRemote, reason: "only remote record changed" }
+  }
+  // Both changed: apply conflict_policy.
+  policy := normalize_conflict_policy(link.conflict_policy)
+  if policy == "local" {
+    return .{ direction: .PushLocal, reason: "conflict resolved by local policy" }
+  }
+  if policy == "remote" {
+    return .{ direction: .PullRemote, reason: "conflict resolved by remote policy" }
+  }
+  if strings.compare(current_local_updated_at, incoming_remote_updated_at) >= 0 {
+    return .{ direction: .PushLocal, reason: "conflict resolved by newest (local)" }
+  }
+  return .{ direction: .PullRemote, reason: "conflict resolved by newest (remote)" }
+}

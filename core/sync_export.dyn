@@ -188,6 +188,7 @@ fn export_workspace_dir_opt(
   dir_path: str,
   out_snap_seq: *i64,
   out_fp_delta: *u64,
+  strip_layout: bool,
 ) SyncReport!io.IoErr {
   if out_fp_delta != nil { out_fp_delta.* = 0 }
   region work {
@@ -389,7 +390,11 @@ fn export_workspace_dir_opt(
           }
           if sp.prose.len > 0 || node_has_models(all_models, n.id) || node_has_props(all_props, n.id) {
             n_prose := n
-            n_prose.body_md = sp.prose
+            if strip_layout {
+              n_prose.body_md = strip_layout_directives(sp.prose)
+            } else {
+              n_prose.body_md = sp.prose
+            }
             mrel := strings.format("{}.md", node_rel)
             fname := strings.format("{}/{}", dir_path, mrel)
             md_text := format_node_markdown(n_prose, all_models, all_props)
@@ -404,7 +409,11 @@ fn export_workspace_dir_opt(
         } else {
           mrel := strings.format("{}.md", node_rel)
           fname := strings.format("{}/{}", dir_path, mrel)
-          md_text := format_node_markdown(n, all_models, all_props)
+          n_out := n
+          if strip_layout {
+            n_out.body_md = strip_layout_directives(n.body_md)
+          }
+          md_text := format_node_markdown(n_out, all_models, all_props)
           try export_write_tracked_text(dir_path, mrel, fname, md_text, out_fp_delta, &report)
           mh := sha256_hex(md_text)
           in work {

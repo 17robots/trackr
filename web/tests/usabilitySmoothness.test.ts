@@ -144,7 +144,7 @@ describe("unified keyboard shortcuts", () => {
       zenMode: () => false,
       setZenMode: () => {},
       toggleZenMode: () => calls.push("zen"),
-      theme: () => "notion",
+      theme: () => "dark",
       selectTheme: () => {},
       setVaultOpen: () => {},
       vaultOpen: () => false,
@@ -180,8 +180,8 @@ describe("unified keyboard shortcuts", () => {
       openGraphView: () => {},
       closeGraphView: () => {},
       handleReopenClosedTab: () => calls.push("reopenTab"),
-      setQuickCaptureOpen: (v) => calls.push(`capture:${String(v)}`),
-      quickCaptureOpen: () => false,
+      setNewItemOpen: (v) => calls.push(`newItem:${String(v)}`),
+      newItemOpen: () => false,
       setMoveNodeTarget: (n) => {
         const val = typeof n === "function" ? n(null) : n;
         calls.push(`move:${val?.id ?? "null"}`);
@@ -234,7 +234,6 @@ describe("unified keyboard shortcuts", () => {
       performRedo: async () => {},
       hasOpenModal: () => false,
       openNode: () => {},
-      newChildPageOnScreen: () => calls.push("newPage"),
       peekNode: () => null,
       handleDeletePageNode: async () => {},
       ...overrides,
@@ -291,7 +290,7 @@ describe("unified keyboard shortcuts", () => {
     expect(fireKey(handler, { key: "ArrowLeft", ctrlKey: true, altKey: true })).toBe(true);
     expect(fireKey(handler, { key: "ArrowRight", ctrlKey: true, altKey: true })).toBe(true);
     expect(calls).toEqual([
-      "newPage",
+      "newItem:true",
       "newTab",
       "closeTab:t1",
       "reopenTab",
@@ -328,13 +327,14 @@ describe("unified keyboard shortcuts", () => {
     expect(calls).toEqual(["closeTab:t1", "daily"]);
   });
 
-  test("Alt+N, Alt+D, and Alt+Q work even when typing inside an input", () => {
+  test("Alt+N and Alt+D work even when typing inside an input (and Quick Capture shortcuts are gone)", () => {
     const { handler, calls } = makeDeps();
     const fakeInput = { tagName: "INPUT", isContentEditable: false, closest: () => null };
     expect(fireKey(handler, { key: "n", code: "KeyN", altKey: true, target: fakeInput })).toBe(true);
     expect(fireKey(handler, { key: "d", code: "KeyD", altKey: true, target: fakeInput })).toBe(true);
-    expect(fireKey(handler, { key: "q", code: "KeyQ", altKey: true, target: fakeInput })).toBe(true);
-    expect(calls).toEqual(["newPage", "daily", "capture:true"]);
+    expect(fireKey(handler, { key: "j", code: "KeyJ", ctrlKey: true, target: fakeInput })).toBe(false);
+    expect(fireKey(handler, { key: "q", code: "KeyQ", altKey: true, target: fakeInput })).toBe(false);
+    expect(calls).toEqual(["newItem:true", "daily"]);
   });
 
   test("preserves Ctrl+W inside CodeMirror when Vim mode is enabled, while Alt+W still closes tab", () => {

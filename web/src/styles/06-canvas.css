@@ -26,27 +26,27 @@
 }
 
 .cd-meta-pill {
-  border: 1px solid var(--border-subtle, var(--border));
+  border: 1px solid transparent;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
-  padding: 2px 8px;
-  border-radius: 999px;
+  padding: 2px 7px;
+  border-radius: 5px;
   cursor: pointer;
   line-height: 1.4;
   transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
 }
 
 .cd-meta-pill:hover {
-  background: var(--surface);
+  background: var(--surface-hover);
   color: var(--text);
 }
 
 .cd-meta-pill.active {
-  background: var(--accent-soft);
-  border-color: var(--accent-border, var(--accent));
-  color: var(--accent);
+  background: var(--subtle-hover);
+  border-color: transparent;
+  color: var(--text);
 }
 
 .cd-page-body.slot-focused {
@@ -79,7 +79,7 @@
 }
 
 /* ============================================================================
-   Obsidian-style Spatial Canvas Diagram (.cd-*)
+   Spatial Canvas Diagram (.cd-*)
    ============================================================================ */
 
 .cd-page-shell {

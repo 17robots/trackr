@@ -69,7 +69,17 @@ pub fn export_workspace_dir(
   workspace_id: i64,
   dir_path: str,
 ) SyncReport!io.IoErr {
-  return try export_workspace_dir_opt(eng, nil, workspace_id, dir_path, nil, nil)
+  return try export_workspace_dir_opt(eng, nil, workspace_id, dir_path, nil, nil, false)
+}
+
+/// Export a workspace to a plain-Markdown folder while stripping `:::trackr-row`
+/// and `:::trackr-embed` layout directives for clean external Markdown consumption.
+pub fn export_workspace_dir_clean(
+  eng: *const Engine,
+  workspace_id: i64,
+  dir_path: str,
+) SyncReport!io.IoErr {
+  return try export_workspace_dir_opt(eng, nil, workspace_id, dir_path, nil, nil, true)
 }
 
 pub fn import_workspace_dir(
@@ -339,7 +349,7 @@ pub fn sync_watch_step(
     imp := try import_workspace_dir_opt(eng, nil, workspace_id, dir_path, &touched)
     snap_seq: i64 = cur_seq
     fp_delta: u64 = 0
-    exp := try export_workspace_dir_opt(eng, nil, workspace_id, dir_path, &snap_seq, &fp_delta)
+    exp := try export_workspace_dir_opt(eng, nil, workspace_id, dir_path, &snap_seq, &fp_delta, false)
     exp.nodes_updated += imp.nodes_updated
     exp.nodes_created += imp.nodes_created
     last_seq.* = snap_seq
@@ -349,7 +359,7 @@ pub fn sync_watch_step(
   if db_changed {
     snap_seq: i64 = cur_seq
     fp_delta: u64 = 0
-    rep := try export_workspace_dir_opt(eng, nil, workspace_id, dir_path, &snap_seq, &fp_delta)
+    rep := try export_workspace_dir_opt(eng, nil, workspace_id, dir_path, &snap_seq, &fp_delta, false)
     last_seq.* = snap_seq
     last_fp.* = cur_fp ^ fp_delta
     return .{ action: .Exported, report: rep }
@@ -397,7 +407,7 @@ pub fn sync_watch_step_gated(
     imp := try import_workspace_dir_opt(eng, gate, workspace_id, dir_path, &touched)
     snap_seq: i64 = cur_seq
     fp_delta: u64 = 0
-    exp := try export_workspace_dir_opt(eng, gate, workspace_id, dir_path, &snap_seq, &fp_delta)
+    exp := try export_workspace_dir_opt(eng, gate, workspace_id, dir_path, &snap_seq, &fp_delta, false)
     exp.nodes_updated += imp.nodes_updated
     exp.nodes_created += imp.nodes_created
     last_seq.* = snap_seq
@@ -407,7 +417,7 @@ pub fn sync_watch_step_gated(
   if db_changed {
     snap_seq: i64 = cur_seq
     fp_delta: u64 = 0
-    rep := try export_workspace_dir_opt(eng, gate, workspace_id, dir_path, &snap_seq, &fp_delta)
+    rep := try export_workspace_dir_opt(eng, gate, workspace_id, dir_path, &snap_seq, &fp_delta, false)
     last_seq.* = snap_seq
     last_fp.* = cur_fp ^ fp_delta
     return .{ action: .Exported, report: rep }
@@ -449,7 +459,7 @@ pub fn sync_mirror_init_gated(
   }
   snap_seq: i64 = 0
   fp_delta: u64 = 0
-  _ = try export_workspace_dir_opt(eng, gate, workspace_id, dir_path, &snap_seq, &fp_delta)
+  _ = try export_workspace_dir_opt(eng, gate, workspace_id, dir_path, &snap_seq, &fp_delta, false)
   last_seq.* = snap_seq
   last_fp.* = pre_fp ^ fp_delta
 }

@@ -4,7 +4,7 @@ import {
   formulaExprOf,
   isComputedField,
   isMultiSelectField,
-  notionColorForValue,
+  tagColorForValue,
   parseCheckboxValue,
   relationTargetOf,
   rollupSpecOf,
@@ -26,7 +26,14 @@ import {
 import { parseSummaryNumber } from "./collectionLabels";
 import { parseExtendedRollupSpec } from "../formulas";
 import { rowActionNeedsIcon } from "./rowActions";
-import { IconChevronDown, IconGripVertical, IconPlay } from "../Icons";
+import {
+  IconChevronsUpDown,
+  IconGripVertical,
+  IconLink,
+  IconList,
+  IconPlay,
+  ViewTypeIcon,
+} from "../Icons";
 import type { CollectionCtx } from "./context";
 
 // The table view: sortable, resizable, draggable column headers, grouped or
@@ -211,6 +218,10 @@ export function TableView(p: { ctx: CollectionCtx }) {
   const [addingSubForId, setAddingSubForId] = createSignal<number | null>(null);
   const [subItemDraft, setSubItemDraft] = createSignal("");
   const [dragOverGroupLabel, setDragOverGroupLabel] = createSignal<string | null>(null);
+  const [subItemMenuOpen, setSubItemMenuOpen] = createSignal(false);
+  const [subItemHighlighted, setSubItemHighlighted] = createSignal(0);
+  let subItemAnchorEl: HTMLDivElement | undefined;
+  let subItemTriggerEl: HTMLButtonElement | undefined;
 
   const relationFieldOptions = createMemo(() =>
     visibleColumns().filter((c) => {
@@ -219,6 +230,113 @@ export function TableView(p: { ctx: CollectionCtx }) {
     }),
   );
   const subItemField = () => (activeView().tableSubItemField || "").trim();
+  const subItemOptions = createMemo(() => {
+    const opts: Array<{ value: string; label: string; kind: "flat" | "parent" | "relation" }> = [
+      { value: "", label: "Flat", kind: "flat" },
+      { value: "_parent", label: "Nested pages", kind: "parent" },
+    ];
+    for (const col of relationFieldOptions()) {
+      opts.push({ value: col, label: `By ${col}`, kind: "relation" });
+    }
+    return opts;
+  });
+  const activeSubItemOption = createMemo(
+    () => subItemOptions().find((o) => o.value === subItemField()) ?? subItemOptions()[0],
+  );
+  function renderSubItemIcon(kind: "flat" | "parent" | "relation", size = 14) {
+    if (kind === "parent") return <ViewTypeIcon type="tree" size={size} />;
+    if (kind === "relation") return <IconLink size={Math.max(12, size - 1)} />;
+    return <IconList size={size} />;
+  }
+  function openSubItemMenu() {
+    if (isLocked()) return;
+    const idx = Math.max(
+      0,
+      subItemOptions().findIndex((o) => o.value === subItemField()),
+    );
+    setSubItemHighlighted(idx);
+    setSubItemMenuOpen(true);
+  }
+  function closeSubItemMenu(returnFocus = false) {
+    setSubItemMenuOpen(false);
+    if (returnFocus) subItemTriggerEl?.focus();
+  }
+  function selectSubItemOption(value: string) {
+    if (isLocked()) return;
+    patchActiveView({ tableSubItemField: value || undefined });
+    closeSubItemMenu(true);
+  }
+  function handleSubItemTriggerKeyDown(e: KeyboardEvent) {
+    if (isLocked()) return;
+    if (!subItemMenuOpen() && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      e.stopPropagation();
+      openSubItemMenu();
+    }
+  }
+  createEffect(
+    () => isLocked(),
+    (locked) => {
+      if (locked && subItemMenuOpen()) {
+        setSubItemMenuOpen(false);
+      }
+    },
+  );
+  createEffect(
+    () => subItemMenuOpen(),
+    (open) => {
+      if (!open) return;
+      const onPointerDown = (e: PointerEvent) => {
+        const target = e.target as Node | null;
+        if (target && subItemAnchorEl?.contains(target)) return;
+        setSubItemMenuOpen(false);
+      };
+      const onKeyDown = (e: KeyboardEvent) => {
+        const opts = subItemOptions();
+        if (opts.length === 0) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          closeSubItemMenu(true);
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          setSubItemHighlighted((i) => (i + 1) % opts.length);
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          setSubItemHighlighted((i) => (i - 1 + opts.length) % opts.length);
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          setSubItemHighlighted(0);
+        } else if (e.key === "End") {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          setSubItemHighlighted(opts.length - 1);
+        } else if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          const picked = opts[subItemHighlighted()];
+          if (picked) selectSubItemOption(picked.value);
+        } else if (e.key === "Tab") {
+          setSubItemMenuOpen(false);
+        }
+      };
+      document.addEventListener("pointerdown", onPointerDown, true);
+      window.addEventListener("keydown", onKeyDown, true);
+      return () => {
+        document.removeEventListener("pointerdown", onPointerDown, true);
+        window.removeEventListener("keydown", onKeyDown, true);
+      };
+    },
+  );
   const hasAnyParentLinks = createMemo(() => {
     const ids = new Set(visibleNodes().map((n) => n.id));
     return visibleNodes().some((n) => n.parent_id !== null && ids.has(n.parent_id));
@@ -412,22 +530,75 @@ export function TableView(p: { ctx: CollectionCtx }) {
       <div class="table-subitem-bar" onPointerDown={(e) => e.stopPropagation()}>
         <Show when={showSubItemSelector()}>
           <span class="muted">Sub-items</span>
-          <select
-            class="input compact"
-            aria-label="Sub-items grouping"
-            disabled={isLocked()}
-            value={subItemField()}
-            onChange={(e) => {
-              if (isLocked()) return;
-              patchActiveView({ tableSubItemField: e.currentTarget.value || undefined });
-            }}
-          >
-            <option value="">Flat</option>
-            <option value="_parent">Nested pages</option>
-            <For each={relationFieldOptions()}>
-              {(col) => <option value={col}>By {col}</option>}
-            </For>
-          </select>
+          <div class="popover-anchor table-subitem-anchor" ref={subItemAnchorEl}>
+            <button
+              type="button"
+              ref={subItemTriggerEl}
+              class={
+                subItemMenuOpen()
+                  ? "table-subitem-trigger active"
+                  : subItemField()
+                    ? "table-subitem-trigger has-value"
+                    : "table-subitem-trigger"
+              }
+              aria-label="Sub-items grouping"
+              aria-haspopup="listbox"
+              aria-expanded={subItemMenuOpen() ? "true" : "false"}
+              data-value={subItemField()}
+              disabled={isLocked()}
+              title={isLocked() ? "View is locked" : "Choose how sub-items are grouped"}
+              onClick={() => {
+                if (isLocked()) return;
+                if (subItemMenuOpen()) closeSubItemMenu();
+                else openSubItemMenu();
+              }}
+              onKeyDown={handleSubItemTriggerKeyDown}
+            >
+              <span class="base-view-icon">
+                {renderSubItemIcon(activeSubItemOption().kind, 14)}
+              </span>
+              <span class="table-subitem-trigger-label">{activeSubItemOption().label}</span>
+              <span class="base-caret" aria-hidden="true">
+                <IconChevronsUpDown size={12} />
+              </span>
+            </button>
+            <Show when={subItemMenuOpen()}>
+              <div
+                class="base-popover subitem-popover"
+                role="listbox"
+                aria-label="Sub-items grouping"
+              >
+                <div class="popover-list">
+                  <For each={subItemOptions()}>
+                    {(opt, idx) => {
+                      const isCur = () => subItemField() === opt.value;
+                      const isHi = () => subItemHighlighted() === idx();
+                      return (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={isCur() ? "true" : "false"}
+                          class={`popover-item${isCur() ? " active" : ""}${isHi() ? " kbd-highlighted" : ""}`}
+                          onMouseEnter={() => setSubItemHighlighted(idx())}
+                          onClick={() => selectSubItemOption(opt.value)}
+                        >
+                          <span class="base-view-icon">
+                            {renderSubItemIcon(opt.kind, 14)}
+                          </span>
+                          <span class="popover-item-label">{opt.label}</span>
+                          <Show when={isCur()}>
+                            <span class="popover-check" aria-hidden="true">
+                              ✓
+                            </span>
+                          </Show>
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+              </div>
+            </Show>
+          </div>
           <Show when={subItemField()}>
             <button
               type="button"
@@ -1094,7 +1265,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         }
                       >
                         {(() => {
-                          const c = notionColorForValue(groupLabel, grpColors());
+                          const c = tagColorForValue(groupLabel, grpColors());
                           return (
                             <span class={`npill npill-${c}`}>
                               <span class={`status-mini-dot ndot-${c}`} />
@@ -1504,7 +1675,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         >
                           {display() || (
                             <Show when={!isLocked()}>
-                              Calculate <IconChevronDown size={10} />
+                              Calculate <IconChevronsUpDown size={11} class="base-caret" />
                             </Show>
                           )}
                         </span>

@@ -111,16 +111,60 @@ export interface RightSidebarProps {
   onOpenAiSettings?: () => void;
 }
 
-const TAB_ITEMS: ReadonlyArray<{ id: RightSidebarTab; label: string }> = [
-  { id: "outline", label: "Outline" },
-  { id: "backlinks", label: "Backlinks" },
-  { id: "outgoing", label: "Outgoing links" },
-  { id: "graph", label: "Local graph" },
-  { id: "ai", label: "Ask Vault" },
-  { id: "comments", label: "Comments" },
-  { id: "tags", label: "Tags" },
-  { id: "properties", label: "All Properties" },
+export type RightSidebarGroupId = "outline" | "links" | "ai" | "details";
+
+export interface RightSidebarGroupSpec {
+  id: RightSidebarGroupId;
+  label: string;
+  shortLabel: string;
+  iconTab: RightSidebarTab;
+  tabs: ReadonlyArray<{ id: RightSidebarTab; label: string }>;
+}
+
+export const RIGHT_SIDEBAR_GROUPS: readonly RightSidebarGroupSpec[] = [
+  {
+    id: "outline",
+    label: "Outline",
+    shortLabel: "Outline",
+    iconTab: "outline",
+    tabs: [{ id: "outline", label: "Outline" }],
+  },
+  {
+    id: "links",
+    label: "Links & Graph",
+    shortLabel: "Links",
+    iconTab: "backlinks",
+    tabs: [
+      { id: "backlinks", label: "Backlinks" },
+      { id: "outgoing", label: "Outgoing" },
+      { id: "graph", label: "Local Graph" },
+    ],
+  },
+  {
+    id: "ai",
+    label: "Ask Vault",
+    shortLabel: "Ask",
+    iconTab: "ai",
+    tabs: [{ id: "ai", label: "Ask Vault" }],
+  },
+  {
+    id: "details",
+    label: "Details",
+    shortLabel: "Details",
+    iconTab: "properties",
+    tabs: [
+      { id: "properties", label: "Properties" },
+      { id: "tags", label: "Tags" },
+      { id: "comments", label: "Comments" },
+    ],
+  },
 ];
+
+export function groupForRightSidebarTab(tab: RightSidebarTab): RightSidebarGroupSpec {
+  return (
+    RIGHT_SIDEBAR_GROUPS.find((g) => g.tabs.some((t) => t.id === tab)) ?? RIGHT_SIDEBAR_GROUPS[0]
+  );
+}
 
 function renderInspectorIcon(id: RightSidebarTab) {
   switch (id) {
@@ -221,6 +265,29 @@ export function RightSidebar(props: RightSidebarProps) {
   const [renamingPropKey, setRenamingPropKey] = createSignal<string | null>(null);
   const [propRenameDraft, setPropRenameDraft] = createSignal("");
   const [propRenameBusy, setPropRenameBusy] = createSignal(false);
+  const [lastSubTabByGroup, setLastSubTabByGroup] = createSignal<Record<RightSidebarGroupId, RightSidebarTab>>({
+    outline: "outline",
+    links: "backlinks",
+    ai: "ai",
+    details: "properties",
+  });
+
+  const activeGroup = createMemo(() => groupForRightSidebarTab(props.tab));
+
+  createEffect(
+    () => props.tab,
+    (t) => {
+      const g = groupForRightSidebarTab(t);
+      setLastSubTabByGroup((prev) => (prev[g.id] === t ? prev : { ...prev, [g.id]: t }));
+    },
+  );
+
+  function selectGroup(g: RightSidebarGroupSpec) {
+    if (activeGroup().id === g.id) return;
+    const remembered = lastSubTabByGroup()[g.id];
+    const target = g.tabs.some((t) => t.id === remembered) ? remembered : g.tabs[0].id;
+    props.onChangeTab(target);
+  }
 
   createEffect(
     () => props.currentNode?.id,
@@ -621,22 +688,26 @@ export function RightSidebar(props: RightSidebarProps) {
           title="Drag to resize inspector"
           onPointerDown={startResize}
         />
-        <div class="right-sidebar-tabs">
-          <For each={TAB_ITEMS}>
-            {(item) => {
+        <div class="right-sidebar-tabs" role="tablist" aria-label="Inspector sections">
+          <For each={RIGHT_SIDEBAR_GROUPS}>
+            {(group) => {
+              const isGroupActive = () => activeGroup().id === group.id;
               const badge = () =>
-                item.id === "comments" && openComments().length > 0
+                group.id === "details" && openComments().length > 0
                   ? openComments().length
                   : null;
               return (
                 <button
                   type="button"
-                  class={props.tab === item.id ? "right-sidebar-tab active" : "right-sidebar-tab"}
-                  title={item.label}
-                  aria-label={item.label}
-                  onClick={() => props.onChangeTab(item.id)}
+                  role="tab"
+                  aria-selected={isGroupActive() ? "true" : "false"}
+                  class={isGroupActive() ? "right-sidebar-tab right-sidebar-group-tab active" : "right-sidebar-tab right-sidebar-group-tab"}
+                  title={group.label}
+                  aria-label={group.label}
+                  onClick={() => selectGroup(group)}
                 >
-                  {renderInspectorIcon(item.id)}
+                  {renderInspectorIcon(group.iconTab)}
+                  <span class="right-sidebar-group-label">{group.shortLabel}</span>
                   <Show when={badge()}>
                     {(cnt) => <span class="right-sidebar-badge">{cnt()}</span>}
                   </Show>
@@ -657,6 +728,33 @@ export function RightSidebar(props: RightSidebarProps) {
             </svg>
           </button>
         </div>
+
+        <Show when={activeGroup().tabs.length > 1}>
+          <div class="right-sidebar-subtabs" role="tablist" aria-label={`${activeGroup().label} views`}>
+            <For each={activeGroup().tabs}>
+              {(sub) => {
+                const subBadge = () =>
+                  sub.id === "comments" && openComments().length > 0
+                    ? openComments().length
+                    : null;
+                return (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={props.tab === sub.id ? "true" : "false"}
+                    class={props.tab === sub.id ? "right-sidebar-subtab active" : "right-sidebar-subtab"}
+                    onClick={() => props.onChangeTab(sub.id)}
+                  >
+                    <span>{sub.label}</span>
+                    <Show when={subBadge()}>
+                      {(cnt) => <span class="right-sidebar-subtab-count">{cnt()}</span>}
+                    </Show>
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+        </Show>
 
         <div class="right-sidebar-body">
           {/* 1. OUTLINE */}

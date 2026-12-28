@@ -479,7 +479,7 @@ export const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
     id: "builtin_wiki_world",
     name: "Wiki / World",
     icon: "¶",
-    description: "Full-page Obsidian-style entries collection and index note",
+    description: "Full-page entries collection and index note",
     view: "text",
     body_md: "",
     blocks: [
@@ -508,8 +508,8 @@ export const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
   { id: "builtin_projects", name: "Projects", icon: "↗", description: "Stage, Priority, Target Date, Tags + Board & Timeline", view: "collection", body_md: "", collection: PROJECTS },
   { id: "builtin_reading", name: "Reading List", icon: "≡", description: "Status, Author, Rating, Link, Tags", view: "collection", body_md: "", collection: READING },
   { id: "builtin_crm", name: "CRM", icon: "◉", description: "Stage, Company, Email, Website, Last Contact", view: "collection", body_md: "", collection: CRM },
-  { id: "builtin_wiki", name: "Notes / Wiki", icon: "¶", description: "Obsidian-style pages with Category, Tags & Updated date", view: "collection", body_md: "", collection: WIKI_NOTES },
-  { id: "builtin_characters", name: "Characters", icon: "◇", description: "Full Obsidian character sheets with Role, Faction, Status & Tags", view: "collection", body_md: "", collection: CHARACTERS },
+  { id: "builtin_wiki", name: "Notes / Wiki", icon: "¶", description: "Markdown pages with Category, Tags & Updated date", view: "collection", body_md: "", collection: WIKI_NOTES },
+  { id: "builtin_characters", name: "Characters", icon: "◇", description: "Character sheets with Role, Faction, Status & Tags", view: "collection", body_md: "", collection: CHARACTERS },
 ];
 
 /** One entry of the template list: a template page or a built-in. */

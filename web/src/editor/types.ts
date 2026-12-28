@@ -1,16 +1,16 @@
 import type { Element as SolidElement } from "solid-js";
 import type { Attachment, BacklinkEntry, BaseViewStyle, BlockPlace, IncomingRelationGroup, PageTemplate, TrackrNode } from "../api";
 
-export type ObsidianMode = "live" | "source" | "preview";
+export type EditorMode = "live" | "source" | "preview";
 
-export interface ObsidianEditorProps {
+export interface MarkdownEditorProps {
   value: string;
-  mode: ObsidianMode;
-  onModeChange: (next: ObsidianMode) => void;
+  mode: EditorMode;
+  onModeChange: (next: EditorMode) => void;
   onBlur?: () => void;
   expanded?: boolean;
   compact?: boolean;
-  /** True when the hosting page is locked (Notion-style read-only page lock). */
+  /** True when the hosting page is locked (read-only page lock). */
   locked?: boolean;
   /** A ▾ in the left margin beside each heading folds it (editor/headingFold.ts). */
   foldHeadings?: boolean;

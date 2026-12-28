@@ -1,0 +1,291 @@
+// Shared static site builder entry point for documentation sites.
+
+use "core/io"
+use "core/path"
+use "core/strings"
+use "std/console"
+use "std/fs"
+use "std/process"
+
+const MaxPageBytes: usize = 4 << 20
+const SiteJsSrc: str = #load("assets/site.js")
+const BaseCssSrc: str = #load("assets/base.css")
+const SplitCssParts: []const str = ["theme.css", "layout.css", "content.css", "home.css", "media.css"]
+
+fn make_dirs(base: str, rel: str) !io.IoErr {
+  dir := path.dirname(rel)
+  if dir.len == 0 || dir == "." { return }
+  region scratch(label: "kit.site.make_dirs", limit: 64 * 1024) {
+    try fs.make_directory_all(path.join(base, dir))
+  }
+}
+
+fn first_line(text: str) str {
+  line := strings.trim(text[..(strings.find_byte(text, '\n') catch text.len)])
+  return strings.strip_prefix(line, "# ")
+}
+
+fn read_first_line(root_dir: fs.Root, rel_path: str) str!io.IoErr in region out {
+  f := try fs.open_in(root_dir, rel_path)
+  defer fs.close(&f)
+  head_buf: [512]u8
+  n := try fs.read(&f, head_buf[..])
+  chunk := #cast(str, head_buf[..n])
+  if n < head_buf.len || (strings.find_byte(chunk, '\n') catch n) < n {
+    return #clone(first_line(chunk))
+  }
+  region scratch(label: "kit.site.first_line", limit: MaxPageBytes + 64 * 1024) {
+    full := try fs.read_in(root_dir, rel_path, MaxPageBytes)
+    in out {
+      return #clone(first_line(#cast(str, full)))
+    }
+  }
+}
+
+fn load_version(root: str, fallback: str) str in region out {
+  root_dir := fs.Root{ path: root }
+  f := fs.open_in(root_dir, "core/VERSION") catch { return fallback }
+  defer fs.close(&f)
+  buf: [128]u8
+  n := fs.read(&f, buf[..]) catch { return fallback }
+  ver := strings.strip_prefix(strings.trim(#cast(str, buf[..n])), "v")
+  if ver.len == 0 { return fallback }
+  return #clone(ver)
+}
+
+fn read_pages(cfg: *const Config, root: str) []Page!io.IoErr in region out {
+  for rule in cfg.path_overrides {
+    if !is_safe_rel_path(rule.source) || !is_safe_rel_path(rule.output) { fail .InvalidInput }
+  }
+  root_dir := fs.Root{ path: root }
+  listing_bytes := try fs.read_in(root_dir, "site/nav.txt", MaxPageBytes)
+  listing := #cast(str, listing_bytes)
+  count: usize = 0
+  count_lines := strings.splitter(listing, "\n")
+  for strings.next(&count_lines) {
+    line := count_lines.item
+    if strings.trim(line).len == 0 || strings.starts_with(line, "//") { continue }
+    if line[0] != ' ' { continue }
+    count += 1
+  }
+  pages := #alloc([]Page, count)
+  idx: usize = 0
+  group: str = ""
+  lines := strings.splitter(listing, "\n")
+  for strings.next(&lines) {
+    line := lines.item
+    if strings.trim(line).len == 0 || strings.starts_with(line, "//") { continue }
+    if line[0] != ' ' {
+      group = strings.trim(line)
+      continue
+    }
+    entry := strings.trim(line)
+    gap := strings.find(entry, "  ") catch entry.len
+    source := entry[..gap]
+    raw_label := strings.trim(entry[gap..])
+    if !is_safe_rel_path(source) { fail .InvalidInput }
+
+    title := try read_first_line(root_dir, source)
+
+    out_rel := output_path(cfg, source)
+    if !is_safe_rel_path(out_rel) { fail .InvalidInput }
+    label := raw_label
+    if label.len == 0 { label = title }
+    pages[idx] = .{
+      source: source,
+      output: out_rel,
+      section: page_section(cfg, group),
+      group: group,
+      label: label,
+      title: title,
+    }
+    idx += 1
+  }
+  return pages[..idx]
+}
+
+fn clone_nonempty(s: str) str in region {
+  if s.len == 0 { return "" }
+  return #clone(s)
+}
+
+fn build_page(site: *Site, index: usize) !io.IoErr in region keep {
+  region scratch(label: "kit.site.page", limit: 32 * 1024 * 1024) {
+    page := site.pages[index]
+    source_bytes := try fs.read_in(.{ path: site.root }, page.source, MaxPageBytes)
+    source := #cast(str, source_bytes)
+    r := Render{
+      site: site,
+      page: index,
+    }
+    #reserve(&r.headings, 16)
+    #reserve(&r.ids, 16)
+    #reserve(&r.entries, 16)
+    add_entry(&r, "", page.title)
+    body := make_out(source.len * 2 + 512)
+    markdown(&r, &body, source)
+    body_text := written(&body)
+    html := make_out(body_text.len + site.pages.len * 72 + 2560)
+    page_frame(&r, &html, body_text)
+    if path.dirname(page.output) != "docs" {
+      try make_dirs(site.output, page.output)
+    }
+    try fs.write_text(path.join(site.output, page.output), written(&html))
+    in keep {
+      #reserve(&site.entries, site.entries.len + r.entries.len)
+      for idx in 0..r.entries.len {
+        entry := r.entries[idx]
+        entry_title := page.title
+        if idx != 0 { entry_title = clone_nonempty(entry.title) }
+        #push(&site.entries, .{
+          page: entry.page,
+          anchor: clone_nonempty(entry.anchor),
+          title: entry_title,
+          excerpt: clone_nonempty(entry.excerpt),
+        })
+      }
+    }
+  }
+}
+
+fn build_search(site: *const Site) !io.IoErr {
+  region scratch(label: "kit.site.search", limit: 32 * 1024 * 1024) {
+    o := make_out(site.pages.len * 72 + site.entries.len * 180 + 256)
+    raw(&o, "{\"pages\":[")
+    for index in 0..site.pages.len {
+      page := site.pages[index]
+      if index != 0 { raw(&o, ",\n") }
+      raw(&o, "[")
+      json_string(&o, page.label)
+      raw(&o, ",")
+      json_string(&o, page.output)
+      raw(&o, ",")
+      json_string(&o, page.group)
+      raw(&o, "]")
+    }
+    raw(&o, "],\n\"entries\":[")
+    for index in 0..site.entries.len {
+      entry := site.entries[index]
+      if index != 0 { raw(&o, ",\n") }
+      raw(&o, "[")
+      number(&o, entry.page)
+      raw(&o, ",")
+      json_string(&o, entry.anchor)
+      raw(&o, ",")
+      json_string(&o, entry.title)
+      raw(&o, ",")
+      json_string(&o, entry.excerpt)
+      raw(&o, "]")
+    }
+    raw(&o, "]}\n")
+    try fs.write_text(path.join(site.output, "search.json"), written(&o))
+  }
+}
+
+fn copy_from_root(root_dir: fs.Root, rel: str, dst_path: str, buffer: []u8) !io.IoErr {
+  src := try fs.open_in(root_dir, rel)
+  defer fs.close(&src)
+  dst := try fs.create(dst_path)
+  defer fs.close(&dst)
+  for {
+    n := try fs.read(&src, buffer)
+    if n == 0 { break }
+    try fs.write(&dst, buffer[..n])
+  }
+}
+
+fn has_root_entry(root_dir: fs.Root, rel: str) bool {
+  _ = fs.metadata_in(root_dir, rel) catch { return false }
+  return true
+}
+
+fn copy_assets(site: *const Site) !io.IoErr {
+  region scratch(label: "kit.site.assets", limit: 32 * 1024 * 1024) {
+    copy_buf: [8192]u8
+    buffer := copy_buf[..]
+    root_dir := fs.Root{ path: site.root }
+
+    // site.js is embedded in kit/site (override if the repo keeps a custom one).
+    if has_root_entry(root_dir, "site/assets/site.js") {
+      try copy_from_root(root_dir, "site/assets/site.js", path.join(site.output, "site.js"), buffer)
+    } else {
+      try fs.write_text(path.join(site.output, "site.js"), SiteJsSrc)
+    }
+
+    // favicon.svg
+    try copy_from_root(root_dir, "site/assets/favicon.svg", path.join(site.output, "favicon.svg"), buffer)
+
+    // site.css: full custom file, shared base.css + theme.css override, split css/ parts, or base.css default.
+    if has_root_entry(root_dir, "site/assets/site.css") {
+      try copy_from_root(root_dir, "site/assets/site.css", path.join(site.output, "site.css"), buffer)
+    } else if has_root_entry(root_dir, "site/assets/theme.css") {
+      theme_bytes := try fs.read_in(root_dir, "site/assets/theme.css", MaxPageBytes)
+      merged := strings.make_builder(BaseCssSrc.len + theme_bytes.len + 2)
+      strings.push(&merged, BaseCssSrc)
+      strings.push_byte(&merged, '\n')
+      strings.push_bytes(&merged, theme_bytes)
+      strings.push_byte(&merged, '\n')
+      try fs.write_all(path.join(site.output, "site.css"), strings.bytes(&merged))
+    } else if has_root_entry(root_dir, "site/assets/css") {
+      merged := strings.make_builder(32 * 1024)
+      for part in SplitCssParts {
+        region part_scratch(label: "kit.site.css_part", limit: MaxPageBytes + 64 * 1024) {
+          rel_part := strings.format("site/assets/css/{}", part)
+          chunk := try fs.read_in(root_dir, rel_part, MaxPageBytes)
+          in scratch {
+            strings.push_bytes(&merged, chunk)
+            strings.push_byte(&merged, '\n')
+          }
+        }
+      }
+      try fs.write_all(path.join(site.output, "site.css"), strings.bytes(&merged))
+    } else {
+      try fs.write_text(path.join(site.output, "site.css"), BaseCssSrc)
+    }
+  }
+}
+
+fn report(tool: str, where: str, err: io.IoErr) i32 {
+  console.eprintln("{}-site: {}: {}", tool, where, err)
+  return 1
+}
+
+/// Runs the full documentation site build (`<tool>-site ROOT OUTPUT`).
+pub fn run(cfg: *const Config, render_home: fn(*Out, *const Site) in region) i32 {
+  region keep(label: "kit.site.keep", limit: 64 * 1024 * 1024) {
+    args := process.arguments() catch { #panic("kit/site: could not read arguments") }
+    if args.len != 3 {
+      console.eprintln("usage: {}-site ROOT OUTPUT", cfg.tool)
+      return 2
+    }
+    root := args[1]
+    output := args[2]
+    version := load_version(root, cfg.default_version)
+    pages := read_pages(cfg, root) catch err { return report(cfg.tool, "site/nav.txt", err) }
+    site := Site{
+      cfg: cfg,
+      root: root,
+      output: output,
+      version: version,
+      pages: pages,
+    }
+    fs.make_directory_all(output) catch err { return report(cfg.tool, output, err) }
+    docs_dir := path.join(output, "docs")
+    fs.make_directory_all(docs_dir) catch err { return report(cfg.tool, docs_dir, err) }
+    #reserve(&site.entries, pages.len * 6)
+    for index in 0..pages.len {
+      build_page(&site, index) catch err { return report(cfg.tool, pages[index].source, err) }
+    }
+    region scratch(label: "kit.site.home", limit: 16 * 1024 * 1024) {
+      html := make_out(8192)
+      render_home(&html, &site)
+      fs.write_text(path.join(output, "index.html"), written(&html)) catch err {
+        return report(cfg.tool, "index.html", err)
+      }
+    }
+    build_search(&site) catch err { return report(cfg.tool, "search.json", err) }
+    copy_assets(&site) catch err { return report(cfg.tool, "site/assets", err) }
+    console.println("{} v{}: {} pages, {} search entries -> {}", cfg.brand, version, pages.len + 1, site.entries.len, output)
+  }
+  return 0
+}

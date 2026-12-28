@@ -24,7 +24,6 @@ export interface EmptyTabViewProps {
   onOpenNode: (node: TrackrNode, inNewTab?: boolean) => void;
   onCreatePageWithTitle?: (title: string, inNewTab?: boolean) => void;
   onOpenQuickOpen: () => void;
-  onOpenQuickCapture?: () => void;
   onNewPage: () => void;
   onNewCollectionPage?: () => void;
   onNewCanvasPage?: () => void;
@@ -32,6 +31,9 @@ export interface EmptyTabViewProps {
   onOpenNewPageModal: () => void;
   onOpenDailyNote?: () => void;
   onOpenGraph: () => void;
+  onImportObsidian?: () => void;
+  onImportNotion?: () => void;
+  onOpenMirrorSettings?: () => void;
 }
 
 export function EmptyTabView(props: EmptyTabViewProps) {
@@ -42,6 +44,8 @@ export function EmptyTabView(props: EmptyTabViewProps) {
 
   const isFirstRun = () => props.rootPages.length === 0;
   const showPlaygroundCard = () => Boolean(props.onOpenPlayground && !playgroundDismissed());
+  const showMigrationStrip = () =>
+    isFirstRun() && Boolean(props.onImportObsidian || props.onImportNotion || props.onOpenMirrorSettings);
 
   function dismissPlaygroundCard() {
     setPlaygroundDismissed(true);
@@ -143,6 +147,47 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             >
               ✦ Try the Interactive Playground
             </button>
+          </div>
+        </Show>
+
+        <Show when={showMigrationStrip()}>
+          <div class="empty-tab-migrate" role="region" aria-label="Bring your existing notes">
+            <div class="empty-tab-migrate-header">Bring your existing notes</div>
+            <div class="empty-tab-migrate-grid">
+              <Show when={props.onImportObsidian}>
+                <button
+                  type="button"
+                  class="empty-tab-migrate-card"
+                  onClick={() => props.onImportObsidian?.()}
+                >
+                  <span class="empty-tab-migrate-icon" aria-hidden="true">◈</span>
+                  <span class="empty-tab-migrate-title">Import Obsidian Vault</span>
+                  <span class="empty-tab-migrate-desc">Notes, [[wikilinks]], .canvas &amp; .base views</span>
+                </button>
+              </Show>
+              <Show when={props.onImportNotion}>
+                <button
+                  type="button"
+                  class="empty-tab-migrate-card"
+                  onClick={() => props.onImportNotion?.()}
+                >
+                  <span class="empty-tab-migrate-icon" aria-hidden="true">▤</span>
+                  <span class="empty-tab-migrate-title">Import Notion Export</span>
+                  <span class="empty-tab-migrate-desc">Unzipped Markdown &amp; CSV databases</span>
+                </button>
+              </Show>
+              <Show when={props.onOpenMirrorSettings}>
+                <button
+                  type="button"
+                  class="empty-tab-migrate-card"
+                  onClick={() => props.onOpenMirrorSettings?.()}
+                >
+                  <span class="empty-tab-migrate-icon" aria-hidden="true">⇅</span>
+                  <span class="empty-tab-migrate-title">Live-Mirror a Markdown Folder</span>
+                  <span class="empty-tab-migrate-desc">Two-way sync with any local .md folder</span>
+                </button>
+              </Show>
+            </div>
           </div>
         </Show>
 
@@ -262,19 +307,9 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             class="empty-tab-action"
             onClick={() => props.onNewPage()}
           >
-            <span class="empty-tab-action-label">Create new note</span>
+            <span class="empty-tab-action-label">New page or item</span>
             <span class="kbd">{hotkeyHint("newPage")}</span>
           </button>
-          <Show when={props.onOpenQuickCapture}>
-            <button
-              type="button"
-              class="empty-tab-action"
-              onClick={() => props.onOpenQuickCapture?.()}
-            >
-              <span class="empty-tab-action-label">Quick capture</span>
-              <span class="kbd">{hotkeyHint("quickCapture")}</span>
-            </button>
-          </Show>
           <Show when={props.onNewCollectionPage || props.onNewCanvasPage}>
             <div class="empty-tab-create-row">
               <Show when={props.onNewCollectionPage}>

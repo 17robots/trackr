@@ -1,0 +1,450 @@
+// Native syntax highlighter for DCF, Dyn, C, and shell code blocks.
+
+use "core/bytes"
+use "core/strings"
+
+fn span(o: *Out, class: str, value: str) in region {
+  raw(o, "<span class=\"")
+  raw(o, class)
+  raw(o, "\">")
+  text(o, value)
+  raw(o, "</span>")
+}
+
+const HlWordStart: u8 = 1 << 0
+const HlWordBody: u8 = 1 << 1
+const HlDigit: u8 = 1 << 2
+const HlHex: u8 = 1 << 3
+const HlUpper: u8 = 1 << 4
+const HlLower: u8 = 1 << 5
+
+fn make_hl_char_flags() [256]u8 {
+  t: [256]u8
+  for c in 'a'..'z' + 1 { t[c] |= HlWordStart | HlWordBody | HlLower }
+  for c in 'A'..'Z' + 1 { t[c] |= HlWordStart | HlWordBody | HlUpper }
+  t['_'] |= HlWordStart | HlWordBody
+  for c in '0'..'9' + 1 { t[c] |= HlWordBody | HlDigit | HlHex }
+  for c in 'a'..'f' + 1 { t[c] |= HlHex }
+  for c in 'A'..'F' + 1 { t[c] |= HlHex }
+  return t
+}
+
+const HlCharFlags := make_hl_char_flags()
+
+fn word_start(byte: u8) bool {
+  return (HlCharFlags[byte] & HlWordStart) != 0
+}
+
+fn word_body(byte: u8) bool {
+  return (HlCharFlags[byte] & HlWordBody) != 0
+}
+
+fn hl_is_digit(byte: u8) bool {
+  return (HlCharFlags[byte] & HlDigit) != 0
+}
+
+fn hl_is_hex(byte: u8) bool {
+  return (HlCharFlags[byte] & HlHex) != 0
+}
+
+fn is_dcf_keyword(word: str) bool {
+  if word.len < 3 || word.len > 6 { return false }
+  case word {
+    "type", "use", "extend", "map", "min", "max", "format" => { return true }
+    _ => { return false }
+  }
+}
+
+fn is_dcf_type(word: str) bool {
+  if word.len < 2 || word.len > 8 { return false }
+  case word {
+    "string", "bool", "int", "i8", "i16", "i32", "i64", "isize",
+    "u8", "u16", "u32", "u64", "usize", "float", "f32", "f64",
+    "duration", "size", "any" => { return true }
+    _ => { return false }
+  }
+}
+
+fn is_dcf_format(word: str) bool {
+  if word.len < 2 || word.len > 8 { return false }
+  case word {
+    "url", "email", "ip", "ipv4", "ipv6", "host", "hostport", "semver", "date", "rfc3339", "uuid" => { return true }
+    _ => { return false }
+  }
+}
+
+const DcfUnits: []const str = [
+  "KiB", "MiB", "GiB", "TiB", "KB", "MB", "GB", "TB", "ns", "us", "ms", "s", "m", "h", "d", "B",
+]
+
+fn is_dyn_keyword(word: str) bool {
+  if word.len < 2 || word.len > 12 { return false }
+  case word {
+    "align", "break", "case", "catch", "const", "continue", "defer", "distinct", "else", "enum",
+    "errdefer", "export", "extern", "fail", "fn", "for", "if", "in", "nocopy", "packed", "pub",
+    "return", "struct", "thread_local", "try", "type", "union", "use" => { return true }
+    _ => { return false }
+  }
+}
+
+fn is_dyn_type(word: str) bool {
+  if word.len < 2 || word.len > 6 { return false }
+  case word {
+    "any", "bool", "f16", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize",
+    "rawptr", "str", "u8", "u16", "u32", "u64", "usize" => { return true }
+    _ => { return false }
+  }
+}
+
+fn is_c_keyword(word: str) bool {
+  if word.len < 2 || word.len > 8 { return false }
+  case word {
+    "const", "return", "if", "else", "for", "while", "struct", "enum", "typedef", "static",
+    "void", "int", "char", "unsigned", "long", "size_t", "uint64_t", "uint32_t", "NULL", "sizeof" => { return true }
+    _ => { return false }
+  }
+}
+
+fn scan_line_end(code: str, from: usize) usize {
+  off := bytes.find_byte(code[from..], '\n') catch { return code.len }
+  return from + off
+}
+
+fn scan_quoted(code: str, from: usize, quote: u8) usize {
+  i := from + 1
+  for i < code.len {
+    if code[i] == '\\' && i + 1 < code.len {
+      i += 2
+      continue
+    }
+    if code[i] == quote { return i + 1 }
+    if code[i] == '\n' { return i }
+    i += 1
+  }
+  return code.len
+}
+
+fn scan_triple_quoted(code: str, from: usize) usize {
+  i := from + 3
+  for i + 2 < code.len {
+    if code[i] == '\\' && i + 1 < code.len {
+      i += 2
+      continue
+    }
+    if code[i] == '"' && code[i + 1] == '"' && code[i + 2] == '"' { return i + 3 }
+    i += 1
+  }
+  return code.len
+}
+
+fn scan_raw(code: str, from: usize) usize {
+  off := bytes.find_byte(code[from + 1..], '`') catch { return code.len }
+  return from + 1 + off + 1
+}
+
+fn scan_number(code: str, from: usize) usize {
+  i := from
+  if i + 1 < code.len && code[i] == '0' && (code[i + 1] == 'x' || code[i + 1] == 'X' || code[i + 1] == 'b' || code[i + 1] == 'B' || code[i + 1] == 'o' || code[i + 1] == 'O') {
+    i += 2
+    for i < code.len && (hl_is_hex(code[i]) || code[i] == '_') { i += 1 }
+    return i
+  }
+  for i < code.len && (hl_is_digit(code[i]) || code[i] == '_') { i += 1 }
+  if i + 1 < code.len && code[i] == '.' && hl_is_digit(code[i + 1]) {
+    i += 1
+    for i < code.len && (hl_is_digit(code[i]) || code[i] == '_') { i += 1 }
+  }
+  if i < code.len && (code[i] == 'e' || code[i] == 'E') {
+    i += 1
+    if i < code.len && (code[i] == '+' || code[i] == '-') { i += 1 }
+    for i < code.len && (hl_is_digit(code[i]) || code[i] == '_') { i += 1 }
+  }
+  return i
+}
+
+fn at_key_position(code: str, start: usize) bool {
+  j := start
+  for j > 0 && (code[j - 1] == ' ' || code[j - 1] == '\t') { j -= 1 }
+  if j == 0 { return true }
+  prev := code[j - 1]
+  return prev == '\n' || prev == '{' || prev == ',' || prev == ';' || prev == '.'
+}
+
+fn lookahead_is_key(code: str, after: usize) bool {
+  j := after
+  for j < code.len && code[j] == '.' {
+    j += 1
+    if j >= code.len || !word_start(code[j]) { return false }
+    for j < code.len && word_body(code[j]) { j += 1 }
+  }
+  if j < code.len && code[j] == '?' { j += 1 }
+  for j < code.len && (code[j] == ' ' || code[j] == '\t') { j += 1 }
+  if j >= code.len { return false }
+  return code[j] == '=' || code[j] == ':' || code[j] == '{'
+}
+
+fn is_pascal_type(word: str) bool {
+  if word.len < 2 || (HlCharFlags[word[0]] & HlUpper) == 0 { return false }
+  for b in word[1..] {
+    if (HlCharFlags[b] & HlLower) != 0 { return true }
+  }
+  return false
+}
+
+fn flush_plain(o: *Out, code: str, plain_start: *usize, end: usize) in region {
+  if end > plain_start.* {
+    text(o, code[plain_start.*..end])
+  }
+}
+
+pub fn highlight_dcf(o: *Out, code: str) in region {
+  strings.reserve(&o.buffer, strings.len(&o.buffer) + code.len * 2 + 64)
+  plain_start: usize = 0
+  i: usize = 0
+  for i < code.len {
+    c := code[i]
+    if c == '/' && i + 1 < code.len && code[i + 1] == '/' {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_line_end(code, i)
+      comment_cls := "c"
+      if strings.starts_with(code[i..end], "//@schema") { comment_cls = "b" }
+      span(o, comment_cls, code[i..end])
+      i = end
+      plain_start = end
+    } else if c == '/' && i + 1 < code.len && code[i + 1] == '*' {
+      flush_plain(o, code, &plain_start, i)
+      close_off := bytes.find(code[i + 2..], "*/") catch code.len
+      end := code.len
+      if close_off < code.len { end = i + 2 + close_off + 2 }
+      span(o, "c", code[i..end])
+      i = end
+      plain_start = end
+    } else if c == '@' && i + 1 < code.len && word_start(code[i + 1]) {
+      flush_plain(o, code, &plain_start, i)
+      end := i + 2
+      for end < code.len && word_body(code[end]) { end += 1 }
+      span(o, "b", code[i..end])
+      i = end
+      plain_start = end
+    } else if c == '"' && i + 2 < code.len && code[i + 1] == '"' && code[i + 2] == '"' {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_triple_quoted(code, i)
+      span(o, "s", code[i..end])
+      i = end
+      plain_start = end
+    } else if c == '"' {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_quoted(code, i, '"')
+      span(o, "s", code[i..end])
+      i = end
+      plain_start = end
+    } else if c == '`' {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_raw(code, i)
+      span(o, "s", code[i..end])
+      i = end
+      plain_start = end
+    } else if hl_is_digit(c) {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_number(code, i)
+      if end < code.len && (HlCharFlags[code[end]] & (HlUpper | HlLower)) != 0 {
+        for unit in DcfUnits {
+          if strings.starts_with(code[end..], unit) {
+            after_u := end + unit.len
+            if after_u == code.len || !word_body(code[after_u]) {
+              end = after_u
+              break
+            }
+          }
+        }
+      }
+      span(o, "n", code[i..end])
+      i = end
+      plain_start = end
+    } else if word_start(c) {
+      end := i + 1
+      for end < code.len && word_body(code[end]) { end += 1 }
+      word := code[i..end]
+      cls: str = ""
+      if word == "true" || word == "false" {
+        cls = "l"
+      } else if at_key_position(code, i) && lookahead_is_key(code, end) && word != "type" && word != "map" {
+        cls = "f"
+      } else if is_dcf_keyword(word) {
+        cls = "k"
+      } else if is_dcf_type(word) || is_pascal_type(word) {
+        cls = "t"
+      } else if is_dcf_format(word) {
+        cls = "b"
+      }
+      if cls.len != 0 {
+        flush_plain(o, code, &plain_start, i)
+        span(o, cls, word)
+        plain_start = end
+      }
+      i = end
+    } else {
+      i += 1
+    }
+  }
+  flush_plain(o, code, &plain_start, code.len)
+}
+
+pub fn highlight_dyn(o: *Out, code: str) in region {
+  strings.reserve(&o.buffer, strings.len(&o.buffer) + code.len * 2 + 64)
+  plain_start: usize = 0
+  i: usize = 0
+  for i < code.len {
+    c := code[i]
+    if c == '/' && i + 1 < code.len && code[i + 1] == '/' {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_line_end(code, i)
+      span(o, "c", code[i..end])
+      i = end
+      plain_start = end
+    } else if c == '"' {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_quoted(code, i, '"')
+      span(o, "s", code[i..end])
+      i = end
+      plain_start = end
+    } else if c == '\'' {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_quoted(code, i, '\'')
+      span(o, "s", code[i..end])
+      i = end
+      plain_start = end
+    } else if c == '`' {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_raw(code, i)
+      span(o, "s", code[i..end])
+      i = end
+      plain_start = end
+    } else if c == '#' && i + 1 < code.len && word_start(code[i + 1]) {
+      flush_plain(o, code, &plain_start, i)
+      end := i + 2
+      for end < code.len && word_body(code[end]) { end += 1 }
+      span(o, "b", code[i..end])
+      i = end
+      plain_start = end
+    } else if hl_is_digit(c) {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_number(code, i)
+      span(o, "n", code[i..end])
+      i = end
+      plain_start = end
+    } else if word_start(c) {
+      end := i + 1
+      for end < code.len && word_body(code[end]) { end += 1 }
+      word := code[i..end]
+      cls: str = ""
+      if word == "true" || word == "false" || word == "nil" {
+        cls = "l"
+      } else if is_dyn_keyword(word) {
+        cls = "k"
+      } else if is_dyn_type(word) {
+        cls = "t"
+      } else if end < code.len && code[end] == '(' {
+        cls = "f"
+      }
+      if cls.len != 0 {
+        flush_plain(o, code, &plain_start, i)
+        span(o, cls, word)
+        plain_start = end
+      }
+      i = end
+    } else {
+      i += 1
+    }
+  }
+  flush_plain(o, code, &plain_start, code.len)
+}
+
+fn highlight_c(o: *Out, code: str) in region {
+  strings.reserve(&o.buffer, strings.len(&o.buffer) + code.len * 2 + 64)
+  plain_start: usize = 0
+  i: usize = 0
+  for i < code.len {
+    c := code[i]
+    if c == '/' && i + 1 < code.len && code[i + 1] == '/' {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_line_end(code, i)
+      span(o, "c", code[i..end])
+      i = end
+      plain_start = end
+    } else if c == '#' && (i == 0 || code[i - 1] == '\n') {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_line_end(code, i)
+      span(o, "b", code[i..end])
+      i = end
+      plain_start = end
+    } else if c == '"' {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_quoted(code, i, '"')
+      span(o, "s", code[i..end])
+      i = end
+      plain_start = end
+    } else if hl_is_digit(c) {
+      flush_plain(o, code, &plain_start, i)
+      end := scan_number(code, i)
+      span(o, "n", code[i..end])
+      i = end
+      plain_start = end
+    } else if word_start(c) {
+      end := i + 1
+      for end < code.len && word_body(code[end]) { end += 1 }
+      word := code[i..end]
+      cls: str = ""
+      if is_c_keyword(word) {
+        cls = "k"
+      } else if end < code.len && code[end] == '(' {
+        cls = "f"
+      }
+      if cls.len != 0 {
+        flush_plain(o, code, &plain_start, i)
+        span(o, cls, word)
+        plain_start = end
+      }
+      i = end
+    } else {
+      i += 1
+    }
+  }
+  flush_plain(o, code, &plain_start, code.len)
+}
+
+pub fn highlight_sh(o: *Out, code: str) in region {
+  strings.reserve(&o.buffer, strings.len(&o.buffer) + code.len * 2)
+  i: usize = 0
+  for i < code.len {
+    line_end := scan_line_end(code, i)
+    line := code[i..line_end]
+    trimmed := strings.trim_left(line)
+    if strings.starts_with(trimmed, "#") {
+      span(o, "c", line)
+    } else if strings.starts_with(trimmed, "$ ") {
+      span(o, "b", "$ ")
+      text(o, trimmed[2..])
+    } else {
+      hash := strings.find(line, " #") catch line.len
+      text(o, line[..hash])
+      if hash < line.len { span(o, "c", line[hash..]) }
+    }
+    if line_end < code.len {
+      strings.push_byte(&o.buffer, '\n')
+      i = line_end + 1
+    } else {
+      break
+    }
+  }
+}
+
+pub fn highlight(o: *Out, language: str, code: str) in region {
+  case language {
+    "dcf" => { highlight_dcf(o, code) }
+    "dyn" => { highlight_dyn(o, code) }
+    "c" => { highlight_c(o, code) }
+    "sh", "bash", "shell" => { highlight_sh(o, code) }
+    _ => { text(o, code) }
+  }
+}

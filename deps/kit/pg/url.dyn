@@ -1,0 +1,350 @@
+// Shared PostgreSQL URL parser, libpq sslmode/CA resolution, and TCP dialer.
+//
+// Shared by dam, desk and deck via `use kitpg "../deps/kit/pg"` so libpq percent-decoding,
+// sslmode enforcement, ~/.postgresql/root.crt discovery, and TLS certificate verification
+// stay identical across all tools.
+
+use "core/io"
+use "core/parse"
+use "core/strings"
+use "std/net"
+use "std/net/dns"
+use "std/net/socket"
+use "std/time"
+
+pub struct ParsedUrl {
+  user: str,
+  password: str,
+  host: str,
+  sni_host: str,
+  port: u16,
+  database: str,
+  sslmode: str,
+  ok: bool,
+  /// Why ok is false, naming the part but never its text (it may be the password).
+  why: str,
+}
+
+/// How the server's TLS certificate is checked.
+pub enum TlsVerify {
+  /// Encrypt only: prefer, and require without a CA file.
+  None,
+  /// The chain against the CA file alone, not the host name: verify-ca, and require
+  /// with a CA file (as libpq does when a root certificate is present).
+  Chain,
+  /// The chain (against the CA file, or the system roots) and the host name: verify-full.
+  ChainAndHost,
+}
+
+fn make_pg_hex_table() [256]u8 {
+  t: [256]u8
+  for i in 0..256 {
+    t[i] = 255
+  }
+  for c in '0'..'9' + 1 {
+    t[c] = #cast(u8, c - '0')
+  }
+  for c in 'a'..'f' + 1 {
+    t[c] = #cast(u8, c - 'a' + 10)
+  }
+  for c in 'A'..'F' + 1 {
+    t[c] = #cast(u8, c - 'A' + 10)
+  }
+  return t
+}
+
+const PgHexTable := make_pg_hex_table()
+
+fn pg_hex_val(c: u8) u8 {
+  return PgHexTable[c]
+}
+
+// Validates RFC 3986 percent-escapes (rejecting NUL / %00) and counts valid escapes.
+// Returns false on invalid input.
+fn pg_url_scan(text: str, pct_count: *usize) bool {
+  count: usize = 0
+  i: usize = 0
+  for i < text.len {
+    b := text[i]
+    if b == 0 { return false }
+    if b == '%' {
+      if i + 2 >= text.len { return false }
+      hi := pg_hex_val(text[i + 1])
+      lo := pg_hex_val(text[i + 2])
+      if hi > 15 || lo > 15 || (hi == 0 && lo == 0) { return false }
+      count += 1
+      i += 3
+    } else {
+      i += 1
+    }
+  }
+  pct_count.* = count
+  return true
+}
+
+fn pg_url_decode(text: str, out: *str) bool in region {
+  pct_count: usize = 0
+  if !pg_url_scan(text, &pct_count) { return false }
+  if pct_count == 0 {
+    out.* = text
+    return true
+  }
+  buf := #alloc([]u8, text.len - pct_count * 2)
+  i: usize = 0
+  j: usize = 0
+  for i < text.len {
+    if text[i] == '%' {
+      buf[j] = (pg_hex_val(text[i + 1]) << 4) | pg_hex_val(text[i + 2])
+      i += 3
+    } else {
+      buf[j] = text[i]
+      i += 1
+    }
+    j += 1
+  }
+  out.* = #cast(str, buf)
+  return true
+}
+
+fn pg_url_error(why: str) ParsedUrl {
+  return .{ ok: false, why: why }
+}
+
+fn parse_pg_query_param(query: str, key: str, out: *str, found: *bool) bool in region dest {
+  out.* = ""
+  found.* = false
+  parts := strings.splitter(query, "&")
+  for strings.next(&parts) {
+    c := strings.cut(parts.item, "=")
+    matched := false
+    region key_scratch(label: "kit.pg.query_key", limit: 64 * 1024) {
+      k: str = ""
+      if !pg_url_decode(c.before, &k) { return false }
+      matched = k == key
+    }
+    if c.found {
+      if matched {
+        in dest {
+          v: str = ""
+          if !pg_url_decode(c.after, &v) { return false }
+          out.* = v
+          found.* = true
+        }
+      } else {
+        ignored: usize = 0
+        if !pg_url_scan(c.after, &ignored) { return false }
+      }
+    }
+  }
+  return true
+}
+
+/// The sslmode values honoured (as libpq does; empty means default). `allow` is refused.
+pub fn sslmode_supported(sslmode: str) bool {
+  return sslmode.len == 0 || sslmode == "disable" || wants_tls(sslmode)
+}
+
+/// True when sslmode requests TLS (prefer, require, verify-ca, verify-full).
+pub fn wants_tls(sslmode: str) bool {
+  return sslmode == "prefer" || sslmode == "require" || sslmode == "verify-ca" || sslmode == "verify-full"
+}
+
+/// Splits a postgres:// or postgresql:// URL. User, password, database and query parameters
+/// are RFC 3986 percent-decoded (matching libpq; '+' stays literal, %00 is rejected).
+/// Supports bracketed IPv6 hosts like `[::1]:5432`.
+pub fn parse_url(url: str) ParsedUrl in region {
+  rest: str = ""
+  if strings.starts_with(url, "postgres://") {
+    rest = url[11..]
+  } else if strings.starts_with(url, "postgresql://") {
+    rest = url[13..]
+  } else {
+    return pg_url_error("the scheme must be postgres:// or postgresql://")
+  }
+  q := strings.find_byte(rest, '?') catch rest.len
+  sslmode: str = ""
+  has_sslmode := false
+  if q + 1 < rest.len {
+    if !parse_pg_query_param(rest[q + 1..], "sslmode", &sslmode, &has_sslmode) {
+      return pg_url_error("a malformed percent-escape in the query parameters (want %XX, two hex digits, not %00)")
+    }
+  }
+  if sslmode == "allow" {
+    return pg_url_error("sslmode=allow is not supported; use disable, prefer, require, verify-ca or verify-full")
+  }
+  if !sslmode_supported(sslmode) || (has_sslmode && sslmode.len == 0) {
+    return pg_url_error("sslmode must be disable, prefer, require, verify-ca or verify-full")
+  }
+  rest = rest[..q]
+  path_at := strings.find_byte(rest, '/') catch rest.len
+  // Last '@' before the path ends userinfo so a literal '@' in password works too.
+  at := strings.find_last_byte(rest[..path_at], '@') catch rest.len
+  user: str = "postgres"
+  pass: str = ""
+  host_part := rest
+  if at < rest.len {
+    ui := rest[..at]
+    host_part = rest[at + 1..]
+    c := strings.find_byte(ui, ':') catch ui.len
+    if !pg_url_decode(ui[..c], &user) {
+      return pg_url_error("a malformed percent-escape in the user name (want %XX, two hex digits, not %00)")
+    }
+    if c + 1 <= ui.len && !pg_url_decode(ui[c + 1..], &pass) {
+      return pg_url_error("a malformed percent-escape in the password (want %XX, two hex digits, not %00)")
+    }
+  }
+  slash := strings.find_byte(host_part, '/') catch host_part.len
+  auth := host_part[..slash]
+  db: str = "postgres"
+  if slash + 1 < host_part.len && !pg_url_decode(host_part[slash + 1..], &db) {
+    return pg_url_error("a malformed percent-escape in the database name (want %XX, two hex digits, not %00)")
+  }
+  sni_host: str = ""
+  port: u16 = 5432
+  if auth.len > 0 && auth[0] == '[' {
+    close := strings.find_byte(auth, ']') catch {
+      return pg_url_error("missing closing ']' in IPv6 host")
+    }
+    sni_host = auth[1..close]
+    if close + 1 < auth.len {
+      if auth[close + 1] != ':' { return pg_url_error("unexpected text after ']' in host") }
+      port = parse.value<u16>(auth[close + 2..]) catch {
+        return pg_url_error("the port must be a number from 0 to 65535")
+      }
+    }
+  } else {
+    col := strings.find_byte(auth, ':') catch auth.len
+    sni_host = auth[..col]
+    if col + 1 < auth.len {
+      port = parse.value<u16>(auth[col + 1..]) catch {
+        return pg_url_error("the port must be a number from 0 to 65535")
+      }
+    }
+  }
+  host := sni_host
+  if sni_host.len == 0 || sni_host == "localhost" { host = "127.0.0.1" }
+  final_sni := sni_host
+  if final_sni.len == 0 { final_sni = "localhost" }
+  return .{ user: user, password: pass, host: host, sni_host: final_sni, port: port, database: db, sslmode: sslmode, ok: true }
+}
+
+/// The sslmode to connect with, as libpq picks it: URL's sslmode, else PGSSLMODE, else prefer.
+/// Writes it to `out` and returns "", or returns why PGSSLMODE is refused.
+pub fn effective_sslmode(url_mode: str, env_mode: str, out: *str) str {
+  out.* = url_mode
+  if url_mode.len > 0 { return "" }
+  if env_mode.len == 0 {
+    out.* = "prefer"
+    return ""
+  }
+  if env_mode == "allow" {
+    return "PGSSLMODE=allow is not supported; use disable, prefer, require, verify-ca or verify-full"
+  }
+  if !sslmode_supported(env_mode) {
+    return "PGSSLMODE must be disable, prefer, require, verify-ca or verify-full"
+  }
+  out.* = env_mode
+  return ""
+}
+
+/// True when `sslmode` permits silent plaintext fallback after a declined TLS negotiation:
+/// only `prefer` on loopback hosts (local dev). Non-loopback hosts must never downgrade silently.
+pub fn allows_plaintext_fallback(sslmode: str, host: str) bool {
+  return sslmode == "prefer" && loopback_host(host)
+}
+
+/// Host-aware effective sslmode: upgrades omitted/`prefer` to `require` on non-loopback hosts
+/// so remote PostgreSQL connections never silently downgrade to plaintext (loopback keeps `prefer`
+/// for local development; explicit `sslmode=disable` is respected).
+pub fn effective_sslmode_for_host(url_mode: str, env_mode: str, host: str, out: *str) str {
+  err := effective_sslmode(url_mode, env_mode, out)
+  if err.len > 0 { return err }
+  if out.* == "prefer" && !loopback_host(host) {
+    out.* = "require"
+  }
+  return ""
+}
+
+/// The CA file for certificate verification, as libpq finds it: PGSSLROOTCERT when set,
+/// else the default file (~/.postgresql/root.crt) when it exists, else "".
+pub fn root_cert(env_root: str, default_path: str, default_exists: bool) str {
+  if env_root.len > 0 { return env_root }
+  if default_path.len > 0 && default_exists { return default_path }
+  return ""
+}
+
+/// `~/.postgresql/root.crt`, or "" when HOME is empty.
+pub fn default_root_cert(home: str) str in region {
+  if home.len == 0 { return "" }
+  return strings.format("{}/.postgresql/root.crt", home)
+}
+
+/// Determines TLS verification mode for `sslmode` given `ca` (a CA file, "system", or "").
+/// Writes it to `out` and returns "", or returns why the combination is refused.
+pub fn tls_verify_mode(sslmode: str, ca: str, out: *TlsVerify) str {
+  out.* = .None
+  ca_file := ca.len > 0 && ca != "system"
+  if sslmode == "verify-full" {
+    out.* = .ChainAndHost
+    return ""
+  }
+  if ca == "system" && (sslmode == "verify-ca" || sslmode == "require") {
+    return "PGSSLROOTCERT=system needs sslmode=verify-full"
+  }
+  if sslmode == "verify-ca" {
+    if !ca_file {
+      return "sslmode=verify-ca needs a CA file to check the server certificate against: PGSSLROOTCERT, or ~/.postgresql/root.crt"
+    }
+    out.* = .Chain
+    return ""
+  }
+  if sslmode == "require" && ca_file { out.* = .Chain }
+  return ""
+}
+
+fn is_ipv4_loopback(host: str) bool {
+  if !strings.starts_with(host, "127.") { return false }
+  i: usize = 4
+  for octet in 0..3 {
+    if i >= host.len || host[i] < '0' || host[i] > '9' { return false }
+    val: u32 = 0
+    digits: usize = 0
+    for i < host.len && host[i] >= '0' && host[i] <= '9' {
+      if digits == 3 { return false }
+      val = val * 10 + (host[i] - '0')
+      digits += 1
+      i += 1
+    }
+    if val > 255 { return false }
+    if octet < 2 {
+      if i >= host.len || host[i] != '.' { return false }
+      i += 1
+    }
+  }
+  return i == host.len
+}
+
+/// True when `host` refers to the local loopback interface.
+pub fn loopback_host(host: str) bool {
+  if host == "localhost" || host == "::1" { return true }
+  return is_ipv4_loopback(host)
+}
+
+/// Dials a TCP connection to the parsed PostgreSQL endpoint (IPv4/IPv6 loopback or system DNS lookup).
+pub fn dial_tcp(parsed: *const ParsedUrl) net.Connection!io.IoErr {
+  if parsed.host == "::1" {
+    sa6 := socket.ipv6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], parsed.port, 0)
+    return try net.connect_tcp_ipv6(&sa6)
+  }
+  region scratch(label: "kit.pg.dial_tcp", limit: 256 * 1024) {
+    addr := strings.format("{}:{}", parsed.host, parsed.port)
+    sa := socket.parse_ipv4(addr) catch {
+      ips := try dns.lookup_ipv4(parsed.host, 5 * time.Second)
+      if ips.len == 0 { fail .NotFound }
+      ip := ips[0]
+      resolved := socket.ipv4(ip.a, ip.b, ip.c, ip.d, parsed.port)
+      return try net.connect_tcp_ipv4(&resolved)
+    }
+    return try net.connect_tcp_ipv4(&sa)
+  }
+}

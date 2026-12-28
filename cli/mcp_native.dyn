@@ -1,0 +1,1773 @@
+// Pure-Dyn native stdio JSON-RPC 2.0 MCP Server for Trackr (`trackr mcp`).
+//
+// Zero external runtime (no Bun/Node subprocess needed). Connects directly to a
+// local SQLite vault (`--db PATH` or default vault fallback) OR to a running
+// Trackr HTTP server (`--url URL`, `TRACKR_URL`, Desktop `desktop.url`, or :7331).
+//
+// Profiles:
+//   --profile core (default): 18 high-leverage cohesive tools for low-overhead LLM context
+//   --profile full:           full 30-tool suite (adds vault/workspace/model/block/trash/automation/report/event management)
+
+use "core/io"
+use "core/parse"
+use "core/strings"
+use json "core/encoding/json"
+use "std/console"
+use "std/fs"
+use "std/net/http"
+use "std/time"
+use core "../core"
+use orm "../deps/dyn_orm/orm"
+use srv "../server"
+
+const McpProtocolVersion: str = "2024-11-05"
+const McpServerName: str = "trackr-mcp"
+
+const McpServerInstructions: str = "Trackr is a local-first workspace combining Markdown notes ([[wikilinks]], backlinks, #tags) with structured Collections (17 views) and typed DCF Models. Use trackr_get_blueprint first to learn workspace models and page structure. Use trackr_search for full-text lookup, trackr_get_node (by id or title) to inspect a page, trackr_update_node with append_md/prepend_md to edit safely without overwriting, and trackr_daily_note or trackr_quick_capture for fast notes. Keep :::trackr-row ...::: and :::trackr-embed ...::: layout lines intact when rewriting page bodies. This server supports --profile core (18 high-leverage tools, default) and --profile full (30 tools including trash, models, blocks, automations, connections, and events)."
+
+struct McpNativeConfig {
+  profile: str,       // "core" or "full"
+  db_path: str,       // non-empty => direct local SQLite mode
+  base_url: str,      // non-empty => HTTP API mode
+  token: str,
+  vault: str,
+  workspace: str,
+  actor: str,
+}
+
+fn mcp_json_str(obj: *const json.Value, key: str) str {
+  if obj == nil { return "" }
+  return json.get<str>(obj, key) catch ""
+}
+
+fn mcp_json_i64(obj: *const json.Value, key: str, fallback: i64) i64 {
+  if obj == nil { return fallback }
+  v := json.object_get(obj, key)
+  if v == nil || v.kind == .Missing || v.kind == .Null { return fallback }
+  if v.kind == .Number && v.text.len > 0 {
+    return parse.value<i64>(v.text) catch fallback
+  }
+  if v.kind == .String && v.text.len > 0 {
+    return parse.value<i64>(strings.trim(v.text)) catch fallback
+  }
+  return fallback
+}
+
+fn mcp_json_bool(obj: *const json.Value, key: str, fallback: bool) bool {
+  if obj == nil { return fallback }
+  v := json.object_get(obj, key)
+  if v == nil || v.kind == .Missing || v.kind == .Null { return fallback }
+  if v.kind == .Bool { return v.boolean }
+  return fallback
+}
+
+fn mcp_json_has_key(obj: *const json.Value, key: str) bool {
+  if obj == nil { return false }
+  v := json.object_get(obj, key)
+  return v != nil && v.kind != .Missing
+}
+
+fn mcp_json_is_str(obj: *const json.Value, key: str) bool {
+  if obj == nil { return false }
+  v := json.object_get(obj, key)
+  return v != nil && v.kind == .String
+}
+
+fn mcp_json_i64_array(obj: *const json.Value, key: str) []const i64 in region {
+  out: [..]i64
+  if obj == nil { return out[..] }
+  arr := json.object_get(obj, key)
+  if arr == nil || arr.kind != .Array { return out[..] }
+  cur := arr.first
+  for cur != nil {
+    if cur.kind == .Number && cur.text.len > 0 {
+      id := parse.value<i64>(cur.text) catch 0
+      if id > 0 { #push(&out, id) }
+    }
+    cur = cur.next
+  }
+  return out[..]
+}
+
+fn mcp_tool_result(text: str, is_error: bool) str in region {
+  err_str: str = "false"
+  if is_error { err_str = "true" }
+  return strings.format(
+    `{{"content":[{{"type":"text","text":{}}}],"isError":{}}}`,
+    json.write_string(text),
+    err_str,
+  )
+}
+
+fn mcp_jsonrpc_result(id_json: str, result_json: str) str in region {
+  return strings.format(`{{"jsonrpc":"2.0","id":{},"result":{}}}`, id_json, result_json)
+}
+
+fn mcp_jsonrpc_error(id_json: str, code: i64, msg: str) str in region {
+  return strings.format(
+    `{{"jsonrpc":"2.0","id":{},"error":{{"code":{},"message":{}}}}}`,
+    id_json,
+    code,
+    json.write_string(msg),
+  )
+}
+
+fn mcp_tools_manifest(profile: str) str in region {
+  is_full := profile == "full"
+  b := strings.make_builder(8192)
+  strings.push(&b, `{"tools":[`)
+
+  // === Core profile: 18 cohesive high-leverage tools ===
+  strings.push(&b, `{"name":"trackr_list_vaults","description":"List available vaults (multi-vault server, single-vault server, or direct local SQLite mode).","inputSchema":{"type":"object","properties":{}}},`)
+  strings.push(&b, `{"name":"trackr_list_workspaces","description":"List workspaces in the target Trackr vault.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"}}}},`)
+  strings.push(&b, `{"name":"trackr_get_blueprint","description":"Fetch compact DCF workspace blueprint (models, fields, page tree) plus collection/automation/report counts.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]}}}},`)
+  strings.push(&b, `{"name":"trackr_search","description":"Full-text BM25 search across page titles, Markdown bodies, and properties.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"query":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}},`)
+  strings.push(&b, `{"name":"trackr_list_nodes","description":"List pages/items in a workspace with optional parent_id, model, view, and limit filters.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"parent_id":{"type":"integer"},"model":{"type":"string"},"view":{"type":"string","enum":["text","canvas","collection"]},"include_body":{"type":"boolean"},"limit":{"type":"integer"}}}},`)
+  strings.push(&b, `{"name":"trackr_get_node","description":"Read a page by id or exact title, including body_md, props, models, blocks, and optional backlinks.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"id":{"type":"integer"},"title":{"type":"string"},"include_backlinks":{"type":"boolean"}}}},`)
+  strings.push(&b, `{"name":"trackr_create_node","description":"Create a page (text/canvas/collection) or add a row into an existing collection block.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"title":{"type":"string"},"view":{"type":"string","enum":["text","canvas","collection"]},"parent_id":{"type":"integer"},"collection_block_id":{"type":"integer"},"body_md":{"type":"string"},"models":{"type":"array","items":{"type":"string"}},"props":{"type":"object"}},"required":["title"]}},`)
+  strings.push(&b, `{"name":"trackr_update_node","description":"Update a page title, view, Markdown body (body_md, append_md, or prepend_md), models, or properties (merges props by default; null clears a key).","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"id":{"type":"integer"},"title":{"type":"string"},"view":{"type":"string","enum":["text","canvas","collection"]},"body_md":{"type":"string"},"append_md":{"type":"string"},"prepend_md":{"type":"string"},"models":{"type":"array","items":{"type":"string"}},"props":{"type":"object"}},"required":["id"]}},`)
+  strings.push(&b, `{"name":"trackr_delete_node","description":"Move one or more pages to restorable Trash.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"id":{"type":"integer"},"ids":{"type":"array","items":{"type":"integer"}}}}},`)
+  strings.push(&b, `{"name":"trackr_move_node","description":"Move/reparent one or more pages under another page or directly into a collection block.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"ids":{"type":"array","items":{"type":"integer"}},"to_page_id":{"type":"integer"},"to_collection_block_id":{"type":"integer"},"tile":{"type":"boolean"}},"required":["ids"]}},`)
+  strings.push(&b, `{"name":"trackr_query_collection","description":"Query items in a collection block (by collection_block ID) or across the workspace by scope/model/property.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"collection_block":{"type":"integer"},"scope":{"type":"string","enum":["global","local","subtree"]},"container_id":{"type":"integer"},"model":{"type":"string"},"prop_key":{"type":"string"},"prop_eq":{"type":"string"},"limit":{"type":"integer"}}}},`)
+  strings.push(&b, `{"name":"trackr_list_blocks","description":"List container blocks (collections, buttons, metrics, automations, reports) in a workspace or on a specific page.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"container_id":{"type":"integer"},"kind":{"type":"string"}}}},`)
+  strings.push(&b, `{"name":"trackr_backlinks","description":"Inspect incoming backlinks, outgoing [[wikilinks]], and local graph neighbors for a page (by id or title).","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"id":{"type":"integer"},"title":{"type":"string"}}}},`)
+  strings.push(&b, `{"name":"trackr_list_tags","description":"List all #tags (inline Markdown tags and tags properties) across the workspace with occurrence counts.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]}}}},`)
+  strings.push(&b, `{"name":"trackr_daily_note","description":"Read today's (or date YYYY-MM-DD) daily note, or append a bullet entry (creating the daily note if needed).","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"date":{"type":"string"},"append":{"type":"string"}}}},`)
+  strings.push(&b, `{"name":"trackr_quick_capture","description":"Quick-capture a note with title, optional body_md, url, tags, model, and parent_id.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"title":{"type":"string"},"body_md":{"type":"string"},"url":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"model":{"type":"string"},"parent_id":{"type":"integer"}},"required":["title"]}},`)
+  strings.push(&b, `{"name":"trackr_list_models","description":"List typed DCF models and their schemas in the workspace.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]}}}},`)
+  strings.push(&b, `{"name":"trackr_vault_health","description":"Return vault health status (SQLite WAL/integrity or server metadata, workspace/page/model/block counts).","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]}}}}`)
+
+  if is_full {
+    // === Full profile adds 12 extended management tools (30 total) ===
+    strings.push(&b, `,{"name":"trackr_create_vault","description":"Create a new vault on a multi-vault (--vaults) Trackr server.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}`)
+    strings.push(&b, `,{"name":"trackr_create_workspace","description":"Create a new workspace inside the target vault.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"name":{"type":"string"},"slug":{"type":"string"}},"required":["name"]}}`)
+    strings.push(&b, `,{"name":"trackr_list_trash","description":"List trashed pages and blocks in the workspace with restore stamps.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]}}}}`)
+    strings.push(&b, `,{"name":"trackr_restore_trash","description":"Restore a trashed batch by stamp, or restore a specific page/block by ID.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"stamp":{"type":"string"},"node_id":{"type":"integer"},"block_id":{"type":"integer"}}}}`)
+    strings.push(&b, `,{"name":"trackr_upsert_model","description":"Create or update a typed DCF model schema in the workspace.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"name":{"type":"string"},"schema_dcf":{"type":"string"}},"required":["name","schema_dcf"]}}`)
+    strings.push(&b, `,{"name":"trackr_delete_model","description":"Delete a DCF model by name.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"name":{"type":"string"}},"required":["name"]}}`)
+    strings.push(&b, `,{"name":"trackr_upsert_block","description":"Create or update a container block (collection, button, metric, query, page, automation, report) on a page.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"id":{"type":"integer"},"container_id":{"type":"integer"},"kind":{"type":"string"},"config_dcf":{"type":"string"}},"required":["container_id","kind","config_dcf"]}}`)
+    strings.push(&b, `,{"name":"trackr_delete_block","description":"Move a container block to restorable Trash.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"id":{"type":"integer"}},"required":["id"]}}`)
+    strings.push(&b, `,{"name":"trackr_embed_collection","description":"Embed a new collection block on a page (with title, model, scope, view).","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"container_id":{"type":"integer"},"title":{"type":"string"},"model":{"type":"string"},"scope":{"type":"string","enum":["local","subtree","global"]},"view":{"type":"string"}},"required":["container_id"]}}`)
+    strings.push(&b, `,{"name":"trackr_list_automations","description":"List configured automations in the workspace.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]}}}}`)
+    strings.push(&b, `,{"name":"trackr_list_connections","description":"List configured OAuth/API connections in the workspace.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]}}}}`)
+    strings.push(&b, `,{"name":"trackr_list_events","description":"List recent workspace audit events from events_log.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"since_seq":{"type":"integer"},"limit":{"type":"integer"}}}}`)
+  }
+
+  strings.push(&b, `]}`)
+  return strings.text(&b)
+}
+
+// --- Wikilink & Tag Extraction Helpers ---
+
+fn mcp_extract_wikilinks(md: str) []str in region {
+  out: [..]str
+  seen: map[str]bool
+  i: usize = 0
+  for i + 3 < md.len {
+    if md[i] == '[' && md[i + 1] == '[' {
+      start := i + 2
+      j := start
+      for j + 1 < md.len {
+        if md[j] == ']' && md[j + 1] == ']' { break }
+        if md[j] == '\n' { break }
+        j += 1
+      }
+      if j + 1 < md.len && md[j] == ']' && md[j + 1] == ']' {
+        raw := strings.trim(md[start..j])
+        // Strip |alias or #heading
+        end := raw.len
+        for k in 0..raw.len {
+          if raw[k] == '|' || raw[k] == '#' {
+            end = k
+            break
+          }
+        }
+        target := strings.trim(raw[..end])
+        if target.len > 0 {
+          is_new := false
+          region scratch {
+            low := strings.ascii_lower(target)
+            if !(low in seen) {
+              is_new = true
+            }
+          }
+          if is_new {
+            seen[strings.ascii_lower(target)] = true
+            #push(&out, target)
+          }
+        }
+        i = j + 2
+        continue
+      }
+    }
+    i += 1
+  }
+  return out[..]
+}
+
+fn mcp_is_tag_char(b: u8) bool {
+  return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '/'
+}
+
+fn mcp_bump_tag(counts: *map[str]i64, raw_tag: str) in region {
+  if raw_tag.len == 0 { return }
+  tag := strings.ascii_lower(raw_tag)
+  prev := counts.*[tag] catch 0
+  counts.*[tag] = prev + 1
+}
+
+fn mcp_collect_inline_tags(md: str, counts: *map[str]i64) in region {
+  in_fence := false
+  i: usize = 0
+  for i < md.len {
+    line_start := i
+    for i < md.len && md[i] != '\n' { i += 1 }
+    line := md[line_start..i]
+    if i < md.len && md[i] == '\n' { i += 1 }
+    trimmed := strings.trim(line)
+    if strings.starts_with(trimmed, "```") || strings.starts_with(trimmed, "~~~") {
+      in_fence = !in_fence
+      continue
+    }
+    if in_fence { continue }
+    j: usize = 0
+    for j < line.len {
+      if line[j] == '#' {
+        prev_ok := j == 0 || line[j - 1] == ' ' || line[j - 1] == '\t' || line[j - 1] == '(' || line[j - 1] == '['
+        if prev_ok && j + 1 < line.len && ((line[j + 1] >= 'a' && line[j + 1] <= 'z') || (line[j + 1] >= 'A' && line[j + 1] <= 'Z')) {
+          k := j + 1
+          for k < line.len && mcp_is_tag_char(line[k]) { k += 1 }
+          mcp_bump_tag(counts, line[j + 1..k])
+          j = k
+          continue
+        }
+      }
+      j += 1
+    }
+  }
+}
+
+fn mcp_resolve_local_workspace(eng: *core.Engine, cfg: *const McpNativeConfig, args: *const json.Value) core.Workspace!io.IoErr in region {
+  ws_str := mcp_json_str(args, "workspace_id")
+  ws_num := mcp_json_i64(args, "workspace_id", 0)
+  if ws_str.len == 0 && ws_num == 0 {
+    ws_str = cfg.workspace
+    if ws_str.len > 0 {
+      ws_num = parse.value<i64>(ws_str) catch 0
+    }
+  }
+  all := try core.list_workspaces(eng)
+  if ws_num > 0 || ws_str.len > 0 {
+    for w in all {
+      if (ws_num > 0 && w.id == ws_num) || (ws_str.len > 0 && (w.slug == ws_str || w.name == ws_str)) {
+        return w
+      }
+    }
+    fail .NotFound
+  }
+  if all.len > 0 { return all[0] }
+  return try core.ensure_workspace(eng, "default", "Personal")
+}
+
+// --- Direct SQLite Execution Path ---
+
+fn mcp_call_local(cfg: *const McpNativeConfig, name: str, args: *const json.Value) str in region {
+  if name == "trackr_list_vaults" {
+    return mcp_tool_result(
+      strings.format(
+        `{{"mode":"local_sqlite","db_path":{},"note":"Connected directly to local SQLite vault (zero external runtime)."}}`,
+        json.write_string(cfg.db_path),
+      ),
+      false,
+    )
+  }
+
+  if !fs.exists(cfg.db_path) {
+    return mcp_tool_result(
+      strings.format("Local vault not found at {} (run 'trackr init' or start trackr-desktop / trackr serve)", cfg.db_path),
+      true,
+    )
+  }
+
+  eng := core.open_sqlite(cfg.db_path) catch err {
+    return mcp_tool_result(strings.format("Failed to open vault {}: {}", cfg.db_path, err), true)
+  }
+  defer core.close_engine(eng)
+
+  actor := cfg.actor
+  if actor.len == 0 { actor = "ai" }
+
+  if name == "trackr_list_workspaces" {
+    list := core.list_workspaces(eng) catch {
+      return mcp_tool_result("Failed to list workspaces", true)
+    }
+    return mcp_tool_result(srv.encode_workspaces(list), false)
+  }
+
+  if name == "trackr_create_workspace" {
+    wname := strings.trim(mcp_json_str(args, "name"))
+    if wname.len == 0 { return mcp_tool_result("name is required", true) }
+    wslug := strings.trim(mcp_json_str(args, "slug"))
+    ws := core.create_workspace(eng, wname, wslug) catch {
+      return mcp_tool_result("Failed to create workspace", true)
+    }
+    return mcp_tool_result(srv.encode_workspace(ws), false)
+  }
+
+  if name == "trackr_create_vault" {
+    return mcp_tool_result("trackr_create_vault requires a multi-vault (--vaults) HTTP server", true)
+  }
+
+  ws := mcp_resolve_local_workspace(eng, cfg, args) catch {
+    return mcp_tool_result("Workspace not found", true)
+  }
+
+  if name == "trackr_get_blueprint" {
+    bp := core.export_blueprint_dcf(eng, ws.id) catch {
+      return mcp_tool_result("Failed to export blueprint", true)
+    }
+    blocks := core.list_all_blocks(eng, ws.id) catch []
+    conns := core.list_connections(eng, ws.id) catch []
+    cols: usize = 0
+    autos: usize = 0
+    reps: usize = 0
+    for blk in blocks {
+      if blk.kind == "collection" { cols += 1 }
+      if blk.kind == "automation" { autos += 1 }
+      if blk.kind == "report" { reps += 1 }
+    }
+    return mcp_tool_result(
+      strings.format(
+        `{{"workspace_id":{},"counts":{{"collections":{},"automations":{},"reports":{},"connections":{}}},"blueprint_dcf":{}}}`,
+        ws.id,
+        cols,
+        autos,
+        reps,
+        conns.len,
+        json.write_string(bp),
+      ),
+      false,
+    )
+  }
+
+  if name == "trackr_search" {
+    q := strings.trim(mcp_json_str(args, "query"))
+    if q.len == 0 { return mcp_tool_result("query is required", true) }
+    limit := mcp_json_i64(args, "limit", 25)
+    if limit <= 0 || limit > 200 { limit = 25 }
+    hits := core.search_nodes(eng, ws.id, q, limit) catch []
+    return mcp_tool_result(
+      strings.format(
+        `{{"workspace_id":{},"query":{},"count":{},"results":{}}}`,
+        ws.id,
+        json.write_string(q),
+        hits.len,
+        srv.encode_nodes_opts(eng, hits, 260),
+      ),
+      false,
+    )
+  }
+
+  if name == "trackr_list_nodes" {
+    limit := mcp_json_i64(args, "limit", 100)
+    if limit <= 0 || limit > 500 { limit = 100 }
+    inc_body := mcp_json_bool(args, "include_body", false)
+    q := core.CollectionQuery{
+      workspace_id: ws.id,
+      scope: .Global,
+      live_only: true,
+      omit_bodies: !inc_body,
+      limit: #cast(usize, limit),
+    }
+    pid := mcp_json_i64(args, "parent_id", -1)
+    if pid >= 0 && mcp_json_has_key(args, "parent_id") {
+      q.scope = .Local
+      q.container_id = orm.some<i64>(pid)
+    }
+    model_f := strings.trim(mcp_json_str(args, "model"))
+    if model_f.len > 0 { q.model = orm.some<str>(model_f) }
+    nodes := core.query_collection(eng, q) catch []
+    view_f := strings.trim(mcp_json_str(args, "view"))
+    if view_f.len > 0 {
+      filtered: [..]core.Node
+      for n in nodes {
+        v := n.view_mode
+        if v.len == 0 { v = "text" }
+        if v == view_f { #push(&filtered, n) }
+      }
+      nodes = filtered[..]
+    }
+    return mcp_tool_result(
+      strings.format(`{{"workspace_id":{},"count":{},"nodes":{}}}`, ws.id, nodes.len, srv.encode_nodes(eng, nodes)),
+      false,
+    )
+  }
+
+  if name == "trackr_get_node" {
+    node_id := mcp_json_i64(args, "id", 0)
+    title_f := strings.trim(mcp_json_str(args, "title"))
+    all_nodes: []core.Node
+    loaded_all := false
+    if node_id <= 0 {
+      if title_f.len == 0 { return mcp_tool_result("Provide either id or title", true) }
+      all_nodes = core.query_collection(eng, .{ workspace_id: ws.id, scope: .Global, live_only: true, limit: core.NoLimit }) catch []
+      loaded_all = true
+      for n in all_nodes {
+        if core.ascii_eq_icase(strings.trim(n.title), title_f) {
+          node_id = n.id
+          break
+        }
+      }
+      if node_id <= 0 {
+        return mcp_tool_result(strings.format("Page not found: {}", title_f), true)
+      }
+    }
+    node := core.get_node(eng, ws.id, node_id) catch {
+      return mcp_tool_result(strings.format("Page #{} not found", node_id), true)
+    }
+    blks := core.list_blocks(eng, ws.id, node.id) catch []
+    want_bl := mcp_json_bool(args, "include_backlinks", loaded_all)
+    if !want_bl {
+      return mcp_tool_result(
+        strings.format(`{{"node":{},"blocks":{}}}`, srv.encode_node(eng, node), srv.encode_blocks(blks)),
+        false,
+      )
+    }
+    if !loaded_all {
+      all_nodes = core.query_collection(eng, .{ workspace_id: ws.id, scope: .Global, live_only: true, limit: core.NoLimit }) catch []
+    }
+    bl_sb := strings.make_builder(256)
+    strings.push_byte(&bl_sb, '[')
+    bl_count: usize = 0
+    for other in all_nodes {
+      if other.id == node.id { continue }
+      matched := false
+      region scratch {
+        links := mcp_extract_wikilinks(other.body_md)
+        for lk in links {
+          if core.ascii_eq_icase(lk, node.title) {
+            matched = true
+            break
+          }
+        }
+      }
+      if matched {
+        if bl_count > 0 { strings.push_byte(&bl_sb, ',') }
+        strings.push_format(&bl_sb, `{{"id":{},"title":{}}}`, other.id, json.write_string(other.title))
+        bl_count += 1
+      }
+    }
+    strings.push_byte(&bl_sb, ']')
+    return mcp_tool_result(
+      strings.format(
+        `{{"node":{},"blocks":{},"backlinks":{}}}`,
+        srv.encode_node(eng, node),
+        srv.encode_blocks(blks),
+        strings.text(&bl_sb),
+      ),
+      false,
+    )
+  }
+
+  if name == "trackr_create_node" {
+    title := strings.trim(mcp_json_str(args, "title"))
+    if title.len == 0 { return mcp_tool_result("title is required", true) }
+    pid := mcp_json_i64(args, "parent_id", 0)
+    parent := orm.none<i64>()
+    if pid > 0 { parent = orm.some<i64>(pid) }
+    col_blk := mcp_json_i64(args, "collection_block_id", 0)
+    made := core.create_page(eng, .{
+      workspace_id: ws.id,
+      parent_id: parent,
+      title: title,
+      body_md: mcp_json_str(args, "body_md"),
+      view: mcp_json_str(args, "view"),
+      models: srv.parse_str_array(args, "models"),
+      props: srv.parse_props_object(args, "props"),
+      collection_block: col_blk,
+      actor: actor,
+    }) catch {
+      msg := core.last_error(eng)
+      if msg.len == 0 { msg = "Failed to create page" }
+      return mcp_tool_result(msg, true)
+    }
+    return mcp_tool_result(srv.encode_node(eng, made.node), false)
+  }
+
+  if name == "trackr_update_node" {
+    nid := mcp_json_i64(args, "id", 0)
+    if nid <= 0 { return mcp_tool_result("valid id is required", true) }
+    existing := core.get_node(eng, ws.id, nid) catch {
+      return mcp_tool_result(strings.format("Page #{} not found", nid), true)
+    }
+    upd := core.UpdateNode{
+      workspace_id: ws.id,
+      id: nid,
+      actor: actor,
+    }
+    if mcp_json_is_str(args, "title") {
+      upd.title = orm.some<str>(mcp_json_str(args, "title"))
+    }
+    if mcp_json_is_str(args, "view") {
+      upd.view_mode = orm.some<str>(mcp_json_str(args, "view"))
+    } else if mcp_json_is_str(args, "view_mode") {
+      upd.view_mode = orm.some<str>(mcp_json_str(args, "view_mode"))
+    }
+    if mcp_json_is_str(args, "body_md") {
+      upd.body_md = orm.some<str>(mcp_json_str(args, "body_md"))
+    } else {
+      body := existing.body_md
+      changed := false
+      prep := mcp_json_str(args, "prepend_md")
+      app := mcp_json_str(args, "append_md")
+      if prep.len > 0 {
+        if body.len > 0 {
+          body = strings.format("{}\n\n{}", core.trim_trailing_newlines(prep), body)
+        } else {
+          body = prep
+        }
+        changed = true
+      }
+      if app.len > 0 {
+        if body.len > 0 {
+          body = strings.format("{}\n\n{}", core.trim_trailing_newlines(body), app)
+        } else {
+          body = app
+        }
+        changed = true
+      }
+      if changed { upd.body_md = orm.some<str>(body) }
+    }
+    has_models := mcp_json_has_key(args, "models")
+    patched := core.patch_node(eng, .{
+      update: upd,
+      set_models: has_models,
+      models: srv.parse_str_array(args, "models"),
+      props: srv.parse_props_object(args, "props"),
+      delete_keys: srv.parse_null_prop_keys(args, "props"),
+    }) catch {
+      msg := core.last_error(eng)
+      if msg.len == 0 { msg = "Failed to update page" }
+      return mcp_tool_result(msg, true)
+    }
+    return mcp_tool_result(srv.encode_node(eng, patched), false)
+  }
+
+  if name == "trackr_delete_node" {
+    ids_list := mcp_json_i64_array(args, "ids")
+    single_id := mcp_json_i64(args, "id", 0)
+    targets: [..]i64
+    #reserve(&targets, ids_list.len + 1)
+    for id in ids_list { #push(&targets, id) }
+    if single_id > 0 { #push(&targets, single_id) }
+    if targets.len == 0 { return mcp_tool_result("Provide id or ids[] to delete", true) }
+    no_blks: [0]i64
+    step := core.trash_items(eng, ws.id, targets[..], no_blks[..], actor) catch {
+      return mcp_tool_result("Failed to trash page(s)", true)
+    }
+    return mcp_tool_result(
+      strings.format(`{{"trashed":true,"stamp":{},"count":{}}}`, json.write_string(step.stamp), targets.len),
+      false,
+    )
+  }
+
+  if name == "trackr_move_node" {
+    ids_list := mcp_json_i64_array(args, "ids")
+    if ids_list.len == 0 { return mcp_tool_result("ids[] is required", true) }
+    to_col := mcp_json_i64(args, "to_collection_block_id", 0)
+    to_page := mcp_json_i64(args, "to_page_id", 0)
+    want_tile := mcp_json_bool(args, "tile", false)
+    _ = core.move_pages(eng, ws.id, ids_list, .{
+      collection_block: to_col,
+      page: to_page,
+      tile: want_tile,
+    }, actor) catch {
+      return mcp_tool_result("Failed to move page(s)", true)
+    }
+    return mcp_tool_result(strings.format(`{{"moved":true,"count":{}}}`, ids_list.len), false)
+  }
+
+  if name == "trackr_query_collection" {
+    limit := mcp_json_i64(args, "limit", 100)
+    if limit <= 0 || limit > 500 { limit = 100 }
+    col_blk_id := mcp_json_i64(args, "collection_block", 0)
+    q := core.CollectionQuery{
+      workspace_id: ws.id,
+      scope: .Global,
+      live_only: true,
+      limit: #cast(usize, limit),
+    }
+    if col_blk_id > 0 {
+      blk := core.get_block(eng, ws.id, col_blk_id) catch {
+        return mcp_tool_result(strings.format("Collection block #{} not found", col_blk_id), true)
+      }
+      q.container_id = orm.some<i64>(blk.container_id)
+      // Parse simple scope / model / tag lines from config_dcf
+      lines := strings.splitter(blk.config_dcf, "\n")
+      for strings.next(&lines) {
+        ln := strings.trim(lines.item)
+        if strings.starts_with(ln, "scope") && strings.contains(ln, "local") { q.scope = .Local }
+        if strings.starts_with(ln, "scope") && strings.contains(ln, "subtree") { q.scope = .Subtree }
+        if ln == "tag" || strings.starts_with(ln, "tag ") || strings.starts_with(ln, "tag=") || strings.starts_with(ln, "tag\t") {
+          eq := strings.find_byte(ln, '=') catch ln.len
+          if eq + 1 < ln.len {
+            tval := strings.trim(ln[eq + 1..])
+            if tval.len >= 2 && tval[0] == '"' && tval[tval.len - 1] == '"' { tval = tval[1..tval.len - 1] }
+            if tval.len > 0 {
+              q.prop_key = orm.some<str>("_collection")
+              q.prop_eq = orm.some<str>(tval)
+            }
+          }
+        }
+      }
+      bmodels := core.block_models(blk.config_dcf)
+      if bmodels.len > 0 { q.model = orm.some<str>(bmodels[0]) }
+    } else {
+      sc := strings.trim(mcp_json_str(args, "scope"))
+      if sc == "local" { q.scope = .Local }
+      if sc == "subtree" { q.scope = .Subtree }
+      cid := mcp_json_i64(args, "container_id", 0)
+      if cid > 0 { q.container_id = orm.some<i64>(cid) }
+      mf := strings.trim(mcp_json_str(args, "model"))
+      if mf.len > 0 { q.model = orm.some<str>(mf) }
+      pk := strings.trim(mcp_json_str(args, "prop_key"))
+      if pk.len > 0 {
+        q.prop_key = orm.some<str>(pk)
+        q.prop_eq = orm.some<str>(mcp_json_str(args, "prop_eq"))
+      }
+    }
+    rows := core.query_collection(eng, q) catch []
+    return mcp_tool_result(
+      strings.format(`{{"workspace_id":{},"count":{},"nodes":{}}}`, ws.id, rows.len, srv.encode_nodes(eng, rows)),
+      false,
+    )
+  }
+
+  if name == "trackr_list_blocks" {
+    cid := mcp_json_i64(args, "container_id", 0)
+    kind_f := strings.trim(mcp_json_str(args, "kind"))
+    blks: []core.ContainerBlock
+    if cid > 0 {
+      blks = core.list_blocks(eng, ws.id, cid) catch []
+    } else {
+      blks = core.list_all_blocks(eng, ws.id) catch []
+    }
+    if kind_f.len > 0 {
+      filtered: [..]core.ContainerBlock
+      for blk in blks {
+        if blk.kind == kind_f { #push(&filtered, blk) }
+      }
+      blks = filtered[..]
+    }
+    return mcp_tool_result(
+      strings.format(`{{"workspace_id":{},"count":{},"blocks":{}}}`, ws.id, blks.len, srv.encode_blocks(blks)),
+      false,
+    )
+  }
+
+  if name == "trackr_backlinks" {
+    nid := mcp_json_i64(args, "id", 0)
+    title_f := strings.trim(mcp_json_str(args, "title"))
+    all := core.query_collection(eng, .{ workspace_id: ws.id, scope: .Global, live_only: true, limit: core.NoLimit }) catch []
+    target: core.Node
+    found := false
+    for n in all {
+      if (nid > 0 && n.id == nid) || (nid <= 0 && title_f.len > 0 && core.ascii_eq_icase(strings.trim(n.title), title_f)) {
+        target = n
+        found = true
+        break
+      }
+    }
+    if !found { return mcp_tool_result("Page not found", true) }
+    out_links := mcp_extract_wikilinks(target.body_md)
+
+    in_sb := strings.make_builder(256)
+    strings.push_byte(&in_sb, '[')
+    in_n: usize = 0
+    for other in all {
+      if other.id == target.id { continue }
+      matched := false
+      region scratch {
+        olinks := mcp_extract_wikilinks(other.body_md)
+        for lk in olinks {
+          if core.ascii_eq_icase(lk, target.title) {
+            matched = true
+            break
+          }
+        }
+      }
+      if matched {
+        if in_n > 0 { strings.push_byte(&in_sb, ',') }
+        strings.push_format(&in_sb, `{{"id":{},"title":{}}}`, other.id, json.write_string(other.title))
+        in_n += 1
+      }
+    }
+    strings.push_byte(&in_sb, ']')
+
+    out_sb := strings.make_builder(256)
+    strings.push_byte(&out_sb, '[')
+    for i in 0..out_links.len {
+      if i > 0 { strings.push_byte(&out_sb, ',') }
+      lk := out_links[i]
+      resolved_id: i64 = 0
+      for other in all {
+        if core.ascii_eq_icase(strings.trim(other.title), lk) {
+          resolved_id = other.id
+          break
+        }
+      }
+      strings.push_format(&out_sb, `{{"target":{},"resolved_id":{}}}`, json.write_string(lk), resolved_id)
+    }
+    strings.push_byte(&out_sb, ']')
+
+    return mcp_tool_result(
+      strings.format(
+        `{{"id":{},"title":{},"backlinks":{},"outgoing":{}}}`,
+        target.id,
+        json.write_string(target.title),
+        strings.text(&in_sb),
+        strings.text(&out_sb),
+      ),
+      false,
+    )
+  }
+
+  if name == "trackr_list_tags" {
+    all := core.query_collection(eng, .{ workspace_id: ws.id, scope: .Global, live_only: true, limit: core.NoLimit }) catch []
+    all_props := core.list_workspace_props(eng, ws.id) catch []
+    counts: map[str]i64
+    order: [..]str
+    for n in all {
+      mcp_collect_inline_tags(n.body_md, &counts)
+    }
+    for p in all_props {
+      if p.key == "tags" || p.key == "tag" {
+        for item in core.csv_list(p.val_text) {
+          raw_t := strings.trim(item)
+          if strings.starts_with(raw_t, "#") { raw_t = raw_t[1..] }
+          mcp_bump_tag(&counts, raw_t)
+        }
+      }
+    }
+    #reserve(&order, counts.len)
+    for k, _ in counts {
+      #push(&order, k)
+    }
+    sb := strings.make_builder(256)
+    strings.push(&sb, `{"tags":[`)
+    for i in 0..order.len {
+      if i > 0 { strings.push_byte(&sb, ',') }
+      k := order[i]
+      c := counts[k] catch 0
+      strings.push_format(&sb, `{{"tag":{},"count":{}}}`, json.write_string(k), c)
+    }
+    strings.push(&sb, `]}`)
+    return mcp_tool_result(strings.text(&sb), false)
+  }
+
+  if name == "trackr_daily_note" {
+    date_str := strings.trim(mcp_json_str(args, "date"))
+    if date_str.len == 0 { date_str = today_iso_date() }
+    append_text := strings.trim(mcp_json_str(args, "append"))
+
+    all := core.query_collection(eng, .{ workspace_id: ws.id, scope: .Global, live_only: true, limit: core.NoLimit }) catch []
+    found_idx: isize = -1
+    daily_parent: i64 = 0
+    for i in 0..all.len {
+      t := strings.trim(all[i].title)
+      if t == date_str {
+        found_idx = #cast(isize, i)
+        break
+      }
+      if daily_parent == 0 && (core.ascii_eq_icase(t, "Daily Notes") || core.ascii_eq_icase(t, "Journal") || core.ascii_eq_icase(t, "Daily")) {
+        daily_parent = all[i].id
+      }
+    }
+    if append_text.len == 0 {
+      if found_idx < 0 {
+        return mcp_tool_result(strings.format(`{{"date":{},"exists":false}}`, json.write_string(date_str)), false)
+      }
+      return mcp_tool_result(srv.encode_node(eng, all[#cast(usize, found_idx)]), false)
+    }
+    line := append_text
+    if !strings.starts_with(line, "- ") && !strings.starts_with(line, "* ") && !strings.starts_with(line, "#") {
+      line = strings.format("- {}", line)
+    }
+    if found_idx >= 0 {
+      ex := all[#cast(usize, found_idx)]
+      next_body := line
+      if ex.body_md.len > 0 {
+        next_body = strings.format("{}\n{}", core.trim_trailing_newlines(ex.body_md), line)
+      }
+      upd := core.update_node(eng, .{
+        workspace_id: ws.id,
+        id: ex.id,
+        body_md: orm.some<str>(next_body),
+        actor: actor,
+      }) catch { return mcp_tool_result("Failed to update daily note", true) }
+      return mcp_tool_result(srv.encode_node(eng, upd), false)
+    }
+    parent := orm.none<i64>()
+    if daily_parent > 0 { parent = orm.some<i64>(daily_parent) }
+    made := core.create_page(eng, .{
+      workspace_id: ws.id,
+      parent_id: parent,
+      title: date_str,
+      body_md: strings.format("# {}\n\n{}", date_str, line),
+      actor: actor,
+    }) catch { return mcp_tool_result("Failed to create daily note", true) }
+    return mcp_tool_result(srv.encode_node(eng, made.node), false)
+  }
+
+  if name == "trackr_quick_capture" {
+    title := strings.trim(mcp_json_str(args, "title"))
+    if title.len == 0 { return mcp_tool_result("title is required", true) }
+    body := mcp_json_str(args, "body_md")
+    url_f := strings.trim(mcp_json_str(args, "url"))
+    if url_f.len > 0 {
+      if body.len > 0 {
+        body = strings.format("Source: {}\n\n{}", url_f, body)
+      } else {
+        body = strings.format("Source: {}", url_f)
+      }
+    }
+    tags := srv.parse_str_array(args, "tags")
+    props: [..]core.PropInput
+    if tags.len > 0 {
+      #push(&props, .{
+        key: "tags",
+        val_type: .String,
+        val_text: strings.join(tags, ", "),
+      })
+    }
+    if url_f.len > 0 {
+      #push(&props, .{
+        key: "url",
+        val_type: .String,
+        val_text: url_f,
+      })
+    }
+    models: [..]str
+    mf := strings.trim(mcp_json_str(args, "model"))
+    if mf.len > 0 { #push(&models, mf) }
+    pid := mcp_json_i64(args, "parent_id", 0)
+    parent := orm.none<i64>()
+    if pid > 0 { parent = orm.some<i64>(pid) }
+    made := core.create_page(eng, .{
+      workspace_id: ws.id,
+      parent_id: parent,
+      title: title,
+      body_md: body,
+      models: models[..],
+      props: props[..],
+      actor: actor,
+    }) catch { return mcp_tool_result("Failed to quick-capture note", true) }
+    return mcp_tool_result(srv.encode_node(eng, made.node), false)
+  }
+
+  if name == "trackr_list_models" {
+    ms := core.list_models(eng, ws.id) catch []
+    return mcp_tool_result(srv.encode_models(ms), false)
+  }
+
+  if name == "trackr_vault_health" {
+    h := core.check_sqlite_health(eng)
+    wss := core.list_workspaces(eng) catch []
+    nodes := core.query_collection(eng, .{ workspace_id: ws.id, scope: .Global, live_only: true, omit_bodies: true, limit: core.NoLimit }) catch []
+    ms := core.list_models(eng, ws.id) catch []
+    blks := core.list_all_blocks(eng, ws.id) catch []
+    trashed_blks := core.list_trashed_blocks(eng, ws.id) catch []
+    ok_str: str = "false"
+    if h.ok { ok_str = "true" }
+    return mcp_tool_result(
+      strings.format(
+        `{{"mode":"local_sqlite","version":{},"db_path":{},"sqlite_journal":{},"sqlite_integrity":{},"ok":{},"workspaces":{},"workspace_id":{},"pages":{},"models":{},"blocks":{},"trashed_blocks":{}}}`,
+        json.write_string(srv.Version),
+        json.write_string(cfg.db_path),
+        json.write_string(h.journal_mode),
+        json.write_string(h.integrity),
+        ok_str,
+        wss.len,
+        ws.id,
+        nodes.len,
+        ms.len,
+        blks.len,
+        trashed_blks.len,
+      ),
+      false,
+    )
+  }
+
+  // === Extended Full-Profile Tools ===
+  if name == "trackr_list_trash" {
+    all := core.query_collection(eng, .{ workspace_id: ws.id, scope: .Global, live_only: false, omit_bodies: true, limit: core.NoLimit }) catch []
+    tblks := core.list_trashed_blocks(eng, ws.id) catch []
+    sb := strings.make_builder(256)
+    strings.push(&sb, `{"trashed_pages":[`)
+    pc: usize = 0
+    for n in all {
+      st := core.trash_stamp_of(eng, ws.id, n.id)
+      if st.len > 0 {
+        if pc > 0 { strings.push_byte(&sb, ',') }
+        strings.push_format(&sb, `{{"id":{},"title":{},"stamp":{}}}`, n.id, json.write_string(n.title), json.write_string(st))
+        pc += 1
+      }
+    }
+    strings.push(&sb, `],"trashed_blocks":[`)
+    for i in 0..tblks.len {
+      if i > 0 { strings.push_byte(&sb, ',') }
+      tb := tblks[i]
+      strings.push_format(&sb, `{{"id":{},"kind":{},"stamp":{}}}`, tb.id, json.write_string(tb.kind), json.write_string(tb.trashed))
+    }
+    strings.push(&sb, `]}`)
+    return mcp_tool_result(strings.text(&sb), false)
+  }
+
+  if name == "trackr_restore_trash" {
+    stamp := strings.trim(mcp_json_str(args, "stamp"))
+    nid := mcp_json_i64(args, "node_id", 0)
+    bid := mcp_json_i64(args, "block_id", 0)
+    if stamp.len > 0 {
+      _ = core.restore_trash(eng, ws.id, stamp, 0, actor) catch {
+        return mcp_tool_result("Failed to restore trash batch", true)
+      }
+      return mcp_tool_result(strings.format(`{{"restored":true,"stamp":{}}}`, json.write_string(stamp)), false)
+    }
+    if nid > 0 {
+      _ = core.restore_page(eng, ws.id, nid, actor) catch {
+        return mcp_tool_result("Failed to restore page", true)
+      }
+      return mcp_tool_result(strings.format(`{{"restored":true,"node_id":{}}}`, nid), false)
+    }
+    if bid > 0 {
+      _ = core.restore_block(eng, ws.id, bid, actor) catch {
+        return mcp_tool_result("Failed to restore block", true)
+      }
+      return mcp_tool_result(strings.format(`{{"restored":true,"block_id":{}}}`, bid), false)
+    }
+    return mcp_tool_result("Provide stamp, node_id, or block_id", true)
+  }
+
+  if name == "trackr_upsert_model" {
+    mname := strings.trim(mcp_json_str(args, "name"))
+    schema := mcp_json_str(args, "schema_dcf")
+    if mname.len == 0 { return mcp_tool_result("name is required", true) }
+    m := core.upsert_model(eng, .{
+      workspace_id: ws.id,
+      name: mname,
+      schema_dcf: schema,
+    }) catch {
+      msg := core.last_error(eng)
+      if msg.len == 0 { msg = "Failed to upsert model" }
+      return mcp_tool_result(msg, true)
+    }
+    return mcp_tool_result(srv.encode_model(m), false)
+  }
+
+  if name == "trackr_delete_model" {
+    mname := strings.trim(mcp_json_str(args, "name"))
+    if mname.len == 0 { return mcp_tool_result("name is required", true) }
+    core.delete_model(eng, ws.id, mname) catch {
+      return mcp_tool_result("Failed to delete model", true)
+    }
+    return mcp_tool_result(strings.format(`{{"deleted":true,"name":{}}}`, json.write_string(mname)), false)
+  }
+
+  if name == "trackr_upsert_block" {
+    bid := mcp_json_i64(args, "id", 0)
+    cid := mcp_json_i64(args, "container_id", 0)
+    kind := strings.trim(mcp_json_str(args, "kind"))
+    cdcf := mcp_json_str(args, "config_dcf")
+    if cid <= 0 || kind.len == 0 { return mcp_tool_result("container_id and kind are required", true) }
+    if bid > 0 {
+      blk := core.upsert_block(eng, .{
+        id: bid,
+        workspace_id: ws.id,
+        container_id: cid,
+        kind: kind,
+        config_dcf: cdcf,
+      }, actor) catch { return mcp_tool_result("Failed to update block", true) }
+      return mcp_tool_result(srv.encode_block(blk), false)
+    }
+    added := core.add_block(eng, .{
+      workspace_id: ws.id,
+      page: cid,
+      kind: kind,
+      config_dcf: cdcf,
+    }, actor) catch { return mcp_tool_result("Failed to add block", true) }
+    return mcp_tool_result(srv.encode_block(added.block), false)
+  }
+
+  if name == "trackr_delete_block" {
+    bid := mcp_json_i64(args, "id", 0)
+    if bid <= 0 { return mcp_tool_result("id is required", true) }
+    no_nodes: [0]i64
+    b_arr: [1]i64 = [bid]
+    step := core.trash_items(eng, ws.id, no_nodes[..], b_arr[..], actor) catch {
+      return mcp_tool_result("Failed to delete block", true)
+    }
+    return mcp_tool_result(strings.format(`{{"trashed":true,"id":{},"stamp":{}}}`, bid, json.write_string(step.stamp)), false)
+  }
+
+  if name == "trackr_embed_collection" {
+    cid := mcp_json_i64(args, "container_id", 0)
+    if cid <= 0 { return mcp_tool_result("container_id is required", true) }
+    title := strings.trim(mcp_json_str(args, "title"))
+    if title.len == 0 { title = "Collection" }
+    model := strings.trim(mcp_json_str(args, "model"))
+    scope := strings.trim(mcp_json_str(args, "scope"))
+    if scope != "local" && scope != "subtree" && scope != "global" { scope = "local" }
+    view := strings.trim(mcp_json_str(args, "view"))
+    if view.len == 0 { view = "table" }
+    sb := strings.make_builder(128)
+    strings.push_format(&sb, "title = {}\nscope = {}\nview = {}\n", json.write_string(title), scope, json.write_string(view))
+    if model.len > 0 { strings.push_format(&sb, "model = {}\n", json.write_string(model)) }
+    added := core.add_block(eng, .{
+      workspace_id: ws.id,
+      page: cid,
+      kind: "collection",
+      config_dcf: strings.text(&sb),
+    }, actor) catch { return mcp_tool_result("Failed to embed collection", true) }
+    return mcp_tool_result(srv.encode_block(added.block), false)
+  }
+
+  if name == "trackr_list_automations" {
+    autos := core.list_automations(eng, ws.id)
+    sb := strings.make_builder(256)
+    strings.push(&sb, `{"automations":[`)
+    for i in 0..autos.len {
+      if i > 0 { strings.push_byte(&sb, ',') }
+      a := autos[i]
+      en_str: str = "false"
+      if a.enabled { en_str = "true" }
+      strings.push_format(&sb, `{{"id":{},"name":{},"enabled":{}}}`, a.block_id, json.write_string(a.name), en_str)
+    }
+    strings.push(&sb, `]}`)
+    return mcp_tool_result(strings.text(&sb), false)
+  }
+
+  if name == "trackr_list_connections" {
+    conns := core.list_connections(eng, ws.id) catch []
+    sb := strings.make_builder(256)
+    strings.push(&sb, `{"connections":[`)
+    for i in 0..conns.len {
+      if i > 0 { strings.push_byte(&sb, ',') }
+      c := conns[i]
+      strings.push_format(&sb, `{{"name":{},"provider":{}}}`, json.write_string(c.name), json.write_string(c.provider))
+    }
+    strings.push(&sb, `]}`)
+    return mcp_tool_result(strings.text(&sb), false)
+  }
+
+  if name == "trackr_list_events" {
+    since := mcp_json_i64(args, "since_seq", 0)
+    limit := mcp_json_i64(args, "limit", 50)
+    if limit <= 0 || limit > 200 { limit = 50 }
+    evs := core.list_events(eng, ws.id, since, limit) catch []
+    return mcp_tool_result(srv.encode_events(evs), false)
+  }
+
+  return mcp_tool_result(strings.format("Unknown Trackr MCP tool: {}", name), true)
+}
+
+// --- HTTP API Execution Path (for live Trackr Desktop / remote server) ---
+
+struct McpHttpResp {
+  ok: bool,
+  status: i32,
+  body: str,
+}
+
+fn mcp_http_req(cfg: *const McpNativeConfig, method: str, full_url: str, body: str) McpHttpResp in region {
+  hdrs: [2]http.Header
+  hc: usize = 0
+  if body.len > 0 {
+    hdrs[hc] = .{ name: "Content-Type", value: "application/json" }
+    hc += 1
+  }
+  if cfg.token.len > 0 {
+    hdrs[hc] = .{ name: "Authorization", value: strings.format("Bearer {}", cfg.token) }
+    hc += 1
+  }
+  reply := http.client_request(full_url, method, hdrs[..hc], body) catch {
+    return .{ ok: false, status: 0, body: strings.format("Failed contacting Trackr server at {}", full_url) }
+  }
+  txt := #cast(str, reply.body)
+  return .{ ok: reply.status >= 200 && reply.status < 300, status: reply.status, body: txt }
+}
+
+fn mcp_http_vault_prefix(cfg: *const McpNativeConfig, args: *const json.Value) str in region {
+  root := core.trim_trailing_path_slashes(cfg.base_url)
+  vault := strings.trim(mcp_json_str(args, "vault"))
+  if vault.len == 0 { vault = cfg.vault }
+  if vault.len > 0 {
+    return strings.format("{}/v/{}", root, core.url_encode_component(vault))
+  }
+  // Auto-detect multi-vault default vault when talking to Trackr Desktop / --vaults.
+  vresp := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/vaults", root), "")
+  if vresp.ok {
+    doc := json.parse_borrowed(vresp.body) catch &json.Nil
+    arr := json.object_get(doc, "vaults")
+    if arr != nil && arr.kind == .Array && arr.first != nil {
+      first_name := mcp_json_str(arr.first, "name")
+      if first_name.len > 0 {
+        return strings.format("{}/v/{}", root, core.url_encode_component(first_name))
+      }
+    }
+  }
+  return root
+}
+
+fn mcp_http_resolve_ws_id(cfg: *const McpNativeConfig, vbase: str, args: *const json.Value) i64 in region {
+  ws_num := mcp_json_i64(args, "workspace_id", 0)
+  if ws_num > 0 { return ws_num }
+  ws_str := strings.trim(mcp_json_str(args, "workspace_id"))
+  if ws_str.len == 0 { ws_str = cfg.workspace }
+  resp := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces", vbase), "")
+  if !resp.ok { return 1 }
+  doc := json.parse_borrowed(resp.body) catch &json.Nil
+  arr := json.object_get(doc, "workspaces")
+  if arr != nil && arr.kind == .Array {
+    cur := arr.first
+    first_id: i64 = 0
+    for cur != nil {
+      id := mcp_json_i64(cur, "id", 0)
+      if first_id == 0 && id > 0 { first_id = id }
+      if ws_str.len > 0 {
+        if mcp_json_str(cur, "slug") == ws_str || mcp_json_str(cur, "name") == ws_str {
+          return id
+        }
+      }
+      cur = cur.next
+    }
+    if first_id > 0 { return first_id }
+  }
+  return 1
+}
+
+fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value) str in region {
+  root := core.trim_trailing_path_slashes(cfg.base_url)
+
+  if name == "trackr_list_vaults" {
+    r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/vaults", root), "")
+    if r.ok {
+      doc := json.parse_borrowed(r.body) catch &json.Nil
+      arr := json.object_get(doc, "vaults")
+      if arr != nil && arr.kind == .Array {
+        def_vault := cfg.vault
+        if def_vault.len == 0 && arr.first != nil {
+          def_vault = mcp_json_str(arr.first, "name")
+        }
+        return mcp_tool_result(
+          strings.format(
+            `{{"mode":"multi_vault","default_vault":{},"vaults":{}}}`,
+            json.write_string(def_vault),
+            json.encode(arr),
+          ),
+          false,
+        )
+      }
+      return mcp_tool_result(r.body, false)
+    }
+    return mcp_tool_result(
+      strings.format(`{{"mode":"single_vault","base_url":{}}}`, json.write_string(root)),
+      false,
+    )
+  }
+
+  if name == "trackr_create_vault" {
+    vname := strings.trim(mcp_json_str(args, "name"))
+    if vname.len == 0 { return mcp_tool_result("name is required", true) }
+    r := mcp_http_req(cfg, "POST", strings.format("{}/api/v1/vaults", root), strings.format(`{{"name":{}}}`, json.write_string(vname)))
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  vbase := mcp_http_vault_prefix(cfg, args)
+
+  if name == "trackr_list_workspaces" {
+    r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces", vbase), "")
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_create_workspace" {
+    r := mcp_http_req(cfg, "POST", strings.format("{}/api/v1/workspaces", vbase), json.encode(args))
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  ws_id := mcp_http_resolve_ws_id(cfg, vbase, args)
+
+  if name == "trackr_get_blueprint" {
+    r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/blueprint.dcf", vbase, ws_id), "")
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_search" {
+    q := strings.trim(mcp_json_str(args, "query"))
+    limit := mcp_json_i64(args, "limit", 25)
+    r := mcp_http_req(
+      cfg,
+      "GET",
+      strings.format("{}/api/v1/workspaces/{}/search?q={}&limit={}", vbase, ws_id, core.url_encode_component(q), limit),
+      "",
+    )
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_list_nodes" {
+    r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes", vbase, ws_id), "")
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_get_node" {
+    nid := mcp_json_i64(args, "id", 0)
+    if nid <= 0 {
+      title_f := strings.trim(mcp_json_str(args, "title"))
+      if title_f.len == 0 { return mcp_tool_result("Provide id or title", true) }
+      lr := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes", vbase, ws_id), "")
+      if !lr.ok { return mcp_tool_result(lr.body, true) }
+      doc := json.parse_borrowed(lr.body) catch &json.Nil
+      arr := json.object_get(doc, "nodes")
+      if arr != nil && arr.kind == .Array {
+        cur := arr.first
+        for cur != nil {
+          if core.ascii_eq_icase(strings.trim(mcp_json_str(cur, "title")), title_f) {
+            nid = mcp_json_i64(cur, "id", 0)
+            break
+          }
+          cur = cur.next
+        }
+      }
+      if nid <= 0 { return mcp_tool_result(strings.format("Page not found: {}", title_f), true) }
+    }
+    r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, nid), "")
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_create_node" {
+    title := strings.trim(mcp_json_str(args, "title"))
+    if title.len == 0 { return mcp_tool_result("title is required", true) }
+    sb := strings.make_builder(256)
+    strings.push_format(&sb, `{{"title":{},"actor":{}`, json.write_string(title), json.write_string(cfg.actor))
+    if mcp_json_is_str(args, "body_md") {
+      strings.push_format(&sb, `,"body_md":{}`, json.write_string(mcp_json_str(args, "body_md")))
+    }
+    view_v := strings.trim(mcp_json_str(args, "view"))
+    if view_v.len == 0 { view_v = strings.trim(mcp_json_str(args, "view_mode")) }
+    if view_v.len > 0 {
+      strings.push_format(&sb, `,"view_mode":{}`, json.write_string(view_v))
+    }
+    pid := mcp_json_i64(args, "parent_id", 0)
+    if pid > 0 { strings.push_format(&sb, `,"parent_id":{}`, pid) }
+    cbid := mcp_json_i64(args, "collection_block_id", mcp_json_i64(args, "collection_block", 0))
+    if cbid > 0 { strings.push_format(&sb, `,"collection_block":{}`, cbid) }
+    mv := json.object_get(args, "models")
+    if mv != nil && mv.kind == .Array {
+      strings.push_format(&sb, `,"models":{}`, json.encode(mv))
+    }
+    pv := json.object_get(args, "props")
+    if pv != nil && pv.kind == .Object {
+      strings.push_format(&sb, `,"props":{}`, json.encode(pv))
+    }
+    strings.push_byte(&sb, '}')
+    r := mcp_http_req(cfg, "POST", strings.format("{}/api/v1/workspaces/{}/nodes", vbase, ws_id), strings.text(&sb))
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_quick_capture" {
+    title := strings.trim(mcp_json_str(args, "title"))
+    if title.len == 0 { return mcp_tool_result("title is required", true) }
+    body := mcp_json_str(args, "body_md")
+    url_f := strings.trim(mcp_json_str(args, "url"))
+    if url_f.len > 0 {
+      if body.len > 0 {
+        body = strings.format("Source: {}\n\n{}", url_f, body)
+      } else {
+        body = strings.format("Source: {}", url_f)
+      }
+    }
+    sb := strings.make_builder(256)
+    strings.push_format(&sb, `{{"title":{},"body_md":{},"actor":{}`, json.write_string(title), json.write_string(body), json.write_string(cfg.actor))
+    pid := mcp_json_i64(args, "parent_id", 0)
+    if pid > 0 { strings.push_format(&sb, `,"parent_id":{}`, pid) }
+    mf := strings.trim(mcp_json_str(args, "model"))
+    if mf.len > 0 { strings.push_format(&sb, `,"models":[{}]`, json.write_string(mf)) }
+    tags := srv.parse_str_array(args, "tags")
+    if tags.len > 0 || url_f.len > 0 {
+      strings.push(&sb, `,"props":{`)
+      pcount: usize = 0
+      if tags.len > 0 {
+        strings.push_format(&sb, `"tags":{}`, json.write_string(strings.join(tags, ", ")))
+        pcount += 1
+      }
+      if url_f.len > 0 {
+        if pcount > 0 { strings.push_byte(&sb, ',') }
+        strings.push_format(&sb, `"url":{}`, json.write_string(url_f))
+      }
+      strings.push_byte(&sb, '}')
+    }
+    strings.push_byte(&sb, '}')
+    r := mcp_http_req(cfg, "POST", strings.format("{}/api/v1/workspaces/{}/nodes", vbase, ws_id), strings.text(&sb))
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_update_node" {
+    nid := mcp_json_i64(args, "id", 0)
+    if nid <= 0 { return mcp_tool_result("id is required", true) }
+    sb := strings.make_builder(256)
+    strings.push_format(&sb, `{{"actor":{}`, json.write_string(cfg.actor))
+    if mcp_json_is_str(args, "title") {
+      strings.push_format(&sb, `,"title":{}`, json.write_string(mcp_json_str(args, "title")))
+    }
+    if mcp_json_is_str(args, "view") {
+      strings.push_format(&sb, `,"view_mode":{}`, json.write_string(mcp_json_str(args, "view")))
+    } else if mcp_json_is_str(args, "view_mode") {
+      strings.push_format(&sb, `,"view_mode":{}`, json.write_string(mcp_json_str(args, "view_mode")))
+    }
+    if mcp_json_is_str(args, "body_md") {
+      strings.push_format(&sb, `,"body_md":{}`, json.write_string(mcp_json_str(args, "body_md")))
+    } else {
+      prep := mcp_json_str(args, "prepend_md")
+      app := mcp_json_str(args, "append_md")
+      if prep.len > 0 || app.len > 0 {
+        gr := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, nid), "")
+        if !gr.ok { return mcp_tool_result(gr.body, true) }
+        gdoc := json.parse_borrowed(gr.body) catch &json.Nil
+        node_obj := json.object_get(gdoc, "node")
+        if node_obj == nil || node_obj.kind != .Object { node_obj = gdoc }
+        body := mcp_json_str(node_obj, "body_md")
+        if prep.len > 0 {
+          if body.len > 0 {
+            body = strings.format("{}\n\n{}", core.trim_trailing_newlines(prep), body)
+          } else {
+            body = prep
+          }
+        }
+        if app.len > 0 {
+          if body.len > 0 {
+            body = strings.format("{}\n\n{}", core.trim_trailing_newlines(body), app)
+          } else {
+            body = app
+          }
+        }
+        strings.push_format(&sb, `,"body_md":{}`, json.write_string(body))
+      }
+    }
+    mv := json.object_get(args, "models")
+    if mv != nil && mv.kind == .Array {
+      strings.push_format(&sb, `,"models":{}`, json.encode(mv))
+    }
+    pv := json.object_get(args, "props")
+    if pv != nil && pv.kind == .Object {
+      strings.push_format(&sb, `,"props":{}`, json.encode(pv))
+    }
+    strings.push_byte(&sb, '}')
+    r := mcp_http_req(cfg, "PATCH", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, nid), strings.text(&sb))
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_delete_node" {
+    ids_list := mcp_json_i64_array(args, "ids")
+    nid := mcp_json_i64(args, "id", 0)
+    if nid > 0 && ids_list.len == 0 {
+      r := mcp_http_req(cfg, "DELETE", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, nid), "")
+      return mcp_tool_result(r.body, !r.ok)
+    }
+    sb := strings.make_builder(64)
+    strings.push(&sb, `{"ids":[`)
+    cnt: usize = 0
+    for id in ids_list {
+      if cnt > 0 { strings.push_byte(&sb, ',') }
+      strings.push_format(&sb, "{}", id)
+      cnt += 1
+    }
+    if nid > 0 {
+      if cnt > 0 { strings.push_byte(&sb, ',') }
+      strings.push_format(&sb, "{}", nid)
+      cnt += 1
+    }
+    if cnt == 0 { return mcp_tool_result("Provide id or ids[] to delete", true) }
+    strings.push(&sb, `]}`)
+    r := mcp_http_req(cfg, "POST", strings.format("{}/api/v1/workspaces/{}/nodes/batch-delete", vbase, ws_id), strings.text(&sb))
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_move_node" {
+    ids_list := mcp_json_i64_array(args, "ids")
+    if ids_list.len == 0 { return mcp_tool_result("ids[] is required", true) }
+    to_col := mcp_json_i64(args, "to_collection_block_id", mcp_json_i64(args, "collection_block", 0))
+    to_page := mcp_json_i64(args, "to_page_id", mcp_json_i64(args, "page", 0))
+    want_tile := mcp_json_bool(args, "tile", false)
+    tile_str: str = "false"
+    if want_tile { tile_str = "true" }
+    sb := strings.make_builder(128)
+    strings.push(&sb, `{"ids":[`)
+    for i in 0..ids_list.len {
+      if i > 0 { strings.push_byte(&sb, ',') }
+      strings.push_format(&sb, "{}", ids_list[i])
+    }
+    strings.push_format(&sb, `],"page":{},"collection_block":{},"tile":{}}}`, to_page, to_col, tile_str)
+    r := mcp_http_req(cfg, "POST", strings.format("{}/api/v1/workspaces/{}/move-pages", vbase, ws_id), strings.text(&sb))
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_query_collection" {
+    r := mcp_http_req(cfg, "POST", strings.format("{}/api/v1/workspaces/{}/query", vbase, ws_id), json.encode(args))
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_list_blocks" {
+    r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/blocks", vbase, ws_id), "")
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_list_models" {
+    r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/models", vbase, ws_id), "")
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_vault_health" {
+    r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/meta", vbase), "")
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_list_trash" {
+    r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/trash", vbase, ws_id), "")
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_restore_trash" {
+    r := mcp_http_req(cfg, "POST", strings.format("{}/api/v1/workspaces/{}/trash/restore", vbase, ws_id), json.encode(args))
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_upsert_model" {
+    r := mcp_http_req(cfg, "POST", strings.format("{}/api/v1/workspaces/{}/models", vbase, ws_id), json.encode(args))
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_delete_model" {
+    mname := strings.trim(mcp_json_str(args, "name"))
+    r := mcp_http_req(cfg, "DELETE", strings.format("{}/api/v1/workspaces/{}/models/{}", vbase, ws_id, core.url_encode_component(mname)), "")
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_list_automations" {
+    r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/automations", vbase, ws_id), "")
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_list_connections" {
+    r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/connections", vbase, ws_id), "")
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_list_events" {
+    since := mcp_json_i64(args, "since_seq", 0)
+    limit := mcp_json_i64(args, "limit", 50)
+    r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/events?since={}&limit={}", vbase, ws_id, since, limit), "")
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_daily_note" || name == "trackr_backlinks" || name == "trackr_list_tags" {
+    // Compute over workspace nodes fetched via HTTP so all core tools work in HTTP mode too.
+    lr := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes?include_bodies=1", vbase, ws_id), "")
+    if !lr.ok { return mcp_tool_result(lr.body, true) }
+    doc := json.parse_borrowed(lr.body) catch &json.Nil
+    arr := json.object_get(doc, "nodes")
+    if name == "trackr_list_tags" {
+      counts: map[str]i64
+      if arr != nil && arr.kind == .Array {
+        cur := arr.first
+        for cur != nil {
+          mcp_collect_inline_tags(mcp_json_str(cur, "body_md"), &counts)
+          cur = cur.next
+        }
+      }
+      sb := strings.make_builder(128)
+      strings.push(&sb, `{"tags":[`)
+      first := true
+      for k, v in counts {
+        if !first { strings.push_byte(&sb, ',') }
+        first = false
+        strings.push_format(&sb, `{{"tag":{},"count":{}}}`, json.write_string(k), v)
+      }
+      strings.push(&sb, `]}`)
+      return mcp_tool_result(strings.text(&sb), false)
+    }
+    if name == "trackr_daily_note" {
+      date_str := strings.trim(mcp_json_str(args, "date"))
+      if date_str.len == 0 { date_str = today_iso_date() }
+      append_text := strings.trim(mcp_json_str(args, "append"))
+      found_id: i64 = 0
+      found_body: str = ""
+      if arr != nil && arr.kind == .Array {
+        cur := arr.first
+        for cur != nil {
+          if strings.trim(mcp_json_str(cur, "title")) == date_str {
+            found_id = mcp_json_i64(cur, "id", 0)
+            found_body = mcp_json_str(cur, "body_md")
+            break
+          }
+          cur = cur.next
+        }
+      }
+      if append_text.len == 0 {
+        if found_id <= 0 {
+          return mcp_tool_result(strings.format(`{{"date":{},"exists":false}}`, json.write_string(date_str)), false)
+        }
+        r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, found_id), "")
+        return mcp_tool_result(r.body, !r.ok)
+      }
+      line := append_text
+      if !strings.starts_with(line, "- ") && !strings.starts_with(line, "* ") && !strings.starts_with(line, "#") {
+        line = strings.format("- {}", line)
+      }
+      if found_id > 0 {
+        // Always fetch the latest full node body before appending so list truncation/omission never clobbers content.
+        gr := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, found_id), "")
+        if !gr.ok { return mcp_tool_result(gr.body, true) }
+        gdoc := json.parse_borrowed(gr.body) catch &json.Nil
+        node_obj := json.object_get(gdoc, "node")
+        if node_obj == nil || node_obj.kind != .Object { node_obj = gdoc }
+        cur_body := mcp_json_str(node_obj, "body_md")
+        if cur_body.len == 0 && found_body.len > 0 { cur_body = found_body }
+        next_body := line
+        if cur_body.len > 0 { next_body = strings.format("{}\n{}", core.trim_trailing_newlines(cur_body), line) }
+        r := mcp_http_req(cfg, "PATCH", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, found_id), strings.format(`{{"body_md":{}}}`, json.write_string(next_body)))
+        return mcp_tool_result(r.body, !r.ok)
+      }
+      r := mcp_http_req(
+        cfg,
+        "POST",
+        strings.format("{}/api/v1/workspaces/{}/nodes", vbase, ws_id),
+        strings.format(`{{"title":{},"body_md":{}}}`, json.write_string(date_str), json.write_string(strings.format("# {}\n\n{}", date_str, line))),
+      )
+      return mcp_tool_result(r.body, !r.ok)
+    }
+    // trackr_backlinks over HTTP
+    nid := mcp_json_i64(args, "id", 0)
+    title_f := strings.trim(mcp_json_str(args, "title"))
+    target_title: str = title_f
+    target_body: str = ""
+    if arr != nil && arr.kind == .Array {
+      cur := arr.first
+      for cur != nil {
+        cid := mcp_json_i64(cur, "id", 0)
+        ct := strings.trim(mcp_json_str(cur, "title"))
+        if (nid > 0 && cid == nid) || (nid <= 0 && title_f.len > 0 && core.ascii_eq_icase(ct, title_f)) {
+          nid = cid
+          target_title = ct
+          target_body = mcp_json_str(cur, "body_md")
+          break
+        }
+        cur = cur.next
+      }
+    }
+    if target_title.len == 0 { return mcp_tool_result("Page not found", true) }
+    in_sb := strings.make_builder(128)
+    strings.push_byte(&in_sb, '[')
+    in_n: usize = 0
+    if arr != nil && arr.kind == .Array {
+      cur := arr.first
+      for cur != nil {
+        cid := mcp_json_i64(cur, "id", 0)
+        if cid != nid {
+          for lk in mcp_extract_wikilinks(mcp_json_str(cur, "body_md")) {
+            if core.ascii_eq_icase(lk, target_title) {
+              if in_n > 0 { strings.push_byte(&in_sb, ',') }
+              strings.push_format(&in_sb, `{{"id":{},"title":{}}}`, cid, json.write_string(mcp_json_str(cur, "title")))
+              in_n += 1
+              break
+            }
+          }
+        }
+        cur = cur.next
+      }
+    }
+    strings.push_byte(&in_sb, ']')
+    out_links := mcp_extract_wikilinks(target_body)
+    out_sb := strings.make_builder(128)
+    strings.push_byte(&out_sb, '[')
+    for i in 0..out_links.len {
+      if i > 0 { strings.push_byte(&out_sb, ',') }
+      strings.push_format(&out_sb, `{{"target":{}}}`, json.write_string(out_links[i]))
+    }
+    strings.push_byte(&out_sb, ']')
+    return mcp_tool_result(
+      strings.format(`{{"id":{},"title":{},"backlinks":{},"outgoing":{}}}`, nid, json.write_string(target_title), strings.text(&in_sb), strings.text(&out_sb)),
+      false,
+    )
+  }
+
+  return mcp_tool_result(strings.format("Tool '{}' requires local SQLite (--db) or is not supported in HTTP proxy mode", name), true)
+}
+
+// --- JSON-RPC 2.0 Request Processor & Stdio Framing Loop ---
+
+/// Processes a single JSON-RPC 2.0 line and returns the JSON-RPC response line
+/// (or empty string for notifications / blank lines). Exported for unit tests.
+pub fn mcp_native_process_request(cfg: *const McpNativeConfig, raw_line: str) str in region {
+  trimmed := strings.trim(raw_line)
+  if trimmed.len == 0 { return "" }
+
+  req := json.parse_borrowed(trimmed) catch {
+    return mcp_jsonrpc_error("null", -32700, "Parse error: invalid JSON")
+  }
+  method := mcp_json_str(req, "method")
+  id_node := json.object_get(req, "id")
+  has_id := id_node != nil && id_node.kind != .Missing
+  id_json: str = "null"
+  if has_id {
+    id_json = json.encode(id_node)
+  }
+
+  if method == "initialize" {
+    if !has_id { return "" }
+    res := strings.format(
+      `{{"protocolVersion":{},"capabilities":{{"tools":{{}},"prompts":{{}},"resources":{{}}}},"serverInfo":{{"name":{},"version":{}}},"instructions":{}}}`,
+      json.write_string(McpProtocolVersion),
+      json.write_string(McpServerName),
+      json.write_string(srv.Version),
+      json.write_string(McpServerInstructions),
+    )
+    return mcp_jsonrpc_result(id_json, res)
+  }
+
+  if method == "prompts/list" {
+    if !has_id { return "" }
+    return mcp_jsonrpc_result(id_json, `{"prompts":[]}`)
+  }
+
+  if method == "resources/list" {
+    if !has_id { return "" }
+    return mcp_jsonrpc_result(id_json, `{"resources":[]}`)
+  }
+
+  if method == "notifications/initialized" || strings.starts_with(method, "notifications/") {
+    return ""
+  }
+
+  if method == "ping" {
+    if !has_id { return "" }
+    return mcp_jsonrpc_result(id_json, `{}`)
+  }
+
+  if method == "tools/list" {
+    if !has_id { return "" }
+    return mcp_jsonrpc_result(id_json, mcp_tools_manifest(cfg.profile))
+  }
+
+  if method == "tools/call" {
+    params := json.object_get(req, "params")
+    tname := mcp_json_str(params, "name")
+    targs := json.object_get(params, "arguments")
+    res: str = ""
+    if cfg.db_path.len > 0 {
+      res = mcp_call_local(cfg, tname, targs)
+    } else {
+      res = mcp_call_http(cfg, tname, targs)
+    }
+    if !has_id { return "" }
+    return mcp_jsonrpc_result(id_json, res)
+  }
+
+  if has_id {
+    return mcp_jsonrpc_error(id_json, -32601, strings.format("Method not found: {}", method))
+  }
+  return ""
+}
+
+fn mcp_native_serve_stdio(cfg: *const McpNativeConfig) i32 in region {
+  const MaxMcpLineBytes: usize = 8 * 1024 * 1024
+  const MaxPendingCap: usize = MaxMcpLineBytes + 4096
+  pending_buf := #alloc([]u8, 4096)
+  pending_len: usize = 0
+  read_buf: [4096]u8
+  eof := false
+  oversized_line := false
+
+  for {
+    cur := strings.from_bytes(pending_buf[..pending_len])
+    nl_idx := strings.find_byte(cur, '\n') catch cur.len
+    if nl_idx < cur.len {
+      if !oversized_line {
+        region req_mem(label: "trackr.mcp.request", limit: 16 * 1024 * 1024) {
+          resp := mcp_native_process_request(cfg, cur[..nl_idx])
+          if resp.len > 0 {
+            console.println("{}", resp)
+          }
+        }
+      } else {
+        oversized_line = false
+      }
+      rem_len := pending_len - (nl_idx + 1)
+      for k in 0..rem_len {
+        pending_buf[k] = pending_buf[nl_idx + 1 + k]
+      }
+      pending_len = rem_len
+      continue
+    }
+    if eof {
+      if !oversized_line && pending_len > 0 {
+        region req_mem(label: "trackr.mcp.request_eof", limit: 16 * 1024 * 1024) {
+          resp := mcp_native_process_request(cfg, cur)
+          if resp.len > 0 {
+            console.println("{}", resp)
+          }
+        }
+      }
+      break
+    }
+    rn := io.read(console.stdin(), read_buf[..]) catch 0
+    if rn == 0 {
+      eof = true
+      continue
+    }
+    chunk := strings.from_bytes(read_buf[..rn])
+    if oversized_line {
+      nl_in := strings.find_byte(chunk, '\n') catch chunk.len
+      if nl_in < chunk.len {
+        oversized_line = false
+        after_len := rn - (nl_in + 1)
+        for k in 0..after_len {
+          pending_buf[k] = read_buf[nl_in + 1 + k]
+        }
+        pending_len = after_len
+      }
+      continue
+    }
+    if pending_len + rn > MaxMcpLineBytes {
+      nl_in := strings.find_byte(chunk, '\n') catch chunk.len
+      if nl_in >= chunk.len || pending_len + nl_in > MaxMcpLineBytes {
+        pending_len = 0
+        if nl_in < chunk.len {
+          after_len := rn - (nl_in + 1)
+          for k in 0..after_len {
+            pending_buf[k] = read_buf[nl_in + 1 + k]
+          }
+          pending_len = after_len
+        } else {
+          oversized_line = true
+        }
+        continue
+      }
+    }
+    if pending_len + rn > pending_buf.len {
+      next_cap := pending_buf.len * 2
+      for next_cap < pending_len + rn {
+        next_cap *= 2
+      }
+      if next_cap > MaxPendingCap { next_cap = MaxPendingCap }
+      next_buf := #alloc([]u8, next_cap)
+      for k in 0..pending_len {
+        next_buf[k] = pending_buf[k]
+      }
+      pending_buf = next_buf
+    }
+    for k in 0..rn {
+      pending_buf[pending_len + k] = read_buf[k]
+    }
+    pending_len += rn
+  }
+  return 0
+}

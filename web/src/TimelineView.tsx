@@ -1,9 +1,9 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, type Element as SolidElement } from "solid-js";
 import {
   formatDateRangeValue,
-  notionColorForValue,
+  tagColorForValue,
   parseDateRange,
-  type NotionColor,
+  type TagColor,
   type PropValue,
   type TimelineZoom,
   type TrackrNode,
@@ -30,7 +30,7 @@ export interface TimelineViewProps {
   zoom: TimelineZoom | ExtendedTimelineZoom;
   onChangeZoom: (z: ExtendedTimelineZoom) => void;
   statusField?: string;
-  statusColors?: Record<string, NotionColor>;
+  statusColors?: Record<string, TagColor>;
   visibleCols?: string[];
   renderPropBadge?: (node: TrackrNode, col: string) => SolidElement;
   keyboardActive?: boolean;
@@ -366,15 +366,15 @@ export function TimelineView(props: TimelineViewProps) {
     return { scheduled, unscheduled };
   });
 
-  function colorForNode(n: TrackrNode): NotionColor {
+  function colorForNode(n: TrackrNode): TagColor {
     const sf = props.statusField;
     if (sf && n.props[sf] !== undefined) {
-      return notionColorForValue(String(n.props[sf]), props.statusColors);
+      return tagColorForValue(String(n.props[sf]), props.statusColors);
     }
     if (n.props.status !== undefined) {
-      return notionColorForValue(String(n.props.status), props.statusColors);
+      return tagColorForValue(String(n.props.status), props.statusColors);
     }
-    return notionColorForValue(n.models[0] ?? n.kind);
+    return tagColorForValue(n.models[0] ?? n.kind);
   }
 
   function shiftRange(step: -1 | 1) {

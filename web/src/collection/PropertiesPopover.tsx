@@ -3,6 +3,7 @@ import type { FormField } from "../api";
 import { propTypeIcon } from "../collectionEngine";
 import { IconPencil } from "../Icons";
 import { suggestModelName } from "../app/modelGraduation";
+import { usePopoverAlign } from "./popoverAlign";
 
 export interface PropertiesPopoverProps {
   allColumns: string[];
@@ -29,6 +30,7 @@ export function PropertiesPopover(props: PropertiesPopoverProps) {
   const [promoting, setPromoting] = createSignal(false);
   const [modelNameDraft, setModelNameDraft] = createSignal("");
   const [savingModel, setSavingModel] = createSignal(false);
+  const popoverPos = usePopoverAlign(276);
 
   const isBuiltinCol = (c: string) => c === "page" || c === "collection" || c === "view";
 
@@ -51,8 +53,9 @@ export function PropertiesPopover(props: PropertiesPopoverProps) {
 
   return (
     <div
+      ref={popoverPos.ref}
       class="base-popover"
-      style="right: 0; min-width: 276px"
+      style={`${popoverPos.alignStyle()}; min-width: 276px`}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();

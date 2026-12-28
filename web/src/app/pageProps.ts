@@ -138,7 +138,7 @@ export interface PagePropsDeps {
   recentIds: Accessor<number[]>;
   rootPages: Accessor<TrackrNode[]>;
   setPaletteMode: Setter<PaletteMode | null>;
-  setQuickCaptureOpen: Setter<boolean>;
+  setNewItemOpen: Setter<boolean>;
   instantCreateDoc: (title?: string, host?: TrackrNode | null, openMode?: "current" | "newTab" | "split") => Promise<void>;
   instantCreateCollectionPage: () => Promise<void>;
   instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null, openMode?: "current" | "newTab" | "split") => Promise<void>;
@@ -177,6 +177,9 @@ export interface PagePropsDeps {
   discardUnusedBackingList: (sourceBlockId: number) => Promise<void>;
   revealNodeInSidebar?: (node: TrackrNode) => void;
   hydrateNodeBody?: (nodeId: number) => Promise<TrackrNode | null> | void;
+  onImportObsidian?: () => void;
+  onImportNotion?: () => void;
+  onOpenMirrorSettings?: () => void;
 }
 
 export function createPageProps(deps: PagePropsDeps) {
@@ -201,7 +204,7 @@ export function createPageProps(deps: PagePropsDeps) {
     canvasBlocksForNode, openBlueprint,
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
-    automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
+    automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setNewItemOpen,
     instantCreateDoc, instantCreateCollectionPage, instantCreateCanvasDiagram, openPlayground, setNewPageModal, openDailyNote, dailyNotesEnabled,
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
     handleQuickInsertBlock, handleSaveDocBlock, commitBlocks,
@@ -458,8 +461,7 @@ export function createPageProps(deps: PagePropsDeps) {
       onCreatePageWithTitle: (title: string, inNewTab?: boolean) =>
         void instantCreateDoc(title, null, inNewTab ? "newTab" : "current"),
       onOpenQuickOpen: () => setPaletteMode("open"),
-      onOpenQuickCapture: () => setQuickCaptureOpen(true),
-      onNewPage: () => void instantCreateDoc(),
+      onNewPage: () => setNewItemOpen(true),
       onNewCollectionPage: () => void instantCreateCollectionPage(),
       onNewCanvasPage: () => void instantCreateCanvasDiagram(undefined, null),
       onOpenPlayground: () => void openPlayground(),
@@ -470,6 +472,9 @@ export function createPageProps(deps: PagePropsDeps) {
       get onOpenDailyNote() {
         return dailyNotesEnabled && !dailyNotesEnabled() ? undefined : () => void openDailyNote();
       },
+      onImportObsidian: deps.onImportObsidian,
+      onImportNotion: deps.onImportNotion,
+      onOpenMirrorSettings: deps.onOpenMirrorSettings,
     };
   }
 

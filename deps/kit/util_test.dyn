@@ -1,0 +1,86 @@
+use "core/strings"
+use "std/testing"
+
+fn test_trim_ascii_and_hex_and_sha256() {
+  region {
+    testing.expect(trim_ascii("  \t hello \r\n ") == "hello", "trims ascii whitespace")
+    testing.expect(trim_ascii("   \t\n").len == 0, "all whitespace -> empty")
+
+    enc := hex_encode("hi!")
+    testing.expect(enc == "686921", "hex_encode")
+    dec := hex_decode("686921") catch {
+      testing.expect(false, "hex_decode valid")
+      return
+    }
+    testing.expect(strings.from_bytes(dec) == "hi!", "hex_decode roundtrip")
+
+    bad_odd := true
+    for _ in 0..1 {
+      _ = hex_decode("abc") catch {
+        bad_odd = false
+        break
+      }
+    }
+    testing.expect(!bad_odd, "hex_decode rejects odd length")
+
+    bad_char := true
+    for _ in 0..1 {
+      _ = hex_decode("zz") catch {
+        bad_char = false
+        break
+      }
+    }
+    testing.expect(!bad_char, "hex_decode rejects invalid chars")
+
+    sum := sha256_hex("abc")
+    testing.expect(sum == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256_hex matches NIST vector")
+    testing.expect(constant_time_equal("secret", "secret"), "constant_time_equal true")
+    testing.expect(!constant_time_equal("secret", "secreX"), "constant_time_equal false diff")
+    testing.expect(!constant_time_equal("secret", "sec"), "constant_time_equal false len")
+
+    rnd := random_hex(16) catch {
+      testing.expect(false, "random_hex succeeds")
+      return
+    }
+    testing.expect(rnd.len == 32, "random_hex length")
+    testing.expect(now_unix_secs() > 1700000000, "now_unix_secs reasonable")
+  }
+}
+
+fn test_flag_helpers() {
+  args: []const str = ["--dev", "--port", "8200", "--addr=127.0.0.1", "--", "--after"]
+  testing.expect(has_flag(args, "--dev"), "has_flag finds --dev")
+  testing.expect(!has_flag(args, "--after"), "has_flag stops at --")
+  testing.expect(find_flag(args, "--port") == "8200", "find_flag space form")
+  testing.expect(find_flag(args, "--addr") == "127.0.0.1", "find_flag equals form")
+  testing.expect(find_flag(args, "--missing").len == 0, "find_flag missing")
+}
+
+fn test_levenshtein_and_did_you_mean() {
+  testing.expect(levenshtein("", "") == 0, "empty == empty")
+  testing.expect(levenshtein("abc", "") == 3, "deletions to empty")
+  testing.expect(levenshtein("", "abc") == 3, "insertions from empty")
+  testing.expect(levenshtein("status", "status") == 0, "exact match")
+  testing.expect(levenshtein("kitten", "sitting") == 3, "classic kitten->sitting")
+  testing.expect(levenshtein("flaw", "lawn") == 2, "flaw->lawn")
+  testing.expect(levenshtein("staus", "status") == 1, "missing char")
+  testing.expect(levenshtein("serevr", "server") == 2, "transposition")
+
+  cmds: []const str = ["init", "status", "server", "completions", "validate"]
+  testing.expect(did_you_mean("staus", cmds) == "status", "suggests status for staus")
+  testing.expect(did_you_mean("serevr", cmds) == "server", "suggests server for serevr")
+  testing.expect(did_you_mean("cmpletions", cmds) == "completions", "suggests completions")
+  testing.expect(did_you_mean("INIT", cmds) == "init", "case-insensitive suggestion")
+  testing.expect(did_you_mean("xyzzy", cmds).len == 0, "no suggestion for distant word")
+  testing.expect(did_you_mean("", cmds).len == 0, "no suggestion for empty input")
+  testing.expect(did_you_mean("a", ["run", "add", "b"]).len == 0, "does not suggest unrelated 1-char words")
+  testing.expect(did_you_mean("rn", ["run", "stop"]) == "run", "suggests 1-edit short command")
+
+  flags: []const str = ["--version", "--verbose", "--help", "--config"]
+  testing.expect(did_you_mean("--versoin", flags) == "--version", "suggests mistyped flag")
+
+  region {
+    testing.expect(format_did_you_mean("staus", cmds) == "did you mean 'status'?", "formats suggestion")
+    testing.expect(format_did_you_mean("xyzzy", cmds).len == 0, "formats empty when no match")
+  }
+}

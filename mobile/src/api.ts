@@ -390,6 +390,43 @@ export async function fetchNodeBodies(
   }
 }
 
+const bootstrapEtagCache = new Map<
+  string,
+  { etag: string; data: WorkspaceBootstrapResponse }
+>();
+
+function bootstrapCacheKey(
+  server: SavedServer,
+  wsId: number | undefined,
+  includeBodies: "auto" | "1" | "0",
+): string {
+  return `${vaultApiBase(server)}|${server.username || ""}|${wsId ?? 0}|${includeBodies}`;
+}
+
+export function primeBootstrapEtagCache(
+  server: SavedServer,
+  wsId: number | undefined,
+  includeBodies: "auto" | "1" | "0",
+  etag: string | undefined,
+  data: WorkspaceBootstrapResponse,
+): void {
+  const clean = (etag || "").trim();
+  if (!clean) return;
+  bootstrapEtagCache.set(bootstrapCacheKey(server, wsId, includeBodies), { etag: clean, data });
+}
+
+export function getLastBootstrapEtag(
+  server: SavedServer,
+  wsId: number | undefined,
+  includeBodies: "auto" | "1" | "0",
+): string | undefined {
+  return bootstrapEtagCache.get(bootstrapCacheKey(server, wsId, includeBodies))?.etag;
+}
+
+export function clearBootstrapEtagCache(): void {
+  bootstrapEtagCache.clear();
+}
+
 export const trackrApi = {
   /** Root meta: detects vaults vs single-vault mode, auth requirements, and user/vault list. */
   fetchServerMeta(baseUrl: string, token?: string): Promise<ServerMeta> {
@@ -613,8 +650,12 @@ export const trackrApi = {
     });
   },
 
-  /** Single-round-trip vault bootstrap (`GET <vaultBase>/api/v1/bootstrap?include_bodies=auto`). */
-  bootstrap(
+  /**
+   * Single-round-trip vault bootstrap with HTTP ETag / `304 Not Modified` caching.
+   * When the vault has not changed since the last fetch, the server replies 304
+   * with zero payload and zero JSON parsing.
+   */
+  async bootstrap(
     server: SavedServer,
     wsId?: number,
     includeBodies: "auto" | "1" | "0" = "auto",
@@ -622,10 +663,42 @@ export const trackrApi = {
     const params = new URLSearchParams();
     if (wsId !== undefined && wsId > 0) params.set("ws", String(wsId));
     params.set("include_bodies", includeBodies);
-    return jsonRequest<WorkspaceBootstrapResponse>(
-      `${vaultApiBase(server)}/api/v1/bootstrap?${params.toString()}`,
-      { token: server.token, timeoutMs: 20000 },
+    const url = `${vaultApiBase(server)}/api/v1/bootstrap?${params.toString()}`;
+    const key = bootstrapCacheKey(server, wsId, includeBodies);
+    const cached = bootstrapEtagCache.get(key);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    const headers = authHeaders(
+      server.token,
+      cached?.etag ? { "If-None-Match": cached.etag } : undefined,
     );
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        headers,
+        signal: controller.signal,
+      });
+      if (res.status === 304 && cached) {
+        return cached.data;
+      }
+      const text = await res.text();
+      if (!res.ok) throwHttpError(text, res.status);
+      const data = (text.trim() ? JSON.parse(text) : {}) as WorkspaceBootstrapResponse;
+      const etag = res.headers?.get?.("etag") ?? res.headers?.get?.("ETag") ?? "";
+      if (etag) {
+        bootstrapEtagCache.set(key, { etag, data });
+        if (data.workspace_id && data.workspace_id !== wsId) {
+          bootstrapEtagCache.set(bootstrapCacheKey(server, data.workspace_id, includeBodies), {
+            etag,
+            data,
+          });
+        }
+      }
+      return data;
+    } finally {
+      clearTimeout(timer);
+    }
   },
 
   getNode(server: SavedServer, wsId: number, nodeId: number): Promise<TrackrNode> {

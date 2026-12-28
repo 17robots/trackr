@@ -217,6 +217,10 @@ export function StudioModalsGroup() {
         {(blk) => (
           <BlockSettingsModal
             block={blk()}
+            workspaceId={workspace()?.id ?? null}
+            apiBaseUrl={activeUrl()}
+            client={client}
+            onNotify={showToast}
             models={models()}
             docs={nonTemplateNodes().filter((n) => n.id !== blk().container_id)}
             allNodes={nodes()}

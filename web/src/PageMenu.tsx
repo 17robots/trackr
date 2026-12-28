@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { isTemplateNode, type PageBlock, type TrackrNode } from "./api";
 import { MobileSheetPortal } from "./MobileSheetPortal";
-import type { ObsidianMode } from "./ObsidianEditor";
+import type { EditorMode } from "./MarkdownEditor";
 import { PageExportMenu, pageReports, pageRows } from "./PageExportMenu";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "./pageView";
 import { canEdit } from "./app/access";
@@ -106,8 +106,8 @@ export interface PageMenuProps {
   onSetSmallText?: (small: boolean) => void;
   pageLocked?: boolean;
   onToggleLock?: () => void;
-  editorMode?: ObsidianMode;
-  onSetEditorMode?: (mode: ObsidianMode) => void;
+  editorMode?: EditorMode;
+  onSetEditorMode?: (mode: EditorMode) => void;
   /** Peeks only: the current peek shape and how to switch it. */
   peekMode?: "center" | "side";
   onTogglePeekMode?: () => void;

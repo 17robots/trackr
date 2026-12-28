@@ -1,0 +1,33 @@
+// Windows default vault folder and desktop.url discovery paths.
+#target(kernel: windows)
+
+use "core/io"
+use "core/strings"
+use "std/fs"
+use "std/process"
+use kitwebview "../deps/kit/webview"
+
+fn platform_self_exe(argv0: str) str in region {
+  return kitwebview.self_executable_path(argv0, "trackr-desktop.exe")
+}
+
+fn platform_desktop_url_path() str in region {
+  local := kitwebview.trimmed_slashes(process.environment_or("LOCALAPPDATA", ""))
+  if local.len == 0 { return "" }
+  dir := strings.format("{}/Trackr", local)
+  fs.make_directory_all(dir) catch { return "" }
+  return strings.format("{}/desktop.url", dir)
+}
+
+// %USERPROFILE%\Trackr when it holds any .trackr file, else %LOCALAPPDATA%\Trackr\vaults.
+fn platform_default_folder() str!io.IoErr in region {
+  home := kitwebview.trimmed_slashes(process.environment_or("USERPROFILE", process.environment_or("HOME", "")))
+  if home.len > 0 {
+    earlier := strings.format("{}/Trackr", home)
+    if has_earlier_vault_folder(earlier) { return earlier }
+  }
+  local := kitwebview.trimmed_slashes(process.environment_or("LOCALAPPDATA", ""))
+  if local.len > 0 { return strings.format("{}/Trackr/vaults", local) }
+  if home.len > 0 { return strings.format("{}/Trackr", home) }
+  return "."
+}

@@ -10,6 +10,7 @@ import type {
   VaultConnection,
   Workspace,
 } from "../api";
+import type { AppSettingsSection } from "../app/overlayState";
 import { currentClientVersion } from "../app/versionWatcher";
 import { IntegrationsHub, type IntegrationsHubActions } from "../automations/IntegrationsHub";
 import { hotkeyHint } from "../hotkeys";
@@ -26,7 +27,7 @@ import { PublishSettingsPanel, type PublishSettingsPanelProps } from "./PublishS
 export type { SettingsCategoryId };
 
 export interface AppSettingsModalProps {
-  initialSection?: "general" | "vaults" | "integrations" | "publish";
+  initialSection?: AppSettingsSection;
   integrationPacks?: IntegrationPackInfo[];
   integrationsHubActions?: IntegrationsHubActions;
   onRefreshIntegrations?: () => void;
@@ -90,7 +91,7 @@ const SETTINGS_CATEGORIES: Array<{ id: SettingsCategoryId; label: string; icon: 
 const SEARCH_ALL_KEYWORDS = [
   "theme appearance dark light color",
   "interface size scale compact normal large font",
-  "editor keybindings vim mode keyboard",
+  "editor keybindings vim mode keyboard keymap preset default command-k hotkeys shortcuts",
   "event reminders notify notifications calendar alert",
   "servers vault url account admin login sign out add server",
   "workspaces vault create rename delete switch",
@@ -98,7 +99,8 @@ const SEARCH_ALL_KEYWORDS = [
   "install home screen mobile pwa safari",
   "desktop sharing network lan tailscale local server",
   "relay e2ee cloud zero knowledge encrypted sync devices",
-  "live folder mirror markdown git obsidian auto commit",
+  "live folder mirror markdown git auto commit browse",
+  "connect ai agents mcp claude cursor codex duet stdio json install doctor",
   "backups snapshot export markdown zip portable",
   "offline storage browser cache pending edits",
   "web clipper bookmarklet cli capture ios shortcut",
@@ -114,7 +116,9 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
         ? "integrations"
         : props.initialSection === "publish"
           ? "publish"
-          : "general",
+          : props.initialSection === "sync" || props.initialSection === "mirror"
+            ? "sync"
+            : "general",
   );
   createEffect(
     () => activeCat(),
@@ -204,8 +208,10 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                     setSettingsQuery("");
                     setActiveCat(cat.id);
                     e.currentTarget.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
-                    const pane = e.currentTarget.closest(".app-settings-modal");
-                    if (pane) pane.scrollTop = 0;
+                    const modal = e.currentTarget.closest(".app-settings-modal");
+                    if (modal) modal.scrollTop = 0;
+                    const layout = modal?.querySelector(".settings-layout");
+                    if (layout) layout.scrollTop = 0;
                   }}
                 >
                   <span class="settings-nav-ico">{cat.icon}</span>
@@ -260,6 +266,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
                 activeUrl={props.activeUrl}
                 connected={props.connected}
                 workspace={props.workspace}
+                focusMirror={props.initialSection === "mirror"}
                 onSetMirrorDir={props.onSetMirrorDir}
                 onSetMirrorGitAuto={props.onSetMirrorGitAuto}
                 onGetRelayStatus={props.onGetRelayStatus}
@@ -310,7 +317,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
               />
             </Show>
 
-            <Show when={showItem("publish", "publish share site wiki hosting custom domain password seo static html auto update obsidian") && props.publishPanelProps}>
+            <Show when={showItem("publish", "publish share site wiki hosting custom domain password seo static html auto update") && props.publishPanelProps}>
               <div class="settings-section-title">Publish</div>
               <PublishSettingsPanel {...props.publishPanelProps!} />
             </Show>

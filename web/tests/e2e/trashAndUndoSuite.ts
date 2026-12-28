@@ -333,7 +333,7 @@ export async function runTrashAndUndoSuite(ctx: E2eFullCtx) {
   const tileDomOf = (c: CdpClient) => c.eval(`(() => {
     const wrap = document.querySelector('.page-editor-wrap');
     if (!wrap) return 'no page';
-    const rows = [...wrap.querySelectorAll('.cm-embed-slot .notion-row')].map((row) => [...row.querySelectorAll(':scope > .notion-col')].map((col) => ({
+    const rows = [...wrap.querySelectorAll('.cm-embed-slot .doc-row')].map((row) => [...row.querySelectorAll(':scope > .doc-col')].map((col) => ({
       flex: col.style.flex,
       w: Math.round(col.getBoundingClientRect().width),
       items: [...col.querySelectorAll(':scope > [data-block-id]')].map((el) => {
@@ -1202,10 +1202,10 @@ export async function runTrashAndUndoSuite(ctx: E2eFullCtx) {
         host: host.id,
         remove: async () => {
           if ((await clickTab(1)) !== "ok") g8Fails.push("no second tab");
-          const cut = await rowMenuPick(".notion-db-block.fullpage", shown.id, "Cut");
+          const cut = await rowMenuPick(".collection-block.fullpage", shown.id, "Cut");
           if (cut !== "ok") g8Fails.push(`cut: ${cut}`);
           if ((await clickTab(2)) !== "ok") g8Fails.push("no third tab");
-          const paste = await rowMenuPick(".notion-db-block.fullpage", q.id, "Paste");
+          const paste = await rowMenuPick(".collection-block.fullpage", q.id, "Paste");
           if (paste !== "ok") g8Fails.push(`paste: ${paste}`);
           await settle(async () => (await getNode(shown.id)).parent_id, (p) => p === other.id, 6000);
           await clickTab(0);

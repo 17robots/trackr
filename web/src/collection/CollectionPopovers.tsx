@@ -1,6 +1,6 @@
 import { lazy, Loading, Show } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
-import { notionColorForValue, relationTargetOf } from "../api";
+import { tagColorForValue, relationTargetOf } from "../api";
 import { isNarrowViewport } from "../app/mobile";
 import type { CollectionCtx } from "./context";
 
@@ -117,7 +117,7 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
         }
       </Show>
 
-      {/* Notion-Style "+ Add Property" Popover with Full Type Picker & Colored Options */}
+      {/* "+ Add Property" Popover with Full Type Picker & Colored Options */}
       <Show when={addPropMenu()}>
         {(am) =>
           wrapMobile(
@@ -154,7 +154,7 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
         }
       </Show>
 
-      {/* Notion-Style Floating Select / Multi-Select Cell Picker (Search, Create, Rename, Color, Delete!) */}
+      {/* Floating Select / Multi-Select Cell Picker (Search, Create, Rename, Color, Delete!) */}
       <Show when={optionPicker()}>
         {(op) =>
           wrapMobile(
@@ -198,7 +198,7 @@ export function CollectionPopovers(p: { ctx: CollectionCtx }) {
                 const opt = bm().opt;
                 mutateSelectOptions(col, (cur) => {
                   const nextColors = { ...cur.colors };
-                  const prevCol = nextColors[opt] ?? notionColorForValue(opt);
+                  const prevCol = nextColors[opt] ?? tagColorForValue(opt);
                   delete nextColors[opt];
                   nextColors[nextLabel] = prevCol;
                   return {

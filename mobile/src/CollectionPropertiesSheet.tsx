@@ -41,7 +41,7 @@ import {
   type CollectionFieldType,
   type Model,
   type ModelForm,
-  type NotionColor,
+  type TagColor,
   type PageBlock,
   type SavedBaseView,
   type TrackrNode,
@@ -75,7 +75,7 @@ export const ALL_PROPERTY_TYPES: PropertyTypeDef[] = [
   { type: "rollup", label: "Rollup", glyph: "Σ" },
 ];
 
-export const ALL_NOTION_COLORS: NotionColor[] = [
+export const ALL_TAG_COLORS: TagColor[] = [
   "gray",
   "brown",
   "orange",
@@ -87,7 +87,7 @@ export const ALL_NOTION_COLORS: NotionColor[] = [
   "red",
 ];
 
-const NOTION_COLOR_HEX: Record<NotionColor, { dot: string; darkBg: string; darkFg: string; darkBorder: string; lightBg: string; lightFg: string; lightBorder: string }> = {
+const TAG_COLOR_HEX: Record<TagColor, { dot: string; darkBg: string; darkFg: string; darkBorder: string; lightBg: string; lightFg: string; lightBorder: string }> = {
   gray: {
     dot: "#94a3b8",
     darkBg: "rgba(148, 163, 184, 0.10)",
@@ -171,7 +171,7 @@ const NOTION_COLOR_HEX: Record<NotionColor, { dot: string; darkBg: string; darkF
   },
 };
 
-const NOTION_PALETTE_CYCLE: NotionColor[] = [
+const TAG_PALETTE_CYCLE: TagColor[] = [
   "blue",
   "purple",
   "green",
@@ -202,21 +202,21 @@ export function extractWikilinkTarget(raw: string): string | null {
 
 function lookupChoiceColor(
   val: string,
-  choiceColors?: Record<string, NotionColor>,
-): NotionColor | undefined {
+  choiceColors?: Record<string, TagColor>,
+): TagColor | undefined {
   if (!choiceColors) return undefined;
   const trimmed = (val || "").trim();
   const unwrapped = stripWikilinkBrackets(trimmed).trim();
-  if (trimmed && choiceColors[trimmed] && NOTION_COLOR_HEX[choiceColors[trimmed]]) {
+  if (trimmed && choiceColors[trimmed] && TAG_COLOR_HEX[choiceColors[trimmed]]) {
     return choiceColors[trimmed];
   }
-  if (unwrapped && choiceColors[unwrapped] && NOTION_COLOR_HEX[choiceColors[unwrapped]]) {
+  if (unwrapped && choiceColors[unwrapped] && TAG_COLOR_HEX[choiceColors[unwrapped]]) {
     return choiceColors[unwrapped];
   }
   const lowerRaw = trimmed.toLowerCase();
   const lowerUnwrapped = unwrapped.toLowerCase();
   for (const [k, c] of Object.entries(choiceColors)) {
-    if (!NOTION_COLOR_HEX[c]) continue;
+    if (!TAG_COLOR_HEX[c]) continue;
     const kLow = k.trim().toLowerCase();
     const kUnwrappedLow = stripWikilinkBrackets(k).trim().toLowerCase();
     if (
@@ -229,24 +229,24 @@ function lookupChoiceColor(
   return undefined;
 }
 
-export function notionDotHex(color: NotionColor): string {
-  return NOTION_COLOR_HEX[color]?.dot ?? "#94a3b8";
+export function tagDotHex(color: TagColor): string {
+  return TAG_COLOR_HEX[color]?.dot ?? "#94a3b8";
 }
 
 export function pillColorsForOption(
   val: string,
   mode: "dark" | "light",
-  choiceColors?: Record<string, NotionColor>,
+  choiceColors?: Record<string, TagColor>,
 ): { bg: string; fg: string; border: string } {
   const custom = lookupChoiceColor(val, choiceColors);
-  const color = custom ?? defaultNotionColorForValue(val);
-  const p = NOTION_COLOR_HEX[color] ?? NOTION_COLOR_HEX.gray;
+  const color = custom ?? defaultTagColorForValue(val);
+  const p = TAG_COLOR_HEX[color] ?? TAG_COLOR_HEX.gray;
   return mode === "light"
     ? { bg: p.lightBg, fg: p.lightFg, border: p.lightBorder }
     : { bg: p.darkBg, fg: p.darkFg, border: p.darkBorder };
 }
 
-export function defaultNotionColorForValue(val: string): NotionColor {
+export function defaultTagColorForValue(val: string): TagColor {
   const unwrapped = stripWikilinkBrackets(val || "").trim();
   const s = unwrapped.toLowerCase().replace(/[\s-]+/g, "_");
   if (!s) return "gray";
@@ -276,7 +276,7 @@ export function defaultNotionColorForValue(val: string): NotionColor {
   }
   let h = 0;
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-  return NOTION_PALETTE_CYCLE[Math.abs(h) % NOTION_PALETTE_CYCLE.length] ?? "gray";
+  return TAG_PALETTE_CYCLE[Math.abs(h) % TAG_PALETTE_CYCLE.length] ?? "gray";
 }
 
 export interface ModelFieldDocAnnotations {
@@ -285,7 +285,7 @@ export interface ModelFieldDocAnnotations {
   relationTarget: string | null;
   relationReverse: string | null;
   sourceCollectionId: number | null;
-  choiceColors: Record<string, NotionColor>;
+  choiceColors: Record<string, TagColor>;
   isCurrency: boolean;
   currencySymbol: string;
   isRating: boolean;
@@ -352,15 +352,15 @@ export function parseModelFieldDocAnnotations(doc?: string): ModelFieldDocAnnota
   const srcId = srcMatch ? Number(srcMatch[1]) : NaN;
   const sourceCollectionId = Number.isFinite(srcId) && srcId > 0 ? Math.trunc(srcId) : null;
 
-  const choiceColors: Record<string, NotionColor> = {};
+  const choiceColors: Record<string, TagColor> = {};
   const colorsMatch = s.match(/@colors\(([^)]+)\)/);
   if (colorsMatch) {
     for (const part of colorsMatch[1].split(",")) {
       const colon = part.lastIndexOf(":");
       if (colon <= 0) continue;
       const key = part.slice(0, colon).trim();
-      const col = part.slice(colon + 1).trim() as NotionColor;
-      if (key && ALL_NOTION_COLORS.includes(col)) {
+      const col = part.slice(colon + 1).trim() as TagColor;
+      if (key && ALL_TAG_COLORS.includes(col)) {
         choiceColors[key] = col;
       }
     }
@@ -598,7 +598,7 @@ interface OptionDraft {
   id: string;
   origLabel?: string;
   label: string;
-  color: NotionColor;
+  color: TagColor;
 }
 
 let optSeq = 0;
@@ -609,7 +609,7 @@ function nextOptId(): string {
 
 function makeOptionDrafts(
   choices: string[],
-  customColors?: Record<string, NotionColor>,
+  customColors?: Record<string, TagColor>,
 ): OptionDraft[] {
   const seen = new Set<string>();
   const out: OptionDraft[] = [];
@@ -621,7 +621,7 @@ function makeOptionDrafts(
       id: nextOptId(),
       origLabel: label,
       label,
-      color: lookupChoiceColor(label, customColors) ?? defaultNotionColorForValue(label),
+      color: lookupChoiceColor(label, customColors) ?? defaultTagColorForValue(label),
     });
   }
   return out;
@@ -746,7 +746,7 @@ export function CollectionPropertyEditorForm({
       additions.push({
         id: nextOptId(),
         label: part,
-        color: defaultNotionColorForValue(part),
+        color: defaultTagColorForValue(part),
       });
     }
     if (additions.length > 0) {
@@ -775,13 +775,13 @@ export function CollectionPropertyEditorForm({
       return;
     }
     let choices: string[] | undefined;
-    let choiceColors: Record<string, NotionColor> | undefined;
+    let choiceColors: Record<string, TagColor> | undefined;
     let choiceRenames: Record<string, string> | undefined;
 
     if (propType === "select" || propType === "multiselect") {
       const seen = new Set<string>();
       const outChoices: string[] = [];
-      const outColors: Record<string, NotionColor> = {};
+      const outColors: Record<string, TagColor> = {};
       const outRenames: Record<string, string> = {};
       const keptOrig = new Set<string>();
 
@@ -997,7 +997,7 @@ export function CollectionPropertyEditorForm({
                         <View
                           style={[
                             styles.colorDot,
-                            { backgroundColor: notionDotHex(item.color) },
+                            { backgroundColor: tagDotHex(item.color) },
                           ]}
                         />
                       </Pressable>
@@ -1068,7 +1068,7 @@ export function CollectionPropertyEditorForm({
                           { backgroundColor: theme.bgInput, borderColor: theme.border },
                         ]}
                       >
-                        {ALL_NOTION_COLORS.map((nc) => {
+                        {ALL_TAG_COLORS.map((nc) => {
                           const active = item.color === nc;
                           return (
                             <Pressable
@@ -1076,7 +1076,7 @@ export function CollectionPropertyEditorForm({
                               style={[
                                 styles.swatchBtn,
                                 {
-                                  backgroundColor: notionDotHex(nc),
+                                  backgroundColor: tagDotHex(nc),
                                   borderColor: active ? theme.text : "transparent",
                                   transform: [{ scale: active ? 1.15 : 1 }],
                                 },
@@ -1956,7 +1956,7 @@ export function CollectionPropertiesSheet({
       if (ftype === "multiselect") annots.push(`@multiselect(${choices.join(",")})`);
       if (ftype === "select" || ftype === "multiselect") {
         const colorEntries = Object.entries(spec?.choiceColors ?? {}).filter(
-          ([k, v]) => k.trim() && ALL_NOTION_COLORS.includes(v),
+          ([k, v]) => k.trim() && ALL_TAG_COLORS.includes(v),
         );
         if (colorEntries.length > 0) {
           annots.push(`@colors(${colorEntries.map(([k, v]) => `${k.trim()}:${v}`).join(",")})`);

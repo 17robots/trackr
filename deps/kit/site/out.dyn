@@ -1,0 +1,97 @@
+// Output: a page grown in the active region. raw writes markup the generator
+// wrote itself; text writes bytes from a page or a source file, escaped.
+
+use "core/strings"
+
+pub nocopy struct Out {
+  buffer: strings.Builder,
+}
+
+fn make_out(capacity: usize) Out in region {
+  return .{ buffer: strings.make_builder(capacity) }
+}
+
+pub fn raw(o: *Out, markup: str) in region {
+  strings.push(&o.buffer, markup)
+}
+
+fn make_html_special_table() [256]u8 {
+  t: [256]u8
+  t['<'] = 1
+  t['>'] = 2
+  t['&'] = 3
+  t['"'] = 4
+  return t
+}
+
+fn make_json_special_table() [256]u8 {
+  t: [256]u8
+  for i in 0..0x20 {
+    t[i] = 3
+  }
+  t['"'] = 1
+  t['\\'] = 2
+  return t
+}
+
+const HtmlSpecialTable := make_html_special_table()
+const JsonSpecialTable := make_json_special_table()
+
+pub fn text(o: *Out, value: str) in region {
+  start: usize = 0
+  for i in 0..value.len {
+    kind := HtmlSpecialTable[value[i]]
+    if kind != 0 {
+      if i > start { strings.push(&o.buffer, value[start..i]) }
+      case kind {
+        1 => { strings.push(&o.buffer, "&lt;") }
+        2 => { strings.push(&o.buffer, "&gt;") }
+        3 => { strings.push(&o.buffer, "&amp;") }
+        _ => { strings.push(&o.buffer, "&quot;") }
+      }
+      start = i + 1
+    }
+  }
+  if start < value.len { strings.push(&o.buffer, value[start..]) }
+}
+
+pub fn number(o: *Out, value: usize) in region {
+  buf: [24]u8
+  if value == 0 {
+    strings.push_byte(&o.buffer, '0')
+    return
+  }
+  v := value
+  pos: usize = buf.len
+  for v > 0 {
+    pos -= 1
+    buf[pos] = '0' + #cast(u8, v % 10)
+    v /= 10
+  }
+  strings.push(&o.buffer, #cast(str, buf[pos..]))
+}
+
+fn written(o: *const Out) str {
+  return strings.text(&o.buffer)
+}
+
+// value as a JSON string, quotes included. Line breaks and tabs become
+// spaces: the index only holds short excerpts.
+fn json_string(o: *Out, value: str) in region {
+  strings.push_byte(&o.buffer, '"')
+  start: usize = 0
+  for i in 0..value.len {
+    kind := JsonSpecialTable[value[i]]
+    if kind != 0 {
+      if i > start { strings.push(&o.buffer, value[start..i]) }
+      case kind {
+        1 => { strings.push(&o.buffer, "\\\"") }
+        2 => { strings.push(&o.buffer, "\\\\") }
+        _ => { strings.push(&o.buffer, " ") }
+      }
+      start = i + 1
+    }
+  }
+  if start < value.len { strings.push(&o.buffer, value[start..]) }
+  strings.push_byte(&o.buffer, '"')
+}

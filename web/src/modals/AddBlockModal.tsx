@@ -408,10 +408,10 @@ export function AddBlockModal(props: {
               <span>Open entries in</span>
               <span>
                 {openIn() === "full"
-                  ? "Full Obsidian document"
+                  ? "Full document"
                   : openIn() === "side"
                     ? "Side drawer"
-                    : "Trello-style card"}
+                    : "Centered card"}
               </span>
             </label>
             <div class="segmented" style="width: 100%">

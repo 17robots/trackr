@@ -9,7 +9,7 @@ APP="$ROOT/build/Trackr.app"
 if [ -z "${VERSION:-}" ]; then
   VERSION="$(sed -nE 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$ROOT/web/package.json" 2>/dev/null | head -n 1 || true)"
 fi
-VERSION="${VERSION:-0.31.8}"
+VERSION="${VERSION:-0.31.9}"
 VERSION="${VERSION#v}"
 if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
   echo "Invalid VERSION '$VERSION' (expected numeric dot-separated version like 0.22.2)" >&2
@@ -24,8 +24,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 [ -x "$ROOT/build/trackr" ] || { echo "build/trackr missing"; exit 1; }
 
 install -m 755 "$ROOT/build/trackr-desktop" "$APP/Contents/MacOS/Trackr"
-if [ -f "$ROOT/build/libtrackr_webview.dylib" ]; then
-  install -m 755 "$ROOT/build/libtrackr_webview.dylib" "$APP/Contents/MacOS/libtrackr_webview.dylib"
+if [ -f "$ROOT/build/libkit_webview.dylib" ]; then
+  install -m 755 "$ROOT/build/libkit_webview.dylib" "$APP/Contents/MacOS/libkit_webview.dylib"
 fi
 # Bundle non-system libsqlite3 (e.g. Homebrew) inside Trackr.app so the app runs on any Mac.
 SQLITE_DEP="$(otool -L "$APP/Contents/MacOS/Trackr" | awk '/libsqlite3.*\.dylib/{print $1; exit}')"
@@ -99,8 +99,8 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/trackr/bin"
 install -m 755 "$APP/Contents/MacOS/Trackr" "$STAGE/trackr/bin/trackr-desktop"
 install -m 755 "$ROOT/build/trackr" "$STAGE/trackr/bin/trackr"
-if [ -f "$APP/Contents/MacOS/libtrackr_webview.dylib" ]; then
-  install -m 755 "$APP/Contents/MacOS/libtrackr_webview.dylib" "$STAGE/trackr/bin/libtrackr_webview.dylib"
+if [ -f "$APP/Contents/MacOS/libkit_webview.dylib" ]; then
+  install -m 755 "$APP/Contents/MacOS/libkit_webview.dylib" "$STAGE/trackr/bin/libkit_webview.dylib"
 fi
 if [ -n "${SQLITE_BASE:-}" ] && [ -f "$APP/Contents/MacOS/$SQLITE_BASE" ]; then
   install -m 755 "$APP/Contents/MacOS/$SQLITE_BASE" "$STAGE/trackr/bin/$SQLITE_BASE"

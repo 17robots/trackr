@@ -151,7 +151,7 @@ export function WorkspaceModalsGroup() {
     setImportModalSource,
     selectTheme,
     selectScale,
-    setQuickCaptureOpen,
+    setNewItemOpen,
     openDailyNote,
     dailyNotesEnabled,
     openWeeklyNote,
@@ -600,7 +600,7 @@ export function WorkspaceModalsGroup() {
                   onOpenImport={(src) => setImportModalSource(src)}
                   onSelectTheme={(id) => selectTheme(id as ThemeId)}
                   onSelectScale={(id) => selectScale(id as ScaleId)}
-                  onOpenQuickCapture={() => setQuickCaptureOpen(true)}
+                  onOpenNewItem={() => setNewItemOpen(true)}
                   onOpenDailyNote={dailyNotesEnabled?.() === false ? undefined : () => void openDailyNote()}
                   onOpenWeeklyNote={dailyNotesEnabled?.() === false ? undefined : () => void openWeeklyNote()}
                   onOpenMonthlyNote={dailyNotesEnabled?.() === false ? undefined : () => void openMonthlyNote()}

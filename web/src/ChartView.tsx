@@ -6,7 +6,7 @@ import type {
   ChartKind,
   ChartMetric,
   ChartStackMode,
-  NotionColor,
+  TagColor,
   TrackrNode,
 } from "./api";
 
@@ -23,8 +23,8 @@ export interface ChartViewProps {
   stackMode?: ChartStackMode;
   metric: ChartMetric;
   valueField: string;
-  colorMap?: Record<string, NotionColor>;
-  splitColorMap?: Record<string, NotionColor>;
+  colorMap?: Record<string, TagColor>;
+  splitColorMap?: Record<string, TagColor>;
   onChangeStackMode?: (mode: ChartStackMode) => void;
   keyboardActive?: boolean;
   labelOf: (node: TrackrNode, field: string) => string;

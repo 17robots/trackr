@@ -1,0 +1,295 @@
+#target(kernel: linux)
+// Linux PostgreSQL STARTTLS upgrade via lazy-dlopen OpenSSL 3/4 (kit/tls).
+// Supports TLS 1.2 + TLS 1.3 and all ECDHE groups (X25519, prime256v1, secp384r1)
+// without eagerly linking libssl or libcrypto.
+
+use "core/bytes"
+use "core/io"
+use "core/slice"
+use "core/sync/atomic"
+use "std/fs"
+use "std/net"
+use "std/sync"
+use kittls "../tls"
+
+pub struct TlsSession {
+  ctx: kittls.Context,
+  tconn: kittls.Connection,
+  owns_ctx: bool,
+}
+
+const PgSslRequestMsg: []const u8 = [0x00, 0x00, 0x00, 0x08, 0x04, 0xD2, 0x16, 0x2F]
+
+// Process-wide immutable OpenSSL contexts for default system-roots and no-verify
+// connections so repeated dials do not re-read the OS CA bundle from disk.
+shared_ctx_lock: sync.Mutex = .{}
+shared_verify_ctx_ptr: atomic.AtomicUsize = .{}
+shared_noverify_ctx_ptr: atomic.AtomicUsize = .{}
+
+fn get_shared_ctx(verify: bool) kittls.Context!io.IoErr {
+  slot := &shared_noverify_ctx_ptr
+  if verify { slot = &shared_verify_ctx_ptr }
+  cached := kittls.atomic_load_context(slot)
+  if cached != nil { return cached }
+
+  // Build OpenSSL context (and load OS trust roots) outside the mutex.
+  ctx: kittls.Context = nil
+  if verify {
+    ctx = try kittls.client_config_alloc()
+  } else {
+    if !kittls.available() { fail .Unsupported }
+    method := kittls.tls_client_method()
+    if method == nil { fail .System(0) }
+    ctx = kittls.ssl_ctx_new(method)
+    if ctx == nil { fail .System(0) }
+    if kittls.ssl_ctx_ctrl(ctx, kittls.SslCtrlSetMinProtoVersion, kittls.Tls12Version, nil) != 1 {
+      kittls.config_release(&ctx)
+      fail .System(0)
+    }
+    kittls.ssl_ctx_set_verify(ctx, kittls.SslVerifyNone, nil)
+  }
+
+  winner := ctx
+  loser: kittls.Context = nil
+  sync.lock(&shared_ctx_lock)
+  cached = kittls.atomic_load_context(slot)
+  if cached != nil {
+    winner = cached
+    loser = ctx
+  } else {
+    kittls.atomic_store_context(slot, ctx)
+  }
+  sync.unlock(&shared_ctx_lock)
+  if loser != nil { kittls.config_release(&loser) }
+  return winner
+}
+
+const CustomCaCacheCap: usize = 8
+const CustomCaPathCap: usize = 1024
+
+nocopy struct CustomCaEntry {
+  used: bool,
+  path: [CustomCaPathCap]u8,
+  path_len: usize,
+  meta: fs.Metadata,
+  ctx_ptr: atomic.AtomicUsize,
+  last_used: u64,
+}
+
+nocopy struct CustomCaCache {
+  entries: [CustomCaCacheCap]CustomCaEntry,
+  tick: u64,
+}
+
+// Process-wide LRU cache of OpenSSL contexts for custom CA bundles (PGSSLROOTCERT /
+// ~/.postgresql/root.crt), keyed by path and validated against fs.Metadata so edits or
+// rotations reload automatically while repeated dials reuse the parsed trust store.
+custom_ca_cache: sync.Locked<CustomCaCache> = .{}
+
+fn build_custom_ca_ctx(ca: str) kittls.Context!io.IoErr {
+  if !kittls.available() { fail .Unsupported }
+  method := kittls.tls_client_method()
+  if method == nil { fail .System(0) }
+  ctx := kittls.ssl_ctx_new(method)
+  if ctx == nil { fail .System(0) }
+  if kittls.ssl_ctx_ctrl(ctx, kittls.SslCtrlSetMinProtoVersion, kittls.Tls12Version, nil) != 1 {
+    kittls.config_release(&ctx)
+    fail .System(0)
+  }
+  region scratch(label: "kit.pg.ca_path", limit: 64 * 1024) {
+    if kittls.ssl_ctx_load_verify_locations(ctx, kitpg_c_z(ca), nil) != 1 {
+      kittls.config_release(&ctx)
+      fail .PermissionDenied
+    }
+  }
+  kittls.ssl_ctx_set_verify(ctx, kittls.SslVerifyPeer, nil)
+  return ctx
+}
+
+// Returns a caller-owned reference (release with `kittls.config_release`) to a cached
+// `SSL_CTX` loaded from `ca`.
+fn get_custom_ca_ctx(ca: str) kittls.Context!io.IoErr {
+  if !kittls.available() { fail .Unsupported }
+  meta := fs.metadata(ca) catch { fail .PermissionDenied }
+  ca_bytes := #cast([]const u8, ca)
+
+  if ca.len <= CustomCaPathCap {
+    cache := sync.acquire(&custom_ca_cache)
+    cached: kittls.Context = nil
+    for *e in cache.entries[..] {
+      if e.used && e.path_len == ca.len && bytes.equal(e.path[..e.path_len], ca_bytes) && fs.unchanged(e.meta, meta) {
+        ectx := kittls.atomic_load_context(&e.ctx_ptr)
+        if ectx != nil && kittls.ssl_ctx_up_ref(ectx) == 1 {
+          cache.tick += 1
+          e.last_used = cache.tick
+          cached = ectx
+        }
+        break
+      }
+    }
+    sync.release(&custom_ca_cache)
+    if cached != nil { return cached }
+  }
+
+  ctx := try build_custom_ca_ctx(ca)
+  meta_after := fs.metadata(ca) catch .{}
+  if ca.len <= CustomCaPathCap && fs.unchanged(meta, meta_after) {
+    cache := sync.acquire(&custom_ca_cache)
+    // Check if another thread installed a fresh matching entry while we were loading.
+    for *e in cache.entries[..] {
+      if e.used && e.path_len == ca.len && bytes.equal(e.path[..e.path_len], ca_bytes) && fs.unchanged(e.meta, meta) {
+        ectx := kittls.atomic_load_context(&e.ctx_ptr)
+        if ectx != nil && kittls.ssl_ctx_up_ref(ectx) == 1 {
+          cache.tick += 1
+          e.last_used = cache.tick
+          winner := ectx
+          sync.release(&custom_ca_cache)
+          kittls.config_release(&ctx)
+          return winner
+        }
+        break
+      }
+    }
+
+    slot_idx: usize = 0
+    found := false
+    for *e, idx in cache.entries[..] {
+      if e.used && e.path_len == ca.len && bytes.equal(e.path[..e.path_len], ca_bytes) {
+        slot_idx = idx
+        found = true
+        break
+      }
+    }
+    if !found {
+      for *e, idx in cache.entries[..] {
+        if !e.used {
+          slot_idx = idx
+          found = true
+          break
+        }
+      }
+    }
+    if !found {
+      oldest := cache.entries[0].last_used
+      slot_idx = 0
+      for *e, idx in cache.entries[..] {
+        if e.last_used < oldest {
+          oldest = e.last_used
+          slot_idx = idx
+        }
+      }
+    }
+
+    old_ctx: kittls.Context = nil
+    if kittls.ssl_ctx_up_ref(ctx) == 1 {
+      slot := &cache.entries[slot_idx]
+      if slot.used { old_ctx = kittls.atomic_load_context(&slot.ctx_ptr) }
+      _ = slice.copy(slot.path[..ca.len], ca_bytes)
+      slot.path_len = ca.len
+      slot.meta = meta
+      kittls.atomic_store_context(&slot.ctx_ptr, ctx)
+      cache.tick += 1
+      slot.last_used = cache.tick
+      slot.used = true
+    }
+    sync.release(&custom_ca_cache)
+    if old_ctx != nil { kittls.ssl_ctx_free(old_ctx) }
+  }
+  return ctx
+}
+
+fn kitpg_c_z(s: str) *const u8 in region {
+  buf := #alloc([]u8, s.len + 1)
+  if s.len > 0 { _ = slice.copy(buf[..s.len], s) }
+  buf[s.len] = 0
+  return &buf[0]
+}
+
+fn kitpg_is_ip_literal(s: str) bool {
+  if s.len == 0 || s.len > 64 { return false }
+  dots: usize = 0
+  has_colon := false
+  for i in 0..s.len {
+    c := s[i]
+    if c == ':' {
+      has_colon = true
+    } else if c == '.' {
+      dots += 1
+    } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+      return false
+    }
+  }
+  if has_colon { return true }
+  if dots != 3 { return false }
+  for i in 0..s.len {
+    c := s[i]
+    if c != '.' && (c < '0' || c > '9') { return false }
+  }
+  return true
+}
+
+/// Sends PostgreSQL SSLRequest and upgrades `conn` to TLS.
+/// Fails with `.Unsupported` when the server declines TLS (or OpenSSL is unavailable),
+/// and `.PermissionDenied` when certificate verification fails or the CA file cannot be loaded.
+pub fn tls_connect(conn: *net.Connection, sni_host: str, verify: TlsVerify, ca: str) *TlsSession!io.IoErr in region {
+  host_arg := sni_host
+  if host_arg.len == 0 { host_arg = "localhost" }
+
+  ctx: kittls.Context = nil
+  owns_ctx := false
+  if verify != .None && ca.len > 0 && ca != "system" {
+    ctx = try get_custom_ca_ctx(ca)
+    owns_ctx = true
+  } else {
+    ctx = try get_shared_ctx(verify != .None)
+  }
+  errdefer if owns_ctx { kittls.config_release(&ctx) }
+
+  w := net.connection_writer(conn)
+  r := net.connection_reader(conn)
+  try io.write(w, PgSslRequestMsg)
+  reply: [1]u8
+  n := try io.read(r, reply[..])
+  if n != 1 || reply[0] != 'S' { fail .Unsupported }
+
+  tconn := kittls.client_connection_alloc(ctx, conn.descriptor, host_arg) catch {
+    fail .System(0)
+  }
+  errdefer kittls.connection_release(&tconn)
+
+  if verify != .None {
+    vpm := kittls.ssl_get0_param(tconn)
+    if vpm == nil { fail .System(0) }
+    if verify == .Chain {
+      _ = kittls.x509_verify_param_set1_host(vpm, nil, 0)
+    } else if kitpg_is_ip_literal(host_arg) {
+      _ = kittls.x509_verify_param_set1_host(vpm, nil, 0)
+      // kitpg_is_ip_literal guarantees host_arg.len <= 64, so host_arg.len + 1 <= 65 fits in ip_buf.
+      ip_buf: [256]u8
+      region ip_scratch(ip_buf[..], label: "kit.pg.ip_literal") {
+        if kittls.x509_verify_param_set1_ip_asc(vpm, kitpg_c_z(host_arg)) != 1 { fail .System(0) }
+      }
+    }
+    _ = kittls.handshake(tconn) catch { fail .PermissionDenied }
+  } else {
+    if kittls.ssl_connect(tconn) != 1 { fail .System(0) }
+  }
+
+  return #alloc(TlsSession{ ctx: ctx, tconn: tconn, owns_ctx: owns_ctx })
+}
+
+pub fn tls_reader(s: *TlsSession) io.Reader {
+  return kittls.reader(&s.tconn)
+}
+
+pub fn tls_writer(s: *TlsSession) io.Writer {
+  return kittls.writer(&s.tconn)
+}
+
+pub fn tls_close(s: *TlsSession) {
+  if s == nil { return }
+  owns_ctx := s.owns_ctx
+  _ = kittls.shutdown(s.tconn) catch .Nothing
+  kittls.connection_release(&s.tconn)
+  if owns_ctx { kittls.config_release(&s.ctx) }
+}

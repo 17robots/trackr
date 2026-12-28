@@ -1,0 +1,182 @@
+#target(kernel: darwin)
+// macOS PostgreSQL STARTTLS upgrade via pure-Dyn std/db/postgres + std/net/tls.
+
+use "core/bytes"
+use "core/io"
+use "core/slice"
+use pgdb "std/db/postgres"
+use "std/fs"
+use "std/net"
+use "std/net/tls"
+use "std/time"
+
+pub struct TlsSession {
+  sess: *tls.Session,
+}
+
+const CustomCaCacheCap: usize = 8
+const CustomCaPathCap: usize = 1024
+
+nocopy struct CustomCaRootsEntry {
+  used: bool,
+  path: [CustomCaPathCap]u8,
+  path_len: usize,
+  meta: fs.Metadata,
+  mem: region,
+  roots: []const []const u8,
+  last_used: u64,
+}
+
+nocopy struct CustomCaRootsCache {
+  entries: [CustomCaCacheCap]CustomCaRootsEntry,
+  tick: u64,
+}
+
+// Per-thread LRU cache of decoded DER trust anchors for custom CA bundles
+// (PGSSLROOTCERT / ~/.postgresql/root.crt), keyed by path and validated against
+// fs.Metadata so edits or rotations reload automatically while repeated dials
+// avoid re-reading and PEM-decoding the bundle on disk.
+thread_local custom_ca_cache: CustomCaRootsCache
+
+fn clone_roots(src: []const []const u8) []const []const u8 in region {
+  dst := #alloc([][]const u8, src.len)
+  for i in 0..src.len {
+    buf := #alloc([]u8, src[i].len)
+    _ = slice.copy(buf, src[i])
+    dst[i] = buf
+  }
+  return dst
+}
+
+fn load_custom_ca_roots(ca: str) []const []const u8!io.IoErr in region out {
+  meta := fs.metadata(ca) catch { fail .PermissionDenied }
+  ca_bytes := #cast([]const u8, ca)
+
+  if ca.len <= CustomCaPathCap {
+    for *e in custom_ca_cache.entries[..] {
+      if e.used && e.path_len == ca.len && bytes.equal(e.path[..e.path_len], ca_bytes) && fs.unchanged(e.meta, meta) {
+        custom_ca_cache.tick += 1
+        e.last_used = custom_ca_cache.tick
+        in out { return clone_roots(e.roots) }
+      }
+    }
+  }
+
+  // Perform file I/O, PEM decoding, and cache-entry cloning.
+  region scratch(label: "kit.pg.ca_load", limit: 4 * 1024 * 1024) {
+    ca_pem := fs.read_all(ca, 2 * 1024 * 1024) catch {
+      fail .PermissionDenied
+    }
+    decoded := tls.load_pem_roots(ca_pem) catch {
+      fail .PermissionDenied
+    }
+    if decoded.len == 0 { fail .PermissionDenied }
+
+    meta_after := fs.metadata(ca) catch .{}
+    if ca.len <= CustomCaPathCap && fs.unchanged(meta, meta_after) {
+      staged := CustomCaRootsEntry{
+        used: true,
+        path_len: ca.len,
+        meta: meta,
+        mem: region(label: "kit.pg.custom_ca", limit: 4 * 1024 * 1024),
+      }
+      _ = slice.copy(staged.path[..ca.len], ca_bytes)
+      in staged.mem {
+        staged.roots = clone_roots(decoded)
+      }
+
+      evicted: CustomCaRootsEntry
+      same_idx: usize = CustomCaCacheCap
+      already_fresh := false
+      for *e, idx in custom_ca_cache.entries[..] {
+        if e.used && e.path_len == ca.len && bytes.equal(e.path[..e.path_len], ca_bytes) {
+          if fs.unchanged(e.meta, meta) {
+            already_fresh = true
+          } else {
+            same_idx = idx
+          }
+          break
+        }
+      }
+
+      if !already_fresh {
+        slot_idx := same_idx
+        if slot_idx == CustomCaCacheCap {
+          for *e, idx in custom_ca_cache.entries[..] {
+            if !e.used {
+              slot_idx = idx
+              break
+            }
+          }
+        }
+        if slot_idx == CustomCaCacheCap {
+          oldest: u64 = #max(u64)
+          for *e, idx in custom_ca_cache.entries[..] {
+            if e.last_used <= oldest {
+              oldest = e.last_used
+              slot_idx = idx
+            }
+          }
+        }
+        if slot_idx < CustomCaCacheCap {
+          custom_ca_cache.tick += 1
+          staged.last_used = custom_ca_cache.tick
+          slot := &custom_ca_cache.entries[slot_idx]
+          evicted = #take(slot)
+          slot.* = #take(&staged)
+        }
+      }
+      if evicted.used {
+        evicted.roots = []
+      }
+      // `evicted.mem` (and unconsumed `staged.mem`) auto-release outside `custom_ca_lock`.
+    }
+
+    in out {
+      return clone_roots(decoded)
+    }
+  }
+}
+
+/// Sends PostgreSQL SSLRequest and upgrades `conn` to TLS 1.3.
+/// Fails with `.Unsupported` when the server declines TLS, and `.PermissionDenied` when
+/// certificate verification fails or no trust anchors are available.
+pub fn tls_connect(conn: *net.Connection, sni_host: str, verify: TlsVerify, ca: str) *TlsSession!io.IoErr in region out {
+  region roots_region(label: "kit.pg.tls_roots", limit: 4 * 1024 * 1024) {
+    roots: []const []const u8
+    hostname := sni_host
+    if verify != .None {
+      if ca.len > 0 && ca != "system" {
+        roots = try load_custom_ca_roots(ca)
+      } else {
+        roots = tls.load_system_roots() catch []
+      }
+      if roots.len == 0 { fail .PermissionDenied }
+      if verify == .Chain { hostname = "" }
+    }
+    in out {
+      sess := try pgdb.upgrade_tls(net.connection_reader(conn), net.connection_writer(conn), .{
+        hostname: hostname,
+        anchors: roots,
+        now_unix: time.realtime_now().seconds,
+        insecure_skip_verify: verify == .None,
+      })
+      return #alloc(TlsSession{ sess: sess })
+    }
+  }
+}
+
+pub fn tls_reader(s: *TlsSession) io.Reader {
+  return tls.reader(s.sess)
+}
+
+pub fn tls_writer(s: *TlsSession) io.Writer {
+  return tls.writer(s.sess)
+}
+
+pub fn tls_close(s: *TlsSession) {
+  if s == nil { return }
+  if s.sess != nil {
+    tls.close_notify(s.sess) catch {}
+  }
+}

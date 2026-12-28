@@ -11,10 +11,10 @@ import {
   type Element as SolidElement,
 } from "solid-js";
 import {
-  notionColorForValue,
+  tagColorForValue,
   type GraphLayoutMode,
   type ModelForm,
-  type NotionColor,
+  type TagColor,
   type TrackrNode,
 } from "./api";
 import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
@@ -33,7 +33,7 @@ export interface GraphViewProps {
   layout: GraphLayoutMode;
   edgeField?: string;
   colorField?: string;
-  colorMap?: Record<string, NotionColor>;
+  colorMap?: Record<string, TagColor>;
   visibleCols: string[];
   keyboardActive?: boolean;
   resetTick?: number;
@@ -434,7 +434,7 @@ export function GraphView(props: GraphViewProps) {
       const isSel = selId === gn.node.id;
       const isHov = hoverId() === gn.node.id;
       const dimmed = cs !== null && !cs.has(gn.node.id);
-      const hex = colorHex(notionColorForValue(gn.colorKey, props.colorMap));
+      const hex = colorHex(tagColorForValue(gn.colorKey, props.colorMap));
 
       ctx.beginPath();
       ctx.arc(x, y, radius, 0, PI2);
@@ -926,7 +926,7 @@ export function GraphView(props: GraphViewProps) {
                   {(gn) => {
                     const p = () => posOf(gn.node.id, gn.x, gn.y);
                     const radius = () => Math.min(26, 15 + gn.degree * 2);
-                    const hex = () => colorHex(notionColorForValue(gn.colorKey, props.colorMap));
+                    const hex = () => colorHex(tagColorForValue(gn.colorKey, props.colorMap));
                     const isSel = () => selectedId() === gn.node.id;
                     const dimmed = () => {
                       const cs = connectedSet();

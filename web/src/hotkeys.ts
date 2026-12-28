@@ -5,7 +5,6 @@ import { createSignal } from "solid-js";
 export type HotkeyActionId =
   | "quickOpen"
   | "commandPalette"
-  | "quickCapture"
   | "dailyNote"
   | "toggleSidebar"
   | "toggleRightSidebar"
@@ -25,13 +24,19 @@ export interface HotkeyActionSpec {
   id: HotkeyActionId;
   label: string;
   defaultCombo: string;
+  aliases?: readonly string[];
   keywords: string;
 }
 
 export const HOTKEY_ACTIONS: readonly HotkeyActionSpec[] = [
   { id: "quickOpen", label: "Quick Open", defaultCombo: "Mod+O", keywords: "open jump switcher find file page" },
-  { id: "commandPalette", label: "Command Palette", defaultCombo: "Mod+P", keywords: "commands actions palette" },
-  { id: "quickCapture", label: "Quick Capture", defaultCombo: "Mod+J", keywords: "capture inbox task note" },
+  {
+    id: "commandPalette",
+    label: "Command Palette",
+    defaultCombo: "Mod+P",
+    aliases: ["Mod+K"],
+    keywords: "commands actions palette",
+  },
   { id: "dailyNote", label: "Today's Daily Note", defaultCombo: "Mod+D", keywords: "daily journal today" },
   { id: "toggleSidebar", label: "Toggle Left Sidebar", defaultCombo: "Mod+\\", keywords: "left sidebar explorer tree" },
   { id: "toggleRightSidebar", label: "Toggle Right Sidebar Inspector", defaultCombo: "Mod+Shift+\\", keywords: "right sidebar inspector backlinks outline" },
@@ -45,13 +50,40 @@ export const HOTKEY_ACTIONS: readonly HotkeyActionSpec[] = [
   { id: "reopenTab", label: "Reopen Closed Tab", defaultCombo: "Mod+Shift+T", keywords: "reopen undo tab" },
   { id: "newPage", label: "New Page", defaultCombo: "Mod+N", keywords: "new create page child" },
   { id: "movePage", label: "Move Current Page", defaultCombo: "Mod+M", keywords: "move parent reparent" },
-  { id: "appSettings", label: "Trackr Settings", defaultCombo: "Mod+Shift+,", keywords: "settings preferences config" },
+  {
+    id: "appSettings",
+    label: "Trackr Settings",
+    defaultCombo: "Mod+,",
+    aliases: ["Mod+Shift+,"],
+    keywords: "settings preferences config",
+  },
 ];
 
 export type CustomHotkeysMap = Partial<Record<HotkeyActionId, string>>;
+export type KeymapPresetId = "default" | "command-k";
 
 const HOTKEYS_STORAGE_KEY = "trackr:custom-hotkeys";
 export const HOTKEYS_CHANGE_EVENT = "trackr:hotkeys-change";
+
+/** Detect whether the current hotkeys match the default or Command-K (`Mod+K` everywhere) preset. */
+export function detectKeymapPreset(custom: CustomHotkeysMap = currentCustomHotkeys): KeymapPresetId {
+  return effectiveCombo("quickOpen", custom) === "Mod+K" ? "command-k" : "default";
+}
+
+/** Apply a 1-click keymap preset while preserving unrelated custom shortcuts. */
+export function applyKeymapPreset(
+  preset: KeymapPresetId,
+  current: CustomHotkeysMap = loadCustomHotkeys(),
+): CustomHotkeysMap {
+  const next: CustomHotkeysMap = { ...current };
+  if (preset === "command-k") {
+    next.quickOpen = "Mod+K";
+  } else {
+    delete next.quickOpen;
+  }
+  saveCustomHotkeys(next);
+  return loadCustomHotkeys();
+}
 
 const VALID_IDS = new Set<string>(HOTKEY_ACTIONS.map((a) => a.id));
 
@@ -236,6 +268,15 @@ export function effectiveCombo(id: HotkeyActionId, custom: CustomHotkeysMap): st
   if (override) return override;
   const spec = HOTKEY_ACTIONS.find((a) => a.id === id);
   return spec?.defaultCombo ?? "";
+}
+
+/** Return the active shortcut plus any default aliases (e.g. `Mod+K` for Command Palette, `Mod+Shift+,` for Settings). */
+export function effectiveCombos(id: HotkeyActionId, custom: CustomHotkeysMap = currentCustomHotkeys): string[] {
+  const override = custom[id];
+  if (override) return [override];
+  const spec = HOTKEY_ACTIONS.find((a) => a.id === id);
+  if (!spec) return [];
+  return [spec.defaultCombo, ...(spec.aliases ?? [])];
 }
 
 /** Find any conflicting action IDs sharing the same effective combo. */

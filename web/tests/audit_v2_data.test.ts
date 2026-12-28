@@ -1055,7 +1055,7 @@ describe("PERF-03, PERF-04, BUG-15: richBlocks incremental mapping, tableWidget 
           focus: () => {},
         };
         const dom = widget.toDOM(fakeView as never);
-        const colMenuBtn = dom.querySelector(".obsidian-tbl-col-menu-btn") as HTMLButtonElement | null;
+        const colMenuBtn = dom.querySelector(".md-tbl-col-menu-btn") as HTMLButtonElement | null;
         expect(colMenuBtn).not.toBeNull();
         colMenuBtn!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
         expect(added.some((l) => l.type === "mousedown" && l.capture)).toBe(true);
@@ -1134,7 +1134,7 @@ describe("PERF-03, PERF-04, BUG-15: richBlocks incremental mapping, tableWidget 
         focus: () => {},
       };
       const dom = widget.toDOM(fakeView as never);
-      const colMenuBtn = createdButtons.find((b) => b.className === "obsidian-tbl-col-menu-btn");
+      const colMenuBtn = createdButtons.find((b) => b.className === "md-tbl-col-menu-btn");
       expect(colMenuBtn).toBeDefined();
       (colMenuBtn!.trigger as (t: string, e: unknown) => void)("mousedown", {
         preventDefault() {},

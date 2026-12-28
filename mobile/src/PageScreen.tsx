@@ -142,7 +142,7 @@ import {
   wrapSelectionMarkdown,
   type TagTreeNode,
   type TemplatePrompt,
-} from "./obsidianUtils";
+} from "./markdownUtils";
 import { resolveCollectionBlockRows } from "./filterEval";
 import {
   COVER_GRADIENTS,
@@ -194,7 +194,7 @@ import {
   type FormField,
   type Model,
   type ModelForm,
-  type NotionColor,
+  type TagColor,
   type PageBlock,
   type PageView,
   type PresenceViewer,
@@ -207,7 +207,7 @@ interface PropRowSpec {
   key: string;
   widget: CollectionFieldType;
   choices: string[];
-  choiceColors?: Record<string, NotionColor>;
+  choiceColors?: Record<string, TagColor>;
   relationTarget?: string;
   currencySymbol?: string;
   source: "model" | "collection" | "custom";
@@ -312,7 +312,7 @@ const SLASH_COMMANDS: {
   { id: "photo", label: "/photo", desc: "Camera or library photo", kind: "photo" },
   { id: "date", label: "/date", desc: "Insert today's @date chip", kind: "date" },
   { id: "mermaid", label: "/mermaid", desc: "Mermaid flowchart diagram", kind: "snippet", snippet: "\n```mermaid\ngraph TD\n  A[Start] --> B[End]\n```\n" },
-  { id: "callout", label: "/callout", desc: "Obsidian callout block", kind: "callout" },
+  { id: "callout", label: "/callout", desc: "Callout block", kind: "callout" },
   { id: "template", label: "/template", desc: "Insert template with tokens", kind: "template" },
   { id: "heading", label: "/heading", desc: "Section heading (##)", kind: "snippet", snippet: "\n## " },
   { id: "todo", label: "/todo", desc: "Checklist item", kind: "snippet", snippet: "\n- [ ] " },
@@ -726,7 +726,7 @@ export function queryWikilinkSuggestions(
   const rawQ = wikilinkQuery.trim();
   const hashIdx = rawQ.indexOf("#");
 
-  // Obsidian `[[Page#Heading]]` and `[[Page#^block-id]]` autocomplete on mobile!
+  // `[[Page#Heading]]` and `[[Page#^block-id]]` autocomplete on mobile!
   if (hashIdx >= 0) {
     const pagePart = rawQ.slice(0, hashIdx).trim();
     const frag = rawQ.slice(hashIdx + 1).trim();
@@ -5493,7 +5493,7 @@ const PageScreenInner = function PageScreen({
               </View>
             )}
 
-            {/* Lightweight Notion-style inline page rows ONLY for unlinked orphan child pages */}
+            {/* Lightweight inline page rows ONLY for unlinked orphan child pages */}
             {orphanChildPages.length > 0 && (
               <View style={styles.orphanLinksWrap}>
                 {orphanChildPages.map((ch) => (

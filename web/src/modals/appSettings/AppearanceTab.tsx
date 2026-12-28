@@ -2,6 +2,8 @@ import { For, Show, createSignal, onSettled } from "solid-js";
 import { IconClock, IconKeyboard } from "../../Icons";
 import { loadRemindersEnabled, saveRemindersEnabled } from "../../app/reminders";
 import {
+  applyKeymapPreset,
+  detectKeymapPreset,
   effectiveCombo,
   findHotkeyConflicts,
   formatHotkeyDisplay,
@@ -12,6 +14,7 @@ import {
   serializeHotkeyEvent,
   type CustomHotkeysMap,
   type HotkeyActionId,
+  type KeymapPresetId,
 } from "../../hotkeys";
 import {
   loadAppearancePrefs,
@@ -194,11 +197,16 @@ export function AppearanceTab(props: AppearanceTabProps) {
         })()}
       </Show>
 
-      <Show when={props.showItem("general", "hotkeys shortcuts keybindings rebind custom keyboard")}>
+      <Show when={props.showItem("general", "hotkeys shortcuts keybindings rebind custom keyboard keymap preset default command-k")}>
         {(() => {
           const [customMap, setCustomMap] = createSignal<CustomHotkeysMap>(loadCustomHotkeys());
           const [recordingId, setRecordingId] = createSignal<HotkeyActionId | null>(null);
           const [hkFilter, setHkFilter] = createSignal("");
+          const activePreset = (): KeymapPresetId => detectKeymapPreset(customMap());
+          const selectPreset = (preset: KeymapPresetId) => {
+            setCustomMap(applyKeymapPreset(preset, customMap()));
+            setRecordingId(null);
+          };
           const conflicts = () => findHotkeyConflicts(customMap());
           const visibleActions = () => {
             const q = hkFilter().trim().toLowerCase();
@@ -215,92 +223,128 @@ export function AppearanceTab(props: AppearanceTabProps) {
             setCustomMap(loadCustomHotkeys());
           };
           return (
-            <div class="field">
-              <label>
-                <span>Custom Hotkeys</span>
-                <Show when={Object.keys(customMap()).length > 0}>
+            <>
+              <div class="field" data-testid="keymap-preset-field">
+                <label>
+                  <span>Keymap Preset</span>
+                  <span class="muted">
+                    {activePreset() === "command-k" ? "Command-K" : "Default"}
+                  </span>
+                </label>
+                <div class="segmented" style="width: 100%; justify-content: space-between">
                   <button
                     type="button"
-                    class="btn compact"
-                    onClick={() => {
-                      saveCustomHotkeys({});
-                      setCustomMap({});
-                      setRecordingId(null);
-                    }}
+                    style="flex: 1"
+                    class={activePreset() === "default" ? "active" : ""}
+                    onClick={() => selectPreset("default")}
                   >
-                    Reset all
+                    Default ({formatHotkeyDisplay("Mod+O")} / {formatHotkeyDisplay("Mod+P")},{" "}
+                    {formatHotkeyDisplay("Mod+K")} link)
                   </button>
-                </Show>
-              </label>
-              <input
-                type="search"
-                class="input compact"
-                placeholder="Filter actions (e.g. split, sidebar, capture)…"
-                value={hkFilter()}
-                onInput={(e) => setHkFilter(e.currentTarget.value)}
-                style="margin-bottom: 6px"
-              />
-              <div class="settings-hotkeys-list">
-                <For each={visibleActions()}>
-                  {(spec) => {
-                    const combo = () => effectiveCombo(spec.id, customMap());
-                    const isCustom = () => Boolean(customMap()[spec.id]);
-                    const isRec = () => recordingId() === spec.id;
-                    const hasConflict = () => (conflicts().get(combo())?.length ?? 0) > 1;
-                    return (
-                      <div class={hasConflict() ? "settings-hotkey-row is-conflict" : "settings-hotkey-row"}>
-                        <span class="settings-hotkey-label">
-                          {spec.label}
-                          <Show when={hasConflict()}>
-                            <span class="settings-hotkey-warn" title="Conflicts with another shortcut">
-                              ⚠ conflict
-                            </span>
-                          </Show>
-                        </span>
-                        <div class="settings-hotkey-controls">
-                          <button
-                            type="button"
-                            data-hotkey-recorder="true"
-                            class={isRec() ? "settings-hotkey-btn recording" : isCustom() ? "settings-hotkey-btn custom" : "settings-hotkey-btn"}
-                            title={isRec() ? "Press a modifier + key combo (Esc to cancel)" : "Click to rebind"}
-                            onClick={() => setRecordingId(isRec() ? null : spec.id)}
-                            onKeyDown={(e) => {
-                              if (!isRec()) return;
-                              e.preventDefault();
-                              e.stopPropagation();
-                              if (e.key === "Escape") {
-                                setRecordingId(null);
-                                return;
-                              }
-                              const serialized = serializeHotkeyEvent(e);
-                              if (serialized) {
-                                updateHotkey(spec.id, serialized);
-                                setRecordingId(null);
-                              }
-                            }}
-                          >
-                            {isRec() ? "Press keys…" : formatHotkeyDisplay(combo())}
-                          </button>
-                          <Show when={isCustom()}>
+                  <button
+                    type="button"
+                    style="flex: 1"
+                    class={activePreset() === "command-k" ? "active" : ""}
+                    onClick={() => selectPreset("command-k")}
+                  >
+                    Command-K ({formatHotkeyDisplay("Mod+K")} everywhere,{" "}
+                    {formatHotkeyDisplay("Mod+Shift+K")} link)
+                  </button>
+                </div>
+                <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                  {activePreset() === "command-k"
+                    ? `${formatHotkeyDisplay("Mod+K")} opens Quick Open everywhere (including inside the editor); use ${formatHotkeyDisplay("Mod+Shift+K")} to insert a Markdown link.`
+                    : `${formatHotkeyDisplay("Mod+K")} inserts a Markdown link inside the editor and opens Quick Open everywhere else.`}
+                </div>
+              </div>
+
+              <div class="field">
+                <label>
+                  <span>Custom Hotkeys</span>
+                  <Show when={Object.keys(customMap()).length > 0}>
+                    <button
+                      type="button"
+                      class="btn compact"
+                      onClick={() => {
+                        saveCustomHotkeys({});
+                        setCustomMap({});
+                        setRecordingId(null);
+                      }}
+                    >
+                      Reset all
+                    </button>
+                  </Show>
+                </label>
+                <input
+                  type="search"
+                  class="input compact"
+                  placeholder="Filter actions (e.g. split, sidebar, capture)…"
+                  value={hkFilter()}
+                  onInput={(e) => setHkFilter(e.currentTarget.value)}
+                  style="margin-bottom: 6px"
+                />
+                <div class="settings-hotkeys-list">
+                  <For each={visibleActions()}>
+                    {(spec) => {
+                      const combo = () => effectiveCombo(spec.id, customMap());
+                      const isCustom = () => Boolean(customMap()[spec.id]);
+                      const isRec = () => recordingId() === spec.id;
+                      const hasConflict = () => (conflicts().get(combo())?.length ?? 0) > 1;
+                      return (
+                        <div class={hasConflict() ? "settings-hotkey-row is-conflict" : "settings-hotkey-row"}>
+                          <span class="settings-hotkey-label">
+                            {spec.label}
+                            <Show when={hasConflict()}>
+                              <span class="settings-hotkey-warn" title="Conflicts with another shortcut">
+                                ⚠ conflict
+                              </span>
+                            </Show>
+                          </span>
+                          <div class="settings-hotkey-controls">
                             <button
                               type="button"
-                              class="icon-btn"
-                              title={`Reset to ${formatHotkeyDisplay(spec.defaultCombo)}`}
-                              onClick={() => updateHotkey(spec.id, null)}
+                              data-hotkey-recorder="true"
+                              class={isRec() ? "settings-hotkey-btn recording" : isCustom() ? "settings-hotkey-btn custom" : "settings-hotkey-btn"}
+                              title={isRec() ? "Press a modifier + key combo (Esc to cancel)" : "Click to rebind"}
+                              onClick={() => setRecordingId(isRec() ? null : spec.id)}
+                              onKeyDown={(e) => {
+                                if (!isRec()) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                if (e.key === "Escape") {
+                                  setRecordingId(null);
+                                  return;
+                                }
+                                const serialized = serializeHotkeyEvent(e);
+                                if (serialized) {
+                                  updateHotkey(spec.id, serialized);
+                                  setRecordingId(null);
+                                }
+                              }}
                             >
-                              ↺
+                              {isRec() ? "Press keys…" : formatHotkeyDisplay(combo())}
                             </button>
-                          </Show>
+                            <Show when={isCustom()}>
+                              <button
+                                type="button"
+                                class="icon-btn"
+                                title={`Reset to ${formatHotkeyDisplay(spec.defaultCombo)}`}
+                                onClick={() => updateHotkey(spec.id, null)}
+                              >
+                                ↺
+                              </button>
+                            </Show>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  }}
-                </For>
+                      );
+                    }}
+                  </For>
+                </div>
+                <div class="muted" style="font-size: 11.5px; margin-top: 4px">
+                  Click any shortcut, then press a modifier + key combination (e.g. Ctrl/⌘+Shift+S).
+                </div>
               </div>
-              <div class="muted" style="font-size: 11.5px; margin-top: 4px">
-                Click any shortcut, then press a modifier + key combination (e.g. Ctrl/⌘+Shift+S).
-              </div>
-            </div>
+            </>
           );
         })()}
       </Show>

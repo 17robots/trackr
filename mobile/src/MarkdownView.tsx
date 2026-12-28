@@ -123,7 +123,7 @@ const TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/;
 const EMBED_LINE_RE = /^:::trackr-embed\s+(\d+):::$/;
 const ROW_LINE_RE = /^:::trackr-row\s+(.+?)(:::)?$/;
 const TASK_RE = /^\[([ xX])\]\s+(.*)$/;
-/** Matches all Obsidian callout types & aliases (and custom `[!word]` callouts), plus optional +/- fold marker. */
+/** Matches all callout types & aliases (and custom `[!word]` callouts), plus optional +/- fold marker. */
 export const CALLOUT_RE = /^\[!([a-zA-Z0-9_-]+)\]([+-])?(?:\s+(.*))?$/;
 const FOOTNOTE_DEF_RE = /^\[\^([^\]]+)\]:\s*(.*)$/;
 
@@ -267,7 +267,7 @@ export function computeHeadingFoldState(
   return { visibleIndices, foldableHeadings };
 }
 
-function stripObsidianComments(raw: string): string {
+function stripMarkdownComments(raw: string): string {
   // Strip %% ... %% comments outside fenced code blocks
   const lines = (raw || "").replace(/\r\n/g, "\n").split("\n");
   let inFence = false;
@@ -365,7 +365,7 @@ export function parseBlocksAndFootnotes(raw: string): {
 } {
   const blocks: MdBlock[] = [];
   const footnotes: { id: string; text: string }[] = [];
-  const normalized = stripObsidianComments(raw || "");
+  const normalized = stripMarkdownComments(raw || "");
   const lines = normalized.split("\n");
   let i = 0;
 
@@ -466,7 +466,7 @@ export function parseBlocksAndFootnotes(raw: string): {
       continue;
     }
 
-    // Lightweight Notion-style Toggle (`<details [open]><summary>...</summary>...</details>`)
+    // Lightweight Toggle (`<details [open]><summary>...</summary>...</details>`)
     if (/^<details(?:\s+open)?>/i.test(trimmed)) {
       const defaultOpen = /\bopen\b/i.test(trimmed);
       let summary = "Toggle";

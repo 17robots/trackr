@@ -831,7 +831,7 @@ export function SidebarDrawer({
           }}
         />
 
-        {/* Single-Row Obsidian Sidebar Footer (Vault switcher + Bookmarks & Trash icons) */}
+        {/* Single-Row Sidebar Footer (Vault switcher + Bookmarks & Trash icons) */}
         <View style={[styles.vaultFooter, { borderTopColor: theme.border }]}>
           <Pressable
             accessibilityRole="button"

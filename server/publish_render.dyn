@@ -1,4 +1,4 @@
-// Shared Obsidian-Publish-style 3-column HTML Site Renderer.
+// Shared 3-column published HTML Site Renderer.
 //
 // Used identically by:
 //   1. Live Vault Publishing (`trackr serve` / `/p/:slug`, `/s/:token`, custom domains)
@@ -570,7 +570,7 @@ fn render_rich_markdown(
     raw := lines[li]
     trimmed := strings.trim(raw)
 
-    // Skip internal Trackr markers and Obsidian %% comments
+    // Skip internal Trackr markers and %% comments
     if strings.starts_with(trimmed, "<!-- trackr:") || strings.starts_with(trimmed, "%%") || strings.starts_with(trimmed, ":::trackr-row") || trimmed == ":::" || trimmed == "[[_TOC_]]" {
       li += 1
       continue
@@ -676,7 +676,7 @@ fn render_rich_markdown(
       continue
     }
 
-    // Obsidian Callouts (> [!type] Title) & Blockquotes
+    // Callouts (> [!type] Title) & Blockquotes
     if strings.starts_with(trimmed, "> ") || trimmed == ">" {
       first_body := ""
       if trimmed.len > 2 { first_body = strings.trim(trimmed[2..]) }
@@ -1007,7 +1007,7 @@ pub fn render_publish_site_html(
     strings.push(&out, "<meta name=\"robots\" content=\"noindex, nofollow\">")
   }
 
-  // Obsidian-Publish-inspired stylesheet
+  // Published site stylesheet
   strings.push(&out, "<style>:root{color-scheme:dark light;--accent:")
   push_html_escaped(&out, accent)
   strings.push(&out, ";--bg:#15171c;--bg-side:#111318;--surface:#1c1f27;--surface-2:#232732;--border:rgba(255,255,255,.08);--text:#e6e9ef;--muted:#8f97a8;--code-bg:#0e1015;--shadow:0 16px 42px rgba(0,0,0,.35)}@media(prefers-color-scheme:light){:root[data-theme='auto']{--bg:#ffffff;--bg-side:#f7f8fa;--surface:#f4f5f8;--surface-2:#eceef3;--border:rgba(15,23,42,.09);--text:#171923;--muted:#647084;--code-bg:#f4f6f9;--shadow:0 12px 32px rgba(15,23,42,.10)}}:root[data-theme='light']{color-scheme:light;--bg:#ffffff;--bg-side:#f7f8fa;--surface:#f4f5f8;--surface-2:#eceef3;--border:rgba(15,23,42,.09);--text:#171923;--muted:#647084;--code-bg:#f4f6f9;--shadow:0 12px 32px rgba(15,23,42,.10)}:root[data-theme='dark']{color-scheme:dark}")

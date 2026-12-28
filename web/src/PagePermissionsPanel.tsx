@@ -1,6 +1,6 @@
 import "./styles/08-settings.css";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { parseCsvStrings, parseFlatDcf, type PageBlock, type TrackrNode } from "./api";
+import { parseCsvStrings, parseFlatDcf, TrackrClient, type PageBlock, type TrackrNode } from "./api";
 import type { Automation } from "./automations/model";
 import {
   defaultPagePolicy,
@@ -20,6 +20,8 @@ import {
 
 export interface PagePermissionsPanelProps {
   page: TrackrNode;
+  workspaceId?: number;
+  apiBaseUrl?: string;
   allNodes: TrackrNode[];
   canvasBlocks: PageBlock[];
   automations: Automation[];
@@ -53,6 +55,88 @@ export function PagePermissionsPanel(props: PagePermissionsPanelProps) {
   const [autoRun, setAutoRun] = createSignal<ExplicitRunPerm>("editors");
   const [autoUsersText, setAutoUsersText] = createSignal("");
   const [saving, setSaving] = createSignal(false);
+
+  // Subtree Read Visibility (page_acl)
+  const [aclRules, setAclRules] = createSignal<
+    Array<{ username: string; role: string; updated_at: string }>
+  >([]);
+  const [aclBusy, setAclBusy] = createSignal(false);
+  const [aclUsername, setAclUsername] = createSignal("");
+  const [aclRole, setAclRole] = createSignal<"view" | "edit" | "owner" | "none">("view");
+
+  const aclClient = () => (props.apiBaseUrl ? new TrackrClient(props.apiBaseUrl) : null);
+  const isSubtreeRestricted = () => aclRules().some((r) => r.username === "*" && r.role === "none");
+
+  async function loadPageAcl() {
+    const c = aclClient();
+    if (!c || !props.workspaceId) return;
+    try {
+      const res = await c.listPageAcl(props.workspaceId, props.page.id);
+      setAclRules(res.rules ?? []);
+    } catch {
+      setAclRules([]);
+    }
+  }
+
+  createEffect(
+    () => [props.workspaceId, props.page.id, props.apiBaseUrl] as const,
+    ([wsId, , base]) => {
+      if (wsId && base) void loadPageAcl();
+    },
+  );
+
+  async function toggleSubtreeRestrict() {
+    const c = aclClient();
+    if (!c || !props.workspaceId) return;
+    setAclBusy(true);
+    try {
+      if (isSubtreeRestricted()) {
+        await c.deletePageAcl(props.workspaceId, props.page.id, "*");
+        await loadPageAcl();
+        props.onNotify?.("Subtree visible to all vault members");
+      } else {
+        const res = await c.upsertPageAcl(props.workspaceId, props.page.id, "*", "none");
+        setAclRules(res.rules ?? []);
+        props.onNotify?.("Subtree restricted to owners & explicitly granted users");
+      }
+    } catch (e) {
+      props.onNotify?.(e instanceof Error ? e.message : "Failed to update page access");
+    } finally {
+      setAclBusy(false);
+    }
+  }
+
+  async function addAclRule() {
+    const c = aclClient();
+    const user = aclUsername().trim();
+    if (!c || !props.workspaceId || !user) return;
+    setAclBusy(true);
+    try {
+      const res = await c.upsertPageAcl(props.workspaceId, props.page.id, user, aclRole());
+      setAclRules(res.rules ?? []);
+      setAclUsername("");
+      props.onNotify?.(`Updated access for ${user}`);
+    } catch (e) {
+      props.onNotify?.(e instanceof Error ? e.message : "Failed to add access rule");
+    } finally {
+      setAclBusy(false);
+    }
+  }
+
+  async function removeAclRule(username: string) {
+    const c = aclClient();
+    if (!c || !props.workspaceId) return;
+    setAclBusy(true);
+    try {
+      await c.deletePageAcl(props.workspaceId, props.page.id, username);
+      await loadPageAcl();
+      props.onNotify?.(`Removed access rule for ${username}`);
+    } catch (e) {
+      props.onNotify?.(e instanceof Error ? e.message : "Failed to remove rule");
+    } finally {
+      setAclBusy(false);
+    }
+  }
 
   function loadFromPolicy(pol: PagePolicy | null, isCustom: boolean) {
     const p = pol ?? defaultPagePolicy();
@@ -566,6 +650,89 @@ export function PagePermissionsPanel(props: PagePermissionsPanelProps) {
                   </div>
                 )}
               </For>
+            </div>
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={props.workspaceId && props.apiBaseUrl}>
+        <div class="perm-card" style="margin-top: 16px">
+          <div class="perm-card-head">
+            <div>
+              <strong>Subtree Read Access (Page ACL)</strong>
+              <div class="muted" style="font-size: 12px; margin-top: 2px">
+                Hide this page and all nested subpages/collections from regular members, or grant access to specific users.
+              </div>
+            </div>
+            <Show when={canConfigure()}>
+              <button
+                type="button"
+                class={isSubtreeRestricted() ? "btn primary compact" : "btn compact"}
+                disabled={aclBusy()}
+                onClick={() => void toggleSubtreeRestrict()}
+              >
+                {isSubtreeRestricted() ? "Restricted (Unlock)" : "Restrict Subtree"}
+              </button>
+            </Show>
+          </div>
+
+          <Show when={aclRules().length > 0}>
+            <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 10px">
+              <For each={aclRules()}>
+                {(rule) => (
+                  <div class="perm-item-row">
+                    <div class="perm-item-info">
+                      <span>{rule.username === "*" ? "All non-owner members (*)" : `@${rule.username}`}</span>
+                      <span class={rule.role === "none" ? "npill npill-red" : "npill npill-purple"}>
+                        {rule.role === "none" ? "Hidden" : rule.role}
+                      </span>
+                    </div>
+                    <Show when={canConfigure()}>
+                      <button
+                        type="button"
+                        class="btn compact"
+                        disabled={aclBusy()}
+                        onClick={() => void removeAclRule(rule.username)}
+                      >
+                        Remove
+                      </button>
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+
+          <Show when={canConfigure()}>
+            <div class="row" style="gap: 6px; margin-top: 12px; flex-wrap: wrap">
+              <input
+                class="input"
+                style="flex: 1; min-width: 140px"
+                value={aclUsername()}
+                onInput={(e) => setAclUsername(e.currentTarget.value)}
+                placeholder="Username (or * for everyone)"
+              />
+              <select
+                class="input"
+                style="width: auto"
+                value={aclRole()}
+                onChange={(e) =>
+                  setAclRole(e.currentTarget.value as "view" | "edit" | "owner" | "none")
+                }
+              >
+                <option value="view">Can view</option>
+                <option value="edit">Can edit</option>
+                <option value="owner">Owner</option>
+                <option value="none">Hide (no access)</option>
+              </select>
+              <button
+                type="button"
+                class="btn primary compact"
+                disabled={aclBusy() || !aclUsername().trim()}
+                onClick={() => void addAclRule()}
+              >
+                Add Rule
+              </button>
             </div>
           </Show>
         </div>

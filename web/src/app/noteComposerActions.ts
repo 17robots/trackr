@@ -1,4 +1,4 @@
-// Note Composer & Obsidian navigation actions extracted from App.tsx:
+// Note Composer & vault navigation actions extracted from App.tsx:
 // Extract selection/heading to a new page, Merge page into another (with
 // collection/block/child guards + incoming wikilink rewrite), and Reveal in sidebar.
 

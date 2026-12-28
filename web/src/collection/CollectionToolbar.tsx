@@ -4,12 +4,12 @@ import { isComputedField, type SavedBaseView } from "../api";
 import { isNarrowViewport } from "../app/mobile";
 import type { CollectionExportFormat } from "../exporting";
 import { evaluateComputedField } from "../formulas";
-import { iconForViewType } from "../collectionEngine";
 import { isDateLikeColumn, sortFieldLabel, type ExtendedSavedBaseView } from "./collectionHelpers";
 import type { DateGroupBucket } from "../api";
 import {
   IconArrowUpDown,
   IconChevronDown,
+  IconChevronsUpDown,
   IconFilter,
   IconGroup,
   IconList,
@@ -17,8 +17,10 @@ import {
   IconPlus,
   IconSearch,
   IconUnlock,
+  ViewTypeIcon,
 } from "../Icons";
 import type { CollectionCtx } from "./context";
+import { usePopoverAlign } from "./popoverAlign";
 
 const FilterPopover = lazy(() => import("./FilterPopover"), { export: "FilterPopover" });
 const LabelsPopover = lazy(() => import("./LabelsPopover"), { export: "LabelsPopover" });
@@ -207,6 +209,8 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
     inp.click();
   }
 
+  const groupPopoverPos = usePopoverAlign(224, () => openMenu() === "group");
+
   return (
     <>
     <div
@@ -216,7 +220,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
       <div class="base-header-left">
         <Show when={props.headerLeft}>{props.headerLeft}</Show>
 
-        {/* Obsidian Bases View Switcher & Drill-Down View Manager Popover */}
+        {/* Collection View Switcher & Drill-Down View Manager Popover */}
         <div class="popover-anchor base-view-anchor-group" onPointerDown={(e) => e.stopPropagation()}>
           <button
             type="button"
@@ -236,10 +240,12 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             }}
             title="Switch, configure, or add views (V · , or Alt+⇧V configure · Alt+V add · ⇧V cycle)"
           >
-            <span class="base-view-icon">{iconForViewType(activeView().type)}</span>
+            <span class="base-view-icon">
+              <ViewTypeIcon type={activeView().type} size={15} />
+            </span>
             <span>{activeView().name}</span>
             <span class="base-caret" aria-hidden="true">
-              <IconChevronDown size={11} />
+              <IconChevronsUpDown size={13} />
             </span>
           </button>
 
@@ -287,7 +293,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
           </Show>
         </div>
 
-        {/* Quiet Obsidian Bases-style results count right next to the view switcher */}
+        {/* Quiet results count right next to the view switcher */}
         <div class="popover-anchor" onPointerDown={(e) => e.stopPropagation()}>
           <Show
             when={supportsPageLimit()}
@@ -453,7 +459,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
         </Show>
       </div>
 
-      {/* Right Controls: Obsidian Bases-style Sort / Group / Filter / Properties / Search / + New */}
+      {/* Right Controls: Sort / Group / Filter / Properties / Search / + New */}
       <div
         class={
           openMenu() !== null ||
@@ -561,8 +567,9 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
               <Show when={openMenu() === "group"}>
                 <MobileToolbarPopover onClose={() => setOpenMenu(null)}>
                   <div
+                    ref={groupPopoverPos.ref}
                     class="base-popover"
-                    style="right: 0; top: calc(100% + 4px); min-width: 224px"
+                    style={`${groupPopoverPos.alignStyle()}; top: calc(100% + 4px); min-width: 224px`}
                     onClick={(e) => e.stopPropagation()}
                   >
                     <div class="popover-label">Group rows by</div>

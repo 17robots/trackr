@@ -10,9 +10,9 @@ import {
   type Element as SolidElement,
 } from "solid-js";
 import {
-  notionColorForValue,
+  tagColorForValue,
   resolveBlobUrl,
-  type NotionColor,
+  type TagColor,
   type PropValue,
   type TrackrNode,
 } from "./api";
@@ -27,7 +27,7 @@ export interface AtlasViewProps {
   xField: string;
   yField: string;
   colorField?: string;
-  colorMap?: Record<string, NotionColor>;
+  colorMap?: Record<string, TagColor>;
   lodField?: string;
   lodEnabled?: boolean;
   onToggleLodEnabled?: (enabled: boolean) => void;
@@ -538,7 +538,7 @@ export function AtlasView(props: AtlasViewProps) {
                 return { xPct: pin.xPct, yPct: pin.yPct };
               };
               const isAct = () => isPinActive(pin.node.id);
-              const col = () => notionColorForValue(pin.colorKey, props.colorMap);
+              const col = () => tagColorForValue(pin.colorKey, props.colorMap);
               // Counter-scale pins smoothly when zooming in so close clusters become readable
               // instead of giant overlapping pills, and declutter labels at low zoom on dense maps.
               const pinScale = () => +(1 / Math.pow(Math.max(0.5, zoom()), 0.65)).toFixed(3);

@@ -18,10 +18,10 @@ const PageContextMenu = lazy(() => import("./PageContextMenu"), {
 const PagePeek = lazy(() => import("../PagePeek"), {
   export: "PagePeek",
 });
-const QuickCaptureModal = lazy(() => import("../QuickCaptureModal"), {
-  export: "QuickCaptureModal",
+const NewItemModal = lazy(() => import("./NewItemModal"), {
+  export: "NewItemModal",
 });
-const MovePageModal = lazy(() => import("../QuickCaptureModal"), {
+const MovePageModal = lazy(() => import("./MovePageModal"), {
   export: "MovePageModal",
 });
 const NoteComposerModal = lazy(() => import("./NoteComposerModal"), {
@@ -83,16 +83,14 @@ export function PageModalsGroup() {
     focusedTab,
     currentPageId,
     askConfirm,
-    quickCaptureOpen,
-    capturePrefill,
-    setCapturePrefill,
-    setQuickCaptureOpen,
+    newItemOpen,
+    newItemPrefill,
+    setNewItemPrefill,
+    setNewItemOpen,
     treePages,
     allCollectionTargets,
     expandedBlockId,
-    handleSaveTemplateFromQuickCapture,
-    handleQuickCaptureSubmit,
-    handleUploadFile,
+    handleNewItemSubmit,
     moveNodeTarget,
     setMoveNodeTarget,
     owningCollectionsForNode,
@@ -142,7 +140,7 @@ export function PageModalsGroup() {
 
   return (
     <>
-      {/* Center Peek (Trello Card Modal) & Side Peek (Notion Drawer) Overlay */}
+      {/* Center Peek (Card Modal) & Side Peek (Drawer) Overlay */}
       <Show when={peekState() && peekNode()}>
         {(() => {
           let peekPanelRef: HTMLDivElement | undefined;
@@ -288,13 +286,11 @@ export function PageModalsGroup() {
           }}
         </Show>
 
-        <Show when={quickCaptureOpen()}>
+        <Show when={newItemOpen()}>
           <Loading fallback={null}>
-            <QuickCaptureModal
-              containers={treePages()}
-              nodes={nonTemplateNodes()}
+            <NewItemModal
+              pages={treePages()}
               collections={allCollectionTargets()}
-              pageTemplates={pageTemplates()}
               workspaceName={workspace()?.name}
               defaultPageId={focusedTab()?.containerId ?? currentPageId()}
               defaultCollectionBlockId={
@@ -303,18 +299,14 @@ export function PageModalsGroup() {
                   ? expandedBlockId()
                   : null
               }
-              initialTitle={capturePrefill()?.title}
-              initialBody={capturePrefill()?.body}
-              askConfirm={askConfirm}
+              isPinned={isPinned}
+              initialTitle={newItemPrefill()?.title}
+              initialBody={newItemPrefill()?.body}
               onClose={() => {
-                setCapturePrefill(null);
-                setQuickCaptureOpen(false);
+                setNewItemPrefill(null);
+                setNewItemOpen(false);
               }}
-              onOpenNode={openNode}
-              onMoveNode={(n) => setMoveNodeTarget(n)}
-              onUploadFile={(file) => handleUploadFile(file)}
-              onSaveAsTemplate={handleSaveTemplateFromQuickCapture}
-              onCapture={handleQuickCaptureSubmit}
+              onCreate={(opts) => handleNewItemSubmit({ ...opts, openAfter: true })}
             />
           </Loading>
         </Show>

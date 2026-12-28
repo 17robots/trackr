@@ -1,6 +1,6 @@
 // trackr-desktop: single self-contained Trackr desktop app (Linux GTK+WebKitGTK,
-// macOS Cocoa+WKWebView, Windows Win32+WebView2) with the Trackr vault server
-// and built web UI compiled right into the same binary.
+// macOS Cocoa+WKWebView, Windows Win32+WebView2 via shared deps/kit/webview) with
+// the Trackr vault server and built web UI compiled right into the same binary.
 //
 //   trackr-desktop             open this computer's vaults
 //   trackr-desktop FOLDER      open the vaults in FOLDER
@@ -19,20 +19,17 @@ use json "core/encoding/json"
 use "core/strings"
 use "std/console"
 use "std/fs"
-use "std/net/http"
-use "std/net/socket"
 use "std/process"
-use "std/time"
 use cli "../cli"
+use kitwebview "../deps/kit/webview"
 use srv "../server"
 use vaultname "../core/vaultname"
 
-// Local servers listen on a port picked from this range by the folder's
-// path, so the same folder gets the same address (and keeps the UI's saved
-// settings, which the browser engine stores per address) every time it opens.
+// Local servers listen on a deterministic port picked from this range by the
+// folder's path, so the same folder gets the same address (and keeps the UI's
+// saved settings, which the browser engine stores per address) every time it opens.
 const PortBase: u16 = 27000
 const PortSpan: u16 = 1000
-const PortTries: u16 = 40
 
 // Environment passed on to the local server: enough for backups, PDF reports,
 // native pickers (Wayland/X11/portal/macOS/Windows), and time zones.
@@ -67,33 +64,12 @@ nocopy struct LocalServer {
   url: str,
 }
 
-fn is_safe_http_url(raw: str) bool {
-  if raw.len < 8 { return false }
-  for b in raw {
-    if b < 0x20 || b == 0x7f || b == ' ' || b == '\t' { return false }
-  }
-  // Case-insensitive http:// or https:// prefix with non-empty authority.
-  rest_start: usize = 0
-  if starts_with_icase(raw, "http://") {
-    rest_start = 7
-  } else if starts_with_icase(raw, "https://") {
-    rest_start = 8
-  } else {
-    return false
-  }
-  if rest_start >= raw.len { return false }
-  first := raw[rest_start]
-  if first == '/' || first == '?' || first == '#' || first == '\\' { return false }
-  return true
-}
-
 fn usage() i32 {
   console.println("usage: trackr-desktop                open this computer's vaults")
   console.println("       trackr-desktop FOLDER         open the vaults in FOLDER")
   console.println("       trackr-desktop NAME.trackr    open a vault (and its folder's other vaults)")
   console.println("       trackr-desktop --url URL      open a Trackr server")
-  console.println("       trackr-desktop --tray         enable close-to-tray for instant summon (Linux)")
-  console.println("       trackr-desktop --toggle       summon or hide a running tray instance (Linux)")
+  console.println("       trackr-desktop --capture      open Quick Capture directly")
   return 2
 }
 
@@ -117,20 +93,18 @@ fn main() i32 {
 
     url: str = ""
     target: str = ""
-    toggle_mode := false
-    tray_flag := false
+    capture_flag := false
     i: usize = 0
     for i < args.len {
       a := args[i]
       if a == "--help" || a == "-h" { return usage() }
-      if a == "--toggle" || a == "--summon" {
-        toggle_mode = a == "--toggle"
-        if platform_try_summon(toggle_mode) { return 0 }
+      if a == "--capture" {
+        capture_flag = true
         i += 1
         continue
       }
-      if a == "--tray" {
-        tray_flag = true
+      // Accept legacy tray/summon flags cleanly as no-ops so existing OS keybindings keep working.
+      if a == "--tray" || a == "--toggle" || a == "--summon" {
         i += 1
         continue
       }
@@ -146,14 +120,7 @@ fn main() i32 {
       i += 1
     }
 
-    if url.len == 0 && target.len == 0 && !tray_flag {
-      if platform_try_summon(false) { return 0 }
-    }
-    if tray_flag {
-      platform_enable_tray_mode()
-    }
-
-    if url.len > 0 && !is_safe_http_url(url) {
+    if url.len > 0 && !kitwebview.is_safe_http_url(url) {
       tell("only http:// and https:// URLs are allowed with --url")
       return 2
     }
@@ -173,32 +140,17 @@ fn main() i32 {
       }
     }
 
-    code := platform_run_window(url, problem, &server)
+    if capture_flag && url.len > 0 && problem.len == 0 && !strings.contains(url, "#") {
+      url = strings.format("{}#capture", url)
+    }
+
+    code := run_trackr_window(url, problem, &server)
     if server.running {
       stop_local_server(&server)
     }
     if problem.len > 0 { return 1 }
     return code
   }
-}
-
-fn problem_page(problem: str) str in region {
-  text := strings.make_builder(problem.len + 64)
-  for ch in problem {
-    if ch == '&' {
-      strings.push(&text, "&amp;")
-    } else if ch == '<' {
-      strings.push(&text, "&lt;")
-    } else if ch == '>' {
-      strings.push(&text, "&gt;")
-    } else {
-      strings.push_byte(&text, ch)
-    }
-  }
-  return strings.format(
-    "<!doctype html><html><head><meta charset=utf-8><title>Trackr</title><style>body{{background:#1b1b1b;color:#ddd;font:15px system-ui,sans-serif;margin:0;display:flex;align-items:center;justify-content:center;height:100vh}}main{{max-width:560px;padding:24px}}h1{{font-size:18px;margin:0 0 12px}}p{{line-height:1.5;color:#bbb}}</style></head><body><main class=problem><h1>Trackr can't open this</h1><p>{}</p></main></body></html>",
-    strings.text(&text),
-  )
 }
 
 // What the local server serves and which page the window opens first.
@@ -236,7 +188,7 @@ fn start_local_server(argv0: str, target: str) LocalServer!io.IoErr in region {
     console.println("trackr-desktop: connecting to running Trackr server on port {}", sharing.port)
     return .{ running: false, url: strings.format("http://127.0.0.1:{}/{}", sharing.port, opening.page) }
   }
-  if sharing.enabled && accepts_connections(sharing.port) {
+  if sharing.enabled && kitwebview.is_tcp_port_open("127.0.0.1", sharing.port) {
     tell(strings.format("port {} is already in use by another service (not Trackr)", sharing.port))
     fail .AlreadyExists
   }
@@ -246,13 +198,15 @@ fn start_local_server(argv0: str, target: str) LocalServer!io.IoErr in region {
     tell("could not locate trackr-desktop executable")
     fail .NotFound
   }
-  exe_dir := directory_of(self_exe)
+  exe_dir := kitwebview.directory_of(self_exe)
   ui := optional_ui_directory(exe_dir)
   port: u16 = 0
   if sharing.enabled {
     port = sharing.port
   } else {
-    port = try free_port(opening.folder)
+    preferred := kitwebview.deterministic_port(opening.folder, PortBase, PortSpan)
+    port = kitwebview.pick_available_port(preferred, PortBase, PortSpan)
+    if port == 0 { fail .AlreadyExists }
   }
 
   argv: [14]str
@@ -295,7 +249,12 @@ fn start_local_server(argv0: str, target: str) LocalServer!io.IoErr in region {
     console.println("trackr-desktop: opening {} (local server on port {})", opening.folder, port)
   }
   child := try process.spawn(self_exe, argv[..argc], .{ environment: env, group: true })
-  try wait_until_listening(child, port)
+  kitwebview.wait_for_http_health(child, "127.0.0.1", port, "/api/v1/meta", "\"trackr\"", 15000) catch err {
+    if err == .Unsupported {
+      tell("trackr serve exited before becoming ready; see the console for why")
+    }
+    fail err
+  }
   return .{ running: true, child: child, url: strings.format("http://127.0.0.1:{}/{}", port, opening.page) }
 }
 
@@ -333,7 +292,7 @@ fn resolve_opening(given: str) Opening!io.IoErr in region {
     tell(strings.format("{} doesn't exist. Open its folder and make it with New vault.", path))
     fail .NotFound
   }
-  folder := directory_of(path)
+  folder := kitwebview.directory_of(path)
   file := path[folder.len + 1..]
   if folder.len == 0 { folder = "/" }
   // The vault the server opens this file as, by the same rule it uses.
@@ -367,18 +326,9 @@ fn is_abs_path(p: str) bool {
 }
 
 fn absolute_path(given: str) str!io.IoErr in region {
-  if is_abs_path(given) { return trimmed_slashes(given) }
+  if is_abs_path(given) { return kitwebview.trimmed_slashes(given) }
   cwd := try process.current_directory()
-  return trimmed_slashes(strings.format("{}/{}", trimmed_slashes(cwd), given))
-}
-
-fn directory_of(path: str) str {
-  i := path.len
-  for i > 0 {
-    i -= 1
-    if path[i] == '/' || path[i] == '\\' { return path[..i] }
-  }
-  return ""
+  return kitwebview.trimmed_slashes(strings.format("{}/{}", kitwebview.trimmed_slashes(cwd), given))
 }
 
 // Explicit TRACKR_UI_DIR override, or disk fallback only when no embedded UI was
@@ -397,85 +347,8 @@ fn optional_ui_directory(exe_dir: str) str in region {
   return ""
 }
 
-// The first port in this folder's run of the range that nothing listens on,
-// with an ephemeral randomized fallback if the deterministic window is full.
-fn free_port(folder: str) u16!io.IoErr {
-  // FNV-1a, kept to 32 bits.
-  hash: u64 = 2166136261
-  for b in folder {
-    hash = ((hash ^ b) * 16777619) & 0xFFFFFFFF
-  }
-  start := #cast(u16, hash % PortSpan)
-  for t in 0..PortTries {
-    port := PortBase + (start + t) % PortSpan
-    if port_is_free(port) { return port }
-  }
-  // Ephemeral fallback in 32768..60999 seeded by PID and wall clock.
-  now := time.realtime_now()
-  seed: u64 = (hash ^ #cast(u64, process.process_id()) ^ #cast(u64, now.nanoseconds) ^ ((#cast(u64, now.seconds) & 0xFFFFFFFF) << 16)) & 0x0000000FFFFFFFFF
-  for _ in 0..64 {
-    seed = (((seed & 0x0000000FFFFFFFFF) * 16777619) ^ (seed >> 28) ^ 0x9E3779B9) & 0x0000000FFFFFFFFF
-    port := #cast(u16, 32768 + ((seed >> 8) % 28232))
-    if port_is_free(port) { return port }
-  }
-  fail .AlreadyExists
-}
-
-fn port_is_free(port: u16) bool {
-  fd := socket.open(socket.AddressFamilyIpv4, socket.SocketStream, 0) catch { return false }
-  defer socket.close(fd)
-  address := socket.ipv4(127, 0, 0, 1, port)
-  socket.bind_ipv4(fd, &address) catch { return false }
-  return true
-}
-
-// Waits up to 15 seconds for the Trackr server to answer /api/v1/meta; fails
-// early if it exits (a vault it can't open or a port race, say).
-// Uses an adaptive poll (2ms -> 5ms -> 10ms) so fast local startups open immediately.
-fn wait_until_listening(child: *process.Child, port: u16) !io.IoErr {
-  elapsed_ms: i64 = 0
-  for elapsed_ms < 15000 {
-    status := try process.wait(child, true)
-    if status.finished {
-      region scratch {
-        tell(strings.format("trackr serve exited (code {}, signal {}); see the console for why", status.code, status.signal))
-      }
-      fail .Unsupported
-    }
-    region scratch {
-      if is_trackr_server(port) { return }
-    }
-    step_ms: i64 = 10
-    if elapsed_ms < 100 {
-      step_ms = 2
-    } else if elapsed_ms < 500 {
-      step_ms = 5
-    }
-    time.sleep(step_ms * time.Millisecond)
-    elapsed_ms += step_ms
-  }
-  fail .WouldBlock
-}
-
-fn is_trackr_server(port: u16) bool in region {
-  if !accepts_connections(port) { return false }
-  hdrs: [0]http.Header
-  url := strings.format("http://127.0.0.1:{}/api/v1/meta", port)
-  reply := http.client_request(url, "GET", hdrs[..], "") catch { return false }
-  if reply.status != 200 { return false }
-  doc := json.parse_borrowed_bytes(reply.body) catch &json.Nil
-  if !json.is_object(doc) { return false }
-  name := json.get<str>(doc, "name") catch ""
-  proto := json.get<str>(doc, "protocol") catch ""
-  return name == "trackr" && proto == "v1"
-}
-
-fn accepts_connections(port: u16) bool {
-  fd := socket.open(socket.AddressFamilyIpv4, socket.SocketStream, 0) catch { return false }
-  defer socket.close(fd)
-  address := socket.ipv4(127, 0, 0, 1, port)
-  socket.connect_ipv4(fd, &address) catch { return false }
-  return true
+fn is_trackr_server(port: u16) bool {
+  return kitwebview.probe_http_health("127.0.0.1", port, "/api/v1/meta", "\"trackr\"")
 }
 
 fn forwarded_environment() []str in region {

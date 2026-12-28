@@ -277,7 +277,7 @@ export interface TrashedBlock {
   host_trashed: boolean;
 }
 
-export type NotionColor =
+export type TagColor =
   | "gray"
   | "brown"
   | "orange"
@@ -323,7 +323,7 @@ export interface CollectionFieldSpec {
   name: string;
   type: CollectionFieldType;
   choices?: string[];
-  choiceColors?: Record<string, NotionColor>;
+  choiceColors?: Record<string, TagColor>;
   sourceCollectionId?: number;
   relationTarget?: string;
   twoWay?: boolean;
@@ -1440,7 +1440,7 @@ export function pillColorsForValue(
     : { bg: "rgba(255, 255, 255, 0.07)", fg: "#cbd5e1", border: "rgba(255, 255, 255, 0.14)" };
 }
 
-/** Parse Obsidian-style `aliases` / `alias` property on a node into clean alias strings. */
+/** Parse `aliases` / `alias` property on a node into clean alias strings. */
 export function parseNodeAliases(node: TrackrNode): string[] {
   const raw =
     node.props?.aliases ??

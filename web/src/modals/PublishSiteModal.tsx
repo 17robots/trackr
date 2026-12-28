@@ -29,7 +29,7 @@ export interface PublishSiteModalProps {
 type PublishTab = "overview" | "appearance" | "privacy" | "hosting";
 
 const ACCENT_SWATCHES = [
-  { hex: "#7c5cff", label: "Obsidian Purple" },
+  { hex: "#7c5cff", label: "Violet" },
   { hex: "#3b82f6", label: "Indigo Blue" },
   { hex: "#10b981", label: "Emerald" },
   { hex: "#f59e0b", label: "Amber" },
@@ -344,7 +344,7 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
         tabindex={-1}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Calm Obsidian Header */}
+        {/* Header */}
         <div class="pub-studio-head">
           <div class="pub-studio-title-wrap">
             <div class="pub-studio-title-row">
@@ -409,7 +409,7 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
           </div>
         </div>
 
-        {/* Minimalist Obsidian Underline Tabs */}
+        {/* Underline Tabs */}
         <div class="pub-studio-tabs" role="tablist">
           {(
             [
@@ -742,7 +742,7 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
               <div class="pub-setting-row">
                 <div class="pub-setting-info">
                   <div class="pub-setting-name">Interactive local graph</div>
-                  <div class="pub-setting-desc">Obsidian-style clickable connection graph in the right sidebar.</div>
+                  <div class="pub-setting-desc">Interactive clickable connection graph in the right sidebar.</div>
                 </div>
                 <SwitchBtn
                   checked={showGraph()}

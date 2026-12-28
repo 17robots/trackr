@@ -1,12 +1,12 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, type Element as SolidElement } from "solid-js";
 import {
   formatDateRangeValue,
-  notionColorForValue,
+  tagColorForValue,
   parseCheckboxValue,
   parseDateRange,
   type CalendarSpan,
   type ColumnSummaryAgg,
-  type NotionColor,
+  type TagColor,
   type PropValue,
   type TrackrNode,
 } from "./api";
@@ -41,7 +41,7 @@ export interface CalendarViewProps {
   dateFieldOptions?: string[];
   onChangeDateField?: (field: string) => void;
   statusField?: string;
-  statusColors?: Record<string, NotionColor>;
+  statusColors?: Record<string, TagColor>;
   /** Optional map of nodeId -> source collection name (for multi-source color coding & legend). */
   collectionNameByNodeId?: ReadonlyMap<number, string>;
   /** Color-coding strategy: "auto" uses source collection when 2+ collections are merged. */
@@ -380,7 +380,7 @@ export function CalendarView(props: CalendarViewProps) {
       counts.set(src, (counts.get(src) ?? 0) + 1);
     }
     return Array.from(counts.entries())
-      .map(([name, count]) => ({ name, count, color: notionColorForValue(name) }))
+      .map(([name, count]) => ({ name, count, color: tagColorForValue(name) }))
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
   });
 
@@ -1130,18 +1130,18 @@ export function CalendarView(props: CalendarViewProps) {
   function colorForNode(n: TrackrNode) {
     if (effectiveColorBy() === "collection") {
       const src = props.collectionNameByNodeId?.get(n.id)?.trim();
-      if (src) return notionColorForValue(src);
+      if (src) return tagColorForValue(src);
     }
     const sf = props.statusField;
     if (sf && n.props[sf] !== undefined) {
-      return notionColorForValue(String(n.props[sf]), props.statusColors);
+      return tagColorForValue(String(n.props[sf]), props.statusColors);
     }
     if (n.props.status !== undefined) {
-      return notionColorForValue(String(n.props.status), props.statusColors);
+      return tagColorForValue(String(n.props.status), props.statusColors);
     }
-    if (n.props.priority !== undefined) return notionColorForValue(String(n.props.priority));
+    if (n.props.priority !== undefined) return tagColorForValue(String(n.props.priority));
     // "item" keeps the color rows had when they still had kinds.
-    return notionColorForValue(n.models[0] ?? "item");
+    return tagColorForValue(n.models[0] ?? "item");
   }
 
   const filteredUnscheduled = createMemo(() => {
@@ -1912,7 +1912,7 @@ export function CalendarView(props: CalendarViewProps) {
         </For>
       </div>
 
-      {/* Mobile Selected-Day Agenda (Apple/Notion Calendar style on narrow screens) */}
+      {/* Mobile Selected-Day Agenda (compact calendar style on narrow screens) */}
       {(() => {
         const selectedIso = () => focusedDate() || todayIso;
         const dayItems = () => nodesByDate().map.get(selectedIso()) ?? [];

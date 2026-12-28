@@ -1,0 +1,191 @@
+// Subtree Read/Write Page ACLs (`page_acl`).
+//
+// Backwards-compatible default: vaults with no `page_acl` rows incur zero
+// overhead and remain open to all vault members.
+//
+// Rules support:
+//   - Per-user grants/denies: (node_id, "alice", "view" | "edit" | "owner" | "none")
+//   - Subtree default wildcard: (node_id, "*", "none" | "view" | "edit")
+// Walking up parent_id from a node to root:
+//   1. Nearest explicit rule for `username` wins over `*` at the same or higher ancestor.
+//   2. Nearest `*` rule applies when no more-specific user rule overrides it.
+//   3. Vault owners and server admins always have full visibility.
+
+use "core/io"
+use "core/strings"
+use orm "../deps/dyn_orm/orm"
+
+pub struct PageAclRule {
+  workspace_id: i64,
+  node_id: i64,
+  username: str,
+  role: str,
+  updated_at: str,
+}
+
+struct AclNodeParent {
+  id: i64,
+  parent_id: orm.Null<i64>,
+}
+
+pub fn ensure_page_acl_tables(db: *const orm.Db) !io.IoErr {
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS page_acl (workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, username TEXT NOT NULL, role TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, node_id, username))",
+  )
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_page_acl_ws_user ON page_acl(workspace_id, username)") catch 0
+}
+
+pub fn normalize_acl_role(raw: str) str {
+  s := strings.trim(raw)
+  if strings.equal_ascii_fold(s, "none") { return "none" }
+  if strings.equal_ascii_fold(s, "view") { return "view" }
+  if strings.equal_ascii_fold(s, "edit") { return "edit" }
+  if strings.equal_ascii_fold(s, "owner") { return "owner" }
+  return ""
+}
+
+pub fn set_page_acl(eng: *Engine, workspace_id: i64, node_id: i64, username: str, role_raw: str) PageAclRule!io.IoErr in region {
+  _ = try get_node(eng, workspace_id, node_id)
+  user := strings.trim(username)
+  role := normalize_acl_role(role_raw)
+  if user.len == 0 || user.len > 128 {
+    set_last_error(eng, "username is required")
+    fail .InvalidInput
+  }
+  if role.len == 0 {
+    set_last_error(eng, "role must be none, view, edit, or owner")
+    fail .InvalidInput
+  }
+  now := now_iso()
+  _ = try orm.exec_sql(
+    &eng.db,
+    "INSERT INTO page_acl (workspace_id, node_id, username, role, updated_at) VALUES ({}, {}, {}, {}, {}) ON CONFLICT(workspace_id, node_id, username) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at",
+    workspace_id,
+    node_id,
+    user,
+    role,
+    now,
+  )
+  return .{
+    workspace_id: workspace_id,
+    node_id: node_id,
+    username: #clone(user),
+    role: role,
+    updated_at: now,
+  }
+}
+
+pub fn delete_page_acl(eng: *Engine, workspace_id: i64, node_id: i64, username: str) !io.IoErr {
+  _ = try orm.exec_sql(
+    &eng.db,
+    "DELETE FROM page_acl WHERE workspace_id = {} AND node_id = {} AND username = {}",
+    workspace_id,
+    node_id,
+    strings.trim(username),
+  )
+}
+
+pub fn list_page_acl(eng: *const Engine, workspace_id: i64, node_id: i64) []PageAclRule!io.IoErr in region {
+  return try orm.query_sql<PageAclRule>(
+    &eng.db,
+    "SELECT workspace_id, node_id, username, role, updated_at FROM page_acl WHERE workspace_id = {} AND node_id = {} ORDER BY username",
+    workspace_id,
+    node_id,
+  )
+}
+
+pub fn workspace_has_page_acls(eng: *const Engine, workspace_id: i64) bool in region {
+  rows := orm.query_sql<IdRow>(
+    &eng.db,
+    "SELECT 1 AS id FROM page_acl WHERE workspace_id = {} LIMIT 1",
+    workspace_id,
+  ) catch []
+  return rows.len > 0
+}
+
+// Resolves the set of node IDs hidden from `username` in `workspace_id`.
+// Returns an empty map when caller is owner/admin, unauthenticated local, or
+// the workspace defines no `page_acl` rules.
+pub fn hidden_node_ids_for_user(
+  eng: *const Engine,
+  workspace_id: i64,
+  username: str,
+  is_owner_or_admin: bool,
+) map[i64]bool in region {
+  hidden: map[i64]bool
+  if is_owner_or_admin { return #take(&hidden) }
+  user := strings.trim(username)
+  if user.len == 0 { return #take(&hidden) }
+  if !workspace_has_page_acls(eng, workspace_id) { return #take(&hidden) }
+
+  rules := orm.query_sql<PageAclRule>(
+    &eng.db,
+    "SELECT workspace_id, node_id, username, role, updated_at FROM page_acl WHERE workspace_id = {} AND (username = '*' OR lower(username) = lower({}))",
+    workspace_id,
+    user,
+  ) catch []
+  if rules.len == 0 { return #take(&hidden) }
+
+  user_role: map[i64]str
+  wild_role: map[i64]str
+  for r in rules {
+    if r.username == "*" {
+      wild_role[r.node_id] = r.role
+    } else {
+      user_role[r.node_id] = r.role
+    }
+  }
+
+  parents := orm.query_sql<AclNodeParent>(
+    &eng.db,
+    "SELECT id, parent_id FROM nodes WHERE workspace_id = {}",
+    workspace_id,
+  ) catch []
+  parent_map: map[i64]i64
+  for p in parents {
+    if p.parent_id.valid {
+      parent_map[p.id] = p.parent_id.value
+    } else {
+      parent_map[p.id] = 0
+    }
+  }
+
+  for p in parents {
+    cur := p.id
+    effective := ""
+    for depth in 0..64 {
+      _ = depth
+      if cur <= 0 { break }
+      ur := user_role[cur] catch ""
+      if ur.len > 0 {
+        effective = ur
+        break
+      }
+      wr := wild_role[cur] catch ""
+      if wr.len > 0 {
+        effective = wr
+        break
+      }
+      cur = parent_map[cur] catch 0
+    }
+    if effective == "none" {
+      hidden[p.id] = true
+    }
+  }
+  return #take(&hidden)
+}
+
+pub fn can_user_read_node(
+  eng: *const Engine,
+  workspace_id: i64,
+  node_id: i64,
+  username: str,
+  is_owner_or_admin: bool,
+) bool in region {
+  if is_owner_or_admin || strings.trim(username).len == 0 { return true }
+  hidden := hidden_node_ids_for_user(eng, workspace_id, username, false)
+  defer #clear(&hidden)
+  is_hidden := hidden[node_id] catch false
+  return !is_hidden
+}

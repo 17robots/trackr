@@ -7,7 +7,7 @@ import {
   type CollectionFieldSpec,
   type FormField,
   type ModelForm,
-  type NotionColor,
+  type TagColor,
   type PageBlock,
   type PropValue,
   type SavedBaseView,
@@ -20,7 +20,7 @@ export interface DerivedCollectionField {
   kind: "select" | "checkbox" | "date" | "number" | "text";
   fieldType?: string;
   choices: string[];
-  choiceColors?: Record<string, NotionColor>;
+  choiceColors?: Record<string, TagColor>;
   computed?: boolean;
   modelField?: FormField;
 }

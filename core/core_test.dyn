@@ -125,7 +125,7 @@ fn test_workspace_models_nodes_and_collections() {
     testing.expect(alpha_tasks.len == 1, "local query returns 1 task in Alpha")
     testing.expect(alpha_tasks[0].id == t1.id, "local query matched Ship v0.1")
 
-    // 2. Global collection query (Obsidian Bases style): all tasks across workspace
+    // 2. Global collection query: all tasks across workspace
     all_tasks := query_collection(eng, .{
       workspace_id: ws.id,
       scope: .Global,

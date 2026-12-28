@@ -198,7 +198,7 @@ export function AccountSecurityTab(props: AccountSecurityTabProps) {
                   <button
                     type="button"
                     class="btn compact"
-                    title="Copy ready-to-paste MCP client JSON config for Claude, Cursor, or T3 Code"
+                    title="Copy ready-to-paste MCP client JSON config for Claude, Cursor, or Duet"
                     onClick={() => props.onCopyText(mcpJson(), "MCP JSON config")}
                   >
                     Copy MCP JSON

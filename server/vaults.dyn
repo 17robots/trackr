@@ -237,10 +237,12 @@ fn init_vault_slot(slot: *VaultSlot, name: str, file: str, full_path: str, title
     slot.file = #clone(file)
     slot.full_path = path
     slot.app = .{ engine: eng }
+    init_reader_pool(&slot.app)
     slot.table = http.router(make_server_routes(), &slot.app)
   }
   slot.table.fallback = handle_fallback
   if slot.table.failed {
+    close_reader_pool(&slot.app)
     core.close_engine(slot.app.engine)
     slot.app.engine = nil
     #clear(&slot.mem)
@@ -753,6 +755,7 @@ fn handle_archive_vault_slot(res: *http.Response, req: *const http.Request, slot
     return
   }
   {
+    close_reader_pool(&slot.app)
     sq.checkout(&slot.app.db_gate)
     defer sq.checkin(&slot.app.db_gate)
     core.close_engine(slot.app.engine)
@@ -1089,6 +1092,7 @@ fn remove_copy_slot(res: *http.Response, req: *const http.Request, slot: *VaultS
     return
   }
   {
+    close_reader_pool(&slot.app)
     sq.checkout(&slot.app.db_gate)
     defer sq.checkin(&slot.app.db_gate)
     core.close_engine(slot.app.engine)

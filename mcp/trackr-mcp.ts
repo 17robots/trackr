@@ -49,11 +49,11 @@ import { PROMPTS, TOOLS } from "./tools";
 export { discoverDesktopUrl, parseMcpConfig, PROMPTS, TOOLS, type McpRuntimeConfig };
 
 const SERVER_NAME = "trackr-mcp";
-const SERVER_VERSION = "0.31.8";
+const SERVER_VERSION = "0.31.9";
 const PROTOCOL_VERSION = "2024-11-05";
 
 const SERVER_INSTRUCTIONS = [
-  "Trackr is a local-first workspace combining Obsidian-style Markdown notes (with [[wikilinks]] and backlinks), Notion-style Collections with 17 Views, typed DCF 0.6 Models, server-side Automations, managed OAuth Connections, and Report Studio.",
+  "Trackr is a local-first workspace combining Markdown notes (with [[wikilinks]] and backlinks), structured Collections with 17 Views, typed DCF 0.6 Models, server-side Automations, managed OAuth Connections, and Report Studio.",
   "How to work effectively and safely with Trackr:",
   "- On a multi-vault server (--vaults / Trackr Desktop), call trackr_list_vaults first if you aren't sure which vault to use; every vault-scoped tool accepts an optional `vault` parameter.",
   "- Call trackr_get_blueprint to learn the workspace's models, fields, choices, and page tree before creating or editing structured items.",

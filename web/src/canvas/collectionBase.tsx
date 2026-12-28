@@ -299,7 +299,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         collectionNameByNodeId={sourceCollectionNames()}
         headerLeft={
           !expanded ? (
-            <span class="block-title notion-db-title">
+            <span class="block-title collection-block-title">
               <Show when={props.editMode && !isFullPageDb()}>
                 <span
                   class="block-inline-grip"

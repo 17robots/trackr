@@ -1,7 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import {
-  ALL_NOTION_COLORS,
-  notionColorForValue,
+  ALL_TAG_COLORS,
+  tagColorForValue,
   parseMultiValue,
   relationCandidatesAny,
   type CollectionFieldType,
@@ -46,7 +46,7 @@ export function SelectOptionsEditor(p: {
       additions.push({
         id: nextOptDraftId(),
         label: part,
-        color: notionColorForValue(part),
+        color: tagColorForValue(part),
       });
     }
     if (additions.length > 0) {
@@ -139,7 +139,7 @@ export function SelectOptionsEditor(p: {
                   </div>
                   <Show when={pickerOpen()}>
                     <div class="opt-swatch-row">
-                      <For each={ALL_NOTION_COLORS}>
+                      <For each={ALL_TAG_COLORS}>
                         {(c) => (
                           <button
                             type="button"

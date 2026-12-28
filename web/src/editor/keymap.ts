@@ -17,7 +17,7 @@ import { docRows, rowAtLine, rowEndingAt, rowStartingAt } from "./embedBlocks";
 import type { createEmbedSlots } from "./embedSlots";
 import type { FindReplace } from "./findReplace";
 import { foldedHeadingEndLine } from "./headingFold";
-import type { ObsidianEditorProps } from "./types";
+import type { MarkdownEditorProps } from "./types";
 import { exitVimInsertIfLoaded } from "./vim";
 
 /**
@@ -28,7 +28,7 @@ import { exitVimInsertIfLoaded } from "./vim";
  */
 export function createEditorKeymap(
   props: Pick<
-    ObsidianEditorProps,
+    MarkdownEditorProps,
     | "embedBlockIds"
     | "mode"
     | "vimMode"
@@ -480,6 +480,10 @@ export function createEditorKeymap(
       },
       {
         key: "Mod-k",
+        run: (view) => wrapAsLink(view),
+      },
+      {
+        key: "Mod-Shift-k",
         run: (view) => wrapAsLink(view),
       },
       {

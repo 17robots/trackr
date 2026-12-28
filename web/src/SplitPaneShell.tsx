@@ -1,6 +1,6 @@
 import { Show, type Element as SolidElement } from "solid-js";
 import { TabPickerPopover, type TabPickerCandidate } from "./modals/TabPickerPopover";
-import { IconChevronDown } from "./Icons";
+import { IconChevronsUpDown } from "./Icons";
 
 export interface SplitPaneShellProps<C extends TabPickerCandidate> {
   icon: string;
@@ -52,7 +52,9 @@ export function SplitPaneShell<C extends TabPickerCandidate>(props: SplitPaneShe
               <span class="muted" style="font-size: 12px; flex-shrink: 0">◫</span>
               <span class="ws-tab-icon" style="flex-shrink: 0">{props.icon}</span>
               <span class="split-pane-title">{props.title}</span>
-              <IconChevronDown size={11} />
+              <span class="base-caret" aria-hidden="true">
+                <IconChevronsUpDown size={12} />
+              </span>
             </button>
 
             <Show when={props.pickerOpen}>

@@ -767,6 +767,158 @@ export class TrackrClient {
     );
   }
 
+  queryCollectionBlock(
+    wsId: number,
+    blockId: number,
+    input: {
+      filters?: Array<{ field: string; op: string; value?: string; join?: "and" | "or"; disabled?: boolean }>;
+      search?: string;
+      sort_field?: string;
+      sort_desc?: boolean;
+      group_by?: string;
+      agg_field?: string;
+      offset?: number;
+      limit?: number;
+      omit_body?: boolean;
+    },
+  ) {
+    return this.request<{
+      total: number;
+      offset: number;
+      limit: number;
+      has_more: boolean;
+      summary: { count: number; num_count: number; sum?: number; avg?: number; min?: number; max?: number };
+      groups: Array<{
+        value: string;
+        stats: { count: number; num_count: number; sum?: number; avg?: number; min?: number; max?: number };
+      }>;
+      nodes: TrackrNode[];
+    }>(
+      `/api/v1/workspaces/${wsId}/blocks/${blockId}/query`,
+      { method: "POST", body: JSON.stringify(input) },
+      { readOnly: true },
+    );
+  }
+
+  listPublicForms(wsId: number) {
+    return this.request<{
+      forms: Array<{
+        token: string;
+        workspace_id: number;
+        block_id: number;
+        title: string;
+        description: string;
+        submit_label: string;
+        success_message: string;
+        enabled: boolean;
+        expires_at: string;
+        submissions_count: number;
+        path: string;
+        created_at: string;
+        updated_at: string;
+      }>;
+    }>(`/api/v1/workspaces/${wsId}/forms`, undefined, { readOnly: true });
+  }
+
+  getBlockPublicForm(wsId: number, blockId: number) {
+    return this.request<{
+      form: {
+        token: string;
+        workspace_id: number;
+        block_id: number;
+        title: string;
+        description: string;
+        submit_label: string;
+        success_message: string;
+        enabled: boolean;
+        expires_at: string;
+        submissions_count: number;
+        path: string;
+      } | null;
+    }>(`/api/v1/workspaces/${wsId}/blocks/${blockId}/form`, undefined, { readOnly: true });
+  }
+
+  upsertBlockPublicForm(
+    wsId: number,
+    blockId: number,
+    patch: {
+      title?: string;
+      description?: string;
+      submit_label?: string;
+      success_message?: string;
+      enabled?: boolean;
+      expires_at?: string;
+    },
+  ) {
+    return this.request<{ form: { token: string; path: string; enabled: boolean } }>(
+      `/api/v1/workspaces/${wsId}/blocks/${blockId}/form`,
+      { method: "PUT", body: JSON.stringify(patch) },
+    );
+  }
+
+  deleteBlockPublicForm(wsId: number, blockId: number) {
+    return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/blocks/${blockId}/form`, {
+      method: "DELETE",
+    });
+  }
+
+  listPageAcl(wsId: number, nodeId: number) {
+    return this.request<{
+      rules: Array<{ workspace_id: number; node_id: number; username: string; role: "none" | "view" | "edit" | "owner"; updated_at: string }>;
+    }>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/acl`, undefined, { readOnly: true });
+  }
+
+  upsertPageAcl(wsId: number, nodeId: number, username: string, role: "none" | "view" | "edit" | "owner") {
+    return this.request<{
+      rules: Array<{ workspace_id: number; node_id: number; username: string; role: string; updated_at: string }>;
+    }>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}/acl`, {
+      method: "PUT",
+      body: JSON.stringify({ username, role }),
+    });
+  }
+
+  deletePageAcl(wsId: number, nodeId: number, username: string) {
+    return this.request<{ ok: boolean }>(
+      `/api/v1/workspaces/${wsId}/nodes/${nodeId}/acl/${encodeURIComponent(username)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  listNotifications(wsId: number, opts?: { unreadOnly?: boolean; limit?: number }) {
+    const params = new URLSearchParams();
+    if (opts?.unreadOnly) params.set("unread", "1");
+    if (opts?.limit) params.set("limit", String(opts.limit));
+    const qs = params.toString();
+    return this.request<{
+      unread_count: number;
+      notifications: Array<{
+        id: number;
+        workspace_id: number;
+        recipient: string;
+        actor: string;
+        kind: string;
+        node_id: number | null;
+        title: string;
+        body: string;
+        read_at: string;
+        unread: boolean;
+        created_at: string;
+      }>;
+    }>(`/api/v1/workspaces/${wsId}/notifications${qs ? `?${qs}` : ""}`, undefined, { readOnly: true });
+  }
+
+  markNotificationRead(wsId: number, id: number) {
+    return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/notifications/${id}/read`, {
+      method: "POST",
+    });
+  }
+
+  markAllNotificationsRead(wsId: number) {
+    return this.request<{ ok: boolean }>(`/api/v1/workspaces/${wsId}/notifications/read-all`, {
+      method: "POST",
+    });
+  }
+
   eventsHead(wsId: number) {
     return this.request<{ seq: number }>(`/api/v1/workspaces/${wsId}/events/head`);
   }

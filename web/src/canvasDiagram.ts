@@ -81,7 +81,7 @@ interface CanvasColorPreset {
   border: string;
 }
 
-/** Obsidian / JSON Canvas 1.0 color presets (1..6). */
+/** JSON Canvas 1.0 color presets (1..6). */
 export const CANVAS_COLOR_PRESETS: CanvasColorPreset[] = [
   {
     id: "1",
@@ -157,7 +157,7 @@ export function resolveCanvasColor(color?: string): {
   return null;
 }
 
-/** Returns true if a Trackr node is an Obsidian-style Canvas diagram page. */
+/** Returns true if a Trackr node is a Canvas diagram page. */
 export function isCanvasPageNode(node: Partial<Pick<TrackrNode, "props" | "view_mode">> | null | undefined): boolean {
   return explicitView(node) === "canvas";
 }
@@ -302,7 +302,7 @@ export function parseCanvasDocument(raw: string): CanvasDocument {
   }
 }
 
-/** Serialize a CanvasDocument to Obsidian-compatible JSON Canvas 1.0 format. */
+/** Serialize a CanvasDocument to JSON Canvas 1.0 format. */
 export function serializeCanvasDocument(doc: CanvasDocument): string {
   const cleanNodes = doc.nodes.map((n) => {
     const out: Record<string, unknown> = {
@@ -718,7 +718,7 @@ export interface SnapGuide {
 }
 
 /**
- * Compute live Figma/Obsidian-style alignment snap adjustment + visual guide lines
+ * Compute live canvas alignment snap adjustment + visual guide lines
  * while dragging a selection box relative to stationary nodes.
  */
 export function computeSmartSnap(

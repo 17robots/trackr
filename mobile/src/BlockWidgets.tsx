@@ -75,7 +75,7 @@ import {
 } from "./types";
 
 // ============================================================================
-// 1. Button Block Widget (matching desktop .notion-inline-btn)
+// 1. Button Block Widget (matching desktop .doc-inline-btn)
 // ============================================================================
 
 export interface ButtonBlockWidgetProps {
@@ -1075,7 +1075,7 @@ export function PageTileBlock({
     );
   }
 
-  // Case C: Notion-style inline page link row (clean row, no heavy outer box)
+  // Case C: Inline page link row (clean row, no heavy outer box)
   return (
     <>
       <View style={[styles.linkTileRow, { borderBottomColor: theme.rowSep }]}>

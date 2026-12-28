@@ -14,7 +14,7 @@ import {
 } from "../api";
 import type { Automation } from "../automations/model";
 import { isStatusLikeCol } from "../collectionEngine";
-import { IconChevronDown, IconPlay, IconZap } from "../Icons";
+import { IconChevronsUpDown, IconPlay, IconZap } from "../Icons";
 import { pageViewOf, viewIcon } from "../pageView";
 import { applyMultiSelectBulkMode } from "./collectionHelpers";
 import { rowActionNeedsIcon } from "./rowActions";
@@ -501,7 +501,7 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
                     setAutoMenuOpen(!autoMenuOpen());
                   }}
                 >
-                  <IconZap size={11} /> More <IconChevronDown size={11} />
+                  <IconZap size={11} /> More <IconChevronsUpDown size={11} class="base-caret" />
                 </button>
                 <Show when={autoMenuOpen()}>
                   <div
@@ -551,7 +551,7 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
                 setMoveQuery("");
               }}
             >
-              Move to ▾
+              Move to <IconChevronsUpDown size={11} class="base-caret" />
             </button>
             <Show when={moveMenuOpen()}>
               <div

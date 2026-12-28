@@ -51,6 +51,7 @@ jobs:
           mise exec -- dyn check desktop
           mise exec -- dyn test core
           mise exec -- dyn test server
+          mise exec -- dyn test cli
       - name: Build release binaries
         run: |
           mkdir -p build
@@ -98,13 +99,13 @@ jobs:
           test "$(stat -f%z core/report_renderer.mjs.gz)" -gt 10000
           test "$(stat -f%z cli/mcp_server.mjs.gz)" -gt 5000
       - name: Build native Cocoa + WKWebView bridge
-        run: python3 desktop/native/build.py --output build/libtrackr_webview.dylib
+        run: python3 deps/kit/webview/native/build.py --output build/libkit_webview.dylib
       - name: Build release binaries
         run: |
           mkdir -p build
           SQLITE_LIB="$(brew --prefix sqlite)/lib"
           DYN_LIBRARY_PATH="$SQLITE_LIB" mise exec -- dyn build . --release --output build/trackr
-          DYN_LIBRARY_PATH="$SQLITE_LIB" mise exec -- dyn build desktop --release --link build/libtrackr_webview.dylib --output build/trackr-desktop
+          DYN_LIBRARY_PATH="$SQLITE_LIB" mise exec -- dyn build desktop --release --link build/libkit_webview.dylib --output build/trackr-desktop
       - name: Package macOS DMG
         run: |
           RAW_VER="${GITHUB_REF_NAME#v}"
@@ -128,7 +129,7 @@ jobs:
       - name: Install Dyn SDK for Windows
         shell: pwsh
         run: |
-          $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.98/dyn-0.1.0-preview.98-windows-x86_64.zip"
+          $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.100/dyn-0.1.0-preview.100-windows-x86_64.zip"
           $expected = "b9e0d4402577e5e6b2d4ae416d8fddacd4cbb0d6c6042793da5fa3b2847c2da9"
           Invoke-WebRequest -Uri $url -OutFile dyn-sdk.zip
           $actual = (Get-FileHash -Path dyn-sdk.zip -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -163,13 +164,13 @@ jobs:
           Get-Item build/sqlite3.dll, build/libsqlite3.dll.a
       - name: Build native Win32 + WebView2 bridge
         shell: pwsh
-        run: python desktop/native/build.py --output build/trackr_webview.dll
+        run: python deps/kit/webview/native/build.py --output build/kit_webview.dll
       - name: Build release binaries
         shell: pwsh
         run: |
           $env:DYN_LIBRARY_PATH = (Resolve-Path build).Path
           dyn build . --release --output build/trackr.exe
-          dyn build desktop --release --link build/libtrackr_webview.dll.a --output build/trackr-desktop.exe
+          dyn build desktop --release --link build/libkit_webview.dll.a --output build/trackr-desktop.exe
       - name: Package Windows ZIP
         shell: pwsh
         run: ./packaging/windows/build-zip.ps1

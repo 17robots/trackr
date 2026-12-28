@@ -1,9 +1,10 @@
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
-import type { TrackrNode } from "./api";
+import type { TrackrClient, TrackrNode } from "./api";
 import { isDragLeavingElement } from "./dragTransfer";
 import { hotkeyHint } from "./hotkeys";
-import { IconChevronDown, IconPlus, IconSearch, IconSidebar } from "./Icons";
+import { IconChevronsUpDown, IconPlus, IconSearch, IconSidebar } from "./Icons";
+import { NotificationsBell } from "./NotificationsPopover";
 import { TabPickerPopover, type TabPickerCandidate } from "./modals/TabPickerPopover";
 import { pageIcon } from "./pageView";
 import { createKeySelector } from "./reactive";
@@ -53,6 +54,10 @@ export interface TabBarProps<C extends TabPickerCandidate> {
   onToggleRightSidebar?: () => void;
   stackedTabs?: boolean;
   onToggleStackedTabs?: () => void;
+  notificationsClient?: () => TrackrClient;
+  notificationsWorkspaceId?: number | null;
+  notificationsConnected?: boolean;
+  onOpenNotificationNodeId?: (nodeId: number) => void;
 }
 
 export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
@@ -81,7 +86,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
     top: number;
   } | null>(null);
 
-  // Detect newly opened tabs after initial mount so they expand in smoothly like Obsidian Desktop
+  // Detect newly opened tabs after initial mount so they expand in smoothly
   createEffect(
     () => props.tabs.map((t) => t.id),
     (ids) => {
@@ -667,7 +672,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
                           });
                         }}
                       >
-                        <IconChevronDown size={10} />
+                        <IconChevronsUpDown size={11} class="base-caret" />
                       </button>
                     </Show>
                     <span class="muted">/</span>
@@ -716,7 +721,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           <button
             type="button"
             class={props.stackedTabs ? "tabbar-icon-btn tabbar-desktop-only active" : "tabbar-icon-btn tabbar-desktop-only"}
-            title={props.stackedTabs ? "Exit Stacked Tabs (Sliding Panes)" : "Stacked Tabs (Obsidian Sliding Panes)"}
+            title={props.stackedTabs ? "Exit Stacked Tabs (Sliding Panes)" : "Stacked Tabs (Sliding Panes)"}
             aria-label="Toggle stacked tabs"
             onClick={() => props.onToggleStackedTabs?.()}
           >
@@ -764,10 +769,19 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           </button>
         </Show>
 
+        <Show when={props.notificationsClient && props.onOpenNotificationNodeId}>
+          <NotificationsBell
+            client={props.notificationsClient!}
+            workspaceId={props.notificationsWorkspaceId ?? null}
+            connected={Boolean(props.notificationsConnected)}
+            onOpenNodeId={(id) => props.onOpenNotificationNodeId?.(id)}
+          />
+        </Show>
+
         <button
           type="button"
           class="tabbar-pill tabbar-desktop-only"
-          title={`Quick Open (${hotkeyHint("quickOpen")} · ${hotkeyHint("commandPalette")} for commands · ${hotkeyHint("quickCapture")} to capture)`}
+          title={`Quick Open (${hotkeyHint("quickOpen")} · ${hotkeyHint("commandPalette")} for commands)`}
           onClick={() => props.onOpenQuickOpen()}
         >
           <IconSearch size={13} />

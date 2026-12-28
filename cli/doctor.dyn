@@ -1,0 +1,140 @@
+// `trackr doctor [--db PATH] [--json]`: environment, vault, and server diagnostics via kit/doctor.
+
+use "core/strings"
+use "std/console"
+use "std/fs"
+use "std/process"
+use core "../core"
+use kit "../deps/kit"
+use srv "../server"
+
+fn doctor_check_vault(db_path: str) kit.DoctorCheck in region {
+  if !fs.exists(db_path) {
+    return .{
+      name: "default vault",
+      status: .Warn,
+      detail: strings.format("{} (not created yet)", db_path),
+      hint: strings.format("run 'trackr init' to create {}, or pass --db PATH / set TRACKR_DB", db_path),
+    }
+  }
+  eng := core.open_sqlite(db_path) catch err {
+    return .{
+      name: "default vault",
+      status: .Fail,
+      detail: strings.format("failed to open {}: {}", db_path, err),
+      hint: "check file permissions or restore from a backup in *.trackr.backups/",
+    }
+  }
+  defer core.close_engine(eng)
+
+  health := core.check_sqlite_health(eng)
+  workspaces := core.list_workspaces(eng) catch []
+  page_count: usize = 0
+  for ws in workspaces {
+    region scratch {
+      nodes := core.query_collection(eng, .{
+        workspace_id: ws.id,
+        scope: .Global,
+        omit_bodies: true,
+        limit: core.NoLimit,
+      }) catch []
+      page_count += nodes.len
+    }
+  }
+
+  if !health.ok {
+    return .{
+      name: "default vault",
+      status: .Fail,
+      detail: strings.format("{} (SQLite journal={}, quick_check={})", db_path, health.journal_mode, health.integrity),
+      hint: "run sqlite3 PRAGMA integrity_check or restore from backup",
+    }
+  }
+
+  return .{
+    name: "default vault",
+    status: .Ok,
+    detail: strings.format(
+      "{} (SQLite {}, integrity=ok, {} workspace(s), {} page(s))",
+      db_path,
+      health.journal_mode,
+      workspaces.len,
+      page_count,
+    ),
+  }
+}
+
+fn doctor_check_active_server() kit.DoctorCheck in region {
+  env_url := strings.trim(process.environment_or("TRACKR_URL", ""))
+  if env_url.len > 0 {
+    if mcp_probe_trackr_url(env_url) {
+      return .{
+        name: "active server",
+        status: .Ok,
+        detail: strings.format("reachable at {} (TRACKR_URL)", env_url),
+      }
+    }
+    return .{
+      name: "active server",
+      status: .Warn,
+      detail: strings.format("TRACKR_URL={} is not reachable", env_url),
+      hint: "start Trackr server or unset TRACKR_URL for automatic local discovery",
+    }
+  }
+
+  desktop_url := mcp_discover_desktop_url()
+  if desktop_url.len > 0 {
+    return .{
+      name: "active server",
+      status: .Ok,
+      detail: strings.format("Trackr Desktop reachable at {}", desktop_url),
+    }
+  }
+
+  if mcp_probe_trackr_url("http://127.0.0.1:7331") {
+    return .{
+      name: "active server",
+      status: .Ok,
+      detail: "Trackr server reachable at http://127.0.0.1:7331",
+    }
+  }
+
+  return .{
+    name: "active server",
+    status: .Warn,
+    detail: "no running Trackr Desktop or local server on :7331",
+    hint: "launch 'trackr-desktop' or run 'trackr serve' when needed",
+  }
+}
+
+fn cmd_doctor(args: []const str) i32 in region {
+  if has_flag(args, "--help") || has_flag(args, "-h") {
+    console.println("Usage:")
+    console.println("  trackr doctor [--db PATH] [--json]")
+    console.println("")
+    console.println("Verify Trackr version, default vault SQLite WAL/integrity health, active server, and optional tools.")
+    return 0
+  }
+
+  as_json := has_flag(args, "--json")
+  db_path := db_from_args(args, resolve_default_db_path())
+
+  checks: [6]kit.DoctorCheck = [
+    .{
+      name: "trackr",
+      status: .Ok,
+      detail: strings.format("version {} (native pure-Dyn CLI + MCP)", srv.Version),
+    },
+    doctor_check_vault(db_path),
+    doctor_check_active_server(),
+    .{
+      name: "mcp",
+      status: .Ok,
+      detail: "built-in pure-Dyn stdio MCP ready (--profile core|full, no Bun/Node required)",
+    },
+    kit.check_binary_on_path("dcf", false, "install dcf for schema LSP/checking: mise use -g github:17robots/dcf"),
+    kit.check_binary_on_path("bun", false, "optional — only needed for HTML/PDF report rendering (not required for trackr mcp)"),
+  ]
+
+  return kit.run_doctor_report("trackr", srv.Version, checks[..], as_json)
+}

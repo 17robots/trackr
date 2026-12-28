@@ -30,7 +30,7 @@ const ITEM_SELECTOR =
 
 /** Elements that shouldn't trigger a hover preview even when nested inside a previewable card/row. */
 const INTERACTIVE_INNER_SELECTOR =
-  "input, textarea, select, .cell-input, .board-card-move-btn, .table-subitem-toggle, .tree-toggle, .tree-chevron, .tree-more-btn, .chip-edit-dot, .relation-unlink-btn, .reverse-rel-unlink, .right-rel-unlink, .ws-tab-close, .ws-tab-pin-indicator, .breadcrumb-caret, .notion-row-actions";
+  "input, textarea, select, .cell-input, .board-card-move-btn, .table-subitem-trigger, .table-subitem-toggle, .tree-toggle, .tree-chevron, .tree-more-btn, .chip-edit-dot, .relation-unlink-btn, .reverse-rel-unlink, .right-rel-unlink, .ws-tab-close, .ws-tab-pin-indicator, .breadcrumb-caret, .doc-row-actions";
 
 /** Surfaces where floating hover previews should never appear. */
 const SUPPRESS_HOST_SELECTOR =

@@ -190,15 +190,15 @@ const WEEKDAY_NAMES = [
 
 const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
-const OBSIDIAN_DATE_FORMAT_TOKEN_RE =
+const TEMPLATE_DATE_FORMAT_TOKEN_RE =
   /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|HH|H|hh|h|mm|ss|A|a/g;
 
 /**
- * Formats a Date using Obsidian / Moment-compatible tokens:
+ * Formats a Date using Moment-compatible tokens:
  * `YYYY`, `YY`, `MMMM`, `MMM`, `MM`, `M`, `DD`, `D`, `dddd`, `ddd`,
  * `HH`, `H`, `hh`, `h`, `mm`, `ss`, `A`, `a`, plus `[escaped literal]`.
  */
-export function formatObsidianDate(date: Date, format: string): string {
+export function formatTemplateDate(date: Date, format: string): string {
   const year = date.getFullYear();
   const monthIdx = date.getMonth();
   const day = date.getDate();
@@ -209,7 +209,7 @@ export function formatObsidianDate(date: Date, format: string): string {
   const seconds = date.getSeconds();
   const isPm = hours24 >= 12;
 
-  return format.replace(OBSIDIAN_DATE_FORMAT_TOKEN_RE, (token, escaped?: string) => {
+  return format.replace(TEMPLATE_DATE_FORMAT_TOKEN_RE, (token, escaped?: string) => {
     if (escaped !== undefined) return escaped;
     switch (token) {
       case "YYYY":
@@ -255,15 +255,15 @@ export function formatObsidianDate(date: Date, format: string): string {
 }
 
 /**
- * Returns true when the argument of `{{date:...}}` is an Obsidian date/time format
+ * Returns true when the argument of `{{date:...}}` is a date/time format
  * string (e.g. `YYYY-MM-DD`, `MMMM D, YYYY`, `ddd, MMM D`, `HH:mm`) rather than
  * an interactive Trackr prompt label (e.g. `Due Date` or `Due Date|today`).
  */
-export function isObsidianDateFormat(raw: string): boolean {
+export function isTemplateDateFormat(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.includes("|")) return false;
   let hasToken = false;
-  const remainder = trimmed.replace(OBSIDIAN_DATE_FORMAT_TOKEN_RE, (_m, escaped?: string) => {
+  const remainder = trimmed.replace(TEMPLATE_DATE_FORMAT_TOKEN_RE, (_m, escaped?: string) => {
     if (escaped === undefined) hasToken = true;
     return "";
   });
@@ -278,11 +278,11 @@ function shiftDays(base: Date, deltaDays: number): Date {
   return d;
 }
 
-const OBSIDIAN_BUILTINS_RE =
+const TEMPLATE_BUILTINS_RE =
   /\{\{\s*(date|today|time|yesterday|tomorrow|weekday|title)(?:\s*:\s*([^}]+?))?\s*\}\}/gi;
 
 /**
- * Expands Obsidian built-in template tokens without touching interactive prompts:
+ * Expands built-in template tokens without touching interactive prompts:
  * - `{{date}}`, `{{today}}`, `{{date:FORMAT}}`
  * - `{{time}}`, `{{time:FORMAT}}`
  * - `{{yesterday}}`, `{{yesterday:FORMAT}}`
@@ -301,23 +301,23 @@ export function expandTemplateTokens(
   const weekday = now.toLocaleDateString(undefined, { weekday: "long" });
   const title = ctx?.title ?? "";
 
-  return text.replace(OBSIDIAN_BUILTINS_RE, (full, rawName: string, rawFmt?: string) => {
+  return text.replace(TEMPLATE_BUILTINS_RE, (full, rawName: string, rawFmt?: string) => {
     const name = rawName.toLowerCase();
     const fmt = rawFmt?.trim();
 
     if (name === "date" || name === "today") {
       if (!fmt) return today;
-      if (!isObsidianDateFormat(fmt)) return full;
-      return formatObsidianDate(now, fmt);
+      if (!isTemplateDateFormat(fmt)) return full;
+      return formatTemplateDate(now, fmt);
     }
     if (name === "time") {
-      return formatObsidianDate(now, fmt || "HH:mm");
+      return formatTemplateDate(now, fmt || "HH:mm");
     }
     if (name === "yesterday") {
-      return fmt ? formatObsidianDate(yesterday, fmt) : isoDate(yesterday);
+      return fmt ? formatTemplateDate(yesterday, fmt) : isoDate(yesterday);
     }
     if (name === "tomorrow") {
-      return fmt ? formatObsidianDate(tomorrow, fmt) : isoDate(tomorrow);
+      return fmt ? formatTemplateDate(tomorrow, fmt) : isoDate(tomorrow);
     }
     if (name === "weekday") {
       return fmt ? full : weekday;
@@ -336,7 +336,7 @@ export function expandTemplateTokens(
  * - `{{choose:Priority|High,Medium,Low}}`
  * - `{{date:Due Date}}` or `{{date:Due Date|today}}`
  *
- * Obsidian format tokens (`{{date:YYYY-MM-DD}}`, `{{time:HH:mm}}`,
+ * Date/time format tokens (`{{date:YYYY-MM-DD}}`, `{{time:HH:mm}}`,
  * `{{yesterday:FORMAT}}`, `{{tomorrow:FORMAT}}`) are NOT treated as prompts.
  */
 export function extractTemplatePrompts(
@@ -357,8 +357,8 @@ export function extractTemplatePrompts(
       const arg = (m[3] ?? "").trim();
       const hasPipe = m[3] !== undefined;
 
-      // Never treat Obsidian `{{date:FORMAT}}` as an interactive date prompt.
-      if (rawKind === "date" && !hasPipe && isObsidianDateFormat(label)) {
+      // Never treat `{{date:FORMAT}}` as an interactive date prompt.
+      if (rawKind === "date" && !hasPipe && isTemplateDateFormat(label)) {
         continue;
       }
 
@@ -406,7 +406,7 @@ export function extractTemplatePrompts(
 
 /**
  * Substitutes interactive `{{prompt:...}}`, `{{choose:...}}`, `{{date:Label|default}}` tokens
- * plus Obsidian built-in `{{date}}`, `{{date:FORMAT}}`, `{{today}}`, `{{time}}`, `{{time:FORMAT}}`,
+ * plus built-in `{{date}}`, `{{date:FORMAT}}`, `{{today}}`, `{{time}}`, `{{time:FORMAT}}`,
  * `{{yesterday}}`, `{{yesterday:FORMAT}}`, `{{tomorrow}}`, `{{tomorrow:FORMAT}}`,
  * `{{title}}`, and `{{weekday}}` placeholders.
  */
@@ -425,8 +425,8 @@ export function applyTemplatePromptValues(
       const kind = rawKind.toLowerCase();
       const label = rawLabel.trim();
       const hasPipe = rawArg !== undefined;
-      // Preserve Obsidian `{{date:FORMAT}}` for `expandTemplateTokens`.
-      if (kind === "date" && !hasPipe && isObsidianDateFormat(label)) {
+      // Preserve `{{date:FORMAT}}` for `expandTemplateTokens`.
+      if (kind === "date" && !hasPipe && isTemplateDateFormat(label)) {
         return full;
       }
       const key = label.toLowerCase();
@@ -458,7 +458,7 @@ const TEMPLATE_EMBED_MARKER_RE = /:::trackr-(?:embed|row)\b|::block\[\d+\]/;
 
 /**
  * Prepares a template for direct insertion (e.g. from `/template` slash commands):
- * expands all Obsidian tokens and prompt defaults into `body_md`, clearing `nodeId`
+ * expands all template tokens and prompt defaults into `body_md`, clearing `nodeId`
  * when the template has no embedded blocks and token expansion changed the body so
  * CodeMirror inserts the resolved text directly instead of raw `{{...}}` placeholders.
  */

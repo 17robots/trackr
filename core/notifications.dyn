@@ -1,0 +1,281 @@
+// @mentions extraction and persistent Notifications Inbox (`notifications`).
+
+use "core/io"
+use "core/strings"
+use orm "../deps/dyn_orm/orm"
+
+pub struct Notification {
+  id: i64,
+  workspace_id: i64,
+  recipient: str,
+  actor: str,
+  kind: str,
+  node_id: orm.Null<i64>,
+  title: str,
+  body: str,
+  read_at: str,
+  created_at: str,
+}
+
+pub fn ensure_notification_tables(db: *const orm.Db) !io.IoErr {
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, recipient TEXT NOT NULL, actor TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'mention', node_id INTEGER, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', read_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)",
+  )
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_notifications_ws_recip ON notifications(workspace_id, recipient, id)") catch 0
+}
+
+fn is_mention_char(c: u8) bool {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+}
+
+fn is_mention_prefix_boundary(c: u8) bool {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '(' || c == '[' || c == '{' || c == ',' || c == ':' || c == ';' || c == '"' || c == '\''
+}
+
+fn contains_mention_icase(list: []const str, name: str) bool {
+  for x in list {
+    if strings.equal_ascii_fold(x, name) { return true }
+  }
+  return false
+}
+
+// Extracts unique `@username` mentions from Markdown/comment text while skipping
+// email addresses (e.g. `alice@example.com`) and fenced code blocks.
+pub fn extract_mentions(text: str) []str in region {
+  out: [..]str
+  if text.len < 2 { return out[..] }
+  i: usize = 0
+  in_fence := false
+  for i < text.len {
+    if (i == 0 || text[i - 1] == '\n') && i + 3 <= text.len && text[i] == '`' && text[i + 1] == '`' && text[i + 2] == '`' {
+      in_fence = !in_fence
+      for i < text.len && text[i] != '\n' { i += 1 }
+      i += 1
+      continue
+    }
+    if in_fence {
+      i += 1
+      continue
+    }
+    if text[i] == '@' && (i == 0 || is_mention_prefix_boundary(text[i - 1])) {
+      start := i + 1
+      end := start
+      for end < text.len && is_mention_char(text[end]) {
+        end += 1
+      }
+      // Trim trailing punctuation dots (e.g. "@alice.")
+      for end > start && text[end - 1] == '.' {
+        end -= 1
+      }
+      if end > start && end - start <= 64 {
+        cand := text[start..end]
+        if !contains_mention_icase(out[..], cand) {
+          #push(&out, #clone(cand))
+        }
+      }
+      i = end
+      continue
+    }
+    i += 1
+  }
+  return out[..]
+}
+
+// Returns mentions present in `next_text` that were not already in `prev_text`.
+pub fn diff_new_mentions(prev_text: str, next_text: str) []str in region {
+  next_list := extract_mentions(next_text)
+  if next_list.len == 0 { return [] }
+  if prev_text.len == 0 { return next_list }
+  prev_list := extract_mentions(prev_text)
+  if prev_list.len == 0 { return next_list }
+  out: [..]str
+  for m in next_list {
+    if !contains_mention_icase(prev_list, m) {
+      #push(&out, m)
+    }
+  }
+  return out[..]
+}
+
+pub fn create_notification(
+  eng: *Engine,
+  workspace_id: i64,
+  recipient: str,
+  actor: str,
+  kind: str,
+  node_id: orm.Null<i64>,
+  title: str,
+  body: str,
+) i64!io.IoErr in region {
+  recip := strings.trim(recipient)
+  if recip.len == 0 { return 0 }
+  k := strings.trim(kind)
+  if k.len == 0 { k = "mention" }
+  now := now_iso()
+  if node_id.valid {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "INSERT INTO notifications (workspace_id, recipient, actor, kind, node_id, title, body, read_at, created_at) VALUES ({}, {}, {}, {}, {}, {}, {}, '', {})",
+      workspace_id,
+      recip,
+      actor,
+      k,
+      node_id.value,
+      title,
+      body,
+      now,
+    )
+  } else {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "INSERT INTO notifications (workspace_id, recipient, actor, kind, node_id, title, body, read_at, created_at) VALUES ({}, {}, {}, {}, NULL, {}, {}, '', {})",
+      workspace_id,
+      recip,
+      actor,
+      k,
+      title,
+      body,
+      now,
+    )
+  }
+  row := orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id") catch (.{})
+  return row.id
+}
+
+// Creates mention notifications for newly added `@username` tokens on a page/comment.
+// Returns the count of created notifications.
+pub fn notify_new_mentions(
+  eng: *Engine,
+  workspace_id: i64,
+  node_id: i64,
+  page_title: str,
+  actor: str,
+  kind: str,
+  prev_text: str,
+  next_text: str,
+) i64 in region {
+  fresh := diff_new_mentions(prev_text, next_text)
+  if fresh.len == 0 { return 0 }
+  snippet := strings.trim(next_text)
+  if snippet.len > 180 { snippet = snippet[..180] }
+  created: i64 = 0
+  for recip in fresh {
+    if actor.len > 0 && strings.equal_ascii_fold(recip, actor) { continue }
+    title := strings.format("{} mentioned you in {}", actor, page_title)
+    if actor.len == 0 {
+      title = strings.format("Mentioned in {}", page_title)
+    }
+    nid := create_notification(eng, workspace_id, recip, actor, kind, orm.some<i64>(node_id), title, snippet) catch 0
+    if nid > 0 { created += 1 }
+  }
+  return created
+}
+
+pub fn list_notifications(
+  eng: *const Engine,
+  workspace_id: i64,
+  recipient: str,
+  unread_only: bool,
+  limit: i64,
+) []Notification!io.IoErr in region {
+  cap := limit
+  if cap <= 0 { cap = 50 }
+  if cap > 200 { cap = 200 }
+  recip := strings.trim(recipient)
+  if recip.len == 0 {
+    if unread_only {
+      return try orm.query_sql<Notification>(
+        &eng.db,
+        "SELECT id, workspace_id, recipient, actor, kind, node_id, title, body, read_at, created_at FROM notifications WHERE workspace_id = {} AND read_at = '' ORDER BY id DESC LIMIT {}",
+        workspace_id,
+        cap,
+      )
+    }
+    return try orm.query_sql<Notification>(
+      &eng.db,
+      "SELECT id, workspace_id, recipient, actor, kind, node_id, title, body, read_at, created_at FROM notifications WHERE workspace_id = {} ORDER BY id DESC LIMIT {}",
+      workspace_id,
+      cap,
+    )
+  }
+  if unread_only {
+    return try orm.query_sql<Notification>(
+      &eng.db,
+      "SELECT id, workspace_id, recipient, actor, kind, node_id, title, body, read_at, created_at FROM notifications WHERE workspace_id = {} AND lower(recipient) = lower({}) AND read_at = '' ORDER BY id DESC LIMIT {}",
+      workspace_id,
+      recip,
+      cap,
+    )
+  }
+  return try orm.query_sql<Notification>(
+    &eng.db,
+    "SELECT id, workspace_id, recipient, actor, kind, node_id, title, body, read_at, created_at FROM notifications WHERE workspace_id = {} AND lower(recipient) = lower({}) ORDER BY id DESC LIMIT {}",
+    workspace_id,
+    recip,
+    cap,
+  )
+}
+
+pub fn count_unread_notifications(eng: *const Engine, workspace_id: i64, recipient: str) i64 in region {
+  recip := strings.trim(recipient)
+  if recip.len == 0 {
+    r := orm.one_sql<IdRow>(
+      &eng.db,
+      "SELECT COUNT(*) AS id FROM notifications WHERE workspace_id = {} AND read_at = ''",
+      workspace_id,
+    ) catch (.{})
+    return r.id
+  }
+  r := orm.one_sql<IdRow>(
+    &eng.db,
+    "SELECT COUNT(*) AS id FROM notifications WHERE workspace_id = {} AND lower(recipient) = lower({}) AND read_at = ''",
+    workspace_id,
+    recip,
+  ) catch (.{})
+  return r.id
+}
+
+pub fn mark_notification_read(eng: *Engine, workspace_id: i64, recipient: str, id: i64) !io.IoErr in region {
+  now := now_iso()
+  recip := strings.trim(recipient)
+  if recip.len == 0 {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "UPDATE notifications SET read_at = {} WHERE workspace_id = {} AND id = {} AND read_at = ''",
+      now,
+      workspace_id,
+      id,
+    )
+    return
+  }
+  _ = try orm.exec_sql(
+    &eng.db,
+    "UPDATE notifications SET read_at = {} WHERE workspace_id = {} AND id = {} AND lower(recipient) = lower({}) AND read_at = ''",
+    now,
+    workspace_id,
+    id,
+    recip,
+  )
+}
+
+pub fn mark_all_notifications_read(eng: *Engine, workspace_id: i64, recipient: str) !io.IoErr in region {
+  now := now_iso()
+  recip := strings.trim(recipient)
+  if recip.len == 0 {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "UPDATE notifications SET read_at = {} WHERE workspace_id = {} AND read_at = ''",
+      now,
+      workspace_id,
+    )
+    return
+  }
+  _ = try orm.exec_sql(
+    &eng.db,
+    "UPDATE notifications SET read_at = {} WHERE workspace_id = {} AND lower(recipient) = lower({}) AND read_at = ''",
+    now,
+    workspace_id,
+    recip,
+  )
+}

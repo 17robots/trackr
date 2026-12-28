@@ -1,0 +1,185 @@
+// Unit tests for Day-1 CLI vault discovery, daily/add/open commands, and MCP install/doctor helpers.
+
+use json "core/encoding/json"
+use "core/strings"
+use "std/fs"
+use "std/process"
+use "std/testing"
+use "std/time"
+use core "../core"
+
+fn cleanup_cli_test_dir(dir: str) in region {
+  for e in fs.list(dir) catch [] {
+    region scratch {
+      p := strings.format("{}/{}", dir, e.name)
+      fs.remove(p) catch {}
+    }
+  }
+  fs.remove_directory(dir) catch {}
+}
+
+fn make_cli_test_dir(tag: str) str in region {
+  now := time.realtime_now()
+  dir := strings.format("/tmp/trackr-cli-day1-{}-{}-{}", tag, process.process_id(), now.nanoseconds)
+  fs.make_directory_all(dir) catch {}
+  return dir
+}
+
+fn test_cli_readonly_commands_never_create_empty_db() {
+  region {
+    dir := make_cli_test_dir("readonly")
+    missing := strings.format("{}/nonexistent.trackr", dir)
+    testing.expect(!fs.exists(missing), "precondition: db does not exist")
+
+    a1: [4]str = ["trackr", "search", "--db", missing]
+    // Even with --query provided, read-only search must fail without creating DB
+    s_args: [6]str = ["trackr", "search", "--db", missing, "--query", "hello"]
+    testing.expect(run(s_args[..]) == 1, "search on missing vault exits 1")
+    testing.expect(!fs.exists(missing), "search must not create empty db")
+
+    nl_args: [5]str = ["trackr", "node", "list", "--db", missing]
+    testing.expect(run(nl_args[..]) == 1, "node list on missing vault exits 1")
+    testing.expect(!fs.exists(missing), "node list must not create empty db")
+
+    ng_args: [7]str = ["trackr", "node", "get", "--db", missing, "--id", "1"]
+    testing.expect(run(ng_args[..]) == 1, "node get on missing vault exits 1")
+    testing.expect(!fs.exists(missing), "node get must not create empty db")
+
+    wl_args: [5]str = ["trackr", "workspace", "list", "--db", missing]
+    testing.expect(run(wl_args[..]) == 1, "workspace list on missing vault exits 1")
+    testing.expect(!fs.exists(missing), "workspace list must not create empty db")
+
+    ml_args: [5]str = ["trackr", "model", "list", "--db", missing]
+    testing.expect(run(ml_args[..]) == 1, "model list on missing vault exits 1")
+    testing.expect(!fs.exists(missing), "model list must not create empty db")
+
+    bp_args: [5]str = ["trackr", "blueprint", "list", "--db", missing]
+    testing.expect(run(bp_args[..]) == 1, "blueprint list on missing vault exits 1")
+    testing.expect(!fs.exists(missing), "blueprint list must not create empty db")
+
+    dy_args: [4]str = ["trackr", "daily", "--db", missing]
+    testing.expect(run(dy_args[..]) == 1, "daily read on missing vault exits 1")
+    testing.expect(!fs.exists(missing), "daily read must not create empty db")
+
+    _ = a1
+    cleanup_cli_test_dir(dir)
+  }
+}
+
+fn test_cli_add_daily_and_search_roundtrip() {
+  region {
+    dir := make_cli_test_dir("daily-add")
+    db := strings.format("{}/personal.trackr", dir)
+
+    // Initialize vault
+    init_args: [5]str = ["trackr", "init", db, "--name", "Personal"]
+    testing.expect(run(init_args[..]) == 0, "trackr init succeeds")
+    testing.expect(fs.exists(db), "vault file created")
+
+    // `trackr add` alias for `trackr capture`
+    add_args: [7]str = ["trackr", "add", "Day One Note", "--body", "Captured via add alias", "--db", db]
+    testing.expect(run(add_args[..]) == 0, "trackr add succeeds")
+
+    // Verify search finds captured note via --db
+    search_args: [6]str = ["trackr", "search", "--db", db, "--query", "Day One Note"]
+    testing.expect(run(search_args[..]) == 0, "trackr search with --db succeeds")
+
+    // `trackr daily` creates and appends bullets to dated note
+    d1: [7]str = ["trackr", "daily", "Shipped", "Day-1", "UX", "--date", "2026-12-28"]
+    _ = d1
+    d_add1: [7]str = ["trackr", "daily", "Shipped Day-1 UX", "--date", "2026-12-28", "--db", db]
+    testing.expect(run(d_add1[..]) == 0, "trackr daily creates dated note")
+
+    d_add2: [7]str = ["trackr", "daily", "- Already bulleted", "--date", "2026-12-28", "--db", db]
+    testing.expect(run(d_add2[..]) == 0, "trackr daily appends second bullet")
+
+    // Read back via engine to verify exact contents
+    eng := core.open_sqlite(db) catch {
+      testing.expect(false, "reopen sqlite failed")
+      return
+    }
+    defer core.close_engine(eng)
+    ws := core.ensure_workspace(eng, "default", "Personal") catch .{}
+    nodes := core.query_collection(eng, .{ workspace_id: ws.id, scope: .Global, limit: 200 }) catch []
+    found_daily := false
+    found_add := false
+    for n in nodes {
+      if n.title == "2026-12-28" {
+        found_daily = true
+        testing.expect(strings.contains(n.body_md, "- Shipped Day-1 UX"), "daily note contains auto-bulleted entry")
+        testing.expect(strings.contains(n.body_md, "- Already bulleted"), "daily note preserves existing bullet prefix")
+        testing.expect(!strings.contains(n.body_md, "- - Already bulleted"), "daily note does not double-bullet")
+      }
+      if n.title == "Day One Note" {
+        found_add = true
+        testing.expect(strings.contains(n.body_md, "Captured via add alias"), "add alias stored body")
+      }
+    }
+    testing.expect(found_daily, "daily note persisted")
+    testing.expect(found_add, "add alias note persisted")
+
+    // Read-only daily note print succeeds
+    d_read: [6]str = ["trackr", "daily", "--date", "2026-12-28", "--db", db]
+    testing.expect(run(d_read[..]) == 0, "trackr daily read succeeds")
+
+    // find_vault_in_dir prefers personal.trackr
+    found_path := find_vault_in_dir(dir)
+    testing.expect(found_path == db, strings.format("find_vault_in_dir found {}", found_path))
+
+    cleanup_cli_test_dir(dir)
+  }
+}
+
+fn test_mcp_json_and_codex_toml_merge() {
+  region {
+    // 1. Fresh JSON merge
+    fresh := mcp_merge_json_config("", "", "")
+    testing.expect(fresh.ok, "fresh JSON merge succeeds")
+    doc := json.parse_borrowed(fresh.content) catch &json.Nil
+    testing.expect(json.is_object(doc), "fresh output is valid JSON object")
+    srvs := json.object_get(doc, "mcpServers")
+    tr := json.object_get(srvs, "trackr")
+    testing.expect((json.get<str>(tr, "command") catch "") == "trackr", "command is trackr")
+    args_v := json.object_get(tr, "args")
+    testing.expect(json.is_array(args_v) && args_v.first != nil && args_v.first.next == nil, "zero-config args has only ['mcp']")
+
+    // 2. Preserves unrelated top-level keys and sibling MCP servers
+    existing := `{"theme":"dark","mcpServers":{"other":{"command":"npx","args":["foo"]},"trackr":{"command":"old","args":["old"]}}}`
+    merged := mcp_merge_json_config(existing, "", "")
+    testing.expect(merged.ok, "merge over existing config succeeds")
+    mdoc := json.parse_borrowed(merged.content) catch &json.Nil
+    testing.expect((json.get<str>(mdoc, "theme") catch "") == "dark", "top-level keys preserved")
+    msrvs := json.object_get(mdoc, "mcpServers")
+    other := json.object_get(msrvs, "other")
+    testing.expect((json.get<str>(other, "command") catch "") == "npx", "sibling MCP server preserved")
+    mtr := json.object_get(msrvs, "trackr")
+    testing.expect((json.get<str>(mtr, "command") catch "") == "trackr", "trackr entry updated")
+
+    // 3. Rejects malformed JSON without corrupting
+    bad := mcp_merge_json_config("{ not json", "", "")
+    testing.expect(!bad.ok, "malformed JSON rejected cleanly")
+
+    // 4. Codex TOML merge replaces existing [mcp_servers.trackr] and [mcp_servers.trackr.env], preserving sibling sections
+    toml_in := "model = \"o3\"\n\n[mcp_servers.other]\ncommand = \"other-bin\"\n\n[mcp_servers.trackr] # old comment\ncommand = \"old\"\nargs = [\"old\"]\n\n[mcp_servers.trackr.env]\nTRACKR_TOKEN = \"stale\"\n\n[profiles.fast]\nmodel = \"o4-mini\"\n"
+    toml_out := mcp_merge_codex_toml(toml_in, "https://t.example", "tka_secret")
+    testing.expect(strings.contains(toml_out, "[mcp_servers.other]"), "codex preserves sibling mcp server")
+    testing.expect(strings.contains(toml_out, "[profiles.fast]"), "codex preserves following sections")
+    testing.expect(strings.contains(toml_out, "command = \"trackr\"\nargs = [\"mcp\", \"--url\", \"https://t.example\"]"), "codex keeps token out of args")
+    testing.expect(strings.contains(toml_out, "[mcp_servers.trackr.env]\nTRACKR_TOKEN = \"tka_secret\""), "codex stores token in env section")
+    testing.expect(!strings.contains(toml_out, "command = \"old\"") && !strings.contains(toml_out, "stale"), "codex removes stale trackr and env entries")
+    // 5. JSON merge puts token in env.TRACKR_TOKEN, never in argv
+    tok_json := mcp_merge_json_config("", "https://t.example", "tka_secret")
+    testing.expect(tok_json.ok, "token JSON merge succeeds")
+    testing.expect(!strings.contains(tok_json.content, "\"--token\""), "token not emitted in CLI argv")
+    testing.expect(strings.contains(tok_json.content, "\"TRACKR_TOKEN\": \"tka_secret\""), "token emitted in env")
+  }
+}
+
+fn test_open_url_formatting() {
+  region {
+    testing.expect(format_open_url("http://127.0.0.1:27123/", "", false) == "http://127.0.0.1:27123", "plain url trimmed")
+    testing.expect(format_open_url("http://127.0.0.1:27123", "work", false) == "http://127.0.0.1:27123/v/work/", "vault path appended")
+    testing.expect(format_open_url("http://127.0.0.1:27123", "work", true) == "http://127.0.0.1:27123/v/work/#capture", "capture hash appended")
+    testing.expect(format_open_url("http://127.0.0.1:27123", "", true) == "http://127.0.0.1:27123#capture", "capture hash on root")
+  }
+}

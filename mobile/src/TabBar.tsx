@@ -6,38 +6,33 @@ import { BottomSheet } from "./BottomSheet";
 import {
   IconCalendar,
   IconCheck,
-  IconChevronLeft,
   IconDatabase,
   IconFileText,
   IconPlus,
   IconSidebar,
   IconX,
 } from "./Icons";
+import type { MobileTab } from "./tabHistory";
 import { useTheme } from "./theme";
 import { isCollectionPage, type TrackrNode } from "./types";
 
-export type SaveStatus = "idle" | "saving" | "saved" | "error" | "offline";
+export type { MobileTab } from "./tabHistory";
 
-export interface MobileTab {
-  id: string;
-  nodeId: number | null;
-  backStack: number[];
-  expandedBlockId?: number | null;
-}
+export type SaveStatus = "idle" | "saving" | "saved" | "error" | "offline";
 
 export interface TabBarProps {
   tabs: MobileTab[];
   activeTabId: string;
   activeTitle: string;
   breadcrumbs: TrackrNode[];
-  canGoBack: boolean;
   saveStatus: SaveStatus;
   isPageOpen?: boolean;
   titleScrolledPast?: boolean;
   headerRightControls?: React.ReactNode;
+  tabsSheetOpen: boolean;
+  onCloseTabsSheet: () => void;
   resolveNode: (nodeId: number | null) => TrackrNode | null;
   onToggleSidebar: () => void;
-  onGoBack: () => void;
   onOpenBreadcrumb: (node: TrackrNode) => void;
   onActivateTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
@@ -52,14 +47,14 @@ export function TabBar({
   activeTabId,
   activeTitle,
   breadcrumbs,
-  canGoBack,
   saveStatus,
   isPageOpen = false,
   titleScrolledPast = false,
   headerRightControls,
+  tabsSheetOpen,
+  onCloseTabsSheet,
   resolveNode,
   onToggleSidebar,
-  onGoBack,
   onOpenBreadcrumb,
   onActivateTab,
   onCloseTab,
@@ -70,19 +65,7 @@ export function TabBar({
 }: TabBarProps) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
-  const [tabSheetOpen, setTabSheetOpen] = useState(false);
   const [crumbsOpen, setCrumbsOpen] = useState(false);
-
-  const hasBackOrParent = canGoBack || breadcrumbs.length > 0;
-
-  const handleBack = () => {
-    void Haptics.selectionAsync();
-    if (canGoBack) {
-      onGoBack();
-    } else if (breadcrumbs.length > 0) {
-      onOpenBreadcrumb(breadcrumbs[breadcrumbs.length - 1]);
-    }
-  };
 
   const renderTabIcon = (node: TrackrNode | null, active: boolean) => {
     const color = active ? theme.accent : theme.textMuted;
@@ -108,33 +91,19 @@ export function TabBar({
           },
         ]}
       >
-        {/* Left: Sidebar toggle + optional Back chevron */}
-        <View style={styles.leftGroup}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Toggle sidebar"
-            onPress={() => {
-              void Haptics.selectionAsync();
-              onToggleSidebar();
-            }}
-            hitSlop={4}
-            style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
-          >
-            <IconSidebar size={17} color={theme.textSoft} />
-          </Pressable>
-
-          {hasBackOrParent && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Go back"
-              onPress={handleBack}
-              hitSlop={4}
-              style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
-            >
-              <IconChevronLeft size={18} color={theme.text} strokeWidth={2.1} />
-            </Pressable>
-          )}
-        </View>
+        {/* Left: Pages sidebar toggle */}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Toggle sidebar"
+          onPress={() => {
+            void Haptics.selectionAsync();
+            onToggleSidebar();
+          }}
+          hitSlop={4}
+          style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+        >
+          <IconSidebar size={17} color={theme.textSoft} />
+        </Pressable>
 
         {/* Center: Sticky page title when scrolled past title, quiet parent breadcrumb otherwise */}
         <Pressable
@@ -182,7 +151,7 @@ export function TabBar({
           )}
         </Pressable>
 
-        {/* Right: Save Status Pill + Page Controls (Edit, Inspector, ⋯) + [N] Mobile Tab Count Box */}
+        {/* Right: Save Status Pill + Page Controls (Edit, Inspector, ⋯) */}
         <View style={styles.rightGroup}>
           {saveStatus !== "idle" && (
             <Pressable
@@ -242,28 +211,13 @@ export function TabBar({
           )}
 
           {headerRightControls}
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Open tabs (${tabs.length})`}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setTabSheetOpen(true);
-            }}
-            hitSlop={4}
-            style={({ pressed }) => [styles.countBtn, pressed && styles.pressed]}
-          >
-            <View style={[styles.countBox, { borderColor: theme.textMuted }]}>
-              <Text style={[styles.countTxt, { color: theme.textSoft }]}>{tabs.length}</Text>
-            </View>
-          </Pressable>
         </View>
       </View>
 
-      {/* Tabs Switcher Bottom Sheet */}
+      {/* Tabs Switcher Bottom Sheet (opened from the bottom utility rail) */}
       <BottomSheet
-        visible={tabSheetOpen}
-        onClose={() => setTabSheetOpen(false)}
+        visible={tabsSheetOpen}
+        onClose={onCloseTabsSheet}
         title={`Tabs (${tabs.length})`}
         maxHeightFraction={0.78}
         headerRight={
@@ -290,7 +244,7 @@ export function TabBar({
               style={[styles.newTabBtn, { backgroundColor: theme.accent }]}
               onPress={() => {
                 void Haptics.selectionAsync();
-                setTabSheetOpen(false);
+                onCloseTabsSheet();
                 onNewTab();
               }}
             >
@@ -304,7 +258,7 @@ export function TabBar({
                 styles.doneBtn,
                 { backgroundColor: theme.bgElevated, borderColor: theme.border },
               ]}
-              onPress={() => setTabSheetOpen(false)}
+              onPress={onCloseTabsSheet}
             >
               <Text style={[styles.doneTxt, { color: theme.text }]}>Done</Text>
             </Pressable>
@@ -329,7 +283,7 @@ export function TabBar({
                 onPress={() => {
                   void Haptics.selectionAsync();
                   onActivateTab(tab.id);
-                  setTabSheetOpen(false);
+                  onCloseTabsSheet();
                 }}
               >
                 <View style={styles.tabIcon}>{renderTabIcon(node, active)}</View>
@@ -347,7 +301,7 @@ export function TabBar({
                   onPress={() => {
                     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                     onCloseTab(tab.id);
-                    if (tabs.length <= 1) setTabSheetOpen(false);
+                    if (tabs.length <= 1) onCloseTabsSheet();
                   }}
                 >
                   <IconX size={16} color={theme.textMuted} />
@@ -404,11 +358,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     gap: 4,
   },
-  leftGroup: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 2,
-  },
   rightGroup: {
     flexDirection: "row",
     alignItems: "center",
@@ -455,28 +404,6 @@ const styles = StyleSheet.create({
   savePillTxt: {
     fontSize: 11,
     fontWeight: "600",
-  },
-  countBtn: {
-    minWidth: 34,
-    height: 32,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 4,
-  },
-  countBox: {
-    minWidth: 22,
-    minHeight: 22,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
-    borderRadius: 6,
-    borderWidth: 1.7,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  countTxt: {
-    fontSize: 11.5,
-    fontWeight: "700",
-    fontVariant: ["tabular-nums"],
   },
   sheetHeaderActions: {
     flexDirection: "row",

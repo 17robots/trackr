@@ -1,13 +1,13 @@
 # Trackr
 
-**Obsidian's local-first speed, Markdown, and knowledge graph + Notion's structured databases, dashboards, and rich blocks — in one fast native binary.**
+**Local-first Markdown notes, knowledge graph, structured collections, dashboards, and rich blocks — in one fast native binary.**
 
 Written in **Dyn** (`dyn-orm` + **DCF** schema engine) with an embedded **SolidJS 2.0** UI and a native **Expo / React Native** mobile app.
 
 ## Key Capabilities
 
 - **Local-First Markdown & Knowledge Graph:** Plain Markdown notes, wikilinks (`[[Page]]`), backlinks, hover previews, interactive graph view, multi-column prose layouts, split panes, tabs, and optional two-way Markdown folder mirroring.
-- **Notion-Grade Structured Databases (17 Views):** Table, Board, Cards, List, Calendar, Timeline, Chronicle, Matrix, Tree, Graph, Heatmap, Lightbox, Tracker, Chart, Feed, Split, and Atlas — with **automatic Two-Way Relations**, **collapsible Table/List grouping with per-group rollups**, **expandable Sub-items with completion badges**, formulas, rollups, and reusable DCF Models.
+- **Structured Collections (17 Views):** Table, Board, Cards, List, Calendar, Timeline, Chronicle, Matrix, Tree, Graph, Heatmap, Lightbox, Tracker, Chart, Feed, Split, and Atlas — with **automatic Two-Way Relations**, **collapsible Table/List grouping with per-group rollups**, **expandable Sub-items with completion badges**, formulas, rollups, and reusable DCF Models.
 - **Local-First & BYOK AI:** Built-in official packs for **Ollama / LM Studio** (zero-auth local network), **Claude (Anthropic)**, **OpenAI**, and **Gemini (Google)**. Includes inline `/ai` slash commands (desktop/web) + `✦ AI` note assistant (mobile), **Ask Vault** Q&A with FTS5/BM25 retrieval and clickable `[[Page]]` citations, and `ai_prompt` automation steps.
 - **Visual Canvas:** Infinite canvas with collapsible styled groups, embedded live note cards, and straight / curved / orthogonal connectors.
 - **Integrations, Automations & 1-Click Starter Recipes:** 14 official declarative JSON integration packs + community pack registry (`17robots/trackr-integrations`), home-server OAuth2/Bearer connections, scheduled & event-driven automations, and 1-click starter recipes.
@@ -82,16 +82,38 @@ A vault server on this computer (`serve --vaults` on loopback) can keep offline 
 
 ## Quick Start
 
+Install both `trackr` (CLI/server) and `trackr-desktop` (native desktop app) with [mise](https://mise.jdx.dev) and launch immediately:
+
 ```sh
-# Run core unit tests (in-memory SQLite)
+mise use -g github:17robots/trackr
+trackr-desktop
+```
+
+Everyday shortcuts from your terminal or OS keybindings:
+
+```sh
+trackr-desktop --capture              # Global OS quick-capture (summons directly to Quick Capture)
+trackr daily "Shipped v1.2"           # Append a bullet to today's daily note (or omit text to read it)
+trackr add "Meeting notes"            # Quick-capture a note into your default vault
+trackr open                           # Summon Trackr Desktop (or print its local URL)
+trackr mcp install                    # Register Trackr MCP in Claude, Cursor, Codex, or Duet
+trackr doctor                         # Check default vault integrity, server, and environment
+```
+
+### Contributing / Development
+
+To build from source, run unit/E2E tests, or develop the SolidJS 2.0 frontend with hot reload:
+
+```sh
+# Run Dyn core & server unit tests (in-memory SQLite)
 just test
 
 # Build the native trackr binary
 just build
 
-# Initialize a local workspace and start the server
-./build/trackr init dev.trackr --name "Personal"
-./build/trackr serve dev.trackr --port 7331
+# Initialize a local dev vault and start the server (stored under gitignored .local-data/)
+./build/trackr init .local-data/dev.trackr --name "Personal"
+./build/trackr serve .local-data/dev.trackr --port 7331
 ```
 
 In a second terminal, launch the SolidJS 2.0 client:
@@ -113,8 +135,8 @@ another origin connect (for example a vault served from your own domain), allow
 it explicitly; both forms can be repeated or combined:
 
 ```sh
-./build/trackr serve dev.trackr --allow-origin https://notes.example.com
-TRACKR_ALLOW_ORIGINS=https://a.example.com,https://b.example.com ./build/trackr serve dev.trackr
+./build/trackr serve .local-data/dev.trackr --allow-origin https://notes.example.com
+TRACKR_ALLOW_ORIGINS=https://a.example.com,https://b.example.com ./build/trackr serve .local-data/dev.trackr
 ```
 
 Behind a reverse proxy, forward the original `Host` header (or allow the public
@@ -131,8 +153,8 @@ and listen on another address; the API then needs that token, and a browser
 shows a login screen asking for it once (it is kept in a cookie for a year):
 
 ```sh
-./build/trackr token new dev.trackr --name browser   # prints trk_…; shown only once
-./build/trackr serve dev.trackr --host 0.0.0.0        # or TRACKR_HOST=0.0.0.0
+./build/trackr token new .local-data/dev.trackr --name browser   # prints trk_…; shown only once
+./build/trackr serve .local-data/dev.trackr --host 0.0.0.0       # or TRACKR_HOST=0.0.0.0
 ```
 
 Then open `http://<this computer>:7331` elsewhere. Traffic is plain HTTP, so
@@ -187,22 +209,29 @@ serving.
 
 ## AI / MCP Integration
 
-Trackr includes a built-in stdio **Model Context Protocol (MCP)** server (`trackr mcp`, backed by `mcp/trackr-mcp.ts`) so AI assistants (Claude Code, Claude Desktop, Antigravity, Codex, Cursor, etc.) can drive every part of your Trackr server — multi-vault discovery, search, notes, collections, all 17 views, status labels, models, blocks, automations, 1-click recipes, managed OAuth connections, reports, attachments, trash, and public sharing (with all writes audited as `actor: "ai"` in `events_log`).
+Trackr includes a built-in pure-Dyn stdio **Model Context Protocol (MCP)** server (`trackr mcp`, zero Bun/Node runtime required) so AI assistants (Claude Code, Claude Desktop, Antigravity, Codex, Cursor, Duet, etc.) can search, read, create, update, move, and organize notes, daily notes, wikilinks/backlinks, tags, collections, models, blocks, trash, automations, connections, and audit events (with all writes audited as `actor: "ai"` in `events_log`). Use `--profile core` (default, 18 high-leverage tools) or `--profile full` (30 tools).
 
-Add to your MCP client config (or click **Copy MCP JSON** under Account → Security):
+Install automatically into Claude Code, Claude Desktop, Cursor, Codex, or Duet:
+
+```sh
+trackr mcp install                    # auto-detects installed clients (or pass --client all|claude|cursor|codex|duet)
+trackr mcp doctor                     # verifies native MCP server, CLI on PATH, and Trackr Desktop/server or local vault
+```
+
+Or add this zero-config entry manually (also copyable under **Settings → Backup & Capture → Connect AI Agents (MCP)**):
 
 ```json
 {
   "mcpServers": {
     "trackr": {
       "command": "trackr",
-      "args": ["mcp", "--url", "http://127.0.0.1:7331", "--token", "<your-api-key>"]
+      "args": ["mcp"]
     }
   }
 }
 ```
 
-Flags `--url`, `--token`, `--vault`, `--workspace`, and `--actor` are optional (defaults: `http://127.0.0.1:7331`, auto-detected vault/workspace, `actor: "ai"`). You can also run `bun mcp/trackr-mcp.ts` directly.
+For local desktop vaults, zero port or token configuration is needed — `trackr mcp` auto-discovers your running `trackr-desktop` instance via `desktop.url` (or `http://127.0.0.1:7331`) and falls back to direct local SQLite mode (`$TRACKR_DB` / `./trackr.db` / `~/Trackr/personal.trackr`) when no server is running. For remote or multi-user servers, pass `--url https://your-server` and set `TRACKR_TOKEN` (or pass `--token <api-key>` to `trackr mcp install`, which writes `TRACKR_TOKEN` into `env`). Optional flags `--profile core|full`, `--db`, `--vault`, `--workspace`, `--actor`, and `--legacy-js` are also supported (default `actor: "ai"`).
 
 ### Direct CLI (for scripts & agents)
 

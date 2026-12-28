@@ -166,7 +166,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
               type="button"
               style="flex: 1"
               class={currentOpenIn() === "center" ? "ghost-pill active" : "ghost-pill"}
-              title="Trello-style centered card modal"
+              title="Centered card modal"
               onClick={() => setCollectionOpenIn("center")}
             >
               ◫ Card
@@ -175,7 +175,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
               type="button"
               style="flex: 1"
               class={currentOpenIn() === "side" ? "ghost-pill active" : "ghost-pill"}
-              title="Notion-style right side drawer"
+              title="Right side drawer"
               onClick={() => setCollectionOpenIn("side")}
             >
               ◧ Side
@@ -184,7 +184,7 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
               type="button"
               style="flex: 1"
               class={currentOpenIn() === "full" ? "ghost-pill active" : "ghost-pill"}
-              title="Full Obsidian-style document page"
+              title="Full document page"
               onClick={() => setCollectionOpenIn("full")}
             >
               ⤢ Full

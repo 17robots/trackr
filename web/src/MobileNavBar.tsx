@@ -68,8 +68,8 @@ export function MobileNavBar(props: MobileNavBarProps) {
         <button
           type="button"
           class="mobile-nav-btn mobile-nav-capture"
-          aria-label="Quick Capture"
-          title="Quick Capture"
+          aria-label="New page or item"
+          title="New page or item"
           onClick={() => props.onOpenCapture()}
         >
           <span class="mobile-nav-capture-pill" aria-hidden="true">

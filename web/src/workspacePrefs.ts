@@ -177,8 +177,8 @@ export function takeLegacyIds(key: "trackr.pinned.v1" | "trackr.sidebarOrder.v1"
 }
 
 export type ThemeId =
-  | "notion"
-  | "notion-light"
+  | "dark"
+  | "light"
   | "graphite"
   | "nordic"
   | "tokyo-night"
@@ -188,8 +188,8 @@ export type ThemeId =
 export type ScaleId = "compact" | "comfortable" | "spacious";
 
 export const THEMES: { id: ThemeId; label: string; bg: string; accent: string }[] = [
-  { id: "notion", label: "Notion Dark", bg: "#191919", accent: "#2383e2" },
-  { id: "notion-light", label: "Notion Light", bg: "#ffffff", accent: "#2383e2" },
+  { id: "dark", label: "Dark", bg: "#191919", accent: "#2383e2" },
+  { id: "light", label: "Light", bg: "#ffffff", accent: "#2383e2" },
   { id: "graphite", label: "Graphite", bg: "#1b1a18", accent: "#e09f5a" },
   { id: "nordic", label: "Nordic", bg: "#161c20", accent: "#5ec99a" },
   { id: "tokyo-night", label: "Tokyo Night", bg: "#1a1b26", accent: "#7aa2f7" },
@@ -201,9 +201,10 @@ export const THEMES: { id: ThemeId; label: string; bg: string; accent: string }[
 export function loadSavedTheme(): ThemeId {
   try {
     const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw?.endsWith("-light")) return "light";
     if (
-      raw === "notion" ||
-      raw === "notion-light" ||
+      raw === "dark" ||
+      raw === "light" ||
       raw === "graphite" ||
       raw === "nordic" ||
       raw === "tokyo-night" ||
@@ -216,14 +217,14 @@ export function loadSavedTheme(): ThemeId {
   } catch {
     // ignore
   }
-  return "notion";
+  return "dark";
 }
 
 import { syncNativeStatusBar } from "./app/nativeBridge";
 
 const THEME_META_COLOR: Record<ThemeId, string> = {
-  notion: "#191919",
-  "notion-light": "#ffffff",
+  dark: "#191919",
+  light: "#ffffff",
   graphite: "#181a1f",
   nordic: "#1c222d",
   "tokyo-night": "#13141c",
@@ -237,7 +238,7 @@ export function applyTheme(t: ThemeId) {
   const color = THEME_META_COLOR[t] ?? "#191919";
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", color);
-  syncNativeStatusBar(color, t !== "notion-light" && t !== "paper");
+  syncNativeStatusBar(color, t !== "light" && t !== "paper");
   try {
     localStorage.setItem(THEME_STORAGE_KEY, t);
   } catch {
@@ -782,7 +783,7 @@ export function saveAppearancePrefs(prefs: AppearancePrefs): void {
 }
 
 /* ============================================================================
- * Obsidian Bookmark Folders, Typed Bookmarks & Saved Workspace Layouts
+ * Bookmark Folders, Typed Bookmarks & Saved Workspace Layouts
  * ============================================================================ */
 
 export type BookmarkItemKind = "node" | "page" | "heading" | "block" | "search";

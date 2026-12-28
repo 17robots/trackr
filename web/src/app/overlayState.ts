@@ -29,6 +29,8 @@ export interface OverlayStateDeps {
   setSplitPickerOpen: Setter<boolean>;
 }
 
+export type AppSettingsSection = "general" | "vaults" | "integrations" | "publish" | "sync" | "mirror";
+
 export function createOverlayState(deps: OverlayStateDeps) {
   const {
     currentPageId, runAutoPrompt, newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen,
@@ -37,11 +39,11 @@ export function createOverlayState(deps: OverlayStateDeps) {
 
   const [vaultOpen, setVaultOpen] = createSignal(false);
   const [appSettingsOpen, setAppSettingsOpen] = createSignal(false);
-  const [appSettingsSection, setAppSettingsSection] = createSignal<"general" | "vaults" | "integrations" | "publish">("general");
+  const [appSettingsSection, setAppSettingsSection] = createSignal<AppSettingsSection>("general");
   const [publishNodeId, setPublishNodeId] = createSignal<number | null>(null);
   const [trashOpen, setTrashOpen] = createSignal(false);
-  const [quickCaptureOpen, setQuickCaptureOpen] = createSignal(false);
-  const [capturePrefill, setCapturePrefill] = createSignal<{ title: string; body: string } | null>(null);
+  const [newItemOpen, setNewItemOpen] = createSignal(false);
+  const [newItemPrefill, setNewItemPrefill] = createSignal<{ title: string; body: string } | null>(null);
   const [moveNodeTarget, setMoveNodeTarget] = createSignal<TrackrNode | null>(null);
   const [moveParentTarget, setMoveParentTarget] = createSignal<MoveParentTarget | null>(null);
 
@@ -237,7 +239,7 @@ export function createOverlayState(deps: OverlayStateDeps) {
   function hasOpenModal(): boolean {
     return Boolean(
       paletteOpen() ||
-        quickCaptureOpen() ||
+        newItemOpen() ||
         moveNodeTarget() !== null ||
         moveParentTarget() !== null ||
         shortcutsOpen() ||
@@ -278,8 +280,8 @@ export function createOverlayState(deps: OverlayStateDeps) {
 
   return {
     vaultOpen, setVaultOpen, appSettingsOpen, setAppSettingsOpen, appSettingsSection,
-    setAppSettingsSection, publishNodeId, setPublishNodeId, trashOpen, setTrashOpen, quickCaptureOpen, setQuickCaptureOpen,
-    capturePrefill, setCapturePrefill,
+    setAppSettingsSection, publishNodeId, setPublishNodeId, trashOpen, setTrashOpen, newItemOpen, setNewItemOpen,
+    newItemPrefill, setNewItemPrefill,
     moveNodeTarget, setMoveNodeTarget, moveParentTarget, setMoveParentTarget, nodeSettingsId,
     setNodeSettingsId, settingsSection, setSettingsSection, autoModal, setAutoModal,
     studioRequest, setStudioRequest, runReportModal, setRunReportModal, paletteMode,

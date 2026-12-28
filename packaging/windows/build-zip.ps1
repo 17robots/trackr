@@ -18,8 +18,8 @@ if (!(Test-Path $ServerExe)) { throw "build\trackr.exe missing" }
 Copy-Item $DesktopExe (Join-Path $BinDir "trackr-desktop.exe")
 Copy-Item $ServerExe (Join-Path $BinDir "trackr.exe")
 Copy-Item (Join-Path $Root "desktop\assets\trackr.ico") (Join-Path $Stage "trackr\trackr.ico")
-$BridgeDll = Join-Path $Root "build\trackr_webview.dll"
-if (Test-Path $BridgeDll) { Copy-Item $BridgeDll (Join-Path $BinDir "trackr_webview.dll") }
+$BridgeDll = Join-Path $Root "build\kit_webview.dll"
+if (Test-Path $BridgeDll) { Copy-Item $BridgeDll (Join-Path $BinDir "kit_webview.dll") }
 $SqliteDll = Join-Path $Root "build\sqlite3.dll"
 if (Test-Path $SqliteDll) { Copy-Item $SqliteDll (Join-Path $BinDir "sqlite3.dll") }
 

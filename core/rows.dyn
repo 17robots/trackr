@@ -1149,3 +1149,106 @@ pub fn split_columns_blocks(eng: *Engine) !io.IoErr in region {
   }
   try orm.commit(&tx)
 }
+
+/// Removes Trackr block-layout directives (`:::trackr-embed ...:::`,
+/// `:::trackr-row ...:::`, and open multi-column `:::trackr-row ...` /
+/// `:::trackr-text:::` / `:::` wrappers) to produce clean portable Markdown
+/// while preserving prose text cells and anything inside fenced code blocks.
+pub fn strip_layout_directives(md: str) str in region {
+  if !strings.contains(md, ":::") { return md }
+  raw_lines := strings.split(md, "\n")
+  out: [..]str
+  #reserve(&out, raw_lines.len)
+
+  in_fence := false
+  fence_ch: u8 = 0
+  fence_len: usize = 0
+  in_open_row := false
+
+  for raw in raw_lines {
+    trimmed := strings.trim(raw)
+    if !in_fence {
+      // Check for fenced code block start (``` or ~~~)
+      if trimmed.len >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+        ch := trimmed[0]
+        run: usize = 0
+        for run < trimmed.len && trimmed[run] == ch { run += 1 }
+        if run >= 3 && (ch != '`' || !strings.contains(trimmed[run..], "`")) {
+          in_fence = true
+          fence_ch = ch
+          fence_len = run
+          #push(&out, raw)
+          continue
+        }
+      }
+    } else {
+      // Check for matching fence close
+      if trimmed.len >= fence_len && trimmed[0] == fence_ch {
+        run: usize = 0
+        for run < trimmed.len && trimmed[run] == fence_ch { run += 1 }
+        if run >= fence_len && strings.trim(trimmed[run..]).len == 0 {
+          in_fence = false
+          fence_ch = 0
+          fence_len = 0
+        }
+      }
+      #push(&out, raw)
+      continue
+    }
+
+    if in_open_row {
+      if trimmed == RowClose {
+        in_open_row = false
+        continue
+      }
+      if trimmed == TextSeparator {
+        #push(&out, "")
+        continue
+      }
+      // Unescape `\:::` inside unwrapped text cells
+      if strings.starts_with(trimmed, "\\:::") {
+        idx := strings.find(raw, "\\:::") catch 0
+        #push(&out, strings.format("{}{}", raw[..idx], raw[idx + 1..]))
+        continue
+      }
+      #push(&out, raw)
+      continue
+    }
+
+    is_hdr := false
+    is_open := false
+    region scratch {
+      hdr := parse_header(raw)
+      is_hdr = hdr.found
+      is_open = hdr.open
+    }
+    if is_hdr {
+      if is_open {
+        in_open_row = true
+      }
+      continue
+    }
+
+    #push(&out, raw)
+  }
+
+  // Collapse 3+ consecutive blank lines down to a single blank line and trim leading/trailing empties.
+  sb := strings.make_builder(md.len)
+  blanks: usize = 0
+  wrote := false
+  for ln in out {
+    if strings.trim(ln).len == 0 {
+      if !wrote { continue }
+      blanks += 1
+      if blanks <= 1 {
+        strings.push_byte(&sb, '\n')
+      }
+      continue
+    }
+    if wrote { strings.push_byte(&sb, '\n') }
+    blanks = 0
+    wrote = true
+    strings.push(&sb, ln)
+  }
+  return strings.trim_right(strings.text(&sb))
+}

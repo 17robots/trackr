@@ -207,7 +207,7 @@ export function CommandPaletteModal(props: {
   onOpenImport?: (source: "obsidian" | "notion") => void;
   onSelectTheme: (id: string) => void;
   onSelectScale: (id: string) => void;
-  onOpenQuickCapture?: () => void;
+  onOpenNewItem?: () => void;
   onOpenDailyNote?: () => void;
   onOpenWeeklyNote?: () => void;
   onOpenMonthlyNote?: () => void;
@@ -780,15 +780,15 @@ export function CommandPaletteModal(props: {
 
   const commandEntries = (): PaletteEntry[] => {
     const cmds: PaletteEntry[] = [];
-    if (props.onOpenQuickCapture) {
+    if (props.onOpenNewItem) {
       cmds.push({
-        id: "cmd:capture",
+        id: "cmd:new-item-modal",
         group: "Create",
         icon: "+",
-        label: "Quick Capture / New Page…",
-        shortcut: hotkeyHint("quickCapture"),
-        keywords: "inbox task capture add new rapid page template create",
-        run: props.onOpenQuickCapture,
+        label: "New page or item…",
+        shortcut: hotkeyHint("newPage"),
+        keywords: "new create page item task note add location",
+        run: props.onOpenNewItem,
       });
     }
     if (props.onMoveActiveNode) {
@@ -1349,7 +1349,6 @@ export function CommandPaletteModal(props: {
         group: "Create",
         icon: "¶",
         label: "New child page",
-        shortcut: hotkeyHint("newPage"),
         keywords: "doc page note write sub child",
         run: props.onNewChildPage,
       });
@@ -1386,7 +1385,7 @@ export function CommandPaletteModal(props: {
               group: "Create",
               icon: "❖",
               label: "New Canvas Diagram",
-              keywords: "canvas diagram board flowchart mindmap obsidian graph map",
+              keywords: "canvas diagram board flowchart mindmap graph map",
               run: () => props.onInstantNewCanvas?.(),
             },
           ]

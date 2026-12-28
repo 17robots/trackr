@@ -4,7 +4,7 @@ import type { FormField, ModelForm, PropValue } from "./types";
 // Field values: pill colors, flat DCF configs, collection-local fields, the DCF doc
 // annotations (@relation, @colors, @multiselect, @default, @formula, @rollup) and dates.
 
-export type NotionColor =
+export type TagColor =
   | "gray"
   | "brown"
   | "orange"
@@ -15,7 +15,7 @@ export type NotionColor =
   | "pink"
   | "red";
 
-export const ALL_NOTION_COLORS: NotionColor[] = [
+export const ALL_TAG_COLORS: TagColor[] = [
   "gray",
   "brown",
   "orange",
@@ -27,7 +27,7 @@ export const ALL_NOTION_COLORS: NotionColor[] = [
   "red",
 ];
 
-const NOTION_PALETTE_CYCLE: NotionColor[] = [
+const TAG_PALETTE_CYCLE: TagColor[] = [
   "blue",
   "purple",
   "green",
@@ -38,11 +38,11 @@ const NOTION_PALETTE_CYCLE: NotionColor[] = [
   "red",
 ];
 
-// Notion-style semantic pill coloring for statuses, priorities & tags (respecting custom model option colors!).
-export function notionColorForValue(
+// Semantic tag coloring for statuses, priorities & tags (respecting custom model option colors!).
+export function tagColorForValue(
   raw: string,
-  customColors?: Record<string, NotionColor>,
-): NotionColor {
+  customColors?: Record<string, TagColor>,
+): TagColor {
   const trimmed = raw.trim();
   if (customColors) {
     if (customColors[trimmed]) return customColors[trimmed];
@@ -130,7 +130,7 @@ export function notionColorForValue(
   for (let i = 0; i < s.length; i++) {
     hash = (hash * 31 + s.charCodeAt(i)) | 0;
   }
-  return NOTION_PALETTE_CYCLE[Math.abs(hash) % NOTION_PALETTE_CYCLE.length];
+  return TAG_PALETTE_CYCLE[Math.abs(hash) % TAG_PALETTE_CYCLE.length];
 }
 
 export { parseFlatDcf, quoteDcfString, encodeFlatDcf } from "../../../packages/shared/flatDcf";
@@ -153,7 +153,7 @@ export interface CollectionFieldSpec {
   name: string;
   type: CollectionFieldType;
   choices?: string[];
-  choiceColors?: Record<string, NotionColor>;
+  choiceColors?: Record<string, TagColor>;
   sourceCollectionId?: number;
   relationTarget?: string;
   twoWay?: boolean;
@@ -202,7 +202,7 @@ export function collectionFieldToFormField(spec: CollectionFieldSpec): FormField
   const cleanChoices = (spec.choices ?? []).map((c) => c.trim()).filter(Boolean);
   const defVal = (spec.defaultValue ?? "").trim();
   const colorEntries = Object.entries(spec.choiceColors ?? {}).filter(
-    ([k, v]) => k.trim() && ALL_NOTION_COLORS.includes(v),
+    ([k, v]) => k.trim() && ALL_TAG_COLORS.includes(v),
   );
   const colorsTag =
     colorEntries.length > 0
@@ -476,16 +476,16 @@ export function relationTargetOf(field: FormField): string | null {
   return m ? m[1].trim() : null;
 }
 
-export function choiceColorsOf(field: FormField): Record<string, NotionColor> {
-  const out: Record<string, NotionColor> = {};
+export function choiceColorsOf(field: FormField): Record<string, TagColor> {
+  const out: Record<string, TagColor> = {};
   const m = (field.doc || "").match(/@colors\(([^)]+)\)/);
   if (!m) return out;
   for (const part of m[1].split(",")) {
     const colon = part.lastIndexOf(":");
     if (colon <= 0) continue;
     const key = part.slice(0, colon).trim();
-    const col = part.slice(colon + 1).trim() as NotionColor;
-    if (key && ALL_NOTION_COLORS.includes(col)) {
+    const col = part.slice(colon + 1).trim() as TagColor;
+    if (key && ALL_TAG_COLORS.includes(col)) {
       out[key] = col;
     }
   }

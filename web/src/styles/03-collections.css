@@ -1,6 +1,6 @@
 /* Collections: the base header and toolbar, every view type, cells, pills, filters and sorts. */
 
-/* --- Obsidian Bases: Unified Header, Popovers & Views --- */
+/* --- Collections: Unified Header, Popovers & Views --- */
 
 .base-wrap {
   display: flex;
@@ -46,7 +46,7 @@
 .base-view-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   height: var(--tool-h);
   padding: 0 7px;
   border-radius: 5px;
@@ -54,8 +54,9 @@
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
+  line-height: 1.2;
   cursor: pointer;
   transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
 }
@@ -63,18 +64,26 @@
 .base-view-trigger:hover,
 .base-view-trigger.active {
   background: var(--surface-hover);
-  border-color: var(--border);
+  border-color: transparent;
 }
 
 .base-view-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   color: var(--muted);
   font-size: 12px;
   line-height: 1;
 }
 
+.base-view-trigger .base-view-icon {
+  color: var(--text-soft);
+}
+
 .base-view-trigger:hover .base-view-icon,
 .base-view-trigger.active .base-view-icon {
-  color: var(--text-soft);
+  color: var(--text);
 }
 
 .base-view-trigger:focus:not(:focus-visible) {
@@ -85,10 +94,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 10px;
+  flex-shrink: 0;
   color: var(--muted);
-  opacity: 0.8;
-  transition: transform 120ms ease, color 120ms ease, opacity 120ms ease;
+  opacity: 0.85;
+  transition: color 120ms ease, opacity 120ms ease;
+}
+
+.base-view-trigger:hover .base-caret,
+.base-view-trigger.active .base-caret {
+  color: var(--text-soft);
+  opacity: 1;
 }
 
 .tool-badge {
@@ -105,20 +120,23 @@
 }
 
 .base-count-btn {
+  display: inline-flex;
+  align-items: center;
+  height: var(--tool-h);
   background: transparent;
   border: 1px solid transparent;
   border-radius: 5px;
-  padding: 2px 6px;
+  padding: 0 6px;
   cursor: pointer;
   font: inherit;
   font-size: 11.5px;
-  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
 }
 
 .base-count-btn:hover,
 .base-count-btn.active {
-  background: var(--subtle-bg);
-  border-color: var(--border);
+  background: var(--surface-hover);
+  border-color: transparent;
   color: var(--text);
 }
 
@@ -160,7 +178,7 @@
 .base-add-btn:hover {
   background: var(--surface-hover);
   color: var(--text);
-  border-color: var(--border);
+  border-color: transparent;
 }
 
 .add-view-btn {
@@ -168,7 +186,7 @@
   font-weight: 500;
 }
 
-/* Grid of view type pills (solid, crisp Obsidian Bases-style layout choices) */
+/* Grid of view type pills (solid, crisp layout choices) */
 .layout-pills {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -199,6 +217,9 @@
 }
 
 .layout-pill-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 12px;
   color: var(--muted);
   flex-shrink: 0;
@@ -310,7 +331,7 @@
   text-overflow: ellipsis;
 }
 
-/* Slim, clean Obsidian Bases-style Views Popover & Live Configure Panel */
+/* Slim, clean Views Popover & Live Configure Panel */
 .base-popover.views-popover {
   width: 244px;
   max-width: min(320px, calc(100vw - 24px));
@@ -534,9 +555,9 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 6px;
+  height: var(--tool-h);
+  padding: 0 8px;
+  border-radius: 5px;
   border: 1px solid var(--border-strong);
   background: var(--surface-raised);
   color: var(--text);
@@ -549,10 +570,14 @@
   transition: background 100ms ease, border-color 100ms ease;
 }
 
-.vs-layout-trigger:hover,
+.vs-layout-trigger:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
 .vs-layout-trigger.active {
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 18%, var(--surface-raised));
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-raised));
 }
 
 .vs-caret {
@@ -561,10 +586,38 @@
 }
 
 .vs-layout-grid {
-  padding: 5px;
-  border-radius: 8px;
+  padding: 4px;
+  border-radius: 6px;
   background: var(--surface);
   border: 1px solid var(--border-strong);
+}
+
+.vs-view-tier {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vs-more-views-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
+}
+
+.vs-more-views-toggle:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+  border-color: transparent;
 }
 
 .vs-settings-group {
@@ -1502,7 +1555,7 @@ table.data-table tfoot td.table-summary-count {
   box-shadow: none;
 }
 
-/* Calm Obsidian-style table cells: quiet plain text with subtle tint, no heavy pill boxes or dots at rest */
+/* Calm table cells: quiet plain text with subtle tint, no heavy pill boxes or dots at rest */
 table.data-table td .npill {
   background: transparent;
   border: none;
@@ -1640,29 +1693,29 @@ table.data-table tbody tr:hover td {
 .cards-view {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr));
-  gap: 10px;
+  gap: 8px;
   padding-top: 2px;
 }
 
 .cards-view.large {
   grid-template-columns: repeat(auto-fill, minmax(calc(var(--card-min) + 64px), 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
 .base-card {
   background: color-mix(in srgb, var(--bg) 96.5%, var(--text) 3.5%);
   border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 11px 13px;
+  border-radius: 6px;
+  padding: 9px 11px;
   text-align: left;
   color: var(--text);
   font: inherit;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
   min-width: 0;
-  min-height: 82px;
+  min-height: 70px;
   overflow: hidden;
   transition: border-color 110ms ease, background 110ms ease;
 }
@@ -1717,20 +1770,22 @@ table.data-table tbody tr:hover td {
 
 .board-swimlane-select-wrap select {
   width: auto;
-  min-width: 96px;
+  min-width: 92px;
   height: var(--tool-h);
-  padding: 0 24px 0 8px;
+  padding: 0 22px 0 7px;
   font-size: var(--fs-xs);
-  background-color: var(--subtle-bg);
-  background-position: right 7px center;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  font-weight: 500;
+  background-color: transparent;
+  background-position: right 6px center;
+  border: 1px solid transparent;
+  border-radius: 5px;
   color: var(--text-soft);
 }
 
-.board-swimlane-select-wrap select:hover:not(:disabled) {
+.board-swimlane-select-wrap select:hover:not(:disabled),
+.board-swimlane-select-wrap select[data-dropdown-open="true"] {
   background-color: var(--surface-hover);
-  border-color: var(--border-strong);
+  border-color: transparent;
   color: var(--text);
 }
 
@@ -1846,27 +1901,102 @@ table.data-table tbody tr:hover td {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 4px;
   margin-bottom: 6px;
   font-size: var(--fs-xs);
 }
 
-.table-subitem-bar select {
-  width: auto;
-  min-width: 96px;
-  height: var(--tool-h);
-  padding: 0 24px 0 8px;
-  font-size: var(--fs-xs);
-  border-radius: 6px;
-  background-color: var(--subtle-bg);
-  background-position: right 7px center;
-  border: 1px solid var(--border);
-  color: var(--text-soft);
+.table-subitem-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
 }
 
-.table-subitem-bar select:hover:not(:disabled) {
-  background-color: var(--surface-hover);
-  border-color: var(--border-strong);
+.table-subitem-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--tool-h);
+  max-width: 180px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+
+.table-subitem-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.table-subitem-trigger.has-value {
+  color: var(--text);
+}
+
+.table-subitem-trigger:hover:not(:disabled),
+.table-subitem-trigger.active {
+  background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--text);
+}
+
+.table-subitem-trigger:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.table-subitem-trigger .base-view-icon {
+  color: var(--muted);
+}
+
+.table-subitem-trigger.has-value .base-view-icon,
+.table-subitem-trigger:hover:not(:disabled) .base-view-icon,
+.table-subitem-trigger.active .base-view-icon {
+  color: var(--text);
+}
+
+.table-subitem-trigger:hover:not(:disabled) .base-caret,
+.table-subitem-trigger.active .base-caret {
+  color: var(--text-soft);
+  opacity: 1;
+}
+
+.table-subitem-trigger:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.base-popover.subitem-popover {
+  left: 0;
+  min-width: 196px;
+  max-width: min(280px, calc(100vw - 24px));
+  padding: 5px;
+  background: var(--popover);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 30px var(--shadow);
+}
+
+.base-popover.subitem-popover .popover-item.kbd-highlighted {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.base-popover.subitem-popover .popover-item.active.kbd-highlighted {
+  background: var(--subtle-hover);
+  color: var(--text);
+}
+
+.base-popover.subitem-popover .popover-item:hover .base-view-icon,
+.base-popover.subitem-popover .popover-item.active .base-view-icon,
+.base-popover.subitem-popover .popover-item.kbd-highlighted .base-view-icon {
   color: var(--text);
 }
 
@@ -1932,16 +2062,16 @@ tr:focus-within .table-subitem-add-btn {
 }
 
 .board-col {
-  flex: 0 0 264px;
-  min-width: 264px;
-  max-width: 280px;
+  flex: 0 0 260px;
+  min-width: 260px;
+  max-width: 276px;
   background: color-mix(in srgb, var(--bg) 97.5%, var(--text) 2.5%);
   border: 1px solid var(--row-sep);
-  border-radius: 8px;
-  padding: 8px;
+  border-radius: 7px;
+  padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   transition: border-color 100ms ease, background 100ms ease;
 }
 
@@ -1952,7 +2082,7 @@ tr:focus-within .table-subitem-add-btn {
   font-size: 12.5px;
   font-weight: 550;
   color: var(--text-soft);
-  padding: 2px 4px 5px;
+  padding: 2px 4px 4px;
 }
 
 .board-col-head .npill {
@@ -1967,10 +2097,10 @@ tr:focus-within .table-subitem-add-btn {
   background: color-mix(in srgb, var(--bg) 96%, var(--text) 4%);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 9px 11px;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   overflow: hidden;
   cursor: pointer;
@@ -1992,7 +2122,7 @@ tr:focus-within .table-subitem-add-btn {
   line-height: 1.35;
 }
 
-/* Calm Obsidian-style card metadata (Board & Cards): quiet tags, no empty dashes, no heavy pill chrome */
+/* Calm card metadata (Board & Cards): quiet tags, no empty dashes, no heavy pill chrome */
 .card-props-wrap .list-chip-slot:empty,
 .card-props-wrap .list-chip-slot:has(.muted-chip) {
   display: none;
@@ -2719,7 +2849,7 @@ tr:hover .inline-rename-btn,
   overflow-y: auto;
 }
 
-/* Crisp Obsidian-style database calendar cards */
+/* Crisp collection calendar cards */
 .calendar-event {
   display: flex;
   flex-direction: column;
@@ -2742,7 +2872,7 @@ tr:hover .inline-rename-btn,
   transition: background 90ms ease, border-color 90ms ease;
 }
 
-:root[data-theme="notion-light"] .calendar-event {
+:root[data-theme="light"] .calendar-event {
   background: var(--surface);
   border-color: rgba(55, 53, 47, 0.11);
   box-shadow: rgba(15, 15, 15, 0.08) 0px 1px 2px, rgba(15, 15, 15, 0.04) 0px 0px 0px 1px;
@@ -2899,7 +3029,7 @@ tr:hover .inline-rename-btn,
   box-shadow: none;
 }
 
-:root[data-theme="notion-light"] .calendar-event:hover {
+:root[data-theme="light"] .calendar-event:hover {
   background: #f9f9f8;
   border-color: rgba(55, 53, 47, 0.18);
   box-shadow: none;
@@ -2950,28 +3080,30 @@ tr:hover .inline-rename-btn,
 
 .calendar-field-select {
   height: var(--tool-h);
-  background-color: var(--subtle-bg);
-  background-position: right 7px center;
+  background-color: transparent;
+  background-position: right 6px center;
   color: var(--text-soft);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 0 24px 0 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 0 22px 0 7px;
   font: inherit;
   font-size: var(--fs-xs);
+  font-weight: 500;
   cursor: pointer;
 }
 
-.calendar-field-select:hover,
-.calendar-field-select:focus {
+.calendar-field-select:hover:not(:disabled),
+.calendar-field-select[data-dropdown-open="true"] {
   background-color: var(--surface-hover);
-  border-color: var(--border-strong);
+  border-color: transparent;
   color: var(--text);
   outline: none;
 }
 
-.calendar-field-select:focus,
-.calendar-field-select[data-dropdown-open="true"] {
+.calendar-field-select:focus-visible {
+  outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .calendar-kbd-hint {
@@ -3972,32 +4104,35 @@ tr:hover .inline-rename-btn,
 }
 
 .row-action-btn {
+  appearance: none;
+  -webkit-appearance: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
-  min-height: 22px;
+  padding: 0 7px;
+  height: 24px;
   border-radius: 5px;
-  border: 1px solid var(--border-strong);
-  background: var(--subtle-bg);
-  color: var(--text);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-soft);
   font: inherit;
   font-size: 11.5px;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+  transition: background 100ms ease, color 100ms ease, transform 80ms ease;
 }
 
 .row-action-btn:hover {
-  background: color-mix(in srgb, var(--accent) 14%, var(--subtle-hover));
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+  background: var(--surface-hover);
+  border-color: transparent;
   color: var(--text);
 }
 
 .row-action-btn:active {
-  transform: translateY(0.5px);
+  background: var(--subtle-hover);
+  transform: scale(0.98);
 }
 
 .row-action-glyph {
@@ -4018,14 +4153,15 @@ tr:hover .inline-rename-btn,
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  background: color-mix(in srgb, var(--accent) 13%, var(--surface-raised));
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong));
-  color: var(--text);
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
 }
 
 .bulk-auto-btn:hover {
-  background: color-mix(in srgb, var(--accent) 22%, var(--surface-raised));
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: transparent;
+  color: var(--accent);
 }
 
 /* --- Table Group Header Summaries --- */

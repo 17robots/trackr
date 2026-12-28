@@ -9,7 +9,7 @@ import { createEffect, createMemo, createSignal, flush as flushSignals, For, laz
 import { Portal, type JSX } from "@solidjs/web";
 import { computeAnchoredPopoverStyle } from "./anchoredPopover";
 import { MobileSheetPortal } from "./MobileSheetPortal";
-import { IconChevronDown, IconPaperclip } from "./Icons";
+import { IconChevronsUpDown, IconPaperclip } from "./Icons";
 import { safeMediaUrl } from "./urlSafety";
 import {
   appendRelationTarget,
@@ -33,7 +33,7 @@ import {
   type PropValue,
   type TrackrNode,
 } from "./api";
-import type { ObsidianMode } from "./ObsidianEditor";
+import type { EditorMode } from "./MarkdownEditor";
 import {
   addTextCell,
   addTextCellBelow,
@@ -110,7 +110,7 @@ import { BLOCK_PLACE_REQUEST, type BlockPlaceRequest } from "./app/blockAdd";
 import { isSameLogicalNode } from "./app/optimisticNodes";
 import { getCachedAttachments, setCachedAttachments } from "./app/viewStateMemory";
 
-const ObsidianEditor = lazy(() => import("./ObsidianEditor"), { export: "ObsidianEditor" });
+const MarkdownEditor = lazy(() => import("./MarkdownEditor"), { export: "MarkdownEditor" });
 const PageHistoryModal = lazy(() => import("./modals/PageHistoryModal"), {
   export: "PageHistoryModal",
 });
@@ -242,10 +242,10 @@ export function createPageBody(props: PageBodyProps) {
     line: 1,
     col: 1,
   });
-  const [noteMode, setNoteModeRaw] = createSignal<ObsidianMode>(
+  const [noteMode, setNoteModeRaw] = createSignal<EditorMode>(
     proseOnly() ? "live" : loadDefaultEditorMode(),
   );
-  const setNoteMode = (next: ObsidianMode) => {
+  const setNoteMode = (next: EditorMode) => {
     setNoteModeRaw(next);
     if (!proseOnly()) saveDefaultEditorMode(next);
   };
@@ -467,7 +467,7 @@ export function createPageBody(props: PageBodyProps) {
   }
 
   function editorHost(): HTMLElement | null {
-    const host = bodyEl?.querySelector(".obsidian-cm-host");
+    const host = bodyEl?.querySelector(".md-cm-host");
     return host instanceof HTMLElement ? host : null;
   }
 
@@ -659,7 +659,7 @@ export function createPageBody(props: PageBodyProps) {
    */
   function enterCell(cell: number, at: CellCursor) {
     const enter = (tries: number) => {
-      const host = bodyEl?.querySelector(`[data-block-id="${cell}"] .obsidian-cm-host`);
+      const host = bodyEl?.querySelector(`[data-block-id="${cell}"] .md-cm-host`);
       if (host instanceof HTMLElement && host.querySelector(".cm-content")) {
         if (at === "insert") {
           host.dispatchEvent(new CustomEvent("trackr:editor-focus-edge", { detail: { edge: "start", vimInsert: "i" } }));
@@ -1103,7 +1103,7 @@ export function createPageBody(props: PageBodyProps) {
   function onWindowFocusMove(e: Event) {
     const t = e.target instanceof Element ? e.target : null;
     if (!t || !bodyEl) return;
-    if (bodyEl.querySelector(".obsidian-wrap")?.contains(t)) return;
+    if (bodyEl.querySelector(".md-editor-wrap")?.contains(t)) return;
     if (t.closest(".embed-menu-popover, .note-mode-popover, .block-context-menu, .text-cell-menu")) return;
     const page = bodyEl.closest(".node-page-shell");
     if (e.type === "pointerdown" ? t.closest(".modal-backdrop") : !page?.contains(t)) return;
@@ -1126,7 +1126,7 @@ export function createPageBody(props: PageBodyProps) {
       const detail = (ev as CustomEvent<EditorCommandDetail>).detail;
       if (!detail || detail.handled) return;
       if (detail.command === "mode:toggle") {
-        const next: ObsidianMode = noteMode() === "preview" ? "live" : "preview";
+        const next: EditorMode = noteMode() === "preview" ? "live" : "preview";
         setNoteMode(next);
         detail.handled = true;
         detail.message = next === "preview" ? "Reading mode" : "Live Preview mode";
@@ -1175,7 +1175,7 @@ export function createPageBody(props: PageBodyProps) {
         setNoteModeRaw("live");
         detail.handled = true;
         requestAnimationFrame(() => {
-          const wrap = bodyEl?.querySelector<HTMLElement>('.obsidian-wrap[data-main-editor="true"]');
+          const wrap = bodyEl?.querySelector<HTMLElement>('.md-editor-wrap[data-main-editor="true"]');
           wrap?.dispatchEvent(
             new CustomEvent<EditorCommandDetail>(EDITOR_COMMAND_EVENT, {
               bubbles: true,
@@ -1246,7 +1246,7 @@ export function createPageBody(props: PageBodyProps) {
           </div>
         </Show>
         <Loading fallback={<div class="muted">Loading editor…</div>}>
-          <ObsidianEditor
+          <MarkdownEditor
             value={text()}
             mode={noteMode() === "preview" ? "preview" : "live"}
             compact={true}
@@ -1483,7 +1483,7 @@ export function createPageBody(props: PageBodyProps) {
               title="Jump to next unchecked task"
               onClick={() => {
                 const wrap =
-                  bodyEl?.querySelector<HTMLElement>('.obsidian-wrap[data-main-editor="true"]') ?? bodyEl;
+                  bodyEl?.querySelector<HTMLElement>('.md-editor-wrap[data-main-editor="true"]') ?? bodyEl;
                 wrap?.dispatchEvent(
                   new CustomEvent<EditorCommandDetail>(EDITOR_COMMAND_EVENT, {
                     bubbles: true,
@@ -1614,7 +1614,7 @@ export function createPageBody(props: PageBodyProps) {
           onFocusOut={onEditorFocusOut}
         >
           <Loading fallback={<div class="muted" style="padding: 12px 0">Loading editor...</div>}>
-            <ObsidianEditor
+            <MarkdownEditor
               value={editorText()}
               mode={noteMode()}
               expanded={true}
@@ -2201,7 +2201,9 @@ export function createPageBody(props: PageBodyProps) {
             }}
           >
             {noteMode() === "live" ? "Live" : noteMode() === "source" ? "Source" : "Read"}
-            <IconChevronDown size={11} />
+            <span class="base-caret" aria-hidden="true">
+              <IconChevronsUpDown size={12} />
+            </span>
           </button>
           <Show when={noteModeMenuOpen()}>
             <Portal>

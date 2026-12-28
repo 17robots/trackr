@@ -570,7 +570,7 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     };
 
     await openPage(colPage.id);
-    await waitSel(".notion-fullpage-db .base-wrap tbody tr");
+    await waitSel(".fullpage-db .base-wrap tbody tr");
     await cdp.eval(`document.activeElement?.blur?.()`);
 
     // 1. Table on a Collection Page: h/l/j/k & arrows enter and move cleanly without clicking first
@@ -886,7 +886,7 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
 
-  await test("177. Mobile modal closing (Quick Capture + backdrop + Cancel) & 3-step Quick Report Wizard", async () => {
+  await test("177. Mobile modal closing (New modal + backdrop + Cancel) & 3-step Quick Report Wizard", async () => {
     const hub = (await post(`${wsPath}/nodes`, { title: "Mobile Report Hub", view_mode: "collection" })) as { id: number };
     const existingBlocks = ((await api("GET", `${wsPath}/containers/${hub.id}/blocks`)) as any).blocks as any[];
     const colBlk = existingBlocks.find((b) => b.kind === "collection");
@@ -918,39 +918,39 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
       mobile: true,
     });
     try {
-      // 1. Open Quick Capture ("add window popup") on mobile -> verify Cancel, ×, and backdrop all close it cleanly
+      // 1. Open New modal ("add window popup") on mobile -> verify Cancel, ×, and backdrop all close it cleanly
       const qcRes = (await cdp.eval(`(async () => {
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         const openQc = async () => {
           const btn = document.querySelector('.mobile-nav-capture');
           if (!btn) return false;
           btn.click();
-          for (let i = 0; i < 30 && !document.querySelector('.quick-capture-card'); i++) await sleep(60);
-          return Boolean(document.querySelector('.quick-capture-card'));
+          for (let i = 0; i < 30 && !document.querySelector('.new-item-modal'); i++) await sleep(60);
+          return Boolean(document.querySelector('.new-item-modal'));
         };
         if (!(await openQc())) return { step: 'open-1' };
-        const zModal = Number(getComputedStyle(document.querySelector('.quick-capture-backdrop')).zIndex || 0);
-        const cancelBtn = Array.from(document.querySelectorAll('.quick-capture-card button')).find(b => b.textContent?.trim() === 'Cancel');
+        const zModal = Number(getComputedStyle(document.querySelector('.new-item-backdrop')).zIndex || 0);
+        const cancelBtn = Array.from(document.querySelectorAll('.new-item-modal button')).find(b => b.textContent?.trim() === 'Cancel');
         if (!cancelBtn) return { step: 'no-cancel' };
         cancelBtn.click();
         await sleep(150);
-        const closedAfterCancel = !document.querySelector('.quick-capture-card');
+        const closedAfterCancel = !document.querySelector('.new-item-modal');
 
         if (!(await openQc())) return { step: 'open-2' };
-        const xBtn = document.querySelector('.qc-close-btn');
+        const xBtn = document.querySelector('.new-item-modal .modal-head .icon-btn');
         xBtn?.click();
         await sleep(150);
-        const closedAfterX = !document.querySelector('.quick-capture-card');
+        const closedAfterX = !document.querySelector('.new-item-modal');
 
         if (!(await openQc())) return { step: 'open-3' };
-        document.querySelector('.quick-capture-backdrop')?.click();
+        document.querySelector('.new-item-backdrop')?.click();
         await sleep(150);
-        const closedAfterBackdrop = !document.querySelector('.quick-capture-card');
+        const closedAfterBackdrop = !document.querySelector('.new-item-modal');
         return { step: 'done', zModal, closedAfterCancel, closedAfterX, closedAfterBackdrop };
       })()`)) as { step: string; zModal?: number; closedAfterCancel?: boolean; closedAfterX?: boolean; closedAfterBackdrop?: boolean };
       assert(
         qcRes.step === "done" && (qcRes.zModal ?? 0) >= 150 && qcRes.closedAfterCancel && qcRes.closedAfterX && qcRes.closedAfterBackdrop,
-        `Mobile Quick Capture close checks failed: ${JSON.stringify(qcRes)}`,
+        `Mobile New modal close checks failed: ${JSON.stringify(qcRes)}`,
       );
 
       // 1b. Open a card peek window on mobile -> swipe down on the peek tray -> verify it stays closed and doesn't reopen!
@@ -1279,7 +1279,7 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
 
     await cdp.eval(`(async () => {
       for (let i = 0; i < 60; i++) {
-        if (document.querySelector('.table-subitem-bar select')) break;
+        if (document.querySelector('.table-subitem-trigger')) break;
         await new Promise(r => setTimeout(r, 100));
       }
     })()`);
@@ -1287,55 +1287,56 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
     const res = (await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const viewTrigger = document.querySelector('.base-view-trigger');
-      const subSelect = document.querySelector('.table-subitem-bar select');
-      if (!viewTrigger || !subSelect) return { step: 'missing-triggers' };
+      const subTrigger = document.querySelector('.table-subitem-trigger');
+      if (!viewTrigger || !subTrigger) return { step: 'missing-triggers' };
 
-      const viewStyle = getComputedStyle(viewTrigger);
-      const selStyle = getComputedStyle(subSelect);
-      const appearance = selStyle.appearance || selStyle.webkitAppearance;
-      const hasChevronBg = selStyle.backgroundImage.includes('data:image/svg+xml');
       const viewH = Math.round(viewTrigger.getBoundingClientRect().height);
-      const selH = Math.round(subSelect.getBoundingClientRect().height);
+      const subH = Math.round(subTrigger.getBoundingClientRect().height);
 
-      // 1. Mouse-down on Sub-items <select> opens unified .base-popover.trackr-select-popover
-      subSelect.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      // 1. Click Sub-items trigger opens .base-popover.subitem-popover matching Views dropdown
+      subTrigger.click();
       await sleep(60);
-      const pop = document.querySelector('.base-popover.trackr-select-popover');
-      const openAttr = subSelect.getAttribute('data-dropdown-open');
+      const pop = document.querySelector('.base-popover.subitem-popover');
+      const expandedAttr = subTrigger.getAttribute('aria-expanded');
       const items = pop ? [...pop.querySelectorAll('.popover-item')].map(b => b.textContent?.trim()) : [];
-      const activeCheck = Boolean(pop?.querySelector('.popover-item.active .popover-check svg'));
-      if (!pop || openAttr !== 'true' || !activeCheck) {
-        return { step: 'open-failed', openAttr, items, activeCheck };
+      const activeCheck = Boolean(pop?.querySelector('.popover-item.active .popover-check'));
+      if (!pop || expandedAttr !== 'true' || !activeCheck) {
+        return { step: 'open-failed', expandedAttr, items, activeCheck };
       }
 
       // 2. Click "Nested pages" option -> updates value, closes popover, keeps parent view intact
       const nestedBtn = [...pop.querySelectorAll('.popover-item')].find(b => b.textContent?.includes('Nested pages'));
       nestedBtn?.click();
       await sleep(80);
-      const valAfterClick = subSelect.value;
-      const closedAfterClick = !document.querySelector('.trackr-select-popover');
-      const openAttrAfter = subSelect.getAttribute('data-dropdown-open');
+      const valAfterClick = subTrigger.getAttribute('data-value');
+      const closedAfterClick = !document.querySelector('.subitem-popover');
+      const expandedAfter = subTrigger.getAttribute('aria-expanded');
 
       // 3. Keyboard open (ArrowDown) + ArrowUp + Enter switches back to Flat
-      subSelect.focus();
-      subSelect.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      subTrigger.focus();
+      subTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
       await sleep(50);
-      const openedByKey = Boolean(document.querySelector('.trackr-select-popover'));
+      const openedByKey = Boolean(document.querySelector('.subitem-popover'));
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
       await sleep(30);
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       await sleep(80);
-      const valAfterKey = subSelect.value;
-      const closedAfterKey = !document.querySelector('.trackr-select-popover');
+      const valAfterKey = subTrigger.getAttribute('data-value');
+      const closedAfterKey = !document.querySelector('.subitem-popover');
 
-      // 4. Nested <select> inside FilterPopover: clicking an option must NOT close FilterPopover
+      // 4. Nested <select> inside FilterPopover: styled native select + portaled popover must NOT close FilterPopover
       const filterBtn = [...document.querySelectorAll('.base-header-right .ghost-tool')].find(b => b.textContent?.includes('Filter'));
       filterBtn?.click();
       await sleep(120);
       const filterPop = document.querySelector('.filter-popover');
       const filterSel = filterPop?.querySelector('select');
+      let appearance = '';
+      let hasChevronBg = false;
       let nestedKeptParentOpen = false;
       if (filterPop && filterSel) {
+        const selStyle = getComputedStyle(filterSel);
+        appearance = selStyle.appearance || selStyle.webkitAppearance;
+        hasChevronBg = selStyle.backgroundImage.includes('data:image/svg+xml');
         filterSel.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
         await sleep(60);
         const selPop = document.querySelector('.trackr-select-popover');
@@ -1352,11 +1353,11 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
         appearance,
         hasChevronBg,
         viewH,
-        selH,
+        subH,
         items,
         valAfterClick,
         closedAfterClick,
-        openAttrAfter,
+        expandedAfter,
         openedByKey,
         valAfterKey,
         closedAfterKey,
@@ -1367,13 +1368,13 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
       appearance?: string;
       hasChevronBg?: boolean;
       viewH?: number;
-      selH?: number;
+      subH?: number;
       items?: string[];
-      valAfterClick?: string;
+      valAfterClick?: string | null;
       closedAfterClick?: boolean;
-      openAttrAfter?: string | null;
+      expandedAfter?: string | null;
       openedByKey?: boolean;
-      valAfterKey?: string;
+      valAfterKey?: string | null;
       closedAfterKey?: boolean;
       nestedKeptParentOpen?: boolean;
     };
@@ -1382,10 +1383,10 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
       res.step === "done" &&
         res.appearance === "none" &&
         res.hasChevronBg === true &&
-        Math.abs((res.viewH ?? 0) - (res.selH ?? 99)) <= 1 &&
+        Math.abs((res.viewH ?? 0) - (res.subH ?? 99)) <= 1 &&
         res.valAfterClick === "_parent" &&
         res.closedAfterClick === true &&
-        res.openAttrAfter === null &&
+        res.expandedAfter === "false" &&
         res.openedByKey === true &&
         res.valAfterKey === "" &&
         res.closedAfterKey === true &&

@@ -30,7 +30,7 @@ import {
   type InlineTokenSuggestion,
 } from "./inlineSuggest";
 import type { InlineAiMode } from "./AiPromptPopover";
-import type { ObsidianEditorProps } from "./types";
+import type { MarkdownEditorProps } from "./types";
 import { pageIcon } from "../pageView";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
 
@@ -43,7 +43,7 @@ import { createPointerHoverGuard } from "../pointerHoverGuard";
  */
 export function createEditorAutocomplete(
   props: Pick<
-    ObsidianEditorProps,
+    MarkdownEditorProps,
     | "allNodes"
     | "currentNode"
     | "mode"
@@ -82,7 +82,7 @@ export function createEditorAutocomplete(
     return setWikiIdxRaw(v);
   }) as typeof setWikiIdxRaw;
 
-  // Floating `/` Notion-style slash command menu (anchored to cursor coordinates!)
+  // Floating `/` slash command menu (anchored to cursor coordinates!)
   const [slashSuggest, setSlashSuggest] = createSignal<{
     startIdx: number;
     cursorIdx: number;
@@ -211,7 +211,7 @@ export function createEditorAutocomplete(
       const rawQuery = s.query.trim();
       const hashIdx = rawQuery.indexOf("#");
 
-      // Obsidian `[[Page#Heading]]` & `[[Page#^block-id]]` autocomplete!
+      // `[[Page#Heading]]` & `[[Page#^block-id]]` autocomplete!
       if (hashIdx >= 0) {
         const pagePart = rawQuery.slice(0, hashIdx).trim();
         const fragQuery = rawQuery.slice(hashIdx + 1).trim();
@@ -291,7 +291,7 @@ export function createEditorAutocomplete(
             });
           }
         }
-        // Match Obsidian aliases (shows `Alias → Canonical` and inserts `[[Canonical|Alias]]`)
+        // Match page aliases (shows `Alias → Canonical` and inserts `[[Canonical|Alias]]`)
         if (q) {
           for (const alias of parseNodeAliases(n)) {
             const alLow = alias.toLowerCase();

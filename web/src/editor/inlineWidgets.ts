@@ -16,7 +16,7 @@ import { renderMathHtml } from "../mathRender";
 import { safeMediaUrl, safeUrl } from "../urlSafety";
 
 /* ============================================================================
- * CodeMirror 6 Widgets for Obsidian-style Live Preview
+ * CodeMirror 6 Widgets for Live Preview
  * ============================================================================ */
 
 export class CheckboxWidget extends WidgetType {
@@ -351,7 +351,7 @@ export class ImageWidget extends WidgetType {
     });
     wrap.appendChild(img);
 
-    // Drag-to-resize handles (Notion-style) when editor is editable
+    // Drag-to-resize handles when editor is editable
     if (!view.state.readOnly && this.onAfterResize) {
       const badge = document.createElement("span");
       badge.className = "cm-md-image-size-badge";

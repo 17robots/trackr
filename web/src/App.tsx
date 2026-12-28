@@ -20,7 +20,7 @@ import { createAppKeyHandler } from "./app/keyboard";
 import { createCreationActions } from "./app/creation";
 import { createBlockAdder } from "./app/blockAdd";
 import { createDocBlockActions } from "./app/docBlocks";
-import { createQuickCaptureActions } from "./app/quickCapture";
+import { createNewItemActions } from "./app/newItemActions";
 import { createNodeMoveActions } from "./app/nodeMoves";
 import { createDeletionActions } from "./app/deletion";
 import { createMoveUndo } from "./app/moveUndo";
@@ -321,7 +321,7 @@ export function App() {
       updateNodeClearProps(wsId, nodeId, patch, clearedKeys),
   });
 
-  // Obsidian-style Workspace Tabs & Split View Manager (extracted to src/app/useTabManager.ts)
+  // Workspace Tabs & Split View Manager (extracted to src/app/useTabManager.ts)
   const {
     tabs, setTabs, activeTabId, setActiveTabId, splitTabId, setSplitTabId, splitRatio,
     setSplitRatio, splitOrientation, setSplitOrientation, toggleSplitOrientation, splitResizing, activePane, setActivePane, newTabPickerOpen,
@@ -347,45 +347,46 @@ export function App() {
   });
   const {
     allCollectionTargets,
-    handleQuickCaptureSubmit: submitQuickCaptureOnline,
-    handleSaveTemplateFromQuickCapture,
-  } = createQuickCaptureActions({
+    handleNewItemSubmit: submitNewItemOnline,
+  } = createNewItemActions({
     currentPageId, nodesById, allBlocks, formsByModel, workspace, client, setNodes,
-    showToast, setGlobalError, setAllBlocks,
+    showToast, setAllBlocks,
     recordRecent: (id) => recordRecent(id),
     openNode: (n) => openNode(n),
     pageTemplates,
     createFromTemplate: (tpl, opts) => createFromTemplate(tpl, opts),
   });
 
-  const handleQuickCaptureSubmit: typeof submitQuickCaptureOnline = async (opts) => {
+  const handleNewItemSubmit = async (opts: {
+    title: string;
+    body_md: string;
+    containerId: number | null;
+    collectionBlockId: number | null;
+    openAfter?: boolean;
+  }) => {
     if (!isOnline()) {
       pushOfflineCapture({
         title: opts.title,
         body_md: opts.body_md,
-        view: opts.view,
+        view: null,
         containerId: opts.containerId,
         collectionBlockId: opts.collectionBlockId,
-        props: opts.props,
-        models: opts.models,
-        templateId: opts.templateId,
+        props: {},
       });
       showToast(`Saved "${opts.title}" offline — will sync when reconnected`);
       return null;
     }
     try {
-      return await submitQuickCaptureOnline(opts);
+      return await submitNewItemOnline(opts);
     } catch (err) {
       if (!navigator.onLine || err instanceof TypeError) {
         pushOfflineCapture({
           title: opts.title,
           body_md: opts.body_md,
-          view: opts.view,
+          view: null,
           containerId: opts.containerId,
           collectionBlockId: opts.collectionBlockId,
-          props: opts.props,
-          models: opts.models,
-          templateId: opts.templateId,
+          props: {},
         });
         showToast(`Saved "${opts.title}" offline — will sync when reconnected`);
         return null;
@@ -558,7 +559,7 @@ export function App() {
     try {
       for (const item of pending) {
         try {
-          await submitQuickCaptureOnline({ ...item, openAfter: false });
+          await submitNewItemOnline({ ...item, openAfter: false });
           remaining.shift();
           syncedCaptures += 1;
         } catch {
@@ -810,8 +811,8 @@ export function App() {
 
   const {
     vaultOpen, setVaultOpen, appSettingsOpen, setAppSettingsOpen, appSettingsSection,
-    setAppSettingsSection, publishNodeId, setPublishNodeId, trashOpen, setTrashOpen, quickCaptureOpen, setQuickCaptureOpen,
-    capturePrefill, setCapturePrefill,
+    setAppSettingsSection, publishNodeId, setPublishNodeId, trashOpen, setTrashOpen, newItemOpen, setNewItemOpen,
+    newItemPrefill, setNewItemPrefill,
     moveNodeTarget, setMoveNodeTarget, moveParentTarget, setMoveParentTarget, nodeSettingsId,
     setNodeSettingsId, settingsSection, setSettingsSection, autoModal, setAutoModal,
     studioRequest, setStudioRequest, runReportModal, setRunReportModal, paletteMode,
@@ -834,8 +835,8 @@ export function App() {
     workspace, connected, activeUrl, focusedTab, currentPageId, nodesById,
     openNode: (n) => openNode(n),
     onCaptureHash: (prefill) => {
-      setCapturePrefill(prefill);
-      setQuickCaptureOpen(true);
+      setNewItemPrefill(prefill);
+      setNewItemOpen(true);
     },
     onDailyHash: () => {
       if (dailyNotesEnabled()) void openDailyNote();
@@ -1318,7 +1319,7 @@ export function App() {
     pushHistory, bodySaves, saveBody, setRawNodes, refreshPageBlocks,
   });
 
-  // Obsidian Stacked Tabs (Sliding Panes) & Saved Workspace Layouts
+  // Stacked Tabs (Sliding Panes) & Saved Workspace Layouts
   const [stackedTabs, setStackedTabs] = createSignal(false);
   const [savedWorkspaces, setSavedWorkspaces] = createSignal<SavedWorkspaceLayout[]>([]);
 
@@ -1448,7 +1449,7 @@ export function App() {
     },
   );
 
-  // Obsidian-style Collapsible Right Sidebar Inspector (Outline, Backlinks, Outgoing, Local Graph, Comments, Tags, Properties)
+  // Collapsible Right Sidebar Inspector (Outline, Backlinks, Outgoing, Local Graph, Comments, Tags, Properties)
   const [rightSidebarOpen, setRightSidebarOpenRaw] = createSignal<boolean>(
     (() => {
       try {
@@ -1858,7 +1859,7 @@ export function App() {
     canvasBlocksForNode, openBlueprint,
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
-    automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setQuickCaptureOpen,
+    automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setNewItemOpen,
     instantCreateDoc, instantCreateCollectionPage, instantCreateCanvasDiagram, openPlayground, setNewPageModal, openDailyNote, dailyNotesEnabled,
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
     handleQuickInsertBlock, handleSaveDocBlock, commitBlocks,
@@ -1868,6 +1869,12 @@ export function App() {
     handleCreateSourceCollection, handleSurfaceCollection, discardUnusedBackingList,
     revealNodeInSidebar,
     hydrateNodeBody,
+    onImportObsidian: () => setImportModalSource("obsidian"),
+    onImportNotion: () => setImportModalSource("notion"),
+    onOpenMirrorSettings: () => {
+      setAppSettingsSection("mirror");
+      setAppSettingsOpen(true);
+    },
   });
 
   const onKeyDown = createAppKeyHandler({
@@ -1880,8 +1887,8 @@ export function App() {
     newTabPickerOpen, setNewTabPickerOpen, splitPickerOpen, setSplitPickerOpen, activeTab,
     focusedTab, patchTabById, openBlankTab, closeSplitPane, closeTab,
     activatePrimaryTabByIndex, stepOpenTab, swapSplitPanes, toggleActivePaneFocus,
-    toggleSplitView, openGraphView, closeGraphView, handleReopenClosedTab, setQuickCaptureOpen,
-    quickCaptureOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
+    toggleSplitView, openGraphView, closeGraphView, handleReopenClosedTab, setNewItemOpen,
+    newItemOpen, setMoveNodeTarget, moveNodeTarget, moveParentTarget, setMoveParentTarget,
     openDailyNote, dailyNotesEnabled, nodeSettingsId, setNodeSettingsId, setSettingsSection, autoModal,
     setAutoModal, runAutoPrompt, setRunAutoPrompt, runReportModal, setRunReportModal,
     setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
@@ -1890,7 +1897,7 @@ export function App() {
     setAddBlockKind, openAddBlock, newPageModal, setNewPageModal, createModal,
     setCreateModal, modelModal, setModelModal, peekState, setPeekState, blueprintModal,
     setBlueprintModal, pageMenu, setPageMenu, showToast, performUndo,
-    performRedo, hasOpenModal, openNode, peekNode, handleDeletePageNode, newChildPageOnScreen,
+    performRedo, hasOpenModal, openNode, peekNode, handleDeletePageNode,
   });
 
   onSettled(() => {
@@ -2105,8 +2112,8 @@ export function App() {
         } else if (action.kind === "search") {
           setGlobalSearchOpen(true);
         } else if (action.kind === "capture") {
-          setCapturePrefill({ title: action.title, body: action.body });
-          setQuickCaptureOpen(true);
+          setNewItemPrefill({ title: action.title, body: action.body });
+          setNewItemOpen(true);
         }
       },
       onHardwareBack: () => {
@@ -2200,8 +2207,8 @@ export function App() {
           setVaultOpen(false);
           return true;
         }
-        if (quickCaptureOpen()) {
-          setQuickCaptureOpen(false);
+        if (newItemOpen()) {
+          setNewItemOpen(false);
           return true;
         }
         if (globalSearchOpen()) {
@@ -2320,13 +2327,13 @@ export function App() {
     openBlankTab, activeTab, primaryTabs, closeTab, duplicateTab, closeOtherTabs, closeTabsToRight,
     canReopenClosedTab, handleReopenClosedTab,
     copyNodeDirectLink, splitTabId, toggleActivePaneFocus, swapSplitPanes, openBlueprint, setImportModalSource,
-    selectTheme, selectScale, setQuickCaptureOpen, openDailyNote, dailyNotesEnabled, openWeeklyNote, openMonthlyNote, openYesterdayDailyNote, openTomorrowDailyNote,
+    selectTheme, selectScale, setNewItemOpen, openDailyNote, dailyNotesEnabled, openWeeklyNote, openMonthlyNote, openYesterdayDailyNote, openTomorrowDailyNote,
     stepDailyNote, openRandomNote, revealNodeInSidebar, toggleSplitView, hydrateNodeBody,
     composerModal, setComposerModal, openTasksOpen, setOpenTasksOpen,
     unresolvedLinksOpen, setUnresolvedLinksOpen, createStubNotes, createStubFromCursor,
     handleExtractToPage, handleMergeIntoPage, handleQuickBodyChange, handleQuickPropsChange,
-    setMoveNodeTarget, quickCaptureOpen, capturePrefill, setCapturePrefill, allCollectionTargets, expandedBlockId,
-    handleSaveTemplateFromQuickCapture, handleQuickCaptureSubmit, handleUploadFile, moveNodeTarget,
+    setMoveNodeTarget, newItemOpen, newItemPrefill, setNewItemPrefill, allCollectionTargets, expandedBlockId,
+    handleNewItemSubmit, moveNodeTarget,
     owningCollectionsForNode, collectionFieldsForNode, handleAssignNodeToCollection, movePageUnder,
     moveParentTarget, rawNodes, ownedLocalItemsForBlock,
     handleMoveCollectionBlock, setMoveParentTarget, shortcutsOpen, pageMenu, isPinned,
@@ -2372,7 +2379,7 @@ export function App() {
   function onShellTouchStart(e: TouchEvent) {
     if (!isMobile() || e.touches.length !== 1) return;
     const target = e.target as HTMLElement | null;
-    if (target?.closest(".cd-viewport, .modal, .quick-capture-card, .peek-panel, .cmd-palette, .tab-switcher-sheet")) {
+    if (target?.closest(".cd-viewport, .modal, .peek-panel, .cmd-palette, .tab-switcher-sheet")) {
       touchMode = "ignored";
       return;
     }
@@ -2708,7 +2715,7 @@ export function App() {
         )}
       </Show>
 
-      {/* RIGHT WORKSPACE: Single Slim Obsidian Tab Bar + Spacious Canvas */}
+      {/* RIGHT WORKSPACE: Single Slim Tab Bar + Spacious Canvas */}
       <div class="workspace">
         <TabBar
           tabs={primaryTabs()}
@@ -2780,6 +2787,13 @@ export function App() {
           onOpenQuickOpen={() => setPaletteMode("open")}
           rightSidebarOpen={rightSidebarOpen()}
           onToggleRightSidebar={() => setRightSidebarOpen(!rightSidebarOpen())}
+          notificationsClient={client}
+          notificationsWorkspaceId={workspace()?.id ?? null}
+          notificationsConnected={connected()}
+          onOpenNotificationNodeId={(nid) => {
+            const target = rawNodes().find((n) => n.id === nid);
+            if (target) openNode(target);
+          }}
           stackedTabs={stackedTabs()}
           onToggleStackedTabs={() => {
             const next = !stackedTabs();
@@ -2788,7 +2802,7 @@ export function App() {
           }}
         />
 
-        {/* MAIN STAGE: Canvas / Split View / Stacked Tabs + Obsidian Collapsible Right Inspector */}
+        {/* MAIN STAGE: Canvas / Split View / Stacked Tabs + Collapsible Right Inspector */}
         <div class="workspace-stage">
         <Show
           when={!stackedTabs()}
@@ -3114,7 +3128,7 @@ export function App() {
         }}
         onOpenCapture={() => {
           if (!sidebarCollapsed()) setSidebarCollapsed(true);
-          setQuickCaptureOpen(true);
+          setNewItemOpen(true);
         }}
         onOpenVault={() => {
           if (sidebarCollapsed()) {

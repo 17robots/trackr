@@ -134,7 +134,7 @@ function yamlScalar(v: unknown): string {
 
 /**
  * A node as portable Markdown: YAML frontmatter, then the body without embed markers.
- * Props sit at the top level (Obsidian reads them as properties), except a prop
+ * Props sit at the top level as YAML frontmatter properties, except a prop
  * whose name matches one of Trackr's own keys, which goes under `props:`.
  */
 export function nodeToMarkdown(node: TrackrNode): string {

@@ -1,0 +1,78 @@
+use fspath "core/path"
+use "core/strings"
+use "std/fs"
+use "std/testing"
+
+fn test_upsert_prefix_preserves_other_entries_and_updates_existing() {
+  region {
+    first := upsert_prefix_content("", "deck", "/home/u/.deck/schemas")
+    testing.expect(strings.contains(first, "deck = \"/home/u/.deck/schemas\"\n"), "inserts new prefix")
+
+    second := upsert_prefix_content(first, "desk", "/home/u/.desk/schemas")
+    testing.expect(strings.contains(second, "deck = \"/home/u/.deck/schemas\"\n"), "keeps existing deck prefix")
+    testing.expect(strings.contains(second, "desk = \"/home/u/.desk/schemas\"\n"), "adds desk prefix")
+
+    third := upsert_prefix_content(second, "deck", "/tmp/custom")
+    testing.expect(strings.contains(third, "deck = \"/tmp/custom\"\n"), "updates existing prefix in place")
+    testing.expect(!strings.contains(third, "/home/u/.deck/schemas"), "old path replaced")
+    testing.expect(strings.contains(third, "desk = \"/home/u/.desk/schemas\"\n"), "other prefix untouched")
+  }
+}
+
+fn test_run_schemas_cmd_help_and_unknown_flags_write_nothing() {
+  files: []const SchemaFile = [.{ rel_path: "demo.schema.dcf", content: "name: string\n" }]
+  rc_help := run_schemas_cmd("demo", "0.1.0", "demo", "", files, ["--help"])
+  testing.expect(rc_help == 0, "--help exits 0")
+  testing.expect(!fs.exists("--help"), "--help never creates a directory named --help")
+
+  rc_bad := run_schemas_cmd("demo", "0.1.0", "demo", "", files, ["--bogus"])
+  testing.expect(rc_bad == 2, "unknown flag exits 2")
+  testing.expect(!fs.exists("--bogus"), "unknown flag creates nothing")
+}
+
+fn test_install_schemas_writes_nested_files_and_version() {
+  region {
+    tmp := "/tmp/kit-schemas-test-dir"
+    write_schema_files(tmp, "1.2.3", [
+      .{ rel_path: "cluster.schema.dcf", content: "name: string\n" },
+      .{ rel_path: "operators/pg.schema.dcf", content: "version: string\n" },
+    ]) catch {
+      testing.expect(false, "write_schema_files succeeds")
+      return
+    }
+    defer {
+      fs.remove(fspath.join(tmp, "operators/pg.schema.dcf")) catch {}
+      fs.remove_directory(fspath.join(tmp, "operators")) catch {}
+      fs.remove(fspath.join(tmp, "cluster.schema.dcf")) catch {}
+      fs.remove(fspath.join(tmp, ".version")) catch {}
+      fs.remove_directory(tmp) catch {}
+    }
+    testing.expect(fs.exists(fspath.join(tmp, "cluster.schema.dcf")), "root schema written")
+    testing.expect(fs.exists(fspath.join(tmp, "operators/pg.schema.dcf")), "nested schema written")
+    ver := fs.read_text(fspath.join(tmp, ".version")) catch ""
+    testing.expect(ver == "1.2.3", "version stamp written")
+
+    reg_dir := "/tmp/kit-schemas-reg-test"
+    defer {
+      fs.remove(fspath.join(reg_dir, "prefixes.dcf")) catch {}
+      fs.remove_directory(reg_dir) catch {}
+    }
+    testing.expect(register_dcf_prefix_in(reg_dir, "kitdemo", tmp), "prefix registered")
+    reg_text := fs.read_text(fspath.join(reg_dir, "prefixes.dcf")) catch ""
+    testing.expect(strings.contains(reg_text, strings.format("kitdemo = \"{}\"", tmp)), "prefixes.dcf records prefix")
+
+    rejected := false
+    write_schema_files(tmp, "", [.{ rel_path: "../escape.schema.dcf", content: "x: string\n" }]) catch {
+      rejected = true
+    }
+    testing.expect(rejected, "write_schema_files rejects path traversal")
+
+    // register_dcf_prefix_in_err surfaces errors instead of swallowing them when reg_dir is a file.
+    not_a_dir := fspath.join(tmp, ".version")
+    prefix_err := false
+    register_dcf_prefix_in_err(not_a_dir, "kitdemo", tmp) catch {
+      prefix_err = true
+    }
+    testing.expect(prefix_err, "register_dcf_prefix_in_err reports error when reg_dir is not a directory")
+  }
+}

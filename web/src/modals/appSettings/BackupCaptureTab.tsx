@@ -33,7 +33,26 @@ export function BackupCaptureTab(props: BackupCaptureTabProps) {
   const [downloadingBackup, setDownloadingBackup] = createSignal<string | null>(null);
   const [restoringBackup, setRestoringBackup] = createSignal<string | null>(null);
   const [backupRestoreMsg, setBackupRestoreMsg] = createSignal("");
-  const [clipCopied, setClipCopied] = createSignal<"" | "bookmarklet" | "cli" | "ios">("");
+  const [clipCopied, setClipCopied] = createSignal<"" | "bookmarklet" | "cli" | "ios" | "mcp-json" | "mcp-cli">("");
+
+  const mcpZeroConfigJson = () =>
+    JSON.stringify(
+      {
+        mcpServers: {
+          trackr: {
+            command: "trackr",
+            args: ["mcp"],
+          },
+        },
+      },
+      null,
+      2,
+    );
+  const mcpInstallSnippet = "trackr mcp install";
+  const isLocalMcpTarget = () => {
+    const base = clipBaseUrl();
+    return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(base);
+  };
 
   const clipBaseUrl = () => {
     const raw = (props.activeUrl || "").trim().replace(/\/+$/, "");
@@ -57,7 +76,7 @@ export function BackupCaptureTab(props: BackupCaptureTabProps) {
   const clipIosShortcutUrl = () =>
     `${clipBaseUrl()}/#capture?title=REPLACE_WITH_SHORTCUT_INPUT`;
 
-  function copyClipText(kind: "bookmarklet" | "cli" | "ios", text: string) {
+  function copyClipText(kind: "bookmarklet" | "cli" | "ios" | "mcp-json" | "mcp-cli", text: string) {
     navigator.clipboard?.writeText(text).then(() => {
       setClipCopied(kind);
       window.setTimeout(() => setClipCopied((cur) => (cur === kind ? "" : cur)), 1800);
@@ -123,6 +142,49 @@ export function BackupCaptureTab(props: BackupCaptureTabProps) {
 
   return (
     <>
+      <Show when={props.showItem("data", "connect ai agents mcp claude cursor codex duet stdio json install doctor")}>
+        <div class="field" style="margin-top: 10px" data-testid="mcp-setup-card">
+          <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+            <span>Connect AI Agents (MCP)</span>
+            <span class="muted" style="font-size: 11px; font-weight: 400">
+              Claude · Cursor · Codex · Duet
+            </span>
+          </label>
+          <div class="muted" style="font-size: 12px; line-height: 1.45; margin-bottom: 6px">
+            {isLocalMcpTarget()
+              ? "Zero-config local stdio MCP — Trackr automatically discovers your running desktop vault with no hardcoded port or token."
+              : "Connect any MCP client with Trackr's stdio bridge. For remote servers with accounts, pass --url and an API key from Account → Security."}
+          </div>
+          <pre
+            style="margin: 0 0 8px 0; padding: 8px 10px; border-radius: 6px; background: var(--subtle-bg); border: 1px solid var(--border); font-family: var(--mono); font-size: 11px; line-height: 1.45; overflow-x: auto"
+          >
+            {mcpZeroConfigJson()}
+          </pre>
+          <div class="row" style="gap: 6px; flex-wrap: wrap; align-items: center">
+            <button
+              type="button"
+              class="btn compact primary"
+              onClick={() => copyClipText("mcp-json", mcpZeroConfigJson())}
+            >
+              {clipCopied() === "mcp-json" ? "Copied MCP JSON" : "Copy MCP JSON"}
+            </button>
+            <button
+              type="button"
+              class="btn compact"
+              onClick={() => copyClipText("mcp-cli", mcpInstallSnippet)}
+            >
+              {clipCopied() === "mcp-cli" ? "Copied CLI command" : "Copy `trackr mcp install`"}
+            </button>
+          </div>
+          <div
+            class="muted"
+            style="font-size: 11px; font-family: var(--mono); margin-top: 6px; padding: 4px 7px; border-radius: 5px; background: var(--subtle-bg); overflow-x: auto; white-space: nowrap"
+          >
+            {mcpInstallSnippet}
+          </div>
+        </div>
+      </Show>
+
       <Show when={props.connected && props.showItem("data", "web clipper bookmarklet cli capture ios shortcut")}>
         <div class="field" style="margin-top: 10px">
           <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">

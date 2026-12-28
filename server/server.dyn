@@ -25,9 +25,10 @@ use core "../core"
 use dcf "../deps/dcf"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.31.8"
+pub const Version: str = "0.31.9"
 
 const MaxPresence: usize = 64
+const MaxReadEngines: usize = 4
 
 struct PresenceEntry {
   ws_id: i64,
@@ -39,12 +40,26 @@ struct PresenceEntry {
   name_len: usize,
 }
 
+nocopy struct ReadSlot {
+  gate: sq.Gate,
+  engine: *core.Engine,
+}
+
+struct ReadLease {
+  engine: *core.Engine,
+  gate: *sq.Gate,
+}
+
 nocopy struct ServerApp {
   engine: *core.Engine,
   // Fast, allocation-free mutex for in-memory ServerApp fields (presence, sync status, flags).
   lock: sync.Mutex,
-  // Serializes exclusive checkouts of the vault's SQLite engine across HTTP & background threads.
+  // Serializes exclusive checkouts of the vault's primary SQLite writer engine across HTTP & background threads.
   db_gate: sq.Gate,
+  // Concurrent WAL read-only SQLite connection pool (parallel reads without blocking writers).
+  readers: [MaxReadEngines]ReadSlot,
+  reader_count: usize,
+  reader_rr: atomic.AtomicU64,
   // UTC day (seconds / 86400) of the last daily-backup check, under lock.
   backup_day: i64,
   // A synced copy's worker state, under lock (see core/copies.dyn).
@@ -63,6 +78,77 @@ nocopy struct ServerApp {
   has_mirror: bool,
   // Ephemeral in-memory live page presence slots (30s TTL, zero disk I/O), under lock.
   presence: [MaxPresence]PresenceEntry,
+}
+
+// Opens concurrent WAL read-only SQLite handles for parallel read queries.
+// In-memory vaults (tests) skip the pool and fall back cleanly to db_gate.
+fn init_reader_pool(app: *ServerApp) in region {
+  app.reader_count = 0
+  if app.engine == nil { return }
+  path := core.db_path(app.engine)
+  if path.len == 0 || path == ":memory:" { return }
+  target: usize = MaxReadEngines
+  if is_desktop_mode() { target = 2 }
+  for i in 0..target {
+    ro := core.open_sqlite_readonly(path, app.engine.boot_nonce) catch { break }
+    app.readers[app.reader_count].engine = ro
+    app.reader_count += 1
+  }
+}
+
+fn close_reader_pool(app: *ServerApp) {
+  n := app.reader_count
+  app.reader_count = 0
+  for i in 0..n {
+    slot := &app.readers[i]
+    sq.checkout(&slot.gate)
+    if slot.engine != nil {
+      core.close_engine(slot.engine)
+      slot.engine = nil
+    }
+    sq.checkin(&slot.gate)
+  }
+}
+
+// Acquires a concurrent WAL reader engine when available, falling back to the
+// primary engine under db_gate for in-memory or non-pooled vaults.
+fn acquire_reader(app: *ServerApp) ReadLease {
+  n := app.reader_count
+  if n > 0 {
+    idx := #cast(usize, atomic.fetch_add_u64(&app.reader_rr, 1, atomic.Relaxed)) % n
+    slot := &app.readers[idx]
+    sq.checkout(&slot.gate)
+    if slot.engine != nil {
+      core.sync_reader_model_cache(slot.engine, app.engine)
+      return .{ engine: slot.engine, gate: &slot.gate }
+    }
+    sq.checkin(&slot.gate)
+  }
+  sq.checkout(&app.db_gate)
+  return .{ engine: app.engine, gate: &app.db_gate }
+}
+
+fn release_reader(lease: ReadLease) {
+  sq.checkin(lease.gate)
+}
+
+fn topic_mix_u64(h: u64, x: u64) u64 {
+  r := (((h & 0x01FFFFFFFFFFFFFF) << 7) | (h >> 57)) ^ x
+  return r ^ (r >> 17) ^ ((r & 0x000FFFFFFFFFFFFF) << 11)
+}
+
+fn sse_topic(boot_nonce: u64, ws_id: i64) u64 {
+  h := topic_mix_u64(boot_nonce ^ 0x9e3779b97f4a7c15, #cast(u64, ws_id))
+  return (h & 0xFFFFFFFFFFFFFFFC) | 1
+}
+
+fn publish_workspace_head(boot_nonce: u64, ws_id: i64, seq: i64) {
+  if seq <= 0 { return }
+  buf: [96]u8
+  region sse_fmt(buf[..]) {
+    frame := strings.format("event: head\ndata: {{\"seq\":{}}}\n\n", seq)
+    publish_workspace_sse_frame(boot_nonce, ws_id, #cast([]const u8, frame))
+  }
 }
 
 // Extra origins allowed cross-origin (--allow-origin, TRACKR_ALLOW_ORIGINS),
@@ -205,15 +291,24 @@ fn reset_vault_caller() {
   hook_caller_forbidden = false
 }
 
+fn handle_server_desktop_pick(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  _ = app
+  region pick_reg(label: "server.desktop_pick", limit: 4 * 1024 * 1024) {
+    try handle_desktop_pick(res, req)
+  }
+}
+
 // Hot paths sit at the front of the linear route table so polling and editor
 // saves match in the first few comparisons instead of scanning 60+ routes.
 fn make_server_routes() []http.Route<ServerApp> in region {
-  raw: [124]http.Route<ServerApp> = [
+  raw: [144]http.Route<ServerApp> = [
     http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
     http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
+    http.get("/api/v1/workspaces/:ws/events/stream", handle_events_stream),
     http.post("/api/v1/workspaces/:ws/presence", handle_presence),
     http.post("/api/v1/workspaces/:ws/nodes/bodies", handle_batch_node_bodies),
     http.get("/api/v1/workspaces/:ws/nodes/:id", handle_get_node),
+    http.get("/api/v1/workspaces/:ws/nodes/:id/collab", handle_page_collab_ws),
     http.patch("/api/v1/workspaces/:ws/nodes/:id", handle_update_node),
     http.get("/api/v1/bootstrap", handle_bootstrap),
     http.get("/api/v1/workspaces/:ws/bootstrap", handle_workspace_bootstrap),
@@ -225,6 +320,7 @@ fn make_server_routes() []http.Route<ServerApp> in region {
     http.get("/api/v1/blobs/:hash", handle_get_blob),
     http.get("/", handle_root),
     http.get("/api/v1/meta", handle_meta),
+    http.post("/api/v1/desktop/pick", handle_server_desktop_pick),
     http.get("/api/v1/unfurl", handle_unfurl),
     http.get("/api/v1/workspaces", handle_list_workspaces),
     http.get("/api/v1/sync/pull", handle_sync_pull),
@@ -232,6 +328,9 @@ fn make_server_routes() []http.Route<ServerApp> in region {
     http.get("/api/v1/sync/status", handle_sync_status),
     http.get("/api/v1/sync/ping", handle_sync_ping),
     http.get("/api/v1/workspaces/:ws/events", handle_list_events),
+    http.get("/api/v1/workspaces/:ws/notifications", handle_list_notifications),
+    http.post("/api/v1/workspaces/:ws/notifications/read-all", handle_mark_all_notifications_read),
+    http.post("/api/v1/workspaces/:ws/notifications/:id/read", handle_mark_notification_read),
     http.get("/api/v1/workspaces/:ws/automation-runs", handle_list_automation_runs),
     http.get("/api/v1/workspaces/:ws/containers/:id/blocks", handle_list_blocks),
     http.post("/api/v1/workspaces/:ws/containers/:id/blocks", handle_upsert_block),
@@ -248,6 +347,9 @@ fn make_server_routes() []http.Route<ServerApp> in region {
     http.post("/api/v1/workspaces/:ws/nodes/:id/text-back", handle_text_back),
     http.get("/api/v1/workspaces/:ws/shares", handle_list_workspace_shares),
     http.get("/api/v1/workspaces/:ws/nodes/:id/share", handle_get_page_share),
+    http.get("/api/v1/workspaces/:ws/nodes/:id/acl", handle_list_page_acl),
+    http.put("/api/v1/workspaces/:ws/nodes/:id/acl", handle_upsert_page_acl),
+    http.delete("/api/v1/workspaces/:ws/nodes/:id/acl/:username", handle_delete_page_acl),
     http.post("/api/v1/workspaces/:ws/nodes/:id/share", handle_create_page_share),
     http.put("/api/v1/workspaces/:ws/nodes/:id/share", handle_upsert_page_share),
     http.delete("/api/v1/workspaces/:ws/nodes/:id/share", handle_revoke_page_share),
@@ -263,8 +365,15 @@ fn make_server_routes() []http.Route<ServerApp> in region {
     http.get("/p/:slug/sitemap.xml", handle_public_slug_sitemap),
     http.get("/p/:slug/robots.txt", handle_public_slug_robots),
     http.get("/p/:slug/:page", handle_public_slug_subpage),
+    http.get("/api/v1/workspaces/:ws/forms", handle_list_public_forms),
+    http.get("/api/v1/workspaces/:ws/blocks/:bid/form", handle_get_block_public_form),
+    http.put("/api/v1/workspaces/:ws/blocks/:bid/form", handle_upsert_block_public_form),
+    http.delete("/api/v1/workspaces/:ws/blocks/:bid/form", handle_delete_block_public_form),
+    http.get("/f/:token", handle_public_form_page),
+    http.post("/f/:token/submit", handle_public_form_submit),
     http.post("/api/v1/workspaces/:ws/blocks/:bid/promote", handle_promote_block),
     http.get("/api/v1/workspaces/:ws/blocks/:bid/rows", handle_collection_rows),
+    http.post("/api/v1/workspaces/:ws/blocks/:bid/query", handle_collection_query),
     http.post("/api/v1/workspaces/:ws/nodes/:id/insert-template", handle_insert_template),
     http.post("/api/v1/workspaces/:ws/blobs", handle_upload_blob),
     http.get("/api/v1/workspaces/:ws/blobs", handle_list_attachments),
@@ -309,6 +418,10 @@ fn make_server_routes() []http.Route<ServerApp> in region {
     http.post("/api/v1/workspaces/:ws/connection-outputs/test", handle_test_connection_output),
     http.put("/api/v1/workspaces/:ws/connection-outputs/:id", handle_update_connection_output),
     http.delete("/api/v1/workspaces/:ws/connection-outputs/:id", handle_delete_connection_output),
+    http.get("/api/v1/workspaces/:ws/sync-bindings", handle_list_sync_bindings),
+    http.put("/api/v1/workspaces/:ws/sync-bindings", handle_upsert_sync_binding),
+    http.delete("/api/v1/workspaces/:ws/sync-bindings/:id", handle_delete_sync_binding),
+    http.post("/api/v1/workspaces/:ws/sync-bindings/reconcile", handle_reconcile_sync_binding),
     http.get("/api/v1/workspaces/:ws/integrations", handle_list_integrations),
     http.get("/api/v1/workspaces/:ws/integrations/community", handle_community_integrations_registry),
     http.post("/api/v1/workspaces/:ws/integrations/official/:id/toggle", handle_toggle_official_integration),
@@ -843,6 +956,7 @@ fn server_config(spawner: *const thread.Spawner) evented.Config {
   config.overflow_send_count = 1
   config.compress_level = 1
   config.on_too_large = handle_too_large
+  config.on_message = on_collab_ws_message
   return config
 }
 
@@ -892,6 +1006,8 @@ fn run_evented_server<T>(
   workers: [8]evented.Worker
   n := worker_count
   if n == 0 || n > workers.len { n = workers.len }
+  setup_sse_broker(workers[..n])
+  defer teardown_sse_broker()
   try evented.serve(workers[..n], address, config, dispatch, ctx)
 }
 
@@ -945,6 +1061,8 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
   }
   // T1 process region: long-lived worker threads and evented server loop.
   region serve_reg(label: "trackr.serve") {
+    init_reader_pool(&app)
+    defer close_reader_pool(&app)
     router := http.router(make_server_routes(), &app)
     router.fallback = handle_fallback
     if router.failed { fail router.failure }

@@ -1,6 +1,5 @@
 import { createContext, useContext, type Accessor, type Setter } from "solid-js";
 import type {
-  Attachment,
   CollectionFieldSpec,
   MatchPreview,
   Model,
@@ -194,7 +193,7 @@ export interface AppModalsCtx {
   openAddBlock: (kind: AddBlockKind, opts?: { hostId?: number; scope?: AddBlockScope }) => void;
   setSidebarCollapsed: (next: boolean) => void;
   setShortcutsOpen: Setter<boolean>;
-  setAppSettingsSection: Setter<"general" | "vaults" | "integrations" | "publish">;
+  setAppSettingsSection: Setter<import("../app/overlayState").AppSettingsSection>;
   setAppSettingsOpen: Setter<boolean>;
   openBlankTab: () => void;
   activeTab: () => WorkspaceTab | null;
@@ -213,9 +212,9 @@ export interface AppModalsCtx {
   setImportModalSource: Setter<"notion" | "obsidian" | null>;
   selectTheme: (next: ThemeId) => void;
   selectScale: (next: ScaleId) => void;
-  setQuickCaptureOpen: Setter<boolean>;
-  capturePrefill: Accessor<{ title: string; body: string } | null>;
-  setCapturePrefill: Setter<{ title: string; body: string } | null>;
+  setNewItemOpen: Setter<boolean>;
+  newItemPrefill: Accessor<{ title: string; body: string } | null>;
+  setNewItemPrefill: Setter<{ title: string; body: string } | null>;
   openDailyNote: (targetIso?: string) => Promise<void>;
   dailyNotesEnabled?: Accessor<boolean>;
   openWeeklyNote: (targetKey?: string) => Promise<void>;
@@ -256,28 +255,16 @@ export interface AppModalsCtx {
   handleQuickBodyChange: (node: TrackrNode, body: string) => Promise<void>;
   handleQuickPropsChange: (node: TrackrNode, patch: Record<string, PropValue>) => Promise<void>;
   setMoveNodeTarget: Setter<TrackrNode | null>;
-  quickCaptureOpen: Accessor<boolean>;
+  newItemOpen: Accessor<boolean>;
   allCollectionTargets: () => CaptureCollectionTarget[];
   expandedBlockId: () => number | null;
-  handleSaveTemplateFromQuickCapture: (opts: {
-    name: string;
-    body_md: string;
-    props: Record<string, PropValue>;
-    collectionBlockId: number | null;
-    openInEditor: boolean;
-  }) => Promise<string | null>;
-  handleQuickCaptureSubmit: (opts: {
+  handleNewItemSubmit: (opts: {
     title: string;
     body_md: string;
-    view: PageView | null;
     containerId: number | null;
     collectionBlockId: number | null;
-    props: Record<string, PropValue>;
-    models?: string[];
-    templateId?: string | null;
-    openAfter: boolean;
+    openAfter?: boolean;
   }) => Promise<TrackrNode | null>;
-  handleUploadFile: (file: File, nodeId?: number) => Promise<Attachment | null>;
   moveNodeTarget: Accessor<TrackrNode | null>;
   owningCollectionsForNode: (node: TrackrNode) => PageBlock[];
   collectionFieldsForNode: (node: TrackrNode) => CollectionFieldSpec[];
@@ -334,7 +321,7 @@ export interface AppModalsCtx {
     danger?: boolean;
   }) => Promise<boolean>;
   appSettingsOpen: Accessor<boolean>;
-  appSettingsSection: Accessor<"general" | "vaults" | "integrations" | "publish">;
+  appSettingsSection: Accessor<import("../app/overlayState").AppSettingsSection>;
   publishNodeId: Accessor<number | null>;
   setPublishNodeId: Setter<number | null>;
   vaults: Accessor<VaultConnection[]>;

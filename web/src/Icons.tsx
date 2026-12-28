@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import type { BaseViewStyle } from "./api";
 
 export interface IconProps {
   size?: number;
@@ -77,6 +78,15 @@ export function IconChevronDown(p: IconProps) {
         stroke-linecap="round"
         stroke-linejoin="round"
       />
+    </svg>
+  );
+}
+
+export function IconChevronsUpDown(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <path d="m7 15 5 5 5-5" />
+      <path d="m7 9 5-5 5 5" />
     </svg>
   );
 }
@@ -461,6 +471,150 @@ const UI_ICON_MAP: Record<UiIconName, (p: IconProps) => JSX.Element> = {
   group: IconGroup,
   filter: IconFilter,
 };
+
+export function ViewTypeIcon(p: IconProps & { type: BaseViewStyle }): JSX.Element {
+  return (
+    <>
+      {(() => {
+        const s = p.size ?? 14;
+        const cls = p.class;
+        switch (p.type) {
+          case "table":
+            return (
+              <svg {...base(s, cls)}>
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <path d="M12 3v18" />
+                <path d="M3 9h18" />
+                <path d="M3 15h18" />
+              </svg>
+            );
+          case "board":
+            return (
+              <svg {...base(s, cls)}>
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <path d="M8 7v7" />
+                <path d="M12 7v4" />
+                <path d="M16 7v10" />
+              </svg>
+            );
+          case "list":
+            return <IconList size={s} class={cls} />;
+          case "cards":
+            return (
+              <svg {...base(s, cls)}>
+                <rect x="3" y="3" width="7" height="7" rx="1" />
+                <rect x="14" y="3" width="7" height="7" rx="1" />
+                <rect x="14" y="14" width="7" height="7" rx="1" />
+                <rect x="3" y="14" width="7" height="7" rx="1" />
+              </svg>
+            );
+          case "calendar":
+            return <IconCalendar size={s} class={cls} />;
+          case "timeline":
+            return (
+              <svg {...base(s, cls)}>
+                <path d="M3 3v18h18" />
+                <path d="M7 8h8" />
+                <path d="M10 13h9" />
+                <path d="M8 18h6" />
+              </svg>
+            );
+          case "tracker":
+            return <IconCheckSquare size={s} class={cls} />;
+          case "chart":
+            return (
+              <svg {...base(s, cls)}>
+                <path d="M18 20V10" />
+                <path d="M12 20V4" />
+                <path d="M6 20v-6" />
+              </svg>
+            );
+          case "graph":
+            return (
+              <svg {...base(s, cls)}>
+                <circle cx="12" cy="5" r="2.5" />
+                <circle cx="5" cy="18" r="2.5" />
+                <circle cx="19" cy="18" r="2.5" />
+                <path d="M10.8 7.2 6.2 15.8" />
+                <path d="M13.2 7.2 17.8 15.8" />
+                <path d="M7.5 18h9" />
+              </svg>
+            );
+          case "matrix":
+            return (
+              <svg {...base(s, cls)}>
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <path d="M3 9h18" />
+                <path d="M3 15h18" />
+                <path d="M9 3v18" />
+                <path d="M15 3v18" />
+              </svg>
+            );
+          case "split":
+            return (
+              <svg {...base(s, cls)}>
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <path d="M9 3v18" />
+              </svg>
+            );
+          case "feed":
+            return (
+              <svg {...base(s, cls)}>
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <path d="M7 8h10" />
+                <path d="M7 12h10" />
+                <path d="M7 16h6" />
+              </svg>
+            );
+          case "heatmap":
+            return (
+              <svg {...base(s, cls)}>
+                <rect x="3" y="5" width="4" height="4" rx="1" />
+                <rect x="10" y="5" width="4" height="4" rx="1" />
+                <rect x="17" y="5" width="4" height="4" rx="1" />
+                <rect x="3" y="13" width="4" height="4" rx="1" />
+                <rect x="10" y="13" width="4" height="4" rx="1" />
+                <rect x="17" y="13" width="4" height="4" rx="1" />
+              </svg>
+            );
+          case "lightbox":
+            return (
+              <svg {...base(s, cls)}>
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <circle cx="9" cy="9" r="2" />
+                <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+              </svg>
+            );
+          case "tree":
+            return (
+              <svg {...base(s, cls)}>
+                <path d="M21 12h-8" />
+                <path d="M21 6H8" />
+                <path d="M21 18h-8" />
+                <path d="M3 6v4c0 1.1.9 2 2 2h3" />
+                <path d="M3 10v6c0 1.1.9 2 2 2h3" />
+              </svg>
+            );
+          case "atlas":
+            return (
+              <svg {...base(s, cls)}>
+                <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+                <circle cx="12" cy="10" r="3" />
+              </svg>
+            );
+          case "chronicle":
+            return (
+              <svg {...base(s, cls)}>
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M12 7v5l4 2" />
+              </svg>
+            );
+        }
+      })()}
+    </>
+  );
+}
 
 export function renderUiIcon(icon: string, size = 14): JSX.Element {
   const Comp = (UI_ICON_MAP as Record<string, ((p: IconProps) => JSX.Element) | undefined>)[icon];

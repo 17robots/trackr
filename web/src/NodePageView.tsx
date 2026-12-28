@@ -390,7 +390,7 @@ export function NodePageView(props: NodePageViewProps) {
   }
 
   function readEditorCursorHead(): number | undefined {
-    const host = pageRootEl?.querySelector(".obsidian-cm-host");
+    const host = pageRootEl?.querySelector(".md-cm-host");
     if (!(host instanceof HTMLElement)) return undefined;
     const detail: { cursorHead: number | null } = { cursorHead: null };
     host.dispatchEvent(new CustomEvent("trackr:editor-get-state", { detail }));
@@ -398,7 +398,7 @@ export function NodePageView(props: NodePageViewProps) {
   }
 
   function restoreEditorCursorHead(cursorHead: number) {
-    const host = pageRootEl?.querySelector(".obsidian-cm-host");
+    const host = pageRootEl?.querySelector(".md-cm-host");
     if (!(host instanceof HTMLElement)) return;
     host.dispatchEvent(new CustomEvent("trackr:editor-restore-state", { detail: { cursorHead } }));
   }
@@ -520,7 +520,7 @@ export function NodePageView(props: NodePageViewProps) {
       }
       if (!active) active = headings[0] ?? null;
     } else {
-      const host = pageRootEl?.querySelector(".obsidian-cm-host");
+      const host = pageRootEl?.querySelector(".md-cm-host");
       if (host instanceof HTMLElement) {
         const detail = {
           thresholdY,
@@ -752,6 +752,7 @@ export function NodePageView(props: NodePageViewProps) {
     // A peek open above the page takes the keys.
     if (document.querySelector(".peek-backdrop")) return;
     if (document.querySelector(".modal-backdrop")) return;
+    if (document.querySelector(".subitem-popover")) return;
 
     if (e.key === "Escape" && body.menusOpen()) {
       e.preventDefault();
@@ -1294,7 +1295,7 @@ export function NodePageView(props: NodePageViewProps) {
   );
   const primaryDbBlockId = createMemo(() => primaryDbBlock()?.id ?? null);
   function collectionRoot(): HTMLElement | null {
-    const el = pageRootEl?.querySelector(".notion-db-block.fullpage .base-wrap");
+    const el = pageRootEl?.querySelector(".collection-block.fullpage .base-wrap");
     return el instanceof HTMLElement ? el : null;
   }
 
@@ -1311,7 +1312,7 @@ export function NodePageView(props: NodePageViewProps) {
           const initialDb = (props.docBlocks ?? []).find((b) => b.id === dbId) ?? primaryDbBlock();
           return (
             <Show when={initialDb && collectionSurface}>
-              <div class="notion-db-block fullpage">{collectionSurface!.renderCollectionBase(initialDb!, false)}</div>
+              <div class="collection-block fullpage">{collectionSurface!.renderCollectionBase(initialDb!, false)}</div>
             </Show>
           );
         }}
@@ -1553,8 +1554,8 @@ export function NodePageView(props: NodePageViewProps) {
           isCanvasPageNode(props.node)
             ? (close) => {
                 const exportTheme = () => {
-                  const t = document.documentElement.dataset.theme ?? "notion";
-                  return t === "notion-light" || t === "paper" ? ("light" as const) : ("dark" as const);
+                  const t = document.documentElement.dataset.theme ?? "dark";
+                  return t === "light" || t === "paper" ? ("light" as const) : ("dark" as const);
                 };
                 return (
                   <>
@@ -1964,7 +1965,7 @@ export function NodePageView(props: NodePageViewProps) {
           class={[
             "node-page-inner",
             isFullWidth() ? "full-width" : "",
-            isCollectionPage(props.node) ? "notion-fullpage-db" : "",
+            isCollectionPage(props.node) ? "fullpage-db" : "",
           ]
             .filter(Boolean)
             .join(" ")}

@@ -19,13 +19,20 @@ import {
   View,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { MAX_BATCH_BODY_FETCH, trackrApi, TrackrHttpError } from "./api";
+import {
+  getLastBootstrapEtag,
+  MAX_BATCH_BODY_FETCH,
+  primeBootstrapEtagCache,
+  trackrApi,
+  TrackrHttpError,
+} from "./api";
 import { AutomationInputsSheet } from "./BlockWidgets";
 import { BottomSheet } from "./BottomSheet";
 import {
   clearServerOfflineData,
   deleteCachedNodeBody,
   loadCachedSnapshot,
+  loadDeferredPerNodeBodies,
   loadPersistedTabs,
   migrateServerOfflineData,
   saveCachedSnapshot,
@@ -93,11 +100,11 @@ import {
   parseAliases,
   parseWikilinkTarget,
   rewriteIncomingWikilinks,
-} from "./obsidianUtils";
+} from "./markdownUtils";
 import { clearLocalSnapMetaCache, KnowledgeGraphModal } from "./PageExtrasModals";
 import { PageScreen, type PageHeaderActions, type PageHeaderState } from "./PageScreen";
 import { PageSettingsModal, type PageSettingsTab } from "./PageSettingsModal";
-import { QuickCaptureModal, type CapturePhotoAsset } from "./QuickCaptureModal";
+import { NewItemModal } from "./NewItemModal";
 import { RunReportModal } from "./RunReportModal";
 import { SearchModal } from "./SearchModal";
 import { ServerAdminModal } from "./ServerAdminModal";
@@ -122,6 +129,14 @@ import {
   type QueuedMutation,
   type SyncConflict,
 } from "./syncEngine";
+import {
+  hasValidHistoryEntry,
+  pruneTabHistory,
+  pushTabHistory,
+  remapTabHistoryId,
+  stepTabBack,
+  stepTabForward,
+} from "./tabHistory";
 import { TabBar, type MobileTab, type SaveStatus } from "./TabBar";
 import { ThemeProvider, useTheme } from "./theme";
 import { TrashModal } from "./TrashModal";
@@ -277,7 +292,7 @@ function makeTabId(): string {
 }
 
 function createInitialTab(nodeId: number | null = null): MobileTab {
-  return { id: makeTabId(), nodeId, backStack: [], expandedBlockId: null };
+  return { id: makeTabId(), nodeId, backStack: [], forwardStack: [], expandedBlockId: null };
 }
 
 function TrackrMobileInner() {
@@ -315,6 +330,7 @@ function TrackrMobileInner() {
 
   // Drawer & Bottom Sheets
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [tabsSheetOpen, setTabsSheetOpen] = useState(false);
   const [drawerDragging, setDrawerDragging] = useState(false);
   const drawerAnim = useRef(new Animated.Value(0)).current;
   const [searchOpen, setSearchOpen] = useState(false);
@@ -594,19 +610,19 @@ function TrackrMobileInner() {
   }, []);
 
   // Tab navigation helpers
+  const isNavigableHistoryNode = useCallback(
+    (id: number) => {
+      const candNode = nodesById.get(id);
+      return Boolean(candNode && !isTrashedNode(candNode) && !isBackingList(candNode));
+    },
+    [nodesById],
+  );
+
   const openNodeInCurrentTab = useCallback(
     (nodeId: number) => {
       recordRecent(nodeId);
       setTabs((prev) =>
-        prev.map((t) => {
-          if (t.id !== activeTabId) return t;
-          if (t.nodeId === nodeId) {
-            return t.expandedBlockId != null ? { ...t, expandedBlockId: null } : t;
-          }
-          const nextStack =
-            t.nodeId !== null ? [...t.backStack.slice(-24), t.nodeId] : t.backStack;
-          return { ...t, nodeId, backStack: nextStack, expandedBlockId: null };
-        }),
+        prev.map((t) => (t.id === activeTabId ? pushTabHistory(t, nodeId) : t)),
       );
     },
     [activeTabId, recordRecent],
@@ -657,37 +673,53 @@ function TrackrMobileInner() {
   );
 
   const goBackInActiveTab = useCallback(() => {
+    const parentFallbackId =
+      breadcrumbs.length > 0 ? breadcrumbs[breadcrumbs.length - 1].id : null;
     setTabs((prev) =>
       prev.map((t) => {
         if (t.id !== activeTabId) return t;
-        if (
+        const canCollapseExpanded =
           t.expandedBlockId != null &&
           t.nodeId != null &&
           blocks.some(
-            (b) => b.id === t.expandedBlockId && b.container_id === t.nodeId && isCollectionBlock(b),
-          )
-        ) {
-          return { ...t, expandedBlockId: null };
-        }
-        if (t.backStack.length === 0) return t;
-        const nextStack = [...t.backStack];
-        let prevNodeId: number | null = null;
-        while (nextStack.length > 0) {
-          const candidate = nextStack.pop() ?? null;
-          if (candidate === null) {
-            prevNodeId = null;
-            break;
-          }
-          const candNode = nodesById.get(candidate);
-          if (candNode && !isTrashedNode(candNode) && !isBackingList(candNode)) {
-            prevNodeId = candidate;
-            break;
-          }
-        }
-        return { ...t, nodeId: prevNodeId, backStack: nextStack, expandedBlockId: null };
+            (b) =>
+              b.id === t.expandedBlockId &&
+              b.container_id === t.nodeId &&
+              isCollectionBlock(b),
+          );
+        return stepTabBack(t, {
+          isValidNode: isNavigableHistoryNode,
+          collapseExpandedBlock: canCollapseExpanded,
+          fallbackParentId: parentFallbackId,
+        });
       }),
     );
-  }, [activeTabId, blocks, nodesById]);
+  }, [activeTabId, blocks, breadcrumbs, isNavigableHistoryNode]);
+
+  const goForwardInActiveTab = useCallback(() => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === activeTabId
+          ? stepTabForward(t, { isValidNode: isNavigableHistoryNode })
+          : t,
+      ),
+    );
+  }, [activeTabId, isNavigableHistoryNode]);
+
+  const canGoBackInActiveTab = useMemo(() => {
+    if (activeExpandedBlock !== null) return true;
+    if (hasValidHistoryEntry(activeTab?.backStack, isNavigableHistoryNode)) return true;
+    if (breadcrumbs.length > 0) {
+      const parentId = breadcrumbs[breadcrumbs.length - 1].id;
+      return parentId !== activeTab?.nodeId && isNavigableHistoryNode(parentId);
+    }
+    return false;
+  }, [activeExpandedBlock, activeTab?.backStack, activeTab?.nodeId, breadcrumbs, isNavigableHistoryNode]);
+
+  const canGoForwardInActiveTab = useMemo(
+    () => hasValidHistoryEntry(activeTab?.forwardStack, isNavigableHistoryNode),
+    [activeTab?.forwardStack, isNavigableHistoryNode],
+  );
 
   // Spring Drawer helpers + live left-edge swipe gesture
   const openDrawer = useCallback(() => {
@@ -771,7 +803,7 @@ function TrackrMobileInner() {
     [drawerAnim, snapDrawerOpen, closeDrawer],
   );
 
-  // Right-edge swipe Inspector Drawer (Obsidian Mobile Outline / Backlinks / Links / Comments)
+  // Right-edge swipe Inspector Drawer (Outline / Backlinks / Links / Comments)
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
   const [rightDrawerDragging, setRightDrawerDragging] = useState(false);
   const rightDrawerAnim = useRef(new Animated.Value(0)).current;
@@ -844,7 +876,7 @@ function TrackrMobileInner() {
     [rightDrawerAnim, snapRightDrawerOpen, closeRightDrawer],
   );
 
-  // Obsidian Mobile Pull-Down Quick Switcher on the top bar (swipe down > 34px)
+  // Pull-Down Quick Switcher on the top bar (swipe down > 34px)
   const topBarPullResponder = useMemo(
     () =>
       PanResponder.create({
@@ -867,6 +899,10 @@ function TrackrMobileInner() {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
       if (rightDrawerOpen) {
         closeRightDrawer();
+        return true;
+      }
+      if (tabsSheetOpen) {
+        setTabsSheetOpen(false);
         return true;
       }
       if (drawerOpen) {
@@ -894,6 +930,7 @@ function TrackrMobileInner() {
   }, [
     rightDrawerOpen,
     closeRightDrawer,
+    tabsSheetOpen,
     drawerOpen,
     closeDrawer,
     isEditingPage,
@@ -1035,11 +1072,9 @@ function TrackrMobileInner() {
                   .filter((n) => !isTrashedNode(n) && !isBackingList(n))
                   .map((n) => n.id),
               );
-              const restoredTabs = persisted.tabs.map((t) => ({
-                ...t,
-                nodeId: t.nodeId !== null && validIds.has(t.nodeId) ? t.nodeId : null,
-                backStack: (t.backStack ?? []).filter((id) => validIds.has(id)),
-              }));
+              const restoredTabs = persisted.tabs.map((t) =>
+                pruneTabHistory(t, (id) => validIds.has(id), null),
+              );
               if (restoredTabs.some((t) => t.nodeId !== null)) {
                 setTabs(restoredTabs);
                 setActiveTabId(
@@ -1062,20 +1097,66 @@ function TrackrMobileInner() {
         return;
       }
 
-      // 1. Instant offline snapshot hydration (keyed by server + username + vault + wsId)
+      // 1. Kick off live metadata-only bootstrap ("0") IMMEDIATELY in parallel with
+      // fast single-file snapshot hydration + mutation queue load (zero disk-before-network waterfall).
+      let currentServer = server;
+      const liveBootstrapPromise = (async () => {
+        try {
+          return await trackrApi.bootstrap(currentServer, resolvedWsId, "0");
+        } catch (firstErr) {
+          if (firstErr instanceof TrackrHttpError && firstErr.status === 401) {
+            throw firstErr;
+          }
+          if (currentServer.urls.length > 1) {
+            const best = await pickReachableServerUrl(
+              currentServer.urls,
+              currentServer.token || undefined,
+              {
+                currentUrl: currentServer.activeUrl,
+                allowHttpDowngrade: Boolean(currentServer.allowCleartextFallback),
+              },
+            );
+            if (isStale()) return null;
+            if (best && best.url !== currentServer.activeUrl) {
+              currentServer = { ...currentServer, activeUrl: best.url };
+              setServers((prev) => {
+                const updated = prev.map((s) =>
+                  s.id === currentServer.id ? { ...s, activeUrl: best.url } : s,
+                );
+                void saveSavedServers(updated, currentServer.id);
+                return updated;
+              });
+              return await trackrApi.bootstrap(currentServer, resolvedWsId, "0");
+            }
+          }
+          throw firstErr;
+        }
+      })();
+      // Prevent unhandled rejection if local snapshot path throws or bails early on stale epoch.
+      liveBootstrapPromise.catch(() => {});
+
+      const pendingQueuePromise = loadMutationQueue().catch(() => [] as QueuedMutation[]);
+
       if (!opts?.silent) {
-        const cached = await loadCachedSnapshot(
-          server.id,
-          server.activeVault,
-          resolvedWsId,
-          server.username,
-        );
+        const [cached, pendingQueue] = await Promise.all([
+          loadCachedSnapshot(server.id, server.activeVault, resolvedWsId, server.username, {
+            deferPerNodeBodies: true,
+          }),
+          pendingQueuePromise,
+        ]);
         if (isStale()) return;
         if (cached) {
+          if (cached.etag) {
+            primeBootstrapEtagCache(
+              server,
+              cached.bootstrap.workspace_id || resolvedWsId,
+              "0",
+              cached.etag,
+              cached.bootstrap,
+            );
+          }
           bodiesCacheRef.current = { ...cached.bodiesById };
           lastBootstrapRef.current = cached.bootstrap;
-          const pendingQueue = await loadMutationQueue().catch(() => [] as QueuedMutation[]);
-          if (isStale()) return;
           const baseHydratedNodes = cached.bootstrap.nodes.map((n) => {
             const b = cached.bodiesById[String(n.id)];
             return b !== undefined ? { ...n, body_md: b, body_omitted: false } : n;
@@ -1113,11 +1194,9 @@ function TrackrMobileInner() {
                   .filter((n) => !isTrashedNode(n) && !isBackingList(n))
                   .map((n) => n.id),
               );
-              const restoredTabs = persisted.tabs.map((t) => ({
-                ...t,
-                nodeId: t.nodeId !== null && validIds.has(t.nodeId) ? t.nodeId : null,
-                backStack: (t.backStack ?? []).filter((id) => validIds.has(id)),
-              }));
+              const restoredTabs = persisted.tabs.map((t) =>
+                pruneTabHistory(t, (id) => validIds.has(id), null),
+              );
               if (restoredTabs.some((t) => t.nodeId !== null)) {
                 setTabs(restoredTabs);
                 setActiveTabId(
@@ -1134,48 +1213,32 @@ function TrackrMobileInner() {
           } else {
             ensureDefaultNodeSelected(overlaid.nodes);
           }
+          // Hydrate any per-node .txt body cache files asynchronously after first paint.
+          void loadDeferredPerNodeBodies(
+            server.id,
+            server.activeVault,
+            cached.bootstrap.workspace_id,
+            server.username,
+            cached,
+          ).then((extraBodies) => {
+            if (isStale()) return;
+            const merged = { ...extraBodies, ...bodiesCacheRef.current };
+            bodiesCacheRef.current = merged;
+            setNodes((prev) =>
+              prev.map((n) => {
+                if (!n.body_omitted) return n;
+                const b = merged[String(n.id)];
+                return b !== undefined ? { ...n, body_md: b, body_omitted: false } : n;
+              }),
+            );
+          });
         }
       }
 
-      // 2. Live network fetch (with URL failover if needed)
-      let currentServer = server;
+      // 2. Await the already-in-flight live network bootstrap
       try {
-        let boot;
-        try {
-          boot = await trackrApi.bootstrap(currentServer, resolvedWsId, "auto");
-        } catch (firstErr) {
-          if (firstErr instanceof TrackrHttpError && firstErr.status === 401) {
-            throw firstErr;
-          }
-          if (currentServer.urls.length > 1) {
-            const best = await pickReachableServerUrl(
-              currentServer.urls,
-              currentServer.token || undefined,
-              {
-                currentUrl: currentServer.activeUrl,
-                allowHttpDowngrade: Boolean(currentServer.allowCleartextFallback),
-              },
-            );
-            if (isStale()) return;
-            if (best && best.url !== currentServer.activeUrl) {
-              currentServer = { ...currentServer, activeUrl: best.url };
-              setServers((prev) => {
-                const updated = prev.map((s) =>
-                  s.id === currentServer.id ? { ...s, activeUrl: best.url } : s,
-                );
-                void saveSavedServers(updated, currentServer.id);
-                return updated;
-              });
-              boot = await trackrApi.bootstrap(currentServer, resolvedWsId, "auto");
-            } else {
-              throw firstErr;
-            }
-          } else {
-            throw firstErr;
-          }
-        }
-
-        if (isStale()) return;
+        const boot = await liveBootstrapPromise;
+        if (!boot || isStale()) return;
 
         const prevHydratedById = new Map<number, TrackrNode>();
         if (!opts?.resetScope) {
@@ -1184,7 +1247,7 @@ function TrackrMobileInner() {
           }
         }
         const mergedBodies: Record<string, string> = { ...bodiesCacheRef.current };
-        const pendingAfterBoot = await loadMutationQueue().catch(() => [] as QueuedMutation[]);
+        const pendingAfterBoot = await pendingQueuePromise;
         if (isStale()) return;
         const baseLiveNodes = (boot.nodes ?? []).map((n) => {
           if (!n.body_omitted) {
@@ -1255,15 +1318,18 @@ function TrackrMobileInner() {
         }
         ensureDefaultNodeSelected(nextNodes);
 
-        // MOB-BUG-01: Persist lastWorkspaceId for reliable offline cold-boot cache hits
+        // MOB-BUG-01: Persist lastWorkspaceId & schedule background snapshot save without blocking paint
         void saveLastWorkspaceId(currentServer.id, currentServer.activeVault, boot.workspace_id);
-        void saveCachedSnapshot(
+        const latestEtag = getLastBootstrapEtag(currentServer, boot.workspace_id, "0");
+        scheduleCachedSnapshotSave(
           currentServer.id,
           currentServer.activeVault,
           { ...boot, nodes: nextNodes, blocks: nextBlocks },
           overlaidLive.bodiesById,
           boot.workspace_id,
           currentServer.username,
+          450,
+          latestEtag,
         );
 
         // Silently refresh vaults list for multi-vault servers
@@ -2256,11 +2322,7 @@ function TrackrMobileInner() {
           (n) => !idSet.has(n.id) && !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n),
         );
         setTabs((prev) =>
-          prev.map((t) => ({
-            ...t,
-            nodeId: t.nodeId !== null && idSet.has(t.nodeId) ? (fallback?.id ?? null) : t.nodeId,
-            backStack: t.backStack.filter((id) => !idSet.has(id)),
-          })),
+          prev.map((t) => pruneTabHistory(t, (id) => !idSet.has(id), fallback?.id ?? null)),
         );
         showToast(`Moved ${rowIds.length} items to Trash`, "info");
       } catch (err) {
@@ -2392,91 +2454,6 @@ function TrackrMobileInner() {
       }
     },
     [activeServer, workspaces, activeWsId, loadVault, showToast],
-  );
-
-  const handleAttachCapturePhotos = useCallback(
-    async (node: TrackrNode, photos: CapturePhotoAsset[]) => {
-      if (!activeServer || activeWsId <= 0 || photos.length === 0) return;
-      const srv = activeServer;
-      const wsId = activeWsId;
-      const epoch = scopeEpochRef.current;
-      const mdLines: string[] = [];
-
-      // Local vault or offline / temp node: stage photos locally via trackr-offline:// so they are never dropped
-      if (isLocalServer(srv) || !connected || node.id <= 0) {
-        for (const photo of photos) {
-          const staged = await stageOfflineAttachmentFile(photo.uri, photo.filename, photo.mimeType);
-          if (!isLocalServer(srv)) {
-            await enqueueOfflineAttachment({
-              attId: staged.attId,
-              serverId: srv.id,
-              vault: srv.activeVault,
-              wsId,
-              nodeId: node.id,
-              filename: photo.filename,
-              mimeType: photo.mimeType,
-              localUri: staged.localUri,
-              offlineUrl: staged.offlineUrl,
-            });
-          }
-          mdLines.push(`![${photo.filename}](${staged.offlineUrl})`);
-        }
-        if (mdLines.length === 0) return;
-        const currentBody = bodiesCacheRef.current[String(node.id)] ?? node.body_md ?? "";
-        const nextBody = currentBody.trim()
-          ? `${currentBody.trimEnd()}\n\n${mdLines.join("\n")}\n`
-          : `${mdLines.join("\n")}\n`;
-        await handleSavePatch(node.id, { body_md: nextBody });
-        return;
-      }
-
-      for (const photo of photos) {
-        try {
-          const { attachment } = await trackrApi.uploadBlob(
-            srv,
-            wsId,
-            photo.uri,
-            photo.filename,
-            photo.mimeType,
-            node.id,
-          );
-          mdLines.push(`![${attachment.filename}](${attachment.url})`);
-        } catch (err) {
-          if (isNetworkOrTransientError(err)) {
-            const staged = await stageOfflineAttachmentFile(photo.uri, photo.filename, photo.mimeType);
-            await enqueueOfflineAttachment({
-              attId: staged.attId,
-              serverId: srv.id,
-              vault: srv.activeVault,
-              wsId,
-              nodeId: node.id,
-              filename: photo.filename,
-              mimeType: photo.mimeType,
-              localUri: staged.localUri,
-              offlineUrl: staged.offlineUrl,
-            });
-            mdLines.push(`![${photo.filename}](${staged.offlineUrl})`);
-          } else {
-            throw err;
-          }
-        }
-      }
-      if (mdLines.length === 0) return;
-      const currentBody = bodiesCacheRef.current[String(node.id)] ?? node.body_md ?? "";
-      const nextBody = currentBody.trim()
-        ? `${currentBody.trimEnd()}\n\n${mdLines.join("\n")}\n`
-        : `${mdLines.join("\n")}\n`;
-      if (mdLines.some((l) => l.includes("trackr-offline://"))) {
-        await handleSavePatch(node.id, { body_md: nextBody });
-        return;
-      }
-      const updated = await trackrApi.updateNode(srv, wsId, node.id, { body_md: nextBody });
-      void updateCachedNodeBody(srv.id, srv.activeVault, wsId, updated, srv.username);
-      if (epoch !== scopeEpochRef.current) return;
-      bodiesCacheRef.current[String(updated.id)] = updated.body_md;
-      setNodes((prev) => prev.map((n) => (n.id === updated.id ? { ...n, ...updated } : n)));
-    },
-    [activeServer, activeWsId, connected, handleSavePatch],
   );
 
   const handleCreatePage = useCallback(
@@ -3142,14 +3119,7 @@ function TrackrMobileInner() {
             !isBackingList(n),
         );
         setTabs((prev) =>
-          prev.map((t) => ({
-            ...t,
-            nodeId:
-              t.nodeId !== null && trashedIds.has(t.nodeId)
-                ? (fallback?.id ?? null)
-                : t.nodeId,
-            backStack: t.backStack.filter((id) => !trashedIds.has(id)),
-          })),
+          prev.map((t) => pruneTabHistory(t, (id) => !trashedIds.has(id), fallback?.id ?? null)),
         );
       };
 
@@ -3209,11 +3179,7 @@ function TrackrMobileInner() {
               !isBackingList(n),
           );
           setTabs((prev) =>
-            prev.map((t) => ({
-              ...t,
-              nodeId: t.nodeId === node.id ? (fallback?.id ?? null) : t.nodeId,
-              backStack: t.backStack.filter((id) => id !== node.id),
-            })),
+            prev.map((t) => pruneTabHistory(t, (id) => id !== node.id, fallback?.id ?? null)),
           );
           void refreshPendingCountRef.current?.();
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -3756,14 +3722,9 @@ function TrackrMobileInner() {
             !isBackingList(n),
         );
         setTabs((prev) =>
-          prev.map((t) => ({
-            ...t,
-            nodeId:
-              t.nodeId !== null && removedOrTrashedIds.has(t.nodeId)
-                ? (fallback?.id ?? null)
-                : t.nodeId,
-            backStack: t.backStack.filter((id) => !removedOrTrashedIds.has(id)),
-          })),
+          prev.map((t) =>
+            pruneTabHistory(t, (id) => !removedOrTrashedIds.has(id), fallback?.id ?? null),
+          ),
         );
       }
       const curLoadedRows = collectionRowsByBlockIdRef.current;
@@ -3845,13 +3806,7 @@ function TrackrMobileInner() {
         }
         return next;
       });
-      setTabs((prev) =>
-        prev.map((t) => ({
-          ...t,
-          nodeId: t.nodeId === tempId ? realNode.id : t.nodeId,
-          backStack: t.backStack.map((id) => (id === tempId ? realNode.id : id)),
-        })),
-      );
+      setTabs((prev) => prev.map((t) => remapTabHistoryId(t, tempId, realNode.id)));
       setFavoriteIds((prev) =>
         prev.includes(tempId) ? Array.from(new Set(prev.map((id) => (id === tempId ? realNode.id : id)))) : prev,
       );
@@ -4173,10 +4128,11 @@ function TrackrMobileInner() {
           breadcrumbs={
             activeExpandedBlock && selectedNode ? [...breadcrumbs, selectedNode] : breadcrumbs
           }
-          canGoBack={activeExpandedBlock !== null || (activeTab?.backStack.length ?? 0) > 0}
           saveStatus={effectiveSaveStatus}
           isPageOpen={Boolean(selectedNode && !activeExpandedBlock)}
           titleScrolledPast={Boolean(pageHeaderState.titleScrolledPast)}
+          tabsSheetOpen={tabsSheetOpen}
+          onCloseTabsSheet={() => setTabsSheetOpen(false)}
           headerRightControls={
             selectedNode && !activeExpandedBlock ? (
               <>
@@ -4280,8 +4236,10 @@ function TrackrMobileInner() {
             ) : undefined
           }
           resolveNode={(id) => (id !== null ? nodesById.get(id) ?? null : null)}
-          onToggleSidebar={toggleDrawer}
-          onGoBack={goBackInActiveTab}
+          onToggleSidebar={() => {
+            setTabsSheetOpen(false);
+            toggleDrawer();
+          }}
           onOpenBreadcrumb={(crumb) => {
             Keyboard.dismiss();
             openNodeInCurrentTab(crumb.id);
@@ -4807,23 +4765,25 @@ function TrackrMobileInner() {
         )}
       </View>
 
-      {/* Slim Obsidian Mobile Bottom Navigation Bar (auto-hides on keyboard or inline editing) */}
+      {/* Ultra-Slim Bottom Utility Rail (auto-hides on keyboard or inline editing) */}
       <MobileNavBar
-        drawerOpen={drawerOpen}
+        tabsOpen={tabsSheetOpen}
+        tabsCount={tabs.length}
+        canGoBack={canGoBackInActiveTab}
+        canGoForward={canGoForwardInActiveTab}
         connected={connected}
         pendingOfflineCount={pendingOfflineCount}
-        vaultName={navVaultLabel}
         hidden={isEditingPage}
         isViewer={isViewer}
-        onToggleDrawer={toggleDrawer}
-        onOpenSearch={() => {
+        onGoBack={() => {
           Keyboard.dismiss();
           closeDrawer();
-          setPaletteOpen(true);
+          goBackInActiveTab();
         }}
-        onOpenDaily={() => {
+        onGoForward={() => {
           Keyboard.dismiss();
-          void handleOpenOrCreateToday();
+          closeDrawer();
+          goForwardInActiveTab();
         }}
         onOpenCapture={() => {
           Keyboard.dismiss();
@@ -4842,9 +4802,15 @@ function TrackrMobileInner() {
           setCaptureInitialProps(null);
           setCaptureOpen(true);
         }}
-        onOpenVault={() => {
+        onOpenSearch={() => {
+          Keyboard.dismiss();
           closeDrawer();
-          setVaultSheetOpen(true);
+          setPaletteOpen(true);
+        }}
+        onOpenTabs={() => {
+          Keyboard.dismiss();
+          closeDrawer();
+          setTabsSheetOpen((v) => !v);
         }}
         onRetrySync={() => {
           if ((authExpired || liveSync.authExpired) && activeServer) {
@@ -4868,7 +4834,7 @@ function TrackrMobileInner() {
         }}
       />
 
-      {/* Obsidian Right-Edge Slide-Over Inspector Drawer (Outline, Backlinks, Links, Tags, Graph, AI, Comments, Props) */}
+      {/* Right-Edge Slide-Over Inspector Drawer (Outline, Backlinks, Links, Tags, Graph, AI, Comments, Props) */}
       <RightInspectorDrawer
         visible={rightDrawerOpen || rightDrawerDragging}
         anim={rightDrawerAnim}
@@ -5049,13 +5015,13 @@ function TrackrMobileInner() {
       />
 
       {captureMounted && (
-        <QuickCaptureModal
+        <NewItemModal
           visible={captureOpen}
           nodes={nodes}
           blocks={blocks}
-          models={models}
-          formsByModelId={formsByModelId}
           connected={connected}
+          workspaceName={activeWorkspace?.name}
+          favoriteIds={favoriteIds}
           defaultParentId={captureParentId}
           defaultCollectionBlock={captureBlock}
           defaultModel={captureModel}
@@ -5068,7 +5034,6 @@ function TrackrMobileInner() {
             setCaptureInitialBody(null);
           }}
           onSubmit={handleCreatePage}
-          onAttachPhotos={handleAttachCapturePhotos}
         />
       )}
 

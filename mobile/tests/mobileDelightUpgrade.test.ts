@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { getTagAutocompleteContext } from "../src/obsidianUtils";
+import { getTagAutocompleteContext } from "../src/markdownUtils";
 import { collectOpenTasks } from "../src/OpenTasksModal";
 import { MOBILE_THEMES, resolveEffectiveTheme, scaledFont } from "../src/theme";
 import type { TrackrNode } from "../src/types";
@@ -35,9 +35,9 @@ function contrastRatio(hexA: string, hexB: string): number {
 
 describe("Mobile Delight Upgrade — Theme, Contrast & System Auto-Follow", () => {
   test("system theme follows OS light/dark color scheme cleanly", () => {
-    expect(resolveEffectiveTheme("system", "light").id).toBe("notion-light");
-    expect(resolveEffectiveTheme("system", "dark").id).toBe("notion");
-    expect(resolveEffectiveTheme("system", null).id).toBe("notion");
+    expect(resolveEffectiveTheme("system", "light").id).toBe("light");
+    expect(resolveEffectiveTheme("system", "dark").id).toBe("dark");
+    expect(resolveEffectiveTheme("system", null).id).toBe("dark");
     expect(resolveEffectiveTheme("tokyo-night", "light").id).toBe("tokyo-night");
   });
 

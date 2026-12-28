@@ -638,7 +638,7 @@ pub fn test_pillar_b_mirror_cursor_races_and_models_fingerprint() {
     snap_seq: i64 = 0
     fp_delta: u64 = 0
     pre_fp := sync_dir_fingerprint(dir)
-    _ = export_workspace_dir_opt(eng, nil, ws.id, dir, &snap_seq, &fp_delta) catch { return }
+    _ = export_workspace_dir_opt(eng, nil, ws.id, dir, &snap_seq, &fp_delta, false) catch { return }
     post_fp := sync_dir_fingerprint(dir)
     testing.expect((pre_fp ^ fp_delta) == post_fp, "export XOR fp_delta exactly matches post-export fingerprint when no external edit occurred")
     testing.expect(snap_seq > last_seq, "snap_seq captured exported DB event seq")

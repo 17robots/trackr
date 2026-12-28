@@ -233,6 +233,7 @@ function ensureCacheDir(): Directory {
 
 export interface CachedSnapshot {
   savedAt: number;
+  etag?: string;
   bootstrap: WorkspaceBootstrapResponse;
   bodiesById: Record<string, string>;
 }
@@ -372,16 +373,31 @@ async function readSnapshotFromDir(
   };
 }
 
+export async function loadDeferredPerNodeBodies(
+  serverId: string,
+  vaultName: string,
+  wsId: number,
+  username: string | undefined,
+  baseSnap: CachedSnapshot,
+): Promise<Record<string, string>> {
+  const hydrated = await overlayPerNodeBodies(serverId, vaultName, wsId, username, baseSnap);
+  return hydrated.bodiesById;
+}
+
 export async function loadCachedSnapshot(
   serverId: string,
   vaultName: string,
   wsId?: number,
   username?: string,
+  opts?: { deferPerNodeBodies?: boolean },
 ): Promise<CachedSnapshot | null> {
   try {
     const primary = cacheDir();
     const primaryHit = await readSnapshotFromDir(primary, serverId, vaultName, wsId, username);
     if (primaryHit) {
+      if (opts?.deferPerNodeBodies) {
+        return primaryHit.snap;
+      }
       return overlayPerNodeBodies(
         serverId,
         vaultName,
@@ -449,6 +465,7 @@ interface PendingSnapshotWrite {
   bodiesById: Record<string, string>;
   effectiveWsId: number;
   username?: string;
+  etag?: string;
   waiters: Array<() => void>;
 }
 
@@ -470,6 +487,7 @@ async function performSnapshotWrite(
   bodiesById: Record<string, string>,
   effectiveWsId: number,
   username?: string,
+  etag?: string,
 ): Promise<void> {
   const dir = ensureCacheDir();
   const sKey = scopeKey(serverId, vaultName, effectiveWsId, username);
@@ -508,6 +526,7 @@ async function performSnapshotWrite(
 
   const payload: CachedSnapshot = {
     savedAt: Date.now(),
+    ...(etag ? { etag } : {}),
     bootstrap: { ...bootstrap, nodes: strippedNodes },
     bodiesById: dedupBodies,
   };
@@ -574,6 +593,7 @@ async function drainSnapshotWrites(key: string): Promise<void> {
           next.bodiesById,
           next.effectiveWsId,
           next.username,
+          next.etag,
         );
       } catch (err) {
         console.warn(
@@ -599,6 +619,7 @@ export function saveCachedSnapshot(
   bodiesById: Record<string, string>,
   wsId?: number,
   username?: string,
+  etag?: string,
 ): Promise<void> {
   const effectiveWsId = wsId && wsId > 0 ? wsId : bootstrap.workspace_id || 0;
   const key = scopeKey(serverId, vaultName, effectiveWsId, username);
@@ -612,6 +633,7 @@ export function saveCachedSnapshot(
       bodiesById,
       effectiveWsId,
       username,
+      etag: etag ?? existing?.etag,
       waiters,
     });
     void drainSnapshotWrites(key);
@@ -632,6 +654,7 @@ export function scheduleCachedSnapshotSave(
   wsId?: number,
   username?: string,
   delayMs = 1500,
+  etag?: string,
 ): void {
   const effectiveWsId = wsId && wsId > 0 ? wsId : bootstrap.workspace_id || 0;
   const key = scopeKey(serverId, vaultName, effectiveWsId, username);
@@ -639,7 +662,15 @@ export function scheduleCachedSnapshotSave(
   if (existing) clearTimeout(existing);
   const timer = setTimeout(() => {
     debouncedSaveTimers.delete(key);
-    void saveCachedSnapshot(serverId, vaultName, bootstrap, bodiesById, effectiveWsId, username);
+    void saveCachedSnapshot(
+      serverId,
+      vaultName,
+      bootstrap,
+      bodiesById,
+      effectiveWsId,
+      username,
+      etag,
+    );
   }, delayMs);
   debouncedSaveTimers.set(key, timer);
 }
@@ -1359,6 +1390,7 @@ export interface PersistedTabState {
     id: string;
     nodeId: number | null;
     backStack: number[];
+    forwardStack?: number[];
     expandedBlockId?: number | null;
   }>;
   activeTabId: string;
@@ -1444,6 +1476,9 @@ export async function loadPersistedTabs(
         nodeId: t.nodeId,
         backStack: Array.isArray(t.backStack)
           ? t.backStack.filter((n): n is number => typeof n === "number")
+          : [],
+        forwardStack: Array.isArray(t.forwardStack)
+          ? t.forwardStack.filter((n): n is number => typeof n === "number")
           : [],
         expandedBlockId:
           t.expandedBlockId === null || typeof t.expandedBlockId === "number"

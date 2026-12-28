@@ -6,7 +6,7 @@ import {
   IconCalendar,
   IconCheckSquare,
   IconChevron,
-  IconChevronDown,
+  IconChevronsUpDown,
   IconFileText,
   IconHash,
   IconLink,
@@ -33,7 +33,7 @@ import {
   isProgressField,
   isRatingField,
   multiSelectChoicesOf,
-  notionColorForValue,
+  tagColorForValue,
   parseCheckboxValue,
   parseFlatDcf,
   parseMultiValue,
@@ -823,7 +823,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
           <For each={opts}>
             {(opt) => {
               const active = () => selected().includes(opt);
-              const color = notionColorForValue(opt, colMap);
+              const color = tagColorForValue(opt, colMap);
               const cleanOpt = opt.replace(/^#/, "");
               return (
                 <span
@@ -902,7 +902,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
         return [...dyn.choices, ...f.choices.filter((c) => !seen.has(c.toLowerCase()))];
       })();
       const val = () => String(props.node.props[f.name] ?? f.default ?? "");
-      const color = () => notionColorForValue(val(), colMap);
+      const color = () => tagColorForValue(val(), colMap);
       const pickerOpen = () => openPropPicker() === f.name;
       return (
         <div class="popover-anchor prop-picker-anchor">
@@ -922,7 +922,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                 <span class={`npill npill-${color()} clickable prop-select-pill`}>
                   <span class={`status-mini-dot ndot-${color()}`} />
                   <SelectPillLabel value={val()} allNodes={props.allNodes} disableNav={true} />
-                  <IconChevronDown size={10} class="prop-pill-caret" />
+                  <IconChevronsUpDown size={11} class="prop-pill-caret" />
                 </span>
               </Show>
             </button>
@@ -980,7 +980,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
               <div class="popover-list" style="max-height: 240px; overflow-y: auto">
                 <For each={selectOpts}>
                   {(c) => {
-                    const cColor = notionColorForValue(c, colMap);
+                    const cColor = tagColorForValue(c, colMap);
                     const active = () => val() === c;
                     return (
                       <button

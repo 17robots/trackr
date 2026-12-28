@@ -4,7 +4,6 @@
 
 export const MOBILE_SHEET_SELECTOR = [
   ".modal",
-  ".quick-capture-card",
   ".peek-panel",
   ".cmd-palette",
   ".base-popover",
@@ -17,7 +16,6 @@ export const MOBILE_SHEET_SELECTOR = [
 
 const SHEET_BACKDROP_SELECTOR = [
   ".modal-backdrop",
-  ".quick-capture-backdrop",
   ".peek-backdrop",
   ".cmd-backdrop",
   ".mobile-sheet-backdrop",

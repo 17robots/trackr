@@ -105,13 +105,13 @@
   /* Reveal hover-only delete & menu actions on touch devices */
   .tree-action,
   .inline-rename-btn,
-  .notion-row-actions,
+  .doc-row-actions,
   .block-actions {
     opacity: 0.78;
   }
 
   /* Native hardware-composited OS caret on touch screens (no synthetic drawSelection flicker) */
-  .obsidian-cm-host .cm-content {
+  .md-cm-host .cm-content {
     caret-color: var(--accent) !important;
   }
 
@@ -385,7 +385,7 @@
   /* Always show delete/menu controls on phone rows, tiles & blocks (no hover on touch) */
   .tree-action,
   .inline-rename-btn,
-  .notion-row-actions,
+  .doc-row-actions,
   .block-actions {
     opacity: 0.78 !important;
   }
@@ -443,7 +443,7 @@
 
   /* Turn context menus & remaining popovers into clean, scrollable bottom sheets
      that always clear the 58px mobile bottom navigation bar. */
-  .base-popover:not(.wikilink-suggest-popover):not(.vault-popover):not(.embed-menu-popover):not(.note-mode-popover):not(.page-view-popover):not(.new-tab-popover):not(.split-picker-popover):not(.trackr-select-popover),
+  .base-popover:not(.wikilink-suggest-popover):not(.vault-popover):not(.embed-menu-popover):not(.note-mode-popover):not(.page-view-popover):not(.new-tab-popover):not(.split-picker-popover):not(.trackr-select-popover):not(.new-item-loc-popover),
   .block-context-menu,
   .page-context-menu,
   .page-menu-popover,
@@ -506,9 +506,20 @@
     font-size: 12.5px;
   }
 
+  .new-item-loc-popover {
+    position: static;
+    margin-top: 6px;
+    box-shadow: none;
+    border-radius: 8px;
+  }
+
+  .new-item-loc-list {
+    max-height: 200px;
+  }
+
   /* Lift every bottom-sheet popover & modal cleanly ABOVE the iOS virtual keyboard,
      anchored directly to the visual viewport so the top close bar NEVER scrolls off-screen. */
-  html.mobile-kb-open .base-popover:not(.wikilink-suggest-popover):not(.embed-menu-popover):not(.note-mode-popover):not(.page-view-popover):not(.new-tab-popover):not(.split-picker-popover):not(.trackr-select-popover),
+  html.mobile-kb-open .base-popover:not(.wikilink-suggest-popover):not(.embed-menu-popover):not(.note-mode-popover):not(.page-view-popover):not(.new-tab-popover):not(.split-picker-popover):not(.trackr-select-popover):not(.new-item-loc-popover),
   html.mobile-kb-open .opt-cell-popover,
   html.mobile-kb-open .add-prop-popover,
   html.mobile-kb-open .filter-popover,
@@ -522,7 +533,6 @@
   }
 
   html.mobile-kb-open .modal-backdrop,
-  html.mobile-kb-open .quick-capture-backdrop,
   html.mobile-kb-open .peek-backdrop,
   html.mobile-kb-open .cmd-backdrop {
     top: var(--vv-top, 0px) !important;
@@ -532,8 +542,6 @@
   }
 
   html.mobile-kb-open .modal,
-  html.mobile-kb-open .quick-capture-card,
-  html.mobile-kb-open .quick-capture-card.qc-revamp,
   html.mobile-kb-open .peek-panel,
   html.mobile-kb-open .cmd-palette {
     max-height: calc(var(--vv-height, 100dvh) - max(16px, env(safe-area-inset-top, 0px)) - 12px) !important;
@@ -553,9 +561,6 @@
   .modal input:not([type="checkbox"]):not([type="radio"]),
   .modal select,
   .modal textarea,
-  .quick-capture-card input:not([type="checkbox"]):not([type="radio"]),
-  .quick-capture-card select,
-  .quick-capture-card textarea,
   .inline-cell-input,
   .inline-quick-add input,
   .page-prop-input {
@@ -686,7 +691,7 @@
 
   .tabbar-desktop-only,
   .tabbar-crumbs,
-  .notion-gutter-grip {
+  .doc-gutter-grip {
     display: none !important;
   }
 
@@ -875,9 +880,9 @@
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
-    gap: 6px;
+    gap: 4px;
     min-height: 34px;
-    padding: 2px 0 6px;
+    padding: 2px 2px 6px;
     border-bottom: 1px solid var(--border);
     margin-bottom: 8px;
   }
@@ -889,22 +894,23 @@
   .page-header-bar-left {
     flex: 0 0 auto;
     flex-wrap: nowrap;
-    gap: 4px;
+    gap: 3px;
     min-width: 0;
   }
 
   .page-header-bar-right {
     flex: 0 0 auto;
     flex-wrap: nowrap;
-    gap: 4px;
+    gap: 3px;
     margin-left: auto;
+    padding-right: 2px;
   }
 
   .page-header-bar .ghost-tool {
     min-height: 28px;
-    min-width: 28px;
-    padding: 3px 8px;
-    font-size: 12.5px;
+    min-width: 26px;
+    padding: 3px 6px;
+    font-size: 12px;
     white-space: nowrap;
     flex-shrink: 0;
   }
@@ -1012,13 +1018,13 @@
     display: none;
   }
 
-  .obsidian-tail-pad {
+  .md-tail-pad {
     flex: 0 0 36px;
     min-height: 36px;
     padding: 6px 2px 12px;
   }
 
-  .obsidian-tail-hint {
+  .md-tail-hint {
     font-size: 12.5px;
   }
 
@@ -1196,7 +1202,6 @@
   /* Native-style bottom sheets with iOS spring slide-up, backdrop fade & top grab handle.
      z-index 150 guarantees modals ALWAYS sit above popovers (130), touch toolbar (120) & drawer (95). */
   .modal-backdrop,
-  .quick-capture-backdrop,
   .peek-backdrop,
   .peek-backdrop.center,
   .peek-backdrop.side,
@@ -1210,8 +1215,6 @@
   }
 
   .modal,
-  .quick-capture-card,
-  .quick-capture-card.qc-revamp,
   .peek-panel,
   .peek-panel.center,
   .peek-panel.side,
@@ -1234,9 +1237,8 @@
     animation: mobileSheetSlideUp 240ms cubic-bezier(0.32, 0.72, 0, 1);
   }
 
-  /* Keep modal/capture headers & close buttons sticky and easy to tap on phones */
-  .modal-head,
-  .qc-head {
+  /* Keep modal headers & close buttons sticky and easy to tap on phones */
+  .modal-head {
     position: sticky;
     top: -18px;
     z-index: 4;
@@ -1245,8 +1247,7 @@
     padding-bottom: 6px;
   }
 
-  .modal-head .icon-btn,
-  .qc-close-btn {
+  .modal-head .icon-btn {
     min-width: 36px !important;
     min-height: 36px !important;
     font-size: 20px !important;
@@ -1264,7 +1265,6 @@
 
   /* Centered iOS drag-handle pill on every bottom sheet & mobile popover */
   .modal::before,
-  .quick-capture-card::before,
   .peek-panel::before,
   .cmd-palette::before,
   .page-menu-popover::before,
@@ -1341,7 +1341,7 @@
   }
 
   /* ============================================================================
-   * Mobile-Native Collection Views (Notion Mobile + Obsidian Bases Mobile style)
+   * Mobile-Native Collection Views
    * ============================================================================ */
 
   .base-wrap {
@@ -1358,29 +1358,29 @@
   }
 
   .base-header:has(.base-inline-search),
-  .notion-db-block .base-header {
+  .collection-block .base-header {
     flex-wrap: wrap;
   }
 
-  /* Embedded dashboard blocks: title gets its own flush-left top line, then 1 single Obsidian toolbar row below */
-  .notion-db-block .base-header-left {
+  /* Embedded dashboard blocks: title gets its own flush-left top line, then 1 single toolbar row below */
+  .collection-block .base-header-left {
     display: contents;
   }
 
-  .notion-db-block .notion-db-title {
+  .collection-block .collection-block-title {
     flex: 1 0 100%;
     white-space: nowrap;
     margin-bottom: 1px;
   }
 
-  .notion-db-block .doc-col-fold-btn,
-  .notion-db-block .block-inline-grip,
+  .collection-block .doc-col-fold-btn,
+  .collection-block .block-inline-grip,
   .base-header-left > .popover-anchor:has(.base-count),
   .base-labels-anchor:not(:has(.base-col-label-pill)) {
     display: none;
   }
 
-  .notion-db-block .base-view-anchor-group {
+  .collection-block .base-view-anchor-group {
     flex: 1 1 0;
     min-width: 0;
   }
@@ -1482,7 +1482,7 @@
     flex: 1 1 120px;
   }
 
-  /* 1. Table View: Notion Mobile sticky title column + crisp horizontal scroll */
+  /* 1. Table View: mobile sticky title column + crisp horizontal scroll */
   .table-wrap {
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
@@ -1661,7 +1661,7 @@
     display: none !important;
   }
 
-  /* 2. List View: Notion/Obsidian 2-line row with full-width title + wrapping chips */
+  /* 2. List View: compact 2-line row with full-width title + wrapping chips */
   .list-row {
     flex-wrap: wrap;
     align-items: center;
@@ -1715,8 +1715,8 @@
     padding: 10px;
   }
 
-  /* 5. Calendar View: compact Apple/Notion month grid with dots + immediately visible Agenda */
-  :is(.expanded-block, .notion-db-block.fullpage) .calendar-view,
+  /* 5. Calendar View: compact month grid with dots + immediately visible Agenda */
+  :is(.expanded-block, .collection-block.fullpage) .calendar-view,
   .calendar-view {
     display: flex;
     flex-direction: column;
@@ -1747,7 +1747,7 @@
 
   /* Override desktop fullpage minmax(108px, 1fr) so the month grid stays compact (~220-264px)
      and the selected-day Agenda sits immediately visible right below it on phones! */
-  :is(.expanded-block, .notion-db-block.fullpage) .calendar-grid,
+  :is(.expanded-block, .collection-block.fullpage) .calendar-grid,
   .calendar-grid {
     flex: 0 0 auto !important;
     grid-auto-rows: 44px !important;

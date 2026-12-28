@@ -5,7 +5,7 @@ import {
   formatMultiValue,
   isMultiSelectField,
   multiSelectChoicesOf,
-  notionColorForValue,
+  tagColorForValue,
   parseCheckboxValue,
   parseMultiValue,
   relationCandidatesAny,
@@ -62,7 +62,7 @@ export function renderDcfField(
         <For each={opts}>
           {(opt) => {
             const active = () => selected().includes(opt);
-            const color = notionColorForValue(opt, colMap);
+            const color = tagColorForValue(opt, colMap);
             return (
               <button
                 type="button"

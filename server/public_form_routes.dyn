@@ -1,0 +1,480 @@
+// Public Intake Form HTTP routes:
+//   Authenticated management:
+//     GET    /api/v1/workspaces/:ws/forms
+//     GET    /api/v1/workspaces/:ws/blocks/:bid/form
+//     PUT    /api/v1/workspaces/:ws/blocks/:bid/form
+//     DELETE /api/v1/workspaces/:ws/blocks/:bid/form
+//   Unauthenticated public endpoints:
+//     GET    /f/:token          (renders clean responsive HTML intake form)
+//     POST   /f/:token/submit   (validates + inserts row into target collection)
+
+use "core/io"
+use "core/parse"
+use json "core/encoding/json"
+use "core/strings"
+use "std/net/http"
+use "std/net/http/evented"
+use "std/time"
+use core "../core"
+use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
+
+fn form_html_escape(s: str) str in region {
+  out: [..]u8
+  #reserve(&out, s.len + 16)
+  for c in s {
+    if c == '&' {
+      for b in "&amp;" { #push(&out, b) }
+    } else if c == '<' {
+      for b in "&lt;" { #push(&out, b) }
+    } else if c == '>' {
+      for b in "&gt;" { #push(&out, b) }
+    } else if c == '"' {
+      for b in "&quot;" { #push(&out, b) }
+    } else if c == '\'' {
+      for b in "&#39;" { #push(&out, b) }
+    } else {
+      #push(&out, c)
+    }
+  }
+  return #cast(str, out[..])
+}
+
+fn encode_public_form(f: core.PublicForm) str in region {
+  size := 256 + jsize(f.token) + jsize(f.title) + jsize(f.description) + jsize(f.submit_label) + jsize(f.success_message) + jsize(f.expires_at)
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.field(&w, "token", f.token)
+  json.field(&w, "workspace_id", f.workspace_id)
+  json.field(&w, "block_id", f.block_id)
+  json.field(&w, "title", f.title)
+  json.field(&w, "description", f.description)
+  json.field(&w, "submit_label", f.submit_label)
+  json.field(&w, "success_message", f.success_message)
+  json.field(&w, "enabled", f.enabled != 0)
+  json.field(&w, "expires_at", f.expires_at)
+  json.field(&w, "submissions_count", f.submissions_count)
+  json.field(&w, "path", strings.format("/f/{}", f.token))
+  json.field(&w, "created_at", f.created_at)
+  json.field(&w, "updated_at", f.updated_at)
+  json.object_end(&w)
+  return finish_or_fail(&w)
+}
+
+fn handle_list_public_forms(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.list_public_forms", limit: 4 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    forms: []const core.PublicForm
+    ok := true
+    {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      for _ in 0..1 {
+        forms = core.list_public_forms(rlease.engine, ws_id) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to list forms"))
+      return
+    }
+    size: usize = 64
+    for f in forms {
+      size += 256 + jsize(f.token) + jsize(f.title) + jsize(f.description) + jsize(f.submit_label) + jsize(f.success_message)
+    }
+    w := json.writer(#alloc([]u8, size))
+    json.object_begin(&w)
+    json.key(&w, "forms")
+    json.array_begin(&w)
+    for f in forms {
+      json.object_begin(&w)
+      json.field(&w, "token", f.token)
+      json.field(&w, "workspace_id", f.workspace_id)
+      json.field(&w, "block_id", f.block_id)
+      json.field(&w, "title", f.title)
+      json.field(&w, "description", f.description)
+      json.field(&w, "submit_label", f.submit_label)
+      json.field(&w, "success_message", f.success_message)
+      json.field(&w, "enabled", f.enabled != 0)
+      json.field(&w, "expires_at", f.expires_at)
+      json.field(&w, "submissions_count", f.submissions_count)
+      json.field(&w, "path", strings.format("/f/{}", f.token))
+      json.field(&w, "created_at", f.created_at)
+      json.field(&w, "updated_at", f.updated_at)
+      json.object_end(&w)
+    }
+    json.array_end(&w)
+    json.object_end(&w)
+    try send_json(res, 200, finish_or_fail(&w))
+  }
+}
+
+fn handle_get_block_public_form(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.get_block_public_form", limit: 4 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    bid := parse_id_param(req, "bid") catch {
+      try send_json(res, 400, encode_error("invalid block id"))
+      return
+    }
+    form := core.PublicForm{}
+    found := true
+    {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      for _ in 0..1 {
+        form = core.get_public_form_by_block(rlease.engine, ws_id, bid) catch {
+          found = false
+          break
+        }
+      }
+    }
+    if !found {
+      try send_json(res, 200, "{\"form\":null}")
+      return
+    }
+    try send_json(res, 200, strings.format("{{\"form\":{}}}", encode_public_form(form)))
+  }
+}
+
+fn handle_upsert_block_public_form(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.upsert_block_public_form", limit: 4 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    bid := parse_id_param(req, "bid") catch {
+      try send_json(res, 400, encode_error("invalid block id"))
+      return
+    }
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    patch := core.PublicFormPatch{}
+    if json.is_string(json.object_get(doc, "title")) {
+      patch.has_title = true
+      patch.title = json.get<str>(doc, "title") catch ""
+    }
+    if json.is_string(json.object_get(doc, "description")) {
+      patch.has_description = true
+      patch.description = json.get<str>(doc, "description") catch ""
+    }
+    if json.is_string(json.object_get(doc, "submit_label")) {
+      patch.has_submit_label = true
+      patch.submit_label = json.get<str>(doc, "submit_label") catch ""
+    }
+    if json.is_string(json.object_get(doc, "success_message")) {
+      patch.has_success_message = true
+      patch.success_message = json.get<str>(doc, "success_message") catch ""
+    }
+    en_v := json.object_get(doc, "enabled")
+    if json.is_bool(en_v) {
+      patch.has_enabled = true
+      if json.as<bool>(en_v) catch true { patch.enabled = 1 } else { patch.enabled = 0 }
+    }
+    if json.is_string(json.object_get(doc, "expires_at")) {
+      patch.has_expires_at = true
+      patch.expires_at = json.get<str>(doc, "expires_at") catch ""
+    }
+
+    form := core.PublicForm{}
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        form = core.upsert_public_form(app.engine, ws_id, bid, patch) catch {
+          err_status = 400
+          m := core.last_error(app.engine)
+          if m.len == 0 { m = "failed to save public form" }
+          err_msg = #clone(m)
+          break
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, strings.format("{{\"form\":{}}}", encode_public_form(form)))
+  }
+}
+
+fn handle_delete_block_public_form(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.delete_block_public_form", limit: 4 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    bid := parse_id_param(req, "bid") catch {
+      try send_json(res, 400, encode_error("invalid block id"))
+      return
+    }
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      _ = core.delete_public_form(app.engine, ws_id, bid) catch {}
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+  }
+}
+
+fn push_str(out: *[..]u8, s: str) in region {
+  for b in s { #push(out, b) }
+}
+
+fn render_public_form_html(form: *const core.PublicForm, fields: []const core.FormField, submit_url: str) str in region {
+  out: [..]u8
+  #reserve(&out, 8192 + fields.len * 512)
+  title_esc := form_html_escape(form.title)
+  desc_esc := form_html_escape(form.description)
+  btn_esc := form_html_escape(form.submit_label)
+  ok_esc := form_html_escape(form.success_message)
+  sub_esc := form_html_escape(submit_url)
+
+  push_str(&out, "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>")
+  push_str(&out, title_esc)
+  push_str(&out, "</title><style>:root{color-scheme:light dark;--bg:#f8f9fa;--card:#fff;--fg:#18181b;--muted:#64748b;--border:#e2e8f0;--accent:#2563eb;--accent-bg:rgba(37,99,235,.1)}@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a21;--fg:#f1f5f9;--muted:#94a3b8;--border:#262b36;--accent:#60a5fa;--accent-bg:rgba(96,165,250,.15)}}*{box-sizing:border-box}body{margin:0;padding:32px 16px;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}.card{max-width:560px;margin:0 auto;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:28px 24px;box-shadow:0 4px 20px rgba(0,0,0,.06)}h1{margin:0 0 6px;font-size:22px;font-weight:650}.desc{margin:0 0 20px;color:var(--muted);font-size:14px}.field{margin-bottom:16px}label{display:block;font-size:13px;font-weight:550;margin-bottom:6px}.req{color:#ef4444;margin-left:3px}.help{font-size:12px;color:var(--muted);margin-top:4px}input[type=text],input[type=number],input[type=date],input[type=email],input[type=url],select,textarea{width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:7px;background:transparent;color:var(--fg);font:inherit}textarea{min-height:92px;resize:vertical}.check-row{display:flex;align-items:center;gap:8px}.check-row input{width:16px;height:16px}.hp{position:absolute;left:-9999px;opacity:0}button[type=submit]{width:100%;padding:10px 16px;border:none;border-radius:8px;background:var(--accent);color:#fff;font:600 14px/1.4 inherit;cursor:pointer}button[type=submit]:disabled{opacity:.55;cursor:wait}.msg{display:none;padding:12px 14px;border-radius:8px;font-size:14px;margin-bottom:14px}.msg.ok{background:var(--accent-bg);color:var(--accent)}.msg.err{background:rgba(239,68,68,.12);color:#ef4444}</style></head><body><main class=\"card\"><h1>")
+  push_str(&out, title_esc)
+  push_str(&out, "</h1>")
+  if desc_esc.len > 0 {
+    push_str(&out, "<p class=\"desc\">")
+    push_str(&out, desc_esc)
+    push_str(&out, "</p>")
+  }
+  push_str(&out, "<div id=\"msg\" class=\"msg\"></div><form id=\"f\">")
+  push_str(&out, "<div class=\"hp\"><label>Leave blank<input name=\"_hp\" tabindex=\"-1\" autocomplete=\"off\"></label></div>")
+  push_str(&out, "<div class=\"field\"><label for=\"t\">Title<span class=\"req\">*</span></label><input id=\"t\" name=\"title\" type=\"text\" required placeholder=\"Enter a title…\"></div>")
+
+  for fld in fields {
+    if strings.starts_with(fld.name, "_") { continue }
+    fn_esc := form_html_escape(fld.name)
+    def_esc := form_html_escape(fld.default_text)
+    req_attr: str = ""
+    if fld.required { req_attr = " required" }
+    push_str(&out, "<div class=\"field\">")
+    if fld.widget == "checkbox" || fld.dcf_type == "bool" {
+      push_str(&out, "<label class=\"check-row\"><input type=\"checkbox\" data-prop=\"")
+      push_str(&out, fn_esc)
+      push_str(&out, "\"><span>")
+      push_str(&out, fn_esc)
+      push_str(&out, "</span></label>")
+    } else if fld.choices.len > 0 {
+      push_str(&out, "<label>")
+      push_str(&out, fn_esc)
+      if fld.required { push_str(&out, "<span class=\"req\">*</span>") }
+      push_str(&out, "</label><select data-prop=\"")
+      push_str(&out, fn_esc)
+      push_str(&out, "\"")
+      push_str(&out, req_attr)
+      push_str(&out, "><option value=\"\">Select…</option>")
+      for ch in fld.choices {
+        ch_esc := form_html_escape(ch)
+        sel: str = ""
+        if ch == fld.default_text { sel = " selected" }
+        push_str(&out, "<option value=\"")
+        push_str(&out, ch_esc)
+        push_str(&out, "\"")
+        push_str(&out, sel)
+        push_str(&out, ">")
+        push_str(&out, ch_esc)
+        push_str(&out, "</option>")
+      }
+      push_str(&out, "</select>")
+    } else {
+      itype: str = "text"
+      if fld.widget == "number" || fld.dcf_type == "int" || fld.dcf_type == "float" {
+        itype = "number"
+      } else if fld.widget == "date" || fld.format == "date" {
+        itype = "date"
+      } else if fld.format == "email" {
+        itype = "email"
+      } else if fld.format == "url" || fld.format == "uri" {
+        itype = "url"
+      }
+      push_str(&out, "<label>")
+      push_str(&out, fn_esc)
+      if fld.required { push_str(&out, "<span class=\"req\">*</span>") }
+      push_str(&out, "</label><input type=\"")
+      push_str(&out, itype)
+      push_str(&out, "\" data-prop=\"")
+      push_str(&out, fn_esc)
+      push_str(&out, "\" value=\"")
+      push_str(&out, def_esc)
+      push_str(&out, "\"")
+      push_str(&out, req_attr)
+      push_str(&out, ">")
+    }
+    if fld.doc.len > 0 {
+      push_str(&out, "<div class=\"help\">")
+      push_str(&out, form_html_escape(fld.doc))
+      push_str(&out, "</div>")
+    }
+    push_str(&out, "</div>")
+  }
+
+  push_str(&out, "<div class=\"field\"><label for=\"b\">Notes</label><textarea id=\"b\" name=\"body_md\" placeholder=\"Optional details…\"></textarea></div>")
+  push_str(&out, "<button id=\"sub\" type=\"submit\">")
+  push_str(&out, btn_esc)
+  push_str(&out, "</button></form></main><script>const f=document.getElementById('f'),m=document.getElementById('msg'),b=document.getElementById('sub');f.addEventListener('submit',async e=>{e.preventDefault();b.disabled=true;m.style.display='none';const props={};f.querySelectorAll('[data-prop]').forEach(el=>{const k=el.getAttribute('data-prop');if(el.type==='checkbox')props[k]=el.checked;else if(el.value!=='')props[k]=el.type==='number'?Number(el.value):el.value;});const payload={title:f.elements.title.value,body_md:f.elements.body_md.value,_hp:f.elements._hp.value,props};try{const r=await fetch('")
+  push_str(&out, sub_esc)
+  push_str(&out, "',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Submission failed');m.className='msg ok';m.textContent=j.message||'")
+  push_str(&out, ok_esc)
+  push_str(&out, "';m.style.display='block';f.reset();}catch(err){m.className='msg err';m.textContent=err.message||'Failed';m.style.display='block';}finally{b.disabled=false;}});</script></body></html>")
+  return #cast(str, out[..])
+}
+
+fn handle_public_form_page(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.public_form_page", limit: 4 * 1024 * 1024) {
+    token := strings.trim(http.param(req, "token") catch "")
+    form := core.PublicForm{}
+    fields: []const core.FormField
+    found := true
+    {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      for _ in 0..1 {
+        form = core.get_public_form_by_token(rlease.engine, token) catch {
+          found = false
+          break
+        }
+      }
+      if found && core.public_form_is_active(&form) {
+        fields = core.describe_public_form_fields(rlease.engine, form.workspace_id, form.block_id) catch []
+      }
+    }
+    if !found || !core.public_form_is_active(&form) {
+      try http.respond_str(res, "<!DOCTYPE html><html><body><h1>Form not found or closed</h1></body></html>", .{
+        status: 404,
+        content_type: "text/html; charset=utf-8",
+      })
+      return
+    }
+    submit_url := strings.format("{}/submit", req.path)
+    html := render_public_form_html(&form, fields, submit_url)
+    headers: [2]http.Header = [
+      .{ name: "Cache-Control", value: "no-store" },
+      .{ name: "X-Content-Type-Options", value: "nosniff" },
+    ]
+    try http.respond_str(res, html, .{
+      status: 200,
+      content_type: "text/html; charset=utf-8",
+      headers: headers[..],
+    })
+  }
+}
+
+fn handle_public_form_submit(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.public_form_submit", limit: 8 * 1024 * 1024) {
+    token := strings.trim(http.param(req, "token") catch "")
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    // Silent honeypot spam rejection.
+    hp := strings.trim(json.get<str>(doc, "_hp") catch "")
+    if hp.len > 0 {
+      try send_json(res, 200, "{\"ok\":true,\"message\":\"Thank you.\"}")
+      return
+    }
+    title := strings.trim(json.get<str>(doc, "title") catch "")
+    if title.len == 0 {
+      try send_json(res, 400, encode_error("title is required"))
+      return
+    }
+    if title.len > 400 {
+      try send_json(res, 400, encode_error("title is too long"))
+      return
+    }
+    body_md := json.get<str>(doc, "body_md") catch ""
+    if body_md.len > 65536 {
+      try send_json(res, 400, encode_error("notes are too long"))
+      return
+    }
+    props := parse_props_object(doc, "props")
+
+    created_id: i64 = 0
+    success_msg: str = "Thank you — your response has been recorded."
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      form := core.PublicForm{}
+      found := true
+      for _ in 0..1 {
+        form = core.get_public_form_by_token(app.engine, token) catch {
+          found = false
+          break
+        }
+      }
+      if !found || !core.public_form_is_active(&form) {
+        err_status = 404
+        err_msg = "form not found or closed"
+      } else {
+        success_msg = #clone(form.success_message)
+        // Enforce required fields from the target collection's DCF model.
+        fields := core.describe_public_form_fields(app.engine, form.workspace_id, form.block_id) catch []
+        for fld in fields {
+          if !fld.required || strings.starts_with(fld.name, "_") { continue }
+          provided := false
+          for p in props {
+            if strings.equal_ascii_fold(p.key, fld.name) && (strings.trim(p.val_text).len > 0 || p.val_num.valid || p.val_bool.valid) {
+              provided = true
+              break
+            }
+          }
+          if !provided && fld.default_text.len == 0 {
+            err_status = 400
+            err_msg = strings.format("required field missing: {}", fld.name)
+            break
+          }
+        }
+        if err_status == 0 {
+          actor := strings.format("public-form:{}", form.token)
+          made := core.MadePage{}
+          for _ in 0..1 {
+            made = core.create_page(app.engine, .{
+              workspace_id: form.workspace_id,
+              title: title,
+              body_md: body_md,
+              props: props,
+              collection_block: form.block_id,
+              actor: actor,
+            }) catch {
+              err_status = 400
+              m := core.last_error(app.engine)
+              if m.len == 0 { m = "failed to record submission" }
+              err_msg = #clone(m)
+              break
+            }
+          }
+          if err_status == 0 {
+            created_id = made.node.id
+            _ = core.record_public_form_submission(app.engine, form.token) catch {}
+          }
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    w := json.writer(#alloc([]u8, 256 + jsize(success_msg)))
+    json.object_begin(&w)
+    json.field(&w, "ok", true)
+    json.field(&w, "id", created_id)
+    json.field(&w, "message", success_msg)
+    json.object_end(&w)
+    try send_json(res, 201, finish_or_fail(&w))
+  }
+}

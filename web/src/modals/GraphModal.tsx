@@ -1843,7 +1843,7 @@ export function GraphModal(props: GraphModalProps) {
           onWheel={handleWheel}
         />
 
-        {/* Collapsible Obsidian-style Graph Settings Panel */}
+        {/* Collapsible Graph Settings Panel */}
         <Show when={settingsOpen()}>
           <aside
             aria-label="Graph settings"

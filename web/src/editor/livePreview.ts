@@ -17,7 +17,7 @@ import {
   highlightCodeLine,
   INLINE_TOKEN_RE,
   isMarkdownTableSeparator,
-  isNotionColorName,
+  isTextColorName,
   listIndentLevel,
   parseCalloutHeader,
   followWikilink,
@@ -46,7 +46,7 @@ import {
 } from "./inlineWidgets";
 
 /* ============================================================================
- * Live Preview Decoration Builder (Obsidian-style hybrid rendering)
+ * Live Preview Decoration Builder (hybrid Markdown rendering)
  * ============================================================================ */
 
 /** Markdown state that carries from one line to the next. */
@@ -292,7 +292,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
         continue;
       }
 
-      // Multi-line Obsidian comment blocks (%% ... %%)
+      // Multi-line Markdown comment blocks (%% ... %%)
       if (trimmed === "%%") {
         inCommentBlock = !inCommentBlock;
         out.push(Decoration.line({ class: "cm-md-comment-line" }).range(line.from));
@@ -584,7 +584,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
         } else if (raw.startsWith("{c:") && raw.endsWith("{/c}")) {
           const closeIdx = raw.indexOf("}");
           const color = raw.slice(3, closeIdx);
-          if (isNotionColorName(color)) {
+          if (isTextColorName(color)) {
             const openLen = closeIdx + 1;
             out.push(Decoration.mark({ class: `md-color-${color}` }).range(from + openLen, to - 4));
             if (!active) {
@@ -598,7 +598,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
         } else if (raw.startsWith("{bg:") && raw.endsWith("{/bg}")) {
           const closeIdx = raw.indexOf("}");
           const color = raw.slice(4, closeIdx);
-          if (isNotionColorName(color)) {
+          if (isTextColorName(color)) {
             const openLen = closeIdx + 1;
             out.push(Decoration.mark({ class: `md-bg-${color}` }).range(from + openLen, to - 5));
             if (!active) {
@@ -840,7 +840,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           }
         }
       }
-      // Subtle styling for trailing Obsidian `^block-id` anchors
+      // Subtle styling for trailing `^block-id` anchors
       const blockIdMatch = text.match(BLOCK_ID_TAIL_RE);
       if (blockIdMatch) {
         const idLen = blockIdMatch[1].length + 1; // `^id`
@@ -855,7 +855,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
         }
       }
 
-      // Highlight unresolved Notion-style inline comments anchored to quotes on this line
+      // Highlight unresolved inline comments anchored to quotes on this line
       const inlineComments = opts.getInlineComments?.();
       if (inlineComments && inlineComments.length > 0 && text.length > 0) {
         for (const ic of inlineComments) {

@@ -1098,7 +1098,7 @@ describe("URL property parsing", () => {
   });
 });
 
-describe("Extended Markdown & Obsidian helpers (markdownHelpers)", () => {
+describe("Extended Markdown helpers (markdownHelpers)", () => {
   test("parses foldable callouts, table alignments, math blocks, nested lists, footnotes, transclusions, and comments", async () => {
     const {
       extractDocumentHeadings,
@@ -1367,7 +1367,7 @@ describe("Knowledge Graph, Vault Health & Unlinked Mentions (vaultGraph)", () =>
     expect(bls[0].node.id).toBe(1);
   });
 
-  test("Obsidian JSON Canvas parsing, serialization, bounds, Bezier geometry, and group containment", () => {
+  test("JSON Canvas parsing, serialization, bounds, Bezier geometry, and group containment", () => {
     const raw = JSON.stringify({
       nodes: [
         { id: "g1", type: "group", label: "Northern Line", x: -100, y: -100, width: 500, height: 300 },
@@ -1448,7 +1448,7 @@ describe("Lexically Scoped Models (resolveModelsForScope)", () => {
   });
 });
 
-describe("Obsidian-style Interactive Markdown Tables (markdownHelpers)", () => {
+describe("Interactive Markdown Tables (markdownHelpers)", () => {
   test("parses escaped pipes, mutates rows/cols/alignments, and serializes clean GFM", async () => {
     const {
       mutateMarkdownTable,
@@ -2944,9 +2944,9 @@ describe("[C] import and export", () => {
     expect(back.props).toEqual({ "Est. hours": 4, "Cost ($)": "12", Café: "oui", Title: "Shadow", kind: "x", "# tag": "y", "a: b": "z", yes: "no" });
     expect(back.body_md.trim()).toBe("Body text");
 
-    const obsidian = parseMarkdownWithFrontmatter("---\ntitle: Note\ntags:\n  - one\n  - two\nmodels:\n  - Task\n'Due date': 2026-12-01\n---\nHi\n", "n.md")[0];
-    expect(obsidian.props).toEqual({ tags: "one, two", "Due date": "2026-12-01" });
-    expect(obsidian.models).toEqual(["Task"]);
+    const parsedFrontmatter = parseMarkdownWithFrontmatter("---\ntitle: Note\ntags:\n  - one\n  - two\nmodels:\n  - Task\n'Due date': 2026-12-01\n---\nHi\n", "n.md")[0];
+    expect(parsedFrontmatter.props).toEqual({ tags: "one, two", "Due date": "2026-12-01" });
+    expect(parsedFrontmatter.models).toEqual(["Task"]);
   });
 
   test("zip paths never climb out of the archive and exported HTML drops script links", () => {

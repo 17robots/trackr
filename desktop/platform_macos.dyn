@@ -1,0 +1,28 @@
+// macOS default vault folder and desktop.url discovery paths.
+#target(kernel: darwin)
+
+use "core/io"
+use "core/strings"
+use "std/fs"
+use "std/process"
+use kitwebview "../deps/kit/webview"
+
+fn platform_self_exe(argv0: str) str in region {
+  return kitwebview.self_executable_path(argv0, "trackr-desktop")
+}
+
+fn platform_desktop_url_path() str in region {
+  home := kitwebview.trimmed_slashes(process.environment_or("HOME", ""))
+  if home.len == 0 { return "" }
+  dir := strings.format("{}/Library/Application Support/Trackr", home)
+  fs.make_directory_all(dir) catch { return "" }
+  return strings.format("{}/desktop.url", dir)
+}
+
+// ~/Trackr when it holds any .trackr file, else ~/Library/Application Support/Trackr/vaults.
+fn platform_default_folder() str!io.IoErr in region {
+  home := kitwebview.trimmed_slashes(try process.environment("HOME"))
+  earlier := strings.format("{}/Trackr", home)
+  if has_earlier_vault_folder(earlier) { return earlier }
+  return strings.format("{}/Library/Application Support/Trackr/vaults", home)
+}

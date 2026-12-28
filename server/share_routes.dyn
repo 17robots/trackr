@@ -68,10 +68,10 @@ fn handle_events_head(res: *http.Response, req: *const http.Request, app: *Serve
     seq: i64 = 0
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        seq = core.latest_event_seq(app.engine, ws_id) catch {
+        seq = core.latest_event_seq(rlease.engine, ws_id) catch {
           ok = false
           break
         }
@@ -331,9 +331,14 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
 
     delta := DeltaSyncResult{}
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      delta = compute_events_delta(app.engine, ws_id, since_seq)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      delta = compute_events_delta(rlease.engine, ws_id, since_seq)
+      if delta.read_err == 0 && !delta.full_needed && !caller_has_unrestricted_read() {
+        fn_res := filter_nodes_with_omitted_by_acl(rlease.engine, ws_id, delta.changed_nodes, [])
+        delta.changed_nodes = fn_res.nodes
+        delta.updated_blocks = filter_blocks_by_acl(rlease.engine, ws_id, delta.updated_blocks)
+      }
     }
 
     if delta.read_err == 1 {
@@ -345,6 +350,38 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
       return
     }
     try send_json(res, 200, encode_events_delta_result(&delta, since_seq))
+  }
+}
+
+// Live Server-Sent Events stream for workspace updates (`event: head` + `event: notify`).
+// Non-blocking: returns immediately after registering the connection on the evented loop.
+fn handle_events_stream(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.events_stream", limit: 1 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    seq: i64 = 0
+    {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      seq = core.latest_event_seq(rlease.engine, ws_id) catch 0
+    }
+    headers: [8]http.Header
+    headers[0] = .{ name: "Cache-Control", value: "no-cache" }
+    headers[1] = .{ name: "X-Accel-Buffering", value: "no" }
+    nh := add_cors_headers(headers[..], 2)
+    topic := sse_topic(app.engine.boot_nonce, ws_id)
+    peer := evented.open_stream(res, .{
+      status: 200,
+      content_type: "text/event-stream; charset=utf-8",
+      headers: headers[..nh],
+    }, topic) catch {
+      try send_json(res, 503, encode_error("event stream unavailable"))
+      return
+    }
+    ready := strings.format("retry: 2000\nevent: ready\ndata: {{\"seq\":{}}}\n\n", seq)
+    send_sse_peer(peer, #cast([]const u8, ready))
   }
 }
 

@@ -22,7 +22,7 @@ import { CdpClient, findChromeBinary, waitForHttp } from "./cdp";
 const TRACKR_ROOT = resolve(import.meta.dir, "..", "..");
 const BINARY_PATH = join(TRACKR_ROOT, "build", "trackr");
 const VIEW_TYPES = ["table", "cards", "board", "list", "calendar", "timeline", "tracker", "chart"];
-const THEMES = ["notion", "notion-light", "graphite", "nordic", "rosepine", "paper"];
+const THEMES = ["dark", "light", "graphite", "nordic", "rosepine", "paper"];
 
 interface SceneShot {
   styles: string[];
@@ -125,7 +125,7 @@ async function capture(outPath: string, dbSource: string, distDir: string) {
         localStorage.clear();
         localStorage.setItem('trackr.vaults.v1', JSON.stringify([{ label: 'Snap', url: ${JSON.stringify(baseUrl)} }]));
         localStorage.setItem('trackr.lastSession.v1', JSON.stringify({ url: ${JSON.stringify(baseUrl)}, workspaceId: ${ws.id}, containerId: ${home.id} }));
-        localStorage.setItem('trackr.theme.v2', ${JSON.stringify(opts.theme ?? "notion")});
+        localStorage.setItem('trackr.theme.v2', ${JSON.stringify(opts.theme ?? "dark")});
       })()`);
       await cdp.navigate(`${baseUrl}/#node/${nodeId}`);
       const deadline = Date.now() + 10000;

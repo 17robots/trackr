@@ -1,21 +1,21 @@
 import { createSignal, For } from "solid-js";
-import { ALL_NOTION_COLORS, notionColorForValue, type NotionColor } from "../api";
+import { ALL_TAG_COLORS, tagColorForValue, type TagColor } from "../api";
 
 export interface BoardOptionPopoverProps {
   col: string;
   opt: string;
   left: number;
   top: number;
-  colors: Record<string, NotionColor> | undefined;
+  colors: Record<string, TagColor> | undefined;
   onClose: () => void;
   onRename: (nextLabel: string) => void;
-  onChangeColor: (color: NotionColor) => void;
+  onChangeColor: (color: TagColor) => void;
   onDelete: () => void;
 }
 
 export function BoardOptionPopover(props: BoardOptionPopoverProps) {
   const [renameDraft, setRenameDraft] = createSignal(props.opt);
-  const curColor = () => notionColorForValue(props.opt, props.colors);
+  const curColor = () => tagColorForValue(props.opt, props.colors);
 
   return (
     <div
@@ -58,7 +58,7 @@ export function BoardOptionPopover(props: BoardOptionPopoverProps) {
         </button>
       </form>
       <div class="opt-swatch-row">
-        <For each={ALL_NOTION_COLORS}>
+        <For each={ALL_TAG_COLORS}>
           {(c) => (
             <button
               type="button"

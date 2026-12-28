@@ -38,14 +38,14 @@
 
 /* --- Rows, columns and blocks in the page body --- */
 
-.notion-row {
+.doc-row {
   display: flex;
   align-items: stretch;
   width: 100%;
   gap: 0;
 }
 
-.notion-col {
+.doc-col {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -53,7 +53,7 @@
   position: relative;
 }
 
-.notion-col.tail-drop::after {
+.doc-col.tail-drop::after {
   content: "";
   display: block;
   height: 3px;
@@ -64,18 +64,18 @@
   pointer-events: none;
 }
 
-.notion-block {
+.doc-block {
   position: relative;
   min-width: 0;
   transition: opacity 140ms ease;
 }
 
-.notion-block.is-dragging {
+.doc-block.is-dragging {
   opacity: 0.32;
 }
 
-/* Left-gutter 6-dot drag handle (flush with .notion-block: no hover gap) */
-.notion-gutter-grip {
+/* Left-gutter 6-dot drag handle (flush with .doc-block: no hover gap) */
+.doc-gutter-grip {
   position: absolute;
   left: -24px;
   top: 7px;
@@ -97,27 +97,27 @@
   z-index: 6;
 }
 
-.notion-block:hover > .notion-gutter-grip {
+.doc-block:hover > .doc-gutter-grip {
   opacity: 0.65;
 }
 
-.notion-block:focus-within > .notion-gutter-grip,
-.notion-block.kbd-focused > .notion-gutter-grip {
+.doc-block:focus-within > .doc-gutter-grip,
+.doc-block.kbd-focused > .doc-gutter-grip {
   opacity: 0.45;
 }
 
-.notion-gutter-grip:hover {
+.doc-gutter-grip:hover {
   opacity: 1 !important;
   background: var(--subtle-hover);
   color: var(--text);
 }
 
-.notion-gutter-grip:active {
+.doc-gutter-grip:active {
   cursor: grabbing;
 }
 
 /* Avoid showing two adjacent drag grips when a collection block renders its own inline grip */
-.notion-block:has(.block-inline-grip) > .notion-gutter-grip {
+.doc-block:has(.block-inline-grip) > .doc-gutter-grip {
   opacity: 0 !important;
   pointer-events: none;
 }
@@ -141,8 +141,8 @@
   transition: width 110ms ease, opacity 110ms ease, background 100ms ease, color 100ms ease;
 }
 
-.notion-db-block:hover .block-inline-grip,
-.notion-db-block:focus-within .block-inline-grip,
+.collection-block:hover .block-inline-grip,
+.collection-block:focus-within .block-inline-grip,
 .row-text-cell:hover .block-inline-grip,
 .row-text-cell:focus-within .block-inline-grip,
 .row-text-cell.kbd-focused .block-inline-grip {
@@ -160,8 +160,8 @@
   cursor: grabbing;
 }
 
-/* Crisp Notion Blue Drop Indicator Lines */
-.notion-block.drop-above::before {
+/* Crisp Blue Drop Indicator Lines */
+.doc-block.drop-above::before {
   content: "";
   position: absolute;
   left: 0;
@@ -175,7 +175,7 @@
   z-index: 25;
 }
 
-.notion-block.drop-below::after {
+.doc-block.drop-below::after {
   content: "";
   position: absolute;
   left: 0;
@@ -189,7 +189,7 @@
   z-index: 25;
 }
 
-.notion-block.drop-left::before {
+.doc-block.drop-left::before {
   content: "";
   position: absolute;
   top: 2px;
@@ -203,7 +203,7 @@
   z-index: 25;
 }
 
-.notion-block.drop-right::after {
+.doc-block.drop-right::after {
   content: "";
   position: absolute;
   top: 2px;
@@ -217,8 +217,8 @@
   z-index: 25;
 }
 
-/* Subtle Draggable Column Divider between Side-by-Side Notion Columns */
-.notion-col-divider {
+/* Subtle Draggable Column Divider between Side-by-Side Columns */
+.doc-col-divider {
   width: 16px;
   flex: 0 0 16px;
   align-self: stretch;
@@ -229,12 +229,12 @@
   touch-action: none;
 }
 
-.notion-col-divider.locked {
+.doc-col-divider.locked {
   cursor: default;
   pointer-events: none;
 }
 
-.notion-col-divider::after {
+.doc-col-divider::after {
   content: "";
   position: absolute;
   top: 4px;
@@ -246,18 +246,18 @@
   transition: background 120ms ease, width 120ms ease, left 120ms ease;
 }
 
-.notion-row.multi-col:hover .notion-col-divider:not(.locked)::after {
+.doc-row.multi-col:hover .doc-col-divider:not(.locked)::after {
   background: color-mix(in srgb, var(--border-strong) 70%, transparent);
 }
 
-.notion-col-divider:hover::after,
-.notion-col-divider.is-resizing::after {
+.doc-col-divider:hover::after,
+.doc-col-divider.is-resizing::after {
   background: var(--accent) !important;
   width: 3px;
   left: 6px;
 }
 
-.notion-col-divider-badge {
+.doc-col-divider-badge {
   position: absolute;
   top: 6px;
   padding: 2px 6px;
@@ -276,26 +276,26 @@
   transition: opacity 110ms ease;
 }
 
-.notion-col-divider:hover .notion-col-divider-badge,
-.notion-col-divider.is-resizing .notion-col-divider-badge {
+.doc-col-divider:hover .doc-col-divider-badge,
+.doc-col-divider.is-resizing .doc-col-divider-badge {
   opacity: 1;
 }
 
-/* Frameless Inline Obsidian-Bases Database (NO outer card box!) */
-.notion-db-block {
+/* Frameless Inline Collection (NO outer card box!) */
+.collection-block {
   padding: 2px 0 8px;
   min-width: 0;
   max-width: 100%;
   overflow: visible;
 }
 
-.notion-db-block .base-wrap {
+.collection-block .base-wrap {
   height: auto;
   background: transparent;
   border: none;
 }
 
-.notion-db-block .base-header {
+.collection-block .base-header {
   padding: 2px 0 6px;
   background: transparent;
   border-bottom: none;
@@ -303,7 +303,7 @@
   gap: 4px 6px;
 }
 
-.notion-db-block .notion-db-title {
+.collection-block .collection-block-title {
   font-size: 13px;
   font-weight: 550;
   letter-spacing: -0.01em;
@@ -311,7 +311,7 @@
 }
 
 /* Collapse secondary inline chrome (fold caret & "N linked" badge) until header hover */
-.notion-db-block .doc-col-fold-btn {
+.collection-block .doc-col-fold-btn {
   width: 0;
   padding: 0;
   overflow: hidden;
@@ -319,14 +319,14 @@
   transition: width 110ms ease, padding 110ms ease, opacity 110ms ease, color 100ms ease;
 }
 
-.notion-db-block:hover .doc-col-fold-btn,
-.notion-db-block:focus-within .doc-col-fold-btn {
+.collection-block:hover .doc-col-fold-btn,
+.collection-block:focus-within .doc-col-fold-btn {
   width: 18px;
   padding: 0 2px;
   opacity: 0.65;
 }
 
-.notion-db-block .notion-db-title .subtle-tag {
+.collection-block .collection-block-title .subtle-tag {
   max-width: 0;
   padding: 0;
   border-width: 0;
@@ -336,8 +336,8 @@
   transition: max-width 120ms ease, padding 120ms ease, opacity 120ms ease;
 }
 
-.notion-db-block:hover .notion-db-title .subtle-tag,
-.notion-db-block:focus-within .notion-db-title .subtle-tag {
+.collection-block:hover .collection-block-title .subtle-tag,
+.collection-block:focus-within .collection-block-title .subtle-tag {
   max-width: 120px;
   padding: 1px 6px;
   border-width: 1px;
@@ -346,12 +346,12 @@
 
 /* Narrow side-by-side dashboard columns: keep Base header on a single crisp row */
 @media (min-width: 781px) {
-  .notion-row.multi-col .notion-db-block .base-header {
+  .doc-row.multi-col .collection-block .base-header {
     flex-wrap: nowrap;
     gap: 6px;
   }
 
-  .notion-row.multi-col .notion-db-block .base-header-left {
+  .doc-row.multi-col .collection-block .base-header-left {
     flex-wrap: nowrap;
     flex: 1 1 auto;
     min-width: 0;
@@ -359,82 +359,82 @@
     gap: 3px;
   }
 
-  .notion-row.multi-col .notion-db-block .notion-db-title {
+  .doc-row.multi-col .collection-block .collection-block-title {
     flex: 0 1 auto;
     min-width: 72px;
   }
 
-  .notion-row.multi-col .notion-db-block .notion-db-title > span:not(.block-inline-grip):not(.subtle-tag) {
+  .doc-row.multi-col .collection-block .collection-block-title > span:not(.block-inline-grip):not(.subtle-tag) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .notion-row.multi-col .notion-db-block .base-view-anchor-group {
+  .doc-row.multi-col .collection-block .base-view-anchor-group {
     min-width: 0;
     flex-shrink: 1;
   }
 
-  .notion-row.multi-col .notion-db-block .base-view-trigger {
-    padding: 0 5px;
-    font-size: 12px;
-    max-width: 140px;
+  .doc-row.multi-col .collection-block .base-view-trigger {
+    padding: 0 6px;
+    font-size: 12.5px;
+    max-width: 100%;
     min-width: 0;
   }
 
-  .notion-row.multi-col .notion-db-block .base-view-trigger > span:nth-child(2) {
+  .doc-row.multi-col .collection-block .base-view-trigger > span:nth-child(2) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .notion-row.multi-col .notion-db-block .base-count-btn {
+  .doc-row.multi-col .collection-block .base-count-btn {
     padding: 1px 4px;
     font-size: 11px;
     white-space: nowrap;
     flex-shrink: 0;
   }
 
-  .notion-row.multi-col .notion-db-block .base-header-right {
+  .doc-row.multi-col .collection-block .base-header-right {
     flex-wrap: nowrap;
     flex-shrink: 0;
     gap: 1px;
   }
 
-  .notion-row.multi-col .notion-db-block .base-header-right .ghost-tool > span:not(.tool-badge),
-  .notion-row.multi-col .notion-db-block .base-header-right .base-add-btn > span {
+  .doc-row.multi-col .collection-block .base-header-right .ghost-tool > span:not(.tool-badge),
+  .doc-row.multi-col .collection-block .base-header-right .base-add-btn > span {
     display: none;
   }
 
-  .notion-row.multi-col .notion-db-block .base-header-right .ghost-tool {
+  .doc-row.multi-col .collection-block .base-header-right .ghost-tool {
     padding: 3px 5px;
     gap: 2px;
   }
 
-  .notion-row.multi-col .notion-db-block .base-header-right .base-add-btn {
+  .doc-row.multi-col .collection-block .base-header-right .base-add-btn {
     padding: 0 5px;
   }
 
-  .notion-row.multi-col .notion-db-block .base-header-right .base-add-caret {
+  .doc-row.multi-col .collection-block .base-header-right .base-add-caret {
     padding: 0 3px;
   }
 }
 
 /* Reclaim header width from hover-only block actions (expand/menu) at rest */
-.notion-db-block .base-header-right .block-actions {
+.collection-block .base-header-right .block-actions {
   max-width: 0;
   overflow: hidden;
   opacity: 0;
   transition: max-width 120ms ease, opacity 120ms ease;
 }
 
-.notion-db-block:hover .base-header-right .block-actions,
-.notion-db-block:focus-within .base-header-right .block-actions {
+.collection-block:hover .base-header-right .block-actions,
+.collection-block:focus-within .base-header-right .block-actions {
   max-width: 68px;
   opacity: 1;
 }
 
-.notion-db-block .base-body {
+.collection-block .base-body {
   overflow-x: auto;
   overflow-y: visible;
   max-width: 100%;
@@ -443,23 +443,23 @@
   padding: 0;
 }
 
-.notion-db-block .chart-view {
+.collection-block .chart-view {
   min-height: 300px;
   height: 320px;
 }
 
-.notion-db-block .block-actions {
+.collection-block .block-actions {
   opacity: 0;
   transition: opacity 120ms ease;
 }
 
-.notion-db-block:hover .block-actions,
-.notion-db-block:focus-within .block-actions {
+.collection-block:hover .block-actions,
+.collection-block:focus-within .block-actions {
   opacity: 1;
 }
 
 /* Page rows: tiles that open a page */
-.notion-page-row {
+.subpage-row {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -470,11 +470,11 @@
   transition: background 110ms ease;
 }
 
-.notion-page-row:hover {
+.subpage-row:hover {
   background: var(--surface-hover);
 }
 
-.notion-page-link {
+.subpage-link {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -490,7 +490,7 @@
   cursor: pointer;
 }
 
-.notion-page-icon {
+.subpage-icon {
   width: 22px;
   height: 22px;
   border-radius: 5px;
@@ -503,11 +503,11 @@
   flex-shrink: 0;
 }
 
-.notion-page-icon.doc {
+.subpage-icon.doc {
   font-family: Georgia, serif;
 }
 
-.notion-page-title {
+.subpage-title {
   font-weight: 500;
   color: var(--text);
   overflow: hidden;
@@ -518,18 +518,18 @@
   transition: border-color 110ms ease;
 }
 
-.notion-page-link:hover .notion-page-title {
+.subpage-link:hover .subpage-title {
   border-bottom-color: var(--text-soft);
 }
 
-.notion-page-meta {
+.subpage-meta {
   font-size: 12px;
   color: var(--muted);
   margin-left: 4px;
   flex-shrink: 0;
 }
 
-.notion-row-actions {
+.doc-row-actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -538,53 +538,57 @@
   transition: opacity 110ms ease;
 }
 
-.notion-page-row:hover .notion-row-actions,
-.notion-page-row:focus-within .notion-row-actions,
-.notion-btn-row:hover .notion-row-actions,
-.notion-btn-row:focus-within .notion-row-actions {
+.subpage-row:hover .doc-row-actions,
+.subpage-row:focus-within .doc-row-actions,
+.doc-btn-row:hover .doc-row-actions,
+.doc-btn-row:focus-within .doc-row-actions {
   opacity: 1;
 }
 
-/* Frameless Compact Inline Notion Button */
-.notion-btn-row {
+/* Frameless Compact Inline Action Button */
+.doc-btn-row {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 4px 0;
 }
 
-.notion-inline-btn {
+.doc-inline-btn {
+  appearance: none;
+  -webkit-appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 13px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
+  gap: 6px;
+  height: var(--btn-h);
+  padding: 0 10px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: var(--subtle-bg);
+  color: var(--text-soft);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   cursor: pointer;
-  transition: background 110ms ease, border-color 110ms ease;
+  transition: background 100ms ease, color 100ms ease, transform 80ms ease;
 }
 
-.notion-inline-btn:hover {
+.doc-inline-btn:hover {
   background: var(--surface-hover);
-  border-color: var(--border-strong);
+  border-color: transparent;
+  color: var(--text);
 }
 
 @media (max-width: 780px) {
-  .notion-row.multi-col {
+  .doc-row.multi-col {
     flex-direction: column;
     gap: 10px;
   }
-  .notion-col-divider {
+  .doc-col-divider {
     display: none;
   }
 }
 
-.notion-db-block.fullpage {
+.collection-block.fullpage {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -592,15 +596,15 @@
   padding: 2px 0 0;
 }
 
-.notion-db-block.fullpage .block-title {
+.collection-block.fullpage .block-title {
   display: none;
 }
 
-.notion-db-block.fullpage .block-actions {
+.collection-block.fullpage .block-actions {
   opacity: 0.55;
 }
 
-.notion-db-block.fullpage:hover .block-actions {
+.collection-block.fullpage:hover .block-actions {
   opacity: 1;
 }
 
@@ -709,13 +713,13 @@
 
 /* --- Action Button Flash & Inline Page Property Creator --- */
 
-.notion-inline-btn.flashed {
+.doc-inline-btn.flashed {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--text);
 }
 
-.notion-block.kbd-focused {
+.doc-block.kbd-focused {
   outline: 1.5px solid var(--accent-border);
   outline-offset: 3px;
   border-radius: 8px;
@@ -723,12 +727,12 @@
 
 /* --- Inline page and diagram cards --- */
 
-.notion-inline-doc-card {
+.inline-doc-card {
   border-radius: 8px;
   padding: 4px 0 8px;
 }
 
-.notion-inline-doc-head {
+.inline-doc-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -737,17 +741,17 @@
   border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
 }
 
-.notion-inline-doc-body {
+.inline-doc-body {
   padding-top: 8px;
 }
 
 /* A tile blended into the text: no frame, its head only on hover. */
-.notion-inline-doc-card.is-seamless .notion-inline-doc-head {
+.inline-doc-card.is-seamless .inline-doc-head {
   border-bottom: none;
   opacity: 0.55;
 }
 
-.notion-inline-doc-card.is-seamless:hover .notion-inline-doc-head {
+.inline-doc-card.is-seamless:hover .inline-doc-head {
   opacity: 1;
 }
 
@@ -862,16 +866,16 @@
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
-.row-text-body .obsidian-wrap {
+.row-text-body .md-editor-wrap {
   min-height: 0;
   flex: 0 0 auto;
 }
 
-.row-text-body .obsidian-cm-host.compact {
+.row-text-body .md-cm-host.compact {
   min-height: 24px !important;
 }
 
-.row-text-body .obsidian-cm-host.compact .cm-content {
+.row-text-body .md-cm-host.compact .cm-content {
   padding: 2px 0 !important;
 }
 
@@ -1051,7 +1055,7 @@
 }
 
 /* Editor Typewriter Scroll & Per-Page Word Target */
-.obsidian-wrap.typewriter-mode .cm-content {
+.md-editor-wrap.typewriter-mode .cm-content {
   padding-bottom: 45vh;
 }
 
@@ -1135,7 +1139,7 @@
   padding: 2px 8px;
 }
 
-/* Drag-to-resize inline images (Notion-style edge handles) */
+/* Drag-to-resize inline images (edge handles) */
 .cm-md-image-wrap {
   position: relative;
   display: inline-block;
@@ -1208,7 +1212,7 @@
   opacity: 1;
 }
 
-/* Live relative @date chips (Notion-style) */
+/* Live relative @date chips */
 .cm-md-date-chip,
 .md-date-chip {
   display: inline-flex;

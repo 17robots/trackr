@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Trackr Web Clipper</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="head">
+      <div class="brand">Trackr Clipper</div>
+      <button id="toggle-settings" type="button" class="ghost-btn" title="Server settings">Settings</button>
+    </header>
+
+    <section id="settings-panel" class="panel hidden">
+      <div class="field">
+        <label for="server-url">Trackr Server URL</label>
+        <input id="server-url" type="url" placeholder="http://127.0.0.1:7331" />
+      </div>
+      <div class="field">
+        <label for="api-token">API Token (optional for loopback)</label>
+        <input id="api-token" type="password" placeholder="tka_…" autocomplete="off" />
+      </div>
+      <div class="row">
+        <button id="save-settings" type="button" class="primary-btn">Connect</button>
+      </div>
+    </section>
+
+    <div id="status" class="status hidden"></div>
+
+    <form id="clip-form" class="form">
+      <div class="field">
+        <label for="clip-title">Title</label>
+        <input id="clip-title" type="text" required placeholder="Page title…" />
+      </div>
+
+      <div class="field">
+        <label for="clip-location">Location</label>
+        <select id="clip-location">
+          <option value="root">Workspace (Top level)</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="clip-mode">Capture</label>
+        <select id="clip-mode">
+          <option value="selection-or-article">Selection (or readable article)</option>
+          <option value="bookmark">Bookmark &amp; link only</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="clip-notes">Notes (Markdown)</label>
+        <textarea id="clip-notes" rows="5" placeholder="Optional note or clipped excerpt…"></textarea>
+      </div>
+
+      <div class="actions">
+        <button id="submit-btn" type="submit" class="primary-btn">Save to Trackr</button>
+      </div>
+    </form>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

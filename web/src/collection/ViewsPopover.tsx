@@ -2,10 +2,10 @@ import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "sol
 import type { JSX } from "@solidjs/web";
 import type { CollectionExportFormat } from "../exporting";
 import type { BaseFilterOp, BaseViewStyle, ChartMetric, SavedBaseView, ViewHighlightRule } from "../api";
-import { CHART_KINDS, descriptionForViewType, iconForViewType, makeViewId, VIEW_TYPES } from "../collectionEngine";
+import { CHART_KINDS, descriptionForViewType, makeViewId, VIEW_TYPES } from "../collectionEngine";
 import { HIGHLIGHT_COLORS, HIGHLIGHT_OPS, highlightOpNeedsValue } from "./highlightRules";
 import { buildPresetPatch, recommendViewsForCollection, VIEW_PRESETS, type RecommendedView } from "./viewPresets";
-import { IconChevronDown, IconGripVertical } from "../Icons";
+import { IconChevronsUpDown, IconGripVertical, ViewTypeIcon } from "../Icons";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
 import type {
   CardPreviewSource,
@@ -64,6 +64,18 @@ function SettingToggle(p: { label: string; checked: boolean; onChange: (checked:
   );
 }
 
+export const CORE_VIEW_TYPE_IDS: readonly BaseViewStyle[] = [
+  "table",
+  "board",
+  "list",
+  "cards",
+  "calendar",
+];
+
+const CORE_VIEW_TYPE_SET = new Set<BaseViewStyle>(CORE_VIEW_TYPE_IDS);
+export const CORE_VIEW_TYPES = VIEW_TYPES.filter((vt) => CORE_VIEW_TYPE_SET.has(vt.type));
+export const MORE_VIEW_TYPES = VIEW_TYPES.filter((vt) => !CORE_VIEW_TYPE_SET.has(vt.type));
+
 export function ViewsPopover(props: ViewsPopoverProps) {
   const cloneView = (v: SavedBaseView): SavedBaseView => ({
     ...v,
@@ -79,6 +91,10 @@ export function ViewsPopover(props: ViewsPopoverProps) {
   const [newViewPatch, setNewViewPatch] = createSignal<Partial<SavedBaseView>>({});
   const [activePresetId, setActivePresetId] = createSignal<string | null>(null);
   const [newOptsOpen, setNewOptsOpen] = createSignal(false);
+  const [moreViewsOpen, setMoreViewsOpen] = createSignal(false);
+  const [editMoreViewsOpen, setEditMoreViewsOpen] = createSignal(
+    initialEdit ? !CORE_VIEW_TYPE_SET.has(initialEdit.type) : false,
+  );
   const [editingViewId, setEditingViewId] = createSignal<string | null>(initialEdit?.id ?? null);
   const [editDraft, setEditDraft] = createSignal<SavedBaseView | null>(initialEdit);
   const [renameDraft, setRenameDraft] = createSignal(initialEdit?.name ?? "");
@@ -117,6 +133,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
   function applyRecommended(rec: RecommendedView) {
     setActivePresetId(rec.id);
     setNewViewType(rec.type);
+    if (!CORE_VIEW_TYPE_SET.has(rec.type)) setMoreViewsOpen(true);
     setNewViewName(rec.name);
     setNewViewPatch(rec.patch);
   }
@@ -132,6 +149,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
     setEditDraft(snap);
     setRenameDraft(v.name);
     setLayoutPickerOpen(false);
+    setEditMoreViewsOpen(!CORE_VIEW_TYPE_SET.has(v.type));
     setHighlightsOpen((v.highlightRules?.length ?? 0) > 0);
     props.onEditingChange?.(false);
   }
@@ -211,6 +229,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
     if (!built) return;
     setActivePresetId(presetId);
     setNewViewType(built.type);
+    if (!CORE_VIEW_TYPE_SET.has(built.type)) setMoreViewsOpen(true);
     if (!newViewName().trim() || VIEW_PRESETS.some((p) => p.label === newViewName().trim())) {
       setNewViewName(built.name);
     }
@@ -246,7 +265,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
     },
   );
 
-  // Obsidian Bases-style keyboard navigation inside the Views dropdown
+  // Keyboard navigation inside the Views dropdown
   onSettled(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
@@ -420,7 +439,7 @@ export function ViewsPopover(props: ViewsPopoverProps) {
 
   return (
     <div class={inSubPanel() ? "base-popover views-popover is-panel" : "base-popover views-popover"} style="left: 0">
-      {/* LIST MODE (clean Obsidian Bases view switcher with drag-to-reorder & right › chevron) */}
+      {/* LIST MODE (clean view switcher with drag-to-reorder & right › chevron) */}
       <Show when={!inSubPanel()}>
         <div class="popover-list vs-view-list">
           <For each={props.viewsList}>
@@ -487,7 +506,9 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                       props.onClose();
                     }}
                   >
-                    <span class="base-view-icon">{iconForViewType(v.type)}</span>
+                    <span class="base-view-icon">
+                      <ViewTypeIcon type={v.type} size={14} />
+                    </span>
                     <span class="popover-item-label">{v.name}</span>
                     <Show when={isCur()}>
                       <span class="popover-check">✓</span>
@@ -616,30 +637,64 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                 title="Change view layout"
                 onClick={() => setLayoutPickerOpen(!layoutPickerOpen())}
               >
-                <span>{iconForViewType(ev().type)}</span>
+                <span class="base-view-icon">
+                  <ViewTypeIcon type={ev().type} size={14} />
+                </span>
                 <span>{viewTypeLabel(ev().type)}</span>
-                <IconChevronDown size={11} class="vs-caret" />
+                <IconChevronsUpDown size={12} class="vs-caret" />
               </button>
             </div>
 
             <Show when={layoutPickerOpen()}>
-              <div class="layout-pills vs-layout-grid">
-                <For each={VIEW_TYPES}>
-                  {(vt) => (
-                    <button
-                      type="button"
-                      class={ev().type === vt.type ? "layout-pill active" : "layout-pill"}
-                      title={vt.description}
-                      onClick={() => {
-                        patchDraft({ type: vt.type });
-                        setLayoutPickerOpen(false);
-                      }}
-                    >
-                      <span class="layout-pill-ico">{vt.icon}</span>
-                      <span>{vt.label}</span>
-                    </button>
-                  )}
-                </For>
+              <div class="vs-view-tier">
+                <span class="vs-presets-label">Core views</span>
+                <div class="layout-pills vs-layout-grid">
+                  <For each={CORE_VIEW_TYPES}>
+                    {(vt) => (
+                      <button
+                        type="button"
+                        class={ev().type === vt.type ? "layout-pill active" : "layout-pill"}
+                        title={vt.description}
+                        onClick={() => {
+                          patchDraft({ type: vt.type });
+                          setLayoutPickerOpen(false);
+                        }}
+                      >
+                        <span class="layout-pill-ico"><ViewTypeIcon type={vt.type} size={13} /></span>
+                        <span>{vt.label}</span>
+                      </button>
+                    )}
+                  </For>
+                </div>
+                <button
+                  type="button"
+                  class="vs-more-views-toggle"
+                  aria-expanded={editMoreViewsOpen() ? "true" : "false"}
+                  onClick={() => setEditMoreViewsOpen(!editMoreViewsOpen())}
+                >
+                  <span>More views ({MORE_VIEW_TYPES.length})</span>
+                  <span class="vs-caret">{editMoreViewsOpen() ? "▾" : "▸"}</span>
+                </button>
+                <Show when={editMoreViewsOpen()}>
+                  <div class="layout-pills vs-layout-grid">
+                    <For each={MORE_VIEW_TYPES}>
+                      {(vt) => (
+                        <button
+                          type="button"
+                          class={ev().type === vt.type ? "layout-pill active" : "layout-pill"}
+                          title={vt.description}
+                          onClick={() => {
+                            patchDraft({ type: vt.type });
+                            setLayoutPickerOpen(false);
+                          }}
+                        >
+                          <span class="layout-pill-ico"><ViewTypeIcon type={vt.type} size={13} /></span>
+                          <span>{vt.label}</span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Show>
               </div>
               <div class="vs-layout-desc">
                 <strong>{viewTypeLabel(ev().type)}:</strong> {descriptionForViewType(ev().type)}
@@ -1506,7 +1561,9 @@ export function ViewsPopover(props: ViewsPopoverProps) {
                 const step = e.key === "ArrowDown" ? 1 : -1;
                 setNewViewType((cur) => {
                   const idx = VIEW_TYPES.findIndex((vt) => vt.type === cur);
-                  return VIEW_TYPES[(idx + step + VIEW_TYPES.length) % VIEW_TYPES.length].type;
+                  const nextType = VIEW_TYPES[(idx + step + VIEW_TYPES.length) % VIEW_TYPES.length].type;
+                  if (!CORE_VIEW_TYPE_SET.has(nextType)) setMoreViewsOpen(true);
+                  return nextType;
                 });
               } else if (e.key === "Escape") {
                 e.preventDefault();
@@ -1557,24 +1614,57 @@ export function ViewsPopover(props: ViewsPopoverProps) {
               </For>
             </div>
           </div>
-          <div class="layout-pills vs-layout-grid">
-            <For each={VIEW_TYPES}>
-              {(vt) => (
-                <button
-                  type="button"
-                  class={newViewType() === vt.type ? "layout-pill active" : "layout-pill"}
-                  title={vt.description}
-                  onClick={() => {
-                    setNewViewType(vt.type);
-                    setActivePresetId(null);
-                    setNewViewPatch({});
-                  }}
-                >
-                  <span class="layout-pill-ico">{vt.icon}</span>
-                  <span>{vt.label}</span>
-                </button>
-              )}
-            </For>
+          <div class="vs-view-tier">
+            <span class="vs-presets-label">Core views</span>
+            <div class="layout-pills vs-layout-grid">
+              <For each={CORE_VIEW_TYPES}>
+                {(vt) => (
+                  <button
+                    type="button"
+                    class={newViewType() === vt.type ? "layout-pill active" : "layout-pill"}
+                    title={vt.description}
+                    onClick={() => {
+                      setNewViewType(vt.type);
+                      setActivePresetId(null);
+                      setNewViewPatch({});
+                    }}
+                  >
+                    <span class="layout-pill-ico"><ViewTypeIcon type={vt.type} size={13} /></span>
+                    <span>{vt.label}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+            <button
+              type="button"
+              class="vs-more-views-toggle"
+              aria-expanded={moreViewsOpen() ? "true" : "false"}
+              onClick={() => setMoreViewsOpen(!moreViewsOpen())}
+            >
+              <span>More views ({MORE_VIEW_TYPES.length})</span>
+              <span class="vs-caret">{moreViewsOpen() ? "▾" : "▸"}</span>
+            </button>
+            <Show when={moreViewsOpen()}>
+              <div class="layout-pills vs-layout-grid">
+                <For each={MORE_VIEW_TYPES}>
+                  {(vt) => (
+                    <button
+                      type="button"
+                      class={newViewType() === vt.type ? "layout-pill active" : "layout-pill"}
+                      title={vt.description}
+                      onClick={() => {
+                        setNewViewType(vt.type);
+                        setActivePresetId(null);
+                        setNewViewPatch({});
+                      }}
+                    >
+                      <span class="layout-pill-ico"><ViewTypeIcon type={vt.type} size={13} /></span>
+                      <span>{vt.label}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
           </div>
           <div class="vs-layout-desc">
             <strong>{viewTypeLabel(newViewType())}:</strong> {descriptionForViewType(newViewType())}

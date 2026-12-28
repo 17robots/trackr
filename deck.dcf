@@ -1,0 +1,124 @@
+//@schema $deck/deck.schema.dcf
+// Task recipes for trackr (mirrors justfile core workflows). Run `deck list` to see available recipes.
+
+shell = [bash, "-euo", pipefail, "-c"]
+default = verify
+
+vars {
+  dyn  { env = DYN, default = "mise exec -- dyn" }
+  bun  { env = BUN, default = "mise exec -- bun" }
+  db   { env = TRACKR_DEV_DB, default = ".local-data/dev.trackr" }
+  port { env = TRACKR_PORT, default = "7331" }
+}
+
+recipes {
+  ensure_ui_bundle {
+    doc = "Ensure server/ui_bundle.bin exists for #load(\"ui_bundle.bin\")"
+    sh = "{{bun}} web/scripts/pack-ui.ts --empty-if-missing"
+  }
+
+  check {
+    doc = "Typecheck all Dyn packages (native + desktop macOS/Windows targets) and web TypeScript"
+    deps = [ensure_ui_bundle]
+    steps {
+      backend {
+        sh = "{{dyn}} check ."
+      }
+      desktop {
+        sh = """
+          {{dyn}} check desktop
+          {{dyn}} check desktop --target aarch64-macos
+          {{dyn}} check desktop --target x86_64-windows
+        """
+      }
+      web {
+        sh = """
+          [ -d web/node_modules ] || (cd web && {{bun}} install)
+          cd web && {{bun}} run typecheck
+        """
+      }
+    }
+  }
+
+  test {
+    doc = "Run Dyn unit tests (core, server, cli) and web unit tests"
+    deps = [ensure_ui_bundle]
+    steps {
+      dyn {
+        sh = """
+          {{dyn}} test core
+          {{dyn}} test server
+          {{dyn}} test cli
+        """
+      }
+      web {
+        sh = """
+          [ -d web/node_modules ] || (cd web && {{bun}} install)
+          cd web && {{bun}} run test
+        """
+      }
+    }
+  }
+
+  build_web {
+    doc = "Install web dependencies if needed, build SolidJS bundle, and pack server/ui_bundle.bin"
+    sh = """
+      [ -d web/node_modules ] || (cd web && {{bun}} install)
+      cd web && {{bun}} run build
+      {{bun}} web/scripts/pack-ui.ts
+    """
+  }
+
+  build {
+    doc = "Build native trackr CLI/server binary into build/trackr"
+    deps = [ensure_ui_bundle]
+    sh = """
+      mkdir -p build
+      {{dyn}} build . --output build/trackr.new
+      mv -f build/trackr.new build/trackr
+    """
+  }
+
+  build_desktop {
+    doc = "Build native trackr-desktop app into build/trackr-desktop"
+    deps = [ensure_ui_bundle]
+    sh = """
+      mkdir -p build
+      {{dyn}} build desktop --output build/trackr-desktop.new
+      mv -f build/trackr-desktop.new build/trackr-desktop
+    """
+  }
+
+  serve {
+    doc = "Start local dev server using gitignored .local-data/dev.trackr"
+    deps = [build_web, build]
+    sh = """
+      mkdir -p "$(dirname "{{db}}")"
+      ./build/trackr serve "{{db}}" --port "{{port}}" --host 127.0.0.1
+    """
+  }
+
+  fmt {
+    doc = "Format all Dyn sources (root, core, server, cli, desktop)"
+    sh = """
+      {{dyn}} fmt main.dyn
+      {{dyn}} fmt core
+      {{dyn}} fmt server
+      {{dyn}} fmt cli
+      {{dyn}} fmt desktop
+    """
+  }
+
+  lint {
+    doc = "Run Biome lint and non-mutating Dyn format check on desktop"
+    sh = """
+      bunx @biomejs/biome lint .
+      {{dyn}} fmt --check desktop
+    """
+  }
+
+  verify {
+    doc = "Run check, test, and lint"
+    deps = [check, test, lint]
+  }
+}

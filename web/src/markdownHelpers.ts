@@ -423,7 +423,7 @@ export function generateBlockId(): string {
   return out;
 }
 
-export const NOTION_COLOR_NAMES = [
+export const TEXT_COLOR_NAMES = [
   "gray",
   "brown",
   "orange",
@@ -435,10 +435,10 @@ export const NOTION_COLOR_NAMES = [
   "red",
 ] as const;
 
-export type NotionColorName = (typeof NOTION_COLOR_NAMES)[number];
+export type TextColorName = (typeof TEXT_COLOR_NAMES)[number];
 
-export function isNotionColorName(v: string): v is NotionColorName {
-  return (NOTION_COLOR_NAMES as readonly string[]).includes(v);
+export function isTextColorName(v: string): v is TextColorName {
+  return (TEXT_COLOR_NAMES as readonly string[]).includes(v);
 }
 
 export function stripInlineColorMarkup(text: string): string {
@@ -760,14 +760,14 @@ export function highlightCodeLine(line: string, lang = ""): CodeToken[] {
 }
 
 /* ============================================================================
- * Inline Markdown Tokenizer (Full Obsidian + GFM Syntax)
+ * Inline Markdown Tokenizer (Extended + GFM Syntax)
  * ============================================================================ */
 
 export type InlineToken =
   | { kind: "text"; text: string }
   | { kind: "comment"; text: string }
-  | { kind: "color"; color: NotionColorName; text: string }
-  | { kind: "bg"; color: NotionColorName; text: string }
+  | { kind: "color"; color: TextColorName; text: string }
+  | { kind: "bg"; color: TextColorName; text: string }
   | { kind: "bolditalic"; text: string }
   | { kind: "bold"; text: string }
   | { kind: "italic"; text: string }
@@ -784,7 +784,7 @@ export type InlineToken =
   | { kind: "date"; iso: string }
   | { kind: "tag"; tag: string };
 
-/** Parses Obsidian/Trackr image width syntax `![caption|320](url)` or `![|320](url)`. */
+/** Parses image width syntax `![caption|320](url)` or `![|320](url)`. */
 export function parseImageAltWidth(rawAlt: string): { alt: string; width: number | null } {
   const m = rawAlt.match(/^(.*?)\|(\d{2,4})(?:x\d{2,4})?$/);
   if (!m) return { alt: rawAlt, width: null };
@@ -795,7 +795,7 @@ export function parseImageAltWidth(rawAlt: string): { alt: string; width: number
   return { alt: m[1].trim(), width: Math.round(n) };
 }
 
-/** Formats an ISO `YYYY-MM-DD` date as a Notion-style live relative label and urgency tone. */
+/** Formats an ISO `YYYY-MM-DD` date as a live relative label and urgency tone. */
 export function formatRelativeDateChip(
   iso: string,
   now: Date = new Date(),
@@ -860,7 +860,7 @@ export function tokenizeInline(text: string): InlineToken[] {
     } else if (raw.startsWith("{c:") && raw.endsWith("{/c}")) {
       const close = raw.indexOf("}");
       const color = raw.slice(3, close);
-      if (isNotionColorName(color)) {
+      if (isTextColorName(color)) {
         out.push({ kind: "color", color, text: raw.slice(close + 1, -4) });
       } else {
         out.push({ kind: "text", text: raw });
@@ -868,7 +868,7 @@ export function tokenizeInline(text: string): InlineToken[] {
     } else if (raw.startsWith("{bg:") && raw.endsWith("{/bg}")) {
       const close = raw.indexOf("}");
       const color = raw.slice(4, close);
-      if (isNotionColorName(color)) {
+      if (isTextColorName(color)) {
         out.push({ kind: "bg", color, text: raw.slice(close + 1, -5) });
       } else {
         out.push({ kind: "text", text: raw });
@@ -1007,7 +1007,7 @@ export function parseMarkdownBlocks(md: string): MdBlock[] {
       continue;
     }
 
-    // Multi-line Obsidian comment block (%% ... %%)
+    // Multi-line Markdown comment block (%% ... %%)
     if (trimmed === "%%") {
       i++;
       while (i < lines.length && lines[i].trim() !== "%%") {
@@ -1030,7 +1030,7 @@ export function parseMarkdownBlocks(md: string): MdBlock[] {
       continue;
     }
 
-    // Lightweight Notion-style Toggle (`<details [open]><summary>...</summary>...</details>`)
+    // Lightweight Toggle (`<details [open]><summary>...</summary>...</details>`)
     if (/^<details(?:\s+open)?>/i.test(trimmed)) {
       const open = /\bopen\b/i.test(trimmed);
       let summary = "Toggle";
@@ -1191,7 +1191,7 @@ export function parseMarkdownBlocks(md: string): MdBlock[] {
       continue;
     }
 
-    // Obsidian callout (> [!type][+-] optional title)
+    // Markdown callout (> [!type][+-] optional title)
     const calloutParsed = parseCalloutHeader(line);
     if (calloutParsed) {
       const startLineIdx = i;

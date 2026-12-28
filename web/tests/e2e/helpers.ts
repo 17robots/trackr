@@ -85,7 +85,7 @@ export function createE2eHelpers(env: E2eEnv) {
         for (let i = 0; i < 40 && !el; i++) { el = document.querySelector('[data-block-id="${blockId}"]'); if (!el) await sleep(100); }
         if (!el) return 'no block';
         const leaf = Array.from(el.querySelectorAll('*')).find(x =>
-          x.children.length === 0 && !x.closest('.notion-gutter-grip') && x.getBoundingClientRect().width > 0) ?? el;
+          x.children.length === 0 && !x.closest('.doc-gutter-grip') && x.getBoundingClientRect().width > 0) ?? el;
         const r = leaf.getBoundingClientRect();
         leaf.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 2, clientY: r.top + 2 }));
         let btn = null;
@@ -361,8 +361,8 @@ export function createE2eHelpers(env: E2eEnv) {
   };
 
   const rowState = () =>
-    cdp.eval(`(() => [...document.querySelectorAll('.cm-embed-slot .notion-row')].map((row) =>
-      [...row.querySelectorAll(':scope > .notion-col')].map((col) => ({
+    cdp.eval(`(() => [...document.querySelectorAll('.cm-embed-slot .doc-row')].map((row) =>
+      [...row.querySelectorAll(':scope > .doc-col')].map((col) => ({
         flex: col.style.flex.split(' ')[0],
         ids: [...col.querySelectorAll(':scope > [data-block-id]')].map((el) => Number(el.getAttribute('data-block-id'))),
       }))))()`) as Promise<{ flex: string; ids: number[] }[][]>;
@@ -498,7 +498,7 @@ export function createE2eHelpers(env: E2eEnv) {
 
   const selectInRow = async (id: number) => {
     await cdp.eval(
-      `document.querySelector('.page-editor-wrap .obsidian-cm-host').dispatchEvent(new CustomEvent('trackr:editor-select-block', { detail: { blockId: ${id} } }))`,
+      `document.querySelector('.page-editor-wrap .md-cm-host').dispatchEvent(new CustomEvent('trackr:editor-select-block', { detail: { blockId: ${id} } }))`,
     );
     await Bun.sleep(150);
   };

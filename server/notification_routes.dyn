@@ -1,0 +1,135 @@
+// Notifications Inbox & @mentions HTTP routes:
+//   GET  /api/v1/workspaces/:ws/notifications
+//   POST /api/v1/workspaces/:ws/notifications/:id/read
+//   POST /api/v1/workspaces/:ws/notifications/read-all
+
+use "core/io"
+use "core/parse"
+use json "core/encoding/json"
+use "core/strings"
+use "std/net/http"
+use core "../core"
+use sq "vendor/sqlite"
+
+fn notification_recipient_for_req(req: *const http.Request) str in region {
+  u := strings.trim(current_vault_username())
+  if u.len > 0 { return u }
+  qbuf: [128]u8
+  return strings.trim(http.query_or(req, "recipient", qbuf[..], "") catch "")
+}
+
+fn publish_notify_sse(boot_nonce: u64, ws_id: i64, node_id: i64) {
+  buf: [96]u8
+  region sse_nf(buf[..]) {
+    frame := strings.format("event: notify\ndata: {{\"node_id\":{}}}\n\n", node_id)
+    publish_workspace_sse_frame(boot_nonce, ws_id, #cast([]const u8, frame))
+  }
+}
+
+fn encode_notifications_response(unread_count: i64, items: []const core.Notification) str in region {
+  size: usize = 96
+  for n in items {
+    size += 192 + jsize(n.recipient) + jsize(n.actor) + jsize(n.kind) + jsize(n.title) + jsize(n.body) + jsize(n.read_at) + jsize(n.created_at)
+  }
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.field(&w, "unread_count", unread_count)
+  json.key(&w, "notifications")
+  json.array_begin(&w)
+  for n in items {
+    json.object_begin(&w)
+    json.field(&w, "id", n.id)
+    json.field(&w, "workspace_id", n.workspace_id)
+    json.field(&w, "recipient", n.recipient)
+    json.field(&w, "actor", n.actor)
+    json.field(&w, "kind", n.kind)
+    if n.node_id.valid {
+      json.field(&w, "node_id", n.node_id.value)
+    } else {
+      json.key(&w, "node_id")
+      json.null(&w)
+    }
+    json.field(&w, "title", n.title)
+    json.field(&w, "body", n.body)
+    json.field(&w, "read_at", n.read_at)
+    json.field(&w, "unread", n.read_at.len == 0)
+    json.field(&w, "created_at", n.created_at)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return finish_or_fail(&w)
+}
+
+fn handle_list_notifications(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.list_notifications", limit: 4 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    ubuf: [16]u8
+    unread_raw := http.query_or(req, "unread", ubuf[..], "0") catch "0"
+    unread_only := unread_raw == "1" || unread_raw == "true"
+    lbuf: [32]u8
+    limit := parse.value<i64>(http.query_or(req, "limit", lbuf[..], "50") catch "50") catch 50
+    recip := notification_recipient_for_req(req)
+
+    items: []const core.Notification
+    unread_count: i64 = 0
+    ok := true
+    {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      for _ in 0..1 {
+        items = core.list_notifications(rlease.engine, ws_id, recip, unread_only, limit) catch {
+          ok = false
+          break
+        }
+      }
+      if ok {
+        unread_count = core.count_unread_notifications(rlease.engine, ws_id, recip)
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to load notifications"))
+      return
+    }
+    try send_json(res, 200, encode_notifications_response(unread_count, items))
+  }
+}
+
+fn handle_mark_notification_read(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.mark_notification_read", limit: 1 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    nid := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid notification id"))
+      return
+    }
+    recip := notification_recipient_for_req(req)
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      _ = core.mark_notification_read(app.engine, ws_id, recip, nid) catch {}
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+  }
+}
+
+fn handle_mark_all_notifications_read(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.mark_all_notifications_read", limit: 1 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    recip := notification_recipient_for_req(req)
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      _ = core.mark_all_notifications_read(app.engine, ws_id, recip) catch {}
+    }
+    try send_json(res, 200, "{\"ok\":true}")
+  }
+}

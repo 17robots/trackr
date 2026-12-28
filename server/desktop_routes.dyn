@@ -68,7 +68,7 @@ fn require_local_same_origin(res: *http.Response, req: *const http.Request) bool
     try send_json(res, 403, "{\"error\":\"only available from this app's own origin\"}")
     return false
   }
-  if is_exposed() {
+  if server_is_exposed() {
     // When Desktop Sync & Sharing is enabled (exposed && desktop_mode), allow
     // authenticated admin same-origin requests so desktop state persistence keeps working (BUG-16).
     if !is_desktop_mode() {
