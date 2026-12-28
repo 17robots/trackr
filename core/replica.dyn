@@ -77,7 +77,6 @@ const home_only_tables: [22]str = [
   "sync_base",
 ]
 
-const trigger_suffixes: [3]str = ["ai", "au", "ad"]
 const copied_with_page: [2]str = ["node_props", "node_models"]
 
 const NowMs: str = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
@@ -429,18 +428,6 @@ fn same_json_row(was_text: str, incoming: *const json.Value, cols: []const Colum
 pub fn row_json(db: *const orm.Db, table: str, pk: str) str in region {
   cache := SyncSchemaCache{}
   return row_json_cached(db, &cache, table, pk)
-}
-
-// Writes row (a JSON object of every column) into table, inserting or
-// updating by primary key.
-fn upsert_row(db: *const orm.Db, table: str, row: str) !io.IoErr in region {
-  cache := SyncSchemaCache{}
-  try upsert_row_cached(db, &cache, table, row)
-}
-
-fn delete_row(db: *const orm.Db, table: str, pk: str) !io.IoErr in region {
-  cache := SyncSchemaCache{}
-  try delete_row_cached(db, &cache, table, pk)
 }
 
 struct NodeParentEdge {
@@ -1305,7 +1292,7 @@ fn check_push_change_perms(
       &eng.db,
       "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE id = {}",
       nid,
-    ) catch (.{})
+    ) catch .{}
     ws_id: i64 = 0
     if existing_node.id > 0 {
       ws_id = existing_node.workspace_id
@@ -1359,7 +1346,7 @@ fn check_push_change_perms(
       &eng.db,
       "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE id = {}",
       nid,
-    ) catch (.{})
+    ) catch .{}
     batch_props := collect_batch_props_for_node(changes, n_changes, nid)
     if existing.id > 0 {
       moving_parent := false

@@ -8,19 +8,6 @@ import { emptyCanvasJson } from "../canvasDiagram";
 import type { PageView } from "../pageView";
 import { collectionRowViewForNode } from "./nodeInheritance";
 
-/** A new collection page's own table: local rows (its child pages), one Table view. */
-export function fullPageCollectionConfig(title: string): Record<string, string> {
-  const views = [{ id: "default", name: "Table", type: "table", filters: [], sortField: "title", sortDir: "asc" }];
-  return {
-    title,
-    scope: "local",
-    view: "table",
-    active_view: "default",
-    open_in: "center",
-    views_json: JSON.stringify(views),
-  };
-}
-
 /**
  * The view a new row must be made with because its collection gives its rows a
  * canvas or a collection view, else null (the row reads text as it opens).

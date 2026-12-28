@@ -23,9 +23,9 @@ pub fn test_v2_sec01_replica_pk_mismatch_and_table_perms() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "ws", "Workspace") catch (.{})
-    ws2 := ensure_workspace(eng, "ws2", "Workspace 2") catch (.{})
-    page := create_node(eng, .{ workspace_id: ws.id, title: "Target", actor: "owner" }) catch (.{})
+    ws := ensure_workspace(eng, "ws", "Workspace") catch .{}
+    ws2 := ensure_workspace(eng, "ws2", "Workspace 2") catch .{}
+    page := create_node(eng, .{ workspace_id: ws.id, title: "Target", actor: "owner" }) catch .{}
 
     // Protect page with owner-only collection policy.
     pol := "{\"row\":{\"enabled\":true,\"create\":\"owners\",\"edit\":\"owners\"}}"
@@ -35,14 +35,14 @@ pub fn test_v2_sec01_replica_pk_mismatch_and_table_perms() {
       container_id: page.id,
       kind: "collection",
       config_dcf: "title = \"Locked\"\ncollection_tag = \"col_locked\"\nperm_create = \"owners\"\nperm_edit = \"owners\"\n",
-    }, "owner") catch (.{})
+    }, "owner") catch .{}
     row := create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(page.id),
       title: "Protected Row",
       props: [.{ key: "_collection", val_type: .String, val_text: "col_locked" }],
       actor: "owner",
-    }) catch (.{})
+    }) catch .{}
 
     // 1. PK vs row mismatch MUST fail with InvalidInput (even for owners!).
     mismatch_body := strings.format(
@@ -113,7 +113,7 @@ pub fn test_v2_sec01_replica_pk_mismatch_and_table_perms() {
     testing.expect(pt_denied, "editor cannot forge prop_times via sync")
 
     // 4. Non-owner cannot attach node_models or attachments to a protected row.
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: open | done" }) catch (.{})
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: open | done" }) catch .{}
     m_rows := list_models(eng, ws.id) catch []
     nm_push := strings.format(
       "{{\"changes\":[{{\"tbl\":\"node_models\",\"pk\":[{},{}],\"seq\":1,\"at\":10,\"row\":{{\"node_id\":{},\"model_id\":{}}}}}]}}",
@@ -157,7 +157,7 @@ pub fn test_v2_sec01_replica_pk_mismatch_and_table_perms() {
     testing.expect(orphan_denied, "node_props with unresolvable node/workspace fails closed")
 
     // 6. Non-owner cannot inject _collection targeting owners-only collection onto an existing node.
-    free_node := create_node(eng, .{ workspace_id: ws.id, title: "Free", actor: "owner" }) catch (.{})
+    free_node := create_node(eng, .{ workspace_id: ws.id, title: "Free", actor: "owner" }) catch .{}
     col_inject := strings.format(
       "{{\"changes\":[{{\"tbl\":\"node_props\",\"pk\":[{},\"_collection\"],\"seq\":1,\"at\":10,\"row\":{{\"node_id\":{},\"workspace_id\":{},\"key\":\"_collection\",\"val_type\":\"string\",\"val_text\":\"col_locked\",\"val_num\":null,\"val_bool\":null,\"val_dcf\":\"col_locked\"}}}}]}}",
       free_node.id,
@@ -195,10 +195,10 @@ pub fn test_v2_sec03_replica_event_actor_and_target_guards() {
   region {
     eng := open_sqlite(":memory:") catch { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "ws", "WS") catch (.{})
-    ok_node := create_node(eng, .{ workspace_id: ws.id, title: "Editable", actor: "owner" }) catch (.{})
-    other_node := create_node(eng, .{ workspace_id: ws.id, title: "Untouched", actor: "owner" }) catch (.{})
-    before_ev := orm.one_sql<V2CountRow>(&eng.db, "SELECT COUNT(*) AS n FROM events_log") catch (.{})
+    ws := ensure_workspace(eng, "ws", "WS") catch .{}
+    ok_node := create_node(eng, .{ workspace_id: ws.id, title: "Editable", actor: "owner" }) catch .{}
+    other_node := create_node(eng, .{ workspace_id: ws.id, title: "Untouched", actor: "owner" }) catch .{}
+    before_ev := orm.one_sql<V2CountRow>(&eng.db, "SELECT COUNT(*) AS n FROM events_log") catch .{}
 
     // Editor pushes a legitimate edit to ok_node + two forged events:
     // - one on ok_node spoofing actor = "automation:1"
@@ -217,9 +217,9 @@ pub fn test_v2_sec03_replica_event_actor_and_target_guards() {
       testing.expect(false, "valid editor push should succeed")
       return
     }
-    after_ev := orm.one_sql<V2CountRow>(&eng.db, "SELECT COUNT(*) AS n FROM events_log") catch (.{})
+    after_ev := orm.one_sql<V2CountRow>(&eng.db, "SELECT COUNT(*) AS n FROM events_log") catch .{}
     testing.expect(after_ev.n == before_ev.n + 1, "only event for authorized node was inserted")
-    latest_actor := orm.one_sql<V2TextRow>(&eng.db, "SELECT actor AS t FROM events_log ORDER BY seq DESC LIMIT 1") catch (.{})
+    latest_actor := orm.one_sql<V2TextRow>(&eng.db, "SELECT actor AS t FROM events_log ORDER BY seq DESC LIMIT 1") catch .{}
     testing.expect(latest_actor.t == "alice_editor", "pushed event actor bound to authenticated username")
   }
 }
@@ -228,8 +228,8 @@ pub fn test_v2_sec04_stripe_billing_takeover_and_subscription_integrity() {
   region {
     acc := open_accounts(":memory:") catch { return }
     defer close_accounts(acc)
-    victim := create_user(acc, "alice", "strong-pass-1", true, true) catch (.{})
-    attacker := create_user(acc, "mallory", "strong-pass-2", false, true) catch (.{})
+    victim := create_user(acc, "alice", "strong-pass-1", true, true) catch .{}
+    attacker := create_user(acc, "mallory", "strong-pass-2", false, true) catch .{}
     _ = set_billing_email(acc, victim.id, "alice@real.example") catch {
       testing.expect(false, "set_billing_email for victim")
       return
@@ -237,7 +237,7 @@ pub fn test_v2_sec04_stripe_billing_takeover_and_subscription_integrity() {
 
     // 1. Local-part heuristic MUST NOT match alice via alice@attacker.com.
     hijack := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"payment_status\":\"paid\",\"customer_email\":\"alice@attacker.com\",\"customer\":\"cus_evil\",\"subscription\":\"sub_evil\",\"metadata\":{\"plan\":\"pro\"}}}}"
-    r_hijack := apply_cloud_stripe_webhook(acc, hijack) catch (.{})
+    r_hijack := apply_cloud_stripe_webhook(acc, hijack) catch .{}
     testing.expect(!r_hijack.updated, "local-part email heuristic must not match victim")
     vp := get_account_plan(acc, victim.id)
     testing.expect(vp.billing_email == "alice@real.example", "victim billing_email unchanged")
@@ -254,30 +254,30 @@ pub fn test_v2_sec04_stripe_billing_takeover_and_subscription_integrity() {
 
     // 3. Unpaid checkout.session.completed does NOT upgrade; paid + async_payment_succeeded DO.
     unpaid := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"payment_status\":\"unpaid\",\"customer_email\":\"alice@real.example\",\"customer\":\"cus_1\",\"subscription\":\"sub_1\",\"metadata\":{\"plan\":\"pro\"}}}}"
-    r_unpaid := apply_cloud_stripe_webhook(acc, unpaid) catch (.{})
+    r_unpaid := apply_cloud_stripe_webhook(acc, unpaid) catch .{}
     testing.expect(!r_unpaid.updated, "unpaid checkout must not upgrade")
     testing.expect(get_account_plan(acc, victim.id).plan == "free", "still free after unpaid checkout")
 
     paid := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"payment_status\":\"paid\",\"customer_email\":\"alice@real.example\",\"customer\":\"cus_1\",\"subscription\":\"sub_active\",\"metadata\":{\"plan\":\"pro\"}}}}"
-    r_paid := apply_cloud_stripe_webhook(acc, paid) catch (.{})
+    r_paid := apply_cloud_stripe_webhook(acc, paid) catch .{}
     testing.expect(r_paid.updated && r_paid.plan == "pro", "paid checkout upgrades to pro")
     testing.expect(get_account_plan(acc, victim.id).stripe_sub_id == "sub_active", "active sub_id recorded")
 
     // 4. Deleting an OLD/different subscription does NOT downgrade current active sub.
     wrong_cancel := "{\"type\":\"customer.subscription.deleted\",\"data\":{\"object\":{\"customer\":\"cus_1\",\"id\":\"sub_old_stale\"}}}"
-    r_wrong := apply_cloud_stripe_webhook(acc, wrong_cancel) catch (.{})
+    r_wrong := apply_cloud_stripe_webhook(acc, wrong_cancel) catch .{}
     testing.expect(!r_wrong.updated, "stale sub_id cancellation must not downgrade")
     testing.expect(get_account_plan(acc, victim.id).plan == "pro", "still pro after stale cancel")
 
     // 5. Deleting the matching active subscription downgrades AND clears stripe_sub_id.
     right_cancel := "{\"type\":\"customer.subscription.deleted\",\"data\":{\"object\":{\"customer\":\"cus_1\",\"id\":\"sub_active\"}}}"
-    r_right := apply_cloud_stripe_webhook(acc, right_cancel) catch (.{})
+    r_right := apply_cloud_stripe_webhook(acc, right_cancel) catch .{}
     testing.expect(r_right.updated && r_right.plan == "free", "matching sub_id cancel downgrades")
     testing.expect(get_account_plan(acc, victim.id).stripe_sub_id == "", "stripe_sub_id cleared on cancel")
 
     // 6. Async payment succeeded upgrades.
     async_ok := "{\"type\":\"checkout.session.async_payment_succeeded\",\"data\":{\"object\":{\"customer_email\":\"alice@real.example\",\"customer\":\"cus_1\",\"subscription\":\"sub_async\",\"metadata\":{\"plan\":\"team\",\"seats\":\"10\"}}}}"
-    r_async := apply_cloud_stripe_webhook(acc, async_ok) catch (.{})
+    r_async := apply_cloud_stripe_webhook(acc, async_ok) catch .{}
     testing.expect(r_async.updated && r_async.plan == "team", "async_payment_succeeded upgrades")
   }
 }
@@ -314,12 +314,12 @@ pub fn test_v2_sec07_sec25_bug14_relay_device_tokens_and_compaction_quota() {
       testing.expect(false, "relay_create_vault")
       return
     }
-    join2 := relay_register_device(st, acc.id, uid, "Phone") catch (.{})
+    join2 := relay_register_device(st, acc.id, uid, "Phone") catch .{}
 
     // Per-device token binds to (account, vault_uid, device_id) and dies on revoke.
     dev_tok := relay_create_device_token(st, acc.id, uid, join2.device_id) catch ""
     testing.expect(strings.starts_with(dev_tok, "trd_"), "device token issued with trd_ prefix")
-    auth := relay_auth_device_token(st, dev_tok) catch (.{})
+    auth := relay_auth_device_token(st, dev_tok) catch .{}
     testing.expect(auth.account.id == acc.id && auth.vault_uid == uid && auth.device_id == join2.device_id, "device token resolves exact bound device")
 
     relay_revoke_device(st, acc.id, uid, join2.device_id) catch {}
@@ -347,15 +347,15 @@ pub fn test_v2_sec07_sec25_bug14_relay_device_tokens_and_compaction_quota() {
 
     // Relay Stripe webhook enforces payment_status and sub_id matching.
     unpaid := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"payment_status\":\"unpaid\",\"customer_email\":\"bob@relay.test\",\"subscription\":\"sub_r1\"}}}"
-    ru := apply_stripe_webhook_event(st, unpaid) catch (.{})
+    ru := apply_stripe_webhook_event(st, unpaid) catch .{}
     testing.expect(!ru.updated, "relay unpaid checkout does not upgrade")
 
     paid := "{\"type\":\"checkout.session.completed\",\"data\":{\"object\":{\"payment_status\":\"paid\",\"customer_email\":\"bob@relay.test\",\"subscription\":\"sub_r1\"}}}"
-    rp := apply_stripe_webhook_event(st, paid) catch (.{})
+    rp := apply_stripe_webhook_event(st, paid) catch .{}
     testing.expect(rp.updated && rp.plan == "pro", "relay paid checkout upgrades")
 
     bad_cancel := "{\"type\":\"customer.subscription.deleted\",\"data\":{\"object\":{\"customer_email\":\"bob@relay.test\",\"id\":\"sub_other\"}}}"
-    rb := apply_stripe_webhook_event(st, bad_cancel) catch (.{})
+    rb := apply_stripe_webhook_event(st, bad_cancel) catch .{}
     testing.expect(!rb.updated, "relay mismatched sub_id cancel ignored")
   }
 }
@@ -364,14 +364,14 @@ pub fn test_v2_sec09_sec10_perms_template_and_subtree_trash() {
   region {
     eng := open_sqlite(":memory:") catch { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "ws", "WS") catch (.{})
-    host := create_node(eng, .{ workspace_id: ws.id, title: "HR", actor: "owner" }) catch (.{})
+    ws := ensure_workspace(eng, "ws", "WS") catch .{}
+    host := create_node(eng, .{ workspace_id: ws.id, title: "HR", actor: "owner" }) catch .{}
     blk := upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: host.id,
       kind: "collection",
       config_dcf: "title = \"Timesheets\"\ncollection_tag = \"col_ts\"\nperm_create = \"editors\"\nperm_edit = \"editors\"\nowner_field = \"Employee\"\nlock_field = \"Status\"\nlock_values = \"Approved\"\n",
-    }, "owner") catch (.{})
+    }, "owner") catch .{}
 
     // 1. Non-owner cannot create a row with _page_template = "true" in protected collection (SEC-10).
     tpl_props := [
@@ -391,27 +391,27 @@ pub fn test_v2_sec09_sec10_perms_template_and_subtree_trash() {
       title: "Row Template",
       props: tpl_props[..],
       actor: "owner",
-    }) catch (.{})
+    }) catch .{}
     del_tpl := ["_page_template"]
     clear_err := check_edit_node_collections(eng, ws.id, tpl_node.id, [], del_tpl[..], false, "editor", "ed", false)
     testing.expect(clear_err.len > 0, "clearing _page_template on template row does not bypass row perms")
 
     // 3. check_subtree_trash_perms blocks trashing a parent containing a protected child/block/policy (SEC-09).
-    outer := create_node(eng, .{ workspace_id: ws.id, title: "Outer", actor: "owner" }) catch (.{})
-    inner := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(outer.id), title: "Inner", actor: "owner" }) catch (.{})
+    outer := create_node(eng, .{ workspace_id: ws.id, title: "Outer", actor: "owner" }) catch .{}
+    inner := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(outer.id), title: "Inner", actor: "owner" }) catch .{}
     _ = upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: inner.id,
       kind: "automation",
       config_dcf: "version = 2\n",
-    }, "owner") catch (.{})
+    }, "owner") catch .{}
     outer_ids: [1]i64 = [outer.id]
     sub_err := check_subtree_trash_perms(eng, ws.id, outer_ids[..], "editor", "ed", false)
     testing.expect(sub_err.len > 0, "check_subtree_trash_perms catches descendant automation block")
 
     // Also catches descendant _perm_policy page.
-    outer2 := create_node(eng, .{ workspace_id: ws.id, title: "Outer2", actor: "owner" }) catch (.{})
-    pol_child := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(outer2.id), title: "PolicyChild", actor: "owner" }) catch (.{})
+    outer2 := create_node(eng, .{ workspace_id: ws.id, title: "Outer2", actor: "owner" }) catch .{}
+    pol_child := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(outer2.id), title: "PolicyChild", actor: "owner" }) catch .{}
     set_prop(eng, ws.id, pol_child.id, .{ key: "_perm_policy", val_type: .String, val_text: "{\"row\":{\"enabled\":true}}", val_dcf: "{\"row\":{\"enabled\":true}}" }, "owner") catch {}
     outer2_ids: [1]i64 = [outer2.id]
     pol_err := check_subtree_trash_perms(eng, ws.id, outer2_ids[..], "editor", "ed", false)
@@ -498,25 +498,25 @@ pub fn test_v2_sec14_bug04_bug17_folder_sync_symlinks_diffs_and_crlf() {
 
     eng := open_sqlite(":memory:") catch { return }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "ws", "WS") catch (.{})
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "book", schema_dcf: "rating: f64" }) catch (.{})
-    p1 := create_node(eng, .{ workspace_id: ws.id, title: "Note A", body_md: "Line A\n", actor: "test" }) catch (.{})
-    p2 := create_node(eng, .{ workspace_id: ws.id, title: "Note B", body_md: "Line B\n", actor: "test" }) catch (.{})
+    ws := ensure_workspace(eng, "ws", "WS") catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "book", schema_dcf: "rating: f64" }) catch .{}
+    p1 := create_node(eng, .{ workspace_id: ws.id, title: "Note A", body_md: "Line A\n", actor: "test" }) catch .{}
+    p2 := create_node(eng, .{ workspace_id: ws.id, title: "Note B", body_md: "Line B\n", actor: "test" }) catch .{}
 
     _ = export_workspace_dir(eng, ws.id, dir) catch {
       testing.expect(false, "export_workspace_dir")
       return
     }
     // Unchanged re-import produces 0 updates (no event storm, BUG-04).
-    imp_noop := import_workspace_dir(eng, ws.id, dir) catch (.{})
+    imp_noop := import_workspace_dir(eng, ws.id, dir) catch .{}
     testing.expect(imp_noop.nodes_updated == 0 && imp_noop.nodes_created == 0, "unchanged re-import triggers 0 updates")
 
     // CRLF frontmatter + float prop + model assignment import cleanly (BUG-04 / BUG-17).
     crlf_md := strings.format("---\r\nid: {}\r\ntitle: Note A\r\nmodels: book\r\nrating: 4.5\r\n---\r\nUpdated CRLF body\r\n", p1.id)
     fs.write_text(strings.format("{}/Note A.md", dir), crlf_md) catch {}
-    imp_crlf := import_workspace_dir(eng, ws.id, dir) catch (.{})
+    imp_crlf := import_workspace_dir(eng, ws.id, dir) catch .{}
     testing.expect(imp_crlf.nodes_updated == 1, "only the edited note was updated")
-    p1_after := get_node(eng, ws.id, p1.id) catch (.{})
+    p1_after := get_node(eng, ws.id, p1.id) catch .{}
     testing.expect(strings.contains(p1_after.body_md, "Updated CRLF body"), "CRLF body imported")
     p1_models := list_node_models(eng, p1.id) catch []
     testing.expect(p1_models.len == 1 && p1_models[0] == "book", "frontmatter models applied on update")
@@ -529,9 +529,9 @@ pub fn test_v2_sec14_bug04_bug17_folder_sync_symlinks_diffs_and_crlf() {
 
     // Concurrent DB edit (on Note B) + disk edit (on Note A): sync_watch_step imports disk FIRST so Note A is NOT clobbered!
     last_seq := latest_event_seq(eng, ws.id) catch 0
-    _ = export_workspace_dir(eng, ws.id, dir) catch (.{})
+    _ = export_workspace_dir(eng, ws.id, dir) catch .{}
     last_fp := sync_dir_fingerprint(dir)
-    _ = update_node(eng, .{ workspace_id: ws.id, id: p2.id, body_md: orm.some<str>("DB edit on B\n"), actor: "user" }) catch (.{})
+    _ = update_node(eng, .{ workspace_id: ws.id, id: p2.id, body_md: orm.some<str>("DB edit on B\n"), actor: "user" }) catch .{}
     fs.write_text(
       strings.format("{}/Note A.md", dir),
       strings.format("---\nid: {}\ntitle: Note A\nmodels: book\nrating: 4.5\n---\nDisk edit on A\n", p1.id),
@@ -540,8 +540,8 @@ pub fn test_v2_sec14_bug04_bug17_folder_sync_symlinks_diffs_and_crlf() {
       testing.expect(false, "concurrent sync_watch_step")
       return
     }
-    testing.expect(strings.contains((get_node(eng, ws.id, p1.id) catch (.{})).body_md, "Disk edit on A"), "concurrent watch preserved disk edit on A")
-    testing.expect(strings.contains((get_node(eng, ws.id, p2.id) catch (.{})).body_md, "DB edit on B"), "concurrent watch preserved DB edit on B")
+    testing.expect(strings.contains((get_node(eng, ws.id, p1.id) catch .{}).body_md, "Disk edit on A"), "concurrent watch preserved disk edit on A")
+    testing.expect(strings.contains((get_node(eng, ws.id, p2.id) catch .{}).body_md, "DB edit on B"), "concurrent watch preserved DB edit on B")
   }
 }
 
@@ -549,14 +549,14 @@ pub fn test_v2_sec11_sec16_bug14_accounts_cleanup_sso_and_external_user() {
   region {
     acc := open_accounts(":memory:") catch { return }
     defer close_accounts(acc)
-    u1 := create_user(acc, "admin1", "strong-pass-1", true, true) catch (.{})
-    u2 := create_user(acc, "member1", "strong-pass-2", false, true) catch (.{})
+    u1 := create_user(acc, "admin1", "strong-pass-1", true, true) catch .{}
+    u2 := create_user(acc, "member1", "strong-pass-2", false, true) catch .{}
 
     // 1. cleanup_vault_access_records clears vault_members, org_vaults, and invites (SEC-11).
-    org := create_org(acc, u1.id, "Acme", "acme", 5) catch (.{})
+    org := create_org(acc, u1.id, "Acme", "acme", 5) catch .{}
     set_member(acc, "proj", u2.id, "editor") catch {}
     attach_vault_to_org(acc, org.id, "proj") catch {}
-    inv := create_invite(acc, u1.id, "proj", "editor", false, 5) catch (.{})
+    inv := create_invite(acc, u1.id, "proj", "editor", false, 5) catch .{}
     cleanup_vault_access_records(acc, "proj") catch {
       testing.expect(false, "cleanup_vault_access_records")
       return
@@ -584,7 +584,7 @@ pub fn test_v2_sec11_sec16_bug14_accounts_cleanup_sso_and_external_user() {
     testing.expect(has_valid_password_reset_token(acc, rtok), "real reset token returns true")
 
     // 4. create_external_user propagates PermissionDenied for disabled linked user and creates no orphan (BUG-14).
-    ext := create_external_user(acc, "extuser", "google", "sub-123", "ext@example.com", "Ext", false, true) catch (.{})
+    ext := create_external_user(acc, "extuser", "google", "sub-123", "ext@example.com", "Ext", false, true) catch .{}
     set_user_flags(acc, ext.id, false, true, false, true) catch {}
     cnt_before := user_count(acc)
     disabled_err := false
@@ -616,19 +616,19 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "ws", "WS") catch (.{})
-    ws2 := ensure_workspace(eng, "ws2", "WS2") catch (.{})
+    ws := ensure_workspace(eng, "ws", "WS") catch .{}
+    ws2 := ensure_workspace(eng, "ws2", "WS2") catch .{}
 
     // 2. DB schema checks: nodes_fts_au scoped to title/body_md, FK indexes exist, redundant indexes dropped (PERF-02).
-    fts_sql := orm.one_sql<V2TextRow>(&eng.db, "SELECT sql AS t FROM sqlite_master WHERE type = 'trigger' AND name = 'nodes_fts_au'") catch (.{})
+    fts_sql := orm.one_sql<V2TextRow>(&eng.db, "SELECT sql AS t FROM sqlite_master WHERE type = 'trigger' AND name = 'nodes_fts_au'") catch .{}
     testing.expect(strings.contains(fts_sql.t, "AFTER UPDATE OF title, body_md ON nodes"), "nodes_fts_au scoped to title, body_md")
-    idx_am := orm.one_sql<V2CountRow>(&eng.db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'idx_automation_matches_node'") catch (.{})
+    idx_am := orm.one_sql<V2CountRow>(&eng.db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'idx_automation_matches_node'") catch .{}
     testing.expect(idx_am.n == 1, "idx_automation_matches_node exists")
-    idx_redundant := orm.one_sql<V2CountRow>(&eng.db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name IN ('idx_nodes_ws_kind', 'idx_events_ws_type_node')") catch (.{})
+    idx_redundant := orm.one_sql<V2CountRow>(&eng.db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name IN ('idx_nodes_ws_kind', 'idx_events_ws_type_node')") catch .{}
     testing.expect(idx_redundant.n == 0, "redundant indexes dropped")
 
     // 3. create_node rejects cross-workspace parent_id (BUG-14).
-    p_ws2 := create_node(eng, .{ workspace_id: ws2.id, title: "WS2 Parent", actor: "test" }) catch (.{})
+    p_ws2 := create_node(eng, .{ workspace_id: ws2.id, title: "WS2 Parent", actor: "test" }) catch .{}
     cross_ws_err := false
     for _ in 0..1 {
       _ = create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(p_ws2.id), title: "Cross", actor: "test" }) catch {
@@ -639,18 +639,18 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
     testing.expect(cross_ws_err, "create_node rejects cross-workspace parent_id")
 
     // 4. repair_foreign_keys breaks parent_id cycles (BUG-05).
-    n_a := create_node(eng, .{ workspace_id: ws.id, title: "A", actor: "test" }) catch (.{})
-    n_b := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(n_a.id), title: "B", actor: "test" }) catch (.{})
+    n_a := create_node(eng, .{ workspace_id: ws.id, title: "A", actor: "test" }) catch .{}
+    n_b := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(n_a.id), title: "B", actor: "test" }) catch .{}
     _ = orm.exec_sql(&eng.db, "UPDATE nodes SET parent_id = {} WHERE id = {}", n_b.id, n_a.id) catch 0
     repair_foreign_keys(&eng.db) catch { testing.expect(false, "repair_foreign_keys") }
-    reloaded_b := get_node(eng, ws.id, n_b.id) catch (.{})
+    reloaded_b := get_node(eng, ws.id, n_b.id) catch .{}
     testing.expect(!reloaded_b.parent_id.valid, "cycle broken deterministically on highest id")
 
     // 5. batch_delete_nodes deletes node-owned attachments so gc_unreferenced_blobs reclaims files (BUG-14).
-    att := save_blob(eng, ws.id, orm.some<i64>(n_a.id), "doc.txt", "text/plain", "hello-blob-bytes") catch (.{})
+    att := save_blob(eng, ws.id, orm.some<i64>(n_a.id), "doc.txt", "text/plain", "hello-blob-bytes") catch .{}
     del_ids: [1]i64 = [n_a.id]
     _ = batch_delete_nodes(eng, ws.id, del_ids[..], "test") catch 0
-    rem_atts := orm.one_sql<V2CountRow>(&eng.db, "SELECT COUNT(*) AS n FROM attachments WHERE id = {}", att.id) catch (.{})
+    rem_atts := orm.one_sql<V2CountRow>(&eng.db, "SELECT COUNT(*) AS n FROM attachments WHERE id = {}", att.id) catch .{}
     testing.expect(rem_atts.n == 0, "purging node deletes its owned attachments")
     reclaimed := gc_unreferenced_blobs(eng) catch 0
     testing.expect(reclaimed == 1, "gc_unreferenced_blobs reclaims purged node blob")
@@ -662,8 +662,8 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
     testing.expect(snapped == 0, "place_offset snaps mid-UTF-8 byte offset back to char boundary")
 
     // 7. export_blueprint_dcf quotes non-bare keys & string values and parses back as valid DCF (BUG-07).
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "my model", schema_dcf: "status: open | done" }) catch (.{})
-    bp_node := create_node(eng, .{ workspace_id: ws.id, title: "BP Node", actor: "test" }) catch (.{})
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "my model", schema_dcf: "status: open | done" }) catch .{}
+    bp_node := create_node(eng, .{ workspace_id: ws.id, title: "BP Node", actor: "test" }) catch .{}
     set_prop(eng, ws.id, bp_node.id, .{
       key: "due date: v1",
       val_type: .String,
@@ -690,8 +690,8 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
     }
     rbk := open_sqlite(redacted.path) catch { return }
     defer close_engine(rbk)
-    r_runs := orm.one_sql<V2CountRow>(&rbk.db, "SELECT COUNT(*) AS n FROM automation_runs") catch (.{})
-    r_secs := orm.one_sql<V2CountRow>(&rbk.db, "SELECT COUNT(*) AS n FROM secrets") catch (.{})
+    r_runs := orm.one_sql<V2CountRow>(&rbk.db, "SELECT COUNT(*) AS n FROM automation_runs") catch .{}
+    r_secs := orm.one_sql<V2CountRow>(&rbk.db, "SELECT COUNT(*) AS n FROM secrets") catch .{}
     testing.expect(r_runs.n == 0 && r_secs.n == 0, "redacted backup strips automation_runs and secrets")
 
     // 9. Automations: hook_requires_auth (SEC-02), username "automation_user" not suppressed (BUG-17),
@@ -707,11 +707,11 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
 
     // Trigger with username "automation_user" fires item_created!
     gate := sq.gate()
-    host_auto := create_node(eng, .{ workspace_id: ws.id, title: "AutoHost", actor: "owner" }) catch (.{})
+    host_auto := create_node(eng, .{ workspace_id: ws.id, title: "AutoHost", actor: "owner" }) catch .{}
     auto_cfg := "automation_json = \"{\\\"version\\\":2,\\\"name\\\":\\\"Watch\\\",\\\"enabled\\\":true,\\\"trigger\\\":{\\\"kind\\\":\\\"item_created\\\"},\\\"steps\\\":[{\\\"kind\\\":\\\"notify\\\",\\\"message\\\":\\\"hi\\\"}]}\""
-    _ = upsert_block(eng, .{ workspace_id: ws.id, container_id: host_auto.id, kind: "automation", config_dcf: auto_cfg }, "owner") catch (.{})
+    _ = upsert_block(eng, .{ workspace_id: ws.id, container_id: host_auto.id, kind: "automation", config_dcf: auto_cfg }, "owner") catch .{}
     _ = dispatch_events(eng, &gate, ws.id)
-    _ = create_node(eng, .{ workspace_id: ws.id, title: "By AutoUser", actor: "automation_user" }) catch (.{})
+    _ = create_node(eng, .{ workspace_id: ws.id, title: "By AutoUser", actor: "automation_user" }) catch .{}
     fired := dispatch_events(eng, &gate, ws.id)
     testing.expect(fired >= 1, "username starting with 'automation' (without colon) is not suppressed")
 
@@ -725,7 +725,7 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
       return
     }
     bad_update_json := "{\"version\":2,\"name\":\"BadUpd\",\"enabled\":true,\"trigger\":{\"kind\":\"manual\"},\"steps\":[{\"kind\":\"update_item\",\"target\":\"item\",\"props\":{\"priority\":\"high\",\"status\":\"bogus\"}}]}"
-    bad_blk := upsert_block(eng, .{ workspace_id: ws.id, container_id: host_auto.id, kind: "automation", config_dcf: strings.format("automation_json = {}", dcf_str_lit(bad_update_json)) }, "owner") catch (.{})
+    bad_blk := upsert_block(eng, .{ workspace_id: ws.id, container_id: host_auto.id, kind: "automation", config_dcf: strings.format("automation_json = {}", dcf_str_lit(bad_update_json)) }, "owner") catch .{}
     bad_def := parse_automation(bad_blk) catch { return }
     bad_run := run_automation(eng, &gate, .{ workspace_id: ws.id, def: bad_def, trigger_kind: "manual", item_id: strict_node.id })
     testing.expect(bad_run.status == "error", "invalid multi-prop update fails cleanly")
@@ -734,8 +734,8 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
     // 10. relay_apply_remote_batch logs conflicted copy into sync_log so it propagates back to Relay (BUG-05).
     rdev := open_sqlite(":memory:") catch { return }
     defer close_engine(rdev)
-    rws := ensure_workspace(rdev, "rws", "Relay WS") catch (.{})
-    rnode := create_node(rdev, .{ workspace_id: rws.id, title: "Shared", body_md: "line1\nlocal edit\n", actor: "dev2" }) catch (.{})
+    rws := ensure_workspace(rdev, "rws", "Relay WS") catch .{}
+    rnode := create_node(rdev, .{ workspace_id: rws.id, title: "Shared", body_md: "line1\nlocal edit\n", actor: "dev2" }) catch .{}
     configure_relay_sync(rdev, .{
       enabled: 1,
       relay_url: "https://relay.example.com",

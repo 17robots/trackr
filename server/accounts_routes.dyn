@@ -509,9 +509,16 @@ fn handle_setup_inner(res: *http.Response, req: *const http.Request) !io.IoErr i
       }
       if !failed {
         for i in 0..names.len {
-          core.set_member(accounts_db(), names[i], user.id, "owner") catch {}
+          core.set_member(accounts_db(), names[i], user.id, "owner") catch err {
+            console.eprintln("trackr: setup: could not grant owner on vault {}: {}", names[i], err)
+            failed = true
+            break
+          }
         }
-        token = core.start_session(accounts_db(), user.id) catch ""
+        if !failed {
+          token = core.start_session(accounts_db(), user.id) catch ""
+          if token.len == 0 { failed = true }
+        }
       }
     }
   }
@@ -836,11 +843,17 @@ fn handle_register_inner(res: *http.Response, req: *const http.Request) !io.IoEr
     if find_vault(inv.vault) != NoVault {
       role := inv.role
       if !core.valid_role(role) { role = "editor" }
+      member_ok := true
       sq.checkout(&accounts_gate)
-      core.set_member(accounts_db(), inv.vault, user.id, role) catch {}
+      core.set_member(accounts_db(), inv.vault, user.id, role) catch err {
+        console.eprintln("trackr: register: could not add {} to invited vault {}: {}", user.username, inv.vault, err)
+        member_ok = false
+      }
       sq.checkin(&accounts_gate)
-      assigned_vault = true
-      landing_vault = inv.vault
+      if member_ok {
+        assigned_vault = true
+        landing_vault = inv.vault
+      }
     }
   }
   if used_invite {
@@ -860,10 +873,14 @@ fn handle_register_inner(res: *http.Response, req: *const http.Request) !io.IoEr
     slot_idx := create_personal_vault_for_user(user.username)
     if slot_idx != NoVault {
       slot_name := #clone(vault_slot(slot_idx).name)
+      owner_ok := true
       sq.checkout(&accounts_gate)
-      core.set_member(accounts_db(), slot_name, user.id, "owner") catch {}
+      core.set_member(accounts_db(), slot_name, user.id, "owner") catch err {
+        console.eprintln("trackr: register: could not grant owner on personal vault {}: {}", slot_name, err)
+        owner_ok = false
+      }
       sq.checkin(&accounts_gate)
-      landing_vault = slot_name
+      if owner_ok { landing_vault = slot_name }
     }
   }
   console.println("trackr: registered account {}", user.username)
@@ -990,9 +1007,16 @@ fn handle_invites(res: *http.Response, req: *const http.Request, user: core.User
   }
   // rest is "/CODE"
   if rest.len > 1 && req.method == "DELETE" {
-    sq.checkout(&accounts_gate)
-    core.revoke_invite(accounts_db(), rest[1..]) catch {}
-    sq.checkin(&accounts_gate)
+    ok := true
+    {
+      sq.checkout(&accounts_gate)
+      defer sq.checkin(&accounts_gate)
+      core.revoke_invite(accounts_db(), rest[1..]) catch { ok = false }
+    }
+    if !ok {
+      try send_json(res, 500, "{\"error\":\"could not revoke invite\"}")
+      return
+    }
     try send_json(res, 200, "{\"ok\":true}")
     return
   }
@@ -1234,7 +1258,7 @@ fn same_origin(req: *const http.Request) bool {
   if server_expects_https(req) && scheme != "https" { return false }
   host := strings.trim(http.header(head, "Host") catch "")
   authority := strip_scheme(origin)
-  return host.len > 0 && ascii_equal_ci(authority, host)
+  return host.len > 0 && core.ascii_eq_icase(authority, host)
 }
 
 fn handle_me(res: *http.Response, user: core.User) !io.IoErr in region {
@@ -1362,10 +1386,15 @@ fn handle_sessions(res: *http.Response, req: *const http.Request, user: core.Use
       try send_json(res, 200, "{\"ok\":true}")
       return
     }
+    ok := true
     {
       sq.checkout(&accounts_gate)
       defer sq.checkin(&accounts_gate)
-      core.revoke_other_sessions(accounts_db(), user.id, cur_tok) catch {}
+      core.revoke_other_sessions(accounts_db(), user.id, cur_tok) catch { ok = false }
+    }
+    if !ok {
+      try send_json(res, 500, "{\"error\":\"could not revoke sessions\"}")
+      return
     }
     try send_json(res, 200, "{\"ok\":true}")
     return
@@ -1430,11 +1459,18 @@ fn handle_keys(res: *http.Response, req: *const http.Request, user: core.User) !
   }
   if req.method == "DELETE" {
     name := strings.trim(json.get<str>(body_json(req), "name") catch "")
+    ok := true
     {
       sq.checkout(&accounts_gate)
       defer sq.checkin(&accounts_gate)
-      core.revoke_api_key(accounts_db(), user.id, name) catch {}
-      core.record_audit(accounts_db(), user.id, user.username, "auth.api_key_revoked", name, "API/MCP key revoked", client_ip)
+      core.revoke_api_key(accounts_db(), user.id, name) catch { ok = false }
+      if ok {
+        core.record_audit(accounts_db(), user.id, user.username, "auth.api_key_revoked", name, "API/MCP key revoked", client_ip)
+      }
+    }
+    if !ok {
+      try send_json(res, 500, "{\"error\":\"could not revoke API key\"}")
+      return
     }
     try send_json(res, 200, "{\"ok\":true}")
     return
@@ -1781,8 +1817,14 @@ fn handle_members(res: *http.Response, req: *const http.Request, user: core.User
         err_status = 400
         err_body = "{\"error\":\"a vault keeps at least one owner\"}"
       } else {
-        core.remove_member(accounts_db(), vault, del_id) catch {}
-        core.record_audit(accounts_db(), user.id, user.username, "vault.member_removed", vault, strings.format("user_id={}", del_id), client_ip)
+        rm_ok := true
+        core.remove_member(accounts_db(), vault, del_id) catch { rm_ok = false }
+        if !rm_ok {
+          err_status = 500
+          err_body = "{\"error\":\"could not remove vault member\"}"
+        } else {
+          core.record_audit(accounts_db(), user.id, user.username, "vault.member_removed", vault, strings.format("user_id={}", del_id), client_ip)
+        }
       }
     } else if req.method != "GET" {
       err_status = 405

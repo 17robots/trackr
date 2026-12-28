@@ -1,6 +1,8 @@
+import * as Haptics from "expo-haptics";
 import React, { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import {
   Animated,
+  BackHandler,
   KeyboardAvoidingView,
   Modal,
   PanResponder,
@@ -104,7 +106,8 @@ export function BottomSheet({
 }: BottomSheetProps) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
-  const { height: screenH } = useWindowDimensions();
+  const { width: screenW, height: screenH } = useWindowDimensions();
+  const isTablet = screenW >= 768;
   const parentHost = useContext(BottomSheetHostContext);
   const overlayId = useId();
   const localHostRef = useRef<BottomSheetOverlayStore | null>(null);
@@ -115,6 +118,8 @@ export function BottomSheet({
   const effectiveInline = inline || hostIntoParent;
   const [rendered, setRendered] = useState(visible);
   const renderedRef = useRef(visible);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -150,6 +155,25 @@ export function BottomSheet({
     }
   }, [visible, progress, dragY]);
 
+  // Register Android hardware Back button handler when rendered inline (non-Modal)
+  useEffect(() => {
+    if (!inline || !visible) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      onCloseRef.current();
+      return true;
+    });
+    return () => sub.remove();
+  }, [inline, visible]);
+
+  const snapDragBack = useRef(() => {
+    Animated.spring(dragY, {
+      toValue: 0,
+      useNativeDriver: true,
+      damping: 24,
+      stiffness: 280,
+    }).start();
+  }).current;
+
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => false,
@@ -159,40 +183,40 @@ export function BottomSheet({
       },
       onPanResponderRelease: (_evt, g) => {
         if (g.dy > 75 || g.vy > 0.65) {
+          void Haptics.selectionAsync();
           onCloseRef.current();
+          // If onClose was intercepted (e.g., Discard Draft confirmation alert where user taps
+          // "Keep editing"), visible stays true—spring back to resting position so the sheet
+          // never gets stranded mid-screen.
+          setTimeout(() => {
+            if (visibleRef.current) {
+              snapDragBack();
+            }
+          }, 80);
         } else {
-          Animated.spring(dragY, {
-            toValue: 0,
-            useNativeDriver: true,
-            damping: 24,
-            stiffness: 280,
-          }).start();
+          snapDragBack();
         }
       },
       onPanResponderTerminate: () => {
-        Animated.spring(dragY, {
-          toValue: 0,
-          useNativeDriver: true,
-          damping: 24,
-          stiffness: 280,
-        }).start();
+        snapDragBack();
       },
     }),
   ).current;
 
+  const hasHeader = Boolean(title || headerLeft || headerRight);
+  const maxH = Math.round(screenH * maxHeightFraction);
+  const fixedH = heightFraction ? Math.round(screenH * heightFraction) : undefined;
+  const slideDistance = Math.max(fixedH ?? maxH, Math.round(screenH * 0.85));
+
   const slideTranslate = progress.interpolate({
     inputRange: [0, 1],
-    outputRange: [Math.round(screenH * 0.5), 0],
+    outputRange: [slideDistance, 0],
   });
 
   const backdropOpacity = progress.interpolate({
     inputRange: [0, 1],
     outputRange: [0, 1],
   });
-
-  const hasHeader = Boolean(title || headerLeft || headerRight);
-  const maxH = Math.round(screenH * maxHeightFraction);
-  const fixedH = heightFraction ? Math.round(screenH * heightFraction) : undefined;
 
   const sheetBody = rendered ? (
     <Animated.View
@@ -203,6 +227,12 @@ export function BottomSheet({
           borderTopColor: theme.border,
           maxHeight: maxH,
           height: fixedH,
+          maxWidth: isTablet ? 620 : undefined,
+          alignSelf: isTablet ? "center" : undefined,
+          borderTopLeftRadius: isTablet ? 18 : 14,
+          borderTopRightRadius: isTablet ? 18 : 14,
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
           paddingBottom: Math.max(14, insets.bottom + 8),
           transform: [{ translateY: Animated.add(slideTranslate, dragY) }],
         },
@@ -210,7 +240,13 @@ export function BottomSheet({
       ]}
     >
       {/* Drag Handle */}
-      <View {...panResponder.panHandlers} style={styles.handleZone}>
+      <View
+        {...panResponder.panHandlers}
+        style={styles.handleZone}
+        accessible
+        accessibilityRole="adjustable"
+        accessibilityLabel="Drag down to close sheet"
+      >
         <View
           style={[
             styles.handlePill,
@@ -261,13 +297,18 @@ export function BottomSheet({
           },
         ]}
       >
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={title ? `Dismiss ${title}` : "Dismiss sheet"}
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+        />
       </Animated.View>
 
       {avoidKeyboard ? (
         <KeyboardAvoidingView
           style={styles.kav}
-          behavior={Platform.OS === "ios" ? "padding" : effectiveInline ? undefined : "height"}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
           pointerEvents="box-none"
         >
           {sheetBody}
@@ -280,15 +321,22 @@ export function BottomSheet({
     </View>
   ) : null;
 
+  const hostedActiveRef = useRef(false);
   useEffect(() => {
     if (!hostIntoParent || !parentHost) return;
-    parentHost.set(
-      overlayId,
-      rendered && content
-        ? { node: content, onClose: () => onCloseRef.current() }
-        : null,
-    );
-  });
+    if (!rendered || !content) {
+      if (hostedActiveRef.current) {
+        hostedActiveRef.current = false;
+        parentHost.set(overlayId, null);
+      }
+      return;
+    }
+    hostedActiveRef.current = true;
+    parentHost.set(overlayId, {
+      node: content,
+      onClose: () => onCloseRef.current(),
+    });
+  }, [hostIntoParent, parentHost, overlayId, rendered, visible, title, headerLeft, headerRight, children, theme, screenW, screenH, insets.left, insets.right, insets.bottom, maxHeightFraction, heightFraction, avoidKeyboard, headerBorderless, contentStyle]);
 
   useEffect(() => {
     if (!hostIntoParent || !parentHost) return;

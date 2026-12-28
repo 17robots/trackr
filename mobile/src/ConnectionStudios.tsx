@@ -164,6 +164,7 @@ function ObsidianInlineSelect({
                 placeholderTextColor={theme.textDim}
                 autoCapitalize="none"
                 autoCorrect={false}
+                keyboardAppearance={theme.mode}
               />
             </View>
           )}
@@ -260,6 +261,7 @@ function ObsidianPropField({
           keyboardType={field.kind === "number" ? "numeric" : "default"}
           autoCapitalize="none"
           autoCorrect={false}
+          keyboardAppearance={theme.mode}
         />
       </View>
     </View>
@@ -485,6 +487,7 @@ export function MobileInputStudio({
         onChangeText={setName}
         placeholder="Input event name…"
         placeholderTextColor={theme.textDim}
+        keyboardAppearance={theme.mode}
       />
 
       {onUseInAutomation ? (
@@ -600,6 +603,7 @@ export function MobileInputStudio({
                 onChangeText={(txt) =>
                   setExtraVars((prev) => prev.map((r, i) => (i === idx ? { ...r, name: txt } : r)))
                 }
+                keyboardAppearance={theme.mode}
               />
               <Text style={{ color: theme.textMuted, fontSize: 12 }}>←</Text>
               <TextInput
@@ -611,6 +615,7 @@ export function MobileInputStudio({
                 onChangeText={(txt) =>
                   setExtraVars((prev) => prev.map((r, i) => (i === idx ? { ...r, path: txt } : r)))
                 }
+                keyboardAppearance={theme.mode}
               />
             </View>
             <Pressable
@@ -818,6 +823,7 @@ export function MobileOutputStudio({
         onChangeText={setName}
         placeholder="Output action name…"
         placeholderTextColor={theme.textDim}
+        keyboardAppearance={theme.mode}
       />
 
       {/* Frontmatter Properties */}
@@ -891,6 +897,7 @@ export function MobileOutputStudio({
             onChangeText={(txt) => patchConfig("body", txt)}
             placeholder={kindSpec.bodyPlaceholder || ""}
             placeholderTextColor={theme.textDim}
+            keyboardAppearance={theme.mode}
           />
         </View>
       )}
@@ -1078,6 +1085,7 @@ export function MobileOutputStudio({
                     onChangeText={(txt) =>
                       setExtraReturns((p) => p.map((x, i) => (i === idx ? { ...x, name: txt } : x)))
                     }
+                    keyboardAppearance={theme.mode}
                   />
                   <TextInput
                     style={[styles.mapInput, { color: theme.text, backgroundColor: theme.bgInput, borderColor: theme.border }]}
@@ -1088,6 +1096,7 @@ export function MobileOutputStudio({
                     onChangeText={(txt) =>
                       setExtraReturns((p) => p.map((x, i) => (i === idx ? { ...x, path: txt } : x)))
                     }
+                    keyboardAppearance={theme.mode}
                   />
                   <Pressable
                     hitSlop={8}

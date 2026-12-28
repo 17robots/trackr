@@ -295,28 +295,6 @@ fn cs_bool(doc: *const json.Value, key: str) bool {
   return json.get<bool>(doc, key) catch false
 }
 
-fn cs_contains_icase(hay: str, needle: str) bool {
-  if needle.len == 0 { return true }
-  if hay.len < needle.len { return false }
-  i: usize = 0
-  for i + needle.len <= hay.len {
-    matched := true
-    for j in 0..needle.len {
-      a := hay[i + j]
-      b := needle[j]
-      if a >= 'A' && a <= 'Z' { a = a + 32 }
-      if b >= 'A' && b <= 'Z' { b = b + 32 }
-      if a != b {
-        matched = false
-        break
-      }
-    }
-    if matched { return true }
-    i += 1
-  }
-  return false
-}
-
 fn cs_safe_path_seg(raw: str) str in region {
   t := strings.trim(raw)
   b := strings.make_builder(t.len + 4)
@@ -434,7 +412,7 @@ pub fn compile_connection_input_poll(event_kind: str, cfg: *const json.Value) De
           url = strings.format("https://api.github.com/issues?filter=assigned&state={}&per_page=30", state)
         }
         if label.len > 0 {
-          url = strings.format("{}&labels={}", url, conn_url_encode(label))
+          url = strings.format("{}&labels={}", url, url_encode_component(label))
         }
       }
       if id_field.len == 0 { id_field = "id" }
@@ -463,7 +441,7 @@ pub fn compile_connection_input_poll(event_kind: str, cfg: *const json.Value) De
       if url.len == 0 {
         cal := cs_str(cfg, "calendarId")
         if cal.len == 0 { cal = "primary" }
-        url = strings.format("https://www.googleapis.com/calendar/v3/calendars/{}/events?singleEvents=true&maxResults=30", conn_url_encode(cal))
+        url = strings.format("https://www.googleapis.com/calendar/v3/calendars/{}/events?singleEvents=true&maxResults=30", url_encode_component(cal))
       }
       if items_path.len == 0 { items_path = "items" }
       if id_field.len == 0 { id_field = "id" }
@@ -475,7 +453,7 @@ pub fn compile_connection_input_poll(event_kind: str, cfg: *const json.Value) De
         label := cs_safe_path_seg(cs_str(cfg, "labelId"))
         if label.len > 0 { url = strings.format("{}&labelIds={}", url, label) }
         q := cs_str(cfg, "query")
-        if q.len > 0 { url = strings.format("{}&q={}", url, conn_url_encode(q)) }
+        if q.len > 0 { url = strings.format("{}&q={}", url, url_encode_component(q)) }
       }
       if items_path.len == 0 { items_path = "messages" }
       if id_field.len == 0 { id_field = "id" }
@@ -538,16 +516,16 @@ pub fn input_item_matches_filters(event_kind: str, cfg: *const json.Value, item:
     from_addr := json_value_text(json_path(item, "from.emailAddress.address"))
     from_name := json_value_text(json_path(item, "from.emailAddress.name"))
     if cs_bool(cfg, "skipNoReply") {
-      if cs_contains_icase(from_addr, "noreply") || cs_contains_icase(from_addr, "no-reply") { return false }
+      if ascii_contains_icase(from_addr, "noreply") || ascii_contains_icase(from_addr, "no-reply") { return false }
     }
     from_filter := cs_str(cfg, "fromContains")
     if from_filter.len > 0 {
-      if !cs_contains_icase(from_addr, from_filter) && !cs_contains_icase(from_name, from_filter) { return false }
+      if !ascii_contains_icase(from_addr, from_filter) && !ascii_contains_icase(from_name, from_filter) { return false }
     }
     subj_filter := cs_str(cfg, "subjectContains")
     if subj_filter.len > 0 {
       subj := json_value_text(json_path(item, "subject"))
-      if !cs_contains_icase(subj, subj_filter) { return false }
+      if !ascii_contains_icase(subj, subj_filter) { return false }
     }
   }
 
@@ -561,7 +539,7 @@ pub fn input_item_matches_filters(event_kind: str, cfg: *const json.Value, item:
     if subj_filter.len > 0 {
       subj := json_value_text(json_path(item, "subject"))
       if subj.len == 0 { subj = json_value_text(json_path(item, "summary")) }
-      if !cs_contains_icase(subj, subj_filter) { return false }
+      if !ascii_contains_icase(subj, subj_filter) { return false }
     }
   }
 
@@ -574,7 +552,7 @@ pub fn input_item_matches_filters(event_kind: str, cfg: *const json.Value, item:
     author_filter := cs_str(cfg, "authorContains")
     if author_filter.len > 0 {
       login := json_value_text(json_path(item, "user.login"))
-      if !cs_contains_icase(login, author_filter) { return false }
+      if !ascii_contains_icase(login, author_filter) { return false }
     }
   }
 
@@ -1120,7 +1098,7 @@ pub fn compile_connection_output_request(
       return .{
         ok: true,
         method: "POST",
-        url: strings.format("https://www.googleapis.com/calendar/v3/calendars/{}/events", conn_url_encode(cal)),
+        url: strings.format("https://www.googleapis.com/calendar/v3/calendars/{}/events", url_encode_component(cal)),
         body: json.finish(&w) catch "{}",
         headers: hdrs[..],
       }

@@ -423,41 +423,6 @@ pub fn encode_bootstrap_preloaded(
   )
 }
 
-pub fn encode_bootstrap(
-  eng: *const core.Engine,
-  version: str,
-  workspaces: []const core.Workspace,
-  ws_id: i64,
-  models: []const core.Model,
-  form_model_ids: []const i64,
-  forms: []const core.ModelForm,
-  nodes: []const core.Node,
-  blocks: []const core.ContainerBlock,
-  event_seq: i64,
-  max_body_bytes: i64,
-) str in region {
-  all_models: []const core.NodeModelRow
-  all_props: []const core.NodeProp
-  if ws_id > 0 && nodes.len > 0 {
-    all_models = core.list_workspace_node_models(eng, ws_id) catch []
-    all_props = core.list_workspace_props(eng, ws_id) catch []
-  }
-  return encode_bootstrap_preloaded(
-    version,
-    workspaces,
-    ws_id,
-    models,
-    form_model_ids,
-    forms,
-    nodes,
-    all_models,
-    all_props,
-    blocks,
-    event_seq,
-    max_body_bytes,
-  )
-}
-
 pub fn encode_block(b: core.ContainerBlock) str in region {
   w := json.writer(#alloc([]u8, core.block_json_size(b)))
   core.write_block(&w, b)

@@ -112,7 +112,7 @@ export class LocalVaultClient extends RelayLocalClient {
     const state = await this.getState();
     return {
       name: "trackr-local-device",
-      version: "0.16.0",
+      version: typeof __TRACKR_APP_VERSION__ === "string" ? __TRACKR_APP_VERSION__ : "0.0.0",
       protocol: "local-v1",
       auth: "none",
       workspaces: listWorkspacesFromState(state),

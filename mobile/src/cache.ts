@@ -1,16 +1,29 @@
 import { Directory, File, Paths } from "expo-file-system";
 import { migrateServerMetaRecords } from "./hosts";
-import { clearMutationQueue, migrateMutationQueueServerId } from "./syncEngine";
-import type { TrackrNode, WorkspaceBootstrapResponse } from "./types";
+import {
+  clearMutationQueue,
+  clearOfflineAttachments,
+  migrateMutationQueueServerId,
+  migrateOfflineAttachmentsServerId,
+} from "./syncEngine";
+import { fnv1aHex, type TrackrNode, type WorkspaceBootstrapResponse } from "./types";
 
 const VAULT_CACHE_DIR_NAME = "trackr-vault-cache";
 const LEGACY_CACHE_DIR_NAME = "trackr-offline-cache";
 const HISTORY_DIR_NAME = "trackr-page-history";
 const TEMP_EXPORTS_DIR_NAME = "trackr-temp-exports";
+const IMG_CACHE_DIR_NAME = "trackr-img-cache";
+const OFFLINE_BLOBS_DIR_NAME = "trackr-offline-blobs";
+const META_DIR_NAME = "trackr-meta";
 const MAX_CACHED_BODIES = 250;
 const MAX_PER_NODE_BODY_FILES = 150;
 const MAX_CACHED_BODY_BYTES = 512 * 1024;
+const MAX_CACHED_IMAGES = 200;
+const MAX_CACHED_IMAGE_BYTES = 25 * 1024 * 1024;
 const BODY_READ_BATCH_SIZE = 20;
+
+const imageCacheLru = new Map<string, number>();
+const offlineBlobFallbackUris = new Map<string, string>();
 
 export function offlineCacheDir(): Directory {
   return new Directory(Paths.document, VAULT_CACHE_DIR_NAME);
@@ -37,6 +50,42 @@ function legacyHistoryDir(): Directory {
 
 export function tempExportsDir(): Directory {
   return new Directory(Paths.cache, TEMP_EXPORTS_DIR_NAME);
+}
+
+function imgCacheDir(): Directory {
+  return new Directory(Paths.document, IMG_CACHE_DIR_NAME);
+}
+
+function ensureImgCacheDir(): Directory {
+  const dir = imgCacheDir();
+  if (!dir.exists) {
+    dir.create({ intermediates: true, idempotent: true });
+  }
+  return dir;
+}
+
+function offlineBlobsDir(): Directory {
+  return new Directory(Paths.document, OFFLINE_BLOBS_DIR_NAME);
+}
+
+function ensureOfflineBlobsDir(): Directory {
+  const dir = offlineBlobsDir();
+  if (!dir.exists) {
+    dir.create({ intermediates: true, idempotent: true });
+  }
+  return dir;
+}
+
+function tabsMetaDir(): Directory {
+  return new Directory(Paths.document, META_DIR_NAME);
+}
+
+function ensureTabsMetaDir(): Directory {
+  const dir = tabsMetaDir();
+  if (!dir.exists) {
+    dir.create({ intermediates: true, idempotent: true });
+  }
+  return dir;
 }
 
 function ensureTempExportsDir(): Directory {
@@ -162,15 +211,6 @@ export function clearTempExports(): number {
 
 function safePart(raw: string, maxLen = 40): string {
   return (raw || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, maxLen) || "default";
-}
-
-function fnv1aHex(input: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 /**
@@ -750,13 +790,43 @@ export async function clearServerOfflineData(
     }
   }
 
+  // Delete persisted tabs for this server
+  try {
+    const tDir = tabsMetaDir();
+    if (tDir.exists) {
+      const tabPrefix = `tabs_${safeSrv}_`;
+      const legacyTabPrefix = `tabs_${legacySafeSrv}_`;
+      for (const item of tDir.list()) {
+        const name = item.name || "";
+        if (
+          (name.startsWith(tabPrefix) || name.startsWith(legacyTabPrefix)) &&
+          name.endsWith(".json")
+        ) {
+          try {
+            item.delete();
+            deleted += 1;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
   // Purge temp exported reports/attachments on sign-out / server removal
   deleted += clearTempExports();
 
-  // Clear queued offline mutations for this server ONLY when explicitly requested (e.g. sign-out)
+  // Clear queued offline mutations and staged attachments for this server ONLY when explicitly requested (e.g. sign-out)
   if (includeMutations) {
     try {
       deleted += await clearMutationQueue({ serverId });
+    } catch {
+      // ignore
+    }
+    try {
+      deleted += await clearOfflineAttachments({ serverId });
     } catch {
       // ignore
     }
@@ -884,9 +954,54 @@ export async function migrateServerOfflineData(
     }
   }
 
-  // Migrate queued offline mutations and favorites/recents/last-workspace metadata
+  // Migrate persisted tab files for this server
+  try {
+    const tDir = tabsMetaDir();
+    if (tDir.exists) {
+      const oldTabPrefix = `tabs_${oldSafeSrv}_`;
+      const oldLegacyTabPrefix = `tabs_${oldLegacySafeSrv}_`;
+      const newTabPrefix = `tabs_${newSafeSrv}_`;
+      for (const item of tDir.list()) {
+        if (!(item instanceof File)) continue;
+        const name = item.name || "";
+        let suffix = "";
+        if (name.startsWith(oldTabPrefix)) suffix = name.slice(oldTabPrefix.length);
+        else if (name.startsWith(oldLegacyTabPrefix)) suffix = name.slice(oldLegacyTabPrefix.length);
+        else continue;
+        if (!suffix.endsWith(".json")) continue;
+        const nextName = `${newTabPrefix}${suffix}`;
+        const dest = new File(tDir, nextName);
+        try {
+          if (dest.exists) {
+            item.delete();
+          } else {
+            await item.move(dest);
+            migrated += 1;
+          }
+        } catch {
+          try {
+            const content = await item.text();
+            await writeFileAtomicAsync(tDir, nextName, content);
+            item.delete();
+            migrated += 1;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // Migrate queued offline mutations, queued offline attachments, and favorites/recents/last-workspace metadata
   try {
     migrated += await migrateMutationQueueServerId(oldServerId, newServerId);
+  } catch {
+    // ignore
+  }
+  try {
+    migrated += await migrateOfflineAttachmentsServerId(oldServerId, newServerId);
   } catch {
     // ignore
   }
@@ -900,8 +1015,8 @@ export async function migrateServerOfflineData(
 }
 
 /**
- * Clears read-only offline caches (snapshots, per-node bodies, page history, temp exports).
- * UX-07: Never clears pending unsynced offline mutations!
+ * Clears read-only offline caches (snapshots, per-node bodies, cached images, page history, temp exports).
+ * UX-07: Never clears pending unsynced offline mutations or staged offline attachment blobs!
  */
 export async function clearOfflineCache(): Promise<number> {
   for (const timer of debouncedSaveTimers.values()) {
@@ -909,9 +1024,16 @@ export async function clearOfflineCache(): Promise<number> {
   }
   debouncedSaveTimers.clear();
   cancelQueuedSnapshotWrites();
+  imageCacheLru.clear();
 
   let count = 0;
-  for (const dir of [cacheDir(), ...legacyCacheDirs(), historyDir(), legacyHistoryDir()]) {
+  for (const dir of [
+    cacheDir(),
+    ...legacyCacheDirs(),
+    imgCacheDir(),
+    historyDir(),
+    legacyHistoryDir(),
+  ]) {
     try {
       if (!dir.exists) continue;
       for (const item of dir.list()) {
@@ -930,16 +1052,410 @@ export async function clearOfflineCache(): Promise<number> {
   return count;
 }
 
-export function getOfflineCacheStats(): { fileCount: number } {
+export interface OfflineCacheStats {
+  fileCount: number;
+  totalBytes: number;
+  bodyCount: number;
+  imageCount: number;
+}
+
+export function getOfflineCacheStats(): OfflineCacheStats {
   try {
     let fileCount = 0;
+    let totalBytes = 0;
+    let bodyCount = 0;
+    let imageCount = 0;
+
     for (const dir of [cacheDir(), ...legacyCacheDirs()]) {
-      if (dir.exists) {
-        fileCount += dir.list().length;
+      if (!dir.exists) continue;
+      for (const item of dir.list()) {
+        fileCount += 1;
+        totalBytes += Number((item as { size?: number }).size) || 0;
+        const name = item.name || "";
+        if (name.startsWith("body_")) {
+          bodyCount += 1;
+        }
       }
     }
-    return { fileCount };
+
+    const iDir = imgCacheDir();
+    if (iDir.exists) {
+      for (const item of iDir.list()) {
+        fileCount += 1;
+        imageCount += 1;
+        totalBytes += Number((item as { size?: number }).size) || 0;
+      }
+    }
+
+    return { fileCount, totalBytes, bodyCount, imageCount };
   } catch {
-    return { fileCount: 0 };
+    return { fileCount: 0, totalBytes: 0, bodyCount: 0, imageCount: 0 };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Local On-Device Image Cache (bounded to MAX_CACHED_IMAGES with LRU eviction)
+// ---------------------------------------------------------------------------
+
+function imageCacheFilename(remoteUrl: string): string {
+  const trimmed = remoteUrl.trim();
+  const h1 = fnv1aHex(trimmed);
+  const h2 = fnv1aHex(`img|${trimmed}`);
+  let ext = ".img";
+  try {
+    const pathname = new URL(trimmed).pathname;
+    const match = pathname.match(/\.(png|jpe?g|gif|webp|avif|bmp)$/i);
+    if (match) ext = `.${match[1].toLowerCase()}`;
+  } catch {
+    const match = trimmed.split(/[?#]/)[0].match(/\.(png|jpe?g|gif|webp|avif|bmp)$/i);
+    if (match) ext = `.${match[1].toLowerCase()}`;
+  }
+  return `img_${h1}_${h2}${ext}`;
+}
+
+function evictImageCacheIfNeeded(dir: Directory): void {
+  try {
+    const files: File[] = [];
+    for (const entry of dir.list()) {
+      if (entry instanceof File) files.push(entry);
+    }
+    if (files.length <= MAX_CACHED_IMAGES) return;
+    files.sort((a, b) => {
+      const ta = imageCacheLru.get(a.name) ?? (a.lastModified ?? 0);
+      const tb = imageCacheLru.get(b.name) ?? (b.lastModified ?? 0);
+      return ta - tb;
+    });
+    const excess = files.length - MAX_CACHED_IMAGES;
+    for (let i = 0; i < excess; i++) {
+      try {
+        imageCacheLru.delete(files[i].name);
+        files[i].delete();
+      } catch {
+        // ignore eviction error
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function getCachedImageUri(remoteUrl: string): Promise<string | null> {
+  try {
+    const trimmed = (remoteUrl || "").trim();
+    if (!trimmed) return null;
+    const dir = imgCacheDir();
+    if (!dir.exists) return null;
+    const name = imageCacheFilename(trimmed);
+    const file = new File(dir, name);
+    if (!file.exists) return null;
+    imageCacheLru.set(name, Date.now());
+    return file.uri;
+  } catch {
+    return null;
+  }
+}
+
+export async function cacheImageLocally(
+  remoteUrl: string,
+  token?: string,
+): Promise<string | null> {
+  try {
+    const trimmed = (remoteUrl || "").trim();
+    if (!trimmed) return null;
+
+    const dir = ensureImgCacheDir();
+    const name = imageCacheFilename(trimmed);
+    const target = new File(dir, name);
+    if (target.exists) {
+      imageCacheLru.set(name, Date.now());
+      return target.uri;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    let bytes: Uint8Array;
+    try {
+      const headers: Record<string, string> = {};
+      if (token && token.trim()) {
+        headers.Authorization = `Bearer ${token.trim()}`;
+      }
+      const res = await fetch(trimmed, {
+        method: "GET",
+        headers,
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const buf = await res.arrayBuffer();
+      bytes = new Uint8Array(buf);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_CACHED_IMAGE_BYTES) {
+      return null;
+    }
+
+    const tmp = new File(
+      dir,
+      `${name}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
+    );
+    try {
+      await tmp.write(bytes);
+      await tmp.move(target, { overwrite: true });
+    } catch {
+      try {
+        if (tmp.exists) tmp.delete();
+      } catch {
+        // ignore
+      }
+      await target.write(bytes);
+    }
+
+    imageCacheLru.set(name, Date.now());
+    evictImageCacheIfNeeded(dir);
+    return target.uri;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Offline Attachment File Staging (Paths.document/trackr-offline-blobs/)
+// Never wiped by clearOfflineCache()!
+// ---------------------------------------------------------------------------
+
+function normalizeOfflineAttId(rawAttId: string): string {
+  const trimmed = (rawAttId || "").trim();
+  const stripped = trimmed.startsWith("trackr-offline://")
+    ? trimmed.slice("trackr-offline://".length)
+    : trimmed;
+  return stripped.replace(/[^A-Za-z0-9_-]/g, "");
+}
+
+function extensionForMime(mimeType?: string): string {
+  const m = (mimeType || "").toLowerCase().split(";")[0].trim();
+  if (m === "image/jpeg" || m === "image/jpg") return ".jpg";
+  if (m === "image/png") return ".png";
+  if (m === "image/gif") return ".gif";
+  if (m === "image/webp") return ".webp";
+  if (m === "image/heic") return ".heic";
+  if (m === "application/pdf") return ".pdf";
+  if (m === "text/plain") return ".txt";
+  return "";
+}
+
+export async function stageOfflineAttachmentFile(
+  sourceUri: string,
+  filename: string,
+  mimeType?: string,
+): Promise<{ attId: string; localUri: string; offlineUrl: string }> {
+  const attId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const offlineUrl = `trackr-offline://${attId}`;
+  let safeName =
+    (filename || "attachment.bin")
+      .replace(/[^A-Za-z0-9._-]/g, "_")
+      .replace(/^\.+/, "")
+      .slice(0, 80) || "attachment.bin";
+  if (!safeName.includes(".")) {
+    const ext = extensionForMime(mimeType);
+    if (ext) safeName = `${safeName}${ext}`;
+  }
+
+  try {
+    const dir = ensureOfflineBlobsDir();
+    const dest = new File(dir, `${attId}_${safeName}`);
+    const src = new File(sourceUri);
+
+    let copied = false;
+    if (typeof (src as { copy?: unknown }).copy === "function") {
+      try {
+        await src.copy(dest, { overwrite: true });
+        copied = true;
+      } catch {
+        // fall through to byte copy
+      }
+    }
+    if (!copied && typeof (src as { bytes?: unknown }).bytes === "function") {
+      try {
+        const bytes = await src.bytes();
+        await dest.write(bytes);
+        copied = true;
+      } catch {
+        // fall through to text copy
+      }
+    }
+    if (!copied && typeof (src as { text?: unknown }).text === "function") {
+      try {
+        const text = await src.text();
+        await dest.write(text);
+        copied = true;
+      } catch {
+        // fall through to sourceUri fallback
+      }
+    }
+
+    if (copied) {
+      return { attId, localUri: dest.uri, offlineUrl };
+    }
+  } catch {
+    // fallback to sourceUri below
+  }
+
+  offlineBlobFallbackUris.set(attId, sourceUri);
+  return { attId, localUri: sourceUri, offlineUrl };
+}
+
+export function getOfflineAttachmentLocalUri(attId: string): string | null {
+  try {
+    const cleanId = normalizeOfflineAttId(attId);
+    if (!cleanId) return null;
+    const dir = offlineBlobsDir();
+    if (dir.exists) {
+      const prefix = `${cleanId}_`;
+      for (const entry of dir.list()) {
+        if (!(entry instanceof File)) continue;
+        const name = entry.name || "";
+        if (name.startsWith(prefix) || name === cleanId) {
+          return entry.uri;
+        }
+      }
+    }
+    return offlineBlobFallbackUris.get(cleanId) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function removeOfflineAttachmentFile(attId: string): void {
+  try {
+    const cleanId = normalizeOfflineAttId(attId);
+    if (!cleanId) return;
+    offlineBlobFallbackUris.delete(cleanId);
+    const dir = offlineBlobsDir();
+    if (!dir.exists) return;
+    const prefix = `${cleanId}_`;
+    for (const entry of dir.list()) {
+      if (!(entry instanceof File)) continue;
+      const name = entry.name || "";
+      if (name.startsWith(prefix) || name === cleanId) {
+        try {
+          entry.delete();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tab Persistence per server / vault / wsId (Paths.document/trackr-meta/)
+// ---------------------------------------------------------------------------
+
+export interface PersistedTabState {
+  tabs: Array<{
+    id: string;
+    nodeId: number | null;
+    backStack: number[];
+    expandedBlockId?: number | null;
+  }>;
+  activeTabId: string;
+}
+
+function tabsFileName(serverId: string, vault: string, wsId: number): string {
+  const srvKey = safeServerKey(serverId);
+  const scopeHash = fnv1aHex(`${(vault || "single").trim()}::${wsId}`);
+  return `tabs_${srvKey}_${scopeHash}.json`;
+}
+
+export function savePersistedTabs(
+  serverId: string,
+  vault: string,
+  wsId: number,
+  state: PersistedTabState,
+): void {
+  if (!serverId || !Number.isFinite(wsId) || wsId <= 0) return;
+  try {
+    const dir = ensureTabsMetaDir();
+    const name = tabsFileName(serverId, vault, wsId);
+    const json = JSON.stringify({
+      tabs: Array.isArray(state.tabs) ? state.tabs : [],
+      activeTabId: typeof state.activeTabId === "string" ? state.activeTabId : "",
+    });
+    const target = new File(dir, name);
+    const tmp = new File(
+      dir,
+      `${name}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
+    );
+    try {
+      tmp.writeSync(json);
+      tmp.moveSync(target, { overwrite: true });
+      return;
+    } catch {
+      try {
+        if (tmp.exists) tmp.delete();
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      target.writeSync(json);
+    } catch {
+      try {
+        void target.write(json);
+      } catch {
+        // non-fatal
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+export async function loadPersistedTabs(
+  serverId: string,
+  vault: string,
+  wsId: number,
+): Promise<PersistedTabState | null> {
+  if (!serverId || !Number.isFinite(wsId) || wsId <= 0) return null;
+  try {
+    const dir = tabsMetaDir();
+    if (!dir.exists) return null;
+    const file = new File(dir, tabsFileName(serverId, vault, wsId));
+    if (!file.exists) return null;
+    const raw = await file.text();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PersistedTabState;
+    if (!parsed || !Array.isArray(parsed.tabs) || typeof parsed.activeTabId !== "string") {
+      return null;
+    }
+    const tabs = parsed.tabs
+      .filter(
+        (t) =>
+          Boolean(t) &&
+          typeof t === "object" &&
+          typeof t.id === "string" &&
+          (t.nodeId === null || typeof t.nodeId === "number"),
+      )
+      .map((t) => ({
+        id: t.id,
+        nodeId: t.nodeId,
+        backStack: Array.isArray(t.backStack)
+          ? t.backStack.filter((n): n is number => typeof n === "number")
+          : [],
+        expandedBlockId:
+          t.expandedBlockId === null || typeof t.expandedBlockId === "number"
+            ? t.expandedBlockId
+            : undefined,
+      }));
+    if (tabs.length === 0) return null;
+    const activeTabId = tabs.some((t) => t.id === parsed.activeTabId)
+      ? parsed.activeTabId
+      : tabs[0].id;
+    return { tabs, activeTabId };
+  } catch {
+    return null;
   }
 }

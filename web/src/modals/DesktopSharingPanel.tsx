@@ -20,7 +20,7 @@ interface DesktopSharingStatus {
 
 export function DesktopSharingPanel() {
   const [status, setStatus] = createSignal<DesktopSharingStatus | null>(null);
-  const [port, setPort] = createSignal("8080");
+  const [port, setPort] = createSignal("7331");
   const [publicUrl, setPublicUrl] = createSignal("");
   const [adminUser, setAdminUser] = createSignal("");
   const [adminPassword, setAdminPassword] = createSignal("");
@@ -34,7 +34,7 @@ export function DesktopSharingPanel() {
       if (!res.ok) return;
       const data = (await res.json()) as DesktopSharingStatus;
       setStatus(data);
-      setPort(String(data.port || 8080));
+      setPort(String(data.port || 7331));
       setPublicUrl(data.public_url || "");
     } catch {
       // Not available on non-desktop / non-admin sessions.
@@ -49,7 +49,7 @@ export function DesktopSharingPanel() {
     setBusy(true);
     setError("");
     try {
-      const portNum = Number(port()) || 8080;
+      const portNum = Number(port()) || 7331;
       const body: Record<string, unknown> = {
         enabled: nextEnabled,
         port: portNum,

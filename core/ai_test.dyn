@@ -29,7 +29,7 @@ fn test_ai_official_packs_and_request_specs() {
     testing.expect(ollama_conn.status == "connected", "local ollama connection is immediately connected")
     testing.expect(find_default_ai_connection_name(eng, ws.id) == "local-lm", "auto-detects default AI connection")
 
-    full_ollama := get_connection(eng, ws.id, "local-lm") catch (.{})
+    full_ollama := get_connection(eng, ws.id, "local-lm") catch .{}
     cfg_ollama := resolve_ai_provider_config(eng, ws.id, &full_ollama)
     testing.expect(cfg_ollama.protocol == "openai_compat", "ollama uses openai_compat")
     testing.expect(cfg_ollama.base_url == "http://127.0.0.1:1234/v1", "uses custom LM Studio base URL")
@@ -57,7 +57,7 @@ fn test_ai_official_packs_and_request_specs() {
       testing.expect(false, "upsert claude failed")
       return
     }
-    full_claude := get_connection(eng, ws.id, "claude") catch (.{})
+    full_claude := get_connection(eng, ws.id, "claude") catch .{}
     cfg_claude := resolve_ai_provider_config(eng, ws.id, &full_claude)
     spec_claude := ai_build_request_spec(&cfg_claude, "sk-ant-test", &.{
       prompt: "Hello Claude",
@@ -79,7 +79,7 @@ fn test_ai_official_packs_and_request_specs() {
       testing.expect(false, "upsert gemini failed")
       return
     }
-    full_gemini := get_connection(eng, ws.id, "gemini") catch (.{})
+    full_gemini := get_connection(eng, ws.id, "gemini") catch .{}
     cfg_gemini := resolve_ai_provider_config(eng, ws.id, &full_gemini)
     spec_gemini := ai_build_request_spec(&cfg_gemini, "AIza-test", &.{
       prompt: "Hello Gemini",

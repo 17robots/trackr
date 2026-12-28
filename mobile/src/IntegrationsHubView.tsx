@@ -757,6 +757,7 @@ export function IntegrationsHubView({
           onChangeText={setQuery}
           placeholder="Filter integrations…"
           placeholderTextColor={theme.textDim}
+          keyboardAppearance={theme.mode}
         />
       )}
 
@@ -908,6 +909,7 @@ export function IntegrationsHubView({
               placeholderTextColor={theme.textDim}
               autoCapitalize="none"
               autoCorrect={false}
+              keyboardAppearance={theme.mode}
             />
             <Pressable
               style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
@@ -993,6 +995,7 @@ export function IntegrationsHubView({
                 autoCorrect={false}
                 returnKeyType="go"
                 onSubmitEditing={() => void loadCommunity(registryUrlInput)}
+                keyboardAppearance={theme.mode}
               />
               <Pressable
                 style={[styles.outlineBtn, { borderColor: theme.accentBorder, backgroundColor: theme.accentBg }]}
@@ -1053,6 +1056,7 @@ export function IntegrationsHubView({
             autoCorrect={false}
             value={customJson}
             onChangeText={setCustomJson}
+            keyboardAppearance={theme.mode}
           />
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
             <Pressable

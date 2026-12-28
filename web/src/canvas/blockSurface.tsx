@@ -211,13 +211,13 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
     });
   }
 
-  function openBlockMenuFromButton(block: PageBlock, ev: MouseEvent) {
-    ev.stopPropagation();
+  function openBlockMenuFromButton(block: PageBlock, ev: MouseEvent | HTMLElement) {
+    const anchor = ev instanceof HTMLElement ? ev : (ev.stopPropagation(), ev.currentTarget as HTMLElement);
     if (blockMenu()?.block.id === block.id) {
       setBlockMenu(null);
       return;
     }
-    const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+    const rect = anchor.getBoundingClientRect();
     openBlockMenuAt(block, rect.right - 210, rect.bottom + 4);
   }
 

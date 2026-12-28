@@ -20,6 +20,7 @@ mkdir -p "$STAGE/trackr/bin" "$STAGE/trackr/share/applications" "$STAGE/trackr/s
 
 install -m 755 "$ROOT/build/trackr-desktop" "$STAGE/trackr/bin/trackr-desktop"
 install -m 755 "$ROOT/build/trackr" "$STAGE/trackr/bin/trackr"
+install -m 755 "$ROOT/packaging/trackr-quick-capture" "$STAGE/trackr/bin/trackr-quick-capture"
 install -m 644 "$ROOT/desktop/trackr.desktop" "$STAGE/trackr/share/applications/trackr.desktop"
 install -m 644 "$ROOT/desktop/trackr-mime.xml" "$STAGE/trackr/share/mime/packages/trackr.xml"
 install -m 644 "$ROOT/desktop/assets/trackr.svg" "$STAGE/trackr/share/icons/hicolor/scalable/apps/trackr.svg"
@@ -34,6 +35,7 @@ mkdir -p "$PREFIX/bin" "$PREFIX/share/applications" "$PREFIX/share/mime/packages
   "$PREFIX/share/icons/hicolor/scalable/apps" "$PREFIX/share/icons/hicolor/256x256/apps"
 install -m 755 "$HERE/bin/trackr-desktop" "$PREFIX/bin/trackr-desktop"
 install -m 755 "$HERE/bin/trackr" "$PREFIX/bin/trackr"
+install -m 755 "$HERE/bin/trackr-quick-capture" "$PREFIX/bin/trackr-quick-capture"
 PREFIX="$PREFIX" awk '{ if ($0 ~ /^Exec=trackr-desktop/) { sub(/^Exec=trackr-desktop/, ""); printf "Exec=\"%s/bin/trackr-desktop\"%s\n", ENVIRON["PREFIX"], $0 } else print }' "$HERE/share/applications/trackr.desktop" > "$PREFIX/share/applications/trackr.desktop"
 chmod 644 "$PREFIX/share/applications/trackr.desktop"
 install -m 644 "$HERE/share/mime/packages/trackr.xml" "$PREFIX/share/mime/packages/trackr.xml"

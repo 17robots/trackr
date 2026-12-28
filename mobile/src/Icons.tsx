@@ -20,16 +20,6 @@ function baseProps(p: IconProps, defaultSize = 18) {
   };
 }
 
-export function IconMenu(p: IconProps) {
-  return (
-    <Svg {...baseProps(p)}>
-      <Line x1="4" y1="6" x2="20" y2="6" />
-      <Line x1="4" y1="12" x2="20" y2="12" />
-      <Line x1="4" y1="18" x2="20" y2="18" />
-    </Svg>
-  );
-}
-
 export function IconSidebar(p: IconProps) {
   return (
     <Svg {...baseProps(p)}>
@@ -216,14 +206,6 @@ export function IconSun(p: IconProps) {
       <Line x1="20" y1="12" x2="22" y2="12" />
       <Line x1="6.34" y1="17.66" x2="4.93" y2="19.07" />
       <Line x1="19.07" y1="4.93" x2="17.66" y2="6.34" />
-    </Svg>
-  );
-}
-
-export function IconMoon(p: IconProps) {
-  return (
-    <Svg {...baseProps(p)}>
-      <Path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
     </Svg>
   );
 }
@@ -415,16 +397,6 @@ export function IconRestore(p: IconProps) {
   );
 }
 
-export function IconMoreVertical(p: IconProps) {
-  return (
-    <Svg {...baseProps(p)}>
-      <Circle cx="12" cy="5" r="1.2" />
-      <Circle cx="12" cy="12" r="1.2" />
-      <Circle cx="12" cy="19" r="1.2" />
-    </Svg>
-  );
-}
-
 export function IconSliders(p: IconProps) {
   return (
     <Svg {...baseProps(p)}>
@@ -467,20 +439,6 @@ export function IconLogout(p: IconProps) {
       <Path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
       <Polyline points="16 17 21 12 16 7" />
       <Line x1="21" y1="12" x2="9" y2="12" />
-    </Svg>
-  );
-}
-
-export function IconWifiOff(p: IconProps) {
-  return (
-    <Svg {...baseProps(p)}>
-      <Line x1="1" y1="1" x2="23" y2="23" />
-      <Path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55" />
-      <Path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39" />
-      <Path d="M10.71 5.05A16 16 0 0 1 22.58 9" />
-      <Path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88" />
-      <Path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
-      <Line x1="12" y1="20" x2="12.01" y2="20" />
     </Svg>
   );
 }

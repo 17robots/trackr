@@ -1,0 +1,527 @@
+// Workspace-to-folder export for plain-file Markdown + DCF mirror sync.
+
+use "core/io"
+use "core/strings"
+use "std/fs"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
+
+// Export path segments: one file/folder name per node, unique among its
+// siblings (case-insensitively, so case-folding filesystems agree), with
+// the names the export itself uses left free.
+nocopy struct ExportNames {
+  index_of: map[i64]usize,
+  segments: []str,
+}
+
+fn name_reserved(parent_id: i64, lower: str) bool {
+  _ = parent_id
+  // Legacy safety: never collide with hidden dotfiles or old _container.dcf/_page
+  return lower == "_container.dcf" || lower == "_page"
+}
+
+fn build_export_names(nodes: []const Node) ExportNames in region dst {
+  names := ExportNames{
+    segments: #alloc([]str, nodes.len),
+  }
+  #reserve(&names.index_of, nodes.len)
+  used: map[str]bool
+  #reserve(&used, nodes.len)
+  for i in 0..nodes.len {
+    n := nodes[i]
+    names.index_of[n.id] = i
+    parent: i64 = 0
+    if n.parent_id.valid { parent = n.parent_id.value }
+    base := sanitize_filename(n.title)
+    attempt: i64 = 0
+    chosen: str = ""
+    for {
+      done := false
+      region scratch(from: &dst) {
+        cand := base
+        if attempt == 1 {
+          cand = strings.format("{} ({})", base, n.id)
+        } else if attempt > 1 {
+          cand = strings.format("{} ({}-{})", base, n.id, attempt)
+        }
+        lower := unicode_fold_key(cand)
+        key := strings.format("{}/{}", parent, lower)
+        if !name_reserved(parent, lower) && !(key in used) {
+          in dst {
+            used[#clone(key)] = true
+            if attempt == 0 {
+              chosen = base
+            } else {
+              chosen = #clone(cand)
+            }
+          }
+          done = true
+        }
+      }
+      if done { break }
+      attempt += 1
+    }
+    names.segments[i] = chosen
+  }
+  return #take(&names)
+}
+
+fn node_has_models(all_models: []const NodeModelRow, node_id: i64) bool {
+  mi := lower_bound_models(all_models, node_id)
+  return mi < all_models.len && all_models[mi].node_id == node_id
+}
+
+fn node_has_props(all_props: []const NodeProp, node_id: i64) bool {
+  pi := lower_bound_props(all_props, node_id)
+  return pi < all_props.len && all_props[pi].node_id == node_id
+}
+
+struct EmbeddedColFolder {
+  host_id: i64,
+  block_id: i64,
+  tag: str,
+  title: str,
+  segment: str,
+  config_dcf: str,
+}
+
+fn find_primary_collection_config(all_blocks: []const ContainerBlock, node_id: i64) str {
+  for blk in all_blocks {
+    if blk.container_id == node_id && blk.kind == "collection" { return blk.config_dcf }
+  }
+  return ""
+}
+
+fn find_embedded_col_folder(
+  cols: []const EmbeddedColFolder,
+  host_id: i64,
+  tag: str,
+) str {
+  if tag.len == 0 { return "" }
+  for c in cols {
+    if c.host_id == host_id && c.tag == tag { return c.segment }
+  }
+  return ""
+}
+
+fn node_collection_tag_from(props: []const NodeProp, node_id: i64) str {
+  // props is ordered by node_id ASC (from list_workspace_props), so binary search
+  // avoids O(N * depth * P) quadratic scans on large folder exports.
+  lo: usize = 0
+  hi: usize = props.len
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    if props[mid].node_id < node_id {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  for i in lo..props.len {
+    if props[i].node_id != node_id { break }
+    if props[i].key == "_collection" { return strings.trim(props[i].val_text) }
+  }
+  return ""
+}
+
+// Builds clean relative directory path for a node's parent, including any
+// embedded collection subfolder when the node belongs to one.
+fn node_parent_rel_path(
+  nodes: []const Node,
+  names: *const ExportNames,
+  all_props: []const NodeProp,
+  emb_cols: []const EmbeddedColFolder,
+  n: Node,
+) str in region {
+  if !n.parent_id.valid { return "" }
+  // Walk ancestors so nested pages inside embedded collection items also resolve cleanly.
+  parts: [..]str
+  cur := n
+  guard: i32 = 0
+  for cur.parent_id.valid && guard < 64 {
+    pid := cur.parent_id.value
+    tag := node_collection_tag_from(all_props, cur.id)
+    col_seg := find_embedded_col_folder(emb_cols, pid, tag)
+    if col_seg.len > 0 {
+      #push(&parts, col_seg)
+    }
+    pidx := names.index_of[pid] catch { break }
+    parent_node := nodes[pidx]
+    #push(&parts, names.segments[pidx])
+    cur = parent_node
+    guard += 1
+  }
+  b := strings.make_builder(128)
+  wrote := false
+  i := parts.len
+  for i > 0 {
+    i -= 1
+    if wrote { strings.push_byte(&b, '/') }
+    strings.push(&b, parts[i])
+    wrote = true
+  }
+  return strings.text(&b)
+}
+
+fn export_write_tracked_text(
+  dir_path: str,
+  rel: str,
+  full_path: str,
+  text: str,
+  fp_delta: *u64,
+  report: *SyncReport,
+) !io.IoErr {
+  old_fp := fingerprinted_file_fp(rel, full_path)
+  if try safe_write_text_under(dir_path, full_path, text) {
+    report.files_written += 1
+    if fp_delta != nil {
+      fp_delta.* ^= old_fp ^ fingerprinted_file_fp(rel, full_path)
+    }
+  }
+}
+
+fn export_workspace_dir_opt(
+  eng: *const Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  dir_path: str,
+  out_snap_seq: *i64,
+  out_fp_delta: *u64,
+) SyncReport!io.IoErr {
+  if out_fp_delta != nil { out_fp_delta.* = 0 }
+  region work {
+    // Snapshot all DB state into `work` before doing any disk I/O so `gate`
+    // is never held across filesystem writes.
+    if gate != nil { sq.checkout(gate) }
+    snap_seq := latest_event_seq(eng, workspace_id) catch 0
+    bp := export_blueprint_dcf(eng, workspace_id) catch err {
+      if gate != nil { sq.checkin(gate) }
+      fail err
+    }
+    origin_str := workspace_origin(eng, workspace_id)
+    models := list_models(eng, workspace_id) catch err {
+      if gate != nil { sq.checkin(gate) }
+      fail err
+    }
+    nodes := query_collection(eng, .{
+      workspace_id: workspace_id,
+      scope: .Global,
+      limit: NoLimit,
+    }) catch err {
+      if gate != nil { sq.checkin(gate) }
+      fail err
+    }
+    all_models := list_workspace_node_models(eng, workspace_id) catch []
+    all_props := list_workspace_props(eng, workspace_id) catch []
+    all_blocks := list_all_blocks(eng, workspace_id) catch []
+    atts := list_attachments(eng, workspace_id, orm.none<i64>()) catch []
+    if gate != nil { sq.checkin(gate) }
+    if out_snap_seq != nil { out_snap_seq.* = snap_seq }
+
+    if is_symlink_path(dir_path) { fail .PermissionDenied }
+    try fs.make_directory_all(dir_path)
+    if is_symlink_path(dir_path) { fail .PermissionDenied }
+    meta_dir := strings.format("{}/.trackr", dir_path)
+    models_dir := strings.format("{}/.trackr/models", dir_path)
+    try safe_mkdir_under(dir_path, models_dir)
+
+    report := SyncReport{}
+    exported_files: map[str]str
+    exported_file_order: [..]str
+    exported_dirs: map[str]bool
+    exported_dir_order: [..]str
+    #reserve(&exported_files, nodes.len + models.len + atts.len + 4)
+    #reserve(&exported_dirs, nodes.len + 4)
+
+    // 1. Export hidden metadata into .trackr/ (zero visible plumbing files in user folders!)
+    region scratch(from: &work) {
+      if try safe_write_text_under(dir_path, strings.format("{}/workspace.dcf", meta_dir), bp) {
+        report.files_written += 1
+      }
+
+      sb := strings.make_builder(96)
+      strings.push_format(&sb, "origin = {}\n", dcf_str_lit(origin_str))
+      if try safe_write_text_under(dir_path, strings.format("{}/sync.dcf", meta_dir), strings.text(&sb)) {
+        report.files_written += 1
+      }
+    }
+
+    // 2. Export DCF 0.6 Model schemas into .trackr/models/<name>.schema.dcf
+    for m in models {
+      region scratch(from: &work) {
+        mrel := strings.format(".trackr/models/{}.schema.dcf", sanitize_filename(m.name))
+        mpath := strings.format("{}/{}", dir_path, mrel)
+        try export_write_tracked_text(dir_path, mrel, mpath, m.schema_dcf, out_fp_delta, &report)
+        mh := sha256_hex(m.schema_dcf)
+        in work {
+          if !(mrel in exported_files) { #push(&exported_file_order, #clone(mrel)) }
+          exported_files[#clone(mrel)] = #clone(mh)
+        }
+        report.models_synced += 1
+      }
+    }
+
+    // 3. Prepare names and embedded collection folders.
+    names := build_export_names(nodes)
+    defer #clear(&names.index_of)
+
+    // Track which nodes own a folder: any page with children, any collection page
+    // (even when empty), and any page hosting embedded collection subfolders.
+    has_folder: map[i64]bool
+    #reserve(&has_folder, nodes.len)
+    for n in nodes {
+      if n.parent_id.valid { has_folder[n.parent_id.value] = true }
+      if n.view_mode == "collection" { has_folder[n.id] = true }
+    }
+
+    // Identify embedded collection blocks that deserve their own subfolder under their host page.
+    // (A collection page's own primary collection already lives directly in that page's folder.)
+    emb_cols: [..]EmbeddedColFolder
+    col_page_primary_seen: map[i64]bool
+    used_col_seg: map[str]bool
+    #reserve(&used_col_seg, nodes.len)
+    for i in 0..nodes.len {
+      n := nodes[i]
+      pid: i64 = 0
+      if n.parent_id.valid { pid = n.parent_id.value }
+      region scratch(from: &work) {
+        k := strings.format("{}/{}", pid, unicode_fold_key(names.segments[i]))
+        in work { used_col_seg[#clone(k)] = true }
+      }
+    }
+    for blk in all_blocks {
+      if blk.kind != "collection" || blk.container_id <= 0 { continue }
+      region scratch(from: &work) {
+        cfg := dcf.parse_value(blk.config_dcf) catch { continue }
+        tag := strings.trim(dcf.text(dcf.get(cfg, "collection_tag")))
+        if tag.len == 0 { continue }
+        // Skip primary collection block of a collection page (its rows live directly inside the page's folder).
+        hidx := names.index_of[blk.container_id] catch { continue }
+        host := nodes[hidx]
+        if host.view_mode == "collection" && !(host.id in col_page_primary_seen) {
+          in work { col_page_primary_seen[host.id] = true }
+          continue
+        }
+        raw_title := strings.trim(dcf.text(dcf.get(cfg, "title")))
+        if raw_title.len == 0 { raw_title = "Collection" }
+        base := sanitize_filename(raw_title)
+        seg: str = ""
+        attempt: i64 = 0
+        for {
+          picked := false
+          region seg_scratch(from: &scratch) {
+            cand := base
+            if attempt == 1 {
+              cand = strings.format("{} ({})", base, blk.id)
+            } else if attempt > 1 {
+              cand = strings.format("{} ({}-{})", base, blk.id, attempt)
+            }
+            k := strings.format("{}/{}", host.id, unicode_fold_key(cand))
+            if !(k in used_col_seg) {
+              in work {
+                used_col_seg[#clone(k)] = true
+                seg = #clone(cand)
+              }
+              picked = true
+            }
+          }
+          if picked { break }
+          attempt += 1
+        }
+        in work {
+          #push(&emb_cols, .{
+            host_id: host.id,
+            block_id: blk.id,
+            tag: #clone(tag),
+            title: #clone(raw_title),
+            segment: seg,
+            config_dcf: blk.config_dcf,
+          })
+          has_folder[host.id] = true
+        }
+      }
+    }
+
+    // 4. Write clean, self-describing files:
+    //    - Regular pages & items  -> <Name>.md (+ <Name>/ folder if it has sub-pages/collections)
+    //    - Collection pages       -> <Name>.collection.dcf + <Name>/ folder
+    //    - Canvas pages           -> <Name>.canvas (JSON Canvas 1.0; + <Name>.md if it has prose, props, or models)
+    //    - Embedded collections   -> <Host>/<ColName>.collection.dcf + <Host>/<ColName>/ folder
+    fb := strings.make_builder(512)
+    strings.push(&fb, "folders = [\n")
+
+    for i in 0..nodes.len {
+      n := nodes[i]
+      region scratch(label: "core.sync_export_node", limit: 16 * 1024 * 1024) {
+        parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], n)
+        target_dir := dir_path
+        node_rel := names.segments[i]
+        if parent_rel.len > 0 {
+          target_dir = strings.format("{}/{}", dir_path, parent_rel)
+          node_rel = strings.format("{}/{}", parent_rel, names.segments[i])
+          try safe_mkdir_under(dir_path, target_dir)
+        }
+
+        if n.view_mode == "collection" {
+          col_cfg := find_primary_collection_config(all_blocks, n.id)
+          col_rel := strings.format("{}.collection.dcf", node_rel)
+          col_path := strings.format("{}/{}", dir_path, col_rel)
+          col_text := format_collection_dcf(n.id, n.title, "collection", 0, 0, "", col_cfg, n.body_md)
+          try export_write_tracked_text(dir_path, col_rel, col_path, col_text, out_fp_delta, &report)
+          ch := sha256_hex(col_text)
+          in work {
+            if !(col_rel in exported_files) { #push(&exported_file_order, #clone(col_rel)) }
+            exported_files[#clone(col_rel)] = #clone(ch)
+          }
+          report.nodes_exported += 1
+        } else if n.view_mode == "canvas" {
+          sp := split_canvas_body(n.body_md)
+          diag := sp.diagram
+          if diag.len == 0 { diag = "{\n\t\"nodes\": [],\n\t\"edges\": []\n}\n" }
+          crel := strings.format("{}.canvas", node_rel)
+          cpath := strings.format("{}/{}", dir_path, crel)
+          try export_write_tracked_text(dir_path, crel, cpath, diag, out_fp_delta, &report)
+          dh := sha256_hex(diag)
+          in work {
+            if !(crel in exported_files) { #push(&exported_file_order, #clone(crel)) }
+            exported_files[#clone(crel)] = #clone(dh)
+          }
+          if sp.prose.len > 0 || node_has_models(all_models, n.id) || node_has_props(all_props, n.id) {
+            n_prose := n
+            n_prose.body_md = sp.prose
+            mrel := strings.format("{}.md", node_rel)
+            fname := strings.format("{}/{}", dir_path, mrel)
+            md_text := format_node_markdown(n_prose, all_models, all_props)
+            try export_write_tracked_text(dir_path, mrel, fname, md_text, out_fp_delta, &report)
+            mh := sha256_hex(md_text)
+            in work {
+              if !(mrel in exported_files) { #push(&exported_file_order, #clone(mrel)) }
+              exported_files[#clone(mrel)] = #clone(mh)
+            }
+          }
+          report.nodes_exported += 1
+        } else {
+          mrel := strings.format("{}.md", node_rel)
+          fname := strings.format("{}/{}", dir_path, mrel)
+          md_text := format_node_markdown(n, all_models, all_props)
+          try export_write_tracked_text(dir_path, mrel, fname, md_text, out_fp_delta, &report)
+          mh := sha256_hex(md_text)
+          in work {
+            if !(mrel in exported_files) { #push(&exported_file_order, #clone(mrel)) }
+            exported_files[#clone(mrel)] = #clone(mh)
+          }
+          report.nodes_exported += 1
+        }
+
+        if n.id in has_folder {
+          fdir := strings.format("{}/{}", target_dir, names.segments[i])
+          try safe_mkdir_under(dir_path, fdir)
+          entry_line := strings.format(
+            "  {{ path = {}, id = {}, title = {}, view_mode = {} }},\n",
+            dcf_str_lit(node_rel),
+            n.id,
+            dcf_str_lit(n.title),
+            dcf_str_lit(n.view_mode),
+          )
+          in work {
+            strings.push(&fb, entry_line)
+            if !(node_rel in exported_dirs) {
+              exported_dirs[#clone(node_rel)] = true
+              #push(&exported_dir_order, #clone(node_rel))
+            }
+          }
+        }
+      }
+    }
+
+    for c in emb_cols[..] {
+      region scratch(from: &work) {
+        hidx := names.index_of[c.host_id] catch { continue }
+        host := nodes[hidx]
+        h_parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], host)
+        h_rel := names.segments[hidx]
+        if h_parent_rel.len > 0 { h_rel = strings.format("{}/{}", h_parent_rel, names.segments[hidx]) }
+        col_rel := strings.format("{}/{}", h_rel, c.segment)
+        col_dir := strings.format("{}/{}", dir_path, col_rel)
+        try safe_mkdir_under(dir_path, col_dir)
+        col_dcf_rel := strings.format("{}.collection.dcf", col_rel)
+        col_dcf_path := strings.format("{}/{}", dir_path, col_dcf_rel)
+        col_text := format_collection_dcf(0, c.title, "", c.host_id, c.block_id, c.tag, c.config_dcf, "")
+        try export_write_tracked_text(dir_path, col_dcf_rel, col_dcf_path, col_text, out_fp_delta, &report)
+        ch := sha256_hex(col_text)
+        entry_line := strings.format(
+          "  {{ path = {}, host_id = {}, collection_tag = {}, title = {} }},\n",
+          dcf_str_lit(col_rel),
+          c.host_id,
+          dcf_str_lit(c.tag),
+          dcf_str_lit(c.title),
+        )
+        in work {
+          strings.push(&fb, entry_line)
+          if !(col_dcf_rel in exported_files) { #push(&exported_file_order, #clone(col_dcf_rel)) }
+          exported_files[#clone(col_dcf_rel)] = #clone(ch)
+          if !(col_rel in exported_dirs) {
+            exported_dirs[#clone(col_rel)] = true
+            #push(&exported_dir_order, #clone(col_rel))
+          }
+        }
+      }
+    }
+
+    strings.push(&fb, "]\n")
+    if try safe_write_text_under(dir_path, strings.format("{}/folders.dcf", meta_dir), strings.text(&fb)) {
+      report.files_written += 1
+    }
+
+    // 5. Mirror uploaded attachments into assets/ using byte-content equality
+    //    and streaming copy (handles same-size replacements and blobs > 16 MB).
+    if atts.len > 0 {
+      assets_dir := strings.format("{}/assets", dir_path)
+      try safe_mkdir_under(dir_path, assets_dir)
+      if !("assets" in exported_dirs) {
+        exported_dirs["assets"] = true
+        #push(&exported_dir_order, "assets")
+      }
+      used_asset: map[str]bool
+      #reserve(&used_asset, atts.len)
+      for att in atts {
+        region scratch(label: "core.sync_export_asset", limit: 2 * 1024 * 1024) {
+          src_path := blob_file_path(eng, att.hash) catch { continue }
+          if !fs.exists(src_path) { continue }
+          base_name := sanitize_filename(att.filename)
+          fname := base_name
+          if unicode_fold_key(fname) in used_asset {
+            fname = strings.format("{}-{}", att.id, base_name)
+          }
+          lower_fname := unicode_fold_key(fname)
+          in work { used_asset[#clone(lower_fname)] = true }
+          arel := strings.format("assets/{}", fname)
+          dest_path := strings.format("{}/{}", dir_path, arel)
+          if is_symlink_path(dest_path) { continue }
+          old_fp := fingerprinted_file_fp(arel, dest_path)
+          if safe_copy_file_under(dir_path, src_path, dest_path) catch false {
+            report.files_written += 1
+            if out_fp_delta != nil {
+              out_fp_delta.* ^= old_fp ^ fingerprinted_file_fp(arel, dest_path)
+            }
+          }
+          in work {
+            if !(arel in exported_files) { #push(&exported_file_order, #clone(arel)) }
+            exported_files[#clone(arel)] = #clone(att.hash)
+          }
+        }
+      }
+    }
+
+    // 6. Prune stale files/empty dirs from the previous manifest (renames, moves,
+    //    deletions) and save the updated manifest.
+    region manifest_scratch(from: &work) {
+      prune_stale_mirror_entries(dir_path, &exported_files, &exported_dirs, out_fp_delta)
+      write_mirror_manifest(dir_path, exported_file_order[..], &exported_files, exported_dir_order[..]) catch {}
+    }
+
+    return report
+  }
+}
+

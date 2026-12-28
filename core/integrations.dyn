@@ -582,7 +582,7 @@ fn pack_render_template(
           strings.push(&b, json.write_string(raw))
         } else if strings.starts_with(expr, "urlencode.config.") {
           raw := pack_config_value(expr[17..], cfg, params, account_email, account_tz, scope, has_scope)
-          strings.push(&b, conn_url_encode(raw))
+          strings.push(&b, url_encode_component(raw))
         } else if strings.starts_with(expr, "config.") {
           raw := pack_config_value(expr[7..], cfg, params, account_email, account_tz, scope, has_scope)
           strings.push(&b, raw)

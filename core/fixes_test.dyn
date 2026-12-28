@@ -77,9 +77,9 @@ fn test_patch_node_is_all_or_nothing() {
     _ = patch_node(eng, .{
       update: .{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Changed") },
       props: bad[..],
-    }) catch (.{})
+    }) catch .{}
     testing.expect(last_error(eng).len > 0, "invalid prop reports an error")
-    after_bad := get_node(eng, ws.id, node.id) catch (.{})
+    after_bad := get_node(eng, ws.id, node.id) catch .{}
     testing.expect(after_bad.title == "Original", "failed PATCH leaves the title unchanged")
 
     // A props-only PATCH does not touch the node row or emit node.updated.
@@ -119,8 +119,8 @@ fn test_patch_node_is_all_or_nothing() {
       update: .{ workspace_id: ws.id, id: node.id, title: orm.some<str>("Again") },
       set_models: true,
       models: unknown[..],
-    }) catch (.{})
-    after_unknown := get_node(eng, ws.id, node.id) catch (.{})
+    }) catch .{}
+    after_unknown := get_node(eng, ws.id, node.id) catch .{}
     testing.expect(after_unknown.title == "Renamed", "unknown model leaves the node unchanged")
   }
 }

@@ -1257,6 +1257,7 @@ export function ModelEditorModal({
       return;
     }
     let nextFields = fields;
+    let addedQuickField = false;
     if (tab === "visual" && quickName.trim()) {
       const pending: BuilderField = {
         id: nextFieldId(),
@@ -1270,6 +1271,29 @@ export function ModelEditorModal({
         doc: "",
       };
       nextFields = [...fields, pending];
+      addedQuickField = true;
+    }
+    if (tab === "visual") {
+      const seenFields = new Set<string>();
+      const duplicates: string[] = [];
+      for (const f of nextFields) {
+        const cleanField = f.name.trim().replace(/[^A-Za-z0-9_]/g, "_");
+        if (!cleanField) continue;
+        const key = cleanField.toLowerCase();
+        if (seenFields.has(key)) {
+          if (!duplicates.includes(cleanField)) duplicates.push(cleanField);
+        } else {
+          seenFields.add(key);
+        }
+      }
+      if (duplicates.length > 0) {
+        setError(
+          `Duplicate field name${duplicates.length > 1 ? "s" : ""}: ${duplicates.join(", ")}. Rename or remove duplicate fields before saving.`,
+        );
+        return;
+      }
+    }
+    if (addedQuickField) {
       setFields(nextFields);
       setQuickName("");
     }
@@ -1403,7 +1427,7 @@ export function ModelEditorModal({
 
         <KeyboardAvoidingView
           style={{ flex: 1 }}
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
         >
           <ScrollView
             style={{ flex: 1 }}
@@ -1414,6 +1438,7 @@ export function ModelEditorModal({
             <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
               <Text style={[styles.label, { color: theme.textMuted }]}>MODEL NAME</Text>
               <TextInput
+                keyboardAppearance={theme.mode}
                 style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
                 value={name}
                 onChangeText={setName}
@@ -1548,6 +1573,7 @@ export function ModelEditorModal({
                   <Text style={[styles.label, { color: theme.textMuted }]}>ADD FIELD</Text>
                   <View style={styles.quickAddRow}>
                     <TextInput
+                      keyboardAppearance={theme.mode}
                       style={[
                         styles.input,
                         { flex: 1, backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
@@ -1699,6 +1725,7 @@ export function ModelEditorModal({
                           <View style={[styles.expandedBox, { borderTopColor: theme.border }]}>
                             <Text style={[styles.label, { color: theme.textMuted }]}>FIELD NAME</Text>
                             <TextInput
+                              keyboardAppearance={theme.mode}
                               style={[
                                 styles.input,
                                 { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
@@ -1753,6 +1780,7 @@ export function ModelEditorModal({
                                   FORMULA EXPRESSION
                                 </Text>
                                 <TextInput
+                                  keyboardAppearance={theme.mode}
                                   style={[
                                     styles.input,
                                     { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
@@ -1774,6 +1802,7 @@ export function ModelEditorModal({
                                   ROLLUP RELATION FIELD
                                 </Text>
                                 <TextInput
+                                  keyboardAppearance={theme.mode}
                                   style={[
                                     styles.input,
                                     { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
@@ -1815,6 +1844,7 @@ export function ModelEditorModal({
                                       TARGET PROPERTY
                                     </Text>
                                     <TextInput
+                                      keyboardAppearance={theme.mode}
                                       style={[
                                         styles.input,
                                         { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
@@ -1837,6 +1867,7 @@ export function ModelEditorModal({
                                   CHOICES (COMMA-SEPARATED)
                                 </Text>
                                 <TextInput
+                                  keyboardAppearance={theme.mode}
                                   style={[
                                     styles.input,
                                     { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
@@ -1888,6 +1919,7 @@ export function ModelEditorModal({
                                   })}
                                 </ScrollView>
                                 <TextInput
+                                  keyboardAppearance={theme.mode}
                                   style={[
                                     styles.input,
                                     { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
@@ -1934,6 +1966,7 @@ export function ModelEditorModal({
                                     );
                                   })}
                                   <TextInput
+                                    keyboardAppearance={theme.mode}
                                     style={[
                                       styles.input,
                                       {
@@ -1972,6 +2005,7 @@ export function ModelEditorModal({
                             ) : (
                               <View style={styles.quickAddRow}>
                                 <TextInput
+                                  keyboardAppearance={theme.mode}
                                   style={[
                                     styles.input,
                                     {
@@ -2059,6 +2093,7 @@ export function ModelEditorModal({
                               HELP TEXT / DOC
                             </Text>
                             <TextInput
+                              keyboardAppearance={theme.mode}
                               style={[
                                 styles.input,
                                 { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
@@ -2091,6 +2126,7 @@ export function ModelEditorModal({
                   </Pressable>
                 </View>
                 <TextInput
+                  keyboardAppearance={theme.mode}
                   style={[
                     styles.dcfInput,
                     { backgroundColor: theme.bgCode, borderColor: theme.border, color: theme.text },

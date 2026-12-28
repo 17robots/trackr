@@ -1291,6 +1291,7 @@ export function PageSettingsModal({
                     editable={!isViewer}
                     placeholder="Untitled"
                     placeholderTextColor={theme.textDim}
+                    keyboardAppearance={theme.mode}
                   />
                   {!isViewer && (
                     <Pressable
@@ -1709,6 +1710,7 @@ export function PageSettingsModal({
                       onChangeText={setBulkText}
                       placeholder={"title,Status,Priority\nShip v1,In Progress,High"}
                       placeholderTextColor={theme.textDim}
+                      keyboardAppearance={theme.mode}
                     />
 
                     {bulkStatus ? (
@@ -1963,6 +1965,7 @@ export function PageSettingsModal({
                         placeholderTextColor={theme.textDim}
                         autoCapitalize="none"
                         autoCorrect={false}
+                        keyboardAppearance={theme.mode}
                       />
                       <TextInput
                         style={[
@@ -1976,6 +1979,7 @@ export function PageSettingsModal({
                         secureTextEntry
                         autoCapitalize="none"
                         autoCorrect={false}
+                        keyboardAppearance={theme.mode}
                       />
                       <Pressable
                         disabled={savingSecret}
@@ -2485,6 +2489,7 @@ export function PageSettingsModal({
                         onChangeText={setConnName}
                         placeholder="Connection name (e.g. Outlook)"
                         placeholderTextColor={theme.textDim}
+                        keyboardAppearance={theme.mode}
                       />
                       <View style={styles.rowGap}>
                         {(["oauth2", "bearer", "api_key", "none"] as ConnectionAuthKind[]).map((ak) => (
@@ -2553,6 +2558,7 @@ export function PageSettingsModal({
                             placeholderTextColor={theme.textDim}
                             autoCapitalize="none"
                             autoCorrect={false}
+                            keyboardAppearance={theme.mode}
                           />
                           <TextInput
                             style={[
@@ -2565,6 +2571,7 @@ export function PageSettingsModal({
                             placeholderTextColor={theme.textDim}
                             autoCapitalize="none"
                             autoCorrect={false}
+                            keyboardAppearance={theme.mode}
                           />
                           <TextInput
                             style={[
@@ -2576,6 +2583,7 @@ export function PageSettingsModal({
                             placeholder="OAuth Client ID"
                             placeholderTextColor={theme.textDim}
                             autoCapitalize="none"
+                            keyboardAppearance={theme.mode}
                           />
                           <TextInput
                             style={[
@@ -2588,6 +2596,7 @@ export function PageSettingsModal({
                             placeholderTextColor={theme.textDim}
                             secureTextEntry
                             autoCapitalize="none"
+                            keyboardAppearance={theme.mode}
                           />
                           <TextInput
                             style={[
@@ -2599,6 +2608,7 @@ export function PageSettingsModal({
                             placeholder="Scopes"
                             placeholderTextColor={theme.textDim}
                             autoCapitalize="none"
+                            keyboardAppearance={theme.mode}
                           />
                         </>
                       ) : (() => {
@@ -2628,6 +2638,7 @@ export function PageSettingsModal({
                                 placeholderTextColor={theme.textDim}
                                 secureTextEntry
                                 autoCapitalize="none"
+                                keyboardAppearance={theme.mode}
                               />
                             ) : null}
                             {showAiFields ? (
@@ -2643,6 +2654,7 @@ export function PageSettingsModal({
                                   placeholderTextColor={theme.textDim}
                                   autoCapitalize="none"
                                   autoCorrect={false}
+                                  keyboardAppearance={theme.mode}
                                 />
                                 <TextInput
                                   style={[
@@ -2655,6 +2667,7 @@ export function PageSettingsModal({
                                   placeholderTextColor={theme.textDim}
                                   autoCapitalize="none"
                                   autoCorrect={false}
+                                  keyboardAppearance={theme.mode}
                                 />
                               </>
                             ) : null}
@@ -3371,6 +3384,7 @@ export function PageSettingsModal({
                         }}
                         placeholder="e.g. Owner, Assignee"
                         placeholderTextColor={theme.textDim}
+                        keyboardAppearance={theme.mode}
                       />
                     </View>
 
@@ -3392,6 +3406,7 @@ export function PageSettingsModal({
                         }}
                         placeholder="e.g. Status"
                         placeholderTextColor={theme.textDim}
+                        keyboardAppearance={theme.mode}
                       />
                     </View>
 
@@ -3415,6 +3430,7 @@ export function PageSettingsModal({
                             }}
                             placeholder="Submitted, Approved"
                             placeholderTextColor={theme.textDim}
+                            keyboardAppearance={theme.mode}
                           />
                         </View>
 
@@ -3576,6 +3592,7 @@ export function PageSettingsModal({
                           }}
                           placeholder="alice, bob"
                           placeholderTextColor={theme.textDim}
+                          keyboardAppearance={theme.mode}
                         />
                       </View>
                     )}
@@ -3672,6 +3689,7 @@ export function PageSettingsModal({
               placeholder="e.g. Monthly-Summary.pdf"
               placeholderTextColor={theme.textDim}
               autoCapitalize="none"
+              keyboardAppearance={theme.mode}
             />
             <View style={styles.rowGap}>
               <Pressable

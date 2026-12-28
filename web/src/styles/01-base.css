@@ -643,14 +643,6 @@ body,
   margin: 4px 0;
 }
 
-.popover-actions-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 0 2px;
-}
-
 .popover-ghost {
   border: none;
   background: transparent;
@@ -1078,13 +1070,6 @@ select option {
   cursor: pointer;
 }
 
-.popover-view-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 1px;
-  flex-shrink: 0;
-}
-
 .icon-btn.active-icon {
   background: var(--accent-soft);
   color: var(--accent);
@@ -1276,17 +1261,6 @@ select option {
   from {
     opacity: 0;
     transform: translateY(2px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes treeExpand {
-  from {
-    opacity: 0;
-    transform: translateY(-3px);
   }
   to {
     opacity: 1;

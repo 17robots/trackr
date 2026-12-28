@@ -1,0 +1,846 @@
+// Unicode/NFC normalization, frontmatter/DCF/canvas codecs, mirror manifest,
+// and symlink-safe filesystem helpers for plain-file folder sync.
+
+use "core/bytes"
+use json "core/encoding/json"
+use "core/io"
+use "core/parse"
+use "core/strings"
+use "std/fs"
+use dcf "../deps/dcf"
+
+// Longest file or folder name an export writes, in bytes (before " (id)").
+const MaxNameBytes: usize = 120
+
+// A title as one safe path segment: no separators, reserved or control
+// characters, no leading dot (so "." and ".." cannot climb out and the file
+// is not hidden from import), no trailing dots or spaces.
+fn sanitize_filename(raw: str) str in region {
+  trimmed := strings.trim(raw)
+  b := strings.make_builder(trimmed.len + 4)
+  for i in 0..trimmed.len {
+    c := trimmed[i]
+    if c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c < 0x20 || c == 0x7f {
+      strings.push_byte(&b, '-')
+    } else {
+      strings.push_byte(&b, c)
+    }
+  }
+  out := strings.text(&b)
+  if out.len > MaxNameBytes {
+    cut := MaxNameBytes
+    // Back up to a UTF-8 character boundary.
+    for cut > 0 && (out[cut] & 0xC0) == 0x80 { cut -= 1 }
+    out = out[..cut]
+  }
+  for out.len > 0 && (out[out.len - 1] == '.' || out[out.len - 1] == ' ') {
+    out = out[..out.len - 1]
+  }
+  for out.len > 0 && out[0] == ' ' {
+    out = out[1..]
+  }
+  if out.len == 0 { return "Untitled" }
+  if out[0] == '.' { return strings.format("_{}", out) }
+  return out
+}
+
+// Basic NFC composition for common ASCII base letter + UTF-8 combining
+// diacritic pairs (as emitted by macOS HFS+/APFS NFD filenames).
+fn compose_ascii_combining(base: u8, comb_b2: u8) u8 {
+  // Combining marks under 0xCC: 0x80=grave, 0x81=acute, 0x82=circumflex,
+  // 0x83=tilde, 0x88=diaeresis, 0x8A=ring, 0xA7=cedilla.
+  // Returns the second byte of the 0xC3 XX Latin-1 UTF-8 sequence, or 0 if none.
+  case comb_b2 {
+    0x80 => {
+      case base {
+        'A' => { return 0x80 }
+        'E' => { return 0x88 }
+        'I' => { return 0x8C }
+        'O' => { return 0x92 }
+        'U' => { return 0x99 }
+        'a' => { return 0xA0 }
+        'e' => { return 0xA8 }
+        'i' => { return 0xAC }
+        'o' => { return 0xB2 }
+        'u' => { return 0xB9 }
+        _ => { return 0 }
+      }
+    }
+    0x81 => {
+      case base {
+        'A' => { return 0x81 }
+        'E' => { return 0x89 }
+        'I' => { return 0x8D }
+        'O' => { return 0x93 }
+        'U' => { return 0x9A }
+        'Y' => { return 0x9D }
+        'a' => { return 0xA1 }
+        'e' => { return 0xA9 }
+        'i' => { return 0xAD }
+        'o' => { return 0xB3 }
+        'u' => { return 0xBA }
+        'y' => { return 0xBD }
+        _ => { return 0 }
+      }
+    }
+    0x82 => {
+      case base {
+        'A' => { return 0x82 }
+        'E' => { return 0x8A }
+        'I' => { return 0x8E }
+        'O' => { return 0x94 }
+        'U' => { return 0x9B }
+        'a' => { return 0xA2 }
+        'e' => { return 0xAA }
+        'i' => { return 0xAE }
+        'o' => { return 0xB4 }
+        'u' => { return 0xBB }
+        _ => { return 0 }
+      }
+    }
+    0x83 => {
+      case base {
+        'A' => { return 0x83 }
+        'N' => { return 0x91 }
+        'O' => { return 0x95 }
+        'a' => { return 0xA3 }
+        'n' => { return 0xB1 }
+        'o' => { return 0xB5 }
+        _ => { return 0 }
+      }
+    }
+    0x88 => {
+      case base {
+        'A' => { return 0x84 }
+        'E' => { return 0x8B }
+        'I' => { return 0x8F }
+        'O' => { return 0x96 }
+        'U' => { return 0x9C }
+        'a' => { return 0xA4 }
+        'e' => { return 0xAB }
+        'i' => { return 0xAF }
+        'o' => { return 0xB6 }
+        'u' => { return 0xBC }
+        'y' => { return 0xBF }
+        _ => { return 0 }
+      }
+    }
+    0x8A => {
+      case base {
+        'A' => { return 0x85 }
+        'a' => { return 0xA5 }
+        _ => { return 0 }
+      }
+    }
+    0xA7 => {
+      case base {
+        'C' => { return 0x87 }
+        'c' => { return 0xA7 }
+        _ => { return 0 }
+      }
+    }
+    _ => { return 0 }
+  }
+}
+
+pub fn normalize_nfc_basic(s: str) str in region {
+  has_cc := false
+  for i in 0..s.len {
+    if s[i] == 0xCC {
+      has_cc = true
+      break
+    }
+  }
+  if !has_cc { return s }
+  b := strings.make_builder(s.len)
+  i: usize = 0
+  for i < s.len {
+    if i + 2 < s.len && s[i] < 0x80 && s[i + 1] == 0xCC {
+      comp := compose_ascii_combining(s[i], s[i + 2])
+      if comp != 0 {
+        strings.push_byte(&b, 0xC3)
+        strings.push_byte(&b, comp)
+        i += 3
+        continue
+      }
+    }
+    strings.push_byte(&b, s[i])
+    i += 1
+  }
+  return strings.text(&b)
+}
+
+// Case-folds ASCII, Latin-1 Supplement, Latin Extended-A, Greek, and Cyrillic
+// after basic NFC normalization so case-folding filesystems (APFS/NTFS) never
+// collide on non-ASCII sibling names like "Über" vs "über".
+pub fn unicode_fold_key(raw: str) str in region {
+  s := normalize_nfc_basic(raw)
+  b := strings.make_builder(s.len)
+  i: usize = 0
+  for i < s.len {
+    c := s[i]
+    if c >= 'A' && c <= 'Z' {
+      strings.push_byte(&b, c + 32)
+      i += 1
+      continue
+    }
+    if i + 1 < s.len {
+      n := s[i + 1]
+      if c == 0xC3 && n >= 0x80 && n <= 0x9E && n != 0x97 {
+        strings.push_byte(&b, 0xC3)
+        strings.push_byte(&b, n + 0x20)
+        i += 2
+        continue
+      }
+      if c == 0xC4 {
+        if (n >= 0x80 && n <= 0xB7 && (n & 1) == 0) || (n >= 0xB9 && n <= 0xBE && (n & 1) == 1) {
+          strings.push_byte(&b, 0xC4)
+          strings.push_byte(&b, n + 1)
+          i += 2
+          continue
+        }
+      }
+      if c == 0xC5 {
+        if (n >= 0x81 && n <= 0x87 && (n & 1) == 1) || (n >= 0x8A && n <= 0xB7 && (n & 1) == 0) || (n >= 0xB9 && n <= 0xBD && (n & 1) == 1) {
+          strings.push_byte(&b, 0xC5)
+          strings.push_byte(&b, n + 1)
+          i += 2
+          continue
+        }
+      }
+      if c == 0xCE && n >= 0x91 && n <= 0x9F {
+        strings.push_byte(&b, 0xCE)
+        strings.push_byte(&b, n + 0x20)
+        i += 2
+        continue
+      }
+      if c == 0xCE && n >= 0xA0 && n <= 0xA9 && n != 0xA2 {
+        strings.push_byte(&b, 0xCF)
+        strings.push_byte(&b, n - 0x20)
+        i += 2
+        continue
+      }
+      if c == 0xD0 && n >= 0x90 && n <= 0x9F {
+        strings.push_byte(&b, 0xD0)
+        strings.push_byte(&b, n + 0x20)
+        i += 2
+        continue
+      }
+      if c == 0xD0 && n >= 0xA0 && n <= 0xAF {
+        strings.push_byte(&b, 0xD1)
+        strings.push_byte(&b, n - 0x20)
+        i += 2
+        continue
+      }
+      if c == 0xD0 && n == 0x81 {
+        strings.push_byte(&b, 0xD1)
+        strings.push_byte(&b, 0x91)
+        i += 2
+        continue
+      }
+    }
+    strings.push_byte(&b, c)
+    i += 1
+  }
+  return strings.text(&b)
+}
+
+fn titles_match_normalized(a: str, b: str) bool in region {
+  if a == b { return true }
+  return normalize_nfc_basic(a) == normalize_nfc_basic(b)
+}
+
+// A frontmatter value that reads back as exactly v: written bare when that
+// is unambiguous, else as a double-quoted string with backslash escapes, so
+// newlines, a `---` line or surrounding spaces cannot break the block.
+fn frontmatter_value(v: str, force_quote: bool) str in region {
+  quote := force_quote || v.len != strings.trim(v).len || strings.starts_with(v, "\"")
+  for i in 0..v.len {
+    if v[i] < 0x20 || v[i] == 0x7f { quote = true }
+  }
+  if !quote { return v }
+  b := strings.make_builder(v.len + 8)
+  strings.push_byte(&b, '"')
+  digits := "0123456789abcdef"
+  for i in 0..v.len {
+    c := v[i]
+    if c == '"' {
+      strings.push(&b, "\\\"")
+    } else if c == '\\' {
+      strings.push(&b, "\\\\")
+    } else if c == '\n' {
+      strings.push(&b, "\\n")
+    } else if c == '\r' {
+      strings.push(&b, "\\r")
+    } else if c == '\t' {
+      strings.push(&b, "\\t")
+    } else if c < 0x20 || c == 0x7f {
+      strings.push(&b, "\\u00")
+      strings.push_byte(&b, digits[c >> 4])
+      strings.push_byte(&b, digits[c & 15])
+    } else {
+      strings.push_byte(&b, c)
+    }
+  }
+  strings.push_byte(&b, '"')
+  return strings.text(&b)
+}
+
+fn hex_value(c: u8) u8 {
+  if c >= '0' && c <= '9' { return c - '0' }
+  if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+  if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+  return 255
+}
+
+// Reverses frontmatter_value for a quoted value; quoted reports whether it was.
+fn frontmatter_unquote(v: str, quoted: *bool) str in region {
+  quoted.* = false
+  if v.len < 2 || v[0] != '"' || v[v.len - 1] != '"' { return v }
+  quoted.* = true
+  inner := v[1..v.len - 1]
+  b := strings.make_builder(inner.len)
+  i: usize = 0
+  for i < inner.len {
+    c := inner[i]
+    if c != '\\' || i + 1 >= inner.len {
+      strings.push_byte(&b, c)
+      i += 1
+      continue
+    }
+    e := inner[i + 1]
+    i += 2
+    if e == 'n' {
+      strings.push_byte(&b, '\n')
+    } else if e == 'r' {
+      strings.push_byte(&b, '\r')
+    } else if e == 't' {
+      strings.push_byte(&b, '\t')
+    } else if e == 'u' && i + 4 <= inner.len && inner[i] == '0' && inner[i + 1] == '0' {
+      hi := hex_value(inner[i + 2])
+      lo := hex_value(inner[i + 3])
+      if hi < 16 && lo < 16 {
+        strings.push_byte(&b, hi * 16 + lo)
+        i += 4
+      } else {
+        strings.push(&b, "\\u")
+      }
+    } else {
+      strings.push_byte(&b, e)
+    }
+  }
+  return strings.text(&b)
+}
+
+fn looks_float_literal(v: str) bool {
+  if v.len == 0 { return false }
+  has_digit := false
+  has_dot_or_exp := false
+  for i in 0..v.len {
+    c := v[i]
+    if c >= '0' && c <= '9' {
+      has_digit = true
+    } else if c == '.' || c == 'e' || c == 'E' {
+      has_dot_or_exp = true
+    } else if c == '+' || c == '-' {
+      if i > 0 && v[i - 1] != 'e' && v[i - 1] != 'E' { return false }
+    } else {
+      return false
+    }
+  }
+  if !has_digit || !has_dot_or_exp { return false }
+  f := parse.value<f64>(v) catch { return false }
+  return f == f && (f - f == 0.0)
+}
+
+// Whether parse_prop_value would read text as a bool or number.
+fn looks_typed(text: str) bool {
+  v := strings.trim(text)
+  if v == "true" || v == "false" { return true }
+  _ = parse.value<i64>(v) catch {
+    return looks_float_literal(v)
+  }
+  return true
+}
+
+// A property name that reads back as exactly key and never as one of the
+// note's own fields: written bare when plain, else as a quoted string.
+fn frontmatter_key(key: str) str in region {
+  quote := key.len == 0 || key.len != strings.trim(key).len
+  quote = quote || key == "id" || key == "kind" || key == "title" || key == "models"
+  if key.len > 0 && (key[0] == '#' || key[0] == '-' || key[0] == '\'' || key[0] == '[' || key[0] == '{') { quote = true }
+  for i in 0..key.len {
+    c := key[i]
+    if c == ':' || c == '"' || c == '\\' || c < 0x20 || c == 0x7f { quote = true }
+  }
+  return frontmatter_value(key, quote)
+}
+
+fn format_node_markdown(
+  n: Node,
+  all_models: []const NodeModelRow,
+  all_props: []const NodeProp,
+) str in region {
+  b := strings.make_builder(512)
+  strings.push(&b, "---\n")
+  strings.push_format(&b, "id: {}\n", n.id)
+  strings.push_format(&b, "kind: {}\n", n.kind)
+  strings.push_format(&b, "title: {}\n", frontmatter_value(n.title, false))
+
+  mi := lower_bound_models(all_models, n.id)
+  if mi < all_models.len && all_models[mi].node_id == n.id {
+    strings.push(&b, "models: ")
+    first := true
+    for mi < all_models.len && all_models[mi].node_id == n.id {
+      if !first { strings.push(&b, ", ") }
+      first = false
+      strings.push(&b, all_models[mi].name)
+      mi += 1
+    }
+    strings.push(&b, "\n")
+  }
+
+  pi := lower_bound_props(all_props, n.id)
+  for pi < all_props.len && all_props[pi].node_id == n.id {
+    p := all_props[pi]
+    // Strings that would read back as a bool or number stay strings.
+    force := p.val_type == "string" && looks_typed(p.val_text)
+    strings.push_format(&b, "{}: {}\n", frontmatter_key(p.key), frontmatter_value(p.val_text, force))
+    pi += 1
+  }
+
+  strings.push(&b, "---\n")
+  if n.body_md.len > 0 {
+    strings.push(&b, n.body_md)
+    if n.body_md[n.body_md.len - 1] != '\n' {
+      strings.push(&b, "\n")
+    }
+  }
+  return strings.text(&b)
+}
+
+// Identifies one workspace in one database: its creation time and id.
+fn workspace_origin(eng: *const Engine, workspace_id: i64) str in region {
+  all := list_workspaces(eng) catch []
+  for w in all {
+    if w.id == workspace_id { return strings.format("{}#{}", w.created_at, w.id) }
+  }
+  return ""
+}
+
+// Reads a regular file inside `root` without following any symlinks under root.
+fn read_text_in_root(root: fs.Root, rel: str, max_bytes: usize) str!io.IoErr in region {
+  f := try fs.open_in(root, rel)
+  defer fs.close(&f)
+  info := try fs.file_metadata(&f)
+  if !fs.is_file(info) { fail .InvalidInput }
+  raw := try fs.read_contents(&f, max_bytes)
+  return #cast(str, raw)
+}
+
+// The origin a folder's .trackr/sync.dcf (or legacy _sync.dcf) records, or "".
+fn read_sync_origin(dir: str) str in region {
+  if dir.len == 0 || is_symlink_path(dir) { return "" }
+  root := fs.Root{ path: dir }
+  src := read_text_in_root(root, ".trackr/sync.dcf", 64 * 1024) catch ""
+  if src.len == 0 {
+    src = read_text_in_root(root, "_sync.dcf", 64 * 1024) catch { return "" }
+  }
+  parsed := dcf.parse_value(src) catch { return "" }
+  return dcf.text(dcf.get(parsed, "origin"))
+}
+
+// Checks that no path segment from root_dir down to target_path is a symlink (SEC-14).
+fn reject_symlink_under(root_dir: str, target_path: str) !io.IoErr {
+  if is_symlink_path(root_dir) { fail .PermissionDenied }
+  if target_path.len <= root_dir.len {
+    if is_symlink_path(target_path) { fail .PermissionDenied }
+    return
+  }
+  pos := root_dir.len
+  for pos < target_path.len {
+    for pos < target_path.len && target_path[pos] == '/' { pos += 1 }
+    if pos >= target_path.len { break }
+    for pos < target_path.len && target_path[pos] != '/' { pos += 1 }
+    if is_symlink_path(target_path[..pos]) { fail .PermissionDenied }
+  }
+}
+
+fn safe_mkdir_under(root_dir: str, target_dir: str) !io.IoErr {
+  try reject_symlink_under(root_dir, target_dir)
+  try fs.make_directory_all(target_dir)
+  if is_symlink_path(target_dir) { fail .PermissionDenied }
+}
+
+fn file_matches_bytes(path: str, expected: []const u8) bool {
+  info := fs.metadata(path) catch { return false }
+  if fs.is_directory(info) { return false }
+  if #cast(usize, info.size) != expected.len { return false }
+  f := fs.open(path) catch { return false }
+  defer fs.close(&f)
+  buf: [8192]u8
+  pos: usize = 0
+  for pos < expected.len {
+    n := fs.read(&f, buf[..]) catch { return false }
+    if n == 0 { return false }
+    if n > expected.len - pos { return false }
+    if !bytes.equal(buf[..n], expected[pos..pos + n]) { return false }
+    pos += n
+  }
+  extra := fs.read(&f, buf[..1]) catch { return false }
+  return extra == 0
+}
+
+fn safe_write_text_under(root_dir: str, path: str, text: str) bool!io.IoErr {
+  try reject_symlink_under(root_dir, path)
+  if file_matches_bytes(path, #cast([]const u8, text)) { return false }
+  try fs.write_text(path, text)
+  return true
+}
+
+fn files_match_bytes(a_path: str, b_path: str) bool {
+  ia := fs.metadata(a_path) catch { return false }
+  ib := fs.metadata(b_path) catch { return false }
+  if fs.is_directory(ia) || fs.is_directory(ib) { return false }
+  if ia.size != ib.size { return false }
+  fa := fs.open(a_path) catch { return false }
+  defer fs.close(&fa)
+  fb := fs.open(b_path) catch { return false }
+  defer fs.close(&fb)
+  ba: [8192]u8
+  bb: [8192]u8
+  for {
+    na := fs.read(&fa, ba[..]) catch { return false }
+    if na == 0 {
+      nb := fs.read(&fb, bb[..1]) catch { return false }
+      return nb == 0
+    }
+    got_b: usize = 0
+    for got_b < na {
+      nb := fs.read(&fb, bb[got_b..na]) catch { return false }
+      if nb == 0 { return false }
+      got_b += nb
+    }
+    if !bytes.equal(ba[..na], bb[..na]) { return false }
+  }
+}
+
+// Streaming file copy (no 16 MB in-memory cap) with byte-content equality skip
+// and atomic temp-file swap.
+fn safe_copy_file_under(root_dir: str, src_path: str, dest_path: str) bool!io.IoErr in region {
+  try reject_symlink_under(root_dir, dest_path)
+  if fs.exists(dest_path) && files_match_bytes(src_path, dest_path) { return false }
+  pdir := parent_dir_of(dest_path)
+  if pdir.len > 0 { try safe_mkdir_under(root_dir, pdir) }
+  tmp_path := strings.format("{}/.trackr-copy-{}.tmp", pdir, random_token() catch "t")
+  moved := false
+  defer {
+    if !moved {
+      fs.remove(tmp_path) catch {}
+    }
+  }
+  src_f := try fs.open(src_path)
+  defer fs.close(&src_f)
+  dst_f := try fs.create_private(tmp_path)
+  closed_dst := false
+  defer {
+    if !closed_dst { fs.close(&dst_f) }
+  }
+  buf: [65536]u8
+  for {
+    n := try fs.read(&src_f, buf[..])
+    if n == 0 { break }
+    try fs.write(&dst_f, buf[..n])
+  }
+  fs.close(&dst_f)
+  closed_dst = true
+  try fs.rename(tmp_path, dest_path)
+  moved = true
+  return true
+}
+
+fn is_safe_manifest_rel(rel: str) bool {
+  if rel.len == 0 || rel[0] == '/' { return false }
+  if rel == ".trackr" || rel == ".trackr/sync.dcf" || rel == ".trackr/workspace.dcf" || rel == ".trackr/folders.dcf" || rel == ".trackr/mirror_manifest.json" {
+    return false
+  }
+  pos: usize = 0
+  for pos < rel.len {
+    end := pos
+    for end < rel.len && rel[end] != '/' { end += 1 }
+    seg := rel[pos..end]
+    if seg.len == 0 || seg == "." || seg == ".." { return false }
+    pos = end + 1
+  }
+  return true
+}
+
+fn is_fingerprinted_rel(rel: str) bool {
+  if rel.len == 0 { return false }
+  if strings.starts_with(rel, ".trackr/models/") { return strings.ends_with(rel, ".schema.dcf") }
+  if rel[0] == '.' { return false }
+  if strings.starts_with(rel, "assets/") {
+    rest := rel[7..]
+    return rest.len > 0 && rest[0] != '.' && !strings.contains(rest, "/")
+  }
+  return strings.ends_with(rel, ".md") || strings.ends_with(rel, ".dcf") || strings.ends_with(rel, ".canvas")
+}
+
+fn fingerprinted_info_fp(rel: str, info: fs.Metadata) u64 {
+  if !is_fingerprinted_rel(rel) || !fs.is_file(info) { return 0 }
+  fh: u64 = 14695981039346656037
+  fh = fnv1a_str(fh, rel)
+  fh = fnv1a_i64(fh, #cast(i64, info.size))
+  fh = fnv1a_i64(fh, info.modified_seconds)
+  fh = fnv1a_i64(fh, info.modified_nanoseconds)
+  return fh
+}
+
+fn fingerprinted_file_fp(rel: str, full_path: str) u64 {
+  if !is_fingerprinted_rel(rel) { return 0 }
+  info := fs.link_metadata(full_path) catch { return 0 }
+  if fs.is_symbolic_link(info) { return 0 }
+  return fingerprinted_info_fp(rel, info)
+}
+
+fn load_mirror_manifest_hashes(root_dir: str) map[str]str in region dst {
+  out: map[str]str
+  if root_dir.len == 0 || is_symlink_path(root_dir) { return #take(&out) }
+  raw := read_text_in_root(.{ path: root_dir }, ".trackr/mirror_manifest.json", 8 * (1024 * 1024)) catch { return #take(&out) }
+  doc := json.parse_borrowed(raw) catch &json.Nil
+  files := json.object_get(doc, "files")
+  if json.kind(files) != .Object { return #take(&out) }
+  m := files.first
+  for m != nil {
+    h := json.as<str>(m) catch ""
+    if m.key.len > 0 && h.len > 0 {
+      in dst { out[#clone(m.key)] = #clone(h) }
+    }
+    m = m.next
+  }
+  return #take(&out)
+}
+
+fn try_remove_empty_ancestor_dirs(root_dir: str, rel: str, keep_dirs: *const map[str]bool) {
+  cur := parent_dir_of(rel)
+  guard: i32 = 0
+  for cur.len > 0 && guard < 32 {
+    if cur == ".trackr" || cur == ".trackr/models" || strings.starts_with(cur, ".trackr/") { break }
+    if cur in keep_dirs.* { break }
+    removed := false
+    region scratch(block: 16 * 1024) {
+      full := strings.format("{}/{}", root_dir, cur)
+      if !is_symlink_path(full) {
+        entries := fs.list(full) catch { break }
+        if entries.len == 0 {
+          fs.remove_directory(full) catch { break }
+          removed = true
+        }
+      }
+    }
+    if !removed { break }
+    cur = parent_dir_of(cur)
+    guard += 1
+  }
+}
+
+fn prune_stale_mirror_entries(
+  root_dir: str,
+  keep_files: *const map[str]str,
+  keep_dirs: *const map[str]bool,
+  fp_delta: *u64,
+) in region {
+  if root_dir.len == 0 || is_symlink_path(root_dir) { return }
+  raw := read_text_in_root(.{ path: root_dir }, ".trackr/mirror_manifest.json", 8 * (1024 * 1024)) catch { return }
+  doc := json.parse_borrowed(raw) catch &json.Nil
+  files := json.object_get(doc, "files")
+  if json.kind(files) == .Object {
+    m := files.first
+    for m != nil {
+      old_rel := m.key
+      m = m.next
+      if (old_rel in keep_files.*) || !is_safe_manifest_rel(old_rel) { continue }
+      region scratch(label: "core.sync_prune_file", limit: 256 * 1024) {
+        full := strings.format("{}/{}", root_dir, old_rel)
+        reject_symlink_under(root_dir, full) catch { continue }
+        if fs.exists(full) {
+          old_fp := fingerprinted_file_fp(old_rel, full)
+          fs.remove(full) catch { continue }
+          if fp_delta != nil { fp_delta.* ^= old_fp }
+          try_remove_empty_ancestor_dirs(root_dir, old_rel, keep_dirs)
+        }
+      }
+    }
+  }
+  dirs := json.object_get(doc, "dirs")
+  n_dirs: usize = 0
+  if json.is_array(dirs) { n_dirs = json.count(dirs) }
+  if n_dirs > 0 {
+    // Collect and sort deepest-first by byte length so child dirs remove before parents.
+    dlist: [..]str
+    #reserve(&dlist, n_dirs)
+    next_d := dirs.first
+    for next_d != nil {
+      del := next_d
+      next_d = next_d.next
+      d := json.as<str>(del) catch ""
+      if d.len > 0 && !(d in keep_dirs.*) && is_safe_manifest_rel(d) && !strings.starts_with(d, ".trackr") {
+        #push(&dlist, d)
+      }
+    }
+    // Simple insertion sort descending by length (mirror dir counts are modest).
+    for i in 1..dlist.len {
+      key := dlist[i]
+      j := i
+      for j > 0 && dlist[j - 1].len < key.len {
+        dlist[j] = dlist[j - 1]
+        j -= 1
+      }
+      dlist[j] = key
+    }
+    for old_dir in dlist[..] {
+      region scratch(label: "core.sync_prune_dir", limit: 128 * 1024) {
+        full := strings.format("{}/{}", root_dir, old_dir)
+        reject_symlink_under(root_dir, full) catch { continue }
+        if !fs.exists(full) { continue }
+        entries := fs.list(full) catch { continue }
+        if entries.len == 0 {
+          fs.remove_directory(full) catch {}
+        }
+      }
+    }
+  }
+}
+
+fn write_mirror_manifest(
+  root_dir: str,
+  file_order: []const str,
+  file_hashes: *const map[str]str,
+  dir_order: []const str,
+) !io.IoErr in region {
+  b := strings.make_builder(512 + file_order.len * 96 + dir_order.len * 40)
+  strings.push(&b, "{\"files\":{")
+  wrote_f: usize = 0
+  for rel in file_order {
+    h := file_hashes.*[rel] catch ""
+    if wrote_f > 0 { strings.push(&b, ",") }
+    wrote_f += 1
+    strings.push_format(&b, "{}:{}", json.write_string(rel), json.write_string(h))
+  }
+  strings.push(&b, "},\"dirs\":[")
+  for i in 0..dir_order.len {
+    if i > 0 { strings.push(&b, ",") }
+    strings.push(&b, json.write_string(dir_order[i]))
+  }
+  strings.push(&b, "]}\n")
+  mpath := strings.format("{}/.trackr/mirror_manifest.json", root_dir)
+  _ = try safe_write_text_under(root_dir, mpath, strings.text(&b))
+}
+
+struct CanvasBodyParts {
+  prose: str,
+  diagram: str,
+}
+
+// Splits a Trackr canvas page body into optional Markdown prose + raw JSON Canvas 1.0 text.
+fn split_canvas_body(body: str) CanvasBodyParts {
+  trimmed := strings.trim(body)
+  if trimmed.len == 0 { return .{ prose: "", diagram: "" } }
+  fence := "```trackr-canvas"
+  // Scan backwards for the last ```trackr-canvas line
+  last_open: usize = 0
+  found_open := false
+  pos: usize = 0
+  for pos < body.len {
+    nl := pos
+    for nl < body.len && body[nl] != '\n' { nl += 1 }
+    line := strings.trim(body[pos..nl])
+    if line == fence {
+      last_open = pos
+      found_open = true
+    }
+    pos = nl + 1
+  }
+  if found_open {
+    prose := strings.trim(body[..last_open])
+    after_open := last_open
+    for after_open < body.len && body[after_open] != '\n' { after_open += 1 }
+    if after_open < body.len { after_open += 1 }
+    // Find closing ``` line
+    close_start := body.len
+    scan := after_open
+    for scan < body.len {
+      nl := scan
+      for nl < body.len && body[nl] != '\n' { nl += 1 }
+      line := strings.trim(body[scan..nl])
+      if line == "```" {
+        close_start = scan
+        break
+      }
+      scan = nl + 1
+    }
+    return .{
+      prose: prose,
+      diagram: strings.trim(body[after_open..close_start]),
+    }
+  }
+  if trimmed[0] == '{' { return .{ prose: "", diagram: trimmed } }
+  return .{ prose: trimmed, diagram: "" }
+}
+
+fn join_canvas_body(prose: str, diagram: str) str in region {
+  p := strings.trim(prose)
+  d := strings.trim(diagram)
+  if d.len == 0 { d = "{\n\t\"nodes\": [],\n\t\"edges\": []\n}" }
+  if p.len == 0 { return d }
+  return strings.format("{}\n\n```trackr-canvas\n{}\n```\n", p, d)
+}
+
+fn format_collection_dcf(
+  id: i64,
+  title: str,
+  view_mode: str,
+  host_id: i64,
+  block_id: i64,
+  collection_tag: str,
+  config_dcf: str,
+  body_md: str,
+) str in region {
+  b := strings.make_builder(256 + config_dcf.len + body_md.len)
+  if id > 0 { strings.push_format(&b, "id = {}\n", id) }
+  strings.push_format(&b, "title = {}\n", dcf_str_lit(title))
+  if view_mode.len > 0 { strings.push_format(&b, "view_mode = {}\n", dcf_str_lit(view_mode)) }
+  if host_id > 0 { strings.push_format(&b, "host_id = {}\n", host_id) }
+  if block_id > 0 { strings.push_format(&b, "block_id = {}\n", block_id) }
+  if collection_tag.len > 0 { strings.push_format(&b, "collection_tag = {}\n", dcf_str_lit(collection_tag)) }
+  if config_dcf.len > 0 { strings.push_format(&b, "config_dcf = {}\n", dcf_str_lit(config_dcf)) }
+  if strings.trim(body_md).len > 0 { strings.push_format(&b, "body_md = {}\n", dcf_str_lit(body_md)) }
+  return strings.text(&b)
+}
+
+fn normalize_line_endings(raw: str) str in region {
+  has_cr := false
+  for b in raw {
+    if b == '\r' {
+      has_cr = true
+      break
+    }
+  }
+  if !has_cr { return raw }
+  b := strings.make_builder(raw.len)
+  i: usize = 0
+  for i < raw.len {
+    if raw[i] == '\r' && i + 1 < raw.len && raw[i + 1] == '\n' {
+      strings.push_byte(&b, '\n')
+      i += 2
+    } else if raw[i] == '\r' {
+      strings.push_byte(&b, '\n')
+      i += 1
+    } else {
+      strings.push_byte(&b, raw[i])
+      i += 1
+    }
+  }
+  return strings.text(&b)
+}
+

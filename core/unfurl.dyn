@@ -13,34 +13,6 @@ pub struct UnfurlMeta {
   favicon: str,
 }
 
-fn unfurl_lower_byte(b: u8) u8 {
-  if b >= 'A' && b <= 'Z' { return b + 32 }
-  return b
-}
-
-fn unfurl_eq_icase(a: str, b: str) bool {
-  if a.len != b.len { return false }
-  for i in 0..a.len {
-    if unfurl_lower_byte(a[i]) != unfurl_lower_byte(b[i]) { return false }
-  }
-  return true
-}
-
-fn unfurl_starts_icase(s: str, prefix: str) bool {
-  if s.len < prefix.len { return false }
-  return unfurl_eq_icase(s[..prefix.len], prefix)
-}
-
-fn unfurl_contains_icase(hay: str, needle: str) bool {
-  if needle.len == 0 { return true }
-  if hay.len < needle.len { return false }
-  limit := hay.len - needle.len + 1
-  for i in 0..limit {
-    if unfurl_eq_icase(hay[i..i + needle.len], needle) { return true }
-  }
-  return false
-}
-
 fn unfurl_is_ws(b: u8) bool {
   return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0c
 }
@@ -219,7 +191,7 @@ fn unfurl_tag_attr(tag_inner: str, attr_name: str) str {
         val = tag_inner[vstart..i]
       }
     }
-    if unfurl_eq_icase(name, attr_name) { return val }
+    if ascii_eq_icase(name, attr_name) { return val }
   }
   return ""
 }
@@ -227,7 +199,7 @@ fn unfurl_tag_attr(tag_inner: str, attr_name: str) str {
 fn unfurl_resolve_http_url(base_url: str, raw_ref: str) str in region {
   ref := strings.trim(raw_ref)
   if ref.len == 0 || ref.len > 2048 || has_crlf_or_nul(ref) { return "" }
-  if unfurl_starts_icase(ref, "https://") || unfurl_starts_icase(ref, "http://") { return ref }
+  if ascii_starts_with_icase(ref, "https://") || ascii_starts_with_icase(ref, "http://") { return ref }
   if strings.starts_with(ref, "//") {
     orig := parse_url_origin(base_url)
     if !orig.valid { return "" }
@@ -329,15 +301,15 @@ pub fn parse_html_unfurl(page_url: str, html: str) UnfurlMeta in region {
     if inner.len == 0 { continue }
 
     // Stop scanning once </head> is reached if we already have title & description.
-    if unfurl_starts_icase(inner, "/head") && (og_title.len > 0 || html_title.len > 0) { break }
+    if ascii_starts_with_icase(inner, "/head") && (og_title.len > 0 || html_title.len > 0) { break }
 
     // <title>...</title>
-    if unfurl_starts_icase(inner, "title") &&
+    if ascii_starts_with_icase(inner, "title") &&
       (inner.len == 5 || unfurl_is_ws(inner[5])) {
       t_start := i
       t_end := i
       for t_end < src.len {
-        if src[t_end] == '<' && t_end + 7 <= src.len && unfurl_starts_icase(src[t_end..], "</title") {
+        if src[t_end] == '<' && t_end + 7 <= src.len && ascii_starts_with_icase(src[t_end..], "</title") {
           break
         }
         t_end += 1
@@ -350,7 +322,7 @@ pub fn parse_html_unfurl(page_url: str, html: str) UnfurlMeta in region {
     }
 
     // <meta ...>
-    if unfurl_starts_icase(inner, "meta") && inner.len > 4 && unfurl_is_ws(inner[4]) {
+    if ascii_starts_with_icase(inner, "meta") && inner.len > 4 && unfurl_is_ws(inner[4]) {
       prop := strings.trim(unfurl_tag_attr(inner, "property"))
       name := strings.trim(unfurl_tag_attr(inner, "name"))
       content := strings.trim(unfurl_tag_attr(inner, "content"))
@@ -359,30 +331,30 @@ pub fn parse_html_unfurl(page_url: str, html: str) UnfurlMeta in region {
       if key.len == 0 { key = name }
       if key.len == 0 { continue }
 
-      if unfurl_eq_icase(key, "og:title") && og_title.len == 0 {
+      if ascii_eq_icase(key, "og:title") && og_title.len == 0 {
         og_title = unfurl_decode_entities(content, 240)
-      } else if unfurl_eq_icase(key, "twitter:title") && tw_title.len == 0 {
+      } else if ascii_eq_icase(key, "twitter:title") && tw_title.len == 0 {
         tw_title = unfurl_decode_entities(content, 240)
-      } else if unfurl_eq_icase(key, "og:description") && og_desc.len == 0 {
+      } else if ascii_eq_icase(key, "og:description") && og_desc.len == 0 {
         og_desc = unfurl_decode_entities(content, 360)
-      } else if unfurl_eq_icase(key, "twitter:description") && tw_desc.len == 0 {
+      } else if ascii_eq_icase(key, "twitter:description") && tw_desc.len == 0 {
         tw_desc = unfurl_decode_entities(content, 360)
-      } else if unfurl_eq_icase(key, "description") && meta_desc.len == 0 {
+      } else if ascii_eq_icase(key, "description") && meta_desc.len == 0 {
         meta_desc = unfurl_decode_entities(content, 360)
-      } else if unfurl_eq_icase(key, "og:site_name") && site_name.len == 0 {
+      } else if ascii_eq_icase(key, "og:site_name") && site_name.len == 0 {
         site_name = unfurl_decode_entities(content, 120)
-      } else if (unfurl_eq_icase(key, "og:image") || unfurl_eq_icase(key, "og:image:secure_url")) && og_image.len == 0 {
+      } else if (ascii_eq_icase(key, "og:image") || ascii_eq_icase(key, "og:image:secure_url")) && og_image.len == 0 {
         og_image = unfurl_resolve_http_url(page_url, unfurl_decode_entities(content, 2048))
-      } else if unfurl_eq_icase(key, "twitter:image") && tw_image.len == 0 {
+      } else if ascii_eq_icase(key, "twitter:image") && tw_image.len == 0 {
         tw_image = unfurl_resolve_http_url(page_url, unfurl_decode_entities(content, 2048))
       }
       continue
     }
 
     // <link rel="icon" ... href="...">
-    if unfurl_starts_icase(inner, "link") && inner.len > 4 && unfurl_is_ws(inner[4]) && favicon_href.len == 0 {
+    if ascii_starts_with_icase(inner, "link") && inner.len > 4 && unfurl_is_ws(inner[4]) && favicon_href.len == 0 {
       rel := strings.trim(unfurl_tag_attr(inner, "rel"))
-      if rel.len > 0 && (unfurl_eq_icase(rel, "icon") || unfurl_eq_icase(rel, "shortcut icon") || unfurl_eq_icase(rel, "apple-touch-icon") || unfurl_contains_icase(rel, "icon")) {
+      if rel.len > 0 && (ascii_eq_icase(rel, "icon") || ascii_eq_icase(rel, "shortcut icon") || ascii_eq_icase(rel, "apple-touch-icon") || ascii_contains_icase(rel, "icon")) {
         href := strings.trim(unfurl_tag_attr(inner, "href"))
         if href.len > 0 {
           resolved := unfurl_resolve_http_url(page_url, unfurl_decode_entities(href, 2048))
@@ -409,7 +381,7 @@ pub fn parse_html_unfurl(page_url: str, html: str) UnfurlMeta in region {
   best_icon := favicon_href
   if best_icon.len == 0 { best_icon = unfurl_default_favicon(page_url) }
 
-  return UnfurlMeta{
+  return .{
     url: page_url,
     title: best_title,
     description: best_desc,

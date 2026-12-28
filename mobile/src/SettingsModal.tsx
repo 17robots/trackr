@@ -21,6 +21,7 @@ import { clearMutationQueue } from "./syncEngine";
 import {
   IconCheck,
   IconDatabase,
+  IconDownload,
   IconEdit,
   IconGlobe,
   IconLogout,
@@ -33,7 +34,9 @@ import {
   IconZap,
 } from "./Icons";
 import {
+  MOBILE_THEMES,
   MOBILE_THEME_LIST,
+  MONO_FONT_FAMILY,
   useTheme,
   type MobileEditorFont,
   type MobileLineHeight,
@@ -59,15 +62,25 @@ export interface SettingsModalProps {
   onAddServer: () => void;
   onRemoveServer: (serverId: string) => void;
   onServerUrlUpdated: (serverId: string, url: string) => void;
+  onUpdateServerUrls?: (serverId: string, urls: string[]) => Promise<void>;
   onToggleCleartextFallback?: (serverId: string, allow: boolean) => void;
   onOpenServerAdmin?: () => void;
   onCacheCleared: () => void;
+  onDownloadVaultOffline?: () => Promise<{ downloaded: number }>;
   pendingOfflineCount?: number;
   pendingByVault?: Record<string, number>;
+  conflictsByVault?: Record<string, number>;
   totalServerPendingCount?: number;
   onSyncAllVaults?: () => void;
   onPendingEditsCleared?: () => void;
   isViewer?: boolean;
+}
+
+function formatCacheBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 const UI_SCALES: { id: MobileUiScale; label: string }[] = [
@@ -106,11 +119,14 @@ export function SettingsModal({
   onAddServer,
   onRemoveServer,
   onServerUrlUpdated,
+  onUpdateServerUrls,
   onToggleCleartextFallback,
   onOpenServerAdmin,
   onCacheCleared,
+  onDownloadVaultOffline,
   pendingOfflineCount = 0,
   pendingByVault = {},
+  conflictsByVault = {},
   totalServerPendingCount = 0,
   onSyncAllVaults,
   onPendingEditsCleared,
@@ -131,7 +147,16 @@ export function SettingsModal({
   } = useTheme();
   const [pinging, setPinging] = useState(false);
   const [pingNote, setPingNote] = useState("");
-  const [cacheCount, setCacheCount] = useState(() => getOfflineCacheStats().fileCount);
+  const [cacheStats, setCacheStats] = useState<{
+    fileCount: number;
+    totalBytes?: number;
+    bodyCount?: number;
+    imageCount?: number;
+  }>({ fileCount: 0 });
+  const [downloadingOffline, setDownloadingOffline] = useState(false);
+  const [offlineDownloadMsg, setOfflineDownloadMsg] = useState("");
+  const [editingFallbackUrl, setEditingFallbackUrl] = useState(false);
+  const [fallbackUrlDraft, setFallbackUrlDraft] = useState("");
   const [newWsName, setNewWsName] = useState("");
   const [renamingWsId, setRenamingWsId] = useState<number | null>(null);
   const [renameWsDraft, setRenameWsDraft] = useState("");
@@ -162,10 +187,22 @@ export function SettingsModal({
     fn();
   };
 
-  // MOB-BUG-11: Refresh offline cache count whenever modal becomes visible
+  const refreshCacheStats = () => {
+    void Promise.resolve(getOfflineCacheStats())
+      .then((stats) => {
+        if (stats && typeof stats.fileCount === "number") {
+          setCacheStats(stats);
+        }
+      })
+      .catch(() => {});
+  };
+
+  // MOB-BUG-11: Refresh offline cache stats whenever modal becomes visible
   useEffect(() => {
     if (visible) {
-      setCacheCount(getOfflineCacheStats().fileCount);
+      refreshCacheStats();
+      setOfflineDownloadMsg("");
+      setEditingFallbackUrl(false);
     }
   }, [visible]);
 
@@ -196,7 +233,7 @@ export function SettingsModal({
   // UX-07: Only clear read-only offline caches here; never wipe unsynced offline mutations!
   const handleClearCache = async () => {
     const n = await clearOfflineCache();
-    setCacheCount(getOfflineCacheStats().fileCount);
+    refreshCacheStats();
     onCacheCleared();
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     const preservedNote =
@@ -207,6 +244,26 @@ export function SettingsModal({
       "Offline Cache Cleared",
       `Removed ${n} cached file${n === 1 ? "" : "s"}.${preservedNote}`,
     );
+  };
+
+  const handleDownloadOffline = async () => {
+    if (!onDownloadVaultOffline || downloadingOffline) return;
+    setDownloadingOffline(true);
+    setOfflineDownloadMsg("");
+    try {
+      const res = await onDownloadVaultOffline();
+      refreshCacheStats();
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setOfflineDownloadMsg(
+        `Saved ${res.downloaded} page${res.downloaded === 1 ? "" : "s"} for offline reading.`,
+      );
+    } catch (err) {
+      setOfflineDownloadMsg(
+        err instanceof Error ? `Download failed: ${err.message}` : "Download failed.",
+      );
+    } finally {
+      setDownloadingOffline(false);
+    }
   };
 
   const handleDiscardPendingEdits = () => {
@@ -283,7 +340,12 @@ export function SettingsModal({
       title="Settings"
       heightFraction={0.88}
       headerRight={
-        <Pressable onPress={onClose} hitSlop={10}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close Settings"
+          onPress={onClose}
+          hitSlop={10}
+        >
           <Text style={[styles.doneTxt, { color: theme.accent }]}>Done</Text>
         </Pressable>
       }
@@ -357,12 +419,43 @@ export function SettingsModal({
         {settingsTab === "appearance" && (
         <View style={styles.section}>
           <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>THEME</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Match system light or dark appearance"
+            accessibilityState={{ selected: themeId === "system" }}
+            style={[
+              styles.systemThemeTile,
+              {
+                backgroundColor: theme.bg,
+                borderColor: themeId === "system" ? theme.accent : theme.border,
+              },
+            ]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setThemeId("system");
+            }}
+          >
+            <View style={styles.swatchRow}>
+              <View style={[styles.swatch, { backgroundColor: MOBILE_THEMES["notion-light"].bg, borderWidth: 1, borderColor: theme.borderStrong }]} />
+              <View style={[styles.swatch, { backgroundColor: MOBILE_THEMES.notion.bg, borderWidth: 1, borderColor: theme.borderStrong }]} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.themeName, { color: theme.text }]}>System (Auto)</Text>
+              <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
+                Follows your device Light / Dark appearance automatically
+              </Text>
+            </View>
+            {themeId === "system" && <IconCheck size={15} color={theme.accent} />}
+          </Pressable>
           <View style={styles.themeGrid}>
             {MOBILE_THEME_LIST.map((t) => {
               const selected = t.id === themeId;
               return (
                 <Pressable
                   key={t.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t.name} theme`}
+                  accessibilityState={{ selected }}
                   style={[
                     styles.themeTile,
                     {
@@ -620,6 +713,7 @@ export function SettingsModal({
                           placeholder="Workspace name"
                           placeholderTextColor={theme.textDim}
                           autoFocus
+                          keyboardAppearance={theme.mode}
                         />
                         <Pressable
                           style={[styles.wsSmallBtn, { backgroundColor: theme.accent }]}
@@ -718,6 +812,7 @@ export function SettingsModal({
                     value={newWsName}
                     onChangeText={setNewWsName}
                     onSubmitEditing={() => void handleCreateWs()}
+                    keyboardAppearance={theme.mode}
                   />
                   <Pressable
                     style={[
@@ -762,6 +857,9 @@ export function SettingsModal({
                   </Text>
                 </View>
                 <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Ping and reconnect server"
+                  hitSlop={8}
                   style={[styles.iconBtn, { borderColor: theme.border }]}
                   onPress={() => void handlePing()}
                   disabled={pinging}
@@ -777,6 +875,74 @@ export function SettingsModal({
               {pingNote ? (
                 <Text style={{ fontSize: 12, color: theme.textSoft }}>{pingNote}</Text>
               ) : null}
+
+              {onUpdateServerUrls && activeServer.activeUrl !== "local://device" && (
+                <View
+                  style={{
+                    paddingTop: 6,
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: theme.rowSep,
+                    gap: 6,
+                  }}
+                >
+                  {editingFallbackUrl ? (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <TextInput
+                        value={fallbackUrlDraft}
+                        onChangeText={setFallbackUrlDraft}
+                        placeholder="https://tailscale-host or http://192.168.1.x:7331"
+                        placeholderTextColor={theme.textDim}
+                        keyboardAppearance={theme.mode}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={[
+                          styles.wsInput,
+                          { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+                        ]}
+                      />
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Save fallback URL"
+                        style={[styles.wsSmallBtn, { backgroundColor: theme.accent }]}
+                        onPress={() => {
+                          const trimmed = fallbackUrlDraft.trim().replace(/\/+$/, "");
+                          const nextUrls = trimmed
+                            ? Array.from(new Set([activeServer.activeUrl, trimmed]))
+                            : [activeServer.activeUrl];
+                          void onUpdateServerUrls(activeServer.id, nextUrls).then(() => {
+                            setEditingFallbackUrl(false);
+                            setPingNote(trimmed ? `Saved fallback URL: ${trimmed}` : "Cleared fallback URL");
+                          });
+                        }}
+                      >
+                        <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: "600" }}>Save</Text>
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Edit fallback Tailscale or LAN URL"
+                      style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 2 }}
+                      onPress={() => {
+                        const existingFallback =
+                          activeServer.urls.find((u) => u !== activeServer.activeUrl) ?? "";
+                        setFallbackUrlDraft(existingFallback);
+                        setEditingFallbackUrl(true);
+                      }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.rowTxt, { color: theme.text, fontSize: 12.5 }]}>
+                          Fallback URL (Tailscale / LAN)
+                        </Text>
+                        <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={1}>
+                          {activeServer.urls.find((u) => u !== activeServer.activeUrl) || "None configured · tap to add"}
+                        </Text>
+                      </View>
+                      <IconEdit size={13} color={theme.accent} />
+                    </Pressable>
+                  )}
+                </View>
+              )}
 
               {onToggleCleartextFallback &&
                 activeServer.urls.some((u) => u.startsWith("https://")) &&
@@ -830,10 +996,14 @@ export function SettingsModal({
                   <Text style={[styles.subLabel, { color: theme.textMuted }]}>VAULTS</Text>
                   {activeServer.vaults.map((v) => {
                     const active = v.name === activeServer.activeVault;
-                    const vaultPending = pendingByVault[(v.name || "").trim()] ?? 0;
+                    const vKey = (v.name || "").trim();
+                    const vaultPending = pendingByVault[vKey] ?? 0;
+                    const vaultConflicts = conflictsByVault[vKey] ?? 0;
                     return (
                       <Pressable
                         key={v.name}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Switch to vault ${v.title || v.name}`}
                         style={[
                           styles.vaultRow,
                           {
@@ -860,6 +1030,20 @@ export function SettingsModal({
                             {v.role ? ` · ${v.role}` : ""}
                           </Text>
                         </View>
+                        {vaultConflicts > 0 ? (
+                          <View
+                            style={{
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 999,
+                              backgroundColor: theme.errBg,
+                            }}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: "700", color: theme.err }}>
+                              {vaultConflicts} conflict{vaultConflicts === 1 ? "" : "s"}
+                            </Text>
+                          </View>
+                        ) : null}
                         {vaultPending > 0 ? (
                           <View
                             style={{
@@ -965,7 +1149,40 @@ export function SettingsModal({
                 </View>
               </Pressable>
             )}
+            {onDownloadVaultOffline && activeServer && activeServer.activeUrl !== "local://device" && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Download full vault for offline reading"
+                disabled={downloadingOffline || !connected}
+                style={[
+                  styles.listRow,
+                  {
+                    borderBottomWidth: StyleSheet.hairlineWidth,
+                    borderBottomColor: theme.rowSep,
+                    opacity: !connected ? 0.5 : 1,
+                  },
+                ]}
+                onPress={() => void handleDownloadOffline()}
+              >
+                {downloadingOffline ? (
+                  <ActivityIndicator size="small" color={theme.accent} />
+                ) : (
+                  <IconDownload size={15} color={theme.accent} />
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.rowTxt, { color: theme.text }]}>
+                    {downloadingOffline ? "Downloading Vault…" : "Download Vault for Offline"}
+                  </Text>
+                  <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                    {offlineDownloadMsg ||
+                      "Cache all page bodies on this device for full offline reading and search"}
+                  </Text>
+                </View>
+              </Pressable>
+            )}
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Clear offline cache"
               style={[
                 styles.listRow,
                 { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.rowSep },
@@ -976,7 +1193,11 @@ export function SettingsModal({
               <View style={{ flex: 1 }}>
                 <Text style={[styles.rowTxt, { color: theme.text }]}>Clear Offline Cache</Text>
                 <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  {cacheCount} cached file{cacheCount === 1 ? "" : "s"} on device · keeps unsynced edits
+                  {cacheStats.totalBytes !== undefined
+                    ? `${formatCacheBytes(cacheStats.totalBytes)} · ${cacheStats.fileCount} file${cacheStats.fileCount === 1 ? "" : "s"}${
+                        cacheStats.imageCount ? ` (${cacheStats.imageCount} img)` : ""
+                      } · keeps unsynced edits`
+                    : `${cacheStats.fileCount} cached file${cacheStats.fileCount === 1 ? "" : "s"} on device · keeps unsynced edits`}
                 </Text>
               </View>
             </Pressable>
@@ -1078,7 +1299,7 @@ const styles = StyleSheet.create({
   card: { borderRadius: 11, borderWidth: 1, overflow: "hidden" },
   dot: { width: 8, height: 8, borderRadius: 4 },
   serverName: { fontSize: 14.5, fontWeight: "600" },
-  serverUrl: { fontSize: 11.5, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", marginTop: 1 },
+  serverUrl: { fontSize: 11.5, fontFamily: MONO_FONT_FAMILY, marginTop: 1 },
   iconBtn: {
     width: 32,
     height: 32,
@@ -1105,6 +1326,15 @@ const styles = StyleSheet.create({
   },
   rowTxt: { fontSize: 14, fontWeight: "600" },
   rowSub: { fontSize: 11.5, marginTop: 1 },
+  systemThemeTile: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    padding: 10,
+    marginBottom: 4,
+  },
   themeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   themeTile: {
     width: "48.5%",
@@ -1131,10 +1361,11 @@ const styles = StyleSheet.create({
   },
   wsInput: {
     flex: 1,
-    height: 34,
+    minHeight: 38,
     borderRadius: 8,
     borderWidth: 1,
     paddingHorizontal: 10,
+    paddingVertical: 6,
     fontSize: 13,
   },
   wsSmallBtn: {

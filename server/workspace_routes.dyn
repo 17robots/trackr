@@ -1,0 +1,542 @@
+// Backup, workspace, model, and blueprint HTTP routes.
+
+use "core/io"
+use "core/parse"
+use json "core/encoding/json"
+use "core/strings"
+use "std/fs"
+use "std/net/http"
+use "std/sync"
+use core "../core"
+use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
+
+fn handle_list_backups(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  _ = req
+  if !(try require_vault_owner(res)) { return }
+  region req_reg(label: "server.list_backups", limit: 16 * 1024 * 1024) {
+    list: []core.BackupInfo
+    bdir: str = ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      list = core.list_backups(app.engine) catch []
+      bdir = core.backups_dir(app.engine)
+    }
+    try send_json(res, 200, encode_backups(bdir, list))
+  }
+}
+
+fn is_safe_backup_filename(name: str) bool {
+  if name.len < 12 || name.len > 96 { return false }
+  if !strings.starts_with(name, "snapshot-") && !strings.starts_with(name, "manual-") {
+    return false
+  }
+  if !strings.ends_with(name, ".trackr") { return false }
+  for i in 0..name.len {
+    c := name[i]
+    ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+    if !ok { return false }
+  }
+  return true
+}
+
+fn handle_download_backup(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  region req_reg(label: "server.download_backup", limit: 128 * 1024 * 1024) {
+    name := http.param(req, "name") catch {
+      try send_json(res, 400, encode_error("missing backup name"))
+      return
+    }
+    if !is_safe_backup_filename(name) {
+      try send_json(res, 400, encode_error("invalid backup filename"))
+      return
+    }
+    bdir := core.backups_dir(app.engine)
+    if bdir.len == 0 {
+      try send_json(res, 404, encode_error("backup not found"))
+      return
+    }
+    f := fs.open_in(.{ path: bdir }, name) catch {
+      try send_json(res, 404, encode_error("backup not found"))
+      return
+    }
+    defer fs.close(&f)
+    info := fs.file_metadata(&f) catch {
+      try send_json(res, 404, encode_error("backup not found"))
+      return
+    }
+    if !fs.is_file(info) {
+      try send_json(res, 404, encode_error("backup not found"))
+      return
+    }
+    disp := strings.format("attachment; filename=\"{}\"", name)
+    headers: [6]http.Header
+    headers[0] = .{ name: "Content-Disposition", value: disp }
+    headers[1] = .{ name: "X-Content-Type-Options", value: "nosniff" }
+    headers[2] = .{ name: "Cache-Control", value: "no-store" }
+    n := add_cors_headers(headers[..], 3)
+    stream_open_file_response(res, &f, .{
+      status: 200,
+      content_type: "application/octet-stream",
+      headers: headers[..n],
+    }) catch {
+      if !res.finished {
+        try send_json(res, 500, encode_error("failed to read backup"))
+      }
+    }
+  }
+}
+
+fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  _ = req
+  if !(try require_vault_owner(res)) { return }
+  region req_reg(label: "server.create_backup", limit: 64 * 1024 * 1024) {
+    info: core.BackupInfo
+    err_msg: str = ""
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        info = core.create_backup_kind(app.engine, .Manual, BackupsKept) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to create backup" }
+          err_msg = #clone(msg)
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 201, encode_backup(info))
+  }
+}
+
+fn handle_list_workspaces(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  _ = req
+  region req_reg(label: "server.list_workspaces", limit: 16 * 1024 * 1024) {
+    workspaces: []core.Workspace
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        workspaces = core.list_workspaces(app.engine) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to list workspaces"))
+      return
+    }
+    try send_json(res, 200, encode_workspaces(workspaces))
+  }
+}
+
+fn handle_create_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.create_workspace", limit: 16 * 1024 * 1024) {
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    name := json.get<str>(doc, "name") catch ""
+    slug := json.get<str>(doc, "slug") catch ""
+    if strings.trim(name).len == 0 {
+      try send_json(res, 400, encode_error("workspace name is required"))
+      return
+    }
+    ws: core.Workspace
+    err_msg: str = ""
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        ws = core.create_workspace(app.engine, name, slug) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to create workspace" }
+          err_msg = #clone(msg)
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 422, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 201, encode_workspace(ws))
+  }
+}
+
+fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.rename_workspace", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    name_val := json.object_get(doc, "name")
+    settings_val := json.object_get(doc, "settings_dcf")
+    has_name := json.is_string(name_val)
+    has_settings := json.is_string(settings_val)
+    if !has_name && !has_settings {
+      try send_json(res, 400, encode_error("name or settings_dcf is required"))
+      return
+    }
+    name: str = ""
+    if has_name {
+      name = json.get<str>(doc, "name") catch ""
+      if strings.trim(name).len == 0 {
+        try send_json(res, 400, encode_error("workspace name is required"))
+        return
+      }
+    }
+    settings_dcf: str = ""
+    if has_settings {
+      settings_dcf = json.get<str>(doc, "settings_dcf") catch ""
+    }
+    ws: core.Workspace = .{}
+    err_status: u16 = 0
+    err_msg: str = ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      if has_settings {
+        // Enforce owner-only + canonicalized/allowlisted mirror_dir rules (API-SEC-01).
+        cur_ws_list := core.list_workspaces(app.engine) catch []
+        cur_settings := ""
+        for cw in cur_ws_list {
+          if cw.id == ws_id {
+            cur_settings = cw.settings_dcf
+            break
+          }
+        }
+        old_mirror := extract_dcf_setting_text(cur_settings, "mirror_dir")
+        new_mirror := extract_dcf_setting_text(settings_dcf, "mirror_dir")
+        old_git := extract_dcf_setting_text(cur_settings, "mirror_git_auto")
+        new_git := extract_dcf_setting_text(settings_dcf, "mirror_git_auto")
+        if new_mirror != old_mirror || new_git != old_git {
+          if !is_vault_owner_caller() {
+            err_status = 403
+            err_msg = "only vault owners can change folder mirror settings"
+          } else if new_mirror.len > 0 {
+            for _ in 0..1 {
+              _ = core.validate_mirror_dir(new_mirror, server_is_exposed(), mirror_root_env(), core.backups_dir(app.engine)) catch err {
+                if err == .PermissionDenied {
+                  err_status = 403
+                  err_msg = "mirror_dir is disabled on exposed servers or outside TRACKR_MIRROR_ROOT"
+                } else {
+                  err_status = 400
+                  err_msg = "invalid mirror_dir path"
+                }
+                break
+              }
+            }
+          }
+        }
+      }
+      if err_status == 0 && has_name {
+        for _ in 0..1 {
+          ws = core.rename_workspace(app.engine, ws_id, name) catch {
+            err_status = 404
+            msg := core.last_error(app.engine)
+            if msg.len == 0 { msg = "workspace not found" }
+            err_msg = #clone(msg)
+            break
+          }
+        }
+      }
+      if err_status == 0 && has_settings {
+        for _ in 0..1 {
+          ws = core.update_workspace_settings(app.engine, ws_id, settings_dcf) catch {
+            err_status = 404
+            msg := core.last_error(app.engine)
+            if msg.len == 0 { msg = "workspace not found" }
+            err_msg = #clone(msg)
+            break
+          }
+        }
+      }
+    }
+    if err_status == 0 && has_settings {
+      sync.lock(&app.lock)
+      app.mirror_checked = false
+      sync.unlock(&app.lock)
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    if has_name {
+      sync_vault_title_for_app(app, ws.slug, ws.name)
+    }
+    try send_json(res, 200, encode_workspace(ws))
+  }
+}
+
+fn handle_delete_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  if !(try require_vault_owner(res)) { return }
+  region req_reg(label: "server.delete_workspace", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    err_msg: str = ""
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      core.delete_workspace(app.engine, ws_id) catch {
+        ok = false
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "failed to delete workspace" }
+        err_msg = #clone(msg)
+      }
+    }
+    if !ok {
+      try send_json(res, 422, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, "{\"deleted\":true}")
+  }
+}
+
+fn handle_list_models(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.list_models", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    models: []core.Model
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        models = core.list_models(app.engine, ws_id) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to list models"))
+      return
+    }
+    try send_json(res, 200, encode_models(models))
+  }
+}
+
+fn handle_upsert_model(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.upsert_model", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    name := json.get<str>(doc, "name") catch ""
+    schema_dcf := json.get<str>(doc, "schema_dcf") catch ""
+    scope_node_id := orm.none<i64>()
+    scope_v := json.object_get(doc, "scope_node_id")
+    if scope_v != nil && json.is_number(scope_v) {
+      sid := json.as<i64>(scope_v) catch 0
+      if sid > 0 { scope_node_id = orm.some<i64>(sid) }
+    }
+    if strings.trim(name).len == 0 {
+      try send_json(res, 400, encode_error("name is required"))
+      return
+    }
+
+    model: core.Model
+    err_msg: str = ""
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        model = core.upsert_model( app.engine, .{
+          workspace_id: ws_id,
+          scope_node_id: scope_node_id,
+          name: name,
+          schema_dcf: schema_dcf,
+        }) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to upsert model" }
+          err_msg = #clone(msg)
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 422, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, encode_model(model))
+  }
+}
+
+fn parse_scope_query(req: *const http.Request) orm.Null<i64> in region {
+  sbuf := #alloc([]u8, 64)
+  sstr := http.query_or(req, "scope_node_id", sbuf, "") catch ""
+  if sstr.len == 0 { return orm.none<i64>() }
+  sid := parse.value<i64>(sstr) catch 0
+  if sid > 0 { return orm.some<i64>(sid) }
+  return orm.none<i64>()
+}
+
+fn handle_model_form(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.model_form", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    raw_name := http.param(req, "name") catch ""
+    name := decode_url_segment(raw_name)
+    if name.len == 0 {
+      try send_json(res, 400, encode_error("model name required"))
+      return
+    }
+    scope_id := parse_scope_query(req)
+    form: core.ModelForm
+    err_msg: str = ""
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        form = core.describe_model_form_scoped(app.engine, ws_id, scope_id, name) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "model not found" }
+          err_msg = #clone(msg)
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 404, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, encode_model_form(form))
+  }
+}
+
+fn handle_delete_model_by_id(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.delete_model_by_id", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    model_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid model id"))
+      return
+    }
+    err_msg: str = ""
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      core.delete_model_by_id(app.engine, ws_id, model_id) catch {
+        ok = false
+        msg := core.last_error(app.engine)
+        if msg.len == 0 { msg = "model not found" }
+        err_msg = #clone(msg)
+      }
+    }
+    if !ok {
+      try send_json(res, 404, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, "{\"deleted\":true}")
+  }
+}
+
+fn handle_delete_model(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.delete_model", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    raw_name := http.param(req, "name") catch ""
+    name := decode_url_segment(raw_name)
+    if name.len == 0 {
+      try send_json(res, 400, encode_error("model name required"))
+      return
+    }
+    scope_id := parse_scope_query(req)
+    err_msg: str = ""
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      if scope_id.valid {
+        core.delete_model_scoped(app.engine, ws_id, scope_id, name) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "model not found" }
+          err_msg = #clone(msg)
+        }
+      } else {
+        core.delete_model(app.engine, ws_id, name) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "model not found" }
+          err_msg = #clone(msg)
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 404, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, "{\"deleted\":true}")
+  }
+}
+
+fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.blueprint", limit: 64 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    bp: str = ""
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        bp = core.export_blueprint_dcf(app.engine, ws_id) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 404, encode_error("workspace not found"))
+      return
+    }
+    headers: [5]http.Header
+    headers[0] = .{ name: "Cache-Control", value: "no-store" }
+    n := add_cors_headers(headers[..], 1)
+    try http.respond_str(res, bp, .{
+      status: 200,
+      content_type: "text/plain; charset=utf-8",
+      headers: headers[..n],
+    })
+  }
+}
+

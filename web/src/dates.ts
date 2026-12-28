@@ -84,3 +84,31 @@ export function quickDeferTargets(
     { id: "next_week", label: "Next week (+7d)", shortLabel: "+7d", iso: shiftIsoDay(baseIso, 7).iso },
   ];
 }
+
+/** Number of days in 1-based month `month1` (1..12) of `year`. */
+export function daysInMonth(year: number, month1: number): number {
+  if (month1 === 2) return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  return month1 === 4 || month1 === 6 || month1 === 9 || month1 === 11 ? 30 : 31;
+}
+
+/** Human-friendly relative timestamp (accepts epoch ms or ISO string). */
+export function formatRelativeTime(input: number | string | null | undefined): string {
+  if (input === null || input === undefined || input === "") return "";
+  const ts = typeof input === "number" ? input : Date.parse(input);
+  if (!Number.isFinite(ts)) return typeof input === "string" ? input : "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 15) return "just now";
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const min = Math.floor(diffSec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  const days = Math.floor(hr / 24);
+  if (days < 14) return `${days}d ago`;
+  return new Date(ts).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}

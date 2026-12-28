@@ -130,7 +130,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             onOpenNode={props.onOpenNode}
             onOpenNodeNewTab={props.onOpenNodeNewTab}
             onEditBlock={props.onEditBlock}
-            onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, { currentTarget: el, stopPropagation() {} } as unknown as MouseEvent & { currentTarget: HTMLElement })}
+            onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, el)}
             onContextMenu={openBlockMenuFromContext}
           />
         </Loading>
@@ -148,7 +148,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             onOpenNode={props.onOpenNode}
             onOpenNodeNewTab={props.onOpenNodeNewTab}
             onEditBlock={props.onEditBlock}
-            onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, { currentTarget: el, stopPropagation() {} } as unknown as MouseEvent & { currentTarget: HTMLElement })}
+            onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, el)}
             onContextMenu={openBlockMenuFromContext}
           />
         </Loading>
@@ -167,7 +167,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             onOpenNodeNewTab={props.onOpenNodeNewTab}
             onUpdateBody={(target, body) => props.onUpdateBody(target, body)}
             onEditBlock={props.onEditBlock}
-            onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, { currentTarget: el, stopPropagation() {} } as unknown as MouseEvent & { currentTarget: HTMLElement })}
+            onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, el)}
             onContextMenu={openBlockMenuFromContext}
           />
         </Loading>
@@ -186,7 +186,7 @@ export function createBlockRenderers(deps: BlockRendererDeps) {
             onQuickCreate={props.onQuickCreate}
             onRunAutomationWithInputs={props.onRunAutomationWithInputs}
             onEditBlock={props.onEditBlock}
-            onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, { currentTarget: el, stopPropagation() {} } as unknown as MouseEvent & { currentTarget: HTMLElement })}
+            onOpenMenu={(blk, el) => openBlockMenuFromButton(blk, el)}
             onContextMenu={openBlockMenuFromContext}
           />
         </Loading>
@@ -647,7 +647,7 @@ interface BlockRendererDeps {
   nodesByIdMap: Accessor<Map<number, TrackrNode>>;
   cfgOf: (b: PageBlock) => Record<string, string>;
   expandedBlock: Accessor<PageBlock | null>;
-  openBlockMenuFromButton: (block: PageBlock, ev: MouseEvent) => void;
+  openBlockMenuFromButton: (block: PageBlock, ev: MouseEvent | HTMLElement) => void;
   openBlockMenuFromContext: (block: PageBlock, ev: MouseEvent) => void;
   renderCollectionBase: (
     initialBlock: PageBlock,

@@ -24,7 +24,7 @@ interface CapacitorPluginMap {
   };
 }
 
-interface CapacitorGlobal {
+export interface CapacitorGlobal {
   isNativePlatform?: () => boolean;
   getPlatform?: () => string;
   Plugins?: CapacitorPluginMap;
@@ -32,7 +32,7 @@ interface CapacitorGlobal {
 
 function getCapacitor(): CapacitorGlobal | null {
   if (typeof window === "undefined") return null;
-  const cap = (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor;
+  const cap = window.Capacitor;
   return cap && typeof cap === "object" ? cap : null;
 }
 

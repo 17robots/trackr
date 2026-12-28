@@ -7,7 +7,6 @@ use "core/c"
 use "core/strings"
 use "std/fs"
 use "std/process"
-use vaultname "../core/vaultname"
 
 extern fn trackr_win_self_exe(buf: *u8, cap: c.int) c.int
 extern fn trackr_win_run_window(
@@ -32,13 +31,7 @@ fn platform_default_folder() str!io.IoErr in region {
   home := trimmed_slashes(process.environment_or("USERPROFILE", process.environment_or("HOME", "")))
   if home.len > 0 {
     earlier := strings.format("{}/Trackr", home)
-    if fs.exists(strings.format("{}/.trackr-linked.json", earlier)) ||
-      fs.exists(strings.format("{}/.trackr-server.db", earlier)) {
-      return earlier
-    }
-    for e in fs.list(earlier) catch [] {
-      if strings.ends_with(e.name, vaultname.Extension) { return earlier }
-    }
+    if has_earlier_vault_folder(earlier) { return earlier }
   }
   local := trimmed_slashes(process.environment_or("LOCALAPPDATA", ""))
   if local.len > 0 { return strings.format("{}/Trackr/vaults", local) }
@@ -47,9 +40,7 @@ fn platform_default_folder() str!io.IoErr in region {
 }
 
 fn check_server_exit_cb(ctx: rawptr) c.int {
-  server := #cast(*LocalServer, ctx)
-  if server_has_exited(server) { return 1 }
-  return 0
+  return check_server_exit(#cast(*LocalServer, ctx))
 }
 
 fn platform_try_summon(toggle: bool) bool {
@@ -58,22 +49,6 @@ fn platform_try_summon(toggle: bool) bool {
 }
 
 fn platform_enable_tray_mode() {}
-
-fn windows_url_origin(url: str) str {
-  if url.len < 8 { return "" }
-  prefix: usize = 0
-  if strings.starts_with(url, "http://") {
-    prefix = 7
-  } else if strings.starts_with(url, "https://") {
-    prefix = 8
-  } else {
-    return ""
-  }
-  i := prefix
-  for i < url.len && url[i] != '/' && url[i] != '?' && url[i] != '#' { i += 1 }
-  if i == prefix { return "" }
-  return url[..i]
-}
 
 fn windows_desktop_url_path() str in region {
   local := trimmed_slashes(process.environment_or("LOCALAPPDATA", ""))
@@ -84,26 +59,13 @@ fn windows_desktop_url_path() str in region {
 }
 
 fn platform_run_window(url: str, problem: str, server: *LocalServer) i32 in region {
-  devtools: c.int = 0
-  if process.environment_or("TRACKR_DEVTOOLS", "").len > 0 {
-    devtools = 1
-  }
+  devtools := desktop_devtools_flag()
   url_file: str = ""
   if problem.len == 0 {
-    origin := windows_url_origin(url)
-    if origin.len > 0 {
-      p := windows_desktop_url_path()
-      if p.len > 0 {
-        content := strings.format("{}\n", origin)
-        wrote := true
-        fs.write_all(p, #cast([]const u8, content)) catch { wrote = false }
-        if wrote { url_file = p }
-      }
-    }
+    p := windows_desktop_url_path()
+    if write_desktop_url_at(p, url) { url_file = p }
   }
-  defer {
-    if url_file.len > 0 { fs.remove(url_file) catch {} }
-  }
+  defer remove_desktop_url_at(url_file)
   c_url: cstr = nil
   c_html: cstr = nil
   if problem.len > 0 {

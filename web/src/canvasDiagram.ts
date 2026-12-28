@@ -1,8 +1,10 @@
 import type { TrackrNode } from "./api";
+import { escapeXml } from "./escapeHtml";
 import { explicitView } from "./pageView";
 import { splitCanvasBody } from "./canvasBody";
 
 export { joinCanvasBody, splitCanvasBody } from "./canvasBody";
+export { toggleMarkdownTaskLine } from "./markdownHelpers";
 
 export type CanvasSide = "top" | "right" | "bottom" | "left";
 type CanvasEnd = "none" | "arrow";
@@ -636,19 +638,6 @@ export function extractMarkdownSubpath(md: string, subpath?: string): string {
   return lines.slice(start, end).join("\n").trim();
 }
 
-/** Toggle a `- [ ]` / `- [x]` checkbox at 0-based line index inside a card's Markdown text. */
-export function toggleMarkdownTaskLine(text: string, lineIndex: number): string {
-  const lines = (text || "").split(/\r?\n/);
-  if (lineIndex < 0 || lineIndex >= lines.length) return text;
-  const line = lines[lineIndex];
-  const toggled = line.replace(/^(\s*[-*]\s+\[)([ xX])(\]\s+.*)$/, (_, pre, mark, post) => {
-    return `${pre}${mark.toLowerCase() === "x" ? " " : "x"}${post}`;
-  });
-  if (toggled === line) return text;
-  lines[lineIndex] = toggled;
-  return lines.join("\n");
-}
-
 const CANVAS_WIKILINK_RE = /\[\[([^\]|#\n]+)(?:#[^\]|\n]+)?(?:\|[^\]\n]+)?\]\]/g;
 
 /**
@@ -891,15 +880,6 @@ export function matchCanvasNodeSize(
       height: dim === "height" || dim === "both" ? Math.round(maxH) : n.height,
     };
   });
-}
-
-function escapeXml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
 }
 
 /** Render a standalone SVG representation of a CanvasDocument for crisp SVG/PNG export. */

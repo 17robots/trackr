@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
+import { buildBreadcrumb, isTemplateNode, isTrashedNode, type TrackrNode } from "../api";
 import { pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
@@ -23,20 +23,6 @@ export interface MoveParentModalProps {
   allNodes: TrackrNode[];
   onClose: () => void;
   onSelectParent: (targetParentId: number) => Promise<void>;
-}
-
-function buildBreadcrumb(node: TrackrNode, byId: Map<number, TrackrNode>): string {
-  const parts: string[] = [];
-  const seen = new Set<number>([node.id]);
-  let pid = node.parent_id;
-  while (pid !== null && !seen.has(pid)) {
-    seen.add(pid);
-    const parent = byId.get(pid);
-    if (!parent) break;
-    parts.unshift(parent.title);
-    pid = parent.parent_id;
-  }
-  return parts.join(" / ");
 }
 
 export function MoveParentModal(props: MoveParentModalProps) {
@@ -64,7 +50,7 @@ export function MoveParentModal(props: MoveParentModalProps) {
         id: `node:${n.id}`,
         targetParentId: n.id,
         title: n.title,
-        subtitle: buildBreadcrumb(n, byId) || "Top level",
+        subtitle: buildBreadcrumb(n.parent_id, byId, { excludeId: n.id }) || "Top level",
         icon: pageIcon(n),
         kindLabel: VIEW_LABELS[pageViewOf(n)],
         isCurrent: props.currentParentId === n.id,

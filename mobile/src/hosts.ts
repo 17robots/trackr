@@ -1,6 +1,6 @@
 import { Directory, File, Paths } from "expo-file-system";
 import * as SecureStore from "expo-secure-store";
-import type { SavedServer, ServerMeta } from "./types";
+import { fnv1aHex, type SavedServer, type ServerMeta } from "./types";
 
 // Legacy SecureStore keys (migrated transparently into Paths.document metadata + per-server SecureStore tokens)
 const LEGACY_SERVERS_KEY = "trackr.mobile.servers.v1";
@@ -15,18 +15,16 @@ const FAVORITES_META_FILE = "favorites_v2.json";
 const RECENTS_META_FILE = "recents_v2.json";
 const LAST_WS_META_FILE = "last_ws_v1.json";
 
+export const LOCAL_SERVER_ID = "local-device";
+export const LOCAL_SERVER_URL = "local://device";
+
+export function isLocalServer(srv: SavedServer | null | undefined): boolean {
+  return Boolean(srv && (srv.id === LOCAL_SERVER_ID || srv.activeUrl === LOCAL_SERVER_URL));
+}
+
 const SECURE_STORE_OPTS: SecureStore.SecureStoreOptions = {
   keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
 };
-
-function fnv1aHex(input: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
 
 export function legacyTokenKeyFor(serverId: string): string {
   const safe = (serverId || "").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "default";
@@ -242,13 +240,64 @@ export async function saveSavedServers(
   });
 }
 
-export async function deleteServerToken(serverId: string): Promise<void> {
-  const key = tokenKeyFor(serverId);
-  await SecureStore.deleteItemAsync(key).catch(() => {});
-  const legacyKey = legacyTokenKeyFor(serverId);
-  if (legacyKey !== key) {
-    await SecureStore.deleteItemAsync(legacyKey).catch(() => {});
+export async function ensureLocalServer(): Promise<SavedServer> {
+  const { servers, activeId } = await loadSavedServers();
+  const existing = servers.find((s) => isLocalServer(s));
+  if (existing) return existing;
+
+  const localServer: SavedServer = {
+    id: LOCAL_SERVER_ID,
+    name: "On This Device",
+    urls: [LOCAL_SERVER_URL],
+    activeUrl: LOCAL_SERVER_URL,
+    mode: "vaults",
+    activeVault: "local",
+    activeVaultTitle: "Local Vault",
+    vaults: [
+      {
+        name: "local",
+        title: "Local Vault",
+        path: "/v/local",
+        role: "owner",
+      },
+    ],
+    token: "",
+    username: "local",
+    addedAt: Date.now(),
+  };
+
+  const nextServers = [...servers, localServer];
+  await saveSavedServers(nextServers, activeId ?? localServer.id);
+  return localServer;
+}
+
+export async function updateServerUrls(
+  serverId: string,
+  urls: string[],
+): Promise<SavedServer[]> {
+  const { servers, activeId } = await loadSavedServers();
+  if (serverId === LOCAL_SERVER_ID) {
+    return servers;
   }
+  const cleanUrls = Array.from(new Set(urls.map(normalizeServerUrl).filter(Boolean)));
+  if (cleanUrls.length === 0) {
+    return servers;
+  }
+  let changed = false;
+  const next = servers.map((srv) => {
+    if (srv.id !== serverId) return srv;
+    changed = true;
+    const nextActiveUrl = cleanUrls.includes(srv.activeUrl) ? srv.activeUrl : cleanUrls[0];
+    return {
+      ...srv,
+      urls: cleanUrls,
+      activeUrl: nextActiveUrl,
+    };
+  });
+  if (changed) {
+    await saveSavedServers(next, activeId);
+  }
+  return next;
 }
 
 function legacySingleColonKey(scopeKey: string): string | null {

@@ -30,6 +30,12 @@ jobs:
           bun install --frozen-lockfile
           bun run typecheck
           bun run test
+      - name: Install mobile dependencies & run checks
+        run: |
+          cd mobile
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun test
       - name: Build web UI & pack embedded bundle
         run: |
           cd web
@@ -39,10 +45,12 @@ jobs:
           test "$(stat -c%s server/ui_bundle.bin)" -gt 100000
           test "$(stat -c%s core/report_renderer.mjs.gz)" -gt 10000
           test "$(stat -c%s cli/mcp_server.mjs.gz)" -gt 5000
-      - name: Check & test Dyn core
+      - name: Check & test Dyn
         run: |
           mise exec -- dyn check .
+          mise exec -- dyn check desktop
           mise exec -- dyn test core
+          mise exec -- dyn test server
       - name: Build release binaries
         run: |
           mkdir -p build
@@ -103,7 +111,7 @@ jobs:
           if [[ "$RAW_VER" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
             VERSION="$RAW_VER"
           else
-            VERSION="0.0.0"
+            VERSION="$(bun -e 'const p = await Bun.file("web/package.json").json(); console.log(p.version)')"
           fi
           VERSION="$VERSION" bash packaging/macos/build-dmg.sh
       - uses: actions/upload-artifact@v4

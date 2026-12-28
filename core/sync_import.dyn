@@ -1,0 +1,1254 @@
+// Folder-to-workspace import for plain-file Markdown + DCF mirror sync.
+
+use "core/io"
+use "core/parse"
+use "core/strings"
+use "std/fs"
+use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
+
+fn parse_prop_value(key: str, raw_val: str) PropInput {
+  v := strings.trim(raw_val)
+  if v == "true" {
+    return .{ key: key, val_type: .Bool, val_text: "true", val_bool: orm.some<bool>(true), val_dcf: "true" }
+  }
+  if v == "false" {
+    return .{ key: key, val_type: .Bool, val_text: "false", val_bool: orm.some<bool>(false), val_dcf: "false" }
+  }
+  parsed_int := parse.value<i64>(v) catch {
+    if looks_float_literal(v) {
+      f := parse.value<f64>(v) catch 0.0
+      return .{ key: key, val_type: .Float, val_text: v, val_num: orm.some<f64>(f), val_dcf: v }
+    }
+    return .{ key: key, val_type: .String, val_text: v }
+  }
+  return .{ key: key, val_type: .Int, val_text: v, val_num: orm.some<f64>(#cast(f64, parsed_int)), val_dcf: v }
+}
+
+fn is_preserved_text_prop_type(t: str) bool {
+  return t == "duration" || t == "size" || t == "list" || t == "dcf"
+}
+
+fn prop_matches_existing(cur_props: []const NodeProp, p: PropInput) bool {
+  want_type := prop_type_str(p.val_type)
+  for cp in cur_props {
+    if cp.key == p.key {
+      if cp.val_type == want_type && cp.val_text == p.val_text { return true }
+      // Preserve Duration/Size/List/Dcf typed props when their text matches.
+      if want_type == "string" && is_preserved_text_prop_type(cp.val_type) && cp.val_text == p.val_text {
+        return true
+      }
+      return false
+    }
+  }
+  return false
+}
+
+fn resolve_prop_against_existing(cur_props: []const NodeProp, p: PropInput) PropInput {
+  if p.val_type != .String { return p }
+  for cp in cur_props {
+    if cp.key != p.key { continue }
+    if cp.val_type == "duration" {
+      return .{ key: p.key, val_type: .Duration, val_text: p.val_text, val_dcf: p.val_text }
+    }
+    if cp.val_type == "size" {
+      return .{ key: p.key, val_type: .Size, val_text: p.val_text, val_dcf: p.val_text }
+    }
+    if cp.val_type == "list" {
+      return .{ key: p.key, val_type: .List, val_text: p.val_text, val_dcf: p.val_text }
+    }
+    if cp.val_type == "dcf" {
+      return .{ key: p.key, val_type: .Dcf, val_text: p.val_text, val_dcf: p.val_text }
+    }
+    break
+  }
+  return p
+}
+
+fn same_null_i64(a: orm.Null<i64>, b: orm.Null<i64>) bool {
+  if a.valid != b.valid { return false }
+  if !a.valid { return true }
+  return a.value == b.value
+}
+
+fn would_create_parent_cycle(eng: *const Engine, workspace_id: i64, node_id: i64, new_parent: orm.Null<i64>) bool {
+  if !new_parent.valid || node_id <= 0 { return false }
+  cur_id := new_parent.value
+  for _ in 0..64 {
+    if cur_id == node_id { return true }
+    next_id: i64 = 0
+    has_parent := false
+    region scratch(block: 16 * 1024) {
+      p := get_node(eng, workspace_id, cur_id) catch { break }
+      if p.parent_id.valid {
+        has_parent = true
+        next_id = p.parent_id.value
+      }
+    }
+    if !has_parent { return false }
+    cur_id = next_id
+  }
+  return true
+}
+
+fn disk_file_matches_manifest(manifest_hashes: *const map[str]str, rel_path: str, raw_content: str) bool in region {
+  if manifest_hashes == nil || rel_path.len == 0 { return false }
+  prev := manifest_hashes.*[rel_path] catch ""
+  if prev.len == 0 { return false }
+  return prev == sha256_hex(raw_content)
+}
+
+fn prop_list_has_key(props: []const PropInput, key: str) bool {
+  for p in props {
+    if p.key == key { return true }
+  }
+  return false
+}
+
+fn string_sets_equal(a: []const str, b: []const str) bool {
+  if a.len != b.len { return false }
+  for x in a {
+    found := false
+    for y in b {
+      if x == y {
+        found = true
+        break
+      }
+    }
+    if !found { return false }
+  }
+  return true
+}
+
+// Imports one Markdown file as a page under parent_container_id. A folder's
+// _page.md passes folder_page_id, the page the folder stands for, and
+// updates that page instead.
+fn should_skip_node(skip_ids: *const map[i64]bool, nid: i64) bool {
+  if skip_ids == nil || nid <= 0 { return false }
+  return nid in skip_ids.*
+}
+
+fn apply_imported_node_update(
+  eng: *Engine,
+  workspace_id: i64,
+  node_id: i64,
+  cur: *const Node,
+  parent_container_id: orm.Null<i64>,
+  title: str,
+  body: str,
+  body_same: bool,
+  force_view_mode: str,
+  has_frontmatter: bool,
+  models: []const str,
+  props: []const PropInput,
+  report: *SyncReport,
+) !io.IoErr in region {
+  cur_props := list_props(eng, node_id) catch []
+  cur_models := list_node_models(eng, node_id) catch []
+  changed := false
+  parent_changed := !same_null_i64(cur.parent_id, parent_container_id) && !would_create_parent_cycle(eng, workspace_id, node_id, parent_container_id)
+  view_changed := force_view_mode.len > 0 && cur.view_mode != force_view_mode
+
+  if !titles_match_normalized(cur.title, title) || !body_same || view_changed || parent_changed {
+    vm := orm.none<str>()
+    if force_view_mode.len > 0 { vm = orm.some<str>(force_view_mode) }
+    _ = try update_node(eng, .{
+      workspace_id: workspace_id,
+      id: node_id,
+      title: orm.some<str>(title),
+      body_md: orm.some<str>(body),
+      view_mode: vm,
+      set_parent: parent_changed,
+      parent_id: parent_container_id,
+      actor: "sync",
+    })
+    changed = true
+  }
+  if has_frontmatter && !string_sets_equal(models, cur_models) {
+    models_ok := true
+    set_node_models(eng, workspace_id, node_id, models) catch err {
+      if err != .NotFound && err != .InvalidInput { fail err }
+      models_ok = false
+    }
+    if models_ok { changed = true }
+  }
+  for p in props {
+    if !prop_matches_existing(cur_props, p) {
+      resolved_p := resolve_prop_against_existing(cur_props, p)
+      prop_ok := true
+      set_prop(eng, workspace_id, node_id, resolved_p, "sync") catch err {
+        if err != .InvalidInput && err != .NotFound { fail err }
+        prop_ok = false
+      }
+      if prop_ok { changed = true }
+    }
+  }
+  if has_frontmatter {
+    for cp in cur_props {
+      if !prop_list_has_key(props, cp.key) {
+        try delete_prop(eng, workspace_id, node_id, cp.key, "sync")
+        changed = true
+      }
+    }
+  }
+  if changed {
+    report.nodes_updated += 1
+  }
+}
+
+fn import_markdown_file(
+  eng: *Engine,
+  workspace_id: i64,
+  trust_ids: bool,
+  parent_container_id: orm.Null<i64>,
+  folder_page_id: i64,
+  fallback_title: str,
+  raw_content: str,
+  rel_path: str,
+  forced_collection_tag: str,
+  skip_ids: *const map[i64]bool,
+  manifest_hashes: *const map[str]str,
+  report: *SyncReport,
+) !io.IoErr in region {
+  content := normalize_line_endings(raw_content)
+  node_id: i64 = 0
+  title := fallback_title
+  body := content
+  models: [..]str
+  props: [..]PropInput
+  has_frontmatter := false
+
+  if strings.starts_with(content, "---\n") {
+    rest := content[4..]
+    end_idx: usize = 0
+    found_end := false
+    i: usize = 0
+    for i < rest.len {
+      // Match "\n---\n", "\n---" at EOF, or leading "---\n"
+      if i == 0 && strings.starts_with(rest, "---\n") {
+        end_idx = 0
+        found_end = true
+        break
+      }
+      if i == 0 && rest == "---" {
+        end_idx = 0
+        found_end = true
+        break
+      }
+      if rest[i] == '\n' && i + 3 < rest.len && rest[i + 1] == '-' && rest[i + 2] == '-' && rest[i + 3] == '-' {
+        if i + 4 == rest.len || rest[i + 4] == '\n' {
+          end_idx = i
+          found_end = true
+          break
+        }
+      }
+      i += 1
+    }
+
+    if found_end {
+      has_frontmatter = true
+      fm := rest[..end_idx]
+      body_start := end_idx + 5
+      if end_idx == 0 && (strings.starts_with(rest, "---\n") || rest == "---") {
+        body_start = 4
+      }
+      if body_start <= rest.len {
+        body = rest[body_start..]
+      } else {
+        body = ""
+      }
+
+      // Parse frontmatter lines: key: value
+      pos: usize = 0
+      for pos < fm.len {
+        nl := pos
+        for nl < fm.len && fm[nl] != '\n' { nl += 1 }
+        line := strings.trim(fm[pos..nl])
+        pos = nl + 1
+        if line.len == 0 { continue }
+
+        colon: usize = 0
+        has_colon := false
+        key_start: usize = 0
+        if line[0] == '"' {
+          // A quoted key: skip to its closing quote, past escapes.
+          key_start = 1
+          for key_start < line.len && line[key_start] != '"' {
+            if line[key_start] == '\\' { key_start += 1 }
+            key_start += 1
+          }
+          key_start += 1
+          if key_start > line.len { key_start = line.len }
+        }
+        for j in key_start..line.len {
+          if line[j] == ':' {
+            colon = j
+            has_colon = true
+            break
+          }
+        }
+        if !has_colon || colon == 0 { continue }
+
+        key_quoted := false
+        k := frontmatter_unquote(strings.trim(line[..colon]), &key_quoted)
+        quoted := false
+        v := frontmatter_unquote(strings.trim(line[colon + 1..]), &quoted)
+
+        if key_quoted {
+          if quoted {
+            #push(&props, .{ key: k, val_type: .String, val_text: v })
+          } else {
+            #push(&props, parse_prop_value(k, v))
+          }
+        } else {
+          case k {
+            "id" => {
+              node_id = parse.value<i64>(v) catch 0
+            }
+            "kind" => {
+              // An older export's kind chooses nothing now; it is not a property.
+            }
+            "title" => {
+              if v.len > 0 { title = v }
+            }
+            "models" => {
+              // Split comma-separated model names
+              mp: usize = 0
+              for mp < v.len {
+                cm := mp
+                for cm < v.len && v[cm] != ',' { cm += 1 }
+                mname := strings.trim(v[mp..cm])
+                if mname.len > 0 { #push(&models, mname) }
+                mp = cm + 1
+              }
+            }
+            _ => {
+              if k.len > 0 {
+                if quoted {
+                  #push(&props, .{ key: k, val_type: .String, val_text: v })
+                } else {
+                  #push(&props, parse_prop_value(k, v))
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Update the node the id names when it exists. Ids from a folder this
+  // workspace did not export only count when the title matches too, so a
+  // note from another database never overwrites an unrelated one.
+  if folder_page_id > 0 {
+    node_id = folder_page_id
+  } else if node_id > 0 {
+    existing := get_node(eng, workspace_id, node_id) catch .{}
+    if existing.id == 0 || (!trust_ids && !titles_match_normalized(existing.title, title)) {
+      node_id = 0
+    }
+  }
+  // When importing from another machine/database whose internal SQLite IDs
+  // differ, match an existing sibling page in the same folder by exact title
+  // (with basic NFC normalization) so repeated pulls update in place instead of
+  // creating duplicate pages.
+  if node_id == 0 {
+    siblings := query_collection(eng, .{
+      workspace_id: workspace_id,
+      scope: .Local,
+      container_id: parent_container_id,
+      limit: NoLimit,
+    }) catch []
+    for s in siblings {
+      if titles_match_normalized(s.title, title) {
+        node_id = s.id
+        break
+      }
+    }
+  }
+
+  if forced_collection_tag.len > 0 {
+    has_col_prop := false
+    for p in props[..] {
+      if p.key == "_collection" {
+        has_col_prop = true
+        break
+      }
+    }
+    if !has_col_prop {
+      #push(&props, .{
+        key: "_collection",
+        val_type: .String,
+        val_text: forced_collection_tag,
+      })
+    }
+  }
+
+  if node_id > 0 {
+    cur := get_node(eng, workspace_id, node_id) catch .{}
+    // format_node_markdown appends a single trailing '\n' when body_md had none;
+    // compare accurately so unchanged re-imports don't emit event storms (BUG-04).
+    body_same := cur.body_md == body
+    if !body_same && cur.body_md.len > 0 && cur.body_md[cur.body_md.len - 1] != '\n' && body.len == cur.body_md.len + 1 && body[body.len - 1] == '\n' && body[..cur.body_md.len] == cur.body_md {
+      body_same = true
+    }
+    if should_skip_node(skip_ids, node_id) {
+      // DB edited this node since last tick. If the disk file is unchanged since
+      // the last export, let the DB edit win cleanly without conflict; otherwise
+      // both DB and disk edited this node — preserve the disk edit as a
+      // conflicted copy instead of silently overwriting it on export.
+      if disk_file_matches_manifest(manifest_hashes, rel_path, raw_content) { return }
+      if titles_match_normalized(cur.title, title) && body_same { return }
+      conflict_title := strings.format("{} (conflicted copy from disk)", title)
+      _ = try create_page(eng, .{
+        workspace_id: workspace_id,
+        parent_id: cur.parent_id,
+        title: conflict_title,
+        body_md: body,
+        models: models[..],
+        props: props[..],
+        actor: "sync",
+      })
+      report.nodes_created += 1
+      return
+    }
+    try apply_imported_node_update(
+      eng,
+      workspace_id,
+      node_id,
+      &cur,
+      parent_container_id,
+      title,
+      body,
+      body_same,
+      "",
+      has_frontmatter,
+      models[..],
+      props[..],
+      report,
+    )
+  } else {
+    _ = try create_page(eng, .{
+      workspace_id: workspace_id,
+      parent_id: parent_container_id,
+      title: title,
+      body_md: body,
+      models: models[..],
+      props: props[..],
+      actor: "sync",
+    })
+    report.nodes_created += 1
+  }
+}
+
+fn ensure_container_by_title(
+  eng: *Engine,
+  workspace_id: i64,
+  parent_id: orm.Null<i64>,
+  title: str,
+  view: str,
+  report: *SyncReport,
+) Node!io.IoErr in region {
+  siblings := try query_collection(eng, .{
+    workspace_id: workspace_id,
+    scope: .Local,
+    container_id: parent_id,
+    limit: NoLimit,
+  })
+  for n in siblings {
+    if titles_match_normalized(n.title, title) { return n }
+  }
+  created := try create_page(eng, .{
+    workspace_id: workspace_id,
+    parent_id: parent_id,
+    title: title,
+    view: view,
+    actor: "sync",
+  })
+  report.nodes_created += 1
+  return created.node
+}
+
+struct ContainerMeta {
+  found: bool,
+  id: i64,
+  host_id: i64,
+  title: str,
+  view: str,
+  collection_tag: str,
+}
+
+// Reads folder metadata from hidden .trackr/folders.dcf (zero plumbing files inside user folders).
+fn load_folders_meta_map(root_dir: str) map[str]ContainerMeta in region {
+  out: map[str]ContainerMeta
+  if root_dir.len == 0 || is_symlink_path(root_dir) { return #take(&out) }
+  src := read_text_in_root(.{ path: root_dir }, ".trackr/folders.dcf", 2 * (1024 * 1024)) catch { return #take(&out) }
+  root := dcf.parse_value(src) catch { return #take(&out) }
+  list := dcf.get(root, "folders")
+  count := dcf.length(list)
+  #reserve(&out, count)
+  for i in 0..count {
+    item := dcf.at(list, i)
+    p := strings.trim(dcf.text(dcf.get(item, "path")))
+    if p.len == 0 { continue }
+    out[p] = .{
+      found: true,
+      id: dcf.int64(dcf.get(item, "id")),
+      host_id: dcf.int64(dcf.get(item, "host_id")),
+      title: dcf.text(dcf.get(item, "title")),
+      view: dcf.text(dcf.get(item, "view_mode")),
+      collection_tag: strings.trim(dcf.text(dcf.get(item, "collection_tag"))),
+    }
+  }
+  return #take(&out)
+}
+
+// Looks up metadata for a folder at `rel_path` under `root_dir`, checking
+// .trackr/folders.dcf first and falling back to legacy _container.dcf.
+fn read_folder_meta(root_dir: str, rel_path: str) ContainerMeta in region {
+  m := load_folders_meta_map(root_dir)
+  defer #clear(&m)
+  hit := m[rel_path] catch .{}
+  if hit.found { return hit }
+  return read_container_meta(strings.format("{}/{}", root_dir, rel_path))
+}
+
+// Legacy fallback: id and title from a folder's _container.dcf, when it has one.
+fn read_container_meta(dir: str) ContainerMeta in region {
+  if dir.len == 0 || is_symlink_path(dir) { return .{} }
+  src := read_text_in_root(.{ path: dir }, "_container.dcf", 1 * (1024 * 1024)) catch { return .{} }
+  root := dcf.parse_value(src) catch { return .{ found: true } }
+  return .{
+    found: true,
+    id: dcf.int64(dcf.get(root, "id")),
+    title: dcf.text(dcf.get(root, "title")),
+    view: dcf.text(dcf.get(root, "view_mode")),
+  }
+}
+
+// The page a folder stands for: the one its metadata names when it still exists
+// here, else one titled by that metadata (or the folder name).
+// A folder made by hand becomes a text page.
+fn import_container(
+  eng: *Engine,
+  workspace_id: i64,
+  trust_ids: bool,
+  parent_id: orm.Null<i64>,
+  dir_name: str,
+  meta: ContainerMeta,
+  skip_ids: *const map[i64]bool,
+  report: *SyncReport,
+) Node!io.IoErr in region {
+  if meta.id > 0 {
+    existing := get_node(eng, workspace_id, meta.id) catch .{}
+    same := trust_ids || titles_match_normalized(existing.title, meta.title)
+    if existing.id > 0 && same {
+      if !should_skip_node(skip_ids, existing.id) && !same_null_i64(existing.parent_id, parent_id) && !would_create_parent_cycle(eng, workspace_id, existing.id, parent_id) {
+        updated := update_node(eng, .{
+          workspace_id: workspace_id,
+          id: existing.id,
+          set_parent: true,
+          parent_id: parent_id,
+          actor: "sync",
+        }) catch existing
+        report.nodes_updated += 1
+        return updated
+      }
+      return existing
+    }
+  }
+  title := dir_name
+  if strings.trim(meta.title).len > 0 { title = meta.title }
+  view := normalize_view(meta.view)
+  return try ensure_container_by_title(eng, workspace_id, parent_id, title, view, report)
+}
+
+fn read_md_in_root(root: fs.Root, rel: str) str in region {
+  return read_text_in_root(root, rel, 4 * (1024 * 1024)) catch { return "" }
+}
+
+// Legacy fallback: a folder's _page.md (its page's properties and body), or "".
+fn read_folder_page(dir: str) str in region {
+  if dir.len == 0 || is_symlink_path(dir) { return "" }
+  return read_md_in_root(.{ path: dir }, "_page.md")
+}
+
+struct CollectionFileMeta {
+  found: bool,
+  id: i64,
+  host_id: i64,
+  block_id: i64,
+  title: str,
+  view: str,
+  collection_tag: str,
+  config_dcf: str,
+  body_md: str,
+}
+
+fn read_collection_dcf_in_root(root: fs.Root, rel: str) CollectionFileMeta in region {
+  src := read_text_in_root(root, rel, 2 * (1024 * 1024)) catch { return .{} }
+  parsed := dcf.parse_value(src) catch { return .{ found: true } }
+  return .{
+    found: true,
+    id: dcf.int64(dcf.get(parsed, "id")),
+    host_id: dcf.int64(dcf.get(parsed, "host_id")),
+    block_id: dcf.int64(dcf.get(parsed, "block_id")),
+    title: dcf.text(dcf.get(parsed, "title")),
+    view: dcf.text(dcf.get(parsed, "view_mode")),
+    collection_tag: strings.trim(dcf.text(dcf.get(parsed, "collection_tag"))),
+    config_dcf: dcf.text(dcf.get(parsed, "config_dcf")),
+    body_md: dcf.text(dcf.get(parsed, "body_md")),
+  }
+}
+
+fn ensure_collection_block_config(
+  eng: *Engine,
+  workspace_id: i64,
+  container_id: i64,
+  collection_tag: str,
+  config_dcf: str,
+) in region {
+  if config_dcf.len == 0 || container_id <= 0 { return }
+  existing := list_blocks(eng, workspace_id, container_id) catch []
+  target_id: i64 = 0
+  for b in existing {
+    if b.kind != "collection" { continue }
+    if collection_tag.len == 0 {
+      target_id = b.id
+      break
+    }
+    region scratch(label: "core.sync_col_match", limit: 256 * 1024) {
+      cfg := dcf.parse_value(b.config_dcf) catch { continue }
+      if strings.trim(dcf.text(dcf.get(cfg, "collection_tag"))) == collection_tag {
+        target_id = b.id
+        break
+      }
+    }
+  }
+  _ = upsert_block(eng, .{
+    id: target_id,
+    workspace_id: workspace_id,
+    container_id: container_id,
+    kind: "collection",
+    config_dcf: config_dcf,
+  }, "sync") catch { return }
+}
+
+fn import_canvas_file(
+  eng: *Engine,
+  workspace_id: i64,
+  trust_ids: bool,
+  parent_container_id: orm.Null<i64>,
+  stem: str,
+  canvas_json: str,
+  sibling_md_raw: str,
+  rel_canvas: str,
+  rel_md: str,
+  forced_collection_tag: str,
+  skip_ids: *const map[i64]bool,
+  manifest_hashes: *const map[str]str,
+  report: *SyncReport,
+) !io.IoErr in region {
+  // Parse optional sibling .md frontmatter + prose if present.
+  title := stem
+  prose: str = ""
+  node_id: i64 = 0
+  models: [..]str
+  props: [..]PropInput
+  has_frontmatter := false
+  if sibling_md_raw.len > 0 {
+    norm_md := normalize_line_endings(sibling_md_raw)
+    prose = norm_md
+    if strings.starts_with(norm_md, "---\n") {
+      rest := norm_md[4..]
+      end_idx: usize = 0
+      found_end := false
+      i: usize = 0
+      for i < rest.len {
+        if i == 0 && (strings.starts_with(rest, "---\n") || rest == "---") {
+          end_idx = 0
+          found_end = true
+          break
+        }
+        if rest[i] == '\n' && i + 3 < rest.len && rest[i + 1] == '-' && rest[i + 2] == '-' && rest[i + 3] == '-' {
+          if i + 4 == rest.len || rest[i + 4] == '\n' {
+            end_idx = i
+            found_end = true
+            break
+          }
+        }
+        i += 1
+      }
+      if found_end {
+        has_frontmatter = true
+        fm := rest[..end_idx]
+        body_start := end_idx + 5
+        if end_idx == 0 && (strings.starts_with(rest, "---\n") || rest == "---") { body_start = 4 }
+        if body_start <= rest.len { prose = rest[body_start..] } else { prose = "" }
+        pos: usize = 0
+        for pos < fm.len {
+          nl := pos
+          for nl < fm.len && fm[nl] != '\n' { nl += 1 }
+          line := strings.trim(fm[pos..nl])
+          pos = nl + 1
+          if line.len == 0 { continue }
+          colon: usize = 0
+          has_colon := false
+          key_start: usize = 0
+          if line[0] == '"' {
+            key_start = 1
+            for key_start < line.len && line[key_start] != '"' {
+              if line[key_start] == '\\' { key_start += 1 }
+              key_start += 1
+            }
+            key_start += 1
+            if key_start > line.len { key_start = line.len }
+          }
+          for j in key_start..line.len {
+            if line[j] == ':' {
+              colon = j
+              has_colon = true
+              break
+            }
+          }
+          if !has_colon || colon == 0 { continue }
+          kq := false
+          k := frontmatter_unquote(strings.trim(line[..colon]), &kq)
+          vq := false
+          v := frontmatter_unquote(strings.trim(line[colon + 1..]), &vq)
+          if !kq && k == "id" {
+            node_id = parse.value<i64>(v) catch 0
+          } else if !kq && k == "title" && v.len > 0 {
+            title = v
+          } else if !kq && k == "kind" {
+            // ignored
+          } else if !kq && k == "models" {
+            mp: usize = 0
+            for mp < v.len {
+              cm := mp
+              for cm < v.len && v[cm] != ',' { cm += 1 }
+              mname := strings.trim(v[mp..cm])
+              if mname.len > 0 { #push(&models, mname) }
+              mp = cm + 1
+            }
+          } else if k.len > 0 {
+            if vq {
+              #push(&props, .{ key: k, val_type: .String, val_text: v })
+            } else {
+              #push(&props, parse_prop_value(k, v))
+            }
+          }
+        }
+      }
+    }
+  }
+  if forced_collection_tag.len > 0 {
+    if !prop_list_has_key(props[..], "_collection") {
+      #push(&props, .{ key: "_collection", val_type: .String, val_text: forced_collection_tag })
+    }
+  }
+
+  full_body := join_canvas_body(prose, canvas_json)
+  if node_id > 0 {
+    existing := get_node(eng, workspace_id, node_id) catch .{}
+    if existing.id == 0 || (!trust_ids && !titles_match_normalized(existing.title, title)) {
+      node_id = 0
+    }
+  }
+  if node_id == 0 {
+    siblings := query_collection(eng, .{
+      workspace_id: workspace_id,
+      scope: .Local,
+      container_id: parent_container_id,
+      limit: NoLimit,
+    }) catch []
+    for s in siblings {
+      if titles_match_normalized(s.title, title) {
+        node_id = s.id
+        break
+      }
+    }
+  }
+
+  if node_id > 0 {
+    cur := get_node(eng, workspace_id, node_id) catch .{}
+    if should_skip_node(skip_ids, node_id) {
+      canvas_unchanged := disk_file_matches_manifest(manifest_hashes, rel_canvas, canvas_json)
+      md_unchanged := sibling_md_raw.len == 0 || disk_file_matches_manifest(manifest_hashes, rel_md, sibling_md_raw)
+      if canvas_unchanged && md_unchanged { return }
+      if titles_match_normalized(cur.title, title) && cur.body_md == full_body { return }
+      conflict_title := strings.format("{} (conflicted copy from disk)", title)
+      _ = try create_page(eng, .{
+        workspace_id: workspace_id,
+        parent_id: cur.parent_id,
+        title: conflict_title,
+        view: "canvas",
+        body_md: full_body,
+        models: models[..],
+        props: props[..],
+        actor: "sync",
+      })
+      report.nodes_created += 1
+      return
+    }
+    try apply_imported_node_update(
+      eng,
+      workspace_id,
+      node_id,
+      &cur,
+      parent_container_id,
+      title,
+      full_body,
+      cur.body_md == full_body,
+      "canvas",
+      has_frontmatter,
+      models[..],
+      props[..],
+      report,
+    )
+  } else {
+    _ = try create_page(eng, .{
+      workspace_id: workspace_id,
+      parent_id: parent_container_id,
+      title: title,
+      view: "canvas",
+      body_md: full_body,
+      models: models[..],
+      props: props[..],
+      actor: "sync",
+    })
+    report.nodes_created += 1
+  }
+}
+
+fn walk_import_dir(
+  eng: *Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  trust_ids: bool,
+  dir_path: str,
+  rel_prefix: str,
+  folders_meta: *const map[str]ContainerMeta,
+  parent_container_id: orm.Null<i64>,
+  forced_collection_tag: str,
+  skip_ids: *const map[i64]bool,
+  manifest_hashes: *const map[str]str,
+  is_root: bool,
+  depth: i32,
+  report: *SyncReport,
+) !io.IoErr {
+  if depth > 32 || is_symlink_path(dir_path) { return }
+  dir_root := fs.Root{ path: dir_path }
+  region dir_reg {
+    entries := try fs.list(dir_path)
+    handled_md: map[str]bool
+    handled_col: map[str]bool
+    #reserve(&handled_md, entries.len)
+    #reserve(&handled_col, entries.len)
+
+    // Pass 1: directories (page folders, .collection.dcf collection pages, embedded collections, and hand-made folders).
+    for entry in entries {
+      name := entry.name
+      if name.len == 0 || name[0] == '.' { continue }
+      if entry.kind == .Symlink { continue }
+      region scratch(label: "core.sync_import_dir", limit: 8 * 1024 * 1024) {
+        full := strings.format("{}/{}", dir_path, name)
+        info := fs.link_metadata(full) catch { continue }
+        if fs.is_symbolic_link(info) || !fs.is_directory(info) { continue }
+
+        rel := name
+        if rel_prefix.len > 0 { rel = strings.format("{}/{}", rel_prefix, name) }
+        col_dcf_name := strings.format("{}.collection.dcf", name)
+        col_meta := read_collection_dcf_in_root(dir_root, col_dcf_name)
+        if col_meta.found {
+          lower_name := unicode_fold_key(name)
+          in dir_reg { handled_col[#clone(lower_name)] = true }
+        }
+
+        meta := folders_meta[rel] catch .{}
+        if !meta.found {
+          meta = read_container_meta(full)
+        }
+        if col_meta.found {
+          meta = .{
+            found: true,
+            id: col_meta.id,
+            host_id: col_meta.host_id,
+            title: col_meta.title,
+            view: col_meta.view,
+            collection_tag: col_meta.collection_tag,
+          }
+        }
+
+        sibling_md_name := strings.format("{}.md", name)
+        sibling_md_info := fs.metadata_in(dir_root, sibling_md_name) catch .{}
+        has_sibling_md := fs.is_file(sibling_md_info)
+
+        // Skip root assets/ (mirrored attachments) and legacy root models/ (if not a real user page).
+        if is_root && name == "assets" && !meta.found && !has_sibling_md { continue }
+        if is_root && name == "models" && !meta.found && !has_sibling_md { continue }
+
+        // Embedded collection subfolder (e.g. Home/Tasks.collection.dcf + Home/Tasks/):
+        // ensure its collection block exists on parent_container_id, then import its items with _collection = tag.
+        if meta.collection_tag.len > 0 {
+          if col_meta.found && col_meta.config_dcf.len > 0 && parent_container_id.valid {
+            if gate != nil { sq.checkout(gate) }
+            ensure_collection_block_config(
+              eng,
+              workspace_id,
+              parent_container_id.value,
+              meta.collection_tag,
+              col_meta.config_dcf,
+            )
+            if gate != nil { sq.checkin(gate) }
+          }
+          try walk_import_dir(
+            eng,
+            gate,
+            workspace_id,
+            trust_ids,
+            full,
+            rel,
+            folders_meta,
+            parent_container_id,
+            meta.collection_tag,
+            skip_ids,
+            manifest_hashes,
+            false,
+            depth + 1,
+            report,
+          )
+          continue
+        }
+
+        page_raw := ""
+        page_rel := ""
+        if has_sibling_md {
+          lower_name := unicode_fold_key(name)
+          in dir_reg { handled_md[#clone(lower_name)] = true }
+          page_raw = read_md_in_root(dir_root, sibling_md_name)
+          page_rel = strings.format("{}.md", rel)
+        } else {
+          page_raw = read_folder_page(full)
+          page_rel = strings.format("{}/_page.md", rel)
+        }
+
+        if gate != nil { sq.checkout(gate) }
+        cont := import_container(eng, workspace_id, trust_ids, parent_container_id, name, meta, skip_ids, report) catch err {
+          if gate != nil { sq.checkin(gate) }
+          fail err
+        }
+        if col_meta.found && !should_skip_node(skip_ids, cont.id) {
+          if col_meta.body_md.len > 0 && cont.body_md != col_meta.body_md {
+            _ = update_node(eng, .{
+              workspace_id: workspace_id,
+              id: cont.id,
+              body_md: orm.some<str>(col_meta.body_md),
+              actor: "sync",
+            }) catch err {
+              if gate != nil { sq.checkin(gate) }
+              fail err
+            }
+            report.nodes_updated += 1
+          }
+          if col_meta.config_dcf.len > 0 {
+            ensure_collection_block_config(eng, workspace_id, cont.id, "", col_meta.config_dcf)
+          }
+        }
+        if page_raw.len > 0 {
+          import_markdown_file(
+            eng,
+            workspace_id,
+            trust_ids,
+            parent_container_id,
+            cont.id,
+            cont.title,
+            page_raw,
+            page_rel,
+            forced_collection_tag,
+            skip_ids,
+            manifest_hashes,
+            report,
+          ) catch err {
+            if gate != nil { sq.checkin(gate) }
+            fail err
+          }
+        }
+        if gate != nil { sq.checkin(gate) }
+
+        try walk_import_dir(
+          eng,
+          gate,
+          workspace_id,
+          trust_ids,
+          full,
+          rel,
+          folders_meta,
+          orm.some<i64>(cont.id),
+          "",
+          skip_ids,
+          manifest_hashes,
+          false,
+          depth + 1,
+          report,
+        )
+      }
+    }
+
+    // Pass 1b: standalone *.collection.dcf files whose sibling folder doesn't exist yet
+    // (e.g., an empty collection cloned from Git, which does not track empty directories).
+    for entry in entries {
+      name := entry.name
+      if name.len == 0 || name[0] == '.' { continue }
+      if entry.kind == .Symlink { continue }
+      if !strings.ends_with(name, ".collection.dcf") { continue }
+      stem := name[..name.len - 15]
+      region scratch(label: "core.sync_import_col", limit: 8 * 1024 * 1024) {
+        if unicode_fold_key(stem) in handled_col { continue }
+        col_meta := read_collection_dcf_in_root(dir_root, name)
+        if !col_meta.found { continue }
+        if gate != nil { sq.checkout(gate) }
+        if col_meta.collection_tag.len > 0 {
+          if col_meta.config_dcf.len > 0 && parent_container_id.valid {
+            ensure_collection_block_config(
+              eng,
+              workspace_id,
+              parent_container_id.value,
+              col_meta.collection_tag,
+              col_meta.config_dcf,
+            )
+          }
+          if gate != nil { sq.checkin(gate) }
+          continue
+        }
+        meta := ContainerMeta{
+          found: true,
+          id: col_meta.id,
+          title: col_meta.title,
+          view: col_meta.view,
+        }
+        if meta.view.len == 0 { meta.view = "collection" }
+        cont := import_container(eng, workspace_id, trust_ids, parent_container_id, stem, meta, skip_ids, report) catch err {
+          if gate != nil { sq.checkin(gate) }
+          fail err
+        }
+        if col_meta.body_md.len > 0 && cont.body_md != col_meta.body_md && !should_skip_node(skip_ids, cont.id) {
+          _ = update_node(eng, .{
+            workspace_id: workspace_id,
+            id: cont.id,
+            body_md: orm.some<str>(col_meta.body_md),
+            actor: "sync",
+          }) catch err {
+            if gate != nil { sq.checkin(gate) }
+            fail err
+          }
+          report.nodes_updated += 1
+        }
+        if col_meta.config_dcf.len > 0 && !should_skip_node(skip_ids, cont.id) {
+          ensure_collection_block_config(eng, workspace_id, cont.id, "", col_meta.config_dcf)
+        }
+        if gate != nil { sq.checkin(gate) }
+      }
+    }
+
+    // Pass 2: .canvas files (JSON Canvas 1.0), pairing with optional sibling Name.md prose.
+    for entry in entries {
+      name := entry.name
+      if name.len == 0 || name[0] == '.' { continue }
+      if entry.kind == .Symlink { continue }
+      if !strings.ends_with(name, ".canvas") { continue }
+      stem := name[..name.len - 7]
+      region scratch(label: "core.sync_import_canvas", limit: 8 * 1024 * 1024) {
+        canvas_raw := read_text_in_root(dir_root, name, 4 * (1024 * 1024)) catch { continue }
+        rel_canvas := name
+        rel_md := strings.format("{}.md", stem)
+        if rel_prefix.len > 0 {
+          rel_canvas = strings.format("{}/{}", rel_prefix, name)
+          rel_md = strings.format("{}/{}.md", rel_prefix, stem)
+        }
+        sibling_md_name := strings.format("{}.md", stem)
+        sibling_md_raw := read_text_in_root(dir_root, sibling_md_name, 4 * (1024 * 1024)) catch ""
+        if sibling_md_raw.len > 0 || fs.is_file(fs.metadata_in(dir_root, sibling_md_name) catch .{}) {
+          lower_stem := unicode_fold_key(stem)
+          in dir_reg { handled_md[#clone(lower_stem)] = true }
+        }
+        if gate != nil { sq.checkout(gate) }
+        import_canvas_file(
+          eng,
+          workspace_id,
+          trust_ids,
+          parent_container_id,
+          stem,
+          canvas_raw,
+          sibling_md_raw,
+          rel_canvas,
+          rel_md,
+          forced_collection_tag,
+          skip_ids,
+          manifest_hashes,
+          report,
+        ) catch err {
+          if gate != nil { sq.checkin(gate) }
+          fail err
+        }
+        if gate != nil { sq.checkin(gate) }
+      }
+    }
+
+    // Pass 3: standalone leaf .md files (skipping sibling Name.md already imported with Name/ or Name.canvas).
+    for entry in entries {
+      name := entry.name
+      if name.len == 0 || name[0] == '.' { continue }
+      if entry.kind == .Symlink { continue }
+      if !strings.ends_with(name, ".md") { continue }
+      if !is_root && name == "_page.md" { continue }
+      stem := name[..name.len - 3]
+      region scratch(label: "core.sync_import_md", limit: 8 * 1024 * 1024) {
+        if unicode_fold_key(stem) in handled_md { continue }
+        raw := read_text_in_root(dir_root, name, 4 * (1024 * 1024)) catch { continue }
+        rel_md := name
+        if rel_prefix.len > 0 { rel_md = strings.format("{}/{}", rel_prefix, name) }
+        if gate != nil { sq.checkout(gate) }
+        import_markdown_file(
+          eng,
+          workspace_id,
+          trust_ids,
+          parent_container_id,
+          0,
+          stem,
+          raw,
+          rel_md,
+          forced_collection_tag,
+          skip_ids,
+          manifest_hashes,
+          report,
+        ) catch err {
+          if gate != nil { sq.checkin(gate) }
+          fail err
+        }
+        if gate != nil { sq.checkin(gate) }
+      }
+    }
+  }
+}
+
+fn import_assets_from_dir(eng: *Engine, gate: *sq.Gate, workspace_id: i64, assets_dir: str) in region {
+  if !fs.exists(assets_dir) || is_symlink_path(assets_dir) { return }
+  assets_root := fs.Root{ path: assets_dir }
+  entries := fs.list(assets_dir) catch []
+  for e in entries {
+    if e.name.len == 0 || e.name[0] == '.' || e.kind == .Symlink { continue }
+    region scratch(label: "core.sync_import_asset", limit: 72 * 1024 * 1024) {
+      f := fs.open_in(assets_root, e.name) catch { continue }
+      defer fs.close(&f)
+      info := fs.file_metadata(&f) catch { continue }
+      if !fs.is_file(info) || info.size == 0 || info.size > 64 * 1024 * 1024 { continue }
+      data := fs.read_contents(&f, 64 * (1024 * 1024)) catch { continue }
+      if data.len == 0 { continue }
+      hash_hex := sha256_hex(data)
+      if gate != nil { sq.checkout(gate) }
+      existing := orm.query_sql<IdRow>(
+        &eng.db,
+        "SELECT id FROM attachments WHERE workspace_id = {} AND hash = {} LIMIT 1",
+        workspace_id,
+        hash_hex,
+      ) catch []
+      if existing.len == 0 {
+        _ = save_blob(eng, workspace_id, orm.none<i64>(), e.name, "", data) catch .{}
+      }
+      if gate != nil { sq.checkin(gate) }
+    }
+  }
+}
+
+fn import_models_from_dir(eng: *Engine, gate: *sq.Gate, workspace_id: i64, models_dir: str, report: *SyncReport) in region {
+  if !fs.exists(models_dir) || is_symlink_path(models_dir) { return }
+  models_root := fs.Root{ path: models_dir }
+  mentries := fs.list(models_dir) catch []
+  for e in mentries {
+    if e.kind == .Symlink { continue }
+    if strings.ends_with(e.name, ".schema.dcf") {
+      mname := e.name[..e.name.len - 11]
+      src := read_text_in_root(models_root, e.name, 1 * (1024 * 1024)) catch { continue }
+      if gate != nil { sq.checkout(gate) }
+      _ = upsert_model(eng, .{
+        workspace_id: workspace_id,
+        name: mname,
+        schema_dcf: src,
+      }) catch {
+        if gate != nil { sq.checkin(gate) }
+        continue
+      }
+      if gate != nil { sq.checkin(gate) }
+      report.models_synced += 1
+    }
+  }
+}
+
+fn load_db_touched_nodes(eng: *const Engine, workspace_id: i64, since_seq: i64) map[i64]bool in region {
+  out: map[i64]bool
+  rows := orm.query_sql<IdRow>(
+    &eng.db,
+    "SELECT DISTINCT node_id AS id FROM events_log WHERE workspace_id = {} AND seq > {} AND node_id IS NOT NULL",
+    workspace_id,
+    since_seq,
+  ) catch []
+  #reserve(&out, rows.len)
+  for r in rows {
+    if r.id > 0 { out[r.id] = true }
+  }
+  return #take(&out)
+}
+
+fn import_workspace_dir_opt(
+  eng: *Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  dir_path: str,
+  skip_ids: *const map[i64]bool,
+) SyncReport!io.IoErr in region {
+  if is_symlink_path(dir_path) { fail .PermissionDenied }
+  report := SyncReport{}
+
+  // 1. Import model schemas from .trackr/models/ (fallback to legacy models/).
+  dot_dir := strings.format("{}/.trackr", dir_path)
+  dot_models := strings.format("{}/models", dot_dir)
+  if !is_symlink_path(dot_dir) && fs.exists(dot_models) {
+    import_models_from_dir(eng, gate, workspace_id, dot_models, &report)
+  } else {
+    import_models_from_dir(eng, gate, workspace_id, strings.format("{}/models", dir_path), &report)
+  }
+
+  // 2. Recursively import folders, embedded collections & Markdown files.
+  if gate != nil { sq.checkout(gate) }
+  origin := workspace_origin(eng, workspace_id)
+  if gate != nil { sq.checkin(gate) }
+  marker := read_sync_origin(dir_path)
+  trust_ids := origin.len > 0 && origin == marker
+  folders_meta := load_folders_meta_map(dir_path)
+  defer #clear(&folders_meta)
+  manifest_hashes := load_mirror_manifest_hashes(dir_path)
+  defer #clear(&manifest_hashes)
+  try walk_import_dir(
+    eng,
+    gate,
+    workspace_id,
+    trust_ids,
+    dir_path,
+    "",
+    &folders_meta,
+    orm.none<i64>(),
+    "",
+    skip_ids,
+    &manifest_hashes,
+    true,
+    0,
+    &report,
+  )
+
+  // 3. Import new files placed into root assets/ (skips hashes already stored).
+  import_assets_from_dir(eng, gate, workspace_id, strings.format("{}/assets", dir_path))
+  return report
+}
+

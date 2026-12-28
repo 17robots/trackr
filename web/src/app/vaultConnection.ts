@@ -36,7 +36,7 @@ import {
 } from "../workspacePrefs";
 import { idList, type WorkspaceSettingsPatch } from "./workspaceSettings";
 import { loadSavedVimMode, saveVimMode, setStorageVault, takeLegacyIds } from "../workspacePrefs";
-import { isLocalVaultUrl, isMobileOfflineEnabled } from "./localVaults";
+import { isLocalVaultUrl, isMobileOfflineEnabled, isRelayVaultUrl } from "./localVaults";
 import { applyOfflineOpsToNodes, countOfflineEditsFor } from "./offlineEdits";
 import { hasDirtyBodiesFor, isBodyDirtyFor, latestDirtyBodyFor } from "./pageBodies";
 import {
@@ -45,10 +45,6 @@ import {
   setSnapshotUserScope,
   writeVaultSnapshot,
 } from "./vaultSnapshotCache";
-
-function isRelayVaultUrl(url: string): boolean {
-  return url.trim().toLowerCase().startsWith("relay://");
-}
 
 export interface VaultConnectionDeps {
   setVaults: Setter<VaultConnection[]>;
@@ -406,9 +402,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     // Hydrate from IndexedDB immediately when offline, or after a brief 140ms grace window
     // on slow mobile connections (so fast local/LAN loads never flash stale cached data).
     const bootMeta =
-      typeof window !== "undefined"
-        ? ((window as unknown as { __trackrBootMeta?: { user?: { username?: string } } }).__trackrBootMeta ?? null)
-        : null;
+      typeof window !== "undefined" ? (window.__trackrBootMeta ?? null) : null;
     if (bootMeta?.user?.username && typeof window !== "undefined" && window.location?.origin) {
       setSnapshotUserScope(window.location.origin, bootMeta.user.username);
     } else if (bootMeta?.user?.username) {

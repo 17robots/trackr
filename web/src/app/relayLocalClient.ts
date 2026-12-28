@@ -251,7 +251,7 @@ export class RelayLocalClient extends TrackrClient {
     await syncLocalRelayState(state);
     return {
       name: "trackr-direct-relay",
-      version: "0.11.0",
+      version: typeof __TRACKR_APP_VERSION__ === "string" ? __TRACKR_APP_VERSION__ : "0.0.0",
       protocol: "relay-e2ee-v1",
       auth: "none",
       workspaces: listWorkspacesFromState(state),
@@ -323,7 +323,7 @@ export class RelayLocalClient extends TrackrClient {
       updated_at: now,
     };
     state.nodes[String(id)] = raw;
-    recordPendingChange(state, "nodes", [id], raw as unknown as Record<string, unknown>, null, true);
+    recordPendingChange(state, "nodes", [id], raw, null, true);
 
     const madeBlocks: PageBlock[] = [];
     if (view === "collection" && !input.own_blocks) {
@@ -343,7 +343,7 @@ export class RelayLocalClient extends TrackrClient {
         trash_after: "",
       };
       state.container_blocks[String(bid)] = blk;
-      recordPendingChange(state, "container_blocks", [bid], blk as unknown as Record<string, unknown>, null, true);
+      recordPendingChange(state, "container_blocks", [bid], blk, null, true);
       madeBlocks.push({
         id: blk.id,
         workspace_id: blk.workspace_id,
@@ -371,7 +371,7 @@ export class RelayLocalClient extends TrackrClient {
         if (v === null || v === undefined) continue;
         const pr = apiValueToPropRow(wsId, id, k, v);
         state.node_props[`${id}:${k}`] = pr;
-        recordPendingChange(state, "node_props", [id, k], pr as unknown as Record<string, unknown>, null, true);
+        recordPendingChange(state, "node_props", [id, k], pr, null, true);
       }
     }
 
@@ -408,8 +408,8 @@ export class RelayLocalClient extends TrackrClient {
       state,
       "nodes",
       [id],
-      next as unknown as Record<string, unknown>,
-      before as unknown as Record<string, unknown>,
+      next,
+      before,
       false,
     );
 
@@ -424,7 +424,7 @@ export class RelayLocalClient extends TrackrClient {
       for (const [k, nm] of Object.entries(state.node_models)) {
         if (nm.node_id === id && !wantedIds.has(nm.model_id)) {
           delete state.node_models[k];
-          recordPendingChange(state, "node_models", [id, nm.model_id], null, nm as unknown as Record<string, unknown>, false);
+          recordPendingChange(state, "node_models", [id, nm.model_id], null, nm, false);
         }
       }
       for (const mid of wantedIds) {
@@ -444,7 +444,7 @@ export class RelayLocalClient extends TrackrClient {
         if (val === null) {
           if (prev) {
             delete state.node_props[k];
-            recordPendingChange(state, "node_props", [id, key], null, prev as unknown as Record<string, unknown>, false);
+            recordPendingChange(state, "node_props", [id, key], null, prev, false);
           }
         } else {
           const pr = apiValueToPropRow(wsId, id, key, val);
@@ -453,8 +453,8 @@ export class RelayLocalClient extends TrackrClient {
             state,
             "node_props",
             [id, key],
-            pr as unknown as Record<string, unknown>,
-            prev as unknown as Record<string, unknown> | null,
+            pr,
+            prev,
             prev === null,
           );
         }
@@ -496,7 +496,7 @@ export class RelayLocalClient extends TrackrClient {
         const prev = state.node_props[k] ?? null;
         const pr = apiValueToPropRow(wsId, nid, key, val);
         state.node_props[k] = pr;
-        recordPendingChange(state, "node_props", [nid, key], pr as unknown as Record<string, unknown>, prev as unknown as Record<string, unknown> | null, prev === null);
+        recordPendingChange(state, "node_props", [nid, key], pr, prev, prev === null);
       }
       trashedNodes.push(hydrateNode(state, raw));
       const children = childrenByParent.get(nid);
@@ -511,7 +511,7 @@ export class RelayLocalClient extends TrackrClient {
       if (!blk || blk.workspace_id !== wsId) continue;
       const before = { ...blk };
       blk.trashed = stamp;
-      recordPendingChange(state, "container_blocks", [bid], blk as unknown as Record<string, unknown>, before as unknown as Record<string, unknown>, false);
+      recordPendingChange(state, "container_blocks", [bid], blk, before, false);
       trashedBlockIds.push(bid);
     }
 
@@ -535,7 +535,7 @@ export class RelayLocalClient extends TrackrClient {
         const prev = state.node_props[k];
         if (prev) {
           delete state.node_props[k];
-          recordPendingChange(state, "node_props", [nid, key], null, prev as unknown as Record<string, unknown>, false);
+          recordPendingChange(state, "node_props", [nid, key], null, prev, false);
         }
       }
       restoredNodes.push(hydrateNode(state, raw));
@@ -553,7 +553,7 @@ export class RelayLocalClient extends TrackrClient {
         if (b.trashed === what.stamp) {
           const before = { ...b };
           b.trashed = "";
-          recordPendingChange(state, "container_blocks", [b.id], b as unknown as Record<string, unknown>, before as unknown as Record<string, unknown>, false);
+          recordPendingChange(state, "container_blocks", [b.id], b, before, false);
           restoredBlocks.push({
             id: b.id, workspace_id: b.workspace_id, container_id: b.container_id,
             kind: b.kind, config_dcf: b.config_dcf,
@@ -565,7 +565,7 @@ export class RelayLocalClient extends TrackrClient {
       if (b) {
         const before = { ...b };
         b.trashed = "";
-        recordPendingChange(state, "container_blocks", [b.id], b as unknown as Record<string, unknown>, before as unknown as Record<string, unknown>, false);
+        recordPendingChange(state, "container_blocks", [b.id], b, before, false);
         restoredBlocks.push({
           id: b.id, workspace_id: b.workspace_id, container_id: b.container_id,
           kind: b.kind, config_dcf: b.config_dcf,
@@ -601,7 +601,7 @@ export class RelayLocalClient extends TrackrClient {
       const prev = state.nodes[String(nid)];
       if (prev && prev.workspace_id === wsId) {
         delete state.nodes[String(nid)];
-        recordPendingChange(state, "nodes", [nid], null, prev as unknown as Record<string, unknown>, false);
+        recordPendingChange(state, "nodes", [nid], null, prev, false);
         deleted++;
       }
     }
@@ -609,7 +609,7 @@ export class RelayLocalClient extends TrackrClient {
       const prev = state.container_blocks[String(bid)];
       if (prev && prev.workspace_id === wsId) {
         delete state.container_blocks[String(bid)];
-        recordPendingChange(state, "container_blocks", [bid], null, prev as unknown as Record<string, unknown>, false);
+        recordPendingChange(state, "container_blocks", [bid], null, prev, false);
         deleted++;
       }
     }
@@ -678,7 +678,7 @@ export class RelayLocalClient extends TrackrClient {
       trash_after: "",
     };
     state.container_blocks[String(bid)] = raw;
-    recordPendingChange(state, "container_blocks", [bid], raw as unknown as Record<string, unknown>, null, true);
+    recordPendingChange(state, "container_blocks", [bid], raw, null, true);
     await this.persistAndSync(state);
     return {
       block: {
@@ -718,8 +718,8 @@ export class RelayLocalClient extends TrackrClient {
       state,
       "container_blocks",
       [raw.id],
-      raw as unknown as Record<string, unknown>,
-      before as unknown as Record<string, unknown> | null,
+      raw,
+      before,
       before === null,
     );
     await this.persistAndSync(state);
@@ -761,8 +761,8 @@ export class RelayLocalClient extends TrackrClient {
       state,
       "models",
       [raw.id],
-      raw as unknown as Record<string, unknown>,
-      before as unknown as Record<string, unknown> | null,
+      raw,
+      before,
       before === null,
     );
     await this.persistAndSync(state);
@@ -784,7 +784,7 @@ export class RelayLocalClient extends TrackrClient {
       created_at: new Date().toISOString(),
     };
     state.workspaces[String(id)] = raw;
-    recordPendingChange(state, "workspaces", [id], raw as unknown as Record<string, unknown>, null, true);
+    recordPendingChange(state, "workspaces", [id], raw, null, true);
     await this.persistAndSync(state);
     return raw;
   }
@@ -795,7 +795,7 @@ export class RelayLocalClient extends TrackrClient {
     if (!cur) throw new Error("workspace not found");
     const before = { ...cur };
     cur.name = name;
-    recordPendingChange(state, "workspaces", [wsId], cur as unknown as Record<string, unknown>, before as unknown as Record<string, unknown>, false);
+    recordPendingChange(state, "workspaces", [wsId], cur, before, false);
     await this.persistAndSync(state);
     return cur;
   }
@@ -806,7 +806,7 @@ export class RelayLocalClient extends TrackrClient {
     if (!cur) throw new Error("workspace not found");
     const before = { ...cur };
     cur.settings_dcf = settings_dcf;
-    recordPendingChange(state, "workspaces", [wsId], cur as unknown as Record<string, unknown>, before as unknown as Record<string, unknown>, false);
+    recordPendingChange(state, "workspaces", [wsId], cur, before, false);
     await this.persistAndSync(state);
     return cur;
   }
@@ -874,7 +874,7 @@ export class RelayLocalClient extends TrackrClient {
       created_at: new Date().toISOString(),
     };
     state.attachments[String(id)] = raw;
-    recordPendingChange(state, "attachments", [id], raw as unknown as Record<string, unknown>, null, true);
+    recordPendingChange(state, "attachments", [id], raw, null, true);
     await this.persistAndSync(state);
     // Warm the tracked browser Object URL cache for instant render while returning the
     // stable `relay-blob://<uid>/<hash>` URL so Markdown survives reloads, sync, and promotion.

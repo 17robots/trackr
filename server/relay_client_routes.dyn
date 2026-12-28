@@ -16,14 +16,6 @@ use core "../core"
 use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
-fn trim_trailing_slash(s: str) str {
-  out := strings.trim(s)
-  for out.len > 0 && out[out.len - 1] == '/' {
-    out = out[..out.len - 1]
-  }
-  return out
-}
-
 fn relay_http_call_pooled(
   pool: *core.SafeHttpPool,
   base_url: str,
@@ -33,7 +25,7 @@ fn relay_http_call_pooled(
   content_type: str,
   body: []const u8,
 ) http.ClientResponse!io.IoErr in region {
-  url := strings.format("{}{}", trim_trailing_slash(base_url), path)
+  url := strings.format("{}{}", core.trim_trailing_slashes(strings.trim(base_url)), path)
   // Apply SSRF filtering on relay URLs (allow loopback/private only on local non-exposed servers — API-SEC-13).
   allow_priv := !server_is_exposed()
   if token.len > 0 {
@@ -116,7 +108,7 @@ fn upload_encrypted_blobs_for(
         bdir = core.blobs_dir(app.engine)
       }
       if bdir.len == 0 || !core.is_valid_blob_hash(h) { fail .NotFound }
-      plain := fs.read_in(fs.Root{ path: bdir }, h, 64 * (1024 * 1024)) catch { fail .NotFound }
+      plain := fs.read_in(.{ path: bdir }, h, 64 * (1024 * 1024)) catch { fail .NotFound }
       enc := try core.seal_blob(keys, cfg.vault_uid, h, plain)
       bid := core.blind_blob_id(keys, h)
       path := strings.format("/relay/v1/vaults/{}/blobs/{}", cfg.vault_uid, bid)
@@ -785,7 +777,7 @@ fn handle_vault_relay_connect(res: *http.Response, req: *const http.Request, app
   if !(try require_vault_owner(res)) { return }
   region req_reg(label: "server.vault_relay_connect", limit: 64 * 1024 * 1024) {
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
-    relay_url := trim_trailing_slash(json.get<str>(doc, "relay_url") catch "")
+    relay_url := core.trim_trailing_slashes(strings.trim(json.get<str>(doc, "relay_url") catch ""))
     email := strings.trim(json.get<str>(doc, "email") catch "")
     pw := json.get<str>(doc, "password") catch ""
     passphrase := json.get<str>(doc, "passphrase") catch ""
@@ -866,7 +858,7 @@ fn handle_vault_relay_list_vaults(res: *http.Response, req: *const http.Request,
   if !(try require_vault_owner(res)) { return }
   region req_reg(label: "server.vault_relay_list_vaults", limit: 16 * 1024 * 1024) {
     doc := json.parse_borrowed_bytes(req.body) catch &json.Nil
-    relay_url := trim_trailing_slash(json.get<str>(doc, "relay_url") catch "")
+    relay_url := core.trim_trailing_slashes(strings.trim(json.get<str>(doc, "relay_url") catch ""))
     email := strings.trim(json.get<str>(doc, "email") catch "")
     pw := json.get<str>(doc, "password") catch ""
     passphrase := json.get<str>(doc, "passphrase") catch ""

@@ -280,7 +280,7 @@ pub fn ph_ensure_owner_token(store: *PublishHostStore, static_token: str) Publis
     if rows.len == 0 { fail .NotFound }
     acc_id = rows[0].id
   }
-  th := sha256_hex_str(static_token)
+  th := sha256_hex(static_token)
   now := now_iso()
   _ = orm.exec_sql(
     &store.db,
@@ -294,7 +294,7 @@ pub fn ph_ensure_owner_token(store: *PublishHostStore, static_token: str) Publis
 
 pub fn ph_issue_token(store: *PublishHostStore, account_id: i64, label: str) str!io.IoErr in region {
   tok := try ph_random_token()
-  th := sha256_hex_str(tok)
+  th := sha256_hex(tok)
   now := now_iso()
   _ = try orm.exec_sql(
     &store.db,
@@ -310,7 +310,7 @@ pub fn ph_issue_token(store: *PublishHostStore, account_id: i64, label: str) str
 pub fn ph_auth_token(store: *const PublishHostStore, token: str) PublishHostAccount!io.IoErr in region {
   t := strings.trim(token)
   if t.len < 8 { fail .PermissionDenied }
-  th := sha256_hex_str(t)
+  th := sha256_hex(t)
   rows := try orm.query_sql<PublishHostAccount>(
     &store.db,
     "SELECT a.id, a.email, a.plan, a.max_sites, a.custom_domains, a.created_at FROM ph_tokens t INNER JOIN ph_accounts a ON a.id = t.account_id WHERE t.token_hash = {} LIMIT 1",
@@ -597,5 +597,5 @@ pub fn ph_get_blob(
   if rows.len == 0 { fail .NotFound }
   out_content_type.* = rows[0].content_type
   if store.blobs_dir.len == 0 { fail .NotFound }
-  return try fs.read_in(fs.Root{ path: store.blobs_dir }, hash_in, 32 * 1024 * 1024)
+  return try fs.read_in(.{ path: store.blobs_dir }, hash_in, 32 * 1024 * 1024)
 }

@@ -69,7 +69,7 @@ describe("mobile PWA helpers", () => {
     expect(shouldSettleDrawerOpen(true, -100, -0.1, 280)).toBe(false); // dragged closed
     expect(shouldSettleDrawerOpen(true, -20, -0.05, 280)).toBe(true); // stays open
 
-    expect(snapshotKeyFor("https://arch.ts.net", 1)).toBe("https://arch.ts.net::1");
-    expect(snapshotKeyFor("https://arch.ts.net")).toBe("https://arch.ts.net::default");
+    expect(snapshotKeyFor("https://example.ts.net", 1)).toBe("https://example.ts.net::1");
+    expect(snapshotKeyFor("https://example.ts.net")).toBe("https://example.ts.net::default");
   });
 });

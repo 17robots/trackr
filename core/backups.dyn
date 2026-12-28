@@ -75,18 +75,6 @@ fn backup_timestamp_name(kind: BackupKind) str in region {
   )
 }
 
-fn sql_escape_single(s: str) str in region {
-  b := strings.make_builder(s.len + 8)
-  for i in 0..s.len {
-    if s[i] == '\'' {
-      strings.push(&b, "''")
-    } else {
-      strings.push_byte(&b, s[i])
-    }
-  }
-  return strings.text(&b)
-}
-
 fn compare_desc(a: str, b: str) bool {
   min_len := a.len
   if b.len < min_len { min_len = b.len }

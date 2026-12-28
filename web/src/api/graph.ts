@@ -78,6 +78,28 @@ export function parseCsvStrings(raw: string | undefined): string[] {
     .filter(Boolean);
 }
 
+/** Ancestor title breadcrumb starting at `startId` (e.g. `node.parent_id`), cycle-safe. */
+export function buildBreadcrumb(
+  startId: number | null,
+  byId: Map<number, TrackrNode>,
+  opts?: { sep?: string; maxDepth?: number; excludeId?: number; fallbackTitle?: string },
+): string {
+  if (startId === null) return "";
+  const sep = opts?.sep ?? " / ";
+  const maxDepth = opts?.maxDepth ?? Infinity;
+  const parts: string[] = [];
+  const seen = new Set<number>(opts?.excludeId !== undefined ? [opts.excludeId] : []);
+  let cur: number | null = startId;
+  while (cur !== null && !seen.has(cur) && parts.length < maxDepth) {
+    seen.add(cur);
+    const n = byId.get(cur);
+    if (!n) break;
+    parts.unshift(opts?.fallbackTitle ? n.title || opts.fallbackTitle : n.title);
+    cur = n.parent_id;
+  }
+  return parts.join(sep);
+}
+
 /** rootId plus the ids of every page under it. */
 export function descendantIdSet(rootId: number, all: readonly TrackrNode[]): Set<number> {
   const byParent = getNodesByParentMap(all);

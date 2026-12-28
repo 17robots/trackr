@@ -1,0 +1,96 @@
+// Shared cross-platform desktop shell helpers (Linux, macOS, Windows).
+// Kept independent of ../core so platform shell files stay lightweight and safe.
+
+use "core/c"
+use "core/strings"
+use "std/fs"
+use "std/process"
+use vaultname "../core/vaultname"
+
+fn ascii_lower_byte(b: u8) u8 {
+  if b >= 'A' && b <= 'Z' { return b + 32 }
+  return b
+}
+
+fn eq_ascii_icase(a: str, b: str) bool {
+  if a.len != b.len { return false }
+  for i in 0..a.len {
+    if ascii_lower_byte(a[i]) != ascii_lower_byte(b[i]) { return false }
+  }
+  return true
+}
+
+fn starts_with_icase(s: str, prefix: str) bool {
+  if s.len < prefix.len { return false }
+  return eq_ascii_icase(s[..prefix.len], prefix)
+}
+
+// Path without trailing slashes ("/" stays).
+fn trimmed_slashes(path: str) str {
+  n := path.len
+  for n > 1 && (path[n - 1] == '/' || path[n - 1] == '\\') { n -= 1 }
+  return path[..n]
+}
+
+// Extracts the scheme + authority origin ("http(s)://host[:port]") from a URL,
+// or "" if the URL is not a valid HTTP(S) URL with a non-empty authority.
+fn extract_origin(url: str) str {
+  prefix_len: usize = 0
+  if starts_with_icase(url, "http://") {
+    prefix_len = 7
+  } else if starts_with_icase(url, "https://") {
+    prefix_len = 8
+  } else {
+    return ""
+  }
+  i := prefix_len
+  for i < url.len && url[i] != '/' && url[i] != '?' && url[i] != '#' {
+    i += 1
+  }
+  if i == prefix_len { return "" }
+  return url[..i]
+}
+
+// Writes the URL's origin followed by a newline to path (used for desktop.url
+// discovery by CLI/MCP tools). Returns true if the file was written.
+fn write_desktop_url_at(path: str, url: str) bool {
+  if path.len == 0 { return false }
+  origin := extract_origin(url)
+  if origin.len == 0 { return false }
+  region {
+    content := strings.format("{}\n", origin)
+    wrote := true
+    fs.write_all(path, #cast([]const u8, content)) catch { wrote = false }
+    return wrote
+  }
+}
+
+// Best-effort removal of a previously written desktop.url file.
+fn remove_desktop_url_at(path: str) {
+  if path.len == 0 { return }
+  fs.remove(path) catch {}
+}
+
+// Returns 1 when TRACKR_DEVTOOLS is set in the environment, else 0.
+fn desktop_devtools_flag() c.int in region {
+  if process.environment_or("TRACKR_DEVTOOLS", "").len > 0 { return 1 }
+  return 0
+}
+
+// C-ABI-friendly exit check helper for native window loops (1 if local server exited, else 0).
+fn check_server_exit(server: *LocalServer) c.int {
+  if server_has_exited(server) { return 1 }
+  return 0
+}
+
+// Whether an earlier ~/Trackr folder already contains Trackr state or vault files.
+fn has_earlier_vault_folder(dir: str) bool in region {
+  if fs.exists(strings.format("{}/.trackr-linked.json", dir)) ||
+    fs.exists(strings.format("{}/.trackr-server.db", dir)) {
+    return true
+  }
+  for e in fs.list(dir) catch [] {
+    if strings.ends_with(e.name, vaultname.Extension) { return true }
+  }
+  return false
+}

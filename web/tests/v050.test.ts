@@ -163,6 +163,7 @@ describe("v0.5.0 Offline edit queue", () => {
       expect(countOfflineEditsFor("http://localhost:7331", 1)).toBe(1);
     } finally {
       if (origDesc) Object.defineProperty(globalThis, "localStorage", origDesc);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
     }
   });
 });

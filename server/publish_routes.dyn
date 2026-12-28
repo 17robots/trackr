@@ -232,7 +232,7 @@ fn handle_list_workspace_shares(res: *http.Response, req: *const http.Request, a
       shares = core.list_workspace_shares(app.engine, ws_id) catch []
       titles = #alloc([]str, shares.len)
       for i in 0..shares.len {
-        n := core.get_node(app.engine, ws_id, shares[i].node_id) catch (.{})
+        n := core.get_node(app.engine, ws_id, shares[i].node_id) catch .{}
         titles[i] = n.title
       }
     }
@@ -276,7 +276,7 @@ fn handle_get_page_share(res: *http.Response, req: *const http.Request, app: *Se
         }
       }
       if found {
-        n := core.get_node(app.engine, ws_id, node_id) catch (.{})
+        n := core.get_node(app.engine, ws_id, node_id) catch .{}
         title = n.title
       }
     }
@@ -338,7 +338,7 @@ fn handle_create_or_upsert_page_share(res: *http.Response, req: *const http.Requ
           }
         }
         if err_status == 0 {
-          n := core.get_node(app.engine, ws_id, node_id) catch (.{})
+          n := core.get_node(app.engine, ws_id, node_id) catch .{}
           title = n.title
         }
       }
@@ -866,6 +866,42 @@ fn handle_public_slug_subpage(res: *http.Response, req: *const http.Request, app
   }
 }
 
+fn respond_publish_password_unlock(
+  res: *http.Response,
+  req: *const http.Request,
+  site_key: str,
+  password_hash: str,
+  redirect_base: str,
+) !io.IoErr in region {
+  pw := parse_form_field(#cast(str, req.body), "password")
+  if !core.verify_share_password(password_hash, pw) {
+    headers: [2]http.Header = [
+      .{ name: "Location", value: strings.format("{}?err=1", redirect_base) },
+      .{ name: "Cache-Control", value: "no-store" },
+    ]
+    try http.respond(res, "", .{ status: 303, content_type: "text/plain", headers: headers[..] })
+    return
+  }
+  sig := core.sign_share_unlock_cookie(site_key, password_hash)
+  cname := strings.format("trackr_pub_{}", site_key[..8])
+  cbuf: [http.CookieLength]u8
+  cval := try http.set_cookie(cbuf[..], .{
+    name: cname,
+    value: sig,
+    path: "/",
+    http_only: true,
+    secure: cookie_is_secure(req),
+    same_site: .Lax,
+    max_age: 7 * 24 * 3600,
+  })
+  headers: [3]http.Header = [
+    .{ name: "Location", value: redirect_base },
+    .{ name: "Set-Cookie", value: cval },
+    .{ name: "Cache-Control", value: "no-store" },
+  ]
+  try http.respond(res, "", .{ status: 303, content_type: "text/plain", headers: headers[..] })
+}
+
 fn serve_live_unlock(
   res: *http.Response,
   req: *const http.Request,
@@ -900,33 +936,7 @@ fn serve_live_unlock(
     }
     base := "/"
     if !is_custom_domain { base = resolve_live_base_path(prefix, key) }
-    pw := parse_form_field(#cast(str, req.body), "password")
-    if !core.verify_share_password(sh.password_hash, pw) {
-      headers: [2]http.Header = [
-        .{ name: "Location", value: strings.format("{}?err=1", base) },
-        .{ name: "Cache-Control", value: "no-store" },
-      ]
-      try http.respond(res, "", .{ status: 303, content_type: "text/plain", headers: headers[..] })
-      return
-    }
-    sig := core.sign_share_unlock_cookie(sh.token, sh.password_hash)
-    cname := strings.format("trackr_pub_{}", sh.token[..8])
-    cbuf: [http.CookieLength]u8
-    cval := try http.set_cookie(cbuf[..], .{
-      name: cname,
-      value: sig,
-      path: "/",
-      http_only: true,
-      secure: cookie_is_secure(req),
-      same_site: .Lax,
-      max_age: 7 * 24 * 3600,
-    })
-    headers: [3]http.Header = [
-      .{ name: "Location", value: base },
-      .{ name: "Set-Cookie", value: cval },
-      .{ name: "Cache-Control", value: "no-store" },
-    ]
-    try http.respond(res, "", .{ status: 303, content_type: "text/plain", headers: headers[..] })
+    try respond_publish_password_unlock(res, req, sh.token, sh.password_hash, base)
   }
 }
 
@@ -956,7 +966,7 @@ fn resolve_published_share_blob(
     defer #clear(&assembled.allowed_blobs)
     if !(hash in assembled.allowed_blobs) { return false }
     bdir := core.blobs_dir(eng)
-    meta := core.get_blob_meta_by_hash_in_workspace(eng, sh.workspace_id, hash, 0) catch (.{})
+    meta := core.get_blob_meta_by_hash_in_workspace(eng, sh.workspace_id, hash, 0) catch .{}
     m := core.normalize_mime_type(meta.mime_type)
     in out {
       bdir_out.* = #clone(bdir)
@@ -1017,7 +1027,7 @@ fn serve_live_blob(
       try send_json(res, 404, encode_error("blob not found"))
       return
     }
-    f := fs.open_in(fs.Root{ path: bdir }, hash) catch {
+    f := fs.open_in(.{ path: bdir }, hash) catch {
       try send_json(res, 404, encode_error("blob not found"))
       return
     }
@@ -1118,7 +1128,7 @@ fn handle_public_slug_robots(res: *http.Response, req: *const http.Request, app:
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      sh := core.resolve_page_share_record(app.engine, slug) catch (.{})
+      sh := core.resolve_page_share_record(app.engine, slug) catch .{}
       if sh.token.len > 0 && sh.allow_indexing != 0 { allow = true }
     }
     if allow {
@@ -1140,7 +1150,7 @@ fn try_handle_custom_domain_site(res: *http.Response, req: *const http.Request, 
   {
     sq.checkout(&app.db_gate)
     defer sq.checkin(&app.db_gate)
-    sh := core.resolve_page_share_by_domain(app.engine, dom) catch (.{})
+    sh := core.resolve_page_share_by_domain(app.engine, dom) catch .{}
     if sh.token.len > 0 { has_dom = true }
   }
   if !has_dom { return false }
@@ -1343,7 +1353,7 @@ fn handle_publish_push(res: *http.Response, req: *const http.Request, app: *Serv
             binfo := fs.metadata_in(blobs_root, bh) catch { continue }
             if fs.is_file(binfo) {
               blob_paths[bh] = bh
-              meta := core.get_blob_meta_by_hash_in_workspace(app.engine, ws_id, bh, 0) catch (.{})
+              meta := core.get_blob_meta_by_hash_in_workspace(app.engine, ws_id, bh, 0) catch .{}
               m := core.normalize_mime_type(meta.mime_type)
               if m.len == 0 { m = "application/octet-stream" }
               blob_mimes[bh] = m
@@ -1392,7 +1402,7 @@ fn handle_publish_push(res: *http.Response, req: *const http.Request, app: *Serv
       cj := encode_render_collections_json(pg.collections)
       props_jsons[i] = pj
       cols_jsons[i] = cj
-      ch := core.sha256_hex_str(strings.format("{}|{}|{}|{}|{}|{}|{}", pg.parent_slug, pg.title, pg.description, pg.cover, pg.body_md, pj, cj))
+      ch := core.sha256_hex(strings.format("{}|{}|{}|{}|{}|{}|{}", pg.parent_slug, pg.title, pg.description, pg.cover, pg.body_md, pj, cj))
       page_hashes[i] = ch
       next_hashes[pg.slug] = ch
       prev_ch := prev_hashes[pg.slug] catch ""

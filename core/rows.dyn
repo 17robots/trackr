@@ -145,11 +145,6 @@ fn parse_header(text: str) RowHeader in region {
   return .{ found: true, open: !closed && has_text, cols: cols[..] }
 }
 
-// A line that only means something to rows: a header or a cell separator.
-fn is_block_marker_line(text: str) bool in region {
-  return parse_header(text).found || strings.trim(text) == TextSeparator
-}
-
 // An open code fence: its character and length, or found false.
 struct Fence {
   found: bool,
@@ -422,16 +417,6 @@ fn row_has_block(cols: []const RowColumn) bool {
 fn row_is_live(cols: []const RowColumn) bool {
   if row_has_block(cols) { return true }
   return cols.len > 1 || (cols.len == 1 && cols[0].items.len > 1)
-}
-
-// The first block a row names, or 0.
-fn row_lead(cols: []const RowColumn) i64 {
-  for c in cols {
-    for x in c.items {
-      if !x.is_text { return x.block }
-    }
-  }
-  return 0
 }
 
 // Equal column widths out of 12 for a row of `count` columns.
@@ -763,12 +748,6 @@ fn config_int(config_dcf: str, key: str) i64 {
     return parse.value<i64>(v) catch 0
   }
   return 0
-}
-
-fn trim_trailing_newlines(text: str) str {
-  end := text.len
-  for end > 0 && text[end - 1] == '\n' { end -= 1 }
-  return text[..end]
 }
 
 // The body as plain Markdown, as a layout page showed its text: the rows'

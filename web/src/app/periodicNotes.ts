@@ -8,7 +8,7 @@ import {
   type PropValue,
   type TrackrNode,
 } from "../api";
-import { isoDate, parseIsoDay, shiftIsoDay, todayIso } from "../dates";
+import { daysInMonth, isoDate, pad2, parseIsoDay, shiftIsoDay, todayIso } from "../dates";
 
 export type PeriodicCadence = "daily" | "weekly" | "monthly";
 
@@ -30,14 +30,6 @@ const MONTH_NAMES = [
   "November",
   "December",
 ];
-
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
-function daysInMonth(year: number, month1: number): number {
-  return new Date(Date.UTC(year, month1, 0)).getUTCDate();
-}
 
 /** ISO-8601 week (Monday–Sunday) metadata for a local calendar day (`YYYY-MM-DD`). */
 export function isoWeekInfo(iso: string): {

@@ -1,5 +1,6 @@
 import { isTemplateNode, isTrashedNode, parseMultiValue, type PropValue, type TrackrNode } from "./api";
 import { isBlockMarkerLine } from "./docEmbeds";
+import { escapeRegExp } from "./escapeHtml";
 
 export interface VaultReplaceOptions {
   query: string;
@@ -38,10 +39,6 @@ export interface VaultTagRefactorEdit {
 }
 
 const INLINE_TAG_SCAN_RE = /(^|[\s(])#([a-zA-Z0-9][a-zA-Z0-9_/-]{0,47})(?=$|[\s.,;:!?)\]])/g;
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 /** Builds a safe global RegExp for vault find & replace, or returns an error string if invalid. */
 export function buildReplaceRegex(

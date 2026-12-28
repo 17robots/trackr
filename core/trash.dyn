@@ -501,12 +501,6 @@ struct TrashedBlockRow {
   host_title: str,
 }
 
-// Whether block `id` went to Trash in step `stamp`.
-fn block_in_step(eng: *const Engine, id: i64, stamp: str) bool in region {
-  rows := orm.query_sql<NumRow>(&eng.db, "SELECT COUNT(*) AS seq FROM container_blocks WHERE id = {} AND trashed = {}", id, stamp) catch []
-  return rows.len > 0 && rows[0].seq > 0
-}
-
 struct TrashStampRow {
   id: i64,
   stamp: str,

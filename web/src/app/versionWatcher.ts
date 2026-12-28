@@ -2,8 +2,6 @@
 // currently loaded web bundle (or when a Service Worker update is waiting) and
 // offers a one-tap clean reload that flushes stale caches.
 
-declare const __TRACKR_APP_VERSION__: string | undefined;
-
 export function currentClientVersion(): string {
   try {
     return typeof __TRACKR_APP_VERSION__ === "string" ? __TRACKR_APP_VERSION__ : "";

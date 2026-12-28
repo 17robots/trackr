@@ -256,7 +256,7 @@ describe("UX-02 & UX-06: TrashModal permanent deletion confirmation & view-only 
   });
 
   test("AppModals wires confirmAndEmptyTrash into TrashModal instead of raw emptyTrash", () => {
-    const src = readFileSync(join(WEB_SRC, "AppModals.tsx"), "utf8");
+    const src = readFileSync(join(WEB_SRC, "modals", "WorkspaceModalsGroup.tsx"), "utf8");
     expect(src).toContain("onEmptyTrash={() => void confirmAndEmptyTrash()}");
     expect(src).not.toContain("onEmptyTrash={() => void emptyTrash()}");
   });

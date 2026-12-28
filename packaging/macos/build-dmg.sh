@@ -6,7 +6,10 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ARCH="$(uname -m)"
 DIST="$ROOT/build/dist"
 APP="$ROOT/build/Trackr.app"
-VERSION="${VERSION:-0.1.0}"
+if [ -z "${VERSION:-}" ]; then
+  VERSION="$(sed -nE 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$ROOT/web/package.json" 2>/dev/null | head -n 1 || true)"
+fi
+VERSION="${VERSION:-0.31.8}"
 VERSION="${VERSION#v}"
 if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
   echo "Invalid VERSION '$VERSION' (expected numeric dot-separated version like 0.22.2)" >&2

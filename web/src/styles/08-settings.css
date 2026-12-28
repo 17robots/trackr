@@ -2034,7 +2034,6 @@ pre.blueprint {
     -webkit-overflow-scrolling: touch;
   }
 
-  .studio-preview-iframe,
   .qr-preview-iframe {
     width: 100% !important;
     min-width: 0 !important;

@@ -2,6 +2,8 @@
 // Shared by Quick Switcher, Bookmark Folders, Canvas Editor, Templates, Periodic Notes,
 // Note Composer, and Smart Mobile Editor transforms.
 
+import { pad2, slugifyHeading } from "./types";
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -71,14 +73,6 @@ function stripWrappingQuotes(s: string): string {
     return trimmed.slice(1, -1).trim();
   }
   return trimmed;
-}
-
-function slugifyHeading(raw: string): string {
-  return raw
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s_-]/gu, "")
-    .trim()
-    .replace(/[\s_]+/g, "-");
 }
 
 function getNodeBody(node: { body?: string; body_md?: string }): string {
@@ -635,10 +629,6 @@ const DAYS_FULL = [
   "Saturday",
 ];
 const DAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
-}
 
 function formatDateWithPattern(date: Date, pattern: string): string {
   const year = date.getFullYear();
@@ -1429,6 +1419,13 @@ export function getTagAutocompleteContext(
   const hashIdx = pos - query.length - 1;
   // Don't treat a second `#` right after another `#` (e.g. `##`) as a tag
   if (hashIdx > lineStart && text[hashIdx - 1] === "#") return null;
+
+  // Don't pop up `#tag` autocomplete for a bare `#` at the start of a line (H1 heading)
+  // unless at least 1 valid tag character follows `#` (or `#` is preceded by text + whitespace).
+  const beforeHashOnLine = lineBefore.slice(0, hashIdx - lineStart);
+  if (beforeHashOnLine.trim().length === 0 && !/^[a-zA-Z0-9_-]/.test(query)) {
+    return null;
+  }
 
   return {
     query,

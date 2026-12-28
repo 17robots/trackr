@@ -1,5 +1,6 @@
 import { Linking } from "react-native";
 import { File } from "expo-file-system";
+import { getOfflineAttachmentLocalUri } from "./cache";
 import { normalizeServerUrl } from "./hosts";
 import type {
   AiProvidersResponse,
@@ -231,14 +232,26 @@ export function resolveBlobUrl(server: SavedServer, rawUrl: string): string {
 
 /**
  * Returns a React Native `<Image source={...} />` object that validates the URL scheme
- * (`http:`, `https:`, or `data:image/*;base64,`) and ONLY attaches the server's Bearer
- * Authorization header when the resolved image URL shares the exact origin of `server.activeUrl`.
+ * (`http:`, `https:`, `data:image/*;base64,`, `trackr-offline://`, or `file://`) and ONLY
+ * attaches the server's Bearer Authorization header when the resolved image URL shares the
+ * exact origin of `server.activeUrl`.
  */
 export function authenticatedImageSource(
   server: SavedServer,
   rawUrl: string,
 ): { uri: string; headers?: Record<string, string> } | null {
-  const resolved = resolveBlobUrl(server, rawUrl);
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
+  if (trimmed.startsWith("trackr-offline://")) {
+    const attId = trimmed.slice("trackr-offline://".length).trim();
+    if (!attId) return null;
+    const localUri = getOfflineAttachmentLocalUri(attId);
+    return localUri ? { uri: localUri } : null;
+  }
+  if (trimmed.startsWith("file://")) {
+    return { uri: trimmed };
+  }
+  const resolved = resolveBlobUrl(server, trimmed);
   if (!resolved) return null;
   if (/^data:image\//i.test(resolved)) {
     return { uri: resolved };

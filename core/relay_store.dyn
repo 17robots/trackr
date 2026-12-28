@@ -1061,7 +1061,7 @@ pub fn relay_get_blob_path(
   if !relay_valid_id(uid) || !is_valid_blob_hash(blob_id) { fail .InvalidInput }
   _ = try relay_get_owned_vault(st, account_id, uid)
   rel := strings.format("{}/{}", uid, blob_id)
-  info := fs.metadata_in(fs.Root{ path: st.blobs_dir }, rel) catch { fail .NotFound }
+  info := fs.metadata_in(.{ path: st.blobs_dir }, rel) catch { fail .NotFound }
   if !fs.is_file(info) { fail .NotFound }
   return strings.format("{}/{}", st.blobs_dir, rel)
 }
@@ -1075,7 +1075,7 @@ pub fn relay_open_blob(
   if !relay_valid_id(uid) || !is_valid_blob_hash(blob_id) { fail .InvalidInput }
   _ = try relay_get_owned_vault(st, account_id, uid)
   rel := strings.format("{}/{}", uid, blob_id)
-  f := fs.open_in(fs.Root{ path: st.blobs_dir }, rel) catch { fail .NotFound }
+  f := fs.open_in(.{ path: st.blobs_dir }, rel) catch { fail .NotFound }
   info := fs.file_metadata(&f) catch {
     fs.close(&f)
     fail .NotFound

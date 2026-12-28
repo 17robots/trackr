@@ -78,7 +78,7 @@ A vault server can have accounts, kept in `~/Trackr/.trackr-server.db`, apart fr
 
 A vault server on this computer (`serve --vaults` on loopback) can keep offline copies of vaults that live on other servers. In the vault menu, sign in to the other server and pick **Keep offline copy** on one of its vaults: this computer joins that vault as a synced device (the same sync as `trackr sync join`, below) and lists the copy under **This computer** with ⇅, where it came from, and its sync state. Each copy syncs on its own. Its home checks the account that made it on every sync: a member removed or an account disabled stops the copy, and a viewer's copy receives changes but never sends any. **Remove offline copy…** syncs once more, asks again if changes haven't reached home, and moves the file into `~/Trackr/.removed/` (nothing is deleted). The routes are `POST /api/v1/copies` `{"url", "token", "title"}` and `DELETE /api/v1/copies/NAME` `{"force"}`, only from the server's own page.
 
-`trackr serve` serves the UI from `web/dist` by default. `--ui DIR` (or `TRACKR_UI_DIR`) points it elsewhere, and `--no-ui` serves the API only.
+`trackr serve` serves the embedded UI bundle by default (falling back to `web/dist` if the embedded bundle is empty). `--ui DIR` (or `TRACKR_UI_DIR`) points it elsewhere, and `--no-ui` serves the API only.
 
 ## Quick Start
 
@@ -171,9 +171,10 @@ off.
 ### Reports in automations (needs bun)
 
 The **Generate a report** automation step renders a saved report on the server
-with the web app's own renderer (`web/scripts/render-report.ts`), so the server
-needs [bun](https://bun.sh) and must run from this folder (as `just serve`
-does). It looks for bun in `TRACKR_BUN`, then on `PATH`, then at
+using the embedded report renderer (`core/report_renderer.mjs.gz`, extracted to
+a temporary directory at runtime, or `web/scripts/render-report.ts` when running
+from a dev checkout). It only needs [bun](https://bun.sh) — it looks for bun in
+`TRACKR_BUN`, then on `PATH`, then at
 `~/.local/share/mise/installs/bun/latest/bin/bun`. Without it the step fails
 with a clear message in the run history; nothing else is affected.
 

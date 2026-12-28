@@ -2,7 +2,7 @@ import * as Haptics from "expo-haptics";
 import React, { useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { IconPagesNav, IconPlus, IconSearch, IconSettings } from "./Icons";
+import { IconDailyNav, IconLayers, IconPagesNav, IconPlus, IconSearch } from "./Icons";
 import { useTheme } from "./theme";
 
 export interface MobileNavBarProps {
@@ -15,6 +15,7 @@ export interface MobileNavBarProps {
   onOpenSearch: () => void;
   onOpenCapture: () => void;
   onOpenVault: () => void;
+  onOpenDaily?: () => void;
   onRetrySync?: () => void;
   isViewer?: boolean;
 }
@@ -29,10 +30,11 @@ export function MobileNavBar({
   onOpenSearch,
   onOpenCapture,
   onOpenVault,
+  onOpenDaily,
   onRetrySync,
   isViewer = false,
 }: MobileNavBarProps) {
-  const { theme } = useTheme();
+  const { theme, dailyNotesEnabled } = useTheme();
   const insets = useSafeAreaInsets();
   const [kbVisible, setKbVisible] = useState(false);
 
@@ -101,6 +103,8 @@ export function MobileNavBar({
             backgroundColor: theme.sidebar,
             borderTopColor: theme.border,
             paddingBottom: Math.max(4, insets.bottom),
+            paddingLeft: Math.max(12, insets.left),
+            paddingRight: Math.max(12, insets.right),
           },
         ]}
       >
@@ -137,23 +141,25 @@ export function MobileNavBar({
           </Text>
         </Pressable>
 
-        {/* 2. Search / Quick Switcher */}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Search pages and commands"
-          style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            onOpenSearch();
-          }}
-        >
-          <View style={styles.iconSlot}>
-            <IconSearch size={20} color={theme.textMuted} strokeWidth={1.85} />
-          </View>
-          <Text style={[styles.navLabel, { color: theme.textMuted }]} numberOfLines={1}>
-            Search
-          </Text>
-        </Pressable>
+        {/* 2. Today's Daily Note (shown when Daily Notes setting is enabled) */}
+        {dailyNotesEnabled && onOpenDaily && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Open Today's Daily Note"
+            style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onOpenDaily();
+            }}
+          >
+            <View style={styles.iconSlot}>
+              <IconDailyNav size={20} color={theme.textMuted} strokeWidth={1.85} />
+            </View>
+            <Text style={[styles.navLabel, { color: theme.textMuted }]} numberOfLines={1}>
+              Today
+            </Text>
+          </Pressable>
+        )}
 
         {/* 3. Capture (center accent pill) */}
         {!isViewer && (
@@ -175,7 +181,25 @@ export function MobileNavBar({
           </Pressable>
         )}
 
-        {/* 4. Vault & Settings (with live connection indicator dot) */}
+        {/* 4. Search / Quick Switcher */}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Search pages and commands"
+          style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            onOpenSearch();
+          }}
+        >
+          <View style={styles.iconSlot}>
+            <IconSearch size={20} color={theme.textMuted} strokeWidth={1.85} />
+          </View>
+          <Text style={[styles.navLabel, { color: theme.textMuted }]} numberOfLines={1}>
+            Search
+          </Text>
+        </Pressable>
+
+        {/* 5. Vault & Settings (with live connection indicator dot) */}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={
@@ -190,7 +214,7 @@ export function MobileNavBar({
           }}
         >
           <View style={styles.iconSlot}>
-            <IconSettings size={19} color={theme.textMuted} strokeWidth={1.85} />
+            <IconLayers size={19} color={theme.textMuted} strokeWidth={1.85} />
             <View
               style={[
                 styles.statusDotBadge,

@@ -1519,7 +1519,7 @@ export function clearCompletedChecklistLines(md: string): string {
  * Returns the original string unchanged when `lineIdx` is out of range or not a task line.
  */
 export function toggleMarkdownTaskLine(md: string, lineIdx: number): string {
-  const lines = md.split(/\r?\n/);
+  const lines = (md || "").split(/\r?\n/);
   if (lineIdx < 0 || lineIdx >= lines.length) return md;
   const line = lines[lineIdx];
   if (!/\[([ xX])\]/.test(line)) return md;

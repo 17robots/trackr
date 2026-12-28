@@ -131,15 +131,15 @@ fn test_replica_device_syncs_with_home() {
     testing.expect(fresh.id > DeviceSpan && fresh.id < 2 * DeviceSpan, "device pages get ids in its range")
     testing.expect(delete_for_good(dev, ws.id, gone.id), "delete on device failed")
     edit_body(home, ws.id, doc.id, "a\nb\nc\nd\nE\n")
-    _ = update_node(home, .{ workspace_id: ws.id, id: doc.id, title: orm.some<str>("Plan v2"), actor: "test" }) catch (.{})
-    home_page := create_node(home, .{ workspace_id: ws.id, title: "From home", view_mode: "grid" }) catch (.{})
+    _ = update_node(home, .{ workspace_id: ws.id, id: doc.id, title: orm.some<str>("Plan v2"), actor: "test" }) catch .{}
+    home_page := create_node(home, .{ workspace_id: ws.id, title: "From home", view_mode: "grid" }) catch .{}
     testing.expect(home_page.id > 0 && home_page.id < DeviceSpan, "home pages stay in home's range")
 
     conflicts := sync_round(home, dev)
     testing.expect(conflicts == 0, "edits to different lines do not conflict")
     testing.expect(body_of(home, ws.id, doc.id) == "A\nb\nc\nd\nE\n", "home merges both edits")
     testing.expect(body_of(dev, ws.id, doc.id) == "A\nb\nc\nd\nE\n", "the device gets the merge")
-    dev_doc := get_node(dev, ws.id, doc.id) catch (.{})
+    dev_doc := get_node(dev, ws.id, doc.id) catch .{}
     testing.expect(dev_doc.title == "Plan v2", "the device gets home's title")
     testing.expect(body_of(home, ws.id, fresh.id) == "hi", "home gets the device's page with its id")
     testing.expect(body_of(dev, ws.id, home_page.id) == "", "the device gets home's page")

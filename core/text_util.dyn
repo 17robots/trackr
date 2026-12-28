@@ -1,0 +1,113 @@
+// Shared ASCII case-insensitive, string-trimming, URL percent-encoding, and
+// SHA-256 hex digest helpers used across core, server, and cli.
+
+use "core/crypto/sha256"
+use "core/encoding/hex"
+use "core/strings"
+
+// --- ASCII case-insensitive helpers ---
+
+pub fn ascii_lower_byte(b: u8) u8 {
+  if b >= 'A' && b <= 'Z' { return b + 32 }
+  return b
+}
+
+pub fn ascii_eq_icase(a: str, b: str) bool {
+  if a.len != b.len { return false }
+  for i in 0..a.len {
+    if ascii_lower_byte(a[i]) != ascii_lower_byte(b[i]) { return false }
+  }
+  return true
+}
+
+pub fn ascii_starts_with_icase(s: str, prefix: str) bool {
+  if s.len < prefix.len { return false }
+  return ascii_eq_icase(s[..prefix.len], prefix)
+}
+
+pub fn ascii_contains_icase(hay: str, needle: str) bool {
+  if needle.len == 0 { return true }
+  if needle.len > hay.len { return false }
+  first := ascii_lower_byte(needle[0])
+  limit := hay.len - needle.len + 1
+  for i in 0..limit {
+    if ascii_lower_byte(hay[i]) != first { continue }
+    ok := true
+    for j in 1..needle.len {
+      if ascii_lower_byte(hay[i + j]) != ascii_lower_byte(needle[j]) {
+        ok = false
+        break
+      }
+    }
+    if ok { return true }
+  }
+  return false
+}
+
+pub fn ascii_compare_icase(a: str, b: str) i32 {
+  n := a.len
+  if b.len < n { n = b.len }
+  for i in 0..n {
+    ca := ascii_lower_byte(a[i])
+    cb := ascii_lower_byte(b[i])
+    if ca < cb { return -1 }
+    if ca > cb { return 1 }
+  }
+  if a.len < b.len { return -1 }
+  if a.len > b.len { return 1 }
+  return 0
+}
+
+// --- String trimming helpers ---
+
+// Removes all trailing '/' characters.
+pub fn trim_trailing_slashes(s: str) str {
+  end := s.len
+  for end > 0 && s[end - 1] == '/' { end -= 1 }
+  return s[..end]
+}
+
+// Removes trailing '/' and '\' characters while preserving a single root slash ("/").
+pub fn trim_trailing_path_slashes(s: str) str {
+  end := s.len
+  for end > 1 && (s[end - 1] == '/' || s[end - 1] == '\\') { end -= 1 }
+  return s[..end]
+}
+
+// Removes trailing '\n' and '\r' characters.
+pub fn trim_trailing_newlines(s: str) str {
+  end := s.len
+  for end > 0 && (s[end - 1] == '\n' || s[end - 1] == '\r') { end -= 1 }
+  return s[..end]
+}
+
+// --- URL percent-encoding ---
+
+// RFC 3986 percent-encoding: leaves unreserved bytes (A-Z, a-z, 0-9, '-', '_', '.', '~')
+// untouched and encodes every other byte as uppercase %XX.
+pub fn url_encode_component(raw: str) str in region {
+  const hex_chars := "0123456789ABCDEF"
+  b := strings.make_builder(raw.len * 3 + 4)
+  for c in raw {
+    unreserved := (c >= 'a' && c <= 'z') ||
+      (c >= 'A' && c <= 'Z') ||
+      (c >= '0' && c <= '9') ||
+      c == '-' || c == '_' || c == '.' || c == '~'
+    if unreserved {
+      strings.push_byte(&b, c)
+    } else {
+      strings.push_byte(&b, '%')
+      strings.push_byte(&b, hex_chars[(c >> 4) & 0x0f])
+      strings.push_byte(&b, hex_chars[c & 0x0f])
+    }
+  }
+  return strings.text(&b)
+}
+
+// --- Hashing ---
+
+// Lowercase hex-encoded SHA-256 digest of bytes or string.
+pub fn sha256_hex(data: []const u8) str in region {
+  digest: [32]u8
+  return hex.encode_str(sha256.sum(digest[..], data))
+}

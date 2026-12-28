@@ -222,10 +222,15 @@ fn handle_delete_connection_input(res: *http.Response, req: *const http.Request,
       try send_json(res, 400, encode_error("invalid input id"))
       return
     }
+    del_ok := true
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      core.delete_connection_input(app.engine, ws_id, id) catch {}
+      core.delete_connection_input(app.engine, ws_id, id) catch { del_ok = false }
+    }
+    if !del_ok {
+      try send_json(res, 500, encode_error("could not delete connection input"))
+      return
     }
     try send_json(res, 200, "{\"ok\":true}")
   }
@@ -469,10 +474,15 @@ fn handle_delete_connection_output(res: *http.Response, req: *const http.Request
       try send_json(res, 400, encode_error("invalid output id"))
       return
     }
+    del_ok := true
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      core.delete_connection_output(app.engine, ws_id, id) catch {}
+      core.delete_connection_output(app.engine, ws_id, id) catch { del_ok = false }
+    }
+    if !del_ok {
+      try send_json(res, 500, encode_error("could not delete connection output"))
+      return
     }
     try send_json(res, 200, "{\"ok\":true}")
   }

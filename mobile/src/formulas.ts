@@ -3,6 +3,7 @@
 
 import { matchesSavedFilters, PAGE_VIEW_LABELS, parseDateExpr, systemClock } from "./filterEval";
 import {
+  pad2,
   pageViewOf,
   parseCheckboxValue,
   todayIso,
@@ -11,24 +12,13 @@ import {
   type FormField,
   type ModelForm,
   type PropValue,
+  type RollupAgg,
   type TrackrNode,
 } from "./types";
 
-export type FormulaVal = number | string | boolean | null;
+export type { RollupAgg } from "./types";
 
-export type RollupAgg =
-  | "count"
-  | "sum"
-  | "avg"
-  | "min"
-  | "max"
-  | "percent_done"
-  | "show_original"
-  | "show_unique"
-  | "count_empty"
-  | "percent_checked"
-  | "earliest_date"
-  | "latest_date";
+export type FormulaVal = number | string | boolean | null;
 
 export const ROLLUP_AGG_DEFS: ReadonlyArray<{ agg: RollupAgg; label: string; needsProp: boolean }> = [
   { agg: "count", label: "Count", needsProp: false },
@@ -657,7 +647,7 @@ function splitDateRangeRaw(raw: FormulaVal): [string, string] | null {
   return [m[1].trim(), m[2].trim()];
 }
 
-function parseIsoDayMs(raw: FormulaVal): number | null {
+export function parseIsoDayMs(raw: FormulaVal | undefined): number | null {
   if (typeof raw !== "string" && typeof raw !== "number") return null;
   const s = String(raw).trim();
   if (!s) return null;
@@ -699,12 +689,9 @@ function parseDateTimeMs(raw: FormulaVal): number | null {
   return parseDateComparable(raw)?.ms ?? null;
 }
 
-function formatUtcIsoDay(ms: number): string {
+export function formatUtcIsoDay(ms: number): string {
   const dt = new Date(ms);
-  const y = dt.getUTCFullYear();
-  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(dt.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
 }
 
 function diffInUnit(a: FormulaVal, b: FormulaVal | undefined, unit: string): number | null {
@@ -775,8 +762,11 @@ function daysUntilVal(raw: FormulaVal): number | null {
   return Math.round((targetMs - todayMs) / 86400000);
 }
 
-function clampDigits(v: FormulaVal | undefined, fallback: number): number {
-  return v === undefined ? fallback : Math.max(0, Math.min(6, Math.trunc(toFormulaNumber(v)) || 0));
+export function clampDigits(v: FormulaVal | undefined, fallback: number, max = 6): number {
+  if (v === undefined) return fallback;
+  const n = toFormulaNumber(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(max, Math.trunc(n)));
 }
 
 function addValues(l: FormulaVal, r: FormulaVal): FormulaVal {
@@ -1525,30 +1515,6 @@ function callFunction(
   throw new Error(`Unknown function "${fn}"`);
 }
 
-/**
- * Safely evaluates a desktop-compatible formula expression against a TrackrNode.
- * Never throws; returns "" for blank/null/invalid expressions.
- */
-export function evaluateFormula(
-  expr: string,
-  node: TrackrNode,
-  ctx?: FormulaContext,
-): string | number | boolean {
-  const trimmed = (expr || "").trim();
-  if (!trimmed) return "";
-  try {
-    const result = evalNode(compileExprOrThrow(trimmed), node, ctx);
-    if (result === null || result === undefined) return "";
-    if (typeof result === "number") {
-      return Number.isFinite(result) ? cleanFloat(result) : "";
-    }
-    if (typeof result === "boolean") return result;
-    return result;
-  } catch {
-    return "";
-  }
-}
-
 /* ---------------- Column Summaries ---------------- */
 
 export interface ColumnSummaryOptions {
@@ -2069,7 +2035,7 @@ export type CompiledFilterScript =
   | { ok: true; empty?: boolean; test: (node: TrackrNode, ctx?: FilterScriptContext) => boolean }
   | { ok: false; error: string };
 
-function stripScriptComments(raw: string): string {
+export function stripScriptComments(raw: string): string {
   let out = "";
   let inQuote: string | null = null;
   for (let i = 0; i < raw.length; i++) {

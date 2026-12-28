@@ -16,10 +16,7 @@ use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/net/http"
-use "std/net/http/evented"
-use "std/net/socket"
 use "std/process"
-use "std/sync"
 use "std/thread"
 use "std/time"
 use core "../core"
@@ -28,35 +25,14 @@ use sq "vendor/sqlite"
 const AuthRateWindowSecs: i64 = 60
 const AuthRateMaxAttempts: i64 = 12
 
-struct RateBucket {
-  key_hash: u64,
-  window_start: i64,
-  count: i64,
-}
-
 nocopy struct RelayApp {
   store: *core.RelayStore,
-  // Fast, allocation-free mutex guarding in-memory rate_buckets.
-  lock: sync.Mutex,
   // Serializes exclusive checkouts of the relay SQLite store.
   db_gate: sq.Gate,
   allow_signup: bool,
   default_quota_bytes: i64,
   s3: core.RelayS3Config,
   stripe_secret: str,
-  rate_buckets: [64]RateBucket,
-}
-
-fn rate_key_hash(s: str) u64 {
-  h: u64 = 2166136261
-  for i in 0..s.len {
-    c := s[i]
-    if c >= 'A' && c <= 'Z' { c += 32 }
-    h ^= c
-    h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
-  }
-  if h == 0 { return 1 }
-  return h
 }
 
 // Checks both per-IP and per-email rate limits in a large non-evictable TTL
@@ -117,13 +93,6 @@ fn relay_s3_delete_blob(cfg: *const core.RelayS3Config, vault_uid: str, blob_id:
   _ = http.client_fetch(&pool, signed.url, "DELETE", headers[..], "", 0) catch { return }
 }
 
-fn relay_bearer(req: *const http.Request) str {
-  head := req.raw[..req.header_length]
-  auth := strings.trim(http.header(head, "Authorization") catch "")
-  if strings.starts_with(auth, "Bearer ") { return strings.trim(auth[7..]) }
-  return ""
-}
-
 struct RelayVaultCaller {
   account: core.RelayAccount,
   device_id: i64,
@@ -156,7 +125,7 @@ fn relay_require_vault_auth(
   app: *RelayApp,
   uid: str,
 ) RelayVaultCaller!io.IoErr in region {
-  tok := relay_bearer(req)
+  tok := bearer_token(req)
   if tok.len == 0 {
     try relay_send_json(res, 401, "{\"error\":\"missing bearer token\"}")
     fail .PermissionDenied
@@ -234,7 +203,7 @@ fn relay_require_account(
   req: *const http.Request,
   app: *RelayApp,
 ) core.RelayAccount!io.IoErr in region {
-  tok := relay_bearer(req)
+  tok := bearer_token(req)
   if tok.len == 0 {
     try relay_send_json(res, 401, "{\"error\":\"missing bearer token\"}")
     fail .PermissionDenied
@@ -315,7 +284,7 @@ fn handle_relay_register(res: *http.Response, req: *const http.Request, app: *Re
       try relay_send_json(res, 400, "{\"error\":\"valid email and password (6-256 chars) required\"}")
       return
     }
-    // Hash password once outside RelayApp.lock (and skip redundant 2nd Argon2id verify on session creation).
+    // Hash password once outside db_gate (and skip redundant 2nd Argon2id verify on session creation).
     pw_hash := core.relay_hash_user_password(pw) catch {
       try relay_send_json(res, 500, "{\"error\":\"failed to create account\"}")
       return
@@ -1145,16 +1114,8 @@ pub fn serve_relay_http(
 ) !io.IoErr {
   quota := default_quota_bytes
   if quota <= 0 { quota = core.DefaultRelayQuotaBytes }
-  spawner := server_spawner()
-  config := server_config(&spawner)
-  workers: [4]evented.Worker
-  address: socket.Ipv4Address
-  bind_host := host
-  if bind_host.len == 0 || ascii_equal_ci(bind_host, "localhost") { bind_host = "127.0.0.1" }
-  // T0 boot region: parse listen address before entering long-lived T1 serve region.
-  region boot(label: "relay.boot", limit: 256 * 1024) {
-    address = try socket.parse_ipv4(strings.format("{}:{}", bind_host, port))
-  }
+  bind_host := normalize_listen_host(host)
+  address := try parse_listen_address(bind_host, port)
   // T1 process region: immutable relay config and evented server loop.
   region serve_reg(label: "relay.serve") {
     s3 := core.load_relay_s3_config()
@@ -1183,6 +1144,6 @@ pub fn serve_relay_http(
       console.println("trackr-relay: signup closed (create users via `trackr relay user add` or pass --allow-signup)")
     }
     if router.failed { fail router.failure }
-    try evented.serve(workers[..], address, config, relay_dispatch, &router)
+    try run_evented_server<http.Router<RelayApp>>(address, 4, relay_dispatch, &router)
   }
 }

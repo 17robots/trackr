@@ -41,6 +41,7 @@ export interface SearchModalProps {
   server: SavedServer | null;
   workspaceId: number;
   nodes: TrackrNode[];
+  connected?: boolean;
   initialQuery?: string;
   onClose: () => void;
   onSelectNode: (node: TrackrNode) => void;
@@ -703,6 +704,7 @@ export function SearchModal({
   server,
   workspaceId,
   nodes,
+  connected = true,
   initialQuery,
   onClose,
   onSelectNode,
@@ -762,7 +764,7 @@ export function SearchModal({
 
   useEffect(() => {
     const serverQ = parsedSearch.remoteQuery;
-    if (!visible || !server || workspaceId <= 0 || serverQ.length < 2) {
+    if (!visible || !connected || !server || server.activeUrl === "local://device" || workspaceId <= 0 || serverQ.length < 2) {
       setRemoteResults([]);
       setSearching(false);
       return;
@@ -841,6 +843,8 @@ export function SearchModal({
               style={[styles.input, { color: theme.text }]}
               placeholder="Search, #tag, path:, task:, /regex/, -not"
               placeholderTextColor={theme.textMuted}
+              keyboardAppearance={theme.mode}
+              accessibilityLabel="Search vault pages and content"
               value={query}
               onChangeText={setQuery}
               autoFocus
@@ -877,15 +881,41 @@ export function SearchModal({
             {searching ? (
               <ActivityIndicator size="small" color={theme.accent} />
             ) : query ? (
-              <Pressable onPress={() => setQuery("")} hitSlop={8}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Clear search query"
+                onPress={() => setQuery("")}
+                hitSlop={8}
+              >
                 <IconX size={15} color={theme.textMuted} />
               </Pressable>
             ) : null}
           </View>
-          <Pressable onPress={onClose} hitSlop={10}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close search"
+            onPress={onClose}
+            hitSlop={10}
+          >
             <Text style={[styles.cancelTxt, { color: theme.textSoft }]}>Done</Text>
           </Pressable>
         </View>
+
+        {!connected && (
+          <View
+            style={{
+              paddingHorizontal: 14,
+              paddingVertical: 6,
+              backgroundColor: theme.warnBg,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderBottomColor: theme.border,
+            }}
+          >
+            <Text style={{ fontSize: 12, color: theme.warn, fontWeight: "500" }}>
+              Offline — searching cached pages on this device only
+            </Text>
+          </View>
+        )}
 
         {/* Filter Chips & Collapse/Expand All */}
         <View style={[styles.tabsRow, { borderBottomColor: theme.border }]}>

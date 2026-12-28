@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, type Accessor } from "solid-js";
 import { Portal } from "@solidjs/web";
-import { isInternalPropKey, type TrackrNode } from "./api";
+import { buildBreadcrumb, isInternalPropKey, type TrackrNode } from "./api";
 import {
   parseMarkdownBlocks,
   stripInlineColorMarkup,
@@ -51,6 +51,374 @@ interface ActiveHoverState {
   top: number;
   bottom?: number;
   triggerEl: HTMLElement;
+}
+
+interface HoverPreviewCardProps {
+  ref?: (el: HTMLDivElement) => void;
+  class: string;
+  style: Record<string, string>;
+  node: TrackrNode;
+  heading: string | null;
+  parentTrail: string;
+  visibleProps: Array<[string, string]>;
+  blocks: PreviewMarkdownBlock[];
+  showLoadingHint: boolean;
+  richInline?: boolean;
+  childPages?: { items: TrackrNode[]; total: number };
+  isNested?: boolean;
+  pinned?: boolean;
+  onMouseEnter: () => void;
+  onMouseLeave: () => void;
+  onHeaderPointerDown?: (e: PointerEvent) => void;
+  onOpenNode: (node: TrackrNode) => void;
+  onOpenNodeNewTab?: (node: TrackrNode) => void;
+  onOpenNodeInSplit?: (node: TrackrNode) => void;
+  onOpenWikilink?: (target: string, inNewTab?: boolean) => void;
+  onQuickBodyChange?: (node: TrackrNode, nextBody: string) => void;
+  onClosePreview: () => void;
+  onTogglePin?: () => void;
+  onPromotePin?: () => void;
+}
+
+function HoverPreviewInline(props: {
+  text: string;
+  onOpenWikilink: (target: string, inNewTab: boolean) => void;
+}) {
+  return (
+    <For each={tokenizeInline(props.text)}>
+      {(tok) =>
+        tok.kind === "wikilink" ? (
+          <button
+            type="button"
+            class="md-wikilink"
+            data-target={tok.target}
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onOpenWikilink(tok.target, e.ctrlKey || e.metaKey);
+            }}
+          >
+            {tok.label}
+          </button>
+        ) : tok.kind === "bold" ? (
+          <strong>{tok.text}</strong>
+        ) : tok.kind === "italic" ? (
+          <em>{tok.text}</em>
+        ) : tok.kind === "code" ? (
+          <code class="md-code">{tok.text}</code>
+        ) : tok.kind === "color" ? (
+          <span class={`md-color-${tok.color}`}>{tok.text}</span>
+        ) : tok.kind === "bg" ? (
+          <mark class={`md-bg-${tok.color}`}>{tok.text}</mark>
+        ) : tok.kind === "image" ? (
+          (() => {
+            const ext = resolveExternalEmbed(tok.src, tok.alt);
+            if (ext) {
+              return (
+                <a
+                  class="wikilink-hover-embed-pill"
+                  href={ext.sourceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <span>{ext.kind === "iframe" ? "▶" : "🔖"}</span>
+                  <span>{ext.providerLabel}</span>
+                  <Show when={ext.title && ext.title !== ext.providerLabel}>
+                    <span class="muted">· {ext.title}</span>
+                  </Show>
+                </a>
+              );
+            }
+            const src = safeMediaUrl(tok.src);
+            return src ? (
+              <img
+                class="wikilink-hover-img"
+                src={src}
+                alt={tok.alt || ""}
+                loading="lazy"
+                decoding="async"
+              />
+            ) : null;
+          })()
+        ) : tok.kind === "comment" ? null : (
+          <span>{"text" in tok ? tok.text : "label" in tok ? tok.label : ""}</span>
+        )
+      }
+    </For>
+  );
+}
+
+function HoverPreviewCard(props: HoverPreviewCardProps) {
+  const openWikilink = (target: string, inNewTab: boolean) => {
+    props.onClosePreview();
+    props.onOpenWikilink?.(target, inNewTab);
+  };
+
+  return (
+    <div
+      ref={props.ref}
+      class={props.class}
+      style={props.style}
+      onMouseEnter={props.onMouseEnter}
+      onMouseLeave={props.onMouseLeave}
+    >
+      <div class="wikilink-hover-head" onPointerDown={props.onHeaderPointerDown}>
+        <div class="wikilink-hover-title-col">
+          <button
+            type="button"
+            class="wikilink-hover-title-btn"
+            title="Open page"
+            onClick={() => {
+              const n = props.node;
+              props.onClosePreview();
+              props.onOpenNode(n);
+            }}
+          >
+            <span class="wikilink-hover-icon">{pageIcon(props.node)}</span>
+            <span class="wikilink-hover-title">{props.node.title || "Untitled"}</span>
+          </button>
+          <Show when={props.parentTrail || props.heading}>
+            <div class="wikilink-hover-sub">
+              <Show when={props.parentTrail}>
+                <span>{props.parentTrail}</span>
+              </Show>
+              <Show when={props.parentTrail && props.heading}>
+                <span> · </span>
+              </Show>
+              <Show when={props.heading}>
+                <span class="wikilink-hover-anchor">#{props.heading}</span>
+              </Show>
+            </div>
+          </Show>
+        </div>
+        <div class="wikilink-hover-head-actions">
+          <span class="pill">{props.node.models[0] ?? props.node.kind}</span>
+          <Show when={props.isNested && props.onPromotePin}>
+            <button
+              type="button"
+              class="wikilink-hover-act"
+              title="Pin this page as the main card"
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onPromotePin?.();
+              }}
+            >
+              📌
+            </button>
+          </Show>
+          <Show when={props.onOpenNodeInSplit}>
+            <button
+              type="button"
+              class="wikilink-hover-act"
+              title="Open in split view"
+              onClick={(e) => {
+                e.stopPropagation();
+                const n = props.node;
+                props.onClosePreview();
+                props.onOpenNodeInSplit?.(n);
+              }}
+            >
+              ◫
+            </button>
+          </Show>
+          <Show when={props.onOpenNodeNewTab}>
+            <button
+              type="button"
+              class="wikilink-hover-act"
+              title="Open in new tab"
+              onClick={(e) => {
+                e.stopPropagation();
+                const n = props.node;
+                props.onClosePreview();
+                props.onOpenNodeNewTab?.(n);
+              }}
+            >
+              ↗
+            </button>
+          </Show>
+          <Show when={!props.isNested && props.onTogglePin}>
+            <button
+              type="button"
+              class={props.pinned ? "wikilink-hover-act active" : "wikilink-hover-act"}
+              title={props.pinned ? "Unpin preview" : "Pin preview open"}
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onTogglePin?.();
+              }}
+            >
+              📌
+            </button>
+          </Show>
+          <Show when={!props.isNested && props.pinned}>
+            <button
+              type="button"
+              class="wikilink-hover-act"
+              title="Close preview (Esc)"
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onClosePreview();
+              }}
+            >
+              ×
+            </button>
+          </Show>
+        </div>
+      </div>
+
+      <Show when={props.visibleProps.length > 0}>
+        <div class="wikilink-hover-props">
+          <For each={props.visibleProps}>
+            {([k, v]) => (
+              <span class="wikilink-hover-prop">
+                <span class="muted">{k}:</span> {v}
+              </span>
+            )}
+          </For>
+        </div>
+      </Show>
+
+      <div class="wikilink-hover-body">
+        <Show
+          when={!props.node.body_omitted}
+          fallback={
+            <Show when={props.showLoadingHint}>
+              <div class="muted wikilink-hover-loading">Loading preview…</div>
+            </Show>
+          }
+        >
+          <Show
+            when={props.blocks.length > 0}
+            fallback={
+              <Show
+                when={(props.childPages?.total ?? 0) > 0}
+                fallback={<div class="muted" style="font-size: 12px">Empty page</div>}
+              >
+                <div class="wikilink-hover-children">
+                  <div class="wikilink-hover-children-head">
+                    {props.childPages!.total} {props.childPages!.total === 1 ? "subpage" : "subpages"}
+                  </div>
+                  <For each={props.childPages!.items}>
+                    {(child) => (
+                      <button
+                        type="button"
+                        class="wikilink-hover-child-row"
+                        data-preview-node-id={String(child.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onClosePreview();
+                          if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
+                            props.onOpenNodeNewTab(child);
+                          } else {
+                            props.onOpenNode(child);
+                          }
+                        }}
+                      >
+                        <span>{pageIcon(child)}</span>
+                        <span class="wikilink-hover-child-title">{child.title || "Untitled"}</span>
+                      </button>
+                    )}
+                  </For>
+                  <Show when={props.childPages!.total > props.childPages!.items.length}>
+                    <div class="muted" style="font-size: 11px; padding: 2px 4px">
+                      +{props.childPages!.total - props.childPages!.items.length} more
+                    </div>
+                  </Show>
+                </div>
+              </Show>
+            }
+          >
+            <For each={props.blocks}>
+              {(blk) => {
+                if (blk.kind === "heading") {
+                  const cls = `wikilink-hover-h h${Math.min(3, blk.level)}`;
+                  return <div class={cls}>{stripInlineColorMarkup(blk.text)}</div>;
+                }
+                if (blk.kind === "hr") return <hr class="wikilink-hover-hr" />;
+                if (blk.kind === "code") {
+                  return <pre class="wikilink-hover-code">{blk.code.slice(0, 260)}</pre>;
+                }
+                if (blk.kind === "toggle") {
+                  return (
+                    <div class="wikilink-hover-quote">
+                      <strong>▸ {stripInlineColorMarkup(blk.summary)}</strong>
+                    </div>
+                  );
+                }
+                if (blk.kind === "task" || blk.kind === "bullet" || blk.kind === "ordered") {
+                  const isDone = blk.kind === "task" && blk.checked;
+                  return (
+                    <div class={isDone ? "wikilink-hover-li is-done" : "wikilink-hover-li"}>
+                      <Show
+                        when={blk.kind === "task" && props.onQuickBodyChange}
+                        fallback={
+                          <span class="wikilink-hover-check">
+                            {blk.kind === "task"
+                              ? blk.checked
+                                ? "☑"
+                                : "☐"
+                              : blk.kind === "ordered"
+                                ? `${blk.num}.`
+                                : "•"}
+                          </span>
+                        }
+                      >
+                        <button
+                          type="button"
+                          class="wikilink-hover-task-btn"
+                          title={isDone ? "Mark incomplete" : "Mark complete"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (blk.kind !== "task") return;
+                            const n = props.node;
+                            const next = toggleMarkdownTaskLine(n.body_md || "", blk.lineIdx);
+                            if (next !== n.body_md) {
+                              props.onQuickBodyChange?.(n, next);
+                            }
+                          }}
+                        >
+                          {isDone ? "☑" : "☐"}
+                        </button>
+                      </Show>{" "}
+                      <Show when={props.richInline} fallback={stripInlineColorMarkup(blk.text)}>
+                        <HoverPreviewInline text={blk.text} onOpenWikilink={openWikilink} />
+                      </Show>
+                    </div>
+                  );
+                }
+                if (blk.kind === "callout") {
+                  return (
+                    <div class={`wikilink-hover-callout tone-${blk.tone}`}>
+                      <strong>{blk.title}</strong>
+                      <Show when={blk.lines.length > 0}>
+                        <div>{stripInlineColorMarkup(blk.lines.slice(0, 3).join(" "))}</div>
+                      </Show>
+                    </div>
+                  );
+                }
+                if (blk.kind === "quote") {
+                  return (
+                    <blockquote class="wikilink-hover-quote">
+                      {stripInlineColorMarkup(blk.text)}
+                    </blockquote>
+                  );
+                }
+                if (blk.kind === "para") {
+                  return (
+                    <p class="wikilink-hover-p">
+                      <Show when={props.richInline} fallback={stripInlineColorMarkup(blk.text)}>
+                        <HoverPreviewInline text={blk.text} onOpenWikilink={openWikilink} />
+                      </Show>
+                    </p>
+                  );
+                }
+                return null;
+              }}
+            </For>
+          </Show>
+        </Show>
+      </div>
+    </div>
+  );
 }
 
 export function PageHoverPreview(props: PageHoverPreviewProps) {
@@ -407,19 +775,8 @@ export function PageHoverPreview(props: PageHoverPreviewProps) {
     return cur ? (props.nodesById().get(cur.nodeId) ?? null) : null;
   });
 
-  const computeParentTrail = (n: TrackrNode | null): string => {
-    if (!n || n.parent_id == null) return "";
-    const map = props.nodesById();
-    const parts: string[] = [];
-    let cur = map.get(n.parent_id);
-    const seen = new Set<number>([n.id]);
-    while (cur && !seen.has(cur.id) && parts.length < 3) {
-      seen.add(cur.id);
-      parts.unshift(cur.title || "Untitled");
-      cur = cur.parent_id != null ? map.get(cur.parent_id) : undefined;
-    }
-    return parts.join(" › ");
-  };
+  const computeParentTrail = (n: TrackrNode | null): string =>
+    n ? buildBreadcrumb(n.parent_id, props.nodesById(), { sep: " › ", maxDepth: 3, excludeId: n.id, fallbackTitle: "Untitled" }) : "";
 
   const computeVisibleProps = (n: TrackrNode | null): Array<[string, string]> => {
     if (!n) return [];
@@ -460,678 +817,160 @@ export function PageHoverPreview(props: PageHoverPreviewProps) {
     return { items: all.slice(0, 6), total: all.length };
   });
 
+  const handleHeaderPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest("button")) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const cur = active();
+    if (!cur) return;
+    const rect = cardEl?.getBoundingClientRect();
+    const startLeft = rect ? Math.round(rect.left) : cur.left;
+    const startTop = rect ? Math.round(rect.top) : cur.top;
+    let moved = false;
+    const onMove = (me: PointerEvent) => {
+      const dx = me.clientX - startX;
+      const dy = me.clientY - startY;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+      if (!moved) {
+        moved = true;
+        setPinned(true);
+      }
+      const nextLeft = Math.max(8, Math.min(startLeft + dx, window.innerWidth - 260));
+      const nextTop = Math.max(8, Math.min(startTop + dy, window.innerHeight - 120));
+      setActive((prev) =>
+        prev ? { ...prev, left: nextLeft, top: nextTop, bottom: undefined } : prev,
+      );
+    };
+    const onUp = () => {
+      cleanupHeaderDrag();
+    };
+    cleanupHeaderDrag();
+    stopHeaderDrag = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
   return (
     <Show when={active() && liveNode()}>
       <Portal>
-        {(() => {
-          const hc = () => active()!;
-          const targetNode = () => liveNode()!;
-          return (
-            <div
-              ref={(el) => {
-                cardEl = el;
-              }}
-              class={pinned() ? "wikilink-hover-card rich pinned" : "wikilink-hover-card rich"}
-              style={
-                hc().bottom !== undefined && !pinned()
-                  ? {
-                      position: "fixed",
-                      left: `${hc().left}px`,
-                      bottom: `${hc().bottom}px`,
-                      "z-index": "120",
-                    }
-                  : {
-                      position: "fixed",
-                      left: `${hc().left}px`,
-                      top: `${hc().top}px`,
-                      "z-index": "120",
-                    }
-              }
-              onMouseEnter={() => {
-                overCard = true;
-                if (hideTimer !== undefined) {
-                  window.clearTimeout(hideTimer);
-                  hideTimer = undefined;
-                }
-              }}
-              onMouseLeave={() => {
-                overCard = false;
-                if (!pinned()) {
-                  if (hideTimer !== undefined) window.clearTimeout(hideTimer);
-                  hideTimer = window.setTimeout(() => {
-                    hideTimer = undefined;
-                    if (!overCard && !pinned()) setActive(null);
-                  }, 150);
-                }
-              }}
-            >
-              <div
-                class="wikilink-hover-head"
-                onPointerDown={(e) => {
-                  if (e.button !== 0) return;
-                  if ((e.target as HTMLElement | null)?.closest("button")) return;
-                  e.preventDefault();
-                  const startX = e.clientX;
-                  const startY = e.clientY;
-                  const cur = active();
-                  if (!cur) return;
-                  const rect = cardEl?.getBoundingClientRect();
-                  const startLeft = rect ? Math.round(rect.left) : cur.left;
-                  const startTop = rect ? Math.round(rect.top) : cur.top;
-                  let moved = false;
-                  const onMove = (me: PointerEvent) => {
-                    const dx = me.clientX - startX;
-                    const dy = me.clientY - startY;
-                    if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
-                    if (!moved) {
-                      moved = true;
-                      setPinned(true);
-                    }
-                    const nextLeft = Math.max(8, Math.min(startLeft + dx, window.innerWidth - 260));
-                    const nextTop = Math.max(8, Math.min(startTop + dy, window.innerHeight - 120));
-                    setActive((prev) =>
-                      prev ? { ...prev, left: nextLeft, top: nextTop, bottom: undefined } : prev,
-                    );
-                  };
-                  const onUp = () => {
-                    cleanupHeaderDrag();
-                  };
-                  cleanupHeaderDrag();
-                  stopHeaderDrag = () => {
-                    window.removeEventListener("pointermove", onMove);
-                    window.removeEventListener("pointerup", onUp);
-                    window.removeEventListener("pointercancel", onUp);
-                  };
-                  window.addEventListener("pointermove", onMove);
-                  window.addEventListener("pointerup", onUp);
-                  window.addEventListener("pointercancel", onUp);
-                }}
-              >
-                <div class="wikilink-hover-title-col">
-                  <button
-                    type="button"
-                    class="wikilink-hover-title-btn"
-                    title="Open page"
-                    onClick={() => {
-                      const n = targetNode();
-                      closePreview(true);
-                      props.onOpenNode(n);
-                    }}
-                  >
-                    <span class="wikilink-hover-icon">{pageIcon(targetNode())}</span>
-                    <span class="wikilink-hover-title">{targetNode().title || "Untitled"}</span>
-                  </button>
-                  <Show when={parentTrail() || hc().heading}>
-                    <div class="wikilink-hover-sub">
-                      <Show when={parentTrail()}>
-                        <span>{parentTrail()}</span>
-                      </Show>
-                      <Show when={parentTrail() && hc().heading}>
-                        <span> · </span>
-                      </Show>
-                      <Show when={hc().heading}>
-                        <span class="wikilink-hover-anchor">#{hc().heading}</span>
-                      </Show>
-                    </div>
-                  </Show>
-                </div>
-                <div class="wikilink-hover-head-actions">
-                  <span class="pill">{targetNode().models[0] ?? targetNode().kind}</span>
-                  <Show when={props.onOpenNodeInSplit}>
-                    <button
-                      type="button"
-                      class="wikilink-hover-act"
-                      title="Open in split view"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const n = targetNode();
-                        closePreview(true);
-                        props.onOpenNodeInSplit?.(n);
-                      }}
-                    >
-                      ◫
-                    </button>
-                  </Show>
-                  <Show when={props.onOpenNodeNewTab}>
-                    <button
-                      type="button"
-                      class="wikilink-hover-act"
-                      title="Open in new tab"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const n = targetNode();
-                        closePreview(true);
-                        props.onOpenNodeNewTab?.(n);
-                      }}
-                    >
-                      ↗
-                    </button>
-                  </Show>
-                  <button
-                    type="button"
-                    class={pinned() ? "wikilink-hover-act active" : "wikilink-hover-act"}
-                    title={pinned() ? "Unpin preview" : "Pin preview open"}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const nextPinned = !pinned();
-                      setPinned(nextPinned);
-                      if (!nextPinned) closeNested();
-                    }}
-                  >
-                    📌
-                  </button>
-                  <Show when={pinned()}>
-                    <button
-                      type="button"
-                      class="wikilink-hover-act"
-                      title="Close preview (Esc)"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        closePreview(true);
-                      }}
-                    >
-                      ×
-                    </button>
-                  </Show>
-                </div>
-              </div>
-
-              <Show when={visibleProps().length > 0}>
-                <div class="wikilink-hover-props">
-                  <For each={visibleProps()}>
-                    {([k, v]) => (
-                      <span class="wikilink-hover-prop">
-                        <span class="muted">{k}:</span> {v}
-                      </span>
-                    )}
-                  </For>
-                </div>
-              </Show>
-
-              <div class="wikilink-hover-body">
-                <Show
-                  when={!targetNode().body_omitted}
-                  fallback={
-                    <Show when={showLoadingHint()}>
-                      <div class="muted wikilink-hover-loading">Loading preview…</div>
-                    </Show>
-                  }
-                >
-                  <Show
-                    when={blocks().length > 0}
-                    fallback={
-                      <Show
-                        when={childPages().total > 0}
-                        fallback={<div class="muted" style="font-size: 12px">Empty page</div>}
-                      >
-                        <div class="wikilink-hover-children">
-                          <div class="wikilink-hover-children-head">
-                            {childPages().total} {childPages().total === 1 ? "subpage" : "subpages"}
-                          </div>
-                          <For each={childPages().items}>
-                            {(child) => (
-                              <button
-                                type="button"
-                                class="wikilink-hover-child-row"
-                                data-preview-node-id={String(child.id)}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  closePreview(true);
-                                  if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
-                                    props.onOpenNodeNewTab(child);
-                                  } else {
-                                    props.onOpenNode(child);
-                                  }
-                                }}
-                              >
-                                <span>{pageIcon(child)}</span>
-                                <span class="wikilink-hover-child-title">{child.title || "Untitled"}</span>
-                              </button>
-                            )}
-                          </For>
-                          <Show when={childPages().total > childPages().items.length}>
-                            <div class="muted" style="font-size: 11px; padding: 2px 4px">
-                              +{childPages().total - childPages().items.length} more
-                            </div>
-                          </Show>
-                        </div>
-                      </Show>
-                    }
-                  >
-                    <For each={blocks()}>
-                      {(blk) => {
-                        if (blk.kind === "heading") {
-                          const cls = `wikilink-hover-h h${Math.min(3, blk.level)}`;
-                          return <div class={cls}>{stripInlineColorMarkup(blk.text)}</div>;
-                        }
-                        if (blk.kind === "hr") return <hr class="wikilink-hover-hr" />;
-                        if (blk.kind === "code") {
-                          return <pre class="wikilink-hover-code">{blk.code.slice(0, 260)}</pre>;
-                        }
-                        if (blk.kind === "toggle") {
-                          return (
-                            <div class="wikilink-hover-quote">
-                              <strong>▸ {stripInlineColorMarkup(blk.summary)}</strong>
-                            </div>
-                          );
-                        }
-                        if (blk.kind === "task" || blk.kind === "bullet" || blk.kind === "ordered") {
-                          const isDone = blk.kind === "task" && blk.checked;
-                          return (
-                            <div class={isDone ? "wikilink-hover-li is-done" : "wikilink-hover-li"}>
-                              <Show
-                                when={blk.kind === "task" && props.onQuickBodyChange}
-                                fallback={
-                                  <span class="wikilink-hover-check">
-                                    {blk.kind === "task"
-                                      ? blk.checked
-                                        ? "☑"
-                                        : "☐"
-                                      : blk.kind === "ordered"
-                                        ? `${blk.num}.`
-                                        : "•"}
-                                  </span>
-                                }
-                              >
-                                <button
-                                  type="button"
-                                  class="wikilink-hover-task-btn"
-                                  title={isDone ? "Mark incomplete" : "Mark complete"}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (blk.kind !== "task") return;
-                                    const n = targetNode();
-                                    const next = toggleMarkdownTaskLine(n.body_md || "", blk.lineIdx);
-                                    if (next !== n.body_md) {
-                                      props.onQuickBodyChange?.(n, next);
-                                    }
-                                  }}
-                                >
-                                  {isDone ? "☑" : "☐"}
-                                </button>
-                              </Show>{" "}
-                              <For each={tokenizeInline(blk.text)}>
-                                {(tok) =>
-                                  tok.kind === "wikilink" ? (
-                                    <button
-                                      type="button"
-                                      class="md-wikilink"
-                                      data-target={tok.target}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        closePreview(true);
-                                        props.onOpenWikilink?.(tok.target, e.ctrlKey || e.metaKey);
-                                      }}
-                                    >
-                                      {tok.label}
-                                    </button>
-                                  ) : tok.kind === "bold" ? (
-                                    <strong>{tok.text}</strong>
-                                  ) : tok.kind === "italic" ? (
-                                    <em>{tok.text}</em>
-                                  ) : tok.kind === "code" ? (
-                                    <code class="md-code">{tok.text}</code>
-                                  ) : tok.kind === "color" ? (
-                                    <span class={`md-color-${tok.color}`}>{tok.text}</span>
-                                  ) : tok.kind === "bg" ? (
-                                    <mark class={`md-bg-${tok.color}`}>{tok.text}</mark>
-                                  ) : tok.kind === "image" ? (
-                                    (() => {
-                                      const ext = resolveExternalEmbed(tok.src, tok.alt);
-                                      if (ext) {
-                                        return (
-                                          <a
-                                            class="wikilink-hover-embed-pill"
-                                            href={ext.sourceUrl}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            onClick={(e) => e.stopPropagation()}
-                                          >
-                                            <span>{ext.kind === "iframe" ? "▶" : "🔖"}</span>
-                                            <span>{ext.providerLabel}</span>
-                                            <Show when={ext.title && ext.title !== ext.providerLabel}>
-                                              <span class="muted">· {ext.title}</span>
-                                            </Show>
-                                          </a>
-                                        );
-                                      }
-                                      const src = safeMediaUrl(tok.src);
-                                      return src ? (
-                                        <img
-                                          class="wikilink-hover-img"
-                                          src={src}
-                                          alt={tok.alt || ""}
-                                          loading="lazy"
-                                          decoding="async"
-                                        />
-                                      ) : null;
-                                    })()
-                                  ) : tok.kind === "comment" ? null : (
-                                    <span>{"text" in tok ? tok.text : "label" in tok ? tok.label : ""}</span>
-                                  )
-                                }
-                              </For>
-                            </div>
-                          );
-                        }
-                        if (blk.kind === "callout") {
-                          return (
-                            <div class={`wikilink-hover-callout tone-${blk.tone}`}>
-                              <strong>{blk.title}</strong>
-                              <Show when={blk.lines.length > 0}>
-                                <div>{stripInlineColorMarkup(blk.lines.slice(0, 3).join(" "))}</div>
-                              </Show>
-                            </div>
-                          );
-                        }
-                        if (blk.kind === "quote") {
-                          return (
-                            <blockquote class="wikilink-hover-quote">
-                              {stripInlineColorMarkup(blk.text)}
-                            </blockquote>
-                          );
-                        }
-                        if (blk.kind === "para") {
-                          return (
-                            <p class="wikilink-hover-p">
-                              <For each={tokenizeInline(blk.text)}>
-                                {(tok) =>
-                                  tok.kind === "wikilink" ? (
-                                    <button
-                                      type="button"
-                                      class="md-wikilink"
-                                      data-target={tok.target}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        closePreview(true);
-                                        props.onOpenWikilink?.(tok.target, e.ctrlKey || e.metaKey);
-                                      }}
-                                    >
-                                      {tok.label}
-                                    </button>
-                                  ) : tok.kind === "bold" ? (
-                                    <strong>{tok.text}</strong>
-                                  ) : tok.kind === "italic" ? (
-                                    <em>{tok.text}</em>
-                                  ) : tok.kind === "code" ? (
-                                    <code class="md-code">{tok.text}</code>
-                                  ) : tok.kind === "color" ? (
-                                    <span class={`md-color-${tok.color}`}>{tok.text}</span>
-                                  ) : tok.kind === "bg" ? (
-                                    <mark class={`md-bg-${tok.color}`}>{tok.text}</mark>
-                                  ) : tok.kind === "image" ? (
-                                    (() => {
-                                      const ext = resolveExternalEmbed(tok.src, tok.alt);
-                                      if (ext) {
-                                        return (
-                                          <a
-                                            class="wikilink-hover-embed-pill"
-                                            href={ext.sourceUrl}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            onClick={(e) => e.stopPropagation()}
-                                          >
-                                            <span>{ext.kind === "iframe" ? "▶" : "🔖"}</span>
-                                            <span>{ext.providerLabel}</span>
-                                            <Show when={ext.title && ext.title !== ext.providerLabel}>
-                                              <span class="muted">· {ext.title}</span>
-                                            </Show>
-                                          </a>
-                                        );
-                                      }
-                                      const src = safeMediaUrl(tok.src);
-                                      return src ? (
-                                        <img
-                                          class="wikilink-hover-img"
-                                          src={src}
-                                          alt={tok.alt || ""}
-                                          loading="lazy"
-                                          decoding="async"
-                                        />
-                                      ) : null;
-                                    })()
-                                  ) : tok.kind === "comment" ? null : (
-                                    <span>{"text" in tok ? tok.text : "label" in tok ? tok.label : ""}</span>
-                                  )
-                                }
-                              </For>
-                            </p>
-                          );
-                        }
-                        return null;
-                      }}
-                    </For>
-                  </Show>
-                </Show>
-              </div>
-            </div>
-          );
-        })()}
-        <Show when={pinned() && nested() && liveNestedNode()}>
-          {(() => {
-            const nhc = () => nested()!;
-            const nNode = () => liveNestedNode()!;
-            return (
-              <div
-                class="wikilink-hover-card rich nested"
-                style={{
+        <HoverPreviewCard
+          ref={(el) => {
+            cardEl = el;
+          }}
+          class={pinned() ? "wikilink-hover-card rich pinned" : "wikilink-hover-card rich"}
+          style={
+            active()!.bottom !== undefined && !pinned()
+              ? {
                   position: "fixed",
-                  left: `${nhc().left}px`,
-                  top: `${nhc().top}px`,
-                  "z-index": "130",
-                }}
-                onMouseEnter={() => {
-                  overNestedCard = true;
-                  if (nestedHideTimer !== undefined) {
-                    window.clearTimeout(nestedHideTimer);
-                    nestedHideTimer = undefined;
-                  }
-                }}
-                onMouseLeave={() => {
-                  overNestedCard = false;
-                  if (nestedHideTimer !== undefined) window.clearTimeout(nestedHideTimer);
-                  nestedHideTimer = window.setTimeout(() => {
-                    nestedHideTimer = undefined;
-                    if (!overNestedCard) setNested(null);
-                  }, 150);
-                }}
-              >
-                <div class="wikilink-hover-head">
-                  <div class="wikilink-hover-title-col">
-                    <button
-                      type="button"
-                      class="wikilink-hover-title-btn"
-                      title="Open page"
-                      onClick={() => {
-                        const n = nNode();
-                        closePreview(true);
-                        props.onOpenNode(n);
-                      }}
-                    >
-                      <span class="wikilink-hover-icon">{pageIcon(nNode())}</span>
-                      <span class="wikilink-hover-title">{nNode().title || "Untitled"}</span>
-                    </button>
-                    <Show when={nestedParentTrail() || nhc().heading}>
-                      <div class="wikilink-hover-sub">
-                        <Show when={nestedParentTrail()}>
-                          <span>{nestedParentTrail()}</span>
-                        </Show>
-                        <Show when={nestedParentTrail() && nhc().heading}>
-                          <span> · </span>
-                        </Show>
-                        <Show when={nhc().heading}>
-                          <span class="wikilink-hover-anchor">#{nhc().heading}</span>
-                        </Show>
-                      </div>
-                    </Show>
-                  </div>
-                  <div class="wikilink-hover-head-actions">
-                    <span class="pill">{nNode().models[0] ?? nNode().kind}</span>
-                    <button
-                      type="button"
-                      class="wikilink-hover-act"
-                      title="Pin this page as the main card"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const cur = nhc();
-                        setActive((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                nodeId: cur.nodeId,
-                                heading: cur.heading,
-                              }
-                            : cur,
-                        );
-                        setPinned(true);
-                        closeNested();
-                      }}
-                    >
-                      📌
-                    </button>
-                    <Show when={props.onOpenNodeInSplit}>
-                      <button
-                        type="button"
-                        class="wikilink-hover-act"
-                        title="Open in split view"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const n = nNode();
-                          closePreview(true);
-                          props.onOpenNodeInSplit?.(n);
-                        }}
-                      >
-                        ◫
-                      </button>
-                    </Show>
-                    <Show when={props.onOpenNodeNewTab}>
-                      <button
-                        type="button"
-                        class="wikilink-hover-act"
-                        title="Open in new tab"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const n = nNode();
-                          closePreview(true);
-                          props.onOpenNodeNewTab?.(n);
-                        }}
-                      >
-                        ↗
-                      </button>
-                    </Show>
-                  </div>
-                </div>
-
-                <Show when={nestedVisibleProps().length > 0}>
-                  <div class="wikilink-hover-props">
-                    <For each={nestedVisibleProps()}>
-                      {([k, v]) => (
-                        <span class="wikilink-hover-prop">
-                          <span class="muted">{k}:</span> {v}
-                        </span>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-
-                <div class="wikilink-hover-body">
-                  <Show
-                    when={!nNode().body_omitted}
-                    fallback={
-                      <Show when={showNestedLoadingHint()}>
-                        <div class="muted wikilink-hover-loading">Loading preview…</div>
-                      </Show>
+                  left: `${active()!.left}px`,
+                  bottom: `${active()!.bottom}px`,
+                  "z-index": "120",
+                }
+              : {
+                  position: "fixed",
+                  left: `${active()!.left}px`,
+                  top: `${active()!.top}px`,
+                  "z-index": "120",
+                }
+          }
+          node={liveNode()!}
+          heading={active()!.heading}
+          parentTrail={parentTrail()}
+          visibleProps={visibleProps()}
+          blocks={blocks()}
+          showLoadingHint={showLoadingHint()}
+          richInline={true}
+          childPages={childPages()}
+          pinned={pinned()}
+          onMouseEnter={() => {
+            overCard = true;
+            if (hideTimer !== undefined) {
+              window.clearTimeout(hideTimer);
+              hideTimer = undefined;
+            }
+          }}
+          onMouseLeave={() => {
+            overCard = false;
+            if (!pinned()) {
+              if (hideTimer !== undefined) window.clearTimeout(hideTimer);
+              hideTimer = window.setTimeout(() => {
+                hideTimer = undefined;
+                if (!overCard && !pinned()) setActive(null);
+              }, 150);
+            }
+          }}
+          onHeaderPointerDown={handleHeaderPointerDown}
+          onOpenNode={props.onOpenNode}
+          onOpenNodeNewTab={props.onOpenNodeNewTab}
+          onOpenNodeInSplit={props.onOpenNodeInSplit}
+          onOpenWikilink={props.onOpenWikilink}
+          onQuickBodyChange={props.onQuickBodyChange}
+          onClosePreview={() => closePreview(true)}
+          onTogglePin={() => {
+            const nextPinned = !pinned();
+            setPinned(nextPinned);
+            if (!nextPinned) closeNested();
+          }}
+        />
+        <Show when={pinned() && nested() && liveNestedNode()}>
+          <HoverPreviewCard
+            class="wikilink-hover-card rich nested"
+            style={{
+              position: "fixed",
+              left: `${nested()!.left}px`,
+              top: `${nested()!.top}px`,
+              "z-index": "130",
+            }}
+            node={liveNestedNode()!}
+            heading={nested()!.heading}
+            parentTrail={nestedParentTrail()}
+            visibleProps={nestedVisibleProps()}
+            blocks={nestedBlocks()}
+            showLoadingHint={showNestedLoadingHint()}
+            isNested={true}
+            onMouseEnter={() => {
+              overNestedCard = true;
+              if (nestedHideTimer !== undefined) {
+                window.clearTimeout(nestedHideTimer);
+                nestedHideTimer = undefined;
+              }
+            }}
+            onMouseLeave={() => {
+              overNestedCard = false;
+              if (nestedHideTimer !== undefined) window.clearTimeout(nestedHideTimer);
+              nestedHideTimer = window.setTimeout(() => {
+                nestedHideTimer = undefined;
+                if (!overNestedCard) setNested(null);
+              }, 150);
+            }}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onOpenNodeInSplit={props.onOpenNodeInSplit}
+            onQuickBodyChange={props.onQuickBodyChange}
+            onClosePreview={() => closePreview(true)}
+            onPromotePin={() => {
+              const cur = nested();
+              if (!cur) return;
+              setActive((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      nodeId: cur.nodeId,
+                      heading: cur.heading,
                     }
-                  >
-                    <Show
-                      when={nestedBlocks().length > 0}
-                      fallback={<div class="muted" style="font-size: 12px">Empty page</div>}
-                    >
-                      <For each={nestedBlocks()}>
-                        {(blk) => {
-                          if (blk.kind === "heading") {
-                            const cls = `wikilink-hover-h h${Math.min(3, blk.level)}`;
-                            return <div class={cls}>{stripInlineColorMarkup(blk.text)}</div>;
-                          }
-                          if (blk.kind === "hr") return <hr class="wikilink-hover-hr" />;
-                          if (blk.kind === "code") {
-                            return <pre class="wikilink-hover-code">{blk.code.slice(0, 260)}</pre>;
-                          }
-                          if (blk.kind === "toggle") {
-                            return (
-                              <div class="wikilink-hover-quote">
-                                <strong>▸ {stripInlineColorMarkup(blk.summary)}</strong>
-                              </div>
-                            );
-                          }
-                          if (blk.kind === "task" || blk.kind === "bullet" || blk.kind === "ordered") {
-                            const isDone = blk.kind === "task" && blk.checked;
-                            return (
-                              <div class={isDone ? "wikilink-hover-li is-done" : "wikilink-hover-li"}>
-                                <Show
-                                  when={blk.kind === "task" && props.onQuickBodyChange}
-                                  fallback={
-                                    <span class="wikilink-hover-check">
-                                      {blk.kind === "task"
-                                        ? blk.checked
-                                          ? "☑"
-                                          : "☐"
-                                        : blk.kind === "ordered"
-                                          ? `${blk.num}.`
-                                          : "•"}
-                                    </span>
-                                  }
-                                >
-                                  <button
-                                    type="button"
-                                    class="wikilink-hover-task-btn"
-                                    title={isDone ? "Mark incomplete" : "Mark complete"}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (blk.kind !== "task") return;
-                                      const n = nNode();
-                                      const next = toggleMarkdownTaskLine(n.body_md || "", blk.lineIdx);
-                                      if (next !== n.body_md) {
-                                        props.onQuickBodyChange?.(n, next);
-                                      }
-                                    }}
-                                  >
-                                    {isDone ? "☑" : "☐"}
-                                  </button>
-                                </Show>{" "}
-                                {stripInlineColorMarkup(blk.text)}
-                              </div>
-                            );
-                          }
-                          if (blk.kind === "callout") {
-                            return (
-                              <div class={`wikilink-hover-callout tone-${blk.tone}`}>
-                                <strong>{blk.title}</strong>
-                                <Show when={blk.lines.length > 0}>
-                                  <div>{stripInlineColorMarkup(blk.lines.slice(0, 3).join(" "))}</div>
-                                </Show>
-                              </div>
-                            );
-                          }
-                          if (blk.kind === "quote") {
-                            return (
-                              <blockquote class="wikilink-hover-quote">
-                                {stripInlineColorMarkup(blk.text)}
-                              </blockquote>
-                            );
-                          }
-                          if (blk.kind === "para") {
-                            return <p class="wikilink-hover-p">{stripInlineColorMarkup(blk.text)}</p>;
-                          }
-                          return null;
-                        }}
-                      </For>
-                    </Show>
-                  </Show>
-                </div>
-              </div>
-            );
-          })()}
+                  : cur,
+              );
+              setPinned(true);
+              closeNested();
+            }}
+          />
         </Show>
       </Portal>
     </Show>

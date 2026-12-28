@@ -20,27 +20,6 @@ use "std/time"
 use core "../core"
 use sq "vendor/sqlite"
 
-fn url_encode_form(s: str) str in region {
-  const hex_digits := "0123456789ABCDEF"
-  out := #alloc([]u8, s.len * 3 + 1)
-  n: usize = 0
-  for i in 0..s.len {
-    c := s[i]
-    safe := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-      c == '-' || c == '_' || c == '.' || c == '~'
-    if safe {
-      out[n] = c
-      n += 1
-    } else {
-      out[n] = '%'
-      out[n + 1] = hex_digits[c >> 4]
-      out[n + 2] = hex_digits[c & 0x0f]
-      n += 3
-    }
-  }
-  return #cast(str, out[..n])
-}
-
 fn body_str(body: *const json.Value, key: str) str {
   return strings.trim(json.get<str>(body, key) catch "")
 }
@@ -108,10 +87,6 @@ fn request_client_ip_from(res: *http.Response, req: *const http.Request) str in 
   }
   if res != nil { return format_socket_ip(evented.client_ip(res)) }
   return ""
-}
-
-fn request_client_ip(req: *const http.Request) str in region {
-  return request_client_ip_from(nil, req)
 }
 
 // HTML-escapes text for safe interpolation into transactional email HTML (API-SEC-09).
@@ -493,22 +468,22 @@ fn handle_billing_checkout(
 
   form := strings.format(
     "mode=subscription&line_items[0][price]={}&line_items[0][quantity]={}&success_url={}&cancel_url={}&client_reference_id={}&metadata[username]={}&metadata[plan]={}&metadata[seats]={}&subscription_data[metadata][username]={}&subscription_data[metadata][plan]={}&subscription_data[metadata][seats]={}",
-    url_encode_form(price_id),
+    core.url_encode_component(price_id),
     seats,
-    url_encode_form(success_url),
-    url_encode_form(cancel_url),
-    url_encode_form(user.username),
-    url_encode_form(user.username),
-    url_encode_form(plan_id),
+    core.url_encode_component(success_url),
+    core.url_encode_component(cancel_url),
+    core.url_encode_component(user.username),
+    core.url_encode_component(user.username),
+    core.url_encode_component(plan_id),
     seats,
-    url_encode_form(user.username),
-    url_encode_form(plan_id),
+    core.url_encode_component(user.username),
+    core.url_encode_component(plan_id),
     seats,
   )
   if cur_plan.stripe_customer_id.len > 0 {
-    form = strings.format("{}&customer={}", form, url_encode_form(cur_plan.stripe_customer_id))
+    form = strings.format("{}&customer={}", form, core.url_encode_component(cur_plan.stripe_customer_id))
   } else if cur_plan.billing_email.len > 0 {
-    form = strings.format("{}&customer_email={}", form, url_encode_form(cur_plan.billing_email))
+    form = strings.format("{}&customer_email={}", form, core.url_encode_component(cur_plan.billing_email))
   }
 
   hdrs: [2]http.Header = [
@@ -565,8 +540,8 @@ fn handle_billing_portal(
 
   form := strings.format(
     "customer={}&return_url={}",
-    url_encode_form(cur_plan.stripe_customer_id),
-    url_encode_form(ret_url),
+    core.url_encode_component(cur_plan.stripe_customer_id),
+    core.url_encode_component(ret_url),
   )
   hdrs: [2]http.Header = [
     .{ name: "Authorization", value: strings.format("Bearer {}", stripe_key) },
@@ -1066,7 +1041,11 @@ fn handle_orgs(
       try send_json(res, 403, "{\"error\":\"only a team owner or server admin can remove a team owner\"}")
       return
     }
-    core.remove_org_member(accounts_db(), org.id, uid) catch {}
+    core.remove_org_member(accounts_db(), org.id, uid) catch {
+      sq.checkin(&accounts_gate)
+      try send_json(res, 500, "{\"error\":\"could not remove team member\"}")
+      return
+    }
     core.record_audit(accounts_db(), user.id, user.username, "org.member_removed", org.slug, strings.format("user_id={}", uid), client_ip)
     sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")
@@ -1102,7 +1081,11 @@ fn handle_orgs(
   }
   if strings.starts_with(sub, "/vaults/") && req.method == "DELETE" {
     vname := sub[8..]
-    core.detach_vault_from_org(accounts_db(), org.id, vname) catch {}
+    core.detach_vault_from_org(accounts_db(), org.id, vname) catch {
+      sq.checkin(&accounts_gate)
+      try send_json(res, 500, "{\"error\":\"could not detach vault from team\"}")
+      return
+    }
     core.record_audit(accounts_db(), user.id, user.username, "org.vault_detached", org.slug, vname, client_ip)
     sq.checkin(&accounts_gate)
     try send_json(res, 200, "{\"ok\":true}")

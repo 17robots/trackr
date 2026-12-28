@@ -9,6 +9,7 @@ use "std/fs"
 use "std/net/http"
 use "std/process"
 use "std/time"
+use core "../core"
 
 const McpDiskScript: str = "mcp/trackr-mcp.ts"
 const EmbeddedMcpServerGz: []const u8 = #load("mcp_server.mjs.gz")
@@ -88,15 +89,9 @@ fn mcp_hash_hex(bytes: []const u8) str in region {
   return #cast(str, buf)
 }
 
-fn mcp_trim_slashes(s: str) str {
-  n := s.len
-  for n > 1 && (s[n - 1] == '/' || s[n - 1] == '\\') { n -= 1 }
-  return s[..n]
-}
-
 fn mcp_probe_trackr_url(url: str) bool in region {
   if !strings.starts_with(url, "http://") && !strings.starts_with(url, "https://") { return false }
-  clean := mcp_trim_slashes(url)
+  clean := core.trim_trailing_path_slashes(url)
   hdrs: [0]http.Header
   reply := http.client_request(strings.format("{}/api/v1/meta", clean), "GET", hdrs[..], "") catch { return false }
   return reply.status == 200
@@ -107,12 +102,12 @@ fn mcp_discover_desktop_url() str in region {
   n: usize = 0
   xdg := strings.trim(process.environment_or("XDG_DATA_HOME", ""))
   if xdg.len > 0 {
-    candidates[n] = strings.format("{}/trackr/desktop.url", mcp_trim_slashes(xdg))
+    candidates[n] = strings.format("{}/trackr/desktop.url", core.trim_trailing_path_slashes(xdg))
     n += 1
   }
   home := strings.trim(process.environment_or("HOME", ""))
   if home.len > 0 {
-    h := mcp_trim_slashes(home)
+    h := core.trim_trailing_path_slashes(home)
     candidates[n] = strings.format("{}/.local/share/trackr/desktop.url", h)
     n += 1
     candidates[n] = strings.format("{}/Library/Application Support/Trackr/desktop.url", h)
@@ -120,7 +115,7 @@ fn mcp_discover_desktop_url() str in region {
   }
   local := strings.trim(process.environment_or("LOCALAPPDATA", ""))
   if local.len > 0 {
-    candidates[n] = strings.format("{}/Trackr/desktop.url", mcp_trim_slashes(local))
+    candidates[n] = strings.format("{}/Trackr/desktop.url", core.trim_trailing_path_slashes(local))
     n += 1
   }
   for i in 0..n {
@@ -129,7 +124,7 @@ fn mcp_discover_desktop_url() str in region {
     raw := fs.read_all(p, 512) catch { continue }
     u := strings.trim(#cast(str, raw))
     if u.len > 0 && mcp_probe_trackr_url(u) {
-      return mcp_trim_slashes(u)
+      return core.trim_trailing_path_slashes(u)
     }
   }
   return ""

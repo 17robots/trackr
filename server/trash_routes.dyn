@@ -95,12 +95,6 @@ fn nodes_member_preloaded(p: PreloadedNodesPair) str in region {
   return whole[1..whole.len - 1]
 }
 
-// The pages in `a` then `b` (each once) as encode_nodes writes them, without
-// its outer braces: `"nodes":[..]`.
-fn nodes_member(eng: *const core.Engine, ws_id: i64, a: []const i64, b: []const i64) str in region {
-  return nodes_member_preloaded(preload_nodes_pair(eng, ws_id, a, b))
-}
-
 // Puts pages `node_ids` and blocks `block_ids` in Trash as one step and
 // answers with it; `deleted` counts the pages (or else blocks) that went.
 fn send_trash_step(res: *http.Response, req: *const http.Request, app: *ServerApp, ws_id: i64, node_ids: []const i64, block_ids: []const i64) !io.IoErr in region {

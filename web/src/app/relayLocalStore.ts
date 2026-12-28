@@ -32,15 +32,15 @@ const IDB_REV_PREFIX = "trackr.idbRev.v1.";
 export const MAX_RELAY_BLOB_CACHE_BYTES = 32 * 1024 * 1024; // 32 MB in-memory LRU cap
 export const MAX_RELAY_OBJECT_URLS = 100;
 
-export interface RawWorkspaceRow {
+export type RawWorkspaceRow = {
   id: number;
   slug: string;
   name: string;
   settings_dcf: string;
   created_at: string;
-}
+};
 
-export interface RawNodeRow {
+export type RawNodeRow = {
   id: number;
   workspace_id: number;
   parent_id: number | null;
@@ -49,9 +49,9 @@ export interface RawNodeRow {
   body_md: string;
   view_mode: string;
   updated_at: string;
-}
+};
 
-export interface RawModelRow {
+export type RawModelRow = {
   id: number;
   workspace_id: number;
   scope_node_id: number | null;
@@ -59,14 +59,14 @@ export interface RawModelRow {
   schema_dcf: string;
   version: number;
   updated_at: string;
-}
+};
 
-export interface RawNodeModelRow {
+export type RawNodeModelRow = {
   node_id: number;
   model_id: number;
-}
+};
 
-export interface RawNodePropRow {
+export type RawNodePropRow = {
   node_id: number;
   workspace_id: number;
   key: string;
@@ -75,9 +75,9 @@ export interface RawNodePropRow {
   val_num: number | null;
   val_bool: number | null;
   val_dcf: string;
-}
+};
 
-export interface RawBlockRow {
+export type RawBlockRow = {
   id: number;
   workspace_id: number;
   container_id: number;
@@ -90,9 +90,9 @@ export interface RawBlockRow {
   trashed: string;
   trash_before: string;
   trash_after: string;
-}
+};
 
-export interface RawAttachmentRow {
+export type RawAttachmentRow = {
   id: number;
   workspace_id: number;
   node_id: number | null;
@@ -101,7 +101,7 @@ export interface RawAttachmentRow {
   mime_type: string;
   size_bytes: number;
   created_at: string;
-}
+};
 
 export interface PendingChange {
   tbl: string;
@@ -195,10 +195,6 @@ export function clearLocalRelayBlobCache(): void {
   clearRelayBlobObjectUrls();
 }
 
-export function getLocalRelayBlobCacheStats(): { count: number; bytes: number } {
-  return { count: blobLru.size, bytes: blobLruBytes };
-}
-
 export function relayBlobUrl(vaultUid: string, hash: string): string {
   return `${RELAY_BLOB_SCHEME}${vaultUid}/${hash}`;
 }
@@ -222,22 +218,6 @@ const relayBlobObjectUrls = new Map<string, string>();
 // externally-owned URLs (such as `RelayLocalClient`'s own pool) are never double-revoked.
 const relayBlobOwnedObjectUrls = new Set<string>();
 const relayBlobResolving = new Set<string>();
-const relayBlobUrlListeners = new Set<() => void>();
-
-function notifyRelayBlobUrlListeners(): void {
-  for (const fn of relayBlobUrlListeners) {
-    try {
-      fn();
-    } catch {
-      // ignore listener errors
-    }
-  }
-}
-
-export function subscribeRelayBlobUrls(fn: () => void): () => void {
-  relayBlobUrlListeners.add(fn);
-  return () => relayBlobUrlListeners.delete(fn);
-}
 
 function isRelayObjectUrlReferenced(url: string): boolean {
   for (const val of relayBlobObjectUrls.values()) {
@@ -366,7 +346,6 @@ export async function resolveRelayBlobUrl(
     const blob = new Blob([bytes as BlobPart], { type: mimeType || "application/octet-stream" });
     const objUrl = URL.createObjectURL(blob);
     cacheRelayBlobObjectUrl(parsed.vaultUid, parsed.hash, objUrl, true);
-    notifyRelayBlobUrlListeners();
     return objUrl;
   } catch {
     return null;
@@ -410,13 +389,7 @@ function setStoredRelayStateRev(vaultUid: string, rev: number): void {
   }
 }
 
-export function relayUrlFor(vaultUid: string): string {
-  return `relay://${vaultUid}`;
-}
-
-export function isRelayVaultUrl(url: string): boolean {
-  return url.trim().toLowerCase().startsWith("relay://");
-}
+export { isRelayVaultUrl } from "./localVaults";
 
 export function vaultUidFromRelayUrl(url: string): string {
   return url.trim().replace(/^relay:\/\//i, "").replace(/\/+$/, "");
@@ -562,22 +535,6 @@ export async function getLocalRelayKeys(vaultUid: string): Promise<WebVaultKeys 
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);
-    }
-  });
-}
-
-export async function deleteLocalRelayKeys(vaultUid: string): Promise<void> {
-  memKeyFallback.delete(vaultUid);
-  const db = await openRelayIdb();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(IDB_KEY_STORE, "readwrite");
-      tx.objectStore(IDB_KEY_STORE).delete(vaultUid);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
     }
   });
 }
@@ -882,6 +839,91 @@ function asStr(v: unknown, fallback = ""): string {
   return typeof v === "string" ? v : v === null || v === undefined ? fallback : String(v);
 }
 
+function toWorkspaceRow(pk: (number | string)[], row: Record<string, unknown>): RawWorkspaceRow {
+  return {
+    id: asNum(row.id, Number(pk[0])),
+    slug: asStr(row.slug, "default"),
+    name: asStr(row.name, "Vault"),
+    settings_dcf: asStr(row.settings_dcf, ""),
+    created_at: asStr(row.created_at, new Date().toISOString()),
+  };
+}
+
+function toNodeRow(pk: (number | string)[], row: Record<string, unknown>): RawNodeRow {
+  return {
+    id: asNum(row.id, Number(pk[0])),
+    workspace_id: asNum(row.workspace_id, 1),
+    parent_id: asNullableNum(row.parent_id),
+    kind: asStr(row.kind, "page"),
+    title: asStr(row.title, "Untitled"),
+    body_md: asStr(row.body_md, ""),
+    view_mode: asStr(row.view_mode, "text"),
+    updated_at: asStr(row.updated_at, new Date().toISOString()),
+  };
+}
+
+function toModelRow(pk: (number | string)[], row: Record<string, unknown>): RawModelRow {
+  return {
+    id: asNum(row.id, Number(pk[0])),
+    workspace_id: asNum(row.workspace_id, 1),
+    scope_node_id: asNullableNum(row.scope_node_id),
+    name: asStr(row.name, "model"),
+    schema_dcf: asStr(row.schema_dcf, ""),
+    version: asNum(row.version, 1),
+    updated_at: asStr(row.updated_at, new Date().toISOString()),
+  };
+}
+
+function toNodeModelRow(pk: (number | string)[], row: Record<string, unknown>): RawNodeModelRow {
+  return {
+    node_id: asNum(row.node_id, Number(pk[0])),
+    model_id: asNum(row.model_id, Number(pk[1])),
+  };
+}
+
+function toNodePropRow(pk: (number | string)[], row: Record<string, unknown>): RawNodePropRow {
+  return {
+    node_id: asNum(row.node_id, Number(pk[0])),
+    workspace_id: asNum(row.workspace_id, 1),
+    key: asStr(row.key, String(pk[1])),
+    val_type: asStr(row.val_type, "string"),
+    val_text: asStr(row.val_text, ""),
+    val_num: asNullableNum(row.val_num),
+    val_bool: asNullableNum(row.val_bool),
+    val_dcf: asStr(row.val_dcf, ""),
+  };
+}
+
+function toBlockRow(pk: (number | string)[], row: Record<string, unknown>): RawBlockRow {
+  return {
+    id: asNum(row.id, Number(pk[0])),
+    workspace_id: asNum(row.workspace_id, 1),
+    container_id: asNum(row.container_id, 0),
+    kind: asStr(row.kind, "collection"),
+    config_dcf: asStr(row.config_dcf, ""),
+    x: asNum(row.x, 0),
+    y: asNum(row.y, 0),
+    w: asNum(row.w, 6),
+    h: asNum(row.h, 4),
+    trashed: asStr(row.trashed, ""),
+    trash_before: asStr(row.trash_before, ""),
+    trash_after: asStr(row.trash_after, ""),
+  };
+}
+
+function toAttachmentRow(pk: (number | string)[], row: Record<string, unknown>): RawAttachmentRow {
+  return {
+    id: asNum(row.id, Number(pk[0])),
+    workspace_id: asNum(row.workspace_id, 1),
+    node_id: asNullableNum(row.node_id),
+    hash: asStr(row.hash, ""),
+    filename: asStr(row.filename, "file"),
+    mime_type: asStr(row.mime_type, "application/octet-stream"),
+    size_bytes: asNum(row.size_bytes, 0),
+    created_at: asStr(row.created_at, new Date().toISOString()),
+  };
+}
+
 function normalizeTableRow(
   tbl: string,
   pk: (number | string)[],
@@ -889,76 +931,19 @@ function normalizeTableRow(
 ): Record<string, unknown> | null {
   switch (tbl) {
     case "workspaces":
-      return {
-        id: asNum(row.id, Number(pk[0])),
-        slug: asStr(row.slug, "default"),
-        name: asStr(row.name, "Vault"),
-        settings_dcf: asStr(row.settings_dcf, ""),
-        created_at: asStr(row.created_at, new Date().toISOString()),
-      } satisfies RawWorkspaceRow as unknown as Record<string, unknown>;
+      return toWorkspaceRow(pk, row);
     case "nodes":
-      return {
-        id: asNum(row.id, Number(pk[0])),
-        workspace_id: asNum(row.workspace_id, 1),
-        parent_id: asNullableNum(row.parent_id),
-        kind: asStr(row.kind, "page"),
-        title: asStr(row.title, "Untitled"),
-        body_md: asStr(row.body_md, ""),
-        view_mode: asStr(row.view_mode, "text"),
-        updated_at: asStr(row.updated_at, new Date().toISOString()),
-      } satisfies RawNodeRow as unknown as Record<string, unknown>;
+      return toNodeRow(pk, row);
     case "models":
-      return {
-        id: asNum(row.id, Number(pk[0])),
-        workspace_id: asNum(row.workspace_id, 1),
-        scope_node_id: asNullableNum(row.scope_node_id),
-        name: asStr(row.name, "model"),
-        schema_dcf: asStr(row.schema_dcf, ""),
-        version: asNum(row.version, 1),
-        updated_at: asStr(row.updated_at, new Date().toISOString()),
-      } satisfies RawModelRow as unknown as Record<string, unknown>;
+      return toModelRow(pk, row);
     case "node_models":
-      return {
-        node_id: asNum(row.node_id, Number(pk[0])),
-        model_id: asNum(row.model_id, Number(pk[1])),
-      } satisfies RawNodeModelRow as unknown as Record<string, unknown>;
+      return toNodeModelRow(pk, row);
     case "node_props":
-      return {
-        node_id: asNum(row.node_id, Number(pk[0])),
-        workspace_id: asNum(row.workspace_id, 1),
-        key: asStr(row.key, String(pk[1])),
-        val_type: asStr(row.val_type, "string"),
-        val_text: asStr(row.val_text, ""),
-        val_num: asNullableNum(row.val_num),
-        val_bool: asNullableNum(row.val_bool),
-        val_dcf: asStr(row.val_dcf, ""),
-      } satisfies RawNodePropRow as unknown as Record<string, unknown>;
+      return toNodePropRow(pk, row);
     case "container_blocks":
-      return {
-        id: asNum(row.id, Number(pk[0])),
-        workspace_id: asNum(row.workspace_id, 1),
-        container_id: asNum(row.container_id, 0),
-        kind: asStr(row.kind, "collection"),
-        config_dcf: asStr(row.config_dcf, ""),
-        x: asNum(row.x, 0),
-        y: asNum(row.y, 0),
-        w: asNum(row.w, 6),
-        h: asNum(row.h, 4),
-        trashed: asStr(row.trashed, ""),
-        trash_before: asStr(row.trash_before, ""),
-        trash_after: asStr(row.trash_after, ""),
-      } satisfies RawBlockRow as unknown as Record<string, unknown>;
+      return toBlockRow(pk, row);
     case "attachments":
-      return {
-        id: asNum(row.id, Number(pk[0])),
-        workspace_id: asNum(row.workspace_id, 1),
-        node_id: asNullableNum(row.node_id),
-        hash: asStr(row.hash, ""),
-        filename: asStr(row.filename, "file"),
-        mime_type: asStr(row.mime_type, "application/octet-stream"),
-        size_bytes: asNum(row.size_bytes, 0),
-        created_at: asStr(row.created_at, new Date().toISOString()),
-      } satisfies RawAttachmentRow as unknown as Record<string, unknown>;
+      return toAttachmentRow(pk, row);
     default:
       return null;
   }
@@ -971,19 +956,19 @@ function getTableRow(
 ): Record<string, unknown> | undefined {
   switch (tbl) {
     case "workspaces":
-      return state.workspaces[String(pk[0])] as unknown as Record<string, unknown> | undefined;
+      return state.workspaces[String(pk[0])];
     case "nodes":
-      return state.nodes[String(pk[0])] as unknown as Record<string, unknown> | undefined;
+      return state.nodes[String(pk[0])];
     case "models":
-      return state.models[String(pk[0])] as unknown as Record<string, unknown> | undefined;
+      return state.models[String(pk[0])];
     case "node_models":
-      return state.node_models[`${pk[0]}:${pk[1]}`] as unknown as Record<string, unknown> | undefined;
+      return state.node_models[`${pk[0]}:${pk[1]}`];
     case "node_props":
-      return state.node_props[`${pk[0]}:${pk[1]}`] as unknown as Record<string, unknown> | undefined;
+      return state.node_props[`${pk[0]}:${pk[1]}`];
     case "container_blocks":
-      return state.container_blocks[String(pk[0])] as unknown as Record<string, unknown> | undefined;
+      return state.container_blocks[String(pk[0])];
     case "attachments":
-      return state.attachments[String(pk[0])] as unknown as Record<string, unknown> | undefined;
+      return state.attachments[String(pk[0])];
     default:
       return undefined;
   }
@@ -999,43 +984,43 @@ function setTableRow(
     case "workspaces": {
       const id = String(pk[0]);
       if (!row) delete state.workspaces[id];
-      else state.workspaces[id] = row as unknown as RawWorkspaceRow;
+      else state.workspaces[id] = toWorkspaceRow(pk, row);
       return true;
     }
     case "nodes": {
       const id = String(pk[0]);
       if (!row) delete state.nodes[id];
-      else state.nodes[id] = row as unknown as RawNodeRow;
+      else state.nodes[id] = toNodeRow(pk, row);
       return true;
     }
     case "models": {
       const id = String(pk[0]);
       if (!row) delete state.models[id];
-      else state.models[id] = row as unknown as RawModelRow;
+      else state.models[id] = toModelRow(pk, row);
       return true;
     }
     case "node_models": {
       const k = `${pk[0]}:${pk[1]}`;
       if (!row) delete state.node_models[k];
-      else state.node_models[k] = row as unknown as RawNodeModelRow;
+      else state.node_models[k] = toNodeModelRow(pk, row);
       return true;
     }
     case "node_props": {
       const k = `${pk[0]}:${pk[1]}`;
       if (!row) delete state.node_props[k];
-      else state.node_props[k] = row as unknown as RawNodePropRow;
+      else state.node_props[k] = toNodePropRow(pk, row);
       return true;
     }
     case "container_blocks": {
       const id = String(pk[0]);
       if (!row) delete state.container_blocks[id];
-      else state.container_blocks[id] = row as unknown as RawBlockRow;
+      else state.container_blocks[id] = toBlockRow(pk, row);
       return true;
     }
     case "attachments": {
       const id = String(pk[0]);
       if (!row) delete state.attachments[id];
-      else state.attachments[id] = row as unknown as RawAttachmentRow;
+      else state.attachments[id] = toAttachmentRow(pk, row);
       return true;
     }
     default:
@@ -1203,7 +1188,7 @@ export function applyDecryptedBatch(state: LocalRelayVaultState, plaintextJson: 
             state,
             "nodes",
             [copyId],
-            copyRow as unknown as Record<string, unknown>,
+            copyRow,
             null,
             true,
           );
@@ -1679,7 +1664,7 @@ async function runSyncLocalRelayState(state: LocalRelayVaultState): Promise<void
         created_at: new Date().toISOString(),
       };
       state.workspaces[String(wsId)] = ws;
-      recordPendingChange(state, "workspaces", [wsId], ws as unknown as Record<string, unknown>, null, true);
+      recordPendingChange(state, "workspaces", [wsId], ws, null, true);
     }
 
     state.lastOk = Math.floor(Date.now() / 1000);

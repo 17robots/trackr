@@ -14,6 +14,7 @@ import { pickReachableServerUrl } from "./hosts";
 import {
   IconAlertCircle,
   IconCheck,
+  IconCheckSquare,
   IconClock,
   IconDatabase,
   IconFolder,
@@ -25,7 +26,7 @@ import {
   IconSettings,
   IconShield,
 } from "./Icons";
-import { useTheme } from "./theme";
+import { MONO_FONT_FAMILY, useTheme } from "./theme";
 import type { SavedServer, ServerVault, Workspace } from "./types";
 
 export interface VaultSwitcherSheetProps {
@@ -36,6 +37,7 @@ export interface VaultSwitcherSheetProps {
   activeWsId: number;
   connected: boolean;
   pendingByVault?: Record<string, number>;
+  conflictsByVault?: Record<string, number>;
   totalServerPendingCount?: number;
   onSyncAllVaults?: () => void;
   onClose: () => void;
@@ -46,6 +48,7 @@ export interface VaultSwitcherSheetProps {
   onAddServer: () => void;
   onOpenSettings: () => void;
   onOpenServerAdmin?: () => void;
+  onOpenTasks?: () => void;
   onOpenGraph?: () => void;
   onOpenActivity?: () => void;
   onOpenVaultHealth?: () => void;
@@ -61,6 +64,7 @@ export function VaultSwitcherSheet({
   activeWsId,
   connected,
   pendingByVault = {},
+  conflictsByVault = {},
   totalServerPendingCount = 0,
   onSyncAllVaults,
   onClose,
@@ -71,6 +75,7 @@ export function VaultSwitcherSheet({
   onAddServer,
   onOpenSettings,
   onOpenServerAdmin,
+  onOpenTasks,
   onOpenGraph,
   onOpenActivity,
   onOpenVaultHealth,
@@ -138,6 +143,9 @@ export function VaultSwitcherSheet({
       maxHeightFraction={0.82}
       headerRight={
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open Settings"
+          hitSlop={8}
           style={[
             styles.headerAction,
             { backgroundColor: theme.bgElevated, borderColor: theme.border },
@@ -179,6 +187,9 @@ export function VaultSwitcherSheet({
                   </Text>
                 </View>
                 <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Probe and refresh server connection"
+                  hitSlop={8}
                   style={[styles.refreshBtn, { borderColor: theme.border }]}
                   onPress={() => void handleProbe()}
                   disabled={probing}
@@ -220,10 +231,15 @@ export function VaultSwitcherSheet({
             <View style={{ gap: 4 }}>
               {activeServer.vaults.map((v) => {
                 const active = v.name === activeServer.activeVault;
-                const vaultPending = pendingByVault[(v.name || "").trim()] ?? 0;
+                const vaultKey = (v.name || "").trim();
+                const vaultPending = pendingByVault[vaultKey] ?? 0;
+                const vaultConflicts = conflictsByVault[vaultKey] ?? 0;
                 return (
                   <Pressable
                     key={v.name}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Switch to vault ${v.title || v.name}`}
+                    accessibilityState={{ selected: active }}
                     style={[
                       styles.itemRow,
                       {
@@ -250,6 +266,20 @@ export function VaultSwitcherSheet({
                         {v.role ? ` · ${v.role}` : ""}
                       </Text>
                     </View>
+                    {vaultConflicts > 0 && (
+                      <View
+                        style={{
+                          paddingHorizontal: 7,
+                          paddingVertical: 2,
+                          borderRadius: 999,
+                          backgroundColor: theme.errBg,
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: "700", color: theme.err }}>
+                          {vaultConflicts} conflict{vaultConflicts === 1 ? "" : "s"}
+                        </Text>
+                      </View>
+                    )}
                     {vaultPending > 0 && (
                       <View
                         style={{
@@ -345,6 +375,20 @@ export function VaultSwitcherSheet({
         <View style={styles.section}>
           <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>WORKSPACE TOOLS</Text>
           <View style={{ gap: 4 }}>
+            {onOpenTasks && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open Global Tasks Inbox"
+                style={[styles.itemRow, { backgroundColor: theme.bg, borderColor: theme.border }]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  closeThenOpen(onOpenTasks);
+                }}
+              >
+                <IconCheckSquare size={15} color={theme.ok} />
+                <Text style={[styles.itemTitle, { color: theme.text, flex: 1 }]}>Open Tasks</Text>
+              </Pressable>
+            )}
             {onOpenGraph && (
               <Pressable
                 style={[styles.itemRow, { backgroundColor: theme.bg, borderColor: theme.border }]}
@@ -501,7 +545,7 @@ const styles = StyleSheet.create({
   },
   serverUrl: {
     fontSize: 11.5,
-    fontFamily: "monospace",
+    fontFamily: MONO_FONT_FAMILY,
     marginTop: 1,
   },
   refreshBtn: {

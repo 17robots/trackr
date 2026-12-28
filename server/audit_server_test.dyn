@@ -158,7 +158,7 @@ fn test_server_pillar_b_mirror_error_surfaced() {
       return
     }
     defer core.close_engine(eng)
-    ws := core.ensure_workspace(eng, "m", "Mirror") catch (.{})
+    ws := core.ensure_workspace(eng, "m", "Mirror") catch .{}
     ws_bad := ws
     // Forbidden system path (/etc/trackr-test) fails mirror validation and must be recorded in mirror_status!
     ws_bad.settings_dcf = "mirror_dir = \"/etc/trackr-test\"\n"

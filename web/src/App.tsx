@@ -2072,7 +2072,7 @@ export function App() {
         await runConnect(startUrl);
       }
       // Reuse /api/v1/meta cached during boot when on the same origin to avoid a duplicate RTT.
-      const bootMeta = (window as unknown as { __trackrBootMeta?: ServerMeta }).__trackrBootMeta;
+      const bootMeta = window.__trackrBootMeta;
       if (bootMeta && serverOrigin(startUrl) === window.location.origin) {
         if (bootMeta.user?.username) {
           setActiveServerUser({ username: bootMeta.user.username });

@@ -55,7 +55,7 @@ beforeEach(() => {
 
 describe("QR code generator (web/src/qr.ts)", () => {
   it("encodes short and long pairing URLs with valid finder patterns", () => {
-    const m1 = encodeQrMatrix("https://arch-desktop.tail341698.ts.net");
+    const m1 = encodeQrMatrix("https://example-host.tail000000.ts.net");
     expect(m1).not.toBeNull();
     expect(m1!.size).toBeGreaterThanOrEqual(25);
     // Top-left 7x7 finder outer border must be dark
@@ -94,7 +94,7 @@ describe("Local device vaults & mobile offline registry", () => {
   });
 
   it("tracks Spotify-style Available Offline vaults per URL", () => {
-    const url = "https://arch-desktop.tail341698.ts.net/v/personal";
+    const url = "https://example-host.tail000000.ts.net/v/personal";
     expect(isMobileOfflineEnabled(url)).toBe(false);
     setMobileOfflineMeta(url, {
       url,

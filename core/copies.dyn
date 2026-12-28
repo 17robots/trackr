@@ -199,7 +199,7 @@ pub struct CopyCheck {
 }
 
 pub fn check_copy_account(acc: *Accounts, vault: str, account: i64, method: str, path: str) CopyCheck in region {
-  user := user_by_id(acc, account) catch (.{})
+  user := user_by_id(acc, account) catch .{}
   if user.id == 0 {
     return .{ problem: copy_access_problem(false, false, false, "", method, path), role: "" }
   }

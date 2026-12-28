@@ -73,26 +73,13 @@ fn is_safe_http_url(raw: str) bool {
     if b < 0x20 || b == 0x7f || b == ' ' || b == '\t' { return false }
   }
   // Case-insensitive http:// or https:// prefix with non-empty authority.
-  b0 := raw[0]
-  if b0 >= 'A' && b0 <= 'Z' { b0 += 32 }
-  b1 := raw[1]
-  if b1 >= 'A' && b1 <= 'Z' { b1 += 32 }
-  b2 := raw[2]
-  if b2 >= 'A' && b2 <= 'Z' { b2 += 32 }
-  b3 := raw[3]
-  if b3 >= 'A' && b3 <= 'Z' { b3 += 32 }
-  if b0 != 'h' || b1 != 't' || b2 != 't' || b3 != 'p' { return false }
   rest_start: usize = 0
-  if raw[4] == ':' && raw[5] == '/' && raw[6] == '/' {
+  if starts_with_icase(raw, "http://") {
     rest_start = 7
+  } else if starts_with_icase(raw, "https://") {
+    rest_start = 8
   } else {
-    b4 := raw[4]
-    if b4 >= 'A' && b4 <= 'Z' { b4 += 32 }
-    if b4 == 's' && raw.len > 8 && raw[5] == ':' && raw[6] == '/' && raw[7] == '/' {
-      rest_start = 8
-    } else {
-      return false
-    }
+    return false
   }
   if rest_start >= raw.len { return false }
   first := raw[rest_start]
@@ -228,14 +215,14 @@ struct SharingLaunch {
 }
 
 fn read_sharing_launch(folder: str) SharingLaunch in region {
-  out := SharingLaunch{ enabled: false, host: "0.0.0.0", port: 8080 }
-  raw_bytes := fs.read_in(fs.Root{ path: folder }, ".trackr-sharing.json", 65536) catch { return out }
+  out := SharingLaunch{ enabled: false, host: "0.0.0.0", port: 7331 }
+  raw_bytes := fs.read_in(.{ path: folder }, ".trackr-sharing.json", 65536) catch { return out }
   doc := json.parse_borrowed(#cast(str, raw_bytes)) catch &json.Nil
   if !json.is_object(doc) { return out }
   out.enabled = json.get<bool>(doc, "enabled") catch false
   h := strings.trim(json.get<str>(doc, "host") catch "")
   if h.len > 0 { out.host = h }
-  p := json.get<i64>(doc, "port") catch 8080
+  p := json.get<i64>(doc, "port") catch 7331
   if p >= 1024 && p <= 65535 { out.port = #cast(u16, p) }
   return out
 }
@@ -383,13 +370,6 @@ fn absolute_path(given: str) str!io.IoErr in region {
   if is_abs_path(given) { return trimmed_slashes(given) }
   cwd := try process.current_directory()
   return trimmed_slashes(strings.format("{}/{}", trimmed_slashes(cwd), given))
-}
-
-// path without trailing slashes ("/" stays).
-fn trimmed_slashes(path: str) str {
-  n := path.len
-  for n > 1 && (path[n - 1] == '/' || path[n - 1] == '\\') { n -= 1 }
-  return path[..n]
 }
 
 fn directory_of(path: str) str {

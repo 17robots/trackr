@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
+  buildBreadcrumb,
   isTemplateNode,
   isTextTemplate,
   isTrashedNode,
@@ -361,26 +362,11 @@ export function CommandPaletteModal(props: {
 
     const allowCollections = scope === "all" || scope === "collections";
 
-    const buildBreadcrumb = (startId: number | null): string => {
-      if (startId === null) return "";
-      const parts: string[] = [];
-      const seen = new Set<number>();
-      let curId: number | null = startId;
-      while (curId !== null && !seen.has(curId)) {
-        seen.add(curId);
-        const cur = byId.get(curId);
-        if (!cur) break;
-        parts.unshift(cur.title);
-        curId = cur.parent_id;
-      }
-      return parts.join(" / ");
-    };
-
     const toCollectionEntry = (
       c: PaletteCollectionItem,
       extra?: Partial<PaletteEntry>,
     ): PaletteEntry => {
-      const crumb = buildBreadcrumb(c.block.container_id) || c.containerTitle;
+      const crumb = buildBreadcrumb(c.block.container_id, byId) || c.containerTitle;
       return {
         id: `col:${c.block.id}`,
         group: "Collections",
@@ -405,7 +391,7 @@ export function CommandPaletteModal(props: {
       groupOverride?: string,
       extra?: Partial<PaletteEntry>,
     ): PaletteEntry => {
-      const crumb = buildBreadcrumb(n.parent_id);
+      const crumb = buildBreadcrumb(n.parent_id, byId);
       const propPairs = Object.entries(n.props ?? {})
         .filter(([k]) => !k.startsWith("_"))
         .map(([k, v]) => `${k}:${String(v)} ${String(v)}`)
@@ -536,7 +522,7 @@ export function CommandPaletteModal(props: {
         for (const h of headings) {
           const hm = headQ ? fuzzyMatch(headQ, h.text) : { score: 100, indices: [] };
           if (!hm) continue;
-          const crumb = buildBreadcrumb(n.parent_id);
+          const crumb = buildBreadcrumb(n.parent_id, byId);
           headingEntries.push({
             id: `heading:${n.id}:${h.lineIdx}`,
             group: "Headings",

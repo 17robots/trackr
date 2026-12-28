@@ -127,7 +127,7 @@ pub fn test_audit_connection_credential_wipe_on_endpoint_change() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "ws", "WS") catch (.{})
+    ws := ensure_workspace(eng, "ws", "WS") catch .{}
 
     _ = upsert_connection(eng, ws.id, .{
       name: "graph",
@@ -161,7 +161,7 @@ pub fn test_audit_connection_credential_wipe_on_endpoint_change() {
       testing.expect(false, "benign upsert")
       return
     }
-    kept := get_connection(eng, ws.id, "graph") catch (.{})
+    kept := get_connection(eng, ws.id, "graph") catch .{}
     testing.expect(kept.client_secret == "super-secret-1", "secret preserved on benign edit")
     testing.expect(kept.access_token == "tok-access", "access_token preserved on benign edit")
     testing.expect(kept.refresh_token == "tok-refresh", "refresh_token preserved on benign edit")
@@ -179,7 +179,7 @@ pub fn test_audit_connection_credential_wipe_on_endpoint_change() {
       testing.expect(false, "token_url change upsert")
       return
     }
-    wiped := get_connection(eng, ws.id, "graph") catch (.{})
+    wiped := get_connection(eng, ws.id, "graph") catch .{}
     testing.expect(wiped.client_secret == "", "client_secret wiped when token_url changed")
     testing.expect(wiped.access_token == "", "access_token wiped when token_url changed")
     testing.expect(wiped.refresh_token == "", "refresh_token wiped when token_url changed")
@@ -194,7 +194,7 @@ pub fn test_audit_perms_template_and_automation_guards() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "ws", "WS") catch (.{})
+    ws := ensure_workspace(eng, "ws", "WS") catch .{}
 
     // Create an owner-only page using _perm_policy.
     secret_page := create_node(eng, .{
@@ -202,7 +202,7 @@ pub fn test_audit_perms_template_and_automation_guards() {
       title: "Executive Notes",
       body_md: "Private body\n",
       actor: "owner",
-    }) catch (.{})
+    }) catch .{}
     pol_json := "{\"row\":{\"enabled\":true,\"create\":\"owners\",\"edit\":\"owners\"}}"
     set_prop(eng, ws.id, secret_page.id, .{
       key: "_perm_policy",
@@ -278,8 +278,8 @@ pub fn test_audit_home_only_tables_stripped_from_snapshot() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "ws", "WS") catch (.{})
-    n := create_node(eng, .{ workspace_id: ws.id, title: "Hello", actor: "alice" }) catch (.{})
+    ws := ensure_workspace(eng, "ws", "WS") catch .{}
+    n := create_node(eng, .{ workspace_id: ws.id, title: "Hello", actor: "alice" }) catch .{}
 
     _ = upsert_connection(eng, ws.id, .{
       name: "secret-conn",
@@ -288,8 +288,8 @@ pub fn test_audit_home_only_tables_stripped_from_snapshot() {
       token_url: "https://example.com/tok",
       client_id: "cid",
       client_secret: "shhh",
-    }) catch (.{})
-    _ = create_page_share(eng, ws.id, n.id) catch (.{})
+    }) catch .{}
+    _ = create_page_share(eng, ws.id, n.id) catch .{}
     _ = orm.exec_sql(&eng.db, strings.format("INSERT INTO automation_delta_state (block_id, workspace_id, cursor_url, updated_at) VALUES (1, {}, 'https://example.com/delta', '2026-01-01T00:00:00Z')", ws.id)) catch 0
     _ = orm.exec_sql(&eng.db, "INSERT INTO relay_sync (id, relay_url, relay_token, vault_uid, salt_b64, device_id, email, last_seq, updated_at) VALUES (1, 'https://relay.example.com', 'secret-tok', 'uid1', 'salt', 1, 'a@b.com', 0, '2026-01-01T00:00:00Z')") catch 0
 
@@ -323,9 +323,9 @@ pub fn test_audit_org_seat_cap_and_vault_hijack_guard() {
     }
     defer close_accounts(acc)
 
-    u1 := create_user(acc, "u1", "pass12345678", false, true) catch (.{})
-    u2 := create_user(acc, "u2", "pass12345678", false, true) catch (.{})
-    u3 := create_user(acc, "u3", "pass12345678", false, true) catch (.{})
+    u1 := create_user(acc, "u1", "pass12345678", false, true) catch .{}
+    u2 := create_user(acc, "u2", "pass12345678", false, true) catch .{}
+    u3 := create_user(acc, "u3", "pass12345678", false, true) catch .{}
 
     org1 := create_org(acc, u1.id, "Org One", "org-one", 2) catch {
       testing.expect(false, "create org1")
@@ -475,11 +475,11 @@ pub fn test_audit_stripe_signature_rotation_and_billing_lookup() {
     // Webhook matches by stripe_customer_id / stripe_sub_id without customer_email or username metadata.
     acc := open_accounts(":memory:") catch { return }
     defer close_accounts(acc)
-    bob := create_user(acc, "bob-handle", "secret-pass-2", false, true) catch (.{})
-    _ = set_account_plan(acc, bob.id, "team", 10, 0, -1, -1, "billing@bobcorp.io", "cus_only_id", "sub_only_id") catch (.{})
+    bob := create_user(acc, "bob-handle", "secret-pass-2", false, true) catch .{}
+    _ = set_account_plan(acc, bob.id, "team", 10, 0, -1, -1, "billing@bobcorp.io", "cus_only_id", "sub_only_id") catch .{}
 
     // user_by_billing_email finds handle-based user by billing email (API-BUG-12).
-    found_by_email := user_by_billing_email(acc, "billing@bobcorp.io") catch (.{})
+    found_by_email := user_by_billing_email(acc, "billing@bobcorp.io") catch .{}
     testing.expect(found_by_email.id == bob.id, "user_by_billing_email finds handle-based user")
 
     cancel_by_sub := "{\"type\":\"customer.subscription.deleted\",\"data\":{\"object\":{\"customer\":\"cus_only_id\",\"id\":\"sub_only_id\"}}}"
@@ -498,8 +498,8 @@ pub fn test_audit_model_form_cache_invalidation() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "ws", "WS") catch (.{})
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: open | done" }) catch (.{})
+    ws := ensure_workspace(eng, "ws", "WS") catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: open | done" }) catch .{}
     ms1 := list_models(eng, ws.id) catch []
     j1 := workspace_model_forms_json(eng, ws.id, ms1)
     testing.expect(strings.contains(j1, "\"task\""), "initial forms json includes task")
@@ -507,7 +507,7 @@ pub fn test_audit_model_form_cache_invalidation() {
     // Second call hits cache, then upsert invalidates cleanly without region borrow panic.
     j1_hit := workspace_model_forms_json(eng, ws.id, ms1)
     testing.expect(j1_hit == j1, "cached forms json matches")
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "bug", schema_dcf: "severity: low | high" }) catch (.{})
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "bug", schema_dcf: "severity: low | high" }) catch .{}
     testing.expect(!eng.form_cache_valid, "upsert invalidates form cache")
     ms2 := list_models(eng, ws.id) catch []
     j2 := workspace_model_forms_json(eng, ws.id, ms2)

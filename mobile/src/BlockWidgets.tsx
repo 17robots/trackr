@@ -498,6 +498,7 @@ export function QueryBlockCard({
           onChangeText={setLiveFilter}
           placeholder="Filter..."
           placeholderTextColor={theme.textMuted}
+          keyboardAppearance={theme.mode}
         />
         {liveFilter ? (
           <Pressable hitSlop={8} onPress={() => setLiveFilter("")}>
@@ -1284,6 +1285,7 @@ export function AutomationInputsSheet({
                     keyboardType={inp.type === "number" ? "numeric" : "default"}
                     multiline={inp.type === "textarea"}
                     textAlignVertical={inp.type === "textarea" ? "top" : "center"}
+                    keyboardAppearance={theme.mode}
                   />
                 )}
               </View>
@@ -1308,6 +1310,7 @@ export function AutomationInputsSheet({
                 placeholderTextColor={theme.textMuted}
                 secureTextEntry
                 autoCapitalize="none"
+                keyboardAppearance={theme.mode}
               />
             </View>
           )}
@@ -1453,6 +1456,7 @@ export function TasksBlockCard({
             placeholderTextColor={theme.textMuted}
             returnKeyType="done"
             onSubmitEditing={() => void handleQuickAdd()}
+            keyboardAppearance={theme.mode}
           />
           <Pressable
             disabled={busy || !newTask.trim()}
@@ -1476,6 +1480,7 @@ export function TasksBlockCard({
             onChangeText={setLiveFilter}
             placeholder="Filter tasks (@today !high #tag)..."
             placeholderTextColor={theme.textMuted}
+            keyboardAppearance={theme.mode}
           />
           {liveFilter ? (
             <Pressable hitSlop={8} onPress={() => setLiveFilter("")}>
@@ -1690,7 +1695,6 @@ export function FormBlockCard({
 
   useEffect(() => {
     setValues(buildInitialValues());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [block.id, block.config_dcf]);
 
   const handleSubmit = async () => {
@@ -1804,6 +1808,7 @@ export function FormBlockCard({
             placeholder="New item title..."
             placeholderTextColor={theme.textMuted}
             editable={!readOnly}
+            keyboardAppearance={theme.mode}
           />
         </View>
       )}
@@ -1868,6 +1873,7 @@ export function FormBlockCard({
               multiline={f.type === "textarea"}
               keyboardType={f.type === "number" ? "numeric" : "default"}
               editable={!readOnly}
+              keyboardAppearance={theme.mode}
             />
           )}
         </View>
@@ -1888,6 +1894,7 @@ export function FormBlockCard({
             placeholderTextColor={theme.textMuted}
             multiline
             editable={!readOnly}
+            keyboardAppearance={theme.mode}
           />
         </View>
       )}

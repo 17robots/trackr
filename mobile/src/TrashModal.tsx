@@ -1,9 +1,10 @@
 import * as Haptics from "expo-haptics";
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
 import { IconDatabase, IconFileText, IconRestore, IconTrash } from "./Icons";
+import { ListSkeleton } from "./Skeleton";
 import { useTheme } from "./theme";
 import {
   formatRelativeDate,
@@ -24,6 +25,7 @@ export interface TrashModalProps {
   onRestoreBlock?: (block: TrashedBlock) => Promise<void>;
   onPurgeBlock?: (block: TrashedBlock) => Promise<void>;
   onEmptyTrash: () => void | boolean | Promise<void | boolean>;
+  onRefresh?: () => void | Promise<void>;
   isViewer?: boolean;
   isVaultOwner?: boolean;
 }
@@ -39,6 +41,7 @@ export function TrashModal({
   onRestoreBlock,
   onPurgeBlock,
   onEmptyTrash,
+  onRefresh,
   isViewer = false,
   isVaultOwner = true,
 }: TrashModalProps) {
@@ -46,6 +49,16 @@ export function TrashModal({
   const [tab, setTab] = useState<"pages" | "blocks">("pages");
   const [trashedBlocks, setTrashedBlocks] = useState<TrashedBlock[]>([]);
   const [loadingBlocks, setLoadingBlocks] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handlePullRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([loadBlocks(), onRefresh ? onRefresh() : Promise.resolve()]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const loadBlocks = async () => {
     if (!server || !wsId) return;
@@ -104,6 +117,9 @@ export function TrashModal({
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
           {!isViewer && isVaultOwner && totalCount > 0 && (
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Empty Trash permanently"
+              hitSlop={10}
               onPress={() => {
                 Alert.alert(
                   "Empty Trash",
@@ -144,7 +160,12 @@ export function TrashModal({
               <Text style={{ fontSize: 13.5, fontWeight: "600", color: theme.err }}>Empty</Text>
             </Pressable>
           )}
-          <Pressable onPress={onClose} hitSlop={10}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close Trash"
+            onPress={onClose}
+            hitSlop={10}
+          >
             <Text style={{ fontSize: 14.5, fontWeight: "600", color: theme.accent }}>Done</Text>
           </Pressable>
         </View>
@@ -153,22 +174,32 @@ export function TrashModal({
       {/* Pages vs Blocks tabs */}
       <View style={[styles.tabRow, { borderBottomColor: theme.border }]}>
         <Pressable
+          accessibilityRole="tab"
+          accessibilityState={{ selected: tab === "pages" }}
           style={[
             styles.tabBtn,
             tab === "pages" && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
           ]}
-          onPress={() => setTab("pages")}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setTab("pages");
+          }}
         >
           <Text style={{ fontSize: 12.5, fontWeight: "600", color: tab === "pages" ? theme.accent : theme.textSoft }}>
             Pages ({trashedNodes.length})
           </Text>
         </Pressable>
         <Pressable
+          accessibilityRole="tab"
+          accessibilityState={{ selected: tab === "blocks" }}
           style={[
             styles.tabBtn,
             tab === "blocks" && { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
           ]}
-          onPress={() => setTab("blocks")}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setTab("blocks");
+          }}
         >
           <Text style={{ fontSize: 12.5, fontWeight: "600", color: tab === "blocks" ? theme.accent : theme.textSoft }}>
             Blocks ({trashedBlocks.length})
@@ -181,6 +212,13 @@ export function TrashModal({
           data={trashedNodes}
           keyExtractor={(item) => String(item.id)}
           contentContainerStyle={{ paddingBottom: 16 }}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => void handlePullRefresh()}
+              tintColor={theme.accent}
+            />
+          }
           ListEmptyComponent={
             <View style={styles.emptyWrap}>
               <IconTrash size={26} color={theme.textDim} />
@@ -201,6 +239,9 @@ export function TrashModal({
               {!isViewer && (
                 <>
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Restore ${item.title || "Untitled"}`}
+                    hitSlop={6}
                     style={[styles.btn, { borderColor: theme.border, backgroundColor: theme.bg }]}
                     onPress={() => {
                       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -211,6 +252,9 @@ export function TrashModal({
                     <Text style={{ fontSize: 12, fontWeight: "600", color: theme.ok }}>Restore</Text>
                   </Pressable>
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete ${item.title || "Untitled"} permanently`}
+                    hitSlop={6}
                     style={[styles.iconBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
                     onPress={() => {
                       Alert.alert(
@@ -221,7 +265,10 @@ export function TrashModal({
                           {
                             text: "Delete",
                             style: "destructive",
-                            onPress: () => onPurge(item),
+                            onPress: () => {
+                              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+                              onPurge(item);
+                            },
                           },
                         ],
                       );
@@ -235,14 +282,19 @@ export function TrashModal({
           )}
         />
       ) : loadingBlocks ? (
-        <View style={styles.emptyWrap}>
-          <ActivityIndicator size="small" color={theme.accent} />
-        </View>
+        <ListSkeleton rows={4} />
       ) : (
         <FlatList
           data={trashedBlocks}
           keyExtractor={(item) => `blk-${item.id}`}
           contentContainerStyle={{ paddingBottom: 16 }}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => void handlePullRefresh()}
+              tintColor={theme.accent}
+            />
+          }
           ListEmptyComponent={
             <View style={styles.emptyWrap}>
               <IconDatabase size={26} color={theme.textDim} />
@@ -264,6 +316,9 @@ export function TrashModal({
               {!isViewer && (
                 <>
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Restore block ${blockTitleOf(item)}`}
+                    hitSlop={6}
                     style={[styles.btn, { borderColor: theme.border, backgroundColor: theme.bg }]}
                     onPress={() => {
                       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -285,6 +340,9 @@ export function TrashModal({
                     <Text style={{ fontSize: 12, fontWeight: "600", color: theme.ok }}>Restore</Text>
                   </Pressable>
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete block ${blockTitleOf(item)} permanently`}
+                    hitSlop={6}
                     style={[styles.iconBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
                     onPress={() => {
                       Alert.alert(
@@ -296,6 +354,7 @@ export function TrashModal({
                             text: "Delete",
                             style: "destructive",
                             onPress: () => {
+                              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
                               void (async () => {
                                 try {
                                   if (onPurgeBlock) {

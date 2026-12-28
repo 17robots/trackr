@@ -1,5 +1,8 @@
 // Domain, API, and connection types for Trackr Mobile.
 
+import { encodeFlatDcf, parseFlatDcf, quoteDcfString } from "../../packages/shared/flatDcf";
+export { encodeFlatDcf, parseFlatDcf, quoteDcfString };
+
 export interface ServerUser {
   id: number;
   username: string;
@@ -285,6 +288,20 @@ export type NotionColor =
   | "pink"
   | "red";
 
+export type RollupAgg =
+  | "count"
+  | "sum"
+  | "avg"
+  | "min"
+  | "max"
+  | "percent_done"
+  | "show_original"
+  | "show_unique"
+  | "count_empty"
+  | "percent_checked"
+  | "earliest_date"
+  | "latest_date";
+
 export type CollectionFieldType =
   | "text"
   | "number"
@@ -297,7 +314,10 @@ export type CollectionFieldType =
   | "date"
   | "url"
   | "email"
-  | "relation";
+  | "phone"
+  | "relation"
+  | "formula"
+  | "rollup";
 
 export interface CollectionFieldSpec {
   name: string;
@@ -311,6 +331,10 @@ export interface CollectionFieldSpec {
   reverseBlockId?: number;
   currencySymbol?: string;
   defaultValue?: string;
+  formulaExpr?: string;
+  rollupRelation?: string;
+  rollupProp?: string;
+  rollupAgg?: RollupAgg;
 }
 
 const SYSTEM_PROP_SET = new Set<string>([
@@ -361,12 +385,6 @@ export function isCollectionBlock(block: PageBlock): boolean {
   return k === "collection" || k === "table" || k === "base" || k === "database";
 }
 
-export function isCanvasBlock(block: { kind: string } | null | undefined): boolean {
-  if (!block) return false;
-  const k = (block.kind || "").toLowerCase();
-  return k !== "automation" && k !== "report";
-}
-
 export function isVisiblePageBlock(block: PageBlock): boolean {
   const k = (block.kind || "").toLowerCase();
   return (
@@ -401,21 +419,6 @@ export function withTileDisplay(b: PageBlock, display: TileDisplaySetting): Reco
   const cfg = parseFlatDcf(b.config_dcf);
   cfg.display = display;
   return cfg;
-}
-
-export function encodeFlatDcf(map: Record<string, string>): string {
-  return Object.entries(map)
-    .filter(([, v]) => v !== "")
-    .map(([k, v]) => {
-      const bare = /^[A-Za-z0-9_./-]+$/.test(v);
-      if (bare) return `${k} = ${v}`;
-      const escaped = v
-        .replace(/\\/g, "\\\\")
-        .replace(/"/g, '\\"')
-        .replace(/\n/g, "\\n");
-      return `${k} = "${escaped}"`;
-    })
-    .join("\n");
 }
 
 export function parseCsvIds(raw: string | undefined): number[] {
@@ -1246,37 +1249,6 @@ export function automationInputDefaults(a: Automation): Record<string, string> {
   return out;
 }
 
-export function parseFlatDcf(text: string): Record<string, string> {
-  if (!text) return {};
-  const out: Record<string, string> = {};
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("//")) continue;
-    const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    const rawVal = line.slice(eq + 1).trim();
-    if (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) {
-      let decoded = "";
-      for (let i = 1; i < rawVal.length - 1; i++) {
-        const ch = rawVal[i];
-        if (ch === "\\" && i + 1 < rawVal.length - 1) {
-          const next = rawVal[++i];
-          if (next === "n") decoded += "\n";
-          else if (next === "t") decoded += "\t";
-          else decoded += next;
-        } else {
-          decoded += ch;
-        }
-      }
-      out[key] = decoded;
-    } else {
-      out[key] = rawVal;
-    }
-  }
-  return out;
-}
-
 export function parseCollectionFields(cfg: Record<string, string>): CollectionFieldSpec[] {
   if (!cfg.fields_json) return [];
   try {
@@ -1302,12 +1274,118 @@ export function parseCheckboxValue(val: PropValue | undefined): boolean {
   return false;
 }
 
-export function todayIso(): string {
+export function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+export function todayIso(offsetDays = 0): string {
   const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  if (offsetDays !== 0) now.setDate(now.getDate() + offsetDays);
+  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+}
+
+export function extractIsoDate(raw: PropValue | undefined): string | null {
+  if (raw === undefined || raw === null) return null;
+  const m = String(raw).trim().match(/(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : null;
+}
+
+export function shiftIsoDate(iso: string, deltaDays: number): string {
+  const m = (iso || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return iso;
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays);
+  return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+}
+
+export function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+export function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function slugifyHeading(text: string): string {
+  return (text || "")
+    .toLowerCase()
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, a) => (a || t).trim())
+    .replace(/[*_~`]/g, "")
+    .replace(/[^\p{L}\p{M}\p{N}\s-]/gu, "")
+    .trim()
+    .replace(/\s+/g, "-");
+}
+
+export function makeSnippet(text: string, idx: number, matchLen = 0): string {
+  const start = Math.max(0, idx - 38);
+  const end = Math.min(text.length, idx + matchLen + 56);
+  const core = text.slice(start, end).replace(/\s+/g, " ").trim();
+  return `${start > 0 ? "…" : ""}${core}${end < text.length ? "…" : ""}`;
+}
+
+export interface LineDiffEntry {
+  kind: "same" | "add" | "del";
+  text: string;
+}
+
+export function computeLineDiff(oldText: string, newText: string): LineDiffEntry[] {
+  const a = oldText === "" ? [] : oldText.split(/\r?\n/);
+  const b = newText === "" ? [] : newText.split(/\r?\n/);
+  const m = a.length;
+  const n = b.length;
+
+  if (m * n > 350_000) {
+    let start = 0;
+    while (start < m && start < n && a[start] === b[start]) start += 1;
+    let endA = m - 1;
+    let endB = n - 1;
+    while (endA >= start && endB >= start && a[endA] === b[endB]) {
+      endA -= 1;
+      endB -= 1;
+    }
+    const out: LineDiffEntry[] = [];
+    for (let i = 0; i < start; i += 1) out.push({ kind: "same", text: a[i] });
+    for (let i = start; i <= endA; i += 1) out.push({ kind: "del", text: a[i] });
+    for (let i = start; i <= endB; i += 1) out.push({ kind: "add", text: b[i] });
+    for (let i = endA + 1; i < m; i += 1) out.push({ kind: "same", text: a[i] });
+    return out;
+  }
+
+  const dp: Int32Array[] = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+  for (let i = m - 1; i >= 0; i -= 1) {
+    for (let j = n - 1; j >= 0; j -= 1) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+
+  const out: LineDiffEntry[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      out.push({ kind: "same", text: a[i] });
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      out.push({ kind: "del", text: a[i] });
+      i += 1;
+    } else {
+      out.push({ kind: "add", text: b[j] });
+      j += 1;
+    }
+  }
+  while (i < m) out.push({ kind: "del", text: a[i++] });
+  while (j < n) out.push({ kind: "add", text: b[j++] });
+  return out;
 }
 
 export function formatRelativeDate(iso: string): string {

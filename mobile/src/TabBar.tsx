@@ -1,6 +1,7 @@
 import * as Haptics from "expo-haptics";
 import React, { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSheet } from "./BottomSheet";
 import {
   IconCalendar,
@@ -32,6 +33,7 @@ export interface TabBarProps {
   canGoBack: boolean;
   saveStatus: SaveStatus;
   isPageOpen?: boolean;
+  titleScrolledPast?: boolean;
   headerRightControls?: React.ReactNode;
   resolveNode: (nodeId: number | null) => TrackrNode | null;
   onToggleSidebar: () => void;
@@ -39,8 +41,10 @@ export interface TabBarProps {
   onOpenBreadcrumb: (node: TrackrNode) => void;
   onActivateTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  onCloseOtherTabs?: (keepTabId: string) => void;
   onNewTab: () => void;
   onRetryConnect?: () => void;
+  onScrollToTop?: () => void;
 }
 
 export function TabBar({
@@ -51,6 +55,7 @@ export function TabBar({
   canGoBack,
   saveStatus,
   isPageOpen = false,
+  titleScrolledPast = false,
   headerRightControls,
   resolveNode,
   onToggleSidebar,
@@ -58,10 +63,13 @@ export function TabBar({
   onOpenBreadcrumb,
   onActivateTab,
   onCloseTab,
+  onCloseOtherTabs,
   onNewTab,
   onRetryConnect,
+  onScrollToTop,
 }: TabBarProps) {
   const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
   const [tabSheetOpen, setTabSheetOpen] = useState(false);
   const [crumbsOpen, setCrumbsOpen] = useState(false);
 
@@ -93,6 +101,10 @@ export function TabBar({
           styles.bar,
           {
             backgroundColor: theme.bg,
+            paddingLeft: Math.max(8, insets.left),
+            paddingRight: Math.max(8, insets.right),
+            borderBottomWidth: titleScrolledPast ? StyleSheet.hairlineWidth : 0,
+            borderBottomColor: theme.border,
           },
         ]}
       >
@@ -105,7 +117,7 @@ export function TabBar({
               void Haptics.selectionAsync();
               onToggleSidebar();
             }}
-            hitSlop={8}
+            hitSlop={4}
             style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
           >
             <IconSidebar size={17} color={theme.textSoft} />
@@ -116,7 +128,7 @@ export function TabBar({
               accessibilityRole="button"
               accessibilityLabel="Go back"
               onPress={handleBack}
-              hitSlop={8}
+              hitSlop={4}
               style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
             >
               <IconChevronLeft size={18} color={theme.text} strokeWidth={2.1} />
@@ -124,19 +136,34 @@ export function TabBar({
           )}
         </View>
 
-        {/* Center: Quiet parent breadcrumb on open notes (no duplicate title), or title on New tab */}
+        {/* Center: Sticky page title when scrolled past title, quiet parent breadcrumb otherwise */}
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            titleScrolledPast && activeTitle
+              ? `${activeTitle} — scroll to top`
+              : breadcrumbs.length > 0
+                ? "Show page path"
+                : activeTitle || "New tab"
+          }
           style={styles.centerBtn}
-          disabled={breadcrumbs.length === 0}
+          disabled={!titleScrolledPast && breadcrumbs.length === 0}
           onPress={() => {
-            if (breadcrumbs.length > 0) {
+            if (titleScrolledPast && onScrollToTop) {
+              void Haptics.selectionAsync();
+              onScrollToTop();
+            } else if (breadcrumbs.length > 0) {
               void Haptics.selectionAsync();
               setCrumbsOpen(true);
             }
           }}
         >
           {isPageOpen ? (
-            breadcrumbs.length > 0 ? (
+            titleScrolledPast && activeTitle ? (
+              <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
+                {activeTitle}
+              </Text>
+            ) : breadcrumbs.length > 0 ? (
               <Text style={[styles.crumbTitle, { color: theme.textMuted }]} numberOfLines={1}>
                 {breadcrumbs.map((b) => b.title || "Untitled").join(" / ")}
               </Text>
@@ -159,6 +186,8 @@ export function TabBar({
         <View style={styles.rightGroup}>
           {saveStatus !== "idle" && (
             <Pressable
+              accessibilityRole={saveStatus === "offline" && onRetryConnect ? "button" : "text"}
+              accessibilityLabel={`Save status: ${saveStatus}`}
               disabled={saveStatus !== "offline" || !onRetryConnect}
               onPress={() => {
                 void Haptics.selectionAsync();
@@ -221,7 +250,7 @@ export function TabBar({
               void Haptics.selectionAsync();
               setTabSheetOpen(true);
             }}
-            hitSlop={8}
+            hitSlop={4}
             style={({ pressed }) => [styles.countBtn, pressed && styles.pressed]}
           >
             <View style={[styles.countBox, { borderColor: theme.textMuted }]}>
@@ -239,7 +268,25 @@ export function TabBar({
         maxHeightFraction={0.78}
         headerRight={
           <View style={styles.sheetHeaderActions}>
+            {tabs.length > 1 && onCloseOtherTabs && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close other tabs"
+                style={[
+                  styles.doneBtn,
+                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                ]}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  onCloseOtherTabs(activeTabId);
+                }}
+              >
+                <Text style={[styles.doneTxt, { color: theme.textMuted }]}>Close others</Text>
+              </Pressable>
+            )}
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open new tab"
               style={[styles.newTabBtn, { backgroundColor: theme.accent }]}
               onPress={() => {
                 void Haptics.selectionAsync();
@@ -251,6 +298,8 @@ export function TabBar({
               <Text style={[styles.newTabTxt, { color: theme.accentText }]}>New tab</Text>
             </Pressable>
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close tabs sheet"
               style={[
                 styles.doneBtn,
                 { backgroundColor: theme.bgElevated, borderColor: theme.border },
@@ -348,7 +397,8 @@ export function TabBar({
 
 const styles = StyleSheet.create({
   bar: {
-    height: 44,
+    minHeight: 44,
+    paddingVertical: 4,
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 8,
@@ -415,8 +465,9 @@ const styles = StyleSheet.create({
   },
   countBox: {
     minWidth: 22,
-    height: 22,
+    minHeight: 22,
     paddingHorizontal: 4,
+    paddingVertical: 1,
     borderRadius: 6,
     borderWidth: 1.7,
     alignItems: "center",

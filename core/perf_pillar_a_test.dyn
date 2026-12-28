@@ -21,8 +21,8 @@ fn test_pillar_a_chunked_props_and_models_no_250_cliff() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Large Vault") catch (.{})
-    m := upsert_model(eng, .{ workspace_id: ws.id, name: "Item", schema_dcf: "tag: string" }) catch (.{})
+    ws := ensure_workspace(eng, "default", "Large Vault") catch .{}
+    m := upsert_model(eng, .{ workspace_id: ws.id, name: "Item", schema_dcf: "tag: string" }) catch .{}
 
     // Seed 560 nodes in one transaction so the test stays fast while crossing
     // both the old 250-node cliff and the 500-ID chunk boundary.
@@ -89,8 +89,8 @@ fn test_pillar_a_chunked_props_and_models_no_250_cliff() {
     testing.expect(sorted_models, "chunked models stay globally sorted by node_id ASC with no extra workspace nodes")
 
     // Also test list_node_bodies_by_ids enforces workspace isolation.
-    ws2 := ensure_workspace(eng, "other", "Other") catch (.{})
-    other_node := create_node(eng, .{ workspace_id: ws2.id, title: "Secret", body_md: "Private body" }) catch (.{})
+    ws2 := ensure_workspace(eng, "other", "Other") catch .{}
+    other_node := create_node(eng, .{ workspace_id: ws2.id, title: "Secret", body_md: "Private body" }) catch .{}
     ask_ids: [3]i64 = [1, 510, other_node.id]
     bodies := list_node_bodies_by_ids(eng, ws.id, ask_ids[..]) catch []
     testing.expect(bodies.len == 2, "list_node_bodies_by_ids excludes nodes from other workspaces")
@@ -108,15 +108,15 @@ fn test_pillar_a_collection_rows_preloaded_omit_body() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Vault") catch (.{})
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "Task", schema_dcf: "status: string" }) catch (.{})
-    host := create_node(eng, .{ workspace_id: ws.id, title: "Tasks" }) catch (.{})
+    ws := ensure_workspace(eng, "default", "Vault") catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "Task", schema_dcf: "status: string" }) catch .{}
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Tasks" }) catch .{}
     col := upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: host.id,
       kind: "collection",
       config_dcf: "title = Tasks\nscope = local\n",
-    }, "test") catch (.{})
+    }, "test") catch .{}
     p1: [1]PropInput = [.{ key: "status", val_type: .String, val_text: "Open", val_dcf: "Open" }]
     m1: [1]str = ["Task"]
     _ = create_node(eng, .{
@@ -126,9 +126,9 @@ fn test_pillar_a_collection_rows_preloaded_omit_body() {
       body_md: "Long markdown body content",
       models: m1[..],
       props: p1[..],
-    }) catch (.{})
+    }) catch .{}
 
-    omitted := collection_rows_preloaded(eng, ws.id, col.id, true) catch (.{})
+    omitted := collection_rows_preloaded(eng, ws.id, col.id, true) catch .{}
     testing.expect(omitted.nodes.len == 1, "omit_body returns 1 row")
     if omitted.nodes.len == 1 {
       testing.expect(omitted.nodes[0].body_md.len == 0, "omit_body leaves body_md empty")
@@ -137,7 +137,7 @@ fn test_pillar_a_collection_rows_preloaded_omit_body() {
       testing.expect(omitted.props.len == 1 && omitted.props[0].val_text == "Open", "omit_body preloads props")
     }
 
-    full := collection_rows_preloaded(eng, ws.id, col.id, false) catch (.{})
+    full := collection_rows_preloaded(eng, ws.id, col.id, false) catch .{}
     testing.expect(full.nodes.len == 1, "full mode returns 1 row")
     if full.nodes.len == 1 {
       testing.expect(full.nodes[0].body_md == "Long markdown body content", "full mode includes body_md")
@@ -159,19 +159,19 @@ fn test_pillar_a_fts5_non_ascii_and_bounded_multi_workspace_cte() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Unicode Vault") catch (.{})
+    ws := ensure_workspace(eng, "default", "Unicode Vault") catch .{}
     n1 := create_node(eng, .{
       workspace_id: ws.id,
       title: "Café de Genève",
       body_md: "Notes sur le résumé annuel et l'über projet.",
-    }) catch (.{})
+    }) catch .{}
     p_jp: [1]PropInput = [.{ key: "city", val_type: .String, val_text: "東京オフィス", val_dcf: "東京オフィス" }]
     n2 := create_node(eng, .{
       workspace_id: ws.id,
       title: "日本語の設計書",
       body_md: "システム設計とパフォーマンス改善",
       props: p_jp[..],
-    }) catch (.{})
+    }) catch .{}
 
     h_cafe := search_nodes(eng, ws.id, "café", 20) catch []
     testing.expect(h_cafe.len == 1 && h_cafe[0].id == n1.id, "FTS5 finds accented title token")
@@ -184,7 +184,7 @@ fn test_pillar_a_fts5_non_ascii_and_bounded_multi_workspace_cte() {
 
     // Multi-workspace bounded CTE check: seed 520 matching nodes in ws, then verify
     // ws2's match is NOT starved by the 500-row inner CTE cap.
-    ws2 := ensure_workspace(eng, "second", "Second Vault") catch (.{})
+    ws2 := ensure_workspace(eng, "second", "Second Vault") catch .{}
     now := now_iso()
     tx := orm.begin(&eng.db) catch {
       testing.expect(false, "begin failed")
@@ -205,7 +205,7 @@ fn test_pillar_a_fts5_non_ascii_and_bounded_multi_workspace_cte() {
       workspace_id: ws2.id,
       title: "Alpha target in ws2",
       body_md: "alpha common prefix text",
-    }) catch (.{})
+    }) catch .{}
     h_ws2 := search_nodes(eng, ws2.id, "alpha", 20) catch []
     testing.expect(h_ws2.len == 1 && h_ws2[0].id == n_ws2.id, "bounded CTE filters workspace_id inside fts_hits so ws2 is never starved")
   }
@@ -218,16 +218,16 @@ fn test_pillar_a_zero_policy_perms_fast_path_parity() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "default", "Fast Perms") catch (.{})
-    host := create_node(eng, .{ workspace_id: ws.id, title: "Projects" }) catch (.{})
+    ws := ensure_workspace(eng, "default", "Fast Perms") catch .{}
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Projects" }) catch .{}
     // Normal collection with NO custom perms and NO _perm_policy in workspace.
     _ = upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: host.id,
       kind: "collection",
       config_dcf: "title = Normal\nscope = local\n",
-    }, "test") catch (.{})
-    row := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Row 1" }) catch (.{})
+    }, "test") catch .{}
+    row := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Row 1" }) catch .{}
 
     ctx_fast := load_workspace_perm_ctx(eng, ws.id)
     testing.expect(!ctx_fast.has_policies, "zero-policy workspace sets has_policies = false")
@@ -242,15 +242,15 @@ fn test_pillar_a_zero_policy_perms_fast_path_parity() {
     )
 
     // Add a collection with custom perms (still zero _perm_policy in workspace) and verify full enforcement.
-    locked_host := create_node(eng, .{ workspace_id: ws.id, title: "Locked" }) catch (.{})
+    locked_host := create_node(eng, .{ workspace_id: ws.id, title: "Locked" }) catch .{}
     _ = upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: locked_host.id,
       kind: "collection",
       config_dcf: "title = Locked\nscope = local\nperm_mode = custom\nperm_edit = owners\nlock_field = Status\nlock_values = Final\nlock_scope = all\n",
-    }, "test") catch (.{})
+    }, "test") catch .{}
     lprops: [1]PropInput = [.{ key: "Status", val_type: .String, val_text: "Final", val_dcf: "Final" }]
-    lrow := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(locked_host.id), title: "Frozen", props: lprops[..] }) catch (.{})
+    lrow := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(locked_host.id), title: "Frozen", props: lprops[..] }) catch .{}
 
     ctx_custom := load_workspace_perm_ctx(eng, ws.id)
     testing.expect(!ctx_custom.has_policies && ctx_custom.collection_blocks.len == 1, "fast path loads ONLY custom-perm collection block")
@@ -288,40 +288,40 @@ fn test_pillar_a_cache_sweeps_and_events_log_pruning() {
 
     // Verify events_log pruning removes old non-creation events and deleted-node creation
     // events while preserving live nodes' node.created rows for created_at filters.
-    ws := ensure_workspace(eng, "default", "Events") catch (.{})
-    live := create_node(eng, .{ workspace_id: ws.id, title: "Live" }) catch (.{})
-    dead := create_node(eng, .{ workspace_id: ws.id, title: "Dead" }) catch (.{})
-    _ = update_node(eng, .{ workspace_id: ws.id, id: live.id, title: orm.some<str>("Live 2") }) catch (.{})
-    _ = update_node(eng, .{ workspace_id: ws.id, id: live.id, title: orm.some<str>("Live 3") }) catch (.{})
+    ws := ensure_workspace(eng, "default", "Events") catch .{}
+    live := create_node(eng, .{ workspace_id: ws.id, title: "Live" }) catch .{}
+    dead := create_node(eng, .{ workspace_id: ws.id, title: "Dead" }) catch .{}
+    _ = update_node(eng, .{ workspace_id: ws.id, id: live.id, title: orm.some<str>("Live 2") }) catch .{}
+    _ = update_node(eng, .{ workspace_id: ws.id, id: live.id, title: orm.some<str>("Live 3") }) catch .{}
     _ = batch_delete_nodes(eng, ws.id, [dead.id], "test") catch 0
 
     cutoff := (latest_event_seq(eng, ws.id) catch 0) + 1
-    _ = update_node(eng, .{ workspace_id: ws.id, id: live.id, title: orm.some<str>("Live 4") }) catch (.{})
+    _ = update_node(eng, .{ workspace_id: ws.id, id: live.id, title: orm.some<str>("Live 4") }) catch .{}
 
-    before_total := orm.one_sql<PerfCountRow>(&eng.db, "SELECT COUNT(*) AS n FROM events_log") catch (.{})
+    before_total := orm.one_sql<PerfCountRow>(&eng.db, "SELECT COUNT(*) AS n FROM events_log") catch .{}
     _ = prune_events_log_before(eng, cutoff)
-    after_total := orm.one_sql<PerfCountRow>(&eng.db, "SELECT COUNT(*) AS n FROM events_log") catch (.{})
+    after_total := orm.one_sql<PerfCountRow>(&eng.db, "SELECT COUNT(*) AS n FROM events_log") catch .{}
     testing.expect(before_total.n - after_total.n >= 4, "pruning removed old update/delete events and dead node.created")
 
     live_created := orm.one_sql<PerfCountRow>(
       &eng.db,
       "SELECT COUNT(*) AS n FROM events_log WHERE event_type = 'node.created' AND node_id = {}",
       live.id,
-    ) catch (.{})
+    ) catch .{}
     testing.expect(live_created.n == 1, "live node's node.created event preserved for created_at")
 
     dead_created := orm.one_sql<PerfCountRow>(
       &eng.db,
       "SELECT COUNT(*) AS n FROM events_log WHERE event_type = 'node.created' AND node_id = {}",
       dead.id,
-    ) catch (.{})
+    ) catch .{}
     testing.expect(dead_created.n == 0, "deleted node's old node.created event pruned")
 
     recent := orm.one_sql<PerfCountRow>(
       &eng.db,
       "SELECT COUNT(*) AS n FROM events_log WHERE seq >= {}",
       cutoff,
-    ) catch (.{})
+    ) catch .{}
     testing.expect(recent.n == 1, "events at/after cutoff remain intact")
   }
 }

@@ -996,13 +996,13 @@ pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
       return
     }
     defer close_engine(pc_a)
-    ws_a := ensure_workspace(pc_a, "a", "PC A") catch (.{})
+    ws_a := ensure_workspace(pc_a, "a", "PC A") catch .{}
     a_note := create_node(pc_a, .{
       workspace_id: ws_a.id,
       title: "Roadtrip",
       body_md: "Version 1 from PC A",
       actor: "test",
-    }) catch (.{})
+    }) catch .{}
     _ = export_workspace_dir(pc_a, ws_a.id, dir) catch {
       testing.expect(false, "pc_a initial export failed")
       return
@@ -1014,14 +1014,14 @@ pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
       return
     }
     defer close_engine(pc_b)
-    _ = ensure_workspace(pc_b, "other", "Other") catch (.{})
-    ws_b := ensure_workspace(pc_b, "b", "PC B") catch (.{})
+    _ = ensure_workspace(pc_b, "other", "Other") catch .{}
+    ws_b := ensure_workspace(pc_b, "b", "PC B") catch .{}
     b_local := create_node(pc_b, .{
       workspace_id: ws_b.id,
       title: "Local Only",
       body_md: "Keep untouched",
       actor: "test",
-    }) catch (.{})
+    }) catch .{}
     r1 := import_workspace_dir(pc_b, ws_b.id, dir) catch {
       testing.expect(false, "pc_b first import failed")
       return
@@ -1055,7 +1055,7 @@ pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
       limit: NoLimit,
     }) catch []
     testing.expect(all_b.len == 2, "PC B still has exactly 2 pages (no duplicates)")
-    kept_local := get_node(pc_b, ws_b.id, b_local.id) catch (.{})
+    kept_local := get_node(pc_b, ws_b.id, b_local.id) catch .{}
     testing.expect(kept_local.body_md == "Keep untouched", "PC B local page stays untouched")
     found_v2 := false
     for n in all_b {

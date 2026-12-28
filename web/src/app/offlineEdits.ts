@@ -11,7 +11,7 @@ import {
   type PropValue,
   type TrackrNode,
 } from "../api";
-import { getMobileOfflineMeta, isMobileOfflineEnabled, setMobileOfflineMeta } from "./localVaults";
+import { getMobileOfflineMeta, isMobileOfflineEnabled, normUrl, setMobileOfflineMeta } from "./localVaults";
 import { remapOfflineAttachmentNodeId } from "./offlineAttachments";
 import { writeVaultSnapshot } from "./vaultSnapshotCache";
 
@@ -84,7 +84,6 @@ export type OfflineStructuralOp = OfflineCreateOp | OfflineDeleteOp;
 const listeners = new Set<() => void>();
 let storageErrorHandler: ((err: unknown) => void) | null = null;
 let rejectionHandler: ((rejected: OfflineRejectedOp) => void) | null = null;
-let lastStorageError = "";
 
 function notifyListeners() {
   for (const fn of listeners) fn();
@@ -96,10 +95,6 @@ export function setOfflineStorageErrorHandler(fn: ((err: unknown) => void) | nul
 
 export function setOfflineRejectionHandler(fn: ((rejected: OfflineRejectedOp) => void) | null): void {
   rejectionHandler = fn;
-}
-
-export function getLastOfflineStorageError(): string {
-  return lastStorageError;
 }
 
 export function loadRejectedOfflineOps(url?: string): OfflineRejectedOp[] {
@@ -172,7 +167,6 @@ export function recordRejectedOfflineOp(
 }
 
 function reportStorageError(err: unknown): void {
-  lastStorageError = err instanceof Error ? err.message : String(err);
   if (storageErrorHandler) {
     try {
       storageErrorHandler(err);
@@ -187,10 +181,6 @@ function reportStorageError(err: unknown): void {
 export function subscribeOfflineEdits(fn: () => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
-}
-
-function normUrl(url: string | undefined): string {
-  return (url ?? "").trim().replace(/\/+$/, "");
 }
 
 export function isNetworkLikeError(err: unknown): boolean {
@@ -248,7 +238,6 @@ function saveOfflineEdits(list: OfflineNodeEdit[], _preferredUrl?: string): bool
       localStorage.removeItem(STORAGE_KEY);
       cachedEditsRaw = null;
       cachedEditsList = [];
-      lastStorageError = "";
       notifyListeners();
       return true;
     } catch (err) {
@@ -262,7 +251,6 @@ function saveOfflineEdits(list: OfflineNodeEdit[], _preferredUrl?: string): bool
     localStorage.setItem(STORAGE_KEY, raw);
     cachedEditsRaw = raw;
     cachedEditsList = list.map((item) => ({ ...item }));
-    lastStorageError = "";
     notifyListeners();
     return true;
   } catch (err) {
@@ -307,7 +295,6 @@ function saveOfflineOps(list: OfflineStructuralOp[], _preferredUrl?: string): bo
       localStorage.removeItem(OPS_STORAGE_KEY);
       cachedOpsRaw = null;
       cachedOpsList = [];
-      lastStorageError = "";
       notifyListeners();
       return true;
     } catch (err) {
@@ -321,7 +308,6 @@ function saveOfflineOps(list: OfflineStructuralOp[], _preferredUrl?: string): bo
     localStorage.setItem(OPS_STORAGE_KEY, raw);
     cachedOpsRaw = raw;
     cachedOpsList = list.map((item) => ({ ...item }));
-    lastStorageError = "";
     notifyListeners();
     return true;
   } catch (err) {

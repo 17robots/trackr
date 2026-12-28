@@ -462,11 +462,6 @@ const UI_ICON_MAP: Record<UiIconName, (p: IconProps) => JSX.Element> = {
   filter: IconFilter,
 };
 
-export function UiIcon(p: IconProps & { name: UiIconName }): JSX.Element {
-  const Comp = UI_ICON_MAP[p.name];
-  return Comp({ size: p.size, class: p.class });
-}
-
 export function renderUiIcon(icon: string, size = 14): JSX.Element {
   const Comp = (UI_ICON_MAP as Record<string, ((p: IconProps) => JSX.Element) | undefined>)[icon];
   return Comp ? Comp({ size }) : icon;

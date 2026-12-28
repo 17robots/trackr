@@ -90,10 +90,6 @@ pub fn clear_events_dirty(eng: *Engine) {
   atomic.store_u32(&eng.dirty_events, 0, atomic.Release)
 }
 
-pub fn mark_blobs_dirty(eng: *Engine) {
-  eng.blobs_dirty = true
-}
-
 pub fn blobs_dir(eng: *const Engine) str {
   return #cast(str, eng.blobs_dir_buf[..eng.blobs_dir_len])
 }
@@ -1255,33 +1251,6 @@ fn sorted_unique_node_ids(nodes: []const Node) []i64 in region {
   return ids[..n]
 }
 
-fn append_node_id_list(b: *strings.Builder, nodes: []const Node) in region {
-  for i in 0..nodes.len {
-    if i > 0 { strings.push_byte(b, ',') }
-    v := nodes[i].id
-    if v < 0 {
-      strings.push_byte(b, '-')
-      v = -v
-    }
-    buf: [24]u8
-    n: usize = 0
-    if v == 0 {
-      buf[0] = '0'
-      n = 1
-    } else {
-      for v > 0 {
-        buf[n] = #cast(u8, '0' + (v % 10))
-        v = v / 10
-        n += 1
-      }
-    }
-    for n > 0 {
-      n -= 1
-      strings.push_byte(b, buf[n])
-    }
-  }
-}
-
 pub fn list_workspace_props(eng: *const Engine, workspace_id: i64) []NodeProp!io.IoErr in region {
   if eng.db.dialect == .Sqlite {
     params: [1]orm.Value = [.Int(workspace_id)]
@@ -1879,7 +1848,7 @@ pub fn upsert_block(eng: *Engine, in: UpsertBlock, actor: str) ContainerBlock!io
 // names the block already (an undo put it back there first). Runs in the
 // caller's transaction.
 fn move_block_place(eng: *Engine, workspace_id: i64, id: i64, kind: str, from: i64, to: i64, actor: str) !io.IoErr in region {
-  old_host := get_node(eng, workspace_id, from) catch (.{})
+  old_host := get_node(eng, workspace_id, from) catch .{}
   if old_host.id > 0 {
     body := remove_block_from_body(old_host.body_md, id)
     if body != old_host.body_md {
