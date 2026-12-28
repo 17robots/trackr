@@ -20,7 +20,7 @@ fn join_keyword(kind: JoinKind) str {
 pub fn compile_select_mode<T>(dialect: Dialect, q: Q, no_backslash_escapes: bool) Compiled in region {
   probe: T
   anchor_type(&probe)
-  info := #typeof(T)
+  const info := #typeof(T)
 
   b := strings.make_builder(128)
   params: [..]Value
@@ -311,7 +311,7 @@ fn find_col_override(defs: []const ColumnDef, name: str) ColumnDef {
 fn compile_create_table_checked<T>(dialect: Dialect, table: Table) str!io.IoErr in region {
   probe: T
   anchor_type(&probe)
-  info := #typeof(T)
+  const info := #typeof(T)
   if info.kind != .Struct || info.fields.len == 0 { fail .InvalidInput }
 
   // Count primary_key columns to distinguish single inline PK vs composite table PK.

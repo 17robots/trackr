@@ -554,7 +554,7 @@ fn append_scan_steps(steps: *[..]ScanStep, base_offset: usize, info: TypeInfo) !
 fn build_scan_plan<T>() ScanPlan!io.IoErr in region {
   probe: T
   anchor_type(&probe)
-  info := #typeof(T)
+  const info := #typeof(T)
   if info.kind != .Struct { fail .InvalidInput }
   steps: [..]ScanStep
   #reserve(&steps, info.fields.len)
@@ -712,7 +712,7 @@ struct I64FieldPlan {
 fn build_i64_field_plan<T>(field_name: str) I64FieldPlan!io.IoErr {
   probe: T
   anchor_type(&probe)
-  info := #typeof(T)
+  const info := #typeof(T)
   if info.kind != .Struct { fail .InvalidInput }
   for member in info.fields {
     if bytes.equal(member.name, field_name) {
@@ -791,7 +791,7 @@ fn extract_insert_fields<T>(
   values_out: *[..]Value,
 ) !io.IoErr in region {
   anchor_type(value)
-  info := #typeof(T)
+  const info := #typeof(T)
   if info.kind != .Struct || info.fields.len == 0 { fail .InvalidInput }
   #reserve(names_out, info.fields.len)
   #reserve(values_out, info.fields.len)
