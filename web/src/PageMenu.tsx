@@ -112,6 +112,9 @@ export interface PageMenuProps {
   peekMode?: "center" | "side";
   onTogglePeekMode?: () => void;
   onSaveAsTemplate?: () => void;
+  onUseTemplate?: () => void;
+  isDefaultTemplate?: boolean;
+  onToggleDefaultTemplate?: () => void;
   shareActions?: PageShareActions;
   onDelete?: () => void;
   /** Extra export formats only some pages have (a canvas file). */
@@ -663,6 +666,17 @@ export function PageMenu(props: PageMenuProps) {
               })}
               <Show when={props.onSaveAsTemplate && !isTemplate() && canEdit()}>
                 {item("page-menu-template", "✦", "Save as template", run(() => props.onSaveAsTemplate?.()))}
+              </Show>
+              <Show when={props.onUseTemplate && isTemplate() && canEdit()}>
+                {item("page-menu-use-template", "✦", "Use template", run(() => props.onUseTemplate?.()))}
+              </Show>
+              <Show when={props.onToggleDefaultTemplate && isTemplate() && canEdit()}>
+                {item(
+                  "page-menu-default-template",
+                  props.isDefaultTemplate ? "★" : "☆",
+                  <>{props.isDefaultTemplate ? "Remove default template" : "Set as default template"}</>,
+                  run(() => props.onToggleDefaultTemplate?.()),
+                )}
               </Show>
             </div>
 

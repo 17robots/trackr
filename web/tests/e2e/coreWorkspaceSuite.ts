@@ -1051,41 +1051,44 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
       caret?.click();
       await sleep(200);
 
-      // Click Edit (✎) on "World Hub" template -> opens the template page with its banner
+      // Click Edit (✎) on "World Hub" template -> opens the template page directly (no banner)
       const editBtn = Array.from(document.querySelectorAll('.tpl-menu-popover button')).find(
         (el) => (el.getAttribute('title') || '').includes('World Hub') && (el.getAttribute('title') || '').startsWith('Edit ')
       );
       editBtn?.click();
       await sleep(450);
 
-      const bannerText = document.querySelector('.template-edit-banner')?.textContent?.trim() || '';
+      const hasBanner = Boolean(document.querySelector('.template-edit-banner'));
       const tplBlockTitles = Array.from(document.querySelectorAll('.collection-block-title')).map(
         (el) => el.textContent?.trim() || ''
       );
 
-      // Click "Use template" in the banner: creates a top-level page from the template and opens it
-      const useBtn = document.querySelector('.template-edit-banner .btn.primary');
+      // Click "Use template" in the ⋯ menu: creates a top-level page from the template and opens it
+      const menuBtn = document.querySelector('.page-header .page-menu-anchor button');
+      menuBtn?.click();
+      await sleep(150);
+      const useBtn = document.querySelector('.page-menu-popover .page-menu-use-template');
+      const hasUseBtn = Boolean(useBtn);
       useBtn?.click();
       await sleep(600);
 
       const newHeroTitle = document.querySelector('.page-header[data-view="text"] .page-title-input')?.value || '';
-      const newHasBanner = Boolean(document.querySelector('.template-edit-banner'));
       const clonedBlockTitles = Array.from(document.querySelectorAll('.collection-block-title')).map(
         (el) => el.textContent?.trim() || ''
       );
 
       return {
-        bannerText,
+        hasBanner,
+        hasUseBtn,
         tplBlockTitles,
         newHeroTitle,
-        newHasBanner,
         clonedBlockTitles,
       };
     })()`);
 
     assert(
-      uiRes.bannerText.includes("Template") && uiRes.bannerText.includes("Lives in Templates"),
-      `Expected the template banner, got: ${JSON.stringify(uiRes)}`,
+      !uiRes.hasBanner && uiRes.hasUseBtn,
+      `Expected no template banner and Use template in ⋯ menu, got: ${JSON.stringify(uiRes)}`,
     );
     assert(
       uiRes.tplBlockTitles.some((t: string) => t.includes("Peoples")) &&
@@ -1093,8 +1096,7 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
       `Template should show saved sub-collections: ${JSON.stringify(uiRes)}`,
     );
     assert(
-      !uiRes.newHasBanner &&
-        uiRes.newHeroTitle.startsWith("World Hub") &&
+      uiRes.newHeroTitle.startsWith("World Hub") &&
         uiRes.clonedBlockTitles.some((t: string) => t.includes("Peoples")) &&
         uiRes.clonedBlockTitles.some((t: string) => t.includes("World Overview")),
       `Instantiated template page missing its sub-collections: ${JSON.stringify(uiRes)}`,

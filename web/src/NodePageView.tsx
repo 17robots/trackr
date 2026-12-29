@@ -1545,6 +1545,9 @@ export function NodePageView(props: NodePageViewProps) {
         editorMode={noteMode()}
         onSetEditorMode={body.setNoteMode}
         onSaveAsTemplate={props.onSaveAsTemplate ? () => props.onSaveAsTemplate?.(props.node) : undefined}
+        onUseTemplate={props.onUseTemplate ? () => props.onUseTemplate?.(props.node) : undefined}
+        isDefaultTemplate={props.isDefaultTemplate}
+        onToggleDefaultTemplate={props.onToggleDefaultTemplate ? () => props.onToggleDefaultTemplate?.(props.node) : undefined}
         shareActions={props.shareActions}
         onDelete={() => void props.onDelete(props.node)}
         exportExtra={
@@ -1776,57 +1779,6 @@ export function NodePageView(props: NodePageViewProps) {
         .filter(Boolean)
         .join(" ")}
     >
-      <Show when={isEditingTemplate()}>
-        <div class="template-edit-banner">
-          <div class="row template-banner-info">
-            <span class="template-banner-badge">⊞ Template</span>
-            <span class="muted template-banner-hint">Lives in Templates</span>
-          </div>
-          <div class="row template-banner-actions">
-            <Show when={props.onToggleDefaultTemplate}>
-              <button
-                type="button"
-                class={props.isDefaultTemplate ? "btn compact active" : "btn compact"}
-                style={props.isDefaultTemplate ? "color: var(--accent)" : undefined}
-                title={
-                  props.isDefaultTemplate
-                    ? "Remove as default template for new pages"
-                    : "Use automatically for new pages"
-                }
-                onClick={() => props.onToggleDefaultTemplate?.(props.node)}
-              >
-                {props.isDefaultTemplate ? "★ Default" : "☆ Default"}
-              </button>
-            </Show>
-            <Show when={props.onMoveToCollection}>
-              <button
-                type="button"
-                class="btn compact"
-                title="Move out of Templates (turn into a normal page) or organize into a subfolder"
-                onClick={() => {
-                  flushDrafts();
-                  props.onMoveToCollection?.(props.node);
-                }}
-              >
-                ⇄ Move out…
-              </button>
-            </Show>
-            <Show when={props.onUseTemplate}>
-              <button
-                type="button"
-                class="btn primary compact"
-                onClick={() => {
-                  flushDrafts();
-                  props.onUseTemplate?.(props.node);
-                }}
-              >
-                Use template
-              </button>
-            </Show>
-          </div>
-        </div>
-      </Show>
-
       {/* Sync conflict resolution banner */}
       <Show when={conflictInfo()}>
         {(info) => (
