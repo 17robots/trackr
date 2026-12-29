@@ -436,7 +436,7 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     } catch (e) {
       if (isNetworkLikeError(e)) {
         for (const [k, v] of Object.entries(patch)) {
-          queueOfflinePropEdit(client().baseUrl, wsId, baseNode.id, k, v, baseNode.updated_at);
+          queueOfflinePropEdit(client().baseUrl, wsId, baseNode.id, k, v, baseNode.updated_at, baseNode.props);
         }
         showToast("Saved offline — will sync when online");
         return;

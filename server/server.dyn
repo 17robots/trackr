@@ -301,7 +301,7 @@ fn handle_server_desktop_pick(res: *http.Response, req: *const http.Request, app
 // Hot paths sit at the front of the linear route table so polling and editor
 // saves match in the first few comparisons instead of scanning 60+ routes.
 fn make_server_routes() []http.Route<ServerApp> in region {
-  raw: [144]http.Route<ServerApp> = [
+  raw: [146]http.Route<ServerApp> = [
     http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
     http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
     http.get("/api/v1/workspaces/:ws/events/stream", handle_events_stream),
@@ -316,6 +316,7 @@ fn make_server_routes() []http.Route<ServerApp> in region {
     http.post("/api/v1/workspaces/:ws/nodes", handle_create_node),
     http.post("/api/v1/workspaces/:ws/query", handle_query),
     http.get("/api/v1/workspaces/:ws/search", handle_search_nodes),
+    http.post("/api/v1/workspaces/:ws/search/reindex", handle_reindex_embeddings),
     http.get("/api/v1/workspaces/:ws/blocks", handle_list_all_blocks),
     http.get("/api/v1/blobs/:hash", handle_get_blob),
     http.get("/", handle_root),
@@ -345,6 +346,7 @@ fn make_server_routes() []http.Route<ServerApp> in region {
     http.post("/api/v1/workspaces/:ws/trash/empty", handle_empty_trash),
     http.post("/api/v1/workspaces/:ws/nodes/:id/place-back", handle_place_back),
     http.post("/api/v1/workspaces/:ws/nodes/:id/text-back", handle_text_back),
+    http.post("/api/v1/workspaces/:ws/nodes/:id/merge", handle_merge_node),
     http.get("/api/v1/workspaces/:ws/shares", handle_list_workspace_shares),
     http.get("/api/v1/workspaces/:ws/nodes/:id/share", handle_get_page_share),
     http.get("/api/v1/workspaces/:ws/nodes/:id/acl", handle_list_page_acl),

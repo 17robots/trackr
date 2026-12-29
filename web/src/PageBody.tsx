@@ -359,7 +359,7 @@ export function createPageBody(props: PageBodyProps) {
     if (owner && !owner.body_omitted && d !== null) {
       const next = toBody(d, owner.body_md);
       if (next !== owner.body_md && owner.workspace_id > 0) {
-        queueOfflineBodyEdit(props.blobBaseUrl ?? "", owner.workspace_id, owner.id, next, owner.updated_at);
+        queueOfflineBodyEdit(props.blobBaseUrl ?? "", owner.workspace_id, owner.id, next, owner.updated_at, owner.body_md);
       }
     }
     flush();

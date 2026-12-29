@@ -75,6 +75,7 @@ import {
 } from "./localVaultStore";
 import {
   IconAlertCircle,
+  IconBell,
   IconCalendar,
   IconCanvas,
   IconCheck,
@@ -104,6 +105,7 @@ import { clearLocalSnapMetaCache, KnowledgeGraphModal } from "./PageExtrasModals
 import { PageScreen, type PageHeaderActions, type PageHeaderState } from "./PageScreen";
 import { PageSettingsModal, type PageSettingsTab } from "./PageSettingsModal";
 import { NewItemModal } from "./NewItemModal";
+import { NotificationsModal } from "./NotificationsModal";
 import { RunReportModal } from "./RunReportModal";
 import { SearchModal } from "./SearchModal";
 import { ServerAdminModal } from "./ServerAdminModal";
@@ -334,6 +336,17 @@ function TrackrMobileInner() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
   const [vaultSheetOpen, setVaultSheetOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const refreshUnreadNotifications = useCallback(() => {
+    const srv = activeServerRef.current;
+    const ws = activeWsIdRef.current;
+    if (!srv || ws <= 0 || isLocalServer(srv)) return;
+    void trackrApi
+      .listNotifications(srv, ws, true)
+      .then((res) => setUnreadNotifications(res.unread_count ?? 0))
+      .catch(() => {});
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pageSettingsNodeId, setPageSettingsNodeId] = useState<number | null>(null);
   const [pageSettingsInitialTab, setPageSettingsInitialTab] = useState<PageSettingsTab>("general");
@@ -2026,6 +2039,9 @@ function TrackrMobileInner() {
                   wsId,
                   nodeId,
                   baseUpdatedAt: opts?.baseUpdatedAtOverride ?? existingNode?.updated_at,
+                  baseBody:
+                    existingNode && !existingNode.body_omitted ? existingNode.body_md : undefined,
+                  baseProps: existingNode?.props ? { ...existingNode.props } : undefined,
                   resolveConflict: opts?.resolveConflict,
                   payload: patch,
                 });
@@ -3906,8 +3922,19 @@ function TrackrMobileInner() {
       setAuthExpired(true);
       showToast("Session expired — tap Sign in again", "error");
     },
+    onNotifyEvent: () => {
+      refreshUnreadNotifications();
+    },
   });
   refreshPendingCountRef.current = liveSync.refreshPendingCount;
+
+  useEffect(() => {
+    if (connected && activeServer && activeWsId > 0 && !isLocalServer(activeServer)) {
+      refreshUnreadNotifications();
+    } else {
+      setUnreadNotifications(0);
+    }
+  }, [connected, activeServer, activeWsId, refreshUnreadNotifications]);
 
   // MOB-BUG-06: Derive pending count directly from liveSync.pendingCount
   const pendingOfflineCount = liveSync.pendingCount;
@@ -4156,6 +4183,43 @@ function TrackrMobileInner() {
                 )}
                 {pageHeaderState.uploading && (
                   <ActivityIndicator size="small" color={theme.accent} />
+                )}
+                {activeServer && !isLocalServer(activeServer) && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Notifications inbox"
+                    hitSlop={4}
+                    style={({ pressed }) => [
+                      {
+                        width: 32,
+                        height: 32,
+                        borderRadius: 8,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        position: "relative",
+                      },
+                      pressed && { opacity: 0.7 },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setNotificationsOpen(true);
+                    }}
+                  >
+                    <IconBell size={16} color={unreadNotifications > 0 ? theme.accent : theme.textSoft} />
+                    {unreadNotifications > 0 && (
+                      <View
+                        style={{
+                          position: "absolute",
+                          top: 5,
+                          right: 5,
+                          width: 7,
+                          height: 7,
+                          borderRadius: 4,
+                          backgroundColor: theme.accent,
+                        }}
+                      />
+                    )}
+                  </Pressable>
                 )}
                 {pageHeaderState.canEditToggle && (
                   <Pressable
@@ -4976,6 +5040,15 @@ function TrackrMobileInner() {
       />
 
       {/* Bottom Sheets */}
+      <NotificationsModal
+        visible={notificationsOpen}
+        server={activeServer}
+        wsId={activeWsId}
+        allNodes={nodes}
+        onClose={() => setNotificationsOpen(false)}
+        onOpenNode={(n) => handleSelectNodeCb(n)}
+        onUnreadCountChange={setUnreadNotifications}
+      />
       <VaultSwitcherSheet
         visible={vaultSheetOpen}
         servers={servers}

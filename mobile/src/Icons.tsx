@@ -779,6 +779,15 @@ export function IconMaximize(p: IconProps) {
   );
 }
 
+export function IconBell(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+      <Path d="M13.73 21a2 2 0 0 1-3.46 0" />
+    </Svg>
+  );
+}
+
 export function IconMinimize(p: IconProps) {
   return (
     <Svg {...baseProps(p, 15)}>

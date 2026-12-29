@@ -734,14 +734,44 @@ export class TrackrClient {
     });
   }
 
+  mergeNode(
+    wsId: number,
+    nodeId: number,
+    input: {
+      base_updated_at?: string;
+      base_body?: string;
+      body_md?: string;
+      base_title?: string;
+      title?: string;
+    },
+  ) {
+    return this.request<{ status: "merged" | "conflict"; node?: TrackrNode; server_node?: TrackrNode }>(
+      `/api/v1/workspaces/${wsId}/nodes/${nodeId}/merge`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
   /** Deletes every page and block in Trash for good. */
   emptyTrash(wsId: number) {
     return this.request<{ deleted: number }>(`/api/v1/workspaces/${wsId}/trash/empty`, { method: "POST" });
   }
 
-  searchNodes(wsId: number, q: string, limit = 50) {
+  searchNodes(wsId: number, q: string, limit = 50, mode: "fts" | "hybrid" | "semantic" = "fts") {
+    const modeQs = mode !== "fts" ? `&mode=${encodeURIComponent(mode)}` : "";
     return this.request<{ nodes: TrackrNode[] }>(
-      `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+      `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=${limit}${modeQs}`,
+      undefined,
+      { readOnly: true },
+    );
+  }
+
+  reindexSearchEmbeddings(wsId: number) {
+    return this.request<{ ok: boolean; reindexed: number }>(
+      `/api/v1/workspaces/${wsId}/search/reindex`,
+      { method: "POST" },
     );
   }
 

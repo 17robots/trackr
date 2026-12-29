@@ -189,3 +189,66 @@ pub fn can_user_read_node(
   is_hidden := hidden[node_id] catch false
   return !is_hidden
 }
+
+/// Returns true unless a page ACL rule on `node_id` or an ancestor explicitly restricts
+/// `username` to `"none"` or `"view"` (read-only).
+pub fn can_user_edit_node(
+  eng: *const Engine,
+  workspace_id: i64,
+  node_id: i64,
+  username: str,
+  is_owner_or_admin: bool,
+) bool in region {
+  if is_owner_or_admin || strings.trim(username).len == 0 { return true }
+  uname := strings.trim(username)
+  rules := orm.query_sql<PageAclRule>(
+    &eng.db,
+    "SELECT workspace_id, node_id, username, role, updated_at FROM page_acl WHERE workspace_id = {} AND (username = '*' OR lower(username) = lower({}))",
+    workspace_id,
+    uname,
+  ) catch []
+  if rules.len == 0 { return true }
+
+  user_role: map[i64]str
+  wild_role: map[i64]str
+  for r in rules {
+    if r.username == "*" {
+      wild_role[r.node_id] = r.role
+    } else {
+      user_role[r.node_id] = r.role
+    }
+  }
+
+  parents := orm.query_sql<AclNodeParent>(
+    &eng.db,
+    "SELECT id, parent_id FROM nodes WHERE workspace_id = {}",
+    workspace_id,
+  ) catch []
+  parent_map: map[i64]i64
+  for p in parents {
+    if p.parent_id.valid {
+      parent_map[p.id] = p.parent_id.value
+    } else {
+      parent_map[p.id] = 0
+    }
+  }
+
+  cur := node_id
+  effective := ""
+  for depth in 0..64 {
+    _ = depth
+    if cur <= 0 { break }
+    ur := user_role[cur] catch ""
+    if ur.len > 0 {
+      effective = ur
+      break
+    }
+    wr := wild_role[cur] catch ""
+    if wr.len > 0 {
+      effective = wr
+      break
+    }
+    cur = parent_map[cur] catch 0
+  }
+  return effective != "none" && effective != "view"
+}

@@ -10,8 +10,8 @@ import {
   recordRecentSearch,
   type SearchMatchLine,
 } from "../searchEngine";
-import { mergeSearchHitsWithServerFts } from "../app/workspaceData";
-export { mergeSearchHitsWithServerFts };
+import { mergeSearchHitsWithServerFts, type SearchMode } from "../app/workspaceData";
+export { mergeSearchHitsWithServerFts, type SearchMode };
 import {
   collectVaultTagUsage,
   planVaultTagRefactor,
@@ -35,7 +35,7 @@ export interface GlobalSearchModalProps {
   initialTab?: "search" | "replace" | "tags";
   savedQueries?: string[];
   onSaveSearch?: (query: string) => void;
-  onServerSearch?: (query: string) => Promise<TrackrNode[]>;
+  onServerSearch?: (query: string, mode: SearchMode) => Promise<TrackrNode[]>;
   onUpdateBody?: (node: TrackrNode, nextBody: string) => Promise<void> | void;
   onUpdateProps?: (node: TrackrNode, patch: Record<string, PropValue>) => Promise<void> | void;
   onToast?: (msg: string) => void;
@@ -93,6 +93,18 @@ const SEARCH_OPERATOR_CHIPS = [
 ] as const;
 
 const SEARCH_RESULTS_PAGE_SIZE = 60;
+const SEARCH_MODE_STORAGE_KEY = "trackr.searchMode";
+
+function loadSavedSearchMode(hasServerSearch: boolean): SearchMode {
+  if (!hasServerSearch) return "fts";
+  try {
+    const raw = localStorage.getItem(SEARCH_MODE_STORAGE_KEY);
+    if (raw === "fts" || raw === "hybrid" || raw === "semantic") return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return "hybrid";
+}
 
 export function GlobalSearchModal(props: GlobalSearchModalProps) {
   let inputEl: HTMLInputElement | undefined;
@@ -123,7 +135,19 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   const [debouncedReplaceText, setDebouncedReplaceText] = createSignal("");
   const [ftsRankMap, setFtsRankMap] = createSignal<Map<number, number>>(new Map());
   const [ftsExtraNodes, setFtsExtraNodes] = createSignal<TrackrNode[]>([]);
+  const [serverSearching, setServerSearching] = createSignal(false);
   const [serverSearchError, setServerSearchError] = createSignal("");
+  const [searchMode, setSearchModeSignal] = createSignal<SearchMode>(
+    loadSavedSearchMode(Boolean(props.onServerSearch)),
+  );
+  const setSearchMode = (next: SearchMode) => {
+    setSearchModeSignal(next);
+    try {
+      localStorage.setItem(SEARCH_MODE_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const [bookmarkedSearches, setBookmarkedSearches] = createSignal<BookmarkFolderItem[]>(loadRootBookmarks());
   let ftsTimer: number | undefined;
   let localTimer: number | undefined;
@@ -200,27 +224,31 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   );
 
   createEffect(
-    () => [modalTab(), query().trim()] as const,
-    ([tab, q]) => {
+    () => [modalTab(), query().trim(), searchMode()] as const,
+    ([tab, q, mode]) => {
       if (ftsTimer !== undefined) window.clearTimeout(ftsTimer);
       if (tab !== "search" || !props.onServerSearch || q.length < 2) {
         if (tab === "search") {
           setFtsRankMap(new Map());
           setFtsExtraNodes([]);
+          setServerSearching(false);
           setServerSearchError("");
         }
         return;
       }
+      setServerSearching(true);
       ftsTimer = window.setTimeout(() => {
         setServerSearchError("");
-        void props.onServerSearch?.(q).then((rows) => {
-          if (modalTab() !== "search" || query().trim() !== q) return;
+        void props.onServerSearch?.(q, mode).then((rows) => {
+          if (modalTab() !== "search" || query().trim() !== q || searchMode() !== mode) return;
           const m = new Map<number, number>();
           rows.forEach((n, idx) => m.set(n.id, idx));
           setFtsRankMap(m);
           setFtsExtraNodes(rows);
+          setServerSearching(false);
         }).catch((e) => {
-          if (modalTab() !== "search" || query().trim() !== q) return;
+          if (modalTab() !== "search" || query().trim() !== q || searchMode() !== mode) return;
+          setServerSearching(false);
           setServerSearchError(e instanceof Error ? e.message : "Server search unavailable; showing local results");
         });
       }, 150);
@@ -251,6 +279,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
       },
       ftsExtraNodes(),
       ftsRankMap(),
+      props.onServerSearch ? searchMode() : "fts",
     );
   });
 
@@ -486,6 +515,33 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                 Tags
               </button>
             </div>
+            <Show when={modalTab() === "search" && props.onServerSearch}>
+              <div class="segmented" role="group" aria-label="Search ranking mode" style="margin-left: 8px">
+                <For
+                  each={
+                    [
+                      ["fts", "Keyword", "Exact substring, operator, and FTS5 keyword search"],
+                      ["hybrid", "Hybrid", "Combines FTS5 keyword search with local semantic similarity (RRF)"],
+                      ["semantic", "Semantic", "Conceptual & paraphrase similarity using local vector embeddings"],
+                    ] as const
+                  }
+                >
+                  {([modeKey, label, title]) => (
+                    <button
+                      type="button"
+                      class={searchMode() === modeKey ? "active" : ""}
+                      title={title}
+                      onClick={() => {
+                        setSearchMode(modeKey);
+                        setActiveHitIdx(0);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
             <button type="button" class="icon-btn" style="margin-left: auto" title="Close (Esc)" aria-label="Close" onClick={props.onClose}>
               ×
             </button>
@@ -623,8 +679,11 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
             <span class="muted" style="margin-left: auto; font-size: 11.5px; display: inline-flex; align-items: center; gap: 6px">
               <Show when={query().trim().length > 0}>
                 <span>
-                  {totalMatchCount()} {totalMatchCount() === 1 ? "match" : "matches"} in{" "}
-                  {hits().length} {hits().length === 1 ? "page" : "pages"}
+                  {serverSearching() && hits().length === 0
+                    ? "Searching…"
+                    : totalMatchCount() > 0
+                      ? `${totalMatchCount()} ${totalMatchCount() === 1 ? "match" : "matches"} in ${hits().length} ${hits().length === 1 ? "page" : "pages"}`
+                      : `${hits().length} ${hits().length === 1 ? "page" : "pages"}`}
                 </span>
               </Show>
               <Show when={hits().length > 0}>
@@ -889,7 +948,9 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
               when={hits().length > 0}
               fallback={
                 <div class="gsearch-empty muted">
-                  No matches found for "{query().trim()}".
+                  {serverSearching()
+                    ? `Searching (${searchMode()})…`
+                    : `No matches found for "${query().trim()}".`}
                 </div>
               }
             >
@@ -934,7 +995,17 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                           <Show when={hit.breadcrumb}>
                             <span class="gsearch-breadcrumb">{hit.breadcrumb}</span>
                           </Show>
-                          <span class="gsearch-count-badge">{hit.totalMatches}</span>
+                          <Show
+                            when={hit.semanticMatch}
+                            fallback={<span class="gsearch-count-badge">{hit.totalMatches}</span>}
+                          >
+                            <span
+                              class="gsearch-semantic-badge"
+                              title="Matched by local semantic similarity"
+                            >
+                              Semantic
+                            </span>
+                          </Show>
                         </button>
                       </div>
 

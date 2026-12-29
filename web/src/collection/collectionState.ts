@@ -27,6 +27,13 @@ import {
   type ExtendedCollectionFieldSpec,
 } from "../collectionEngine";
 import { currentUser } from "../app/access";
+import {
+  canEvaluateOnServer,
+  getActiveCollectionQueryRunner,
+  mergeServerRowsWithLocal,
+  type CollectionQueryResult,
+  type CollectionQueryStats,
+} from "../app/serverQuery";
 import { rowActionsForNode } from "./rowActions";
 import { highlightClass, matchHighlightColor } from "./highlightRules";
 import { createKeySelector, shallowArrayEqual } from "../reactive";
@@ -529,8 +536,117 @@ export function createCollectionState(props: CollectionProps) {
     return lim + extraShown();
   };
 
+  // Server-side collection query state (`POST /blocks/:bid/query`) for large collections.
+  const [serverQueryRes, setServerQueryRes] = createSignal<CollectionQueryResult | null>(null);
+  const [serverQueryLoading, setServerQueryLoading] = createSignal(false);
+  let serverQuerySeq = 0;
+
+  createEffect(
+    () => {
+      const baseView = activeView();
+      const cur = baseView as ExtendedSavedBaseView;
+      return {
+        baseView,
+        cur,
+        blockId: props.sourceBlockId,
+        localCount: props.nodes.length,
+        q: searchQuery().trim(),
+        lim: effectiveLimit() || (200 + extraShown()),
+      };
+    },
+    ({ baseView, cur, blockId, localCount, q, lim }) => {
+      const rules = effectiveSortsOf(baseView);
+      const hasManualSort =
+        cur.sortField === "manual" &&
+        (!cur.sorts || cur.sorts.length === 0) &&
+        Boolean(cur.manualOrder && cur.manualOrder.length > 0);
+      const filters = (cur.filters ?? []).filter((f) => !f.disabled);
+      const groupBy = (cur.groupBy ?? "").trim();
+
+      if (
+        rules.length > 1 ||
+        lim > 1000 ||
+        !canEvaluateOnServer({
+          sourceBlockId: blockId,
+          viewType: cur.type,
+          localRowCount: localCount,
+          filterScript: cur.filterScript,
+          filters,
+          sortField: cur.sortField,
+          hasManualSort,
+        })
+      ) {
+        serverQuerySeq += 1;
+        setServerQueryRes(null);
+        setServerQueryLoading(false);
+        return;
+      }
+
+      const runner = getActiveCollectionQueryRunner();
+      if (!runner || !blockId) {
+        serverQuerySeq += 1;
+        setServerQueryRes(null);
+        return;
+      }
+
+      const seq = ++serverQuerySeq;
+      const primarySort = rules[0];
+      const delayMs = q ? 120 : 0;
+      const run = () => {
+        setServerQueryLoading(true);
+        void runner(blockId, {
+          filters: filters.map((f) => ({
+            field: f.field,
+            op: f.op,
+            value: f.value,
+            join: f.join,
+            disabled: f.disabled,
+          })),
+          search: q || undefined,
+          sort_field: primarySort?.field || undefined,
+          sort_desc: primarySort?.dir === "desc",
+          group_by: groupBy || undefined,
+          offset: 0,
+          limit: lim,
+          omit_body: true,
+        })
+          .then((res) => {
+            if (seq !== serverQuerySeq) return;
+            setServerQueryRes(res);
+            setServerQueryLoading(false);
+          })
+          .catch(() => {
+            if (seq !== serverQuerySeq) return;
+            setServerQueryRes(null);
+            setServerQueryLoading(false);
+          });
+      };
+
+      if (delayMs > 0) {
+        const timer = window.setTimeout(run, delayMs);
+        return () => window.clearTimeout(timer);
+      }
+      run();
+    },
+  );
+
+  const serverGroupStats = createMemo(() => {
+    const map = new Map<string, CollectionQueryStats>();
+    const res = serverQueryRes();
+    if (!res) return map;
+    for (const g of res.groups) map.set(g.value, g.stats);
+    return map;
+  });
+
   const displayedNodes = createMemo(
     () => {
+      const sq = serverQueryRes();
+      if (sq) {
+        const localById = getNodeByIdMap(props.nodes);
+        const merged = mergeServerRowsWithLocal(sq.nodes, localById);
+        const tempRows = props.nodes.filter((n) => n.id < 0);
+        return tempRows.length > 0 ? [...tempRows, ...merged] : merged;
+      }
       const all = visibleNodes();
       const lim = effectiveLimit();
       if (lim <= 0 || all.length <= lim) return all;
@@ -539,7 +655,11 @@ export function createCollectionState(props: CollectionProps) {
     { equals: shallowArrayEqual },
   );
 
-  const remainingCount = () => Math.max(0, visibleNodes().length - displayedNodes().length);
+  const remainingCount = () => {
+    const sq = serverQueryRes();
+    if (sq) return Math.max(0, sq.total - displayedNodes().length);
+    return Math.max(0, visibleNodes().length - displayedNodes().length);
+  };
 
   const activeRowGroupCol = createMemo(() => {
     const v = activeView() as ExtendedSavedBaseView;
@@ -832,6 +952,9 @@ export function createCollectionState(props: CollectionProps) {
     effectiveLimit,
     displayedNodes,
     remainingCount,
+    serverQueryRes,
+    serverQueryLoading,
+    serverGroupStats,
     virtualTableWindow,
     virtualGroupedTableWindow,
     board,

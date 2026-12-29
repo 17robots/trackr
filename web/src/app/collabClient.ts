@@ -18,14 +18,21 @@ export interface CollabPatchEvent {
   type: "patch";
   clientId: string;
   body_md: string;
+  base_md?: string;
   updated_at?: string;
+}
+
+export interface CollabLeaveEvent {
+  type: "leave";
+  clientId: string;
 }
 
 export type CollabMessage =
   | CollabCursorEvent
   | CollabPatchEvent
+  | CollabLeaveEvent
   | { type: "joined"; ws_id: number; node_id: number; peers: number }
-  | { type: "peer_left" };
+  | { type: "peer_left"; clientId?: string };
 
 export interface CollabSessionOptions {
   baseUrl: string;
@@ -36,6 +43,7 @@ export interface CollabSessionOptions {
   onCursor?: (ev: CollabCursorEvent) => void;
   onPatch?: (ev: CollabPatchEvent) => void;
   onPeersChange?: (peers: number) => void;
+  onPeerLeft?: (clientId?: string) => void;
 }
 
 export function buildCollabWsUrl(baseUrl: string, wsId: number, nodeId: number): string | null {
@@ -66,6 +74,13 @@ export function createPageCollabSession(opts: CollabSessionOptions) {
       sock.onopen = () => {
         if (ws !== sock) return;
         retryAttempt = 0;
+        // Announce presence immediately on join so peers update without waiting for polling.
+        sendJson({
+          type: "cursor",
+          clientId: opts.clientId,
+          name: opts.displayName,
+          pos: 0,
+        });
       };
       sock.onmessage = (ev) => {
         if (ws !== sock || typeof ev.data !== "string") return;
@@ -77,6 +92,10 @@ export function createPageCollabSession(opts: CollabSessionOptions) {
             opts.onCursor?.(msg);
           } else if (msg.type === "patch" && msg.clientId !== opts.clientId) {
             opts.onPatch?.(msg);
+          } else if (msg.type === "leave" && msg.clientId !== opts.clientId) {
+            opts.onPeerLeft?.(msg.clientId);
+          } else if (msg.type === "peer_left") {
+            opts.onPeerLeft?.(msg.clientId);
           }
         } catch {
           // ignore malformed collab frames
@@ -97,7 +116,7 @@ export function createPageCollabSession(opts: CollabSessionOptions) {
 
   connect();
 
-  function sendJson(msg: CollabCursorEvent | CollabPatchEvent) {
+  function sendJson(msg: CollabCursorEvent | CollabPatchEvent | CollabLeaveEvent) {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     try {
       ws.send(JSON.stringify(msg));
@@ -116,15 +135,17 @@ export function createPageCollabSession(opts: CollabSessionOptions) {
         anchor,
       });
     },
-    sendPatch(body_md: string, updated_at?: string) {
+    sendPatch(body_md: string, updated_at?: string, base_md?: string) {
       sendJson({
         type: "patch",
         clientId: opts.clientId,
         body_md,
+        base_md,
         updated_at,
       });
     },
     close() {
+      sendJson({ type: "leave", clientId: opts.clientId });
       closed = true;
       if (retryTimer !== undefined) {
         window.clearTimeout(retryTimer);

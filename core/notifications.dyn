@@ -17,8 +17,8 @@ pub struct Notification {
   created_at: str,
 }
 
-pub fn ensure_notification_tables(db: *const orm.Db) !io.IoErr {
-  _ = try orm.exec_sql(
+pub fn ensure_notification_tables(db: *const orm.Db) !io.IoErr in region {
+  try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, recipient TEXT NOT NULL, actor TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'mention', node_id INTEGER, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', read_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)",
   )

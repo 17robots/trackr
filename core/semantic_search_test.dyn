@@ -1,0 +1,79 @@
+// Tests for Hybrid FTS5 + Local Semantic Vector Search (core/semantic_search.dyn).
+
+use "std/testing"
+use orm "../deps/dyn_orm/orm"
+
+fn test_hybrid_search_fts_plus_semantic_morphology_and_reindex() {
+  region r(label: "test.hybrid_search", limit: 32 * 1024 * 1024) {
+    eng := open_sqlite(":memory:") catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer close_engine(eng)
+
+    ws := ensure_workspace(eng, "sem", "Semantic") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    p_auth := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Authentication Architecture",
+      body_md: "OAuth tokens, session rotation, and credential validation pipeline.",
+      parent_id: orm.none<i64>(),
+    }) catch {
+      testing.expect(false, "create p_auth failed")
+      return
+    }
+    p_deploy := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Kubernetes Deployment Playbook",
+      body_md: "Rolling updates, readiness probes, and container orchestration runbook.",
+      parent_id: orm.none<i64>(),
+    }) catch {
+      testing.expect(false, "create p_deploy failed")
+      return
+    }
+    _ = create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Sourdough Bread Recipe",
+      body_md: "Flour, water, starter, overnight fermentation, and Dutch oven baking.",
+      parent_id: orm.none<i64>(),
+    }) catch {
+      testing.expect(false, "create p_bread failed")
+      return
+    }
+
+    // 1. create_node auto-indexes embeddings; wiping and reindexing restores all 3,
+    //    and a subsequent reindex is idempotent (0 stale rows).
+    n0 := reindex_workspace_embeddings(eng, ws.id) catch -1
+    testing.expect(n0 == 0, "create_node already indexed all 3 nodes")
+    _ = orm.exec_sql(&eng.db, "DELETE FROM node_embeddings WHERE workspace_id = {}", ws.id) catch 0
+    n1 := reindex_workspace_embeddings(eng, ws.id) catch -1
+    testing.expect(n1 == 3, "reindexed all 3 nodes after clear")
+    n2 := reindex_workspace_embeddings(eng, ws.id) catch -1
+    testing.expect(n2 == 0, "second reindex skips unchanged nodes")
+
+    // 1b. sqrt_f64 converges accurately across extreme magnitudes (long docs).
+    s_big := sqrt_f64(1000000000.0)
+    testing.expect(s_big > 31622.77 && s_big < 31622.78, "sqrt_f64(1e9) converges accurately")
+
+    // 2. Semantic search finds morphological variant ("authenticating credentials")
+    //    even where exact FTS5 prefix matching misses "authenticating".
+    sem_hits := hybrid_search_nodes(eng, ws.id, "authenticating credentials", 10, "semantic") catch []
+    testing.expect(sem_hits.len >= 1, "semantic search returns at least 1 hit")
+    testing.expect(sem_hits[0].node.id == p_auth.id, "Authentication Architecture ranks #1 semantically")
+    testing.expect(sem_hits[0].semantic_score > 0.25, "cosine similarity is strong")
+
+    // 3. Hybrid search fuses FTS5 + semantic ranking cleanly.
+    hyb_hits := hybrid_search_nodes(eng, ws.id, "deploying containers kubernetes", 10, "hybrid") catch []
+    testing.expect(hyb_hits.len >= 1, "hybrid search returns hits")
+    testing.expect(hyb_hits[0].node.id == p_deploy.id, "Kubernetes Deployment Playbook ranks #1 in hybrid")
+
+    // 4. Roundtrip hex encoding preserves vector similarity.
+    v := embed_text_local("Vector Storage", "Dense embedding retrieval with cosine similarity")
+    v2 := decode_vec_hex(encode_vec_hex(v))
+    sim := cosine_similarity(v, v2)
+    testing.expect(sim > 0.999, "hex quantized vector roundtrip preserves >0.999 cosine similarity")
+  }
+}

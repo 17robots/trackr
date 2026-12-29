@@ -19,6 +19,7 @@ import {
   View,
 } from "react-native";
 import { openSafeExternalUrl, trackrApi } from "./api";
+import { isLocalServer } from "./hosts";
 import { BottomSheet } from "./BottomSheet";
 import {
   expandRecurringCalendarInstances,
@@ -2076,13 +2077,116 @@ export function CollectionView({
     setBoardRowLimit(basePageSize);
   }, [basePageSize, block?.id, extActiveView?.id, activeBoardGroup?.key]);
 
-  const displayedRows = useMemo(
-    () =>
-      filteredAndSortedRows.length > renderedRowLimit
-        ? filteredAndSortedRows.slice(0, renderedRowLimit)
-        : filteredAndSortedRows,
-    [filteredAndSortedRows, renderedRowLimit],
-  );
+  const [serverPagedRows, setServerPagedRows] = useState<TrackrNode[] | null>(null);
+  const serverQuerySeqRef = useRef(0);
+
+  useEffect(() => {
+    const primarySort = sortRules[0] ?? null;
+    const rawSortField = primarySort?.field || "";
+    const serverSortField =
+      rawSortField === "__title__"
+        ? "title"
+        : rawSortField === "__updated__"
+          ? "updated_at"
+          : rawSortField;
+    const sortSpec = serverSortField
+      ? fieldsByName.get(serverSortField.toLowerCase())
+      : undefined;
+    const hasUnsupportedSort =
+      sortRules.length > 1 ||
+      rawSortField === "manual" ||
+      Boolean(
+        sortSpec &&
+          (sortSpec.fieldType === "formula" || sortSpec.fieldType === "rollup"),
+      );
+    const isLocalVault = isLocalServer(server);
+
+    const canServerQuery =
+      Boolean(server && workspaceId && workspaceId > 0 && block && block.id > 0) &&
+      !isLocalVault &&
+      rows.length >= 200 &&
+      renderedRowLimit <= 1000 &&
+      (viewMode === "table" || viewMode === "list" || viewMode === "cards") &&
+      !activeFilterVal &&
+      !hasUnsupportedSort &&
+      !(extActiveView?.filterScript && extActiveView.filterScript.trim().length > 0);
+
+    if (!canServerQuery || !server || !workspaceId || !block) {
+      serverQuerySeqRef.current += 1;
+      setServerPagedRows(null);
+      return;
+    }
+
+    const filters = (extActiveView?.filters ?? []).filter((f) => !f.disabled);
+    if (filters.some((f) => typeof f.value === "string" && f.value.includes("{{"))) {
+      serverQuerySeqRef.current += 1;
+      setServerPagedRows(null);
+      return;
+    }
+
+    const seq = ++serverQuerySeqRef.current;
+    void trackrApi
+      .queryCollectionBlock(server, workspaceId, block.id, {
+        filters: filters.map((f) => ({
+          field: f.field,
+          op: f.op,
+          value: f.value,
+          join: f.join,
+          disabled: f.disabled,
+        })),
+        search: debouncedQuery.trim() || undefined,
+        sort_field: serverSortField || undefined,
+        sort_desc: primarySort ? primarySort.dir === "desc" : false,
+        offset: 0,
+        limit: renderedRowLimit,
+        omit_body: true,
+      })
+      .then((res) => {
+        if (seq !== serverQuerySeqRef.current) return;
+        setServerPagedRows(res.nodes ?? []);
+      })
+      .catch(() => {
+        if (seq !== serverQuerySeqRef.current) return;
+        setServerPagedRows(null);
+      });
+
+    return () => {
+      serverQuerySeqRef.current += 1;
+    };
+  }, [
+    server,
+    workspaceId,
+    block,
+    rows.length,
+    viewMode,
+    activeFilterVal,
+    extActiveView,
+    sortRules,
+    fieldsByName,
+    debouncedQuery,
+    renderedRowLimit,
+  ]);
+
+  const displayedRows = useMemo(() => {
+    if (serverPagedRows) {
+      const localMap = new Map(rows.map((r) => [r.id, r]));
+      const merged = serverPagedRows.map((sn) => {
+        const local = localMap.get(sn.id);
+        if (!local) return sn;
+        if (local.updated_at > sn.updated_at) return local;
+        if (sn.body_omitted && !local.body_omitted && local.updated_at === sn.updated_at) {
+          return { ...sn, body_md: local.body_md, body_omitted: false };
+        }
+        return sn;
+      });
+      // Preserve offline-created temp rows (negative IDs) so they never disappear under server pagination.
+      const tempRows = rows.filter((r) => r.id < 0);
+      return tempRows.length > 0 ? [...tempRows, ...merged] : merged;
+    }
+    return filteredAndSortedRows.length > renderedRowLimit
+      ? filteredAndSortedRows.slice(0, renderedRowLimit)
+      : filteredAndSortedRows;
+  }, [serverPagedRows, rows, filteredAndSortedRows, renderedRowLimit]);
 
   const activeBoardItems = activeBoardGroup?.items ?? [];
   const displayedBoardItems = useMemo(

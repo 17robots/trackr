@@ -37,6 +37,7 @@ import {
   type MobileStudioActions,
 } from "./ConnectionStudios";
 import { IntegrationsHubView } from "./IntegrationsHubView";
+import { MobilePageAclCard, MobilePublicFormsCard } from "./PageAclFormsCards";
 import { MobilePublishPageStudio } from "./PublishStudioView";
 import {
   IconArrowLeft,
@@ -1497,14 +1498,24 @@ export function PageSettingsModal({
 
           {/* ================= PUBLISH & SHARE ================= */}
           {section === "publish" && (
-            <MobilePublishPageStudio
-              server={server}
-              workspaceId={workspaceId}
-              page={page}
-              allNodes={allNodes}
-              canEdit={!isViewer}
-              onNotify={onNotify}
-            />
+            <View>
+              <MobilePublishPageStudio
+                server={server}
+                workspaceId={workspaceId}
+                page={page}
+                allNodes={allNodes}
+                canEdit={!isViewer}
+                onNotify={onNotify}
+              />
+              <MobilePublicFormsCard
+                server={server}
+                wsId={workspaceId}
+                page={page}
+                collectionBlocks={pageBlocks.filter(isCollectionBlock)}
+                canEdit={!isViewer}
+                onNotify={onNotify}
+              />
+            </View>
           )}
 
           {/* ================= 2. MODELS ================= */}
@@ -3599,6 +3610,15 @@ export function PageSettingsModal({
                   </View>
                 )}
               </View>
+
+              {/* Subtree Read Access (Page ACL) */}
+              <MobilePageAclCard
+                server={server}
+                wsId={workspaceId}
+                page={page}
+                canManage={canManageOwnerSettings}
+                onNotify={onNotify}
+              />
             </View>
           )}
         </ScrollView>

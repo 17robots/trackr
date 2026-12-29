@@ -121,7 +121,7 @@ fn mcp_tools_manifest(profile: str) str in region {
   strings.push(&b, `{"name":"trackr_list_vaults","description":"List available vaults (multi-vault server, single-vault server, or direct local SQLite mode).","inputSchema":{"type":"object","properties":{}}},`)
   strings.push(&b, `{"name":"trackr_list_workspaces","description":"List workspaces in the target Trackr vault.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"}}}},`)
   strings.push(&b, `{"name":"trackr_get_blueprint","description":"Fetch compact DCF workspace blueprint (models, fields, page tree) plus collection/automation/report counts.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]}}}},`)
-  strings.push(&b, `{"name":"trackr_search","description":"Full-text BM25 search across page titles, Markdown bodies, and properties.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"query":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}},`)
+  strings.push(&b, `{"name":"trackr_search","description":"Full-text BM25 and hybrid semantic vector search across page titles, Markdown bodies, and properties.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"query":{"type":"string"},"mode":{"type":"string","enum":["fts","hybrid","semantic"],"description":"Search mode: fts (default BM25), hybrid (FTS5 + local semantic vector RRF), or semantic (vector similarity only)."},"limit":{"type":"integer"}},"required":["query"]}},`)
   strings.push(&b, `{"name":"trackr_list_nodes","description":"List pages/items in a workspace with optional parent_id, model, view, and limit filters.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"parent_id":{"type":"integer"},"model":{"type":"string"},"view":{"type":"string","enum":["text","canvas","collection"]},"include_body":{"type":"boolean"},"limit":{"type":"integer"}}}},`)
   strings.push(&b, `{"name":"trackr_get_node","description":"Read a page by id or exact title, including body_md, props, models, blocks, and optional backlinks.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"id":{"type":"integer"},"title":{"type":"string"},"include_backlinks":{"type":"boolean"}}}},`)
   strings.push(&b, `{"name":"trackr_create_node","description":"Create a page (text/canvas/collection) or add a row into an existing collection block.","inputSchema":{"type":"object","properties":{"vault":{"type":"string"},"workspace_id":{"type":["integer","string"]},"title":{"type":"string"},"view":{"type":"string","enum":["text","canvas","collection"]},"parent_id":{"type":"integer"},"collection_block_id":{"type":"integer"},"body_md":{"type":"string"},"models":{"type":"array","items":{"type":"string"}},"props":{"type":"object"}},"required":["title"]}},`)
@@ -355,12 +355,24 @@ fn mcp_call_local(cfg: *const McpNativeConfig, name: str, args: *const json.Valu
     if q.len == 0 { return mcp_tool_result("query is required", true) }
     limit := mcp_json_i64(args, "limit", 25)
     if limit <= 0 || limit > 200 { limit = 25 }
-    hits := core.search_nodes(eng, ws.id, q, limit) catch []
+    mode := strings.trim(mcp_json_str(args, "mode"))
+    hits: []core.Node
+    if mode == "hybrid" || mode == "semantic" {
+      hh := core.hybrid_search_nodes(eng, ws.id, q, limit, mode) catch []
+      hnodes: [..]core.Node
+      for h in hh { #push(&hnodes, h.node) }
+      hits = hnodes[..]
+    } else {
+      hits = core.search_nodes(eng, ws.id, q, limit) catch []
+    }
+    mode_out: str = "fts"
+    if mode.len > 0 { mode_out = mode }
     return mcp_tool_result(
       strings.format(
-        `{{"workspace_id":{},"query":{},"count":{},"results":{}}}`,
+        `{{"workspace_id":{},"query":{},"mode":{},"count":{},"results":{}}}`,
         ws.id,
         json.write_string(q),
+        json.write_string(mode_out),
         hits.len,
         srv.encode_nodes_opts(eng, hits, 260),
       ),
@@ -1204,10 +1216,13 @@ fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value
   if name == "trackr_search" {
     q := strings.trim(mcp_json_str(args, "query"))
     limit := mcp_json_i64(args, "limit", 25)
+    mode := strings.trim(mcp_json_str(args, "mode"))
+    mode_qs: str = ""
+    if mode.len > 0 { mode_qs = strings.format("&mode={}", core.url_encode_component(mode)) }
     r := mcp_http_req(
       cfg,
       "GET",
-      strings.format("{}/api/v1/workspaces/{}/search?q={}&limit={}", vbase, ws_id, core.url_encode_component(q), limit),
+      strings.format("{}/api/v1/workspaces/{}/search?q={}&limit={}{}", vbase, ws_id, core.url_encode_component(q), limit, mode_qs),
       "",
     )
     return mcp_tool_result(r.body, !r.ok)

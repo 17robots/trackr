@@ -219,10 +219,10 @@ export function WorkspaceModalsGroup() {
               onUpdateBody={(node, nextBody) => handleQuickBodyChange(node, nextBody)}
               onUpdateProps={(node, patch) => handleQuickPropsChange(node, patch)}
               onToast={(msg) => showToast(msg)}
-              onServerSearch={async (q) => {
+              onServerSearch={async (q, mode) => {
                 const ws = workspace();
                 if (!ws || !connected()) return [];
-                const res = await client().searchNodes(ws.id, q, 60);
+                const res = await client().searchNodes(ws.id, q, 60, mode);
                 return res.nodes;
               }}
               onClose={() => {

@@ -99,6 +99,10 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   const isSameVaultWorkspace = (baseUrl: string, wsId: number) =>
     normBaseUrl(client().baseUrl) === baseUrl && workspace()?.id === wsId;
 
+  // Capture the server-known body before optimistic `setNodes` overwrites it,
+  // so offline 3-way merge always diffs against the true base rather than `ours`.
+  const baseBodyByKey = new Map<string, string>();
+
   // Page body saves go through one queue per (vault, workspace, node): a failed save keeps
   // the typed text and retries against the captured TrackrClient, and a late reply can never
   // overwrite a different vault/workspace or newer text.
@@ -106,6 +110,7 @@ export function createPageBodyActions(deps: PageBodyDeps) {
     // Only the body was saved: take its fields, so a reply can't undo a rename in flight.
     onSaved: (key, updated) => {
       const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
+      baseBodyByKey.delete(key);
       clearOfflineBodyEdit(baseUrl, wsId, nodeId);
       if (!isSameVaultWorkspace(baseUrl, wsId)) return;
       setNodes((prev) =>
@@ -120,12 +125,14 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       if (shouldPersistFailedSave(err)) {
         const latest = bodySaves.latestBody(key);
         if (latest !== undefined) {
+          const baseNode = sameTarget ? nodesById().get(nodeId) : undefined;
           queueOfflineBodyEdit(
             baseUrl,
             wsId,
             nodeId,
             latest,
-            sameTarget ? nodesById().get(nodeId)?.updated_at : undefined,
+            baseNode?.updated_at,
+            baseBodyByKey.get(key) ?? baseNode?.body_md,
           );
         }
       }
@@ -145,12 +152,14 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       if (!shouldPersistFailedSave(err)) return;
       const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
       const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
+      const baseNode = sameTarget ? nodesById().get(nodeId) : undefined;
       queueOfflineBodyEdit(
         baseUrl,
         wsId,
         nodeId,
         body,
-        sameTarget ? nodesById().get(nodeId)?.updated_at : undefined,
+        baseNode?.updated_at,
+        baseBodyByKey.get(key) ?? baseNode?.body_md,
       );
     },
   });
@@ -162,6 +171,10 @@ export function createPageBodyActions(deps: PageBodyDeps) {
     const resolvedId = resolveNodeId(nodeId);
     const key = bodySaveKey(baseUrl, wsId, resolvedId);
     if (isSameVaultWorkspace(baseUrl, wsId)) {
+      if (!baseBodyByKey.has(key)) {
+        const orig = nodesById().get(nodeId)?.body_md ?? nodesById().get(resolvedId)?.body_md;
+        if (orig !== undefined) baseBodyByKey.set(key, orig);
+      }
       setNodes((prev) =>
         prev.map((n) => (n.id === nodeId || n.id === resolvedId ? { ...n, body_md: body } : n)),
       );
@@ -289,12 +302,14 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
       if (!baseUrl || !Number.isFinite(wsId) || !Number.isFinite(nodeId)) continue;
       const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
+      const baseNode = sameTarget ? nodesById().get(nodeId) : undefined;
       queueOfflineBodyEdit(
         baseUrl,
         wsId,
         nodeId,
         body,
-        sameTarget ? nodesById().get(nodeId)?.updated_at : undefined,
+        baseNode?.updated_at,
+        baseBodyByKey.get(key) ?? baseNode?.body_md,
       );
       seen.add(key);
       persisted += 1;
@@ -305,12 +320,14 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       if (wsId && baseUrl) {
         const key = bodySaveKey(baseUrl, wsId, extra.nodeId);
         const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
+        const baseNode = sameTarget ? nodesById().get(extra.nodeId) : undefined;
         queueOfflineBodyEdit(
           baseUrl,
           wsId,
           extra.nodeId,
           extra.body,
-          sameTarget ? nodesById().get(extra.nodeId)?.updated_at : undefined,
+          baseNode?.updated_at,
+          baseBodyByKey.get(key) ?? baseNode?.body_md,
         );
         if (!seen.has(key)) persisted += 1;
       }

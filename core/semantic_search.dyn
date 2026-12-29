@@ -1,0 +1,442 @@
+// Hybrid FTS5 + Local Semantic Vector Search Engine.
+//
+// Combines SQLite FTS5 BM25 lexical matching with deterministic 128-dimensional
+// character n-gram + word unigram/bigram hashed dense embeddings via Reciprocal
+// Rank Fusion (RRF). Works 100% locally with zero external API keys, runs safely
+// on read-only WAL reader connections, and stores compact dialect-portable vectors
+// in `node_embeddings` (also accepting externally generated vectors).
+
+use "core/io"
+use "core/strings"
+use orm "../deps/dyn_orm/orm"
+
+pub const SemanticDims: usize = 128
+
+pub struct HybridSearchHit {
+  node: Node,
+  score: f64,
+  semantic_score: f64,
+  fts_rank: i64,
+}
+
+struct NodeEmbeddingRow {
+  node_id: i64,
+  model: str,
+  dims: i64,
+  vec_hex: str,
+  text_hash: str,
+}
+
+pub fn ensure_semantic_search_tables(db: *const orm.Db) !io.IoErr in region {
+  _ = try orm.exec_sql(
+    db,
+    "CREATE TABLE IF NOT EXISTS node_embeddings (node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, model TEXT NOT NULL DEFAULT 'local-ngram-128', dims INTEGER NOT NULL DEFAULT 128, vec_hex TEXT NOT NULL DEFAULT '', text_hash TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)",
+  )
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_node_embeddings_ws ON node_embeddings(workspace_id, node_id)",
+  ) catch 0
+}
+
+fn sqrt_f64(x: f64) f64 {
+  if x <= 0.0 { return 0.0 }
+  // Range-reduce x into [1, 4) so Newton-Raphson converges in <= 6 iterations
+  // regardless of magnitude (e.g., long documents with norm_sq ~ 1e9).
+  scaled := x
+  factor: f64 = 1.0
+  for scaled >= 4.0 {
+    scaled *= 0.25
+    factor *= 2.0
+  }
+  for scaled < 1.0 {
+    scaled *= 4.0
+    factor *= 0.5
+  }
+  g: f64 = 0.5 * (1.0 + scaled)
+  for _ in 0..10 {
+    next := 0.5 * (g + scaled / g)
+    if next == g { break }
+    g = next
+  }
+  return g * factor
+}
+
+fn mix_u64_byte(h: u64, b: u8) u64 {
+  r := (((h & 0x01FFFFFFFFFFFFFF) << 7) | (h >> 57)) ^ #cast(u64, b)
+  return r ^ (r >> 17) ^ ((r & 0x000FFFFFFFFFFFFF) << 11) ^ 0x9e3779b97f4a7c15
+}
+
+fn fnv1a_64(data: str, seed: u64) u64 {
+  h: u64 = seed
+  for i in 0..data.len {
+    h = mix_u64_byte(h, data[i])
+  }
+  return h
+}
+
+fn hash_bytes_64(data: []const u8, seed: u64) u64 {
+  h: u64 = seed
+  for i in 0..data.len {
+    h = mix_u64_byte(h, data[i])
+  }
+  return h
+}
+
+fn is_token_byte(c: u8) bool {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 0x80
+}
+
+fn to_lower_ascii(c: u8) u8 {
+  if c >= 'A' && c <= 'Z' { return c + 32 }
+  return c
+}
+
+fn add_feature(vec: []f64, feat: []const u8, weight: f64) {
+  if feat.len == 0 { return }
+  h1 := hash_bytes_64(feat, 14695981039346656037)
+  h2 := hash_bytes_64(feat, 1099511628211 ^ 0x9e3779b97f4a7c15)
+  idx := #cast(usize, h1 % #cast(u64, SemanticDims))
+  sign: f64 = 1.0
+  if (h2 & 1) == 1 { sign = -1.0 }
+  vec[idx] += sign * weight
+}
+
+fn accumulate_text_features(vec: []f64, text: str, weight: f64) in region {
+  if text.len == 0 { return }
+  // Cap inspected text per document for fast bounded indexing on massive pages.
+  max_len: usize = text.len
+  if max_len > 16384 { max_len = 16384 }
+
+  // Normalize to lowercase ASCII token stream & emit unigrams, bigrams, and char 3/4-grams.
+  tok_buf: [64]u8
+  prev_buf: [64]u8
+  prev_len: usize = 0
+  bi_buf: [130]u8
+  i: usize = 0
+  for i < max_len {
+    for i < max_len && !is_token_byte(text[i]) { i += 1 }
+    if i >= max_len { break }
+    tlen: usize = 0
+    for i < max_len && is_token_byte(text[i]) {
+      if tlen < 64 {
+        tok_buf[tlen] = to_lower_ascii(text[i])
+        tlen += 1
+      }
+      i += 1
+    }
+    if tlen < 2 { continue }
+    tok := tok_buf[..tlen]
+    // Whole-word unigram feature (strongest lexical signal).
+    add_feature(vec, tok, weight * 1.6)
+    // Character 3-grams and 4-grams capture morphology, stems, and fuzzy similarity.
+    if tlen >= 3 {
+      for k in 0..(tlen - 2) {
+        add_feature(vec, tok[k..(k + 3)], weight * 0.55)
+      }
+    }
+    if tlen >= 4 {
+      for k in 0..(tlen - 3) {
+        add_feature(vec, tok[k..(k + 4)], weight * 0.75)
+      }
+    }
+    // Word bigram captures phrase semantics.
+    if prev_len > 0 && prev_len + 1 + tlen <= 130 {
+      for k in 0..prev_len { bi_buf[k] = prev_buf[k] }
+      bi_buf[prev_len] = ' '
+      for k in 0..tlen { bi_buf[prev_len + 1 + k] = tok_buf[k] }
+      add_feature(vec, bi_buf[..(prev_len + 1 + tlen)], weight * 1.1)
+    }
+    for k in 0..tlen { prev_buf[k] = tok_buf[k] }
+    prev_len = tlen
+  }
+}
+
+/// Computes a deterministic L2-normalized 128-dim local semantic embedding
+/// from a page's title (boosted 2.5x) and Markdown body.
+pub fn embed_text_local(title: str, body_md: str) [SemanticDims]f64 in region {
+  vec: [SemanticDims]f64
+  for i in 0..SemanticDims { vec[i] = 0.0 }
+  accumulate_text_features(vec[..], title, 2.5)
+  accumulate_text_features(vec[..], body_md, 1.0)
+  norm_sq: f64 = 0.0
+  for i in 0..SemanticDims {
+    norm_sq += vec[i] * vec[i]
+  }
+  if norm_sq > 1e-12 {
+    inv := 1.0 / sqrt_f64(norm_sq)
+    for i in 0..SemanticDims {
+      vec[i] *= inv
+    }
+  }
+  return vec
+}
+
+/// Computes cosine similarity (dot product) of two L2-normalized vectors.
+pub fn cosine_similarity(a: [SemanticDims]f64, b: [SemanticDims]f64) f64 {
+  dot: f64 = 0.0
+  for i in 0..SemanticDims {
+    dot += a[i] * b[i]
+  }
+  return dot
+}
+
+fn hex_nibble(n: u8) u8 {
+  if n < 10 { return '0' + n }
+  return 'a' + (n - 10)
+}
+
+fn parse_hex_nibble(c: u8) u8 {
+  if c >= '0' && c <= '9' { return c - '0' }
+  if c >= 'a' && c <= 'f' { return 10 + (c - 'a') }
+  if c >= 'A' && c <= 'F' { return 10 + (c - 'A') }
+  return 0
+}
+
+pub fn encode_vec_hex(v: [SemanticDims]f64) str in region {
+  b := strings.make_builder(SemanticDims * 4)
+  for i in 0..SemanticDims {
+    x := v[i]
+    if x > 1.0 { x = 1.0 }
+    if x < -1.0 { x = -1.0 }
+    q := #cast(i64, x * 32767.0)
+    if q < -32767 { q = -32767 }
+    if q > 32767 { q = 32767 }
+    u := #cast(u16, q + 32768)
+    strings.push_byte(&b, hex_nibble(#cast(u8, (u >> 12) & 0xF)))
+    strings.push_byte(&b, hex_nibble(#cast(u8, (u >> 8) & 0xF)))
+    strings.push_byte(&b, hex_nibble(#cast(u8, (u >> 4) & 0xF)))
+    strings.push_byte(&b, hex_nibble(#cast(u8, u & 0xF)))
+  }
+  return strings.text(&b)
+}
+
+pub fn decode_vec_hex(hex_str: str) [SemanticDims]f64 {
+  out: [SemanticDims]f64
+  for i in 0..SemanticDims { out[i] = 0.0 }
+  if hex_str.len < SemanticDims * 4 { return out }
+  for i in 0..SemanticDims {
+    off := i * 4
+    n0 := #cast(u16, parse_hex_nibble(hex_str[off]))
+    n1 := #cast(u16, parse_hex_nibble(hex_str[off + 1]))
+    n2 := #cast(u16, parse_hex_nibble(hex_str[off + 2]))
+    n3 := #cast(u16, parse_hex_nibble(hex_str[off + 3]))
+    u: u16 = (n0 << 12) | (n1 << 8) | (n2 << 4) | n3
+    q := #cast(i64, u) - 32768
+    out[i] = #cast(f64, q) / 32767.0
+  }
+  return out
+}
+
+fn node_text_hash(title: str, body_md: str) str in region {
+  h := fnv1a_64(title, 14695981039346656037)
+  h = fnv1a_64("\n", h)
+  h = fnv1a_64(body_md, h)
+  return strings.format("{}", h)
+}
+
+/// Upserts the local semantic embedding for a single node.
+pub fn upsert_node_embedding(
+  eng: *const Engine,
+  workspace_id: i64,
+  node_id: i64,
+  title: str,
+  body_md: str,
+) !io.IoErr in region {
+  vec := embed_text_local(title, body_md)
+  vec_str := encode_vec_hex(vec)
+  thash := node_text_hash(title, body_md)
+  now := now_iso()
+  _ = try orm.exec_sql(
+    &eng.db,
+    "INSERT INTO node_embeddings (node_id, workspace_id, model, dims, vec_hex, text_hash, updated_at) VALUES ({}, {}, 'local-ngram-128', 128, {}, {}, {}) ON CONFLICT(node_id) DO UPDATE SET vec_hex = excluded.vec_hex, text_hash = excluded.text_hash, model = excluded.model, dims = excluded.dims, updated_at = excluded.updated_at",
+    node_id,
+    workspace_id,
+    vec_str,
+    thash,
+    now,
+  )
+}
+
+/// Reindexes semantic embeddings for all live nodes in a workspace whose content changed.
+/// Returns the number of nodes updated.
+pub fn reindex_workspace_embeddings(eng: *const Engine, workspace_id: i64) i64!io.IoErr in region {
+  nodes := try orm.query_sql<Node>(
+    &eng.db,
+    "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY n.id ASC",
+    workspace_id,
+  )
+  existing := orm.query_sql<NodeEmbeddingRow>(
+    &eng.db,
+    "SELECT node_id, model, dims, vec_hex, text_hash FROM node_embeddings WHERE workspace_id = {}",
+    workspace_id,
+  ) catch []
+  existing_idx: map[i64]usize
+  for i in 0..existing.len {
+    existing_idx[existing[i].node_id] = i
+  }
+  updated: i64 = 0
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
+  for n in nodes {
+    th := node_text_hash(n.title, n.body_md)
+    same := false
+    ei := existing_idx[n.id] catch existing.len
+    if ei < existing.len {
+      e := existing[ei]
+      if e.text_hash == th && e.vec_hex.len == SemanticDims * 4 {
+        same = true
+      }
+    }
+    if same { continue }
+    try upsert_node_embedding(eng, workspace_id, n.id, n.title, n.body_md)
+    updated += 1
+  }
+  try orm.commit(&tx)
+  return updated
+}
+
+/// Performs Hybrid Search (FTS5 BM25 + Local Semantic Vector Cosine Similarity fused via RRF),
+/// pure `"semantic"` search, or pure `"fts"` search. Safe on read-only WAL reader connections.
+pub fn hybrid_search_nodes(
+  eng: *const Engine,
+  workspace_id: i64,
+  query_in: str,
+  limit_in: i64,
+  mode_in: str,
+) []HybridSearchHit!io.IoErr in region {
+  trimmed := strings.trim(query_in)
+  if trimmed.len == 0 { return [] }
+  limit := limit_in
+  if limit <= 0 || limit > 200 { limit = 50 }
+  mode := strings.trim(mode_in)
+  if mode.len == 0 { mode = "hybrid" }
+
+  // 1. Run FTS5 BM25 search unless pure semantic mode is requested.
+  fts_nodes: []Node
+  if mode != "semantic" {
+    fts_nodes = search_nodes(eng, workspace_id, trimmed, limit * 2) catch []
+  }
+  if mode == "fts" {
+    out_fts: [..]HybridSearchHit
+    for i in 0..fts_nodes.len {
+      if #cast(i64, out_fts.len) >= limit { break }
+      rank := #cast(i64, i + 1)
+      #push(&out_fts, .{
+        node: fts_nodes[i],
+        score: 1.0 / (60.0 + #cast(f64, rank)),
+        semantic_score: 0.0,
+        fts_rank: rank,
+      })
+    }
+    return out_fts[..]
+  }
+
+  // 2. Embed query and score recent live workspace nodes (plus all FTS hits so
+  // large >4000-node vaults never drop FTS matches) via O(1) indexed cached vectors.
+  qvec := embed_text_local(trimmed, trimmed)
+  live_nodes := orm.query_sql<Node>(
+    &eng.db,
+    "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY n.id DESC LIMIT 4000",
+    workspace_id,
+  ) catch []
+  cached_embs := orm.query_sql<NodeEmbeddingRow>(
+    &eng.db,
+    "SELECT node_id, model, dims, vec_hex, text_hash FROM node_embeddings WHERE workspace_id = {}",
+    workspace_id,
+  ) catch []
+
+  emb_idx: map[i64]usize
+  for i in 0..cached_embs.len {
+    emb_idx[cached_embs[i].node_id] = i
+  }
+  fts_rank_map: map[i64]i64
+  for fi in 0..fts_nodes.len {
+    fts_rank_map[fts_nodes[fi].id] = #cast(i64, fi + 1)
+  }
+
+  // Merge live_nodes with any FTS hit outside the 4000-node recency window.
+  pool: [..]Node
+  #reserve(&pool, live_nodes.len + fts_nodes.len)
+  seen_pool: map[i64]bool
+  for n in live_nodes {
+    seen_pool[n.id] = true
+    #push(&pool, n)
+  }
+  for fn_node in fts_nodes {
+    already := seen_pool[fn_node.id] catch false
+    if !already {
+      seen_pool[fn_node.id] = true
+      #push(&pool, fn_node)
+    }
+  }
+
+  // Compute semantic cosine score for every candidate node in O(N).
+  cands: [..]HybridSearchHit
+  for n in pool {
+    var_vec: [SemanticDims]f64
+    found_cached := false
+    th := node_text_hash(n.title, n.body_md)
+    ei := emb_idx[n.id] catch cached_embs.len
+    if ei < cached_embs.len {
+      e := cached_embs[ei]
+      if e.text_hash == th && e.vec_hex.len == SemanticDims * 4 {
+        var_vec = decode_vec_hex(e.vec_hex)
+        found_cached = true
+      }
+    }
+    if !found_cached {
+      var_vec = embed_text_local(n.title, n.body_md)
+    }
+    sim := cosine_similarity(qvec, var_vec)
+    fts_rank := fts_rank_map[n.id] catch 0
+    // Keep any FTS hit OR any semantic match above minimum cosine threshold.
+    if fts_rank > 0 || sim >= 0.14 {
+      #push(&cands, .{
+        node: n,
+        score: sim,
+        semantic_score: sim,
+        fts_rank: fts_rank,
+      })
+    }
+  }
+
+  // Sort by semantic_score descending to determine vector rank for Reciprocal Rank Fusion.
+  for i in 1..cands.len {
+    cur := cands[i]
+    j: usize = i
+    for j > 0 && cands[j - 1].semantic_score < cur.semantic_score {
+      cands[j] = cands[j - 1]
+      j -= 1
+    }
+    cands[j] = cur
+  }
+
+  // Fuse BM25 FTS rank + Vector rank using RRF (k = 60) + cosine similarity bonus.
+  for i in 0..cands.len {
+    vec_rank := #cast(f64, i + 1)
+    rrf: f64 = 0.0
+    if cands[i].semantic_score >= 0.14 {
+      rrf += 1.0 / (60.0 + vec_rank)
+      rrf += cands[i].semantic_score * 0.025
+    }
+    if cands[i].fts_rank > 0 {
+      rrf += 1.35 / (60.0 + #cast(f64, cands[i].fts_rank))
+    }
+    cands[i].score = rrf
+  }
+
+  // Final sort by fused RRF score descending.
+  for i in 1..cands.len {
+    cur := cands[i]
+    j: usize = i
+    for j > 0 && cands[j - 1].score < cur.score {
+      cands[j] = cands[j - 1]
+      j -= 1
+    }
+    cands[j] = cur
+  }
+
+  take := cands.len
+  if #cast(i64, take) > limit { take = #cast(usize, limit) }
+  return cands[..take]
+}

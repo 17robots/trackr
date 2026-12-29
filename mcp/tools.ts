@@ -85,13 +85,19 @@ export const TOOLS = [
   /* --- Pages, Notes & Hierarchy --- */
   {
     name: "trackr_search",
-    description: "Full-text BM25 search across page titles, Markdown bodies, and properties.",
+    description:
+      "Full-text BM25 and hybrid semantic vector search across page titles, Markdown bodies, and properties.",
     inputSchema: {
       type: "object",
       properties: {
         vault: VAULT_PROP,
         workspace_id: WS_PROP,
         query: { type: "string", description: "Search query text." },
+        mode: {
+          type: "string",
+          enum: ["fts", "hybrid", "semantic"],
+          description: "Search mode: fts (default BM25), hybrid (FTS5 + local semantic vector RRF), or semantic.",
+        },
         limit: { type: "integer", description: "Max results (default 25)." },
       },
       required: ["query"],

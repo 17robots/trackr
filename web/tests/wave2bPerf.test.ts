@@ -328,6 +328,39 @@ describe("Wave 2B — Pillar A Web Performance & Large-Vault Fixes", () => {
       expect(hits.map((h) => h.node.id)).toEqual([42, 6]);
       expect(hits[0].matches[0].text).toContain("Server FTS alpha match");
     });
+
+    test("surfaces conceptual semantic hits in hybrid and semantic modes without dropping non-literal matches", () => {
+      const nodes: TrackrNode[] = [
+        mkNode(1, "Budget Forecast", { body_md: "Exact budget forecast notes", body_omitted: false }),
+        mkNode(2, "Q3 Financial Projections", { body_md: "Revenue outlook and cash flow runway", body_omitted: false }),
+      ];
+      const serverRows: TrackrNode[] = [nodes[1], nodes[0]];
+      const ranks = new Map<number, number>([[2, 0], [1, 1]]);
+
+      const hybridHits = mergeSearchHitsWithServerFts(
+        nodes,
+        "budget forecast",
+        { caseSensitive: false, viewFilter: "all", modelFilter: "" },
+        serverRows,
+        ranks,
+        "hybrid",
+      );
+      expect(hybridHits.map((h) => h.node.id)).toEqual([2, 1]);
+      expect(hybridHits[0].semanticMatch).toBe(true);
+      expect(hybridHits[0].matches[0].text).toContain("Revenue outlook");
+      expect(hybridHits[1].semanticMatch).toBeUndefined();
+
+      const semanticHits = mergeSearchHitsWithServerFts(
+        nodes,
+        "budget forecast",
+        { caseSensitive: false, viewFilter: "all", modelFilter: "" },
+        [nodes[1]],
+        new Map([[2, 0]]),
+        "semantic",
+      );
+      expect(semanticHits.map((h) => h.node.id)).toEqual([2]);
+      expect(semanticHits[0].semanticMatch).toBe(true);
+    });
   });
 
   describe("workspaceData batched body hydration & LRU active-view pinning", () => {

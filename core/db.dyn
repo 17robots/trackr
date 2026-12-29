@@ -4,7 +4,7 @@ use "core/io"
 use orm "../deps/dyn_orm/orm"
 
 pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
-  const VaultSchemaStamp: i64 = 1823
+  const VaultSchemaStamp: i64 = 1824
   if db.dialect == .Sqlite {
     _ = try orm.exec_sql(db, "PRAGMA foreign_keys = ON")
     _ = try orm.exec_sql(db, "PRAGMA journal_mode = WAL")
@@ -40,14 +40,23 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     .{ version: 11, name: "prop_times", sql: #load("migrations/011_prop_times.sql") },
     .{ version: 12, name: "one_shape", sql: #load("migrations/012_one_shape.sql") },
   ]
+  if db.dialect == .Postgres {
+    for i in 0..12 {
+      if migrations[i].version == 11 {
+        migrations[i].sql = "CREATE TABLE IF NOT EXISTS prop_times (node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, key TEXT NOT NULL, changed_at TEXT NOT NULL, PRIMARY KEY (node_id, key)); INSERT INTO prop_times (node_id, key, changed_at) SELECT p.node_id, p.key, n.updated_at FROM node_props p JOIN nodes n ON n.id = p.node_id ON CONFLICT (node_id, key) DO NOTHING;"
+      } else {
+        migrations[i].sql = translate_ddl_for_postgres(migrations[i].sql)
+      }
+    }
+  }
   _ = try orm.migrate(db, migrations[..])
 
   // Content-addressed file/image attachment metadata (idempotent for existing vaults).
-  _ = try orm.exec_sql(
+  try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS attachments (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER REFERENCES nodes(id) ON DELETE SET NULL, hash TEXT NOT NULL, filename TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL)",
   )
-  _ = try orm.exec_sql(
+  try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS attachment_text (attachment_id INTEGER PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER REFERENCES nodes(id) ON DELETE SET NULL, filename TEXT NOT NULL DEFAULT '', content_text TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)",
   )
@@ -104,6 +113,15 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     ) catch 0
   }
 
+  if db.dialect == .Postgres {
+    _ = orm.exec_sql(db, "ALTER TABLE models ADD COLUMN IF NOT EXISTS scope_node_id INTEGER REFERENCES nodes(id) ON DELETE CASCADE") catch 0
+    _ = orm.exec_sql(db, "ALTER TABLE models DROP CONSTRAINT IF EXISTS models_workspace_id_name_key") catch 0
+    _ = orm.exec_sql(db, "ALTER TABLE container_blocks ADD COLUMN IF NOT EXISTS trashed TEXT NOT NULL DEFAULT ''") catch 0
+    _ = orm.exec_sql(db, "ALTER TABLE container_blocks ADD COLUMN IF NOT EXISTS trash_before TEXT NOT NULL DEFAULT ''") catch 0
+    _ = orm.exec_sql(db, "ALTER TABLE container_blocks ADD COLUMN IF NOT EXISTS trash_after TEXT NOT NULL DEFAULT ''") catch 0
+    try ensure_postgres_indexes(db)
+  }
+
   // Automations: secrets, run history, event cursor and schedule state.
   try ensure_automation_tables(db)
 
@@ -116,6 +134,7 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
   try ensure_page_acl_tables(db)
   try ensure_notification_tables(db)
   try ensure_sync_binding_tables(db)
+  try ensure_semantic_search_tables(db)
 
   // Optional FTS5 full-text index on nodes(title, body_md) with automatic sync triggers.
   // Safe on existing vaults and gracefully skipped if SQLite lacks FTS5.
@@ -268,7 +287,7 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     try ensure_prop_time_triggers(db)
     _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('block_templates')") catch 0
     _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('columns_blocks')") catch 0
-    _ = orm.exec_sql(db, "PRAGMA user_version = 1823") catch 0
+    _ = orm.exec_sql(db, "PRAGMA user_version = 1824") catch 0
     try orm.commit(&tx)
   }
 }

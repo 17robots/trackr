@@ -1243,6 +1243,18 @@
   flex-shrink: 0;
 }
 
+.gsearch-semantic-badge {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--subtle-bg);
+  border: 1px solid var(--border);
+  padding: 1px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
 .gsearch-match-list {
   display: flex;
   flex-direction: column;

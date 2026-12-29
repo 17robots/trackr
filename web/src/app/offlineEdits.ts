@@ -12,6 +12,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { getMobileOfflineMeta, isMobileOfflineEnabled, normUrl, setMobileOfflineMeta } from "./localVaults";
+import { mergeNodeProps, mergeText3 } from "./merge3";
 import { remapOfflineAttachmentNodeId } from "./offlineAttachments";
 import { writeVaultSnapshot } from "./vaultSnapshotCache";
 
@@ -44,6 +45,10 @@ export interface OfflineNodeEdit {
   props?: Record<string, PropValue>;
   /** Server's `updated_at` timestamp when the offline edit started (for conflict detection). */
   baseUpdatedAt?: string;
+  /** Original body_md before offline edits (enables clean 3-way line auto-merge). */
+  baseBody?: string;
+  /** Original props snapshot before offline edits (enables field-level 3-way auto-merge). */
+  baseProps?: Record<string, PropValue>;
   updatedAt: number;
 }
 
@@ -324,6 +329,7 @@ export function queueOfflineBodyEdit(
   nodeId: number,
   body_md: string,
   baseUpdatedAt?: string,
+  baseBody?: string,
 ): void {
   const u = normUrl(url);
   const list = loadOfflineEdits();
@@ -331,9 +337,10 @@ export function queueOfflineBodyEdit(
   if (existing) {
     existing.body_md = body_md;
     if (!existing.baseUpdatedAt && baseUpdatedAt) existing.baseUpdatedAt = baseUpdatedAt;
+    if (existing.baseBody === undefined && baseBody !== undefined) existing.baseBody = baseBody;
     existing.updatedAt = Date.now();
   } else {
-    list.push({ url: u, wsId, nodeId, body_md, baseUpdatedAt, updatedAt: Date.now() });
+    list.push({ url: u, wsId, nodeId, body_md, baseUpdatedAt, baseBody, updatedAt: Date.now() });
   }
   saveOfflineEdits(list, u);
 }
@@ -376,7 +383,7 @@ export function clearOfflineBodyEdit(url: string, wsId: number, nodeId: number):
           item.title !== undefined ||
           item.icon !== undefined ||
           (item.props && Object.keys(item.props).length > 0);
-        if (hasOther) next.push({ ...item, body_md: undefined });
+        if (hasOther) next.push({ ...item, body_md: undefined, baseBody: undefined });
         continue;
       }
     }
@@ -392,6 +399,7 @@ export function queueOfflinePropEdit(
   key: string,
   val: PropValue,
   baseUpdatedAt?: string,
+  baseProps?: Record<string, PropValue>,
 ): void {
   const u = normUrl(url);
   const list = loadOfflineEdits();
@@ -399,9 +407,18 @@ export function queueOfflinePropEdit(
   if (existing) {
     existing.props = { ...(existing.props ?? {}), [key]: val };
     if (!existing.baseUpdatedAt && baseUpdatedAt) existing.baseUpdatedAt = baseUpdatedAt;
+    if (!existing.baseProps && baseProps) existing.baseProps = { ...baseProps };
     existing.updatedAt = Date.now();
   } else {
-    list.push({ url: u, wsId, nodeId, props: { [key]: val }, baseUpdatedAt, updatedAt: Date.now() });
+    list.push({
+      url: u,
+      wsId,
+      nodeId,
+      props: { [key]: val },
+      baseUpdatedAt,
+      baseProps: baseProps ? { ...baseProps } : undefined,
+      updatedAt: Date.now(),
+    });
   }
   saveOfflineEdits(list, u);
 }
@@ -765,17 +782,41 @@ export async function flushOfflineEditsFor(
           continue;
         }
         try {
-          // Conflict check: if the server version moved ahead while this device was offline
-          // and any edited field (body, title, icon, or props) diverged, pause this edit
-          // and surface it for user resolution instead of silently clobbering the server copy.
+          // Conflict check with automatic 3-way line + field-level property merge:
+          // if the server moved ahead while offline, try merging non-overlapping line
+          // and property edits first, and only pause for user resolution on real conflicts.
           if (onConflict && item.baseUpdatedAt && item.nodeId > 0) {
             const live = await client.getNode(wsId, targetId);
             if (live && live.updated_at && live.updated_at !== item.baseUpdatedAt) {
-              const bodyDiverged = item.body_md !== undefined && (live.body_md ?? "") !== item.body_md;
+              let bodyDiverged = item.body_md !== undefined && (live.body_md ?? "") !== item.body_md;
+              if (bodyDiverged && item.baseBody !== undefined && item.body_md !== undefined) {
+                const m = mergeText3(item.baseBody, item.body_md, live.body_md ?? "", {
+                  ours: "This device",
+                  theirs: "Server",
+                });
+                if (m.clean) {
+                  patch.body_md = m.text;
+                  bodyDiverged = false;
+                }
+              }
+
               const titleDiverged = item.title !== undefined && (live.title ?? "") !== item.title;
-              const propsDiverged =
+
+              let propsDiverged =
                 patch.props !== undefined &&
                 Object.entries(patch.props).some(([k, v]) => !Object.is(live.props?.[k], v));
+              if (propsDiverged && patch.props && item.baseProps) {
+                const propRes = mergeNodeProps(
+                  item.baseProps,
+                  { ...item.baseProps, ...patch.props },
+                  live.props,
+                );
+                if (propRes.clean) {
+                  patch.props = propRes.merged;
+                  propsDiverged = false;
+                }
+              }
+
               if (bodyDiverged || titleDiverged || propsDiverged) {
                 onConflict({ url: u, wsId, nodeId: targetId, serverNode: live, localEdit: item });
                 continue;

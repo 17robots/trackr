@@ -23,10 +23,12 @@ import {
   type TrackrNode,
 } from "../api";
 import { todayIso } from "../dates";
-import { isRow } from "../pageView";
+import { isRow, pageViewOf } from "../pageView";
 import { shallowArrayEqual, shallowRecordEqual } from "../reactive";
 import { isReportBlock } from "../reports";
 import {
+  getSearchIndex,
+  parseSearchQuery,
   searchWorkspaceMatches,
   type GlobalSearchOptions,
   type SearchNodeHit,
@@ -259,9 +261,73 @@ export function evictColdBodies(
   return changed ? next : nodes;
 }
 
+export type SearchMode = "fts" | "hybrid" | "semantic";
+
+function semanticExcerptForNode(node: TrackrNode): string {
+  const raw = (node.body_md || "").trim();
+  if (!raw) return "";
+  for (const line of raw.split(/\r?\n/)) {
+    const clean = line.replace(/^#+\s+/, "").replace(/^[-*+]\s+\[[ xX]\]\s+/, "").trim();
+    if (clean && !clean.startsWith("```") && !clean.startsWith("<!--")) {
+      return clean.length > 140 ? `${clean.slice(0, 137)}…` : clean;
+    }
+  }
+  return "";
+}
+
+function matchesSearchFilters(node: TrackrNode, opts: GlobalSearchOptions): boolean {
+  if (isTrashedNode(node) || isTemplateNode(node)) return false;
+  if (opts.viewFilter && opts.viewFilter !== "all" && pageViewOf(node) !== opts.viewFilter) return false;
+  const mf = (opts.modelFilter ?? "").trim().toLowerCase();
+  if (mf && !(node.models ?? []).some((m) => m.toLowerCase() === mf)) return false;
+  return true;
+}
+
+function makeSemanticHit(
+  node: TrackrNode,
+  localIndex: ReturnType<typeof getSearchIndex>,
+  rank: number,
+): SearchNodeHit {
+  const entry = localIndex.byId.get(node.id);
+  const breadcrumb = entry?.breadcrumb ?? "";
+  const excerpt = semanticExcerptForNode(node);
+  const matches = excerpt
+    ? [
+        {
+          kind: "body" as const,
+          lineNum: 1,
+          lineNumber: 1,
+          text: excerpt,
+          matchStart: 0,
+          matchEnd: 0,
+          ranges: [] as Array<[number, number]>,
+        },
+      ]
+    : [];
+  const snippets = excerpt
+    ? [
+        {
+          lineNumber: 1,
+          kind: "body" as const,
+          text: excerpt,
+          ranges: [] as Array<[number, number]>,
+        },
+      ]
+    : [];
+  return {
+    node: entry?.node && !entry.node.body_omitted ? entry.node : node,
+    breadcrumb,
+    matches,
+    snippets,
+    totalMatches: 0,
+    score: Math.max(1, 100 - rank),
+    semanticMatch: true,
+  };
+}
+
 /**
  * Runs local search directly against `nodes` (preserving `searchEngine.ts`'s `WeakMap<TrackrNode[], ...>`
- * index cache!) and overlays server FTS hits for body-omitted nodes via a tiny separate pass.
+ * index cache!) and overlays server FTS / Hybrid / Semantic hits via a tiny separate pass.
  */
 export function mergeSearchHitsWithServerFts(
   nodes: TrackrNode[],
@@ -269,8 +335,11 @@ export function mergeSearchHitsWithServerFts(
   opts: GlobalSearchOptions,
   ftsExtraNodes: TrackrNode[],
   ftsRankMap: ReadonlyMap<number, number>,
+  mode: SearchMode = "fts",
 ): SearchNodeHit[] {
-  const local = searchWorkspaceMatches(nodes, query, opts);
+  const local = mode === "semantic" && ftsExtraNodes.length > 0
+    ? []
+    : searchWorkspaceMatches(nodes, query, opts);
   let merged = local;
 
   if (ftsExtraNodes.length > 0) {
@@ -280,11 +349,27 @@ export function mergeSearchHitsWithServerFts(
       if (fn.body_md) ftsBodyMap.set(fn.id, fn.body_md);
     }
     const ftsHits = searchWorkspaceMatches(ftsExtraNodes, query, opts);
-    if (ftsHits.length > 0) {
-      const ftsById = new Map<number, SearchNodeHit>();
-      for (let i = 0; i < ftsHits.length; i++) ftsById.set(ftsHits[i].node.id, ftsHits[i]);
-      const next: SearchNodeHit[] = [];
-      const seen = new Set<number>();
+    const ftsById = new Map<number, SearchNodeHit>();
+    for (let i = 0; i < ftsHits.length; i++) ftsById.set(ftsHits[i].node.id, ftsHits[i]);
+
+    const next: SearchNodeHit[] = [];
+    const seen = new Set<number>();
+
+    if (mode === "semantic") {
+      const localIndex = getSearchIndex(nodes);
+      for (let i = 0; i < ftsExtraNodes.length; i++) {
+        const fn = ftsExtraNodes[i];
+        if (seen.has(fn.id) || !matchesSearchFilters(fn, opts)) continue;
+        seen.add(fn.id);
+        const literal = ftsById.get(fn.id);
+        if (literal) {
+          next.push(literal);
+        } else {
+          next.push(makeSemanticHit(fn, localIndex, ftsRankMap.get(fn.id) ?? i));
+        }
+      }
+      merged = next;
+    } else {
       for (let i = 0; i < local.length; i++) {
         const cur = local[i];
         seen.add(cur.node.id);
@@ -300,6 +385,31 @@ export function mergeSearchHitsWithServerFts(
         if (!seen.has(fh.node.id) && ftsBodyMap.has(fh.node.id)) {
           seen.add(fh.node.id);
           next.push(fh);
+        }
+      }
+      if (mode === "hybrid") {
+        const parsed = parseSearchQuery(query, Boolean(opts.caseSensitive));
+        const hasStrictOperators =
+          parsed.regexes.length > 0 ||
+          parsed.negatedRegexes.length > 0 ||
+          parsed.taskFilters.length > 0 ||
+          parsed.negatedTasks.length > 0 ||
+          parsed.negatedTerms.length > 0 ||
+          parsed.negatedTags.length > 0 ||
+          parsed.negatedPaths.length > 0 ||
+          parsed.negatedModels.length > 0 ||
+          parsed.negatedProps.length > 0 ||
+          parsed.pathFilters.length > 0 ||
+          parsed.propFilters.length > 0 ||
+          parsed.tags.length > 0;
+        if (!hasStrictOperators) {
+          const localIndex = getSearchIndex(nodes);
+          for (let i = 0; i < ftsExtraNodes.length; i++) {
+            const fn = ftsExtraNodes[i];
+            if (seen.has(fn.id) || !matchesSearchFilters(fn, opts)) continue;
+            seen.add(fn.id);
+            next.push(makeSemanticHit(fn, localIndex, ftsRankMap.get(fn.id) ?? i));
+          }
         }
       }
       merged = next;

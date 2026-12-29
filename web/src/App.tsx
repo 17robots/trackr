@@ -99,6 +99,17 @@ import { AppMainPane, type AppMainPaneCtx } from "./AppMainPane";
 import { AppSplitPane, type AppSplitPaneCtx } from "./AppSplitPane";
 import { PaneContent } from "./PaneContent";
 import type { RightSidebarTab } from "./RightSidebar";
+import { createPageCollabSession } from "./app/collabClient";
+import { mergeText3 } from "./app/merge3";
+import { setActiveCollectionQueryRunner } from "./app/serverQuery";
+import {
+  COLLAB_CURSORS_EVENT,
+  COLLAB_LOCAL_PATCH_EVENT,
+  type CollabCursorsEventDetail,
+  type CollabLocalPatchDetail,
+  type RemoteCollabCursor,
+} from "./editor/collabCursors";
+import { CURSOR_POS_EVENT, type CursorPosDetail } from "./editor/editorCommands";
 import { SAVE_TRANSCLUDED_NODE_EVENT, type SaveTranscludedNodeDetail } from "./editor/transclusion";
 import { OPEN_INLINE_COMMENT_EVENT, PAGE_COMMENTS_PROP_KEY } from "./pageComments";
 import {
@@ -1136,6 +1147,184 @@ export function App() {
         stopped = true;
         window.clearInterval(timer);
         document.removeEventListener("visibilitychange", onVis);
+      };
+    },
+  );
+
+  // Register server-side collection query engine (`POST /blocks/:bid/query`)
+  // so large collections (250+ rows) paginate & aggregate on the SQLite WAL reader pool.
+  createEffect(
+    () => ({
+      wsId: workspace()?.id ?? 0,
+      ok: connected(),
+      url: activeUrl(),
+    }),
+    ({ wsId, ok, url }) => {
+      if (!ok || !wsId || url.trim().toLowerCase().startsWith("relay://")) {
+        setActiveCollectionQueryRunner(null);
+        return;
+      }
+      const c = client();
+      setActiveCollectionQueryRunner((blockId, input) => c.queryCollectionBlock(wsId, blockId, input));
+      return () => setActiveCollectionQueryRunner(null);
+    },
+  );
+
+  // Real-time WebSocket page co-editing room: relays live collaborator cursors,
+  // instant presence badges, and 3-way merged incremental body patches.
+  createEffect(
+    () => ({
+      wsId: workspace()?.id ?? 0,
+      nodeId: currentPage()?.id ?? 0,
+      ok: connected(),
+      url: activeUrl(),
+    }),
+    ({ wsId, nodeId, ok, url }) => {
+      if (!ok || !wsId || !nodeId || nodeId <= 0 || url.trim().toLowerCase().startsWith("relay://")) return;
+      const remoteCursors = new Map<string, RemoteCollabCursor>();
+      let cursorTimer: number | undefined;
+      let pendingCursor: { pos: number; anchor?: number } | null = null;
+      let patchTimer: number | undefined;
+      let pendingPatch: { body_md: string; base_md: string } | null = null;
+
+      const emitCursors = (removedIds?: string[]) => {
+        const now = Date.now();
+        const expired: string[] = removedIds ? [...removedIds] : [];
+        for (const [cid, cur] of remoteCursors) {
+          if (now - cur.updatedAt > 30_000) {
+            remoteCursors.delete(cid);
+            expired.push(cid);
+          }
+        }
+        const list = Array.from(remoteCursors.values());
+        window.dispatchEvent(
+          new CustomEvent<CollabCursorsEventDetail>(COLLAB_CURSORS_EVENT, {
+            detail: { nodeId, cursors: list },
+          }),
+        );
+        setPresenceByNode((prev) => {
+          const existing = prev[nodeId] ?? [];
+          const byId = new Map<string, PresenceViewer>();
+          for (const v of existing) byId.set(v.client_id, v);
+          for (const cid of expired) byId.delete(cid);
+          for (const c of list) {
+            byId.set(c.clientId, { client_id: c.clientId, name: c.name });
+          }
+          const merged = Array.from(byId.values()).filter((v) => v.client_id !== presenceClientId);
+          if (merged.length > 0) return { ...prev, [nodeId]: merged };
+          if (!(nodeId in prev)) return prev;
+          const next = { ...prev };
+          delete next[nodeId];
+          return next;
+        });
+      };
+
+      const session = createPageCollabSession({
+        baseUrl: url,
+        wsId,
+        nodeId,
+        clientId: presenceClientId,
+        displayName: presenceDisplayName(),
+        onCursor: (ev) => {
+          remoteCursors.set(ev.clientId, {
+            clientId: ev.clientId,
+            name: ev.name || "Collaborator",
+            pos: ev.pos,
+            anchor: ev.anchor,
+            updatedAt: Date.now(),
+          });
+          emitCursors();
+        },
+        onPeerLeft: (cid) => {
+          const removed: string[] = [];
+          if (cid) {
+            remoteCursors.delete(cid);
+            removed.push(cid);
+          } else {
+            for (const k of remoteCursors.keys()) removed.push(k);
+            remoteCursors.clear();
+          }
+          emitCursors(removed);
+        },
+        onPatch: (ev) => {
+          const curNode = nodesById().get(nodeId);
+          if (!curNode || ev.body_md === curNode.body_md) return;
+          const dirty = isBodyDirty(nodeId);
+          let nextBody = ev.body_md;
+          if (dirty && typeof ev.base_md === "string") {
+            const localNow = bodyOf(nodeId) ?? curNode.body_md;
+            const merged = mergeText3(ev.base_md, localNow, ev.body_md);
+            if (!merged.clean) return;
+            nextBody = merged.text;
+          } else if (dirty) {
+            return;
+          }
+          if (dirty) {
+            // Update both the rendered node and the pending save queue so the
+            // next save persists the cleanly merged document instead of clobbering.
+            void saveBody(wsId, nodeId, nextBody);
+            return;
+          }
+          setNodes((prev) =>
+            prev.map((n) =>
+              n.id === nodeId
+                ? { ...n, body_md: nextBody, updated_at: ev.updated_at || n.updated_at }
+                : n,
+            ),
+          );
+        },
+      });
+
+      const onLocalCursor = (ev: Event) => {
+        const detail = (ev as CustomEvent<CursorPosDetail>).detail;
+        if (!detail || detail.nodeId !== nodeId || detail.pos === undefined) return;
+        pendingCursor = { pos: detail.pos, anchor: detail.anchor };
+        if (cursorTimer === undefined) {
+          cursorTimer = window.setTimeout(() => {
+            cursorTimer = undefined;
+            if (pendingCursor) {
+              session.sendCursor(pendingCursor.pos, pendingCursor.anchor);
+              pendingCursor = null;
+            }
+          }, 80);
+        }
+      };
+
+      const onLocalPatch = (ev: Event) => {
+        const detail = (ev as CustomEvent<CollabLocalPatchDetail>).detail;
+        if (!detail || detail.nodeId !== nodeId) return;
+        pendingPatch = {
+          body_md: detail.body_md,
+          base_md: pendingPatch?.base_md ?? detail.base_md,
+        };
+        if (patchTimer === undefined) {
+          patchTimer = window.setTimeout(() => {
+            patchTimer = undefined;
+            if (pendingPatch) {
+              const cur = nodesById().get(nodeId);
+              session.sendPatch(pendingPatch.body_md, cur?.updated_at, pendingPatch.base_md);
+              pendingPatch = null;
+            }
+          }, 120);
+        }
+      };
+
+      const pruneTimer = window.setInterval(emitCursors, 10_000);
+      window.addEventListener(CURSOR_POS_EVENT, onLocalCursor);
+      window.addEventListener(COLLAB_LOCAL_PATCH_EVENT, onLocalPatch);
+
+      return () => {
+        if (cursorTimer !== undefined) window.clearTimeout(cursorTimer);
+        if (patchTimer !== undefined) window.clearTimeout(patchTimer);
+        window.clearInterval(pruneTimer);
+        window.removeEventListener(CURSOR_POS_EVENT, onLocalCursor);
+        window.removeEventListener(COLLAB_LOCAL_PATCH_EVENT, onLocalPatch);
+        session.close();
+        window.dispatchEvent(
+          new CustomEvent<CollabCursorsEventDetail>(COLLAB_CURSORS_EVENT, {
+            detail: { nodeId, cursors: [] },
+          }),
+        );
       };
     },
   );

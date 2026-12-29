@@ -174,59 +174,62 @@ fn now_iso() str in region {
 
 pub fn open_sqlite(path: str) *Engine!io.IoErr in region {
   db := try sqlitedb.open_with_options(path, .{ caller_serialized: true })
+  return try open_db(db, path)
+}
+
+/// Opens a Trackr `Engine` on any `dyn_orm` database handle (`.Sqlite` or `.Postgres`).
+/// Runs dialect-appropriate migrations, indexes, and one-time shape sweeps.
+pub fn open_db(db: orm.Db, label: str) *Engine!io.IoErr in region {
+  db_mut := db
   region engine_migrate {
-    run_migrations(&db) catch err {
-      orm.close(&db)
+    run_migrations(&db_mut) catch err {
+      orm.close(&db_mut)
       fail err
     }
   }
   eng := #alloc(Engine)
   dev: i64 = 0
-  dev_buf: [2048]u8
-  region engine_device(dev_buf[..]) {
-    dev = load_device(&db)
+  if db_mut.dialect == .Sqlite {
+    dev_buf: [2048]u8
+    region engine_device(dev_buf[..]) {
+      dev = load_device(&db_mut)
+    }
   }
   eng.* = .{
-    db: db,
+    db: db_mut,
     device: dev,
     dirty_events: atomic.atomic_u32(1),
     blobs_dirty: true,
     boot_nonce: next_engine_boot_nonce(),
   }
-  if path.len > 0 && path != ":memory:" {
-    eng.db_path_len = slice.copy(eng.db_path_buf[..], path)
+  if label.len > 0 && label != ":memory:" && !is_postgres_dsn(label) {
+    eng.db_path_len = slice.copy(eng.db_path_buf[..], label)
   }
   region engine_sweeps {
     bdir: str = "/tmp/trackr_memory_blobs"
     bkdir: str = ""
-    if path.len > 0 && path != ":memory:" {
-      bdir = strings.format("{}.blobs", path)
-      bkdir = strings.format("{}.backups", path)
+    if label.len > 0 && label != ":memory:" && !is_postgres_dsn(label) {
+      bdir = strings.format("{}.blobs", label)
+      bkdir = strings.format("{}.backups", label)
     }
     eng.blobs_dir_len = slice.copy(eng.blobs_dir_buf[..], bdir)
     eng.backups_dir_len = slice.copy(eng.backups_dir_buf[..], bkdir)
-    // Block templates become template pages first, so their blocks go through
-    // the sweeps after. Then each thing a page holds takes its one shape
-    // (unify.dyn): layout pages fold into rows before sections fold, so a
-    // section's heading takes its grid row's place, and text columns blocks
-    // (placed by then) become text where they stood. Row presets become row
-    // template pages, version-1 automations version 2, and input, integration
-    // and webhook output blocks automations; then the document reports left
-    // are made Studio documents, last.
-    if eng.device == 0 && sweep_pending(eng, "block_templates") {
-      try fold_block_templates(eng)
-      try sweep_done(eng, "block_templates")
+    if db_mut.dialect == .Sqlite {
+      if eng.device == 0 && sweep_pending(eng, "block_templates") {
+        try fold_block_templates(eng)
+        try sweep_done(eng, "block_templates")
+      }
+      try rename_builtin_columns(eng)
+      try run_shape_sweeps(eng)
+      if eng.device == 0 && sweep_pending(eng, "columns_blocks") {
+        try split_columns_blocks(eng)
+        try sweep_done(eng, "columns_blocks")
+      }
+      try fold_row_presets(eng)
+      try upgrade_v1_automations(eng)
+      try upgrade_legacy_blocks(eng)
+      try upgrade_v1_reports(eng)
     }
-    try rename_builtin_columns(eng)
-    try run_shape_sweeps(eng)
-    if eng.device == 0 && sweep_pending(eng, "columns_blocks") {
-      try split_columns_blocks(eng)
-      try sweep_done(eng, "columns_blocks")
-    }
-    try fold_row_presets(eng)
-    try upgrade_v1_automations(eng)
-    try upgrade_legacy_blocks(eng)
-    try upgrade_v1_reports(eng)
   }
   return eng
 }
@@ -662,6 +665,7 @@ pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
   }
 
   try emit_event(eng, in.workspace_id, "node.created", orm.some<i64>(node_id), in.actor, "{}")
+  upsert_node_embedding(eng, in.workspace_id, node_id, in.title, in.body_md) catch {}
   try orm.commit(&tx)
 
   return try get_node(eng, in.workspace_id, node_id)
@@ -702,6 +706,9 @@ pub fn update_node(eng: *Engine, in: UpdateNode) Node!io.IoErr in region {
   defer orm.rollback_if_open(&tx)
 
   try write_node_row(eng, in, next_parent, title, body_md, view_mode, now)
+  if title != existing.title || body_md != existing.body_md {
+    upsert_node_embedding(eng, in.workspace_id, in.id, title, body_md) catch {}
+  }
   try emit_event(eng, in.workspace_id, "node.updated", orm.some<i64>(in.id), in.actor, "{}")
   try orm.commit(&tx)
 
@@ -953,6 +960,9 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
   try orm.commit(&tx)
 
   node := try get_node(eng, ws_id, node_id)
+  if title != existing.title || body_md != existing.body_md {
+    upsert_node_embedding(eng, ws_id, node_id, title, body_md) catch {}
+  }
   if upd.view_mode.valid { try give_collection_table(eng, ws_id, node, upd.actor) }
   return node
 }
@@ -1592,6 +1602,23 @@ pub fn search_nodes(
           eng,
           "WITH fts_hits AS (SELECT nodes_fts.rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts INNER JOIN nodes n ON n.id = nodes_fts.rowid WHERE nodes_fts MATCH ? AND n.workspace_id = ? LIMIT 500), prop_hits AS (SELECT np.node_id AS id, 0.0 AS rank FROM node_props_fts pf INNER JOIN node_props np ON np.rowid = pf.rowid WHERE node_props_fts MATCH ? AND np.workspace_id = ? LIMIT 500), att_hits AS (SELECT at.node_id AS id, 0.5 AS rank FROM attachment_text_fts af INNER JOIN attachment_text at ON at.attachment_id = af.rowid WHERE attachment_text_fts MATCH ? AND at.workspace_id = ? AND at.node_id IS NOT NULL LIMIT 500), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT id, rank FROM prop_hits UNION ALL SELECT id, rank FROM att_hits) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT ?",
           fts_params[..],
+        ) catch {
+          fts_ran = false
+          break
+        }
+      }
+    } else if eng.db.dialect == .Postgres {
+      fts_ran = true
+      for _ in 0..1 {
+        fts_rows = orm.query_sql<Node>(
+          &eng.db,
+          "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) AND (to_tsvector('simple', coalesce(n.title, '') || ' ' || coalesce(n.body_md, '')) @@ plainto_tsquery('simple', {}) OR EXISTS (SELECT 1 FROM node_props np WHERE np.node_id = n.id AND to_tsvector('simple', coalesce(np.val_text, '')) @@ plainto_tsquery('simple', {}))) ORDER BY CASE WHEN n.title ILIKE {} THEN 0 ELSE 1 END, ts_rank(to_tsvector('simple', coalesce(n.title, '') || ' ' || coalesce(n.body_md, '')), plainto_tsquery('simple', {})) DESC, n.id ASC LIMIT {}",
+          workspace_id,
+          trimmed,
+          trimmed,
+          pattern,
+          trimmed,
+          limit,
         ) catch {
           fts_ran = false
           break

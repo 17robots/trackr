@@ -276,6 +276,9 @@ fn test_subtree_read_acls_and_query_isolation() {
     testing.expect(!can_user_read_node(eng, ws.id, hr_child.id, "bob", false), "bob blocked from inherited HR child")
     testing.expect(can_user_read_node(eng, ws.id, hr_child.id, "alice", false), "alice explicitly granted HR subtree")
     testing.expect(can_user_read_node(eng, ws.id, hr_child.id, "bob", true), "owners/admins always see everything")
+    testing.expect(!can_user_edit_node(eng, ws.id, hr_child.id, "bob", false), "bob cannot edit hidden HR child")
+    testing.expect(!can_user_edit_node(eng, ws.id, hr_child.id, "alice", false), "alice view-only cannot edit HR child")
+    testing.expect(can_user_edit_node(eng, ws.id, hr_child.id, "bob", true), "owners/admins can always edit")
   }
 }
 

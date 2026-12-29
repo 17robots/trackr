@@ -50,6 +50,7 @@ export interface SearchModalProps {
 }
 
 export type FilterTab = "all" | "pages" | "collections";
+export type SearchMode = "fts" | "hybrid" | "semantic";
 
 export const SEARCH_DEBOUNCE_MS = 130;
 export const SEARCH_MAX_RESULTS = 150;
@@ -126,6 +127,10 @@ export interface SearchResultGroup {
   node: TrackrNode;
   matches: SearchMatchLine[];
   titleMatch?: { start: number; end: number };
+  /** True when surfaced via server semantic similarity without a literal substring match. */
+  semanticMatch?: boolean;
+  /** Short body excerpt for semantic-only matches. */
+  semanticExcerpt?: string;
 }
 
 function tokenizeSearchInput(raw: string): string[] {
@@ -565,6 +570,18 @@ export function evaluateNodeSearch(
   return { node, matches, titleMatch };
 }
 
+function semanticExcerptForNode(node: TrackrNode): string {
+  const raw = (node.body_md || "").trim();
+  if (!raw) return "";
+  for (const line of raw.split(/\r?\n/)) {
+    const clean = line.replace(/^#+\s+/, "").replace(/^[-*+]\s+\[[ xX]\]\s+/, "").trim();
+    if (clean && !clean.startsWith("```") && !clean.startsWith("<!--")) {
+      return clean.length > 120 ? `${clean.slice(0, 117)}…` : clean;
+    }
+  }
+  return "";
+}
+
 /**
  * Runs a bounded vault search with hoisted RegExp compilation and early exit
  * once `maxResults` matches are exceeded, keeping short 1-character queries fast.
@@ -576,6 +593,7 @@ export function runVaultSearch({
   rawQuery,
   parsed,
   tab,
+  searchMode = "fts",
   maxResults = SEARCH_MAX_RESULTS,
 }: {
   nodes: TrackrNode[];
@@ -584,6 +602,7 @@ export function runVaultSearch({
   rawQuery: string;
   parsed: ParsedSearchQuery;
   tab: FilterTab;
+  searchMode?: SearchMode;
   maxResults?: number;
 }): VaultSearchOutput {
   const trimmedQ = rawQuery.trim();
@@ -609,6 +628,33 @@ export function runVaultSearch({
   const seen = new Set<number>();
   const out: SearchResultGroup[] = [];
   let capped = false;
+
+  if (searchMode === "semantic" && remoteResults.length > 0) {
+    for (const r of remoteResults) {
+      if (seen.has(r.id) || isTrashedNode(r) || isTemplateNode(r) || isBackingList(r)) continue;
+      if (!matchTab(r)) continue;
+      if (out.length >= maxResults) {
+        capped = true;
+        break;
+      }
+      const hydrated = nodesById.get(r.id);
+      const target = hydrated && !hydrated.body_omitted ? hydrated : r;
+      const pathStr = needsPath ? buildNodePath(target, nodesById) : "";
+      const res = evaluateNodeSearch(target, parsed, pathStr, compiledRegexes);
+      seen.add(r.id);
+      if (res) {
+        out.push(res);
+      } else {
+        out.push({
+          node: target,
+          matches: [],
+          semanticMatch: true,
+          semanticExcerpt: semanticExcerptForNode(target),
+        });
+      }
+    }
+    return { results: out, capped };
+  }
 
   for (const n of nodes) {
     if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
@@ -643,15 +689,29 @@ export function runVaultSearch({
         parsed.regexFilters.length === 0 &&
         parsed.negatedTerms.length === 0
       ) {
-        // Remote FTS5 match on a body_omitted page
+        // Remote FTS5 match on a body_omitted page or hybrid semantic similarity hit
         if (out.length >= maxResults) {
           capped = true;
           break;
         }
+        const hydrated = nodesById.get(r.id);
+        const target = hydrated && !hydrated.body_omitted ? hydrated : r;
+        const isSemantic = searchMode === "hybrid";
         seen.add(r.id);
-        out.push({ node: r, matches: [] });
+        out.push({
+          node: target,
+          matches: [],
+          semanticMatch: isSemantic,
+          semanticExcerpt: isSemantic ? semanticExcerptForNode(target) : undefined,
+        });
       }
     }
+  }
+
+  if (searchMode === "hybrid" && remoteResults.length > 0 && out.length > 1) {
+    const rankMap = new Map<number, number>();
+    remoteResults.forEach((r, idx) => rankMap.set(r.id, idx));
+    out.sort((a, b) => (rankMap.get(a.node.id) ?? 9999) - (rankMap.get(b.node.id) ?? 9999));
   }
 
   return { results: out, capped };
@@ -715,6 +775,7 @@ export function SearchModal({
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [tab, setTab] = useState<FilterTab>("all");
+  const [searchMode, setSearchMode] = useState<SearchMode>("hybrid");
   const [remoteResults, setRemoteResults] = useState<TrackrNode[]>([]);
   const [searching, setSearching] = useState(false);
   const [allCollapsed, setAllCollapsed] = useState(false);
@@ -762,9 +823,14 @@ export function SearchModal({
   // Parse search operators: model:<name>, #tag, and free text terms
   const parsedSearch = useMemo(() => parseSearchQuery(debouncedQuery), [debouncedQuery]);
 
+  const canUseServerSearch = Boolean(
+    connected && server && server.activeUrl !== "local://device" && workspaceId > 0,
+  );
+  const effectiveSearchMode: SearchMode = canUseServerSearch ? searchMode : "fts";
+
   useEffect(() => {
     const serverQ = parsedSearch.remoteQuery;
-    if (!visible || !connected || !server || server.activeUrl === "local://device" || workspaceId <= 0 || serverQ.length < 2) {
+    if (!visible || !canUseServerSearch || !server || serverQ.length < 2) {
       setRemoteResults([]);
       setSearching(false);
       return;
@@ -773,7 +839,7 @@ export function SearchModal({
     let cancelled = false;
     const timer = setTimeout(() => {
       void trackrApi
-        .searchNodes(server, workspaceId, serverQ, 35)
+        .searchNodes(server, workspaceId, serverQ, 35, effectiveSearchMode)
         .then((res) => {
           if (!cancelled) setRemoteResults(res.nodes ?? []);
         })
@@ -788,7 +854,7 @@ export function SearchModal({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [visible, server, workspaceId, parsedSearch.remoteQuery]);
+  }, [visible, canUseServerSearch, server, workspaceId, parsedSearch.remoteQuery, effectiveSearchMode]);
 
   const nodesById = useMemo(
     () => (visible ? new Map(nodes.map((n) => [n.id, n])) : new Map<number, TrackrNode>()),
@@ -805,9 +871,10 @@ export function SearchModal({
       rawQuery: debouncedQuery,
       parsed: parsedSearch,
       tab,
+      searchMode: effectiveSearchMode,
       maxResults: SEARCH_MAX_RESULTS,
     });
-  }, [visible, nodes, nodesById, remoteResults, debouncedQuery, parsedSearch, tab]);
+  }, [visible, nodes, nodesById, remoteResults, debouncedQuery, parsedSearch, tab, effectiveSearchMode]);
 
   const combinedResults = searchOutput.results;
   const resultsCapped = searchOutput.capped;
@@ -973,6 +1040,51 @@ export function SearchModal({
             </Pressable>
           ) : null}
         </View>
+
+        {/* Search Ranking Mode Toggle (Keyword / Hybrid / Semantic) */}
+        {canUseServerSearch ? (
+          <View style={[styles.modeRow, { borderBottomColor: theme.border, backgroundColor: theme.bg }]}>
+            <Text style={{ fontSize: 11, color: theme.textMuted, fontWeight: "500" }}>Mode</Text>
+            <View style={{ flexDirection: "row", gap: 6 }}>
+              {(
+                [
+                  { id: "fts", label: "Keyword" },
+                  { id: "hybrid", label: "Hybrid" },
+                  { id: "semantic", label: "Semantic" },
+                ] as const
+              ).map((m) => {
+                const active = searchMode === m.id;
+                return (
+                  <Pressable
+                    key={m.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    style={[
+                      styles.modeChip,
+                      {
+                        borderColor: active ? theme.accentBorder : theme.border,
+                        backgroundColor: active ? theme.accentBg : theme.bgElevated,
+                      },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setSearchMode(m.id);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.modeChipTxt,
+                        { color: active ? theme.accent : theme.textSoft },
+                      ]}
+                    >
+                      {m.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
 
         {/* Regex Error or Summary Strip */}
         {parsedSearch.regexError ? (
@@ -1140,8 +1252,22 @@ export function SearchModal({
                               {group.matches.length}
                             </Text>
                           </View>
+                        ) : group.semanticMatch ? (
+                          <View style={[styles.matchCountPill, { backgroundColor: theme.accentBg }]}>
+                            <Text style={[styles.matchCountTxt, { color: theme.accent }]}>
+                              Semantic
+                            </Text>
+                          </View>
                         ) : null}
                       </View>
+                      {group.semanticMatch && group.semanticExcerpt ? (
+                        <Text
+                          style={[styles.resultSnippet, { color: theme.textSoft }]}
+                          numberOfLines={1}
+                        >
+                          {group.semanticExcerpt}
+                        </Text>
+                      ) : null}
                       <Text style={[styles.resultMeta, { color: theme.textMuted }]} numberOfLines={1}>
                         {parent ? `${parent.title} · ` : ""}
                         {formatRelativeDate(node.updated_at)}
@@ -1250,6 +1376,21 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  modeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  modeChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  modeChipTxt: { fontSize: 11.5, fontWeight: "500" },
   statusBar: {
     paddingHorizontal: 14,
     paddingVertical: 5,

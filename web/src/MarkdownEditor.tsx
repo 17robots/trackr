@@ -112,6 +112,14 @@ import {
   unfoldAll,
 } from "./editor/headingFold";
 import {
+  COLLAB_CURSORS_EVENT,
+  COLLAB_LOCAL_PATCH_EVENT,
+  remoteCursorsField,
+  setRemoteCursorsEffect,
+  type CollabCursorsEventDetail,
+  type CollabLocalPatchDetail,
+} from "./editor/collabCursors";
+import {
   CURSOR_POS_EVENT,
   EDITOR_COMMAND_EVENT,
   EDITOR_FOLD_EVENT,
@@ -225,13 +233,16 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       const v = cmView;
       if (!v) return;
       if (props.compact && !v.hasFocus) return;
-      const head = v.state.selection.main.head;
+      const sel = v.state.selection.main;
+      const head = sel.head;
       const ln = v.state.doc.lineAt(head);
       window.dispatchEvent(
         new CustomEvent<CursorPosDetail>(CURSOR_POS_EVENT, {
           detail: {
             line: ln.number,
             col: head - ln.from + 1,
+            pos: head,
+            anchor: sel.anchor,
             nodeId: currentNodeId() ?? null,
             vimMode: props.vimMode ? (override ?? readLiveVimMode(v)) : null,
           },
@@ -1230,6 +1241,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         ),
         readOnlyCompartment.of(readOnlyExtension()),
         spellcheckCompartment.of(spellcheckExtension(loadSpellcheckEnabled())),
+        remoteCursorsField,
         // Guard CodeMirror & Vim from reacting to DOM events originating inside an inline
         // embed slot (while still letting SolidJS's document-level event delegation run),
         // and block stray browser text insertion while Vim is in Normal/Visual mode or loading.
@@ -1259,10 +1271,19 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
           if (update.docChanged) {
             recordTextSteps(update.view, update.transactions);
             if (!applyingExternalValue) {
+              const prev = lastEmittedValue;
               const next = update.state.doc.toString();
               lastEmittedValue = next;
               props.onChange(next);
               scheduleSave(next);
+              const nid = currentNodeId();
+              if (nid && typeof window !== "undefined") {
+                window.dispatchEvent(
+                  new CustomEvent<CollabLocalPatchDetail>(COLLAB_LOCAL_PATCH_EVENT, {
+                    detail: { nodeId: nid, body_md: next, base_md: prev },
+                  }),
+                );
+              }
             }
             syncEmbedMounts(update.transactions);
             if (find.findOpen()) find.setDocTick((n) => n + 1);
@@ -1533,6 +1554,14 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     cmView = new EditorView({ state, parent: hostEl });
     syncEmbedMounts();
     scheduleCursorPosEmit(cmView);
+    const onCollabCursors = (ev: Event) => {
+      if (!cmView) return;
+      const detail = (ev as CustomEvent<CollabCursorsEventDetail>).detail;
+      if (!detail || detail.nodeId !== currentNodeId()) return;
+      cmView.dispatch({ effects: setRemoteCursorsEffect.of(detail.cursors) });
+    };
+    window.addEventListener(COLLAB_CURSORS_EVENT, onCollabCursors);
+    onCleanup(() => window.removeEventListener(COLLAB_CURSORS_EVENT, onCollabCursors));
     if (props.vimMode) {
       if (getLoadedVim()) {
         setVimStatus("NORMAL");

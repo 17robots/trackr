@@ -912,8 +912,10 @@ export const trackrApi = {
     wsId: number,
     query: string,
     limit = 40,
+    mode: "fts" | "hybrid" | "semantic" = "fts",
   ): Promise<{ nodes: TrackrNode[] }> {
     const params = new URLSearchParams({ q: query, limit: String(limit) });
+    if (mode !== "fts") params.set("mode", mode);
     return jsonRequest<{ nodes: TrackrNode[] }>(
       `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/search?${params.toString()}`,
       { token: server.token },
@@ -1656,5 +1658,220 @@ export const trackrApi = {
     }
     if (cfg.token) return `${base}/s/${encodeURIComponent(cfg.token)}`;
     return base;
+  },
+
+  queryCollectionBlock(
+    server: SavedServer,
+    wsId: number,
+    blockId: number,
+    input: {
+      filters?: Array<{ field: string; op: string; value?: string; join?: "and" | "or"; disabled?: boolean }>;
+      search?: string;
+      sort_field?: string;
+      sort_desc?: boolean;
+      group_by?: string;
+      agg_field?: string;
+      offset?: number;
+      limit?: number;
+      omit_body?: boolean;
+    },
+  ): Promise<{
+    total: number;
+    offset: number;
+    limit: number;
+    has_more: boolean;
+    summary: { count: number; num_count: number; sum?: number; avg?: number; min?: number; max?: number };
+    groups: Array<{
+      value: string;
+      stats: { count: number; num_count: number; sum?: number; avg?: number; min?: number; max?: number };
+    }>;
+    nodes: TrackrNode[];
+  }> {
+    return jsonRequest(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/blocks/${blockId}/query`,
+      { method: "POST", token: server.token, body: input },
+    );
+  },
+
+  listNotifications(
+    server: SavedServer,
+    wsId: number,
+    unreadOnly = false,
+  ): Promise<{
+    notifications: Array<{
+      id: number;
+      workspace_id: number;
+      recipient: string;
+      kind: string;
+      node_id: number | null;
+      actor: string;
+      title: string;
+      body: string;
+      read_at: string;
+      created_at: string;
+    }>;
+    unread_count: number;
+  }> {
+    const q = unreadOnly ? "?unread=1" : "";
+    return jsonRequest(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/notifications${q}`,
+      { token: server.token },
+    );
+  },
+
+  markNotificationRead(server: SavedServer, wsId: number, id: number): Promise<{ ok: boolean }> {
+    return jsonRequest(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/notifications/${id}/read`,
+      { method: "POST", token: server.token },
+    );
+  },
+
+  markAllNotificationsRead(server: SavedServer, wsId: number): Promise<{ ok: boolean }> {
+    return jsonRequest(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/notifications/read-all`,
+      { method: "POST", token: server.token },
+    );
+  },
+
+  listPageAcl(
+    server: SavedServer,
+    wsId: number,
+    nodeId: number,
+  ): Promise<{
+    rules: Array<{
+      workspace_id: number;
+      node_id: number;
+      username: string;
+      role: "none" | "view" | "edit" | "owner";
+      updated_at: string;
+    }>;
+  }> {
+    return jsonRequest(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${nodeId}/acl`,
+      { token: server.token },
+    );
+  },
+
+  setPageAclRule(
+    server: SavedServer,
+    wsId: number,
+    nodeId: number,
+    username: string,
+    role: "none" | "view" | "edit" | "owner",
+  ): Promise<{
+    rules: Array<{
+      workspace_id: number;
+      node_id: number;
+      username: string;
+      role: "none" | "view" | "edit" | "owner";
+      updated_at: string;
+    }>;
+  }> {
+    return jsonRequest(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${nodeId}/acl`,
+      { method: "PUT", token: server.token, body: { username, role } },
+    );
+  },
+
+  deletePageAclRule(
+    server: SavedServer,
+    wsId: number,
+    nodeId: number,
+    username: string,
+  ): Promise<{
+    rules: Array<{
+      workspace_id: number;
+      node_id: number;
+      username: string;
+      role: "none" | "view" | "edit" | "owner";
+      updated_at: string;
+    }>;
+  }> {
+    return jsonRequest(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${nodeId}/acl/${encodeURIComponent(username)}`,
+      { method: "DELETE", token: server.token },
+    );
+  },
+
+  listPublicForms(
+    server: SavedServer,
+    wsId: number,
+  ): Promise<{
+    forms: Array<{
+      token: string;
+      workspace_id: number;
+      block_id: number;
+      title: string;
+      description: string;
+      submit_label: string;
+      success_message: string;
+      enabled: boolean;
+      expires_at: string;
+      submissions_count: number;
+      path: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+  }> {
+    return jsonRequest(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/forms`,
+      { token: server.token },
+    );
+  },
+
+  upsertPublicForm(
+    server: SavedServer,
+    wsId: number,
+    blockId: number,
+    patch: {
+      title?: string;
+      description?: string;
+      submit_label?: string;
+      success_message?: string;
+      enabled?: boolean;
+      expires_at?: string;
+    },
+  ): Promise<{
+    form: {
+      token: string;
+      workspace_id: number;
+      block_id: number;
+      title: string;
+      description: string;
+      submit_label: string;
+      success_message: string;
+      enabled: boolean;
+      expires_at: string;
+      submissions_count: number;
+      path: string;
+    };
+  }> {
+    return jsonRequest(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/blocks/${blockId}/form`,
+      { method: "PUT", token: server.token, body: patch },
+    );
+  },
+
+  deletePublicForm(server: SavedServer, wsId: number, blockId: number): Promise<{ deleted: boolean }> {
+    return jsonRequest(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/blocks/${blockId}/form`,
+      { method: "DELETE", token: server.token },
+    );
+  },
+
+  hybridSearch(
+    server: SavedServer,
+    wsId: number,
+    query: string,
+    limit = 30,
+  ): Promise<{
+    nodes: TrackrNode[];
+    mode?: string;
+    scores?: Record<number, number>;
+  }> {
+    return jsonRequest(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(query)}&mode=hybrid&limit=${limit}`,
+      { token: server.token },
+    );
   },
 };

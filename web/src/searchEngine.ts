@@ -31,6 +31,8 @@ export interface SearchNodeHit {
   snippets: SearchSnippet[];
   totalMatches: number;
   score: number;
+  /** True when surfaced via server semantic similarity without a literal substring match. */
+  semanticMatch?: boolean;
 }
 
 export interface GlobalSearchOptions {

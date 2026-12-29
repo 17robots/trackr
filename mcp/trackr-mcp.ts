@@ -162,13 +162,16 @@ export function createMcpServer(config: McpRuntimeConfig) {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
         const q = String(args.query || "").trim();
         const limit = Math.min(200, Math.max(1, Number(args.limit || 25)));
+        const mode = typeof args.mode === "string" && args.mode.trim() ? args.mode.trim() : "fts";
+        const modeQs = mode !== "fts" ? `&mode=${encodeURIComponent(mode)}` : "";
         const res = await apiRequest<{ nodes: TrackrNode[] }>(
-          `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+          `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=${limit}${modeQs}`,
           { vault },
         );
         return {
           workspace_id: wsId,
           query: q,
+          mode,
           count: res.nodes.length,
           results: res.nodes.map((n) => ({
             id: n.id,
