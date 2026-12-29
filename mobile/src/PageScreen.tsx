@@ -5152,55 +5152,6 @@ const PageScreenInner = function PageScreen({
           </Pressable>
         ) : null}
 
-        {isTemplateNode(node) && (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 10,
-              paddingHorizontal: 10,
-              paddingVertical: 8,
-              borderRadius: 10,
-              backgroundColor: theme.accentBg,
-              borderWidth: 1,
-              borderColor: theme.accentBorder,
-            }}
-          >
-            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ fontSize: 12, fontWeight: "700", color: theme.accent }}>
-                ⊞ Template
-              </Text>
-              <Text style={{ fontSize: 11.5, color: theme.textMuted }} numberOfLines={2}>
-                Lives in Templates
-              </Text>
-            </View>
-            {onUseTemplate && !isViewer ? (
-              <Pressable
-                style={{
-                  paddingHorizontal: 10,
-                  paddingVertical: 6,
-                  borderRadius: 8,
-                  backgroundColor: theme.accent,
-                }}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  void (async () => {
-                    if (dirtyRef.current) {
-                      await flushSave(titleDraft, bodyDraft);
-                    }
-                    await onUseTemplate(node);
-                  })();
-                }}
-              >
-                <Text style={{ fontSize: 12, fontWeight: "700", color: theme.accentText }}>
-                  Use template
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
-        )}
-
         {pageLocked && (
           <View
             style={{
@@ -7780,6 +7731,25 @@ const PageScreenInner = function PageScreen({
             >
               <IconLayers size={16} color={theme.textSoft} />
               <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Save as template</Text>
+            </Pressable>
+          )}
+
+          {isTemplateNode(node) && onUseTemplate && !isViewer && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => {
+                setActionsOpen(false);
+                void Haptics.selectionAsync();
+                void (async () => {
+                  if (dirtyRef.current) {
+                    await flushSave(titleDraft, bodyDraft);
+                  }
+                  await onUseTemplate(node);
+                })();
+              }}
+            >
+              <IconLayers size={16} color={theme.accent} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Use template</Text>
             </Pressable>
           )}
 

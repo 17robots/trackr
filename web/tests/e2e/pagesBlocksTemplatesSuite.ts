@@ -1993,21 +1993,10 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
 
     // Reload so the client has the workspace templates_node_id and open the template.
     await openPage(tpl.id);
-    const banner = await until(
-      "template banner appears without Done button",
-      () =>
-        cdp.eval(`(() => {
-          const b = document.querySelector('.template-edit-banner');
-          if (!b) return null;
-          const buttons = [...b.querySelectorAll('button')].map((el) => el.textContent.trim());
-          return { text: b.textContent.trim(), buttons };
-        })()`) as Promise<{ text: string; buttons: string[] } | null>,
-      (s) => Boolean(s && s.text.includes("Lives in Templates")),
-    );
-    assert(banner && !banner.buttons.some((t) => t === "Done"), `banner replaces Done with Move out…: ${JSON.stringify(banner)}`);
-    assert(banner.buttons.some((t) => t.includes("Move out")) && banner.buttons.some((t) => t.includes("Use template")), `banner has Move out & Use template: ${JSON.stringify(banner)}`);
+    const hasBanner = (await cdp.eval(`Boolean(document.querySelector('.template-edit-banner'))`)) as boolean;
+    assert(!hasBanner, "template pages should not render a top banner");
 
-    // Open ⋯ menu on the template and verify View picker + full Page menu are present, Save as template is omitted.
+    // Open ⋯ menu on the template and verify View picker + full Page menu + template actions are present, Save as template is omitted.
     const menuCheck = (await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const btn = document.querySelector('.page-header .page-menu-anchor button');
@@ -2020,17 +2009,29 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
       const moveLabel = pop.querySelector('.page-menu-move')?.textContent?.trim() ?? '';
       const hasSettings = Boolean(pop.querySelector('.page-menu-settings'));
       const hasSaveAsTpl = Boolean(pop.querySelector('.page-menu-template'));
+      const hasUseTpl = Boolean(pop.querySelector('.page-menu-use-template'));
+      const hasDefaultTpl = Boolean(pop.querySelector('.page-menu-default-template'));
       const colOpt = pop.querySelector('.page-view-option[data-view="collection"]');
       colOpt?.click();
       await sleep(250);
-      return { ok: true, views, moveLabel, hasSettings, hasSaveAsTpl };
-    })()`)) as { ok: boolean; views?: string[]; moveLabel?: string; hasSettings?: boolean; hasSaveAsTpl?: boolean };
+      return { ok: true, views, moveLabel, hasSettings, hasSaveAsTpl, hasUseTpl, hasDefaultTpl };
+    })()`)) as {
+      ok: boolean;
+      views?: string[];
+      moveLabel?: string;
+      hasSettings?: boolean;
+      hasSaveAsTpl?: boolean;
+      hasUseTpl?: boolean;
+      hasDefaultTpl?: boolean;
+    };
     assert(
       menuCheck.ok &&
         JSON.stringify(menuCheck.views) === JSON.stringify(["text", "canvas", "collection"]) &&
         menuCheck.moveLabel?.includes("Move out of Templates") &&
         menuCheck.hasSettings &&
-        !menuCheck.hasSaveAsTpl,
+        !menuCheck.hasSaveAsTpl &&
+        menuCheck.hasUseTpl &&
+        menuCheck.hasDefaultTpl,
       `template ⋯ menu exposes all page views & actions: ${JSON.stringify(menuCheck)}`,
     );
 
@@ -2054,59 +2055,54 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
     );
     assert(rowVisible, "Collection template renders its own sample rows");
 
-    // Verify the template banner does NOT flicker (0 mount/unmount mutations over 400ms).
-    const flips = (await cdp.eval(`(async () => {
-      let changes = 0;
-      const shell = document.querySelector('.node-page-shell');
-      if (!shell) return -1;
-      const obs = new MutationObserver((muts) => {
-        for (const m of muts) {
-          for (const n of [...m.addedNodes, ...m.removedNodes]) {
-            if (n instanceof HTMLElement && n.classList.contains('template-edit-banner')) changes++;
-          }
-        }
-      });
-      obs.observe(shell, { childList: true });
-      await new Promise((r) => setTimeout(r, 400));
-      obs.disconnect();
-      return changes;
-    })()`)) as number;
-    assert(flips === 0, `template banner must not flicker (mutations=${flips})`);
-
-    // Move out of Templates via the banner button and verify it turns into a normal page.
+    // Move out of Templates via the ⋯ menu and verify it turns into a normal page.
     await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      const moveBtn = [...document.querySelectorAll('.template-edit-banner button')].find((b) => b.textContent.includes('Move out'));
+      const menuBtn = document.querySelector('.page-header .page-menu-anchor button');
+      menuBtn?.click();
+      await sleep(150);
+      const moveBtn = document.querySelector('.page-menu-popover .page-menu-move');
       moveBtn?.click();
       await sleep(200);
       const topOpt = [...document.querySelectorAll('.modal-backdrop button')].find((b) => b.textContent.includes('Top level'));
       topOpt?.click();
     })()`);
     await until(
-      "template moved out becomes a normal page and hides banner",
-      () => cdp.eval(`!document.querySelector('.template-edit-banner')`) as Promise<boolean>,
-      (gone) => gone === true,
+      "template moved out has parent_id null",
+      async () => (await listNodes()).find((n) => n.id === tpl.id)?.parent_id,
+      (pid) => pid == null,
+    );
+    const normalMenuCheck = (await cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      const menuBtn = document.querySelector('.page-header .page-menu-anchor button');
+      menuBtn?.click();
+      await sleep(150);
+      const pop = document.querySelector('.page-menu-popover');
+      const hasSaveAsTpl = Boolean(pop?.querySelector('.page-menu-template'));
+      const hasUseTpl = Boolean(pop?.querySelector('.page-menu-use-template'));
+      menuBtn?.click();
+      return { hasSaveAsTpl, hasUseTpl };
+    })()`)) as { hasSaveAsTpl: boolean; hasUseTpl: boolean };
+    assert(
+      normalMenuCheck.hasSaveAsTpl && !normalMenuCheck.hasUseTpl,
+      `moved-out page shows Save as template again: ${JSON.stringify(normalMenuCheck)}`,
     );
 
     // Click `+` directly on Templates in the sidebar (optimistic temp ID -> real server ID):
-    // confirm the banner appears immediately and switching to Canvas only changes the new template.
+    // confirm no banner appears and switching to Canvas only changes the new template.
     const sidebarPlus = (await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const addBtn = document.querySelector('button[aria-label="New child page under Templates"]');
       if (!addBtn) return { ok: false, step: 'no-add-btn' };
       addBtn.click();
-      let hasBanner = false;
-      for (let i = 0; i < 40; i++) {
-        await sleep(50);
-        if (document.querySelector('.template-edit-banner')) { hasBanner = true; break; }
-      }
-      if (!hasBanner) return { ok: false, step: 'no-banner' };
-      await sleep(300);
+      await sleep(400);
+      if (document.querySelector('.template-edit-banner')) return { ok: false, step: 'unexpected-banner' };
       const menuBtn = document.querySelector('.page-header .page-menu-anchor button');
       menuBtn?.click();
       await sleep(150);
+      const hasUseTpl = Boolean(document.querySelector('.page-menu-popover .page-menu-use-template'));
       const canvasOpt = document.querySelector('.page-menu-popover .page-view-option[data-view="canvas"]');
-      if (!canvasOpt) return { ok: false, step: 'no-canvas-opt' };
+      if (!hasUseTpl || !canvasOpt) return { ok: false, step: 'missing-tpl-menu-or-canvas' };
       canvasOpt.click();
       let isCanvas = false;
       for (let i = 0; i < 40; i++) {
