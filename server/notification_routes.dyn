@@ -15,7 +15,7 @@ fn notification_recipient_for_req(req: *const http.Request) str in region {
   u := strings.trim(current_vault_username())
   if u.len > 0 { return u }
   qbuf: [128]u8
-  return strings.trim(http.query_or(req, "recipient", qbuf[..], "") catch "")
+  return #clone(strings.trim(http.query_or(req, "recipient", qbuf[..], "") catch ""))
 }
 
 fn publish_notify_sse(boot_nonce: u64, ws_id: i64, node_id: i64) {

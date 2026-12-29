@@ -146,6 +146,6 @@ fn platform_run_webview(cfg: *const WebviewConfig) i32 {
       check_exit: cb,
       check_exit_ctx: cb_ctx,
     }
-    return #cast(i32, run_fn(&native_cfg))
+    return run_fn(&native_cfg)
   }
 }
