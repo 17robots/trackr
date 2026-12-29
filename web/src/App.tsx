@@ -2144,21 +2144,6 @@ export function App() {
     }
   }
 
-  async function openPlayground() {
-    const ws = workspace();
-    if (!ws) return;
-    const { createPlaygroundPage } = await import("./app/playground");
-    await createPlaygroundPage({
-      client,
-      workspaceId: ws.id,
-      onNodesCreated: (created) => setNodes((prev) => [...prev, ...created]),
-      onBlockCreated: (blk) => setAllBlocks((prev) => [...prev.filter((b) => b.id !== blk.id), blk]),
-      onPageUpdated: (updated) => setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n))),
-      onOpenPage: (node) => openNode(node),
-      showToast,
-    });
-  }
-
   const {
     sharedPageProps, sharedSettingsProps, sharedEmptyTabProps,
   } = createPageProps({
@@ -2184,7 +2169,7 @@ export function App() {
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setNewItemOpen,
-    instantCreateDoc, instantCreateCollectionPage, instantCreateCanvasDiagram, openPlayground, setNewPageModal, openDailyNote, dailyNotesEnabled,
+    instantCreateDoc, instantCreateCollectionPage, instantCreateCanvasDiagram, setNewPageModal, openDailyNote, dailyNotesEnabled,
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
     handleQuickInsertBlock, handleSaveDocBlock, commitBlocks,
     addExtraFieldToBlock, handlePromoteCollectionToModel, handleCreatePresetModel, handleCopyNodes,
@@ -2705,7 +2690,7 @@ export function App() {
     currentPage, sidebarCollapsed, rightSidebarOpen, setRightSidebarOpen, zenMode, setZenMode, toggleZenMode, theme, scale, readableLineLength, toggleReadableLineLength, setPaletteOpen, openNodeInSplit,
     openCollectionInCurrentTab, openCollectionInNewTab, openCollectionInSplit, setModalError,
     openModelCollection, setContainerTab, triggerAutomationById, openIntakeForm, instantCreateDoc,
-    instantCreateCanvasDiagram, instantCreateItem, openPlayground, setNodes,
+    instantCreateCanvasDiagram, instantCreateItem, setNodes,
     handleSavePageAsTemplate, openAutomationEditor, setStudioRequest, openAddBlock,
     setSidebarCollapsed, setShortcutsOpen, setAppSettingsSection, setAppSettingsOpen,
     openBlankTab, activeTab, primaryTabs, closeTab, duplicateTab, closeOtherTabs, closeTabsToRight,

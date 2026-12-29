@@ -1976,4 +1976,149 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
 
+  await test("180. [Templates] A template inside Templates supports all page views, full ⋯ menu, sample collection rows, and Move out… without flickering", async () => {
+    const wsMeta = (await api("GET", "/api/v1/meta")) as { workspaces: { id: number; settings_dcf: string }[] };
+    const wsCur = wsMeta.workspaces.find((w) => w.id === fixture.wsId);
+    const curSettings = parseFlatDcf(wsCur?.settings_dcf || "");
+    const existingTplId = Number((curSettings.templates_node_id || "").trim());
+    let tplFolderId = Number.isFinite(existingTplId) && existingTplId > 0 ? existingTplId : 0;
+    if (!tplFolderId) {
+      const created = (await post(`${wsPath}/nodes`, { title: "Templates", body_md: "", view_mode: "text" })) as { id: number };
+      tplFolderId = created.id;
+      curSettings.templates_node_id = String(tplFolderId);
+      await api("PATCH", wsPath, { settings_dcf: encodeFlatDcf(curSettings) });
+    }
+    const otherPage = (await post(`${wsPath}/nodes`, { title: "T180 Normal", body_md: "hello" })) as { id: number };
+    const tpl = (await post(`${wsPath}/nodes`, { title: "T180 Custom Template", parent_id: tplFolderId, body_md: "" })) as { id: number };
+
+    // Reload so the client has the workspace templates_node_id and open the template.
+    await openPage(tpl.id);
+    const banner = await until(
+      "template banner appears without Done button",
+      () =>
+        cdp.eval(`(() => {
+          const b = document.querySelector('.template-edit-banner');
+          if (!b) return null;
+          const buttons = [...b.querySelectorAll('button')].map((el) => el.textContent.trim());
+          return { text: b.textContent.trim(), buttons };
+        })()`) as Promise<{ text: string; buttons: string[] } | null>,
+      (s) => Boolean(s && s.text.includes("Lives in Templates")),
+    );
+    assert(banner && !banner.buttons.some((t) => t === "Done"), `banner replaces Done with Move out…: ${JSON.stringify(banner)}`);
+    assert(banner.buttons.some((t) => t.includes("Move out")) && banner.buttons.some((t) => t.includes("Use template")), `banner has Move out & Use template: ${JSON.stringify(banner)}`);
+
+    // Open ⋯ menu on the template and verify View picker + full Page menu are present, Save as template is omitted.
+    const menuCheck = (await cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      const btn = document.querySelector('.page-header .page-menu-anchor button');
+      if (!btn) return { ok: false, step: 'no-btn' };
+      btn.click();
+      await sleep(150);
+      const pop = document.querySelector('.page-menu-popover');
+      if (!pop) return { ok: false, step: 'no-pop' };
+      const views = [...pop.querySelectorAll('.page-view-option')].map((el) => el.getAttribute('data-view'));
+      const moveLabel = pop.querySelector('.page-menu-move')?.textContent?.trim() ?? '';
+      const hasSettings = Boolean(pop.querySelector('.page-menu-settings'));
+      const hasSaveAsTpl = Boolean(pop.querySelector('.page-menu-template'));
+      const colOpt = pop.querySelector('.page-view-option[data-view="collection"]');
+      colOpt?.click();
+      await sleep(250);
+      return { ok: true, views, moveLabel, hasSettings, hasSaveAsTpl };
+    })()`)) as { ok: boolean; views?: string[]; moveLabel?: string; hasSettings?: boolean; hasSaveAsTpl?: boolean };
+    assert(
+      menuCheck.ok &&
+        JSON.stringify(menuCheck.views) === JSON.stringify(["text", "canvas", "collection"]) &&
+        menuCheck.moveLabel?.includes("Move out of Templates") &&
+        menuCheck.hasSettings &&
+        !menuCheck.hasSaveAsTpl,
+      `template ⋯ menu exposes all page views & actions: ${JSON.stringify(menuCheck)}`,
+    );
+
+    // Verify ONLY the template switched to collection — Templates folder itself stays text!
+    await until(
+      "template switches to collection view",
+      async () => (await listNodes()).find((n) => n.id === tpl.id)?.view_mode,
+      (v) => v === "collection",
+    );
+    const tplFolderNow = (await listNodes()).find((n) => n.id === tplFolderId);
+    assert(tplFolderNow && tplFolderNow.view_mode !== "collection", `Templates folder was NOT mutated: ${JSON.stringify(tplFolderNow)}`);
+
+    // Add a sample row under the Collection template and confirm it renders inside the template's table.
+    await post(`${wsPath}/nodes`, { title: "T180 Sample Row", parent_id: tpl.id, body_md: "" });
+    await openPage(otherPage.id);
+    await openPage(tpl.id);
+    const rowVisible = await until(
+      "sample row renders inside Collection template",
+      () => cdp.eval(`Boolean(document.body.textContent.includes('T180 Sample Row'))`) as Promise<boolean>,
+      (ok) => ok === true,
+    );
+    assert(rowVisible, "Collection template renders its own sample rows");
+
+    // Verify the template banner does NOT flicker (0 mount/unmount mutations over 400ms).
+    const flips = (await cdp.eval(`(async () => {
+      let changes = 0;
+      const shell = document.querySelector('.node-page-shell');
+      if (!shell) return -1;
+      const obs = new MutationObserver((muts) => {
+        for (const m of muts) {
+          for (const n of [...m.addedNodes, ...m.removedNodes]) {
+            if (n instanceof HTMLElement && n.classList.contains('template-edit-banner')) changes++;
+          }
+        }
+      });
+      obs.observe(shell, { childList: true });
+      await new Promise((r) => setTimeout(r, 400));
+      obs.disconnect();
+      return changes;
+    })()`)) as number;
+    assert(flips === 0, `template banner must not flicker (mutations=${flips})`);
+
+    // Move out of Templates via the banner button and verify it turns into a normal page.
+    await cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      const moveBtn = [...document.querySelectorAll('.template-edit-banner button')].find((b) => b.textContent.includes('Move out'));
+      moveBtn?.click();
+      await sleep(200);
+      const topOpt = [...document.querySelectorAll('.modal-backdrop button')].find((b) => b.textContent.includes('Top level'));
+      topOpt?.click();
+    })()`);
+    await until(
+      "template moved out becomes a normal page and hides banner",
+      () => cdp.eval(`!document.querySelector('.template-edit-banner')`) as Promise<boolean>,
+      (gone) => gone === true,
+    );
+
+    // Click `+` directly on Templates in the sidebar (optimistic temp ID -> real server ID):
+    // confirm the banner appears immediately and switching to Canvas only changes the new template.
+    const sidebarPlus = (await cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      const addBtn = document.querySelector('button[aria-label="New child page under Templates"]');
+      if (!addBtn) return { ok: false, step: 'no-add-btn' };
+      addBtn.click();
+      let hasBanner = false;
+      for (let i = 0; i < 40; i++) {
+        await sleep(50);
+        if (document.querySelector('.template-edit-banner')) { hasBanner = true; break; }
+      }
+      if (!hasBanner) return { ok: false, step: 'no-banner' };
+      await sleep(300);
+      const menuBtn = document.querySelector('.page-header .page-menu-anchor button');
+      menuBtn?.click();
+      await sleep(150);
+      const canvasOpt = document.querySelector('.page-menu-popover .page-view-option[data-view="canvas"]');
+      if (!canvasOpt) return { ok: false, step: 'no-canvas-opt' };
+      canvasOpt.click();
+      let isCanvas = false;
+      for (let i = 0; i < 40; i++) {
+        await sleep(50);
+        if (document.querySelector('.page-header[data-view="canvas"]')) { isCanvas = true; break; }
+      }
+      return { ok: isCanvas, step: isCanvas ? 'done' : 'not-canvas' };
+    })()`)) as { ok: boolean; step: string };
+    assert(sidebarPlus.ok, `sidebar + under Templates creates a template that switches cleanly to Canvas: ${JSON.stringify(sidebarPlus)}`);
+    const tplFolderAfter = (await listNodes()).find((n) => n.id === tplFolderId);
+    assert(tplFolderAfter && tplFolderAfter.view_mode !== "canvas" && tplFolderAfter.view_mode !== "collection", `Templates folder remained untouched: ${JSON.stringify(tplFolderAfter)}`);
+    assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
+  });
+
 }

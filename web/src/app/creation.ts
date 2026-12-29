@@ -7,6 +7,8 @@ import {
   BUILTIN_TASKS,
   BUILTIN_TEMPLATES,
   encodeFlatDcf,
+  isTemplateNode,
+  isTemplatesFolderNode,
   parseFlatDcf,
   type PageBlock,
   type PageTemplate,
@@ -90,7 +92,8 @@ export function createCreationActions(deps: CreationDeps) {
   async function createChildPage(parent: TrackrNode | null): Promise<TrackrNode | null> {
     const ws = workspace();
     if (!ws) return null;
-    const defTpl = defaultTemplate();
+    const creatingInTemplates = Boolean(parent && (isTemplatesFolderNode(parent) || isTemplateNode(parent)));
+    const defTpl = creatingInTemplates ? null : defaultTemplate();
     const title = uniqueTitle(defTpl ? defTpl.name : `Untitled ${new Date().toLocaleDateString()}`, nodes());
     if (defTpl) return createFromTemplate(defTpl, { parent, title, open: false });
     const tempId = takeOptimisticId();
@@ -213,7 +216,8 @@ export function createCreationActions(deps: CreationDeps) {
   ) {
     const ws = workspace();
     if (!ws) return;
-    const defTpl = defaultTemplate();
+    const creatingInTemplates = Boolean(host && (isTemplatesFolderNode(host) || isTemplateNode(host)));
+    const defTpl = creatingInTemplates ? null : defaultTemplate();
     const customTitle = title?.trim() || "";
     const docTitle = customTitle || (defTpl ? defTpl.name : `Untitled ${new Date().toLocaleDateString()}`);
     if (defTpl) {

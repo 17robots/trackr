@@ -4,8 +4,10 @@
 
 import type { Accessor, Setter } from "solid-js";
 import {
+  BUILTIN_TEMPLATES,
   encodeFlatDcf,
   parseFlatDcf,
+  templateOfBuiltin,
   type PageBlock,
   type Model,
   type PageTemplate,
@@ -67,7 +69,11 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
     const parent = parentId !== null ? (nodes().find((n) => n.id === parentId) ?? null) : null;
     try {
       const tpl = opts.pageTemplateId
-        ? pageTemplates().find((t) => t.id === opts.pageTemplateId)
+        ? (pageTemplates().find((t) => t.id === opts.pageTemplateId) ??
+          (() => {
+            const b = BUILTIN_TEMPLATES.find((x) => x.id === opts.pageTemplateId);
+            return b ? templateOfBuiltin(b) : undefined;
+          })())
         : undefined;
       if (tpl) {
         const made = await createFromTemplate(tpl, { parent, title });

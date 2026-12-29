@@ -124,7 +124,6 @@ export function WorkspaceModalsGroup() {
     instantCreateDoc,
     instantCreateCanvasDiagram,
     instantCreateItem,
-    openPlayground,
     handleSavePageAsTemplate,
     openAutomationEditor,
     setStudioRequest,
@@ -770,10 +769,7 @@ export function WorkspaceModalsGroup() {
         </Show>
 
         <Show when={shortcutsOpen()}>
-          <ShortcutsModal
-            onClose={() => setShortcutsOpen(false)}
-            onOpenPlayground={() => void openPlayground()}
-          />
+          <ShortcutsModal onClose={() => setShortcutsOpen(false)} />
         </Show>
 
         <Show when={importModalSource() && workspace()}>

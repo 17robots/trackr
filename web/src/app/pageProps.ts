@@ -143,7 +143,6 @@ export interface PagePropsDeps {
   instantCreateDoc: (title?: string, host?: TrackrNode | null, openMode?: "current" | "newTab" | "split") => Promise<void>;
   instantCreateCollectionPage: () => Promise<void>;
   instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null, openMode?: "current" | "newTab" | "split") => Promise<void>;
-  openPlayground: () => Promise<void>;
   setNewPageModal: Setter<NewPageModalState | null>;
   openDailyNote: () => Promise<void>;
   dailyNotesEnabled?: Accessor<boolean>;
@@ -206,7 +205,7 @@ export function createPageProps(deps: PagePropsDeps) {
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
     automationPageProps, pinnedIds, recentIds, rootPages, setPaletteMode, setNewItemOpen,
-    instantCreateDoc, instantCreateCollectionPage, instantCreateCanvasDiagram, openPlayground, setNewPageModal, openDailyNote, dailyNotesEnabled,
+    instantCreateDoc, instantCreateCollectionPage, instantCreateCanvasDiagram, setNewPageModal, openDailyNote, dailyNotesEnabled,
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
     handleQuickInsertBlock, handleSaveDocBlock, commitBlocks,
     addExtraFieldToBlock, handlePromoteCollectionToModel, handleCreatePresetModel, handleCopyNodes,
@@ -471,10 +470,9 @@ export function createPageProps(deps: PagePropsDeps) {
       onNewPage: () => setNewItemOpen(true),
       onNewCollectionPage: () => void instantCreateCollectionPage(),
       onNewCanvasPage: () => void instantCreateCanvasDiagram(undefined, null),
-      onOpenPlayground: () => void openPlayground(),
-      onOpenNewPageModal: () => {
+      onNewFromTemplate: () => {
         setModalError("");
-        setNewPageModal({ parentId: null, parentLabel: "" });
+        setNewPageModal({ parentId: null, parentLabel: "", fromTemplate: true });
       },
       get onOpenDailyNote() {
         return dailyNotesEnabled && !dailyNotesEnabled() ? undefined : () => void openDailyNote();

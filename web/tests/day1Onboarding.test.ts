@@ -285,6 +285,12 @@ describe("Day-1 UI wiring contracts", () => {
     expect(emptySrc).toContain("Import Obsidian Vault");
     expect(emptySrc).toContain("Import Notion Export");
     expect(emptySrc).toContain("Live-Mirror a Markdown Folder");
+    expect(emptySrc).toContain("From template");
+    expect(emptySrc).not.toContain("Interactive Playground");
+
+    const newPageSrc = readFileSync(join(REPO_ROOT, "web/src/modals/NewPageModal.tsx"), "utf8");
+    expect(newPageSrc).toContain("Start from a template");
+    expect(newPageSrc).toContain("CURATED_STARTERS");
 
     const mirrorSrc = readFileSync(join(REPO_ROOT, "web/src/modals/appSettings/SyncMirrorTab.tsx"), "utf8");
     expect(mirrorSrc).toContain("/api/v1/desktop/pick");

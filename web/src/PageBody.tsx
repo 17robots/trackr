@@ -235,7 +235,6 @@ export function createPageBody(props: PageBodyProps) {
   // A collection page's rows and a canvas page's diagram show below the text, so the
   // editor shows the prose only.
   const proseOnly = createMemo(() => canvas() || isCollectionPage(props.node));
-  const isTemplate = () => isTemplateNode(props.node);
   // Text page: the whole body as typed. Other pages: the prose as typed.
   const [draft, setDraft] = createSignal<string | null>(null);
   const [historyOpen, setHistoryOpen] = createSignal(false);
@@ -1275,7 +1274,7 @@ export function createPageBody(props: PageBodyProps) {
     };
   });
 
-  const canEmbed = () => !isTemplate() && !isCanvasPageNode(props.node);
+  const canEmbed = () => !isCanvasPageNode(props.node);
 
   // The text cell menu (its ⋯ button): moves, out of the row, delete.
   const [textMenu, setTextMenu] = createSignal<{ id: number; left: number; top: number } | null>(null);
@@ -1458,7 +1457,7 @@ export function createPageBody(props: PageBodyProps) {
         <div class="attachments-strip">
           <div class="attachments-strip-head">
             <span class="attachments-strip-label">Attachments ({attachments().length})</span>
-            <Show when={props.onUploadFile && !isTemplate()}>
+            <Show when={props.onUploadFile}>
               <button
                 type="button"
                 class="popover-ghost"
@@ -1570,7 +1569,7 @@ export function createPageBody(props: PageBodyProps) {
               → Next open
             </button>
           </Show>
-          <Show when={canEdit() && !isTemplate() && checklist().done > 0 && checklist().done < checklist().total}>
+          <Show when={canEdit() && checklist().done > 0 && checklist().done < checklist().total}>
             <button
               type="button"
               class="ghost-pill"
@@ -1583,7 +1582,7 @@ export function createPageBody(props: PageBodyProps) {
               ↑ Open first
             </button>
           </Show>
-          <Show when={canEdit() && !isTemplate() && checklist().done > 0}>
+          <Show when={canEdit() && checklist().done > 0}>
             <button
               type="button"
               class="ghost-pill"
@@ -1596,7 +1595,7 @@ export function createPageBody(props: PageBodyProps) {
               × Clear done
             </button>
           </Show>
-          <Show when={props.onPromoteChecklistLine && openChecklistItems().length > 0 && !isTemplate()}>
+          <Show when={props.onPromoteChecklistLine && openChecklistItems().length > 0}>
             <div class="popover-anchor" style="margin-left: 6px">
               <button
                 type="button"
@@ -1802,7 +1801,6 @@ export function createPageBody(props: PageBodyProps) {
           <Show
             when={
               !proseOnly() &&
-              !isTemplate() &&
               !isNodeBodyOmitted(props.node) &&
               noteMode() === "live" &&
               !hasProse() &&
@@ -1931,7 +1929,7 @@ export function createPageBody(props: PageBodyProps) {
   function Overlays(): JSX.Element {
     return (
       <>
-        <Show when={props.onUploadFile && !isTemplate()}>
+        <Show when={props.onUploadFile}>
           <input
             ref={(el) => {
               attachInputEl = el;
@@ -2365,7 +2363,7 @@ export function createPageBody(props: PageBodyProps) {
       surface?.setBlockMenu(null);
     },
     openHistory: () => setHistoryOpen(true),
-    canAttach: () => Boolean(props.onUploadFile) && !isTemplate(),
+    canAttach: () => Boolean(props.onUploadFile),
     openAttach: () => attachInputEl?.click(),
     attUploading,
     View,

@@ -6,7 +6,9 @@ import {
   isCollectionBlock,
   isCollectionPage,
   isPageTile,
+  isTemplateDescendantId,
   isTemplateNode,
+  isTemplatesFolderNode,
   isTrashedNode,
   isVisiblePageBlock,
   pageTileDisplay,
@@ -1086,8 +1088,13 @@ export function resolveCollectionRowsLocal(
     list = allNodes.filter((n) => n.parent_id === blk.container_id);
   }
 
+  const inTemplatesSubtree =
+    scope !== "global" &&
+    explicitPages.length === 0 &&
+    (isTemplatesFolderNode(blk.container_id) || isTemplateDescendantId(blk.container_id));
+
   return list.filter((n) => {
-    if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
+    if (isTrashedNode(n) || (!inTemplatesSubtree && isTemplateNode(n)) || isBackingList(n)) return false;
     if (pinnedTileNodeIds.has(n.id)) return false;
     if (modelFilter.length > 0 && !modelFilter.some((m) => n.models.includes(m))) return false;
     if (tag && scope === "local" && explicitPages.length === 0) {

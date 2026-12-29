@@ -2,7 +2,7 @@
 // the views over them the rest of the app reads (the sidebar tree, trash,
 // templates, blocks per page and collection inheritance).
 
-import { createMemo, createSignal, type Accessor } from "solid-js";
+import { createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
 import {
   collectReferencedBackingNodeIds,
   getVaultStructureIndex,
@@ -16,6 +16,7 @@ import {
   linkStructuralNodes,
   parseFlatDcf,
   setActiveTemplatesFolder,
+  setTemplatesFolderTracker,
   templateList,
   resolveCollectionNodes,
   resolveModelsForScope,
@@ -602,8 +603,14 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   const templateFolderVersion = createMemo(() => {
     const tid = templatesNodeId?.() ?? null;
     const list = structuralNodes();
-    setActiveTemplatesFolder(tid, list);
-    return `${tid ?? 0}:${list.length}`;
+    return setActiveTemplatesFolder(tid, list);
+  });
+  const trackTemplatesFolder = () => {
+    templateFolderVersion();
+  };
+  setTemplatesFolderTracker(trackTemplatesFolder);
+  onCleanup(() => {
+    setTemplatesFolderTracker(null);
   });
   const templateNodeIds = createMemo(
     () => {
@@ -866,10 +873,14 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   const siblingsForNode = (node: TrackrNode, sourceBlockId?: number) => {
     const inCollection = resolveSiblingsForNode(node, structuralNodes(), allBlocks(), sourceBlockId);
     if (inCollection.length > 0) return inCollection;
-    // Pages outside a collection step through their sidebar siblings.
+    // Pages outside a collection step through their sidebar siblings (including
+    // sibling templates when browsing inside the Templates folder).
     if (isRow(node)) return [];
+    const nodeIsTpl = isTemplateNode(node);
     return sortBySidebarOrder(
-      structuralNodes().filter((n) => n.parent_id === node.parent_id && !isRow(n) && !isTemplateNode(n)),
+      structuralNodes().filter(
+        (n) => n.parent_id === node.parent_id && !isRow(n) && isTemplateNode(n) === nodeIsTpl,
+      ),
     );
   };
 

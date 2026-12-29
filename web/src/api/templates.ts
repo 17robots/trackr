@@ -549,27 +549,47 @@ export function isTextTemplate(t: PageTemplate): boolean {
 let activeTemplatesFolderId: number | null = null;
 let activeTemplateDescendantIds = new Set<number>();
 let activeTemplateGroupPathById = new Map<number, string>();
+let activeTemplatesFolderRevision = 0;
+let templatesFolderTracker: (() => void) | null = null;
+
+/**
+ * Registers a reactive read hook (e.g. a SolidJS memo read) so any component
+ * calling `isTemplateNode` / `isTemplatesFolderNode` both refreshes the index
+ * synchronously when nodes change and subscribes to actual folder changes.
+ */
+export function setTemplatesFolderTracker(tracker: (() => void) | null): void {
+  templatesFolderTracker = tracker;
+}
+
+function trackTemplatesFolder(): void {
+  templatesFolderTracker?.();
+}
+
+export function getTemplatesFolderRevision(): number {
+  trackTemplatesFolder();
+  return activeTemplatesFolderRevision;
+}
 
 export function setActiveTemplatesFolder(
   folderId: number | null,
   nodes: readonly TrackrNode[],
-): void {
-  activeTemplatesFolderId = folderId && folderId > 0 ? folderId : null;
+): number {
+  const nextFolderId = folderId && folderId > 0 ? folderId : null;
   const nextIds = new Set<number>();
   const nextPaths = new Map<number, string>();
-  if (activeTemplatesFolderId !== null) {
+  if (nextFolderId !== null) {
     const byId = new Map<number, TrackrNode>();
     for (let i = 0; i < nodes.length; i++) byId.set(nodes[i].id, nodes[i]);
-    if (byId.has(activeTemplatesFolderId) && !isTrashedNode(byId.get(activeTemplatesFolderId)!)) {
+    if (byId.has(nextFolderId) && !isTrashedNode(byId.get(nextFolderId)!)) {
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
-        if (n.id === activeTemplatesFolderId || isTrashedNode(n)) continue;
+        if (n.id === nextFolderId || isTrashedNode(n)) continue;
         let cur = n.parent_id;
         let hops = 0;
         const segments: string[] = [];
         let underTemplates = false;
         while (cur !== null && hops < 64) {
-          if (cur === activeTemplatesFolderId) {
+          if (cur === nextFolderId) {
             underTemplates = true;
             break;
           }
@@ -589,18 +609,51 @@ export function setActiveTemplatesFolder(
       }
     }
   }
-  activeTemplateDescendantIds = nextIds;
-  activeTemplateGroupPathById = nextPaths;
+  let changed =
+    nextFolderId !== activeTemplatesFolderId ||
+    nextIds.size !== activeTemplateDescendantIds.size ||
+    nextPaths.size !== activeTemplateGroupPathById.size;
+  if (!changed) {
+    for (const id of nextIds) {
+      if (!activeTemplateDescendantIds.has(id)) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed) {
+    for (const [id, path] of nextPaths) {
+      if (activeTemplateGroupPathById.get(id) !== path) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (changed) {
+    activeTemplatesFolderId = nextFolderId;
+    activeTemplateDescendantIds = nextIds;
+    activeTemplateGroupPathById = nextPaths;
+    activeTemplatesFolderRevision += 1;
+  }
+  return activeTemplatesFolderRevision;
 }
 
 export function getActiveTemplatesFolderId(): number | null {
+  trackTemplatesFolder();
   return activeTemplatesFolderId;
 }
 
 export function isTemplatesFolderNode(node: TrackrNode | number | null | undefined): boolean {
+  trackTemplatesFolder();
   if (activeTemplatesFolderId === null || node == null) return false;
   const id = typeof node === "number" ? node : node.id;
   return id === activeTemplatesFolderId;
+}
+
+export function isTemplateDescendantId(nodeId: number | null | undefined): boolean {
+  trackTemplatesFolder();
+  if (nodeId == null) return false;
+  return activeTemplateDescendantIds.has(nodeId);
 }
 
 export function isLegacyTemplateNode(node: TrackrNode): boolean {
@@ -608,6 +661,7 @@ export function isLegacyTemplateNode(node: TrackrNode): boolean {
 }
 
 export function templateGroupPathOf(nodeId: number): string {
+  trackTemplatesFolder();
   return activeTemplateGroupPathById.get(nodeId) ?? "";
 }
 
@@ -655,6 +709,7 @@ export function templatePageInput(opts: {
 }
 
 export function isTemplateNode(node: TrackrNode): boolean {
+  trackTemplatesFolder();
   return activeTemplateDescendantIds.has(node.id) || isLegacyTemplateNode(node);
 }
 

@@ -192,7 +192,9 @@ import {
   isCollectionRow,
   isInternalPropKey,
   isPageTile,
+  isTemplateDescendantId,
   isTemplateNode,
+  isTemplatesFolderNode,
   isTrashedNode,
   listSelectableTemplates,
   pageTileTargetId,
@@ -3484,8 +3486,13 @@ const PageScreenInner = function PageScreen({
         list = allNodes.filter((n) => n.parent_id === blk.container_id);
       }
 
+      const inTemplatesSubtree =
+        scope !== "global" &&
+        explicitPages.length === 0 &&
+        (isTemplatesFolderNode(blk.container_id) || isTemplateDescendantId(blk.container_id));
+
       return list.filter((n) => {
-        if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) return false;
+        if (isTrashedNode(n) || (!inTemplatesSubtree && isTemplateNode(n)) || isBackingList(n)) return false;
         if (pinnedTileNodeIds.has(n.id)) return false;
         if (modelFilter.length > 0 && !modelFilter.some((m) => n.models.includes(m))) return false;
         if (tag && scope === "local" && explicitPages.length === 0 && srcCols.length === 0) {
@@ -5165,7 +5172,7 @@ const PageScreenInner = function PageScreen({
                 ⊞ Template
               </Text>
               <Text style={{ fontSize: 11.5, color: theme.textMuted }} numberOfLines={2}>
-                Lives in Templates · move it out to turn into a normal page
+                Lives in Templates
               </Text>
             </View>
             {onUseTemplate && !isViewer ? (
@@ -7406,7 +7413,7 @@ const PageScreenInner = function PageScreen({
         maxHeightFraction={0.85}
       >
         <ScrollView contentContainerStyle={styles.sheetList}>
-          {!isTemplateNode(node) && !pageLocked && (
+          {!pageLocked && (
             <>
               <Text style={[styles.menuSectionLabel, { color: theme.textMuted }]}>View</Text>
               {(

@@ -444,6 +444,11 @@ export function isTemplatesFolderNode(node: TrackrNode | number | null | undefin
   return id === activeTemplatesFolderId;
 }
 
+export function isTemplateDescendantId(nodeId: number | null | undefined): boolean {
+  if (nodeId == null) return false;
+  return activeTemplateDescendantIds.has(nodeId);
+}
+
 export function isLegacyTemplateNode(node: TrackrNode): boolean {
   const t = node.props?._page_template;
   return t === true || t === "true" || t === "1";
