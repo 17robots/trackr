@@ -130,7 +130,7 @@ jobs:
         shell: pwsh
         run: |
           $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.100/dyn-0.1.0-preview.100-windows-x86_64.zip"
-          $expected = "b9e0d4402577e5e6b2d4ae416d8fddacd4cbb0d6c6042793da5fa3b2847c2da9"
+          $expected = "ff55c8a327207fa0d8a23eab0fe43972b16845bcc95950c2ed832667c54d6c63"
           Invoke-WebRequest -Uri $url -OutFile dyn-sdk.zip
           $actual = (Get-FileHash -Path dyn-sdk.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "dyn-sdk.zip SHA-256 mismatch: expected $expected, got $actual" }

@@ -38,7 +38,6 @@ import {
   saveCachedSnapshot,
   savePersistedTabs,
   scheduleCachedSnapshotSave,
-  stageOfflineAttachmentFile,
   updateCachedNodeBody,
 } from "./cache";
 import { ConnectScreen } from "./ConnectScreen";
@@ -116,7 +115,6 @@ import {
   allocateTempNodeId,
   applyQueuedMutationsToWorkspace,
   enqueueMutation,
-  enqueueOfflineAttachment,
   filterDeltaForProtectedNodes,
   getCachedMutationQueueSync,
   isNetworkOrTransientError,
