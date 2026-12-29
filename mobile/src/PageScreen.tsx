@@ -8,7 +8,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
-  Image,
+  FlatList,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -42,7 +42,8 @@ import {
   QueryBlockCard,
   TasksBlockCard,
 } from "./BlockWidgets";
-import { BottomSheet } from "./BottomSheet";
+import { BottomSheet, useSheetMounted } from "./BottomSheet";
+import { setActiveHeadingSlugStore, setPageHeaderStateStore } from "./pageScrollStore";
 import {
   cleanupTempExportFile,
   stageOfflineAttachmentFile,
@@ -82,7 +83,7 @@ import {
   type BlockRow,
   type RowText,
 } from "./docBlocks";
-import { evaluateComputedField, evaluateLocalFieldSpec, isComputedField } from "./formulas";
+import { evaluateComputedField, evaluateLocalFieldSpec, getNodeTreeIndex, isComputedField } from "./formulas";
 import {
   IconArrowLeft,
   IconCalendar,
@@ -120,7 +121,25 @@ import {
   IconX,
   IconZap,
 } from "./Icons";
-import { MarkdownView, slugifyHeading, toggleTaskCheckboxInMarkdown } from "./MarkdownView";
+import {
+  CachedAuthImage,
+  EMPTY_FLATTENED_DOC,
+  EMPTY_LIGHTBOX_IMAGES,
+  EMPTY_MD_BLOCKS,
+  findHeadingFlatListIndex,
+  flattenPageSegmentsForFlatList,
+  ImageLightboxModal,
+  MarkdownBlockRow,
+  MarkdownFootnotesSection,
+  MarkdownView,
+  slugifyHeading,
+  toggleTaskCheckboxInMarkdown,
+  useMarkdownRenderContext,
+  VIRTUALIZED_DOC_BLOCK_THRESHOLD,
+  type LightboxImageItem,
+  type VirtualizedDocItem,
+} from "./MarkdownView";
+import { resolveNodeBodyState, useNodeBody } from "./nodeBodyStore";
 import {
   applySmartUrlPaste,
   continueListOnEnter,
@@ -164,6 +183,8 @@ import {
 import {
   canUserEditRow,
   encodeFlatDcf,
+  formatModelDisplayName,
+  formatTemplateNodeDisplayName,
   isBackingList,
   isCanvasPage,
   isCollectionBlock,
@@ -173,6 +194,7 @@ import {
   isPageTile,
   isTemplateNode,
   isTrashedNode,
+  listSelectableTemplates,
   pageTileTargetId,
   pageViewOf,
   parseAutomationBlock,
@@ -201,7 +223,9 @@ import {
   type PropValue,
   type SavedServer,
   type TrackrNode,
+  type VaultMetaIndex,
 } from "./types";
+import { buildVaultMetaIndex } from "./vaultIndex";
 
 interface PropRowSpec {
   key: string;
@@ -348,6 +372,17 @@ const CLIENT_PRESENCE_ID = `mob_${Math.random().toString(36).slice(2, 10)}`;
 const FENCE_OPEN_RE = /^(\s*)(`{3,}|~{3,})(.*)$/;
 const TASK_ANY_RE = /^(\s*)(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s+/;
 const TASK_BULLET_RE = /^(\s*)[-*+]\s+\[([ xX])\]\s+/;
+const FENCE_CLOSE_RE_CACHE = new Map<string, RegExp>();
+
+function getFenceCloseRe(ch: string, len: number): RegExp {
+  const key = `${ch}:${len}`;
+  let re = FENCE_CLOSE_RE_CACHE.get(key);
+  if (!re) {
+    re = new RegExp(`^\\${ch}{${len},}$`);
+    FENCE_CLOSE_RE_CACHE.set(key, re);
+  }
+  return re;
+}
 
 function updateFenceState(
   line: string,
@@ -371,7 +406,7 @@ function updateFenceState(
   if (
     trimmed.length >= fence.len &&
     trimmed[0] === fence.char &&
-    new RegExp(`^\\${fence.char}{${fence.len},}$`).test(trimmed)
+    getFenceCloseRe(fence.char, fence.len).test(trimmed)
   ) {
     return { nextFence: null, isFenceLine: true };
   }
@@ -812,6 +847,7 @@ export interface PageScreenProps {
   workspaceId: number;
   node: TrackrNode;
   allNodes: TrackrNode[];
+  vaultMetaIndex?: VaultMetaIndex;
   blocks: PageBlock[];
   models: Model[];
   formsByModelId: Record<string, ModelForm>;
@@ -877,7 +913,9 @@ export interface PageScreenProps {
   onOpenGraph: () => void;
   onChangePageView: (node: TrackrNode, target: PageView) => Promise<void>;
   onSaveAsTemplate: (node: TrackrNode) => Promise<void>;
+  onUseTemplate?: (node: TrackrNode) => Promise<void> | void;
   onInsertTemplate?: (node: TrackrNode, templateId: number) => Promise<void>;
+  onOpenModelsManager?: (initialModelName?: string) => void;
   onNotify?: (message: string) => void;
   onEditingChange?: (editing: boolean) => void;
   onSaveStatusChange?: (status: SaveStatus) => void;
@@ -889,11 +927,151 @@ export interface PageScreenProps {
   onAutoEditConsumed?: () => void;
 }
 
+const InlineBlockEditorCard = memo(function InlineBlockEditorCard({
+  initialDraft,
+  pageFont,
+  onDraftSync,
+  onFullMarkdown,
+  onCancel,
+  onDone,
+  onCopy,
+}: {
+  initialDraft: string;
+  pageFont?: "sans" | "serif" | "mono";
+  onDraftSync: (draft: string) => void;
+  onFullMarkdown: (draft: string) => void;
+  onCancel: () => void;
+  onDone: (draft: string) => void;
+  onCopy: (draft: string) => void;
+}) {
+  const { theme, editorFont, lineHeightMult, scaleFactor } = useTheme();
+  const [draft, setDraft] = useState(initialDraft);
+  const draftRef = useRef(initialDraft);
+
+  useEffect(() => {
+    setDraft(initialDraft);
+    draftRef.current = initialDraft;
+  }, [initialDraft]);
+
+  return (
+    <View
+      style={{
+        borderWidth: 1,
+        borderColor: theme.accent,
+        backgroundColor: theme.bgElevated,
+        borderRadius: 10,
+        padding: 10,
+        gap: 8,
+      }}
+    >
+      <TextInput
+        autoFocus
+        multiline
+        keyboardAppearance={theme.mode}
+        value={draft}
+        onChangeText={(t) => {
+          draftRef.current = t;
+          setDraft(t);
+          onDraftSync(t);
+        }}
+        style={{
+          color: theme.text,
+          fontFamily: getEditorFontFamily(pageFont ?? editorFont),
+          fontSize: scaledFont(15, scaleFactor),
+          lineHeight: Math.round(scaledFont(15, scaleFactor) * lineHeightMult),
+          minHeight: 44,
+          textAlignVertical: "top",
+        }}
+      />
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Pressable
+            onPress={() => onFullMarkdown(draftRef.current)}
+            style={{
+              paddingVertical: 5,
+              paddingHorizontal: 8,
+              borderRadius: 6,
+              backgroundColor: theme.surface,
+            }}
+          >
+            <Text style={{ fontSize: 12, color: theme.textMuted, fontWeight: "600" }}>
+              Full Markdown
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => onCopy(draftRef.current)}
+            style={{
+              paddingVertical: 5,
+              paddingHorizontal: 8,
+              borderRadius: 6,
+              backgroundColor: theme.surface,
+            }}
+          >
+            <Text style={{ fontSize: 12, color: theme.textSoft, fontWeight: "600" }}>
+              Copy
+            </Text>
+          </Pressable>
+        </View>
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          <Pressable
+            onPress={onCancel}
+            style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 6 }}
+          >
+            <Text style={{ fontSize: 12.5, color: theme.textMuted }}>Cancel</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => onDone(draftRef.current)}
+            style={{
+              paddingVertical: 5,
+              paddingHorizontal: 12,
+              borderRadius: 6,
+              backgroundColor: theme.accent,
+            }}
+          >
+            <Text style={{ fontSize: 12.5, color: theme.accentText, fontWeight: "600" }}>
+              Done
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    </View>
+  );
+});
+
+const DocItemSeparator = memo(function DocItemSeparator() {
+  return <View style={{ height: 10 }} />;
+});
+
+const NOOP_HEADING_MEASURED = (_slug: string, _y: number) => {};
+
+function mapDocBlockRange(
+  sourceLines: number[] | undefined,
+  startLine?: number,
+  endLine?: number,
+): [number, number] | null {
+  if (startLine === undefined || endLine === undefined) return null;
+  if (!sourceLines) return [startLine, endLine];
+  const rs = sourceLines[startLine];
+  const re = sourceLines[endLine];
+  if (typeof rs !== "number" || rs < 0 || typeof re !== "number" || re < 0) return null;
+  return [rs, re];
+}
+
+const docFlatListKeyExtractor = (item: VirtualizedDocItem) => item.key;
+
 const PageScreenInner = function PageScreen({
   server,
   workspaceId,
-  node,
+  node: rawNode,
   allNodes,
+  vaultMetaIndex,
   blocks,
   models,
   formsByModelId,
@@ -945,7 +1123,9 @@ const PageScreenInner = function PageScreen({
   onOpenGraph,
   onChangePageView,
   onSaveAsTemplate,
+  onUseTemplate,
   onInsertTemplate,
+  onOpenModelsManager,
   onNotify,
   onEditingChange,
   onSaveStatusChange,
@@ -957,11 +1137,22 @@ const PageScreenInner = function PageScreen({
   onAutoEditConsumed,
 }: PageScreenProps) {
   const { theme, editorFont, lineHeightMult, scaleFactor } = useTheme();
+  const bodyStoreEntry = useNodeBody(rawNode.id);
+  const node = useMemo(() => {
+    const { body, bodyOmitted } = resolveNodeBodyState(rawNode, bodyStoreEntry);
+    if (body === rawNode.body_md && bodyOmitted === Boolean(rawNode.body_omitted)) {
+      return rawNode;
+    }
+    return { ...rawNode, body_md: body, body_omitted: bodyOmitted };
+  }, [rawNode, bodyStoreEntry]);
   const insets = useSafeAreaInsets();
   const { width: winWidth } = useWindowDimensions();
   const isWideLayout = winWidth >= 680;
   const [canvasGestureActive, setCanvasGestureActive] = useState(false);
   const [editing, setEditing] = useState(false);
+  const editingRef = useRef(false);
+  editingRef.current = editing;
+  const attachmentsCacheRef = useRef<Map<string, Attachment[]>>(new Map());
   const [inlineBlockEdit, setInlineBlockEdit] = useState<{
     startLine: number;
     endLine: number;
@@ -982,6 +1173,7 @@ const PageScreenInner = function PageScreen({
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+  const [attachTemplateModels, setAttachTemplateModels] = useState(true);
   const [aiSheetOpen, setAiSheetOpen] = useState(false);
   const [editingTextCell, setEditingTextCell] = useState<{ cellId: number; text: string } | null>(null);
   const [findOpen, setFindOpen] = useState(false);
@@ -992,8 +1184,15 @@ const PageScreenInner = function PageScreen({
   const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const [slashDismissedKey, setSlashDismissedKey] = useState<string | null>(null);
   const [kbVisible, setKbVisible] = useState(false);
-  const [titleScrolledPast, setTitleScrolledPast] = useState(false);
   const titleScrolledPastRef = useRef(false);
+  const headerBaseStateRef = useRef<PageHeaderState>({
+    canEditToggle: false,
+    bodyUnavailable: false,
+    uploading: false,
+    viewerCount: 0,
+    titleScrolledPast: false,
+  });
+  const [headingFlushNonce, setHeadingFlushNonce] = useState(0);
   const [programmaticSelection, setProgrammaticSelection] = useState<
     { start: number; end: number } | undefined
   >(undefined);
@@ -1019,6 +1218,15 @@ const PageScreenInner = function PageScreen({
   const undoBurstActiveRef = useRef(false);
   const undoBurstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const docFlatListRef = useRef<FlatList<VirtualizedDocItem> | null>(null);
+  const [docCollapsedHeadings, setDocCollapsedHeadings] = useState<Record<string, boolean>>({});
+  const [docToggleOpenMap, setDocToggleOpenMap] = useState<Record<string, boolean>>({});
+  const [docLightboxState, setDocLightboxState] = useState<{
+    items: LightboxImageItem[];
+    index: number;
+  } | null>(null);
+  const useVirtualizedDocRef = useRef(false);
+  const flattenedDocRef = useRef(EMPTY_FLATTENED_DOC);
   const currentScrollYRef = useRef(0);
   const preExpandScrollYRef = useRef(0);
   const prevExpandedBlockIdRef = useRef<number | null>(null);
@@ -1093,7 +1301,24 @@ const PageScreenInner = function PageScreen({
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [selection, setSelection] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+  // Ref-based cursor selection avoids triggering a 2nd full PageScreen render on every keystroke;
+  // selectionTick only increments when autocomplete triggers or programmatic selection change.
+  const [selectionTick, setSelectionTick] = useState(0);
+  const lastAutocompleteSigRef = useRef<string>("");
+
+  // Conditionally mount all 12 BottomSheets in PageScreen only when open (+ close-animation grace)
+  const pickerSheetMounted = useSheetMounted(pickerSpec !== null);
+  const addingPropMounted = useSheetMounted(addingProp);
+  const editingPropMounted = useSheetMounted(editingPropSpec !== null);
+  const actionsSheetMounted = useSheetMounted(actionsOpen);
+  const richPropSheetMounted = useSheetMounted(richPropEditSpec !== null);
+  const shareSheetMounted = useSheetMounted(shareSheetOpen);
+  const modelPickerMounted = useSheetMounted(modelPickerOpen);
+  const templatePickerMounted = useSheetMounted(templatePickerOpen);
+  const templatePromptMounted = useSheetMounted(templatePromptModal !== null);
+  const extractModalMounted = useSheetMounted(extractModal !== null);
+  const mergeModalMounted = useSheetMounted(mergeModalOpen);
+  const editingTextCellMounted = useSheetMounted(editingTextCell !== null);
 
   // Lazily parse automation & report DCF blocks only while AddBlockSheet or BlockSettingsModal is open
   const blockStudioOpen = addBlockOpen || editingBlock !== null;
@@ -1138,7 +1363,9 @@ const PageScreenInner = function PageScreen({
     ? (typeof node.props?.description === "string" ? node.props.description : "")
     : descDraft;
   const displayEditing = isSwitchingNode ? false : editing;
-  const displayAttachments = isSwitchingNode ? [] : attachments;
+  const displayAttachments = isSwitchingNode
+    ? (attachmentsCacheRef.current.get(`${server.id}::${workspaceId}::${node.id}`) ?? [])
+    : attachments;
   const bodyInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
   const onSavePatchRef = useRef(onSavePatch);
   onSavePatchRef.current = onSavePatch;
@@ -1311,18 +1538,26 @@ const PageScreenInner = function PageScreen({
       segmentHeadingsRef.current = {};
       segmentYMapRef.current = {};
       measuredHeadingsCacheRef.current = null;
-      lastReportedActiveHeadingRef.current = "";
-      onActiveHeadingChange?.("");
+      if (lastReportedActiveHeadingRef.current !== "") {
+        lastReportedActiveHeadingRef.current = "";
+        setActiveHeadingSlugStore("");
+        onActiveHeadingChange?.("");
+      }
       setCanvasGestureActive(false);
       setUndoDepth(0);
       setRedoDepth(0);
+      const wasEditing = editingRef.current;
       setEditing(false);
       inlineBlockEditRef.current = null;
       setInlineBlockEdit(null);
       editingTextCellRef.current = null;
       setEditingTextCell(null);
       titleScrolledPastRef.current = false;
-      setTitleScrolledPast(false);
+      headerBaseStateRef.current = {
+        ...headerBaseStateRef.current,
+        titleScrolledPast: false,
+      };
+      setPageHeaderStateStore(headerBaseStateRef.current);
       programmaticSelectionRef.current = undefined;
       setProgrammaticSelection(undefined);
       setSlashDismissedKey(null);
@@ -1333,7 +1568,7 @@ const PageScreenInner = function PageScreen({
       setExtractModal(null);
       setMergeModalOpen(false);
       setMergeSearch("");
-      onEditingChange?.(false);
+      if (wasEditing) onEditingChange?.(false);
       setTitleDraft(node.title);
       setBodyDraft(node.body_md);
       setDescDraft(nextDesc);
@@ -1343,13 +1578,16 @@ const PageScreenInner = function PageScreen({
       setAddingProp(false);
       setPickerSpec(null);
       setEditingPropSpec(null);
-      setEditingTextCell(null);
       setEditingBlock(null);
       setAddBlockOpen(false);
       setShareSheetOpen(false);
       setShareUrl(null);
-      setAttachments([]);
-      setPresenceViewers([]);
+      const attKey = `${server.id}::${workspaceId}::${node.id}`;
+      const cachedAtts = attachmentsCacheRef.current.get(attKey);
+      setAttachments((prev) =>
+        cachedAtts ? cachedAtts : prev.length === 0 ? prev : [],
+      );
+      setPresenceViewers((prev) => (prev.length === 0 ? prev : []));
       setCoverSheetOpen(false);
       setHistoryOpen(false);
       setOutlineOpen(false);
@@ -1427,12 +1665,18 @@ const PageScreenInner = function PageScreen({
     if (lastScrolledNodeIdRef.current !== node.id) {
       lastScrolledNodeIdRef.current = node.id;
       scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+      docFlatListRef.current?.scrollToOffset({ offset: 0, animated: false });
+      setDocCollapsedHeadings({});
+      setDocToggleOpenMap({});
+      setDocLightboxState(null);
     }
   }, [node.id]);
 
   // Delay the "Loading page..." spinner by 120ms so fast LAN/Tailscale hydrations never flash a spinner
   // or transiently flash the offline-unavailable card before loadingBody flips true.
-  const bodyPendingLoad = loadingBody || (Boolean(node.body_omitted) && connected && !bodyFetchFailed);
+  // If we already have a cached local body (`displayBody`), render it immediately while refreshing silently.
+  const bodyPendingLoad =
+    !displayBody && (loadingBody || (Boolean(node.body_omitted) && connected && !bodyFetchFailed));
   const [showBodySpinner, setShowBodySpinner] = useState(false);
   useEffect(() => {
     setShowBodySpinner(false);
@@ -1456,52 +1700,127 @@ const PageScreenInner = function PageScreen({
     };
   }, [flushPendingDraftsSync, onEditingChange]);
 
-  // Live Presence heartbeat (every 15s while viewing this page)
+  // Live Presence heartbeat (debounced 500ms on page switch so rapid Back/Forward never floods HTTP,
+  // and paused while the app is backgrounded/inactive so it never drains battery or sockets).
   useEffect(() => {
     if (node.id < 0) {
-      setPresenceViewers([]);
+      setPresenceViewers((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     let cancelled = false;
+    let iv: ReturnType<typeof setInterval> | null = null;
+    let startTimer: ReturnType<typeof setTimeout> | null = null;
+    const stopLoop = () => {
+      if (startTimer) {
+        clearTimeout(startTimer);
+        startTimer = null;
+      }
+      if (iv) {
+        clearInterval(iv);
+        iv = null;
+      }
+    };
     const ping = () => {
+      if (cancelled || AppState.currentState !== "active") return;
       void trackrApi
         .sendPresence(server, workspaceId, node.id, CLIENT_PRESENCE_ID, server.username || "Mobile")
         .then((res) => {
           if (!cancelled && Array.isArray(res.viewers)) {
-            setPresenceViewers(res.viewers.filter((v) => v.client_id !== CLIENT_PRESENCE_ID));
+            const next = res.viewers.filter((v) => v.client_id !== CLIENT_PRESENCE_ID);
+            setPresenceViewers((prev) => {
+              if (prev.length === 0 && next.length === 0) return prev;
+              if (
+                prev.length === next.length &&
+                prev.every((v, i) => v.client_id === next[i].client_id && v.name === next[i].name)
+              ) {
+                return prev;
+              }
+              return next;
+            });
           }
         })
         .catch(() => {});
     };
-    ping();
-    const iv = setInterval(ping, 15000);
+    const startLoop = (delayMs: number) => {
+      stopLoop();
+      if (cancelled || AppState.currentState !== "active") return;
+      startTimer = setTimeout(() => {
+        startTimer = null;
+        if (cancelled || AppState.currentState !== "active") return;
+        ping();
+        iv = setInterval(ping, 15000);
+      }, delayMs);
+    };
+    startLoop(500);
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        startLoop(300);
+      } else {
+        stopLoop();
+      }
+    });
     return () => {
       cancelled = true;
-      clearInterval(iv);
+      stopLoop();
+      appStateSub.remove();
     };
   }, [server, workspaceId, node.id]);
 
-  // Load page attachments list (`GET /workspaces/:ws/blobs?node_id=...`)
+  // Load page attachments list (`GET /workspaces/:ws/blobs?node_id=...`) with bounded LRU cache
+  // and short debounce so Back/Forward navigation renders cached attachments immediately without fetch storms.
   useEffect(() => {
     if (node.id < 0) {
-      setAttachments([]);
+      setAttachments((prev) => (prev.length === 0 ? prev : []));
       return;
     }
+    const cacheKey = `${server.id}::${workspaceId}::${node.id}`;
+    const cached = attachmentsCacheRef.current.get(cacheKey);
+    if (cached) {
+      setAttachments((prev) => (prev === cached || (prev.length === 0 && cached.length === 0) ? prev : cached));
+    }
     let cancelled = false;
-    void trackrApi
-      .listBlobs(server, workspaceId, node.id)
-      .then((res) => {
-        if (!cancelled) setAttachments(Array.isArray(res.attachments) ? res.attachments : []);
-      })
-      .catch(() => {
-        if (!cancelled) setAttachments([]);
-      });
+    const fetchTimer = setTimeout(() => {
+      if (cancelled) return;
+      void trackrApi
+        .listBlobs(server, workspaceId, node.id)
+        .then((res) => {
+          if (cancelled) return;
+          const next = Array.isArray(res.attachments) ? res.attachments : [];
+          const map = attachmentsCacheRef.current;
+          if (map.size >= 64 && !map.has(cacheKey)) {
+            const oldest = map.keys().next().value;
+            if (oldest !== undefined) map.delete(oldest);
+          }
+          map.set(cacheKey, next);
+          setAttachments((prev) => {
+            if (prev.length === 0 && next.length === 0) return prev;
+            if (
+              prev.length === next.length &&
+              prev.every((a, i) => a.id === next[i].id && a.filename === next[i].filename)
+            ) {
+              return prev;
+            }
+            return next;
+          });
+        })
+        .catch(() => {
+          if (!cancelled && !cached) {
+            setAttachments((prev) => (prev.length === 0 ? prev : []));
+          }
+        });
+    }, 150);
     return () => {
       cancelled = true;
+      clearTimeout(fetchTimer);
     };
   }, [server, workspaceId, node.id]);
 
-  const nodesById = useMemo(() => new Map(allNodes.map((n) => [n.id, n])), [allNodes]);
+  const fallbackVaultIndex = useMemo(
+    () => (vaultMetaIndex ? null : buildVaultMetaIndex(allNodes)),
+    [vaultMetaIndex, allNodes],
+  );
+  const effectiveVaultIndex = vaultMetaIndex ?? fallbackVaultIndex!;
+  const nodesById = effectiveVaultIndex.byId;
 
   const pageFlow = useMemo(() => {
     if (displayEditing) {
@@ -1539,11 +1858,13 @@ const PageScreenInner = function PageScreen({
       setInlineBlockEdit(null);
       requestAnimationFrame(() => {
         scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+        docFlatListRef.current?.scrollToOffset({ offset: 0, animated: false });
       });
     } else if (prevId !== null && nextId === null) {
       const restoreY = preExpandScrollYRef.current;
       requestAnimationFrame(() => {
         scrollViewRef.current?.scrollTo({ y: restoreY, animated: false });
+        docFlatListRef.current?.scrollToOffset({ offset: restoreY, animated: false });
       });
     }
   }, [expandedBlock?.id]);
@@ -1568,20 +1889,18 @@ const PageScreenInner = function PageScreen({
     return ids;
   }, [blocks]);
 
-  const childPages = useMemo(
-    () =>
-      allNodes
-        .filter(
-          (n) =>
-            n.parent_id === node.id &&
-            !isTrashedNode(n) &&
-            !isTemplateNode(n) &&
-            !isBackingList(n) &&
-            !isCollectionRow(n),
-        )
-        .sort((a, b) => (a.title || "").localeCompare(b.title || "")),
-    [allNodes, node.id],
-  );
+  const childPages = useMemo(() => {
+    const direct = effectiveVaultIndex.byParent.get(node.id) ?? [];
+    return direct
+      .filter(
+        (n) =>
+          !isTrashedNode(n) &&
+          !isTemplateNode(n) &&
+          !isBackingList(n) &&
+          !isCollectionRow(n),
+      )
+      .sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+  }, [effectiveVaultIndex.byParent, node.id]);
 
   const isDailyNote = parseDailyTitle(displayTitle) !== null;
   const adjacentDailyTitles = useMemo(
@@ -1626,6 +1945,23 @@ const PageScreenInner = function PageScreen({
 
   const tryScrollToHeadingTarget = useCallback(
     (req: { slug: string; text: string; nonce: number }): boolean => {
+      if (useVirtualizedDocRef.current) {
+        const hit = findHeadingFlatListIndex(flattenedDocRef.current.headingEntries, req);
+        if (!hit) return false;
+        handledHeadingNonceRef.current = req.nonce;
+        pendingHeadingReqRef.current = null;
+        docFlatListRef.current?.scrollToIndex({
+          index: hit.index,
+          animated: true,
+          viewPosition: 0.08,
+        });
+        if (hit.slug !== lastReportedActiveHeadingRef.current) {
+          lastReportedActiveHeadingRef.current = hit.slug;
+          setActiveHeadingSlugStore(hit.slug);
+          onActiveHeadingChange?.(hit.slug);
+        }
+        return true;
+      }
       const entries = getMeasuredHeadingsAbs();
       if (entries.length === 0) return false;
       const candidates = [
@@ -1645,7 +1981,7 @@ const PageScreenInner = function PageScreen({
       scrollViewRef.current?.scrollTo({ y: Math.max(0, match.y - 12), animated: true });
       return true;
     },
-    [getMeasuredHeadingsAbs],
+    [getMeasuredHeadingsAbs, onActiveHeadingChange],
   );
 
   // Fulfill cross-page or RightInspectorDrawer scroll-to-heading requests
@@ -1653,6 +1989,8 @@ const PageScreenInner = function PageScreen({
     if (!scrollToHeadingRequest) return;
     if (handledHeadingNonceRef.current === scrollToHeadingRequest.nonce) return;
     pendingHeadingReqRef.current = scrollToHeadingRequest;
+    // Flush progressive block rendering immediately so distant headings measure right away
+    setHeadingFlushNonce((n) => n + 1);
     if (tryScrollToHeadingTarget(scrollToHeadingRequest)) return;
     const t1 = setTimeout(() => {
       if (pendingHeadingReqRef.current?.nonce === scrollToHeadingRequest.nonce) {
@@ -1677,9 +2015,12 @@ const PageScreenInner = function PageScreen({
       const past = scrollY > 56;
       if (past !== titleScrolledPastRef.current) {
         titleScrolledPastRef.current = past;
-        setTitleScrolledPast(past);
+        const nextHeader = { ...headerBaseStateRef.current, titleScrolledPast: past };
+        headerBaseStateRef.current = nextHeader;
+        setPageHeaderStateStore(nextHeader);
+        onHeaderStateChange?.(nextHeader);
       }
-      if (!onActiveHeadingChange || expandedBlock) return;
+      if (expandedBlock) return;
       const entries = getMeasuredHeadingsAbs();
       if (entries.length === 0) return;
       let activeSlug = entries[0].slug;
@@ -1692,10 +2033,11 @@ const PageScreenInner = function PageScreen({
       }
       if (activeSlug !== lastReportedActiveHeadingRef.current) {
         lastReportedActiveHeadingRef.current = activeSlug;
-        onActiveHeadingChange(activeSlug);
+        setActiveHeadingSlugStore(activeSlug);
+        onActiveHeadingChange?.(activeSlug);
       }
     },
-    [expandedBlock, getMeasuredHeadingsAbs, onActiveHeadingChange],
+    [expandedBlock, getMeasuredHeadingsAbs, onActiveHeadingChange, onHeaderStateChange],
   );
 
   const dailyAgendaItems = useMemo(() => {
@@ -1797,9 +2139,9 @@ const PageScreenInner = function PageScreen({
   }, [server.mode, server.vaults, server.activeVault]);
 
   const pageEditPolicy = useMemo(() => {
-    const { policy } = resolvePagePolicy(node.id, allNodes);
+    const { policy } = resolvePagePolicy(node.id, allNodes, nodesById);
     return canUserEditRow(policy, node, { isVaultOwner, username: server.username || "" });
-  }, [node, allNodes, isVaultOwner, server.username]);
+  }, [node, allNodes, nodesById, isVaultOwner, server.username]);
 
   const userPageLocked = node.props?._page_locked === "true";
   const pageLocked = !pageEditPolicy.allowed || isViewer || userPageLocked;
@@ -2202,15 +2544,16 @@ const PageScreenInner = function PageScreen({
 
   const updateEditorSelection = useCallback((nextSel: { start: number; end: number }) => {
     prevSelectionRef.current = nextSel;
-    setSelection(nextSel);
+    setSelectionTick((n) => n + 1);
     programmaticSelectionRef.current = nextSel;
     setProgrammaticSelection(nextSel);
   }, []);
 
   const insertSnippet = (before: string, after = "") => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const start = Math.min(selection.start, bodyDraft.length);
-    const end = Math.min(selection.end, bodyDraft.length);
+    const sel = prevSelectionRef.current;
+    const start = Math.min(sel.start, bodyDraft.length);
+    const end = Math.min(sel.end, bodyDraft.length);
     const selected = bodyDraft.slice(start, end);
     const next =
       bodyDraft.slice(0, start) + before + selected + after + bodyDraft.slice(end);
@@ -2229,8 +2572,8 @@ const PageScreenInner = function PageScreen({
 
   // Live `/command` filter context at cursor
   const slashFilterCtx = useMemo(
-    () => (editing ? getSlashFilterContext(bodyDraft, selection.start) : null),
-    [editing, bodyDraft, selection.start],
+    () => (editing ? getSlashFilterContext(bodyDraft, prevSelectionRef.current.start) : null),
+    [editing, bodyDraft, selectionTick],
   );
 
   const slashTokenKey = slashFilterCtx ? String(slashFilterCtx.start) : null;
@@ -2253,8 +2596,8 @@ const PageScreenInner = function PageScreen({
 
   // Live `#tag` autocomplete context & suggestions from vault nested tag tree
   const tagAutocompleteCtx = useMemo(
-    () => (editing ? getTagAutocompleteContext(bodyDraft, selection.start) : null),
-    [editing, bodyDraft, selection.start],
+    () => (editing ? getTagAutocompleteContext(bodyDraft, prevSelectionRef.current.start) : null),
+    [editing, bodyDraft, selectionTick],
   );
 
   const hasTagAutocomplete = tagAutocompleteCtx !== null;
@@ -2295,8 +2638,9 @@ const PageScreenInner = function PageScreen({
         nextBody = bodyDraft.slice(0, pos) + expanded.body + bodyDraft.slice(pos);
         nextCursor = pos + expanded.body.length;
       } else if (editing) {
-        const start = Math.max(0, Math.min(bodyDraft.length, selection.start));
-        const end = Math.max(start, Math.min(bodyDraft.length, selection.end));
+        const sel = prevSelectionRef.current;
+        const start = Math.max(0, Math.min(bodyDraft.length, sel.start));
+        const end = Math.max(start, Math.min(bodyDraft.length, sel.end));
         nextBody = bodyDraft.slice(0, start) + expanded.body + bodyDraft.slice(end);
         nextCursor = start + expanded.body.length;
       } else {
@@ -2332,9 +2676,17 @@ const PageScreenInner = function PageScreen({
       const patchPayload: {
         body_md: string;
         props?: Record<string, PropValue | null>;
+        models?: string[];
       } = { body_md: nextBody };
       if (Object.keys(propsDelta).length > 0) {
         patchPayload.props = propsDelta;
+      }
+      if (attachTemplateModels && (tpl.models?.length ?? 0) > 0) {
+        const curModels = node.models ?? [];
+        const mergedModels = Array.from(new Set([...curModels, ...tpl.models]));
+        if (mergedModels.length > curModels.length) {
+          patchPayload.models = mergedModels;
+        }
       }
 
       if (saveTimerRef.current) {
@@ -2362,10 +2714,10 @@ const PageScreenInner = function PageScreen({
       node.id,
       node.title,
       node.props,
+      node.models,
+      attachTemplateModels,
       bodyDraft,
       editing,
-      selection.start,
-      selection.end,
       applyBodyChange,
       updateEditorSelection,
       onSavePatch,
@@ -2399,6 +2751,13 @@ const PageScreenInner = function PageScreen({
           );
         }
         await onInsertTemplate(node, tpl.id);
+        if (attachTemplateModels && (tpl.models?.length ?? 0) > 0) {
+          const curModels = node.models ?? [];
+          const mergedModels = Array.from(new Set([...curModels, ...tpl.models]));
+          if (mergedModels.length > curModels.length) {
+            await onSavePatch(node.id, { models: mergedModels }).catch(() => {});
+          }
+        }
         return;
       }
 
@@ -2418,13 +2777,21 @@ const PageScreenInner = function PageScreen({
 
       await applyExpandedTemplate(tpl, tplBody, {}, insertCursor);
     },
-    [onHydrateNode, onInsertTemplate, flushSave, node, applyExpandedTemplate],
+    [
+      onHydrateNode,
+      onInsertTemplate,
+      flushSave,
+      node,
+      applyExpandedTemplate,
+      attachTemplateModels,
+      onSavePatch,
+    ],
   );
 
   const executeSlashCommand = (cmd: (typeof SLASH_COMMANDS)[number]) => {
     setSlashMenuOpen(false);
     setSlashDismissedKey(null);
-    const curPos = Math.min(selection.start, bodyDraft.length);
+    const curPos = Math.min(prevSelectionRef.current.start, bodyDraft.length);
     const ctx = getSlashFilterContext(bodyDraft, curPos);
     const insertAt = ctx ? ctx.start : curPos;
     const baseBody = ctx
@@ -2497,8 +2864,9 @@ const PageScreenInner = function PageScreen({
 
   // Note Composer: open Extract to New Note modal (selection or current heading section)
   const openExtractComposer = useCallback(() => {
-    const start = Math.max(0, Math.min(bodyDraft.length, Math.min(selection.start, selection.end)));
-    const end = Math.max(0, Math.min(bodyDraft.length, Math.max(selection.start, selection.end)));
+    const sel = prevSelectionRef.current;
+    const start = Math.max(0, Math.min(bodyDraft.length, Math.min(sel.start, sel.end)));
+    const end = Math.max(0, Math.min(bodyDraft.length, Math.max(sel.start, sel.end)));
     const selectedText = bodyDraft.slice(start, end).trim();
 
     if (editing && end > start && selectedText.length > 0) {
@@ -2545,7 +2913,7 @@ const PageScreenInner = function PageScreen({
       title: chosen.text,
       preview: secPreview.slice(0, 200),
     });
-  }, [bodyDraft, editing, selection.start, selection.end]);
+  }, [bodyDraft, editing]);
 
   const handleConfirmExtract = useCallback(async () => {
     if (!extractModal || !onCreateExtractedNote) return;
@@ -2608,11 +2976,16 @@ const PageScreenInner = function PageScreen({
   // Detect active `[[query` autocomplete at cursor while editing
   const wikilinkQuery = useMemo(() => {
     if (!editing) return null;
-    const pos = Math.min(selection.start, bodyDraft.length);
+    const pos = Math.min(prevSelectionRef.current.start, bodyDraft.length);
     const before = bodyDraft.slice(Math.max(0, pos - 60), pos);
     const m = /\[\[([^\]\n]*)$/.exec(before);
     return m ? m[1] : null;
-  }, [editing, selection.start, bodyDraft]);
+  }, [editing, selectionTick, bodyDraft]);
+
+  // Keep autocomplete signature ref in sync so onSelectionChange skips re-renders when unchanged
+  lastAutocompleteSigRef.current = editing
+    ? `${slashFilterCtx ? `${slashFilterCtx.start}:${slashFilterCtx.query}` : ""}|${tagAutocompleteCtx ? `${tagAutocompleteCtx.start}:${tagAutocompleteCtx.query}` : ""}|${wikilinkQuery ?? ""}`
+    : "";
 
   const wikilinkActive = wikilinkQuery !== null;
   const wikilinkIndex = useMemo(
@@ -2625,8 +2998,24 @@ const PageScreenInner = function PageScreen({
     return queryWikilinkSuggestions(wikilinkIndex, wikilinkQuery, node.id, bodyDraft);
   }, [wikilinkQuery, wikilinkIndex, node.id, bodyDraft]);
 
-  // Checklist statistics & controls (ignoring fenced code blocks)
-  const checklistStats = useMemo(() => countMarkdownChecklist(displayBody), [displayBody]);
+  // Checklist statistics & controls (debounced 300ms while editing, immediate when reading)
+  const [debouncedChecklistBody, setDebouncedChecklistBody] = useState(displayBody);
+  useEffect(() => {
+    if (!editing) {
+      setDebouncedChecklistBody(displayBody);
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedChecklistBody(displayBody);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [displayBody, editing, node.id]);
+
+  const effectiveChecklistBody = editing ? debouncedChecklistBody : displayBody;
+  const checklistStats = useMemo(
+    () => countMarkdownChecklist(effectiveChecklistBody),
+    [effectiveChecklistBody],
+  );
 
   const handleSortChecklist = () => {
     if (pageLocked || bodyUnavailable) return;
@@ -3074,18 +3463,23 @@ const PageScreenInner = function PageScreen({
       } else if (scope === "global") {
         list = allNodes;
       } else if (scope === "subtree") {
-        const descendants = new Set<number>();
+        const { byParent } = getNodeTreeIndex(allNodes);
+        const descendants: TrackrNode[] = [];
+        const visited = new Set<number>();
         const queue = [blk.container_id];
         for (let head = 0; head < queue.length; head++) {
           const cid = queue[head];
-          for (const n of allNodes) {
-            if (n.parent_id === cid && !descendants.has(n.id)) {
-              descendants.add(n.id);
-              queue.push(n.id);
+          const children = byParent.get(cid);
+          if (!children) continue;
+          for (const child of children) {
+            if (!visited.has(child.id)) {
+              visited.add(child.id);
+              descendants.push(child);
+              queue.push(child.id);
             }
           }
         }
-        list = allNodes.filter((n) => descendants.has(n.id));
+        list = descendants;
       } else {
         list = allNodes.filter((n) => n.parent_id === blk.container_id);
       }
@@ -3141,7 +3535,10 @@ const PageScreenInner = function PageScreen({
     pageHeaderActionsRef.current = {
       toggleEdit: () => toggleEditRef.current(),
       openMenu: () => setActionsOpen(true),
-      scrollToTop: () => scrollViewRef.current?.scrollTo({ y: 0, animated: true }),
+      scrollToTop: () => {
+        scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+        docFlatListRef.current?.scrollToOffset({ offset: 0, animated: true });
+      },
     };
     return () => {
       pageHeaderActionsRef.current = null;
@@ -3153,14 +3550,17 @@ const PageScreenInner = function PageScreen({
   const singleViewerName = viewerCount === 1 ? presenceViewers[0]?.name : undefined;
 
   useEffect(() => {
-    onHeaderStateChange?.({
+    const nextHeader: PageHeaderState = {
       canEditToggle,
       bodyUnavailable,
       uploading,
       viewerCount,
       singleViewerName,
-      titleScrolledPast,
-    });
+      titleScrolledPast: titleScrolledPastRef.current,
+    };
+    headerBaseStateRef.current = nextHeader;
+    setPageHeaderStateStore(nextHeader);
+    onHeaderStateChange?.(nextHeader);
   }, [
     onHeaderStateChange,
     canEditToggle,
@@ -3168,8 +3568,221 @@ const PageScreenInner = function PageScreen({
     uploading,
     viewerCount,
     singleViewerName,
-    titleScrolledPast,
   ]);
+
+  // Stable callbacks for CollectionView (memo) and MarkdownView (memo)
+  const handleCollectionUpdateRowProps = useCallback(
+    (row: TrackrNode, patch: Record<string, PropValue | null>) => {
+      void onSavePatchRef.current(row.id, { props: patch });
+    },
+    [],
+  );
+  const handleCollectionUpdateRow = useCallback(
+    (
+      row: TrackrNode,
+      patch: { title?: string; body_md?: string; props?: Record<string, PropValue | null> },
+    ) => onSavePatchRef.current(row.id, patch),
+    [],
+  );
+  const handleCollectionEditBlock = useCallback((b: PageBlock) => setEditingBlock(b), []);
+
+  const bodyDraftRef = useRef(bodyDraft);
+  bodyDraftRef.current = bodyDraft;
+  const applyBodyChangeRef = useRef(applyBodyChange);
+  applyBodyChangeRef.current = applyBodyChange;
+  const enterEditModeRef = useRef(enterEditMode);
+  enterEditModeRef.current = enterEditMode;
+  const handleToggleTaskRef = useRef(handleToggleTask);
+  handleToggleTaskRef.current = handleToggleTask;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+
+  const stableEditingBlockRange = useMemo(
+    () =>
+      inlineBlockEdit && !pageLocked
+        ? { startLine: inlineBlockEdit.startLine, endLine: inlineBlockEdit.endLine }
+        : null,
+    [inlineBlockEdit?.startLine, inlineBlockEdit?.endLine, pageLocked],
+  );
+
+  const handleTapMarkdownBlock = useCallback((realStart: number, realEnd: number) => {
+    let baseBody = bodyDraftRef.current || "";
+    const activeInline = inlineBlockEditRef.current;
+    if (activeInline) {
+      const prevLines = baseBody.replace(/\r\n/g, "\n").split("\n");
+      prevLines.splice(
+        activeInline.startLine,
+        activeInline.endLine - activeInline.startLine + 1,
+        ...activeInline.draft.split("\n"),
+      );
+      baseBody = prevLines.join("\n");
+      applyBodyChangeRef.current(baseBody);
+    }
+    const lines = baseBody.replace(/\r\n/g, "\n").split("\n");
+    const slice = lines.slice(realStart, realEnd + 1).join("\n");
+    void Haptics.selectionAsync();
+    setInlineBlockEdit({
+      startLine: realStart,
+      endLine: realEnd,
+      draft: slice,
+    });
+  }, []);
+
+  const handleInlineDraftSync = useCallback((nextDraft: string) => {
+    if (inlineBlockEditRef.current) {
+      inlineBlockEditRef.current = { ...inlineBlockEditRef.current, draft: nextDraft };
+    }
+  }, []);
+
+  const handleInlineFullMarkdown = useCallback((draftText: string) => {
+    const cur = inlineBlockEditRef.current;
+    if (cur) {
+      const lines = (bodyDraftRef.current || "").replace(/\r\n/g, "\n").split("\n");
+      lines.splice(cur.startLine, cur.endLine - cur.startLine + 1, ...draftText.split("\n"));
+      applyBodyChangeRef.current(lines.join("\n"));
+    }
+    inlineBlockEditRef.current = null;
+    setInlineBlockEdit(null);
+    enterEditModeRef.current();
+  }, []);
+
+  const handleInlineCancel = useCallback(() => {
+    inlineBlockEditRef.current = null;
+    setInlineBlockEdit(null);
+  }, []);
+
+  const handleInlineDone = useCallback((draftText: string) => {
+    const cur = inlineBlockEditRef.current;
+    if (cur) {
+      const lines = (bodyDraftRef.current || "").replace(/\r\n/g, "\n").split("\n");
+      lines.splice(cur.startLine, cur.endLine - cur.startLine + 1, ...draftText.split("\n"));
+      applyBodyChangeRef.current(lines.join("\n"));
+    }
+    inlineBlockEditRef.current = null;
+    setInlineBlockEdit(null);
+    void Haptics.selectionAsync();
+  }, []);
+
+  const handleInlineCopy = useCallback((draftText: string) => {
+    void Clipboard.setStringAsync(draftText);
+    void Haptics.selectionAsync();
+    onNotifyRef.current?.("Copied block");
+  }, []);
+
+  const pageFontProp =
+    node.props?._page_font === "serif" ||
+    node.props?._page_font === "mono" ||
+    node.props?._page_font === "sans"
+      ? (node.props._page_font as "sans" | "serif" | "mono")
+      : undefined;
+
+  const renderInlineBlockEditorStable = useMemo(() => {
+    if (!inlineBlockEdit || pageLocked) return undefined;
+    const initialDraft = inlineBlockEdit.draft;
+    return () => (
+      <InlineBlockEditorCard
+        initialDraft={initialDraft}
+        pageFont={pageFontProp}
+        onDraftSync={handleInlineDraftSync}
+        onFullMarkdown={handleInlineFullMarkdown}
+        onCancel={handleInlineCancel}
+        onDone={handleInlineDone}
+        onCopy={handleInlineCopy}
+      />
+    );
+  }, [
+    inlineBlockEdit?.startLine,
+    inlineBlockEdit?.endLine,
+    inlineBlockEdit?.draft,
+    pageLocked,
+    pageFontProp,
+    handleInlineDraftSync,
+    handleInlineFullMarkdown,
+    handleInlineCancel,
+    handleInlineDone,
+    handleInlineCopy,
+  ]);
+
+  const handleJumpToHeadingStable = useCallback(
+    (slug: string) => {
+      if (useVirtualizedDocRef.current) {
+        const hit = findHeadingFlatListIndex(flattenedDocRef.current.headingEntries, {
+          slug,
+          text: slug,
+        });
+        if (hit) {
+          docFlatListRef.current?.scrollToIndex({
+            index: hit.index,
+            animated: true,
+            viewPosition: 0.08,
+          });
+          if (hit.slug !== lastReportedActiveHeadingRef.current) {
+            lastReportedActiveHeadingRef.current = hit.slug;
+            setActiveHeadingSlugStore(hit.slug);
+            onActiveHeadingChange?.(hit.slug);
+          }
+        }
+        return;
+      }
+      setHeadingFlushNonce((n) => n + 1);
+      const entries = getMeasuredHeadingsAbs();
+      const hit = entries.find((e) => e.slug === slug);
+      const y = hit?.y ?? headingYMapRef.current[slug];
+      if (typeof y === "number") {
+        scrollViewRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
+      }
+    },
+    [getMeasuredHeadingsAbs, onActiveHeadingChange],
+  );
+
+  const handleToggleTaskStable = useCallback((realLine: number) => {
+    handleToggleTaskRef.current(realLine);
+  }, []);
+
+  const tryScrollToHeadingTargetRef = useRef(tryScrollToHeadingTarget);
+  tryScrollToHeadingTargetRef.current = tryScrollToHeadingTarget;
+  const segmentHeadingHandlersRef = useRef<
+    Map<
+      number,
+      {
+        onHeadingLayout: (slug: string, relY: number) => void;
+        onHeadingsMeasured: (positions: Record<string, number>) => void;
+      }
+    >
+  >(new Map());
+  const getSegmentHeadingHandlers = useCallback((idx: number) => {
+    let entry = segmentHeadingHandlersRef.current.get(idx);
+    if (!entry) {
+      entry = {
+        onHeadingLayout: (slug: string, relY: number) => {
+          const segMap = segmentHeadingsRef.current[idx] ?? {};
+          if (segMap[slug] !== relY) {
+            segMap[slug] = relY;
+            segmentHeadingsRef.current[idx] = segMap;
+            measuredHeadingsCacheRef.current = null;
+          }
+          const absY = bodyContainerYRef.current + (segmentYMapRef.current[idx] ?? 0) + relY;
+          headingYMapRef.current[slug] = absY;
+          if (pendingHeadingReqRef.current) {
+            tryScrollToHeadingTargetRef.current(pendingHeadingReqRef.current);
+          }
+        },
+        onHeadingsMeasured: (positions: Record<string, number>) => {
+          segmentHeadingsRef.current[idx] = { ...positions };
+          measuredHeadingsCacheRef.current = null;
+          const segOffset = bodyContainerYRef.current + (segmentYMapRef.current[idx] ?? 0);
+          for (const [slug, relY] of Object.entries(positions)) {
+            headingYMapRef.current[slug] = segOffset + relY;
+          }
+          if (pendingHeadingReqRef.current) {
+            tryScrollToHeadingTargetRef.current(pendingHeadingReqRef.current);
+          }
+        },
+      };
+      segmentHeadingHandlersRef.current.set(idx, entry);
+    }
+    return entry;
+  }, []);
 
   const { filledPropRows, emptyPropRows } = useMemo(() => {
     const filled: PropRowSpec[] = [];
@@ -3402,6 +4015,7 @@ const PageScreenInner = function PageScreen({
           hostPage={node}
           rows={rowsForBlock(blk)}
           allNodes={allNodes}
+          vaultMetaIndex={effectiveVaultIndex}
           allBlocks={blocks}
           availableModels={scopedModels}
           modelForm={resolveModelFormForBlock(blk)}
@@ -3643,6 +4257,7 @@ const PageScreenInner = function PageScreen({
                             text={item.text}
                             server={server}
                             allNodes={allNodes}
+                            _resolvedLinkSet={effectiveVaultIndex.resolvedLinkSet}
                             currentNode={node}
                             onHydrateNode={onHydrateNode}
                             sourceLines={item.sourceLines}
@@ -4086,13 +4701,7 @@ const PageScreenInner = function PageScreen({
                                       ]}
                                       onPress={() => {
                                         const low = linkedTarget.toLowerCase();
-                                        const match = allNodes.find(
-                                          (n) =>
-                                            !isTrashedNode(n) &&
-                                            !isTemplateNode(n) &&
-                                            !isBackingList(n) &&
-                                            (n.title || "").trim().toLowerCase() === low,
-                                        );
+                                        const match = effectiveVaultIndex.byTitleLower.get(low);
                                         if (match) onSelectNode(match);
                                         else onOpenWikilink(linkedTarget);
                                       }}
@@ -4233,6 +4842,894 @@ const PageScreenInner = function PageScreen({
       </View>
     );
   };
+
+  const smallTextProp = node.props?._small_text === "true";
+
+  const canPotentiallyVirtualizeDoc =
+    !displayEditing &&
+    !isFullCollection &&
+    !expandedBlock &&
+    !isCanvas &&
+    !bodyPendingLoad &&
+    !(!displayBody && node.body_omitted);
+
+  const flattenedDoc = useMemo(() => {
+    if (!canPotentiallyVirtualizeDoc) return EMPTY_FLATTENED_DOC;
+    // Fast O(L) line-count pre-check: a note with <= 60 lines cannot exceed 60 MdBlocks
+    let roughLines = 0;
+    for (let i = 0; i < pageFlow.segments.length; i += 1) {
+      const seg = pageFlow.segments[i];
+      if (seg.kind === "row") {
+        roughLines += 1;
+      } else {
+        const t = seg.text;
+        let nl = 1;
+        for (let j = 0; j < t.length; j += 1) {
+          if (t.charCodeAt(j) === 10) nl += 1;
+        }
+        roughLines += nl;
+      }
+      if (roughLines > VIRTUALIZED_DOC_BLOCK_THRESHOLD) break;
+    }
+    if (roughLines <= VIRTUALIZED_DOC_BLOCK_THRESHOLD) return EMPTY_FLATTENED_DOC;
+    return flattenPageSegmentsForFlatList(pageFlow.segments, {
+      collapsedHeadings: docCollapsedHeadings,
+      server,
+    });
+  }, [canPotentiallyVirtualizeDoc, pageFlow.segments, docCollapsedHeadings, server]);
+
+  const useVirtualizedDoc =
+    canPotentiallyVirtualizeDoc &&
+    flattenedDoc.totalBlocks > VIRTUALIZED_DOC_BLOCK_THRESHOLD;
+
+  useVirtualizedDocRef.current = useVirtualizedDoc;
+  flattenedDocRef.current = flattenedDoc;
+
+  const docMdCtx = useMarkdownRenderContext({
+    allNodes,
+    resolvedLinkSet: effectiveVaultIndex.resolvedLinkSet,
+    pageFont: pageFontProp,
+    smallText: smallTextProp,
+    onJumpToHeading: handleJumpToHeadingStable,
+    onOpenWikilink,
+    onOpenTag,
+  });
+
+  const docSegToggleHandlersRef = useRef<
+    Map<
+      number,
+      {
+        onToggleHeadingFold: (bIdx: number) => void;
+        onToggleDetails: (bIdx: number, nextOpen: boolean) => void;
+      }
+    >
+  >(new Map());
+  const getDocSegToggleHandlers = useCallback((segIdx: number) => {
+    let entry = docSegToggleHandlersRef.current.get(segIdx);
+    if (!entry) {
+      entry = {
+        onToggleHeadingFold: (bIdx: number) => {
+          const k = `${segIdx}:${bIdx}`;
+          setDocCollapsedHeadings((prev) => ({ ...prev, [k]: !prev[k] }));
+        },
+        onToggleDetails: (bIdx: number, nextOpen: boolean) => {
+          const k = `${segIdx}:${bIdx}`;
+          setDocToggleOpenMap((prev) => ({ ...prev, [k]: nextOpen }));
+        },
+      };
+      docSegToggleHandlersRef.current.set(segIdx, entry);
+    }
+    return entry;
+  }, []);
+
+  const onActiveHeadingChangeRef = useRef(onActiveHeadingChange);
+  onActiveHeadingChangeRef.current = onActiveHeadingChange;
+  const docViewabilityConfigRef = useRef({ itemVisiblePercentThreshold: 15, minimumViewTime: 60 });
+  const onDocViewableItemsChangedRef = useRef(
+    ({ viewableItems }: { viewableItems: Array<{ index?: number | null }> }) => {
+      if (!useVirtualizedDocRef.current) return;
+      const headings = flattenedDocRef.current.headingEntries;
+      if (headings.length === 0) return;
+      let minIdx = Number.POSITIVE_INFINITY;
+      for (const vt of viewableItems) {
+        if (typeof vt.index === "number" && vt.index < minIdx) {
+          minIdx = vt.index;
+        }
+      }
+      if (!Number.isFinite(minIdx)) return;
+      let activeSlug = headings[0].slug;
+      for (const h of headings) {
+        if (h.index <= minIdx) {
+          activeSlug = h.slug;
+        } else {
+          break;
+        }
+      }
+      if (activeSlug !== lastReportedActiveHeadingRef.current) {
+        lastReportedActiveHeadingRef.current = activeSlug;
+        setActiveHeadingSlugStore(activeSlug);
+        onActiveHeadingChangeRef.current?.(activeSlug);
+      }
+    },
+  );
+
+  const renderBlockRowRef = useRef(renderBlockRow);
+  renderBlockRowRef.current = renderBlockRow;
+
+  const renderDocFlatListItem = useCallback(
+    ({ item }: { item: VirtualizedDocItem }) => {
+      if (item.kind === "embed-row") {
+        const seg = item.segment;
+        return <>{renderBlockRowRef.current(seg.row, item.segIdx, seg.lead, seg.cellIds)}</>;
+      }
+      if (item.kind === "md-footnotes") {
+        return (
+          <MarkdownFootnotesSection
+            footnotes={item.footnotes}
+            fontFamilyStyle={docMdCtx.fontFamilyStyle}
+            scaleFactor={docMdCtx.scaleFactor}
+            renderInline={docMdCtx.renderInline}
+          />
+        );
+      }
+      const { block, segIdx, bIdx, segText, sourceLines, segBlocks } = item;
+      const range =
+        "startLine" in block && "endLine" in block
+          ? mapDocBlockRange(sourceLines, block.startLine, block.endLine)
+          : null;
+      const isEditing = Boolean(
+        stableEditingBlockRange &&
+          renderInlineBlockEditorStable &&
+          range &&
+          range[0] === stableEditingBlockRange.startLine &&
+          range[1] === stableEditingBlockRange.endLine,
+      );
+      const toggleKey = `${segIdx}:${bIdx}`;
+      const isToggleOpen =
+        block.type === "toggle" ? (docToggleOpenMap[toggleKey] ?? block.defaultOpen) : false;
+      const handlers = getDocSegToggleHandlers(segIdx);
+
+      return (
+        <MarkdownBlockRow
+          block={block}
+          bIdx={bIdx}
+          allBlocks={block.type === "toc" ? segBlocks : EMPTY_MD_BLOCKS}
+          text={block.type === "transclusion" ? segText : ""}
+          server={server}
+          allNodes={allNodes}
+          currentNode={node}
+          sourceLines={sourceLines}
+          resolvedLinkSet={docMdCtx.resolvedLinkSet}
+          galleryImages={
+            block.type === "image" ? flattenedDoc.galleryImages : EMPTY_LIGHTBOX_IMAGES
+          }
+          pageFont={pageFontProp}
+          smallText={smallTextProp}
+          _nestDepth={0}
+          fontFamilyStyle={docMdCtx.fontFamilyStyle}
+          bodyTextStyle={docMdCtx.bodyTextStyle}
+          bodyLineHeight={docMdCtx.bodyLineHeight}
+          quoteTextStyle={docMdCtx.quoteTextStyle}
+          scaleFactor={docMdCtx.scaleFactor}
+          lineHeightMult={docMdCtx.lineHeightMult}
+          isEditing={isEditing}
+          isHeadingFoldable={item.isHeadingFoldable}
+          isHeadingCollapsed={item.isHeadingCollapsed}
+          isToggleOpen={isToggleOpen}
+          rangeStart={range ? range[0] : null}
+          rangeEnd={range ? range[1] : null}
+          editingBlockRange={isEditing || block.type === "toggle" ? stableEditingBlockRange : null}
+          renderInlineBlockEditor={
+            isEditing || block.type === "toggle" ? renderInlineBlockEditorStable : undefined
+          }
+          renderInline={docMdCtx.renderInline}
+          onToggleHeadingFold={handlers.onToggleHeadingFold}
+          onToggleDetails={handlers.onToggleDetails}
+          onHeadingMeasured={NOOP_HEADING_MEASURED}
+          hasHeadingMeasureListener={false}
+          onOpenLightbox={setDocLightboxState}
+          onOpenNode={onSelectNode}
+          onOpenWikilink={onOpenWikilink}
+          onOpenTag={onOpenTag}
+          onJumpToHeading={handleJumpToHeadingStable}
+          onHydrateNode={onHydrateNode}
+          onSaveSyncedBody={pageLocked || isViewer ? undefined : onSaveSyncedBody}
+          onToggleTask={pageLocked ? undefined : handleToggleTaskStable}
+          onTapBlock={pageLocked ? undefined : handleTapMarkdownBlock}
+        />
+      );
+    },
+    [
+      docMdCtx,
+      stableEditingBlockRange,
+      renderInlineBlockEditorStable,
+      docToggleOpenMap,
+      getDocSegToggleHandlers,
+      server,
+      allNodes,
+      node,
+      flattenedDoc.galleryImages,
+      pageFontProp,
+      smallTextProp,
+      onSelectNode,
+      onOpenWikilink,
+      onOpenTag,
+      handleJumpToHeadingStable,
+      onHydrateNode,
+      pageLocked,
+      isViewer,
+      onSaveSyncedBody,
+      handleToggleTaskStable,
+      handleTapMarkdownBlock,
+    ],
+  );
+
+  // Memoize pageHeaderEl so state updates in modals, sheets, or virtualized body blocks
+  // do not recreate the entire cover/title/properties/agenda header subtree.
+  const pageHeaderEl = useMemo(() => {
+    const rawCover = typeof node.props?.cover === "string" ? node.props.cover.trim() : "";
+    const rawIcon = typeof node.props?.icon === "string" ? node.props.icon.trim() : "";
+    const gradPreset = rawCover.startsWith("gradient:")
+      ? (COVER_GRADIENTS.find((g) => g.id === rawCover) ?? null)
+      : null;
+    const coverSource = !gradPreset && rawCover ? authenticatedImageSource(server, rawCover) : null;
+
+    return (
+      <View style={{ gap: 8 }}>
+        {/* Quiet Borderless Daily Note Prev / Next Bar */}
+        {adjacentDailyTitles && onOpenOrCreatePeriodicNote && (
+          <View style={styles.dailyNavRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Open yesterday ${adjacentDailyTitles.yesterday}`}
+              hitSlop={8}
+              style={styles.dailyNavBtn}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                void onOpenOrCreatePeriodicNote(adjacentDailyTitles.yesterday, {
+                  body_md: `## ${adjacentDailyTitles.yesterday}\n\n- [ ] `,
+                  props: { date: adjacentDailyTitles.yesterday },
+                });
+              }}
+            >
+              <Text style={[styles.dailyNavTxt, { color: theme.textMuted }]}>
+                ← Yesterday
+              </Text>
+              <Text style={[styles.dailyNavDate, { color: theme.textDim }]}>
+                {adjacentDailyTitles.yesterday}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Open tomorrow ${adjacentDailyTitles.tomorrow}`}
+              hitSlop={8}
+              style={styles.dailyNavBtn}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                void onOpenOrCreatePeriodicNote(adjacentDailyTitles.tomorrow, {
+                  body_md: `## ${adjacentDailyTitles.tomorrow}\n\n- [ ] `,
+                  props: { date: adjacentDailyTitles.tomorrow },
+                });
+              }}
+            >
+              <Text style={[styles.dailyNavDate, { color: theme.textDim }]}>
+                {adjacentDailyTitles.tomorrow}
+              </Text>
+              <Text style={[styles.dailyNavTxt, { color: theme.textMuted }]}>
+                Tomorrow →
+              </Text>
+            </Pressable>
+          </View>
+        )}
+
+        {/* Page Cover Banner & Optional Icon Badge */}
+        {rawCover && (gradPreset || coverSource) ? (
+          <Pressable
+            disabled={pageLocked}
+            style={[styles.coverBanner, { borderColor: theme.border }]}
+            onPress={() => {
+              if (!pageLocked) setCoverSheetOpen(true);
+            }}
+          >
+            {gradPreset ? (
+              <CoverGradientSvg preset={gradPreset} height={96} />
+            ) : coverSource ? (
+              <CachedAuthImage
+                source={coverSource}
+                alt="Cover"
+                style={{ width: "100%", height: 96 }}
+                resizeMode="cover"
+                resizeMethod="resize"
+              />
+            ) : null}
+          </Pressable>
+        ) : null}
+
+        {isTemplateNode(node) && (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              paddingHorizontal: 10,
+              paddingVertical: 8,
+              borderRadius: 10,
+              backgroundColor: theme.accentBg,
+              borderWidth: 1,
+              borderColor: theme.accentBorder,
+            }}
+          >
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Text style={{ fontSize: 12, fontWeight: "700", color: theme.accent }}>
+                ⊞ Template
+              </Text>
+              <Text style={{ fontSize: 11.5, color: theme.textMuted }} numberOfLines={2}>
+                Lives in Templates · move it out to turn into a normal page
+              </Text>
+            </View>
+            {onUseTemplate && !isViewer ? (
+              <Pressable
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 8,
+                  backgroundColor: theme.accent,
+                }}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  void (async () => {
+                    if (dirtyRef.current) {
+                      await flushSave(titleDraft, bodyDraft);
+                    }
+                    await onUseTemplate(node);
+                  })();
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: "700", color: theme.accentText }}>
+                  Use template
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
+
+        {pageLocked && (
+          <View
+            style={{
+              paddingHorizontal: 10,
+              paddingVertical: 7,
+              borderRadius: 8,
+              backgroundColor: theme.warnBg,
+              borderWidth: 1,
+              borderColor: theme.warn,
+            }}
+          >
+            <Text style={{ fontSize: 12, color: theme.warn, fontWeight: "600" }}>
+              {pageEditPolicy.reason
+                ? `Read-only: ${pageEditPolicy.reason}`
+                : "Read-only (viewer access)"}
+            </Text>
+          </View>
+        )}
+
+        <View style={styles.titleLineRow}>
+          {rawIcon ? (
+            <Pressable
+              disabled={pageLocked}
+              style={[
+                styles.pageIconBadge,
+                { backgroundColor: theme.bgElevated, borderColor: theme.border },
+              ]}
+              onPress={() => {
+                if (!pageLocked) setCoverSheetOpen(true);
+              }}
+            >
+              <Text style={[styles.pageIconTxt, { color: theme.text }]}>{rawIcon}</Text>
+            </Pressable>
+          ) : null}
+          <TextInput
+            style={[
+              styles.inlineTitleInput,
+              {
+                flex: 1,
+                color: theme.text,
+                fontSize: scaledFont(26, scaleFactor),
+                lineHeight: Math.round(scaledFont(26, scaleFactor) * 1.24),
+                fontFamily: getEditorFontFamily(editorFont),
+              },
+            ]}
+            value={displayTitle}
+            editable={!pageLocked}
+            placeholder="Untitled"
+            placeholderTextColor={theme.textDim}
+            keyboardAppearance={theme.mode}
+            multiline
+            blurOnSubmit
+            returnKeyType="next"
+            onSubmitEditing={() => {
+              if (!isCollectionPage(node) && !pageLocked && !bodyUnavailable) {
+                enterEditMode();
+              }
+            }}
+            onChangeText={(t) => {
+              const clean = t.replace(/[\r\n]+/g, " ");
+              setTitleDraft(clean);
+              scheduleAutosave(clean, bodyDraft);
+            }}
+            onBlur={() => {
+              if (dirtyRef.current) {
+                void flushSave(titleDraft, bodyDraft);
+              }
+            }}
+          />
+        </View>
+
+        {/* Editable Page Description (hidden when empty until triggered from ⋯ menu) */}
+        {(displayDesc.trim().length > 0 || editingDesc) && (
+          <TextInput
+            ref={descInputRef}
+            style={{
+              fontSize: scaledFont(14, scaleFactor),
+              lineHeight: Math.round(scaledFont(14, scaleFactor) * 1.45),
+              fontFamily: getEditorFontFamily(editorFont),
+              color: theme.textSoft,
+              paddingVertical: 2,
+              marginTop: -2,
+            }}
+            value={displayDesc}
+            editable={!pageLocked}
+            placeholder="Add a description..."
+            placeholderTextColor={theme.textDim}
+            keyboardAppearance={theme.mode}
+            onChangeText={(t) => {
+              descDraftRef.current = t;
+              setDescDraft(t);
+            }}
+            onEndEditing={() => {
+              const prev = savedDescRef.current;
+              const next = descDraft.trim();
+              if (next !== prev) {
+                savedDescRef.current = next;
+                handlePropUpdate("description", next || null);
+              }
+              if (!next) setEditingDesc(false);
+            }}
+          />
+        )}
+
+        {/* Inline Attached Model Chips (only shown when at least one model is attached) */}
+        {(node.models?.length ?? 0) > 0 && (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 2 }}>
+            {(node.models ?? []).map((mName) => (
+              <Pressable
+                key={mName}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  borderRadius: 999,
+                  backgroundColor: theme.accentBg,
+                  borderWidth: 1,
+                  borderColor: theme.accentBorder,
+                }}
+                onPress={() => {
+                  if (!pageLocked) setModelPickerOpen(true);
+                }}
+              >
+                <IconLayers size={11} color={theme.accent} />
+                <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>
+                  {formatModelDisplayName(mName)}
+                </Text>
+              </Pressable>
+            ))}
+            {!pageLocked && scopedModels.length > 0 && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Manage models"
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  paddingHorizontal: 7,
+                  paddingVertical: 3,
+                  borderRadius: 999,
+                  backgroundColor: theme.bgElevated,
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                }}
+                onPress={() => setModelPickerOpen(true)}
+              >
+                <IconPlus size={11} color={theme.textMuted} />
+              </Pressable>
+            )}
+          </View>
+        )}
+
+        {/* Checklist Progress + Sort/Clear Controls */}
+        {!isFullCollection && !isCanvas && checklistStats.total > 0 && (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 8,
+              paddingHorizontal: 10,
+              paddingVertical: 7,
+              borderRadius: 9,
+              backgroundColor: theme.bgCard,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: theme.border,
+            }}
+          >
+            <IconCheckSquare size={14} color={theme.ok} />
+            <Text style={{ fontSize: 12, fontWeight: "600", color: theme.textSoft }}>
+              {checklistStats.done}/{checklistStats.total} done
+            </Text>
+            <View
+              style={{
+                flex: 1,
+                height: 5,
+                borderRadius: 3,
+                backgroundColor: theme.pillBg,
+                overflow: "hidden",
+              }}
+            >
+              <View
+                style={{
+                  width: `${Math.round((checklistStats.done / checklistStats.total) * 100)}%`,
+                  height: "100%",
+                  backgroundColor: theme.ok,
+                }}
+              />
+            </View>
+            {!pageLocked && checklistStats.done > 0 && (
+              <>
+                <Pressable onPress={handleSortChecklist}>
+                  <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>Sort</Text>
+                </Pressable>
+                <Pressable onPress={handleClearCompletedTasks}>
+                  <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.textMuted }}>Clear</Text>
+                </Pressable>
+              </>
+            )}
+          </View>
+        )}
+
+        {/* Inline Collapsible Properties Panel */}
+        {renderInlineProperties()}
+
+        {/* Actionable Daily Agenda Strip for YYYY-MM-DD Daily Notes */}
+        {isDailyNote && dailyAgendaItems.length > 0 && (
+          <View
+            style={[
+              styles.agendaBox,
+              { backgroundColor: theme.bgCard, borderColor: theme.border },
+            ]}
+          >
+            <View style={styles.sectionHeadRow}>
+              <IconCalendar size={13} color={theme.accent} />
+              <Text style={[styles.sectionHeadTxt, { color: theme.textMuted, flex: 1 }]}>
+                Agenda · {node.title} ({dailyAgendaItems.length})
+              </Text>
+            </View>
+            {dailyAgendaItems.map((entry) => {
+              const item = entry.node;
+              return (
+                <View
+                  key={item.id}
+                  style={[
+                    styles.childRow,
+                    {
+                      borderTopColor: theme.rowSep,
+                      flexDirection: "column",
+                      alignItems: "stretch",
+                      gap: 6,
+                      paddingVertical: 9,
+                    },
+                  ]}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Pressable
+                      disabled={pageLocked}
+                      hitSlop={8}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: entry.done }}
+                      onPress={() => handleToggleAgendaDone(item, entry.done)}
+                    >
+                      {entry.done ? (
+                        <IconCheckSquare size={17} color={theme.ok} />
+                      ) : (
+                        <IconSquare size={17} color={theme.textMuted} />
+                      )}
+                    </Pressable>
+                    <Pressable
+                      style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        onSelectNode(item);
+                      }}
+                    >
+                      {entry.timeLabel ? (
+                        <View
+                          style={{
+                            paddingHorizontal: 6,
+                            paddingVertical: 1.5,
+                            borderRadius: 5,
+                            backgroundColor: theme.pillBg,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: "700", color: theme.accent }}>
+                            {entry.timeLabel}
+                          </Text>
+                        </View>
+                      ) : null}
+                      <Text
+                        style={[
+                          styles.childTitle,
+                          {
+                            color: entry.done ? theme.textMuted : theme.text,
+                            textDecorationLine: entry.done ? "line-through" : "none",
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {item.title || "Untitled"}
+                      </Text>
+                      {entry.isOverdue && (
+                        <View
+                          style={{
+                            paddingHorizontal: 6,
+                            paddingVertical: 1.5,
+                            borderRadius: 5,
+                            backgroundColor: theme.warnBg,
+                            borderWidth: StyleSheet.hairlineWidth,
+                            borderColor: theme.warn,
+                          }}
+                        >
+                          <Text style={{ fontSize: 10.5, fontWeight: "700", color: theme.warn }}>
+                            Overdue
+                          </Text>
+                        </View>
+                      )}
+                    </Pressable>
+                    <IconChevronRight size={14} color={theme.textDim} />
+                  </View>
+                  {!pageLocked && !entry.done && (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 25 }}>
+                      <Pressable
+                        onPress={() => handleDeferAgendaItem(item, entry.dateKey, 1)}
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: 6,
+                          backgroundColor: theme.bgElevated,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: theme.border,
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: "600", color: theme.textSoft }}>
+                          Tomorrow
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => handleDeferAgendaItem(item, entry.dateKey, 7)}
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: 6,
+                          backgroundColor: theme.bgElevated,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: theme.border,
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: "600", color: theme.textSoft }}>
+                          +7d
+                        </Text>
+                      </Pressable>
+                    </View>
+                  )}
+                </View>
+              );
+            })}
+          </View>
+        )}
+      </View>
+    );
+  }, [
+    node,
+    server,
+    theme,
+    scaleFactor,
+    editorFont,
+    adjacentDailyTitles,
+    onOpenOrCreatePeriodicNote,
+    pageLocked,
+    pageEditPolicy.reason,
+    displayTitle,
+    titleDraft,
+    bodyDraft,
+    bodyUnavailable,
+    displayDesc,
+    descDraft,
+    editingDesc,
+    scopedModels.length,
+    isFullCollection,
+    isCanvas,
+    checklistStats.done,
+    checklistStats.total,
+    propRows,
+    filledPropRows,
+    emptyPropRows,
+    propsExpanded,
+    showEmptyProps,
+    primaryParentCollectionBlock,
+    effectiveVaultIndex,
+    isDailyNote,
+    dailyAgendaItems,
+    onSelectNode,
+    onOpenWikilink,
+  ]);
+
+  // Memoize pageFooterEl (attachments strip + orphan child pages) so unrelated state updates
+  // never recreate the footer subtree in ScrollView or virtualized FlatList mode.
+  const pageFooterEl = useMemo(() => {
+    if (displayAttachments.length === 0 && orphanChildPages.length === 0) return null;
+    return (
+      <View style={{ gap: 10 }}>
+        {/* Page Attachments Strip (`listBlobs` / `deleteBlob`) */}
+        {displayAttachments.length > 0 && (
+          <View
+            style={{
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: theme.border,
+              paddingTop: 10,
+              marginTop: 6,
+              gap: 6,
+            }}
+          >
+            <Text style={{ fontSize: 11, fontWeight: "700", letterSpacing: 0.6, color: theme.textMuted }}>
+              ATTACHMENTS ({displayAttachments.length})
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {displayAttachments.map((att) => (
+                <View
+                  key={att.id}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    paddingHorizontal: 9,
+                    paddingVertical: 6,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                    backgroundColor: theme.bgCard,
+                  }}
+                >
+                  <Pressable
+                    disabled={downloadingAttId === att.id}
+                    onPress={() => {
+                      void (async () => {
+                        if (downloadingAttId === att.id) return;
+                        setDownloadingAttId(att.id);
+                        let out: File | null = null;
+                        try {
+                          if (server.token && server.token.trim()) {
+                            const bytes = await trackrApi.downloadAuthenticatedBlob(server, att.url);
+                            const filename = att.filename || "attachment";
+                            out = await writeTempExportFile(
+                              "att",
+                              filename,
+                              bytes,
+                            );
+                            if (await Sharing.isAvailableAsync()) {
+                              await Sharing.shareAsync(out.uri, {
+                                mimeType: att.mime_type || "application/octet-stream",
+                                dialogTitle: filename,
+                              });
+                            } else {
+                              await Share.share({ url: out.uri, title: filename });
+                            }
+                          } else {
+                            const src = authenticatedImageSource(server, att.url);
+                            if (src) await openSafeExternalUrl(src.uri);
+                          }
+                        } catch (err) {
+                          Alert.alert(
+                            "Attachment failed",
+                            err instanceof Error ? err.message : "Could not open attachment.",
+                          );
+                        } finally {
+                          cleanupTempExportFile(out);
+                          setDownloadingAttId((cur) => (cur === att.id ? null : cur));
+                        }
+                      })();
+                    }}
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                      {downloadingAttId === att.id ? (
+                        <ActivityIndicator size="small" color={theme.accent} />
+                      ) : null}
+                      <Text style={{ fontSize: 12.5, fontWeight: "500", color: theme.text }} numberOfLines={1}>
+                        {att.filename}
+                      </Text>
+                    </View>
+                  </Pressable>
+                  {!pageLocked && (
+                    <Pressable
+                      hitSlop={6}
+                      onPress={() => {
+                        Alert.alert("Delete Attachment", `Delete "${att.filename}"?`, [
+                          { text: "Cancel", style: "cancel" },
+                          {
+                            text: "Delete",
+                            style: "destructive",
+                            onPress: () => {
+                              void trackrApi
+                                .deleteBlob(server, workspaceId, att.id)
+                                .then(() => {
+                                  setAttachments((prev) => prev.filter((a) => a.id !== att.id));
+                                  onNotify?.("Deleted attachment");
+                                })
+                                .catch(() => Alert.alert("Error", "Could not delete attachment."));
+                            },
+                          },
+                        ]);
+                      }}
+                    >
+                      <IconX size={13} color={theme.err} />
+                    </Pressable>
+                  )}
+                </View>
+              ))}
+            </ScrollView>
+          </View>
+        )}
+
+        {/* Lightweight inline page rows ONLY for unlinked orphan child pages */}
+        {orphanChildPages.length > 0 && (
+          <View style={styles.orphanLinksWrap}>
+            {orphanChildPages.map((ch) => (
+              <Pressable
+                key={ch.id}
+                style={({ pressed }) => [
+                  styles.orphanLinkRow,
+                  { borderBottomColor: theme.rowSep },
+                  pressed && { backgroundColor: theme.surfaceHover },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onSelectNode(ch);
+                }}
+              >
+                {isCollectionPage(ch) ? (
+                  <IconDatabase size={15} color={theme.accent} />
+                ) : (
+                  <IconFileText size={15} color={theme.textMuted} />
+                )}
+                <Text style={[styles.orphanLinkTitle, { color: theme.text }]} numberOfLines={1}>
+                  {ch.title || "Untitled"}
+                </Text>
+                <IconChevronRight size={14} color={theme.textDim} />
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </View>
+    );
+  }, [
+    displayAttachments,
+    orphanChildPages,
+    theme,
+    downloadingAttId,
+    server,
+    workspaceId,
+    pageLocked,
+    onNotify,
+    onSelectNode,
+  ]);
 
   return (
     <KeyboardAvoidingView
@@ -4474,6 +5971,7 @@ const PageScreenInner = function PageScreen({
             hostPage={node}
             rows={rowsForBlock(expandedBlock)}
             allNodes={allNodes}
+            vaultMetaIndex={effectiveVaultIndex}
             allBlocks={blocks}
             availableModels={scopedModels}
             modelForm={resolveModelFormForBlock(expandedBlock)}
@@ -4487,8 +5985,8 @@ const PageScreenInner = function PageScreen({
             runningAutomationKey={runningAutomationKey}
             onOpenRow={onSelectNode}
             onOpenRowNewTab={onOpenNodeNewTab}
-            onUpdateRowProps={(row, patch) => void onSavePatch(row.id, { props: patch })}
-            onUpdateRow={(row, patch) => onSavePatch(row.id, patch)}
+            onUpdateRowProps={handleCollectionUpdateRowProps}
+            onUpdateRow={handleCollectionUpdateRow}
             onRunRowAutomation={onRunRowAutomation}
             onRunBulkAutomation={onRunBulkAutomation}
             onBulkUpdateRowProps={onBulkUpdateRowProps}
@@ -4498,7 +5996,7 @@ const PageScreenInner = function PageScreen({
             onPromoteBlock={onPromoteBlock}
             canPromoteBlock={!isViewer && Boolean(onPromoteBlock)}
             onUpdateBlock={onUpdateBlock}
-            onEditBlock={pageLocked ? undefined : (b) => setEditingBlock(b)}
+            onEditBlock={pageLocked ? undefined : handleCollectionEditBlock}
             onTrashRow={onTrashNode}
             onEnsureNodeBody={onEnsureNodeBody}
             onEnsureNodeBodies={onEnsureNodeBodies}
@@ -4510,502 +6008,154 @@ const PageScreenInner = function PageScreen({
             onAddItem={onAddCollectionItem}
           />
         </View>
-      ) : (
-      <ScrollView
-        ref={scrollViewRef}
-        style={{ flex: 1 }}
-        scrollEnabled={!canvasGestureActive}
-        keyboardDismissMode="interactive"
-        onScroll={handlePageScroll}
-        scrollEventThrottle={120}
-        contentContainerStyle={[
-          styles.pageScroll,
-          winWidth >= 768 &&
-            !isFullCollection &&
-            !isCanvas &&
-            node.props?.full_width !== true &&
-            node.props?.full_width !== "true" && {
-              maxWidth: 740,
-              alignSelf: "center",
-              width: "100%",
-            },
-          editing && { paddingBottom: Math.max(36, insets.bottom + 24) },
-        ]}
-        keyboardShouldPersistTaps="handled"
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            tintColor={theme.accent}
-          />
-        }
-      >
-        {/* Quiet Borderless Daily Note Prev / Next Bar */}
-        {adjacentDailyTitles && onOpenOrCreatePeriodicNote && (
-          <View style={styles.dailyNavRow}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Open yesterday ${adjacentDailyTitles.yesterday}`}
-              hitSlop={8}
-              style={styles.dailyNavBtn}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                void onOpenOrCreatePeriodicNote(adjacentDailyTitles.yesterday, {
-                  body_md: `## ${adjacentDailyTitles.yesterday}\n\n- [ ] `,
-                  props: { date: adjacentDailyTitles.yesterday },
-                });
-              }}
-            >
-              <Text style={[styles.dailyNavTxt, { color: theme.textMuted }]}>
-                ← Yesterday
-              </Text>
-              <Text style={[styles.dailyNavDate, { color: theme.textDim }]}>
-                {adjacentDailyTitles.yesterday}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Open tomorrow ${adjacentDailyTitles.tomorrow}`}
-              hitSlop={8}
-              style={styles.dailyNavBtn}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                void onOpenOrCreatePeriodicNote(adjacentDailyTitles.tomorrow, {
-                  body_md: `## ${adjacentDailyTitles.tomorrow}\n\n- [ ] `,
-                  props: { date: adjacentDailyTitles.tomorrow },
-                });
-              }}
-            >
-              <Text style={[styles.dailyNavDate, { color: theme.textDim }]}>
-                {adjacentDailyTitles.tomorrow}
-              </Text>
-              <Text style={[styles.dailyNavTxt, { color: theme.textMuted }]}>
-                Tomorrow →
-              </Text>
-            </Pressable>
-          </View>
-        )}
-
-        {/* Page Cover Banner & Optional Icon Badge */}
-        {(() => {
-          const rawCover = typeof node.props?.cover === "string" ? node.props.cover.trim() : "";
-          const rawIcon = typeof node.props?.icon === "string" ? node.props.icon.trim() : "";
-          const gradPreset = rawCover.startsWith("gradient:")
-            ? COVER_GRADIENTS.find((g) => g.id === rawCover) ?? null
-            : null;
-          const coverSource = !gradPreset && rawCover ? authenticatedImageSource(server, rawCover) : null;
-          return (
-            <>
-              {rawCover && (gradPreset || coverSource) ? (
-                <Pressable
-                  disabled={pageLocked}
-                  style={[styles.coverBanner, { borderColor: theme.border }]}
-                  onPress={() => {
-                    if (!pageLocked) setCoverSheetOpen(true);
-                  }}
-                >
-                  {gradPreset ? (
-                    <CoverGradientSvg preset={gradPreset} height={96} />
-                  ) : coverSource ? (
-                    <Image
-                      source={coverSource}
-                      style={{ width: "100%", height: 96 }}
-                      resizeMode="cover"
-                    />
-                  ) : null}
-                </Pressable>
-              ) : null}
-
-              {pageLocked && (
-                <View
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 7,
-                    borderRadius: 8,
-                    backgroundColor: theme.warnBg,
-                    borderWidth: 1,
-                    borderColor: theme.warn,
-                  }}
-                >
-                  <Text style={{ fontSize: 12, color: theme.warn, fontWeight: "600" }}>
-                    {pageEditPolicy.reason
-                      ? `Read-only: ${pageEditPolicy.reason}`
-                      : "Read-only (viewer access)"}
-                  </Text>
-                </View>
-              )}
-
-              <View style={styles.titleLineRow}>
-                {rawIcon ? (
-                  <Pressable
-                    disabled={pageLocked}
-                    style={[
-                      styles.pageIconBadge,
-                      { backgroundColor: theme.bgElevated, borderColor: theme.border },
-                    ]}
-                    onPress={() => {
-                      if (!pageLocked) setCoverSheetOpen(true);
-                    }}
-                  >
-                    <Text style={[styles.pageIconTxt, { color: theme.text }]}>{rawIcon}</Text>
-                  </Pressable>
-                ) : null}
-                <TextInput
-                  style={[
-                    styles.inlineTitleInput,
-                    {
-                      flex: 1,
-                      color: theme.text,
-                      fontSize: scaledFont(26, scaleFactor),
-                      lineHeight: Math.round(scaledFont(26, scaleFactor) * 1.24),
-                      fontFamily: getEditorFontFamily(editorFont),
-                    },
-                  ]}
-                  value={displayTitle}
-                  editable={!pageLocked}
-                  placeholder="Untitled"
-                  placeholderTextColor={theme.textDim}
-                  keyboardAppearance={theme.mode}
-                  multiline
-                  blurOnSubmit
-                  returnKeyType="next"
-                  onSubmitEditing={() => {
-                    if (!isCollectionPage(node) && !pageLocked && !bodyUnavailable) {
-                      enterEditMode();
-                    }
-                  }}
-                  onChangeText={(t) => {
-                    const clean = t.replace(/[\r\n]+/g, " ");
-                    setTitleDraft(clean);
-                    scheduleAutosave(clean, bodyDraft);
-                  }}
-                  onBlur={() => {
-                    if (dirtyRef.current) {
-                      void flushSave(titleDraft, bodyDraft);
-                    }
-                  }}
-                />
-              </View>
-
-              {/* Editable Page Description (hidden when empty until triggered from ⋯ menu) */}
-              {(displayDesc.trim().length > 0 || editingDesc) && (
-                <TextInput
-                  ref={descInputRef}
-                  style={{
-                    fontSize: scaledFont(14, scaleFactor),
-                    lineHeight: Math.round(scaledFont(14, scaleFactor) * 1.45),
-                    fontFamily: getEditorFontFamily(editorFont),
-                    color: theme.textSoft,
-                    paddingVertical: 2,
-                    marginTop: -2,
-                  }}
-                  value={displayDesc}
-                  editable={!pageLocked}
-                  placeholder="Add a description..."
-                  placeholderTextColor={theme.textDim}
-                  keyboardAppearance={theme.mode}
-                  onChangeText={(t) => {
-                    descDraftRef.current = t;
-                    setDescDraft(t);
-                  }}
-                  onEndEditing={() => {
-                    const prev = savedDescRef.current;
-                    const next = descDraft.trim();
-                    if (next !== prev) {
-                      savedDescRef.current = next;
-                      handlePropUpdate("description", next || null);
-                    }
-                    if (!next) setEditingDesc(false);
-                  }}
-                />
-              )}
-
-              {/* Inline Attached Model Chips (only shown when at least one model is attached) */}
-              {(node.models?.length ?? 0) > 0 && (
-                <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 2 }}>
-                  {(node.models ?? []).map((mName) => (
-                    <Pressable
-                      key={mName}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 4,
-                        paddingHorizontal: 8,
-                        paddingVertical: 3,
-                        borderRadius: 999,
-                        backgroundColor: theme.accentBg,
-                        borderWidth: 1,
-                        borderColor: theme.accentBorder,
-                      }}
-                      onPress={() => {
-                        if (!pageLocked) setModelPickerOpen(true);
-                      }}
-                    >
-                      <IconLayers size={11} color={theme.accent} />
-                      <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>
-                        {mName}
-                      </Text>
-                    </Pressable>
-                  ))}
-                  {!pageLocked && scopedModels.length > 0 && (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Manage models"
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 3,
-                        paddingHorizontal: 7,
-                        paddingVertical: 3,
-                        borderRadius: 999,
-                        backgroundColor: theme.bgElevated,
-                        borderWidth: 1,
-                        borderColor: theme.border,
-                      }}
-                      onPress={() => setModelPickerOpen(true)}
-                    >
-                      <IconPlus size={11} color={theme.textMuted} />
-                    </Pressable>
-                  )}
-                </View>
-              )}
-            </>
-          );
-        })()}
-
-        {/* Checklist Progress + Sort/Clear Controls */}
-        {!isFullCollection && !isCanvas && checklistStats.total > 0 && (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 8,
-              paddingHorizontal: 10,
-              paddingVertical: 7,
-              borderRadius: 9,
-              backgroundColor: theme.bgCard,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: theme.border,
-            }}
-          >
-            <IconCheckSquare size={14} color={theme.ok} />
-            <Text style={{ fontSize: 12, fontWeight: "600", color: theme.textSoft }}>
-              {checklistStats.done}/{checklistStats.total} done
-            </Text>
-            <View
-              style={{
-                flex: 1,
-                height: 5,
-                borderRadius: 3,
-                backgroundColor: theme.pillBg,
-                overflow: "hidden",
-              }}
-            >
-              <View
-                style={{
-                  width: `${Math.round((checklistStats.done / checklistStats.total) * 100)}%`,
-                  height: "100%",
-                  backgroundColor: theme.ok,
-                }}
-              />
-            </View>
-            {!pageLocked && checklistStats.done > 0 && (
-              <>
-                <Pressable onPress={handleSortChecklist}>
-                  <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.accent }}>Sort</Text>
-                </Pressable>
-                <Pressable onPress={handleClearCompletedTasks}>
-                  <Text style={{ fontSize: 11.5, fontWeight: "600", color: theme.textMuted }}>Clear</Text>
-                </Pressable>
-              </>
-            )}
-          </View>
-        )}
-
-        {/* Inline Collapsible Properties Panel */}
-        {renderInlineProperties()}
-
-        {/* Actionable Daily Agenda Strip for YYYY-MM-DD Daily Notes */}
-        {isDailyNote && dailyAgendaItems.length > 0 && (
-          <View
-            style={[
-              styles.agendaBox,
-              { backgroundColor: theme.bgCard, borderColor: theme.border },
-            ]}
-          >
-            <View style={styles.sectionHeadRow}>
-              <IconCalendar size={13} color={theme.accent} />
-              <Text style={[styles.sectionHeadTxt, { color: theme.textMuted, flex: 1 }]}>
-                Agenda · {node.title} ({dailyAgendaItems.length})
-              </Text>
-            </View>
-            {dailyAgendaItems.map((entry) => {
-              const item = entry.node;
-              return (
-                <View
-                  key={item.id}
-                  style={[
-                    styles.childRow,
-                    {
-                      borderTopColor: theme.rowSep,
-                      flexDirection: "column",
-                      alignItems: "stretch",
-                      gap: 6,
-                      paddingVertical: 9,
-                    },
-                  ]}
-                >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    <Pressable
-                      disabled={pageLocked}
-                      hitSlop={8}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked: entry.done }}
-                      onPress={() => handleToggleAgendaDone(item, entry.done)}
-                    >
-                      {entry.done ? (
-                        <IconCheckSquare size={17} color={theme.ok} />
-                      ) : (
-                        <IconSquare size={17} color={theme.textMuted} />
-                      )}
-                    </Pressable>
-                    <Pressable
-                      style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        onSelectNode(item);
-                      }}
-                    >
-                      {entry.timeLabel ? (
-                        <View
-                          style={{
-                            paddingHorizontal: 6,
-                            paddingVertical: 1.5,
-                            borderRadius: 5,
-                            backgroundColor: theme.pillBg,
-                          }}
-                        >
-                          <Text style={{ fontSize: 11, fontWeight: "700", color: theme.accent }}>
-                            {entry.timeLabel}
-                          </Text>
-                        </View>
-                      ) : null}
-                      <Text
-                        style={[
-                          styles.childTitle,
-                          {
-                            color: entry.done ? theme.textMuted : theme.text,
-                            textDecorationLine: entry.done ? "line-through" : "none",
-                          },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {item.title || "Untitled"}
-                      </Text>
-                      {entry.isOverdue && (
-                        <View
-                          style={{
-                            paddingHorizontal: 6,
-                            paddingVertical: 1.5,
-                            borderRadius: 5,
-                            backgroundColor: theme.warnBg,
-                            borderWidth: StyleSheet.hairlineWidth,
-                            borderColor: theme.warn,
-                          }}
-                        >
-                          <Text style={{ fontSize: 10.5, fontWeight: "700", color: theme.warn }}>
-                            Overdue
-                          </Text>
-                        </View>
-                      )}
-                    </Pressable>
-                    <IconChevronRight size={14} color={theme.textDim} />
-                  </View>
-                  {!pageLocked && !entry.done && (
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 25 }}>
-                      <Pressable
-                        onPress={() => handleDeferAgendaItem(item, entry.dateKey, 1)}
-                        style={{
-                          paddingHorizontal: 8,
-                          paddingVertical: 3,
-                          borderRadius: 6,
-                          backgroundColor: theme.bgElevated,
-                          borderWidth: StyleSheet.hairlineWidth,
-                          borderColor: theme.border,
-                        }}
-                      >
-                        <Text style={{ fontSize: 11, fontWeight: "600", color: theme.textSoft }}>
-                          Tomorrow
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={() => handleDeferAgendaItem(item, entry.dateKey, 7)}
-                        style={{
-                          paddingHorizontal: 8,
-                          paddingVertical: 3,
-                          borderRadius: 6,
-                          backgroundColor: theme.bgElevated,
-                          borderWidth: StyleSheet.hairlineWidth,
-                          borderColor: theme.border,
-                        }}
-                      >
-                        <Text style={{ fontSize: 11, fontWeight: "600", color: theme.textSoft }}>
-                          +7d
-                        </Text>
-                      </Pressable>
-                    </View>
-                  )}
-                </View>
+      ) : isFullCollection ? (
+        // Full-page collections own vertical scrolling via FlatList virtualization (primaryScroll)
+        <CollectionView
+          key={`fullcol-${node.id}-${primaryCollectionBlock?.id ?? 0}`}
+          block={primaryCollectionBlock}
+          hostPage={node}
+          rows={primaryCollectionBlock ? rowsForBlock(primaryCollectionBlock) : childPages}
+          allNodes={allNodes}
+          vaultMetaIndex={effectiveVaultIndex}
+          allBlocks={blocks}
+          availableModels={scopedModels}
+          modelForm={
+            primaryCollectionBlock ? resolveModelFormForBlock(primaryCollectionBlock) : null
+          }
+          formsByModel={formsByModelName}
+          server={server}
+          workspaceId={workspaceId}
+          currentUsername={server.username}
+          isVaultOwner={isVaultOwner}
+          isViewer={isViewer}
+          primaryScroll
+          listHeaderComponent={pageHeaderEl}
+          primaryScrollContentStyle={styles.pageScroll}
+          onScroll={handlePageScroll}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={theme.accent}
+            />
+          }
+          runningAutomationKey={runningAutomationKey}
+          onOpenRow={onSelectNode}
+          onOpenRowNewTab={onOpenNodeNewTab}
+          onUpdateRowProps={handleCollectionUpdateRowProps}
+          onUpdateRow={handleCollectionUpdateRow}
+          onRunRowAutomation={onRunRowAutomation}
+          onRunBulkAutomation={onRunBulkAutomation}
+          onBulkUpdateRowProps={onBulkUpdateRowProps}
+          onBulkMoveRows={onBulkMoveRows}
+          onBulkTrashRows={onBulkTrashRows}
+          onSaveSchemaAsModel={onSaveSchemaAsModel}
+          onPromoteBlock={onPromoteBlock}
+          onUpdateBlock={onUpdateBlock}
+          onEditBlock={
+            primaryCollectionBlock && !pageLocked ? handleCollectionEditBlock : undefined
+          }
+          onTrashRow={onTrashNode}
+          onEnsureNodeBody={onEnsureNodeBody}
+          onEnsureNodeBodies={onEnsureNodeBodies}
+          onHydrateNode={onHydrateNode}
+          rowsForBlock={rowsForBlock}
+          hasLoadedCollectionRows={hasLoadedCollectionRows}
+          onLoadCollectionRows={onLoadCollectionRows}
+          resolveModelFormForBlock={resolveModelFormForBlock}
+          onAddItem={onAddCollectionItem}
+        />
+      ) : useVirtualizedDoc ? (
+        // Long read-mode notes (>60 blocks): virtualized FlatList keeps native view count bounded
+        <FlatList
+          ref={docFlatListRef}
+          data={flattenedDoc.items}
+          keyExtractor={docFlatListKeyExtractor}
+          renderItem={renderDocFlatListItem}
+          ItemSeparatorComponent={DocItemSeparator}
+          ListHeaderComponent={pageHeaderEl}
+          ListHeaderComponentStyle={{ marginBottom: 10 }}
+          ListFooterComponent={pageFooterEl ?? undefined}
+          ListFooterComponentStyle={pageFooterEl ? { marginTop: 10 } : undefined}
+          windowSize={7}
+          initialNumToRender={24}
+          maxToRenderPerBatch={16}
+          removeClippedSubviews={true}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          onScroll={handlePageScroll}
+          scrollEventThrottle={120}
+          onViewableItemsChanged={onDocViewableItemsChangedRef.current}
+          viewabilityConfig={docViewabilityConfigRef.current}
+          onScrollToIndexFailed={(info) => {
+            const estimatedOffset = Math.max(0, info.averageItemLength * info.index - 24);
+            docFlatListRef.current?.scrollToOffset({ offset: estimatedOffset, animated: false });
+            setTimeout(() => {
+              const targetIdx = Math.min(
+                info.index,
+                Math.max(0, flattenedDocRef.current.items.length - 1),
               );
-            })}
-          </View>
-        )}
+              if (targetIdx >= 0) {
+                docFlatListRef.current?.scrollToIndex({
+                  index: targetIdx,
+                  animated: true,
+                  viewPosition: 0.08,
+                });
+              }
+            }, 80);
+          }}
+          style={{ flex: 1 }}
+          contentContainerStyle={[
+            styles.pageScroll,
+            winWidth >= 768 &&
+              node.props?.full_width !== true &&
+              node.props?.full_width !== "true" && {
+                maxWidth: 740,
+                alignSelf: "center",
+                width: "100%",
+              },
+          ]}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={theme.accent}
+            />
+          }
+        />
+      ) : (
+        <ScrollView
+          ref={scrollViewRef}
+          style={{ flex: 1 }}
+          scrollEnabled={!canvasGestureActive}
+          keyboardDismissMode="interactive"
+          onScroll={handlePageScroll}
+          scrollEventThrottle={120}
+          contentContainerStyle={[
+            styles.pageScroll,
+            winWidth >= 768 &&
+              !isCanvas &&
+              node.props?.full_width !== true &&
+              node.props?.full_width !== "true" && {
+                maxWidth: 740,
+                alignSelf: "center",
+                width: "100%",
+              },
+            editing && { paddingBottom: Math.max(36, insets.bottom + 24) },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={theme.accent}
+            />
+          }
+        >
+          {pageHeaderEl}
 
-        {/* Main Content: Full-Page Collection OR Canvas OR Inline Markdown Editor OR Unified Desktop-Parity Flow */}
-        {isFullCollection ? (
-          <CollectionView
-            block={primaryCollectionBlock}
-            hostPage={node}
-            rows={primaryCollectionBlock ? rowsForBlock(primaryCollectionBlock) : childPages}
-            allNodes={allNodes}
-            allBlocks={blocks}
-            availableModels={scopedModels}
-            modelForm={
-              primaryCollectionBlock ? resolveModelFormForBlock(primaryCollectionBlock) : null
-            }
-            formsByModel={formsByModelName}
-            server={server}
-            workspaceId={workspaceId}
-            currentUsername={server.username}
-            isVaultOwner={isVaultOwner}
-            isViewer={isViewer}
-            runningAutomationKey={runningAutomationKey}
-            onOpenRow={onSelectNode}
-            onOpenRowNewTab={onOpenNodeNewTab}
-            onUpdateRowProps={(row, patch) => void onSavePatch(row.id, { props: patch })}
-            onUpdateRow={(row, patch) => onSavePatch(row.id, patch)}
-            onRunRowAutomation={onRunRowAutomation}
-            onRunBulkAutomation={onRunBulkAutomation}
-            onBulkUpdateRowProps={onBulkUpdateRowProps}
-            onBulkMoveRows={onBulkMoveRows}
-            onBulkTrashRows={onBulkTrashRows}
-            onSaveSchemaAsModel={onSaveSchemaAsModel}
-            onPromoteBlock={onPromoteBlock}
-            onUpdateBlock={onUpdateBlock}
-            onEditBlock={
-              primaryCollectionBlock && !pageLocked ? (b) => setEditingBlock(b) : undefined
-            }
-            onTrashRow={onTrashNode}
-            onEnsureNodeBody={onEnsureNodeBody}
-            onEnsureNodeBodies={onEnsureNodeBodies}
-            onHydrateNode={onHydrateNode}
-            rowsForBlock={rowsForBlock}
-            hasLoadedCollectionRows={hasLoadedCollectionRows}
-            onLoadCollectionRows={onLoadCollectionRows}
-            resolveModelFormForBlock={resolveModelFormForBlock}
-            onAddItem={onAddCollectionItem}
-          />
-        ) : bodyPendingLoad ? (
+        {/* Main Content: Canvas OR Inline Markdown Editor OR Unified Desktop-Parity Flow */}
+        {bodyPendingLoad ? (
           showBodySpinner ? (
             <View style={styles.loadingWrap}>
               <ActivityIndicator size="small" color={theme.accent} />
@@ -5014,7 +6164,7 @@ const PageScreenInner = function PageScreen({
           ) : (
             <View style={{ minHeight: 120 }} />
           )
-        ) : node.body_omitted ? (
+        ) : !displayBody && node.body_omitted ? (
           <View style={styles.loadingWrap}>
             <Text style={[styles.loadingTxt, { color: theme.textMuted, textAlign: "center" }]}>
               Page content is not cached offline yet.
@@ -5096,23 +6246,50 @@ const PageScreenInner = function PageScreen({
                 }
               }
 
-              // 2. Smart list continuation on single Enter (\n)
+              // 2. Smart list continuation on single Enter (\n) — O(1) cursor fast-path
               if (t.length === prevText.length + 1) {
-                let insIdx = 0;
-                while (insIdx < prevText.length && prevText[insIdx] === t[insIdx]) {
-                  insIdx += 1;
-                }
-                if (
-                  t[insIdx] === "\n" &&
-                  prevText.slice(insIdx) === t.slice(insIdx + 1)
-                ) {
-                  const cont = continueListOnEnter(prevText, insIdx);
-                  if (cont) {
-                    applyBodyChange(cont.text, { immediate: true });
-                    updateEditorSelection({ start: cont.cursor, end: cont.cursor });
-                    return;
+                const pred = prevSel.start;
+                const canFastPath =
+                  prevSel.start === prevSel.end &&
+                  pred >= 0 &&
+                  pred <= prevText.length &&
+                  (pred === 0 || prevText[pred - 1] === t[pred - 1]) &&
+                  (pred === prevText.length || prevText[pred] === t[pred + 1]);
+                if (canFastPath) {
+                  if (t[pred] === "\n") {
+                    const cont = continueListOnEnter(prevText, pred);
+                    if (cont) {
+                      applyBodyChange(cont.text, { immediate: true });
+                      updateEditorSelection({ start: cont.cursor, end: cont.cursor });
+                      return;
+                    }
                   }
+                  // Predict cursor position synchronously so onSelectionChange avoids a 2nd render
+                  prevSelectionRef.current = { start: pred + 1, end: pred + 1 };
+                } else {
+                  let insIdx = 0;
+                  while (insIdx < prevText.length && prevText[insIdx] === t[insIdx]) {
+                    insIdx += 1;
+                  }
+                  if (
+                    t[insIdx] === "\n" &&
+                    prevText.slice(insIdx) === t.slice(insIdx + 1)
+                  ) {
+                    const cont = continueListOnEnter(prevText, insIdx);
+                    if (cont) {
+                      applyBodyChange(cont.text, { immediate: true });
+                      updateEditorSelection({ start: cont.cursor, end: cont.cursor });
+                      return;
+                    }
+                  }
+                  prevSelectionRef.current = { start: insIdx + 1, end: insIdx + 1 };
                 }
+              } else if (
+                t.length === prevText.length - 1 &&
+                prevSel.start === prevSel.end &&
+                prevSel.start > 0
+              ) {
+                prevSelectionRef.current = { start: prevSel.start - 1, end: prevSel.start - 1 };
               }
 
               // 3. Coalesced typing undo snapshot
@@ -5121,10 +6298,23 @@ const PageScreenInner = function PageScreen({
             onSelectionChange={(e) => {
               const sel = e.nativeEvent.selection;
               prevSelectionRef.current = sel;
-              setSelection(sel);
               if (programmaticSelectionRef.current !== undefined) {
                 programmaticSelectionRef.current = undefined;
                 setProgrammaticSelection(undefined);
+              }
+              if (editingRef.current) {
+                const curBody = bodyDraftRef.current;
+                const pos = Math.min(sel.start, curBody.length);
+                const nextSlash = getSlashFilterContext(curBody, pos);
+                const nextTag = getTagAutocompleteContext(curBody, pos);
+                const beforeWiki = curBody.slice(Math.max(0, pos - 60), pos);
+                const wikiM = /\[\[([^\]\n]*)$/.exec(beforeWiki);
+                const nextWiki = wikiM ? wikiM[1] : null;
+                const nextSig = `${nextSlash ? `${nextSlash.start}:${nextSlash.query}` : ""}|${nextTag ? `${nextTag.start}:${nextTag.query}` : ""}|${nextWiki ?? ""}`;
+                if (nextSig !== lastAutocompleteSigRef.current) {
+                  lastAutocompleteSigRef.current = nextSig;
+                  setSelectionTick((n) => n + 1);
+                }
               }
             }}
             multiline
@@ -5148,136 +6338,9 @@ const PageScreenInner = function PageScreen({
                 if (seg.kind === "row") {
                   return renderBlockRow(seg.row, idx, seg.lead, seg.cellIds);
                 }
-                const pageFont =
-                  node.props?._page_font === "serif" ||
-                  node.props?._page_font === "mono" ||
-                  node.props?._page_font === "sans"
-                    ? (node.props._page_font as "sans" | "serif" | "mono")
-                    : undefined;
+                const pageFont = pageFontProp;
                 const smallText = node.props?._small_text === "true";
-
-                const renderInlineBlockEditor =
-                  inlineBlockEdit && !pageLocked
-                    ? () => (
-                        <View
-                          style={{
-                            borderWidth: 1,
-                            borderColor: theme.accent,
-                            backgroundColor: theme.bgElevated,
-                            borderRadius: 10,
-                            padding: 10,
-                            gap: 8,
-                          }}
-                        >
-                          <TextInput
-                            autoFocus
-                            multiline
-                            keyboardAppearance={theme.mode}
-                            value={inlineBlockEdit.draft}
-                            onChangeText={(t) =>
-                              setInlineBlockEdit((cur) => (cur ? { ...cur, draft: t } : null))
-                            }
-                            style={{
-                              color: theme.text,
-                              fontFamily: getEditorFontFamily(pageFont ?? editorFont),
-                              fontSize: scaledFont(15, scaleFactor),
-                              lineHeight: Math.round(scaledFont(15, scaleFactor) * lineHeightMult),
-                              minHeight: 44,
-                              textAlignVertical: "top",
-                            }}
-                          />
-                          <View
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              gap: 8,
-                            }}
-                          >
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                              <Pressable
-                                onPress={() => {
-                                  const lines = (bodyDraft || "").replace(/\r\n/g, "\n").split("\n");
-                                  const cur = inlineBlockEdit;
-                                  lines.splice(
-                                    cur.startLine,
-                                    cur.endLine - cur.startLine + 1,
-                                    ...cur.draft.split("\n"),
-                                  );
-                                  applyBodyChange(lines.join("\n"));
-                                  inlineBlockEditRef.current = null;
-                                  setInlineBlockEdit(null);
-                                  enterEditMode();
-                                }}
-                                style={{
-                                  paddingVertical: 5,
-                                  paddingHorizontal: 8,
-                                  borderRadius: 6,
-                                  backgroundColor: theme.surface,
-                                }}
-                              >
-                                <Text style={{ fontSize: 12, color: theme.textMuted, fontWeight: "600" }}>
-                                  Full Markdown
-                                </Text>
-                              </Pressable>
-                              <Pressable
-                                onPress={() => {
-                                  void Clipboard.setStringAsync(inlineBlockEdit.draft);
-                                  void Haptics.selectionAsync();
-                                  onNotify?.("Copied block");
-                                }}
-                                style={{
-                                  paddingVertical: 5,
-                                  paddingHorizontal: 8,
-                                  borderRadius: 6,
-                                  backgroundColor: theme.surface,
-                                }}
-                              >
-                                <Text style={{ fontSize: 12, color: theme.textSoft, fontWeight: "600" }}>
-                                  Copy
-                                </Text>
-                              </Pressable>
-                            </View>
-                            <View style={{ flexDirection: "row", gap: 6 }}>
-                              <Pressable
-                                onPress={() => {
-                                  inlineBlockEditRef.current = null;
-                                  setInlineBlockEdit(null);
-                                }}
-                                style={{ paddingVertical: 5, paddingHorizontal: 10, borderRadius: 6 }}
-                              >
-                                <Text style={{ fontSize: 12.5, color: theme.textMuted }}>Cancel</Text>
-                              </Pressable>
-                              <Pressable
-                                onPress={() => {
-                                  const lines = (bodyDraft || "").replace(/\r\n/g, "\n").split("\n");
-                                  const cur = inlineBlockEdit;
-                                  lines.splice(
-                                    cur.startLine,
-                                    cur.endLine - cur.startLine + 1,
-                                    ...cur.draft.split("\n"),
-                                  );
-                                  applyBodyChange(lines.join("\n"));
-                                  inlineBlockEditRef.current = null;
-                                  setInlineBlockEdit(null);
-                                  void Haptics.selectionAsync();
-                                }}
-                                style={{
-                                  paddingVertical: 5,
-                                  paddingHorizontal: 12,
-                                  borderRadius: 6,
-                                  backgroundColor: theme.accent,
-                                }}
-                              >
-                                <Text style={{ fontSize: 12.5, color: theme.accentText, fontWeight: "600" }}>
-                                  Done
-                                </Text>
-                              </Pressable>
-                            </View>
-                          </View>
-                        </View>
-                      )
-                    : undefined;
+                const segHeadingHandlers = getSegmentHeadingHandlers(idx);
 
                 return (
                   <Pressable
@@ -5295,82 +6358,24 @@ const PageScreenInner = function PageScreen({
                       text={seg.text}
                       server={server}
                       allNodes={allNodes}
+                      _resolvedLinkSet={effectiveVaultIndex.resolvedLinkSet}
                       currentNode={node}
                       onHydrateNode={onHydrateNode}
                       sourceLines={seg.sourceLines}
                       pageFont={pageFont}
                       smallText={smallText}
-                      editingBlockRange={
-                        inlineBlockEdit && !pageLocked
-                          ? { startLine: inlineBlockEdit.startLine, endLine: inlineBlockEdit.endLine }
-                          : null
-                      }
-                      renderInlineBlockEditor={renderInlineBlockEditor}
-                      onTapBlock={
-                        pageLocked
-                          ? undefined
-                          : (realStart, realEnd) => {
-                              // Commit any previously open inline block edit before switching blocks
-                              let baseBody = bodyDraft || "";
-                              if (inlineBlockEdit) {
-                                const prevLines = baseBody.replace(/\r\n/g, "\n").split("\n");
-                                prevLines.splice(
-                                  inlineBlockEdit.startLine,
-                                  inlineBlockEdit.endLine - inlineBlockEdit.startLine + 1,
-                                  ...inlineBlockEdit.draft.split("\n"),
-                                );
-                                baseBody = prevLines.join("\n");
-                                applyBodyChange(baseBody);
-                              }
-                              const lines = baseBody.replace(/\r\n/g, "\n").split("\n");
-                              const slice = lines.slice(realStart, realEnd + 1).join("\n");
-                              void Haptics.selectionAsync();
-                              setInlineBlockEdit({
-                                startLine: realStart,
-                                endLine: realEnd,
-                                draft: slice,
-                              });
-                            }
-                      }
+                      flushRenderNonce={headingFlushNonce}
+                      editingBlockRange={stableEditingBlockRange}
+                      renderInlineBlockEditor={renderInlineBlockEditorStable}
+                      onTapBlock={pageLocked ? undefined : handleTapMarkdownBlock}
                       onOpenNode={onSelectNode}
                       onOpenWikilink={onOpenWikilink}
                       onOpenTag={onOpenTag}
                       onSaveSyncedBody={pageLocked || isViewer ? undefined : onSaveSyncedBody}
-                      onHeadingLayout={(slug, relY) => {
-                        const segMap = segmentHeadingsRef.current[idx] ?? {};
-                        if (segMap[slug] !== relY) {
-                          segMap[slug] = relY;
-                          segmentHeadingsRef.current[idx] = segMap;
-                          measuredHeadingsCacheRef.current = null;
-                        }
-                        const absY =
-                          bodyContainerYRef.current + (segmentYMapRef.current[idx] ?? 0) + relY;
-                        headingYMapRef.current[slug] = absY;
-                        if (pendingHeadingReqRef.current) {
-                          tryScrollToHeadingTarget(pendingHeadingReqRef.current);
-                        }
-                      }}
-                      onHeadingsMeasured={(positions) => {
-                        segmentHeadingsRef.current[idx] = { ...positions };
-                        measuredHeadingsCacheRef.current = null;
-                        const segOffset =
-                          bodyContainerYRef.current + (segmentYMapRef.current[idx] ?? 0);
-                        for (const [slug, relY] of Object.entries(positions)) {
-                          headingYMapRef.current[slug] = segOffset + relY;
-                        }
-                        if (pendingHeadingReqRef.current) {
-                          tryScrollToHeadingTarget(pendingHeadingReqRef.current);
-                        }
-                      }}
-                      onJumpToHeading={(slug) => {
-                        const entries = getMeasuredHeadingsAbs();
-                        const hit = entries.find((e) => e.slug === slug);
-                        const y = hit?.y ?? headingYMapRef.current[slug];
-                        if (typeof y === "number") {
-                          scrollViewRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
-                        }
-                      }}
-                      onToggleTask={pageLocked ? undefined : (realLine) => handleToggleTask(realLine)}
+                      onHeadingLayout={segHeadingHandlers.onHeadingLayout}
+                      onHeadingsMeasured={segHeadingHandlers.onHeadingsMeasured}
+                      onJumpToHeading={handleJumpToHeadingStable}
+                      onToggleTask={pageLocked ? undefined : handleToggleTaskStable}
                     />
                   </Pressable>
                 );
@@ -5383,149 +6388,20 @@ const PageScreenInner = function PageScreen({
               </Pressable>
             ) : null}
 
-            {/* Page Attachments Strip (`listBlobs` / `deleteBlob`) */}
-            {displayAttachments.length > 0 && (
-              <View
-                style={{
-                  borderTopWidth: StyleSheet.hairlineWidth,
-                  borderTopColor: theme.border,
-                  paddingTop: 10,
-                  marginTop: 6,
-                  gap: 6,
-                }}
-              >
-                <Text style={{ fontSize: 11, fontWeight: "700", letterSpacing: 0.6, color: theme.textMuted }}>
-                  ATTACHMENTS ({displayAttachments.length})
-                </Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                  {displayAttachments.map((att) => (
-                    <View
-                      key={att.id}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 6,
-                        paddingHorizontal: 9,
-                        paddingVertical: 6,
-                        borderRadius: 8,
-                        borderWidth: 1,
-                        borderColor: theme.border,
-                        backgroundColor: theme.bgCard,
-                      }}
-                    >
-                      <Pressable
-                        disabled={downloadingAttId === att.id}
-                        onPress={() => {
-                          void (async () => {
-                            if (downloadingAttId === att.id) return;
-                            setDownloadingAttId(att.id);
-                            let out: File | null = null;
-                            try {
-                              if (server.token && server.token.trim()) {
-                                const bytes = await trackrApi.downloadAuthenticatedBlob(server, att.url);
-                                const filename = att.filename || "attachment";
-                                out = await writeTempExportFile(
-                                  "att",
-                                  filename,
-                                  bytes,
-                                );
-                                if (await Sharing.isAvailableAsync()) {
-                                  await Sharing.shareAsync(out.uri, {
-                                    mimeType: att.mime_type || "application/octet-stream",
-                                    dialogTitle: filename,
-                                  });
-                                } else {
-                                  await Share.share({ url: out.uri, title: filename });
-                                }
-                              } else {
-                                const src = authenticatedImageSource(server, att.url);
-                                if (src) await openSafeExternalUrl(src.uri);
-                              }
-                            } catch (err) {
-                              Alert.alert(
-                                "Attachment failed",
-                                err instanceof Error ? err.message : "Could not open attachment.",
-                              );
-                            } finally {
-                              cleanupTempExportFile(out);
-                              setDownloadingAttId((cur) => (cur === att.id ? null : cur));
-                            }
-                          })();
-                        }}
-                      >
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                          {downloadingAttId === att.id ? (
-                            <ActivityIndicator size="small" color={theme.accent} />
-                          ) : null}
-                          <Text style={{ fontSize: 12.5, fontWeight: "500", color: theme.text }} numberOfLines={1}>
-                            {att.filename}
-                          </Text>
-                        </View>
-                      </Pressable>
-                      {!pageLocked && (
-                        <Pressable
-                          hitSlop={6}
-                          onPress={() => {
-                            Alert.alert("Delete Attachment", `Delete "${att.filename}"?`, [
-                              { text: "Cancel", style: "cancel" },
-                              {
-                                text: "Delete",
-                                style: "destructive",
-                                onPress: () => {
-                                  void trackrApi
-                                    .deleteBlob(server, workspaceId, att.id)
-                                    .then(() => {
-                                      setAttachments((prev) => prev.filter((a) => a.id !== att.id));
-                                      onNotify?.("Deleted attachment");
-                                    })
-                                    .catch(() => Alert.alert("Error", "Could not delete attachment."));
-                                },
-                              },
-                            ]);
-                          }}
-                        >
-                          <IconX size={13} color={theme.err} />
-                        </Pressable>
-                      )}
-                    </View>
-                  ))}
-                </ScrollView>
-              </View>
-            )}
-
-            {/* Lightweight inline page rows ONLY for unlinked orphan child pages */}
-            {orphanChildPages.length > 0 && (
-              <View style={styles.orphanLinksWrap}>
-                {orphanChildPages.map((ch) => (
-                  <Pressable
-                    key={ch.id}
-                    style={({ pressed }) => [
-                      styles.orphanLinkRow,
-                      { borderBottomColor: theme.rowSep },
-                      pressed && { backgroundColor: theme.surfaceHover },
-                    ]}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      onSelectNode(ch);
-                    }}
-                  >
-                    {isCollectionPage(ch) ? (
-                      <IconDatabase size={15} color={theme.accent} />
-                    ) : (
-                      <IconFileText size={15} color={theme.textMuted} />
-                    )}
-                    <Text style={[styles.orphanLinkTitle, { color: theme.text }]} numberOfLines={1}>
-                      {ch.title || "Untitled"}
-                    </Text>
-                    <IconChevronRight size={14} color={theme.textDim} />
-                  </Pressable>
-                ))}
-              </View>
-            )}
+            {pageFooterEl}
           </View>
         )}
-      </ScrollView>
+        </ScrollView>
       )}
+
+      {/* Virtualized Document Image Gallery Lightbox */}
+      {docLightboxState ? (
+        <ImageLightboxModal
+          items={docLightboxState.items}
+          initialIndex={docLightboxState.index}
+          onClose={() => setDocLightboxState(null)}
+        />
+      ) : null}
 
       {/* [[ Wikilink Autocomplete Popup while editing */}
       {editing && wikilinkSuggestions.length > 0 && (
@@ -5552,7 +6428,7 @@ const PageScreenInner = function PageScreen({
                   borderStyle: cand.unresolved ? "dashed" : "solid",
                 }}
                 onPress={() => {
-                  const pos = Math.min(selection.start, bodyDraft.length);
+                  const pos = Math.min(prevSelectionRef.current.start, bodyDraft.length);
                   const before = bodyDraft.slice(0, pos);
                   const startIdx = before.lastIndexOf("[[");
                   if (startIdx >= 0) {
@@ -5698,6 +6574,8 @@ const PageScreenInner = function PageScreen({
               backgroundColor: theme.surface,
               borderTopColor: theme.borderStrong,
               paddingBottom: kbVisible ? 6 : Math.max(6, insets.bottom),
+              paddingLeft: insets.left,
+              paddingRight: insets.right,
             },
           ]}
         >
@@ -5759,7 +6637,12 @@ const PageScreenInner = function PageScreen({
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
               onPress={() =>
                 applySelectionTransform(
-                  wrapSelectionMarkdown(bodyDraft, selection.start, selection.end, "**"),
+                  wrapSelectionMarkdown(
+                    bodyDraft,
+                    prevSelectionRef.current.start,
+                    prevSelectionRef.current.end,
+                    "**",
+                  ),
                 )
               }
             >
@@ -5769,7 +6652,12 @@ const PageScreenInner = function PageScreen({
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
               onPress={() =>
                 applySelectionTransform(
-                  wrapSelectionMarkdown(bodyDraft, selection.start, selection.end, "*"),
+                  wrapSelectionMarkdown(
+                    bodyDraft,
+                    prevSelectionRef.current.start,
+                    prevSelectionRef.current.end,
+                    "*",
+                  ),
                 )
               }
             >
@@ -5780,7 +6668,12 @@ const PageScreenInner = function PageScreen({
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
               onPress={() =>
                 applySelectionTransform(
-                  wrapSelectionMarkdown(bodyDraft, selection.start, selection.end, "=="),
+                  wrapSelectionMarkdown(
+                    bodyDraft,
+                    prevSelectionRef.current.start,
+                    prevSelectionRef.current.end,
+                    "==",
+                  ),
                 )
               }
             >
@@ -5791,7 +6684,12 @@ const PageScreenInner = function PageScreen({
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
               onPress={() =>
                 applySelectionTransform(
-                  wrapSelectionMarkdown(bodyDraft, selection.start, selection.end, "~~"),
+                  wrapSelectionMarkdown(
+                    bodyDraft,
+                    prevSelectionRef.current.start,
+                    prevSelectionRef.current.end,
+                    "~~",
+                  ),
                 )
               }
             >
@@ -5802,7 +6700,12 @@ const PageScreenInner = function PageScreen({
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
               onPress={() =>
                 applySelectionTransform(
-                  wrapSelectionMarkdown(bodyDraft, selection.start, selection.end, "`"),
+                  wrapSelectionMarkdown(
+                    bodyDraft,
+                    prevSelectionRef.current.start,
+                    prevSelectionRef.current.end,
+                    "`",
+                  ),
                 )
               }
             >
@@ -5813,7 +6716,11 @@ const PageScreenInner = function PageScreen({
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
               onPress={() =>
                 applySelectionTransform(
-                  toggleCheckboxLines(bodyDraft, selection.start, selection.end),
+                  toggleCheckboxLines(
+                    bodyDraft,
+                    prevSelectionRef.current.start,
+                    prevSelectionRef.current.end,
+                  ),
                 )
               }
             >
@@ -5825,7 +6732,12 @@ const PageScreenInner = function PageScreen({
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
               onPress={() =>
                 applySelectionTransform(
-                  indentLines(bodyDraft, selection.start, selection.end, "indent"),
+                  indentLines(
+                    bodyDraft,
+                    prevSelectionRef.current.start,
+                    prevSelectionRef.current.end,
+                    "indent",
+                  ),
                 )
               }
             >
@@ -5836,7 +6748,12 @@ const PageScreenInner = function PageScreen({
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
               onPress={() =>
                 applySelectionTransform(
-                  indentLines(bodyDraft, selection.start, selection.end, "outdent"),
+                  indentLines(
+                    bodyDraft,
+                    prevSelectionRef.current.start,
+                    prevSelectionRef.current.end,
+                    "outdent",
+                  ),
                 )
               }
             >
@@ -5847,7 +6764,12 @@ const PageScreenInner = function PageScreen({
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
               onPress={() =>
                 applySelectionTransform(
-                  moveLines(bodyDraft, selection.start, selection.end, "up"),
+                  moveLines(
+                    bodyDraft,
+                    prevSelectionRef.current.start,
+                    prevSelectionRef.current.end,
+                    "up",
+                  ),
                 )
               }
             >
@@ -5858,7 +6780,12 @@ const PageScreenInner = function PageScreen({
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
               onPress={() =>
                 applySelectionTransform(
-                  moveLines(bodyDraft, selection.start, selection.end, "down"),
+                  moveLines(
+                    bodyDraft,
+                    prevSelectionRef.current.start,
+                    prevSelectionRef.current.end,
+                    "down",
+                  ),
                 )
               }
             >
@@ -5882,7 +6809,7 @@ const PageScreenInner = function PageScreen({
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
               onPress={() => {
                 void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                const res = insertCalloutAtCursor(bodyDraft, selection.start, "note");
+                const res = insertCalloutAtCursor(bodyDraft, prevSelectionRef.current.start, "note");
                 applyBodyChange(res.text, { immediate: true });
                 updateEditorSelection({ start: res.cursor, end: res.cursor });
               }}
@@ -5894,7 +6821,7 @@ const PageScreenInner = function PageScreen({
               style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
               onPress={() => {
                 void Haptics.selectionAsync();
-                pendingTemplateCursorRef.current = selection.start;
+                pendingTemplateCursorRef.current = prevSelectionRef.current.start;
                 setTemplatePickerOpen(true);
               }}
             >
@@ -5945,6 +6872,7 @@ const PageScreenInner = function PageScreen({
       )}
 
       {/* Property Option Picker Bottom Sheet */}
+      {pickerSheetMounted && (
       <BottomSheet
         visible={pickerSpec !== null}
         onClose={() => setPickerSpec(null)}
@@ -6068,8 +6996,10 @@ const PageScreenInner = function PageScreen({
           </ScrollView>
         )}
       </BottomSheet>
+      )}
 
       {/* Add Property Bottom Sheet (Collection Typed Property OR Page Custom Property) */}
+      {addingPropMounted && (
       <BottomSheet
         visible={addingProp}
         onClose={() => setAddingProp(false)}
@@ -6315,8 +7245,10 @@ const PageScreenInner = function PageScreen({
           )}
         </ScrollView>
       </BottomSheet>
+      )}
 
       {/* Edit / Manage Property Bottom Sheet (Collection Schema OR Custom Property Rename/Delete) */}
+      {editingPropMounted && (
       <BottomSheet
         visible={editingPropSpec !== null}
         onClose={() => setEditingPropSpec(null)}
@@ -6463,8 +7395,10 @@ const PageScreenInner = function PageScreen({
           </ScrollView>
         )}
       </BottomSheet>
+      )}
 
       {/* Page Menu (⋯) Bottom Sheet — full desktop PageMenu parity */}
+      {actionsSheetMounted && (
       <BottomSheet
         visible={actionsOpen}
         onClose={() => setActionsOpen(false)}
@@ -6711,7 +7645,7 @@ const PageScreenInner = function PageScreen({
               style={styles.sheetRow}
               onPress={() =>
                 closeActionsThen(() => {
-                  pendingTemplateCursorRef.current = editing ? selection.start : null;
+                  pendingTemplateCursorRef.current = editing ? prevSelectionRef.current.start : null;
                   setTemplatePickerOpen(true);
                 })
               }
@@ -6850,14 +7784,7 @@ const PageScreenInner = function PageScreen({
                 style={styles.sheetRow}
                 onPress={() =>
                   closeActionsThen(() => {
-                    Alert.alert("Move to Trash", `Move "${node.title || "Untitled"}" to Trash?`, [
-                      { text: "Cancel", style: "cancel" },
-                      {
-                        text: "Move to Trash",
-                        style: "destructive",
-                        onPress: () => onTrashNode(node),
-                      },
-                    ]);
+                    onTrashNode(node);
                   })
                 }
               >
@@ -6875,8 +7802,10 @@ const PageScreenInner = function PageScreen({
           )}
         </ScrollView>
       </BottomSheet>
+      )}
 
       {/* Focused Rich Property Editor Bottom Sheet (Date, Rating, Progress, Currency, URL, Email, Phone, Relation) */}
+      {richPropSheetMounted && (
       <BottomSheet
         visible={richPropEditSpec !== null}
         onClose={() => setRichPropEditSpec(null)}
@@ -6906,8 +7835,10 @@ const PageScreenInner = function PageScreen({
           </ScrollView>
         )}
       </BottomSheet>
+      )}
 
       {/* Public Read-Only Share Sheet */}
+      {shareSheetMounted && (
       <BottomSheet
         visible={shareSheetOpen}
         onClose={() => setShareSheetOpen(false)}
@@ -6975,6 +7906,7 @@ const PageScreenInner = function PageScreen({
           )}
         </View>
       </BottomSheet>
+      )}
       {/* Add Block & Block Settings Modals (conditionally mounted so closed sheets do zero work on keystrokes) */}
       {addBlockOpen && (
         <AddBlockSheet
@@ -7133,6 +8065,7 @@ const PageScreenInner = function PageScreen({
         />
       )}
       {/* Attach / Detach Models Bottom Sheet */}
+      {modelPickerMounted && (
       <BottomSheet
         visible={modelPickerOpen}
         onClose={() => setModelPickerOpen(false)}
@@ -7161,15 +8094,33 @@ const PageScreenInner = function PageScreen({
                 >
                   <IconLayers size={15} color={attached ? theme.accent : theme.textMuted} />
                   <Text style={[styles.sheetRowTxt, { color: attached ? theme.accent : theme.text }]}>
-                    {m.name}
+                    {formatModelDisplayName(m.name)}
                   </Text>
                   {attached && <IconCheck size={15} color={theme.accent} />}
                 </Pressable>
               );
             })
           )}
+          {onOpenModelsManager ? (
+            <>
+              <View style={[styles.sheetSep, { backgroundColor: theme.border }]} />
+              <Pressable
+                style={styles.sheetRow}
+                onPress={() => {
+                  setModelPickerOpen(false);
+                  onOpenModelsManager();
+                }}
+              >
+                <IconSettings size={15} color={theme.accent} />
+                <Text style={[styles.sheetRowTxt, { color: theme.accent, fontWeight: "600" }]}>
+                  Manage workspace models…
+                </Text>
+              </Pressable>
+            </>
+          ) : null}
         </ScrollView>
       </BottomSheet>
+      )}
 
       {/* AI Note Assistant Sheet */}
       {aiSheetOpen && (
@@ -7180,10 +8131,10 @@ const PageScreenInner = function PageScreen({
           noteTitle={titleDraft || node.title}
           noteBody={bodyDraft}
           selectedText={
-            editing && selection.end > selection.start
+            editing && prevSelectionRef.current.end > prevSelectionRef.current.start
               ? bodyDraft.slice(
-                  Math.max(0, Math.min(bodyDraft.length, selection.start)),
-                  Math.max(0, Math.min(bodyDraft.length, selection.end)),
+                  Math.max(0, Math.min(bodyDraft.length, prevSelectionRef.current.start)),
+                  Math.max(0, Math.min(bodyDraft.length, prevSelectionRef.current.end)),
                 )
               : undefined
           }
@@ -7200,8 +8151,9 @@ const PageScreenInner = function PageScreen({
             onNotify?.("Inserted AI output");
           }}
           onReplaceSelection={(text) => {
-            const start = Math.max(0, Math.min(bodyDraft.length, Math.min(selection.start, selection.end)));
-            const end = Math.max(start, Math.min(bodyDraft.length, Math.max(selection.start, selection.end)));
+            const sel = prevSelectionRef.current;
+            const start = Math.max(0, Math.min(bodyDraft.length, Math.min(sel.start, sel.end)));
+            const end = Math.max(start, Math.min(bodyDraft.length, Math.max(sel.start, sel.end)));
             const next = bodyDraft.slice(0, start) + text + bodyDraft.slice(end);
             applyBodyChange(next, { immediate: true });
             updateEditorSelection({ start, end: start + text.length });
@@ -7217,6 +8169,7 @@ const PageScreenInner = function PageScreen({
       )}
 
       {/* Insert Template Bottom Sheet (with Token Expansion, Prompts, Cursor Insert & Property Merge) */}
+      {templatePickerMounted && (
       <BottomSheet
         visible={templatePickerOpen}
         onClose={() => {
@@ -7227,31 +8180,89 @@ const PageScreenInner = function PageScreen({
       >
         <ScrollView contentContainerStyle={styles.sheetList}>
           {(() => {
-            const templates = allNodes.filter((n) => !isTrashedNode(n) && isTemplateNode(n));
+            const templates = listSelectableTemplates(allNodes, blocks);
             if (templates.length === 0) {
               return (
                 <Text style={{ fontSize: 13.5, color: theme.textMuted, padding: 14 }}>
-                  No templates yet. Use "Save as template" from any page menu to create one.
+                  No templates yet. Move any page into your Templates folder or use "Save as template" from the page menu.
                 </Text>
               );
             }
-            return templates.map((tpl) => (
-              <Pressable
-                key={tpl.id}
-                style={styles.sheetRow}
-                onPress={() => void handleSelectTemplate(tpl)}
-              >
-                <IconLayers size={15} color={theme.accent} />
-                <Text style={[styles.sheetRowTxt, { color: theme.text }]} numberOfLines={1}>
-                  {tpl.title || "Untitled Template"}
-                </Text>
-              </Pressable>
-            ));
+            const anyHasModels = templates.some((t) => (t.models?.length ?? 0) > 0);
+            return (
+              <>
+                {anyHasModels ? (
+                  <Pressable
+                    style={[
+                      styles.sheetRow,
+                      {
+                        justifyContent: "space-between",
+                        borderBottomWidth: StyleSheet.hairlineWidth,
+                        borderBottomColor: theme.border,
+                        marginBottom: 4,
+                      },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setAttachTemplateModels((v) => !v);
+                    }}
+                  >
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={[styles.sheetRowTxt, { color: theme.text, fontWeight: "600" }]}>
+                        Attach template models
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
+                        Also attach any models defined on the chosen template
+                      </Text>
+                    </View>
+                    <View
+                      style={{
+                        width: 20,
+                        height: 20,
+                        borderRadius: 6,
+                        borderWidth: 1.5,
+                        borderColor: attachTemplateModels ? theme.accent : theme.borderStrong,
+                        backgroundColor: attachTemplateModels ? theme.accent : "transparent",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      {attachTemplateModels ? <IconCheck size={13} color={theme.accentText} /> : null}
+                    </View>
+                  </Pressable>
+                ) : null}
+                {templates.map((tpl) => {
+                  const display = formatTemplateNodeDisplayName(tpl);
+                  const modelSummary = (tpl.models ?? []).map(formatModelDisplayName).join(", ");
+                  return (
+                    <Pressable
+                      key={tpl.id}
+                      style={styles.sheetRow}
+                      onPress={() => void handleSelectTemplate(tpl)}
+                    >
+                      <IconLayers size={15} color={theme.accent} />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={[styles.sheetRowTxt, { color: theme.text }]} numberOfLines={1}>
+                          {display}
+                        </Text>
+                        {modelSummary ? (
+                          <Text style={{ fontSize: 11.5, color: theme.textMuted }} numberOfLines={1}>
+                            ❖ {modelSummary}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </>
+            );
           })()}
         </ScrollView>
       </BottomSheet>
+      )}
 
       {/* Template Prompt Values Sheet */}
+      {templatePromptMounted && (
       <BottomSheet
         visible={templatePromptModal !== null}
         onClose={() => setTemplatePromptModal(null)}
@@ -7311,8 +8322,10 @@ const PageScreenInner = function PageScreen({
           </ScrollView>
         )}
       </BottomSheet>
+      )}
 
       {/* Note Composer: Extract to New Note Sheet */}
+      {extractModalMounted && (
       <BottomSheet
         visible={extractModal !== null}
         onClose={() => setExtractModal(null)}
@@ -7432,8 +8445,10 @@ const PageScreenInner = function PageScreen({
           </ScrollView>
         )}
       </BottomSheet>
+      )}
 
       {/* Note Composer: Merge Note Into… Sheet */}
+      {mergeModalMounted && (
       <BottomSheet
         visible={mergeModalOpen}
         onClose={() => setMergeModalOpen(false)}
@@ -7525,8 +8540,10 @@ const PageScreenInner = function PageScreen({
           </ScrollView>
         </View>
       </BottomSheet>
+      )}
 
       {/* Multi-Column Text Cell Editor Bottom Sheet */}
+      {editingTextCellMounted && (
       <BottomSheet
         visible={editingTextCell !== null}
         onClose={() => setEditingTextCell(null)}
@@ -7578,6 +8595,7 @@ const PageScreenInner = function PageScreen({
           </View>
         )}
       </BottomSheet>
+      )}
     </KeyboardAvoidingView>
   );
 };
@@ -7990,7 +9008,7 @@ const styles = StyleSheet.create({
     height: 34,
     paddingHorizontal: 9,
     borderRadius: 7,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   fmtTxt: { fontSize: 12.5, fontWeight: "600" },
   fmtMono: { fontSize: 12.5, fontFamily: MONO_FONT_FAMILY, fontWeight: "700" },

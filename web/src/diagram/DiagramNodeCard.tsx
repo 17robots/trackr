@@ -430,7 +430,7 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
             ? { background: "transparent" }
             : {}),
         ...(node.type === "group" && node.fillStyle === "solid"
-          ? { background: "var(--surface-2, var(--bg-soft))" }
+          ? { background: "var(--surface-raised)" }
           : {}),
       }}
       onPointerDown={(e) => props.pointer.handleNodePointerDown(node, e)}
@@ -714,8 +714,8 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
                           padding: "1px 6px",
                           "border-radius": "999px",
                           border: "1px solid var(--border)",
-                          background: "var(--surface-2, var(--bg-soft))",
-                          color: "var(--text-muted)",
+                          background: "var(--surface-raised)",
+                          color: "var(--muted)",
                         }}
                       >
                         {m.key}: {m.val}

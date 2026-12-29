@@ -156,7 +156,7 @@ export function BackupCaptureTab(props: BackupCaptureTabProps) {
               : "Connect any MCP client with Trackr's stdio bridge. For remote servers with accounts, pass --url and an API key from Account → Security."}
           </div>
           <pre
-            style="margin: 0 0 8px 0; padding: 8px 10px; border-radius: 6px; background: var(--subtle-bg); border: 1px solid var(--border); font-family: var(--mono); font-size: 11px; line-height: 1.45; overflow-x: auto"
+            style="margin: 0 0 8px 0; padding: 8px 10px; border-radius: 6px; background: var(--subtle-bg); border: 1px solid var(--border); font-family: var(--font-mono); font-size: 11px; line-height: 1.45; overflow-x: auto"
           >
             {mcpZeroConfigJson()}
           </pre>
@@ -178,7 +178,7 @@ export function BackupCaptureTab(props: BackupCaptureTabProps) {
           </div>
           <div
             class="muted"
-            style="font-size: 11px; font-family: var(--mono); margin-top: 6px; padding: 4px 7px; border-radius: 5px; background: var(--subtle-bg); overflow-x: auto; white-space: nowrap"
+            style="font-size: 11px; font-family: var(--font-mono); margin-top: 6px; padding: 4px 7px; border-radius: 5px; background: var(--subtle-bg); overflow-x: auto; white-space: nowrap"
           >
             {mcpInstallSnippet}
           </div>
@@ -230,7 +230,7 @@ export function BackupCaptureTab(props: BackupCaptureTabProps) {
           </div>
           <div
             class="muted"
-            style="font-size: 11px; font-family: var(--mono); margin-top: 5px; padding: 4px 7px; border-radius: 5px; background: var(--subtle-bg); overflow-x: auto; white-space: nowrap"
+            style="font-size: 11px; font-family: var(--font-mono); margin-top: 5px; padding: 4px 7px; border-radius: 5px; background: var(--subtle-bg); overflow-x: auto; white-space: nowrap"
           >
             {clipCliSnippet()}
           </div>
@@ -289,7 +289,7 @@ export function BackupCaptureTab(props: BackupCaptureTabProps) {
               <For each={backups().slice(0, 4)}>
                 {(b) => (
                   <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 6px; border-radius: 5px; background: var(--subtle-bg)">
-                    <span style="font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; flex: 1">
+                    <span style="font-family: var(--font-mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; flex: 1">
                       {b.filename}
                     </span>
                     <span style="flex-shrink: 0">{formatFileSize(b.size_bytes)}</span>

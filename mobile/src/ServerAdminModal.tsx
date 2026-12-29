@@ -928,6 +928,8 @@ export function ServerAdminModal({
             backgroundColor: theme.bg,
             paddingTop: insets.top,
             paddingBottom: Math.max(8, insets.bottom),
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
           },
         ]}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
@@ -950,7 +952,12 @@ export function ServerAdminModal({
             onPress={() => void loadAll()}
             disabled={loading}
             hitSlop={8}
-            style={[styles.iconBtn, { backgroundColor: theme.pillBg }]}
+            accessibilityRole="button"
+            accessibilityLabel="Refresh"
+            style={({ pressed }) => [
+              styles.iconBtn,
+              { backgroundColor: pressed ? theme.surfaceHover : "transparent" },
+            ]}
           >
             {loading ? (
               <ActivityIndicator size="small" color={theme.accent} />
@@ -961,7 +968,12 @@ export function ServerAdminModal({
           <Pressable
             onPress={onClose}
             hitSlop={8}
-            style={[styles.iconBtn, { backgroundColor: theme.pillBg }]}
+            accessibilityRole="button"
+            accessibilityLabel="Close"
+            style={({ pressed }) => [
+              styles.iconBtn,
+              { backgroundColor: pressed ? theme.surfaceHover : "transparent" },
+            ]}
           >
             <IconX size={16} color={theme.textSoft} />
           </Pressable>

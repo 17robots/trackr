@@ -151,7 +151,7 @@ export function DesktopSharingPanel() {
                     placeholder={st().tailscale_url || "Optional public / Tailscale URL"}
                     value={publicUrl()}
                     onInput={(e) => setPublicUrl(e.currentTarget.value)}
-                    style="flex: 1; font-family: var(--mono); font-size: 11.5px"
+                    style="flex: 1; font-family: var(--font-mono); font-size: 11.5px"
                   />
                   <button
                     type="button"
@@ -213,7 +213,7 @@ export function DesktopSharingPanel() {
                     placeholder={st().tailscale_url || "Public / Tailscale URL (optional)"}
                     value={publicUrl()}
                     onInput={(e) => setPublicUrl(e.currentTarget.value)}
-                    style="flex: 1; font-family: var(--mono); font-size: 11.5px"
+                    style="flex: 1; font-family: var(--font-mono); font-size: 11.5px"
                   />
                   <button type="button" class="btn compact" disabled={busy()} onClick={() => void saveSharing(true)}>
                     Save URL

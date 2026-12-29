@@ -2236,7 +2236,7 @@ describe("Editor helpers (editor/editorHelpers, editor/transclusion)", () => {
 });
 
 describe("Collection block helpers (canvas/collectionBlocks)", () => {
-  test("rowTemplatesOf lists the template pages scoped to one collection", () => {
+  test("rowTemplatesOf lists all workspace templates (prioritizing any legacy scoped ones)", () => {
     const nodes = [
       makeNode({ id: 11, title: "Weekly", props: { _page_template: "true", _template_collection: "40", icon: " ★ " } }),
       makeNode({ id: 12, title: "Other", props: { _page_template: "true", _template_collection: "41" } }),
@@ -2245,46 +2245,63 @@ describe("Collection block helpers (canvas/collectionBlocks)", () => {
       makeNode({ id: 15, title: "Gone", props: { _page_template: "true", _template_collection: "40", _trashed: "true" } }),
     ];
     const tpls = rowTemplatesOf(40, nodes);
-    expect(tpls.map((t) => [t.id, t.name, t.icon, t.collectionBlockId])).toEqual([
-      ["node_11", "Weekly", "★", 40],
-      ["node_13", "Plain", "⊞", 40],
+    expect(tpls.map((t) => [t.id, t.name, t.icon])).toEqual([
+      ["node_13", "Plain", "⊞"],
+      ["node_11", "Weekly", "★"],
+      ["node_12", "Other", "⊞"],
     ]);
   });
 
-  test("templateList is the vault's templates, row templates too, then every built-in once", () => {
-    const nodes = [
-      makeNode({ id: 21, title: "Weekly", props: { _page_template: "true" } }),
-      makeNode({ id: 22, title: "Bug", props: { _page_template: "true", _template_collection: "40" } }),
-      makeNode({ id: 23, title: "A page", props: {} }),
-    ];
-    const list = templateList(nodes);
-    expect(list.slice(0, 2).map((t) => [t.id, t.collectionBlockId ?? null])).toEqual([
-      ["node_21", null],
-      ["node_22", 40],
-    ]);
-    const builtins = list.slice(2);
-    expect(builtins.length).toBe(BUILTIN_TEMPLATES.length);
-    expect(builtins.every((t) => t.builtin && !t.nodeId)).toBe(true);
-    expect(new Set(builtins.map((t) => t.id)).size).toBe(builtins.length);
-    // The old starting points are all in the one list: page templates, blueprints and collection presets.
-    for (const name of ["Meeting Notes", "Project Page", "Tasks", "Characters"]) {
-      expect(builtins.some((t) => t.name === name)).toBe(true);
+  test("templateList uses the Templates folder, supports same-name subfolders, skips empty grouping folders, and excludes built-in starters", async () => {
+    const { setActiveTemplatesFolder, formatTemplateDisplayName, isTemplateNode } = await import("../src/api");
+    const tplRoot = makeNode({ id: 100, title: "Templates", parent_id: null });
+    const workDir = makeNode({ id: 101, title: "Work", parent_id: 100, body_md: "" });
+    const personalDir = makeNode({ id: 102, title: "Personal", parent_id: 100, body_md: "" });
+    const workMeeting = makeNode({ id: 103, title: "Meeting Note", parent_id: 101, body_md: "## Work Agenda", models: ["work/meeting"] });
+    const personalMeeting = makeNode({ id: 104, title: "Meeting Note", parent_id: 102, body_md: "## Personal Agenda" });
+    const regularPage = makeNode({ id: 105, title: "Regular Page", parent_id: null, body_md: "Hi" });
+    const all = [tplRoot, workDir, personalDir, workMeeting, personalMeeting, regularPage];
+    setActiveTemplatesFolder(tplRoot.id, all);
+    try {
+      expect(isTemplateNode(tplRoot)).toBe(false);
+      expect(isTemplateNode(workMeeting)).toBe(true);
+      expect(isTemplateNode(personalMeeting)).toBe(true);
+      expect(isTemplateNode(regularPage)).toBe(false);
+
+      const list = templateList(all);
+      // Built-ins are excluded; empty Work & Personal grouping folders are skipped.
+      expect(list.every((t) => !t.builtin)).toBe(true);
+      expect(list.map((t) => formatTemplateDisplayName(t))).toEqual([
+        "Personal / Meeting Note",
+        "Work / Meeting Note",
+      ]);
+      expect(list.find((t) => t.nodeId === 103)?.models).toEqual(["work/meeting"]);
+      // Built-in starters still remain exported for collection starters.
+      expect(BUILTIN_TEMPLATES.length).toBeGreaterThan(0);
+    } finally {
+      setActiveTemplatesFolder(null, []);
     }
   });
 
-  test("templatesInContext: one list, scoped to the collection a page is made in", async () => {
-    const { templatesInContext } = await import("../src/api");
+  test("templatesInContext returns only workspace templates (no built-in clutter) and global namespaced model helpers work", async () => {
+    const { templatesInContext, splitModelName, isValidModelName, formatModelDisplayName } = await import("../src/api");
     const list = templateList([
       makeNode({ id: 21, title: "Weekly", props: { _page_template: "true" } }),
       makeNode({ id: 22, title: "Bug", props: { _page_template: "true", _template_collection: "40" } }),
       makeNode({ id: 23, title: "Hero", props: { _page_template: "true", _template_collection: "41" } }),
     ]);
     const ids = (tpls: { id: string }[]) => tpls.map((t) => t.id);
-    const builtinIds = BUILTIN_TEMPLATES.map((b) => b.id);
-    // Anywhere: every template, the vault's first.
-    expect(ids(templatesInContext(list, null))).toEqual(["node_21", "node_22", "node_23", ...builtinIds]);
-    // In collection 40: its own row templates first; another collection's are left out.
-    expect(ids(templatesInContext(list, 40))).toEqual(["node_22", "node_21", ...builtinIds]);
+    expect(ids(templatesInContext(list, null))).toEqual(["node_22", "node_23", "node_21"]);
+    expect(ids(templatesInContext(list, 40))).toEqual(["node_22", "node_23", "node_21"]);
+
+    expect(splitModelName("work/task")).toEqual({ namespace: "work", shortName: "task" });
+    expect(splitModelName("task")).toEqual({ namespace: "", shortName: "task" });
+    expect(formatModelDisplayName("work/task")).toBe("work / task");
+    expect(isValidModelName("work/task")).toBe(true);
+    expect(isValidModelName("team/eng/bug")).toBe(true);
+    expect(isValidModelName("/bad")).toBe(false);
+    expect(isValidModelName("work//task")).toBe(false);
+    expect(isValidModelName("../escape")).toBe(false);
   });
 
   test("collectionCreateOpts builds the Create form options for a collection's new page", () => {

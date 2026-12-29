@@ -99,6 +99,34 @@ export interface Model {
   updated_at: string;
 }
 
+/** Splits an optional `/` namespaced model name (`work/task` -> `{ namespace: "work", shortName: "task" }`). */
+export function splitModelName(name: string): { namespace: string; shortName: string } {
+  const idx = name.lastIndexOf("/");
+  if (idx <= 0 || idx === name.length - 1) return { namespace: "", shortName: name };
+  return { namespace: name.slice(0, idx), shortName: name.slice(idx + 1) };
+}
+
+/** Validates plain (`task`) or namespaced (`work/task`) model names, matching core `validate_model_name`. */
+export function isValidModelName(raw: string): boolean {
+  if (!raw || raw.trim() !== raw) return false;
+  if (raw.startsWith("/") || raw.endsWith("/")) return false;
+  const parts = raw.split("/");
+  for (const seg of parts) {
+    if (!seg || seg.trim() !== seg || seg === "." || seg === "..") return false;
+    for (let i = 0; i < seg.length; i++) {
+      const code = seg.charCodeAt(i);
+      if (code < 32 || code === 127) return false;
+    }
+  }
+  return true;
+}
+
+/** Formats a model name cleanly for plain-text contexts (`work / task` or `task`). */
+export function formatModelDisplayName(name: string): string {
+  const { namespace, shortName } = splitModelName(name);
+  return namespace ? `${namespace} / ${shortName}` : shortName;
+}
+
 /**
  * Lexically resolve models visible to `scopeNodeId` by walking up its `parent_id` chain
  * to workspace-global models (`scope_node_id == null`). Innermost scope wins on same name.
@@ -356,9 +384,128 @@ export function isTrashedNode(node: TrackrNode): boolean {
   return t === true || t === "true" || t === "1";
 }
 
-export function isTemplateNode(node: TrackrNode): boolean {
+// Active workspace's Templates folder (`templates_node_id` in settings_dcf) and
+// the O(1) set of descendant node IDs that count as templates.
+let activeTemplatesFolderId: number | null = null;
+let activeTemplateDescendantIds = new Set<number>();
+let activeTemplateGroupPathById = new Map<number, string>();
+
+export function setActiveTemplatesFolder(
+  folderId: number | null,
+  nodes: readonly TrackrNode[],
+): void {
+  activeTemplatesFolderId = folderId && folderId > 0 ? folderId : null;
+  const nextIds = new Set<number>();
+  const nextPaths = new Map<number, string>();
+  if (activeTemplatesFolderId !== null) {
+    const byId = new Map<number, TrackrNode>();
+    for (let i = 0; i < nodes.length; i++) byId.set(nodes[i].id, nodes[i]);
+    const root = byId.get(activeTemplatesFolderId);
+    if (root && !isTrashedNode(root)) {
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (n.id === activeTemplatesFolderId || isTrashedNode(n)) continue;
+        let cur = n.parent_id;
+        let hops = 0;
+        const segments: string[] = [];
+        let underTemplates = false;
+        while (cur !== null && hops < 64) {
+          if (cur === activeTemplatesFolderId) {
+            underTemplates = true;
+            break;
+          }
+          const p = byId.get(cur);
+          if (!p || isTrashedNode(p)) break;
+          segments.push((p.title || "").trim() || "Untitled");
+          cur = p.parent_id;
+          hops += 1;
+        }
+        if (underTemplates) {
+          nextIds.add(n.id);
+          if (segments.length > 0) {
+            segments.reverse();
+            nextPaths.set(n.id, segments.join(" / "));
+          }
+        }
+      }
+    }
+  }
+  activeTemplateDescendantIds = nextIds;
+  activeTemplateGroupPathById = nextPaths;
+}
+
+export function getActiveTemplatesFolderId(): number | null {
+  return activeTemplatesFolderId;
+}
+
+export function isTemplatesFolderNode(node: TrackrNode | number | null | undefined): boolean {
+  if (activeTemplatesFolderId === null || node == null) return false;
+  const id = typeof node === "number" ? node : node.id;
+  return id === activeTemplatesFolderId;
+}
+
+export function isLegacyTemplateNode(node: TrackrNode): boolean {
   const t = node.props?._page_template;
   return t === true || t === "true" || t === "1";
+}
+
+export function templateGroupPathOf(nodeId: number): string {
+  return activeTemplateGroupPathById.get(nodeId) ?? "";
+}
+
+export function formatTemplateNodeDisplayName(node: TrackrNode): string {
+  const groupPath = templateGroupPathOf(node.id);
+  const title = (node.title || "").trim() || "Untitled Template";
+  return groupPath ? `${groupPath} / ${title}` : title;
+}
+
+export const TEMPLATE_MARKER_PROPS = [
+  "_page_template",
+  "_template_collection",
+  "_collection",
+  "_trashed",
+  "_trashed_at",
+] as const;
+
+export function isTemplateNode(node: TrackrNode): boolean {
+  return activeTemplateDescendantIds.has(node.id) || isLegacyTemplateNode(node);
+}
+
+/**
+ * Selectable templates in the workspace: pages inside the `Templates` folder
+ * (plus any unmigrated legacy `_page_template` pages), skipping empty grouping
+ * folders that only exist to organize child templates.
+ */
+export function listSelectableTemplates(
+  nodes: readonly TrackrNode[],
+  allBlocks?: readonly { container_id: number }[],
+): TrackrNode[] {
+  const liveTemplates = nodes.filter((n) => isTemplateNode(n) && !isTrashedNode(n));
+  const parentHasChildren = new Set<number>();
+  for (const n of liveTemplates) {
+    if (n.parent_id !== null) parentHasChildren.add(n.parent_id);
+  }
+  const hasBlocks = new Set<number>();
+  if (allBlocks) {
+    for (const b of allBlocks) hasBlocks.add(b.container_id);
+  }
+  return liveTemplates
+    .filter((n) => {
+      if (
+        parentHasChildren.has(n.id) &&
+        !(n.body_md || "").trim() &&
+        (n.models?.length ?? 0) === 0 &&
+        !hasBlocks.has(n.id)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) =>
+      formatTemplateNodeDisplayName(a).localeCompare(formatTemplateNodeDisplayName(b), undefined, {
+        sensitivity: "base",
+      }),
+    );
 }
 
 export function isSidebarHidden(node: TrackrNode): boolean {
@@ -731,12 +878,20 @@ export function encodePagePolicy(policy: PagePolicy): string {
 export function resolvePagePolicy(
   pageId: number | null | undefined,
   allNodes?: readonly TrackrNode[],
+  nodesById?: ReadonlyMap<number, TrackrNode>,
 ): { policy: PagePolicy | null; sourceNode: TrackrNode | null; isDirect: boolean } {
-  if (!pageId || !allNodes || allNodes.length === 0) {
+  if (!pageId) {
     return { policy: null, sourceNode: null, isDirect: false };
   }
-  const byId = new Map<number, TrackrNode>();
-  for (const n of allNodes) byId.set(n.id, n);
+  let byId = nodesById;
+  if (!byId) {
+    if (!allNodes || allNodes.length === 0) {
+      return { policy: null, sourceNode: null, isDirect: false };
+    }
+    const built = new Map<number, TrackrNode>();
+    for (const n of allNodes) built.set(n.id, n);
+    byId = built;
+  }
   let cur: number | null = pageId;
   for (let depth = 0; depth < 64 && cur; depth++) {
     const node = byId.get(cur);
@@ -1580,5 +1735,12 @@ export interface PublishPushResult {
   total_pages: number;
   synced_at: string;
   remote_url: string;
+}
+
+export interface VaultMetaIndex {
+  readonly byId: Map<number, TrackrNode>;
+  readonly byParent: Map<number | null, TrackrNode[]>;
+  readonly byTitleLower: Map<string, TrackrNode>;
+  readonly resolvedLinkSet: Set<string>;
 }
 

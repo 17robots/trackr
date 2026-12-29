@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { inputDefaults, matchPickOptions, type Automation, type AutomationInput } from "./model";
 import type { Pair } from "./editorState";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
+import { IconX } from "../Icons";
 
 // Form controls shared by the automation editor, run prompt, form view and list.
 
@@ -116,9 +117,7 @@ export function PairsEditor(props: {
                 });
               }}
             />
-            <button type="button" class="icon-btn" title="Remove" onClick={() => props.onChange((ps) => void ps.splice(i(), 1))}>
-              ×
-            </button>
+            <button type="button" class="icon-btn" title="Remove" onClick={() => props.onChange((ps) => void ps.splice(i(), 1))}><IconX size={14} /></button>
           </div>
         )}
       </For>

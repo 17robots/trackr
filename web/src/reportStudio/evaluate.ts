@@ -703,18 +703,8 @@ function stripEmbedLines(md: string): string {
 
 /* ---------------- Batched Body Hydration for Large Vaults ---------------- */
 
-export type BatchBodyFetcher = (wsId: number, ids: readonly number[]) => Promise<Map<number, string>>;
-
-let registeredBodyFetcher: BatchBodyFetcher | null = null;
-
-/** Registers the workspace batched node-body loader (using `client.getNodeBodies`) for Report Studio & Chronicle. */
-export function setNodeBodyFetcher(fn: BatchBodyFetcher | null): void {
-  registeredBodyFetcher = fn;
-}
-
-export function getNodeBodyFetcher(): BatchBodyFetcher | null {
-  return registeredBodyFetcher;
-}
+import { getNodeBodyFetcher, setNodeBodyFetcher, type BatchBodyFetcher } from "./bodyFetcher";
+export { getNodeBodyFetcher, setNodeBodyFetcher, type BatchBodyFetcher };
 
 const BODY_FIELD_RE = /^(?:body|body_md)$/i;
 const BODY_EXPR_RE = /\bbody(?:_md)?\b/i;
@@ -806,10 +796,11 @@ export async function hydrateReportNodes(
 ): Promise<TrackrNode[]> {
   const omittedIds = collectReportOmittedBodyIds(spec, container, allNodes, allBlocks, formsByModel);
   if (omittedIds.length === 0) return allNodes;
+  const bodyFetcher = getNodeBodyFetcher();
   const loader =
     fetchBodies ??
-    (registeredBodyFetcher && container.workspace_id > 0
-      ? (ids: readonly number[]) => registeredBodyFetcher!(container.workspace_id, ids)
+    (bodyFetcher && container.workspace_id > 0
+      ? (ids: readonly number[]) => bodyFetcher(container.workspace_id, ids)
       : null);
   if (!loader) return allNodes;
   try {

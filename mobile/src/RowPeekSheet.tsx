@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { openSafeExternalUrl } from "./api";
 import { BottomSheet } from "./BottomSheet";
+import { resolveNodeBodyState, useNodeBody } from "./nodeBodyStore";
 import {
   pillColorsForOption,
   stripWikilinkBrackets,
@@ -173,7 +174,7 @@ function renderPropertyIcon(f: PeekFieldSpec, color: string) {
 
 export function RowPeekSheet({
   visible,
-  row,
+  row: rawRow,
   siblingRows,
   onSelectSibling,
   fields,
@@ -197,6 +198,15 @@ export function RowPeekSheet({
   renderInlineCollection,
 }: RowPeekSheetProps) {
   const { theme, editorFont, lineHeightMult, scaleFactor } = useTheme();
+  const bodyStoreEntry = useNodeBody(rawRow?.id);
+  const row = useMemo(() => {
+    if (!rawRow) return null;
+    const { body, bodyOmitted } = resolveNodeBodyState(rawRow, bodyStoreEntry);
+    if (body === rawRow.body_md && bodyOmitted === Boolean(rawRow.body_omitted)) {
+      return rawRow;
+    }
+    return { ...rawRow, body_md: body, body_omitted: bodyOmitted };
+  }, [rawRow, bodyStoreEntry]);
   const [titleDraft, setTitleDraft] = useState("");
   const [bodyDraft, setBodyDraft] = useState("");
   const [editingBody, setEditingBody] = useState(false);

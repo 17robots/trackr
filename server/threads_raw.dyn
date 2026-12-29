@@ -71,6 +71,16 @@ fn vault_slot_from_addr(addr: usize) *VaultSlot {
   return #cast(*VaultSlot, addr)
 }
 
+fn spawn_bg_worker_addr(arg: BgWorkerArg) usize!io.IoErr in region {
+  t := try thread.spawn<BgWorkerArg>(vaults_background_worker, arg, .{ stack_size: 1 * (1024 * 1024) })
+  return #cast(usize, t)
+}
+
+fn join_bg_worker_addr(addr: usize) {
+  if addr == 0 { return }
+  thread.join(#cast(*thread.Thread, addr)) catch {}
+}
+
 // Returns stable pointer allocated in process-lifetime append-only arena
 // (accounts_holder.mem) that is never cleared until exit.
 fn accounts_db() *core.Accounts {
@@ -92,10 +102,12 @@ fn setup_sse_broker(workers: []evented.Worker) {
   b.active = true
   sync.release(&sse_broker)
   core.set_event_hook(publish_workspace_head)
+  core.set_run_hook(publish_workspace_run)
 }
 
 fn teardown_sse_broker() {
   core.set_event_hook(nil)
+  core.set_run_hook(nil)
   b := sync.acquire(&sse_broker)
   b.active = false
   b.workers = []
@@ -125,6 +137,7 @@ const MaxCollabPeers: usize = 256
 struct CollabPeerSlot {
   active: bool,
   peer: evented.Peer,
+  boot_nonce: u64,
   topic: u64,
   ws_id: i64,
   node_id: i64,
@@ -136,16 +149,85 @@ struct CollabRegistry {
 
 collab_registry: sync.Locked<CollabRegistry>
 
+const MaxSsePeers: usize = 512
+
+struct SsePeerSlot {
+  active: bool,
+  peer: evented.Peer,
+  boot_nonce: u64,
+}
+
+struct SsePeerRegistry {
+  slots: [MaxSsePeers]SsePeerSlot,
+}
+
+sse_peer_registry: sync.Locked<SsePeerRegistry>
+
 fn peer_eq(a: evented.Peer, b: evented.Peer) bool {
   return a.worker == b.worker && a.index == b.index && a.generation == b.generation && a.stream == b.stream
 }
 
-fn register_collab_peer(peer: evented.Peer, topic: u64, ws_id: i64, node_id: i64) usize {
+fn register_sse_peer(peer: evented.Peer, boot_nonce: u64) {
+  if boot_nonce == 0 { return }
+  reg := sync.acquire(&sse_peer_registry)
+  defer sync.release(&sse_peer_registry)
+  free_idx: usize = MaxSsePeers
+  for i in 0..MaxSsePeers {
+    if reg.slots[i].active && peer_eq(reg.slots[i].peer, peer) {
+      reg.slots[i].boot_nonce = boot_nonce
+      return
+    }
+    if !reg.slots[i].active && free_idx == MaxSsePeers {
+      free_idx = i
+    }
+  }
+  if free_idx < MaxSsePeers {
+    reg.slots[free_idx] = .{
+      active: true,
+      peer: peer,
+      boot_nonce: boot_nonce,
+    }
+  }
+}
+
+fn unregister_sse_peer(peer: evented.Peer) {
+  reg := sync.acquire(&sse_peer_registry)
+  defer sync.release(&sse_peer_registry)
+  for i in 0..MaxSsePeers {
+    if reg.slots[i].active && peer_eq(reg.slots[i].peer, peer) {
+      reg.slots[i].active = false
+      reg.slots[i].boot_nonce = 0
+      return
+    }
+  }
+}
+
+fn has_active_vault_clients(boot_nonce: u64) bool {
+  if boot_nonce == 0 { return false }
+  {
+    reg := sync.acquire(&collab_registry)
+    defer sync.release(&collab_registry)
+    for i in 0..MaxCollabPeers {
+      if reg.slots[i].active && reg.slots[i].boot_nonce == boot_nonce { return true }
+    }
+  }
+  {
+    sreg := sync.acquire(&sse_peer_registry)
+    defer sync.release(&sse_peer_registry)
+    for i in 0..MaxSsePeers {
+      if sreg.slots[i].active && sreg.slots[i].boot_nonce == boot_nonce { return true }
+    }
+  }
+  return false
+}
+
+fn register_collab_peer(peer: evented.Peer, boot_nonce: u64, topic: u64, ws_id: i64, node_id: i64) usize {
   reg := sync.acquire(&collab_registry)
   defer sync.release(&collab_registry)
   free_idx: usize = MaxCollabPeers
   for i in 0..MaxCollabPeers {
     if reg.slots[i].active && peer_eq(reg.slots[i].peer, peer) {
+      reg.slots[i].boot_nonce = boot_nonce
       reg.slots[i].topic = topic
       reg.slots[i].ws_id = ws_id
       reg.slots[i].node_id = node_id
@@ -160,6 +242,7 @@ fn register_collab_peer(peer: evented.Peer, topic: u64, ws_id: i64, node_id: i64
     reg.slots[free_idx] = .{
       active: true,
       peer: peer,
+      boot_nonce: boot_nonce,
       topic: topic,
       ws_id: ws_id,
       node_id: node_id,
@@ -179,6 +262,7 @@ fn unregister_collab_peer(peer: evented.Peer) u64 {
     if reg.slots[i].active && peer_eq(reg.slots[i].peer, peer) {
       topic := reg.slots[i].topic
       reg.slots[i].active = false
+      reg.slots[i].boot_nonce = 0
       reg.slots[i].topic = 0
       return topic
     }
@@ -208,6 +292,7 @@ fn publish_topic_frame(topic: u64, payload: []const u8, binary: bool) {
 fn on_collab_ws_message(msg: *const evented.Message) {
   if msg == nil { return }
   if msg.kind == .Closed {
+    unregister_sse_peer(msg.peer)
     topic := unregister_collab_peer(msg.peer)
     if topic != 0 {
       publish_topic_frame(topic, #cast([]const u8, "{\"type\":\"peer_left\"}"), false)

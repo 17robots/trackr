@@ -1,17 +1,21 @@
 // Lossless flat `key = value` DCF parser & encoder shared between web and mobile.
 // Uses a bounded LRU cache so repeated block config_dcf reads avoid re-parsing.
 
-const FLAT_DCF_CACHE_MAX = 512;
+const FLAT_DCF_CACHE_MAX = 4096;
+const EMPTY_FLAT_DCF: Readonly<Record<string, string>> = {};
 const flatDcfCache = new Map<string, Record<string, string>>();
 
-/** Lossless flat `key = value` parser for block `config_dcf` (bounded LRU cached). */
-export function parseFlatDcf(text: string): Record<string, string> {
-  if (!text) return {};
+/**
+ * Zero-copy cached flat `key = value` parser for read-only callers (bounded LRU cached).
+ * Callers MUST NOT mutate the returned object; use `parseFlatDcf` when mutation is needed.
+ */
+export function parseFlatDcfReadonly(text: string): Readonly<Record<string, string>> {
+  if (!text) return EMPTY_FLAT_DCF;
   const hit = flatDcfCache.get(text);
   if (hit) {
     flatDcfCache.delete(text);
     flatDcfCache.set(text, hit);
-    return { ...hit };
+    return hit;
   }
   const out: Record<string, string> = {};
   for (const rawLine of text.split(/\r?\n/)) {
@@ -44,7 +48,13 @@ export function parseFlatDcf(text: string): Record<string, string> {
     if (first !== undefined) flatDcfCache.delete(first);
   }
   flatDcfCache.set(text, out);
-  return { ...out };
+  return out;
+}
+
+/** Lossless flat `key = value` parser for block `config_dcf` (returns a fresh mutable copy). */
+export function parseFlatDcf(text: string): Record<string, string> {
+  if (!text) return {};
+  return { ...parseFlatDcfReadonly(text) };
 }
 
 /** A DCF string literal: quoted, with backslashes and quotes escaped. */

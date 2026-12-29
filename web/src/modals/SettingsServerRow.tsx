@@ -13,6 +13,7 @@ import { clearOfflineAttachmentsForOrigin } from "../app/offlineAttachments";
 import { clearOfflineEditsForOrigin } from "../app/offlineEdits";
 import { deleteVaultSnapshotsForOrigin } from "../app/vaultSnapshotCache";
 import { ServerAuthForms, type InlineAuthMode } from "./ServerAuthForms";
+import { IconX } from "../Icons";
 
 type SettingsServerState = "loading" | "ready" | "token" | "unreachable" | "blocked";
 
@@ -206,9 +207,7 @@ export function SettingsServerRow(props: SettingsServerRowProps) {
           class="icon-btn danger-hover settings-remove-server"
           title={`Remove ${props.label} (and sign out there)`}
           onClick={() => props.onRemove()}
-        >
-          ×
-        </button>
+        ><IconX size={14} /></button>
       </div>
 
       <ServerAuthForms

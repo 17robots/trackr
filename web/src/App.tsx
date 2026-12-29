@@ -16,7 +16,7 @@ import {
   type Workspace,
 } from "./api";
 import { createAutomationActions } from "./app/automationActions";
-import { createAppKeyHandler } from "./app/keyboard";
+import { createAppKeyHandler, exLine } from "./app/keyboard";
 import { createCreationActions } from "./app/creation";
 import { createBlockAdder } from "./app/blockAdd";
 import { createDocBlockActions } from "./app/docBlocks";
@@ -42,15 +42,24 @@ import {
   collectPinnedBodyIds,
   createBatchedBodyHydrator,
   createWorkspaceData,
-  evictColdBodies,
 } from "./app/workspaceData";
+import {
+  clearNodeBodyStore,
+  evictColdBodiesInStore,
+  getNodeBodyLru,
+  isNodeBodyOmitted,
+  setNodeBodyEntry,
+  touchNodeBodyLru,
+} from "./app/nodeBodyStore";
 import { isMobileOfflineEnabled } from "./app/localVaults";
 import { createFeedback } from "./app/feedback";
 import { IconAlertTriangle } from "./Icons";
 import { canEdit, setCurrentUser, setVaultAccess, VIEW_ONLY_MESSAGE } from "./app/access";
 import { createServerSync, nextReconnectDelayMs } from "./app/serverSync";
 import { setAiBridge } from "./aiBridge";
-import { setNodeBodyFetcher } from "./reportStudio/evaluate";
+import { setNodeBodyFetcher } from "./reportStudio/bodyFetcher";
+import { clearChecklistStatsCache } from "./markdownHelpers";
+import { clearBodyLowCache } from "./searchEngine";
 import { setUndoHost } from "./undoHost";
 import { createBrowserSync } from "./app/browserSync";
 import { createOverlayState } from "./app/overlayState";
@@ -87,11 +96,13 @@ import {
   startServiceWorkerUpdateWatcher,
 } from "./app/versionWatcher";
 import { initNativeBridge } from "./app/nativeBridge";
-import { loadVimRuntime, VIM_EX_EVENT, type VimExEventDetail } from "./editor/vim";
+import { VIM_EX_EVENT, type VimExEventDetail } from "./editor/vimEvents";
 import { hotkeyHint } from "./hotkeys";
 import { MobileNavBar } from "./MobileNavBar";
 import { StatusBar } from "./StatusBar";
-import { AppModals, type AppModalsCtx } from "./AppModals";
+import type { AppModalsCtx } from "./modals/appModalsContext";
+import type { OpenInsertTemplateDetail } from "./editor/templateInsert";
+const AppModals = lazy(() => import("./AppModals"), { export: "AppModals" });
 const PageHoverPreview = lazy(() => import("./PageHoverPreview"), {
   export: "PageHoverPreview",
 });
@@ -99,6 +110,27 @@ import { AppMainPane, type AppMainPaneCtx } from "./AppMainPane";
 import { AppSplitPane, type AppSplitPaneCtx } from "./AppSplitPane";
 import { PaneContent } from "./PaneContent";
 import type { RightSidebarTab } from "./RightSidebar";
+import { createPageCollabSession } from "./app/collabClient";
+import { mergeText3 } from "./app/merge3";
+import { setActiveCollectionQueryRunner } from "./app/serverQuery";
+import {
+  COLLAB_CRDT_LOCAL_OPS_EVENT,
+  COLLAB_CRDT_REMOTE_EVENT,
+  COLLAB_CRDT_STATE_REPLY_EVENT,
+  COLLAB_CURSORS_EVENT,
+  COLLAB_LOCAL_PATCH_EVENT,
+  isCollabActiveForNode,
+  setCollabActiveForNode,
+  setLocalCollabClientId,
+  type CollabCrdtLocalOpsDetail,
+  type CollabCrdtRemoteDetail,
+  type CollabCrdtStateReplyDetail,
+  type CollabCursorsEventDetail,
+  type CollabLocalPatchDetail,
+  type RemoteCollabCursor,
+} from "./editor/collabEvents";
+import { type CrdtOp, hashBaseText } from "./editor/textCrdt";
+import { CURSOR_POS_EVENT, type CursorPosDetail } from "./editor/editorCommands";
 import { SAVE_TRANSCLUDED_NODE_EVENT, type SaveTranscludedNodeDetail } from "./editor/transclusion";
 import { OPEN_INLINE_COMMENT_EVENT, PAGE_COMMENTS_PROP_KEY } from "./pageComments";
 import {
@@ -113,7 +145,7 @@ import { isPageTile, pageTileTargetId } from "./pageTile";
 import { shallowArrayEqual } from "./reactive";
 import { Sidebar } from "./Sidebar";
 import { TabBar } from "./TabBar";
-import { isDragLeavingElement } from "./dragTransfer";
+import { activeNodeDrag, isDragLeavingElement } from "./dragTransfer";
 import { createNodeClipboardActions } from "./app/nodeClipboard";
 import { createNodeDropActions } from "./app/nodeDrops";
 import { createTemplateActions } from "./app/templateActions";
@@ -243,6 +275,12 @@ export function App() {
   const [sidebarRenameId, setSidebarRenameId] = createSignal<number | null>(null);
   const [sidebarRenameDraft, setSidebarRenameDraft] = createSignal("");
 
+  const workspaceTemplatesNodeId = (): number | null => {
+    const raw = (parseFlatDcf(workspace()?.settings_dcf || "").templates_node_id ?? "").trim();
+    const id = Number(raw);
+    return Number.isFinite(id) && id > 0 ? id : null;
+  };
+
   // Workspace data (allBlocks cached across the workspace for instant page switching & linked collections)
   const {
     models, setModels, formsByModelId, setFormsByModelId, formsByModel, allBlocks, setAllBlocks,
@@ -253,16 +291,17 @@ export function App() {
     pageTemplates, owningCollectionsForNode, collectionFieldsForNode,
     collectionDefaultFullWidthForNode, effectiveFullWidthForNode, collectionBadgeLabelForNode,
     siblingsForNode, ownedLocalItemsForBlock, workflowCountForNode,
-  } = createWorkspaceData({ sidebarOrder });
+  } = createWorkspaceData({ sidebarOrder, templatesNodeId: workspaceTemplatesNodeId });
 
   const {
     effectiveSaveStatus, client, markLocalMutation, drainEventCursor, trackMutations, startPolling,
     getCachedClient, setCachedClient, setEventCursorReady, setLastSyncedEventSeq,
   } = createServerSync({
-    activeUrl, workspace, connected, connecting, setRawNodes, setAllBlocks,
+    activeUrl, workspace, connected, connecting, setRawNodes, nodesById, setAllBlocks,
     isBodyDirty: (key) => bodySaves.isDirty(key),
     onWorkspacePulled: (ws, askedAt) => applyPulledSettings(ws, askedAt),
     onDisconnected: () => setConnected(false),
+    onRemoteEvents: () => autoActions.notifyRemoteEvents(),
   });
   const {
     bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, bodiesSettled, isBodyDirty, bodyOf, restoreText,
@@ -772,7 +811,8 @@ export function App() {
   );
 
   const {
-    pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw, applyPulledSettings,
+    pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw,
+    templatesNodeId, setTemplatesNodeIdRaw, setTemplatesNodeId, applyPulledSettings,
     vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings,
     setDefaultPageTemplate, setMirrorDir, setMirrorGitAuto, savedSearches, saveSearch, removeSavedSearch,
     isPinned, togglePin, recordRecent,
@@ -785,7 +825,7 @@ export function App() {
   createEffect(
     () => effectiveVimMode(),
     (enabled) => {
-      if (enabled) void loadVimRuntime();
+      if (enabled) void import("./editor/vim").then((m) => m.loadVimRuntime());
     },
   );
 
@@ -997,6 +1037,7 @@ export function App() {
   }
 
   const {
+    ensureTemplatesFolder,
     templateContextLabelForNode,
     isTemplateNodeDefault,
     handleSetCollectionDefaultTemplate,
@@ -1024,6 +1065,8 @@ export function App() {
     owningCollectionsForNode,
     defaultPageTemplateId,
     setDefaultPageTemplate,
+    templatesNodeId,
+    setTemplatesNodeId,
     showToast,
     setGlobalError,
     addBlock,
@@ -1140,6 +1183,291 @@ export function App() {
     },
   );
 
+  // Register server-side collection query engine (`POST /blocks/:bid/query`)
+  // so large collections (250+ rows) paginate & aggregate on the SQLite WAL reader pool.
+  createEffect(
+    () => ({
+      wsId: workspace()?.id ?? 0,
+      ok: connected(),
+      url: activeUrl(),
+    }),
+    ({ wsId, ok, url }) => {
+      if (!ok || !wsId || url.trim().toLowerCase().startsWith("relay://")) {
+        setActiveCollectionQueryRunner(null);
+        return;
+      }
+      const c = client();
+      setActiveCollectionQueryRunner((blockId, input) => c.queryCollectionBlock(wsId, blockId, input));
+      return () => setActiveCollectionQueryRunner(null);
+    },
+  );
+
+  // Real-time WebSocket page co-editing room: relays live collaborator cursors,
+  // instant presence badges, sub-line RGA CRDT operations, and legacy 3-way line patches.
+  setLocalCollabClientId(presenceClientId);
+  createEffect(
+    () => ({
+      wsId: workspace()?.id ?? 0,
+      nodeId: currentPage()?.id ?? 0,
+      ok: connected(),
+      url: activeUrl(),
+    }),
+    ({ wsId, nodeId, ok, url }) => {
+      if (!ok || !wsId || !nodeId || nodeId <= 0 || url.trim().toLowerCase().startsWith("relay://")) return;
+      const remoteCursors = new Map<string, RemoteCollabCursor>();
+      let cursorTimer: number | undefined;
+      let pendingCursor: { pos: number; anchor?: number } | null = null;
+      let patchTimer: number | undefined;
+      let pendingPatch: { body_md: string; base_md: string } | null = null;
+      let crdtTimer: number | undefined;
+      let pendingCrdtOps: CrdtOp[] = [];
+      let pendingCrdtBaseHash = "";
+      let seenCrdtPeer = false;
+      let reportedPeers = 1;
+      const syncCollabActive = () => {
+        const active = remoteCursors.size > 0 || reportedPeers > 1 || seenCrdtPeer;
+        setCollabActiveForNode(nodeId, active);
+      };
+      syncCollabActive();
+      const initialBody = bodyOf(nodeId) ?? nodesById().get(nodeId)?.body_md ?? "";
+      const initialBaseHash = hashBaseText(initialBody);
+
+      let hadRemoteCursors = false;
+      const emitCursors = (removedIds?: string[]) => {
+        const now = Date.now();
+        const expired: string[] = removedIds ? [...removedIds] : [];
+        for (const [cid, cur] of remoteCursors) {
+          if (now - cur.updatedAt > 30_000) {
+            remoteCursors.delete(cid);
+            expired.push(cid);
+          }
+        }
+        if (remoteCursors.size === 0 && expired.length === 0 && !hadRemoteCursors) {
+          return;
+        }
+        if (remoteCursors.size === 0 && expired.length > 0) {
+          reportedPeers = Math.min(reportedPeers, 1);
+          seenCrdtPeer = false;
+        }
+        syncCollabActive();
+        const list = Array.from(remoteCursors.values());
+        hadRemoteCursors = list.length > 0;
+        window.dispatchEvent(
+          new CustomEvent<CollabCursorsEventDetail>(COLLAB_CURSORS_EVENT, {
+            detail: { nodeId, cursors: list },
+          }),
+        );
+        setPresenceByNode((prev) => {
+          const existing = prev[nodeId] ?? [];
+          const byId = new Map<string, PresenceViewer>();
+          for (const v of existing) byId.set(v.client_id, v);
+          for (const cid of expired) byId.delete(cid);
+          for (const c of list) {
+            byId.set(c.clientId, { client_id: c.clientId, name: c.name });
+          }
+          const merged = Array.from(byId.values()).filter((v) => v.client_id !== presenceClientId);
+          if (merged.length > 0) return { ...prev, [nodeId]: merged };
+          if (!(nodeId in prev)) return prev;
+          const next = { ...prev };
+          delete next[nodeId];
+          return next;
+        });
+      };
+
+      // Debounce WebSocket connect by 200ms so rapid keyboard/sidebar page switching
+      // never opens and immediately tears down transient collab sockets.
+      let session: ReturnType<typeof createPageCollabSession> | null = null;
+      let disposed = false;
+      const connectTimer = window.setTimeout(() => {
+        if (disposed) return;
+        session = createPageCollabSession({
+          baseUrl: url,
+          wsId,
+          nodeId,
+          clientId: presenceClientId,
+          displayName: presenceDisplayName(),
+          initialBaseHash,
+          onPeersChange: (peers) => {
+            reportedPeers = peers;
+            if (peers <= 1 && remoteCursors.size === 0) {
+              seenCrdtPeer = false;
+            }
+            syncCollabActive();
+          },
+          onCursor: (ev) => {
+            remoteCursors.set(ev.clientId, {
+              clientId: ev.clientId,
+              name: ev.name || "Collaborator",
+              pos: ev.pos,
+              anchor: ev.anchor,
+              updatedAt: Date.now(),
+            });
+            emitCursors();
+          },
+          onPeerLeft: (cid) => {
+            const removed: string[] = [];
+            if (cid) {
+              remoteCursors.delete(cid);
+              removed.push(cid);
+            } else {
+              for (const k of remoteCursors.keys()) removed.push(k);
+              remoteCursors.clear();
+            }
+            if (remoteCursors.size === 0) {
+              reportedPeers = 1;
+              seenCrdtPeer = false;
+            }
+            emitCursors(removed);
+          },
+          onCrdtOps: (ev) => {
+            seenCrdtPeer = true;
+            syncCollabActive();
+            window.dispatchEvent(
+              new CustomEvent<CollabCrdtRemoteDetail>(COLLAB_CRDT_REMOTE_EVENT, {
+                detail: { nodeId, baseHash: ev.baseHash, ops: ev.ops },
+              }),
+            );
+          },
+          onCrdtSyncReq: (ev) => {
+            seenCrdtPeer = true;
+            syncCollabActive();
+            window.dispatchEvent(
+              new CustomEvent<CollabCrdtRemoteDetail>(COLLAB_CRDT_REMOTE_EVENT, {
+                detail: { nodeId, baseHash: ev.baseHash, syncRequestFrom: ev.clientId },
+              }),
+            );
+          },
+          onCrdtState: (ev) => {
+            seenCrdtPeer = true;
+            syncCollabActive();
+            window.dispatchEvent(
+              new CustomEvent<CollabCrdtRemoteDetail>(COLLAB_CRDT_REMOTE_EVENT, {
+                detail: { nodeId, snapshot: ev.snapshot },
+              }),
+            );
+          },
+          onPatch: (ev) => {
+            // When peers are exchanging fine-grained sub-line CRDT ops, ignore coarse full-body patches
+            // so character-level merges are never overwritten by stale whole-body echoes.
+            if (seenCrdtPeer) return;
+            const curNode = nodesById().get(nodeId);
+            if (!curNode || ev.body_md === curNode.body_md) return;
+            const dirty = isBodyDirty(nodeId);
+            let nextBody = ev.body_md;
+            if (dirty && typeof ev.base_md === "string") {
+              const localNow = bodyOf(nodeId) ?? curNode.body_md;
+              const merged = mergeText3(ev.base_md, localNow, ev.body_md);
+              if (!merged.clean) return;
+              nextBody = merged.text;
+            } else if (dirty) {
+              return;
+            }
+            if (dirty) {
+              // Update both the rendered node and the pending save queue so the
+              // next save persists the cleanly merged document instead of clobbering.
+              void saveBody(wsId, nodeId, nextBody);
+              return;
+            }
+            setNodes((prev) =>
+              prev.map((n) =>
+                n.id === nodeId
+                  ? { ...n, body_md: nextBody, updated_at: ev.updated_at || n.updated_at }
+                  : n,
+              ),
+            );
+          },
+        });
+      }, 200);
+
+      const onLocalCursor = (ev: Event) => {
+        const detail = (ev as CustomEvent<CursorPosDetail>).detail;
+        if (!detail || detail.nodeId !== nodeId || detail.pos === undefined) return;
+        if (!isCollabActiveForNode(nodeId)) return;
+        pendingCursor = { pos: detail.pos, anchor: detail.anchor };
+        if (cursorTimer === undefined) {
+          cursorTimer = window.setTimeout(() => {
+            cursorTimer = undefined;
+            if (pendingCursor) {
+              session?.sendCursor(pendingCursor.pos, pendingCursor.anchor);
+              pendingCursor = null;
+            }
+          }, 80);
+        }
+      };
+
+      const onLocalPatch = (ev: Event) => {
+        if (seenCrdtPeer || !isCollabActiveForNode(nodeId)) return;
+        const detail = (ev as CustomEvent<CollabLocalPatchDetail>).detail;
+        if (!detail || detail.nodeId !== nodeId) return;
+        pendingPatch = {
+          body_md: detail.body_md,
+          base_md: pendingPatch?.base_md ?? detail.base_md,
+        };
+        if (patchTimer === undefined) {
+          patchTimer = window.setTimeout(() => {
+            patchTimer = undefined;
+            if (pendingPatch) {
+              const cur = nodesById().get(nodeId);
+              session?.sendPatch(pendingPatch.body_md, cur?.updated_at, pendingPatch.base_md);
+              pendingPatch = null;
+            }
+          }, 120);
+        }
+      };
+
+      const onLocalCrdtOps = (ev: Event) => {
+        const detail = (ev as CustomEvent<CollabCrdtLocalOpsDetail>).detail;
+        if (!detail || detail.nodeId !== nodeId || detail.ops.length === 0) return;
+        for (const op of detail.ops) pendingCrdtOps.push(op);
+        pendingCrdtBaseHash = detail.baseHash;
+        if (crdtTimer === undefined) {
+          crdtTimer = window.setTimeout(() => {
+            crdtTimer = undefined;
+            if (pendingCrdtOps.length > 0) {
+              const batch = pendingCrdtOps;
+              pendingCrdtOps = [];
+              session?.sendCrdtOps(batch, pendingCrdtBaseHash);
+            }
+          }, 30);
+        }
+      };
+
+      const onCrdtStateReply = (ev: Event) => {
+        const detail = (ev as CustomEvent<CollabCrdtStateReplyDetail>).detail;
+        if (!detail || detail.nodeId !== nodeId) return;
+        session?.sendCrdtState(detail.snapshot, detail.targetClientId);
+      };
+
+      const pruneTimer = window.setInterval(emitCursors, 10_000);
+      window.addEventListener(CURSOR_POS_EVENT, onLocalCursor);
+      window.addEventListener(COLLAB_LOCAL_PATCH_EVENT, onLocalPatch);
+      window.addEventListener(COLLAB_CRDT_LOCAL_OPS_EVENT, onLocalCrdtOps);
+      window.addEventListener(COLLAB_CRDT_STATE_REPLY_EVENT, onCrdtStateReply);
+
+      return () => {
+        disposed = true;
+        window.clearTimeout(connectTimer);
+        if (cursorTimer !== undefined) window.clearTimeout(cursorTimer);
+        if (patchTimer !== undefined) window.clearTimeout(patchTimer);
+        if (crdtTimer !== undefined) window.clearTimeout(crdtTimer);
+        window.clearInterval(pruneTimer);
+        window.removeEventListener(CURSOR_POS_EVENT, onLocalCursor);
+        window.removeEventListener(COLLAB_LOCAL_PATCH_EVENT, onLocalPatch);
+        window.removeEventListener(COLLAB_CRDT_LOCAL_OPS_EVENT, onLocalCrdtOps);
+        window.removeEventListener(COLLAB_CRDT_STATE_REPLY_EVENT, onCrdtStateReply);
+        session?.close();
+        setCollabActiveForNode(nodeId, false);
+        if (hadRemoteCursors) {
+          window.dispatchEvent(
+            new CustomEvent<CollabCursorsEventDetail>(COLLAB_CURSORS_EVENT, {
+              detail: { nodeId, cursors: [] },
+            }),
+          );
+        }
+      };
+    },
+  );
+
   const peekNode = () => {
     const ps = peekState();
     return ps ? (nodesById().get(ps.nodeId) ?? null) : null;
@@ -1147,13 +1475,10 @@ export function App() {
 
   // Lazy-body hydration & bounded LRU body cache: when bootstrap/reload omits bodies on large vaults,
   // batch-fetch full body_md on demand (coalescing same-tick requests into one POST /nodes/bodies
-  // call and one setRawNodes sweep) and evict cold non-dirty, non-pinned bodies beyond the LRU cap.
-  const hydratedBodyLru = new Set<number>();
+  // call) and update ONLY the k hydrated nodeId signals in O(k) via nodeBodyStore — zero rawNodes
+  // or nodesById cloning, zero structural scan, and O(k) cold-body LRU eviction.
+  const hydratedBodyLru = getNodeBodyLru();
   let lastBodyLruWsId: number | null = null;
-  const touchHydratedBodyLru = (id: number) => {
-    hydratedBodyLru.delete(id);
-    hydratedBodyLru.add(id);
-  };
   const buildPinnedBodySet = (extra?: Iterable<number>) => {
     const pinned = collectPinnedBodyIds(extra);
     const cur = currentPage();
@@ -1172,26 +1497,22 @@ export function App() {
     getNodeById: (id) => nodesById().get(id),
     fetchBodies: async (wsId, ids) => (await client().getNodeBodies(wsId, ids)).bodies,
     applyBatch: (_wsId, bodyMap, extraPinned) => {
-      for (const id of bodyMap.keys()) touchHydratedBodyLru(id);
-      setRawNodes((prev) => {
-        let changed = false;
-        const updated = prev.map((n) => {
-          const item = bodyMap.get(n.id);
-          if (!item) return n;
-          changed = true;
-          return {
-            ...n,
-            body_md: isBodyDirty(n.id) ? n.body_md : item.body_md,
-            body_omitted: false,
-            updated_at: item.updated_at ?? n.updated_at,
-          };
+      const byId = nodesById();
+      let changed = false;
+      for (const [id, item] of bodyMap) {
+        const existing = byId.get(id);
+        if (!existing) continue;
+        changed = true;
+        const nextBody = isBodyDirty(id) ? existing.body_md : item.body_md;
+        setNodeBodyEntry(id, nextBody, false, item.updated_at ?? existing.updated_at, {
+          targetNode: existing,
+          bumpVersion: true,
         });
-        if (!changed) return prev;
-        if (!connected() || isMobileOfflineEnabled(activeUrl())) return updated;
-        const pinned = buildPinnedBodySet(extraPinned);
-        for (const id of bodyMap.keys()) pinned.add(id);
-        return evictColdBodies(updated, hydratedBodyLru, pinned, isBodyDirty);
-      });
+      }
+      if (!changed || !connected() || isMobileOfflineEnabled(activeUrl())) return;
+      const pinned = buildPinnedBodySet(extraPinned);
+      for (const id of bodyMap.keys()) pinned.add(id);
+      evictColdBodiesInStore(rawNodes().length, byId, pinned, isBodyDirty);
     },
   });
   const hydrateNodeBody = (nodeId: number, extraPinnedIds?: number[]): Promise<TrackrNode | null> =>
@@ -1207,13 +1528,14 @@ export function App() {
       const addWithTiles = (node: TrackrNode | null | undefined) => {
         if (!node) return;
         if (!activeIds.includes(node.id)) activeIds.push(node.id);
-        if (node.body_omitted && !fetchIds.includes(node.id)) fetchIds.push(node.id);
+        if (isNodeBodyOmitted(node) && !fetchIds.includes(node.id)) fetchIds.push(node.id);
         for (const blk of docBlocksForNode(node.id)) {
           if (!isPageTile(blk)) continue;
           const tid = pageTileTargetId(parseFlatDcf(blk.config_dcf));
           if (tid > 0) {
             if (!activeIds.includes(tid)) activeIds.push(tid);
-            if (!fetchIds.includes(tid) && nodesById().get(tid)?.body_omitted) {
+            const tileNode = nodesById().get(tid);
+            if (!fetchIds.includes(tid) && tileNode && isNodeBodyOmitted(tileNode)) {
               fetchIds.push(tid);
             }
           }
@@ -1230,16 +1552,18 @@ export function App() {
     },
     ({ wsId, fetchIds, activeIds }) => {
       if (wsId !== lastBodyLruWsId) {
-        hydratedBodyLru.clear();
+        clearNodeBodyStore();
+        clearBodyLowCache();
+        clearChecklistStatsCache();
         lastBodyLruWsId = wsId;
       }
       if (wsId === null) return;
-      for (const id of activeIds) touchHydratedBodyLru(id);
+      for (const id of activeIds) touchNodeBodyLru(id);
 
       const maybeEvict = () => {
         if (!connected() || isMobileOfflineEnabled(activeUrl())) return;
         const pinned = buildPinnedBodySet(activeIds);
-        setRawNodes((prev) => evictColdBodies(prev, hydratedBodyLru, pinned, isBodyDirty));
+        evictColdBodiesInStore(rawNodes().length, nodesById(), pinned, isBodyDirty, undefined, undefined, hydratedBodyLru);
       };
       maybeEvict();
 
@@ -1257,7 +1581,7 @@ export function App() {
     setConnected, setWorkspace, setServerWorkspaces, setAllBlocks, setModels,
     setFormsByModelId, setTabs, setActiveTabId, connected, client, workspace, serverWorkspaces,
     setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw, loadRecent,
-    setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, persistWorkspaceSettings,
+    setDefaultPageTemplateIdRaw, setTemplatesNodeIdRaw, setSidebarOrderRaw, setVimMode, persistWorkspaceSettings,
     drainEventCursor, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
     setSplitTabId, setSplitRatio, setActivePane, getCachedClient, setCachedClient,
     setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush,
@@ -2284,6 +2608,65 @@ export function App() {
     );
   }
 
+  const [pendingInsertTemplate, setPendingInsertTemplate] = createSignal<OpenInsertTemplateDetail | null>(null);
+  const [modalsMounted, setModalsMounted] = createSignal(false);
+
+  if (typeof window !== "undefined") {
+    const onLazyInsertTemplate = (ev: Event) => {
+      if (modalsMounted()) return;
+      const detail = (ev as CustomEvent<OpenInsertTemplateDetail>).detail;
+      if (!detail?.template || detail.handled) return;
+      detail.handled = true;
+      ev.preventDefault();
+      setPendingInsertTemplate(detail);
+      setModalsMounted(true);
+    };
+    window.addEventListener("trackr:open-insert-template", onLazyInsertTemplate);
+    onCleanup(() => window.removeEventListener("trackr:open-insert-template", onLazyInsertTemplate));
+  }
+
+  const hasAnyModalOpen = createMemo(() =>
+    Boolean(
+      peekState() ||
+        newPageModal() ||
+        createModal() ||
+        newItemOpen() ||
+        moveNodeTarget() ||
+        moveParentTarget() ||
+        pageMenu() ||
+        composerModal() ||
+        addBlockKind() ||
+        editBlockModal() ||
+        modelModal() ||
+        autoModal() ||
+        runAutoPrompt() ||
+        appSettingsOpen() ||
+        publishNodeId() !== null ||
+        runReportModal() ||
+        blueprintModal() !== null ||
+        globalSearchOpen() ||
+        paletteMode() ||
+        shortcutsOpen() ||
+        importModalSource() ||
+        trashOpen() ||
+        openTasksOpen() ||
+        unresolvedLinksOpen() ||
+        activityFeedOpen() ||
+        confirmDialog() ||
+        toastMsg() ||
+        exLine() !== null ||
+        activeNodeDrag() ||
+        pendingInsertTemplate(),
+    ),
+  );
+
+  createEffect(
+    () => hasAnyModalOpen(),
+    (open) => {
+      if (open && !modalsMounted()) setModalsMounted(true);
+    },
+  );
+
   const modalsCtx: AppModalsCtx = {
     peekState, peekNode, setPeekState, effectiveFullWidthForNode, sharedPageProps,
     handleChangePeekMode, setPendingPageEdit, openNode, openWikilink, setSettingsSection, setNodeSettingsId,
@@ -2294,7 +2677,8 @@ export function App() {
     workspaceCollections, automations, hostReports,
     setAddBlockKind, handleAddBlock, editBlockModal, currentPageId, setEditBlockModal,
     commitBlock, modelModal, settingsHostNode, formsByModelId, setModelModal, saveModelModal,
-    handleDeleteModel, autoModal, automationPageOptions, automationCollections, autoActions,
+    handleDeleteModel, handleUpdateNodeModels, templatesNodeId, ensureTemplatesFolder,
+    autoModal, automationPageOptions, automationCollections, autoActions,
     automationReports, automationPages, automationCollectionBlocks, automationFields, automationPreview,
     setAutoModal, rootPages, showToast, runAutoPrompt,
     setRunAutoPrompt, globalSearchOpen, nonTemplateNodes, workspace, connected, client,
@@ -2527,6 +2911,7 @@ export function App() {
       {/* COLLAPSIBLE EXPLORER SIDEBAR: Favorites + Pages + bottom Vault Switcher */}
       <Sidebar
         nodes={structuralNodes()}
+        structuralNodesById={structuralNodesById()}
         rootPages={rootPages()}
         hiddenPages={hiddenPages()}
         pinnedIds={pinnedIds()}
@@ -2987,6 +3372,8 @@ export function App() {
               width={rightSidebarWidth()}
               currentNode={currentPage() ?? null}
               allNodes={nodes()}
+              structuralNodes={structuralNodes()}
+              structuralNodesById={structuralNodesById()}
               allBlocks={allBlocks()}
               formsByModel={formsByModel()}
               onChangeTab={setRightSidebarTab}
@@ -3197,7 +3584,15 @@ export function App() {
         </button>
       </Show>
 
-      <AppModals ctx={modalsCtx} />
+      <Show when={modalsMounted() || hasAnyModalOpen()}>
+        <Loading fallback={null}>
+          <AppModals
+            ctx={modalsCtx}
+            initialInsertTemplate={pendingInsertTemplate()}
+            onConsumeInitialInsertTemplate={() => setPendingInsertTemplate(null)}
+          />
+        </Loading>
+      </Show>
       <Loading fallback={null}>
         <PageHoverPreview
           nodes={nodes}

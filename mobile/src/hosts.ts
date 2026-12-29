@@ -66,7 +66,7 @@ async function readJsonFile<T>(name: string, fallback: T): Promise<T> {
 }
 
 let serversLockChain: Promise<unknown> = Promise.resolve();
-let metaLockChain: Promise<unknown> = Promise.resolve();
+const metaFileLocks = new Map<string, Promise<unknown>>();
 
 function withServersLock<T>(fn: () => Promise<T>): Promise<T> {
   const next = serversLockChain.then(fn, fn);
@@ -74,13 +74,20 @@ function withServersLock<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-function withMetaLock<T>(fn: () => Promise<T>): Promise<T> {
-  const next = metaLockChain.then(fn, fn);
-  metaLockChain = next.catch(() => {});
+function withMetaFileLock<T>(fileName: string, fn: () => Promise<T>): Promise<T> {
+  const prev = metaFileLocks.get(fileName) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const settled = next.catch(() => {});
+  metaFileLocks.set(fileName, settled);
+  void settled.finally(() => {
+    if (metaFileLocks.get(fileName) === settled) {
+      metaFileLocks.delete(fileName);
+    }
+  });
   return next;
 }
 
-function writeJsonFileSync(name: string, value: unknown): void {
+async function writeJsonFileAsync(name: string, value: unknown): Promise<void> {
   const json = JSON.stringify(value);
   const dir = metaDir();
   const target = new File(dir, name);
@@ -88,6 +95,30 @@ function writeJsonFileSync(name: string, value: unknown): void {
     dir,
     `${name}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
   );
+  if (
+    typeof (tmp as { write?: unknown }).write === "function" &&
+    typeof (tmp as { move?: unknown }).move === "function"
+  ) {
+    try {
+      await tmp.write(json);
+      await tmp.move(target, { overwrite: true });
+      return;
+    } catch {
+      try {
+        if (tmp.exists) tmp.delete();
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+  }
+  if (typeof (target as { write?: unknown }).write === "function") {
+    try {
+      await target.write(json);
+    } catch {
+      // non-fatal
+    }
+    return;
+  }
   try {
     tmp.writeSync(json);
     tmp.moveSync(target, { overwrite: true });
@@ -102,11 +133,7 @@ function writeJsonFileSync(name: string, value: unknown): void {
   try {
     target.writeSync(json);
   } catch {
-    try {
-      void target.write(json);
-    } catch {
-      // non-fatal
-    }
+    // non-fatal
   }
 }
 
@@ -233,7 +260,7 @@ export async function saveSavedServers(
 
     // Write non-secret metadata atomically to Paths.document JSON
     const stripped: StoredServerMeta[] = servers.map(({ token: _tok, ...rest }) => rest);
-    writeJsonFileSync(SERVERS_META_FILE, {
+    await writeJsonFileAsync(SERVERS_META_FILE, {
       servers: stripped,
       activeId: activeId && nextIds.has(activeId) ? activeId : stripped[0]?.id ?? null,
     });
@@ -307,14 +334,14 @@ function legacySingleColonKey(scopeKey: string): string | null {
 }
 
 export async function loadFavoriteIds(scopeKey: string): Promise<number[]> {
-  return withMetaLock(async () => {
+  return withMetaFileLock(FAVORITES_META_FILE, async () => {
     try {
       const file = metaFile(FAVORITES_META_FILE);
       if (!file.exists) {
         const legacy = await SecureStore.getItemAsync(LEGACY_FAVORITES_KEY).catch(() => null);
         if (legacy) {
           const map = JSON.parse(legacy) as Record<string, number[]>;
-          writeJsonFileSync(FAVORITES_META_FILE, map);
+          await writeJsonFileAsync(FAVORITES_META_FILE, map);
           await SecureStore.deleteItemAsync(LEGACY_FAVORITES_KEY).catch(() => {});
           const legacyKey = legacySingleColonKey(scopeKey);
           const list = map?.[scopeKey] ?? (legacyKey ? map?.[legacyKey] : undefined);
@@ -330,7 +357,7 @@ export async function loadFavoriteIds(scopeKey: string): Promise<number[]> {
           list = map[legacyKey];
           map[scopeKey] = list;
           delete map[legacyKey];
-          writeJsonFileSync(FAVORITES_META_FILE, map);
+          await writeJsonFileAsync(FAVORITES_META_FILE, map);
         }
       }
       return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
@@ -341,13 +368,13 @@ export async function loadFavoriteIds(scopeKey: string): Promise<number[]> {
 }
 
 export async function saveFavoriteIds(scopeKey: string, ids: number[]): Promise<void> {
-  return withMetaLock(async () => {
+  return withMetaFileLock(FAVORITES_META_FILE, async () => {
     try {
       const map = await readJsonFile<Record<string, number[]>>(FAVORITES_META_FILE, {});
       map[scopeKey] = ids;
       const legacyKey = legacySingleColonKey(scopeKey);
       if (legacyKey && legacyKey in map) delete map[legacyKey];
-      writeJsonFileSync(FAVORITES_META_FILE, map);
+      await writeJsonFileAsync(FAVORITES_META_FILE, map);
     } catch {
       // ignore storage errors
     }
@@ -355,14 +382,14 @@ export async function saveFavoriteIds(scopeKey: string, ids: number[]): Promise<
 }
 
 export async function loadRecentIds(scopeKey: string): Promise<number[]> {
-  return withMetaLock(async () => {
+  return withMetaFileLock(RECENTS_META_FILE, async () => {
     try {
       const file = metaFile(RECENTS_META_FILE);
       if (!file.exists) {
         const legacy = await SecureStore.getItemAsync(LEGACY_RECENTS_KEY).catch(() => null);
         if (legacy) {
           const map = JSON.parse(legacy) as Record<string, number[]>;
-          writeJsonFileSync(RECENTS_META_FILE, map);
+          await writeJsonFileAsync(RECENTS_META_FILE, map);
           await SecureStore.deleteItemAsync(LEGACY_RECENTS_KEY).catch(() => {});
           const legacyKey = legacySingleColonKey(scopeKey);
           const list = map?.[scopeKey] ?? (legacyKey ? map?.[legacyKey] : undefined);
@@ -378,7 +405,7 @@ export async function loadRecentIds(scopeKey: string): Promise<number[]> {
           list = map[legacyKey];
           map[scopeKey] = list;
           delete map[legacyKey];
-          writeJsonFileSync(RECENTS_META_FILE, map);
+          await writeJsonFileAsync(RECENTS_META_FILE, map);
         }
       }
       return Array.isArray(list) ? list.filter((n) => typeof n === "number") : [];
@@ -389,13 +416,13 @@ export async function loadRecentIds(scopeKey: string): Promise<number[]> {
 }
 
 export async function saveRecentIds(scopeKey: string, ids: number[]): Promise<void> {
-  return withMetaLock(async () => {
+  return withMetaFileLock(RECENTS_META_FILE, async () => {
     try {
       const map = await readJsonFile<Record<string, number[]>>(RECENTS_META_FILE, {});
       map[scopeKey] = ids.slice(0, 12);
       const legacyKey = legacySingleColonKey(scopeKey);
       if (legacyKey && legacyKey in map) delete map[legacyKey];
-      writeJsonFileSync(RECENTS_META_FILE, map);
+      await writeJsonFileAsync(RECENTS_META_FILE, map);
     } catch {
       // ignore storage errors
     }
@@ -410,7 +437,7 @@ export async function loadLastWorkspaceId(
   serverId: string,
   vaultName: string,
 ): Promise<number | undefined> {
-  return withMetaLock(async () => {
+  return withMetaFileLock(LAST_WS_META_FILE, async () => {
     const map = await readJsonFile<Record<string, number>>(LAST_WS_META_FILE, {});
     const val = map[lastWsKey(serverId, vaultName)];
     return typeof val === "number" && Number.isFinite(val) && val > 0 ? val : undefined;
@@ -423,33 +450,35 @@ export async function saveLastWorkspaceId(
   wsId: number,
 ): Promise<void> {
   if (!Number.isFinite(wsId) || wsId <= 0) return;
-  return withMetaLock(async () => {
+  return withMetaFileLock(LAST_WS_META_FILE, async () => {
     const map = await readJsonFile<Record<string, number>>(LAST_WS_META_FILE, {});
     map[lastWsKey(serverId, vaultName)] = wsId;
-    writeJsonFileSync(LAST_WS_META_FILE, map);
+    await writeJsonFileAsync(LAST_WS_META_FILE, map);
   });
 }
 
 export async function clearServerMetaRecords(serverId: string): Promise<void> {
-  return withMetaLock(async () => {
-    try {
-      const prefix = `${serverId}::`;
-      const legacyPrefix = `${serverId}:`;
-      for (const fileName of [FAVORITES_META_FILE, RECENTS_META_FILE, LAST_WS_META_FILE]) {
-        const map = await readJsonFile<Record<string, unknown>>(fileName, {});
-        let changed = false;
-        for (const k of Object.keys(map)) {
-          if (k === serverId || k.startsWith(prefix) || k.startsWith(legacyPrefix)) {
-            delete map[k];
-            changed = true;
+  const prefix = `${serverId}::`;
+  const legacyPrefix = `${serverId}:`;
+  await Promise.all(
+    [FAVORITES_META_FILE, RECENTS_META_FILE, LAST_WS_META_FILE].map((fileName) =>
+      withMetaFileLock(fileName, async () => {
+        try {
+          const map = await readJsonFile<Record<string, unknown>>(fileName, {});
+          let changed = false;
+          for (const k of Object.keys(map)) {
+            if (k === serverId || k.startsWith(prefix) || k.startsWith(legacyPrefix)) {
+              delete map[k];
+              changed = true;
+            }
           }
+          if (changed) await writeJsonFileAsync(fileName, map);
+        } catch {
+          // ignore
         }
-        if (changed) writeJsonFileSync(fileName, map);
-      }
-    } catch {
-      // ignore
-    }
-  });
+      }),
+    ),
+  );
 }
 
 export async function migrateServerMetaRecords(
@@ -457,38 +486,41 @@ export async function migrateServerMetaRecords(
   newServerId: string,
 ): Promise<number> {
   if (!oldServerId || !newServerId || oldServerId === newServerId) return 0;
-  return withMetaLock(async () => {
-    let migrated = 0;
-    try {
-      const prefix = `${oldServerId}::`;
-      const legacyPrefix = `${oldServerId}:`;
-      for (const fileName of [FAVORITES_META_FILE, RECENTS_META_FILE, LAST_WS_META_FILE]) {
-        const map = await readJsonFile<Record<string, unknown>>(fileName, {});
-        let changed = false;
-        for (const k of Object.keys(map)) {
-          let nextKey: string | null = null;
-          if (k === oldServerId) {
-            nextKey = newServerId;
-          } else if (k.startsWith(prefix)) {
-            nextKey = `${newServerId}::${k.slice(prefix.length)}`;
-          } else if (k.startsWith(legacyPrefix)) {
-            nextKey = `${newServerId}::${k.slice(legacyPrefix.length)}`;
+  const prefix = `${oldServerId}::`;
+  const legacyPrefix = `${oldServerId}:`;
+  const counts = await Promise.all(
+    [FAVORITES_META_FILE, RECENTS_META_FILE, LAST_WS_META_FILE].map((fileName) =>
+      withMetaFileLock(fileName, async () => {
+        let migrated = 0;
+        try {
+          const map = await readJsonFile<Record<string, unknown>>(fileName, {});
+          let changed = false;
+          for (const k of Object.keys(map)) {
+            let nextKey: string | null = null;
+            if (k === oldServerId) {
+              nextKey = newServerId;
+            } else if (k.startsWith(prefix)) {
+              nextKey = `${newServerId}::${k.slice(prefix.length)}`;
+            } else if (k.startsWith(legacyPrefix)) {
+              nextKey = `${newServerId}::${k.slice(legacyPrefix.length)}`;
+            }
+            if (!nextKey) continue;
+            if (!(nextKey in map)) {
+              map[nextKey] = map[k];
+            }
+            delete map[k];
+            migrated += 1;
+            changed = true;
           }
-          if (!nextKey) continue;
-          if (!(nextKey in map)) {
-            map[nextKey] = map[k];
-          }
-          delete map[k];
-          migrated += 1;
-          changed = true;
+          if (changed) await writeJsonFileAsync(fileName, map);
+        } catch {
+          // ignore
         }
-        if (changed) writeJsonFileSync(fileName, map);
-      }
-    } catch {
-      // ignore
-    }
-    return migrated;
-  });
+        return migrated;
+      }),
+    ),
+  );
+  return counts.reduce((sum, n) => sum + n, 0);
 }
 
 export function isLocalOrPrivateHost(host: string): boolean {

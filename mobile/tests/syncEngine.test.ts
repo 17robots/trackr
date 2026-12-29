@@ -698,9 +698,10 @@ describe("Wave 1C: Mobile Sync Engine, Offline Queue & Cache", () => {
     });
     await Promise.all(writes);
 
-    // Zero synchronous JS-thread disk writes, and all 5 calls coalesced into a single atomic write
+    // Zero synchronous JS-thread disk writes, and all 5 calls coalesced into a single
+    // metadata-only snapshot write + a single per-node body_*.txt write (2 total, not 10)
     expect(mockVfs.syncWriteCount).toBe(0);
-    expect(mockVfs.asyncWriteCount).toBe(1);
+    expect(mockVfs.asyncWriteCount).toBe(2);
 
     const loaded = await loadCachedSnapshot(srv.id, srv.activeVault, 1, srv.username);
     expect(loaded).not.toBeNull();

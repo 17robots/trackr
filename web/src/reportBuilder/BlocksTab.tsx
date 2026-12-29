@@ -4,6 +4,7 @@ import type { ReportDocBlock } from "../reportStudio";
 import { CalculationsBlockEditor, EquationBlockEditor, ItemsBlockEditor } from "./CalcBlockEditors";
 import { TableBlockEditor } from "./TableBlockEditor";
 import { BLOCK_KIND_LABELS, type StudioEditor } from "./studioHelpers";
+import { IconX } from "../Icons";
 
 export function BlocksTab(props: { studio: StudioEditor }) {
   const { spec, addBlock } = props.studio;
@@ -87,9 +88,7 @@ function BlockCard(props: { studio: StudioEditor; blk: Accessor<ReportDocBlock>;
             class="icon-btn danger-hover"
             title="Remove block"
             onClick={() => removeBlock(blk().id)}
-          >
-            ×
-          </button>
+          ><IconX size={14} /></button>
         </div>
       </div>
 
@@ -290,9 +289,7 @@ function MetaBlockEditor(props: { studio: StudioEditor; blk: Accessor<ReportDocB
                       onClick={() =>
                         setSide(pairs().filter((_, i) => i !== pi))
                       }
-                    >
-                      ×
-                    </button>
+                    ><IconX size={14} /></button>
                   </div>
                 )}
               </For>

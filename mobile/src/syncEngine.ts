@@ -4,6 +4,7 @@ import { Directory, File, Paths } from "expo-file-system";
 import { authHeaders, TrackrHttpError, trackrApi, vaultApiBase } from "./api";
 import { getOfflineAttachmentLocalUri, removeOfflineAttachmentFile } from "./cache";
 import { isLocalServer, pickReachableServerUrl } from "./hosts";
+import { mergePatchedProps, mergeText3 } from "./merge3";
 import type { NewPageInput, PageBlock, PageView, PropValue, SavedServer, TrackrNode } from "./types";
 
 const QUEUE_DIR_NAME = "trackr-sync-queue";
@@ -51,6 +52,8 @@ interface QueuedMutationBase {
   wsId: number;
   nodeId?: number;
   baseUpdatedAt?: string;
+  baseBody?: string;
+  baseProps?: Record<string, PropValue>;
 }
 
 export type UpdateNodeMutation = QueuedMutationBase & {
@@ -325,37 +328,59 @@ async function persistQueue(items: QueuedMutation[]): Promise<boolean> {
   );
   let lastErr: unknown = null;
 
-  try {
-    tmp.writeSync(json);
-    tmp.moveSync(target, { overwrite: true });
-    queueMemoryCache = items;
-    setQueueWriteError(null);
-    return true;
-  } catch (err) {
-    lastErr = err;
+  if (
+    typeof (tmp as { write?: unknown }).write === "function" &&
+    typeof (tmp as { move?: unknown }).move === "function"
+  ) {
     try {
-      if (tmp.exists) tmp.delete();
-    } catch {
-      // ignore temp cleanup failure
+      await Promise.resolve(tmp.write(json));
+      await Promise.resolve(tmp.move(target, { overwrite: true }));
+      queueMemoryCache = items;
+      setQueueWriteError(null);
+      return true;
+    } catch (err) {
+      lastErr = err;
+      try {
+        if (tmp.exists) tmp.delete();
+      } catch {
+        // ignore temp cleanup failure
+      }
     }
   }
 
-  try {
-    target.writeSync(json);
-    queueMemoryCache = items;
-    setQueueWriteError(null);
-    return true;
-  } catch (err) {
-    lastErr = err;
-  }
+  if (typeof (target as { write?: unknown }).write === "function") {
+    try {
+      await Promise.resolve(target.write(json));
+      queueMemoryCache = items;
+      setQueueWriteError(null);
+      return true;
+    } catch (err) {
+      lastErr = err;
+    }
+  } else {
+    try {
+      tmp.writeSync(json);
+      tmp.moveSync(target, { overwrite: true });
+      queueMemoryCache = items;
+      setQueueWriteError(null);
+      return true;
+    } catch (err) {
+      lastErr = err;
+      try {
+        if (tmp.exists) tmp.delete();
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
 
-  try {
-    await Promise.resolve(target.write(json));
-    queueMemoryCache = items;
-    setQueueWriteError(null);
-    return true;
-  } catch (err) {
-    lastErr = err;
+    try {
+      target.writeSync(json);
+      queueMemoryCache = items;
+      setQueueWriteError(null);
+      return true;
+    } catch (err) {
+      lastErr = err;
+    }
   }
 
   const errMsg =
@@ -641,6 +666,12 @@ export async function enqueueMutation(
             baseUpdatedAt: isExplicitResolution
               ? input.baseUpdatedAt
               : existing.baseUpdatedAt || input.baseUpdatedAt,
+            baseBody: isExplicitResolution
+              ? input.baseBody
+              : (existing.baseBody !== undefined ? existing.baseBody : input.baseBody),
+            baseProps: isExplicitResolution
+              ? (input.baseProps ? { ...input.baseProps } : undefined)
+              : (existing.baseProps ?? (input.baseProps ? { ...input.baseProps } : undefined)),
             payload: nextPayload,
           };
           queue[existingIdx] = updated;
@@ -694,6 +725,8 @@ export async function enqueueMutation(
       wsId: input.wsId,
       nodeId: input.nodeId,
       baseUpdatedAt: input.baseUpdatedAt,
+      baseBody: input.baseBody,
+      baseProps: input.baseProps ? { ...input.baseProps } : undefined,
     };
     const record: QueuedMutation =
       input.type === "updateNode"
@@ -1272,6 +1305,32 @@ async function persistAttQueue(items: QueuedOfflineAttachment[]): Promise<boolea
     dir,
     `${OFFLINE_ATT_QUEUE_FILE}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
   );
+  if (
+    typeof (tmp as { write?: unknown }).write === "function" &&
+    typeof (tmp as { move?: unknown }).move === "function"
+  ) {
+    try {
+      await Promise.resolve(tmp.write(json));
+      await Promise.resolve(tmp.move(target, { overwrite: true }));
+      attQueueMemoryCache = items;
+      return true;
+    } catch {
+      try {
+        if (tmp.exists) tmp.delete();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (typeof (target as { write?: unknown }).write === "function") {
+    try {
+      await Promise.resolve(target.write(json));
+      attQueueMemoryCache = items;
+      return true;
+    } catch {
+      return false;
+    }
+  }
   try {
     tmp.writeSync(json);
     tmp.moveSync(target, { overwrite: true });
@@ -1286,13 +1345,6 @@ async function persistAttQueue(items: QueuedOfflineAttachment[]): Promise<boolea
   }
   try {
     target.writeSync(json);
-    attQueueMemoryCache = items;
-    return true;
-  } catch {
-    // fallback async
-  }
-  try {
-    await Promise.resolve(target.write(json));
     attQueueMemoryCache = items;
     return true;
   } catch {
@@ -1591,7 +1643,11 @@ export async function flushMutationQueue(
           continue;
         }
 
-        const patch = mut.payload;
+        // Work on a shallow clone so partial merges never strip conflicting edits from `mut.payload`.
+        const workingPatch: NodePatchPayload = {
+          ...mut.payload,
+          ...(mut.payload.props ? { props: { ...mut.payload.props } } : {}),
+        };
 
         // Conflict detection: compare remote updated_at against baseUpdatedAt before overwriting
         if (mut.baseUpdatedAt) {
@@ -1620,14 +1676,49 @@ export async function flushMutationQueue(
             remoteNode.updated_at &&
             remoteNode.updated_at !== mut.baseUpdatedAt
           ) {
-            const conflictFields = detectNodePatchConflicts(remoteNode, patch);
+            let conflictFields = detectNodePatchConflicts(remoteNode, workingPatch);
+
+            // Attempt automatic 3-way line merge for body_md and field-level merge for props
+            // before surfacing a conflict to the user.
             if (conflictFields.length > 0) {
-              const hasBodyPatch = typeof patch.body_md === "string";
+              if (
+                conflictFields.includes("body_md") &&
+                typeof workingPatch.body_md === "string" &&
+                typeof mut.baseBody === "string"
+              ) {
+                const bodyMerged = mergeText3(
+                  mut.baseBody,
+                  workingPatch.body_md,
+                  remoteNode.body_md ?? "",
+                  { ours: "Mobile", theirs: "Server" },
+                );
+                if (bodyMerged.clean) {
+                  workingPatch.body_md = bodyMerged.text;
+                  conflictFields = conflictFields.filter((f) => f !== "body_md");
+                }
+              }
+
+              if (workingPatch.props && mut.baseProps) {
+                const { mergedPatch, conflictKeys } = mergePatchedProps(
+                  mut.baseProps,
+                  workingPatch.props,
+                  remoteNode.props,
+                );
+                workingPatch.props = { ...mergedPatch };
+                const conflictPropSet = new Set(conflictKeys.map((k) => `prop:${k}`));
+                conflictFields = conflictFields.filter(
+                  (f) => !f.startsWith("prop:") || conflictPropSet.has(f),
+                );
+              }
+            }
+
+            if (conflictFields.length > 0) {
+              const hasBodyPatch = typeof mut.payload.body_md === "string";
               const remoteBody = remoteNode.body_md ?? "";
-              const localBody = hasBodyPatch ? patch.body_md! : remoteBody;
+              const localBody = hasBodyPatch ? mut.payload.body_md! : remoteBody;
               const conflict: SyncConflict = {
                 nodeId: remoteNode.id,
-                title: patch.title || remoteNode.title || "Untitled",
+                title: mut.payload.title || remoteNode.title || "Untitled",
                 localBody,
                 remoteBody,
                 remoteUpdatedAt: remoteNode.updated_at,
@@ -1647,7 +1738,7 @@ export async function flushMutationQueue(
           }
         }
 
-        const updated = await trackrApi.updateNode(server, wsId, nodeId, patch);
+        const updated = await trackrApi.updateNode(server, wsId, nodeId, workingPatch);
         const afterRemove = await removeMutation(mut.id, snapshotRev, updated.updated_at);
         const wasCoalesced = afterRemove.some((m) => m.id === mut.id);
         synced += 1;
@@ -2009,6 +2100,8 @@ export interface UseLiveDeltaSyncOptions {
   onOnlineChange?: (online: boolean) => void;
   onAuthExpired?: () => void;
   onActiveUrlChanged?: (newUrl: string) => void;
+  /** Fired immediately when an SSE `event: notify` frame arrives (`@mentions`, reminders). */
+  onNotifyEvent?: () => void;
 }
 
 export interface UseLiveDeltaSyncState {
@@ -2032,8 +2125,152 @@ export interface UseLiveDeltaSyncState {
 const ACTIVE_POLL_MS = 1500;
 const WARM_POLL_MS = 3000;
 const IDLE_POLL_MS = 5000;
+const SSE_HEARTBEAT_POLL_MS = 30_000;
+const SSE_CHANGE_DEBOUNCE_MS = 150;
 const ERROR_BACKOFF_MAX_MS = 12000;
 const FAILOVER_COOLDOWN_MS = 15_000;
+
+function shallowEqualCountMap(
+  a: Record<string, number>,
+  b: Record<string, number>,
+): boolean {
+  if (a === b) return true;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (let i = 0; i < aKeys.length; i += 1) {
+    const k = aKeys[i];
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
+const SSE_MAX_BUFFER_CHARS = 512 * 1024;
+
+/**
+ * Lightweight React Native / browser SSE client using streaming XMLHttpRequest
+ * (supports `Authorization: Bearer ...` headers without third-party polyfills).
+ */
+function openMobileSseStream(
+  server: SavedServer,
+  wsId: number,
+  callbacks: {
+    onOpen: () => void;
+    onChange: () => void;
+    onNotify: () => void;
+    onClose: (status?: number) => void;
+  },
+): () => void {
+  if (typeof XMLHttpRequest === "undefined") return () => {};
+  const url = `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/events/stream`;
+  let closed = false;
+  let closeFired = false;
+  let opened = false;
+  let lastIdx = 0;
+  let carry = "";
+  let currentEvent = "message";
+
+  const fireClose = (status = 0) => {
+    if (closeFired) return;
+    closeFired = true;
+    closed = true;
+    callbacks.onClose(status);
+  };
+
+  const xhr = new XMLHttpRequest();
+  xhr.open("GET", url, true);
+  xhr.setRequestHeader("Accept", "text/event-stream");
+  const hdrs = authHeaders(server.token);
+  for (const [k, v] of Object.entries(hdrs)) {
+    if (v) xhr.setRequestHeader(k, v);
+  }
+
+  const processChunk = () => {
+    if (closed) return;
+    const txt = xhr.responseText || "";
+    if (txt.length <= lastIdx) return;
+    const chunk = carry + txt.slice(lastIdx);
+    lastIdx = txt.length;
+    const lines = chunk.split(/\r?\n/);
+    carry = lines.pop() ?? "";
+    for (const line of lines) {
+      if (line === "") {
+        currentEvent = "message";
+        continue;
+      }
+      if (line.startsWith(":")) continue;
+      if (line.startsWith("event:")) {
+        currentEvent = line.slice(6).trim() || "message";
+      } else if (line.startsWith("data:")) {
+        if (currentEvent === "notify") {
+          callbacks.onNotify();
+        } else if (
+          currentEvent === "head" ||
+          currentEvent === "change" ||
+          currentEvent === "message"
+        ) {
+          callbacks.onChange();
+        }
+      }
+    }
+    // Prevent unbounded responseText growth on long-running mobile sessions by recycling cleanly.
+    if (txt.length >= SSE_MAX_BUFFER_CHARS) {
+      try {
+        xhr.abort();
+      } catch {
+        // ignore
+      }
+      fireClose(0);
+    }
+  };
+
+  xhr.onreadystatechange = () => {
+    if (closed) return;
+    if (xhr.readyState === 2) {
+      if (xhr.status === 401 || xhr.status === 403) {
+        const st = xhr.status;
+        try {
+          xhr.abort();
+        } catch {
+          // ignore
+        }
+        fireClose(st);
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && !opened) {
+        opened = true;
+        callbacks.onOpen();
+      }
+    } else if (xhr.readyState === 3) {
+      if (!opened && xhr.status >= 200 && xhr.status < 300) {
+        opened = true;
+        callbacks.onOpen();
+      }
+      processChunk();
+    } else if (xhr.readyState === 4) {
+      processChunk();
+      fireClose(xhr.status);
+    }
+  };
+  xhr.onerror = () => {
+    fireClose(0);
+  };
+  try {
+    xhr.send();
+  } catch {
+    fireClose(0);
+  }
+
+  return () => {
+    closed = true;
+    closeFired = true;
+    try {
+      xhr.abort();
+    } catch {
+      // ignore
+    }
+  };
+}
 
 export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDeltaSyncState {
   const {
@@ -2045,7 +2282,6 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   } = options;
 
   const [isOnline, setIsOnline] = useState(true);
-  const [isSyncing, setIsSyncing] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [conflictCount, setConflictCount] = useState(0);
   const [pendingByVault, setPendingByVault] = useState<Record<string, number>>({});
@@ -2055,9 +2291,10 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   const [queuePersistenceError, setQueuePersistenceError] = useState<string | null>(() =>
     getQueuePersistenceError(),
   );
-  const [lastSeq, setLastSeq] = useState(initialSeq);
-  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
+  // Kept in refs so periodic poll ticks do NOT trigger root App.tsx re-renders on zero-change ticks.
+  const isSyncingRef = useRef(false);
+  const lastSyncedAtRef = useRef<number | null>(null);
   const seqRef = useRef(initialSeq);
   const scopeEpochRef = useRef(0);
   const onlineRef = useRef(true);
@@ -2090,7 +2327,6 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   const setCursorSeq = useCallback((seq: number) => {
     if (Number.isFinite(seq) && seq >= 0) {
       seqRef.current = seq;
-      setLastSeq(seq);
     }
   }, []);
 
@@ -2100,7 +2336,6 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     pendingSyncNowRef.current = false;
     const safeSeq = Number.isFinite(initialSeq) && initialSeq >= 0 ? initialSeq : 0;
     seqRef.current = safeSeq;
-    setLastSeq(safeSeq);
     noopStreakRef.current = 0;
     errorStreakRef.current = 0;
     authExpiredNotifiedRef.current = false;
@@ -2126,7 +2361,6 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   useEffect(() => {
     if (Number.isFinite(initialSeq) && initialSeq >= 0) {
       seqRef.current = initialSeq;
-      setLastSeq(initialSeq);
       noopStreakRef.current = 0;
     }
   }, [initialSeq]);
@@ -2136,8 +2370,8 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       if (mountedRef.current) {
         setPendingCount(0);
         setConflictCount(0);
-        setPendingByVault({});
-        setConflictsByVault({});
+        setPendingByVault((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+        setConflictsByVault((prev) => (Object.keys(prev).length === 0 ? prev : {}));
         setTotalServerPendingCount(0);
       }
       return 0;
@@ -2168,8 +2402,8 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     if (mountedRef.current && epoch === scopeEpochRef.current) {
       setPendingCount(scopedCount);
       setConflictCount(scopedConflicts);
-      setPendingByVault(byVault);
-      setConflictsByVault(cByVault);
+      setPendingByVault((prev) => (shallowEqualCountMap(prev, byVault) ? prev : byVault));
+      setConflictsByVault((prev) => (shallowEqualCountMap(prev, cByVault) ? prev : cByVault));
       setTotalServerPendingCount(serverTotal);
     }
     return scopedCount;
@@ -2218,7 +2452,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
 
     const tickEpoch = scopeEpochRef.current;
     inFlightRef.current = true;
-    if (mountedRef.current) setIsSyncing(true);
+    isSyncingRef.current = true;
 
     try {
       const notifyAuthExpiredOnce = () => {
@@ -2296,7 +2530,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       authPausedRef.current = false;
       setAuthExpired(false);
       updateOnline(true);
-      setLastSyncedAt(Date.now());
+      lastSyncedAtRef.current = Date.now();
 
       if ((outcome.flushResult?.synced ?? 0) > 0 || outcome.otherVaultsSynced > 0) {
         noopStreakRef.current = 0;
@@ -2307,7 +2541,6 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       if (typeof delta.seq === "number" && Number.isFinite(delta.seq) && delta.seq >= 0) {
         if (delta.seq !== seqRef.current) {
           seqRef.current = delta.seq;
-          setLastSeq(delta.seq);
         }
       }
 
@@ -2353,7 +2586,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       return false;
     } finally {
       inFlightRef.current = false;
-      if (mountedRef.current) setIsSyncing(false);
+      isSyncingRef.current = false;
       if (pendingSyncNowRef.current && mountedRef.current) {
         pendingSyncNowRef.current = false;
         // Always invoke the latest runTick closure via ref so a stale scope's
@@ -2429,6 +2662,81 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     }
 
     let cancelled = false;
+    let sseOpen = false;
+    let closeSse: (() => void) | null = null;
+    let sseRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let sseChangeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let sseAttempt = 0;
+
+    const stopSse = () => {
+      sseOpen = false;
+      if (sseRetryTimer) {
+        clearTimeout(sseRetryTimer);
+        sseRetryTimer = null;
+      }
+      if (sseChangeDebounceTimer) {
+        clearTimeout(sseChangeDebounceTimer);
+        sseChangeDebounceTimer = null;
+      }
+      if (closeSse) {
+        closeSse();
+        closeSse = null;
+      }
+    };
+
+    const startSse = () => {
+      stopSse();
+      if (cancelled || appStateRef.current !== "active" || authPausedRef.current) return;
+      closeSse = openMobileSseStream(server, wsId, {
+        onOpen: () => {
+          sseOpen = true;
+          sseAttempt = 0;
+          // Relax background poll to a 30s heartbeat while SSE is connected.
+          scheduleNext(SSE_HEARTBEAT_POLL_MS);
+        },
+        onChange: () => {
+          if (cancelled || appStateRef.current !== "active") return;
+          noopStreakRef.current = 0;
+          if (sseChangeDebounceTimer) clearTimeout(sseChangeDebounceTimer);
+          sseChangeDebounceTimer = setTimeout(() => {
+            sseChangeDebounceTimer = null;
+            if (cancelled || appStateRef.current !== "active") return;
+            void runTick();
+          }, SSE_CHANGE_DEBOUNCE_MS);
+        },
+        onNotify: () => {
+          if (cancelled) return;
+          callbacksRef.current.onNotifyEvent?.();
+        },
+        onClose: (status) => {
+          sseOpen = false;
+          closeSse = null;
+          if (sseRetryTimer) {
+            clearTimeout(sseRetryTimer);
+            sseRetryTimer = null;
+          }
+          if (cancelled || appStateRef.current !== "active") return;
+          if (status === 401) {
+            authPausedRef.current = true;
+            setAuthExpired(true);
+            if (!authExpiredNotifiedRef.current) {
+              authExpiredNotifiedRef.current = true;
+              callbacksRef.current.onAuthExpired?.();
+            }
+            return;
+          }
+          if (status === 403) {
+            // Forbidden on SSE stream: stay on normal polling without spinning SSE retries.
+            scheduleNext(ACTIVE_POLL_MS);
+            return;
+          }
+          if (authPausedRef.current) return;
+          scheduleNext(ACTIVE_POLL_MS);
+          const delay = Math.min(30_000, 2000 * Math.pow(1.6, sseAttempt++));
+          sseRetryTimer = setTimeout(startSse, delay);
+        },
+      });
+    };
 
     const nextDelayMs = (): number => {
       if (errorStreakRef.current > 0) {
@@ -2437,6 +2745,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
           IDLE_POLL_MS * Math.min(3, errorStreakRef.current),
         );
       }
+      if (sseOpen) return SSE_HEARTBEAT_POLL_MS;
       if (noopStreakRef.current >= 6) return IDLE_POLL_MS;
       if (noopStreakRef.current >= 3) return WARM_POLL_MS;
       return ACTIVE_POLL_MS;
@@ -2457,6 +2766,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     scheduleNextRef.current = scheduleNext;
 
     if (appStateRef.current === "active" && !authPausedRef.current) {
+      startSse();
       if (exitedEditMode) {
         noopStreakRef.current = 0;
         void runTick().finally(() => {
@@ -2472,9 +2782,11 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       appStateRef.current = nextState;
       if (nextState !== "active") {
         clearTimer();
+        stopSse();
       } else if (prev !== "active" && !cancelled && !authPausedRef.current) {
         noopStreakRef.current = 0;
         clearTimer();
+        startSse();
         void runTick().finally(() => {
           if (!cancelled && !authPausedRef.current) scheduleNext();
         });
@@ -2485,13 +2797,16 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       cancelled = true;
       scheduleNextRef.current = null;
       clearTimer();
+      stopSse();
       sub.remove();
     };
   }, [enabled, server, server?.token, wsId, isEditing, runTick, refreshPendingCount]);
 
   return {
     isOnline,
-    isSyncing,
+    get isSyncing() {
+      return isSyncingRef.current;
+    },
     pendingCount,
     conflictCount,
     pendingByVault,
@@ -2499,8 +2814,12 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     totalServerPendingCount,
     authExpired,
     queuePersistenceError,
-    lastSeq,
-    lastSyncedAt,
+    get lastSeq() {
+      return seqRef.current;
+    },
+    get lastSyncedAt() {
+      return lastSyncedAtRef.current;
+    },
     syncNow,
     syncAllVaults,
     refreshPendingCount,

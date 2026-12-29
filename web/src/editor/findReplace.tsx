@@ -1,18 +1,95 @@
-import { Compartment, type Range } from "@codemirror/state";
-import { Decoration, EditorView } from "@codemirror/view";
+import { type Extension, type Range, StateEffect, StateField } from "@codemirror/state";
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  ViewPlugin,
+  type ViewUpdate,
+} from "@codemirror/view";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { findAllMatchesInText } from "../markdownHelpers";
 
+interface FindHighlightState {
+  matches: readonly { from: number; to: number }[];
+  active: number;
+}
+
+const setFindHighlightsEffect = StateEffect.define<FindHighlightState | null>();
+
+const findHighlightField = StateField.define<FindHighlightState | null>({
+  create: () => null,
+  update(value, tr) {
+    for (let i = 0; i < tr.effects.length; i++) {
+      const ef = tr.effects[i];
+      if (ef.is(setFindHighlightsEffect)) return ef.value;
+    }
+    if (tr.docChanged && value) {
+      // Clear stale positions until the reactive sync effect dispatches fresh matches.
+      return null;
+    }
+    return value;
+  },
+});
+
+const findMatchMark = Decoration.mark({ class: "cm-find-match" });
+const findMatchActiveMark = Decoration.mark({ class: "cm-find-match cm-find-match-active" });
+
+function buildVisibleFindDecorations(view: EditorView): DecorationSet {
+  const state = view.state.field(findHighlightField, false);
+  if (!state || state.matches.length === 0) return Decoration.none;
+  const { matches, active } = state;
+  const docLen = view.state.doc.length;
+  const ranges: Range<Decoration>[] = [];
+  for (const vis of view.visibleRanges) {
+    // Binary search for the first match whose end >= vis.from.
+    let lo = 0;
+    let hi = matches.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (matches[mid].to < vis.from) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo; i < matches.length; i++) {
+      const m = matches[i];
+      if (m.from > vis.to) break;
+      if (m.from < m.to && m.to <= docLen) {
+        ranges.push((i === active ? findMatchActiveMark : findMatchMark).range(m.from, m.to));
+      }
+    }
+  }
+  return Decoration.set(ranges, true);
+}
+
+const findHighlightPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = buildVisibleFindDecorations(view);
+    }
+    update(update: ViewUpdate) {
+      const hasEffect = update.transactions.some((tr) =>
+        tr.effects.some((ef) => ef.is(setFindHighlightsEffect)),
+      );
+      if (hasEffect || update.viewportChanged || update.docChanged) {
+        this.decorations = buildVisibleFindDecorations(update.view);
+      }
+    }
+  },
+  { decorations: (v) => v.decorations },
+);
+
+const findHighlightExtension: Extension = [findHighlightField, findHighlightPlugin];
+
 /**
  * In-page Find & Replace (Ctrl+F / Ctrl+H): query state, match list, and the
- * CodeMirror compartment that highlights matches. Each function reads the
- * current view through getView() when it runs.
+ * CodeMirror extension that highlights only visible matches without reconfiguring
+ * compartments on every keystroke. Each function reads the current view through
+ * getView() when it runs.
  */
 export function createFindReplace(
   props: { readonly value: string },
   getView: () => EditorView | undefined,
 ) {
-  const findCompartment = new Compartment();
   const [findOpen, setFindOpen] = createSignal(false);
   const [replaceOpen, setReplaceOpen] = createSignal(false);
   const [findQuery, setFindQuery] = createSignal("");
@@ -36,24 +113,14 @@ export function createFindReplace(
     if (!cmView) return;
     const matches = findMatches();
     if (!findOpen() || matches.length === 0) {
-      cmView.dispatch({ effects: findCompartment.reconfigure([]) });
+      if (cmView.state.field(findHighlightField, false) !== null) {
+        cmView.dispatch({ effects: setFindHighlightsEffect.of(null) });
+      }
       return;
     }
     const active = ((findIdx() % matches.length) + matches.length) % matches.length;
-    const docLen = cmView.state.doc.length;
-    const ranges: Range<Decoration>[] = [];
-    for (let i = 0; i < matches.length; i++) {
-      const m = matches[i];
-      if (m.from < m.to && m.to <= docLen) {
-        ranges.push(
-          Decoration.mark({
-            class: i === active ? "cm-find-match cm-find-match-active" : "cm-find-match",
-          }).range(m.from, m.to),
-        );
-      }
-    }
     cmView.dispatch({
-      effects: findCompartment.reconfigure(EditorView.decorations.of(Decoration.set(ranges, true))),
+      effects: setFindHighlightsEffect.of({ matches, active }),
     });
   }
 
@@ -92,7 +159,7 @@ export function createFindReplace(
     setFindOpen(false);
     setReplaceOpen(false);
     if (cmView) {
-      cmView.dispatch({ effects: findCompartment.reconfigure([]) });
+      cmView.dispatch({ effects: setFindHighlightsEffect.of(null) });
       if (returnFocus) {
         if (active && active.to <= cmView.state.doc.length) {
           cmView.dispatch({
@@ -163,7 +230,7 @@ export function createFindReplace(
   }
 
   return {
-    compartment: findCompartment,
+    extension: findHighlightExtension,
     findOpen,
     replaceOpen,
     setReplaceOpen,

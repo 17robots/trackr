@@ -10,7 +10,7 @@ import { Portal } from "@solidjs/web";
 import type { PageBlock, ModelForm, TrackrNode } from "../api";
 import { REPORT_KIND_META, type ReportDef } from "../reports";
 import { executeDocumentReport, renderReportDocument } from "../reportRunner";
-import { IconPencil } from "../Icons";
+import { IconPencil, IconX } from "../Icons";
 import {
   distinctValuesForSourceField,
   resolveDefaultRuntimeParams,
@@ -278,9 +278,7 @@ export function RunReportModal(props: {
                 </button>
               </>
             </Show>
-            <button type="button" class="icon-btn" onClick={props.onClose}>
-              ×
-            </button>
+            <button type="button" class="icon-btn" onClick={props.onClose}><IconX size={14} /></button>
           </div>
         </div>
 

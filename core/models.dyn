@@ -25,16 +25,49 @@ struct DbLoaderCtx {
   scope_node_id: orm.Null<i64>,
 }
 
+// Validates a workspace-global model name (plain `task` or namespaced `work/task`).
+// Rejects empty segments, leading/trailing slashes, `.` / `..`, or control chars.
+pub fn validate_model_name(name: str) bool {
+  if name.len == 0 || strings.trim(name).len != name.len { return false }
+  if name[0] == '/' || name[name.len - 1] == '/' { return false }
+  seg_start: usize = 0
+  for i in 0..name.len + 1 {
+    at_end := i == name.len
+    if at_end || name[i] == '/' {
+      seg := name[seg_start..i]
+      if seg.len == 0 || seg == "." || seg == ".." || strings.trim(seg).len != seg.len {
+        return false
+      }
+      seg_start = i + 1
+    } else {
+      c := name[i]
+      if c < 32 || c == 127 { return false }
+    }
+  }
+  return true
+}
+
 fn db_schema_load(ctx: *DbLoaderCtx, _base_path: str, import_path: str) dcf.SchemaLoadResult in region {
-  // Allow `extend task` or `extend task.schema.dcf` or `extend models/task`.
+  // Allow `extend task`, `extend work/task`, `extend task.schema.dcf`, or `extend models/task`.
   name := import_path
   if strings.ends_with(name, ".schema.dcf") {
     name = name[..name.len - 11]
   }
-  if strings.starts_with(name, "models/") {
-    name = name[7..]
-  }
   m := resolve_model_for_scope(ctx.eng, ctx.workspace_id, ctx.scope_node_id, name) catch {
+    if strings.starts_with(name, "models/") {
+      stripped := name[7..]
+      m2 := resolve_model_for_scope(ctx.eng, ctx.workspace_id, ctx.scope_node_id, stripped) catch {
+        return .{
+          ok: false,
+          error_message: strings.format("model \"{}\" not found in workspace", stripped),
+        }
+      }
+      return .{
+        ok: true,
+        source: m2.schema_dcf,
+        resolved_path: m2.name,
+      }
+    }
     return .{
       ok: false,
       error_message: strings.format("model \"{}\" not found in workspace", name),
@@ -65,8 +98,8 @@ pub fn compile_model_schema_scoped(
 
 pub fn upsert_model(eng: *Engine, in: CreateModel) Model!io.IoErr in region {
   clear_last_error(eng)
-  if strings.trim(in.name).len == 0 {
-    set_last_error(eng, "model name cannot be empty")
+  if !validate_model_name(in.name) {
+    set_last_error(eng, "invalid model name (use plain names like \"task\" or namespaced names like \"work/task\")")
     fail .InvalidInput
   }
 
@@ -199,10 +232,15 @@ pub fn resolve_model_for_scope(
       cur.value,
       name,
     ) catch {
-      n := get_node(eng, workspace_id, cur.value) catch {
+      p := orm.one_sql<AclNodeParent>(
+        &eng.db,
+        "SELECT id, parent_id FROM nodes WHERE workspace_id = {} AND id = {}",
+        workspace_id,
+        cur.value,
+      ) catch {
         break
       }
-      cur = n.parent_id
+      cur = p.parent_id
       hops += 1
       continue
     }
@@ -563,6 +601,243 @@ fn validate_props_and_model_ids(
     member = member.next
   }
   return out
+}
+
+// Extracts schema default PropInputs for any declared field with a default
+// whose key is not already present in `existing_keys`. Works even when a model
+// also declares required fields without defaults.
+pub fn extract_model_defaults(
+  eng: *Engine,
+  workspace_id: i64,
+  scope_node_id: orm.Null<i64>,
+  model_names: []const str,
+  existing_keys: []const str,
+) []const PropInput!io.IoErr in region {
+  if model_names.len == 0 { return [] }
+  out: [..]PropInput
+  for i in 0..model_names.len {
+    m := resolve_model_for_scope(eng, workspace_id, scope_node_id, model_names[i]) catch {
+      continue
+    }
+    s := compile_model_schema_scoped(eng, workspace_id, m.scope_node_id, m.name, m.schema_dcf) catch {
+      continue
+    }
+    rule := s.root.fields
+    for rule != nil {
+      if rule.default != nil && !contains_key(existing_keys, rule.name) && !prop_inputs_have(out[..], rule.name) {
+        #push(&out, dcf_value_to_prop_input(rule.name, rule.default))
+      }
+      rule = rule.next
+    }
+  }
+  return out[..]
+}
+
+fn problem_matches_edited_key(prob_path: str, edited: []const PropInput) bool {
+  if prob_path.len == 0 { return false }
+  for p in edited {
+    if prob_path == p.key { return true }
+    if prob_path.len > p.key.len && strings.starts_with(prob_path, p.key) {
+      next := prob_path[p.key.len]
+      if next == '.' || next == '[' { return true }
+    }
+  }
+  return false
+}
+
+// Validates property edits against attached models without letting a stale
+// pre-existing value on an *unrelated* field (after a model tightens) block
+// valid edits to other fields.
+pub fn validate_edited_props_for_scope(
+  eng: *Engine,
+  workspace_id: i64,
+  scope_node_id: orm.Null<i64>,
+  model_names: []const str,
+  combined: []const PropInput,
+  edited: []const PropInput,
+) []const PropInput!io.IoErr in region {
+  if model_names.len == 0 { return edited }
+
+  // Fast path: full resolution succeeds (injects defaults & validates all fields).
+  full_ok := true
+  full_res: []const PropInput
+  for _ in 0..1 {
+    full_res = validate_props_for_scope(eng, workspace_id, scope_node_id, model_names, combined) catch {
+      full_ok = false
+      break
+    }
+  }
+  if full_ok { return full_res }
+
+  // Fallback: check each attached schema with `check_all`. Only reject if a
+  // problem actually belongs to one of the keys being edited.
+  for i in 0..model_names.len {
+    m := resolve_model_for_scope(eng, workspace_id, scope_node_id, model_names[i]) catch {
+      set_last_error(eng, strings.format("unknown model \"{}\"", model_names[i]))
+      fail .InvalidInput
+    }
+    s := try compile_model_schema_scoped(eng, workspace_id, m.scope_node_id, m.name, m.schema_dcf)
+    slice_tbl := #alloc(dcf.Value)
+    slice_tbl.* = .{ kind: .Table, line: 1, column: 1 }
+    for p in combined {
+      if schema_has_field(s, p.key) || (s.root.rest != nil && !strings.starts_with(p.key, "_")) {
+        table_append(slice_tbl, p.key, prop_input_to_dcf_value(p))
+      }
+    }
+    problems := dcf.check_all(slice_tbl, s)
+    for prob in problems {
+      if problem_matches_edited_key(prob.path, edited) {
+        set_last_error(eng, strings.format("model {}: {}", model_names[i], dcf.describe(&prob)))
+        fail .InvalidInput
+      }
+    }
+  }
+
+  // Every edited key is valid; allow the edit plus any missing defaults.
+  clear_last_error(eng)
+  existing_keys := #alloc([]str, combined.len)
+  for i in 0..combined.len { existing_keys[i] = combined[i].key }
+  defaults := extract_model_defaults(eng, workspace_id, scope_node_id, model_names, existing_keys) catch []
+  out: [..]PropInput
+  #reserve(&out, edited.len + defaults.len)
+  for p in edited { #push(&out, p) }
+  for d in defaults {
+    if !prop_inputs_have(out[..], d.key) { #push(&out, d) }
+  }
+  return out[..]
+}
+
+// Renames property `old_key` -> `new_key` on all nodes in `workspace_id` that
+// attach `model_name`, skipping any node that already has `new_key`.
+pub fn rename_model_field(
+  eng: *Engine,
+  workspace_id: i64,
+  model_name: str,
+  old_key: str,
+  new_key: str,
+  actor: str,
+) i64!io.IoErr in region {
+  clear_last_error(eng)
+  ok_old := strings.trim(old_key)
+  ok_new := strings.trim(new_key)
+  if ok_old.len == 0 || ok_new.len == 0 || ok_old == ok_new {
+    set_last_error(eng, "old_key and new_key must be non-empty and distinct")
+    fail .InvalidInput
+  }
+  m := get_model(eng, workspace_id, model_name) catch {
+    set_last_error(eng, strings.format("model \"{}\" not found", model_name))
+    fail .NotFound
+  }
+  target_nodes := try orm.query_sql<IdRow>(
+    &eng.db,
+    "SELECT nm.node_id AS id FROM node_models nm INNER JOIN node_props np ON np.node_id = nm.node_id AND np.workspace_id = {} AND np.key = {} WHERE nm.model_id = {} AND NOT EXISTS (SELECT 1 FROM node_props existing WHERE existing.node_id = nm.node_id AND existing.workspace_id = {} AND existing.key = {})",
+    workspace_id,
+    ok_old,
+    m.id,
+    workspace_id,
+    ok_new,
+  )
+  if target_nodes.len == 0 { return 0 }
+
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
+  migrated: i64 = 0
+  for row in target_nodes {
+    before_val := current_prop_text(eng, row.id, ok_old)
+    _ = try orm.exec_sql(
+      &eng.db,
+      "UPDATE node_props SET key = {} WHERE workspace_id = {} AND node_id = {} AND key = {}",
+      ok_new,
+      workspace_id,
+      row.id,
+      ok_old,
+    )
+    try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(row.id), actor, prop_event_payload(ok_old, before_val, ""))
+    try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(row.id), actor, prop_event_payload(ok_new, "", before_val))
+    migrated += 1
+  }
+  try orm.commit(&tx)
+  return migrated
+}
+
+fn slugify_namespace_segment(raw: str) str in region {
+  b := strings.make_builder(raw.len + 8)
+  prev_dash := true
+  for i in 0..raw.len {
+    c := raw[i]
+    is_alnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+    if c >= 'A' && c <= 'Z' {
+      strings.push_byte(&b, c + 32)
+      prev_dash = false
+    } else if is_alnum || c == '_' {
+      strings.push_byte(&b, c)
+      prev_dash = false
+    } else if !prev_dash {
+      strings.push_byte(&b, '-')
+      prev_dash = true
+    }
+  }
+  out := strings.text(&b)
+  for out.len > 0 && out[out.len - 1] == '-' {
+    out = out[..out.len - 1]
+  }
+  if out.len == 0 { return "scoped" }
+  return out
+}
+
+// Safely promotes any legacy page-scoped models (`scope_node_id IS NOT NULL`)
+// to global (`scope_node_id = NULL`), qualifying name collisions as `<parent>/<name>`.
+pub fn promote_scoped_models_to_global(eng: *Engine, workspace_id: i64) i64!io.IoErr in region {
+  scoped := try orm.query_sql<Model>(
+    &eng.db,
+    "SELECT id, workspace_id, scope_node_id, name, schema_dcf, version, updated_at FROM models WHERE workspace_id = {} AND scope_node_id IS NOT NULL ORDER BY id ASC",
+    workspace_id,
+  )
+  if scoped.len == 0 { return 0 }
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
+  promoted: i64 = 0
+  for m in scoped {
+    target_name := m.name
+    collision := orm.one_sql<IdRow>(
+      &eng.db,
+      "SELECT id FROM models WHERE workspace_id = {} AND scope_node_id IS NULL AND name = {}",
+      workspace_id,
+      target_name,
+    ) catch .{ id: 0 }
+    if collision.id > 0 {
+      parent_title := ""
+      if m.scope_node_id.valid {
+        pn := get_node(eng, workspace_id, m.scope_node_id.value) catch .{}
+        parent_title = pn.title
+      }
+      ns := slugify_namespace_segment(parent_title)
+      candidate := strings.format("{}/{}", ns, m.name)
+      collision2 := orm.one_sql<IdRow>(
+        &eng.db,
+        "SELECT id FROM models WHERE workspace_id = {} AND scope_node_id IS NULL AND name = {}",
+        workspace_id,
+        candidate,
+      ) catch .{ id: 0 }
+      if collision2.id > 0 {
+        target_name = strings.format("{}_{}/{}", ns, m.id, m.name)
+      } else {
+        target_name = candidate
+      }
+    }
+    _ = try orm.exec_sql(
+      &eng.db,
+      "UPDATE models SET scope_node_id = NULL, name = {}, updated_at = {} WHERE id = {} AND workspace_id = {}",
+      target_name,
+      now_iso(),
+      m.id,
+      workspace_id,
+    )
+    promoted += 1
+  }
+  try orm.commit(&tx)
+  invalidate_model_form_cache(eng)
+  return promoted
 }
 
 // --- Auto-Generated UI Form Descriptor from DCF Schema ---

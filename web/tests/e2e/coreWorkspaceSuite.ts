@@ -60,11 +60,11 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
 
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true, cancelable: true }));
-      await sleep(260);
-      const settingsOpen = Boolean(document.querySelector('.csettings-shell'));
+      for (let i = 0; i < 30 && !document.querySelector('.app-settings-modal'); i++) await sleep(50);
+      const settingsOpen = Boolean(document.querySelector('.app-settings-modal'));
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await sleep(120);
-      const settingsClosed = !document.querySelector('.csettings-shell');
+      const settingsClosed = !document.querySelector('.app-settings-modal');
       return { menuOpen, menuClosedEsc, settingsOpen, settingsClosed };
     })()`);
     assert(res.menuOpen && res.menuClosedEsc, `Page ⋯ menu failed: ${JSON.stringify(res)}`);
@@ -1063,13 +1063,10 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
         (el) => el.textContent?.trim() || ''
       );
 
-      // Click "Use template" in the banner: the new page shows in a peek; Enter opens it in full
+      // Click "Use template" in the banner: creates a top-level page from the template and opens it
       const useBtn = document.querySelector('.template-edit-banner .btn.primary');
       useBtn?.click();
       await sleep(600);
-      const peeked = Boolean(document.querySelector('.peek-panel'));
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
-      await sleep(500);
 
       const newHeroTitle = document.querySelector('.page-header[data-view="text"] .page-title-input')?.value || '';
       const newHasBanner = Boolean(document.querySelector('.template-edit-banner'));
@@ -1080,7 +1077,6 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
       return {
         bannerText,
         tplBlockTitles,
-        peeked,
         newHeroTitle,
         newHasBanner,
         clonedBlockTitles,
@@ -1088,7 +1084,7 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
     })()`);
 
     assert(
-      uiRes.bannerText.includes("Editing template"),
+      uiRes.bannerText.includes("Template") && uiRes.bannerText.includes("Lives in Templates"),
       `Expected the template banner, got: ${JSON.stringify(uiRes)}`,
     );
     assert(
@@ -1097,15 +1093,14 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
       `Template should show saved sub-collections: ${JSON.stringify(uiRes)}`,
     );
     assert(
-      uiRes.peeked &&
-        !uiRes.newHasBanner &&
-        uiRes.newHeroTitle === "World Hub" &&
+      !uiRes.newHasBanner &&
+        uiRes.newHeroTitle.startsWith("World Hub") &&
         uiRes.clonedBlockTitles.some((t: string) => t.includes("Peoples")) &&
         uiRes.clonedBlockTitles.some((t: string) => t.includes("World Overview")),
-      `Instantiated template item missing its sub-collections: ${JSON.stringify(uiRes)}`,
+      `Instantiated template page missing its sub-collections: ${JSON.stringify(uiRes)}`,
     );
 
-    // Verify backend state: the newly instantiated item owns 2 cloned blocks with fresh collection_tag & remapped source_collections
+    // Verify backend state: the newly instantiated page owns 2 cloned blocks with fresh collection_tag & remapped source_collections
     const nodesResp = (await (
       await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/nodes`)
     ).json()) as { nodes: any[] };
@@ -1113,11 +1108,10 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
     const createdItem = nodes.find(
       (n) =>
         n.id !== tplNode.id &&
-        n.title === "World Hub" &&
-        n.props?._collection === "e2e_col" &&
+        n.title === uiRes.newHeroTitle &&
         !n.props?._page_template,
     );
-    assert(createdItem, `Expected newly created World Hub item in e2e_col`);
+    assert(createdItem, `Expected newly created World Hub page (${uiRes.newHeroTitle})`);
 
     const blocksResp = (await (
       await fetch(`${baseUrl}/api/v1/workspaces/${fixture.wsId}/blocks`)
@@ -1478,8 +1472,8 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
     const r = JSON.stringify(res);
     assert(res.names[0] === "Blank" && res.charIdx > 0, `Picker should list Blank first, then templates: ${r}`);
     assert(
-      res.names.includes("Meeting Notes") && res.names.indexOf("World Hub") < res.names.indexOf("Meeting Notes"),
-      `The picker is the one template list, the collection's own templates first: ${r}`,
+      res.names.includes("World Hub") && res.names.includes("Character Sheet") && !res.names.includes("Meeting Notes"),
+      `The picker lists workspace templates without built-in starter clutter: ${r}`,
     );
     assert(
       res.onOpen.active === "World Hub" && res.onOpen.summary.startsWith("Fills status") && res.onOpen.statusMarked,

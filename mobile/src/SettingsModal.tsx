@@ -34,6 +34,7 @@ import {
   IconZap,
 } from "./Icons";
 import {
+  getEditorFontFamily,
   MOBILE_THEMES,
   MOBILE_THEME_LIST,
   MONO_FONT_FAMILY,
@@ -551,7 +552,7 @@ export function SettingsModal({
                     style={{
                       fontSize: 12.5,
                       fontWeight: "600",
-                      fontFamily: f.id === "serif" ? "Georgia" : f.id === "mono" ? "monospace" : undefined,
+                      fontFamily: getEditorFontFamily(f.id),
                       color: active ? theme.accent : theme.textSoft,
                     }}
                   >

@@ -173,8 +173,8 @@ export function MoveParentModal(props: MoveParentModalProps) {
                 >
                   <span class="cmd-item-icon">{opt.icon}</span>
                   <span class="cmd-item-main">
-                    <span class="cmd-item-title">{opt.title}</span>
-                    <span class="cmd-item-sub">{opt.subtitle}</span>
+                    <span class="cmd-item-label cmd-item-title">{opt.title}</span>
+                    <span class="cmd-item-hint">{opt.subtitle}</span>
                   </span>
                   <span class="subtle-tag">
                     {opt.isCurrent ? "Current" : opt.kindLabel}

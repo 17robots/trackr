@@ -1,5 +1,7 @@
+import "../styles/07-modals-lazy.css";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "../api";
+import { IconX } from "../Icons";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   computeLineDiff,
@@ -66,7 +68,7 @@ export function ConflictDiffModal(props: ConflictDiffModalProps) {
         style={viewMode() === "split" ? "width: min(1040px, 96vw)" : undefined}
         onClick={(e) => e.stopPropagation()}
       >
-        <div class="modal-header">
+        <div class="modal-head">
           <div>
             <h3>Resolve sync conflict</h3>
             <div class="muted" style="font-size: 12px; margin-top: 2px">
@@ -76,7 +78,7 @@ export function ConflictDiffModal(props: ConflictDiffModalProps) {
             </div>
           </div>
           <button type="button" class="icon-btn" onClick={props.onClose} aria-label="Close">
-            ✕
+            <IconX size={14} />
           </button>
         </div>
 
@@ -91,34 +93,20 @@ export function ConflictDiffModal(props: ConflictDiffModalProps) {
             <span class="conflict-stat-del">−{diff().removed} removed</span>
             <span class="muted">{diff().same} unchanged</span>
           </div>
-          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
-            <div
-              role="group"
-              aria-label="Diff view mode"
-              style="display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden"
-            >
+          <div class="row" style="gap: 10px">
+            <div class="segmented" role="group" aria-label="Diff view mode">
               <button
                 type="button"
-                class="ghost-tool"
+                class={viewMode() === "unified" ? "active" : ""}
                 aria-pressed={viewMode() === "unified" ? "true" : "false"}
-                style={`padding: 2px 8px; font-size: 11.5px; border-radius: 0; ${
-                  viewMode() === "unified"
-                    ? "background: var(--subtle-bg); color: var(--text); font-weight: 600"
-                    : "color: var(--text-muted)"
-                }`}
                 onClick={() => setViewMode("unified")}
               >
                 Unified
               </button>
               <button
                 type="button"
-                class="ghost-tool"
+                class={viewMode() === "split" ? "active" : ""}
                 aria-pressed={viewMode() === "split" ? "true" : "false"}
-                style={`padding: 2px 8px; font-size: 11.5px; border-radius: 0; border-left: 1px solid var(--border); ${
-                  viewMode() === "split"
-                    ? "background: var(--subtle-bg); color: var(--text); font-weight: 600"
-                    : "color: var(--text-muted)"
-                }`}
                 onClick={() => setViewMode("split")}
               >
                 Side-by-Side
@@ -158,13 +146,13 @@ export function ConflictDiffModal(props: ConflictDiffModalProps) {
                       </span>
                       <span
                         title={`Original: ${fd.left}`}
-                        style="padding: 2px 6px; border-radius: 4px; background: rgba(248, 113, 113, 0.13); font-family: var(--font-mono); font-size: 11.5px; overflow-wrap: anywhere"
+                        style="padding: 2px 6px; border-radius: 4px; background: var(--n-red-bg); color: var(--n-red-fg); font-family: var(--font-mono); font-size: 11.5px; overflow-wrap: anywhere"
                       >
                         − {fd.left}
                       </span>
                       <span
                         title={`${props.conflict.source}: ${fd.right}`}
-                        style="padding: 2px 6px; border-radius: 4px; background: rgba(74, 222, 128, 0.12); font-family: var(--font-mono); font-size: 11.5px; overflow-wrap: anywhere"
+                        style="padding: 2px 6px; border-radius: 4px; background: var(--n-green-bg); color: var(--n-green-fg); font-family: var(--font-mono); font-size: 11.5px; overflow-wrap: anywhere"
                       >
                         + {fd.right}
                       </span>
@@ -209,7 +197,7 @@ export function ConflictDiffModal(props: ConflictDiffModalProps) {
             >
               <div class="conflict-diff-split" style="font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5">
                 <div
-                  style="display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--border); font-family: var(--font-sans, inherit); font-size: 11px; font-weight: 600; color: var(--text-muted); background: var(--subtle-bg)"
+                  style="display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--border); font-family: var(--font-sans, inherit); font-size: 11px; font-weight: 600; color: var(--muted); background: var(--subtle-bg)"
                 >
                   <div style="padding: 4px 10px; border-right: 1px solid var(--border)">
                     Original ({original()?.title ?? "Server"})
@@ -220,11 +208,11 @@ export function ConflictDiffModal(props: ConflictDiffModalProps) {
                 </div>
                 <For each={splitRows()}>
                   {(row) => (
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid rgba(127,127,127,0.06)">
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--row-sep)">
                       <div
                         style={`display: grid; grid-template-columns: 34px minmax(0, 1fr); padding: 1px 10px 1px 4px; border-right: 1px solid var(--border); white-space: pre-wrap; word-break: break-word; ${
                           row.leftKind === "del"
-                            ? "background: rgba(248, 113, 113, 0.13)"
+                            ? "background: var(--n-red-bg)"
                             : row.leftKind === "empty"
                               ? "background: var(--subtle-bg); opacity: 0.45"
                               : ""
@@ -236,7 +224,7 @@ export function ConflictDiffModal(props: ConflictDiffModalProps) {
                       <div
                         style={`display: grid; grid-template-columns: 34px minmax(0, 1fr); padding: 1px 10px 1px 4px; white-space: pre-wrap; word-break: break-word; ${
                           row.rightKind === "add"
-                            ? "background: rgba(74, 222, 128, 0.12)"
+                            ? "background: var(--n-green-bg)"
                             : row.rightKind === "empty"
                               ? "background: var(--subtle-bg); opacity: 0.45"
                               : ""

@@ -248,6 +248,21 @@ fn json_row(prefix: str, columns: []ColumnRow) str in region {
   return strings.text(&b)
 }
 
+fn row_changed_expr(columns: []ColumnRow) str in region {
+  b := strings.make_builder(columns.len * 36 + 8)
+  strings.push_byte(&b, '(')
+  for i in 0..columns.len {
+    if i > 0 { strings.push(&b, " OR ") }
+    c := columns[i].name
+    strings.push(&b, "OLD.")
+    strings.push(&b, c)
+    strings.push(&b, " IS NOT NEW.")
+    strings.push(&b, c)
+  }
+  strings.push_byte(&b, ')')
+  return strings.text(&b)
+}
+
 // (Re)creates the change-log triggers on table, from its current columns.
 fn install_triggers(db: *const orm.Db, table: str) !io.IoErr in region {
   columns := table_columns(db, table)
@@ -255,8 +270,8 @@ fn install_triggers(db: *const orm.Db, table: str) !io.IoErr in region {
   keys := table_keys(table)
   pk_new := json_args("NEW", keys)
   pk_old := json_args("OLD", keys)
-  row_new := json_row("NEW", columns)
   row_old := json_row("OLD", columns)
+  row_changed := row_changed_expr(columns)
   guard: str = "(SELECT applying FROM sync_self WHERE one = 1) = 0"
   on_device: str = "(SELECT device FROM sync_self WHERE one = 1) > 0"
   _ = try orm.exec_compiled(db, .{ sql: strings.format("DROP TRIGGER IF EXISTS sync_{}_ai", table) })
@@ -268,8 +283,8 @@ fn install_triggers(db: *const orm.Db, table: str) !io.IoErr in region {
   )
   _ = try orm.exec_compiled(db, .{ sql: sql_ai })
   sql_au := strings.format(
-    "CREATE TRIGGER sync_{}_au AFTER UPDATE ON {} WHEN {} AND {} IS NOT {} BEGIN INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, {} WHERE {}; INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, NULL WHERE {} AND {} IS NOT {}; DELETE FROM sync_log WHERE tbl = '{}' AND pk IN ({}, {}); INSERT INTO sync_log (tbl, pk, at) VALUES ('{}', {}, {}); INSERT INTO sync_log (tbl, pk, at) SELECT '{}', {}, {} WHERE {} IS NOT {}; END",
-    table, table, guard, row_old, row_new,
+    "CREATE TRIGGER sync_{}_au AFTER UPDATE ON {} WHEN {} AND {} BEGIN INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, {} WHERE {}; INSERT OR IGNORE INTO sync_base (tbl, pk, body) SELECT '{}', {}, NULL WHERE {} AND {} IS NOT {}; DELETE FROM sync_log WHERE tbl = '{}' AND pk IN ({}, {}); INSERT INTO sync_log (tbl, pk, at) VALUES ('{}', {}, {}); INSERT INTO sync_log (tbl, pk, at) SELECT '{}', {}, {} WHERE {} IS NOT {}; END",
+    table, table, guard, row_changed,
     table, pk_old, row_old, on_device,
     table, pk_new, on_device, pk_old, pk_new,
     table, pk_old, pk_new,

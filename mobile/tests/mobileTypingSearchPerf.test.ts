@@ -231,4 +231,42 @@ describe("Mobile Typing & Search Performance Fixes", () => {
     clearLocalSnapMetaCache();
     expect(getLocalSnapMetaCacheSize()).toBe(0);
   });
+
+  test("runVaultSearch preserves conceptual hits and server ranking in hybrid and semantic modes", () => {
+    const exact = makeNode({ id: 1, title: "Budget Forecast", body_md: "Budget forecast notes" });
+    const conceptual = makeNode({
+      id: 2,
+      title: "Q3 Financial Projections",
+      body_md: "Revenue outlook and runway estimate",
+    });
+    const nodes = [exact, conceptual];
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const parsed = parseSearchQuery("budget forecast");
+
+    const hybrid = runVaultSearch({
+      nodes,
+      nodesById: byId,
+      remoteResults: [conceptual, exact],
+      rawQuery: "budget forecast",
+      parsed,
+      tab: "all",
+      searchMode: "hybrid",
+    });
+    expect(hybrid.results.map((r) => r.node.id)).toEqual([2, 1]);
+    expect(hybrid.results[0].semanticMatch).toBe(true);
+    expect(hybrid.results[0].semanticExcerpt).toContain("Revenue outlook");
+    expect(hybrid.results[1].semanticMatch).toBeUndefined();
+
+    const semantic = runVaultSearch({
+      nodes,
+      nodesById: byId,
+      remoteResults: [conceptual],
+      rawQuery: "budget forecast",
+      parsed,
+      tab: "all",
+      searchMode: "semantic",
+    });
+    expect(semantic.results.map((r) => r.node.id)).toEqual([2]);
+    expect(semantic.results[0].semanticMatch).toBe(true);
+  });
 });

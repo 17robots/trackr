@@ -483,13 +483,51 @@ export function extractMarkdownSubpath(md: string, subpath?: string): string {
   return lines.slice(hit.lineIndex, endLine).join("\n").trim();
 }
 
+const nodeLinksCache = new WeakMap<
+  NodeLikeForLinks,
+  { body: string; links: Array<{ page: string; key: string }> }
+>();
+const unresolvedLinksArrayCache = new WeakMap<
+  ReadonlyArray<NodeLikeForLinks>,
+  UnresolvedLinkEntry[]
+>();
+
+function extractNodeWikilinkTargets(n: NodeLikeForLinks): Array<{ page: string; key: string }> {
+  const body = getNodeBody(n);
+  if (!body || !body.includes("[[")) return [];
+  const cached = nodeLinksCache.get(n);
+  if (cached && cached.body === body) {
+    return cached.links;
+  }
+  const links: Array<{ page: string; key: string }> = [];
+  const linkRe = /!?\[\[([^\[\]\n]+)\]\]/g;
+  const segments = splitCodeAwareSegments(body);
+  for (const seg of segments) {
+    if (seg.isCode || !seg.text.includes("[[")) continue;
+    linkRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = linkRe.exec(seg.text)) !== null) {
+      const parsed = parseWikilinkTarget(m[1]);
+      const page = parsed.page.trim();
+      if (!page || IGNORED_LINK_EXT_RE.test(page)) continue;
+      links.push({ page, key: page.toLowerCase() });
+    }
+  }
+  nodeLinksCache.set(n, { body, links });
+  return links;
+}
+
 /**
  * Extract unresolved / phantom `[[links]]` referenced across `nodes` that do not
  * resolve to any existing node title or alias. Skips fenced and inline code.
+ * Uses per-node WeakMap caching so unchanged notes skip code-aware scanning.
  */
 export function extractUnresolvedLinks(
   nodes: ReadonlyArray<NodeLikeForLinks>,
 ): UnresolvedLinkEntry[] {
+  const cachedResult = unresolvedLinksArrayCache.get(nodes);
+  if (cachedResult) return cachedResult;
+
   const resolved = new Set<string>();
   for (const n of nodes) {
     const normTitle = (n.title || "").trim().toLowerCase();
@@ -500,43 +538,33 @@ export function extractUnresolvedLinks(
   }
 
   const byKey = new Map<string, { title: string; count: number; sources: Set<string> }>();
-  const linkRe = /!?\[\[([^\[\]\n]+)\]\]/g;
 
   for (const n of nodes) {
-    const body = getNodeBody(n);
-    if (!body || !body.includes("[[")) continue;
+    const links = extractNodeWikilinkTargets(n);
+    if (links.length === 0) continue;
     const sourceLabel = (n.title || "").trim() || String(n.id);
-    const segments = splitCodeAwareSegments(body);
-
-    for (const seg of segments) {
-      if (seg.isCode || !seg.text.includes("[[")) continue;
-      linkRe.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = linkRe.exec(seg.text)) !== null) {
-        const parsed = parseWikilinkTarget(m[1]);
-        const page = parsed.page.trim();
-        if (!page || IGNORED_LINK_EXT_RE.test(page)) continue;
-        const key = page.toLowerCase();
-        if (resolved.has(key)) continue;
-
-        let entry = byKey.get(key);
-        if (!entry) {
-          entry = { title: page, count: 0, sources: new Set() };
-          byKey.set(key, entry);
-        }
-        entry.count += 1;
-        entry.sources.add(sourceLabel);
+    for (const { page, key } of links) {
+      if (resolved.has(key)) continue;
+      let entry = byKey.get(key);
+      if (!entry) {
+        entry = { title: page, count: 0, sources: new Set() };
+        byKey.set(key, entry);
       }
+      entry.count += 1;
+      entry.sources.add(sourceLabel);
     }
   }
 
-  return Array.from(byKey.values())
+  const result = Array.from(byKey.values())
     .map((e) => ({
       title: e.title,
       count: e.count,
       sources: Array.from(e.sources),
     }))
-    .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
+    .sort((a, b) => b.count - a.count || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
+
+  unresolvedLinksArrayCache.set(nodes, result);
+  return result;
 }
 
 /**

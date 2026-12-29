@@ -39,6 +39,7 @@ import type { PageView } from "../pageView";
 import type { CaptureCollectionTarget } from "../paletteHelpers";
 import type { ReportDef } from "../reports";
 import type { ContainerTab, ScaleId, ThemeId, WorkspaceTab } from "../workspacePrefs";
+import type { ModelFieldRename } from "./ModelEditorModal";
 import type { InsertTemplateModalState } from "./InsertTemplateModal";
 import type { NewPageChoice } from "./NewPageModal";
 import type { NoteComposerState } from "./NoteComposerModal";
@@ -112,8 +113,12 @@ export interface AppModalsCtx {
     name: string,
     schemaDcf: string,
     scopeNodeId: number | null,
+    fieldRenames?: ModelFieldRename[],
   ) => Promise<void>;
   handleDeleteModel: (m: Model) => Promise<void>;
+  handleUpdateNodeModels: (node: TrackrNode, nextModels: string[]) => Promise<void>;
+  templatesNodeId: Accessor<number | null>;
+  ensureTemplatesFolder: () => Promise<number | null>;
   autoModal: Accessor<AutoModalState | null>;
   automationPageOptions: Accessor<{ value: string; label: string }[]>;
   automationCollections: Accessor<{ value: string; label: string }[]>;
@@ -366,11 +371,14 @@ export interface AppModalsRuntimeCtx {
   ctx: AppModalsCtx;
   insertTemplateModal: Accessor<InsertTemplateModalState | null>;
   setInsertTemplateModal: Setter<InsertTemplateModalState | null>;
+  modelsManagerOpen: Accessor<boolean>;
+  setModelsManagerOpen: Setter<boolean>;
   schemaFieldNamesForNode: (node: TrackrNode) => Set<string>;
   insertableTemplatesForTarget: (node: TrackrNode) => PageTemplate[];
   runInsertTemplate: (opts: {
     template: PageTemplate;
     propPatch: Record<string, PropValue>;
+    attachModels?: string[];
     targetNode: TrackrNode;
     fromPeek: boolean;
     promptValues?: Record<string, string>;

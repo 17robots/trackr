@@ -10,6 +10,7 @@ import { backdropCloser, useDialogA11y } from "./backdropCloser";
  * ============================================================================ */
 
 type MoveTargetOption =
+  | { kind: "templates"; id: string; hint: string; isCurrent: boolean }
   | { kind: "collection"; id: string; col: CaptureCollectionTarget; isCurrent: boolean }
   | { kind: "page"; id: string; page: TrackrNode | null; hint: string; isCurrent: boolean };
 
@@ -19,6 +20,8 @@ export function MovePageModal(props: {
   pages: TrackrNode[];
   collections: CaptureCollectionTarget[];
   currentCollectionBlockIds: number[];
+  templatesNodeId?: number | null;
+  onMoveToTemplates?: () => Promise<void>;
   onClose: () => void;
   onSelectCollection: (col: CaptureCollectionTarget) => Promise<void>;
   /** Moves it under the page, or to the top level for null. */
@@ -39,6 +42,20 @@ export function MovePageModal(props: {
     const matches = (hay: string) => terms.length === 0 || terms.every((t) => hay.toLowerCase().includes(t));
     const curColSet = new Set(props.currentCollectionBlockIds);
     const out: MoveTargetOption[] = [];
+    const tplFolderId = props.templatesNodeId ?? null;
+
+    if (
+      props.onMoveToTemplates &&
+      props.node.id !== tplFolderId &&
+      matches("templates make template reusable folder")
+    ) {
+      out.push({
+        kind: "templates",
+        id: "page:templates",
+        hint: "Make this page a reusable template",
+        isCurrent: curColSet.size === 0 && tplFolderId !== null && props.node.parent_id === tplFolderId,
+      });
+    }
 
     if (matches("top level root")) {
       out.push({
@@ -61,6 +78,7 @@ export function MovePageModal(props: {
     }
     let pageCount = 0;
     for (const p of props.pages) {
+      if (tplFolderId !== null && p.id === tplFolderId && props.onMoveToTemplates) continue;
       const parentTitle = p.parent_id !== null ? (titleById().get(p.parent_id) ?? "") : "";
       if (!matches(`${p.title} ${parentTitle} page`)) continue;
       out.push({
@@ -79,7 +97,9 @@ export function MovePageModal(props: {
     if (busy()) return;
     setBusy(true);
     try {
-      if (opt.kind === "collection") {
+      if (opt.kind === "templates") {
+        await props.onMoveToTemplates?.();
+      } else if (opt.kind === "collection") {
         await props.onSelectCollection(opt.col);
       } else {
         await props.onSelectPage(opt.page);
@@ -167,11 +187,21 @@ export function MovePageModal(props: {
                   onClick={() => void pick(opt)}
                 >
                   <span class="cmd-item-icon">
-                    {opt.kind === "collection" ? "⊞" : opt.page ? pageIcon(opt.page) : "⌂"}
+                    {opt.kind === "templates"
+                      ? "⊞"
+                      : opt.kind === "collection"
+                        ? "⊞"
+                        : opt.page
+                          ? pageIcon(opt.page)
+                          : "⌂"}
                   </span>
                   <span class="cmd-item-main">
                     <span class="cmd-item-label">
-                      {opt.kind === "collection" ? opt.col.title : (opt.page?.title ?? "Top level")}
+                      {opt.kind === "templates"
+                        ? "Templates"
+                        : opt.kind === "collection"
+                          ? opt.col.title
+                          : (opt.page?.title ?? "Top level")}
                     </span>
                   </span>
                   <span class="cmd-item-hint">

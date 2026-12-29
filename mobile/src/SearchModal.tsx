@@ -50,6 +50,7 @@ export interface SearchModalProps {
 }
 
 export type FilterTab = "all" | "pages" | "collections";
+export type SearchMode = "fts" | "hybrid" | "semantic";
 
 export const SEARCH_DEBOUNCE_MS = 130;
 export const SEARCH_MAX_RESULTS = 150;
@@ -126,6 +127,10 @@ export interface SearchResultGroup {
   node: TrackrNode;
   matches: SearchMatchLine[];
   titleMatch?: { start: number; end: number };
+  /** True when surfaced via server semantic similarity without a literal substring match. */
+  semanticMatch?: boolean;
+  /** Short body excerpt for semantic-only matches. */
+  semanticExcerpt?: string;
 }
 
 function tokenizeSearchInput(raw: string): string[] {
@@ -565,6 +570,18 @@ export function evaluateNodeSearch(
   return { node, matches, titleMatch };
 }
 
+function semanticExcerptForNode(node: TrackrNode): string {
+  const raw = (node.body_md || "").trim();
+  if (!raw) return "";
+  for (const line of raw.split(/\r?\n/)) {
+    const clean = line.replace(/^#+\s+/, "").replace(/^[-*+]\s+\[[ xX]\]\s+/, "").trim();
+    if (clean && !clean.startsWith("```") && !clean.startsWith("<!--")) {
+      return clean.length > 120 ? `${clean.slice(0, 117)}…` : clean;
+    }
+  }
+  return "";
+}
+
 /**
  * Runs a bounded vault search with hoisted RegExp compilation and early exit
  * once `maxResults` matches are exceeded, keeping short 1-character queries fast.
@@ -576,6 +593,7 @@ export function runVaultSearch({
   rawQuery,
   parsed,
   tab,
+  searchMode = "fts",
   maxResults = SEARCH_MAX_RESULTS,
 }: {
   nodes: TrackrNode[];
@@ -584,6 +602,7 @@ export function runVaultSearch({
   rawQuery: string;
   parsed: ParsedSearchQuery;
   tab: FilterTab;
+  searchMode?: SearchMode;
   maxResults?: number;
 }): VaultSearchOutput {
   const trimmedQ = rawQuery.trim();
@@ -610,8 +629,35 @@ export function runVaultSearch({
   const out: SearchResultGroup[] = [];
   let capped = false;
 
+  if (searchMode === "semantic" && remoteResults.length > 0) {
+    for (const r of remoteResults) {
+      if (seen.has(r.id) || isTrashedNode(r) || isBackingList(r)) continue;
+      if (!matchTab(r)) continue;
+      if (out.length >= maxResults) {
+        capped = true;
+        break;
+      }
+      const hydrated = nodesById.get(r.id);
+      const target = hydrated && !hydrated.body_omitted ? hydrated : r;
+      const pathStr = needsPath ? buildNodePath(target, nodesById) : "";
+      const res = evaluateNodeSearch(target, parsed, pathStr, compiledRegexes);
+      seen.add(r.id);
+      if (res) {
+        out.push(res);
+      } else {
+        out.push({
+          node: target,
+          matches: [],
+          semanticMatch: true,
+          semanticExcerpt: semanticExcerptForNode(target),
+        });
+      }
+    }
+    return { results: out, capped };
+  }
+
   for (const n of nodes) {
-    if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
+    if (isTrashedNode(n) || isBackingList(n)) continue;
     if (!matchTab(n)) continue;
     const pathStr = needsPath ? buildNodePath(n, nodesById) : "";
     const res = evaluateNodeSearch(n, parsed, pathStr, compiledRegexes);
@@ -627,7 +673,7 @@ export function runVaultSearch({
 
   if (!capped) {
     for (const r of remoteResults) {
-      if (seen.has(r.id) || isTrashedNode(r) || isTemplateNode(r) || isBackingList(r)) continue;
+      if (seen.has(r.id) || isTrashedNode(r) || isBackingList(r)) continue;
       if (!matchTab(r)) continue;
       const pathStr = needsPath ? buildNodePath(r, nodesById) : "";
       const res = evaluateNodeSearch(r, parsed, pathStr, compiledRegexes);
@@ -643,15 +689,29 @@ export function runVaultSearch({
         parsed.regexFilters.length === 0 &&
         parsed.negatedTerms.length === 0
       ) {
-        // Remote FTS5 match on a body_omitted page
+        // Remote FTS5 match on a body_omitted page or hybrid semantic similarity hit
         if (out.length >= maxResults) {
           capped = true;
           break;
         }
+        const hydrated = nodesById.get(r.id);
+        const target = hydrated && !hydrated.body_omitted ? hydrated : r;
+        const isSemantic = searchMode === "hybrid";
         seen.add(r.id);
-        out.push({ node: r, matches: [] });
+        out.push({
+          node: target,
+          matches: [],
+          semanticMatch: isSemantic,
+          semanticExcerpt: isSemantic ? semanticExcerptForNode(target) : undefined,
+        });
       }
     }
+  }
+
+  if (searchMode === "hybrid" && remoteResults.length > 0 && out.length > 1) {
+    const rankMap = new Map<number, number>();
+    remoteResults.forEach((r, idx) => rankMap.set(r.id, idx));
+    out.sort((a, b) => (rankMap.get(a.node.id) ?? 9999) - (rankMap.get(b.node.id) ?? 9999));
   }
 
   return { results: out, capped };
@@ -715,6 +775,7 @@ export function SearchModal({
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [tab, setTab] = useState<FilterTab>("all");
+  const [searchMode, setSearchMode] = useState<SearchMode>("hybrid");
   const [remoteResults, setRemoteResults] = useState<TrackrNode[]>([]);
   const [searching, setSearching] = useState(false);
   const [allCollapsed, setAllCollapsed] = useState(false);
@@ -762,9 +823,14 @@ export function SearchModal({
   // Parse search operators: model:<name>, #tag, and free text terms
   const parsedSearch = useMemo(() => parseSearchQuery(debouncedQuery), [debouncedQuery]);
 
+  const canUseServerSearch = Boolean(
+    connected && server && server.activeUrl !== "local://device" && workspaceId > 0,
+  );
+  const effectiveSearchMode: SearchMode = canUseServerSearch ? searchMode : "fts";
+
   useEffect(() => {
     const serverQ = parsedSearch.remoteQuery;
-    if (!visible || !connected || !server || server.activeUrl === "local://device" || workspaceId <= 0 || serverQ.length < 2) {
+    if (!visible || !canUseServerSearch || !server || serverQ.length < 2) {
       setRemoteResults([]);
       setSearching(false);
       return;
@@ -773,7 +839,7 @@ export function SearchModal({
     let cancelled = false;
     const timer = setTimeout(() => {
       void trackrApi
-        .searchNodes(server, workspaceId, serverQ, 35)
+        .searchNodes(server, workspaceId, serverQ, 35, effectiveSearchMode)
         .then((res) => {
           if (!cancelled) setRemoteResults(res.nodes ?? []);
         })
@@ -788,7 +854,7 @@ export function SearchModal({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [visible, server, workspaceId, parsedSearch.remoteQuery]);
+  }, [visible, canUseServerSearch, server, workspaceId, parsedSearch.remoteQuery, effectiveSearchMode]);
 
   const nodesById = useMemo(
     () => (visible ? new Map(nodes.map((n) => [n.id, n])) : new Map<number, TrackrNode>()),
@@ -805,9 +871,10 @@ export function SearchModal({
       rawQuery: debouncedQuery,
       parsed: parsedSearch,
       tab,
+      searchMode: effectiveSearchMode,
       maxResults: SEARCH_MAX_RESULTS,
     });
-  }, [visible, nodes, nodesById, remoteResults, debouncedQuery, parsedSearch, tab]);
+  }, [visible, nodes, nodesById, remoteResults, debouncedQuery, parsedSearch, tab, effectiveSearchMode]);
 
   const combinedResults = searchOutput.results;
   const resultsCapped = searchOutput.capped;
@@ -824,7 +891,7 @@ export function SearchModal({
     onCreatePage && query.trim() && !parsedSearch.hasOperators && !parsedSearch.regexError,
   );
   const highlightBg =
-    theme.mode === "light" ? "rgba(250, 204, 21, 0.36)" : "rgba(122, 162, 227, 0.28)";
+    theme.mode === "light" ? "rgba(250, 204, 21, 0.36)" : theme.accentBg;
   const highlightFg = theme.mode === "light" ? theme.text : theme.accent;
 
   return (
@@ -896,8 +963,9 @@ export function SearchModal({
             accessibilityLabel="Close search"
             onPress={onClose}
             hitSlop={10}
+            style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
           >
-            <Text style={[styles.cancelTxt, { color: theme.textSoft }]}>Done</Text>
+            <Text style={[styles.cancelTxt, { color: theme.accent }]}>Done</Text>
           </Pressable>
         </View>
 
@@ -931,11 +999,12 @@ export function SearchModal({
               return (
                 <Pressable
                   key={t.id}
-                  style={[
+                  style={({ pressed }) => [
                     styles.tabChip,
                     {
                       borderColor: active ? theme.accentBorder : theme.border,
-                      backgroundColor: active ? theme.accentBg : theme.bg,
+                      backgroundColor: active ? theme.accentBg : theme.bgInput,
+                      opacity: pressed ? 0.72 : 1,
                     },
                   ]}
                   onPress={() => {
@@ -955,23 +1024,61 @@ export function SearchModal({
               );
             })}
           </View>
-          {hasCollapsibleGroups ? (
-            <Pressable
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setAllCollapsed((v) => !v);
-                setGroupCollapsedOverrides({});
-              }}
-              style={[
-                styles.tabChip,
-                { borderColor: theme.border, backgroundColor: theme.bgElevated },
-              ]}
-            >
-              <Text style={[styles.tabChipTxt, { color: theme.textSoft }]}>
-                {allCollapsed ? "Expand all" : "Collapse all"}
-              </Text>
-            </Pressable>
-          ) : null}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            {canUseServerSearch ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Exact match only"
+                accessibilityState={{ selected: searchMode === "fts" }}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setSearchMode((prev) => (prev === "fts" ? "hybrid" : "fts"));
+                }}
+                style={({ pressed }) => [
+                  styles.tabChip,
+                  {
+                    borderColor: searchMode === "fts" ? theme.accentBorder : theme.border,
+                    backgroundColor:
+                      searchMode === "fts"
+                        ? theme.accentBg
+                        : pressed
+                          ? theme.surfaceHover
+                          : theme.bgInput,
+                    opacity: pressed ? 0.72 : 1,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.tabChipTxt,
+                    { color: searchMode === "fts" ? theme.accent : theme.textSoft },
+                  ]}
+                >
+                  Exact
+                </Text>
+              </Pressable>
+            ) : null}
+            {hasCollapsibleGroups ? (
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setAllCollapsed((v) => !v);
+                  setGroupCollapsedOverrides({});
+                }}
+                style={({ pressed }) => [
+                  styles.tabChip,
+                  {
+                    borderColor: theme.border,
+                    backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
+                  },
+                ]}
+              >
+                <Text style={[styles.tabChipTxt, { color: theme.textSoft }]}>
+                  {allCollapsed ? "Expand all" : "Collapse all"}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
 
         {/* Regex Error or Summary Strip */}
@@ -1009,7 +1116,7 @@ export function SearchModal({
               </Text>
               {canCreateFromQuery && onCreatePage ? (
                 <Pressable
-                  style={{
+                  style={({ pressed }) => ({
                     marginTop: 12,
                     flexDirection: "row",
                     alignItems: "center",
@@ -1018,7 +1125,8 @@ export function SearchModal({
                     paddingVertical: 9,
                     borderRadius: 8,
                     backgroundColor: theme.accent,
-                  }}
+                    opacity: pressed ? 0.8 : 1,
+                  })}
                   onPress={() => {
                     const title = query.trim();
                     onClose();
@@ -1026,7 +1134,7 @@ export function SearchModal({
                   }}
                 >
                   <IconPlus size={14} color={theme.accentText} />
-                  <Text style={{ fontSize: 13.5, fontWeight: "700", color: theme.accentText }}>
+                  <Text style={{ fontSize: 13.5, fontWeight: "600", color: theme.accentText }}>
                     Create page &ldquo;{query.trim()}&rdquo;
                   </Text>
                 </Pressable>
@@ -1041,7 +1149,7 @@ export function SearchModal({
               (g) => (g.node.title || "").toLowerCase() === query.trim().toLowerCase(),
             ) ? (
               <Pressable
-                style={{
+                style={({ pressed }) => ({
                   marginHorizontal: 14,
                   marginTop: 10,
                   flexDirection: "row",
@@ -1049,11 +1157,12 @@ export function SearchModal({
                   gap: 8,
                   paddingHorizontal: 12,
                   paddingVertical: 10,
-                  borderRadius: 9,
+                  borderRadius: 8,
                   borderWidth: 1,
                   borderColor: theme.accentBorder,
                   backgroundColor: theme.accentBg,
-                }}
+                  opacity: pressed ? 0.72 : 1,
+                })}
                 onPress={() => {
                   const title = query.trim();
                   onClose();
@@ -1098,7 +1207,10 @@ export function SearchModal({
                     </Pressable>
                   ) : null}
                   <Pressable
-                    style={styles.resultMain}
+                    style={({ pressed }) => [
+                      styles.resultMain,
+                      pressed && { opacity: 0.7 },
+                    ]}
                     onPress={() => {
                       void Haptics.selectionAsync();
                       onSelectNode(node);
@@ -1134,14 +1246,35 @@ export function SearchModal({
                             </Text>
                           )}
                         </View>
+                        {isTemplateNode(node) ? (
+                          <View style={[styles.matchCountPill, { backgroundColor: theme.accentBg }]}>
+                            <Text style={[styles.matchCountTxt, { color: theme.accent }]}>
+                              Template
+                            </Text>
+                          </View>
+                        ) : null}
                         {hasMatches ? (
                           <View style={[styles.matchCountPill, { backgroundColor: theme.pillBg }]}>
                             <Text style={[styles.matchCountTxt, { color: theme.textMuted }]}>
                               {group.matches.length}
                             </Text>
                           </View>
+                        ) : group.semanticMatch ? (
+                          <View style={[styles.matchCountPill, { backgroundColor: theme.accentBg }]}>
+                            <Text style={[styles.matchCountTxt, { color: theme.accent }]}>
+                              Similar
+                            </Text>
+                          </View>
                         ) : null}
                       </View>
+                      {group.semanticMatch && group.semanticExcerpt ? (
+                        <Text
+                          style={[styles.resultSnippet, { color: theme.textSoft }]}
+                          numberOfLines={1}
+                        >
+                          {group.semanticExcerpt}
+                        </Text>
+                      ) : null}
                       <Text style={[styles.resultMeta, { color: theme.textMuted }]} numberOfLines={1}>
                         {parent ? `${parent.title} · ` : ""}
                         {formatRelativeDate(node.updated_at)}
@@ -1151,7 +1284,10 @@ export function SearchModal({
                   {onOpenNodeNewTab ? (
                     <Pressable
                       hitSlop={8}
-                      style={styles.newTabIcon}
+                      style={({ pressed }) => [
+                        styles.newTabIcon,
+                        pressed && { opacity: 0.65 },
+                      ]}
                       onPress={() => {
                         void Haptics.selectionAsync();
                         onOpenNodeNewTab(node);
@@ -1176,9 +1312,12 @@ export function SearchModal({
                           onSelectNode(node);
                           onClose();
                         }}
-                        style={[
+                        style={({ pressed }) => [
                           styles.matchLineCard,
-                          { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                          {
+                            backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
+                            borderColor: theme.border,
+                          },
                         ]}
                       >
                         {m.isTask ? (
@@ -1250,6 +1389,21 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  modeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  modeChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  modeChipTxt: { fontSize: 11.5, fontWeight: "500" },
   statusBar: {
     paddingHorizontal: 14,
     paddingVertical: 5,
@@ -1262,7 +1416,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   tabChipTxt: { fontSize: 12, fontWeight: "500" },
-  listContent: { paddingBottom: 20 },
+  listContent: { paddingBottom: 8 },
   resultGroup: {
     borderBottomWidth: StyleSheet.hairlineWidth,
   },

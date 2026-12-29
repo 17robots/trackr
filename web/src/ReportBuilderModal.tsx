@@ -1,7 +1,9 @@
 import "./styles/08-settings.css";
+import "./styles/07-modals-lazy.css";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { parseFlatDcf } from "./api";
+import { IconX } from "./Icons";
 import {
   REPORT_KIND_META,
   type ReportDef,
@@ -432,7 +434,7 @@ export function ReportStudioModal(props: StudioModalProps) {
               class="btn compact studio-mobile-close-btn"
               onClick={requestClose}
             >
-              ✕ Close
+              <IconX size={13} /> Close
             </button>
             <span class="pill accent studio-kind-badge">
               {REPORT_KIND_META[kind()].icon} {REPORT_KIND_META[kind()].shortLabel}

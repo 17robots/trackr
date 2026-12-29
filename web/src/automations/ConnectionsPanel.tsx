@@ -526,7 +526,7 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
               padding: "12px 14px",
               border: "1px solid var(--accent)",
               "border-radius": "10px",
-              background: "var(--surface-2, var(--bg-soft))",
+              background: "var(--surface-raised)",
             }}
           >
             <div class="row" style={{ "justify-content": "space-between", "align-items": "center", "margin-bottom": "8px" }}>

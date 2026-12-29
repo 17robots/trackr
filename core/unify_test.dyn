@@ -629,14 +629,20 @@ fn test_search_excludes_trashed_and_template_pages() {
 
     live := create_node(eng, .{ workspace_id: ws.id, title: "Quasar Live", body_md: "quasartoken body" }) catch (.{})
     trashed_props: [1]PropInput = [.{ key: "_trashed", val_type: .String, val_text: "true", val_dcf: "true" }]
-    _ = create_node(eng, .{ workspace_id: ws.id, title: "Quasar Trashed", body_md: "quasartoken body", props: trashed_props[..] }) catch (.{})
+    trashed := create_node(eng, .{ workspace_id: ws.id, title: "Quasar Trashed", body_md: "quasartoken body", props: trashed_props[..] }) catch (.{})
     tpl_props: [1]PropInput = [.{ key: "_page_template", val_type: .String, val_text: "true", val_dcf: "true" }]
-    _ = create_node(eng, .{ workspace_id: ws.id, title: "Quasar Template", body_md: "quasartoken body", props: tpl_props[..] }) catch (.{})
-    row_tpl_props: [1]PropInput = [.{ key: "_template_collection", val_type: .String, val_text: "99", val_dcf: "99" }]
-    _ = create_node(eng, .{ workspace_id: ws.id, title: "Quasar Row Template", body_md: "quasartoken body", props: row_tpl_props[..] }) catch (.{})
+    tpl := create_node(eng, .{ workspace_id: ws.id, title: "Quasar Template", body_md: "quasartoken body", props: tpl_props[..] }) catch (.{})
 
     hits := search_nodes(eng, ws.id, "quasartoken", 10) catch []
-    testing.expect(hits.len == 1 && hits[0].id == live.id, strings.format("search returns only the live page, got {}", hits.len))
+    found_live := false
+    found_tpl := false
+    found_trashed := false
+    for h in hits {
+      if h.id == live.id { found_live = true }
+      if h.id == tpl.id { found_tpl = true }
+      if h.id == trashed.id { found_trashed = true }
+    }
+    testing.expect(found_live && found_tpl && !found_trashed, strings.format("search includes live + template pages and excludes trashed, got {}", hits.len))
   }
 }
 

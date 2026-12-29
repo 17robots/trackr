@@ -19,7 +19,10 @@
   --accent: #7aa2e3;
   --accent-soft: rgba(122, 162, 227, 0.12);
   --accent-border: rgba(122, 162, 227, 0.28);
-  --accent-fg: #ffffff;
+  --accent-fg: #0d1526;
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --mono: var(--font-mono);
   --green: #4dab7a;
   --danger: #e06c75;
   --input-bg: rgba(255, 255, 255, 0.045);
@@ -34,7 +37,7 @@
   --backdrop: rgba(12, 12, 12, 0.65);
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='rgba(255,255,255,0.52)' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 15 5 5 5-5'/%3E%3Cpath d='m7 9 5-5 5 5'/%3E%3C/svg%3E");
   --select-chevron-open: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='rgba(255,255,255,0.88)' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 15 5 5 5-5'/%3E%3Cpath d='m7 9 5-5 5 5'/%3E%3C/svg%3E");
-  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+  font-family: var(--font-sans);
 }
 
 /* --- Theme: Light --- */
@@ -186,9 +189,9 @@
   --text: #201d19;
   --text-soft: #4e4941;
   --muted: #655f55;
-  --accent: #c4683b;
-  --accent-soft: rgba(196, 104, 59, 0.11);
-  --accent-border: rgba(196, 104, 59, 0.34);
+  --accent: #b5562a;
+  --accent-soft: rgba(181, 86, 42, 0.11);
+  --accent-border: rgba(181, 86, 42, 0.34);
   --accent-fg: #ffffff;
   --green: #2f9660;
   --danger: #c64747;
@@ -409,7 +412,7 @@ body,
 
 .icon-btn.danger-hover:hover {
   color: var(--danger);
-  background: rgba(228, 124, 124, 0.12);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
 .status-dot {
@@ -422,7 +425,7 @@ body,
 
 .status-dot.online {
   background: var(--green);
-  box-shadow: 0 0 8px rgba(107, 196, 140, 0.45);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--green) 45%, transparent);
 }
 
 .settings-section-highlight {
@@ -819,6 +822,12 @@ body,
   flex-wrap: wrap;
 }
 
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .pill {
   font-size: 11px;
   line-height: 1.4;
@@ -914,7 +923,30 @@ body,
 .ghost-tool:focus-visible,
 .icon-btn:focus-visible,
 .tree-item:focus-visible,
-.ws-tab:focus-visible {
+.ws-tab:focus-visible,
+.segmented button:focus-visible,
+.popover-item:focus-visible,
+.popover-view-select:focus-visible,
+.npill.clickable:focus-visible,
+.tabbar-icon-btn:focus-visible,
+.notif-inbox-row:focus-visible,
+.vault-row:focus-visible,
+.vault-chip:focus-visible,
+.settings-nav-btn:focus-visible,
+.obs-btn:focus-visible,
+.cd-ctrl-btn:focus-visible,
+.cd-dock-btn:focus-visible,
+.cd-ctx-item:focus-visible,
+.cd-bar-btn:focus-visible,
+.pub-studio-tab:focus-visible,
+.pub-seg-btn:focus-visible,
+.pub-switch:focus-visible,
+.csettings-tab:focus-visible,
+.auto-tab:focus-visible,
+.composer-item:focus-visible,
+.activity-page-link:focus-visible,
+.qr-tpl-card:focus-visible,
+.qr-col-chip:focus-visible {
   outline: 2px solid var(--accent-border);
   outline-offset: 1px;
 }
@@ -1219,11 +1251,11 @@ select option {
 }
 
 .popover-item.danger-text {
-  color: #ef4444;
+  color: var(--danger);
 }
 
 .popover-item.danger-text:hover {
-  background: rgba(239, 68, 68, 0.12);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
 /* --- All-View Editing: View Manager Rows, Inline Chips, Rename & Quick-Add --- */

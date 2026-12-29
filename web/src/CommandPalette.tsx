@@ -1,9 +1,12 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   buildBreadcrumb,
+  formatModelDisplayName,
+  formatTemplateDisplayName,
   isTemplateNode,
   isTextTemplate,
   isTrashedNode,
+  splitModelName,
   type PageBlock,
   type PageTemplate,
   type Model,
@@ -11,7 +14,7 @@ import {
 } from "./api";
 import { extractDocumentHeadings } from "./markdownHelpers";
 import type { AddBlockKind, AddBlockScope } from "./app/modalState";
-import { runsByHand, type Automation } from "./automations/model";
+import { runsByHand, type Automation } from "./automations/runtime";
 import { isCanvasPageNode } from "./canvasDiagram";
 import { backdropCloser, useDialogA11y } from "./modals/backdropCloser";
 import { isCollectionPage } from "./pageView";
@@ -156,9 +159,9 @@ export function CommandPaletteModal(props: {
   onOpenNodeAtHeading?: (n: TrackrNode, heading: string, mode?: "current" | "newTab" | "split") => void;
   activeNode?: TrackrNode | null;
   pageTemplates?: PageTemplate[];
-  openTasksCount?: number;
+  openTasksCount?: number | (() => number);
   onOpenTasksModal?: () => void;
-  unresolvedLinksCount?: number;
+  unresolvedLinksCount?: number | (() => number);
   onOpenUnresolvedLinksModal?: () => void;
   onCreateStubFromCursor?: () => void;
   onOpenInsertTemplate?: () => void;
@@ -171,6 +174,8 @@ export function CommandPaletteModal(props: {
   onEditModel: (m: Model) => void;
   onOpenModelBase: (name: string) => void;
   onGoToModels: () => void;
+  activeNodeModels?: string[];
+  onToggleActiveNodeModel?: (modelName: string) => void;
   /** Opens the active container's Automations page. */
   onOpenAutomations: () => void;
   onNewReport: () => void;
@@ -314,9 +319,7 @@ export function CommandPaletteModal(props: {
   const openNodeIdSet = createMemo(() => new Set(props.openNodeIds ?? []));
 
   const visibleNodes = createMemo(() =>
-    props.nodes.filter(
-      (n) => !isTemplateNode(n) && !isTrashedNode(n),
-    ),
+    props.nodes.filter((n) => !isTrashedNode(n)),
   );
 
   const unresolvedLinks = createMemo(() => {
@@ -397,19 +400,22 @@ export function CommandPaletteModal(props: {
         .map(([k, v]) => `${k}:${String(v)} ${String(v)}`)
         .join(" ");
       const nodeModels = n.models ?? [];
-      const defaultGroup = isCanvasPageNode(n)
-        ? "Canvas"
-        : isCollectionPage(n)
-          ? "Collection pages"
-          : "Pages";
+      const isTpl = isTemplateNode(n);
+      const defaultGroup = isTpl
+        ? "Templates"
+        : isCanvasPageNode(n)
+          ? "Canvas"
+          : isCollectionPage(n)
+            ? "Collection pages"
+            : "Pages";
       return {
         id: `node:${n.id}`,
         group: groupOverride ?? defaultGroup,
         icon: nodeIcon(n),
         label: n.title,
         hint: crumb || "",
-        badge: nodeModels[0] || undefined,
-        keywords: `${n.title} ${nodeModels.join(" ")} ${crumb} ${propPairs}`,
+        badge: isTpl ? "Template" : nodeModels[0] ? formatModelDisplayName(nodeModels[0]) : undefined,
+        keywords: `${n.title} ${isTpl ? "template" : ""} ${nodeModels.join(" ")} ${crumb} ${propPairs}`,
         bodyText: n.body_md ?? "",
         parentName: crumb ? crumb.toLowerCase() : undefined,
         modelNames: nodeModels.map((m) => m.toLowerCase()),
@@ -732,7 +738,7 @@ export function CommandPaletteModal(props: {
     if (!hasStructured && scope !== "collections" && serverQueryKey() === rawQ && serverHits().length > 0) {
       for (const hit of serverHits()) {
         if (seenNodeIds.has(hit.id)) continue;
-        if (isTemplateNode(hit) || isTrashedNode(hit)) {
+        if (isTrashedNode(hit)) {
           continue;
         }
         const liveNode = byId.get(hit.id) ?? hit;
@@ -777,6 +783,56 @@ export function CommandPaletteModal(props: {
     }
     return matched;
   };
+
+  const [deferredOpenTasksCount, setDeferredOpenTasksCount] = createSignal<number | null>(null);
+  const [deferredUnresolvedCount, setDeferredUnresolvedCount] = createSignal<number | null>(null);
+
+  createEffect(
+    () => ({
+      isCmd: mode() === "commands",
+      hasTasks: Boolean(props.onOpenTasksModal),
+      hasUnresolved: Boolean(props.onOpenUnresolvedLinksModal),
+      nodesRef: props.nodes,
+    }),
+    ({ isCmd, hasTasks, hasUnresolved }) => {
+      if (!isCmd || (!hasTasks && !hasUnresolved)) return;
+      let cancelled = false;
+      const compute = () => {
+        if (cancelled) return;
+        if (hasTasks && props.openTasksCount !== undefined) {
+          const v =
+            typeof props.openTasksCount === "function"
+              ? props.openTasksCount()
+              : props.openTasksCount;
+          setDeferredOpenTasksCount(v);
+        }
+        if (hasUnresolved && props.unresolvedLinksCount !== undefined) {
+          const v =
+            typeof props.unresolvedLinksCount === "function"
+              ? props.unresolvedLinksCount()
+              : props.unresolvedLinksCount;
+          setDeferredUnresolvedCount(v);
+        }
+      };
+      const win = window as unknown as {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      };
+      if (typeof win.requestIdleCallback === "function") {
+        const id = win.requestIdleCallback(compute, { timeout: 150 });
+        onCleanup(() => {
+          cancelled = true;
+          win.cancelIdleCallback?.(id);
+        });
+      } else {
+        const id = window.setTimeout(compute, 16);
+        onCleanup(() => {
+          cancelled = true;
+          window.clearTimeout(id);
+        });
+      }
+    },
+  );
 
   const commandEntries = (): PaletteEntry[] => {
     const cmds: PaletteEntry[] = [];
@@ -1136,25 +1192,25 @@ export function CommandPaletteModal(props: {
       });
     }
     if (props.onOpenTasksModal) {
-      const n = props.openTasksCount ?? 0;
+      const n = deferredOpenTasksCount();
       cmds.push({
         id: "cmd:open-tasks",
         group: "Workspace",
         icon: "☐",
         label: "Open Tasks Across Vault",
-        hint: n > 0 ? `${n} open` : "none",
+        hint: n === null ? undefined : n > 0 ? `${n} open` : "none",
         keywords: "tasks todos checkboxes open unchecked rollup vault checklist",
         run: props.onOpenTasksModal,
       });
     }
     if (props.onOpenUnresolvedLinksModal) {
-      const n = props.unresolvedLinksCount ?? 0;
+      const n = deferredUnresolvedCount();
       cmds.push({
         id: "cmd:unresolved-links",
         group: "Workspace",
         icon: "⊘",
         label: "Unresolved [[Links]] Across Vault",
-        hint: n > 0 ? `${n} unresolved` : "none",
+        hint: n === null ? undefined : n > 0 ? `${n} unresolved` : "none",
         keywords: "unresolved phantom missing broken wikilinks links stub batch create vault",
         run: props.onOpenUnresolvedLinksModal,
       });
@@ -1850,28 +1906,50 @@ export function CommandPaletteModal(props: {
     }
 
     for (const m of props.models) {
+      const disp = formatModelDisplayName(m.name);
+      const { namespace, shortName } = splitModelName(m.name);
       cmds.push({
         id: `model:edit:${m.name}`,
         group: "Models",
         icon: "pencil",
-        label: `Edit Model: ${m.name}`,
-        keywords: `model edit ${m.name}`,
+        label: `Edit Model: ${disp}`,
+        hint: namespace ? `${namespace} · v${m.version}` : `v${m.version}`,
+        keywords: `model edit schema ${m.name} ${namespace} ${shortName}`,
         run: () => props.onEditModel(m),
       });
+    }
+
+    if (props.hasActivePage && props.onToggleActiveNodeModel && props.models.length > 0) {
+      const attached = new Set(props.activeNodeModels ?? []);
+      for (const m of props.models) {
+        const disp = formatModelDisplayName(m.name);
+        const { namespace, shortName } = splitModelName(m.name);
+        const isAttached = attached.has(m.name);
+        cmds.push({
+          id: `model:toggle:${m.name}`,
+          group: "Models",
+          icon: isAttached ? "−" : "+",
+          label: isAttached ? `Detach Model: ${disp}` : `Attach Model: ${disp}`,
+          hint: isAttached ? "Remove from page" : "Apply to page",
+          keywords: `model ${isAttached ? "detach remove" : "attach add apply"} ${m.name} ${namespace} ${shortName}`,
+          run: () => props.onToggleActiveNodeModel?.(m.name),
+        });
+      }
     }
 
     if (props.onInsertTemplate && (props.pageTemplates?.length ?? 0) > 0) {
       const insertTpl = props.onInsertTemplate;
       for (const tpl of props.pageTemplates!) {
         if ((tpl.view ?? "") === "canvas" || tpl.view === "collection") continue;
-        if (tpl.collectionBlockId === undefined && !isTextTemplate(tpl)) continue;
+        if (!isTextTemplate(tpl)) continue;
+        const disp = formatTemplateDisplayName(tpl);
         cmds.push({
           id: `tpl:insert:${tpl.id}`,
           group: "Templates",
           icon: "⊞",
-          label: `Insert template: ${tpl.name}`,
-          hint: tpl.collectionBlockId !== undefined ? "Row" : tpl.builtin ? "Built-in" : "Vault",
-          keywords: `insert template snippet boilerplate fields ${tpl.name}`,
+          label: `Insert template: ${disp}`,
+          hint: tpl.groupPath || "Template",
+          keywords: `insert template snippet boilerplate fields ${disp} ${tpl.name}`,
           run: () => insertTpl(tpl),
         });
       }

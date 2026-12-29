@@ -65,7 +65,32 @@ struct QueryRowEntry {
   agg_num: f64,
 }
 
-fn prop_slice_for_node(all_props: []const NodeProp, node_id: i64) []const NodeProp in region {
+fn props_sorted_by_node_id(all_props: []const NodeProp) bool {
+  for i in 1..all_props.len {
+    if all_props[i].node_id < all_props[i - 1].node_id { return false }
+  }
+  return true
+}
+
+fn prop_slice_for_node_sorted(all_props: []const NodeProp, node_id: i64) []const NodeProp {
+  lo: usize = 0
+  hi: usize = all_props.len
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    if all_props[mid].node_id < node_id {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  end := lo
+  for end < all_props.len && all_props[end].node_id == node_id {
+    end += 1
+  }
+  return all_props[lo..end]
+}
+
+fn prop_slice_for_node_linear(all_props: []const NodeProp, node_id: i64) []const NodeProp in region {
   out: [..]NodeProp
   for p in all_props {
     if p.node_id == node_id {
@@ -73,6 +98,24 @@ fn prop_slice_for_node(all_props: []const NodeProp, node_id: i64) []const NodePr
     }
   }
   return out[..]
+}
+
+fn ascii_lower_key(s: str) str in region {
+  has_upper := false
+  for i in 0..s.len {
+    if s[i] >= 'A' && s[i] <= 'Z' {
+      has_upper = true
+      break
+    }
+  }
+  if !has_upper { return s }
+  buf := #alloc([]u8, s.len)
+  for i in 0..s.len {
+    c := s[i]
+    if c >= 'A' && c <= 'Z' { c = c + 32 }
+    buf[i] = c
+  }
+  return strings.from_bytes(buf)
 }
 
 fn find_prop_text(props: []const NodeProp, key: str) str {
@@ -204,7 +247,539 @@ fn finalize_agg(s: *QueryAggStats) {
   }
 }
 
+fn sql_ws_trim_expr(col_expr: str) str in region {
+  return strings.format("trim({}, char(32,9,10,13))", col_expr)
+}
+
+fn push_sql_text_is(
+  b: *strings.Builder,
+  params: *[..]orm.Value,
+  field: str,
+  expected: str,
+  negate: bool,
+) bool in region {
+  if expected.len == 0 {
+    strings.push(b, "1=1")
+    return true
+  }
+  if negate { strings.push(b, "NOT (") }
+  is_prop := field != "title" && field != "updated_at" && field != "created_at" && field != "id"
+  if field == "id" {
+    if expected == "true" || expected == "false" || !all_digits(expected) {
+      strings.push(b, "0=1")
+    } else {
+      id_val := parse.value<i64>(expected) catch 0
+      strings.push(b, "n.id = ?")
+      #push(params, .Int(id_val))
+    }
+  } else if !is_prop {
+    col := "n.title"
+    if field == "updated_at" || field == "created_at" { col = "n.updated_at" }
+    tcol := sql_ws_trim_expr(col)
+    if expected == "true" {
+      strings.push(b, "lower(")
+      strings.push(b, tcol)
+      strings.push(b, ") IN ('yes','true','checked')")
+    } else if expected == "false" {
+      strings.push(b, "(")
+      strings.push(b, tcol)
+      strings.push(b, " = '' OR lower(")
+      strings.push(b, tcol)
+      strings.push(b, ") IN ('no','false','unchecked'))")
+    } else {
+      strings.push(b, tcol)
+      strings.push(b, " = ? COLLATE NOCASE")
+      #push(params, .Text(expected))
+    }
+  } else {
+    tval := "trim(fp.val_text, char(32,9,10,13))"
+    if expected == "true" {
+      strings.push(b, "EXISTS (SELECT 1 FROM node_props fp WHERE fp.node_id = n.id AND fp.key = ? AND lower(")
+      strings.push(b, tval)
+      strings.push(b, ") IN ('yes','true','checked'))")
+      #push(params, .Text(field))
+    } else if expected == "false" {
+      strings.push(b, "NOT EXISTS (SELECT 1 FROM node_props fp WHERE fp.node_id = n.id AND fp.key = ? AND ")
+      strings.push(b, tval)
+      strings.push(b, " != '' AND lower(")
+      strings.push(b, tval)
+      strings.push(b, ") NOT IN ('no','false','unchecked'))")
+      #push(params, .Text(field))
+    } else {
+      strings.push(b, "EXISTS (SELECT 1 FROM node_props fp WHERE fp.node_id = n.id AND fp.key = ? AND ")
+      strings.push(b, tval)
+      strings.push(b, " = ? COLLATE NOCASE)")
+      #push(params, .Text(field))
+      #push(params, .Text(expected))
+    }
+  }
+  if negate { strings.push(b, ")") }
+  return true
+}
+
+fn prop_key_all_numeric(eng: *const Engine, workspace_id: i64, key: str) bool in region {
+  p: [2]orm.Value = [.Int(workspace_id), .Text(key)]
+  non_num := sqlite_scan_count(
+    eng,
+    "SELECT COUNT(*) FROM (SELECT 1 FROM node_props WHERE workspace_id = ? AND key = ? AND val_num IS NULL AND trim(val_text, char(32,9,10,13)) != '' LIMIT 1)",
+    p[..],
+  ) catch 1
+  return non_num == 0
+}
+
+fn append_sql_filter_row(
+  eng: *const Engine,
+  workspace_id: i64,
+  row: FilterRow,
+  clock: *const Clock,
+  b: *strings.Builder,
+  params: *[..]orm.Value,
+) bool in region {
+  field := row.field
+  op := row.op
+  is_prop := field != "title" && field != "updated_at" && field != "created_at" && field != "id"
+
+  if op == "is_empty" || op == "is_not_empty" {
+    want_empty := op == "is_empty"
+    if field == "id" {
+      if want_empty { strings.push(b, "0=1") } else { strings.push(b, "1=1") }
+      return true
+    }
+    if !is_prop {
+      col := "n.title"
+      if field == "updated_at" || field == "created_at" { col = "n.updated_at" }
+      strings.push(b, sql_ws_trim_expr(col))
+      if want_empty { strings.push(b, " = ''") } else { strings.push(b, " != ''") }
+      return true
+    }
+    if want_empty {
+      strings.push(b, "NOT EXISTS (SELECT 1 FROM node_props fp WHERE fp.node_id = n.id AND fp.key = ? AND trim(fp.val_text, char(32,9,10,13)) != '')")
+    } else {
+      strings.push(b, "EXISTS (SELECT 1 FROM node_props fp WHERE fp.node_id = n.id AND fp.key = ? AND trim(fp.val_text, char(32,9,10,13)) != '')")
+    }
+    #push(params, .Text(field))
+    return true
+  }
+
+  if op == "is" || op == "is_not" {
+    expected := canon_trimmed(row.value)
+    return push_sql_text_is(b, params, field, expected, op == "is_not")
+  }
+
+  if op == "is_any_of" || op == "is_none_of" {
+    toks: [..]str
+    s := row.value
+    start: usize = 0
+    for i in 0..(s.len + 1) {
+      if i < s.len && s[i] != ',' { continue }
+      tok := canon_trimmed(s[start..i])
+      start = i + 1
+      if tok.len > 0 { #push(&toks, tok) }
+    }
+    if toks.len == 0 {
+      strings.push(b, "1=1")
+      return true
+    }
+    if op == "is_none_of" { strings.push(b, "NOT (") } else { strings.push(b, "(") }
+    for ti in 0..toks.len {
+      if ti > 0 { strings.push(b, " OR ") }
+      if !push_sql_text_is(b, params, field, toks[ti], false) { return false }
+    }
+    strings.push(b, ")")
+    return true
+  }
+
+  if op == "contains" {
+    expected := canon_trimmed(row.value)
+    if expected.len == 0 {
+      strings.push(b, "1=1")
+      return true
+    }
+    pat := like_contains_pattern(strings.trim(row.value))
+    if field == "id" {
+      strings.push(b, "CAST(n.id AS TEXT) LIKE ? ESCAPE '\\'")
+      #push(params, .Text(pat))
+      return true
+    }
+    if !is_prop {
+      col := "n.title"
+      if field == "updated_at" || field == "created_at" { col = "n.updated_at" }
+      strings.push(b, sql_ws_trim_expr(col))
+      strings.push(b, " LIKE ? ESCAPE '\\'")
+      #push(params, .Text(pat))
+      return true
+    }
+    strings.push(b, "EXISTS (SELECT 1 FROM node_props fp WHERE fp.node_id = n.id AND fp.key = ? AND trim(fp.val_text, char(32,9,10,13)) LIKE ? ESCAPE '\\')")
+    #push(params, .Text(field))
+    #push(params, .Text(pat))
+    return true
+  }
+
+  if op == "gt" || op == "lt" {
+    expected := canon_trimmed(row.value)
+    if expected.len == 0 {
+      strings.push(b, "1=1")
+      return true
+    }
+    b_trim := strings.trim(row.value)
+    b_num := number_of(b_trim)
+    cmp_op := ">"
+    if op == "lt" { cmp_op = "<" }
+    if field == "id" {
+      if !b_num.ok { return false }
+      strings.push(b, "CAST(n.id AS REAL) ")
+      strings.push(b, cmp_op)
+      strings.push(b, " ?")
+      #push(params, .Float(b_num.v))
+      return true
+    }
+    if !is_prop {
+      if b_num.ok || parse_date_expr_opts(row.value, clock, false).valid { return false }
+      col := "n.title"
+      if field == "updated_at" || field == "created_at" { col = "n.updated_at" }
+      tcol := sql_ws_trim_expr(col)
+      strings.push(b, "(")
+      strings.push(b, tcol)
+      strings.push(b, " != '' AND ")
+      strings.push(b, tcol)
+      strings.push(b, " ")
+      strings.push(b, cmp_op)
+      strings.push(b, " ? COLLATE NOCASE)")
+      #push(params, .Text(b_trim))
+      return true
+    }
+    if !b_num.ok { return false }
+    if !prop_key_all_numeric(eng, workspace_id, field) { return false }
+    strings.push(b, "EXISTS (SELECT 1 FROM node_props fp WHERE fp.node_id = n.id AND fp.key = ? AND fp.val_num IS NOT NULL AND fp.val_num ")
+    strings.push(b, cmp_op)
+    strings.push(b, " ?)")
+    #push(params, .Text(field))
+    #push(params, .Float(b_num.v))
+    return true
+  }
+
+  return false
+}
+
+// Determines if sorting by a property key can be pushed down to SQLite with
+// 100% parity against extract_sort_value + compare_query_entries_asc/desc.
+// Returns: 0 = fallback to in-memory, 1 = numeric prop sort, 2 = text prop sort.
+fn classify_sql_prop_sort(eng: *const Engine, workspace_id: i64, key: str) i64 in region {
+  p: [2]orm.Value = [.Int(workspace_id), .Text(key)]
+  has_num := sqlite_scan_count(
+    eng,
+    "SELECT COUNT(*) FROM (SELECT 1 FROM node_props WHERE workspace_id = ? AND key = ? AND val_num IS NOT NULL LIMIT 1)",
+    p[..],
+  ) catch { return 0 }
+  has_text := sqlite_scan_count(
+    eng,
+    "SELECT COUNT(*) FROM (SELECT 1 FROM node_props WHERE workspace_id = ? AND key = ? AND val_num IS NULL AND (val_text != '' OR val_dcf != '') LIMIT 1)",
+    p[..],
+  ) catch { return 0 }
+  if has_num > 0 && has_text > 0 { return 0 }
+  if has_num > 0 { return 1 }
+  if has_text == 0 { return 0 }
+  // Ensure no val_num=NULL text value looks like a parseable number (which
+  // find_prop_num would sort numerically rather than lexicographically).
+  has_num_str := sqlite_scan_count(
+    eng,
+    "SELECT COUNT(*) FROM (SELECT 1 FROM node_props WHERE workspace_id = ? AND key = ? AND val_num IS NULL AND trim(CASE WHEN val_text != '' THEN val_text ELSE val_dcf END, char(32,9,10,13)) != '' AND trim(CASE WHEN val_text != '' THEN val_text ELSE val_dcf END, char(32,9,10,13)) NOT GLOB '*[^0-9.+-eE]*' LIMIT 1)",
+    p[..],
+  ) catch { return 0 }
+  if has_num_str > 0 { return 0 }
+  return 2
+}
+
+// Direct SQLite SQL pushdown fast-path for collection queries without grouping,
+// numeric aggregations, multi-source blocks, or complex date/ACL filters.
+// Executes a single COUNT(*) + paginated SELECT LIMIT/OFFSET directly in SQLite
+// and batch-loads props & models ONLY for the returned page rows.
+fn try_run_block_collection_query_sql(
+  eng: *const Engine,
+  q: BlockCollectionQuery,
+  used_sql_out: *bool,
+) BlockCollectionQueryResult!io.IoErr in region {
+  used_sql_out.* = false
+  if eng.db.dialect != .Sqlite { return .{} }
+
+  blk := try get_block(eng, q.workspace_id, q.block_id)
+  if blk.kind != "collection" { fail .NotFound }
+
+  group_by := strings.trim(q.group_by)
+  agg_field := strings.trim(q.agg_field)
+  if group_by.len > 0 || agg_field.len > 0 { return .{} }
+
+  if !q.unrestricted_read && strings.trim(q.viewer_username).len > 0 && workspace_has_page_acls(eng, q.workspace_id) {
+    return .{}
+  }
+
+  cfg := blk.config_dcf
+  linked := ids_of_csv(config_raw(cfg, "source_collections"))
+  if linked.len > 0 { return .{} }
+  explicit := ids_of_csv(config_raw(cfg, "source_containers"))
+  if explicit.len > 0 { return .{} }
+
+  scope := strings.trim(config_text(cfg, "scope"))
+  if scope.len == 0 { scope = "local" }
+  if scope != "local" && scope != "subtree" && scope != "global" { return .{} }
+
+  models := block_models(cfg)
+  tag := strings.trim(config_text(cfg, "collection_tag"))
+  row_view := normalize_view(config_text(cfg, "item_surface"))
+
+  // Exclude pages shown as tiles elsewhere (matches load_graph_opts gn.tiled).
+  p_params: [1]orm.Value = [.Int(q.workspace_id)]
+  page_blks := sqlite_scan_blocks(
+    eng,
+    "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = ? AND kind = 'page' AND trashed = ''",
+    p_params[..],
+  ) catch { return .{} }
+  tiled_ids: [..]i64
+  for pb in page_blks {
+    tid := config_int(pb.config_dcf, "node_id")
+    if tid <= 0 { continue }
+    dup := false
+    for existing in tiled_ids[..] {
+      if existing == tid {
+        dup = true
+        break
+      }
+    }
+    if !dup { #push(&tiled_ids, tid) }
+    if tiled_ids.len > 200 { return .{} }
+  }
+
+  // Classify sort field (0=id, 1=title, 2=updated_at, 3=prop_num, 4=prop_text).
+  sort_field := strings.trim(q.sort_field)
+  sort_mode: i64 = 0
+  if sort_field.len == 0 || strings.equal_ascii_fold(sort_field, "id") {
+    sort_mode = 0
+  } else if strings.equal_ascii_fold(sort_field, "title") {
+    sort_mode = 1
+  } else if strings.equal_ascii_fold(sort_field, "updated_at") {
+    sort_mode = 2
+  } else {
+    pmode := classify_sql_prop_sort(eng, q.workspace_id, sort_field)
+    if pmode == 1 {
+      sort_mode = 3
+    } else if pmode == 2 {
+      sort_mode = 4
+    } else {
+      return .{}
+    }
+  }
+
+  // Build filter WHERE predicate first so we can bail out cleanly if any filter
+  // uses a date/relative/non-pushdown operator.
+  filter_b := strings.make_builder(256)
+  filter_params: [..]orm.Value
+  if q.filters.len > 0 {
+    clock := system_clock()
+    strings.push(&filter_b, " AND ((")
+    for i in 0..q.filters.len {
+      f := q.filters[i]
+      if i > 0 {
+        if strings.equal_ascii_fold(strings.trim(f.join), "or") {
+          strings.push(&filter_b, ") OR (")
+        } else {
+          strings.push(&filter_b, " AND ")
+        }
+      }
+      if !append_sql_filter_row(eng, q.workspace_id, f, &clock, &filter_b, &filter_params) {
+        return .{}
+      }
+    }
+    strings.push(&filter_b, "))")
+  }
+
+  limit := q.limit
+  if limit <= 0 { limit = CollectionQueryDefaultLimit }
+  if limit > CollectionQueryMaxLimit { limit = CollectionQueryMaxLimit }
+  offset := q.offset
+  if offset < 0 { offset = 0 }
+
+  needle := strings.trim(q.search)
+
+  // Assemble shared CTE + WHERE body and bind parameters.
+  cte_prefix: str = ""
+  cte_params: [..]orm.Value
+  if scope == "subtree" {
+    cte_prefix = "WITH RECURSIVE sub(id) AS (SELECT id FROM nodes WHERE workspace_id = ? AND parent_id = ? UNION SELECT c.id FROM nodes c INNER JOIN sub s ON c.parent_id = s.id WHERE c.workspace_id = ?) "
+    #push(&cte_params, .Int(q.workspace_id))
+    #push(&cte_params, .Int(blk.container_id))
+    #push(&cte_params, .Int(q.workspace_id))
+  }
+
+  where_b := strings.make_builder(640)
+  where_params: [..]orm.Value
+  strings.push(&where_b, " WHERE n.workspace_id = ?")
+  #push(&where_params, .Int(q.workspace_id))
+
+  if scope == "local" {
+    strings.push(&where_b, " AND n.parent_id = ?")
+    #push(&where_params, .Int(blk.container_id))
+  } else if scope == "subtree" {
+    strings.push(&where_b, " AND n.id != ? AND n.id IN (SELECT id FROM sub)")
+    #push(&where_params, .Int(blk.container_id))
+  }
+
+  // Live-only: exclude trashed and template pages (exact parity with matches.dyn).
+  strings.push(&where_b, " AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text IN ('true', '1')) OR (ex.key = '_page_template' AND ex.val_text = 'true')))")
+
+  if tiled_ids.len > 0 {
+    strings.push(&where_b, " AND n.id NOT IN (")
+    append_i64_list(&where_b, tiled_ids[..])
+    strings.push(&where_b, ")")
+  }
+
+  if models.len == 0 {
+    // lists_untagged parity: exclude _backing_list and untagged collection-view pages.
+    strings.push(&where_b, " AND NOT EXISTS (SELECT 1 FROM node_props bp WHERE bp.node_id = n.id AND bp.key = '_backing_list' AND bp.val_text IN ('true', '1'))")
+    if row_view != "collection" {
+      strings.push(&where_b, " AND (trim(n.view_mode, char(32,9,10,13)) != 'collection' OR EXISTS (SELECT 1 FROM node_props tp WHERE tp.node_id = n.id AND tp.key = '_collection' AND trim(tp.val_text, char(32,9,10,13)) != ''))")
+    }
+  } else {
+    strings.push(&where_b, " AND EXISTS (SELECT 1 FROM node_models nm INNER JOIN models m ON m.id = nm.model_id WHERE nm.node_id = n.id AND m.name IN (")
+    for mi in 0..models.len {
+      if mi > 0 { strings.push(&where_b, ",") }
+      strings.push(&where_b, "?")
+      #push(&where_params, .Text(models[mi]))
+    }
+    strings.push(&where_b, "))")
+  }
+
+  if tag.len > 0 && scope == "local" {
+    strings.push(&where_b, " AND EXISTS (SELECT 1 FROM node_props cp WHERE cp.node_id = n.id AND cp.key = '_collection' AND trim(cp.val_text, char(32,9,10,13)) = ?)")
+    #push(&where_params, .Text(tag))
+  }
+
+  if needle.len > 0 {
+    pat := like_contains_pattern(needle)
+    strings.push(&where_b, " AND (n.title LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM node_props sp WHERE sp.node_id = n.id AND sp.key NOT LIKE '\\_%' ESCAPE '\\' AND sp.val_text LIKE ? ESCAPE '\\'))")
+    #push(&where_params, .Text(pat))
+    #push(&where_params, .Text(pat))
+  }
+
+  filter_sql := strings.text(&filter_b)
+  if filter_sql.len > 0 {
+    strings.push(&where_b, filter_sql)
+    for fp in filter_params[..] {
+      #push(&where_params, fp)
+    }
+  }
+
+  where_sql := strings.text(&where_b)
+
+  // 1. COUNT(*) query
+  cnt_b := strings.make_builder(cte_prefix.len + where_sql.len + 64)
+  strings.push(&cnt_b, cte_prefix)
+  strings.push(&cnt_b, "SELECT COUNT(*) FROM nodes n")
+  strings.push(&cnt_b, where_sql)
+  cnt_params: [..]orm.Value
+  #reserve(&cnt_params, cte_params.len + where_params.len)
+  for cp in cte_params[..] { #push(&cnt_params, cp) }
+  for wp in where_params[..] { #push(&cnt_params, wp) }
+  total := try sqlite_scan_count(eng, strings.text(&cnt_b), cnt_params[..])
+
+  used_sql_out.* = true
+  summary := QueryAggStats{ count: total }
+  if total == 0 || offset >= total {
+    return .{
+      total: total,
+      offset: offset,
+      limit: limit,
+      has_more: false,
+      summary: summary,
+      groups: [],
+      nodes: [],
+      body_omitted: [],
+      models: [],
+      props: [],
+    }
+  }
+
+  // 2. Paginated SELECT with ORDER BY + LIMIT ? OFFSET ?
+  sel_b := strings.make_builder(cte_prefix.len + where_sql.len + 320)
+  sel_params: [..]orm.Value
+  #reserve(&sel_params, cte_params.len + where_params.len + 4)
+  strings.push(&sel_b, cte_prefix)
+  for cp in cte_params[..] { #push(&sel_params, cp) }
+
+  if q.omit_body {
+    strings.push(&sel_b, "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, '' AS body_md, n.view_mode, n.updated_at FROM nodes n")
+  } else {
+    strings.push(&sel_b, "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n")
+  }
+
+  if sort_mode == 3 || sort_mode == 4 {
+    strings.push(&sel_b, " LEFT JOIN node_props sp_sort ON sp_sort.node_id = n.id AND sp_sort.key = ?")
+    #push(&sel_params, .Text(sort_field))
+  }
+
+  strings.push(&sel_b, where_sql)
+  for wp in where_params[..] { #push(&sel_params, wp) }
+
+  dir := "ASC"
+  if q.sort_desc { dir = "DESC" }
+  if sort_mode == 0 {
+    strings.push(&sel_b, " ORDER BY n.id ")
+    strings.push(&sel_b, dir)
+  } else if sort_mode == 1 {
+    strings.push(&sel_b, " ORDER BY (n.title = '') ASC, n.title COLLATE NOCASE ")
+    strings.push(&sel_b, dir)
+    strings.push(&sel_b, ", n.id ")
+    strings.push(&sel_b, dir)
+  } else if sort_mode == 2 {
+    strings.push(&sel_b, " ORDER BY (n.updated_at = '') ASC, n.updated_at COLLATE NOCASE ")
+    strings.push(&sel_b, dir)
+    strings.push(&sel_b, ", n.id ")
+    strings.push(&sel_b, dir)
+  } else if sort_mode == 3 {
+    strings.push(&sel_b, " ORDER BY (sp_sort.val_num IS NULL) ASC, sp_sort.val_num ")
+    strings.push(&sel_b, dir)
+    strings.push(&sel_b, ", n.id ")
+    strings.push(&sel_b, dir)
+  } else {
+    strings.push(&sel_b, " ORDER BY (COALESCE(CASE WHEN sp_sort.val_text != '' THEN sp_sort.val_text ELSE sp_sort.val_dcf END, '') = '') ASC, COALESCE(CASE WHEN sp_sort.val_text != '' THEN sp_sort.val_text ELSE sp_sort.val_dcf END, '') COLLATE NOCASE ")
+    strings.push(&sel_b, dir)
+    strings.push(&sel_b, ", n.id ")
+    strings.push(&sel_b, dir)
+  }
+
+  strings.push(&sel_b, " LIMIT ? OFFSET ?")
+  #push(&sel_params, .Int(limit))
+  #push(&sel_params, .Int(offset))
+
+  page_nodes := try sqlite_scan_nodes(eng, strings.text(&sel_b), sel_params[..])
+  page_omitted := #alloc([]bool, page_nodes.len)
+  if q.omit_body {
+    for i in 0..page_nodes.len { page_omitted[i] = true }
+  }
+  page_models := try list_node_models_for_nodes(eng, q.workspace_id, page_nodes)
+  page_props := try list_props_for_nodes(eng, q.workspace_id, page_nodes)
+
+  return .{
+    total: total,
+    offset: offset,
+    limit: limit,
+    has_more: offset + #cast(i64, page_nodes.len) < total,
+    summary: summary,
+    groups: [],
+    nodes: page_nodes,
+    body_omitted: page_omitted,
+    models: page_models,
+    props: page_props,
+  }
+}
+
 pub fn run_block_collection_query(eng: *const Engine, q: BlockCollectionQuery) BlockCollectionQueryResult!io.IoErr in region {
+  used_sql := false
+  sql_res := try try_run_block_collection_query_sql(eng, q, &used_sql)
+  if used_sql { return sql_res }
+  return try run_block_collection_query_in_memory(eng, q)
+}
+
+fn run_block_collection_query_in_memory(eng: *const Engine, q: BlockCollectionQuery) BlockCollectionQueryResult!io.IoErr in region {
   pre := try collection_rows_preloaded(eng, q.workspace_id, q.block_id, q.omit_body)
   limit := q.limit
   if limit <= 0 { limit = CollectionQueryDefaultLimit }
@@ -223,8 +798,11 @@ pub fn run_block_collection_query(eng: *const Engine, q: BlockCollectionQuery) B
 
   summary := QueryAggStats{}
   group_list: [..]QueryGroupBucket
+  group_index: map[str]usize
+  defer #clear(&group_index)
   hidden := hidden_node_ids_for_user(eng, q.workspace_id, q.viewer_username, q.unrestricted_read)
   defer #clear(&hidden)
+  props_sorted := props_sorted_by_node_id(pre.props)
 
   for i in 0..pre.nodes.len {
     n := pre.nodes[i]
@@ -232,7 +810,12 @@ pub fn run_block_collection_query(eng: *const Engine, q: BlockCollectionQuery) B
       is_hid := hidden[n.id] catch false
       if is_hid { continue }
     }
-    nprops := prop_slice_for_node(pre.props, n.id)
+    nprops: []const NodeProp
+    if props_sorted {
+      nprops = prop_slice_for_node_sorted(pre.props, n.id)
+    } else {
+      nprops = prop_slice_for_node_linear(pre.props, n.id)
+    }
     if needle.len > 0 && !row_matches_search(&n, nprops, needle) { continue }
     if q.filters.len > 0 {
       facts := ItemFacts{
@@ -263,17 +846,14 @@ pub fn run_block_collection_query(eng: *const Engine, q: BlockCollectionQuery) B
 
     add_agg_sample(&summary, agg_has_num, agg_num)
     if group_by.len > 0 {
-      found_g := false
-      for gi in 0..group_list.len {
-        if strings.equal_ascii_fold(group_list[gi].value, gval) {
-          add_agg_sample(&group_list[gi].stats, agg_has_num, agg_num)
-          found_g = true
-          break
-        }
-      }
-      if !found_g {
+      gkey := ascii_lower_key(gval)
+      if gkey in group_index {
+        gi := group_index[gkey] catch 0
+        add_agg_sample(&group_list[gi].stats, agg_has_num, agg_num)
+      } else {
         b := QueryGroupBucket{ value: gval, stats: .{} }
         add_agg_sample(&b.stats, agg_has_num, agg_num)
+        group_index[gkey] = group_list.len
         #push(&group_list, b)
       }
     }
@@ -312,33 +892,29 @@ pub fn run_block_collection_query(eng: *const Engine, q: BlockCollectionQuery) B
   page_len := end_u - start_u
   page_nodes := #alloc([]Node, page_len)
   page_omitted := #alloc([]bool, page_len)
-  page_ids := #alloc([]i64, page_len)
+  page_id_set: map[i64]bool
+  defer #clear(&page_id_set)
+  if page_len > 0 { #reserve(&page_id_set, page_len) }
   for j in 0..page_len {
     orig_i := matched[start_u + j].idx
     page_nodes[j] = pre.nodes[orig_i]
     if orig_i < pre.body_omitted.len {
       page_omitted[j] = pre.body_omitted[orig_i]
     }
-    page_ids[j] = pre.nodes[orig_i].id
+    page_id_set[pre.nodes[orig_i].id] = true
   }
 
   page_models: [..]NodeModelRow
   page_props: [..]NodeProp
   if page_len > 0 {
     for m in pre.models {
-      for pid in page_ids {
-        if m.node_id == pid {
-          #push(&page_models, m)
-          break
-        }
+      if m.node_id in page_id_set {
+        #push(&page_models, m)
       }
     }
     for p in pre.props {
-      for pid in page_ids {
-        if p.node_id == pid {
-          #push(&page_props, p)
-          break
-        }
+      if p.node_id in page_id_set {
+        #push(&page_props, p)
       }
     }
   }

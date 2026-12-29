@@ -384,7 +384,7 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
                   </Show>
                   <Show when={selectedSourceInfo()}>
                     {(info) => (
-                      <div class="col" style="gap: 4px; padding: 5px 6px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border)">
+                      <div class="col" style="gap: 4px; padding: 5px 6px; border-radius: 6px; background: var(--surface-raised); border: 1px solid var(--border)">
                         <div class="row" style="gap: 4px; flex-wrap: wrap">
                           <Show when={info().node && props.onOpenNode}>
                             <button

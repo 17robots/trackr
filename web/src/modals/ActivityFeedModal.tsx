@@ -1,7 +1,8 @@
+import "../styles/07-modals-lazy.css";
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import type { EventRecord, TrackrNode } from "../api";
 import { formatRelativeTime } from "../dates";
-import { renderUiIcon } from "../Icons";
+import { IconX, renderUiIcon } from "../Icons";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 
 export interface ActivityFeedModalProps {
@@ -92,7 +93,7 @@ export function ActivityFeedModal(props: ActivityFeedModalProps) {
         aria-labelledby={titleId}
         onClick={(e) => e.stopPropagation()}
       >
-        <div class="modal-header">
+        <div class="modal-head">
           <div>
             <h3 id={titleId}>Activity Feed</h3>
             <div class="muted" style="font-size: 12px; margin-top: 2px">
@@ -104,7 +105,7 @@ export function ActivityFeedModal(props: ActivityFeedModalProps) {
               {loading() ? "Loading…" : "↻ Refresh"}
             </button>
             <button type="button" class="icon-btn" onClick={props.onClose} aria-label="Close">
-              ✕
+              <IconX size={14} />
             </button>
           </div>
         </div>
@@ -131,7 +132,7 @@ export function ActivityFeedModal(props: ActivityFeedModalProps) {
           </div>
           <input
             type="search"
-            class="activity-feed-search"
+            class="input compact activity-feed-search"
             placeholder="Filter by page or actor…"
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}

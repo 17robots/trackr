@@ -1,3 +1,4 @@
+import "../styles/07-modals-lazy.css";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { TrackrNode } from "../api";
 import { canEdit } from "../app/access";
@@ -11,6 +12,7 @@ import { toggleMarkdownTaskLine } from "../markdownHelpers";
 import { pageIcon } from "../pageView";
 import { extractVaultOpenTasks, type VaultOpenTask } from "../vaultGraph";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
+import { IconX } from "../Icons";
 
 const PRIORITY_RANK: Record<TaskPriority, number> = {
   urgent: 4,
@@ -243,9 +245,7 @@ export function OpenTasksModal(props: OpenTasksModalProps) {
               Unchecked Markdown checkboxes across your vault. Supports <code>@YYYY-MM-DD</code>, <code>!high</code>, and <code>#tag</code>.
             </div>
           </div>
-          <button type="button" class="icon-btn" onClick={props.onClose} aria-label="Close">
-            ×
-          </button>
+          <button type="button" class="icon-btn" onClick={props.onClose} aria-label="Close"><IconX size={14} /></button>
         </div>
 
         <div class="modal-body" style="display: flex; flex-direction: column; gap: 10px">

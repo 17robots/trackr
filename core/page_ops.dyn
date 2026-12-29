@@ -438,11 +438,14 @@ fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, dep
         if page.id == 0 {
           page = .{ workspace_id: ctx.workspace_id, title: config_text(cfg, "title") }
         }
-        icon := ""
-        if page.id > 0 { icon = strings.trim(current_prop_text(eng, page.id, "icon")) }
-        icon_props: [..]PropInput
-        if icon.len > 0 { #push(&icon_props, .{ key: "icon", val_type: .String, val_text: icon, val_dcf: icon }) }
-        copy := try copy_page(eng, ctx, page, target_id, icon_props[..], depth)
+        child_props: [..]PropInput
+        if page.id > 0 {
+          for p in try list_props(eng, page.id) {
+            if is_marker_prop(p.key) { continue }
+            #push(&child_props, stored_prop_to_input(p))
+          }
+        }
+        copy := try copy_page(eng, ctx, page, target_id, child_props[..], depth)
         cfg = config_with(cfg, "node_id", strings.format("{}", copy.id))
       }
     }

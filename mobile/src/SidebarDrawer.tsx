@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Animated,
@@ -14,7 +14,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { BottomSheet } from "./BottomSheet";
+import { BottomSheet, useSheetMounted } from "./BottomSheet";
 import {
   IconCalendar,
   IconCheckSquare,
@@ -34,16 +34,17 @@ import {
   IconTrash,
   IconX,
 } from "./Icons";
-import { useTheme } from "./theme";
+import { scaledFont, useTheme } from "./theme";
 import {
   isBackingList,
   isCollectionPage,
   isCollectionRow,
+  isLegacyTemplateNode,
   isSidebarHidden,
-  isTemplateNode,
   isTrashedNode,
   type SavedServer,
   type TrackrNode,
+  type VaultMetaIndex,
   type Workspace,
 } from "./types";
 
@@ -66,10 +67,45 @@ type SidebarRow =
   | { kind: "hidden-head"; key: string; count: number; collapsed: boolean }
   | { kind: "hidden"; key: string; node: TrackrNode };
 
+export const SIDEBAR_TREE_ROW_HEIGHT = 40;
+export const SIDEBAR_SECTION_HEAD_HEIGHT = 42;
+export const SIDEBAR_EMPTY_HINT_HEIGHT = 30;
+
+export function sidebarRowHeightForKind(kind: SidebarRow["kind"]): number {
+  switch (kind) {
+    case "fav-head":
+    case "pages-head":
+    case "match-head":
+    case "hidden-head":
+      return SIDEBAR_SECTION_HEAD_HEIGHT;
+    case "empty-pages":
+    case "match-empty":
+      return SIDEBAR_EMPTY_HINT_HEIGHT;
+    default:
+      return SIDEBAR_TREE_ROW_HEIGHT;
+  }
+}
+
+export function computeSidebarRowLayouts(
+  rows: ReadonlyArray<{ kind: SidebarRow["kind"] }>,
+): Array<{ length: number; offset: number; index: number }> {
+  const layouts = new Array<{ length: number; offset: number; index: number }>(rows.length);
+  let offset = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    const length = sidebarRowHeightForKind(rows[i].kind);
+    layouts[i] = { length, offset, index: i };
+    offset += length;
+  }
+  return layouts;
+}
+
+const sidebarKeyExtractor = (item: SidebarRow) => item.key;
+
 export interface SidebarDrawerProps {
   visible: boolean;
   drawerAnim: Animated.Value;
   nodes: TrackrNode[];
+  vaultMetaIndex?: VaultMetaIndex;
   currentPageId: number | null;
   favoriteIds: number[];
   expandedIds: Record<number, boolean>;
@@ -99,10 +135,120 @@ export interface SidebarDrawerProps {
   isViewer?: boolean;
 }
 
-export function SidebarDrawer({
+interface SidebarRowThemeStyles {
+  activeBg: { backgroundColor: string };
+  labelActive: { color: string; fontWeight: "600"; fontSize: number };
+  labelSoft: { color: string; fontSize: number };
+  labelMuted: { color: string; fontSize: number };
+  leafDot: { backgroundColor: string };
+  sectionHeadTxt: { color: string; fontSize: number };
+  emptyHint: { color: string; fontSize: number };
+  iconActiveColor: string;
+  iconMutedColor: string;
+  accentColor: string;
+  textDimColor: string;
+}
+
+const DEPTH_PAD_CACHE = new Map<number, { paddingLeft: number }>();
+function depthPaddingStyle(depth: number): { paddingLeft: number } {
+  let hit = DEPTH_PAD_CACHE.get(depth);
+  if (!hit) {
+    hit = { paddingLeft: 6 + depth * 14 };
+    DEPTH_PAD_CACHE.set(depth, hit);
+  }
+  return hit;
+}
+
+const SidebarTreeRow = memo(function SidebarTreeRow({
+  node,
+  kind,
+  active,
+  depth = 0,
+  hasChildren = false,
+  expanded = false,
+  themeStyles,
+  onPressNode,
+  onLongPressNode,
+  onToggleExpanded,
+}: {
+  node: TrackrNode;
+  kind: "fav" | "hidden" | "match" | "tree";
+  active: boolean;
+  depth?: number;
+  hasChildren?: boolean;
+  expanded?: boolean;
+  themeStyles: SidebarRowThemeStyles;
+  onPressNode: (node: TrackrNode) => void;
+  onLongPressNode: (node: TrackrNode) => void;
+  onToggleExpanded: (nodeId: number) => void;
+}) {
+  const iconColor = active ? themeStyles.iconActiveColor : themeStyles.iconMutedColor;
+  const title = node.title || "Untitled";
+  const isDaily = /^\d{4}-\d{2}-\d{2}$/.test(title.trim());
+  const icon = isCollectionPage(node) ? (
+    <IconDatabase size={14} color={iconColor} />
+  ) : isDaily ? (
+    <IconCalendar size={14} color={iconColor} />
+  ) : (
+    <IconFileText size={14} color={iconColor} />
+  );
+
+  const labelStyle = active
+    ? themeStyles.labelActive
+    : kind === "hidden"
+      ? themeStyles.labelMuted
+      : themeStyles.labelSoft;
+
+  return (
+    <View
+      style={[
+        styles.treeRow,
+        kind === "tree" ? depthPaddingStyle(depth) : undefined,
+        active ? themeStyles.activeBg : undefined,
+      ]}
+    >
+      {kind === "tree" ? (
+        hasChildren ? (
+          <Pressable
+            hitSlop={8}
+            style={styles.chevBtn}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onToggleExpanded(node.id);
+            }}
+          >
+            {expanded ? (
+              <IconChevronDown size={13} color={themeStyles.iconMutedColor} />
+            ) : (
+              <IconChevronRight size={13} color={themeStyles.iconMutedColor} />
+            )}
+          </Pressable>
+        ) : (
+          <View style={styles.chevBtn}>
+            <View style={[styles.leafDot, themeStyles.leafDot]} />
+          </View>
+        )
+      ) : null}
+
+      <Pressable
+        style={styles.treeMainTap}
+        onPress={() => onPressNode(node)}
+        onLongPress={() => onLongPressNode(node)}
+      >
+        {icon}
+        <Text style={[styles.treeLabel, labelStyle]} numberOfLines={1}>
+          {title}
+        </Text>
+      </Pressable>
+    </View>
+  );
+});
+
+export const SidebarDrawer = memo(function SidebarDrawer({
   visible,
   drawerAnim,
   nodes,
+  vaultMetaIndex,
   currentPageId,
   favoriteIds,
   expandedIds,
@@ -220,8 +366,15 @@ export function SidebarDrawer({
 
   const rows: SidebarRow[] = useMemo(() => {
     if (!visible) return [];
-    const active = nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
-    const byId = new Map(active.map((n) => [n.id, n]));
+    const active = nodes.filter((n) => !isTrashedNode(n) && !isLegacyTemplateNode(n));
+    const sharedById = vaultMetaIndex?.byId;
+    const byId = sharedById ?? new Map(active.map((n) => [n.id, n]));
+    const getActiveById = (id: number): TrackrNode | undefined => {
+      const hit = byId.get(id);
+      if (!hit) return undefined;
+      if (sharedById && (isTrashedNode(hit) || isLegacyTemplateNode(hit))) return undefined;
+      return hit;
+    };
 
     if (filterTerm) {
       const hits = active
@@ -240,7 +393,7 @@ export function SidebarDrawer({
 
     // 1. Favorites
     const favNodes = favoriteIds
-      .map((id) => byId.get(id))
+      .map((id) => getActiveById(id))
       .filter((x): x is TrackrNode => x !== undefined && !isBackingList(x));
     if (favNodes.length > 0) {
       out.push({ kind: "fav-head", key: "fav-head" });
@@ -259,7 +412,7 @@ export function SidebarDrawer({
       let walkId = n.parent_id;
       let guard = 0;
       while (walkId !== null && guard < 32) {
-        const anc = byId.get(walkId);
+        const anc = getActiveById(walkId);
         if (!anc) break;
         if (isTreeExcluded(anc)) {
           underExcluded = true;
@@ -269,7 +422,7 @@ export function SidebarDrawer({
         guard++;
       }
       if (underExcluded) continue;
-      const pid = n.parent_id !== null && byId.has(n.parent_id) ? n.parent_id : null;
+      const pid = n.parent_id !== null && getActiveById(n.parent_id) ? n.parent_id : null;
       const arr = treeChildren.get(pid) ?? [];
       arr.push(n);
       treeChildren.set(pid, arr);
@@ -345,7 +498,18 @@ export function SidebarDrawer({
     }
 
     return out;
-  }, [visible, nodes, filterTerm, favoriteIds, hiddenCollapsed, expandedIds, sidebarSort]);
+  }, [visible, nodes, vaultMetaIndex, filterTerm, favoriteIds, hiddenCollapsed, expandedIds, sidebarSort]);
+
+  const rowLayouts = useMemo(() => computeSidebarRowLayouts(rows), [rows]);
+  const getSidebarItemLayout = useCallback(
+    (_data: ArrayLike<SidebarRow> | null | undefined, index: number) =>
+      rowLayouts[index] ?? {
+        length: SIDEBAR_TREE_ROW_HEIGHT,
+        offset: index * SIDEBAR_TREE_ROW_HEIGHT,
+        index,
+      },
+    [rowLayouts],
+  );
 
   const hasParentFolders = useMemo(
     () => rows.some((r) => r.kind === "tree" && r.hasChildren),
@@ -373,14 +537,41 @@ export function SidebarDrawer({
     }
   }, [rows, visible, currentPageId]);
 
-  const renderNodeIcon = (node: TrackrNode, active: boolean) => {
-    const color = active ? theme.accent : theme.textMuted;
-    if (isCollectionPage(node)) return <IconDatabase size={14} color={color} />;
-    if (/^\d{4}-\d{2}-\d{2}$/.test((node.title || "").trim())) {
-      return <IconCalendar size={14} color={color} />;
-    }
-    return <IconFileText size={14} color={color} />;
-  };
+  const rowThemeStyles = useMemo<SidebarRowThemeStyles>(() => {
+    const labelFs = scaledFont(14, scaleFactor);
+    const headFs = scaledFont(11, scaleFactor);
+    const hintFs = scaledFont(12.5, scaleFactor);
+    return {
+      activeBg: { backgroundColor: theme.surfaceHover },
+      labelActive: { color: theme.text, fontWeight: "600", fontSize: labelFs },
+      labelSoft: { color: theme.textSoft, fontSize: labelFs },
+      labelMuted: { color: theme.textMuted, fontSize: labelFs },
+      leafDot: { backgroundColor: theme.textDim },
+      sectionHeadTxt: { color: theme.textMuted, fontSize: headFs },
+      emptyHint: { color: theme.textMuted, fontSize: hintFs },
+      iconActiveColor: theme.accent,
+      iconMutedColor: theme.textMuted,
+      accentColor: theme.accent,
+      textDimColor: theme.textDim,
+    };
+  }, [theme, scaleFactor]);
+
+  const handlePressRowNode = useCallback(
+    (node: TrackrNode) => {
+      void Haptics.selectionAsync();
+      onOpenNode(node);
+      onClose();
+    },
+    [onOpenNode, onClose],
+  );
+
+  const handleLongPressRowNode = useCallback((node: TrackrNode) => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setMenuNode(node);
+  }, []);
+
+  const menuSheetMounted = useSheetMounted(menuNode !== null);
+  const renameSheetMounted = useSheetMounted(renameNode !== null);
 
   const drawerTranslateX = drawerAnim.interpolate({
     inputRange: [0, 1],
@@ -458,10 +649,15 @@ export function SidebarDrawer({
         <FlatList
           ref={flatListRef}
           data={rows}
-          keyExtractor={(item) => item.key}
+          keyExtractor={sidebarKeyExtractor}
+          getItemLayout={getSidebarItemLayout}
           style={{ flex: 1 }}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.listContent}
+          initialNumToRender={18}
+          maxToRenderPerBatch={14}
+          windowSize={5}
+          removeClippedSubviews
           refreshControl={
             onRefresh ? (
               <RefreshControl
@@ -485,8 +681,8 @@ export function SidebarDrawer({
               return (
                 <View style={styles.sectionHead}>
                   <View style={styles.sectionHeadLeft}>
-                    <IconStar size={11} color={theme.textMuted} filled />
-                    <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>
+                    <IconStar size={11} color={rowThemeStyles.iconMutedColor} filled />
+                    <Text style={[styles.sectionHeadTxt, rowThemeStyles.sectionHeadTxt]}>
                       Favorites
                     </Text>
                   </View>
@@ -494,40 +690,17 @@ export function SidebarDrawer({
               );
             }
 
-            if (item.kind === "fav") {
-              const active = item.node.id === currentPageId;
+            if (item.kind === "fav" || item.kind === "hidden" || item.kind === "match") {
               return (
-                <View
-                  style={[
-                    styles.treeRow,
-                    active && { backgroundColor: theme.surfaceHover },
-                  ]}
-                >
-                  <Pressable
-                    style={styles.treeMainTap}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      onOpenNode(item.node);
-                      onClose();
-                    }}
-                    onLongPress={() => {
-                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                      setMenuNode(item.node);
-                    }}
-                  >
-                    {renderNodeIcon(item.node, active)}
-                    <Text
-                      style={[
-                        styles.treeLabel,
-                        { color: active ? theme.text : theme.textSoft },
-                        active && { fontWeight: "600" },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {item.node.title || "Untitled"}
-                    </Text>
-                  </Pressable>
-                </View>
+                <SidebarTreeRow
+                  node={item.node}
+                  kind={item.kind}
+                  active={item.node.id === currentPageId}
+                  themeStyles={rowThemeStyles}
+                  onPressNode={handlePressRowNode}
+                  onLongPressNode={handleLongPressRowNode}
+                  onToggleExpanded={onToggleExpanded}
+                />
               );
             }
 
@@ -542,52 +715,15 @@ export function SidebarDrawer({
                 >
                   <View style={styles.sectionHeadLeft}>
                     {item.collapsed ? (
-                      <IconChevronRight size={12} color={theme.textMuted} />
+                      <IconChevronRight size={12} color={rowThemeStyles.iconMutedColor} />
                     ) : (
-                      <IconChevronDown size={12} color={theme.textMuted} />
+                      <IconChevronDown size={12} color={rowThemeStyles.iconMutedColor} />
                     )}
-                    <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>
+                    <Text style={[styles.sectionHeadTxt, rowThemeStyles.sectionHeadTxt]}>
                       ◌ Hidden ({item.count})
                     </Text>
                   </View>
                 </Pressable>
-              );
-            }
-
-            if (item.kind === "hidden") {
-              const active = item.node.id === currentPageId;
-              return (
-                <View
-                  style={[
-                    styles.treeRow,
-                    active && { backgroundColor: theme.surfaceHover },
-                  ]}
-                >
-                  <Pressable
-                    style={styles.treeMainTap}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      onOpenNode(item.node);
-                      onClose();
-                    }}
-                    onLongPress={() => {
-                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                      setMenuNode(item.node);
-                    }}
-                  >
-                    {renderNodeIcon(item.node, active)}
-                    <Text
-                      style={[
-                        styles.treeLabel,
-                        { color: active ? theme.text : theme.textMuted },
-                        active && { fontWeight: "600" },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {item.node.title || "Untitled"}
-                    </Text>
-                  </Pressable>
-                </View>
               );
             }
 
@@ -607,7 +743,7 @@ export function SidebarDrawer({
               const hasExpanded = Object.values(expandedIds).some(Boolean);
               return (
                 <View style={styles.sectionHead}>
-                  <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>Pages</Text>
+                  <Text style={[styles.sectionHeadTxt, rowThemeStyles.sectionHeadTxt]}>Pages</Text>
                   <View style={styles.headActions}>
                     <Pressable
                       accessibilityRole="button"
@@ -617,9 +753,9 @@ export function SidebarDrawer({
                       style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                     >
                       {sidebarSort === "manual" ? (
-                        <IconChevronsUpDown size={13} color={theme.textDim} />
+                        <IconChevronsUpDown size={13} color={rowThemeStyles.textDimColor} />
                       ) : (
-                        <Text style={[styles.headSortTxt, { color: theme.accent }]}>
+                        <Text style={[styles.headSortTxt, { color: rowThemeStyles.accentColor }]}>
                           {sidebarSort === "alpha" ? "Az" : "◷"}
                         </Text>
                       )}
@@ -635,7 +771,7 @@ export function SidebarDrawer({
                         }}
                         style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                       >
-                        <IconChevronDown size={13} color={theme.textDim} />
+                        <IconChevronDown size={13} color={rowThemeStyles.textDimColor} />
                       </Pressable>
                     )}
                     {onCollapseAll && hasExpanded && (
@@ -649,7 +785,7 @@ export function SidebarDrawer({
                         }}
                         style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                       >
-                        <IconChevronRight size={13} color={theme.textDim} />
+                        <IconChevronRight size={13} color={rowThemeStyles.textDimColor} />
                       </Pressable>
                     )}
                     {onRevealActivePage && currentPageId !== null && (
@@ -685,7 +821,7 @@ export function SidebarDrawer({
                         }}
                         style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                       >
-                        <IconMapPin size={12.5} color={theme.textDim} />
+                        <IconMapPin size={12.5} color={rowThemeStyles.textDimColor} />
                       </Pressable>
                     )}
                     {!isViewer && (
@@ -700,7 +836,7 @@ export function SidebarDrawer({
                           onNewPage(null);
                         }}
                       >
-                        <IconPlus size={14} color={theme.textMuted} />
+                        <IconPlus size={14} color={rowThemeStyles.iconMutedColor} />
                       </Pressable>
                     )}
                   </View>
@@ -710,7 +846,7 @@ export function SidebarDrawer({
 
             if (item.kind === "empty-pages") {
               return (
-                <Text style={[styles.emptyHint, { color: theme.textMuted }]}>
+                <Text style={[styles.emptyHint, rowThemeStyles.emptyHint]}>
                   {isViewer ? "No pages yet" : "Tap + to add a page"}
                 </Text>
               );
@@ -719,7 +855,7 @@ export function SidebarDrawer({
             if (item.kind === "match-head") {
               return (
                 <View style={styles.sectionHead}>
-                  <Text style={[styles.sectionHeadTxt, { color: theme.textMuted }]}>
+                  <Text style={[styles.sectionHeadTxt, rowThemeStyles.sectionHeadTxt]}>
                     Matching pages ({item.count})
                   </Text>
                 </View>
@@ -728,105 +864,26 @@ export function SidebarDrawer({
 
             if (item.kind === "match-empty") {
               return (
-                <Text style={[styles.emptyHint, { color: theme.textMuted }]}>
+                <Text style={[styles.emptyHint, rowThemeStyles.emptyHint]}>
                   No matching pages
                 </Text>
               );
             }
 
-            if (item.kind === "match") {
-              const active = item.node.id === currentPageId;
-              return (
-                <View
-                  style={[
-                    styles.treeRow,
-                    active && { backgroundColor: theme.surfaceHover },
-                  ]}
-                >
-                  <Pressable
-                    style={styles.treeMainTap}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      onOpenNode(item.node);
-                      onClose();
-                    }}
-                    onLongPress={() => {
-                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                      setMenuNode(item.node);
-                    }}
-                  >
-                    {renderNodeIcon(item.node, active)}
-                    <Text
-                      style={[
-                        styles.treeLabel,
-                        { color: active ? theme.text : theme.textSoft },
-                        active && { fontWeight: "600" },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {item.node.title || "Untitled"}
-                    </Text>
-                  </Pressable>
-                </View>
-              );
-            }
-
             // Hierarchical page tree row
-            const active = item.node.id === currentPageId;
             return (
-              <View
-                style={[
-                  styles.treeRow,
-                  { paddingLeft: 6 + item.depth * 14 },
-                  active && { backgroundColor: theme.surfaceHover },
-                ]}
-              >
-                {item.hasChildren ? (
-                  <Pressable
-                    hitSlop={8}
-                    style={styles.chevBtn}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      onToggleExpanded(item.node.id);
-                    }}
-                  >
-                    {item.expanded ? (
-                      <IconChevronDown size={13} color={theme.textMuted} />
-                    ) : (
-                      <IconChevronRight size={13} color={theme.textMuted} />
-                    )}
-                  </Pressable>
-                ) : (
-                  <View style={styles.chevBtn}>
-                    <View style={[styles.leafDot, { backgroundColor: theme.textDim }]} />
-                  </View>
-                )}
-
-                <Pressable
-                  style={styles.treeMainTap}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    onOpenNode(item.node);
-                    onClose();
-                  }}
-                  onLongPress={() => {
-                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                    setMenuNode(item.node);
-                  }}
-                >
-                  {renderNodeIcon(item.node, active)}
-                  <Text
-                    style={[
-                      styles.treeLabel,
-                      { color: active ? theme.text : theme.textSoft },
-                      active && { fontWeight: "600" },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {item.node.title || "Untitled"}
-                  </Text>
-                </Pressable>
-              </View>
+              <SidebarTreeRow
+                node={item.node}
+                kind="tree"
+                active={item.node.id === currentPageId}
+                depth={item.depth}
+                hasChildren={item.hasChildren}
+                expanded={item.expanded}
+                themeStyles={rowThemeStyles}
+                onPressNode={handlePressRowNode}
+                onLongPressNode={handleLongPressRowNode}
+                onToggleExpanded={onToggleExpanded}
+              />
             );
           }}
         />
@@ -928,6 +985,7 @@ export function SidebarDrawer({
       </Animated.View>
 
       {/* Row Context Action Sheet (⋯) */}
+      {menuSheetMounted && (
       <BottomSheet
         visible={menuNode !== null}
         onClose={() => setMenuNode(null)}
@@ -1022,14 +1080,7 @@ export function SidebarDrawer({
                   onPress={() => {
                     const target = menuNode;
                     deferAfterMenuClose(() => {
-                      Alert.alert("Move to Trash", `Move "${target.title || "Untitled"}" to Trash?`, [
-                        { text: "Cancel", style: "cancel" },
-                        {
-                          text: "Move to Trash",
-                          style: "destructive",
-                          onPress: () => onTrashPage(target),
-                        },
-                      ]);
+                      onTrashPage(target);
                     });
                   }}
                 >
@@ -1041,8 +1092,10 @@ export function SidebarDrawer({
           </View>
         )}
       </BottomSheet>
+      )}
 
       {/* Rename Bottom Sheet */}
+      {renameSheetMounted && (
       <BottomSheet
         visible={renameNode !== null}
         onClose={() => setRenameNode(null)}
@@ -1085,9 +1138,10 @@ export function SidebarDrawer({
           </View>
         )}
       </BottomSheet>
+      )}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   backdrop: {
@@ -1138,6 +1192,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    height: SIDEBAR_SECTION_HEAD_HEIGHT,
     paddingHorizontal: 12,
     paddingTop: 12,
     paddingBottom: 4,
@@ -1170,13 +1225,15 @@ const styles = StyleSheet.create({
   },
   emptyHint: {
     fontSize: 12.5,
+    lineHeight: 18,
+    height: SIDEBAR_EMPTY_HINT_HEIGHT,
     paddingHorizontal: 14,
     paddingVertical: 6,
   },
   treeRow: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: 40,
+    height: SIDEBAR_TREE_ROW_HEIGHT,
     paddingHorizontal: 8,
     marginHorizontal: 6,
     borderRadius: 7,

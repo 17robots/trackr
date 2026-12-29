@@ -396,8 +396,33 @@ export function createE2eHelpers(env: E2eEnv) {
       return 'ran';
     })()`);
 
-  const templatesTitled = async (title: string) =>
-    (await listNodes()).filter((n) => n.title === title && String(n.props?._page_template ?? "") === "true");
+  const templatesTitled = async (title: string) => {
+    const all = await listNodes();
+    const byId = new Map<number, any>(all.map((n) => [n.id, n]));
+    const folder = all.find(
+      (n) =>
+        n.parent_id === null &&
+        !n.props?._trashed &&
+        String(n.title ?? "").trim().toLowerCase() === "templates",
+    );
+    const inTemplatesFolder = (n: any): boolean => {
+      if (!folder) return false;
+      let cur = n.parent_id;
+      const seen = new Set<number>();
+      while (cur != null && !seen.has(cur)) {
+        if (cur === folder.id) return true;
+        seen.add(cur);
+        cur = byId.get(cur)?.parent_id ?? null;
+      }
+      return false;
+    };
+    return all.filter(
+      (n) =>
+        n.title === title &&
+        !n.props?._trashed &&
+        (inTemplatesFolder(n) || String(n.props?._page_template ?? "") === "true"),
+    );
+  };
 
   // Switcher helpers: fill inputs the way typing does, read state safely
   // across page loads, and save screenshots when E2E_SHOTS names a folder.

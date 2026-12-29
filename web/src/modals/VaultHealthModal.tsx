@@ -10,7 +10,7 @@ import {
   type TrackrNode,
 } from "../api";
 import { analyzeVaultHealth } from "../vaultGraph";
-import { IconPaperclip } from "../Icons";
+import { IconPaperclip, IconX } from "../Icons";
 
 export interface VaultHealthModalProps {
   allNodes: TrackrNode[];
@@ -200,8 +200,8 @@ export function VaultHealthModal(props: VaultHealthModalProps) {
               ↗ Tab
             </button>
           </Show>
-          <button type="button" class="ghost-tool" title="Close (Esc)" onClick={props.onClose}>
-            ×
+          <button type="button" class="icon-btn" title="Close (Esc)" aria-label="Close" onClick={props.onClose}>
+            <IconX size={14} />
           </button>
         </div>
       </div>
@@ -498,7 +498,7 @@ export function VaultHealthModal(props: VaultHealthModalProps) {
                                   });
                                 }}
                               >
-                                ×
+                                <IconX size={13} />
                               </button>
                             </Show>
                           </div>

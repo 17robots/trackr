@@ -297,7 +297,7 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                         placeholder="Relay URL (e.g. https://sync.yourdomain.com or http://127.0.0.1:7332)"
                         value={relayUrl()}
                         onInput={(e) => setRelayUrl(e.currentTarget.value)}
-                        style="font-family: var(--mono); font-size: 12px"
+                        style="font-family: var(--font-mono); font-size: 12px"
                       />
                       <div class="row" style="gap: 6px">
                         <input
@@ -336,7 +336,7 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                             placeholder="Vault UID to join (or click Load vaults)"
                             value={relayVaultUid()}
                             onInput={(e) => setRelayVaultUid(e.currentTarget.value)}
-                            style="flex: 1; font-family: var(--mono); font-size: 12px"
+                            style="flex: 1; font-family: var(--font-mono); font-size: 12px"
                           />
                           <Show when={props.onListRelayVaults || props.onOpenDirectRelay}>
                             <button
@@ -390,7 +390,7 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                                     {rv.unlocked ? <IconUnlock size={12} /> : <IconLock size={12} />}
                                     {rv.name || rv.uid.slice(0, 12)}
                                   </span>
-                                  <span class="muted" style="font-size: 10.5px; font-family: var(--mono)">
+                                  <span class="muted" style="font-size: 10.5px; font-family: var(--font-mono)">
                                     {formatFileSize(rv.bytes_used)}
                                   </span>
                                 </button>
@@ -662,7 +662,7 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                   props.onSetMirrorDir?.(mirrorDraft());
                 }
               }}
-              style="flex: 1; font-family: var(--mono); font-size: 12px"
+              style="flex: 1; font-family: var(--font-mono); font-size: 12px"
             />
             <Show when={canBrowseMirrorFolder()}>
               <button

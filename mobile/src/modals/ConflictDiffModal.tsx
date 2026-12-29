@@ -155,6 +155,8 @@ export function ConflictDiffModal({
               borderColor: theme.borderStrong,
               marginTop: Math.max(24, insets.top + 12),
               marginBottom: Math.max(20, insets.bottom + 12),
+              marginLeft: Math.max(12, insets.left),
+              marginRight: Math.max(12, insets.right),
             },
           ]}
         >
@@ -178,9 +180,14 @@ export function ConflictDiffModal({
             <Pressable
               onPress={onClose}
               hitSlop={8}
-              style={[styles.iconBtnSmall, { backgroundColor: theme.pillBg }]}
+              accessibilityRole="button"
+              accessibilityLabel="Close"
+              style={({ pressed }) => [
+                styles.iconBtnSmall,
+                { backgroundColor: pressed ? theme.surfaceHover : "transparent" },
+              ]}
             >
-              <IconX size={15} color={theme.textSoft} />
+              <IconX size={16} color={theme.textSoft} />
             </Pressable>
           </View>
 
@@ -407,8 +414,9 @@ export function ConflictDiffModal({
               style={({ pressed }) => [
                 styles.resolveBtn,
                 {
-                  backgroundColor: pressed ? theme.accent : theme.accentBg,
+                  backgroundColor: theme.accentBg,
                   borderColor: theme.accentBorder,
+                  opacity: pressed ? 0.72 : 1,
                 },
               ]}
             >
@@ -443,8 +451,9 @@ export function ConflictDiffModal({
               style={({ pressed }) => [
                 styles.resolveBtn,
                 {
-                  backgroundColor: pressed ? theme.ok : theme.okBg,
+                  backgroundColor: theme.okBg,
                   borderColor: theme.ok,
+                  opacity: pressed ? 0.72 : 1,
                 },
               ]}
             >

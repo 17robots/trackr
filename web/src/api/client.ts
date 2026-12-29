@@ -275,9 +275,9 @@ export class TrackrClient {
         headers: auth.headers,
         ...(auth.credentials ? { credentials: auth.credentials } : {}),
       });
-      const text = await res.text();
-      answered = true;
       if (!res.ok) {
+        const text = await res.text();
+        answered = true;
         try {
           throwHttpError(text, res.status);
         } catch (err) {
@@ -286,7 +286,14 @@ export class TrackrClient {
           throw err;
         }
       }
+      answered = true;
       if (isMutation) TrackrClient.onMutation?.("ok");
+      if (res.status === 204) return undefined as T;
+      const contentType = res.headers?.get?.("content-type") ?? "";
+      if (typeof res.json === "function" && (!contentType || contentType.includes("json"))) {
+        return (await res.json()) as T;
+      }
+      const text = await res.text();
       return JSON.parse(text) as T;
     } catch (err) {
       if (isMutation && !answered) TrackrClient.onMutation?.("error");
@@ -431,9 +438,12 @@ export class TrackrClient {
   }
 
   getModelForm(wsId: number, name: string, scope_node_id?: number | null) {
-    const qs = scopeQuery(scope_node_id);
+    const params = new URLSearchParams({ name });
+    if (scope_node_id !== undefined && scope_node_id !== null && scope_node_id > 0) {
+      params.set("scope_node_id", String(scope_node_id));
+    }
     return this.request<ModelForm>(
-      `/api/v1/workspaces/${wsId}/models/${encodeURIComponent(name)}/form${qs}`,
+      `/api/v1/workspaces/${wsId}/models/form?${params.toString()}`,
     );
   }
 
@@ -449,6 +459,23 @@ export class TrackrClient {
     return this.request<{ deleted: boolean }>(
       `/api/v1/workspaces/${wsId}/models/by-id/${modelId}`,
       { method: "DELETE" },
+    );
+  }
+
+  renameModelField(wsId: number, model: string, old_key: string, new_key: string) {
+    return this.request<{ migrated: number }>(
+      `/api/v1/workspaces/${wsId}/models/rename-field`,
+      {
+        method: "POST",
+        body: JSON.stringify({ model, old_key, new_key }),
+      },
+    );
+  }
+
+  promoteModelsGlobal(wsId: number) {
+    return this.request<{ promoted: number }>(
+      `/api/v1/workspaces/${wsId}/models/promote-global`,
+      { method: "POST" },
     );
   }
 
@@ -734,14 +761,44 @@ export class TrackrClient {
     });
   }
 
+  mergeNode(
+    wsId: number,
+    nodeId: number,
+    input: {
+      base_updated_at?: string;
+      base_body?: string;
+      body_md?: string;
+      base_title?: string;
+      title?: string;
+    },
+  ) {
+    return this.request<{ status: "merged" | "conflict"; node?: TrackrNode; server_node?: TrackrNode }>(
+      `/api/v1/workspaces/${wsId}/nodes/${nodeId}/merge`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
   /** Deletes every page and block in Trash for good. */
   emptyTrash(wsId: number) {
     return this.request<{ deleted: number }>(`/api/v1/workspaces/${wsId}/trash/empty`, { method: "POST" });
   }
 
-  searchNodes(wsId: number, q: string, limit = 50) {
+  searchNodes(wsId: number, q: string, limit = 50, mode: "fts" | "hybrid" | "semantic" = "fts") {
+    const modeQs = mode !== "fts" ? `&mode=${encodeURIComponent(mode)}` : "";
     return this.request<{ nodes: TrackrNode[] }>(
-      `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+      `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=${limit}${modeQs}`,
+      undefined,
+      { readOnly: true },
+    );
+  }
+
+  reindexSearchEmbeddings(wsId: number) {
+    return this.request<{ ok: boolean; reindexed: number }>(
+      `/api/v1/workspaces/${wsId}/search/reindex`,
+      { method: "POST" },
     );
   }
 

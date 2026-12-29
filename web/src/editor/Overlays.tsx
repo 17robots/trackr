@@ -904,7 +904,7 @@ export function ImageLightbox(props: {
           <div class="image-lightbox-card" onClick={(e) => e.stopPropagation()}>
             <div class="image-lightbox-head">
               <span class="image-lightbox-title">{lb().alt || "Image preview"}</span>
-              <div class="row-actions" style="gap: 8px">
+              <div class="row" style="gap: 8px">
                 <Show when={safeSrc()}>
                   {(href) => (
                     <a

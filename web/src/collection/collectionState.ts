@@ -27,6 +27,13 @@ import {
   type ExtendedCollectionFieldSpec,
 } from "../collectionEngine";
 import { currentUser } from "../app/access";
+import {
+  canEvaluateOnServer,
+  getActiveCollectionQueryRunner,
+  mergeServerRowsWithLocal,
+  type CollectionQueryResult,
+  type CollectionQueryStats,
+} from "../app/serverQuery";
 import { rowActionsForNode } from "./rowActions";
 import { highlightClass, matchHighlightColor } from "./highlightRules";
 import { createKeySelector, shallowArrayEqual } from "../reactive";
@@ -427,81 +434,6 @@ export function createCollectionState(props: CollectionProps) {
     return Boolean(f && (isComputedField(f) || relationTargetOf(f)));
   };
 
-  const visibleNodes = createMemo(
-    () => {
-      const cur = activeView();
-      const q = searchQuery().trim().toLowerCase();
-      const script = compiledActiveScript();
-      const hasScript = script.ok && !script.empty;
-      const rules = activeSorts();
-      const effectiveRules: BaseSortRule[] =
-        rules.length > 0 ? rules : [{ field: "title", dir: "asc" }];
-
-      const needsPool =
-        hasScript ||
-        Boolean(q) ||
-        cur.filters.some((f) => !f.disabled && fieldNeedsPool(f.field)) ||
-        effectiveRules.some((r) => fieldNeedsPool(r.field));
-      const pool = needsPool ? poolNodes() : props.nodes;
-      const cols = q ? allColumns() : [];
-      const activeUsername = currentUser()?.username ?? "";
-      const hostPage = props.hostNode ? { id: props.hostNode.id, title: props.hostNode.title } : null;
-
-      const form = effectiveModelForm();
-      const filtered = props.nodes.filter((n) => {
-        if (
-          cur.filters.length > 0 &&
-          !matchesFilters(
-            n,
-            cur.filters,
-            pool,
-            form,
-            props.formsByModel,
-            undefined,
-            props.collectionNameByNodeId,
-            activeUsername,
-            hostPage,
-          )
-        ) {
-          return false;
-        }
-        if (
-          hasScript &&
-          !script.test(n, {
-            allNodes: pool,
-            currentUser: activeUsername,
-            hostNode: hostPage ?? undefined,
-            resolveField: (nd, name) => resolveScriptField(nd, name, pool),
-          })
-        ) {
-          return false;
-        }
-        if (!q) return true;
-        if (n.title.toLowerCase().includes(q)) return true;
-        if (n.body_md.toLowerCase().includes(q)) return true;
-        for (const col of cols) {
-          const v = fieldValueOf(n, col, pool, form, props.formsByModel, props.collectionNameByNodeId);
-          if (v.toLowerCase().includes(q)) return true;
-        }
-        return false;
-      });
-
-      if (
-        cur.sortField === "manual" &&
-        (!cur.sorts || cur.sorts.length === 0) &&
-        cur.manualOrder &&
-        cur.manualOrder.length > 0
-      ) {
-        return sortByManualOrder(filtered, cur.manualOrder);
-      }
-
-      return sortByRules(filtered, effectiveRules, (n, field) =>
-        fieldValueOf(n, field, pool, form, props.formsByModel, props.collectionNameByNodeId),
-      );
-    },
-    { equals: shallowArrayEqual },
-  );
-
   const activePageLimit = () => {
     const lim = activeView().pageLimit;
     return typeof lim === "number" && Number.isFinite(lim) && lim > 0 ? Math.floor(lim) : 0;
@@ -529,8 +461,242 @@ export function createCollectionState(props: CollectionProps) {
     return lim + extraShown();
   };
 
+  // Server-side collection query state (`POST /blocks/:bid/query`) for large collections.
+  const [serverQueryRes, setServerQueryRes] = createSignal<CollectionQueryResult | null>(null);
+  const [serverQueryLoading, setServerQueryLoading] = createSignal(false);
+  const [serverQueryFailed, setServerQueryFailed] = createSignal(false);
+  let serverQuerySeq = 0;
+
+  // Monotonic local mutation revision so cell-prop edits trigger a debounced server re-query
+  // even when `props.nodes.length` did not change, while optimistic edits still merge immediately.
+  let lastNodesRef: TrackrNode[] = props.nodes;
+  let nodesRevisionCount = 0;
+  const localNodesRevision = createMemo(() => {
+    const cur = props.nodes;
+    if (cur !== lastNodesRef) {
+      lastNodesRef = cur;
+      nodesRevisionCount += 1;
+    }
+    return nodesRevisionCount;
+  });
+
+  const canUseServerQuery = createMemo(() => {
+    const baseView = activeView();
+    const cur = baseView as ExtendedSavedBaseView;
+    const rules = effectiveSortsOf(baseView);
+    const hasManualSort =
+      cur.sortField === "manual" &&
+      (!cur.sorts || cur.sorts.length === 0) &&
+      Boolean(cur.manualOrder && cur.manualOrder.length > 0);
+    const filters = (cur.filters ?? []).filter((f) => !f.disabled);
+    const lim = effectiveLimit() || (200 + extraShown());
+    if (rules.length > 1 || lim > 1000) return false;
+    return canEvaluateOnServer({
+      sourceBlockId: props.sourceBlockId,
+      viewType: cur.type,
+      localRowCount: props.nodes.length,
+      filterScript: cur.filterScript,
+      filters,
+      sortField: cur.sortField,
+      hasManualSort,
+    });
+  });
+
+  const isServerQueryActive = createMemo(() => canUseServerQuery() && !serverQueryFailed());
+
+  let lastServerRevOnly = 0;
+  createEffect(
+    () => {
+      const baseView = activeView();
+      const cur = baseView as ExtendedSavedBaseView;
+      const eligible = canUseServerQuery();
+      return {
+        eligible,
+        baseView,
+        cur,
+        blockId: props.sourceBlockId,
+        localCount: props.nodes.length,
+        rev: eligible ? localNodesRevision() : 0,
+        q: searchQuery().trim(),
+        lim: effectiveLimit() || (200 + extraShown()),
+      };
+    },
+    ({ eligible, baseView, cur, blockId, rev, q, lim }) => {
+      if (!eligible) {
+        serverQuerySeq += 1;
+        setServerQueryRes(null);
+        setServerQueryLoading(false);
+        setServerQueryFailed(false);
+        lastServerRevOnly = rev;
+        return;
+      }
+
+      const runner = getActiveCollectionQueryRunner();
+      if (!runner || !blockId) {
+        serverQuerySeq += 1;
+        setServerQueryRes(null);
+        setServerQueryFailed(false);
+        return;
+      }
+
+      const revChangedOnly = rev !== lastServerRevOnly && serverQueryRes() !== null;
+      lastServerRevOnly = rev;
+      setServerQueryFailed(false);
+
+      const rules = effectiveSortsOf(baseView);
+      const filters = (cur.filters ?? []).filter((f) => !f.disabled);
+      const groupBy = (cur.groupBy ?? "").trim();
+      const seq = ++serverQuerySeq;
+      const primarySort = rules[0];
+      const delayMs = q ? 120 : revChangedOnly ? 180 : 0;
+      const run = () => {
+        setServerQueryLoading(true);
+        void runner(blockId, {
+          filters: filters.map((f) => ({
+            field: f.field,
+            op: f.op,
+            value: f.value,
+            join: f.join,
+            disabled: f.disabled,
+          })),
+          search: q || undefined,
+          sort_field: primarySort?.field || undefined,
+          sort_desc: primarySort?.dir === "desc",
+          group_by: groupBy || undefined,
+          offset: 0,
+          limit: lim,
+          omit_body: true,
+        })
+          .then((res) => {
+            if (seq !== serverQuerySeq) return;
+            setServerQueryRes(res);
+            setServerQueryFailed(false);
+            setServerQueryLoading(false);
+          })
+          .catch(() => {
+            if (seq !== serverQuerySeq) return;
+            setServerQueryRes(null);
+            setServerQueryFailed(true);
+            setServerQueryLoading(false);
+          });
+      };
+
+      if (delayMs > 0) {
+        const timer = window.setTimeout(run, delayMs);
+        return () => window.clearTimeout(timer);
+      }
+      run();
+    },
+  );
+
+  const serverGroupStats = createMemo(() => {
+    const map = new Map<string, CollectionQueryStats>();
+    const res = serverQueryRes();
+    if (!res) return map;
+    for (const g of res.groups) map.set(g.value, g.stats);
+    return map;
+  });
+
+  const mergedServerRows = createMemo(
+    () => {
+      const sq = serverQueryRes();
+      if (!sq) return null;
+      const localById = getNodeByIdMap(props.nodes);
+      const merged = mergeServerRowsWithLocal(sq.nodes, localById);
+      const tempRows = props.nodes.filter((n) => n.id < 0);
+      return tempRows.length > 0 ? [...tempRows, ...merged] : merged;
+    },
+    { equals: (a, b) => a === b || (a !== null && b !== null && shallowArrayEqual(a, b)) },
+  );
+
+  const EMPTY_SERVER_ROWS: TrackrNode[] = [];
+
+  const visibleNodes = createMemo(
+    () => {
+      // Short-circuit client-side filter + sort pipeline when server-side `/query` is active!
+      if (isServerQueryActive()) {
+        return mergedServerRows() ?? EMPTY_SERVER_ROWS;
+      }
+      const cur = activeView();
+      const q = searchQuery().trim().toLowerCase();
+      const script = compiledActiveScript();
+      const hasScript = script.ok && !script.empty;
+      const rules = activeSorts();
+      const effectiveRules: BaseSortRule[] =
+        rules.length > 0 ? rules : [{ field: "title", dir: "asc" }];
+
+      const needsPool =
+        hasScript ||
+        Boolean(q) ||
+        cur.filters.some((f) => !f.disabled && fieldNeedsPool(f.field)) ||
+        effectiveRules.some((r) => fieldNeedsPool(r.field));
+      const pool = needsPool ? poolNodes() : props.nodes;
+      const cols = q ? allColumns() : [];
+      const activeUsername = currentUser()?.username ?? "";
+      const hostPage = props.hostNode ? { id: props.hostNode.id, title: props.hostNode.title } : null;
+
+      const form = effectiveModelForm();
+      const forms = props.formsByModel;
+      const collectionNames = props.collectionNameByNodeId;
+      const filtered = props.nodes.filter((n) => {
+        if (
+          cur.filters.length > 0 &&
+          !matchesFilters(
+            n,
+            cur.filters,
+            pool,
+            form,
+            forms,
+            undefined,
+            collectionNames,
+            activeUsername,
+            hostPage,
+          )
+        ) {
+          return false;
+        }
+        if (
+          hasScript &&
+          !script.test(n, {
+            allNodes: pool,
+            currentUser: activeUsername,
+            hostNode: hostPage ?? undefined,
+            resolveField: (nd, name) => resolveScriptField(nd, name, pool),
+          })
+        ) {
+          return false;
+        }
+        if (!q) return true;
+        if (n.title.toLowerCase().includes(q)) return true;
+        if (n.body_md.toLowerCase().includes(q)) return true;
+        for (const col of cols) {
+          const v = fieldValueOf(n, col, pool, form, forms, collectionNames);
+          if (v.toLowerCase().includes(q)) return true;
+        }
+        return false;
+      });
+
+      if (
+        cur.sortField === "manual" &&
+        (!cur.sorts || cur.sorts.length === 0) &&
+        cur.manualOrder &&
+        cur.manualOrder.length > 0
+      ) {
+        return sortByManualOrder(filtered, cur.manualOrder);
+      }
+
+      return sortByRules(filtered, effectiveRules, (n, field) =>
+        fieldValueOf(n, field, pool, form, forms, collectionNames),
+      );
+    },
+    { equals: shallowArrayEqual },
+  );
+
   const displayedNodes = createMemo(
     () => {
+      const serverRows = mergedServerRows();
+      if (serverRows !== null) return serverRows;
+      if (isServerQueryActive()) return EMPTY_SERVER_ROWS;
       const all = visibleNodes();
       const lim = effectiveLimit();
       if (lim <= 0 || all.length <= lim) return all;
@@ -539,7 +705,24 @@ export function createCollectionState(props: CollectionProps) {
     { equals: shallowArrayEqual },
   );
 
-  const remainingCount = () => Math.max(0, visibleNodes().length - displayedNodes().length);
+  const totalRowCount = createMemo(() => {
+    const sq = serverQueryRes();
+    if (sq) return sq.total;
+    if (isServerQueryActive()) return props.nodes.length;
+    return visibleNodes().length;
+  });
+
+  const activeVisibleRows = createMemo(
+    () => (isServerQueryActive() ? displayedNodes() : visibleNodes()),
+    { equals: shallowArrayEqual },
+  );
+
+  const remainingCount = () => {
+    const sq = serverQueryRes();
+    if (sq) return Math.max(0, sq.total - displayedNodes().length);
+    if (isServerQueryActive()) return 0;
+    return Math.max(0, visibleNodes().length - displayedNodes().length);
+  };
 
   const activeRowGroupCol = createMemo(() => {
     const v = activeView() as ExtendedSavedBaseView;
@@ -693,7 +876,7 @@ export function createCollectionState(props: CollectionProps) {
   const highlightClassMap = createMemo(() => {
     const rules = activeHighlightRules();
     if (rules.length === 0) return EMPTY_HIGHLIGHT_MAP;
-    const rows = visibleNodes();
+    const rows = displayedNodes();
     const needsPool = rules.some((r) => Boolean(r.field && fieldNeedsPool(r.field)));
     const all = needsPool ? poolNodes() : rows;
     const form = props.modelForm;
@@ -827,11 +1010,17 @@ export function createCollectionState(props: CollectionProps) {
     hasActiveFilter,
     resolveScriptField,
     visibleNodes,
+    activeVisibleRows,
+    totalRowCount,
+    isServerQueryActive,
     activePageLimit,
     supportsPageLimit,
     effectiveLimit,
     displayedNodes,
     remainingCount,
+    serverQueryRes,
+    serverQueryLoading,
+    serverGroupStats,
     virtualTableWindow,
     virtualGroupedTableWindow,
     board,
@@ -864,20 +1053,20 @@ export function createCollectionState(props: CollectionProps) {
         currentUsername: currentUser()?.username ?? "",
       });
     },
-    /** Rows evaluated for collection status labels (currently viewed period on Calendar, else visible rows). */
+    /** Rows evaluated for collection status labels (currently viewed period on Calendar, else active rows). */
     labelEvalRows: () => {
       if (activeView().type === "calendar") {
         const period = calendarPeriodNodes();
         if (period !== null) return period;
       }
-      return visibleNodes();
+      return activeVisibleRows();
     },
     activeLabels: createMemo(() => {
       const specs = props.collectionLabels ?? [];
       if (specs.length === 0) return [];
       const rows = activeView().type === "calendar" && calendarPeriodNodes() !== null
         ? calendarPeriodNodes()!
-        : visibleNodes();
+        : activeVisibleRows();
       return activeCollectionLabels(specs, rows, {
         allNodes: poolNodes(),
         form: props.modelForm,

@@ -1,5 +1,7 @@
+import "../styles/07-modals-lazy.css";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "../api";
+import { IconX } from "../Icons";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   computeLineDiff,
@@ -130,9 +132,7 @@ export function PageHistoryModal(props: PageHistoryModalProps) {
             >
               + Save snapshot
             </button>
-            <button type="button" class="icon-btn" title="Close (Esc)" onClick={props.onClose}>
-              ×
-            </button>
+            <button type="button" class="icon-btn" title="Close (Esc)" onClick={props.onClose}><IconX size={14} /></button>
           </div>
         </div>
 
@@ -170,9 +170,7 @@ export function PageHistoryModal(props: PageHistoryModalProps) {
                             e.stopPropagation();
                             handleDelete(snap.id);
                           }}
-                        >
-                          ×
-                        </button>
+                        ><IconX size={14} /></button>
                       </div>
                       <Show when={snap.label}>
                         <div class="subtle-tag" style="align-self: flex-start">

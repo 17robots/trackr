@@ -72,6 +72,10 @@ export class MockFile {
     return mockVfs.files.get(this.path)?.lastModified ?? 0;
   }
 
+  get size(): number {
+    return mockVfs.files.get(this.path)?.content.length ?? 0;
+  }
+
   writeSync(content: string): void {
     mockVfs.syncWriteCount += 1;
     if (mockVfs.failAllWrites) throw new Error("ENOSPC: disk full (sync)");
@@ -79,7 +83,7 @@ export class MockFile {
     mockVfs.files.set(this.path, { content, lastModified: Date.now() });
   }
 
-  write(content: string | Uint8Array): Promise<void> | void {
+  write(content: string | Uint8Array, options?: { append?: boolean }): Promise<void> | void {
     mockVfs.asyncWriteCount += 1;
     if (mockVfs.failAllWrites) {
       if (mockVfs.failAsyncWriteWithRejection) {
@@ -89,7 +93,8 @@ export class MockFile {
     }
     const text = typeof content === "string" ? content : new TextDecoder().decode(content);
     mockVfs.dirs.add(parentPath(this.path));
-    mockVfs.files.set(this.path, { content: text, lastModified: Date.now() });
+    const prev = options?.append ? (mockVfs.files.get(this.path)?.content ?? "") : "";
+    mockVfs.files.set(this.path, { content: prev + text, lastModified: Date.now() });
     return Promise.resolve();
   }
 

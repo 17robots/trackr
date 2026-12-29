@@ -2,6 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import { AMOUNT_UNITS, FILTER_OPS, fieldLabel, filterValueKind, type AutomationFilter, type PageScope } from "./model";
 import type { MatchPreview } from "../api";
 import type { PickOption } from "./fields";
+import { IconX } from "../Icons";
 
 // The automation builder's filter rows (field, op, value with amount and
 // relative-date inputs), its page scope picker and its "Preview matches".
@@ -170,9 +171,7 @@ export function FilterRows(props: {
             <Show when={filterValueKind(row.op) === "none"}>
               <span />
             </Show>
-            <button type="button" class="icon-btn" title="Remove" onClick={() => props.set((rows) => void rows.splice(i(), 1))}>
-              ×
-            </button>
+            <button type="button" class="icon-btn" title="Remove" onClick={() => props.set((rows) => void rows.splice(i(), 1))}><IconX size={14} /></button>
           </div>
         )}
       </For>

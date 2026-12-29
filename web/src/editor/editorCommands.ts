@@ -67,6 +67,8 @@ export interface EditorFoldDetail {
 export interface CursorPosDetail {
   line: number;
   col: number;
+  pos?: number;
+  anchor?: number;
   nodeId?: number | null;
   vimMode?: string | null;
 }

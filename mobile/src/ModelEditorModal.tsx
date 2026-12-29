@@ -24,13 +24,14 @@ import {
   IconChevronRight,
   IconCode,
   IconCopy,
-  IconDatabase,
   IconLayers,
   IconPlus,
   IconTrash,
 } from "./Icons";
 import { useTheme } from "./theme";
 import {
+  formatModelDisplayName,
+  isValidModelName,
   parseCsvStrings,
   type CollectionFieldType,
   type Model,
@@ -38,10 +39,16 @@ import {
   type TrackrNode,
 } from "./types";
 
+export interface ModelFieldRename {
+  from: string;
+  to: string;
+}
+
 export interface ModelEditorSavePayload {
   name: string;
   schema_dcf: string;
   scope_node_id: number | null;
+  renames?: ModelFieldRename[];
 }
 
 export interface ModelEditorModalProps {
@@ -1073,7 +1080,6 @@ export function ModelEditorModal({
   const { theme } = useTheme();
   const [tab, setTab] = useState<"visual" | "dcf">("visual");
   const [name, setName] = useState("");
-  const [scopeNodeId, setScopeNodeId] = useState<number | null>(null);
   const [extendBase, setExtendBase] = useState("");
   const [fields, setFields] = useState<BuilderField[]>([]);
   const [rawDcf, setRawDcf] = useState("");
@@ -1086,12 +1092,11 @@ export function ModelEditorModal({
   const [copiedNotice, setCopiedNotice] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initKeyRef = useRef<string>("");
+  const originalFieldNameByIdRef = useRef<Map<string, string>>(new Map());
   const initialRef = useRef(initial);
   initialRef.current = initial;
   const initialFormRef = useRef(initialForm);
   initialFormRef.current = initialForm;
-  const scopeNodeRef = useRef(scopeNode);
-  scopeNodeRef.current = scopeNode;
 
   useEffect(
     () => () => {
@@ -1111,13 +1116,12 @@ export function ModelEditorModal({
       initKeyRef.current = "";
       return;
     }
-    const nextKey = initial?.id !== undefined ? `edit:${initial.id}` : `new:${initialName ?? ""}:${initialScopeNodeId ?? ""}`;
+    const nextKey = initial?.id !== undefined ? `edit:${initial.id}` : `new:${initialName ?? ""}`;
     if (initKeyRef.current === nextKey) return;
     initKeyRef.current = nextKey;
 
     const curInitial = initialRef.current;
     const curForm = initialFormRef.current;
-    const curScopeNode = scopeNodeRef.current;
 
     setTab("visual");
     setError("");
@@ -1127,47 +1131,39 @@ export function ModelEditorModal({
     setQuickType("text");
     setQuickTypePinned(false);
     setName(curInitial?.name ?? initialName ?? "");
-    setScopeNodeId(
-      curInitial
-        ? (curInitial.scope_node_id ?? null)
-        : (initialScopeNodeId ?? curScopeNode?.id ?? null),
-    );
+    const origMap = new Map<string, string>();
     if (curInitial?.schema_dcf) {
       const parsed = parseModelDcfSchema(curInitial.schema_dcf);
-      if (parsed.fields.length > 0 || !curForm || curForm.fields.length === 0) {
-        setExtendBase(parsed.extendBase);
-        setFields(parsed.fields);
-      } else {
-        setExtendBase(parsed.extendBase);
-        setFields(formFieldsToBuilder(curForm));
+      const loadedFields =
+        parsed.fields.length > 0 || !curForm || curForm.fields.length === 0
+          ? parsed.fields
+          : formFieldsToBuilder(curForm);
+      setExtendBase(parsed.extendBase);
+      setFields(loadedFields);
+      for (const f of loadedFields) {
+        if (f.name.trim()) origMap.set(f.id, f.name.trim());
       }
       setRawDcf(curInitial.schema_dcf);
     } else if (curForm && curForm.fields.length > 0) {
       const flds = formFieldsToBuilder(curForm);
       setExtendBase("");
       setFields(flds);
+      for (const f of flds) {
+        if (f.name.trim()) origMap.set(f.id, f.name.trim());
+      }
       setRawDcf(buildModelDcfSchema("", flds));
     } else {
       setExtendBase("");
       setFields([]);
       setRawDcf("");
     }
-  }, [visible, initial?.id, initialName, initialScopeNodeId]);
+    originalFieldNameByIdRef.current = origMap;
+  }, [visible, initial?.id, initialName]);
 
   const otherModels = useMemo(
     () => existingModels.filter((m) => m.name !== name.trim()),
     [existingModels, name],
   );
-
-  const scopeTargetId = scopeNode?.id ?? initialScopeNodeId ?? initial?.scope_node_id ?? null;
-  const scopeTargetTitle = useMemo(() => {
-    if (scopeNode && scopeTargetId === scopeNode.id) return scopeNode.title || "Current page";
-    if (scopeTargetId) {
-      const found = allNodes.find((n) => n.id === scopeTargetId);
-      return found?.title || `Page #${scopeTargetId}`;
-    }
-    return "Current page";
-  }, [scopeNode, scopeTargetId, allNodes]);
 
   const switchTab = (next: "visual" | "dcf") => {
     if (next === tab) return;
@@ -1253,7 +1249,11 @@ export function ModelEditorModal({
   const handleSave = async () => {
     const cleanName = name.trim();
     if (!cleanName) {
-      setError("Give the model a name (e.g. task, expense, contact).");
+      setError("Give the model a name (e.g. task, work/task, contact).");
+      return;
+    }
+    if (!isValidModelName(cleanName)) {
+      setError('Use plain names like "task" or namespaced names like "work/task".');
       return;
     }
     let nextFields = fields;
@@ -1297,6 +1297,16 @@ export function ModelEditorModal({
       setFields(nextFields);
       setQuickName("");
     }
+    const renames: ModelFieldRename[] = [];
+    if (initial && tab === "visual") {
+      for (const f of nextFields) {
+        const orig = originalFieldNameByIdRef.current.get(f.id);
+        const next = f.name.trim().replace(/[^A-Za-z0-9_]/g, "_");
+        if (orig && next && orig !== next) {
+          renames.push({ from: orig, to: next });
+        }
+      }
+    }
     const finalDcf = tab === "visual" ? buildModelDcfSchema(extendBase, nextFields) : rawDcf;
     setError("");
     setSaving(true);
@@ -1304,7 +1314,8 @@ export function ModelEditorModal({
       await onSave({
         name: cleanName,
         schema_dcf: finalDcf,
-        scope_node_id: scopeNodeId,
+        scope_node_id: null,
+        ...(renames.length > 0 ? { renames } : {}),
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       onClose();
@@ -1357,7 +1368,7 @@ export function ModelEditorModal({
   if (inline && !visible) return null;
 
   const content = (
-      <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom"]}>
+      <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom", "left", "right"]}>
         {/* Header */}
         <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
           <Pressable onPress={onClose} style={styles.headerBtn} hitSlop={8}>
@@ -1442,62 +1453,14 @@ export function ModelEditorModal({
                 style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
                 value={name}
                 onChangeText={setName}
-                placeholder="e.g. task, invoice_line, contact"
+                placeholder="e.g. task, work/task, personal/task"
                 placeholderTextColor={theme.textDim}
                 autoCapitalize="none"
                 autoCorrect={false}
               />
-
-              {/* Scope Toggle */}
-              <Text style={[styles.label, { color: theme.textMuted, marginTop: 10 }]}>SCOPE</Text>
-              <View style={styles.pillRow}>
-                {scopeTargetId !== null ? (
-                  <Pressable
-                    disabled={Boolean(initial)}
-                    style={[
-                      styles.choicePill,
-                      {
-                        backgroundColor: scopeNodeId !== null ? theme.accentBg : theme.bgInput,
-                        borderColor: scopeNodeId !== null ? theme.accent : theme.border,
-                        opacity: initial ? 0.65 : 1,
-                      },
-                    ]}
-                    onPress={() => setScopeNodeId(scopeTargetId)}
-                  >
-                    <IconDatabase size={13} color={scopeNodeId !== null ? theme.accent : theme.textSoft} />
-                    <Text
-                      style={[
-                        styles.choicePillTxt,
-                        { color: scopeNodeId !== null ? theme.accent : theme.textSoft },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      Scoped: {scopeTargetTitle}
-                    </Text>
-                  </Pressable>
-                ) : null}
-                <Pressable
-                  disabled={Boolean(initial)}
-                  style={[
-                    styles.choicePill,
-                    {
-                      backgroundColor: scopeNodeId === null ? theme.accentBg : theme.bgInput,
-                      borderColor: scopeNodeId === null ? theme.accent : theme.border,
-                      opacity: initial ? 0.65 : 1,
-                    },
-                  ]}
-                  onPress={() => setScopeNodeId(null)}
-                >
-                  <Text
-                    style={[
-                      styles.choicePillTxt,
-                      { color: scopeNodeId === null ? theme.accent : theme.textSoft },
-                    ]}
-                  >
-                    Global (whole vault)
-                  </Text>
-                </Pressable>
-              </View>
+              <Text style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 6 }}>
+                Workspace-global schema. Use a / prefix (like work/task) to keep multiple models with the same short name.
+              </Text>
 
               {/* Extends parent model */}
               {tab === "visual" && otherModels.length > 0 ? (
@@ -1538,7 +1501,7 @@ export function ModelEditorModal({
                             { color: extendBase === m.name ? theme.accent : theme.textSoft },
                           ]}
                         >
-                          {m.name}
+                          {formatModelDisplayName(m.name)}
                         </Text>
                       </Pressable>
                     ))}

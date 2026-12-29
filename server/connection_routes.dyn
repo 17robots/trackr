@@ -670,5 +670,9 @@ fn handle_root_connection_oauth_callback(res: *http.Response, req: *const http.R
     return
   }
   defer release_vault_idx(idx)
+  ensure_vault_slot_opened(idx) catch {
+    try send_json(res, 500, "{\"error\":\"could not open vault\"}")
+    return
+  }
   try complete_connection_oauth_callback(res, req, &vault_slot(idx).app, pending)
 }

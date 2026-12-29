@@ -45,10 +45,33 @@ export function createTableVirtualization(deps: {
   const [tableScrollTop, setTableScrollTop] = createSignal(0);
   const [tableViewportHeight, setTableViewportHeight] = createSignal(800);
 
-  const groupedItems = createMemo((): GroupedTableItem[] => {
+  const groupedItems = createMemo<GroupedTableItem[]>((prev) => {
     const groups = activeRowGroups?.() ?? null;
     if (!groups) return [];
-    return flattenGroupedTableItems(groups, collapsedGroups?.() ?? {});
+    const next = flattenGroupedTableItems(groups, collapsedGroups?.() ?? {});
+    if (!prev || prev.length === 0) return next;
+    const prevGroups = new Map<string, Extract<GroupedTableItem, { kind: "group" }>>();
+    const prevRows = new Map<number, Extract<GroupedTableItem, { kind: "row" }>>();
+    for (let i = 0; i < prev.length; i++) {
+      const it = prev[i];
+      if (it.kind === "group") prevGroups.set(it.groupLabel, it);
+      else prevRows.set(it.node.id, it);
+    }
+    for (let i = 0; i < next.length; i++) {
+      const it = next[i];
+      if (it.kind === "group") {
+        const old = prevGroups.get(it.groupLabel);
+        if (old && old.count === it.count && old.firstNode === it.firstNode) {
+          next[i] = old;
+        }
+      } else {
+        const old = prevRows.get(it.node.id);
+        if (old && old.node === it.node) {
+          next[i] = old;
+        }
+      }
+    }
+    return next;
   });
 
   createEffect(

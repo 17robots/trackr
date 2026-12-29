@@ -1,3 +1,4 @@
+import "../styles/07-modals-lazy.css";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import {
   isBackingList,
@@ -16,6 +17,7 @@ import {
   resolveSafeStubParentId,
   type UnresolvedLinkReport,
 } from "../vaultGraph";
+import { IconX } from "../Icons";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 
 export interface UnresolvedLinksModalProps {
@@ -264,7 +266,7 @@ export function UnresolvedLinksModal(props: UnresolvedLinksModalProps) {
             </div>
           </div>
           <button type="button" class="icon-btn" onClick={props.onClose} aria-label="Close">
-            ×
+            <IconX size={14} />
           </button>
         </div>
 
@@ -440,7 +442,7 @@ export function UnresolvedLinksModal(props: UnresolvedLinksModalProps) {
           </div>
         </div>
 
-        <div class="modal-foot" style="justify-content: space-between; align-items: center">
+        <div class="modal-footer" style="justify-content: space-between; align-items: center">
           <span class="muted" style="font-size: 12px">
             {selectedItems().length > 0
               ? `${selectedItems().length} selected for batch creation`

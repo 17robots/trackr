@@ -1,3 +1,4 @@
+import "./styles/03-tracker.css";
 import { createEffect, createMemo, createSignal, For, onSettled, Show, type Element as SolidElement } from "solid-js";
 import type { PropValue, TrackrNode } from "./api";
 import { leaveCollectionEdge } from "./collection/viewKeys";

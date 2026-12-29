@@ -2,7 +2,7 @@ import { lazy, Loading, Show } from "solid-js";
 import { isBackingList, isSidebarHidden, isTemplateNode, type PageTemplate } from "../api";
 import { canEdit } from "../app/access";
 import { nodeIconOf } from "../app/workspaceHelpers";
-import { isCanvasPageNode } from "../canvasDiagram";
+import { isCanvasPageNode } from "../pageView";
 import { dispatchPaneEditorCommand, type EditorCommand } from "../editor/editorCommands";
 import { formatPageMarkdownForCopy } from "../editor/editorHelpers";
 import { checkMergeSourceSafety } from "../editor/noteComposer";
@@ -44,6 +44,7 @@ export function WorkspaceModalsGroup() {
   const {
     ctx,
     setInsertTemplateModal,
+    setModelsManagerOpen,
     schemaFieldNamesForNode,
     insertableTemplatesForTarget,
     runInsertTemplate,
@@ -219,10 +220,10 @@ export function WorkspaceModalsGroup() {
               onUpdateBody={(node, nextBody) => handleQuickBodyChange(node, nextBody)}
               onUpdateProps={(node, patch) => handleQuickPropsChange(node, patch)}
               onToast={(msg) => showToast(msg)}
-              onServerSearch={async (q) => {
+              onServerSearch={async (q, mode) => {
                 const ws = workspace();
                 if (!ws || !connected()) return [];
-                const res = await client().searchNodes(ws.id, q, 60);
+                const res = await client().searchNodes(ws.id, q, 60, mode);
                 return res.nodes;
               }}
               onClose={() => {
@@ -357,7 +358,7 @@ export function WorkspaceModalsGroup() {
                   onSearchServer={async (q) => {
                     const ws = workspace();
                     if (!ws) return [];
-                    const res = await client().searchNodes(ws.id, q, 25);
+                    const res = await client().searchNodes(ws.id, q, 25, "hybrid");
                     return res.nodes ?? [];
                   }}
                   onClose={() => setPaletteOpen(false)}
@@ -394,9 +395,9 @@ export function WorkspaceModalsGroup() {
                     if (!t?.isTextPage || isTemplateNode(t.node)) return [];
                     return insertableTemplatesForTarget(t.node);
                   })()}
-                  openTasksCount={extractVaultOpenTasks(nodes()).length}
+                  openTasksCount={() => extractVaultOpenTasks(nodes()).length}
                   onOpenTasksModal={() => setOpenTasksOpen(true)}
-                  unresolvedLinksCount={extractVaultUnresolvedLinks(nodes()).length}
+                  unresolvedLinksCount={() => extractVaultUnresolvedLinks(nodes()).length}
                   onOpenUnresolvedLinksModal={() => setUnresolvedLinksOpen(true)}
                   onCreateStubFromCursor={(() => {
                     if (!canEdit()) return undefined;
@@ -485,7 +486,20 @@ export function WorkspaceModalsGroup() {
                     setModelModal({ open: true, initial: m });
                   }}
                   onOpenModelBase={(mName) => void openModelCollection(mName)}
-                  onGoToModels={() => openCurrentPageSettings("models")}
+                  onGoToModels={() => setModelsManagerOpen(true)}
+                  activeNodeModels={activePaletteTarget()?.node.models ?? currentPage()?.models ?? []}
+                  onToggleActiveNodeModel={(() => {
+                    if (!canEdit()) return undefined;
+                    const target = activePaletteTarget()?.node ?? currentPage();
+                    if (!target) return undefined;
+                    return (modelName: string) => {
+                      const has = target.models.includes(modelName);
+                      const next = has
+                        ? target.models.filter((m) => m !== modelName)
+                        : [...target.models, modelName];
+                      void ctx.handleUpdateNodeModels(target, next);
+                    };
+                  })()}
                   onOpenAutomations={() => setContainerTab("automations")}
                   onRunAutomation={(a) => triggerAutomationById(a.id)}
                   onOpenIntakeForm={openIntakeForm}

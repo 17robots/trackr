@@ -994,8 +994,11 @@ fn write_query_agg_stats(w: *json.Writer, s: core.QueryAggStats) {
 
 fn encode_collection_query_result(r: *const core.BlockCollectionQueryResult, omit_body: bool) str in region {
   size: usize = 512 + r.groups.len * 160
-  for n in r.nodes {
-    size += core.node_json_size_opts(n, omit_body)
+  for i in 0..r.nodes.len {
+    n := r.nodes[i]
+    om := omit_body
+    if i < r.body_omitted.len { om = r.body_omitted[i] }
+    size += core.node_json_size_opts(n, !om)
   }
   for m in r.models {
     size += jsize(m.name)
@@ -1027,7 +1030,7 @@ fn encode_collection_query_result(r: *const core.BlockCollectionQueryResult, omi
     n := r.nodes[i]
     om := omit_body
     if i < r.body_omitted.len { om = r.body_omitted[i] }
-    core.write_node_preloaded_opts(&w, n, r.models, r.props, om)
+    core.write_node_preloaded_opts(&w, n, r.models, r.props, !om)
   }
   json.array_end(&w)
   json.object_end(&w)
@@ -1226,6 +1229,8 @@ fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *Serv
     lbuf: [64]u8
     lstr := http.query_or(req, "limit", lbuf[..], "50") catch "50"
     limit := parse.value<i64>(lstr) catch 50
+    mbuf: [32]u8
+    mode := http.query_or(req, "mode", mbuf[..], "fts") catch "fts"
     nodes: []const core.Node
     all_models: []const core.NodeModelRow
     all_props: []const core.NodeProp
@@ -1235,9 +1240,19 @@ fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *Serv
       defer release_reader(rlease)
       reng := rlease.engine
       for _ in 0..1 {
-        nodes = core.search_nodes(reng, ws_id, q, limit) catch {
-          ok = false
-          break
+        if mode == "hybrid" || mode == "semantic" {
+          hits := core.hybrid_search_nodes(reng, ws_id, q, limit, mode) catch {
+            ok = false
+            break
+          }
+          hnodes: [..]core.Node
+          for h in hits { #push(&hnodes, h.node) }
+          nodes = hnodes[..]
+        } else {
+          nodes = core.search_nodes(reng, ws_id, q, limit) catch {
+            ok = false
+            break
+          }
         }
       }
       if ok {
@@ -1254,6 +1269,185 @@ fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *Serv
       return
     }
     try send_json(res, 200, encode_nodes_preloaded_opts(nodes, all_models, all_props, -1))
+  }
+}
+
+fn handle_reindex_embeddings(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.reindex_embeddings", limit: 64 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    if vault_access == "viewer" {
+      try send_json(res, 403, encode_error("viewer role cannot reindex search embeddings"))
+      return
+    }
+    updated: i64 = 0
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        updated = core.reindex_workspace_embeddings(app.engine, ws_id) catch {
+          ok = false
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error("failed to reindex embeddings"))
+      return
+    }
+    try send_json(res, 200, strings.format(`{{"ok":true,"reindexed":{}}}`, updated))
+  }
+}
+
+// Three-way merge endpoint (`POST /api/v1/workspaces/:ws/nodes/:id/merge`) for
+// concurrent offline desktop/mobile edits. Cleanly merges non-overlapping line
+// edits via `core.merge_text` and returns 409 Conflict with the live server
+// node when both sides modified the same lines or title differently.
+fn handle_merge_node(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.merge_node", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    node_id := parse_id_param(req, "id") catch {
+      try send_json(res, 400, encode_error("invalid node id"))
+      return
+    }
+    if vault_access == "viewer" {
+      try send_json(res, 403, encode_error("viewer role cannot merge page edits"))
+      return
+    }
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    has_body := json_has_key(doc, "body_md")
+    has_base_body := json_has_key(doc, "base_body")
+    has_title := json_has_key(doc, "title")
+    has_base_title := json_has_key(doc, "base_title")
+    base_updated_at := json.get<str>(doc, "base_updated_at") catch ""
+    body_in := json.get<str>(doc, "body_md") catch ""
+    base_body := json.get<str>(doc, "base_body") catch ""
+    title_in := json.get<str>(doc, "title") catch ""
+    base_title := json.get<str>(doc, "base_title") catch ""
+
+    node := core.Node{}
+    mnames: []const str
+    props: []const core.NodeProp
+    err_status: u16 = 0
+    err_msg: str = ""
+    conflicted := false
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      caller_user := current_vault_username()
+      if !caller_has_unrestricted_read() && !core.can_user_read_node(app.engine, ws_id, node_id, caller_user, false) {
+        err_status = 403
+        err_msg = "access denied to this page"
+      } else if !caller_has_unrestricted_read() && !core.can_user_edit_node(app.engine, ws_id, node_id, caller_user, false) {
+        err_status = 403
+        err_msg = "read-only access to this page"
+      }
+      if err_status == 0 {
+        for _ in 0..1 {
+          node = core.get_node(app.engine, ws_id, node_id) catch {
+            err_status = 404
+            err_msg = "node not found"
+            break
+          }
+        }
+      }
+      if err_status == 0 {
+        perm_err := core.check_edit_node_collections(app.engine, ws_id, node_id, [], [], false, vault_access, caller_user, vault_is_admin)
+        if perm_err.len > 0 {
+          err_status = 403
+          err_msg = perm_err
+        }
+      }
+      if err_status == 0 {
+        prev_body := node.body_md
+        next_body := node.body_md
+        next_title := node.title
+        server_moved := (base_updated_at.len > 0 && node.updated_at != base_updated_at) ||
+          (has_base_body && base_body != node.body_md) ||
+          (has_base_title && base_title != node.title)
+        if has_body {
+          if server_moved && has_base_body {
+            m := core.merge_text(base_body, body_in, node.body_md)
+            if !m.clean {
+              conflicted = true
+            } else {
+              next_body = m.text
+            }
+          } else if server_moved && body_in != node.body_md {
+            conflicted = true
+          } else {
+            next_body = body_in
+          }
+        }
+        if has_title && !conflicted {
+          if server_moved && has_base_title {
+            if node.title == base_title || node.title == title_in {
+              next_title = title_in
+            } else if title_in != base_title {
+              conflicted = true
+            }
+          } else if server_moved && title_in != node.title {
+            conflicted = true
+          } else {
+            next_title = title_in
+          }
+        }
+        if !conflicted && (next_body != node.body_md || next_title != node.title) {
+          upd := core.UpdateNode{
+            workspace_id: ws_id,
+            id: node_id,
+            actor: request_actor(req),
+          }
+          if next_title != node.title { upd.title = orm.some<str>(next_title) }
+          if next_body != node.body_md { upd.body_md = orm.some<str>(next_body) }
+          for _ in 0..1 {
+            node = core.patch_node(app.engine, .{ update: upd }) catch {
+              err_status = 500
+              err_msg = "failed to apply merged patch"
+              break
+            }
+          }
+          if err_status == 0 && next_body != prev_body {
+            who := caller_user
+            if who.len == 0 { who = request_actor(req) }
+            notified := core.notify_new_mentions(app.engine, ws_id, node.id, node.title, who, "mention", prev_body, next_body)
+            if notified > 0 {
+              publish_notify_sse(app.engine.boot_nonce, ws_id, node.id)
+            }
+          }
+        }
+        if err_status == 0 {
+          mnames = core.list_node_models(app.engine, node.id) catch []
+          props = core.list_props(app.engine, node.id) catch []
+        }
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+    if conflicted {
+      try send_json(
+        res,
+        409,
+        strings.format(`{{"status":"conflict","server_node":{}}}`, encode_node_parts(node, mnames, props)),
+      )
+      return
+    }
+    try send_json(
+      res,
+      200,
+      strings.format(`{{"status":"merged","node":{}}}`, encode_node_parts(node, mnames, props)),
+    )
   }
 }
 

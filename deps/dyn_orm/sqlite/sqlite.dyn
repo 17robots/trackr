@@ -10,8 +10,8 @@ use "core/strings"
 use sq "vendor/sqlite"
 use orm "../orm"
 
-pub const StmtCacheSlots: usize = 16
-pub const StmtCacheMaxSql: usize = 512
+pub const StmtCacheSlots: usize = 64
+pub const StmtCacheMaxSql: usize = 2048
 
 pub struct CacheStats {
   hits: usize,
@@ -23,9 +23,18 @@ pub struct CacheStats {
 struct CachedStmt {
   sql_buf: [StmtCacheMaxSql]u8,
   sql_len: usize,
+  sql_hash: u64,
   stmt: sq.Statement,
   last_used: u64,
   used: bool,
+}
+
+fn fnv1a_64(data: []const u8) u64 {
+  h: u64 = 14695981039346656037
+  for b in data {
+    h = #wrapping((h ^ #cast(u64, b)) * 1099511628211)
+  }
+  return h
 }
 
 struct Conn {
@@ -56,6 +65,7 @@ fn cache_close_all(conn: *Conn) {
     if entry.used {
       sq.finalize(&entry.stmt)
       entry.sql_len = 0
+      entry.sql_hash = 0
       entry.last_used = 0
       entry.used = false
     }
@@ -71,8 +81,9 @@ fn cache_close_all(conn: *Conn) {
 fn cache_acquire(conn: *Conn, sql_text: str) *sq.Statement!io.IoErr {
   if sql_text.len == 0 || sql_text.len > StmtCacheMaxSql { return nil }
   sql_bytes := #cast([]const u8, sql_text)
+  sql_hash := fnv1a_64(sql_bytes)
   for *entry in conn.cache[..] {
-    if entry.used && entry.sql_len == sql_bytes.len &&
+    if entry.used && entry.sql_hash == sql_hash && entry.sql_len == sql_bytes.len &&
       bytes.equal(entry.sql_buf[..entry.sql_len], sql_bytes) {
       conn.hits += 1
       conn.cache_clock += 1
@@ -119,6 +130,7 @@ fn cache_acquire(conn: *Conn, sql_text: str) *sq.Statement!io.IoErr {
   entry := &conn.cache[slot_idx]
   _ = slice.copy(entry.sql_buf[..sql_bytes.len], sql_bytes)
   entry.sql_len = sql_bytes.len
+  entry.sql_hash = sql_hash
   entry.stmt = prep.statement
   entry.last_used = conn.cache_clock
   entry.used = true
@@ -228,6 +240,54 @@ fn sqlite_query(conn: *Conn, sql_text: str, params: []const orm.Value) orm.Resul
   if prep.empty { return orm.ResultSet{} }
   defer sq.finalize(&prep.statement)
   return try run_query_stmt(&prep.statement, params)
+}
+
+pub struct StmtLease {
+  cached: *sq.Statement,
+  owned_stmt: sq.Statement,
+  has_owned: bool,
+  empty: bool,
+}
+
+// Prepares (or acquires from the per-connection LRU cache) a SQLite statement
+// and binds `params`, enabling zero-boxing typed row streaming by callers.
+// Callers must always release with `defer lease_close(&lease)` and keep `params`
+// alive until stepping finishes.
+pub fn prepare_bound(db: *const orm.Db, sql_text: str, params: []const orm.Value) StmtLease!io.IoErr {
+  if db == nil || db.dialect != .Sqlite { fail .InvalidInput }
+  conn := orm.db_state_mut<Conn>(db)
+  if conn == nil || conn.db == nil { fail .InvalidInput }
+  cached := try cache_acquire(conn, sql_text)
+  if cached != nil {
+    bind_orm_params(cached, params) catch err {
+      sq.done(cached)
+      fail err
+    }
+    return .{ cached: cached }
+  }
+  prep := try sq.prepare(conn.db, sql_text)
+  if prep.empty { return .{ empty: true } }
+  bind_orm_params(&prep.statement, params) catch err {
+    sq.finalize(&prep.statement)
+    fail err
+  }
+  return .{ owned_stmt: prep.statement, has_owned: true }
+}
+
+pub fn lease_stmt(l: *StmtLease) *sq.Statement {
+  if l.cached != nil { return l.cached }
+  if l.has_owned { return &l.owned_stmt }
+  return nil
+}
+
+pub fn lease_close(l: *StmtLease) {
+  if l.cached != nil {
+    sq.done(l.cached)
+    l.cached = nil
+  } else if l.has_owned {
+    sq.finalize(&l.owned_stmt)
+    l.has_owned = false
+  }
 }
 
 fn sqlite_close(conn: *Conn) {

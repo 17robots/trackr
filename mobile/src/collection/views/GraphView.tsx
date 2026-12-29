@@ -263,7 +263,7 @@ export function GraphCollectionView({
                   cy={p.y}
                   r={active ? 9 : 6.5}
                   fill={active ? theme.accent : p.color}
-                  stroke={isSel ? "#ffffff" : theme.bg}
+                  stroke={isSel ? theme.text : theme.bg}
                   strokeWidth={2}
                   onPress={() => {
                     void Haptics.selectionAsync();

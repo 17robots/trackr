@@ -3,7 +3,7 @@ import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemir
 import { isBlockMarkerLine } from "../docEmbeds";
 import {
   CALLOUT_HEAD_RE,
-  extractDocumentHeadings,
+  extractDocumentHeadingsFromLines,
   followWikilink,
   isMarkdownTableSeparator,
   parseCalloutHeader,
@@ -14,7 +14,6 @@ import {
 } from "../markdownHelpers";
 import type { TrackrNode } from "../api";
 import { renderMathHtml } from "../mathRender";
-import { renderMermaidSvg } from "../mermaidRender";
 import {
   fetchBookmarkUnfurl,
   getCachedBookmarkUnfurl,
@@ -45,16 +44,46 @@ import { exportCanvasToSvg, isCanvasPageNode, parseCanvasDocument } from "../can
 
 const MERMAID_CACHE_MAX = 64;
 const mermaidSvgCache = new Map<string, string>();
-function renderMermaidCached(code: string): string {
+type MermaidRenderer = typeof import("../mermaidRender").renderMermaidSvg;
+let loadedMermaidRenderer: MermaidRenderer | null = null;
+let mermaidLoadPromise: Promise<MermaidRenderer> | null = null;
+
+function loadMermaidRenderer(): Promise<MermaidRenderer> {
+  if (loadedMermaidRenderer) return Promise.resolve(loadedMermaidRenderer);
+  if (!mermaidLoadPromise) {
+    mermaidLoadPromise = import("../mermaidRender").then((m) => {
+      loadedMermaidRenderer = m.renderMermaidSvg;
+      return m.renderMermaidSvg;
+    });
+  }
+  return mermaidLoadPromise;
+}
+
+function renderMermaidCachedSync(code: string): string | null {
   const hit = mermaidSvgCache.get(code);
   if (hit !== undefined) return hit;
-  const svg = renderMermaidSvg(code).svg || "";
+  if (!loadedMermaidRenderer) return null;
+  const svg = loadedMermaidRenderer(code).svg || "";
   if (mermaidSvgCache.size >= MERMAID_CACHE_MAX) {
     const first = mermaidSvgCache.keys().next().value;
     if (first !== undefined) mermaidSvgCache.delete(first);
   }
   mermaidSvgCache.set(code, svg);
   return svg;
+}
+
+function renderMermaidCachedAsync(code: string): Promise<string> {
+  const hit = renderMermaidCachedSync(code);
+  if (hit !== null) return Promise.resolve(hit);
+  return loadMermaidRenderer().then((fn) => {
+    const svg = fn(code).svg || "";
+    if (mermaidSvgCache.size >= MERMAID_CACHE_MAX) {
+      const first = mermaidSvgCache.keys().next().value;
+      if (first !== undefined) mermaidSvgCache.delete(first);
+    }
+    mermaidSvgCache.set(code, svg);
+    return svg;
+  });
 }
 
 class MathBlockWidget extends WidgetType {
@@ -95,7 +124,7 @@ class MathBlockWidget extends WidgetType {
 class MermaidBlockWidget extends WidgetType {
   constructor(
     readonly code: string,
-    readonly svg: string,
+    readonly svg: string | null,
     readonly editPos: number,
   ) {
     super();
@@ -122,7 +151,22 @@ class MermaidBlockWidget extends WidgetType {
 
     const body = document.createElement("div");
     body.className = "md-mermaid-body";
-    body.innerHTML = this.svg;
+    if (this.svg !== null) {
+      body.innerHTML = this.svg;
+    } else {
+      body.textContent = "Rendering diagram…";
+      void renderMermaidCachedAsync(this.code).then((svg) => {
+        if (!body.isConnected) return;
+        if (svg) {
+          body.innerHTML = svg;
+        } else {
+          const pre = document.createElement("pre");
+          pre.textContent = this.code;
+          body.replaceChildren(pre);
+        }
+        view.requestMeasure();
+      });
+    }
 
     card.appendChild(head);
     card.appendChild(body);
@@ -1215,8 +1259,8 @@ function buildRichBlockDecorations(
             const code = buf.join("\n").trim();
             const blockFrom = line.from;
             const blockTo = doc.line(endLn).to;
-            const svg = renderMermaidCached(code);
-            if (svg && !touches(blockFrom, blockTo)) {
+            const svg = renderMermaidCachedSync(code);
+            if (code && svg !== "" && !touches(blockFrom, blockTo)) {
               const editPos = endLn > ln + 1 ? doc.line(ln + 1).from : line.to;
               decos.push(
                 Decoration.replace({
@@ -1313,7 +1357,7 @@ function buildRichBlockDecorations(
     if (/^(?:\[\[_TOC_\]\]|\[TOC\])$/i.test(trimmed)) {
       hasToc = true;
       if (!touches(line.from, line.to)) {
-        const headings = extractDocumentHeadings(doc.toString());
+        const headings = extractDocumentHeadingsFromLines(doc.iterLines());
         decos.push(
           Decoration.replace({
             widget: new TocBlockWidget(headings, opts),
@@ -1491,12 +1535,12 @@ function buildRichBlockDecorations(
 }
 
 /**
- * Matches actual rich-block delimiters (`:::`, fenced code, `%%`, `$$`, `![`, `[[`, `[TOC]`,
- * pipe tables `|`, callout/blockquote `>`, HTML `<details>`/`<summary>`) without firing on
- * ordinary prose punctuation like colons (`https://...`, `10:30`, `Note:`).
+ * Matches actual rich-block delimiters (`:::`, fenced code, `%%`, `$$`, `![`, `![[`, `[[_TOC_]]`,
+ * `[TOC]`, pipe tables `|`, callout/blockquote `>`, HTML `<details>`/`<summary>`) without firing on
+ * ordinary prose punctuation or standard `[[wikilink]]` lines.
  */
 export const RICH_BLOCK_DELIM_RE =
-  /:::|```|~~~|%%|\$\$|!\[|\[\[|\[TOC\]|\||^\s*>|<\/?(?:details|summary)\b/i;
+  /:::|```|~~~|%%|\$\$|!\[|!\[\[|\[\[_TOC_\]\]|\[TOC\]|\||^\s*>|<\/?(?:details|summary)\b/i;
 
 export function canMapRichBlocksIncrementally(blocks: RichBlocks, tr: Transaction): boolean {
   const oldDoc = tr.startState.doc;

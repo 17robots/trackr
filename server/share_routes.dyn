@@ -201,15 +201,27 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
   }
   if res.full_needed { return res }
 
-  changed_nodes: [..]core.Node
-  #reserve(&changed_nodes, changed_ids.len)
+  live_ids: [..]i64
+  #reserve(&live_ids, changed_ids.len)
   for nid in changed_ids[..] {
-    if has_i64(deleted_ids[..], nid) { continue }
-    n := core.get_node(eng, ws_id, nid) catch {
-      if !has_i64(deleted_ids[..], nid) { #push(&deleted_ids, nid) }
-      continue
+    if !has_i64(deleted_ids[..], nid) { #push(&live_ids, nid) }
+  }
+  changed_nodes: [..]core.Node
+  if live_ids.len > 0 {
+    fetched := core.list_nodes_by_ids(eng, ws_id, live_ids[..]) catch []
+    #reserve(&changed_nodes, fetched.len)
+    found_set: map[i64]bool
+    defer #clear(&found_set)
+    #reserve(&found_set, fetched.len)
+    for n in fetched {
+      found_set[n.id] = true
+      #push(&changed_nodes, n)
     }
-    #push(&changed_nodes, n)
+    for nid in live_ids[..] {
+      if !(nid in found_set) && !has_i64(deleted_ids[..], nid) {
+        #push(&deleted_ids, nid)
+      }
+    }
   }
   if changed_nodes.len > 0 {
     res.all_models = core.list_node_models_for_nodes(eng, ws_id, changed_nodes[..]) catch []
@@ -380,6 +392,7 @@ fn handle_events_stream(res: *http.Response, req: *const http.Request, app: *Ser
       try send_json(res, 503, encode_error("event stream unavailable"))
       return
     }
+    register_sse_peer(peer, app.engine.boot_nonce)
     ready := strings.format("retry: 2000\nevent: ready\ndata: {{\"seq\":{}}}\n\n", seq)
     send_sse_peer(peer, #cast([]const u8, ready))
   }
@@ -467,15 +480,18 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
 
     nodes: []core.Node
     all_props: []core.NodeProp
+    body_map: map[i64]str
+    defer #clear(&body_map)
     load_ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        nodes = core.query_collection( app.engine, .{
+        nodes = core.query_collection(rlease.engine, .{
           workspace_id: ws_id,
           scope: .Global,
           live_only: true,
+          omit_bodies: true,
           limit: core.NoLimit,
         }) catch {
           load_ok = false
@@ -483,7 +499,34 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
         }
       }
       if load_ok {
-        all_props = core.list_workspace_props(app.engine, ws_id) catch []
+        all_props = core.list_workspace_props(rlease.engine, ws_id) catch []
+        ev_ids: [..]i64
+        for node in nodes {
+          date_val: str = ""
+          lo: usize = 0
+          hi: usize = all_props.len
+          for lo < hi {
+            mid := lo + (hi - lo) / 2
+            if all_props[mid].node_id < node.id { lo = mid + 1 } else { hi = mid }
+          }
+          for pi in lo..all_props.len {
+            p := all_props[pi]
+            if p.node_id != node.id { break }
+            if p.key == date_field || (date_val.len == 0 && core.ascii_eq_icase(p.key, date_field)) {
+              date_val = strings.trim(p.val_text)
+            }
+          }
+          if is_iso_date_prefix(date_val) {
+            #push(&ev_ids, node.id)
+          }
+        }
+        if ev_ids.len > 0 {
+          brows := core.list_node_bodies_by_ids(rlease.engine, ws_id, ev_ids[..]) catch []
+          #reserve(&body_map, brows.len)
+          for br in brows {
+            if br.body_md.len > 0 { body_map[br.id] = br.body_md }
+          }
+        }
       }
     }
     if !load_ok {
@@ -548,17 +591,18 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
         push_ics_escaped(&out, loc_val)
         strings.push(&out, "\r\n")
       }
-      if node.body_md.len > 0 {
-        cap := node.body_md.len
+      ev_body := body_map[node.id] catch ""
+      if ev_body.len > 0 {
+        cap := ev_body.len
         if cap > 600 {
           cap = 600
           // Back up past UTF-8 continuation bytes (10xxxxxx) so truncation never splits a codepoint (API-BUG-13).
-          for cap > 0 && (node.body_md[cap] & 0xC0) == 0x80 {
+          for cap > 0 && (ev_body[cap] & 0xC0) == 0x80 {
             cap -= 1
           }
         }
         strings.push(&out, "DESCRIPTION:")
-        push_ics_escaped(&out, node.body_md[0..cap])
+        push_ics_escaped(&out, ev_body[0..cap])
         strings.push(&out, "\r\n")
       }
       strings.push(&out, "END:VEVENT\r\n")

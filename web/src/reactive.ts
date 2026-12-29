@@ -127,3 +127,84 @@ export function createKeySelector<K>(source: () => K): (key: K) => boolean {
     return entry.get();
   };
 }
+
+/**
+ * O(1) keyed set-membership selector for SolidJS 2.0.
+ * When `source()` changes from prevSet to nextSet, only subscribers whose
+ * membership actually flipped (added or removed keys) re-run instead of every row.
+ */
+export function createSetSelector<K>(source: () => ReadonlySet<K>): (key: K) => boolean {
+  let prevSet: ReadonlySet<K> | undefined;
+  const subs = new Map<K, { get: () => boolean; set: (v: boolean) => void; count: number }>();
+
+  createRenderEffect(
+    () => source(),
+    (nextSet) => {
+      if (prevSet === nextSet) return;
+      if (!prevSet) {
+        for (const [k, entry] of subs) {
+          entry.set(nextSet.has(k));
+        }
+      } else if (subs.size > 0) {
+        if (prevSet.size + nextSet.size < subs.size) {
+          for (const k of prevSet) {
+            if (!nextSet.has(k)) subs.get(k)?.set(false);
+          }
+          for (const k of nextSet) {
+            if (!prevSet.has(k)) subs.get(k)?.set(true);
+          }
+        } else {
+          for (const [k, entry] of subs) {
+            const wasIn = prevSet.has(k);
+            const isIn = nextSet.has(k);
+            if (wasIn !== isIn) entry.set(isIn);
+          }
+        }
+      }
+      prevSet = nextSet;
+    },
+  );
+
+  return (key: K): boolean => {
+    if (!getOwner()) {
+      return untrack(source).has(key);
+    }
+    let entry = subs.get(key);
+    if (!entry) {
+      const [get, set] = createSignal(untrack(source).has(key));
+      entry = { get, set, count: 0 };
+      subs.set(key, entry);
+    }
+    entry.count++;
+    onCleanup(() => {
+      entry!.count--;
+      if (entry!.count <= 0 && subs.get(key) === entry) {
+        subs.delete(key);
+      }
+    });
+    return entry.get();
+  };
+}
+
+// Lightweight non-reactive revision counters shared with WeakMap caches (graph, backlinks,
+// search, open tasks) so O(1) in-place body updates stay coherent without circular imports.
+let _bodyLinksRev = 0;
+let _bodyMutationRev = 0;
+
+export function bumpBodyLinksRev(): number {
+  _bodyLinksRev += 1;
+  return _bodyLinksRev;
+}
+
+export function peekBodyLinksRev(): number {
+  return _bodyLinksRev;
+}
+
+export function bumpBodyMutationRev(): number {
+  _bodyMutationRev += 1;
+  return _bodyMutationRev;
+}
+
+export function peekBodyMutationRev(): number {
+  return _bodyMutationRev;
+}

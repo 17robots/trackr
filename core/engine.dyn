@@ -4,20 +4,26 @@
 
 use "core/bytes"
 use "core/io"
+use "core/parse"
 use "core/slice"
 use sorting "core/sort"
 use "core/sync/atomic"
 use "core/strings"
+use "std/process"
 use "std/sync"
 use "std/time"
 use json "core/encoding/json"
 use orm "../deps/dyn_orm/orm"
+use pgdb "../deps/dyn_orm/postgres"
 use sqlitedb "../deps/dyn_orm/sqlite"
+use sq "vendor/sqlite"
 
 pub nocopy struct Engine {
   db: orm.Db,
   db_path_buf: [512]u8,
   db_path_len: usize,
+  pg_dsn_buf: [1024]u8,
+  pg_dsn_len: usize,
   is_readonly: bool,
   blobs_dir_buf: [512]u8,
   blobs_dir_len: usize,
@@ -30,6 +36,14 @@ pub nocopy struct Engine {
   device: i64,
   // Bumped on every event insert so background automation ticks skip idle DB polls.
   dirty_events: atomic.AtomicU32,
+  // Deferred semantic embedding dirty flag + bounded pending ring (avoids sync n-gram
+  // hashing inside patch_node/update_node write transactions).
+  dirty_embeddings: atomic.AtomicU32,
+  pending_emb_lock: sync.Mutex,
+  pending_emb_ws: [64]i64,
+  pending_emb_ids: [64]i64,
+  pending_emb_count: usize,
+  pending_emb_overflow: bool,
   // Set when attachments or sync pulls may introduce missing local blobs;
   // cleared once missing_blobs() verifies every attachment blob exists on disk.
   blobs_dirty: bool,
@@ -51,6 +65,7 @@ pub type EventHook = fn(u64, i64, i64)
 
 struct EventHookState {
   cb: EventHook,
+  run_cb: EventHook,
 }
 event_hook_state: sync.Locked<EventHookState>
 
@@ -60,12 +75,27 @@ pub fn set_event_hook(cb: EventHook) {
   sync.release(&event_hook_state)
 }
 
+pub fn set_run_hook(cb: EventHook) {
+  st := sync.acquire(&event_hook_state)
+  st.run_cb = cb
+  sync.release(&event_hook_state)
+}
+
 fn notify_event_hook(boot_nonce: u64, workspace_id: i64, seq: i64) {
   st := sync.acquire(&event_hook_state)
   cb := st.cb
   sync.release(&event_hook_state)
   if cb != nil && seq > 0 {
     cb(boot_nonce, workspace_id, seq)
+  }
+}
+
+fn notify_run_hook(boot_nonce: u64, workspace_id: i64, run_id: i64) {
+  st := sync.acquire(&event_hook_state)
+  cb := st.run_cb
+  sync.release(&event_hook_state)
+  if cb != nil && run_id > 0 {
+    cb(boot_nonce, workspace_id, run_id)
   }
 }
 
@@ -122,6 +152,15 @@ pub fn db_path(eng: *const Engine) str {
   return #cast(str, eng.db_path_buf[..eng.db_path_len])
 }
 
+pub fn is_postgres(eng: *const Engine) bool {
+  return eng != nil && eng.db.dialect == .Postgres
+}
+
+pub fn pg_dsn(eng: *const Engine) str {
+  if eng == nil { return "" }
+  return #cast(str, eng.pg_dsn_buf[..eng.pg_dsn_len])
+}
+
 pub fn events_dirty(eng: *const Engine) bool {
   return atomic.load_u32(&eng.dirty_events, atomic.Acquire) != 0
 }
@@ -132,6 +171,44 @@ pub fn mark_events_dirty(eng: *Engine) {
 
 pub fn clear_events_dirty(eng: *Engine) {
   atomic.store_u32(&eng.dirty_events, 0, atomic.Release)
+}
+
+pub fn embeddings_dirty(eng: *const Engine) bool {
+  return eng != nil && atomic.load_u32(&eng.dirty_embeddings, atomic.Acquire) != 0
+}
+
+pub fn mark_embedding_dirty(eng: *Engine, workspace_id: i64, node_id: i64) {
+  if eng == nil || node_id <= 0 { return }
+  sync.lock(&eng.pending_emb_lock)
+  exists := false
+  for i in 0..eng.pending_emb_count {
+    if eng.pending_emb_ids[i] == node_id {
+      eng.pending_emb_ws[i] = workspace_id
+      exists = true
+      break
+    }
+  }
+  if !exists {
+    if eng.pending_emb_count < eng.pending_emb_ids.len {
+      idx := eng.pending_emb_count
+      eng.pending_emb_ws[idx] = workspace_id
+      eng.pending_emb_ids[idx] = node_id
+      eng.pending_emb_count += 1
+    } else {
+      eng.pending_emb_overflow = true
+    }
+  }
+  sync.unlock(&eng.pending_emb_lock)
+  atomic.store_u32(&eng.dirty_embeddings, 1, atomic.Release)
+}
+
+pub fn clear_embeddings_dirty(eng: *Engine) {
+  if eng == nil { return }
+  sync.lock(&eng.pending_emb_lock)
+  eng.pending_emb_count = 0
+  eng.pending_emb_overflow = false
+  sync.unlock(&eng.pending_emb_lock)
+  atomic.store_u32(&eng.dirty_embeddings, 0, atomic.Release)
 }
 
 pub fn blobs_dir(eng: *const Engine) str {
@@ -174,59 +251,109 @@ fn now_iso() str in region {
 
 pub fn open_sqlite(path: str) *Engine!io.IoErr in region {
   db := try sqlitedb.open_with_options(path, .{ caller_serialized: true })
+  return try open_db(db, path)
+}
+
+/// Opens a live PostgreSQL Trackr vault via the pure-Dyn pgwire v3 driver.
+pub fn open_postgres(dsn: str) *Engine!io.IoErr in region {
+  db := try pgdb.open(dsn)
+  return try open_db(db, dsn)
+}
+
+/// Opens either a PostgreSQL vault (`postgres://` / `postgresql://`) or a local SQLite vault.
+pub fn open_vault(target: str) *Engine!io.IoErr in region {
+  if is_postgres_dsn(target) {
+    return try open_postgres(target)
+  }
+  return try open_sqlite(target)
+}
+
+/// Opens a Trackr `Engine` on any `dyn_orm` database handle (`.Sqlite` or `.Postgres`).
+/// Runs dialect-appropriate migrations, indexes, and one-time shape sweeps.
+pub fn open_db(db: orm.Db, label: str) *Engine!io.IoErr in region {
+  db_mut := db
   region engine_migrate {
-    run_migrations(&db) catch err {
-      orm.close(&db)
+    run_migrations(&db_mut) catch err {
+      orm.close(&db_mut)
       fail err
     }
   }
   eng := #alloc(Engine)
   dev: i64 = 0
-  dev_buf: [2048]u8
-  region engine_device(dev_buf[..]) {
-    dev = load_device(&db)
+  if db_mut.dialect == .Sqlite {
+    dev_buf: [2048]u8
+    region engine_device(dev_buf[..]) {
+      dev = load_device(&db_mut)
+    }
   }
   eng.* = .{
-    db: db,
+    db: db_mut,
     device: dev,
     dirty_events: atomic.atomic_u32(1),
     blobs_dirty: true,
     boot_nonce: next_engine_boot_nonce(),
   }
-  if path.len > 0 && path != ":memory:" {
-    eng.db_path_len = slice.copy(eng.db_path_buf[..], path)
+  if label.len > 0 && label != ":memory:" && !is_postgres_dsn(label) {
+    eng.db_path_len = slice.copy(eng.db_path_buf[..], label)
+  } else if is_postgres_dsn(label) {
+    eng.pg_dsn_len = slice.copy(eng.pg_dsn_buf[..], label)
   }
   region engine_sweeps {
     bdir: str = "/tmp/trackr_memory_blobs"
     bkdir: str = ""
-    if path.len > 0 && path != ":memory:" {
-      bdir = strings.format("{}.blobs", path)
-      bkdir = strings.format("{}.backups", path)
+    if label.len > 0 && label != ":memory:" && !is_postgres_dsn(label) {
+      bdir = strings.format("{}.blobs", label)
+      bkdir = strings.format("{}.backups", label)
+    } else if is_postgres_dsn(label) {
+      // Never dump live PostgreSQL vault attachments into /tmp/trackr_memory_blobs.
+      // Honor TRACKR_BLOBS_DIR / TRACKR_BACKUPS_DIR, or fall back to persistent ~/.trackr/pg/<db>.*
+      db_slug: str = "trackr"
+      parsed_pg := parse_postgres_dsn(label) catch PostgresDsn{ database: "trackr" }
+      if parsed_pg.database.len > 0 {
+        sb := strings.make_builder(parsed_pg.database.len)
+        for i in 0..parsed_pg.database.len {
+          ch := parsed_pg.database[i]
+          ok_ch := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-'
+          if ok_ch {
+            strings.push_byte(&sb, ch)
+          } else {
+            strings.push_byte(&sb, '_')
+          }
+        }
+        cand_slug := strings.text(&sb)
+        if cand_slug.len > 0 { db_slug = cand_slug }
+      }
+      home_dir := strings.trim(process.environment_or("HOME", ""))
+      if home_dir.len > 0 {
+        bdir = strings.format("{}/.trackr/pg/{}.blobs", home_dir, db_slug)
+        bkdir = strings.format("{}/.trackr/pg/{}.backups", home_dir, db_slug)
+      } else {
+        bdir = strings.format("/tmp/trackr_pg_{}.blobs", db_slug)
+        bkdir = strings.format("/tmp/trackr_pg_{}.backups", db_slug)
+      }
     }
+    env_blobs := strings.trim(process.environment_or("TRACKR_BLOBS_DIR", ""))
+    if env_blobs.len > 0 { bdir = env_blobs }
+    env_backups := strings.trim(process.environment_or("TRACKR_BACKUPS_DIR", ""))
+    if env_backups.len > 0 { bkdir = env_backups }
     eng.blobs_dir_len = slice.copy(eng.blobs_dir_buf[..], bdir)
     eng.backups_dir_len = slice.copy(eng.backups_dir_buf[..], bkdir)
-    // Block templates become template pages first, so their blocks go through
-    // the sweeps after. Then each thing a page holds takes its one shape
-    // (unify.dyn): layout pages fold into rows before sections fold, so a
-    // section's heading takes its grid row's place, and text columns blocks
-    // (placed by then) become text where they stood. Row presets become row
-    // template pages, version-1 automations version 2, and input, integration
-    // and webhook output blocks automations; then the document reports left
-    // are made Studio documents, last.
-    if eng.device == 0 && sweep_pending(eng, "block_templates") {
-      try fold_block_templates(eng)
-      try sweep_done(eng, "block_templates")
+    if db_mut.dialect == .Sqlite {
+      if eng.device == 0 && sweep_pending(eng, "block_templates") {
+        try fold_block_templates(eng)
+        try sweep_done(eng, "block_templates")
+      }
+      try rename_builtin_columns(eng)
+      try run_shape_sweeps(eng)
+      if eng.device == 0 && sweep_pending(eng, "columns_blocks") {
+        try split_columns_blocks(eng)
+        try sweep_done(eng, "columns_blocks")
+      }
+      try fold_row_presets(eng)
+      try upgrade_v1_automations(eng)
+      try upgrade_legacy_blocks(eng)
+      try upgrade_v1_reports(eng)
     }
-    try rename_builtin_columns(eng)
-    try run_shape_sweeps(eng)
-    if eng.device == 0 && sweep_pending(eng, "columns_blocks") {
-      try split_columns_blocks(eng)
-      try sweep_done(eng, "columns_blocks")
-    }
-    try fold_row_presets(eng)
-    try upgrade_v1_automations(eng)
-    try upgrade_legacy_blocks(eng)
-    try upgrade_v1_reports(eng)
   }
   return eng
 }
@@ -248,6 +375,7 @@ pub fn open_sqlite_readonly(path: str, boot_nonce: u64) *Engine!io.IoErr in regi
     _ = orm.exec_sql(&db, "PRAGMA busy_timeout = 5000") catch 0
     _ = orm.exec_sql(&db, "PRAGMA cache_size = -16000") catch 0
     _ = orm.exec_sql(&db, "PRAGMA temp_store = MEMORY") catch 0
+    _ = orm.exec_sql(&db, "PRAGMA journal_size_limit = 67108864") catch 0
     _ = orm.exec_sql(&db, "PRAGMA mmap_size = 0") catch 0
   }
   eng := #alloc(Engine)
@@ -260,15 +388,41 @@ pub fn open_sqlite_readonly(path: str, boot_nonce: u64) *Engine!io.IoErr in regi
   return eng
 }
 
+// Opens a concurrent read-only PostgreSQL connection for the server reader pool.
+// Safe for parallel reads alongside the primary writer connection.
+pub fn open_postgres_readonly(dsn: str, boot_nonce: u64) *Engine!io.IoErr in region {
+  if dsn.len == 0 || !is_postgres_dsn(dsn) { fail .InvalidInput }
+  db := try pgdb.open(dsn)
+  _ = orm.exec_sql(&db, "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY") catch 0
+  eng := #alloc(Engine)
+  eng.* = .{
+    db: db,
+    is_readonly: true,
+    boot_nonce: boot_nonce,
+  }
+  eng.pg_dsn_len = slice.copy(eng.pg_dsn_buf[..], dsn)
+  return eng
+}
+
+pub fn copy_engine_dirs(dst: *Engine, src: *const Engine) {
+  if dst == nil || src == nil { return }
+  dst.blobs_dir_len = slice.copy(dst.blobs_dir_buf[..], src.blobs_dir_buf[..src.blobs_dir_len])
+  dst.backups_dir_len = slice.copy(dst.backups_dir_buf[..], src.backups_dir_buf[..src.backups_dir_len])
+}
+
 pub fn close_engine(eng: *Engine) {
   invalidate_model_form_cache(eng)
+  for i in 0..eng.pg_dsn_len { eng.pg_dsn_buf[i] = 0 }
+  eng.pg_dsn_len = 0
   orm.close(&eng.db)
 }
 
 // Releases idle SQLite page-cache buffers back to the OS and updates query planner stats.
 pub fn shrink_memory(eng: *const Engine) {
   if eng.db.dialect != .Sqlite { return }
-  _ = orm.exec_sql(&eng.db, "PRAGMA optimize") catch 0
+  if !eng.is_readonly {
+    _ = orm.exec_sql(&eng.db, "PRAGMA optimize") catch 0
+  }
   _ = orm.exec_sql(&eng.db, "PRAGMA shrink_memory") catch 0
 }
 
@@ -609,11 +763,12 @@ pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
 
+  node_id := try next_id(eng, "nodes")
   if in.parent_id.valid {
     _ = try orm.exec_sql(
       &eng.db,
       "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
-      try next_id(eng, "nodes"),
+      node_id,
       in.workspace_id,
       in.parent_id.value,
       kind_text,
@@ -626,7 +781,7 @@ pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
     _ = try orm.exec_sql(
       &eng.db,
       "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, NULL, {}, {}, {}, {}, {})",
-      try next_id(eng, "nodes"),
+      node_id,
       in.workspace_id,
       kind_text,
       in.title,
@@ -635,9 +790,6 @@ pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
       now,
     )
   }
-
-  id_row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
-  node_id := id_row.id
 
   for mid in model_ids {
     _ = try orm.exec_sql(
@@ -662,15 +814,91 @@ pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
   }
 
   try emit_event(eng, in.workspace_id, "node.created", orm.some<i64>(node_id), in.actor, "{}")
+  if in.body_md.len <= 512 {
+    upsert_node_embedding(eng, in.workspace_id, node_id, in.title, in.body_md) catch {}
+  } else {
+    mark_embedding_dirty(eng, in.workspace_id, node_id)
+  }
   try orm.commit(&tx)
 
   return try get_node(eng, in.workspace_id, node_id)
 }
 
-// Whether a page is a saved template (_page_template = "true"; a row
-// template also names its collection in _template_collection).
+struct NodeWsParentRow {
+  workspace_id: i64,
+  parent_id: orm.Null<i64>,
+}
+
+struct WsSettingsRow {
+  settings_dcf: str,
+}
+
+// Parses an integer setting (`key = 12`, `key = "12"`, `key: 12`, or `key: "12"`), or 0.
+pub fn settings_int(settings_dcf: str, key: str) i64 {
+  rest := settings_dcf
+  for rest.len > 0 {
+    end := strings.find_byte(rest, '\n') catch rest.len
+    line := strings.trim(rest[..end])
+    if end < rest.len {
+      rest = rest[end + 1..]
+    } else {
+      rest = rest[rest.len..]
+    }
+    if !strings.starts_with(line, key) { continue }
+    after := strings.trim(line[key.len..])
+    if after.len == 0 || (after[0] != '=' && after[0] != ':') { continue }
+    v := strings.trim(after[1..])
+    if v.len >= 2 && v[0] == '"' && v[v.len - 1] == '"' { v = v[1..v.len - 1] }
+    if !all_digits(v) { return 0 }
+    return parse.value<i64>(v) catch 0
+  }
+  return 0
+}
+
+// The workspace's Templates folder page ID (`templates_node_id` in settings_dcf), or 0.
+pub fn workspace_templates_node_id(eng: *const Engine, workspace_id: i64) i64 in region {
+  row := orm.one_sql<WsSettingsRow>(
+    &eng.db,
+    "SELECT settings_dcf FROM workspaces WHERE id = {}",
+    workspace_id,
+  ) catch { return 0 }
+  return settings_int(row.settings_dcf, "templates_node_id")
+}
+
+// True when `node_id` is `ancestor_id` or a descendant of `ancestor_id`.
+pub fn is_node_in_subtree(eng: *const Engine, workspace_id: i64, node_id: i64, ancestor_id: i64) bool in region {
+  if ancestor_id <= 0 || node_id <= 0 { return false }
+  if node_id == ancestor_id { return true }
+  cur := node_id
+  hops: i64 = 0
+  for hops < 128 {
+    p := orm.one_sql<ParentRow>(
+      &eng.db,
+      "SELECT id, parent_id FROM nodes WHERE workspace_id = {} AND id = {}",
+      workspace_id,
+      cur,
+    ) catch { return false }
+    if !p.parent_id.valid { return false }
+    if p.parent_id.value == ancestor_id { return true }
+    cur = p.parent_id.value
+    hops += 1
+  }
+  return false
+}
+
+// Whether a page is a template: either a descendant of the workspace's
+// `templates_node_id` folder, or (legacy fallback) marked `_page_template = "true"`.
 pub fn is_template_page(eng: *const Engine, node_id: i64) bool in region {
-  return current_prop_text(eng, node_id, "_page_template") == "true"
+  if current_prop_text(eng, node_id, "_page_template") == "true" { return true }
+  row := orm.one_sql<NodeWsParentRow>(
+    &eng.db,
+    "SELECT workspace_id, parent_id FROM nodes WHERE id = {}",
+    node_id,
+  ) catch { return false }
+  if !row.parent_id.valid { return false }
+  tpl_root := workspace_templates_node_id(eng, row.workspace_id)
+  if tpl_root <= 0 || node_id == tpl_root { return false }
+  return is_node_in_subtree(eng, row.workspace_id, row.parent_id.value, tpl_root)
 }
 
 // SQL that holds when the row `n` has at least one child page.
@@ -702,6 +930,10 @@ pub fn update_node(eng: *Engine, in: UpdateNode) Node!io.IoErr in region {
   defer orm.rollback_if_open(&tx)
 
   try write_node_row(eng, in, next_parent, title, body_md, view_mode, now)
+  if title != existing.title || body_md != existing.body_md {
+    _ = orm.exec_sql(&eng.db, "DELETE FROM node_embeddings WHERE node_id = {}", in.id) catch 0
+    mark_embedding_dirty(eng, in.workspace_id, in.id)
+  }
   try emit_event(eng, in.workspace_id, "node.updated", orm.some<i64>(in.id), in.actor, "{}")
   try orm.commit(&tx)
 
@@ -834,7 +1066,7 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
   }
 
   existing_props: []NodeProp
-  if in.props.len > 0 || in.delete_keys.len > 0 {
+  if in.props.len > 0 || in.delete_keys.len > 0 || (in.set_models && model_names.len > 0) {
     existing_props = try list_props(eng, node_id)
   }
 
@@ -850,7 +1082,15 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
     for p in in.props {
       #push(&combined, p)
     }
-    writes = try validate_props_for_scope(eng, ws_id, scope, model_names, combined[..])
+    writes = try validate_edited_props_for_scope(eng, ws_id, scope, model_names, combined[..], in.props)
+  } else if in.set_models && model_names.len > 0 {
+    kept_keys: [..]str
+    #reserve(&kept_keys, existing_props.len)
+    for ep in existing_props {
+      if contains_key(in.delete_keys, ep.key) { continue }
+      #push(&kept_keys, ep.key)
+    }
+    writes = extract_model_defaults(eng, ws_id, scope, model_names, kept_keys[..]) catch []
   }
 
   befores := #alloc([]str, in.props.len)
@@ -949,6 +1189,10 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
         try sync_two_way_relations_with_ctx(eng, &rel_ctx, ws_id, node_id, k, befores[i], after, upd.actor)
       }
     }
+  }
+  if title != existing.title || body_md != existing.body_md {
+    _ = orm.exec_sql(&eng.db, "DELETE FROM node_embeddings WHERE node_id = {}", node_id) catch 0
+    mark_embedding_dirty(eng, ws_id, node_id)
   }
   try orm.commit(&tx)
 
@@ -1049,7 +1293,8 @@ pub fn set_prop(eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput, act
       }
     }
     if !replaced { #push(&combined, p) }
-    validated := try validate_props_for_scope(eng, workspace_id, orm.some<i64>(node_id), mnames, combined[..])
+    edited: [1]PropInput = [p]
+    validated := try validate_edited_props_for_scope(eng, workspace_id, orm.some<i64>(node_id), mnames, combined[..], edited[..])
     tx := try orm.begin(&eng.db)
     defer orm.rollback_if_open(&tx)
     after: str = ""
@@ -1128,29 +1373,247 @@ pub fn list_props(eng: *const Engine, node_id: i64) []NodeProp!io.IoErr in regio
   )
 }
 
-fn sqlite_scan<T>(eng: *const Engine, sql_text: str, params: []const orm.Value) []T!io.IoErr in region {
-  rs := try orm.query_compiled(&eng.db, .{ sql: sql_text, params: params })
-  out := #alloc([]T, rs.rows.len)
-  for i in 0..rs.rows.len {
-    out[i] = try orm.scan_row<T>(rs.rows[i])
+fn sqlite_scan<T>(eng: *const Engine, sql_text: str, params: []const orm.Value) []T!io.IoErr in region out {
+  out_rows: []T
+  region scratch {
+    rs := try orm.query_compiled(&eng.db, .{ sql: sql_text, params: params })
+    in out {
+      out_rows = try orm.scan_rows<T>(rs.rows)
+    }
   }
-  return out
+  return out_rows
+}
+
+fn sq_col_i64(stmt: *sq.Statement, idx: usize) i64!io.IoErr {
+  col := try sq.column(stmt, idx)
+  case col.kind {
+    .Integer => { return col.integer }
+    .Float => { return #cast(i64, col.real) }
+    .Text => {
+      if col.bytes.len == 0 { fail .InvalidInput }
+      return parse.value<i64>(strings.from_bytes(col.bytes)) catch { fail .InvalidInput }
+    }
+    _ => { fail .InvalidInput }
+  }
+}
+
+fn sq_col_null_i64(stmt: *sq.Statement, idx: usize) orm.Null<i64>!io.IoErr {
+  col := try sq.column(stmt, idx)
+  case col.kind {
+    .Null => { return orm.none<i64>() }
+    .Integer => { return orm.some<i64>(col.integer) }
+    .Float => { return orm.some<i64>(#cast(i64, col.real)) }
+    .Text => {
+      if col.bytes.len == 0 { return orm.none<i64>() }
+      v := parse.value<i64>(strings.from_bytes(col.bytes)) catch { fail .InvalidInput }
+      return orm.some<i64>(v)
+    }
+    _ => { fail .InvalidInput }
+  }
+}
+
+fn sq_col_null_f64(stmt: *sq.Statement, idx: usize) orm.Null<f64>!io.IoErr {
+  col := try sq.column(stmt, idx)
+  case col.kind {
+    .Null => { return orm.none<f64>() }
+    .Float => { return orm.some<f64>(col.real) }
+    .Integer => { return orm.some<f64>(#cast(f64, col.integer)) }
+    .Text => {
+      if col.bytes.len == 0 { return orm.none<f64>() }
+      v := parse.value<f64>(strings.from_bytes(col.bytes)) catch { fail .InvalidInput }
+      return orm.some<f64>(v)
+    }
+    _ => { fail .InvalidInput }
+  }
+}
+
+fn sq_col_str(stmt: *sq.Statement, idx: usize) str!io.IoErr in region {
+  col := try sq.column(stmt, idx)
+  case col.kind {
+    .Text => {
+      if col.bytes.len == 0 { return "" }
+      return #clone(strings.from_bytes(col.bytes))
+    }
+    .Blob => {
+      if col.bytes.len == 0 { return "" }
+      return #clone(strings.from_bytes(col.bytes))
+    }
+    .Integer => { return strings.format("{}", col.integer) }
+    .Float => { return strings.format("{}", col.real) }
+    .Null => { fail .InvalidInput }
+  }
+}
+
+// Direct streaming SQLite scanners: zero ResultSet, zero []orm.Value boxing,
+// zero reflection, and 1 string copy straight into the caller's region.
+fn sqlite_scan_count(eng: *const Engine, sql_text: str, params: []const orm.Value) i64!io.IoErr {
+  if eng.db.dialect != .Sqlite {
+    region scratch {
+      rs := try orm.query_compiled(&eng.db, .{ sql: sql_text, params: params })
+      if rs.rows.len == 0 || rs.rows[0].cells.len == 0 { return 0 }
+      case rs.rows[0].cells[0] {
+        .Int(v) => { return v }
+        .Float(v) => { return #cast(i64, v) }
+        _ => { return 0 }
+      }
+    }
+  }
+  lease := try sqlitedb.prepare_bound(&eng.db, sql_text, params)
+  defer sqlitedb.lease_close(&lease)
+  stmt := sqlitedb.lease_stmt(&lease)
+  if stmt == nil { return 0 }
+  st := try sq.step(stmt)
+  if st != .Row { return 0 }
+  return try sq_col_i64(stmt, 0)
 }
 
 fn sqlite_scan_nodes(eng: *const Engine, sql_text: str, params: []const orm.Value) []Node!io.IoErr in region {
-  return try sqlite_scan<Node>(eng, sql_text, params)
+  if eng.db.dialect != .Sqlite { return try sqlite_scan<Node>(eng, sql_text, params) }
+  lease := try sqlitedb.prepare_bound(&eng.db, sql_text, params)
+  defer sqlitedb.lease_close(&lease)
+  stmt := sqlitedb.lease_stmt(&lease)
+  if stmt == nil { return [] }
+  if sq.column_count(stmt) != 8 { fail .InvalidInput }
+  rows: [..]Node
+  #reserve(&rows, 16)
+  for {
+    st := try sq.step(stmt)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    #push(&rows, Node{
+      id: try sq_col_i64(stmt, 0),
+      workspace_id: try sq_col_i64(stmt, 1),
+      parent_id: try sq_col_null_i64(stmt, 2),
+      kind: try sq_col_str(stmt, 3),
+      title: try sq_col_str(stmt, 4),
+      body_md: try sq_col_str(stmt, 5),
+      view_mode: try sq_col_str(stmt, 6),
+      updated_at: try sq_col_str(stmt, 7),
+    })
+  }
+  return rows[..]
+}
+
+fn sqlite_scan_nodes_with_omitted(eng: *const Engine, sql_text: str, params: []const orm.Value) NodesWithOmitted!io.IoErr in region {
+  lease := try sqlitedb.prepare_bound(&eng.db, sql_text, params)
+  defer sqlitedb.lease_close(&lease)
+  stmt := sqlitedb.lease_stmt(&lease)
+  if stmt == nil { return .{} }
+  if sq.column_count(stmt) != 9 { fail .InvalidInput }
+  nodes: [..]Node
+  omitted: [..]bool
+  #reserve(&nodes, 16)
+  #reserve(&omitted, 16)
+  for {
+    st := try sq.step(stmt)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    #push(&nodes, Node{
+      id: try sq_col_i64(stmt, 0),
+      workspace_id: try sq_col_i64(stmt, 1),
+      parent_id: try sq_col_null_i64(stmt, 2),
+      kind: try sq_col_str(stmt, 3),
+      title: try sq_col_str(stmt, 4),
+      body_md: try sq_col_str(stmt, 5),
+      view_mode: try sq_col_str(stmt, 6),
+      updated_at: try sq_col_str(stmt, 7),
+    })
+    #push(&omitted, (try sq_col_i64(stmt, 8)) != 0)
+  }
+  return .{ nodes: nodes[..], body_omitted: omitted[..] }
+}
+
+fn sqlite_scan_node_bodies(eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeBodyRow!io.IoErr in region {
+  if eng.db.dialect != .Sqlite { return try sqlite_scan<NodeBodyRow>(eng, sql_text, params) }
+  lease := try sqlitedb.prepare_bound(&eng.db, sql_text, params)
+  defer sqlitedb.lease_close(&lease)
+  stmt := sqlitedb.lease_stmt(&lease)
+  if stmt == nil { return [] }
+  if sq.column_count(stmt) != 2 { fail .InvalidInput }
+  rows: [..]NodeBodyRow
+  #reserve(&rows, 16)
+  for {
+    st := try sq.step(stmt)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    #push(&rows, NodeBodyRow{
+      id: try sq_col_i64(stmt, 0),
+      body_md: try sq_col_str(stmt, 1),
+    })
+  }
+  return rows[..]
 }
 
 fn sqlite_scan_props(eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeProp!io.IoErr in region {
-  return try sqlite_scan<NodeProp>(eng, sql_text, params)
+  if eng.db.dialect != .Sqlite { return try sqlite_scan<NodeProp>(eng, sql_text, params) }
+  lease := try sqlitedb.prepare_bound(&eng.db, sql_text, params)
+  defer sqlitedb.lease_close(&lease)
+  stmt := sqlitedb.lease_stmt(&lease)
+  if stmt == nil { return [] }
+  if sq.column_count(stmt) != 8 { fail .InvalidInput }
+  rows: [..]NodeProp
+  #reserve(&rows, 32)
+  for {
+    st := try sq.step(stmt)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    #push(&rows, NodeProp{
+      node_id: try sq_col_i64(stmt, 0),
+      workspace_id: try sq_col_i64(stmt, 1),
+      key: try sq_col_str(stmt, 2),
+      val_type: try sq_col_str(stmt, 3),
+      val_text: try sq_col_str(stmt, 4),
+      val_num: try sq_col_null_f64(stmt, 5),
+      val_bool: try sq_col_null_i64(stmt, 6),
+      val_dcf: try sq_col_str(stmt, 7),
+    })
+  }
+  return rows[..]
 }
 
 fn sqlite_scan_node_models(eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeModelRow!io.IoErr in region {
-  return try sqlite_scan<NodeModelRow>(eng, sql_text, params)
+  if eng.db.dialect != .Sqlite { return try sqlite_scan<NodeModelRow>(eng, sql_text, params) }
+  lease := try sqlitedb.prepare_bound(&eng.db, sql_text, params)
+  defer sqlitedb.lease_close(&lease)
+  stmt := sqlitedb.lease_stmt(&lease)
+  if stmt == nil { return [] }
+  if sq.column_count(stmt) != 2 { fail .InvalidInput }
+  rows: [..]NodeModelRow
+  #reserve(&rows, 16)
+  for {
+    st := try sq.step(stmt)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    #push(&rows, NodeModelRow{
+      node_id: try sq_col_i64(stmt, 0),
+      name: try sq_col_str(stmt, 1),
+    })
+  }
+  return rows[..]
 }
 
 fn sqlite_scan_blocks(eng: *const Engine, sql_text: str, params: []const orm.Value) []ContainerBlock!io.IoErr in region {
-  return try sqlite_scan<ContainerBlock>(eng, sql_text, params)
+  if eng.db.dialect != .Sqlite { return try sqlite_scan<ContainerBlock>(eng, sql_text, params) }
+  lease := try sqlitedb.prepare_bound(&eng.db, sql_text, params)
+  defer sqlitedb.lease_close(&lease)
+  stmt := sqlitedb.lease_stmt(&lease)
+  if stmt == nil { return [] }
+  if sq.column_count(stmt) != 5 { fail .InvalidInput }
+  rows: [..]ContainerBlock
+  #reserve(&rows, 16)
+  for {
+    st := try sq.step(stmt)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    #push(&rows, ContainerBlock{
+      id: try sq_col_i64(stmt, 0),
+      workspace_id: try sq_col_i64(stmt, 1),
+      container_id: try sq_col_i64(stmt, 2),
+      kind: try sq_col_str(stmt, 3),
+      config_dcf: try sq_col_str(stmt, 4),
+    })
+  }
+  return rows[..]
 }
 
 pub fn list_automation_blocks(eng: *const Engine, workspace_id: i64) []ContainerBlock!io.IoErr in region {
@@ -1254,6 +1717,74 @@ pub fn list_nodes_by_ids(eng: *const Engine, workspace_id: i64, ids: []const i64
   return out[..]
 }
 
+pub struct NodeTitleRow {
+  id: i64,
+  title: str,
+}
+
+fn sqlite_scan_node_titles(eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeTitleRow!io.IoErr in region {
+  if eng.db.dialect != .Sqlite { return try sqlite_scan<NodeTitleRow>(eng, sql_text, params) }
+  lease := try sqlitedb.prepare_bound(&eng.db, sql_text, params)
+  defer sqlitedb.lease_close(&lease)
+  stmt := sqlitedb.lease_stmt(&lease)
+  if stmt == nil { return [] }
+  if sq.column_count(stmt) != 2 { fail .InvalidInput }
+  rows: [..]NodeTitleRow
+  #reserve(&rows, 16)
+  for {
+    st := try sq.step(stmt)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    #push(&rows, NodeTitleRow{
+      id: try sq_col_i64(stmt, 0),
+      title: try sq_col_str(stmt, 1),
+    })
+  }
+  return rows[..]
+}
+
+pub fn list_node_titles_by_ids(eng: *const Engine, workspace_id: i64, ids: []const i64) []NodeTitleRow!io.IoErr in region dst {
+  if ids.len == 0 { return [] }
+  single_chunk := ids.len <= 500
+  out: [..]NodeTitleRow
+  if !single_chunk { #reserve(&out, ids.len) }
+  chunk_start: usize = 0
+  for chunk_start < ids.len {
+    chunk_end := chunk_start + 500
+    if chunk_end > ids.len { chunk_end = ids.len }
+    chunk := ids[chunk_start..chunk_end]
+    sql_buf: [12288]u8
+    region title_ids_scratch(sql_buf[..]) {
+      b := strings.make_builder(128 + chunk.len * 8)
+      if eng.db.dialect == .Sqlite {
+        strings.push(&b, "SELECT id, title FROM nodes WHERE workspace_id = ? AND id IN (")
+        append_i64_list(&b, chunk)
+        strings.push(&b, ") ORDER BY id ASC")
+        params: [1]orm.Value = [.Int(workspace_id)]
+        in dst {
+          part := try sqlite_scan_node_titles(eng, strings.text(&b), params[..])
+          if single_chunk { return part }
+          #reserve(&out, out.len + part.len)
+          for r in part { #push(&out, r) }
+        }
+      } else {
+        strings.push(&b, "SELECT id, title FROM nodes WHERE workspace_id = {} AND id IN (")
+        append_i64_list(&b, chunk)
+        strings.push(&b, ") ORDER BY id ASC")
+        params: [1]orm.Value = [.Int(workspace_id)]
+        in dst {
+          part := try orm.query_expr<NodeTitleRow>(&eng.db, .{ sql: strings.text(&b), params: params[..] })
+          if single_chunk { return part }
+          #reserve(&out, out.len + part.len)
+          for r in part { #push(&out, r) }
+        }
+      }
+    }
+    chunk_start = chunk_end
+  }
+  return out[..]
+}
+
 pub struct NodeBodyRow {
   id: i64,
   body_md: str,
@@ -1278,7 +1809,7 @@ pub fn list_node_bodies_by_ids(eng: *const Engine, workspace_id: i64, ids: []con
         strings.push(&b, ") ORDER BY id ASC")
         params: [1]orm.Value = [.Int(workspace_id)]
         in dst {
-          part := try sqlite_scan<NodeBodyRow>(eng, strings.text(&b), params[..])
+          part := try sqlite_scan_node_bodies(eng, strings.text(&b), params[..])
           if single_chunk { return part }
           #reserve(&out, out.len + part.len)
           for r in part { #push(&out, r) }
@@ -1590,8 +2121,25 @@ pub fn search_nodes(
       for _ in 0..1 {
         fts_rows = sqlite_scan_nodes(
           eng,
-          "WITH fts_hits AS (SELECT nodes_fts.rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts INNER JOIN nodes n ON n.id = nodes_fts.rowid WHERE nodes_fts MATCH ? AND n.workspace_id = ? LIMIT 500), prop_hits AS (SELECT np.node_id AS id, 0.0 AS rank FROM node_props_fts pf INNER JOIN node_props np ON np.rowid = pf.rowid WHERE node_props_fts MATCH ? AND np.workspace_id = ? LIMIT 500), att_hits AS (SELECT at.node_id AS id, 0.5 AS rank FROM attachment_text_fts af INNER JOIN attachment_text at ON at.attachment_id = af.rowid WHERE attachment_text_fts MATCH ? AND at.workspace_id = ? AND at.node_id IS NOT NULL LIMIT 500), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT id, rank FROM prop_hits UNION ALL SELECT id, rank FROM att_hits) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT ?",
+          "WITH fts_hits AS (SELECT nodes_fts.rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts INNER JOIN nodes n ON n.id = nodes_fts.rowid WHERE nodes_fts MATCH ? AND n.workspace_id = ? LIMIT 500), prop_hits AS (SELECT np.node_id AS id, 0.0 AS rank FROM node_props_fts pf INNER JOIN node_props np ON np.rowid = pf.rowid WHERE node_props_fts MATCH ? AND np.workspace_id = ? LIMIT 500), att_hits AS (SELECT at.node_id AS id, 0.5 AS rank FROM attachment_text_fts af INNER JOIN attachment_text at ON at.attachment_id = af.rowid WHERE attachment_text_fts MATCH ? AND at.workspace_id = ? AND at.node_id IS NOT NULL LIMIT 500), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT id, rank FROM prop_hits UNION ALL SELECT id, rank FROM att_hits) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT ?",
           fts_params[..],
+        ) catch {
+          fts_ran = false
+          break
+        }
+      }
+    } else if eng.db.dialect == .Postgres {
+      fts_ran = true
+      for _ in 0..1 {
+        fts_rows = orm.query_sql<Node>(
+          &eng.db,
+          "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') AND (to_tsvector('simple', coalesce(n.title, '') || ' ' || coalesce(n.body_md, '')) @@ plainto_tsquery('simple', {}) OR EXISTS (SELECT 1 FROM node_props np WHERE np.node_id = n.id AND to_tsvector('simple', coalesce(np.val_text, '')) @@ plainto_tsquery('simple', {}))) ORDER BY CASE WHEN n.title ILIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, ts_rank(to_tsvector('simple', coalesce(n.title, '') || ' ' || coalesce(n.body_md, '')), plainto_tsquery('simple', {})) DESC, n.id ASC LIMIT {}",
+          workspace_id,
+          trimmed,
+          trimmed,
+          pattern,
+          trimmed,
+          limit,
         ) catch {
           fts_ran = false
           break
@@ -1602,7 +2150,7 @@ pub fn search_nodes(
       for _ in 0..1 {
         fts_rows = orm.query_sql<Node>(
           &eng.db,
-          "WITH fts_hits AS (SELECT nodes_fts.rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts INNER JOIN nodes n ON n.id = nodes_fts.rowid WHERE nodes_fts MATCH {} AND n.workspace_id = {} LIMIT 500), prop_hits AS (SELECT np.node_id AS id, 0.0 AS rank FROM node_props_fts pf INNER JOIN node_props np ON np.rowid = pf.rowid WHERE node_props_fts MATCH {} AND np.workspace_id = {} LIMIT 500), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT id, rank FROM prop_hits) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT {}",
+          "WITH fts_hits AS (SELECT nodes_fts.rowid AS id, bm25(nodes_fts) AS rank FROM nodes_fts INNER JOIN nodes n ON n.id = nodes_fts.rowid WHERE nodes_fts MATCH {} AND n.workspace_id = {} LIMIT 500), prop_hits AS (SELECT np.node_id AS id, 0.0 AS rank FROM node_props_fts pf INNER JOIN node_props np ON np.rowid = pf.rowid WHERE node_props_fts MATCH {} AND np.workspace_id = {} LIMIT 500), hits AS (SELECT id, rank FROM fts_hits UNION ALL SELECT id, rank FROM prop_hits) SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM (SELECT id, MIN(rank) AS rank FROM hits GROUP BY id) h INNER JOIN nodes n ON n.id = h.id WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, h.rank ASC, n.id ASC LIMIT {}",
           fts_q,
           workspace_id,
           fts_q,
@@ -1630,13 +2178,13 @@ pub fn search_nodes(
     ]
     return try sqlite_scan_nodes(
       eng,
-      "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) AND (n.title LIKE ? ESCAPE '\\' OR n.body_md LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM node_props np WHERE np.node_id = n.id AND np.val_text LIKE ? ESCAPE '\\')) ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, n.id ASC LIMIT ?",
+      "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') AND (n.title LIKE ? ESCAPE '\\' OR n.body_md LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM node_props np WHERE np.node_id = n.id AND np.val_text LIKE ? ESCAPE '\\')) ORDER BY CASE WHEN n.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, n.id ASC LIMIT ?",
       fb_params[..],
     )
   }
   return try orm.query_sql<Node>(
     &eng.db,
-    "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) AND (n.title LIKE {} ESCAPE '\\' OR n.body_md LIKE {} ESCAPE '\\' OR EXISTS (SELECT 1 FROM node_props np WHERE np.node_id = n.id AND np.val_text LIKE {} ESCAPE '\\')) ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, n.id ASC LIMIT {}",
+    "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') AND (n.title LIKE {} ESCAPE '\\' OR n.body_md LIKE {} ESCAPE '\\' OR EXISTS (SELECT 1 FROM node_props np WHERE np.node_id = n.id AND np.val_text LIKE {} ESCAPE '\\')) ORDER BY CASE WHEN n.title LIKE {} ESCAPE '\\' THEN 0 ELSE 1 END, n.id ASC LIMIT {}",
     workspace_id,
     pattern,
     pattern,
@@ -1654,6 +2202,11 @@ pub fn set_node_models(
 ) !io.IoErr in region {
   node := try get_node(eng, workspace_id, node_id)
   scope_start := orm.some<i64>(node.id)
+  existing_props := try list_props(eng, node_id)
+  existing_keys := #alloc([]str, existing_props.len)
+  for i in 0..existing_props.len { existing_keys[i] = existing_props[i].key }
+  defaults := extract_model_defaults(eng, workspace_id, scope_start, model_names, existing_keys) catch []
+
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
 
@@ -1668,6 +2221,9 @@ pub fn set_node_models(
         m.id,
       )
     }
+  }
+  for dp in defaults {
+    try upsert_prop_in_tx(eng, workspace_id, node_id, dp)
   }
   try orm.commit(&tx)
 }
@@ -1703,7 +2259,7 @@ pub fn workspace_body_stats(eng: *const Engine, workspace_id: i64) WorkspaceBody
   return .{ count: c_row.id, total_bytes: t_row.id }
 }
 
-fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, ph: str, b: *strings.Builder, params: *[..]orm.Value) in region {
+fn build_collection_query_sql(q: CollectionQuery, exclude_templates_root: i64, with_omitted_col: bool, ph: str, b: *strings.Builder, params: *[..]orm.Value) in region {
   if q.model.valid || q.prop_key.valid {
     strings.push(b, "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, ")
   } else {
@@ -1763,6 +2319,12 @@ fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, ph: st
     strings.push(b, " AND NOT ")
     strings.push(b, TrashedNodeSql)
     strings.push(b, " AND NOT EXISTS (SELECT 1 FROM node_props tq WHERE tq.node_id = n.id AND tq.key IN ('_page_template', '_template_collection'))")
+    if exclude_templates_root > 0 {
+      strings.push(b, " AND n.id NOT IN (WITH RECURSIVE tpl_sub(id) AS (SELECT id FROM nodes WHERE parent_id = ")
+      strings.push(b, ph)
+      strings.push(b, " UNION SELECT c.id FROM nodes c JOIN tpl_sub ON c.parent_id = tpl_sub.id) SELECT id FROM tpl_sub)")
+      #push(params, .Int(exclude_templates_root))
+    }
   }
 
   if q.has_children.valid {
@@ -1801,13 +2363,24 @@ fn build_collection_query_sql(q: CollectionQuery, with_omitted_col: bool, ph: st
   #push(params, .Int(#cast(i64, q.offset)))
 }
 
+fn collection_templates_exclude_root(eng: *const Engine, q: CollectionQuery) i64 in region {
+  if !q.live_only { return 0 }
+  tpl_root := workspace_templates_node_id(eng, q.workspace_id)
+  if tpl_root <= 0 { return 0 }
+  if q.container_id.valid && is_node_in_subtree(eng, q.workspace_id, q.container_id.value, tpl_root) {
+    return 0
+  }
+  return tpl_root
+}
+
 pub fn query_collection(eng: *const Engine, q: CollectionQuery) []Node!io.IoErr in region {
   b := strings.make_builder(640)
   params: [..]orm.Value
-  #reserve(&params, 10)
+  #reserve(&params, 12)
   ph: str = "{}"
   if eng.db.dialect == .Sqlite { ph = "?" }
-  build_collection_query_sql(q, false, ph, &b, &params)
+  tpl_excl := collection_templates_exclude_root(eng, q)
+  build_collection_query_sql(q, tpl_excl, false, ph, &b, &params)
   if eng.db.dialect == .Sqlite { return try sqlite_scan_nodes(eng, strings.text(&b), params[..]) }
   return try orm.query_expr<Node>(&eng.db, .{
     sql: strings.text(&b),
@@ -1827,19 +2400,18 @@ pub fn query_collection_with_omitted(eng: *const Engine, q: CollectionQuery) Nod
   }
   b := strings.make_builder(640)
   params: [..]orm.Value
-  #reserve(&params, 10)
+  #reserve(&params, 12)
   ph: str = "{}"
   if eng.db.dialect == .Sqlite { ph = "?" }
-  build_collection_query_sql(q, true, ph, &b, &params)
-  rows: []NodeBodyFlagRow
+  tpl_excl := collection_templates_exclude_root(eng, q)
+  build_collection_query_sql(q, tpl_excl, true, ph, &b, &params)
   if eng.db.dialect == .Sqlite {
-    rows = try sqlite_scan<NodeBodyFlagRow>(eng, strings.text(&b), params[..])
-  } else {
-    rows = try orm.query_expr<NodeBodyFlagRow>(&eng.db, .{
-      sql: strings.text(&b),
-      params: params[..],
-    })
+    return try sqlite_scan_nodes_with_omitted(eng, strings.text(&b), params[..])
   }
+  rows := try orm.query_expr<NodeBodyFlagRow>(&eng.db, .{
+    sql: strings.text(&b),
+    params: params[..],
+  })
   nodes := #alloc([]Node, rows.len)
   omitted := #alloc([]bool, rows.len)
   for i in 0..rows.len {

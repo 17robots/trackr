@@ -1,0 +1,842 @@
+// Hybrid FTS5 + Local Semantic Vector Search Engine.
+//
+// Combines SQLite FTS5 BM25 lexical matching with deterministic 128-dimensional
+// character n-gram + word unigram/bigram hashed dense embeddings via Reciprocal
+// Rank Fusion (RRF). Works 100% locally with zero external API keys, runs safely
+// on read-only WAL reader connections, and stores compact dialect-portable vectors
+// in `node_embeddings` (also accepting externally generated vectors).
+
+use "core/io"
+use "core/strings"
+use "core/sync/atomic"
+use "std/sync"
+use orm "../deps/dyn_orm/orm"
+use sqlitedb "../deps/dyn_orm/sqlite"
+use sq "vendor/sqlite"
+
+pub const SemanticDims: usize = 128
+pub const SemanticBlobBytes: usize = SemanticDims * 2
+
+pub struct HybridSearchHit {
+  node: Node,
+  score: f64,
+  semantic_score: f64,
+  fts_rank: i64,
+}
+
+struct NodeEmbeddingRow {
+  node_id: i64,
+  model: str,
+  dims: i64,
+  vec_hex: str,
+  vec_blob: orm.Null<[]const u8>,
+  text_hash: str,
+}
+
+struct CompactEmbeddingRow {
+  node_id: i64,
+  vec_blob: orm.Null<[]const u8>,
+  vec_hex: str,
+}
+
+struct ScoredId {
+  node_id: i64,
+  score: f64,
+  semantic_score: f64,
+  fts_rank: i64,
+}
+
+pub fn ensure_semantic_search_tables(db: *const orm.Db) !io.IoErr in region {
+  try exec_ddl_dialect(
+    db,
+    "CREATE TABLE IF NOT EXISTS node_embeddings (node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, model TEXT NOT NULL DEFAULT 'local-ngram-128', dims INTEGER NOT NULL DEFAULT 128, vec_hex TEXT NOT NULL DEFAULT '', vec_blob BLOB, text_hash TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)",
+  )
+  if db.dialect == .Sqlite {
+    try add_column_if_missing(db, "node_embeddings", "vec_blob", "BLOB")
+  } else if db.dialect == .Postgres {
+    _ = orm.exec_sql(db, "ALTER TABLE node_embeddings ADD COLUMN IF NOT EXISTS vec_blob BYTEA") catch 0
+  }
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_node_embeddings_ws ON node_embeddings(workspace_id, node_id)",
+  ) catch 0
+}
+
+fn sqrt_f64(x: f64) f64 {
+  if x <= 0.0 { return 0.0 }
+  // Range-reduce x into [1, 4) so Newton-Raphson converges in <= 6 iterations
+  // regardless of magnitude (e.g., long documents with norm_sq ~ 1e9).
+  scaled := x
+  factor: f64 = 1.0
+  for scaled >= 4.0 {
+    scaled *= 0.25
+    factor *= 2.0
+  }
+  for scaled < 1.0 {
+    scaled *= 4.0
+    factor *= 0.5
+  }
+  g: f64 = 0.5 * (1.0 + scaled)
+  for _ in 0..10 {
+    next := 0.5 * (g + scaled / g)
+    if next == g { break }
+    g = next
+  }
+  return g * factor
+}
+
+fn mix_u64_byte(h: u64, b: u8) u64 {
+  r := (((h & 0x01FFFFFFFFFFFFFF) << 7) | (h >> 57)) ^ #cast(u64, b)
+  return r ^ (r >> 17) ^ ((r & 0x000FFFFFFFFFFFFF) << 11) ^ 0x9e3779b97f4a7c15
+}
+
+fn fnv1a_64(data: str, seed: u64) u64 {
+  h: u64 = seed
+  for i in 0..data.len {
+    h = mix_u64_byte(h, data[i])
+  }
+  return h
+}
+
+fn hash_bytes_64(data: []const u8, seed: u64) u64 {
+  h: u64 = seed
+  for i in 0..data.len {
+    h = mix_u64_byte(h, data[i])
+  }
+  return h
+}
+
+fn is_token_byte(c: u8) bool {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 0x80
+}
+
+fn to_lower_ascii(c: u8) u8 {
+  if c >= 'A' && c <= 'Z' { return c + 32 }
+  return c
+}
+
+fn add_feature(vec: []f64, feat: []const u8, weight: f64) {
+  if feat.len == 0 { return }
+  h1 := hash_bytes_64(feat, 14695981039346656037)
+  h2 := hash_bytes_64(feat, 1099511628211 ^ 0x9e3779b97f4a7c15)
+  idx := #cast(usize, h1 % #cast(u64, SemanticDims))
+  sign: f64 = 1.0
+  if (h2 & 1) == 1 { sign = -1.0 }
+  vec[idx] += sign * weight
+}
+
+fn accumulate_text_features(vec: []f64, text: str, weight: f64) in region {
+  if text.len == 0 { return }
+  // Cap inspected text per document for fast bounded indexing on massive pages.
+  max_len: usize = text.len
+  if max_len > 16384 { max_len = 16384 }
+
+  // Normalize to lowercase ASCII token stream & emit unigrams, bigrams, and char 3/4-grams.
+  tok_buf: [64]u8
+  prev_buf: [64]u8
+  prev_len: usize = 0
+  bi_buf: [130]u8
+  i: usize = 0
+  for i < max_len {
+    for i < max_len && !is_token_byte(text[i]) { i += 1 }
+    if i >= max_len { break }
+    tlen: usize = 0
+    for i < max_len && is_token_byte(text[i]) {
+      if tlen < 64 {
+        tok_buf[tlen] = to_lower_ascii(text[i])
+        tlen += 1
+      }
+      i += 1
+    }
+    if tlen < 2 { continue }
+    tok := tok_buf[..tlen]
+    // Whole-word unigram feature (strongest lexical signal).
+    add_feature(vec, tok, weight * 1.6)
+    // Character 3-grams and 4-grams capture morphology, stems, and fuzzy similarity.
+    if tlen >= 3 {
+      for k in 0..(tlen - 2) {
+        add_feature(vec, tok[k..(k + 3)], weight * 0.55)
+      }
+    }
+    if tlen >= 4 {
+      for k in 0..(tlen - 3) {
+        add_feature(vec, tok[k..(k + 4)], weight * 0.75)
+      }
+    }
+    // Word bigram captures phrase semantics.
+    if prev_len > 0 && prev_len + 1 + tlen <= 130 {
+      for k in 0..prev_len { bi_buf[k] = prev_buf[k] }
+      bi_buf[prev_len] = ' '
+      for k in 0..tlen { bi_buf[prev_len + 1 + k] = tok_buf[k] }
+      add_feature(vec, bi_buf[..(prev_len + 1 + tlen)], weight * 1.1)
+    }
+    for k in 0..tlen { prev_buf[k] = tok_buf[k] }
+    prev_len = tlen
+  }
+}
+
+/// Computes a deterministic L2-normalized 128-dim local semantic embedding
+/// from a page's title (boosted 2.5x) and Markdown body.
+pub fn embed_text_local(title: str, body_md: str) [SemanticDims]f64 in region {
+  vec: [SemanticDims]f64
+  for i in 0..SemanticDims { vec[i] = 0.0 }
+  accumulate_text_features(vec[..], title, 2.5)
+  accumulate_text_features(vec[..], body_md, 1.0)
+  norm_sq: f64 = 0.0
+  for i in 0..SemanticDims {
+    norm_sq += vec[i] * vec[i]
+  }
+  if norm_sq > 1e-12 {
+    inv := 1.0 / sqrt_f64(norm_sq)
+    for i in 0..SemanticDims {
+      vec[i] *= inv
+    }
+  }
+  return vec
+}
+
+/// Computes cosine similarity (dot product) of two L2-normalized vectors.
+pub fn cosine_similarity(a: [SemanticDims]f64, b: [SemanticDims]f64) f64 {
+  dot: f64 = 0.0
+  for i in 0..SemanticDims {
+    dot += a[i] * b[i]
+  }
+  return dot
+}
+
+/// Computes cosine similarity directly from a pre-scaled query vector (`qvec / 32767.0`)
+/// and a compact 256-byte little-endian `i16` binary embedding with zero allocation.
+pub fn cosine_similarity_blob(qvec_scaled: [SemanticDims]f64, raw: []const u8) f64 {
+  if raw.len < SemanticBlobBytes { return 0.0 }
+  dot: f64 = 0.0
+  for i in 0..SemanticDims {
+    off := i * 2
+    lo := #cast(u16, raw[off])
+    hi := #cast(u16, raw[off + 1])
+    u: u16 = lo | (hi << 8)
+    q := #cast(i16, u)
+    dot += qvec_scaled[i] * #cast(f64, q)
+  }
+  return dot
+}
+
+/// Computes cosine similarity directly from a pre-scaled query vector (`qvec / 32767.0`)
+/// and a quantized hex embedding string with zero intermediate vector allocation.
+fn cosine_similarity_hex(qvec_scaled: [SemanticDims]f64, hex_str: str) f64 {
+  if hex_str.len < SemanticDims * 4 { return 0.0 }
+  dot: f64 = 0.0
+  for i in 0..SemanticDims {
+    off := i * 4
+    n0 := #cast(u16, parse_hex_nibble(hex_str[off]))
+    n1 := #cast(u16, parse_hex_nibble(hex_str[off + 1]))
+    n2 := #cast(u16, parse_hex_nibble(hex_str[off + 2]))
+    n3 := #cast(u16, parse_hex_nibble(hex_str[off + 3]))
+    u: u16 = (n0 << 12) | (n1 << 8) | (n2 << 4) | n3
+    q := #cast(i64, u) - 32768
+    dot += qvec_scaled[i] * #cast(f64, q)
+  }
+  return dot
+}
+
+/// Inserts a candidate into a bounded descending top-K list sorted by `semantic_score`.
+fn insert_top_k_semantic(top: *[..]ScoredId, item: ScoredId, max_k: usize) in region {
+  if max_k == 0 { return }
+  if top.len >= max_k && item.semantic_score <= top[top.len - 1].semantic_score {
+    return
+  }
+  if top.len < max_k {
+    #push(top, item)
+  } else {
+    top[top.len - 1] = item
+  }
+  j := top.len - 1
+  for j > 0 && top[j - 1].semantic_score < top[j].semantic_score {
+    tmp := top[j - 1]
+    top[j - 1] = top[j]
+    top[j] = tmp
+    j -= 1
+  }
+}
+
+fn hex_nibble(n: u8) u8 {
+  if n < 10 { return '0' + n }
+  return 'a' + (n - 10)
+}
+
+fn parse_hex_nibble(c: u8) u8 {
+  if c >= '0' && c <= '9' { return c - '0' }
+  if c >= 'a' && c <= 'f' { return 10 + (c - 'a') }
+  if c >= 'A' && c <= 'F' { return 10 + (c - 'A') }
+  return 0
+}
+
+/// Encodes a 128-dim L2-normalized vector into a compact 256-byte little-endian int16 blob.
+pub fn encode_vec_blob(v: [SemanticDims]f64) [SemanticBlobBytes]u8 {
+  out: [SemanticBlobBytes]u8
+  for i in 0..SemanticDims {
+    x := v[i]
+    if x > 1.0 { x = 1.0 }
+    if x < -1.0 { x = -1.0 }
+    q := #cast(i64, x * 32767.0)
+    if q < -32767 { q = -32767 }
+    if q > 32767 { q = 32767 }
+    u := #cast(u16, #cast(i16, q))
+    out[i * 2] = #cast(u8, u & 0xFF)
+    out[i * 2 + 1] = #cast(u8, (u >> 8) & 0xFF)
+  }
+  return out
+}
+
+/// Decodes a compact 256-byte little-endian int16 blob back into a 128-dim vector.
+pub fn decode_vec_blob(raw: []const u8) [SemanticDims]f64 {
+  out: [SemanticDims]f64
+  for i in 0..SemanticDims { out[i] = 0.0 }
+  if raw.len < SemanticBlobBytes { return out }
+  for i in 0..SemanticDims {
+    off := i * 2
+    lo := #cast(u16, raw[off])
+    hi := #cast(u16, raw[off + 1])
+    u: u16 = lo | (hi << 8)
+    q := #cast(i16, u)
+    out[i] = #cast(f64, q) / 32767.0
+  }
+  return out
+}
+
+pub fn encode_vec_hex(v: [SemanticDims]f64) str in region {
+  b := strings.make_builder(SemanticDims * 4)
+  for i in 0..SemanticDims {
+    x := v[i]
+    if x > 1.0 { x = 1.0 }
+    if x < -1.0 { x = -1.0 }
+    q := #cast(i64, x * 32767.0)
+    if q < -32767 { q = -32767 }
+    if q > 32767 { q = 32767 }
+    u := #cast(u16, q + 32768)
+    strings.push_byte(&b, hex_nibble(#cast(u8, (u >> 12) & 0xF)))
+    strings.push_byte(&b, hex_nibble(#cast(u8, (u >> 8) & 0xF)))
+    strings.push_byte(&b, hex_nibble(#cast(u8, (u >> 4) & 0xF)))
+    strings.push_byte(&b, hex_nibble(#cast(u8, u & 0xF)))
+  }
+  return strings.text(&b)
+}
+
+pub fn decode_vec_hex(hex_str: str) [SemanticDims]f64 {
+  out: [SemanticDims]f64
+  for i in 0..SemanticDims { out[i] = 0.0 }
+  if hex_str.len < SemanticDims * 4 { return out }
+  for i in 0..SemanticDims {
+    off := i * 4
+    n0 := #cast(u16, parse_hex_nibble(hex_str[off]))
+    n1 := #cast(u16, parse_hex_nibble(hex_str[off + 1]))
+    n2 := #cast(u16, parse_hex_nibble(hex_str[off + 2]))
+    n3 := #cast(u16, parse_hex_nibble(hex_str[off + 3]))
+    u: u16 = (n0 << 12) | (n1 << 8) | (n2 << 4) | n3
+    q := #cast(i64, u) - 32768
+    out[i] = #cast(f64, q) / 32767.0
+  }
+  return out
+}
+
+fn node_text_hash(title: str, body_md: str) str in region {
+  h := fnv1a_64(title, 14695981039346656037)
+  h = fnv1a_64("\n", h)
+  h = fnv1a_64(body_md, h)
+  return strings.format("{}", h)
+}
+
+/// Upserts the compact 256-byte binary local semantic embedding for a single node.
+pub fn upsert_node_embedding(
+  eng: *const Engine,
+  workspace_id: i64,
+  node_id: i64,
+  title: str,
+  body_md: str,
+) !io.IoErr in region {
+  vec := embed_text_local(title, body_md)
+  blob := encode_vec_blob(vec)
+  thash := node_text_hash(title, body_md)
+  now := now_iso()
+  _ = try orm.exec_sql(
+    &eng.db,
+    "INSERT INTO node_embeddings (node_id, workspace_id, model, dims, vec_hex, vec_blob, text_hash, updated_at) VALUES ({}, {}, 'local-ngram-128', 128, '', {}, {}, {}) ON CONFLICT(node_id) DO UPDATE SET vec_hex = '', vec_blob = excluded.vec_blob, text_hash = excluded.text_hash, model = excluded.model, dims = excluded.dims, updated_at = excluded.updated_at",
+    node_id,
+    workspace_id,
+    orm.Value.Blob(blob[..]),
+    thash,
+    now,
+  )
+}
+
+/// Incrementally embeds live nodes in `workspace_id` that do not yet have a
+/// `node_embeddings` row (e.g., recently patched/created nodes). Safe no-op on
+/// read-only WAL reader connections.
+pub fn flush_workspace_missing_embeddings(
+  eng: *const Engine,
+  workspace_id: i64,
+  max_batch: i64,
+) i64!io.IoErr in region {
+  if eng == nil || eng.is_readonly { return 0 }
+  lim := max_batch
+  if lim <= 0 { lim = 128 }
+  missing := orm.query_sql<Node>(
+    &eng.db,
+    "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_embeddings e ON e.node_id = n.id WHERE n.workspace_id = {} AND e.node_id IS NULL AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY n.id DESC LIMIT {}",
+    workspace_id,
+    lim,
+  ) catch []
+  if missing.len == 0 { return 0 }
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
+  updated: i64 = 0
+  for n in missing {
+    try upsert_node_embedding(eng, workspace_id, n.id, n.title, n.body_md)
+    updated += 1
+  }
+  try orm.commit(&tx)
+  return updated
+}
+
+/// Background-tick flusher: drains nodes marked dirty by `patch_node` / `update_node`
+/// and computes + writes their compact binary embeddings in a single batch transaction
+/// outside the hot HTTP write path.
+pub fn flush_dirty_embeddings(eng: *Engine, gate: *sq.Gate) i64 {
+  if eng == nil || eng.is_readonly || !embeddings_dirty(eng) { return 0 }
+  ws_snap: [64]i64
+  id_snap: [64]i64
+  count: usize = 0
+  overflow := false
+  {
+    sync.lock(&eng.pending_emb_lock)
+    count = eng.pending_emb_count
+    for i in 0..count {
+      ws_snap[i] = eng.pending_emb_ws[i]
+      id_snap[i] = eng.pending_emb_ids[i]
+    }
+    overflow = eng.pending_emb_overflow
+    eng.pending_emb_count = 0
+    eng.pending_emb_overflow = false
+    sync.unlock(&eng.pending_emb_lock)
+    atomic.store_u32(&eng.dirty_embeddings, 0, atomic.Release)
+  }
+  if count == 0 && !overflow { return 0 }
+
+  updated: i64 = 0
+  more_pending := false
+  region flush_reg(label: "core.flush_dirty_embeddings", limit: 16 * 1024 * 1024) {
+    sq.checkout(gate)
+    defer sq.checkin(gate)
+    if count > 0 {
+      tx_open := false
+      tx := orm.begin(&eng.db) catch { return 0 }
+      tx_open = true
+      defer { if tx_open { orm.rollback_if_open(&tx) } }
+      for i in 0..count {
+        n := get_node(eng, ws_snap[i], id_snap[i]) catch { continue }
+        upsert_node_embedding(eng, n.workspace_id, n.id, n.title, n.body_md) catch { continue }
+        updated += 1
+      }
+      orm.commit(&tx) catch {}
+      tx_open = false
+    }
+    if overflow {
+      ws_list := list_workspaces(eng) catch []
+      for w in ws_list {
+        flushed := flush_workspace_missing_embeddings(eng, w.id, 128) catch 0
+        updated += flushed
+        if flushed >= 128 { more_pending = true }
+      }
+    }
+  }
+  if more_pending {
+    sync.lock(&eng.pending_emb_lock)
+    eng.pending_emb_overflow = true
+    sync.unlock(&eng.pending_emb_lock)
+    atomic.store_u32(&eng.dirty_embeddings, 1, atomic.Release)
+  }
+  return updated
+}
+
+/// Reindexes semantic embeddings for all live nodes in a workspace whose content changed.
+/// Returns the number of nodes updated.
+pub fn reindex_workspace_embeddings(eng: *const Engine, workspace_id: i64) i64!io.IoErr in region {
+  nodes := try orm.query_sql<Node>(
+    &eng.db,
+    "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY n.id ASC",
+    workspace_id,
+  )
+  existing := orm.query_sql<NodeEmbeddingRow>(
+    &eng.db,
+    "SELECT node_id, model, dims, vec_hex, vec_blob, text_hash FROM node_embeddings WHERE workspace_id = {}",
+    workspace_id,
+  ) catch []
+  existing_idx: map[i64]usize
+  for i in 0..existing.len {
+    existing_idx[existing[i].node_id] = i
+  }
+  updated: i64 = 0
+  tx := try orm.begin(&eng.db)
+  defer orm.rollback_if_open(&tx)
+  for n in nodes {
+    th := node_text_hash(n.title, n.body_md)
+    same := false
+    ei := existing_idx[n.id] catch existing.len
+    if ei < existing.len {
+      e := existing[ei]
+      has_blob := e.vec_blob.valid && e.vec_blob.value.len == SemanticBlobBytes
+      if e.text_hash == th && has_blob {
+        same = true
+      }
+    }
+    if same { continue }
+    try upsert_node_embedding(eng, workspace_id, n.id, n.title, n.body_md)
+    updated += 1
+  }
+  try orm.commit(&tx)
+  return updated
+}
+
+/// Performs Hybrid Search (FTS5 BM25 + Local Semantic Vector Cosine Similarity fused via RRF),
+/// pure `"semantic"` search, or pure `"fts"` search. Safe on read-only WAL reader connections.
+pub fn hybrid_search_nodes(
+  eng: *const Engine,
+  workspace_id: i64,
+  query_in: str,
+  limit_in: i64,
+  mode_in: str,
+) []HybridSearchHit!io.IoErr in region {
+  trimmed := strings.trim(query_in)
+  if trimmed.len == 0 { return [] }
+  limit := limit_in
+  if limit <= 0 || limit > 200 { limit = 50 }
+  mode := strings.trim(mode_in)
+  if mode.len == 0 { mode = "hybrid" }
+
+  // 1. Run FTS5 BM25 search unless pure semantic mode is requested.
+  fts_nodes: []Node
+  if mode != "semantic" {
+    fts_nodes = search_nodes(eng, workspace_id, trimmed, limit * 2) catch []
+  }
+  if mode == "fts" {
+    out_fts: [..]HybridSearchHit
+    for i in 0..fts_nodes.len {
+      if #cast(i64, out_fts.len) >= limit { break }
+      rank := #cast(i64, i + 1)
+      #push(&out_fts, .{
+        node: fts_nodes[i],
+        score: 1.0 / (60.0 + #cast(f64, rank)),
+        semantic_score: 0.0,
+        fts_rank: rank,
+      })
+    }
+    return out_fts[..]
+  }
+
+  // 2. Flush any dirty/missing embeddings in one fast batch when writable so
+  //    recently patched nodes are 100% fresh immediately on search.
+  if !eng.is_readonly {
+    _ = flush_workspace_missing_embeddings(eng, workspace_id, 256) catch 0
+  }
+
+  // 3. Embed query and pre-scale once for zero-allocation binary/hex dot-products.
+  qvec := embed_text_local(trimmed, trimmed)
+  qvec_scaled: [SemanticDims]f64
+  for i in 0..SemanticDims {
+    qvec_scaled[i] = qvec[i] / 32767.0
+  }
+
+  fts_rank_map: map[i64]i64
+  fts_node_idx: map[i64]usize
+  for fi in 0..fts_nodes.len {
+    fts_rank_map[fts_nodes[fi].id] = #cast(i64, fi + 1)
+    fts_node_idx[fts_nodes[fi].id] = fi
+  }
+
+  // Keep only compact top-K vector winners in memory (never loading 4,000 full bodies).
+  top_k: usize = #cast(usize, limit * 2)
+  if top_k < 32 { top_k = 32 }
+  if top_k > 200 { top_k = 200 }
+
+  top_vec: [..]ScoredId
+  #reserve(&top_vec, top_k)
+  fts_sim_map: map[i64]f64
+  fallback_nodes: []Node
+  fallback_node_idx: map[i64]usize
+
+  // 4. Scan ONLY compact cached vectors (preferring 256-byte binary vec_blob with
+  //    vec_hex fallback for legacy rows), excluding trashed/template nodes.
+  scanned_cached: usize = 0
+  if eng.db.dialect == .Sqlite {
+    scan_params: [1]orm.Value = [.Int(workspace_id)]
+    for _ in 0..1 {
+      lease := sqlitedb.prepare_bound(
+        &eng.db,
+        "SELECT e.node_id, e.vec_blob, e.vec_hex FROM node_embeddings e WHERE e.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = e.node_id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY e.node_id DESC LIMIT 8000",
+        scan_params[..],
+      ) catch { break }
+      defer sqlitedb.lease_close(&lease)
+      stmt := sqlitedb.lease_stmt(&lease)
+      if stmt == nil { break }
+      for {
+        st := sq.step(stmt) catch { break }
+        if st != .Row { break }
+        nid := sq_col_i64(stmt, 0) catch { continue }
+        sim: f64 = 0.0
+        bcol := sq.column(stmt, 1) catch .{}
+        if bcol.kind == .Blob && bcol.bytes.len >= SemanticBlobBytes {
+          sim = cosine_similarity_blob(qvec_scaled, bcol.bytes)
+        } else {
+          hcol := sq.column(stmt, 2) catch .{}
+          if (hcol.kind == .Text || hcol.kind == .Blob) && hcol.bytes.len >= SemanticDims * 4 {
+            sim = cosine_similarity_hex(qvec_scaled, strings.from_bytes(hcol.bytes))
+          }
+        }
+        scanned_cached += 1
+        fr := fts_rank_map[nid] catch 0
+        if fr > 0 {
+          fts_sim_map[nid] = sim
+        }
+        if sim >= 0.14 {
+          insert_top_k_semantic(&top_vec, .{
+            node_id: nid,
+            score: sim,
+            semantic_score: sim,
+            fts_rank: fr,
+          }, top_k)
+        }
+      }
+    }
+  } else {
+    cached_embs := orm.query_sql<CompactEmbeddingRow>(
+      &eng.db,
+      "SELECT e.node_id, e.vec_blob, e.vec_hex FROM node_embeddings e WHERE e.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = e.node_id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY e.node_id DESC LIMIT 8000",
+      workspace_id,
+    ) catch []
+    scanned_cached = cached_embs.len
+    for e in cached_embs {
+      sim: f64 = 0.0
+      if e.vec_blob.valid && e.vec_blob.value.len >= SemanticBlobBytes {
+        sim = cosine_similarity_blob(qvec_scaled, e.vec_blob.value)
+      } else if e.vec_hex.len >= SemanticDims * 4 {
+        sim = cosine_similarity_hex(qvec_scaled, e.vec_hex)
+      }
+      fr := fts_rank_map[e.node_id] catch 0
+      if fr > 0 {
+        fts_sim_map[e.node_id] = sim
+      }
+      if sim >= 0.14 {
+        insert_top_k_semantic(&top_vec, .{
+          node_id: e.node_id,
+          score: sim,
+          semantic_score: sim,
+          fts_rank: fr,
+        }, top_k)
+      }
+    }
+  }
+
+  if scanned_cached > 0 {
+    // On read-only WAL readers, also score any recently patched/unembedded live nodes
+    // on the fly so search is immediately fresh even before the background tick flushes.
+    if eng.is_readonly {
+      fallback_nodes = orm.query_sql<Node>(
+        &eng.db,
+        "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_embeddings e ON e.node_id = n.id WHERE n.workspace_id = {} AND e.node_id IS NULL AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY n.id DESC LIMIT 256",
+        workspace_id,
+      ) catch []
+      for i in 0..fallback_nodes.len {
+        n := fallback_nodes[i]
+        fallback_node_idx[n.id] = i
+        sim := cosine_similarity(qvec, embed_text_local(n.title, n.body_md))
+        fr := fts_rank_map[n.id] catch 0
+        if fr > 0 {
+          fts_sim_map[n.id] = sim
+        }
+        if sim >= 0.14 {
+          insert_top_k_semantic(&top_vec, .{
+            node_id: n.id,
+            score: sim,
+            semantic_score: sim,
+            fts_rank: fr,
+          }, top_k)
+        }
+      }
+    }
+    // Score any FTS hit whose embedding row hasn't been written yet.
+    for fn_node in fts_nodes {
+      _ = fts_sim_map[fn_node.id] catch {
+        sim := cosine_similarity(qvec, embed_text_local(fn_node.title, fn_node.body_md))
+        fts_sim_map[fn_node.id] = sim
+        if sim >= 0.14 {
+          fr := fts_rank_map[fn_node.id] catch 0
+          insert_top_k_semantic(&top_vec, .{
+            node_id: fn_node.id,
+            score: sim,
+            semantic_score: sim,
+            fts_rank: fr,
+          }, top_k)
+        }
+        continue
+      }
+    }
+  } else {
+    // Legacy unindexed vault fallback: bounded scan of recent live nodes (500 max).
+    fallback_nodes = orm.query_sql<Node>(
+      &eng.db,
+      "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY n.id DESC LIMIT 500",
+      workspace_id,
+    ) catch []
+    for i in 0..fallback_nodes.len {
+      n := fallback_nodes[i]
+      fallback_node_idx[n.id] = i
+      sim := cosine_similarity(qvec, embed_text_local(n.title, n.body_md))
+      fr := fts_rank_map[n.id] catch 0
+      if fr > 0 {
+        fts_sim_map[n.id] = sim
+      }
+      if sim >= 0.14 {
+        insert_top_k_semantic(&top_vec, .{
+          node_id: n.id,
+          score: sim,
+          semantic_score: sim,
+          fts_rank: fr,
+        }, top_k)
+      }
+    }
+    for fn_node in fts_nodes {
+      _ = fts_sim_map[fn_node.id] catch {
+        sim := cosine_similarity(qvec, embed_text_local(fn_node.title, fn_node.body_md))
+        fts_sim_map[fn_node.id] = sim
+        if sim >= 0.14 {
+          fr := fts_rank_map[fn_node.id] catch 0
+          insert_top_k_semantic(&top_vec, .{
+            node_id: fn_node.id,
+            score: sim,
+            semantic_score: sim,
+            fts_rank: fr,
+          }, top_k)
+        }
+        continue
+      }
+    }
+  }
+
+  // 4. Fuse BM25 FTS rank + Top-K Vector rank via Reciprocal Rank Fusion (k = 60).
+  fused: [..]ScoredId
+  #reserve(&fused, top_vec.len + fts_nodes.len)
+  in_fused: map[i64]bool
+  for i in 0..top_vec.len {
+    item := top_vec[i]
+    vec_rank := #cast(f64, i + 1)
+    rrf: f64 = 1.0 / (60.0 + vec_rank) + item.semantic_score * 0.025
+    if item.fts_rank > 0 {
+      rrf += 1.35 / (60.0 + #cast(f64, item.fts_rank))
+    }
+    in_fused[item.node_id] = true
+    #push(&fused, .{
+      node_id: item.node_id,
+      score: rrf,
+      semantic_score: item.semantic_score,
+      fts_rank: item.fts_rank,
+    })
+  }
+  for fi in 0..fts_nodes.len {
+    nid := fts_nodes[fi].id
+    already := in_fused[nid] catch false
+    if already { continue }
+    in_fused[nid] = true
+    fr := #cast(i64, fi + 1)
+    sim := fts_sim_map[nid] catch 0.0
+    rrf := 1.35 / (60.0 + #cast(f64, fr))
+    #push(&fused, .{
+      node_id: nid,
+      score: rrf,
+      semantic_score: sim,
+      fts_rank: fr,
+    })
+  }
+
+  // Sort compact fused set (bounded <= 400 items) by final RRF score descending.
+  for i in 1..fused.len {
+    cur := fused[i]
+    j: usize = i
+    for j > 0 && fused[j - 1].score < cur.score {
+      fused[j] = fused[j - 1]
+      j -= 1
+    }
+    fused[j] = cur
+  }
+
+  take := fused.len
+  if #cast(i64, take) > limit { take = #cast(usize, limit) }
+  if take == 0 { return [] }
+
+  // 5. Hydrate full Node rows ONLY for the handful of winning semantic IDs not already in memory.
+  missing_ids: [..]i64
+  for i in 0..take {
+    nid := fused[i].node_id
+    if fts_nodes.len > 0 {
+      idx_f := fts_node_idx[nid] catch fts_nodes.len
+      if idx_f < fts_nodes.len { continue }
+    }
+    if fallback_nodes.len > 0 {
+      idx_fb := fallback_node_idx[nid] catch fallback_nodes.len
+      if idx_fb < fallback_nodes.len { continue }
+    }
+    #push(&missing_ids, nid)
+  }
+
+  hydrated: []Node
+  hydrated_idx: map[i64]usize
+  if missing_ids.len > 0 {
+    sql_b := strings.make_builder(192 + missing_ids.len * 12)
+    strings.push(&sql_b, "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE workspace_id = ")
+    strings.push_format(&sql_b, "{}", workspace_id)
+    strings.push(&sql_b, " AND id IN (")
+    for i in 0..missing_ids.len {
+      if i > 0 { strings.push(&sql_b, ",") }
+      strings.push_format(&sql_b, "{}", missing_ids[i])
+    }
+    strings.push(&sql_b, ")")
+    hydrated = orm.query_sql<Node>(&eng.db, strings.text(&sql_b)) catch []
+    for i in 0..hydrated.len {
+      hydrated_idx[hydrated[i].id] = i
+    }
+  }
+
+  out: [..]HybridSearchHit
+  #reserve(&out, take)
+  for i in 0..take {
+    item := fused[i]
+    idx_f := fts_node_idx[item.node_id] catch fts_nodes.len
+    if idx_f < fts_nodes.len {
+      #push(&out, .{
+        node: fts_nodes[idx_f],
+        score: item.score,
+        semantic_score: item.semantic_score,
+        fts_rank: item.fts_rank,
+      })
+      continue
+    }
+    idx_fb := fallback_node_idx[item.node_id] catch fallback_nodes.len
+    if idx_fb < fallback_nodes.len {
+      #push(&out, .{
+        node: fallback_nodes[idx_fb],
+        score: item.score,
+        semantic_score: item.semantic_score,
+        fts_rank: item.fts_rank,
+      })
+      continue
+    }
+    idx_h := hydrated_idx[item.node_id] catch hydrated.len
+    if idx_h < hydrated.len {
+      #push(&out, .{
+        node: hydrated[idx_h],
+        score: item.score,
+        semantic_score: item.semantic_score,
+        fts_rank: item.fts_rank,
+      })
+    }
+  }
+  return out[..]
+}

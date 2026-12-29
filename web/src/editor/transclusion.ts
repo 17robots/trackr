@@ -1,9 +1,9 @@
 import { isTemplateNode, isTrashedNode, resolveBlobUrl, type TrackrNode } from "../api";
 import { getNodeTitleMap } from "../api/graph";
-import { isCanvasPageNode, parseCanvasDocument } from "../canvasDiagram";
+import { canvasSummaryLines } from "../canvasBody";
 import { parseBody, stripAllEmbedMarkers } from "../docEmbeds";
 import { extractBlockById, extractHeadingSection, parseWikilinkRef } from "../markdownHelpers";
-import { isCollectionPage, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
+import { isCanvasPageNode, isCollectionPage, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
 
 export const SAVE_TRANSCLUDED_NODE_EVENT = "trackr:save-transcluded-node";
 export const HYDRATE_TRANSCLUDED_NODE_EVENT = "trackr:hydrate-transcluded-node";
@@ -157,17 +157,7 @@ export function resolveRichTransclusionData(
           ? `${node.title} › ${ref.heading}`
           : node.title;
   if (isCanvasPageNode(node)) {
-    const parsed = parseCanvasDocument(node.body_md);
-    const lines: string[] = [
-      `❖ Spatial diagram · ${parsed.nodes.length} ${parsed.nodes.length === 1 ? "card" : "cards"}, ${parsed.edges.length} ${parsed.edges.length === 1 ? "link" : "links"}`,
-    ];
-    for (const cn of parsed.nodes.slice(0, 6)) {
-      const firstLine = (cn.text || cn.label || cn.file || cn.url || "")
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .find(Boolean);
-      if (firstLine) lines.push(`• ${firstLine}`);
-    }
+    const lines = canvasSummaryLines(node.body_md, 6);
     return { exists: true, resolvedTitle: titleLabel, excerptLines: lines, rawBody: lines.join("\n"), sourceNode: node, editable: false };
   }
   // A collection embeds as a list of its pages.

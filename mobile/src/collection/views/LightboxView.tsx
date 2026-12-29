@@ -4,6 +4,7 @@ import { FlatList, Image, Modal, Pressable, StyleSheet, Text, useWindowDimension
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { authenticatedImageSource } from "../../api";
 import { IconCheckSquare, IconChevronLeft, IconChevronRight, IconExternalLink, IconImage, IconSquare, IconX } from "../../Icons";
+import { CachedAuthImage } from "../../MarkdownView";
 import { useTheme } from "../../theme";
 import { type TrackrNode } from "../../types";
 import { type ExtraViewProps, LIGHTBOX_EMBEDDED_PAGE_SIZE, extractImageUrl, styles } from "./shared";
@@ -138,7 +139,13 @@ export function LightboxCollectionView({
         }}
       >
         {item.imageSource ? (
-          <Image source={item.imageSource} style={styles.lightboxThumb} resizeMode="cover" />
+          <CachedAuthImage
+            source={item.imageSource}
+            alt={item.node.title || "Image"}
+            style={styles.lightboxThumb}
+            resizeMode="cover"
+            resizeMethod="resize"
+          />
         ) : (
           <View style={[styles.lightboxThumbPlaceholder, { backgroundColor: theme.bgElevated }]}>
             <IconImage size={24} color={theme.textDim} />
@@ -215,6 +222,7 @@ export function LightboxCollectionView({
         <Modal
           visible
           transparent
+          statusBarTranslucent
           animationType="fade"
           onRequestClose={() => {
             setZoomed(false);
@@ -227,6 +235,8 @@ export function LightboxCollectionView({
               {
                 paddingTop: Math.max(insets.top + 10, 28),
                 paddingBottom: Math.max(insets.bottom + 14, 24),
+                paddingLeft: insets.left,
+                paddingRight: insets.right,
               },
             ]}
           >
@@ -238,7 +248,7 @@ export function LightboxCollectionView({
                 <Pressable
                   style={[
                     styles.lightboxModalBtn,
-                    zoomed && { backgroundColor: "rgba(122,162,227,0.35)" },
+                    zoomed && { backgroundColor: theme.accentBg, borderWidth: 1, borderColor: theme.accentBorder },
                   ]}
                   onPress={() => {
                     void Haptics.selectionAsync();

@@ -34,6 +34,7 @@ export interface BlockSurfaceProps {
   blocks: PageBlock[];
   allBlocks: PageBlock[];
   allNodes: TrackrNode[];
+  structuralNodes?: TrackrNode[];
   formsByModel: Record<string, ModelForm>;
   /** Blocks can be dragged and resized. */
   editMode: boolean;

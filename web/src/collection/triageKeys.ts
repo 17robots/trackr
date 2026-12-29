@@ -55,6 +55,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     visibleColumns,
     listPreviewCols,
     visibleNodes,
+    totalRowCount,
     activePageLimit,
     supportsPageLimit,
     remainingCount,
@@ -433,7 +434,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
           expandMoreAndFocusNext(true);
           return;
         }
-        if (extraShown() > 0 && visibleNodes().length > activePageLimit()) {
+        if (extraShown() > 0 && totalRowCount() > activePageLimit()) {
           e.preventDefault();
           e.stopPropagation();
           setExtraShown(0);

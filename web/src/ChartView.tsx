@@ -1,3 +1,4 @@
+import "./styles/03-chart.css";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { leaveCollectionEdge } from "./collection/viewKeys";
 import { buildChartSeries } from "./collection/chartSeries";

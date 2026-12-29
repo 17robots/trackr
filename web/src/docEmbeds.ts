@@ -460,6 +460,7 @@ export interface BodyRow {
 
 /** The rows of a body in reading order, read the forgiving way against `valid` ids. */
 export function bodyRows(bodyMd: string, valid?: (id: number) => boolean): BodyRow[] {
+  if (!bodyMd.includes(":::trackr-")) return [];
   const out: BodyRow[] = [];
   let k = 0;
   for (const p of readBody(bodyMd, valid)) {
@@ -497,6 +498,9 @@ function squeeze(lines: readonly string[]): string {
  * marker lines go and their text cells stay, each a paragraph where its row was.
  */
 export function stripAllEmbedMarkers(bodyMd: string): string {
+  if (!bodyMd.includes(":::trackr-")) {
+    return bodyMd.replace(/\n{3,}/g, "\n\n").trim();
+  }
   const out: string[] = [];
   for (const p of parseBody(bodyMd)) {
     if (p.kind === "line") {
@@ -511,6 +515,9 @@ export function stripAllEmbedMarkers(bodyMd: string): string {
 
 /** The body's text outside its rows (a row's cells go with it), for a page that shows only its prose. */
 export function proseOutsideRows(bodyMd: string): string {
+  if (!bodyMd.includes(":::trackr-")) {
+    return bodyMd.replace(/\n{3,}/g, "\n\n").trim();
+  }
   return squeeze(parseBody(bodyMd).flatMap((p) => (p.kind === "line" ? [p.text] : [])));
 }
 
@@ -521,6 +528,7 @@ export function proseOutsideRows(bodyMd: string): string {
  * block is in its page's text already (core add_block), so nothing is added.
  */
 export function normalizeBlockMarkers(bodyMd: string, blocks: PageBlock[]): string {
+  if (!bodyMd.includes(":::trackr-")) return bodyMd;
   const validIds = new Set(blocks.map((b) => b.id));
   const parts = readBody(bodyMd, (id) => validIds.has(id));
   const written = writeBody(parts);

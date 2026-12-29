@@ -1,8 +1,9 @@
 import { parseWikilinkRef } from "../markdownHelpers";
+import { peekBodyLinksRev } from "../reactive";
 import { isPageTile, pageTileTargetId } from "../pageTile";
 import { collectionRowView, explicitView, isCollectionPage, listsInUntaggedCollection } from "../pageView";
-import { extractCanvasLinkedTitles } from "../canvasDiagram";
-import { parseCollectionFields, parseFlatDcf, relationTargetOf, selectSourceCollectionIdOf } from "./fields";
+import { extractCanvasLinkedTitles } from "../canvasBody";
+import { parseCollectionFields, parseFlatDcfReadonly, relationTargetOf, selectSourceCollectionIdOf } from "./fields";
 import { isTemplateNode } from "./templates";
 import { isBackingList, isSidebarHidden, isTrashedNode, type BaseViewStyle, type FormField, type PageBlock, type ModelForm, type PropValue, type SavedBaseView, type TrackrNode } from "./types";
 
@@ -140,7 +141,7 @@ export function descendantsOfPage(allNodes: readonly TrackrNode[], rootId: numbe
 // Links a live `nodes()` snapshot whose only changes are non-structural (body_md / updated_at /
 // body_omitted) to its stable `structuralNodes()` snapshot so structural WeakMap caches stay warm
 // across 600ms body autosaves without losing fresh bodies on nodes that actually changed.
-interface StructuralLink {
+export interface StructuralLink {
   structural: readonly TrackrNode[];
   bodyDiff: ReadonlyMap<number, TrackrNode>;
 }
@@ -167,7 +168,21 @@ export function structuralKeyOf(allNodes: readonly TrackrNode[]): readonly Track
   return structuralLinkMap.get(allNodes)?.structural ?? allNodes;
 }
 
-const nodesByParentCache = new WeakMap<readonly TrackrNode[], Map<number | null, TrackrNode[]>>();
+export function structuralLinkOf(allNodes: readonly TrackrNode[]): StructuralLink | undefined {
+  return structuralLinkMap.get(allNodes);
+}
+
+export interface VaultStructureIndex {
+  byId: Map<number, TrackrNode>;
+  byParent: Map<number | null, TrackrNode[]>;
+  titleMap: Map<string, TrackrNode>;
+  titleSet: Set<string>;
+  /** Active (`!isTrashedNode && !isTemplateNode`) lowercased title + alias -> node map. Shares `titleMap` when no trashed nodes are present. */
+  aliasIndex: Map<string, TrackrNode>;
+}
+
+const vaultStructureIndexCache = new WeakMap<readonly TrackrNode[], VaultStructureIndex>();
+const nodeByIdDiffCache = new WeakMap<readonly TrackrNode[], Map<number, TrackrNode>>();
 const blocksIndexCache = new WeakMap<
   readonly PageBlock[],
   { byId: Map<number, PageBlock>; pinnedDocIds: Set<number> }
@@ -181,22 +196,97 @@ const resolvedCollectionCache = new WeakMap<
   WeakMap<readonly PageBlock[], Map<string, ResolvedCollectionEntry>>
 >();
 
-export function getNodesByParentMap(allNodes: readonly TrackrNode[]): Map<number | null, TrackrNode[]> {
-  const key = structuralKeyOf(allNodes);
-  let cached = nodesByParentCache.get(key);
-  if (!cached) {
-    cached = new Map();
-    for (const n of key) {
-      let list = cached.get(n.parent_id);
-      if (!list) {
-        list = [];
-        cached.set(n.parent_id, list);
-      }
-      list.push(n);
-    }
-    nodesByParentCache.set(key, cached);
+/**
+ * Unified single-pass structural index shared across `api/graph.ts`, `vaultGraph.ts`,
+ * `formulas.ts`, and `workspaceData.ts` — eliminates 6-9 duplicate ID, parent, and title/alias Maps.
+ */
+export function getVaultStructureIndex(
+  allNodes: readonly TrackrNode[] | undefined,
+): VaultStructureIndex {
+  if (!allNodes || allNodes.length === 0) {
+    const emptyMap = new Map<string, TrackrNode>();
+    return {
+      byId: new Map(),
+      byParent: new Map(),
+      titleMap: emptyMap,
+      titleSet: new Set(),
+      aliasIndex: emptyMap,
+    };
   }
+  const key = structuralKeyOf(allNodes);
+  let cached = vaultStructureIndexCache.get(key);
+  if (cached) return cached;
+
+  const byId = new Map<number, TrackrNode>();
+  const byParent = new Map<number | null, TrackrNode[]>();
+  const titleMap = new Map<string, TrackrNode>();
+  const titleSet = new Set<string>();
+  const nodesWithAliases: Array<{ node: TrackrNode; aliases: string[]; trashed: boolean }> = [];
+  let hasTrashed = false;
+
+  for (let i = 0; i < key.length; i++) {
+    const n = key[i];
+    byId.set(n.id, n);
+    let kids = byParent.get(n.parent_id);
+    if (!kids) {
+      kids = [];
+      byParent.set(n.parent_id, kids);
+    }
+    kids.push(n);
+
+    if (isTemplateNode(n)) continue;
+    const trashed = isTrashedNode(n);
+    if (trashed) hasTrashed = true;
+
+    const titleKey = n.title.trim().toLowerCase();
+    if (titleKey) {
+      titleSet.add(titleKey);
+      if (!titleMap.has(titleKey)) titleMap.set(titleKey, n);
+    }
+    const aliases = parseNodeAliases(n);
+    if (aliases.length > 0) {
+      nodesWithAliases.push({ node: n, aliases, trashed });
+    }
+  }
+
+  for (let i = 0; i < nodesWithAliases.length; i++) {
+    const { node, aliases } = nodesWithAliases[i];
+    for (let j = 0; j < aliases.length; j++) {
+      const aliasKey = aliases[j].toLowerCase();
+      if (!aliasKey) continue;
+      titleSet.add(aliasKey);
+      if (!titleMap.has(aliasKey)) titleMap.set(aliasKey, node);
+    }
+  }
+
+  let aliasIndex: Map<string, TrackrNode>;
+  if (!hasTrashed) {
+    aliasIndex = titleMap;
+  } else {
+    aliasIndex = new Map<string, TrackrNode>();
+    for (let i = 0; i < key.length; i++) {
+      const n = key[i];
+      if (isTemplateNode(n) || isTrashedNode(n)) continue;
+      const titleKey = n.title.trim().toLowerCase();
+      if (titleKey && !aliasIndex.has(titleKey)) aliasIndex.set(titleKey, n);
+    }
+    for (let i = 0; i < nodesWithAliases.length; i++) {
+      const { node, aliases, trashed } = nodesWithAliases[i];
+      if (trashed) continue;
+      for (let j = 0; j < aliases.length; j++) {
+        const aliasKey = aliases[j].toLowerCase();
+        if (aliasKey && !aliasIndex.has(aliasKey)) aliasIndex.set(aliasKey, node);
+      }
+    }
+  }
+
+  cached = { byId, byParent, titleMap, titleSet, aliasIndex };
+  vaultStructureIndexCache.set(key, cached);
   return cached;
+}
+
+export function getNodesByParentMap(allNodes: readonly TrackrNode[]): Map<number | null, TrackrNode[]> {
+  return getVaultStructureIndex(allNodes).byParent;
 }
 
 function getBlocksIndex(allBlocks: readonly PageBlock[]) {
@@ -208,7 +298,7 @@ function getBlocksIndex(allBlocks: readonly PageBlock[]) {
       byId.set(blk.id, blk);
       // A page shown as a tile shows there, not again in its host's collections.
       if (isPageTile(blk)) {
-        const nid = pageTileTargetId(parseFlatDcf(blk.config_dcf));
+        const nid = pageTileTargetId(parseFlatDcfReadonly(blk.config_dcf));
         if (nid > 0) pinnedDocIds.add(nid);
       }
     }
@@ -275,7 +365,7 @@ export function resolveCollectionNodes(
   visited.add(block.id);
   const byParent = getNodesByParentMap(structNodes);
 
-  const cfg = parseFlatDcf(block.config_dcf);
+  const cfg = parseFlatDcfReadonly(block.config_dcf);
   const byId = new Map<number, TrackrNode>();
   const { byId: blocksById, pinnedDocIds } = getBlocksIndex(allBlocks);
 
@@ -359,7 +449,7 @@ function baseLabelForCollectionBlock(
   blk: PageBlock,
   nodesById: ReadonlyMap<number, TrackrNode>,
 ): string {
-  const cfg = parseFlatDcf(blk.config_dcf);
+  const cfg = parseFlatDcfReadonly(blk.config_dcf);
   const title = (cfg.title || "").trim();
   const containerTitle = nodesById.get(blk.container_id)?.title?.trim() ?? "";
   return title || containerTitle || "Collection";
@@ -419,7 +509,7 @@ export function resolveCollectionSources(
 
   const nodesById = getNodeByIdMap(structNodes);
   const { byId: blocksById } = getBlocksIndex(allBlocks);
-  const cfg = parseFlatDcf(block.config_dcf);
+  const cfg = parseFlatDcfReadonly(block.config_dcf);
   const result = new Map<number, string>();
 
   // 1. Attribute items pulled from tied-in Collection blocks
@@ -448,7 +538,7 @@ export function resolveCollectionSources(
       containerCounts.set(cb.container_id, (containerCounts.get(cb.container_id) ?? 0) + 1);
     }
     for (const cb of colBlocks) {
-      const cbCfg = parseFlatDcf(cb.config_dcf);
+      const cbCfg = parseFlatDcfReadonly(cb.config_dcf);
       const lbl = allColLabels.get(cb.id) ?? baseLabelForCollectionBlock(cb, nodesById);
       const tag = (cbCfg.collection_tag || "").trim();
       if (tag && !labelByTag.has(tag)) labelByTag.set(tag, lbl);
@@ -510,7 +600,7 @@ export function listSelectableCollections(
   for (const blk of activeColBlocks) {
     const host = nodesById.get(blk.container_id);
     if (!host) continue;
-    const cfg = parseFlatDcf(blk.config_dcf);
+    const cfg = parseFlatDcfReadonly(blk.config_dcf);
     const shortTitle = (cfg.title || "").trim() || host.title || "Collection";
     const baseLabel = labels.get(blk.id) ?? shortTitle;
     const embedded = !isCollectionPage(host);
@@ -559,7 +649,7 @@ export function resolveDynamicSelectChoices(
   if (host && (isTrashedNode(host) || isTemplateNode(host))) {
     return { sourceBlock: null, sourceTitle: "", choices: [] };
   }
-  const cfg = parseFlatDcf(sourceBlock.config_dcf);
+  const cfg = parseFlatDcfReadonly(sourceBlock.config_dcf);
   const sourceTitle = (cfg.title || "").trim() || host?.title || "Collection";
   const items = resolveCollectionNodes(sourceBlock, allNodes, allBlocks);
   const seen = new Set<string>();
@@ -595,7 +685,7 @@ export function collectReferencedSourceBlockIds(
         const host = nodesById.get(blk.container_id);
         if (host && isTrashedNode(host)) continue;
       }
-      const cfg = parseFlatDcf(blk.config_dcf);
+      const cfg = parseFlatDcfReadonly(blk.config_dcf);
       for (const spec of parseCollectionFields(cfg)) {
         const srcId = selectSourceCollectionIdOf(spec);
         if (srcId) out.add(srcId);
@@ -878,7 +968,7 @@ function sameWikilinkTargetList(
 
 const unresolvedWikilinksCache = new WeakMap<
   readonly TrackrNode[],
-  UnresolvedWikilinkEntry[]
+  { rev: number; entries: UnresolvedWikilinkEntry[] }
 >();
 
 /**
@@ -891,14 +981,15 @@ export function getUnresolvedWikilinkTargets(
   allNodes: readonly TrackrNode[] | undefined,
 ): UnresolvedWikilinkEntry[] {
   if (!allNodes || allNodes.length === 0) return [];
+  const rev = peekBodyLinksRev();
   const cached = unresolvedWikilinksCache.get(allNodes);
-  if (cached) return cached;
+  if (cached && cached.rev === rev) return cached.entries;
 
   const link = structuralLinkMap.get(allNodes);
   if (link) {
     if (link.bodyDiff.size === 0) {
       const base = getUnresolvedWikilinkTargets(link.structural);
-      unresolvedWikilinksCache.set(allNodes, base);
+      unresolvedWikilinksCache.set(allNodes, { rev, entries: base });
       return base;
     }
     const baseById = getNodeByIdMap(link.structural);
@@ -919,7 +1010,7 @@ export function getUnresolvedWikilinkTargets(
     }
     if (!bodyLinksChanged) {
       const base = getUnresolvedWikilinkTargets(link.structural);
-      unresolvedWikilinksCache.set(allNodes, base);
+      unresolvedWikilinksCache.set(allNodes, { rev, entries: base });
       return base;
     }
   }
@@ -954,7 +1045,7 @@ export function getUnresolvedWikilinkTargets(
   const result = Array.from(byLow.values()).sort(
     (a, b) => b.count - a.count || a.title.localeCompare(b.title, undefined, { sensitivity: "base" }),
   );
-  unresolvedWikilinksCache.set(allNodes, result);
+  unresolvedWikilinksCache.set(allNodes, { rev, entries: result });
   return result;
 }
 
@@ -987,20 +1078,20 @@ export interface OutgoingUnlinkedMention {
   offset: number;
 }
 
-const nodeTitleSetCache = new WeakMap<readonly TrackrNode[], Set<string>>();
-const nodeTitleMapCache = new WeakMap<readonly TrackrNode[], Map<string, TrackrNode>>();
-const nodeByIdMapCache = new WeakMap<readonly TrackrNode[], Map<number, TrackrNode>>();
-
-/** O(1) cached map from node.id -> TrackrNode, shared across all collections on a page. */
+/** O(1) cached map from node.id -> TrackrNode, shared via `getVaultStructureIndex`. */
 export function getNodeByIdMap(
   allNodes: readonly TrackrNode[] | undefined,
 ): Map<number, TrackrNode> {
   if (!allNodes || allNodes.length === 0) return new Map();
-  let cached = nodeByIdMapCache.get(allNodes);
+  const link = structuralLinkMap.get(allNodes);
+  if (!link || link.bodyDiff.size === 0) {
+    return getVaultStructureIndex(allNodes).byId;
+  }
+  let cached = nodeByIdDiffCache.get(allNodes);
   if (!cached) {
-    cached = new Map<number, TrackrNode>();
-    for (const n of allNodes) cached.set(n.id, n);
-    nodeByIdMapCache.set(allNodes, cached);
+    cached = new Map(getVaultStructureIndex(link.structural).byId);
+    for (const [id, n] of link.bodyDiff) cached.set(id, n);
+    nodeByIdDiffCache.set(allNodes, cached);
   }
   return cached;
 }
@@ -1034,55 +1125,23 @@ export function parseNodeAliases(node: TrackrNode): string[] {
     .filter(Boolean);
 }
 
-/** O(1) cached set of lowercased non-template node titles + aliases, shared across all cells & editors. */
+/** O(1) cached set of lowercased non-template node titles + aliases, shared via `getVaultStructureIndex`. */
 export function getNodeTitleSet(allNodes: readonly TrackrNode[] | undefined): Set<string> {
-  if (!allNodes || allNodes.length === 0) return new Set();
-  const key = structuralKeyOf(allNodes);
-  let cached = nodeTitleSetCache.get(key);
-  if (!cached) {
-    cached = new Set<string>();
-    for (const n of key) {
-      if (isTemplateNode(n)) continue;
-      const t = n.title.trim().toLowerCase();
-      if (t) cached.add(t);
-      for (const alias of parseNodeAliases(n)) {
-        const a = alias.toLowerCase();
-        if (a) cached.add(a);
-      }
-    }
-    nodeTitleSetCache.set(key, cached);
-  }
-  return cached;
+  return getVaultStructureIndex(allNodes).titleSet;
 }
 
 /** O(1) cached map from lowercased non-template node title or alias -> TrackrNode (titles take priority). */
 export function getNodeTitleMap(
   allNodes: readonly TrackrNode[] | undefined,
 ): Map<string, TrackrNode> {
-  if (!allNodes || allNodes.length === 0) return new Map();
-  const key = structuralKeyOf(allNodes);
-  let cached = nodeTitleMapCache.get(key);
-  if (!cached) {
-    cached = new Map<string, TrackrNode>();
-    for (const n of key) {
-      if (isTemplateNode(n)) continue;
-      const titleKey = n.title.trim().toLowerCase();
-      if (titleKey && !cached.has(titleKey)) cached.set(titleKey, n);
-    }
-    for (const n of key) {
-      if (isTemplateNode(n)) continue;
-      for (const alias of parseNodeAliases(n)) {
-        const aliasKey = alias.toLowerCase();
-        if (aliasKey && !cached.has(aliasKey)) cached.set(aliasKey, n);
-      }
-    }
-    nodeTitleMapCache.set(key, cached);
-  }
-  return cached;
+  return getVaultStructureIndex(allNodes).titleMap;
 }
 
 export type WikilinkBacklinkIndex = Map<string, { node: TrackrNode; propKey: string | null }[]>;
-const wikilinkBacklinkIndexCache = new WeakMap<readonly TrackrNode[], WikilinkBacklinkIndex>();
+const wikilinkBacklinkIndexCache = new WeakMap<
+  readonly TrackrNode[],
+  { rev: number; index: WikilinkBacklinkIndex }
+>();
 const nodeBodyLinksCache = new WeakMap<TrackrNode, { body: string; links: string[] }>();
 type RelationBacklinkIndex = Map<number, { node: TrackrNode; detail: string }[]>;
 const relationBacklinkIndexCache = new WeakMap<
@@ -1163,10 +1222,11 @@ export function getWikilinkBacklinkIndex(allNodes: readonly TrackrNode[]): Wikil
   if (link && link.bodyDiff.size === 0) {
     return getWikilinkBacklinkIndex(link.structural);
   }
-  let index = wikilinkBacklinkIndexCache.get(allNodes);
-  if (index) return index;
-  index = buildWikilinkBacklinkIndex(allNodes);
-  wikilinkBacklinkIndexCache.set(allNodes, index);
+  const rev = peekBodyLinksRev();
+  const cached = wikilinkBacklinkIndexCache.get(allNodes);
+  if (cached && cached.rev === rev) return cached.index;
+  const index = buildWikilinkBacklinkIndex(allNodes);
+  wikilinkBacklinkIndexCache.set(allNodes, { rev, index });
   return index;
 }
 
@@ -1485,18 +1545,120 @@ export function countBacklinks(
 const OUTGOING_MENTION_EXCLUDED_RE =
   /^(?:---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$))|```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|%%[\s\S]*?%%|!?\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\([^)\n]+\)|https?:\/\/\S+|:::trackr-(?:embed|row)\b[^\n]*:::|^:::trackr-row\b[^\n]*$|^:::$|^\s*::block\[\d+\]\s*$/gm;
 
-function escapeMentionRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function isWordCharCode(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 95 || // _
+    (code >= 65 && code <= 90) // A-Z
+  );
 }
 
-function isWordChar(ch: string | undefined): boolean {
-  return Boolean(ch && /[A-Za-z0-9_]/.test(ch));
+interface MentionCandidate {
+  term: string;
+  low: string;
+  node: TrackrNode;
+  /** Secondary node sharing the exact same lowercased term (used if `sourceNode.id === node.id`). */
+  altNode?: TrackrNode;
+  lastIsWord: boolean;
+  /** Length of leading word token when `low[0]` is a word char. */
+  firstWordLen: number;
+}
+
+interface VaultMentionTokenIndex {
+  byFirstWord: Map<string, MentionCandidate[]>;
+  byNonWordFirstChar: Map<string, MentionCandidate[]>;
+}
+
+const vaultMentionIndexCache = new WeakMap<readonly TrackrNode[], VaultMentionTokenIndex>();
+
+function getVaultMentionTokenIndex(allNodes: readonly TrackrNode[]): VaultMentionTokenIndex {
+  const key = structuralKeyOf(allNodes);
+  const cached = vaultMentionIndexCache.get(key);
+  if (cached) return cached;
+
+  const byLow = new Map<string, MentionCandidate>();
+  const register = (term: string, cand: TrackrNode) => {
+    const low = term.toLowerCase();
+    const existing = byLow.get(low);
+    if (existing) {
+      if (!existing.altNode && existing.node.id !== cand.id) {
+        existing.altNode = cand;
+      }
+      return;
+    }
+    let firstWordLen = 0;
+    while (firstWordLen < low.length && isWordCharCode(low.charCodeAt(firstWordLen))) {
+      firstWordLen++;
+    }
+    byLow.set(low, {
+      term,
+      low,
+      node: cand,
+      lastIsWord: isWordCharCode(low.charCodeAt(low.length - 1)),
+      firstWordLen,
+    });
+  };
+
+  // Canonical titles first, then aliases (titles always take precedence over aliases).
+  const eligible: TrackrNode[] = [];
+  for (let i = 0; i < key.length; i++) {
+    const cand = key[i];
+    if (isTrashedNode(cand) || isTemplateNode(cand) || isBackingList(cand)) continue;
+    eligible.push(cand);
+    const title = cand.title.trim();
+    if (title.length >= 3) register(title, cand);
+  }
+  for (let i = 0; i < eligible.length; i++) {
+    const cand = eligible[i];
+    const aliases = parseNodeAliases(cand);
+    for (let j = 0; j < aliases.length; j++) {
+      if (aliases[j].length >= 3) register(aliases[j], cand);
+    }
+  }
+
+  const byFirstWord = new Map<string, MentionCandidate[]>();
+  const byNonWordFirstChar = new Map<string, MentionCandidate[]>();
+  for (const entry of byLow.values()) {
+    if (entry.firstWordLen > 0) {
+      const firstWord = entry.low.slice(0, entry.firstWordLen);
+      let bucket = byFirstWord.get(firstWord);
+      if (!bucket) {
+        bucket = [];
+        byFirstWord.set(firstWord, bucket);
+      }
+      bucket.push(entry);
+    } else {
+      const firstChar = entry.low[0];
+      let bucket = byNonWordFirstChar.get(firstChar);
+      if (!bucket) {
+        bucket = [];
+        byNonWordFirstChar.set(firstChar, bucket);
+      }
+      bucket.push(entry);
+    }
+  }
+
+  // Sort every bucket longest-first so multi-word titles win over shorter prefixes/substrings.
+  for (const bucket of byFirstWord.values()) {
+    if (bucket.length > 1) bucket.sort((a, b) => b.low.length - a.low.length);
+  }
+  for (const bucket of byNonWordFirstChar.values()) {
+    if (bucket.length > 1) bucket.sort((a, b) => b.low.length - a.low.length);
+  }
+
+  const built: VaultMentionTokenIndex = { byFirstWord, byNonWordFirstChar };
+  vaultMentionIndexCache.set(key, built);
+  return built;
 }
 
 /**
  * Finds plain-text occurrences of OTHER active nodes' titles or aliases inside
  * `node.body_md` that are NOT already inside `[[...]]`, markdown links/images,
  * code blocks, inline code, comments, URLs, embed markers, or YAML frontmatter.
+ *
+ * Uses a cached first-token inverted index on `allNodes` and scans `body_md` in a single
+ * O(bodyLen) pass — turning O(N × bodyLen) into O(bodyLen) on large vaults.
  */
 export function computeOutgoingUnlinkedMentions(
   node: TrackrNode,
@@ -1504,52 +1666,10 @@ export function computeOutgoingUnlinkedMentions(
   limit = 100,
 ): OutgoingUnlinkedMention[] {
   const body = node.body_md;
-  if (!body || body.length < 3 || explicitView(node) === "canvas") return [];
-  const lowerBody = body.toLowerCase();
+  if (!body || body.length < 3 || explicitView(node) === "canvas" || limit <= 0) return [];
 
-  // Map lowercased term -> targetNode (canonical titles take precedence over aliases).
-  const termToNode = new Map<string, { term: string; node: TrackrNode }>();
-  for (const cand of allNodes) {
-    if (
-      cand.id === node.id ||
-      isTrashedNode(cand) ||
-      isTemplateNode(cand) ||
-      isBackingList(cand)
-    ) {
-      continue;
-    }
-    const title = cand.title.trim();
-    if (title.length >= 3) {
-      const low = title.toLowerCase();
-      if (lowerBody.includes(low) && !termToNode.has(low)) {
-        termToNode.set(low, { term: title, node: cand });
-      }
-    }
-  }
-  for (const cand of allNodes) {
-    if (
-      cand.id === node.id ||
-      isTrashedNode(cand) ||
-      isTemplateNode(cand) ||
-      isBackingList(cand)
-    ) {
-      continue;
-    }
-    for (const alias of parseNodeAliases(cand)) {
-      if (alias.length < 3) continue;
-      const low = alias.toLowerCase();
-      if (lowerBody.includes(low) && !termToNode.has(low)) {
-        termToNode.set(low, { term: alias, node: cand });
-      }
-    }
-  }
-
-  if (termToNode.size === 0) return [];
-
-  // Longest terms first so multi-word titles win over shorter prefixes/substrings.
-  const sortedTerms = Array.from(termToNode.values())
-    .map((entry) => entry.term)
-    .sort((a, b) => b.length - a.length);
+  const index = getVaultMentionTokenIndex(allNodes);
+  if (index.byFirstWord.size === 0 && index.byNonWordFirstChar.size === 0) return [];
 
   // Collect excluded spans (frontmatter, code blocks, inline code, links, comments, URLs, embeds).
   const excluded: [number, number][] = [];
@@ -1560,35 +1680,120 @@ export function computeOutgoingUnlinkedMentions(
   while ((ex = OUTGOING_MENTION_EXCLUDED_RE.exec(body)) !== null) {
     excluded.push([ex.index, ex.index + ex[0].length]);
   }
-  const isExcluded = (start: number, end: number) =>
-    excluded.some(([a, b]) => start < b && end > a);
+  if (excluded.length > 1) excluded.sort((a, b) => a[0] - b[0]);
 
-  const pattern = new RegExp(`(${sortedTerms.map(escapeMentionRegExp).join("|")})`, "gi");
+  const lowerBody = body.toLowerCase();
+  const sameLen = lowerBody.length === body.length;
+  const bodyLen = body.length;
   const results: OutgoingUnlinkedMention[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = pattern.exec(body)) !== null) {
-    const start = m.index;
-    const matchedText = m[0];
-    const end = start + matchedText.length;
-    if (isExcluded(start, end)) continue;
 
-    // Respect word boundaries for alphanumeric edges while still matching punctuation titles (e.g. C++, Node.js).
-    const firstCh = matchedText[0];
-    const lastCh = matchedText[matchedText.length - 1];
-    if (isWordChar(firstCh) && isWordChar(body[start - 1])) continue;
-    if (isWordChar(lastCh) && isWordChar(body[end])) continue;
+  let pos = 0;
+  let exIdx = 0;
+  let curLine = 1;
+  let lastLineScanOffset = 0;
+  const hasNonWordIndex = index.byNonWordFirstChar.size > 0;
 
-    const entry = termToNode.get(matchedText.toLowerCase());
-    if (!entry) continue;
+  const advanceLineTo = (target: number) => {
+    for (let i = lastLineScanOffset; i < target; i++) {
+      if (body.charCodeAt(i) === 10) curLine++;
+    }
+    lastLineScanOffset = target;
+  };
 
-    results.push({
-      targetNode: entry.node,
-      matchedText,
-      snippet: clipLineSnippet(body, start, matchedText.length),
-      line: lineNumberAtOffset(body, start),
-      offset: start,
-    });
-    if (results.length >= limit) break;
+  while (pos < bodyLen && results.length < limit) {
+    while (exIdx < excluded.length && excluded[exIdx][1] <= pos) {
+      exIdx++;
+    }
+    if (exIdx < excluded.length && excluded[exIdx][0] <= pos) {
+      pos = excluded[exIdx][1];
+      continue;
+    }
+
+    const code = body.charCodeAt(pos);
+    if (isWordCharCode(code)) {
+      let wordEnd = pos + 1;
+      while (wordEnd < bodyLen && isWordCharCode(body.charCodeAt(wordEnd))) {
+        wordEnd++;
+      }
+      const word = sameLen
+        ? lowerBody.slice(pos, wordEnd)
+        : body.slice(pos, wordEnd).toLowerCase();
+      const bucket = index.byFirstWord.get(word);
+      let matchedEnd = -1;
+      if (bucket) {
+        for (let i = 0; i < bucket.length; i++) {
+          const cand = bucket[i];
+          const targetNode = cand.node.id !== node.id ? cand.node : cand.altNode;
+          if (!targetNode) continue;
+          const end = pos + cand.low.length;
+          if (end > bodyLen) continue;
+          if (exIdx < excluded.length && excluded[exIdx][0] < end) continue;
+          if (cand.lastIsWord && end < bodyLen && isWordCharCode(body.charCodeAt(end))) continue;
+
+          const matched =
+            cand.low.length === wordEnd - pos
+              ? true
+              : sameLen
+                ? lowerBody.startsWith(cand.low, pos)
+                : body.slice(pos, end).toLowerCase() === cand.low;
+          if (!matched) continue;
+
+          advanceLineTo(pos);
+          const matchedText = body.slice(pos, end);
+          results.push({
+            targetNode,
+            matchedText,
+            snippet: clipLineSnippet(body, pos, matchedText.length),
+            line: curLine,
+            offset: pos,
+          });
+          matchedEnd = end;
+          break;
+        }
+      }
+      pos = matchedEnd > 0 ? matchedEnd : wordEnd;
+      continue;
+    }
+
+    if (hasNonWordIndex) {
+      const chLow = sameLen ? lowerBody[pos] : body[pos].toLowerCase();
+      const bucket = index.byNonWordFirstChar.get(chLow);
+      if (bucket) {
+        let matchedEnd = -1;
+        for (let i = 0; i < bucket.length; i++) {
+          const cand = bucket[i];
+          const targetNode = cand.node.id !== node.id ? cand.node : cand.altNode;
+          if (!targetNode) continue;
+          const end = pos + cand.low.length;
+          if (end > bodyLen) continue;
+          if (exIdx < excluded.length && excluded[exIdx][0] < end) continue;
+          if (cand.lastIsWord && end < bodyLen && isWordCharCode(body.charCodeAt(end))) continue;
+
+          const matched = sameLen
+            ? lowerBody.startsWith(cand.low, pos)
+            : body.slice(pos, end).toLowerCase() === cand.low;
+          if (!matched) continue;
+
+          advanceLineTo(pos);
+          const matchedText = body.slice(pos, end);
+          results.push({
+            targetNode,
+            matchedText,
+            snippet: clipLineSnippet(body, pos, matchedText.length),
+            line: curLine,
+            offset: pos,
+          });
+          matchedEnd = end;
+          break;
+        }
+        if (matchedEnd > 0) {
+          pos = matchedEnd;
+          continue;
+        }
+      }
+    }
+
+    pos += 1;
   }
 
   return results;
@@ -1703,7 +1908,7 @@ function getCollectionRelBlockMeta(blk: PageBlock): CollectionRelBlockMeta {
   const hit = collectionRelBlockMetaCache.get(blk);
   if (hit && hit.configDcf === blk.config_dcf) return hit;
 
-  const cfg = parseFlatDcf(blk.config_dcf);
+  const cfg = parseFlatDcfReadonly(blk.config_dcf);
   const fields = parseCollectionFields(cfg);
   const relSpecs = fields
     .filter((f) => f.type === "relation" && f.name.trim())

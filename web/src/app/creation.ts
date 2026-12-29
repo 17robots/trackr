@@ -15,7 +15,7 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { emptyCanvasJson } from "../canvasDiagram";
+import { emptyCanvasJson } from "../canvasBody";
 import type { AddBlock } from "./blockAdd";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { AddBlockKind, CreateModalState } from "./modalState";

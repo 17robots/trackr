@@ -15,6 +15,8 @@ import {
 import type { BodyChangeHow, HistoryEntry } from "./modalState";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { resolveNodeId, waitForRealNodeId } from "./optimisticNodes";
+import { setNodeBodyEntry } from "./nodeBodyStore";
+import { patchVaultSnapshotNodes } from "./vaultSnapshotCache";
 
 export interface PageBodyDeps {
   setNodes: (next: NodesUpdate) => void;
@@ -99,20 +101,33 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   const isSameVaultWorkspace = (baseUrl: string, wsId: number) =>
     normBaseUrl(client().baseUrl) === baseUrl && workspace()?.id === wsId;
 
+  // Capture the server-known body before optimistic `setNodes` overwrites it,
+  // so offline 3-way merge always diffs against the true base rather than `ours`.
+  const baseBodyByKey = new Map<string, string>();
+
   // Page body saves go through one queue per (vault, workspace, node): a failed save keeps
   // the typed text and retries against the captured TrackrClient, and a late reply can never
   // overwrite a different vault/workspace or newer text.
   const bodySaves = createBodySaveQueue<TrackrNode>({
-    // Only the body was saved: take its fields, so a reply can't undo a rename in flight.
+    // Only the body was saved: take its fields in O(1) via nodeBodyStore so a reply never
+    // clones rawNodes/nodesById or undoes a rename in flight.
     onSaved: (key, updated) => {
       const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
+      baseBodyByKey.delete(key);
       clearOfflineBodyEdit(baseUrl, wsId, nodeId);
       if (!isSameVaultWorkspace(baseUrl, wsId)) return;
-      setNodes((prev) =>
-        prev.map((n) =>
-          n.id === updated.id ? { ...n, body_md: updated.body_md, updated_at: updated.updated_at } : n,
-        ),
-      );
+      const existing = nodesById().get(updated.id);
+      if (existing) {
+        setNodeBodyEntry(updated.id, updated.body_md, false, updated.updated_at, existing);
+        void patchVaultSnapshotNodes(baseUrl, undefined, wsId, [existing], []);
+      } else {
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === updated.id ? { ...n, body_md: updated.body_md, updated_at: updated.updated_at } : n,
+          ),
+        );
+        void patchVaultSnapshotNodes(baseUrl, undefined, wsId, [updated], []);
+      }
     },
     onError: (key, err, attempt) => {
       const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
@@ -120,12 +135,14 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       if (shouldPersistFailedSave(err)) {
         const latest = bodySaves.latestBody(key);
         if (latest !== undefined) {
+          const baseNode = sameTarget ? nodesById().get(nodeId) : undefined;
           queueOfflineBodyEdit(
             baseUrl,
             wsId,
             nodeId,
             latest,
-            sameTarget ? nodesById().get(nodeId)?.updated_at : undefined,
+            baseNode?.updated_at,
+            baseBodyByKey.get(key) ?? baseNode?.body_md,
           );
         }
       }
@@ -145,12 +162,14 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       if (!shouldPersistFailedSave(err)) return;
       const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
       const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
+      const baseNode = sameTarget ? nodesById().get(nodeId) : undefined;
       queueOfflineBodyEdit(
         baseUrl,
         wsId,
         nodeId,
         body,
-        sameTarget ? nodesById().get(nodeId)?.updated_at : undefined,
+        baseNode?.updated_at,
+        baseBodyByKey.get(key) ?? baseNode?.body_md,
       );
     },
   });
@@ -162,9 +181,22 @@ export function createPageBodyActions(deps: PageBodyDeps) {
     const resolvedId = resolveNodeId(nodeId);
     const key = bodySaveKey(baseUrl, wsId, resolvedId);
     if (isSameVaultWorkspace(baseUrl, wsId)) {
-      setNodes((prev) =>
-        prev.map((n) => (n.id === nodeId || n.id === resolvedId ? { ...n, body_md: body } : n)),
-      );
+      const target = nodesById().get(nodeId) ?? nodesById().get(resolvedId);
+      if (!baseBodyByKey.has(key)) {
+        const orig = target?.body_md;
+        if (orig !== undefined) baseBodyByKey.set(key, orig);
+      }
+      if (target) {
+        setNodeBodyEntry(target.id, body, false, undefined, target);
+        if (resolvedId !== target.id) {
+          const alt = nodesById().get(resolvedId);
+          if (alt) setNodeBodyEntry(alt.id, body, false, undefined, alt);
+        }
+      } else {
+        setNodes((prev) =>
+          prev.map((n) => (n.id === nodeId || n.id === resolvedId ? { ...n, body_md: body } : n)),
+        );
+      }
     }
     return bodySaves.save(key, body, async (b) => {
       const targetId = resolvedId > 0 ? resolvedId : await waitForRealNodeId(nodeId);
@@ -208,8 +240,8 @@ export function createPageBodyActions(deps: PageBodyDeps) {
    */
   async function handleQuickBodyChange(node: TrackrNode, nextBody: string, how?: BodyChangeHow) {
     const ws = workspace();
-    if (!ws || nextBody === node.body_md) return;
     const prevBody = node.body_md;
+    if (!ws || nextBody === prevBody) return;
     const askedAt = Date.now();
     const updated = await saveBody(ws.id, node.id, nextBody);
     if (!updated || how === "typed") return;
@@ -243,7 +275,12 @@ export function createPageBodyActions(deps: PageBodyDeps) {
     try {
       const merged = await c.textBack(ws.id, nodeId, from, to);
       if (!isSameVaultWorkspace(baseUrl, ws.id)) return;
-      setNodes((prev) => prev.map((n) => (n.id === merged.id ? { ...n, body_md: merged.body_md, updated_at: merged.updated_at } : n)));
+      const existing = nodesById().get(merged.id);
+      if (existing) {
+        setNodeBodyEntry(merged.id, merged.body_md, false, merged.updated_at, existing);
+      } else {
+        setNodes((prev) => prev.map((n) => (n.id === merged.id ? { ...n, body_md: merged.body_md, updated_at: merged.updated_at } : n)));
+      }
     } catch {
       const title = nodesById().get(nodeId)?.title ?? "the page";
       throw new Error(`Couldn't undo in "${title}": its text has changed since`);
@@ -254,7 +291,10 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   function bodyOf(nodeId: number): string | undefined {
     const ws = workspace();
     const baseUrl = normBaseUrl(client().baseUrl);
-    return (ws ? bodySaves.latestBody(bodySaveKey(baseUrl, ws.id, nodeId)) : undefined) ?? nodesById().get(nodeId)?.body_md;
+    return (
+      (ws ? bodySaves.latestBody(bodySaveKey(baseUrl, ws.id, nodeId)) : undefined) ??
+      nodesById().get(nodeId)?.body_md
+    );
   }
 
   /**
@@ -289,12 +329,14 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
       if (!baseUrl || !Number.isFinite(wsId) || !Number.isFinite(nodeId)) continue;
       const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
+      const baseNode = sameTarget ? nodesById().get(nodeId) : undefined;
       queueOfflineBodyEdit(
         baseUrl,
         wsId,
         nodeId,
         body,
-        sameTarget ? nodesById().get(nodeId)?.updated_at : undefined,
+        baseNode?.updated_at,
+        baseBodyByKey.get(key) ?? baseNode?.body_md,
       );
       seen.add(key);
       persisted += 1;
@@ -305,12 +347,14 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       if (wsId && baseUrl) {
         const key = bodySaveKey(baseUrl, wsId, extra.nodeId);
         const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
+        const baseNode = sameTarget ? nodesById().get(extra.nodeId) : undefined;
         queueOfflineBodyEdit(
           baseUrl,
           wsId,
           extra.nodeId,
           extra.body,
-          sameTarget ? nodesById().get(extra.nodeId)?.updated_at : undefined,
+          baseNode?.updated_at,
+          baseBodyByKey.get(key) ?? baseNode?.body_md,
         );
         if (!seen.has(key)) persisted += 1;
       }

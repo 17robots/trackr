@@ -99,21 +99,22 @@ pub const ImportLimitMax: i64 = 1000
 
 // --- Storage ---
 
-pub fn ensure_automation_tables(db: *const orm.Db) !io.IoErr {
-  _ = try orm.exec_sql(
+pub fn ensure_automation_tables(db: *const orm.Db) !io.IoErr in region {
+  try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS secrets (workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, name))",
   )
-  _ = try orm.exec_sql(
+  try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS automation_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, automation_id INTEGER NOT NULL, automation_name TEXT NOT NULL, trigger_kind TEXT NOT NULL, status TEXT NOT NULL, item_id INTEGER, started_at TEXT NOT NULL, finished_at TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', steps_json TEXT NOT NULL DEFAULT '[]')",
   )
   _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws ON automation_runs(workspace_id, id)") catch 0
-  _ = try orm.exec_sql(
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws_auto ON automation_runs(workspace_id, automation_id, id)") catch 0
+  try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS automation_cursor (workspace_id INTEGER PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE, last_seq INTEGER NOT NULL)",
   )
-  _ = try orm.exec_sql(
+  try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS automation_schedule (automation_id INTEGER PRIMARY KEY, last_run INTEGER NOT NULL)",
   )
@@ -297,6 +298,7 @@ fn insert_run(eng: *Engine, run: AutomationRun) i64!io.IoErr in region {
   }
   id_row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
   prune_runs(eng, run.workspace_id)
+  notify_run_hook(eng.boot_nonce, run.workspace_id, id_row.id)
   return id_row.id
 }
 

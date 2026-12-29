@@ -23,24 +23,29 @@ export default defineConfig({
           groups: [
             { name: "solid", test: /node_modules[\\/](solid-js|@solidjs)[\\/]/ },
             {
-              name: "codemirror-vim",
-              test: /node_modules[\\/]@replit[\\/]codemirror-vim[\\/]/,
-            },
-            {
               name: "codemirror",
               test: /node_modules[\\/](@codemirror|@lezer|crelt|style-mod|w3c-keyname)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: "codemirror-vim",
+              test: /node_modules[\\/]@replit[\\/]codemirror-vim[\\/]/,
+              priority: 10,
             },
             {
               name: "markdown-core",
-              test: /[\\/]src[\\/](markdownHelpers|mediaEmbeds|mermaidRender|mathRender|vaultGraph)\.ts$/,
+              test: /[\\/]src[\\/](markdownHelpers|mediaEmbeds|mathRender|vaultGraph)\.ts$/,
+              includeDependenciesRecursively: false,
             },
             {
               name: "page-shell",
-              test: /[\\/]src[\\/](NodePageView|PageBody|PagePropertiesPanel|PageHeader|PageMenu|docEmbeds)\.tsx?$/,
+              test: /[\\/]src[\\/](NodePageView|PageBody|PagePropertiesPanel|PageHeader|PageMenu|docEmbeds|canvasBody)\.tsx?$/,
+              includeDependenciesRecursively: false,
             },
             {
               name: "modals-shell",
-              test: /[\\/]src[\\/]AppModals\.tsx$/,
+              test: /[\\/]src[\\/](?:AppModals\.tsx|modals[\\/](?:PageModalsGroup|StudioModalsGroup|WorkspaceModalsGroup|appModalsContext|ConfirmModal)\.tsx?)$/,
+              includeDependenciesRecursively: false,
             },
           ],
         },

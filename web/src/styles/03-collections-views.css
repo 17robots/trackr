@@ -1384,24 +1384,31 @@
   gap: 6px;
 }
 
-.lb-counter,
-.lb-fit-btn {
+.lb-counter {
   padding: 3px 8px;
   border-radius: 5px;
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg) 94%, transparent);
   color: var(--text-soft);
   font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
 }
 
 .lb-fit-btn {
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  color: var(--text-soft);
+  font-size: 11px;
+  font-family: var(--font-mono);
   cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
 }
 
 .lb-fit-btn:hover {
   color: var(--text);
-  border-color: var(--border-strong);
+  background: var(--surface-hover);
 }
 
 .lb-caption-bar {

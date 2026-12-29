@@ -1301,7 +1301,11 @@ const DraggableCard = React.memo(function DraggableCard({
                 style={{
                   fontSize: Math.max(9, Math.round(11 * fontScale)),
                   fontWeight: "700",
-                  color: colorStyle ? "#ffffff" : theme.textSoft,
+                  color: colorStyle
+                    ? colorStyle.stroke.toLowerCase() === "#d6b53a"
+                      ? "#1a1a1a"
+                      : "#ffffff"
+                    : theme.textSoft,
                 }}
               >
                 {node.collapsed ? "▸" : "▾"}
@@ -1310,7 +1314,13 @@ const DraggableCard = React.memo(function DraggableCard({
           ) : (
             <IconFolder
               size={Math.max(9, Math.round(11 * fontScale))}
-              color={colorStyle ? "#ffffff" : theme.textSoft}
+              color={
+                colorStyle
+                  ? colorStyle.stroke.toLowerCase() === "#d6b53a"
+                    ? "#1a1a1a"
+                    : "#ffffff"
+                  : theme.textSoft
+              }
             />
           )}
           <Text
@@ -1318,7 +1328,11 @@ const DraggableCard = React.memo(function DraggableCard({
             style={{
               fontSize: Math.max(9, Math.round(11 * fontScale)),
               fontWeight: "600",
-              color: colorStyle ? "#ffffff" : theme.text,
+              color: colorStyle
+                ? colorStyle.stroke.toLowerCase() === "#d6b53a"
+                  ? "#1a1a1a"
+                  : "#ffffff"
+                : theme.text,
             }}
           >
             {node.label || "Group"}
@@ -1328,7 +1342,11 @@ const DraggableCard = React.memo(function DraggableCard({
               style={{
                 fontSize: Math.max(8, Math.round(9.5 * fontScale)),
                 fontWeight: "600",
-                color: colorStyle ? "rgba(255,255,255,0.85)" : theme.textMuted,
+                color: colorStyle
+                  ? colorStyle.stroke.toLowerCase() === "#d6b53a"
+                    ? "rgba(26,26,26,0.78)"
+                    : "rgba(255,255,255,0.85)"
+                  : theme.textMuted,
               }}
             >
               · {groupChildCount}

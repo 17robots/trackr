@@ -90,7 +90,17 @@ type GroupState = "loading" | "ready" | "token" | "unreachable" | "blocked";
 
 // Cache last ServerMeta per origin+token so reopening the Vault Switcher renders
 // immediately on frame 0 while revalidating quietly in the background.
+const SERVER_META_CACHE_MAX = 32;
 const serverMetaCache = new Map<string, ServerMeta>();
+
+function setServerMetaCache(key: string, value: ServerMeta): void {
+  serverMetaCache.delete(key);
+  if (serverMetaCache.size >= SERVER_META_CACHE_MAX) {
+    const oldest = serverMetaCache.keys().next().value;
+    if (oldest !== undefined) serverMetaCache.delete(oldest);
+  }
+  serverMetaCache.set(key, value);
+}
 
 /** What the groups share: this computer's copies, desktop mode, and whether it keeps them. */
 interface CopiesHere {
@@ -183,7 +193,7 @@ function ServerGroup(props: ServerGroupProps) {
       ]);
       // A token the server no longer knows is forgotten; the group asks to sign in.
       if (!props.current && token && next.accounts && !next.user) setToken("");
-      serverMetaCache.set(`${props.origin}|${token}`, next);
+      setServerMetaCache(`${props.origin}|${token}`, next);
       setMeta(next);
       setState("ready");
       if (props.current) {

@@ -1,7 +1,7 @@
 // Props shared by every place that shows a page, page settings or an empty
 // tab; each call site adds its own navigation.
 
-import type { Accessor, Setter } from "solid-js";
+import { createMemo, type Accessor, type Setter } from "solid-js";
 import {
   isTemplateNode,
   parseFlatDcf,
@@ -36,6 +36,7 @@ import type {
 import { nodeIconOf } from "./workspaceHelpers";
 import { rowOrderSiblings } from "./nodeInheritance";
 import { canEdit } from "./access";
+import { shallowArrayEqual } from "../reactive";
 
 export interface PagePropsDeps {
   nodes: Accessor<TrackrNode[]>;
@@ -223,6 +224,11 @@ export function createPageProps(deps: PagePropsDeps) {
     sourceBlockId: () => number | undefined = () => undefined,
     rowOrder: () => number[] | undefined = () => undefined,
   ) {
+    const collectionFieldsMemo = createMemo(() => collectionFieldsForNode(node()));
+    const siblingNodesMemo = createMemo(
+      () => rowOrderSiblings(node(), rowOrder(), (deps.structuralNodes ?? nodes)()) ?? siblingsForNode(node(), sourceBlockId()),
+      { equals: shallowArrayEqual },
+    );
     return {
       get node() { return node(); },
       get allNodes() { return nodes(); },
@@ -230,12 +236,10 @@ export function createPageProps(deps: PagePropsDeps) {
       onRunReportById: (id: number) => void handleRunReportById(id),
       get availableModels() { return modelsForScope(node().id); },
       get formsByModel() { return formsForScope(node().id); },
-      get collectionFields() { return collectionFieldsForNode(node()); },
+      get collectionFields() { return collectionFieldsMemo(); },
       get pageTemplates() { return pageTemplates(); },
       get defaultFullWidth() { return collectionDefaultFullWidthForNode(node(), sourceBlockId()); },
-      get siblingNodes() {
-        return rowOrderSiblings(node(), rowOrder(), nodes()) ?? siblingsForNode(node(), sourceBlockId());
-      },
+      get siblingNodes() { return siblingNodesMemo(); },
       onNewChildPage: (parent: TrackrNode) => createChildPage(parent),
       get scrollToHeading() {
         const target = pendingHeadingTarget();
@@ -400,6 +404,9 @@ export function createPageProps(deps: PagePropsDeps) {
   // here acts on `page`; each call site adds its own back, delete, browse and
   // open navigation.
   function sharedSettingsProps(page: () => TrackrNode) {
+    const settingsTemplates = createMemo(() => nodes().filter(isTemplateNode), {
+      equals: shallowArrayEqual,
+    });
     return {
       get page() { return page(); },
       get workspaceId() { return workspace()?.id ?? 1; },
@@ -410,7 +417,7 @@ export function createPageProps(deps: PagePropsDeps) {
       get canvasBlocks() { return canvasBlocksForNode(page().id); },
       get allBlocks() { return allBlocks(); },
       get allNodes() { return nodes(); },
-      get templates() { return nodes().filter(isTemplateNode); },
+      get templates() { return settingsTemplates(); },
       get models() { return modelsForScope(page().id); },
       get formsByModel() { return formsForScope(page().id); },
       onRenamePage: async (nextTitle: string) => {
@@ -484,6 +491,7 @@ export function createPageProps(deps: PagePropsDeps) {
     return {
       get allBlocks() { return allBlocks(); },
       get allNodes() { return nodes(); },
+      get structuralNodes() { return (deps.structuralNodes ?? nodes)(); },
       get formsByModel() { return formsForScope(host().id); },
       onUpdateBody: (n: TrackrNode, b: string, how?: BodyChangeHow) => void handleQuickBodyChange(n, b, how),
       get vimMode() { return vimMode(); },

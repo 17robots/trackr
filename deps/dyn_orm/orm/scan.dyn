@@ -626,6 +626,22 @@ pub fn scan_row<T>(row: Row) T!io.IoErr in region out {
   return result
 }
 
+// Scans a slice of database Rows into []T, building the ScanPlan once outside the row loop.
+pub fn scan_rows<T>(rows: []const Row) []T!io.IoErr in region out {
+  if rows.len == 0 { return [] }
+  out_rows: []T
+  region scratch {
+    plan := try build_scan_plan<T>()
+    in out {
+      out_rows = #alloc([]T, rows.len)
+      for i in 0..rows.len {
+        try scan_row_into_with_plan<T>(&out_rows[i], &plan, rows[i])
+      }
+    }
+  }
+  return out_rows
+}
+
 fn read_resolved_scalar(at: usize, resolved: *const ResolvedScalar) Value!io.IoErr {
   k := resolved.kind
   if k == ScalarI64 {

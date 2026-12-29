@@ -7,7 +7,7 @@ import {
   templatesInContext,
   type TrackrNode,
 } from "../api";
-import { isCanvasPageNode } from "../canvasDiagram";
+import { isCanvasPageNode } from "../pageView";
 import { isCollectionPage, type PageView } from "../pageView";
 import { useAppModals } from "./appModalsContext";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
@@ -319,6 +319,13 @@ export function PageModalsGroup() {
                 pages={moveTargetPages(target())}
                 collections={allCollectionTargets()}
                 currentCollectionBlockIds={owningCollectionsForNode(target()).map((b) => b.id)}
+                templatesNodeId={ctx.templatesNodeId()}
+                onMoveToTemplates={async () => {
+                  const fid = await ctx.ensureTemplatesFolder();
+                  if (!fid) return;
+                  const folderNode = ctx.nodesById().get(fid);
+                  if (folderNode) await movePageUnder(target(), folderNode);
+                }}
                 onClose={() => setMoveNodeTarget(null)}
                 onSelectCollection={(col) => handleAssignNodeToCollection(target(), col)}
                 onSelectPage={(page) => movePageUnder(target(), page)}
@@ -426,6 +433,7 @@ export function PageModalsGroup() {
                 state={st()}
                 templates={insertableTemplatesForTarget(st().targetNode)}
                 schemaFieldNames={schemaFieldNamesForNode(st().targetNode)}
+                formsByModel={ctx.formsByModel()}
                 allBlocks={allBlocks()}
                 onClose={() => setInsertTemplateModal(null)}
                 onConfirm={runInsertTemplate}

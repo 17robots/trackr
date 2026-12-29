@@ -17,20 +17,101 @@ import {
   type StoredWebVaultKeys,
   type WebVaultKeys,
 } from "./relayCrypto";
+import { registerLocalRelayVaultDeleter } from "./localVaults";
 import { DirectRelayClient } from "./relayDirectClient";
 
+import {
+  blobStoreKey,
+  cacheRelayBlobObjectUrl,
+  clearRelayBlobObjectUrls,
+  getCachedRelayBlobObjectUrl,
+  isRelayBlobResolving,
+  markRelayBlobResolving,
+  MAX_RELAY_OBJECT_URLS,
+  parseRelayBlobUrl,
+  peekRelayBlobObjectUrl,
+  registerRelayBlobHydrator,
+  RELAY_BLOB_SCHEME,
+  relayBlobUrl,
+  uncacheRelayBlobObjectUrl,
+  unmarkRelayBlobResolving,
+} from "./relayBlobCache";
+
+export {
+  cacheRelayBlobObjectUrl,
+  clearRelayBlobObjectUrls,
+  MAX_RELAY_OBJECT_URLS,
+  parseRelayBlobUrl,
+  peekRelayBlobObjectUrl,
+  RELAY_BLOB_SCHEME,
+  relayBlobUrl,
+  uncacheRelayBlobObjectUrl,
+};
+
 export const DEVICE_SPAN = 1099511627776; // 2^40 — matches core/replica.dyn DeviceSpan
-export const RELAY_BLOB_SCHEME = "relay-blob://";
 
 const IDB_NAME = "trackr-relay-local-v1";
-const IDB_VERSION = 3;
-const IDB_STORE = "vaults";
+const IDB_VERSION = 4;
+const IDB_STORE = "vaults"; // Legacy v1-v3 monolithic store (auto-migrated to normalized stores on v4 open)
+const IDB_META_STORE = "relay_meta";
+const IDB_NODES_STORE = "relay_nodes";
+const IDB_BLOCKS_STORE = "relay_blocks";
+const IDB_NODE_PROPS_STORE = "relay_node_props";
+const IDB_MODELS_STORE = "relay_models";
+const IDB_EVENTS_STORE = "relay_events";
 const IDB_BLOB_STORE = "relay_blobs";
 const IDB_KEY_STORE = "relay_keys";
 const PROFILES_KEY = "trackr.relayProfiles.v1";
 const IDB_REV_PREFIX = "trackr.idbRev.v1.";
 export const MAX_RELAY_BLOB_CACHE_BYTES = 32 * 1024 * 1024; // 32 MB in-memory LRU cap
-export const MAX_RELAY_OBJECT_URLS = 100;
+
+interface RelayVaultMetaRecord {
+  profile: RelayProfile;
+  pulledSeq: number;
+  lastOk: number;
+  lastError: string;
+  eventSeq: number;
+  nextSeq: number;
+  nextIdCounter: number;
+  workspaces: Record<string, RawWorkspaceRow>;
+  node_models: Record<string, RawNodeModelRow>;
+  attachments: Record<string, RawAttachmentRow>;
+  pendingChanges: PendingChange[];
+  pendingBlobHashes: string[];
+  lastDeviceBatchSeq?: Record<string, number>;
+  rev?: number;
+}
+
+export interface RelayDirtySet {
+  dirtyNodeIds: Set<string>;
+  deletedNodeIds: Set<string>;
+  dirtyBlockIds: Set<string>;
+  deletedBlockIds: Set<string>;
+  dirtyPropKeys: Set<string>;
+  deletedPropKeys: Set<string>;
+  dirtyModelIds: Set<string>;
+  deletedModelIds: Set<string>;
+  metaDirty: boolean;
+}
+
+export interface RelayWriteDiff {
+  putNodes: Array<[string, RawNodeRow]>;
+  delNodes: string[];
+  putBlocks: Array<[string, RawBlockRow]>;
+  delBlocks: string[];
+  putProps: Array<[string, RawNodePropRow]>;
+  delProps: string[];
+  putModels: Array<[string, RawModelRow]>;
+  delModels: string[];
+  isFullWrite: boolean;
+}
+
+interface PersistedRelayEntities {
+  nodes: Map<string, RawNodeRow>;
+  blocks: Map<string, RawBlockRow>;
+  props: Map<string, RawNodePropRow>;
+  models: Map<string, RawModelRow>;
+}
 
 export type RawWorkspaceRow = {
   id: number;
@@ -150,15 +231,311 @@ export interface LocalRelayVaultState {
 const memFallback = new Map<string, LocalRelayVaultState>();
 const memKeyFallback = new Map<string, StoredWebVaultKeys>();
 const syncPromises = new Map<string, Promise<void>>();
+const dirtyTrackers = new Map<string, RelayDirtySet>();
+const persistedRelayEntities = new Map<string, PersistedRelayEntities>();
+
+function getOrCreateDirtySet(vaultUid: string): RelayDirtySet {
+  let set = dirtyTrackers.get(vaultUid);
+  if (!set) {
+    set = {
+      dirtyNodeIds: new Set(),
+      deletedNodeIds: new Set(),
+      dirtyBlockIds: new Set(),
+      deletedBlockIds: new Set(),
+      dirtyPropKeys: new Set(),
+      deletedPropKeys: new Set(),
+      dirtyModelIds: new Set(),
+      deletedModelIds: new Set(),
+      metaDirty: false,
+    };
+    dirtyTrackers.set(vaultUid, set);
+  }
+  return set;
+}
+
+/** Returns the current dirty-entity tracker for `vaultUid` (if any mutations are pending). */
+export function getRelayDirtySet(vaultUid: string): RelayDirtySet | undefined {
+  return dirtyTrackers.get(vaultUid);
+}
+
+/** Records an entity mutation in the per-vault dirty tracker for O(k) incremental IDB writes. */
+export function markRelayEntityMutation(
+  vaultUid: string,
+  tbl: string,
+  rowKey: string,
+  deleted: boolean,
+): void {
+  const dirty = getOrCreateDirtySet(vaultUid);
+  dirty.metaDirty = true;
+  if (tbl === "nodes") {
+    if (deleted) {
+      dirty.dirtyNodeIds.delete(rowKey);
+      dirty.deletedNodeIds.add(rowKey);
+    } else {
+      dirty.deletedNodeIds.delete(rowKey);
+      dirty.dirtyNodeIds.add(rowKey);
+    }
+  } else if (tbl === "container_blocks") {
+    if (deleted) {
+      dirty.dirtyBlockIds.delete(rowKey);
+      dirty.deletedBlockIds.add(rowKey);
+    } else {
+      dirty.deletedBlockIds.delete(rowKey);
+      dirty.dirtyBlockIds.add(rowKey);
+    }
+  } else if (tbl === "node_props") {
+    if (deleted) {
+      dirty.dirtyPropKeys.delete(rowKey);
+      dirty.deletedPropKeys.add(rowKey);
+    } else {
+      dirty.deletedPropKeys.delete(rowKey);
+      dirty.dirtyPropKeys.add(rowKey);
+    }
+  } else if (tbl === "models") {
+    if (deleted) {
+      dirty.dirtyModelIds.delete(rowKey);
+      dirty.deletedModelIds.add(rowKey);
+    } else {
+      dirty.deletedModelIds.delete(rowKey);
+      dirty.dirtyModelIds.add(rowKey);
+    }
+  }
+}
+
+function sameNodeRow(a: RawNodeRow, b: RawNodeRow): boolean {
+  return (
+    a.id === b.id &&
+    a.workspace_id === b.workspace_id &&
+    a.parent_id === b.parent_id &&
+    a.kind === b.kind &&
+    a.title === b.title &&
+    a.body_md === b.body_md &&
+    a.view_mode === b.view_mode &&
+    a.updated_at === b.updated_at
+  );
+}
+
+function sameBlockRow(a: RawBlockRow, b: RawBlockRow): boolean {
+  return (
+    a.id === b.id &&
+    a.workspace_id === b.workspace_id &&
+    a.container_id === b.container_id &&
+    a.kind === b.kind &&
+    a.config_dcf === b.config_dcf &&
+    a.x === b.x &&
+    a.y === b.y &&
+    a.w === b.w &&
+    a.h === b.h &&
+    a.trashed === b.trashed &&
+    a.trash_before === b.trash_before &&
+    a.trash_after === b.trash_after
+  );
+}
+
+function samePropRow(a: RawNodePropRow, b: RawNodePropRow): boolean {
+  return (
+    a.node_id === b.node_id &&
+    a.workspace_id === b.workspace_id &&
+    a.key === b.key &&
+    a.val_type === b.val_type &&
+    a.val_text === b.val_text &&
+    a.val_num === b.val_num &&
+    a.val_bool === b.val_bool &&
+    a.val_dcf === b.val_dcf
+  );
+}
+
+function sameModelRow(a: RawModelRow, b: RawModelRow): boolean {
+  return (
+    a.id === b.id &&
+    a.workspace_id === b.workspace_id &&
+    a.scope_node_id === b.scope_node_id &&
+    a.name === b.name &&
+    a.schema_dcf === b.schema_dcf &&
+    a.version === b.version &&
+    a.updated_at === b.updated_at
+  );
+}
+
+function snapshotRelayEntities(state: LocalRelayVaultState): PersistedRelayEntities {
+  const nodes = new Map<string, RawNodeRow>();
+  for (const [k, v] of Object.entries(state.nodes)) nodes.set(k, { ...v });
+  const blocks = new Map<string, RawBlockRow>();
+  for (const [k, v] of Object.entries(state.container_blocks)) blocks.set(k, { ...v });
+  const props = new Map<string, RawNodePropRow>();
+  for (const [k, v] of Object.entries(state.node_props)) props.set(k, { ...v });
+  const models = new Map<string, RawModelRow>();
+  for (const [k, v] of Object.entries(state.models)) models.set(k, { ...v });
+  return { nodes, blocks, props, models };
+}
+
+function applyDiffToPersistedEntities(
+  vaultUid: string,
+  state: LocalRelayVaultState,
+  diff: RelayWriteDiff,
+): void {
+  const existing = persistedRelayEntities.get(vaultUid);
+  if (!existing || diff.isFullWrite) {
+    persistedRelayEntities.set(vaultUid, snapshotRelayEntities(state));
+  } else {
+    for (const [k, v] of diff.putNodes) existing.nodes.set(k, { ...v });
+    for (const k of diff.delNodes) existing.nodes.delete(k);
+    for (const [k, v] of diff.putBlocks) existing.blocks.set(k, { ...v });
+    for (const k of diff.delBlocks) existing.blocks.delete(k);
+    for (const [k, v] of diff.putProps) existing.props.set(k, { ...v });
+    for (const k of diff.delProps) existing.props.delete(k);
+    for (const [k, v] of diff.putModels) existing.models.set(k, { ...v });
+    for (const k of diff.delModels) existing.models.delete(k);
+  }
+  dirtyTrackers.delete(vaultUid);
+}
+
+/**
+ * Computes the minimal O(k) entity diff to persist to normalized IndexedDB stores
+ * relative to the last persisted state for `vaultUid`.
+ */
+export function computeRelayWriteDiff(
+  vaultUid: string,
+  state: LocalRelayVaultState,
+): RelayWriteDiff {
+  const prev = persistedRelayEntities.get(vaultUid);
+  if (!prev) {
+    return {
+      putNodes: Object.entries(state.nodes),
+      delNodes: [],
+      putBlocks: Object.entries(state.container_blocks),
+      delBlocks: [],
+      putProps: Object.entries(state.node_props),
+      delProps: [],
+      putModels: Object.entries(state.models),
+      delModels: [],
+      isFullWrite: true,
+    };
+  }
+
+  const putNodes: Array<[string, RawNodeRow]> = [];
+  const delNodes: string[] = [];
+  for (const [k, row] of Object.entries(state.nodes)) {
+    const old = prev.nodes.get(k);
+    if (!old || !sameNodeRow(old, row)) putNodes.push([k, row]);
+  }
+  for (const k of prev.nodes.keys()) {
+    if (!(k in state.nodes)) delNodes.push(k);
+  }
+
+  const putBlocks: Array<[string, RawBlockRow]> = [];
+  const delBlocks: string[] = [];
+  for (const [k, row] of Object.entries(state.container_blocks)) {
+    const old = prev.blocks.get(k);
+    if (!old || !sameBlockRow(old, row)) putBlocks.push([k, row]);
+  }
+  for (const k of prev.blocks.keys()) {
+    if (!(k in state.container_blocks)) delBlocks.push(k);
+  }
+
+  const putProps: Array<[string, RawNodePropRow]> = [];
+  const delProps: string[] = [];
+  for (const [k, row] of Object.entries(state.node_props)) {
+    const old = prev.props.get(k);
+    if (!old || !samePropRow(old, row)) putProps.push([k, row]);
+  }
+  for (const k of prev.props.keys()) {
+    if (!(k in state.node_props)) delProps.push(k);
+  }
+
+  const putModels: Array<[string, RawModelRow]> = [];
+  const delModels: string[] = [];
+  for (const [k, row] of Object.entries(state.models)) {
+    const old = prev.models.get(k);
+    if (!old || !sameModelRow(old, row)) putModels.push([k, row]);
+  }
+  for (const k of prev.models.keys()) {
+    if (!(k in state.models)) delModels.push(k);
+  }
+
+  return {
+    putNodes,
+    delNodes,
+    putBlocks,
+    delBlocks,
+    putProps,
+    delProps,
+    putModels,
+    delModels,
+    isFullWrite: false,
+  };
+}
+
+function toRelayMetaRecord(state: LocalRelayVaultState): RelayVaultMetaRecord {
+  return {
+    profile: state.profile,
+    pulledSeq: state.pulledSeq,
+    lastOk: state.lastOk,
+    lastError: state.lastError,
+    eventSeq: state.eventSeq,
+    nextSeq: state.nextSeq,
+    nextIdCounter: state.nextIdCounter,
+    workspaces: state.workspaces,
+    node_models: state.node_models,
+    attachments: state.attachments,
+    pendingChanges: state.pendingChanges,
+    pendingBlobHashes: state.pendingBlobHashes,
+    lastDeviceBatchSeq: state.lastDeviceBatchSeq,
+    rev: state.rev,
+  };
+}
+
+function vaultKeyRange(vaultUid: string): IDBKeyRange | undefined {
+  if (typeof IDBKeyRange === "undefined") return undefined;
+  return IDBKeyRange.bound([vaultUid, ""], [vaultUid, "\uffff"]);
+}
+
+function deleteVaultRangeInStore(store: IDBObjectStore, vaultUid: string): void {
+  const range = vaultKeyRange(vaultUid);
+  if (range) {
+    store.delete(range);
+    return;
+  }
+  const req = store.openCursor();
+  req.onsuccess = () => {
+    const cursor = req.result;
+    if (!cursor) return;
+    if (Array.isArray(cursor.key) && cursor.key[0] === vaultUid) {
+      cursor.delete();
+    }
+    cursor.continue();
+  };
+}
+
+function readRecordMapFromStore<T>(store: IDBObjectStore, vaultUid: string): Promise<Record<string, T>> {
+  return new Promise((resolve) => {
+    const out: Record<string, T> = {};
+    try {
+      const range = vaultKeyRange(vaultUid);
+      const req = range ? store.openCursor(range) : store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve(out);
+          return;
+        }
+        const key = cursor.key;
+        if (Array.isArray(key) && key[0] === vaultUid && typeof key[1] === "string") {
+          out[key[1]] = cursor.value as T;
+        }
+        cursor.continue();
+      };
+      req.onerror = () => resolve(out);
+    } catch {
+      resolve(out);
+    }
+  });
+}
 
 // Bounded in-memory LRU cache for binary blobs (capped at 32 MB) so attachments
 // never bloat the monolithic vault state or memFallback.
 const blobLru = new Map<string, Uint8Array>();
 let blobLruBytes = 0;
-
-function blobStoreKey(vaultUid: string, hash: string): string {
-  return `${vaultUid}:${hash}`;
-}
 
 function lruPutBlob(key: string, bytes: Uint8Array): void {
   const existing = blobLru.get(key);
@@ -195,132 +572,6 @@ export function clearLocalRelayBlobCache(): void {
   clearRelayBlobObjectUrls();
 }
 
-export function relayBlobUrl(vaultUid: string, hash: string): string {
-  return `${RELAY_BLOB_SCHEME}${vaultUid}/${hash}`;
-}
-
-export function parseRelayBlobUrl(rawUrl: string): { vaultUid: string; hash: string } | null {
-  const trimmed = (rawUrl || "").trim();
-  if (!trimmed.startsWith(RELAY_BLOB_SCHEME)) return null;
-  const rest = trimmed.slice(RELAY_BLOB_SCHEME.length);
-  const slash = rest.lastIndexOf("/");
-  if (slash <= 0 || slash >= rest.length - 1) return null;
-  const vaultUid = rest.slice(0, slash);
-  const hash = rest.slice(slash + 1);
-  if (!vaultUid || !hash) return null;
-  return { vaultUid, hash };
-}
-
-// Synchronous Object URL cache for `relay-blob://<vaultUid>/<hash>` URLs so
-// `resolveBlobUrl` renders local/relay attachments immediately without broken `blob:` links.
-const relayBlobObjectUrls = new Map<string, string>();
-// Tracks `blob:` URLs created/owned by this store (e.g. via `resolveRelayBlobUrl`) so
-// externally-owned URLs (such as `RelayLocalClient`'s own pool) are never double-revoked.
-const relayBlobOwnedObjectUrls = new Set<string>();
-const relayBlobResolving = new Set<string>();
-
-function isRelayObjectUrlReferenced(url: string): boolean {
-  for (const val of relayBlobObjectUrls.values()) {
-    if (val === url) return true;
-  }
-  return false;
-}
-
-function safeRevokeRelayObjectUrl(url: string | undefined): void {
-  if (!url || !url.startsWith("blob:")) return;
-  if (!relayBlobOwnedObjectUrls.has(url)) return;
-  if (isRelayObjectUrlReferenced(url)) return;
-  relayBlobOwnedObjectUrls.delete(url);
-  if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
-  try {
-    URL.revokeObjectURL(url);
-  } catch {
-    // ignore revoke errors
-  }
-}
-
-export function clearRelayBlobObjectUrls(): void {
-  if (relayBlobObjectUrls.size === 0 && relayBlobOwnedObjectUrls.size === 0) return;
-  const urls = new Set([...relayBlobObjectUrls.values(), ...relayBlobOwnedObjectUrls]);
-  relayBlobObjectUrls.clear();
-  for (const url of urls) {
-    safeRevokeRelayObjectUrl(url);
-  }
-}
-
-export function cacheRelayBlobObjectUrl(
-  vaultUid: string,
-  hash: string,
-  objectUrl: string,
-  owned = false,
-): void {
-  const key = blobStoreKey(vaultUid, hash);
-  if (owned && objectUrl.startsWith("blob:")) {
-    relayBlobOwnedObjectUrls.add(objectUrl);
-  }
-  const existing = relayBlobObjectUrls.get(key);
-  if (existing === objectUrl) {
-    relayBlobObjectUrls.delete(key);
-    relayBlobObjectUrls.set(key, existing);
-    return;
-  }
-  if (existing) {
-    relayBlobObjectUrls.delete(key);
-  }
-  relayBlobObjectUrls.set(key, objectUrl);
-  if (existing) {
-    safeRevokeRelayObjectUrl(existing);
-  }
-  while (relayBlobObjectUrls.size > MAX_RELAY_OBJECT_URLS) {
-    const oldest = relayBlobObjectUrls.entries().next().value as [string, string] | undefined;
-    if (!oldest) break;
-    relayBlobObjectUrls.delete(oldest[0]);
-    safeRevokeRelayObjectUrl(oldest[1]);
-  }
-}
-
-export function uncacheRelayBlobObjectUrl(vaultUid: string, hash?: string): void {
-  if (hash !== undefined) {
-    const key = blobStoreKey(vaultUid, hash);
-    const existing = relayBlobObjectUrls.get(key);
-    if (existing !== undefined) {
-      relayBlobObjectUrls.delete(key);
-      safeRevokeRelayObjectUrl(existing);
-    }
-    return;
-  }
-  const prefix = `${vaultUid}:`;
-  const removed: string[] = [];
-  for (const [k, url] of Array.from(relayBlobObjectUrls.entries())) {
-    if (k.startsWith(prefix)) {
-      relayBlobObjectUrls.delete(k);
-      removed.push(url);
-    }
-  }
-  for (const url of new Set(removed)) {
-    safeRevokeRelayObjectUrl(url);
-  }
-}
-
-/** Synchronous lookup of a cached browser Object URL for `relay-blob://<vaultUid>/<hash>`. */
-export function peekRelayBlobObjectUrl(rawUrl: string): string | null {
-  const parsed = parseRelayBlobUrl(rawUrl);
-  if (!parsed) return null;
-  const key = blobStoreKey(parsed.vaultUid, parsed.hash);
-  const hit = relayBlobObjectUrls.get(key);
-  if (hit) {
-    // Refresh LRU recency
-    relayBlobObjectUrls.delete(key);
-    relayBlobObjectUrls.set(key, hit);
-    return hit;
-  }
-  // Trigger best-effort async hydration from IndexedDB on cache miss.
-  if (!relayBlobResolving.has(key)) {
-    void resolveRelayBlobUrl(rawUrl);
-  }
-  return null;
-}
-
 /** Resolves a `relay-blob://<vaultUid>/<hash>` URL from IndexedDB into a browser Object URL. */
 export async function resolveRelayBlobUrl(
   rawUrl: string,
@@ -329,18 +580,14 @@ export async function resolveRelayBlobUrl(
   const parsed = parseRelayBlobUrl(rawUrl);
   if (!parsed) return null;
   const key = blobStoreKey(parsed.vaultUid, parsed.hash);
-  const cached = relayBlobObjectUrls.get(key);
-  if (cached) {
-    relayBlobObjectUrls.delete(key);
-    relayBlobObjectUrls.set(key, cached);
-    return cached;
-  }
-  if (relayBlobResolving.has(key)) return null;
-  relayBlobResolving.add(key);
+  const cached = getCachedRelayBlobObjectUrl(key);
+  if (cached) return cached;
+  if (isRelayBlobResolving(key)) return null;
+  markRelayBlobResolving(key);
   try {
     const bytes = await getLocalRelayBlob(parsed.vaultUid, parsed.hash);
     if (!bytes) return null;
-    const alreadyCached = relayBlobObjectUrls.get(key);
+    const alreadyCached = getCachedRelayBlobObjectUrl(key);
     if (alreadyCached) return alreadyCached;
     if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return null;
     const blob = new Blob([bytes as BlobPart], { type: mimeType || "application/octet-stream" });
@@ -350,9 +597,17 @@ export async function resolveRelayBlobUrl(
   } catch {
     return null;
   } finally {
-    relayBlobResolving.delete(key);
+    unmarkRelayBlobResolving(key);
   }
 }
+
+registerRelayBlobHydrator((rawUrl) => {
+  void resolveRelayBlobUrl(rawUrl);
+});
+
+registerLocalRelayVaultDeleter((vaultUid) => {
+  void deleteLocalRelayVaultData(vaultUid);
+});
 
 /** Pre-warms browser Object URLs for attachments in a local/relay vault state. */
 export async function hydrateRelayBlobUrls(state: LocalRelayVaultState): Promise<void> {
@@ -439,16 +694,40 @@ function openRelayIdb(): Promise<IDBDatabase | null> {
         if (!db.objectStoreNames.contains(IDB_STORE)) {
           db.createObjectStore(IDB_STORE);
         }
+        if (!db.objectStoreNames.contains(IDB_META_STORE)) {
+          db.createObjectStore(IDB_META_STORE);
+        }
+        if (!db.objectStoreNames.contains(IDB_NODES_STORE)) {
+          db.createObjectStore(IDB_NODES_STORE);
+        }
+        if (!db.objectStoreNames.contains(IDB_BLOCKS_STORE)) {
+          db.createObjectStore(IDB_BLOCKS_STORE);
+        }
+        if (!db.objectStoreNames.contains(IDB_NODE_PROPS_STORE)) {
+          db.createObjectStore(IDB_NODE_PROPS_STORE);
+        }
+        if (!db.objectStoreNames.contains(IDB_MODELS_STORE)) {
+          db.createObjectStore(IDB_MODELS_STORE);
+        }
+        if (!db.objectStoreNames.contains(IDB_EVENTS_STORE)) {
+          db.createObjectStore(IDB_EVENTS_STORE);
+        }
         if (!db.objectStoreNames.contains(IDB_BLOB_STORE)) {
           db.createObjectStore(IDB_BLOB_STORE);
         }
         if (!db.objectStoreNames.contains(IDB_KEY_STORE)) {
           db.createObjectStore(IDB_KEY_STORE);
         }
-        // Migrate any v1 inline `state.blobs` out of monolithic vault records into `relay_blobs`.
+        // Automatically migrate v1-v3 monolithic vault records out of `vaults` into per-entity stores
+        // and split any legacy inline `state.blobs` into `relay_blobs`.
         const tx = req.transaction;
         if (tx && db.objectStoreNames.contains(IDB_STORE)) {
           const vaultStore = tx.objectStore(IDB_STORE);
+          const metaStore = tx.objectStore(IDB_META_STORE);
+          const nodesStore = tx.objectStore(IDB_NODES_STORE);
+          const blocksStore = tx.objectStore(IDB_BLOCKS_STORE);
+          const propsStore = tx.objectStore(IDB_NODE_PROPS_STORE);
+          const modelsStore = tx.objectStore(IDB_MODELS_STORE);
           const blobStore = tx.objectStore(IDB_BLOB_STORE);
           const cursorReq = vaultStore.openCursor();
           cursorReq.onsuccess = () => {
@@ -456,16 +735,28 @@ function openRelayIdb(): Promise<IDBDatabase | null> {
             if (!cursor) return;
             const rec = cursor.value as LocalRelayVaultState | undefined;
             const vaultUid = String(cursor.key);
-            if (rec && rec.blobs && typeof rec.blobs === "object") {
-              const entries = Object.entries(rec.blobs);
-              if (entries.length > 0) {
-                for (const [hash, bytes] of entries) {
+            if (rec && rec.profile) {
+              if (rec.blobs && typeof rec.blobs === "object") {
+                for (const [hash, bytes] of Object.entries(rec.blobs)) {
                   if (bytes instanceof Uint8Array) {
                     blobStore.put(bytes, blobStoreKey(vaultUid, hash));
                   }
                 }
-                cursor.update({ ...rec, blobs: {} });
               }
+              metaStore.put(toRelayMetaRecord(rec), vaultUid);
+              for (const [k, row] of Object.entries(rec.nodes ?? {})) {
+                nodesStore.put(row, [vaultUid, k]);
+              }
+              for (const [k, row] of Object.entries(rec.container_blocks ?? {})) {
+                blocksStore.put(row, [vaultUid, k]);
+              }
+              for (const [k, row] of Object.entries(rec.node_props ?? {})) {
+                propsStore.put(row, [vaultUid, k]);
+              }
+              for (const [k, row] of Object.entries(rec.models ?? {})) {
+                modelsStore.put(row, [vaultUid, k]);
+              }
+              cursor.delete();
             }
             cursor.continue();
           };
@@ -546,6 +837,8 @@ export async function getLocalRelayKeys(vaultUid: string): Promise<WebVaultKeys 
 export async function deleteLocalRelayVaultData(vaultUid: string): Promise<void> {
   memFallback.delete(vaultUid);
   memKeyFallback.delete(vaultUid);
+  dirtyTrackers.delete(vaultUid);
+  persistedRelayEntities.delete(vaultUid);
   uncacheRelayBlobObjectUrl(vaultUid);
   try {
     if (typeof localStorage !== "undefined") {
@@ -565,9 +858,17 @@ export async function deleteLocalRelayVaultData(vaultUid: string): Promise<void>
   if (!db) return;
   await new Promise<void>((resolve) => {
     try {
-      const storeNames = [IDB_STORE, IDB_BLOB_STORE, IDB_KEY_STORE].filter((name) =>
-        db.objectStoreNames.contains(name),
-      );
+      const storeNames = [
+        IDB_STORE,
+        IDB_META_STORE,
+        IDB_NODES_STORE,
+        IDB_BLOCKS_STORE,
+        IDB_NODE_PROPS_STORE,
+        IDB_MODELS_STORE,
+        IDB_EVENTS_STORE,
+        IDB_BLOB_STORE,
+        IDB_KEY_STORE,
+      ].filter((name) => db.objectStoreNames.contains(name));
       if (storeNames.length === 0) {
         resolve();
         return;
@@ -575,6 +876,24 @@ export async function deleteLocalRelayVaultData(vaultUid: string): Promise<void>
       const tx = db.transaction(storeNames, "readwrite");
       if (db.objectStoreNames.contains(IDB_STORE)) {
         tx.objectStore(IDB_STORE).delete(vaultUid);
+      }
+      if (db.objectStoreNames.contains(IDB_META_STORE)) {
+        tx.objectStore(IDB_META_STORE).delete(vaultUid);
+      }
+      if (db.objectStoreNames.contains(IDB_NODES_STORE)) {
+        deleteVaultRangeInStore(tx.objectStore(IDB_NODES_STORE), vaultUid);
+      }
+      if (db.objectStoreNames.contains(IDB_BLOCKS_STORE)) {
+        deleteVaultRangeInStore(tx.objectStore(IDB_BLOCKS_STORE), vaultUid);
+      }
+      if (db.objectStoreNames.contains(IDB_NODE_PROPS_STORE)) {
+        deleteVaultRangeInStore(tx.objectStore(IDB_NODE_PROPS_STORE), vaultUid);
+      }
+      if (db.objectStoreNames.contains(IDB_MODELS_STORE)) {
+        deleteVaultRangeInStore(tx.objectStore(IDB_MODELS_STORE), vaultUid);
+      }
+      if (db.objectStoreNames.contains(IDB_EVENTS_STORE)) {
+        deleteVaultRangeInStore(tx.objectStore(IDB_EVENTS_STORE), vaultUid);
       }
       if (db.objectStoreNames.contains(IDB_KEY_STORE)) {
         tx.objectStore(IDB_KEY_STORE).delete(vaultUid);
@@ -708,6 +1027,82 @@ export async function readLocalRelayState(vaultUid: string): Promise<LocalRelayV
   let rec: LocalRelayVaultState | null = null;
   if (!db) {
     rec = memFallback.get(vaultUid) ?? null;
+  } else if (
+    db.objectStoreNames.contains(IDB_META_STORE) &&
+    db.objectStoreNames.contains(IDB_NODES_STORE) &&
+    db.objectStoreNames.contains(IDB_BLOCKS_STORE) &&
+    db.objectStoreNames.contains(IDB_NODE_PROPS_STORE) &&
+    db.objectStoreNames.contains(IDB_MODELS_STORE)
+  ) {
+    const meta = await new Promise<RelayVaultMetaRecord | null>((resolve) => {
+      try {
+        const tx = db.transaction(IDB_META_STORE, "readonly");
+        const req = tx.objectStore(IDB_META_STORE).get(vaultUid);
+        req.onsuccess = () => resolve((req.result as RelayVaultMetaRecord | undefined) ?? null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (meta) {
+      const [nodes, container_blocks, node_props, models] = await new Promise<
+        [
+          Record<string, RawNodeRow>,
+          Record<string, RawBlockRow>,
+          Record<string, RawNodePropRow>,
+          Record<string, RawModelRow>,
+        ]
+      >((resolve) => {
+        try {
+          const tx = db.transaction(
+            [IDB_NODES_STORE, IDB_BLOCKS_STORE, IDB_NODE_PROPS_STORE, IDB_MODELS_STORE],
+            "readonly",
+          );
+          void Promise.all([
+            readRecordMapFromStore<RawNodeRow>(tx.objectStore(IDB_NODES_STORE), vaultUid),
+            readRecordMapFromStore<RawBlockRow>(tx.objectStore(IDB_BLOCKS_STORE), vaultUid),
+            readRecordMapFromStore<RawNodePropRow>(tx.objectStore(IDB_NODE_PROPS_STORE), vaultUid),
+            readRecordMapFromStore<RawModelRow>(tx.objectStore(IDB_MODELS_STORE), vaultUid),
+          ]).then(resolve, () => resolve([{}, {}, {}, {}]));
+        } catch {
+          resolve([{}, {}, {}, {}]);
+        }
+      });
+      rec = {
+        profile: meta.profile,
+        pulledSeq: meta.pulledSeq,
+        lastOk: meta.lastOk,
+        lastError: meta.lastError,
+        eventSeq: meta.eventSeq,
+        nextSeq: meta.nextSeq,
+        nextIdCounter: meta.nextIdCounter,
+        workspaces: meta.workspaces ?? {},
+        nodes,
+        models,
+        node_models: meta.node_models ?? {},
+        node_props,
+        container_blocks,
+        attachments: meta.attachments ?? {},
+        pendingChanges: meta.pendingChanges ?? [],
+        pendingBlobHashes: meta.pendingBlobHashes ?? [],
+        blobs: {},
+        lastDeviceBatchSeq: meta.lastDeviceBatchSeq,
+        rev: meta.rev,
+      };
+      persistedRelayEntities.set(vaultUid, snapshotRelayEntities(rec));
+    } else if (db.objectStoreNames.contains(IDB_STORE)) {
+      // Fallback to legacy v1-v3 monolithic store if present (e.g., mid-upgrade).
+      rec = await new Promise<LocalRelayVaultState | null>((resolve) => {
+        try {
+          const tx = db.transaction(IDB_STORE, "readonly");
+          const req = tx.objectStore(IDB_STORE).get(vaultUid);
+          req.onsuccess = () => resolve((req.result as LocalRelayVaultState | undefined) ?? null);
+          req.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+    }
   } else {
     rec = await new Promise<LocalRelayVaultState | null>((resolve) => {
       try {
@@ -732,7 +1127,121 @@ export async function readLocalRelayState(vaultUid: string): Promise<LocalRelayV
   return rec;
 }
 
-export async function writeLocalRelayState(state: LocalRelayVaultState): Promise<void> {
+const RELAY_PERSIST_DEBOUNCE_MS = 500;
+const pendingIdbWrites = new Map<
+  string,
+  { state: LocalRelayVaultState; rev: number; timer: ReturnType<typeof setTimeout> | null }
+>();
+const lastIdbWriteAt = new Map<string, number>();
+let flushHookRegistered = false;
+
+async function commitLeanRelayStateToIdb(
+  vaultUid: string,
+  leanState: LocalRelayVaultState,
+  rev: number,
+): Promise<void> {
+  const diff = computeRelayWriteDiff(vaultUid, leanState);
+  const db = await openRelayIdb();
+  if (!db) {
+    applyDiffToPersistedEntities(vaultUid, leanState, diff);
+    setStoredRelayStateRev(vaultUid, rev);
+    return;
+  }
+  const hasNormalized =
+    db.objectStoreNames.contains(IDB_META_STORE) &&
+    db.objectStoreNames.contains(IDB_NODES_STORE) &&
+    db.objectStoreNames.contains(IDB_BLOCKS_STORE) &&
+    db.objectStoreNames.contains(IDB_NODE_PROPS_STORE) &&
+    db.objectStoreNames.contains(IDB_MODELS_STORE);
+
+  if (hasNormalized) {
+    const storesToOpen = new Set<string>([IDB_META_STORE]);
+    if (diff.isFullWrite || diff.putNodes.length > 0 || diff.delNodes.length > 0) {
+      storesToOpen.add(IDB_NODES_STORE);
+    }
+    if (diff.isFullWrite || diff.putBlocks.length > 0 || diff.delBlocks.length > 0) {
+      storesToOpen.add(IDB_BLOCKS_STORE);
+    }
+    if (diff.isFullWrite || diff.putProps.length > 0 || diff.delProps.length > 0) {
+      storesToOpen.add(IDB_NODE_PROPS_STORE);
+    }
+    if (diff.isFullWrite || diff.putModels.length > 0 || diff.delModels.length > 0) {
+      storesToOpen.add(IDB_MODELS_STORE);
+    }
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(Array.from(storesToOpen), "readwrite");
+        tx.objectStore(IDB_META_STORE).put(toRelayMetaRecord(leanState), vaultUid);
+
+        if (storesToOpen.has(IDB_NODES_STORE)) {
+          const s = tx.objectStore(IDB_NODES_STORE);
+          if (diff.isFullWrite) deleteVaultRangeInStore(s, vaultUid);
+          else for (const k of diff.delNodes) s.delete([vaultUid, k]);
+          for (const [k, row] of diff.putNodes) s.put(row, [vaultUid, k]);
+        }
+        if (storesToOpen.has(IDB_BLOCKS_STORE)) {
+          const s = tx.objectStore(IDB_BLOCKS_STORE);
+          if (diff.isFullWrite) deleteVaultRangeInStore(s, vaultUid);
+          else for (const k of diff.delBlocks) s.delete([vaultUid, k]);
+          for (const [k, row] of diff.putBlocks) s.put(row, [vaultUid, k]);
+        }
+        if (storesToOpen.has(IDB_NODE_PROPS_STORE)) {
+          const s = tx.objectStore(IDB_NODE_PROPS_STORE);
+          if (diff.isFullWrite) deleteVaultRangeInStore(s, vaultUid);
+          else for (const k of diff.delProps) s.delete([vaultUid, k]);
+          for (const [k, row] of diff.putProps) s.put(row, [vaultUid, k]);
+        }
+        if (storesToOpen.has(IDB_MODELS_STORE)) {
+          const s = tx.objectStore(IDB_MODELS_STORE);
+          if (diff.isFullWrite) deleteVaultRangeInStore(s, vaultUid);
+          else for (const k of diff.delModels) s.delete([vaultUid, k]);
+          for (const [k, row] of diff.putModels) s.put(row, [vaultUid, k]);
+        }
+
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  } else {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        tx.objectStore(IDB_STORE).put(leanState, vaultUid);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+  applyDiffToPersistedEntities(vaultUid, leanState, diff);
+  lastIdbWriteAt.set(vaultUid, Date.now());
+  setStoredRelayStateRev(vaultUid, rev);
+}
+
+/** Immediately flushes any debounced IndexedDB relay state writes (called on pagehide/beforeunload). */
+export function flushPendingRelayStateWrites(): void {
+  if (pendingIdbWrites.size === 0) return;
+  for (const [vaultUid, entry] of Array.from(pendingIdbWrites.entries())) {
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    pendingIdbWrites.delete(vaultUid);
+    void commitLeanRelayStateToIdb(vaultUid, entry.state, entry.rev);
+  }
+}
+
+function ensureRelayPersistFlushHook(): void {
+  if (flushHookRegistered || typeof window === "undefined") return;
+  flushHookRegistered = true;
+  window.addEventListener("pagehide", flushPendingRelayStateWrites);
+  window.addEventListener("beforeunload", flushPendingRelayStateWrites);
+}
+
+export async function writeLocalRelayState(
+  state: LocalRelayVaultState,
+  opts?: { immediate?: boolean },
+): Promise<void> {
   // Never keep monolithic binary blobs inside the vault state record or memFallback.
   if (state.blobs && Object.keys(state.blobs).length > 0) {
     for (const [hash, bytes] of Object.entries(state.blobs)) {
@@ -742,26 +1251,42 @@ export async function writeLocalRelayState(state: LocalRelayVaultState): Promise
     }
     state.blobs = {};
   }
-  const nextRev = Math.max(state.rev ?? 0, getStoredRelayStateRev(state.profile.vaultUid)) + 1;
+  const vaultUid = state.profile.vaultUid;
+  const nextRev = Math.max(state.rev ?? 0, getStoredRelayStateRev(vaultUid)) + 1;
   state.rev = nextRev;
   const leanState: LocalRelayVaultState = { ...state, blobs: {} };
-  memFallback.set(state.profile.vaultUid, leanState);
-  const db = await openRelayIdb();
-  if (!db) {
-    setStoredRelayStateRev(state.profile.vaultUid, nextRev);
+  memFallback.set(vaultUid, leanState);
+
+  const now = Date.now();
+  const prevWriteAt = lastIdbWriteAt.get(vaultUid) ?? 0;
+  const shouldDebounce =
+    !opts?.immediate &&
+    typeof indexedDB !== "undefined" &&
+    prevWriteAt > 0 &&
+    now - prevWriteAt < RELAY_PERSIST_DEBOUNCE_MS;
+
+  if (shouldDebounce) {
+    ensureRelayPersistFlushHook();
+    const existing = pendingIdbWrites.get(vaultUid);
+    if (existing?.timer !== null && existing?.timer !== undefined) {
+      clearTimeout(existing.timer);
+    }
+    const timer = setTimeout(() => {
+      const cur = pendingIdbWrites.get(vaultUid);
+      if (!cur) return;
+      pendingIdbWrites.delete(vaultUid);
+      void commitLeanRelayStateToIdb(vaultUid, cur.state, cur.rev);
+    }, RELAY_PERSIST_DEBOUNCE_MS);
+    pendingIdbWrites.set(vaultUid, { state: leanState, rev: nextRev, timer });
     return;
   }
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, "readwrite");
-      tx.objectStore(IDB_STORE).put(leanState, state.profile.vaultUid);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-  setStoredRelayStateRev(state.profile.vaultUid, nextRev);
+
+  const existing = pendingIdbWrites.get(vaultUid);
+  if (existing) {
+    if (existing.timer !== null) clearTimeout(existing.timer);
+    pendingIdbWrites.delete(vaultUid);
+  }
+  await commitLeanRelayStateToIdb(vaultUid, leanState, nextRev);
 }
 
 export function createEmptyLocalRelayState(profile: RelayProfile): LocalRelayVaultState {
@@ -823,6 +1348,9 @@ export function recordPendingChange(
     state.pendingChanges.push({ tbl, pk, seq, at, row, base, new: isNew });
   }
   state.eventSeq += 1;
+  const rowKey =
+    tbl === "node_props" || tbl === "node_models" ? `${pk[0]}:${pk[1]}` : String(pk[0]);
+  markRelayEntityMutation(state.profile.vaultUid, tbl, rowKey, row === null);
 }
 
 function asNum(v: unknown, fallback = 0): number {
@@ -991,30 +1519,35 @@ function setTableRow(
       const id = String(pk[0]);
       if (!row) delete state.nodes[id];
       else state.nodes[id] = toNodeRow(pk, row);
+      markRelayEntityMutation(state.profile.vaultUid, tbl, id, !row);
       return true;
     }
     case "models": {
       const id = String(pk[0]);
       if (!row) delete state.models[id];
       else state.models[id] = toModelRow(pk, row);
+      markRelayEntityMutation(state.profile.vaultUid, tbl, id, !row);
       return true;
     }
     case "node_models": {
       const k = `${pk[0]}:${pk[1]}`;
       if (!row) delete state.node_models[k];
       else state.node_models[k] = toNodeModelRow(pk, row);
+      markRelayEntityMutation(state.profile.vaultUid, tbl, k, !row);
       return true;
     }
     case "node_props": {
       const k = `${pk[0]}:${pk[1]}`;
       if (!row) delete state.node_props[k];
       else state.node_props[k] = toNodePropRow(pk, row);
+      markRelayEntityMutation(state.profile.vaultUid, tbl, k, !row);
       return true;
     }
     case "container_blocks": {
       const id = String(pk[0]);
       if (!row) delete state.container_blocks[id];
       else state.container_blocks[id] = toBlockRow(pk, row);
+      markRelayEntityMutation(state.profile.vaultUid, tbl, id, !row);
       return true;
     }
     case "attachments": {
@@ -1272,6 +1805,7 @@ export function applyCompactedSnapshot(
         const k = `${tbl}:${pkKey(pkOf(row as Record<string, unknown>))}`;
         if (!presentKeys.has(k) && !pendingKeys.has(k)) {
           delete map[key];
+          markRelayEntityMutation(state.profile.vaultUid, tbl, key, true);
           pruned++;
         }
       }

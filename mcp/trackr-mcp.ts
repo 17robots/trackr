@@ -49,7 +49,7 @@ import { PROMPTS, TOOLS } from "./tools";
 export { discoverDesktopUrl, parseMcpConfig, PROMPTS, TOOLS, type McpRuntimeConfig };
 
 const SERVER_NAME = "trackr-mcp";
-const SERVER_VERSION = "0.31.9";
+const SERVER_VERSION = "0.32.0";
 const PROTOCOL_VERSION = "2024-11-05";
 
 const SERVER_INSTRUCTIONS = [
@@ -162,13 +162,16 @@ export function createMcpServer(config: McpRuntimeConfig) {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
         const q = String(args.query || "").trim();
         const limit = Math.min(200, Math.max(1, Number(args.limit || 25)));
+        const mode = typeof args.mode === "string" && args.mode.trim() ? args.mode.trim() : "fts";
+        const modeQs = mode !== "fts" ? `&mode=${encodeURIComponent(mode)}` : "";
         const res = await apiRequest<{ nodes: TrackrNode[] }>(
-          `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+          `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=${limit}${modeQs}`,
           { vault },
         );
         return {
           workspace_id: wsId,
           query: q,
+          mode,
           count: res.nodes.length,
           results: res.nodes.map((n) => ({
             id: n.id,

@@ -4,8 +4,11 @@
 import { flush, type Accessor, type Setter } from "solid-js";
 import {
   isAuthError,
+  isLegacyTemplateNode,
   isTemplateNode,
+  isTrashedNode,
   parseFlatDcf,
+  setActiveTemplatesFolder,
   TrackrClient,
   type PageBlock,
   type Model,
@@ -75,6 +78,7 @@ export interface VaultConnectionDeps {
   setPinnedIdsRaw: Setter<number[]>;
   loadRecent: () => void;
   setDefaultPageTemplateIdRaw: Setter<string>;
+  setTemplatesNodeIdRaw: Setter<number | null>;
   setSidebarOrderRaw: Setter<number[]>;
   setVimMode: Setter<boolean>;
   persistWorkspaceSettings: (patch: WorkspaceSettingsPatch) => void;
@@ -103,7 +107,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     setConnected, setWorkspace, setServerWorkspaces, setAllBlocks, setModels,
     setFormsByModelId, setTabs, setActiveTabId, connected, client, workspace, serverWorkspaces,
     setRawNodes, setConnecting, setGlobalError, setServerVersion, setBlocksLoaded, setPinnedIdsRaw, loadRecent,
-    setDefaultPageTemplateIdRaw, setSidebarOrderRaw, setVimMode, persistWorkspaceSettings,
+    setDefaultPageTemplateIdRaw, setTemplatesNodeIdRaw, setSidebarOrderRaw, setVimMode, persistWorkspaceSettings,
     drainEventCursor, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
     setSplitTabId, setSplitRatio, setActivePane, openNode, getCachedClient,
     setCachedClient, setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush,
@@ -356,6 +360,10 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         if (wsPrefs.pinned !== undefined) setPinnedIdsRaw(idList(wsPrefs.pinned));
         if (wsPrefs.sidebar_order !== undefined) setSidebarOrderRaw(idList(wsPrefs.sidebar_order));
         setDefaultPageTemplateIdRaw((wsPrefs.default_page_template ?? "").trim());
+        const snapTplId = Number((wsPrefs.templates_node_id ?? "").trim());
+        const validSnapTplId = Number.isFinite(snapTplId) && snapTplId > 0 ? snapTplId : null;
+        setTemplatesNodeIdRaw(validSnapTplId);
+        setActiveTemplatesFolder(validSnapTplId, overlaidNodes);
 
         const rootPage =
           (initialHashNodeId !== null && liveIds.has(initialHashNodeId)
@@ -541,6 +549,72 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           if (imported.length > 0) prefPatch.pinned = imported;
         }
         setDefaultPageTemplateIdRaw((wsPrefs.default_page_template ?? "").trim());
+        const liveTplId = Number((wsPrefs.templates_node_id ?? "").trim());
+        let validLiveTplId = Number.isFinite(liveTplId) && liveTplId > 0 && nodeIds.has(liveTplId) ? liveTplId : null;
+        setTemplatesNodeIdRaw(validLiveTplId);
+        setActiveTemplatesFolder(validLiveTplId, effectiveNodes);
+
+        // One-time safe migration: promote any legacy scoped models to global (with
+        // namespace qualification on collision) and move legacy `_page_template`
+        // pages into the root `Templates` folder.
+        const hasLegacyScoped = mRes.models.some((m) => m.scope_node_id != null);
+        const legacyTemplates = effectiveNodes.filter((n) => isLegacyTemplateNode(n) && !isTrashedNode(n));
+        if (hasLegacyScoped || legacyTemplates.length > 0) {
+          void (async () => {
+            try {
+              if (hasLegacyScoped) {
+                const res = await c.promoteModelsGlobal(ws.id);
+                if (!isStale() && res.promoted > 0) {
+                  const freshModels = (await c.listModels(ws.id)).models;
+                  if (!isStale()) setModels(freshModels);
+                }
+              }
+              if (legacyTemplates.length > 0 && !isStale()) {
+                let folderId = validLiveTplId;
+                if (!folderId) {
+                  const existingFolder = effectiveNodes.find(
+                    (n) =>
+                      n.parent_id === null &&
+                      !isTrashedNode(n) &&
+                      !isLegacyTemplateNode(n) &&
+                      n.title.trim().toLowerCase() === "templates",
+                  );
+                  if (existingFolder) {
+                    folderId = existingFolder.id;
+                  } else {
+                    const createdFolder = await c.createNode(ws.id, {
+                      title: "Templates",
+                      parent_id: null,
+                      body_md: "",
+                      view_mode: "text",
+                    });
+                    if (isStale()) return;
+                    folderId = createdFolder.id;
+                    setRawNodes((prev) =>
+                      prev.some((x) => x.id === createdFolder.id) ? prev : [...prev, createdFolder],
+                    );
+                  }
+                  validLiveTplId = folderId;
+                  setTemplatesNodeIdRaw(folderId);
+                  persistWorkspaceSettings({ templatesNodeId: folderId });
+                }
+                for (const lt of legacyTemplates) {
+                  if (isStale()) return;
+                  if (lt.id === folderId) continue;
+                  const updated = await c.updateNode(ws.id, lt.id, {
+                    parent_id: folderId,
+                    props: { _page_template: null, _template_collection: null },
+                  });
+                  if (!isStale()) {
+                    setRawNodes((prev) => prev.map((x) => (x.id === updated.id ? { ...x, ...updated } : x)));
+                  }
+                }
+              }
+            } catch {
+              // Read-only / offline vault: leave legacy items readable as-is.
+            }
+          })();
+        }
         if (wsPrefs.sidebar_order !== undefined) {
           setSidebarOrderRaw(idList(wsPrefs.sidebar_order));
         } else {
@@ -629,6 +703,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
             nodes: nRes.nodes,
             blocks: loadedBlocks,
             formsByModelId: loadedById,
+            seq: useBoot && typeof boot?.event_seq === "number" ? boot.event_seq : undefined,
           });
         }
 

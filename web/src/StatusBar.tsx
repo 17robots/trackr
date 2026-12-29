@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { countBacklinks, type ModelForm, type TrackrNode } from "./api";
-import { isCanvasPageNode } from "./canvasDiagram";
+import { isCanvasPageNode } from "./pageView";
 import { CURSOR_POS_EVENT, type CursorPosDetail } from "./editor/editorCommands";
 import { isCollectionPage } from "./pageView";
 import type { RightSidebarTab } from "./RightSidebar";

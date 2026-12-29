@@ -1,0 +1,304 @@
+// Optional PostgreSQL Dialect Backend Seam (Multi-Tenant Scale).
+//
+// Translates Trackr's versioned migrations & DDL to PostgreSQL syntax,
+// parses `postgres://` / `postgresql://` DSNs, provides `open_db(orm.Db, ...)`
+// so any `dyn_orm` Postgres driver attaches directly to the Trackr `Engine`,
+// and supplies Postgres `tsvector` + GIN full-text search & health checks.
+
+use "core/io"
+use "core/parse"
+use "core/strings"
+use orm "../deps/dyn_orm/orm"
+
+pub struct PostgresDsn {
+  user: str,
+  password: str,
+  host: str,
+  port: u16,
+  database: str,
+  sslmode: str,
+  schema: str,
+}
+
+pub struct DbHealth {
+  dialect: str,
+  journal_mode: str,
+  integrity: str,
+  ok: bool,
+}
+
+pub fn is_postgres_dsn(raw: str) bool {
+  return strings.starts_with(raw, "postgres://") || strings.starts_with(raw, "postgresql://")
+}
+
+fn find_substr(hay: str, needle: str) i64 {
+  if needle.len == 0 { return 0 }
+  if needle.len > hay.len { return -1 }
+  limit := hay.len - needle.len
+  for i in 0..(limit + 1) {
+    matched := true
+    for j in 0..needle.len {
+      if hay[i + j] != needle[j] {
+        matched = false
+        break
+      }
+    }
+    if matched { return #cast(i64, i) }
+  }
+  return -1
+}
+
+/// Parses a `postgres://user:pass@host:port/dbname?sslmode=require&schema=public` URI.
+pub fn parse_postgres_dsn(raw: str) PostgresDsn!io.IoErr in region {
+  rest: str = ""
+  if strings.starts_with(raw, "postgresql://") {
+    rest = raw[13..]
+  } else if strings.starts_with(raw, "postgres://") {
+    rest = raw[11..]
+  } else {
+    fail .InvalidInput
+  }
+
+  dsn := PostgresDsn{
+    host: "127.0.0.1",
+    port: 5432,
+    database: "trackr",
+    sslmode: "prefer",
+    schema: "public",
+  }
+
+  // Split query string (?sslmode=...&schema=...)
+  q_idx := find_substr(rest, "?")
+  query_str: str = ""
+  if q_idx >= 0 {
+    query_str = rest[(#cast(usize, q_idx) + 1)..]
+    rest = rest[..#cast(usize, q_idx)]
+  }
+
+  // Split authority from /database path
+  slash_idx := find_substr(rest, "/")
+  auth: str = rest
+  if slash_idx >= 0 {
+    db_name := strings.trim(rest[(#cast(usize, slash_idx) + 1)..])
+    if db_name.len > 0 { dsn.database = db_name }
+    auth = rest[..#cast(usize, slash_idx)]
+  }
+
+  // Split optional user[:password]@host[:port]
+  at_idx := find_substr(auth, "@")
+  hostport: str = auth
+  if at_idx >= 0 {
+    userinfo := auth[..#cast(usize, at_idx)]
+    hostport = auth[(#cast(usize, at_idx) + 1)..]
+    colon := find_substr(userinfo, ":")
+    if colon >= 0 {
+      dsn.user = userinfo[..#cast(usize, colon)]
+      dsn.password = userinfo[(#cast(usize, colon) + 1)..]
+    } else {
+      dsn.user = userinfo
+    }
+  }
+
+  // Parse host[:port] (respecting bracketed IPv6 like [::1]:5432)
+  if hostport.len > 0 {
+    if hostport[0] == '[' {
+      rb := find_substr(hostport, "]")
+      if rb > 0 {
+        dsn.host = hostport[1..#cast(usize, rb)]
+        after := hostport[(#cast(usize, rb) + 1)..]
+        if after.len > 1 && after[0] == ':' {
+          p := parse.value<u16>(after[1..]) catch 5432
+          if p > 0 { dsn.port = p }
+        }
+      }
+    } else {
+      cidx := find_substr(hostport, ":")
+      if cidx >= 0 {
+        h := hostport[..#cast(usize, cidx)]
+        if h.len > 0 { dsn.host = h }
+        p := parse.value<u16>(hostport[(#cast(usize, cidx) + 1)..]) catch 5432
+        if p > 0 { dsn.port = p }
+      } else {
+        dsn.host = hostport
+      }
+    }
+  }
+
+  // Parse query parameters
+  if query_str.len > 0 {
+    pos: usize = 0
+    for pos < query_str.len {
+      amp := find_substr(query_str[pos..], "&")
+      pair: str = ""
+      if amp >= 0 {
+        pair = query_str[pos..(pos + #cast(usize, amp))]
+        pos += #cast(usize, amp) + 1
+      } else {
+        pair = query_str[pos..]
+        pos = query_str.len
+      }
+      eq := find_substr(pair, "=")
+      if eq > 0 {
+        k := pair[..#cast(usize, eq)]
+        v := pair[(#cast(usize, eq) + 1)..]
+        if k == "sslmode" && v.len > 0 { dsn.sslmode = v }
+        if (k == "schema" || k == "search_path") && v.len > 0 { dsn.schema = v }
+      }
+    }
+  }
+
+  return dsn
+}
+
+fn replace_all(src: str, needle: str, repl: str) str in region {
+  if needle.len == 0 || src.len == 0 { return src }
+  b := strings.make_builder(src.len + 64)
+  pos: usize = 0
+  for pos < src.len {
+    idx := find_substr(src[pos..], needle)
+    if idx < 0 {
+      strings.push(&b, src[pos..])
+      break
+    }
+    hit := pos + #cast(usize, idx)
+    strings.push(&b, src[pos..hit])
+    strings.push(&b, repl)
+    pos = hit + needle.len
+  }
+  return strings.text(&b)
+}
+
+/// Translates Trackr SQLite migration DDL into PostgreSQL-compatible DDL.
+pub fn translate_ddl_for_postgres(sql: str) str in region {
+  s := replace_all(sql, "INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+  s = replace_all(s, "AUTOINCREMENT", "")
+  s = replace_all(s, " BLOB ", " BYTEA ")
+  s = replace_all(s, " BLOB,", " BYTEA,")
+  s = replace_all(s, " BLOB)", " BYTEA)")
+  s = replace_all(s, " REAL,", " DOUBLE PRECISION,")
+  s = replace_all(s, " REAL ", " DOUBLE PRECISION ")
+  s = replace_all(s, "INSERT OR IGNORE INTO", "INSERT INTO")
+  return s
+}
+
+/// Executes a DDL statement after translating SQLite idioms when running on PostgreSQL.
+pub fn exec_ddl_dialect(db: *const orm.Db, sql: str) !io.IoErr in region {
+  if db.dialect == .Postgres {
+    pg_sql := translate_ddl_for_postgres(sql)
+    _ = try orm.exec_sql(db, pg_sql)
+    return
+  }
+  _ = try orm.exec_sql(db, sql)
+}
+
+/// Returns PostgreSQL-specific full-text search indexes & schema enhancements
+/// applied after core migrations on `.Postgres` vaults.
+pub fn ensure_postgres_indexes(db: *const orm.Db) !io.IoErr in region {
+  if db.dialect != .Postgres { return }
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_nodes_pg_fts ON nodes USING GIN (to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(body_md, '')))",
+  ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_node_props_pg_fts ON node_props USING GIN (to_tsvector('simple', coalesce(val_text, '')))",
+  ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_nodes_ws_id ON nodes(workspace_id, id)",
+  ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_props_ws_node_key ON node_props(workspace_id, node_id, key)",
+  ) catch 0
+  // Drop exact duplicates of idx_props_ws_key_text / idx_props_ws_key_num from 001_init.sql.
+  _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_node_props_ws_key_text") catch 0
+  _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_node_props_ws_key_num") catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws_auto ON automation_runs(workspace_id, automation_id, id)",
+  ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_attachments_ws_hash ON attachments(workspace_id, hash, id)",
+  ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_attachments_ws_id ON attachments(workspace_id, id)",
+  ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_page_acl_ws_lower_user ON page_acl(workspace_id, lower(username))",
+  ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_notifications_ws_lower_recip ON notifications(workspace_id, lower(recipient), read_at, id)",
+  ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE INDEX IF NOT EXISTS idx_notifications_ws_id ON notifications(workspace_id, id)",
+  ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_models_global_name ON models(workspace_id, name) WHERE scope_node_id IS NULL",
+  ) catch 0
+  _ = orm.exec_sql(
+    db,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_models_scoped_name ON models(workspace_id, scope_node_id, name) WHERE scope_node_id IS NOT NULL",
+  ) catch 0
+}
+
+/// Generates the full PostgreSQL bootstrap DDL script for all 12 core migrations
+/// plus PostgreSQL GIN full-text & covering indexes (usable for external provisioning).
+pub fn generate_postgres_schema_sql() str in region {
+  b := strings.make_builder(16384)
+  strings.push(&b, "-- Trackr PostgreSQL Schema (generated from core/migrations)\n\n")
+  raw: [12]str = [
+    #load("migrations/001_init.sql"),
+    #load("migrations/002_page_views.sql"),
+    #load("migrations/003_pages.sql"),
+    #load("migrations/004_reports.sql"),
+    #load("migrations/005_page_tiles.sql"),
+    #load("migrations/006_old_names.sql"),
+    #load("migrations/007_sweeps.sql"),
+    #load("migrations/008_one_template.sql"),
+    #load("migrations/009_legacy_blocks.sql"),
+    #load("migrations/010_v1_reports.sql"),
+    #load("migrations/011_prop_times.sql"),
+    #load("migrations/012_one_shape.sql"),
+  ]
+  for i in 0..12 {
+    strings.push_format(&b, "-- Migration {}\n", i + 1)
+    strings.push(&b, translate_ddl_for_postgres(raw[i]))
+    strings.push(&b, "\n\n")
+  }
+  strings.push(&b, "-- PostgreSQL GIN Full-Text & Covering Indexes\n")
+  strings.push(&b, "CREATE INDEX IF NOT EXISTS idx_nodes_pg_fts ON nodes USING GIN (to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(body_md, '')));\n")
+  strings.push(&b, "CREATE INDEX IF NOT EXISTS idx_node_props_pg_fts ON node_props USING GIN (to_tsvector('simple', coalesce(val_text, '')));\n")
+  strings.push(&b, "CREATE INDEX IF NOT EXISTS idx_nodes_ws_id ON nodes(workspace_id, id);\n")
+  strings.push(&b, "CREATE INDEX IF NOT EXISTS idx_props_ws_node_key ON node_props(workspace_id, node_id, key);\n")
+  return strings.text(&b)
+}
+
+/// Dialect-aware health check supporting both SQLite WAL and PostgreSQL engines.
+pub fn check_db_health(eng: *const Engine) DbHealth in region {
+  if eng.db.dialect == .Postgres {
+    rows := orm.query_sql<IdRow>(&eng.db, "SELECT 1 AS id") catch []
+    ok := rows.len > 0 && rows[0].id == 1
+    integrity_str: str = "unreachable"
+    if ok { integrity_str = "ok" }
+    return .{
+      dialect: "postgres",
+      journal_mode: "wal-mvcc",
+      integrity: integrity_str,
+      ok: ok,
+    }
+  }
+  sh := check_sqlite_health(eng)
+  return .{
+    dialect: "sqlite",
+    journal_mode: sh.journal_mode,
+    integrity: sh.integrity,
+    ok: sh.ok,
+  }
+}

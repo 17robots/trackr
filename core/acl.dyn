@@ -28,12 +28,17 @@ struct AclNodeParent {
   parent_id: orm.Null<i64>,
 }
 
+struct AclAncestorRow {
+  id: i64,
+}
+
 pub fn ensure_page_acl_tables(db: *const orm.Db) !io.IoErr {
   _ = try orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS page_acl (workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, username TEXT NOT NULL, role TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, node_id, username))",
   )
   _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_page_acl_ws_user ON page_acl(workspace_id, username)") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_page_acl_ws_lower_user ON page_acl(workspace_id, lower(username))") catch 0
 }
 
 pub fn normalize_acl_role(raw: str) str {
@@ -47,7 +52,7 @@ pub fn normalize_acl_role(raw: str) str {
 
 pub fn set_page_acl(eng: *Engine, workspace_id: i64, node_id: i64, username: str, role_raw: str) PageAclRule!io.IoErr in region {
   _ = try get_node(eng, workspace_id, node_id)
-  user := strings.trim(username)
+  user := ascii_lower_key(strings.trim(username))
   role := normalize_acl_role(role_raw)
   if user.len == 0 || user.len > 128 {
     set_last_error(eng, "username is required")
@@ -79,7 +84,7 @@ pub fn set_page_acl(eng: *Engine, workspace_id: i64, node_id: i64, username: str
 pub fn delete_page_acl(eng: *Engine, workspace_id: i64, node_id: i64, username: str) !io.IoErr {
   _ = try orm.exec_sql(
     &eng.db,
-    "DELETE FROM page_acl WHERE workspace_id = {} AND node_id = {} AND username = {}",
+    "DELETE FROM page_acl WHERE workspace_id = {} AND node_id = {} AND lower(username) = lower({})",
     workspace_id,
     node_id,
     strings.trim(username),
@@ -121,7 +126,7 @@ pub fn hidden_node_ids_for_user(
 
   rules := orm.query_sql<PageAclRule>(
     &eng.db,
-    "SELECT workspace_id, node_id, username, role, updated_at FROM page_acl WHERE workspace_id = {} AND (username = '*' OR lower(username) = lower({}))",
+    "SELECT workspace_id, node_id, username, role, updated_at FROM page_acl WHERE workspace_id = {} AND lower(username) IN ('*', lower({}))",
     workspace_id,
     user,
   ) catch []
@@ -129,6 +134,8 @@ pub fn hidden_node_ids_for_user(
 
   user_role: map[i64]str
   wild_role: map[i64]str
+  defer #clear(&user_role)
+  defer #clear(&wild_role)
   for r in rules {
     if r.username == "*" {
       wild_role[r.node_id] = r.role
@@ -143,6 +150,8 @@ pub fn hidden_node_ids_for_user(
     workspace_id,
   ) catch []
   parent_map: map[i64]i64
+  defer #clear(&parent_map)
+  #reserve(&parent_map, parents.len)
   for p in parents {
     if p.parent_id.valid {
       parent_map[p.id] = p.parent_id.value
@@ -151,12 +160,31 @@ pub fn hidden_node_ids_for_user(
     }
   }
 
+  // Memoize computed effective roles across shared ancestor chains -> true O(N).
+  memo: map[i64]str
+  defer #clear(&memo)
+  #reserve(&memo, parents.len)
+  path: [64]i64
+
   for p in parents {
+    if p.id in memo {
+      if (memo[p.id] catch "") == "none" {
+        hidden[p.id] = true
+      }
+      continue
+    }
     cur := p.id
     effective := ""
+    plen: usize = 0
     for depth in 0..64 {
       _ = depth
       if cur <= 0 { break }
+      if cur in memo {
+        effective = memo[cur] catch ""
+        break
+      }
+      path[plen] = cur
+      plen += 1
       ur := user_role[cur] catch ""
       if ur.len > 0 {
         effective = ur
@@ -169,11 +197,70 @@ pub fn hidden_node_ids_for_user(
       }
       cur = parent_map[cur] catch 0
     }
+    for k in 0..plen {
+      memo[path[k]] = effective
+    }
     if effective == "none" {
       hidden[p.id] = true
     }
   }
   return #take(&hidden)
+}
+
+// O(depth) single-node ACL role resolver using a single indexed page_acl lookup
+// and a single-round-trip WITH RECURSIVE ancestor CTE (up to 64 hops).
+// Identical precedence semantics to `hidden_node_ids_for_user`.
+fn single_node_effective_acl_role(
+  eng: *const Engine,
+  workspace_id: i64,
+  node_id: i64,
+  username: str,
+) str in region {
+  user := strings.trim(username)
+  if user.len == 0 || node_id <= 0 { return "" }
+  rules := orm.query_sql<PageAclRule>(
+    &eng.db,
+    "SELECT workspace_id, node_id, username, role, updated_at FROM page_acl WHERE workspace_id = {} AND lower(username) IN ('*', lower({}))",
+    workspace_id,
+    user,
+  ) catch []
+  if rules.len == 0 { return "" }
+
+  user_role: map[i64]str
+  wild_role: map[i64]str
+  defer #clear(&user_role)
+  defer #clear(&wild_role)
+  for r in rules {
+    if r.username == "*" {
+      wild_role[r.node_id] = r.role
+    } else {
+      user_role[r.node_id] = r.role
+    }
+  }
+
+  chain := orm.query_sql<AclAncestorRow>(
+    &eng.db,
+    "WITH RECURSIVE anc(id, parent_id, depth) AS (SELECT id, parent_id, 0 FROM nodes WHERE workspace_id = {} AND id = {} UNION ALL SELECT n.id, n.parent_id, a.depth + 1 FROM nodes n JOIN anc a ON n.id = a.parent_id WHERE n.workspace_id = {} AND a.parent_id IS NOT NULL AND a.depth < 63) SELECT id FROM anc ORDER BY depth ASC",
+    workspace_id,
+    node_id,
+    workspace_id,
+  ) catch []
+  if chain.len == 0 {
+    ur := user_role[node_id] catch ""
+    if ur.len > 0 { return #clone(ur) }
+    wr := wild_role[node_id] catch ""
+    if wr.len > 0 { return #clone(wr) }
+    return ""
+  }
+
+  for a in chain {
+    if a.id <= 0 { break }
+    ur := user_role[a.id] catch ""
+    if ur.len > 0 { return #clone(ur) }
+    wr := wild_role[a.id] catch ""
+    if wr.len > 0 { return #clone(wr) }
+  }
+  return ""
 }
 
 pub fn can_user_read_node(
@@ -184,8 +271,20 @@ pub fn can_user_read_node(
   is_owner_or_admin: bool,
 ) bool in region {
   if is_owner_or_admin || strings.trim(username).len == 0 { return true }
-  hidden := hidden_node_ids_for_user(eng, workspace_id, username, false)
-  defer #clear(&hidden)
-  is_hidden := hidden[node_id] catch false
-  return !is_hidden
+  effective := single_node_effective_acl_role(eng, workspace_id, node_id, username)
+  return effective != "none"
+}
+
+/// Returns true unless a page ACL rule on `node_id` or an ancestor explicitly restricts
+/// `username` to `"none"` or `"view"` (read-only).
+pub fn can_user_edit_node(
+  eng: *const Engine,
+  workspace_id: i64,
+  node_id: i64,
+  username: str,
+  is_owner_or_admin: bool,
+) bool in region {
+  if is_owner_or_admin || strings.trim(username).len == 0 { return true }
+  effective := single_node_effective_acl_role(eng, workspace_id, node_id, username)
+  return effective != "none" && effective != "view"
 }

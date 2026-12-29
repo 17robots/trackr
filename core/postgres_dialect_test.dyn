@@ -1,0 +1,80 @@
+// Tests for PostgreSQL dialect seam, DSN parser, DDL translation, and open_db.
+
+use "core/io"
+use "core/strings"
+use "std/testing"
+use orm "../deps/dyn_orm/orm"
+
+fn mock_pg_exec(ctx: rawptr, sql: str, params: []const orm.Value) i64!io.IoErr {
+  _ = ctx
+  _ = sql
+  _ = params
+  return 1
+}
+
+fn mock_pg_query(ctx: rawptr, sql: str, params: []const orm.Value) orm.ResultSet!io.IoErr in region {
+  _ = ctx
+  _ = params
+  if strings.contains(sql, "SELECT 1 AS id") {
+    cells: [1]orm.Value = [.Int(1)]
+    rows: [1]orm.Row = [.{ cells: #clone(cells[..]) }]
+    cols: [1]str = ["id"]
+    return .{ columns: #clone(cols[..]), rows: #clone(rows[..]), affected: 0 }
+  }
+  return .{ columns: [], rows: [], affected: 0 }
+}
+
+fn mock_pg_close(ctx: rawptr) {
+  _ = ctx
+}
+
+fn test_postgres_dsn_parser_and_ddl_translator() {
+  region r(label: "test.postgres_dialect", limit: 16 * 1024 * 1024) {
+    testing.expect(is_postgres_dsn("postgres://u:p@db.internal:5433/trackr_prod?sslmode=require"), "detects postgres://")
+    testing.expect(is_postgres_dsn("postgresql://localhost/vault"), "detects postgresql://")
+    testing.expect(!is_postgres_dsn("/tmp/vault.trackr"), "rejects sqlite file path")
+
+    dsn := parse_postgres_dsn("postgres://alice:secret@pg.example.com:6432/team_vault?sslmode=require&schema=trackr") catch {
+      testing.expect(false, "parse_postgres_dsn failed")
+      return
+    }
+    testing.expect(dsn.user == "alice", "parses user")
+    testing.expect(dsn.password == "secret", "parses password")
+    testing.expect(dsn.host == "pg.example.com", "parses host")
+    testing.expect(dsn.port == 6432, "parses port")
+    testing.expect(dsn.database == "team_vault", "parses database")
+    testing.expect(dsn.sslmode == "require", "parses sslmode")
+    testing.expect(dsn.schema == "trackr", "parses schema")
+
+    pg_ddl := translate_ddl_for_postgres("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, val REAL, data BLOB)")
+    testing.expect(strings.contains(pg_ddl, "BIGSERIAL PRIMARY KEY"), "translates AUTOINCREMENT to BIGSERIAL")
+    testing.expect(strings.contains(pg_ddl, "DOUBLE PRECISION"), "translates REAL to DOUBLE PRECISION")
+    testing.expect(strings.contains(pg_ddl, "BYTEA"), "translates BLOB to BYTEA")
+
+    full_schema := generate_postgres_schema_sql()
+    testing.expect(strings.contains(full_schema, "BIGSERIAL PRIMARY KEY"), "generated schema uses BIGSERIAL")
+    testing.expect(strings.contains(full_schema, "USING GIN (to_tsvector"), "generated schema includes GIN FTS index")
+    testing.expect(!strings.contains(full_schema, "AUTOINCREMENT"), "generated schema has zero SQLite AUTOINCREMENT")
+
+    // Verify open_db + dialect-aware Postgres health check on a mock Postgres orm.Db handle.
+    dummy_ctx: i64 = 42
+    pg_db := orm.Db{
+      dialect: .Postgres,
+      ctx: #cast(rawptr, &dummy_ctx),
+      exec_fn: mock_pg_exec,
+      query_fn: mock_pg_query,
+      close_fn: mock_pg_close,
+    }
+    eng := open_db(pg_db, "postgres://mock/test") catch {
+      testing.expect(false, "open_db failed on mock Postgres driver")
+      return
+    }
+    testing.expect(is_postgres(eng), "is_postgres returns true for Postgres engine")
+    testing.expect_equal(pg_dsn(eng), "postgres://mock/test", "pg_dsn preserves Postgres DSN for reader pooling")
+    testing.expect_equal(db_path(eng), "", "db_path stays empty for Postgres engine")
+    h := check_db_health(eng)
+    testing.expect(h.dialect == "postgres" && h.ok && h.integrity == "ok", "check_db_health reports postgres ok")
+    close_engine(eng)
+    testing.expect_equal(pg_dsn(eng), "", "close_engine zeroizes stored pg_dsn")
+  }
+}

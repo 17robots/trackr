@@ -368,8 +368,21 @@ function extractBalancedAnnotation(doc: string, tag: string): string | null {
   return null;
 }
 
+const FORMULA_DOC_CACHE_MAX = 512;
+const formulaExprDocCache = new Map<string, string | null>();
+const rollupSpecDocCache = new Map<string, RollupSpec | null>();
+
 export function formulaExprOf(field: Pick<FormField, "doc">): string | null {
-  return extractBalancedAnnotation(field.doc || "", "@formula");
+  const doc = field.doc || "";
+  if (!doc) return null;
+  const hit = formulaExprDocCache.get(doc);
+  if (hit !== undefined) return hit;
+  const parsed = extractBalancedAnnotation(doc, "@formula");
+  if (formulaExprDocCache.size >= FORMULA_DOC_CACHE_MAX) {
+    formulaExprDocCache.clear();
+  }
+  formulaExprDocCache.set(doc, parsed);
+  return parsed;
 }
 
 const VALID_ROLLUP_AGGS: RollupAgg[] = [
@@ -388,8 +401,18 @@ const VALID_ROLLUP_AGGS: RollupAgg[] = [
 ];
 
 export function rollupSpecOf(field: Pick<FormField, "doc">): RollupSpec | null {
-  const raw = extractBalancedAnnotation(field.doc || "", "@rollup");
-  if (raw === null) return null;
+  const doc = field.doc || "";
+  if (!doc) return null;
+  const hit = rollupSpecDocCache.get(doc);
+  if (hit !== undefined) return hit;
+  const raw = extractBalancedAnnotation(doc, "@rollup");
+  if (raw === null) {
+    if (rollupSpecDocCache.size >= FORMULA_DOC_CACHE_MAX) {
+      rollupSpecDocCache.clear();
+    }
+    rollupSpecDocCache.set(doc, null);
+    return null;
+  }
   let relation = "";
   let agg: RollupAgg = "count";
   let prop: string | undefined;
@@ -402,7 +425,12 @@ export function rollupSpecOf(field: Pick<FormField, "doc">): RollupSpec | null {
     else if (k === "agg" && VALID_ROLLUP_AGGS.includes(v as RollupAgg)) agg = v as RollupAgg;
     else if (k === "prop") prop = v;
   }
-  return { relation, agg, prop };
+  const parsed: RollupSpec = { relation, agg, prop };
+  if (rollupSpecDocCache.size >= FORMULA_DOC_CACHE_MAX) {
+    rollupSpecDocCache.clear();
+  }
+  rollupSpecDocCache.set(doc, parsed);
+  return parsed;
 }
 
 export function isComputedField(field: Pick<FormField, "doc">): boolean {
@@ -1788,6 +1816,23 @@ export function evaluateRollup(
   };
 }
 
+const computedResultCache = new WeakMap<
+  readonly TrackrNode[],
+  WeakMap<TrackrNode, Map<string, ComputedResult | null>>
+>();
+const formsIdentityIds = new WeakMap<Record<string, ModelForm>, number>();
+let nextFormsIdentityId = 1;
+
+function getFormsIdentityKey(formsByModel?: Record<string, ModelForm>): number {
+  if (!formsByModel) return 0;
+  let id = formsIdentityIds.get(formsByModel);
+  if (id === undefined) {
+    id = nextFormsIdentityId++;
+    formsIdentityIds.set(formsByModel, id);
+  }
+  return id;
+}
+
 export function evaluateComputedField(
   node: TrackrNode,
   field: Pick<FormField, "doc"> & { name?: string },
@@ -1800,46 +1845,82 @@ export function evaluateComputedField(
   if (visitKey && _visiting?.has(visitKey)) {
     return { display: "ERR", kind: "formula", error: "Circular formula reference" };
   }
+
+  const doc = field.doc || "";
+  const canCache = (!_visiting || _visiting.size === 0) && !/\bnow\s*\(/i.test(doc);
+  let nodeCache: Map<string, ComputedResult | null> | undefined;
+  let cacheKey = "";
+  if (canCache) {
+    let byNode = computedResultCache.get(allNodes);
+    if (!byNode) {
+      byNode = new WeakMap<TrackrNode, Map<string, ComputedResult | null>>();
+      computedResultCache.set(allNodes, byNode);
+    }
+    nodeCache = byNode.get(node);
+    if (!nodeCache) {
+      nodeCache = new Map<string, ComputedResult | null>();
+      byNode.set(node, nodeCache);
+    }
+    cacheKey = `${field.name || ""}\0${doc}\0${getFormsIdentityKey(formsByModel)}\0${currentUsername || ""}`;
+    if (nodeCache.has(cacheKey)) {
+      return nodeCache.get(cacheKey) ?? null;
+    }
+  }
+
   const nextVisiting = new Set(_visiting);
   if (visitKey) nextVisiting.add(visitKey);
 
+  let computed: ComputedResult | null = null;
   const fExpr = formulaExprOf(field);
   if (fExpr !== null) {
     const trimmed = fExpr.trim();
-    if (!trimmed) return { display: "", kind: "formula" };
-    try {
-      const result = evalNode(compileExprOrThrow(trimmed), node, {
-        allNodes,
-        formsByModel,
-        currentUsername,
-        _visiting: nextVisiting,
-      });
-      if (result === null || result === undefined) return { display: "", kind: "formula" };
-      if (typeof result === "number") {
-        return { display: formatFormulaNumber(result), numeric: result, kind: "formula" };
+    if (!trimmed) {
+      computed = { display: "", kind: "formula" };
+    } else {
+      try {
+        const result = evalNode(compileExprOrThrow(trimmed), node, {
+          allNodes,
+          formsByModel,
+          currentUsername,
+          _visiting: nextVisiting,
+        });
+        if (result === null || result === undefined) {
+          computed = { display: "", kind: "formula" };
+        } else if (typeof result === "number") {
+          computed = { display: formatFormulaNumber(result), numeric: result, kind: "formula" };
+        } else if (typeof result === "boolean") {
+          computed = {
+            display: result ? "true" : "false",
+            numeric: result ? 1 : 0,
+            kind: "formula",
+          };
+        } else {
+          const asNum = toFormulaNumber(result);
+          computed = {
+            display: result,
+            numeric: Number.isFinite(asNum) ? asNum : undefined,
+            kind: "formula",
+          };
+        }
+      } catch (e) {
+        computed = {
+          display: "ERR",
+          kind: "formula",
+          error: e instanceof Error ? e.message : String(e),
+        };
       }
-      if (typeof result === "boolean") {
-        return { display: result ? "true" : "false", numeric: result ? 1 : 0, kind: "formula" };
-      }
-      const asNum = toFormulaNumber(result);
-      return {
-        display: result,
-        numeric: Number.isFinite(asNum) ? asNum : undefined,
-        kind: "formula",
-      };
-    } catch (e) {
-      return {
-        display: "ERR",
-        kind: "formula",
-        error: e instanceof Error ? e.message : String(e),
-      };
+    }
+  } else {
+    const rSpec = rollupSpecOf(field);
+    if (rSpec !== null) {
+      computed = evaluateRollup(node, rSpec, allNodes, formsByModel, currentUsername, nextVisiting);
     }
   }
-  const rSpec = rollupSpecOf(field);
-  if (rSpec !== null) {
-    return evaluateRollup(node, rSpec, allNodes, formsByModel, currentUsername, nextVisiting);
+
+  if (canCache && nodeCache) {
+    nodeCache.set(cacheKey, computed);
   }
-  return null;
+  return computed;
 }
 
 export interface LocalComputedFieldSpecLike {
@@ -1851,14 +1932,20 @@ export interface LocalComputedFieldSpecLike {
   rollupAgg?: RollupAgg;
 }
 
+const localSpecDocCache = new WeakMap<object, { sig: string; doc: string | null }>();
+
 /** Synthesize a `@formula(...)` or `@rollup(...)` doc annotation string from a collection-local field spec. */
 export function docAnnotationForLocalComputedSpec(
   spec: Pick<LocalComputedFieldSpecLike, "type" | "formulaExpr" | "rollupRelation" | "rollupProp" | "rollupAgg">,
 ): string | null {
+  const sig = `${spec.type}\0${spec.formulaExpr ?? ""}\0${spec.rollupRelation ?? ""}\0${spec.rollupProp ?? ""}\0${spec.rollupAgg ?? ""}`;
+  const cached = localSpecDocCache.get(spec);
+  if (cached && cached.sig === sig) return cached.doc;
+
+  let doc: string | null = null;
   if (spec.type === "formula" && spec.formulaExpr?.trim()) {
-    return `@formula(${spec.formulaExpr.trim()})`;
-  }
-  if (spec.type === "rollup" && spec.rollupRelation?.trim()) {
+    doc = `@formula(${spec.formulaExpr.trim()})`;
+  } else if (spec.type === "rollup" && spec.rollupRelation?.trim()) {
     const parts = [
       `relation=${spec.rollupRelation.trim()}`,
       `agg=${spec.rollupAgg || "count"}`,
@@ -1866,9 +1953,10 @@ export function docAnnotationForLocalComputedSpec(
     if (spec.rollupProp?.trim()) {
       parts.push(`prop=${spec.rollupProp.trim()}`);
     }
-    return `@rollup(${parts.join(", ")})`;
+    doc = `@rollup(${parts.join(", ")})`;
   }
-  return null;
+  localSpecDocCache.set(spec, { sig, doc });
+  return doc;
 }
 
 /** Evaluate a collection-local `formula` or `rollup` field spec on a node. */

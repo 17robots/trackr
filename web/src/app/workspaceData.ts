@@ -5,14 +5,17 @@
 import { createMemo, createSignal, type Accessor } from "solid-js";
 import {
   collectReferencedBackingNodeIds,
+  getVaultStructureIndex,
   templateCollectionId,
   isCanvasBlock,
   isBackingList,
+  isLegacyTemplateNode,
   isSidebarHidden,
   isTemplateNode,
   isTrashedNode,
   linkStructuralNodes,
   parseFlatDcf,
+  setActiveTemplatesFolder,
   templateList,
   resolveCollectionNodes,
   resolveModelsForScope,
@@ -22,11 +25,14 @@ import {
   type PageTemplate,
   type TrackrNode,
 } from "../api";
+import { evictBodyLowEntry } from "../searchEngine";
 import { todayIso } from "../dates";
-import { isRow } from "../pageView";
+import { isRow, pageViewOf } from "../pageView";
 import { shallowArrayEqual, shallowRecordEqual } from "../reactive";
 import { isReportBlock } from "../reports";
 import {
+  getSearchIndex,
+  parseSearchQuery,
   searchWorkspaceMatches,
   type GlobalSearchOptions,
   type SearchNodeHit,
@@ -40,9 +46,11 @@ import {
   siblingsForNode as resolveSiblingsForNode,
 } from "./nodeInheritance";
 import { sortNodesBySidebarOrder, type NodesUpdate } from "./workspaceHelpers";
+import { syncNodeBodyStoreWithMap } from "./nodeBodyStore";
 
 export interface WorkspaceDataDeps {
   sidebarOrder: Accessor<number[]>;
+  templatesNodeId?: Accessor<number | null>;
 }
 
 const EMPTY_DOC_BLOCKS: PageBlock[] = [];
@@ -249,19 +257,90 @@ export function evictColdBodies(
   for (const id of toEvict) lruSet.delete(id);
 
   let changed = false;
+  const evictedBodies: string[] = [];
   const next = nodes.map((n) => {
     if (toEvict.has(n.id) && !n.body_omitted) {
       changed = true;
+      if (n.body_md) evictedBodies.push(n.body_md);
       return { ...n, body_md: "", body_omitted: true };
     }
     return n;
   });
+  if (evictedBodies.length > 0) {
+    for (let i = 0; i < evictedBodies.length; i++) {
+      evictBodyLowEntry(evictedBodies[i]);
+    }
+  }
   return changed ? next : nodes;
+}
+
+export type SearchMode = "fts" | "hybrid" | "semantic";
+
+function semanticExcerptForNode(node: TrackrNode): string {
+  const raw = (node.body_md || "").trim();
+  if (!raw) return "";
+  for (const line of raw.split(/\r?\n/)) {
+    const clean = line.replace(/^#+\s+/, "").replace(/^[-*+]\s+\[[ xX]\]\s+/, "").trim();
+    if (clean && !clean.startsWith("```") && !clean.startsWith("<!--")) {
+      return clean.length > 140 ? `${clean.slice(0, 137)}…` : clean;
+    }
+  }
+  return "";
+}
+
+function matchesSearchFilters(node: TrackrNode, opts: GlobalSearchOptions): boolean {
+  if (isTrashedNode(node) || isTemplateNode(node)) return false;
+  if (opts.viewFilter && opts.viewFilter !== "all" && pageViewOf(node) !== opts.viewFilter) return false;
+  const mf = (opts.modelFilter ?? "").trim().toLowerCase();
+  if (mf && !(node.models ?? []).some((m) => m.toLowerCase() === mf)) return false;
+  return true;
+}
+
+function makeSemanticHit(
+  node: TrackrNode,
+  localIndex: ReturnType<typeof getSearchIndex>,
+  rank: number,
+): SearchNodeHit {
+  const entry = localIndex.byId.get(node.id);
+  const breadcrumb = entry?.breadcrumb ?? "";
+  const excerpt = semanticExcerptForNode(node);
+  const matches = excerpt
+    ? [
+        {
+          kind: "body" as const,
+          lineNum: 1,
+          lineNumber: 1,
+          text: excerpt,
+          matchStart: 0,
+          matchEnd: 0,
+          ranges: [] as Array<[number, number]>,
+        },
+      ]
+    : [];
+  const snippets = excerpt
+    ? [
+        {
+          lineNumber: 1,
+          kind: "body" as const,
+          text: excerpt,
+          ranges: [] as Array<[number, number]>,
+        },
+      ]
+    : [];
+  return {
+    node: entry?.node && !entry.node.body_omitted ? entry.node : node,
+    breadcrumb,
+    matches,
+    snippets,
+    totalMatches: 0,
+    score: Math.max(1, 100 - rank),
+    semanticMatch: true,
+  };
 }
 
 /**
  * Runs local search directly against `nodes` (preserving `searchEngine.ts`'s `WeakMap<TrackrNode[], ...>`
- * index cache!) and overlays server FTS hits for body-omitted nodes via a tiny separate pass.
+ * index cache!) and overlays server FTS / Hybrid / Semantic hits via a tiny separate pass.
  */
 export function mergeSearchHitsWithServerFts(
   nodes: TrackrNode[],
@@ -269,8 +348,11 @@ export function mergeSearchHitsWithServerFts(
   opts: GlobalSearchOptions,
   ftsExtraNodes: TrackrNode[],
   ftsRankMap: ReadonlyMap<number, number>,
+  mode: SearchMode = "fts",
 ): SearchNodeHit[] {
-  const local = searchWorkspaceMatches(nodes, query, opts);
+  const local = mode === "semantic" && ftsExtraNodes.length > 0
+    ? []
+    : searchWorkspaceMatches(nodes, query, opts);
   let merged = local;
 
   if (ftsExtraNodes.length > 0) {
@@ -280,11 +362,27 @@ export function mergeSearchHitsWithServerFts(
       if (fn.body_md) ftsBodyMap.set(fn.id, fn.body_md);
     }
     const ftsHits = searchWorkspaceMatches(ftsExtraNodes, query, opts);
-    if (ftsHits.length > 0) {
-      const ftsById = new Map<number, SearchNodeHit>();
-      for (let i = 0; i < ftsHits.length; i++) ftsById.set(ftsHits[i].node.id, ftsHits[i]);
-      const next: SearchNodeHit[] = [];
-      const seen = new Set<number>();
+    const ftsById = new Map<number, SearchNodeHit>();
+    for (let i = 0; i < ftsHits.length; i++) ftsById.set(ftsHits[i].node.id, ftsHits[i]);
+
+    const next: SearchNodeHit[] = [];
+    const seen = new Set<number>();
+
+    if (mode === "semantic") {
+      const localIndex = getSearchIndex(nodes);
+      for (let i = 0; i < ftsExtraNodes.length; i++) {
+        const fn = ftsExtraNodes[i];
+        if (seen.has(fn.id) || !matchesSearchFilters(fn, opts)) continue;
+        seen.add(fn.id);
+        const literal = ftsById.get(fn.id);
+        if (literal) {
+          next.push(literal);
+        } else {
+          next.push(makeSemanticHit(fn, localIndex, ftsRankMap.get(fn.id) ?? i));
+        }
+      }
+      merged = next;
+    } else {
       for (let i = 0; i < local.length; i++) {
         const cur = local[i];
         seen.add(cur.node.id);
@@ -302,6 +400,31 @@ export function mergeSearchHitsWithServerFts(
           next.push(fh);
         }
       }
+      if (mode === "hybrid") {
+        const parsed = parseSearchQuery(query, Boolean(opts.caseSensitive));
+        const hasStrictOperators =
+          parsed.regexes.length > 0 ||
+          parsed.negatedRegexes.length > 0 ||
+          parsed.taskFilters.length > 0 ||
+          parsed.negatedTasks.length > 0 ||
+          parsed.negatedTerms.length > 0 ||
+          parsed.negatedTags.length > 0 ||
+          parsed.negatedPaths.length > 0 ||
+          parsed.negatedModels.length > 0 ||
+          parsed.negatedProps.length > 0 ||
+          parsed.pathFilters.length > 0 ||
+          parsed.propFilters.length > 0 ||
+          parsed.tags.length > 0;
+        if (!hasStrictOperators) {
+          const localIndex = getSearchIndex(nodes);
+          for (let i = 0; i < ftsExtraNodes.length; i++) {
+            const fn = ftsExtraNodes[i];
+            if (seen.has(fn.id) || !matchesSearchFilters(fn, opts)) continue;
+            seen.add(fn.id);
+            next.push(makeSemanticHit(fn, localIndex, ftsRankMap.get(fn.id) ?? i));
+          }
+        }
+      }
       merged = next;
     }
   }
@@ -315,7 +438,7 @@ export function mergeSearchHitsWithServerFts(
 }
 
 export function createWorkspaceData(deps: WorkspaceDataDeps) {
-  const { sidebarOrder } = deps;
+  const { sidebarOrder, templatesNodeId } = deps;
 
   const [models, setModels] = createSignal<Model[]>([]);
   const [formsByModelId, setFormsByModelId] = createSignal<Record<number, ModelForm>>({});
@@ -352,9 +475,57 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     return false;
   }
 
-  const nodes = createMemo(() =>
-    rawNodes().filter((n) => !isTrashedNode(n) && !isOrphanedNode(n)),
-  );
+  const rawPartition = createMemo<{
+    active: TrackrNode[];
+    orphaned: TrackrNode[];
+    trashed: TrackrNode[];
+  }>((prev) => {
+    const raw = rawNodes();
+    const active: TrackrNode[] = [];
+    const orphaned: TrackrNode[] = [];
+    const trashed: TrackrNode[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const n = raw[i];
+      if (isTrashedNode(n)) {
+        trashed.push(n);
+      } else if (isOrphanedNode(n)) {
+        orphaned.push(n);
+      } else {
+        active.push(n);
+      }
+    }
+    const nextActive = prev && shallowArrayEqual(prev.active, active) ? prev.active : active;
+    const nextOrphaned = prev && shallowArrayEqual(prev.orphaned, orphaned) ? prev.orphaned : orphaned;
+    let nextTrashed: TrackrNode[];
+    if (prev && prev.trashed.length === trashed.length) {
+      let same = true;
+      if (trashed.length > 0) {
+        const prevSet = new Set(prev.trashed);
+        for (let i = 0; i < trashed.length; i++) {
+          if (!prevSet.has(trashed[i])) {
+            same = false;
+            break;
+          }
+        }
+      }
+      nextTrashed = same
+        ? prev.trashed
+        : trashed.sort((a, b) =>
+            String(b.props?._trashed_at || b.updated_at).localeCompare(
+              String(a.props?._trashed_at || a.updated_at),
+            ),
+          );
+    } else {
+      nextTrashed = trashed.sort((a, b) =>
+        String(b.props?._trashed_at || b.updated_at).localeCompare(
+          String(a.props?._trashed_at || a.updated_at),
+        ),
+      );
+    }
+    return { active: nextActive, orphaned: nextOrphaned, trashed: nextTrashed };
+  });
+
+  const nodes = createMemo(() => rawPartition().active);
 
   // Structural view of nodes that ignores body_md / updated_at / body_omitted changes so typing,
   // autosave and cold-body eviction never force O(N log N) sidebar sorts, ancestor walks, due-today
@@ -388,6 +559,13 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   let prevNodesList: TrackrNode[] | null = null;
   const nodesById = createMemo<Map<number, TrackrNode>>((prevMap) => {
     const cur = nodes();
+    const struct = structuralNodes();
+    if (cur === struct) {
+      prevNodesList = cur;
+      const shared = getVaultStructureIndex(struct).byId;
+      syncNodeBodyStoreWithMap(shared);
+      return shared;
+    }
     const prev = prevNodesList;
     prevNodesList = cur;
     if (prevMap && prev && prev.length === cur.length) {
@@ -411,35 +589,73 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
         if (changedCount === 0) return prevMap;
         const nextMap = new Map(prevMap);
         for (const n of changed) nextMap.set(n.id, n);
+        syncNodeBodyStoreWithMap(nextMap);
         return nextMap;
       }
     }
     const m = new Map<number, TrackrNode>();
     for (const n of cur) m.set(n.id, n);
+    syncNodeBodyStoreWithMap(m);
     return m;
   });
-  const structuralNodesById = createMemo(() => {
-    const m = new Map<number, TrackrNode>();
-    for (const n of structuralNodes()) m.set(n.id, n);
-    return m;
+  const structuralNodesById = createMemo(() => getVaultStructureIndex(structuralNodes()).byId);
+  const templateFolderVersion = createMemo(() => {
+    const tid = templatesNodeId?.() ?? null;
+    const list = structuralNodes();
+    setActiveTemplatesFolder(tid, list);
+    return `${tid ?? 0}:${list.length}`;
   });
   const templateNodeIds = createMemo(
-    () => structuralNodes().filter((n) => isTemplateNode(n)).map((n) => n.id),
+    () => {
+      templateFolderVersion();
+      return structuralNodes().filter((n) => isTemplateNode(n)).map((n) => n.id);
+    },
     { equals: shallowArrayEqual },
   );
+  const hasScopedModels = createMemo(() => models().some((m) => m.scope_node_id != null));
+  const emptyNodeMap = new Map<number, TrackrNode>();
+  const globalResolvedModels = createMemo(() =>
+    resolveModelsForScope(models(), null, emptyNodeMap),
+  );
+  const scopedModelsCache = createMemo(() => {
+    models();
+    structuralNodesById();
+    return new Map<number | null, Model[]>();
+  });
+  const scopedFormsCache = createMemo(() => {
+    models();
+    formsByModelId();
+    formsByModel();
+    structuralNodesById();
+    return new Map<number | null, Record<string, ModelForm>>();
+  });
   function modelsForScope(scopeNodeId: number | null): Model[] {
-    return resolveModelsForScope(models(), scopeNodeId, structuralNodesById());
+    if (!hasScopedModels()) return globalResolvedModels();
+    const cache = scopedModelsCache();
+    let hit = cache.get(scopeNodeId);
+    if (!hit) {
+      hit = resolveModelsForScope(models(), scopeNodeId, structuralNodesById());
+      cache.set(scopeNodeId, hit);
+    }
+    return hit;
   }
   function formsForScope(scopeNodeId: number | null): Record<string, ModelForm> {
-    const resolved = modelsForScope(scopeNodeId);
-    const byId = formsByModelId();
-    const fallback = formsByModel();
-    const out: Record<string, ModelForm> = {};
-    for (const m of resolved) {
-      const f = byId[m.id] ?? fallback[m.name];
-      if (f) out[m.name] = f;
+    if (!hasScopedModels()) return formsByModel();
+    const cache = scopedFormsCache();
+    let hit = cache.get(scopeNodeId);
+    if (!hit) {
+      const resolved = modelsForScope(scopeNodeId);
+      const byId = formsByModelId();
+      const fallback = formsByModel();
+      const out: Record<string, ModelForm> = {};
+      for (const m of resolved) {
+        const f = byId[m.id] ?? fallback[m.name];
+        if (f) out[m.name] = f;
+      }
+      hit = out;
+      cache.set(scopeNodeId, hit);
     }
-    return out;
+    return hit;
   }
   // Every page in the sidebar tree (no collection rows or templates), by title.
   const treePages = createMemo(
@@ -456,18 +672,8 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     },
     { equals: shallowArrayEqual },
   );
-  const orphanedNodesList = createMemo(() =>
-    rawNodes().filter((n) => !isTrashedNode(n) && isOrphanedNode(n)),
-  );
-  const trashedNodes = createMemo(() =>
-    rawNodes()
-      .filter((n) => isTrashedNode(n))
-      .sort((a, b) =>
-        String(b.props?._trashed_at || b.updated_at).localeCompare(
-          String(a.props?._trashed_at || a.updated_at),
-        ),
-      ),
-  );
+  const orphanedNodesList = createMemo(() => rawPartition().orphaned);
+  const trashedNodes = createMemo(() => rawPartition().trashed);
   // Replaces the active (visible) nodes, keeping trashed and orphaned ones.
   // Pass an updater to build on the latest pending list: writes made earlier in
   // the same tick are not visible through nodes() until the next flush.
@@ -500,9 +706,10 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
 
   const dueTodayNodes = createMemo(
     (): TrackrNode[] => {
+      templateFolderVersion();
       const today = todayIso();
       return structuralNodes().filter((n) => {
-        if (n.props._page_template) return false;
+        if (isTemplateNode(n)) return false;
         for (const [k, v] of Object.entries(n.props)) {
           if (k.startsWith("_")) continue;
           if (typeof v === "string" && v.slice(0, 10) === today) return true;
@@ -540,35 +747,41 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   }
 
   // The sidebar tree: every page by parent. Collection rows (and the pages
-  // under them), templates, and sidebar-hidden pages stay out; a page whose
-  // parent is gone sits at the top.
+  // under them), unmigrated legacy `_page_template` pages, and sidebar-hidden
+  // pages stay out; pages inside the `Templates` folder show normally in the tree.
   const pagesByParentId = createMemo(() => {
+    templateFolderVersion();
+    const structIdx = getVaultStructureIndex(structuralNodes());
+    const byId = structIdx.byId;
     const grouped = new Map<number | null, TrackrNode[]>();
-    const byId = structuralNodesById();
-    const hidden = (n: TrackrNode) => isRow(n) || isTemplateNode(n) || isSidebarHidden(n);
-    for (const n of structuralNodes()) {
-      if (hidden(n)) continue;
-      let underHidden = false;
-      let walk = n.parent_id;
+    const hidden = (n: TrackrNode) => isRow(n) || isLegacyTemplateNode(n) || isSidebarHidden(n);
+    for (const [rawPid, children] of structIdx.byParent) {
+      // Check once per parent bucket whether this parent chain is hidden instead of walking per child.
+      let parentHidden = false;
+      let walk = rawPid;
       let guard = 0;
       while (walk !== null && guard < 32) {
         const anc = byId.get(walk);
         if (!anc) break;
         if (hidden(anc)) {
-          underHidden = true;
+          parentHidden = true;
           break;
         }
         walk = anc.parent_id;
         guard++;
       }
-      if (underHidden) continue;
-      const pid = n.parent_id !== null && byId.has(n.parent_id) ? n.parent_id : null;
+      if (parentHidden) continue;
+      const pid = rawPid !== null && byId.has(rawPid) ? rawPid : null;
       let list = grouped.get(pid);
-      if (!list) {
-        list = [];
-        grouped.set(pid, list);
+      for (let i = 0; i < children.length; i++) {
+        const n = children[i];
+        if (hidden(n)) continue;
+        if (!list) {
+          list = [];
+          grouped.set(pid, list);
+        }
+        list.push(n);
       }
-      list.push(n);
     }
     const sorted = new Map<number | null, TrackrNode[]>();
     for (const [pid, list] of grouped) {
@@ -625,7 +838,10 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     },
     { equals: shallowArrayEqual },
   );
-  const pageTemplates = createMemo((): PageTemplate[] => templateList(savedTemplateNodes()));
+  const pageTemplates = createMemo((): PageTemplate[] => {
+    templateFolderVersion();
+    return templateList(savedTemplateNodes(), allBlocks());
+  });
 
   const owningCollectionsForNode = (node: TrackrNode) =>
     resolveOwningCollections(node, allBlocks());

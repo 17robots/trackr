@@ -197,7 +197,7 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
               style={{
                 padding: "1px 4px",
                 "border-radius": "4px",
-                background: "var(--surface-2, var(--bg-soft))",
+                background: "var(--surface-raised)",
                 border: "1px solid var(--border)",
                 "font-size": "11.5px",
                 "font-family": "var(--font-mono, ui-monospace, SFMono-Regular, monospace)",
@@ -327,7 +327,7 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
                       style={{
                         "border-radius": "6px",
                         border: "1px solid var(--border)",
-                        background: "var(--surface-2, var(--bg-soft))",
+                        background: "var(--surface-raised)",
                         overflow: "hidden",
                       }}
                     >
@@ -369,9 +369,9 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
                         margin: 0,
                         padding: "4px 8px",
                         "border-left": "3px solid var(--accent)",
-                        background: "var(--surface-2, var(--bg-soft))",
+                        background: "var(--surface-raised)",
                         "border-radius": "0 4px 4px 0",
-                        color: "var(--text-muted)",
+                        color: "var(--muted)",
                       }}
                     >
                       {renderInlineWithBreaks(bq.text)}
@@ -451,7 +451,7 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
     <div class="ask-vault-panel" style={{ display: "flex", "flex-direction": "column", height: "100%", gap: "10px" }}>
       <div class="ask-vault-top" style={{ display: "flex", "flex-direction": "column", gap: "6px" }}>
         <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "6px" }}>
-          <span class="rs-section-title" style={{ margin: 0 }}>Ask Vault</span>
+          <span class="right-section-title" style={{ margin: 0 }}>Ask Vault</span>
           <div style={{ display: "flex", "align-items": "center", gap: "4px" }}>
             <Show when={turns().length > 0}>
               <button type="button" class="btn-ghost xs" onClick={() => setTurns([])} title="Clear conversation">
@@ -479,7 +479,7 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
                 padding: "10px 12px",
                 "border-radius": "8px",
                 border: "1px solid var(--border)",
-                background: "var(--surface-2, var(--bg-soft))",
+                background: "var(--surface-raised)",
                 display: "flex",
                 "flex-direction": "column",
                 gap: "6px",
@@ -526,7 +526,7 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
             </select>
             <input
               type="text"
-              class="input-sm"
+              class="input compact"
               style={{ width: "102px", "font-size": "11.5px" }}
               value={modelOverride()}
               onInput={(e) => setModelOverride(e.currentTarget.value)}
@@ -540,7 +540,7 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
               "align-items": "center",
               gap: "6px",
               "font-size": "11.5px",
-              color: "var(--text-muted)",
+              color: "var(--muted)",
               cursor: "pointer",
             }}
           >
@@ -605,7 +605,7 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
                   padding: "8px 10px",
                   "border-radius": "8px",
                   border: "1px solid var(--border)",
-                  background: turn.role === "user" ? "var(--surface-2, var(--bg-soft))" : "var(--bg)",
+                  background: turn.role === "user" ? "var(--surface-raised)" : "var(--bg)",
                   "font-size": "12.5px",
                   "line-height": 1.5,
                 }}
@@ -617,7 +617,7 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
                     "justify-content": "space-between",
                     "margin-bottom": "4px",
                     "font-size": "10.5px",
-                    color: "var(--text-muted)",
+                    color: "var(--muted)",
                   }}
                 >
                   <strong>{turn.role === "user" ? "You" : "✦ Ask Vault"}</strong>
@@ -736,7 +736,7 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
       >
         <textarea
           rows={2}
-          class="input-sm"
+          class="input compact"
           style={{ width: "100%", resize: "vertical", "font-size": "12px", "line-height": 1.4 }}
           placeholder={
             providers().length > 0

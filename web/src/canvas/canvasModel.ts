@@ -1,7 +1,7 @@
 import { createMemo } from "solid-js";
 import {
   getNodeByIdMap,
-  parseFlatDcf,
+  parseFlatDcfReadonly,
   resolveCollectionNodes,
   type PageBlock,
   type TrackrNode,
@@ -23,10 +23,10 @@ export function createCanvasModel(props: {
   });
 
   const parsedConfigMap = createMemo(() => {
-    const m = new Map<number, Record<string, string>>();
-    for (const b of props.allBlocks) m.set(b.id, parseFlatDcf(b.config_dcf));
+    const m = new Map<number, Readonly<Record<string, string>>>();
+    for (const b of props.allBlocks) m.set(b.id, parseFlatDcfReadonly(b.config_dcf));
     for (const b of props.blocks) {
-      if (!m.has(b.id)) m.set(b.id, parseFlatDcf(b.config_dcf));
+      if (!m.has(b.id)) m.set(b.id, parseFlatDcfReadonly(b.config_dcf));
     }
     return m;
   });
@@ -41,8 +41,8 @@ export function createCanvasModel(props: {
     return m;
   });
 
-  function cfgOf(b: PageBlock): Record<string, string> {
-    return parsedConfigMap().get(b.id) ?? parseFlatDcf(b.config_dcf);
+  function cfgOf(b: PageBlock): Readonly<Record<string, string>> {
+    return parsedConfigMap().get(b.id) ?? parseFlatDcfReadonly(b.config_dcf);
   }
 
   return {

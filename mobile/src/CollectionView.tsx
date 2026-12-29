@@ -1,6 +1,6 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -17,8 +17,15 @@ import {
   TextInput,
   useWindowDimensions,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type RefreshControlProps,
+  type StyleProp,
+  type ViewStyle,
 } from "react-native";
 import { openSafeExternalUrl, trackrApi } from "./api";
+import { isLocalServer } from "./hosts";
+import { hasNodeBody, resolveNodeBodyState, useNodeBody } from "./nodeBodyStore";
 import { BottomSheet } from "./BottomSheet";
 import {
   expandRecurringCalendarInstances,
@@ -131,11 +138,13 @@ import {
   encodeFlatDcf,
   extractIsoDate,
   formatRelativeDate,
+  formatTemplateNodeDisplayName,
   isBackingList,
   isCollectionBlock,
   isInternalPropKey,
   isTemplateNode,
   isTrashedNode,
+  listSelectableTemplates,
   pad2,
   pageViewOf,
   parseAutomationBlock,
@@ -159,6 +168,7 @@ import {
   type SavedBaseView,
   type SavedServer,
   type TrackrNode,
+  type VaultMetaIndex,
 } from "./types";
 
 type CollectionViewMode = BaseViewStyle;
@@ -193,6 +203,20 @@ export interface NewRowTemplateData {
 }
 
 export const MAX_COLLECTION_HYDRATION_BATCH = 20;
+const TABLE_FIXED_ROW_HEIGHT = 40;
+const LIST_UNIFORM_ROW_HEIGHT = 46;
+
+const tableRowGetItemLayout = (_data: unknown, index: number) => ({
+  length: TABLE_FIXED_ROW_HEIGHT,
+  offset: TABLE_FIXED_ROW_HEIGHT * index,
+  index,
+});
+
+const listRowGetItemLayout = (_data: unknown, index: number) => ({
+  length: LIST_UNIFORM_ROW_HEIGHT,
+  offset: LIST_UNIFORM_ROW_HEIGHT * index,
+  index,
+});
 
 /**
  * Selects up to `maxCount` unique positive node IDs whose bodies are omitted,
@@ -208,6 +232,7 @@ export function selectHydrationTargets(
   const seen = new Set<number>();
   for (const row of rows) {
     if (!row || !row.body_omitted || row.id <= 0 || seen.has(row.id)) continue;
+    if (hasNodeBody(row.id, row.updated_at)) continue;
     seen.add(row.id);
     out.push(row.id);
     if (out.length >= limit) break;
@@ -236,6 +261,7 @@ export interface CollectionViewProps {
   hostPage?: TrackrNode | null;
   rows: TrackrNode[];
   allNodes?: TrackrNode[];
+  vaultMetaIndex?: VaultMetaIndex;
   allBlocks?: PageBlock[];
   availableModels?: Model[];
   modelForm?: ModelForm | null;
@@ -279,6 +305,14 @@ export interface CollectionViewProps {
    * Board, and Feed views without triggering RN's nested-VirtualizedList warning.
    */
   primaryScroll?: boolean;
+  /** Optional page-level header (cover, title, properties, tabs) scrolled inside the unified primaryScroll view. */
+  listHeaderComponent?: React.ReactElement | null;
+  /** Optional pull-to-refresh control attached to the primaryScroll FlatList/ScrollView. */
+  refreshControl?: React.ReactElement<RefreshControlProps>;
+  /** Optional scroll callback forwarded from the primaryScroll FlatList/ScrollView. */
+  onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
+  /** Optional content padding applied to primaryScroll containers (e.g. full-page collections). */
+  primaryScrollContentStyle?: StyleProp<ViewStyle>;
   rowsForBlock?: (block: PageBlock) => TrackrNode[];
   hasLoadedCollectionRows?: (blockId: number) => boolean;
   onLoadCollectionRows?: (blockId: number) => void;
@@ -650,24 +684,44 @@ function deriveSchemaFields(
     }
   }
 
+  // Single O(N) pass to infer unknown property types and collect select option sets
+  const discoveredProps = new Map<string, PropValue>();
+  const selectValueSets = new Map<string, Set<string>>();
   for (const r of rows) {
-    for (const [k, v] of Object.entries(r.props ?? {})) {
+    const props = r.props;
+    if (!props) continue;
+    for (const [k, v] of Object.entries(props)) {
       if (isInternalPropKey(k) || seen.has(k)) continue;
       if (v === undefined || v === null || v === "") continue;
-      if (typeof v === "boolean") {
-        add(k, "checkbox", "checkbox");
-      } else if (/date|due|sched|deadline/i.test(k) || (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v))) {
-        add(k, "date", "date");
-      } else if (/status|state|stage|priority|category|type/i.test(k)) {
-        const vals = Array.from(
-          new Set(rows.map((x) => String(x.props?.[k] ?? "").trim()).filter(Boolean)),
-        );
-        add(k, "select", "select", vals);
-      } else if (typeof v === "number") {
-        add(k, "number", "number");
-      } else {
-        add(k, "text", "text");
+      if (!discoveredProps.has(k)) {
+        discoveredProps.set(k, v);
       }
+      if (/status|state|stage|priority|category|type/i.test(k)) {
+        const s = String(v).trim();
+        if (s) {
+          let set = selectValueSets.get(k);
+          if (!set) {
+            set = new Set<string>();
+            selectValueSets.set(k, set);
+          }
+          set.add(s);
+        }
+      }
+    }
+  }
+  for (const [k, v] of discoveredProps.entries()) {
+    if (seen.has(k)) continue;
+    if (typeof v === "boolean") {
+      add(k, "checkbox", "checkbox");
+    } else if (/date|due|sched|deadline/i.test(k) || (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v))) {
+      add(k, "date", "date");
+    } else if (/status|state|stage|priority|category|type/i.test(k)) {
+      const vals = Array.from(selectValueSets.get(k) ?? []);
+      add(k, "select", "select", vals);
+    } else if (typeof v === "number") {
+      add(k, "number", "number");
+    } else {
+      add(k, "text", "text");
     }
   }
 
@@ -717,6 +771,8 @@ function SwipeableListRow({
   children: React.ReactNode;
 }) {
   const tx = useRef(new Animated.Value(0)).current;
+  const swipeCallbacksRef = useRef({ canToggleDone, onSwipeRight, onSwipeLeft });
+  swipeCallbacksRef.current = { canToggleDone, onSwipeRight, onSwipeLeft };
   const responder = useMemo(
     () =>
       PanResponder.create({
@@ -725,17 +781,17 @@ function SwipeableListRow({
           Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
         onPanResponderMove: (_evt, g) => {
           const minDx = -92;
-          const maxDx = canToggleDone ? 92 : 0;
+          const maxDx = swipeCallbacksRef.current.canToggleDone ? 92 : 0;
           const clamped = Math.max(minDx, Math.min(maxDx, g.dx));
           tx.setValue(clamped);
         },
         onPanResponderRelease: (_evt, g) => {
-          if (canToggleDone && g.dx > 58) {
+          if (swipeCallbacksRef.current.canToggleDone && g.dx > 58) {
             void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-            onSwipeRight();
+            swipeCallbacksRef.current.onSwipeRight();
           } else if (g.dx < -58) {
             void Haptics.selectionAsync();
-            onSwipeLeft();
+            swipeCallbacksRef.current.onSwipeLeft();
           }
           Animated.spring(tx, {
             toValue: 0,
@@ -753,7 +809,7 @@ function SwipeableListRow({
           }).start();
         },
       }),
-    [canToggleDone, onSwipeRight, onSwipeLeft, tx],
+    [tx],
   );
 
   return (
@@ -784,12 +840,101 @@ function SwipeableListRow({
   );
 }
 
-export function CollectionView({
+const NATURAL_COLLATOR: Intl.Collator | null =
+  typeof Intl !== "undefined" && typeof Intl.Collator === "function"
+    ? new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
+    : null;
+
+function compareNaturalStrings(a: string, b: string): number {
+  if (a === b) return 0;
+  if (NATURAL_COLLATOR) return NATURAL_COLLATOR.compare(a, b);
+  return a < b ? -1 : 1;
+}
+
+const CardBodySnippet = memo(function CardBodySnippet({
+  node,
+  color,
+}: {
+  node: TrackrNode;
+  color: string;
+}) {
+  const storeEntry = useNodeBody(node.id);
+  const { body, bodyOmitted } = resolveNodeBodyState(node, storeEntry);
+  if (bodyOmitted && !body) return null;
+  const snippet = extractBodySnippet(body);
+  if (!snippet) return null;
+  return (
+    <Text style={[styles.cardSnippet, { color }]} numberOfLines={2}>
+      {snippet}
+    </Text>
+  );
+});
+
+const FeedBodyPreview = memo(function FeedBodyPreview({
+  node,
+  server,
+  borderTopColor,
+  mutedColor,
+}: {
+  node: TrackrNode;
+  server?: SavedServer | null;
+  borderTopColor: string;
+  mutedColor: string;
+}) {
+  const storeEntry = useNodeBody(node.id);
+  const { body, bodyOmitted } = resolveNodeBodyState(node, storeEntry);
+  if (bodyOmitted && !body) {
+    return (
+      <View style={[styles.feedBody, { borderTopColor }]}>
+        <Text style={{ fontSize: 12.5, color: mutedColor }}>Loading note…</Text>
+      </View>
+    );
+  }
+  const previewMd = (body || "").split("\n").slice(0, 12).join("\n").trim();
+  if (!previewMd) return null;
+  return (
+    <View style={[styles.feedBody, { borderTopColor }]}>
+      <MarkdownView text={previewMd} server={server} />
+    </View>
+  );
+});
+
+const MemoCollectionCell = memo(
+  function MemoCollectionCell({
+    render,
+  }: {
+    node: TrackrNode;
+    selected: boolean;
+    selectMode: boolean;
+    runningKey: string | null;
+    subDepth: number;
+    subExpanded: boolean;
+    subHasChildren: boolean;
+    layoutVersion: number;
+    extraSig?: string;
+    render: () => React.ReactNode;
+  }) {
+    return <>{render()}</>;
+  },
+  (prev, next) =>
+    prev.node === next.node &&
+    prev.selected === next.selected &&
+    prev.selectMode === next.selectMode &&
+    prev.runningKey === next.runningKey &&
+    prev.subDepth === next.subDepth &&
+    prev.subExpanded === next.subExpanded &&
+    prev.subHasChildren === next.subHasChildren &&
+    prev.layoutVersion === next.layoutVersion &&
+    prev.extraSig === next.extraSig,
+);
+
+export const CollectionView = memo(function CollectionView({
   title,
   block,
   hostPage,
   rows,
   allNodes,
+  vaultMetaIndex,
   allBlocks,
   availableModels,
   modelForm,
@@ -823,6 +968,10 @@ export function CollectionView({
   onEnsureNodeBodies,
   onHydrateNode,
   primaryScroll = false,
+  listHeaderComponent = null,
+  refreshControl,
+  onScroll,
+  primaryScrollContentStyle,
   rowsForBlock,
   hasLoadedCollectionRows,
   onLoadCollectionRows,
@@ -1025,6 +1174,22 @@ export function CollectionView({
   const [calJumpOpen, setCalJumpOpen] = useState(false);
   const [selectedIso, setSelectedIso] = useState(today);
   const tableScrollXAnim = useRef(new Animated.Value(0)).current;
+  const tableScrollXClamped = useMemo(
+    () =>
+      tableScrollXAnim.interpolate({
+        inputRange: [0, 100000],
+        outputRange: [0, 100000],
+        extrapolateLeft: "clamp",
+      }),
+    [tableScrollXAnim],
+  );
+  const handleTableHorizontalScroll = useMemo(
+    () =>
+      Animated.event([{ nativeEvent: { contentOffset: { x: tableScrollXAnim } } }], {
+        useNativeDriver: true,
+      }),
+    [tableScrollXAnim],
+  );
 
   // Row action & status picker bottom sheets
   const [actionRow, setActionRow] = useState<TrackrNode | null>(null);
@@ -1085,7 +1250,7 @@ export function CollectionView({
 
   const openPeekRow = (node: TrackrNode) => {
     setPeekRowId(node.id);
-    if (node.body_omitted && onEnsureNodeBody) {
+    if (node.body_omitted && !hasNodeBody(node.id, node.updated_at) && onEnsureNodeBody) {
       onEnsureNodeBody(node.id);
     }
   };
@@ -1105,13 +1270,14 @@ export function CollectionView({
 
   const effectiveUsername = currentUsername ?? server?.username ?? "";
 
-  // MOB-PERF-05: Prebuilt nodesById Map & selectedRowIdSet
+  // MOB-PERF-05: Reuse shared vaultMetaIndex when provided (zero duplicate O(N) Map rebuilds)
   const effectiveAllNodes = useMemo(() => allNodes ?? rows, [allNodes, rows]);
   const nodesById = useMemo(() => {
+    if (vaultMetaIndex && allNodes) return vaultMetaIndex.byId;
     const m = new Map<number, TrackrNode>();
     for (const n of effectiveAllNodes) m.set(n.id, n);
     return m;
-  }, [effectiveAllNodes]);
+  }, [vaultMetaIndex, allNodes, effectiveAllNodes]);
 
   const activePeekRow = useMemo(
     () =>
@@ -1122,6 +1288,7 @@ export function CollectionView({
   );
 
   const nodesByTitleLower = useMemo(() => {
+    if (vaultMetaIndex && allNodes) return vaultMetaIndex.byTitleLower;
     const m = new Map<string, TrackrNode>();
     for (const n of effectiveAllNodes) {
       if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
@@ -1129,7 +1296,7 @@ export function CollectionView({
       if (key && !m.has(key)) m.set(key, n);
     }
     return m;
-  }, [effectiveAllNodes]);
+  }, [vaultMetaIndex, allNodes, effectiveAllNodes]);
 
   const resolveWikilinkNode = (raw: string): TrackrNode | undefined => {
     const target = extractWikilinkTarget(raw);
@@ -1153,8 +1320,8 @@ export function CollectionView({
   const containerPolicy = useMemo(() => {
     const cid = block?.container_id ?? rows[0]?.parent_id ?? null;
     if (!cid) return null;
-    return resolvePagePolicy(cid, effectiveAllNodes).policy;
-  }, [block?.container_id, rows, effectiveAllNodes]);
+    return resolvePagePolicy(cid, effectiveAllNodes, nodesById).policy;
+  }, [block?.container_id, rows, effectiveAllNodes, nodesById]);
 
   const createPolicy = useMemo(
     () => canUserCreateRow(containerPolicy, Boolean(isVaultOwner)),
@@ -1187,9 +1354,9 @@ export function CollectionView({
     onUpdateRowProps(row, patch);
   };
 
-  // Row templates available in vault
+  // Row templates available in vault (skips empty grouping folders inside Templates)
   const rowTemplates = useMemo(
-    () => effectiveAllNodes.filter((n) => isTemplateNode(n)),
+    () => listSelectableTemplates(effectiveAllNodes),
     [effectiveAllNodes],
   );
 
@@ -1477,14 +1644,14 @@ export function CollectionView({
   }, [primarySelectField, rows]);
 
   const boardChoices = useMemo(() => {
-    if (!boardGroupField) return [];
+    if (viewMode !== "board" || !boardGroupField) return [];
     const set = new Set<string>(boardGroupField.choices);
     for (const r of rows) {
       const v = readGroupFieldValue(r, boardGroupField.name, boardGroupField);
       if (v) set.add(v);
     }
     return Array.from(set);
-  }, [boardGroupField, rows, readGroupFieldValue]);
+  }, [viewMode, boardGroupField, rows, readGroupFieldValue]);
 
   // Apply active saved view filters (declarative rules + optional filterScript)
   const compiledFilterScript = useMemo(() => {
@@ -1494,7 +1661,12 @@ export function CollectionView({
     return res.ok ? res.test : null;
   }, [activeSavedView?.filterScript]);
 
+  const [serverPagedRows, setServerPagedRows] = useState<TrackrNode[] | null>(null);
+  const [serverHasMore, setServerHasMore] = useState(false);
+  const serverQuerySeqRef = useRef(0);
+
   const viewFilteredRows = useMemo(() => {
+    if (serverPagedRows) return serverPagedRows;
     const savedFilters = activeSavedView?.filters ?? [];
     if (savedFilters.length === 0 && !compiledFilterScript) return rows;
     return rows.filter((r) => {
@@ -1523,6 +1695,7 @@ export function CollectionView({
       return true;
     });
   }, [
+    serverPagedRows,
     rows,
     activeSavedView?.filters,
     compiledFilterScript,
@@ -1542,6 +1715,7 @@ export function CollectionView({
   }, [fields]);
 
   const filteredAndSortedRows = useMemo(() => {
+    if (serverPagedRows) return serverPagedRows;
     const q = debouncedQuery.trim().toLowerCase();
     const filtered = viewFilteredRows.filter((r) => {
       if (activeFilterVal && primarySelectField) {
@@ -1587,6 +1761,12 @@ export function CollectionView({
       }
     }
 
+    type PrecomputedSortKey =
+      | { kind: "empty" }
+      | { kind: "num"; num: number }
+      | { kind: "str"; str: string }
+      | { kind: "iso"; str: string };
+
     const readSortVal = (node: TrackrNode, field: string): PropValue | undefined => {
       const cached = computedCache.get(field);
       if (cached) return cached.get(node.id);
@@ -1595,57 +1775,69 @@ export function CollectionView({
       return node.props?.[field];
     };
 
-    return [...filtered].sort((a, b) => {
-      for (const rule of sortRules) {
-        const dirMul = rule.dir === "asc" ? 1 : -1;
-        let cmp = 0;
-        if (rule.field === "__title__") {
-          cmp = (a.title || "").localeCompare(b.title || "", undefined, {
-            numeric: true,
-            sensitivity: "base",
-          });
-        } else if (rule.field === "__updated__") {
-          cmp = (a.updated_at || "").localeCompare(b.updated_at || "");
+    // O(N) Schwartzian transform: precompute normalized sort keys once per row before O(N log N) sort
+    const ruleKinds = sortRules.map((rule) => ({
+      field: rule.field,
+      dirMul: rule.dir === "asc" ? 1 : -1,
+      isNumberField: fieldsByName.get(rule.field)?.kind === "number",
+    }));
+
+    const decorated = filtered.map((node) => {
+      const keys: PrecomputedSortKey[] = new Array(ruleKinds.length);
+      for (let i = 0; i < ruleKinds.length; i++) {
+        const rk = ruleKinds[i];
+        if (rk.field === "__title__") {
+          keys[i] = { kind: "str", str: node.title || "" };
+        } else if (rk.field === "__updated__") {
+          keys[i] = { kind: "iso", str: node.updated_at || "" };
         } else {
-          const av = readSortVal(a, rule.field);
-          const bv = readSortVal(b, rule.field);
-          const aEmpty = av === undefined || av === null || av === "";
-          const bEmpty = bv === undefined || bv === null || bv === "";
-          if (aEmpty && bEmpty) {
-            cmp = 0;
-          } else if (aEmpty) {
-            return 1;
-          } else if (bEmpty) {
-            return -1;
-          } else if (typeof av === "number" && typeof bv === "number") {
-            cmp = av - bv;
+          const val = readSortVal(node, rk.field);
+          if (val === undefined || val === null || val === "") {
+            keys[i] = { kind: "empty" };
+          } else if (typeof val === "number") {
+            keys[i] = { kind: "num", num: val };
+          } else if (rk.isNumberField) {
+            const rawStr = String(val);
+            const parsedNum = Number(rawStr.replace(/[$€£¥,%\s]/g, ""));
+            keys[i] = Number.isFinite(parsedNum)
+              ? { kind: "num", num: parsedNum }
+              : { kind: "str", str: rawStr };
           } else {
-            const fd = fieldsByName.get(rule.field);
-            if (fd?.kind === "number") {
-              const an = Number(String(av).replace(/[$€£¥,%\s]/g, ""));
-              const bn = Number(String(bv).replace(/[$€£¥,%\s]/g, ""));
-              if (Number.isFinite(an) && Number.isFinite(bn)) {
-                cmp = an - bn;
-              } else {
-                cmp = String(av).localeCompare(String(bv), undefined, {
-                  numeric: true,
-                  sensitivity: "base",
-                });
-              }
-            } else {
-              cmp = stripWikilinkBrackets(String(av)).localeCompare(
-                stripWikilinkBrackets(String(bv)),
-                undefined,
-                { numeric: true, sensitivity: "base" },
-              );
-            }
+            keys[i] = { kind: "str", str: stripWikilinkBrackets(String(val)) };
           }
         }
-        if (cmp !== 0) return cmp * dirMul;
+      }
+      return { node, keys };
+    });
+
+    decorated.sort((a, b) => {
+      for (let i = 0; i < ruleKinds.length; i++) {
+        const ak = a.keys[i];
+        const bk = b.keys[i];
+        let cmp = 0;
+        if (ak.kind === "empty" && bk.kind === "empty") {
+          cmp = 0;
+        } else if (ak.kind === "empty") {
+          return 1;
+        } else if (bk.kind === "empty") {
+          return -1;
+        } else if (ak.kind === "iso" && bk.kind === "iso") {
+          cmp = ak.str < bk.str ? -1 : ak.str > bk.str ? 1 : 0;
+        } else if (ak.kind === "num" && bk.kind === "num") {
+          cmp = ak.num - bk.num;
+        } else {
+          const as = ak.kind === "num" ? String(ak.num) : ak.str;
+          const bs = bk.kind === "num" ? String(bk.num) : bk.str;
+          cmp = compareNaturalStrings(as, bs);
+        }
+        if (cmp !== 0) return cmp * ruleKinds[i].dirMul;
       }
       return 0;
     });
+
+    return decorated.map((d) => d.node);
   }, [
+    serverPagedRows,
     viewFilteredRows,
     debouncedQuery,
     activeFilterVal,
@@ -1658,9 +1850,10 @@ export function CollectionView({
     resolveFieldForRow,
   ]);
 
-  // Board groups (with groupByDateBucket support for date fields)
+  // Board groups (with groupByDateBucket support for date fields) — gated to board view only
   const boardDateBucket = effectiveDateGroupBucket(activeSavedView);
   const boardGroups = useMemo(() => {
+    if (viewMode !== "board") return [];
     if (!boardGroupField) {
       return [{ key: "__all__", label: "All Items", items: filteredAndSortedRows }];
     }
@@ -1700,13 +1893,13 @@ export function CollectionView({
       groups.push({ key: k, label: k, items });
     }
     if (isDateGroup) {
-      groups.sort((a, b) => a.key.localeCompare(b.key));
+      groups.sort((a, b) => compareNaturalStrings(a.key, b.key));
     }
     if (unassigned.length > 0) {
       groups.push({ key: "__none__", label: "Unassigned", items: unassigned });
     }
     return groups;
-  }, [filteredAndSortedRows, boardGroupField, boardChoices, boardDateBucket, readGroupFieldValue]);
+  }, [viewMode, filteredAndSortedRows, boardGroupField, boardChoices, boardDateBucket, readGroupFieldValue]);
 
   const currentBoardKey =
     activeBoardTab && boardGroups.some((g) => g.key === activeBoardTab)
@@ -1750,6 +1943,7 @@ export function CollectionView({
       : "month";
 
   const calendarWeeks = useMemo(() => {
+    if (viewMode !== "calendar") return [];
     const firstDay = new Date(calYear, calMonth, 1);
     const startDow = firstDay.getDay();
     const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
@@ -1768,9 +1962,10 @@ export function CollectionView({
       weeks.push(cells.slice(i, i + 7));
     }
     return weeks;
-  }, [calYear, calMonth]);
+  }, [viewMode, calYear, calMonth]);
 
   const visibleCalendarWeeks = useMemo(() => {
+    if (viewMode !== "calendar") return [];
     if (calendarSpan === "month") return calendarWeeks;
     if (calendarSpan === "day") return [];
     const matched = calendarWeeks.find((w) => w.some((c) => c.iso === selectedIso));
@@ -1792,13 +1987,20 @@ export function CollectionView({
       });
     }
     return [cells];
-  }, [calendarSpan, calendarWeeks, selectedIso]);
+  }, [viewMode, calendarSpan, calendarWeeks, selectedIso]);
 
-  // Calendar items by date: expands multi-day start..end ranges across all covered days + full 6-rule recurrence
+  // Calendar items by date: expands multi-day start..end ranges across all covered days + full 6-rule recurrence (gated to calendar view)
   const { itemsByDate, spanByNodeId, spanByDayAndNode } = useMemo(() => {
     const map = new Map<string, TrackrNode[]>();
     const spanMap = new Map<number, DateSpan>();
     const daySpanMap = new Map<string, DateSpan>();
+    if (viewMode !== "calendar") {
+      return {
+        itemsByDate: map,
+        spanByNodeId: spanMap,
+        spanByDayAndNode: daySpanMap,
+      };
+    }
 
     const addDate = (iso: string, r: TrackrNode, instSpan?: DateSpan) => {
       const arr = map.get(iso) ?? [];
@@ -1843,7 +2045,7 @@ export function CollectionView({
       spanByNodeId: spanMap,
       spanByDayAndNode: daySpanMap,
     };
-  }, [filteredAndSortedRows, primaryDateField, calendarEndDateField, calendarWeeks, visibleCalendarWeeks, calYear, calMonth, selectedIso]);
+  }, [viewMode, filteredAndSortedRows, primaryDateField, calendarEndDateField, calendarWeeks, visibleCalendarWeeks, calYear, calMonth, selectedIso]);
 
   const selectedDayItems = itemsByDate.get(selectedIso) ?? [];
 
@@ -1909,6 +2111,7 @@ export function CollectionView({
     activeSavedView?.calendarSummaryAgg || "sum";
 
   const calendarPeriodRows = useMemo(() => {
+    if (viewMode !== "calendar") return [];
     if (calendarSpan === "day") return selectedDayItems;
     const isos = new Set<string>();
     if (calendarSpan === "week") {
@@ -1929,10 +2132,10 @@ export function CollectionView({
       }
     }
     return out;
-  }, [calendarSpan, selectedDayItems, visibleCalendarWeeks, calendarWeeks, itemsByDate]);
+  }, [viewMode, calendarSpan, selectedDayItems, visibleCalendarWeeks, calendarWeeks, itemsByDate]);
 
   const calendarPeriodSummary = useMemo(() => {
-    if (!calendarSummaryCol) return null;
+    if (viewMode !== "calendar" || !calendarSummaryCol) return null;
     if (calendarSummaryAgg === "count") {
       return `${calendarPeriodRows.length}`;
     }
@@ -1951,7 +2154,7 @@ export function CollectionView({
     else if (calendarSummaryAgg === "min") res = Math.min(...nums);
     else if (calendarSummaryAgg === "max") res = Math.max(...nums);
     return Number.isInteger(res) ? String(res) : res.toFixed(2).replace(/\.?0+$/, "");
-  }, [calendarSummaryCol, calendarSummaryAgg, calendarPeriodRows, resolveFieldForRow]);
+  }, [viewMode, calendarSummaryCol, calendarSummaryAgg, calendarPeriodRows, resolveFieldForRow]);
 
   const shiftCalendarPeriod = (delta: number) => {
     void Haptics.selectionAsync();
@@ -2018,6 +2221,11 @@ export function CollectionView({
     [extActiveView?.hiddenCols],
   );
 
+  const hasVisibleListPillFields = useMemo(
+    () => orderedFields.some((f) => f.name !== primaryCheckboxField && !hiddenColsSet.has(f.name)),
+    [orderedFields, primaryCheckboxField, hiddenColsSet],
+  );
+
   const getRowPills = (node: TrackrNode, limit = 3) => {
     const entries: Array<{
       key: string;
@@ -2076,13 +2284,139 @@ export function CollectionView({
     setBoardRowLimit(basePageSize);
   }, [basePageSize, block?.id, extActiveView?.id, activeBoardGroup?.key]);
 
-  const displayedRows = useMemo(
-    () =>
-      filteredAndSortedRows.length > renderedRowLimit
-        ? filteredAndSortedRows.slice(0, renderedRowLimit)
-        : filteredAndSortedRows,
-    [filteredAndSortedRows, renderedRowLimit],
-  );
+  useEffect(() => {
+    const primarySort = sortRules[0] ?? null;
+    const rawSortField = primarySort?.field || "";
+    const serverSortField =
+      rawSortField === "__title__"
+        ? "title"
+        : rawSortField === "__updated__"
+          ? "updated_at"
+          : rawSortField;
+    const sortSpec = serverSortField
+      ? fieldsByName.get(serverSortField.toLowerCase())
+      : undefined;
+    const hasUnsupportedSort =
+      sortRules.length > 1 ||
+      rawSortField === "manual" ||
+      Boolean(
+        sortSpec &&
+          (sortSpec.fieldType === "formula" || sortSpec.fieldType === "rollup"),
+      );
+    const isLocalVault = isLocalServer(server);
+    const hasGroupBy = Boolean((activeSavedView?.groupBy || "").trim());
+
+    const canServerQuery =
+      Boolean(server && workspaceId && workspaceId > 0 && block && block.id > 0) &&
+      !isLocalVault &&
+      !hasGroupBy &&
+      rows.length >= 200 &&
+      renderedRowLimit <= 1000 &&
+      (viewMode === "table" || viewMode === "list" || viewMode === "cards" || viewMode === "feed") &&
+      !activeFilterVal &&
+      !hasUnsupportedSort &&
+      !(extActiveView?.filterScript && extActiveView.filterScript.trim().length > 0);
+
+    if (!canServerQuery || !server || !workspaceId || !block) {
+      serverQuerySeqRef.current += 1;
+      setServerPagedRows(null);
+      setServerHasMore(false);
+      return;
+    }
+
+    const filters = (extActiveView?.filters ?? []).filter((f) => !f.disabled);
+    if (filters.some((f) => typeof f.value === "string" && f.value.includes("{{"))) {
+      serverQuerySeqRef.current += 1;
+      setServerPagedRows(null);
+      setServerHasMore(false);
+      return;
+    }
+
+    const seq = ++serverQuerySeqRef.current;
+    const controller = new AbortController();
+    void trackrApi
+      .queryCollectionBlock(
+        server,
+        workspaceId,
+        block.id,
+        {
+          filters: filters.map((f) => ({
+            field: f.field,
+            op: f.op,
+            value: f.value,
+            join: f.join,
+            disabled: f.disabled,
+          })),
+          search: debouncedQuery.trim() || undefined,
+          sort_field: serverSortField || undefined,
+          sort_desc: primarySort ? primarySort.dir === "desc" : false,
+          offset: 0,
+          limit: renderedRowLimit,
+          omit_body: true,
+        },
+        { signal: controller.signal },
+      )
+      .then((res) => {
+        if (seq !== serverQuerySeqRef.current) return;
+        setServerPagedRows(res.nodes ?? []);
+        setServerHasMore(Boolean(res.has_more));
+      })
+      .catch(() => {
+        if (seq !== serverQuerySeqRef.current || controller.signal.aborted) return;
+        setServerPagedRows(null);
+        setServerHasMore(false);
+      });
+
+    return () => {
+      serverQuerySeqRef.current += 1;
+      controller.abort();
+    };
+  }, [
+    server,
+    workspaceId,
+    block,
+    rows.length,
+    viewMode,
+    activeFilterVal,
+    activeSavedView?.groupBy,
+    extActiveView,
+    sortRules,
+    fieldsByName,
+    debouncedQuery,
+    renderedRowLimit,
+  ]);
+
+  const handleLoadNextPage = useCallback(() => {
+    if (serverPagedRows !== null) {
+      if (!serverHasMore || renderedRowLimit >= 1000) return;
+      setRenderedRowLimit((prev) => Math.min(1000, prev + basePageSize));
+      return;
+    }
+    if (renderedRowLimit < filteredAndSortedRows.length) {
+      setRenderedRowLimit((prev) => prev + basePageSize);
+    }
+  }, [serverPagedRows, serverHasMore, renderedRowLimit, basePageSize, filteredAndSortedRows.length]);
+
+  const displayedRows = useMemo(() => {
+    if (serverPagedRows) {
+      const localMap = new Map(rows.map((r) => [r.id, r]));
+      const merged = serverPagedRows.map((sn) => {
+        const local = localMap.get(sn.id);
+        if (!local) return sn;
+        if (local.updated_at > sn.updated_at) return local;
+        if (sn.body_omitted && !local.body_omitted && local.updated_at === sn.updated_at) {
+          return { ...sn, body_md: local.body_md, body_omitted: false };
+        }
+        return sn;
+      });
+      // Preserve offline-created temp rows (negative IDs) so they never disappear under server pagination.
+      const tempRows = rows.filter((r) => r.id < 0);
+      return tempRows.length > 0 ? [...tempRows, ...merged] : merged;
+    }
+    return filteredAndSortedRows.length > renderedRowLimit
+      ? filteredAndSortedRows.slice(0, renderedRowLimit)
+      : filteredAndSortedRows;
+  }, [serverPagedRows, rows, filteredAndSortedRows, renderedRowLimit]);
 
   const activeBoardItems = activeBoardGroup?.items ?? [];
   const displayedBoardItems = useMemo(
@@ -2325,7 +2659,7 @@ export function CollectionView({
       }
     } else {
       for (const entry of buildMobileSubItemTree(
-        filteredAndSortedRows,
+        displayedRows,
         activeSubItemField,
         expandedSubParents,
       )) {
@@ -2340,7 +2674,7 @@ export function CollectionView({
     collapsedGroups,
     activeSubItemField,
     expandedSubParents,
-    filteredAndSortedRows,
+    displayedRows,
   ]);
 
   const tableFlatItems = useMemo<SubRowFlatItem[]>(() => {
@@ -2361,7 +2695,7 @@ export function CollectionView({
       }
     } else {
       for (const entry of buildMobileSubItemTree(
-        filteredAndSortedRows,
+        displayedRows,
         activeSubItemField,
         expandedSubParents,
       )) {
@@ -2376,7 +2710,7 @@ export function CollectionView({
     collapsedGroups,
     activeSubItemField,
     expandedSubParents,
-    filteredAndSortedRows,
+    displayedRows,
   ]);
 
   const cardFlatItems = useMemo<CardFlatItem[]>(() => {
@@ -2392,12 +2726,12 @@ export function CollectionView({
         }
       }
     } else {
-      for (const node of filteredAndSortedRows) {
+      for (const node of displayedRows) {
         out.push({ kind: "card", node });
       }
     }
     return out;
-  }, [primaryScroll, viewMode, explicitGroups, collapsedGroups, filteredAndSortedRows]);
+  }, [primaryScroll, viewMode, explicitGroups, collapsedGroups, displayedRows]);
 
   const computeGroupSummaries = useCallback(
     (groupRows: TrackrNode[]): Array<{ col: string; text: string }> => {
@@ -2609,7 +2943,6 @@ export function CollectionView({
       ? parseCheckboxValue(node.props?.[primaryCheckboxField])
       : false;
     const pills = getRowPills(node, 4);
-    const snippet = showSnippet && !node.body_omitted ? extractBodySnippet(node.body_md) : "";
     const actionsEl = renderRowActionPills(node);
     const canBoardMove =
       showBoardMove &&
@@ -2703,11 +3036,7 @@ export function CollectionView({
             <IconMoreHorizontal size={15} color={theme.textMuted} />
           </Pressable>
         </View>
-        {snippet ? (
-          <Text style={[styles.cardSnippet, { color: theme.textMuted }]} numberOfLines={2}>
-            {snippet}
-          </Text>
-        ) : null}
+        {showSnippet ? <CardBodySnippet node={node} color={theme.textMuted} /> : null}
         {pills.length > 0 && (
           <View style={styles.pillWrap}>
             {pills.map((p) => {
@@ -3145,30 +3474,47 @@ export function CollectionView({
     setEditingCell({ row, field });
   };
 
-  return (
-    <View
-      style={[
-        styles.container,
-        primaryScroll && { flex: 1 },
-        peekEmbedded
-          ? {
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: theme.border,
-              borderRadius: 8,
-              backgroundColor:
-                theme.mode === "light" ? theme.bgElevated : "rgba(255, 255, 255, 0.02)",
-              paddingHorizontal: 10,
-              paddingVertical: 8,
-            }
-          : compact && {
-              borderWidth: 1,
-              borderColor: theme.border,
-              borderRadius: 12,
-              backgroundColor: theme.bgCard,
-              padding: 10,
-            },
-      ]}
-    >
+  const rowLayoutVersionRef = useRef(0);
+  const rowLayoutVersion = useMemo(() => {
+    rowLayoutVersionRef.current += 1;
+    return rowLayoutVersionRef.current;
+  }, [
+    theme.mode,
+    viewMode,
+    activeSavedView,
+    fields,
+    visibleTableCols,
+    tableContainerWidth,
+    isViewer,
+    containerPolicy,
+    primaryCheckboxField,
+    boardGroupField,
+    collectionLabels,
+    accessiblePageAutomations,
+    server,
+    onOpenRow,
+    onUpdateRowProps,
+    onTrashRow,
+    onRunRowAutomation,
+  ]);
+
+  const selfVirtualizedExtraViewMode =
+    isExtraViewMode &&
+    (viewMode === "lightbox" ||
+      viewMode === "matrix" ||
+      viewMode === "tree" ||
+      viewMode === "tracker" ||
+      viewMode === "timeline" ||
+      viewMode === "chronicle");
+
+  const embedHeaderInsideScroll =
+    primaryScroll &&
+    Boolean(listHeaderComponent) &&
+    viewMode !== "table" &&
+    !selfVirtualizedExtraViewMode;
+
+  const collectionControlsEl = (
+    <>
       {/* Top Row: Optional Title (clickable when linked to a Collection page) + count + actions */}
       {title ? (
         <View style={styles.titleRow}>
@@ -3979,6 +4325,52 @@ export function CollectionView({
             )}
           </ScrollView>
         )}
+    </>
+  );
+
+  const unifiedScrollHeaderEl = embedHeaderInsideScroll ? (
+    <View style={{ gap: 8, marginBottom: 8 }}>
+      {listHeaderComponent}
+      {collectionControlsEl}
+    </View>
+  ) : undefined;
+
+  return (
+    <View
+      style={[
+        styles.container,
+        primaryScroll && { flex: 1 },
+        peekEmbedded
+          ? {
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: theme.border,
+              borderRadius: 8,
+              backgroundColor:
+                theme.mode === "light" ? theme.bgElevated : "rgba(255, 255, 255, 0.02)",
+              paddingHorizontal: 10,
+              paddingVertical: 8,
+            }
+          : compact && {
+              borderWidth: 1,
+              borderColor: theme.border,
+              borderRadius: 12,
+              backgroundColor: theme.bgCard,
+              padding: 10,
+            },
+      ]}
+    >
+      {!embedHeaderInsideScroll && (
+        <>
+          {primaryScroll && listHeaderComponent ? (
+            <View style={[primaryScrollContentStyle, { paddingBottom: 0, gap: 8 }]}>
+              {listHeaderComponent}
+              {collectionControlsEl}
+            </View>
+          ) : (
+            collectionControlsEl
+          )}
+        </>
+      )}
 
       {/* VIEW BODY */}
       {viewMode === "calendar" ? (
@@ -4518,7 +4910,15 @@ export function CollectionView({
         </View>
           );
           return primaryScroll ? (
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 28 }}>
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={[primaryScrollContentStyle, { paddingBottom: 28 }]}
+              refreshControl={refreshControl}
+              onScroll={onScroll}
+              scrollEventThrottle={120}
+              keyboardShouldPersistTaps="handled"
+            >
+              {unifiedScrollHeaderEl}
               {calBody}
             </ScrollView>
           ) : (
@@ -4526,14 +4926,37 @@ export function CollectionView({
           );
         })()
       ) : filteredAndSortedRows.length === 0 ? (
-        <View style={[styles.emptyBox, { borderColor: theme.border }]}>
-          <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>
-            {rows.length === 0 ? "No items yet." : "No items match this filter."}
-          </Text>
-        </View>
+        primaryScroll && (listHeaderComponent || refreshControl) ? (
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={[primaryScrollContentStyle, { paddingBottom: 28 }]}
+            refreshControl={refreshControl}
+            onScroll={onScroll}
+            scrollEventThrottle={120}
+            keyboardShouldPersistTaps="handled"
+          >
+            {unifiedScrollHeaderEl}
+            <View style={[styles.emptyBox, { borderColor: theme.border }]}>
+              <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>
+                {rows.length === 0 ? "No items yet." : "No items match this filter."}
+              </Text>
+            </View>
+          </ScrollView>
+        ) : (
+          <View style={[styles.emptyBox, { borderColor: theme.border }]}>
+            <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>
+              {rows.length === 0 ? "No items yet." : "No items match this filter."}
+            </Text>
+          </View>
+        )
       ) : viewMode === "list" ? (
         /* 1. List View: Windowed mapped View (supports collapsible groups + expandable sub-items) */
         (() => {
+          const isUniformListRowHeight =
+            primaryScroll &&
+            !(explicitGroups && explicitGroups.length > 0) &&
+            !hasTableRowActions &&
+            !hasVisibleListPillFields;
           const renderListRow = (node: TrackrNode, subMeta?: MobileSubItemRow) => {
             const done = primaryCheckboxField
               ? parseCheckboxValue(node.props?.[primaryCheckboxField])
@@ -4561,6 +4984,7 @@ export function CollectionView({
               <Pressable
                 style={[
                   styles.listRow,
+                  isUniformListRowHeight && styles.listRowFixed,
                   {
                     borderBottomColor: theme.rowSep,
                     paddingLeft: 10 + (subMeta && subMeta.depth > 0 ? subMeta.depth * 16 : 0),
@@ -4794,17 +5218,41 @@ export function CollectionView({
                 keyExtractor={(item) =>
                   item.kind === "group" ? `grp-${item.group.key}` : `row-${item.entry.node.id}`
                 }
+                getItemLayout={isUniformListRowHeight ? listRowGetItemLayout : undefined}
                 renderItem={({ item }) =>
-                  item.kind === "group"
-                    ? renderListGroupHeader(item.group, isSelectGrp, grpField)
-                    : renderListRow(item.entry.node, item.entry)
+                  item.kind === "group" ? (
+                    renderListGroupHeader(item.group, isSelectGrp, grpField)
+                  ) : (
+                    <MemoCollectionCell
+                      node={item.entry.node}
+                      selected={selectMode && selectedRowIdSet.has(item.entry.node.id)}
+                      selectMode={selectMode}
+                      runningKey={
+                        runningAutomationKey &&
+                        runningAutomationKey.endsWith(`:${item.entry.node.id}`)
+                          ? runningAutomationKey
+                          : null
+                      }
+                      subDepth={item.entry.depth}
+                      subExpanded={Boolean(expandedSubParents[item.entry.node.id])}
+                      subHasChildren={item.entry.childCount > 0}
+                      layoutVersion={rowLayoutVersion}
+                      render={() => renderListRow(item.entry.node, item.entry)}
+                    />
+                  )
                 }
+                ListHeaderComponent={unifiedScrollHeaderEl}
+                refreshControl={refreshControl}
+                onScroll={onScroll}
+                scrollEventThrottle={120}
+                onEndReached={handleLoadNextPage}
+                onEndReachedThreshold={0.4}
                 initialNumToRender={16}
                 maxToRenderPerBatch={12}
                 windowSize={7}
                 removeClippedSubviews
                 style={[styles.listWrap, { flex: 1 }]}
-                contentContainerStyle={{ paddingBottom: 28 }}
+                contentContainerStyle={[primaryScrollContentStyle, { paddingBottom: 28 }]}
                 keyboardShouldPersistTaps="handled"
               />
             );
@@ -4874,7 +5322,7 @@ export function CollectionView({
                 backgroundColor: theme.bg,
                 borderRightColor: theme.borderStrong,
                 borderRightWidth: 1,
-                transform: [{ translateX: tableScrollXAnim }],
+                transform: [{ translateX: tableScrollXClamped }],
               }
             : null;
           const titleCellStyle = [
@@ -4885,7 +5333,7 @@ export function CollectionView({
               borderRightWidth: titleHasRightBorder ? StyleSheet.hairlineWidth : 0,
             },
           ];
-          const propCellStyle = (colIdx: number) => [
+          const propCellStyles = visibleTableCols.map((_, colIdx) => [
             styles.tablePropCell,
             {
               width: propColWidth,
@@ -4895,7 +5343,7 @@ export function CollectionView({
                   ? StyleSheet.hairlineWidth
                   : 0,
             },
-          ];
+          ]);
           const addColCellStyle = [
             styles.tableAddColCell,
             {
@@ -4931,7 +5379,7 @@ export function CollectionView({
                     <Pressable
                       key={`sum-${col.name}`}
                       disabled={!canPickSummary}
-                      style={propCellStyle(colIdx)}
+                      style={propCellStyles[colIdx]}
                       onPress={() => {
                         void Haptics.selectionAsync();
                         setSummaryPickerCol(col);
@@ -4955,16 +5403,13 @@ export function CollectionView({
             ) : null;
 
           return (
-        <ScrollView
+        <Animated.ScrollView
           horizontal
           nestedScrollEnabled
           scrollEnabled={tableNeedsScroll}
           showsHorizontalScrollIndicator={false}
           scrollEventThrottle={16}
-          onScroll={(e) => {
-            const x = Math.max(0, e.nativeEvent.contentOffset.x);
-            tableScrollXAnim.setValue(x);
-          }}
+          onScroll={handleTableHorizontalScroll}
           style={[styles.tableOuter, { borderColor: theme.border }, primaryScroll && { flex: 1 }]}
           contentContainerStyle={primaryScroll ? { minWidth: "100%", flexGrow: 1 } : { minWidth: "100%" }}
           onLayout={(e) => {
@@ -5021,7 +5466,7 @@ export function CollectionView({
                 return (
                   <Pressable
                     key={col.name}
-                    style={propCellStyle(colIdx)}
+                    style={propCellStyles[colIdx]}
                     onPress={() => {
                       void Haptics.selectionAsync();
                       setColumnMenuCol(col);
@@ -5063,6 +5508,11 @@ export function CollectionView({
               const buildSubRows = (list: TrackrNode[]): MobileSubItemRow[] =>
                 buildMobileSubItemTree(list, activeSubItemField, expandedSubParents);
 
+              const isFixedTableRowHeight =
+                primaryScroll &&
+                !(explicitGroups && explicitGroups.length > 0) &&
+                !hasTableRowActions;
+
               const renderTableDataRow = (node: TrackrNode, subMeta?: MobileSubItemRow) => {
                 const hlStyle = highlightStyleFor(node);
                 const isSubExpanded = Boolean(expandedSubParents[node.id]);
@@ -5076,7 +5526,12 @@ export function CollectionView({
                 return (
                   <View
                     key={node.id}
-                    style={[styles.tableRow, { borderBottomColor: theme.rowSep }, hlStyle]}
+                    style={[
+                      styles.tableRow,
+                      isFixedTableRowHeight && styles.tableRowFixed,
+                      { borderBottomColor: theme.rowSep },
+                      hlStyle,
+                    ]}
                   >
                     <Animated.View style={[titleCellStyle, stickyTitleStyle]}>
                       <Pressable
@@ -5163,7 +5618,6 @@ export function CollectionView({
                     </Animated.View>
 
                     {visibleTableCols.map((col, colIdx) => {
-                      const raw = getCellValue(node, col);
                       if (col.computed) {
                         const comp = getComputedResult(node, col);
                         const isRollup =
@@ -5179,7 +5633,7 @@ export function CollectionView({
                             key={col.name}
                             disabled={!selectMode}
                             onPress={() => selectMode && toggleRowSelected(node.id)}
-                            style={propCellStyle(colIdx)}
+                            style={propCellStyles[colIdx]}
                           >
                             {comp ? (
                               <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 1 }}>
@@ -5229,12 +5683,13 @@ export function CollectionView({
                           </Pressable>
                         );
                       }
+                      const raw = getCellValue(node, col);
                       if (col.kind === "checkbox") {
                         const checked = parseCheckboxValue(raw);
                         return (
                           <Pressable
                             key={col.name}
-                            style={propCellStyle(colIdx)}
+                            style={propCellStyles[colIdx]}
                             onPress={() => {
                               if (selectMode) {
                                 toggleRowSelected(node.id);
@@ -5266,7 +5721,7 @@ export function CollectionView({
                         return (
                           <Pressable
                             key={col.name}
-                            style={propCellStyle(colIdx)}
+                            style={propCellStyles[colIdx]}
                             onPress={() =>
                               selectMode ? toggleRowSelected(node.id) : openStatusPicker(node, col)
                             }
@@ -5330,7 +5785,7 @@ export function CollectionView({
                         return (
                           <Pressable
                             key={col.name}
-                            style={propCellStyle(colIdx)}
+                            style={propCellStyles[colIdx]}
                             onPress={() =>
                               selectMode ? toggleRowSelected(node.id) : openCellEditor(node, col)
                             }
@@ -5396,7 +5851,7 @@ export function CollectionView({
                         return (
                           <Pressable
                             key={col.name}
-                            style={propCellStyle(colIdx)}
+                            style={propCellStyles[colIdx]}
                             onPress={() =>
                               selectMode ? toggleRowSelected(node.id) : openCellEditor(node, col)
                             }
@@ -5430,7 +5885,7 @@ export function CollectionView({
                         return (
                           <Pressable
                             key={col.name}
-                            style={propCellStyle(colIdx)}
+                            style={propCellStyles[colIdx]}
                             onPress={() =>
                               selectMode ? toggleRowSelected(node.id) : openCellEditor(node, col)
                             }
@@ -5465,7 +5920,7 @@ export function CollectionView({
                         return (
                           <Pressable
                             key={col.name}
-                            style={propCellStyle(colIdx)}
+                            style={propCellStyles[colIdx]}
                             onPress={() =>
                               selectMode ? toggleRowSelected(node.id) : openCellEditor(node, col)
                             }
@@ -5504,7 +5959,7 @@ export function CollectionView({
                       return (
                         <Pressable
                           key={col.name}
-                          style={propCellStyle(colIdx)}
+                          style={propCellStyles[colIdx]}
                           onPress={() =>
                             selectMode ? toggleRowSelected(node.id) : openCellEditor(node, col)
                           }
@@ -5619,12 +6074,36 @@ export function CollectionView({
                     keyExtractor={(item) =>
                       item.kind === "group" ? `tgrp-${item.group.key}` : `trow-${item.entry.node.id}`
                     }
+                    getItemLayout={isFixedTableRowHeight ? tableRowGetItemLayout : undefined}
                     renderItem={({ item }) =>
-                      item.kind === "group"
-                        ? renderTableGroupHeader(item.group, isSelectGrp, grpField)
-                        : renderTableDataRow(item.entry.node, item.entry)
+                      item.kind === "group" ? (
+                        renderTableGroupHeader(item.group, isSelectGrp, grpField)
+                      ) : (
+                        <MemoCollectionCell
+                          node={item.entry.node}
+                          selected={selectMode && selectedRowIdSet.has(item.entry.node.id)}
+                          selectMode={selectMode}
+                          runningKey={
+                            runningAutomationKey &&
+                            runningAutomationKey.endsWith(`:${item.entry.node.id}`)
+                              ? runningAutomationKey
+                              : null
+                          }
+                          subDepth={item.entry.depth}
+                          subExpanded={Boolean(expandedSubParents[item.entry.node.id])}
+                          subHasChildren={item.entry.childCount > 0}
+                          layoutVersion={rowLayoutVersion}
+                          extraSig={`${totalTableWidth}:${availTableW}`}
+                          render={() => renderTableDataRow(item.entry.node, item.entry)}
+                        />
+                      )
                     }
                     ListFooterComponent={tableSummaryFooter ?? undefined}
+                    refreshControl={refreshControl}
+                    onScroll={onScroll}
+                    scrollEventThrottle={120}
+                    onEndReached={handleLoadNextPage}
+                    onEndReachedThreshold={0.4}
                     initialNumToRender={18}
                     maxToRenderPerBatch={14}
                     windowSize={7}
@@ -5658,7 +6137,7 @@ export function CollectionView({
             {/* Tappable Column Summaries Footer Row (inline/embedded mode; primaryScroll renders it as FlatList footer) */}
             {!primaryScroll && tableSummaryFooter}
           </View>
-        </ScrollView>
+        </Animated.ScrollView>
           );
         })()
       ) : viewMode === "cards" ? (
@@ -5749,10 +6228,33 @@ export function CollectionView({
                   item.kind === "group" ? `cgrp-${item.group.key}` : `card-${item.node.id}`
                 }
                 renderItem={({ item }) =>
-                  item.kind === "group"
-                    ? renderCardsGroupHeader(item.group)
-                    : renderCard(item.node, true)
+                  item.kind === "group" ? (
+                    renderCardsGroupHeader(item.group)
+                  ) : (
+                    <MemoCollectionCell
+                      node={item.node}
+                      selected={selectMode && selectedRowIdSet.has(item.node.id)}
+                      selectMode={selectMode}
+                      runningKey={
+                        runningAutomationKey &&
+                        runningAutomationKey.endsWith(`:${item.node.id}`)
+                          ? runningAutomationKey
+                          : null
+                      }
+                      subDepth={0}
+                      subExpanded={false}
+                      subHasChildren={false}
+                      layoutVersion={rowLayoutVersion}
+                      render={() => renderCard(item.node, true)}
+                    />
+                  )
                 }
+                ListHeaderComponent={unifiedScrollHeaderEl}
+                refreshControl={refreshControl}
+                onScroll={onScroll}
+                scrollEventThrottle={120}
+                onEndReached={handleLoadNextPage}
+                onEndReachedThreshold={0.4}
                 initialNumToRender={10}
                 maxToRenderPerBatch={8}
                 windowSize={5}
@@ -5760,7 +6262,7 @@ export function CollectionView({
                 onViewableItemsChanged={onViewableCardFlatItemsChangedRef.current}
                 viewabilityConfig={viewabilityConfigRef.current}
                 style={{ flex: 1 }}
-                contentContainerStyle={[styles.cardsGrid, { paddingBottom: 28 }]}
+                contentContainerStyle={[styles.cardsGrid, primaryScrollContentStyle, { paddingBottom: 28 }]}
                 keyboardShouldPersistTaps="handled"
               />
             );
@@ -5824,46 +6326,50 @@ export function CollectionView({
               </Pressable>
             ) : null;
 
+          const boardTabsBar = (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={primaryScroll ? { flexGrow: 0 } : undefined}
+              contentContainerStyle={styles.filterChipsRow}
+            >
+              {boardGroups.map((g) => {
+                const active = g.key === activeBoardGroup?.key;
+                return (
+                  <Pressable
+                    key={g.key}
+                    style={[
+                      styles.boardTab,
+                      {
+                        borderColor: active ? theme.accentBorder : theme.border,
+                        backgroundColor: active ? theme.accentBg : theme.bgElevated,
+                      },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setActiveBoardTab(g.key);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.boardTabTxt,
+                        { color: active ? theme.accent : theme.textSoft },
+                      ]}
+                    >
+                      {stripWikilinkBrackets(g.label)}
+                    </Text>
+                    <Text style={[styles.boardTabCount, { color: theme.textMuted }]}>
+                      {g.items.length}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          );
+
           return (
         <View style={[{ gap: 10 }, primaryScroll && { flex: 1 }]}>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={primaryScroll ? { flexGrow: 0 } : undefined}
-            contentContainerStyle={styles.filterChipsRow}
-          >
-            {boardGroups.map((g) => {
-              const active = g.key === activeBoardGroup?.key;
-              return (
-                <Pressable
-                  key={g.key}
-                  style={[
-                    styles.boardTab,
-                    {
-                      borderColor: active ? theme.accentBorder : theme.border,
-                      backgroundColor: active ? theme.accentBg : theme.bgElevated,
-                    },
-                  ]}
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    setActiveBoardTab(g.key);
-                  }}
-                >
-                  <Text
-                    style={[
-                      styles.boardTabTxt,
-                      { color: active ? theme.accent : theme.textSoft },
-                    ]}
-                  >
-                    {stripWikilinkBrackets(g.label)}
-                  </Text>
-                  <Text style={[styles.boardTabCount, { color: theme.textMuted }]}>
-                    {g.items.length}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
+          {!embedHeaderInsideScroll && boardTabsBar}
 
           <View
             {...boardSwipeResponder.panHandlers}
@@ -5873,7 +6379,33 @@ export function CollectionView({
             <FlatList
               data={activeBoardItems}
               keyExtractor={(node) => String(node.id)}
-              renderItem={({ item }) => renderCard(item, true, true)}
+              renderItem={({ item }) => (
+                <MemoCollectionCell
+                  node={item}
+                  selected={selectMode && selectedRowIdSet.has(item.id)}
+                  selectMode={selectMode}
+                  runningKey={
+                    runningAutomationKey &&
+                    runningAutomationKey.endsWith(`:${item.id}`)
+                      ? runningAutomationKey
+                      : null
+                  }
+                  subDepth={0}
+                  subExpanded={false}
+                  subHasChildren={false}
+                  layoutVersion={rowLayoutVersion}
+                  extraSig={currentBoardKey}
+                  render={() => renderCard(item, true, true)}
+                />
+              )}
+              ListHeaderComponent={
+                embedHeaderInsideScroll ? (
+                  <View style={{ gap: 10, marginBottom: 4 }}>
+                    {unifiedScrollHeaderEl}
+                    {boardTabsBar}
+                  </View>
+                ) : undefined
+              }
               ListEmptyComponent={
                 <View style={[styles.emptyBox, { borderColor: theme.border }]}>
                   <Text style={[styles.emptyTxt, { color: theme.textMuted }]}>
@@ -5882,6 +6414,9 @@ export function CollectionView({
                 </View>
               }
               ListFooterComponent={boardAddButton ?? undefined}
+              refreshControl={refreshControl}
+              onScroll={onScroll}
+              scrollEventThrottle={120}
               initialNumToRender={10}
               maxToRenderPerBatch={8}
               windowSize={5}
@@ -5889,7 +6424,7 @@ export function CollectionView({
               onViewableItemsChanged={onViewableNodeItemsChangedRef.current}
               viewabilityConfig={viewabilityConfigRef.current}
               style={{ flex: 1 }}
-              contentContainerStyle={[styles.cardsGrid, { paddingBottom: 28 }]}
+              contentContainerStyle={[styles.cardsGrid, primaryScrollContentStyle, { paddingBottom: 28 }]}
               keyboardShouldPersistTaps="handled"
             />
           ) : (
@@ -5971,7 +6506,15 @@ export function CollectionView({
             viewMode === "timeline" ||
             viewMode === "chronicle";
           return primaryScroll && !selfVirtualizedExtraView ? (
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 28 }}>
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={[primaryScrollContentStyle, { paddingBottom: 28 }]}
+              refreshControl={refreshControl}
+              onScroll={onScroll}
+              scrollEventThrottle={120}
+              keyboardShouldPersistTaps="handled"
+            >
+              {unifiedScrollHeaderEl}
               {extraViewEl}
             </ScrollView>
           ) : (
@@ -5983,7 +6526,6 @@ export function CollectionView({
         (() => {
           const renderFeedCard = (node: TrackrNode) => {
             const pills = getRowPills(node, 4);
-            const previewMd = (node.body_md || "").split("\n").slice(0, 12).join("\n").trim();
             const isSel = selectMode && selectedRowIdSet.has(node.id);
             return (
               <View
@@ -6060,15 +6602,12 @@ export function CollectionView({
 
                 {renderRowActionPills(node)}
 
-                {node.body_omitted ? (
-                  <View style={[styles.feedBody, { borderTopColor: theme.rowSep }]}>
-                    <Text style={{ fontSize: 12.5, color: theme.textMuted }}>Loading note…</Text>
-                  </View>
-                ) : previewMd ? (
-                  <View style={[styles.feedBody, { borderTopColor: theme.rowSep }]}>
-                    <MarkdownView text={previewMd} server={server} />
-                  </View>
-                ) : null}
+                <FeedBodyPreview
+                  node={node}
+                  server={server}
+                  borderTopColor={theme.rowSep}
+                  mutedColor={theme.textMuted}
+                />
               </View>
             );
           };
@@ -6076,9 +6615,32 @@ export function CollectionView({
           if (primaryScroll) {
             return (
               <FlatList
-                data={filteredAndSortedRows}
+                data={displayedRows}
                 keyExtractor={(node) => String(node.id)}
-                renderItem={({ item }) => renderFeedCard(item)}
+                renderItem={({ item }) => (
+                  <MemoCollectionCell
+                    node={item}
+                    selected={selectMode && selectedRowIdSet.has(item.id)}
+                    selectMode={selectMode}
+                    runningKey={
+                      runningAutomationKey &&
+                      runningAutomationKey.endsWith(`:${item.id}`)
+                        ? runningAutomationKey
+                        : null
+                    }
+                    subDepth={0}
+                    subExpanded={false}
+                    subHasChildren={false}
+                    layoutVersion={rowLayoutVersion}
+                    render={() => renderFeedCard(item)}
+                  />
+                )}
+                ListHeaderComponent={unifiedScrollHeaderEl}
+                refreshControl={refreshControl}
+                onScroll={onScroll}
+                scrollEventThrottle={120}
+                onEndReached={handleLoadNextPage}
+                onEndReachedThreshold={0.4}
                 initialNumToRender={6}
                 maxToRenderPerBatch={5}
                 windowSize={5}
@@ -6086,7 +6648,7 @@ export function CollectionView({
                 onViewableItemsChanged={onViewableNodeItemsChangedRef.current}
                 viewabilityConfig={viewabilityConfigRef.current}
                 style={{ flex: 1 }}
-                contentContainerStyle={{ gap: 10, paddingBottom: 28 }}
+                contentContainerStyle={[primaryScrollContentStyle, { gap: 10, paddingBottom: 28 }]}
                 keyboardShouldPersistTaps="handled"
               />
             );
@@ -7580,7 +8142,7 @@ export function CollectionView({
               }}
             >
               <Text style={[styles.sheetRowTxt, { color: theme.text }]} numberOfLines={1}>
-                {tpl.title || "Template"}
+                {formatTemplateNodeDisplayName(tpl)}
               </Text>
             </Pressable>
           ))}
@@ -7951,6 +8513,7 @@ export function CollectionView({
                 hostPage={targetPage ?? peekRow}
                 rows={colRows}
                 allNodes={effectiveAllNodes}
+                vaultMetaIndex={allNodes ? vaultMetaIndex : undefined}
                 allBlocks={allBlocks}
                 availableModels={availableModels}
                 modelForm={colForm}
@@ -8023,7 +8586,7 @@ export function CollectionView({
       )}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: { gap: 8 },
@@ -8258,6 +8821,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  listRowFixed: {
+    height: LIST_UNIFORM_ROW_HEIGHT,
+    alignItems: "center",
+    paddingVertical: 0,
+  },
   rowTitle: {
     fontSize: 14.5,
     fontWeight: "500",
@@ -8279,6 +8847,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     minHeight: 38,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  tableRowFixed: {
+    height: TABLE_FIXED_ROW_HEIGHT,
   },
   tableTitleCell: {
     width: 172,

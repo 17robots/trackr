@@ -3,7 +3,9 @@ import {
   descendantsOfPage,
   encodeFlatDcf,
   isTrashedNode,
+  isValidModelName,
   parseFlatDcf,
+  TEMPLATE_MARKER_PROPS,
   todayIso,
   type FormField,
   type MadePage,
@@ -36,16 +38,24 @@ interface LocalVaultState {
 }
 
 let memoryState: LocalVaultState | null = null;
-let lockChain: Promise<unknown> = Promise.resolve();
+let loadLockPromise: Promise<LocalVaultState> | null = null;
+let activePersistPromise: Promise<void> | null = null;
+let queuedPersistState: LocalVaultState | null = null;
+let queuedPersistWaiters: Array<{ resolve: () => void; reject: (err: unknown) => void }> = [];
 
-function withLock<T>(fn: () => Promise<T>): Promise<T> {
-  const next = lockChain.then(fn, fn);
-  lockChain = next.catch(() => {});
-  return next;
+async function withLock<T>(fn: () => Promise<T>): Promise<T> {
+  // Serialize cold-start hydration; once memoryState is warm, JS single-threaded
+  // structural updates run synchronously without artificial microtask waterfalls.
+  if (!memoryState && loadLockPromise) {
+    await loadLockPromise.catch(() => {});
+  }
+  return fn();
 }
 
 export function resetLocalVaultCacheForTests(): void {
   memoryState = null;
+  loadLockPromise = null;
+  queuedPersistState = null;
 }
 
 function localVaultDir(): Directory {
@@ -60,12 +70,27 @@ function localVaultFile(): File {
   return new File(localVaultDir(), LOCAL_VAULT_FILE_NAME);
 }
 
-function cloneState(s: LocalVaultState): LocalVaultState {
-  return JSON.parse(JSON.stringify(s)) as LocalVaultState;
+function shallowCloneNode(n: TrackrNode): TrackrNode {
+  return {
+    ...n,
+    models: Array.isArray(n.models) ? [...n.models] : [],
+    props: n.props ? { ...n.props } : {},
+  };
 }
 
-async function persistState(state: LocalVaultState): Promise<void> {
-  const json = JSON.stringify(state);
+function shallowCloneBlock(b: PageBlock): PageBlock {
+  return { ...b };
+}
+
+function shallowCloneModel(m: Model): Model {
+  return { ...m };
+}
+
+function shallowCloneWorkspace(w: Workspace): Workspace {
+  return { ...w };
+}
+
+async function writeLocalVaultJsonAsync(json: string): Promise<void> {
   const dir = localVaultDir();
   const target = new File(dir, LOCAL_VAULT_FILE_NAME);
   const tmp = new File(
@@ -73,10 +98,34 @@ async function persistState(state: LocalVaultState): Promise<void> {
     `${LOCAL_VAULT_FILE_NAME}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
   );
 
+  // Prefer non-blocking async atomic temp-file write + rename
+  if (
+    typeof (tmp as { write?: unknown }).write === "function" &&
+    typeof (tmp as { move?: unknown }).move === "function"
+  ) {
+    try {
+      await tmp.write(json);
+      await tmp.move(target, { overwrite: true });
+      return;
+    } catch {
+      try {
+        if (tmp.exists) tmp.delete();
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+  }
+
+  // Direct async write fallback
+  if (typeof (target as { write?: unknown }).write === "function") {
+    await target.write(json);
+    return;
+  }
+
+  // Graceful sync fallback if a mock File only implements writeSync/moveSync
   try {
     tmp.writeSync(json);
     tmp.moveSync(target, { overwrite: true });
-    memoryState = cloneState(state);
     return;
   } catch {
     try {
@@ -86,16 +135,53 @@ async function persistState(state: LocalVaultState): Promise<void> {
     }
   }
 
-  try {
-    target.writeSync(json);
-    memoryState = cloneState(state);
-    return;
-  } catch {
-    // fall through to async write
+  target.writeSync(json);
+}
+
+function schedulePersist(state: LocalVaultState): Promise<void> {
+  queuedPersistState = state;
+  const waiterPromise = new Promise<void>((resolve, reject) => {
+    queuedPersistWaiters.push({ resolve, reject });
+  });
+
+  if (!activePersistPromise) {
+    activePersistPromise = (async () => {
+      // Yield one microtask so back-to-back mutations in the same tick coalesce into a single disk write
+      await Promise.resolve();
+      try {
+        while (queuedPersistState) {
+          const targetState = queuedPersistState;
+          const waiters = queuedPersistWaiters;
+          queuedPersistState = null;
+          queuedPersistWaiters = [];
+          try {
+            await writeLocalVaultJsonAsync(JSON.stringify(targetState));
+            for (const w of waiters) w.resolve();
+          } catch (err) {
+            for (const w of waiters) w.reject(err);
+          }
+        }
+      } finally {
+        activePersistPromise = null;
+        if (queuedPersistState) {
+          const nextState = queuedPersistState;
+          const nextWaiters = queuedPersistWaiters;
+          queuedPersistState = null;
+          queuedPersistWaiters = [];
+          void schedulePersist(nextState).then(
+            () => {
+              for (const w of nextWaiters) w.resolve();
+            },
+            (err) => {
+              for (const w of nextWaiters) w.reject(err);
+            },
+          );
+        }
+      }
+    })();
   }
 
-  await Promise.resolve(target.write(json));
-  memoryState = cloneState(state);
+  return waiterPromise;
 }
 
 function createStarterState(): LocalVaultState {
@@ -418,50 +504,61 @@ function buildFormsByModelId(models: Model[]): Record<string, ModelForm> {
 
 async function readOrSeedStateUnlocked(): Promise<LocalVaultState> {
   if (memoryState) {
-    return cloneState(memoryState);
+    return memoryState;
   }
-  try {
-    const file = localVaultFile();
-    if (file.exists) {
-      const raw = await file.text();
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<LocalVaultState>;
-        if (
-          parsed &&
-          Array.isArray(parsed.workspaces) &&
-          parsed.workspaces.length > 0 &&
-          Array.isArray(parsed.nodes) &&
-          Array.isArray(parsed.blocks) &&
-          Array.isArray(parsed.models)
-        ) {
-          const maxWsId = parsed.workspaces.reduce((acc, w) => Math.max(acc, w.id || 0), 0);
-          const maxNodeId = parsed.nodes.reduce((acc, n) => Math.max(acc, n.id || 0), 0);
-          const maxBlockId = parsed.blocks.reduce((acc, b) => Math.max(acc, b.id || 0), 0);
-          const maxModelId = parsed.models.reduce((acc, m) => Math.max(acc, m.id || 0), 0);
-          const hydrated: LocalVaultState = {
-            version: parsed.version ?? 1,
-            eventSeq: parsed.eventSeq ?? 1,
-            nextWorkspaceId: Math.max(parsed.nextWorkspaceId ?? 1, maxWsId + 1),
-            nextNodeId: Math.max(parsed.nextNodeId ?? 1, maxNodeId + 1),
-            nextBlockId: Math.max(parsed.nextBlockId ?? 1, maxBlockId + 1),
-            nextModelId: Math.max(parsed.nextModelId ?? 1, maxModelId + 1),
-            workspaces: parsed.workspaces,
-            models: parsed.models,
-            nodes: parsed.nodes,
-            blocks: parsed.blocks,
-          };
-          memoryState = cloneState(hydrated);
-          return hydrated;
+  if (loadLockPromise) {
+    return loadLockPromise;
+  }
+  loadLockPromise = (async (): Promise<LocalVaultState> => {
+    try {
+      const file = localVaultFile();
+      if (file.exists) {
+        const raw = await file.text();
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<LocalVaultState>;
+          if (
+            parsed &&
+            Array.isArray(parsed.workspaces) &&
+            parsed.workspaces.length > 0 &&
+            Array.isArray(parsed.nodes) &&
+            Array.isArray(parsed.blocks) &&
+            Array.isArray(parsed.models)
+          ) {
+            const maxWsId = parsed.workspaces.reduce((acc, w) => Math.max(acc, w.id || 0), 0);
+            const maxNodeId = parsed.nodes.reduce((acc, n) => Math.max(acc, n.id || 0), 0);
+            const maxBlockId = parsed.blocks.reduce((acc, b) => Math.max(acc, b.id || 0), 0);
+            const maxModelId = parsed.models.reduce((acc, m) => Math.max(acc, m.id || 0), 0);
+            const hydrated: LocalVaultState = {
+              version: parsed.version ?? 1,
+              eventSeq: parsed.eventSeq ?? 1,
+              nextWorkspaceId: Math.max(parsed.nextWorkspaceId ?? 1, maxWsId + 1),
+              nextNodeId: Math.max(parsed.nextNodeId ?? 1, maxNodeId + 1),
+              nextBlockId: Math.max(parsed.nextBlockId ?? 1, maxBlockId + 1),
+              nextModelId: Math.max(parsed.nextModelId ?? 1, maxModelId + 1),
+              workspaces: parsed.workspaces,
+              models: parsed.models,
+              nodes: parsed.nodes,
+              blocks: parsed.blocks,
+            };
+            memoryState = hydrated;
+            return hydrated;
+          }
         }
       }
+    } catch {
+      // corrupt or unreadable file -> fall back to starter state
     }
-  } catch {
-    // corrupt or unreadable file -> fall back to starter state
-  }
 
-  const starter = createStarterState();
-  await persistState(starter);
-  return cloneState(starter);
+    const starter = createStarterState();
+    memoryState = starter;
+    await schedulePersist(starter);
+    return starter;
+  })();
+  try {
+    return await loadLockPromise;
+  } finally {
+    loadLockPromise = null;
+  }
 }
 
 function slugifyName(raw: string): string {
@@ -484,19 +581,25 @@ export async function loadLocalVaultData(wsId?: number): Promise<WorkspaceBootst
         : undefined) ?? state.workspaces[0];
     const resolvedWsId = targetWs.id;
 
-    const wsModels = state.models.filter((m) => m.workspace_id === resolvedWsId);
-    const wsNodes = state.nodes.filter((n) => n.workspace_id === resolvedWsId);
-    const wsBlocks = state.blocks.filter((b) => b.workspace_id === resolvedWsId);
+    const wsModels = state.models
+      .filter((m) => m.workspace_id === resolvedWsId)
+      .map(shallowCloneModel);
+    const wsNodes = state.nodes
+      .filter((n) => n.workspace_id === resolvedWsId)
+      .map(shallowCloneNode);
+    const wsBlocks = state.blocks
+      .filter((b) => b.workspace_id === resolvedWsId)
+      .map(shallowCloneBlock);
 
     return {
       name: "On This Device",
-      version: "0.31.9",
+      version: "0.32.0",
       protocol: "1",
       auth: "none",
       workspace_id: resolvedWsId,
       event_seq: state.eventSeq,
       bodies_included: true,
-      workspaces: state.workspaces,
+      workspaces: state.workspaces.map(shallowCloneWorkspace),
       models: wsModels,
       forms_by_model_id: buildFormsByModelId(wsModels),
       nodes: wsNodes,
@@ -509,10 +612,11 @@ export async function createLocalNode(
   wsId: number,
   input: NewPageInput,
 ): Promise<MadePage> {
-  return withLock(async () => {
+  const { nextState, result } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     const now = new Date().toISOString();
-    const id = state.nextNodeId++;
+    const id = state.nextNodeId;
+    let nextBlockId = state.nextBlockId;
 
     const props: Record<string, PropValue> = {};
     if (input.props && typeof input.props === "object") {
@@ -523,6 +627,20 @@ export async function createLocalNode(
 
     let parentId: number | null = input.parent_id ?? null;
     const models = Array.isArray(input.models) ? [...input.models] : [];
+    const tplNode =
+      typeof input.template === "number" && input.template > 0
+        ? state.nodes.find((n) => n.workspace_id === wsId && n.id === input.template && !isTrashedNode(n))
+        : undefined;
+    if (tplNode) {
+      const markerSet = new Set<string>(TEMPLATE_MARKER_PROPS);
+      for (const [k, v] of Object.entries(tplNode.props ?? {})) {
+        if (markerSet.has(k)) continue;
+        if (!(k in props)) props[k] = v;
+      }
+      for (const mName of tplNode.models ?? []) {
+        if (!models.includes(mName)) models.push(mName);
+      }
+    }
 
     // If created via a collection block, inherit collection tag, model, and container parent
     if (typeof input.collection_block === "number" && input.collection_block > 0) {
@@ -543,6 +661,7 @@ export async function createLocalNode(
 
     const viewMode =
       input.view_mode ||
+      (tplNode?.view_mode || "") ||
       (input.table ? "collection" : "text");
 
     const node: TrackrNode = {
@@ -550,8 +669,11 @@ export async function createLocalNode(
       workspace_id: wsId,
       parent_id: parentId,
       kind: "page",
-      title: (input.title || "").trim() || "Untitled",
-      body_md: typeof input.body_md === "string" ? input.body_md : "",
+      title: (input.title || "").trim() || (tplNode?.title || "").trim() || "Untitled",
+      body_md:
+        typeof input.body_md === "string" && input.body_md.length > 0
+          ? input.body_md
+          : tplNode?.body_md ?? "",
       body_omitted: false,
       view_mode: viewMode,
       updated_at: now,
@@ -559,11 +681,21 @@ export async function createLocalNode(
       props,
     };
 
-    state.nodes.push(node);
-
     const createdBlocks: PageBlock[] = [];
+    if (tplNode) {
+      for (const b of state.blocks) {
+        if (b.workspace_id === wsId && b.container_id === tplNode.id) {
+          const blockId = nextBlockId++;
+          createdBlocks.push({
+            ...b,
+            id: blockId,
+            container_id: node.id,
+          });
+        }
+      }
+    }
     if (input.table) {
-      const blockId = state.nextBlockId++;
+      const blockId = nextBlockId++;
       const cfgMap: Record<string, string> = {
         title: node.title,
         view: "table",
@@ -578,14 +710,29 @@ export async function createLocalNode(
         kind: "collection",
         config_dcf: encodeFlatDcf(cfgMap),
       };
-      state.blocks.push(blk);
       createdBlocks.push(blk);
     }
 
-    state.eventSeq += 1;
-    await persistState(state);
-    return { node, blocks: createdBlocks, pages: [] };
+    const updatedState: LocalVaultState = {
+      ...state,
+      nextNodeId: id + 1,
+      nextBlockId,
+      eventSeq: state.eventSeq + 1,
+      nodes: [...state.nodes, node],
+      blocks: createdBlocks.length > 0 ? [...state.blocks, ...createdBlocks] : state.blocks,
+    };
+    memoryState = updatedState;
+    return {
+      nextState: updatedState,
+      result: {
+        node: shallowCloneNode(node),
+        blocks: createdBlocks.map(shallowCloneBlock),
+        pages: [],
+      },
+    };
   });
+  await schedulePersist(nextState);
+  return result;
 }
 
 export async function updateLocalNode(
@@ -600,7 +747,7 @@ export async function updateLocalNode(
     props?: Record<string, PropValue | null>;
   },
 ): Promise<TrackrNode> {
-  return withLock(async () => {
+  const { nextState, result } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     const idx = state.nodes.findIndex((n) => n.workspace_id === wsId && n.id === nodeId);
     if (idx < 0) {
@@ -627,21 +774,31 @@ export async function updateLocalNode(
       updated_at: new Date().toISOString(),
     };
 
-    state.nodes[idx] = updated;
-    state.eventSeq += 1;
-    await persistState(state);
-    return updated;
+    const nextNodes = state.nodes.slice();
+    nextNodes[idx] = updated;
+    const updatedState: LocalVaultState = {
+      ...state,
+      eventSeq: state.eventSeq + 1,
+      nodes: nextNodes,
+    };
+    memoryState = updatedState;
+    return { nextState: updatedState, result: shallowCloneNode(updated) };
   });
+  await schedulePersist(nextState);
+  return result;
 }
 
 export async function trashLocalNode(wsId: number, nodeId: number): Promise<TrashStep> {
-  return withLock(async () => {
+  const { nextState, result } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     const now = new Date().toISOString();
     const wsNodes = state.nodes.filter((n) => n.workspace_id === wsId);
     const target = wsNodes.find((n) => n.id === nodeId);
     if (!target) {
-      return { stamp: now, blocks: [], hosts: [], nodes: [] };
+      return {
+        nextState: null as LocalVaultState | null,
+        result: { stamp: now, blocks: [], hosts: [], nodes: [] },
+      };
     }
 
     const affectedIds = new Set<number>([
@@ -649,38 +806,48 @@ export async function trashLocalNode(wsId: number, nodeId: number): Promise<Tras
       ...descendantsOfPage(wsNodes, nodeId).map((n) => n.id),
     ]);
     const updatedNodes: TrackrNode[] = [];
-
-    for (let i = 0; i < state.nodes.length; i++) {
-      const n = state.nodes[i];
-      if (n.workspace_id !== wsId || !affectedIds.has(n.id)) continue;
+    const nextNodes = state.nodes.map((n) => {
+      if (n.workspace_id !== wsId || !affectedIds.has(n.id)) return n;
       const next: TrackrNode = {
         ...n,
         props: { ...(n.props ?? {}), _trashed: true, _trashed_at: now },
         updated_at: now,
       };
-      state.nodes[i] = next;
-      updatedNodes.push(next);
-    }
+      updatedNodes.push(shallowCloneNode(next));
+      return next;
+    });
 
-    state.eventSeq += 1;
-    await persistState(state);
+    const updatedState: LocalVaultState = {
+      ...state,
+      eventSeq: state.eventSeq + 1,
+      nodes: nextNodes,
+    };
+    memoryState = updatedState;
     return {
-      stamp: now,
-      blocks: [],
-      hosts: [],
-      nodes: updatedNodes,
+      nextState: updatedState,
+      result: {
+        stamp: now,
+        blocks: [],
+        hosts: [],
+        nodes: updatedNodes,
+      },
     };
   });
+  if (nextState) await schedulePersist(nextState);
+  return result;
 }
 
 export async function restoreLocalNode(wsId: number, nodeId: number): Promise<TrashRestored> {
-  return withLock(async () => {
+  const { nextState, result } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     const now = new Date().toISOString();
     const wsNodes = state.nodes.filter((n) => n.workspace_id === wsId);
     const target = wsNodes.find((n) => n.id === nodeId);
     if (!target) {
-      return { blocks: [], hosts: [], nodes: [] };
+      return {
+        nextState: null as LocalVaultState | null,
+        result: { blocks: [], hosts: [], nodes: [] },
+      };
     }
 
     const affectedIds = new Set<number>([
@@ -688,10 +855,8 @@ export async function restoreLocalNode(wsId: number, nodeId: number): Promise<Tr
       ...descendantsOfPage(wsNodes, nodeId).map((n) => n.id),
     ]);
     const restoredNodes: TrackrNode[] = [];
-
-    for (let i = 0; i < state.nodes.length; i++) {
-      const n = state.nodes[i];
-      if (n.workspace_id !== wsId || !affectedIds.has(n.id)) continue;
+    const nextNodes = state.nodes.map((n) => {
+      if (n.workspace_id !== wsId || !affectedIds.has(n.id)) return n;
       const nextProps = { ...(n.props ?? {}) };
       delete nextProps._trashed;
       delete nextProps._trashed_at;
@@ -700,27 +865,36 @@ export async function restoreLocalNode(wsId: number, nodeId: number): Promise<Tr
         props: nextProps,
         updated_at: now,
       };
-      state.nodes[i] = next;
-      restoredNodes.push(next);
-    }
+      restoredNodes.push(shallowCloneNode(next));
+      return next;
+    });
 
-    state.eventSeq += 1;
-    await persistState(state);
+    const updatedState: LocalVaultState = {
+      ...state,
+      eventSeq: state.eventSeq + 1,
+      nodes: nextNodes,
+    };
+    memoryState = updatedState;
     return {
-      blocks: [],
-      hosts: [],
-      nodes: restoredNodes,
+      nextState: updatedState,
+      result: {
+        blocks: [],
+        hosts: [],
+        nodes: restoredNodes,
+      },
     };
   });
+  if (nextState) await schedulePersist(nextState);
+  return result;
 }
 
 export async function purgeLocalNode(wsId: number, nodeId: number): Promise<{ deleted: number }> {
-  return withLock(async () => {
+  const { nextState, deleted } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     const wsNodes = state.nodes.filter((n) => n.workspace_id === wsId);
     const target = wsNodes.find((n) => n.id === nodeId);
     if (!target) {
-      return { deleted: 0 };
+      return { nextState: null as LocalVaultState | null, deleted: 0 };
     }
 
     const purgeIds = new Set<number>([
@@ -729,24 +903,32 @@ export async function purgeLocalNode(wsId: number, nodeId: number): Promise<{ de
     ]);
 
     const prevCount = state.nodes.length;
-    state.nodes = state.nodes.filter(
+    const nextNodes = state.nodes.filter(
       (n) => !(n.workspace_id === wsId && purgeIds.has(n.id)),
     );
-    state.blocks = state.blocks.filter(
+    const nextBlocks = state.blocks.filter(
       (b) => !(b.workspace_id === wsId && purgeIds.has(b.container_id)),
     );
-    const deleted = prevCount - state.nodes.length;
+    const count = prevCount - nextNodes.length;
 
-    if (deleted > 0) {
-      state.eventSeq += 1;
-      await persistState(state);
+    if (count > 0) {
+      const updatedState: LocalVaultState = {
+        ...state,
+        eventSeq: state.eventSeq + 1,
+        nodes: nextNodes,
+        blocks: nextBlocks,
+      };
+      memoryState = updatedState;
+      return { nextState: updatedState, deleted: count };
     }
-    return { deleted };
+    return { nextState: null as LocalVaultState | null, deleted: 0 };
   });
+  if (nextState) await schedulePersist(nextState);
+  return { deleted };
 }
 
 export async function emptyLocalTrash(wsId: number): Promise<{ deleted: number }> {
-  return withLock(async () => {
+  const { nextState, deleted } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     const trashedIds = new Set(
       state.nodes
@@ -754,29 +936,37 @@ export async function emptyLocalTrash(wsId: number): Promise<{ deleted: number }
         .map((n) => n.id),
     );
     if (trashedIds.size === 0) {
-      return { deleted: 0 };
+      return { nextState: null as LocalVaultState | null, deleted: 0 };
     }
     const prevCount = state.nodes.length;
-    state.nodes = state.nodes.filter(
+    const nextNodes = state.nodes.filter(
       (n) => !(n.workspace_id === wsId && trashedIds.has(n.id)),
     );
-    state.blocks = state.blocks.filter(
+    const nextBlocks = state.blocks.filter(
       (b) => !(b.workspace_id === wsId && trashedIds.has(b.container_id)),
     );
-    const deleted = prevCount - state.nodes.length;
-    if (deleted > 0) {
-      state.eventSeq += 1;
-      await persistState(state);
+    const count = prevCount - nextNodes.length;
+    if (count > 0) {
+      const updatedState: LocalVaultState = {
+        ...state,
+        eventSeq: state.eventSeq + 1,
+        nodes: nextNodes,
+        blocks: nextBlocks,
+      };
+      memoryState = updatedState;
+      return { nextState: updatedState, deleted: count };
     }
-    return { deleted };
+    return { nextState: null as LocalVaultState | null, deleted: 0 };
   });
+  if (nextState) await schedulePersist(nextState);
+  return { deleted };
 }
 
 export async function createLocalBlock(
   wsId: number,
   input: { id?: number; container_id: number; kind: string; config_dcf: string },
 ): Promise<PageBlock & { page?: TrackrNode }> {
-  return withLock(async () => {
+  const { nextState, result } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     if (input.id && input.id > 0) {
       const existingIdx = state.blocks.findIndex(
@@ -789,31 +979,52 @@ export async function createLocalBlock(
           kind: input.kind,
           config_dcf: input.config_dcf,
         };
-        state.blocks[existingIdx] = updated;
-        state.eventSeq += 1;
-        await persistState(state);
+        const nextBlocks = state.blocks.slice();
+        nextBlocks[existingIdx] = updated;
+        const updatedState: LocalVaultState = {
+          ...state,
+          eventSeq: state.eventSeq + 1,
+          blocks: nextBlocks,
+        };
+        memoryState = updatedState;
         const hostPage = state.nodes.find(
           (n) => n.workspace_id === wsId && n.id === updated.container_id,
         );
-        return hostPage ? { ...updated, page: hostPage } : updated;
+        return {
+          nextState: updatedState,
+          result: hostPage
+            ? { ...shallowCloneBlock(updated), page: shallowCloneNode(hostPage) }
+            : shallowCloneBlock(updated),
+        };
       }
     }
 
     const block: PageBlock = {
-      id: state.nextBlockId++,
+      id: state.nextBlockId,
       workspace_id: wsId,
       container_id: input.container_id,
       kind: input.kind,
       config_dcf: input.config_dcf ?? "",
     };
-    state.blocks.push(block);
-    state.eventSeq += 1;
-    await persistState(state);
+    const updatedState: LocalVaultState = {
+      ...state,
+      nextBlockId: state.nextBlockId + 1,
+      eventSeq: state.eventSeq + 1,
+      blocks: [...state.blocks, block],
+    };
+    memoryState = updatedState;
     const hostPage = state.nodes.find(
       (n) => n.workspace_id === wsId && n.id === block.container_id,
     );
-    return hostPage ? { ...block, page: hostPage } : block;
+    return {
+      nextState: updatedState,
+      result: hostPage
+        ? { ...shallowCloneBlock(block), page: shallowCloneNode(hostPage) }
+        : shallowCloneBlock(block),
+    };
   });
+  await schedulePersist(nextState);
+  return result;
 }
 
 export async function updateLocalBlock(
@@ -821,7 +1032,7 @@ export async function updateLocalBlock(
   blockId: number,
   patch: { container_id?: number; kind?: string; config_dcf?: string },
 ): Promise<PageBlock> {
-  return withLock(async () => {
+  const { nextState, result } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     const idx = state.blocks.findIndex((b) => b.workspace_id === wsId && b.id === blockId);
     if (idx < 0) {
@@ -834,42 +1045,60 @@ export async function updateLocalBlock(
       kind: patch.kind !== undefined ? patch.kind : cur.kind,
       config_dcf: patch.config_dcf !== undefined ? patch.config_dcf : cur.config_dcf,
     };
-    state.blocks[idx] = updated;
-    state.eventSeq += 1;
-    await persistState(state);
-    return updated;
+    const nextBlocks = state.blocks.slice();
+    nextBlocks[idx] = updated;
+    const updatedState: LocalVaultState = {
+      ...state,
+      eventSeq: state.eventSeq + 1,
+      blocks: nextBlocks,
+    };
+    memoryState = updatedState;
+    return { nextState: updatedState, result: shallowCloneBlock(updated) };
   });
+  await schedulePersist(nextState);
+  return result;
 }
 
 export async function deleteLocalBlock(
   wsId: number,
   blockId: number,
 ): Promise<{ deleted: boolean }> {
-  return withLock(async () => {
+  const { nextState, deleted } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     const prevLen = state.blocks.length;
-    state.blocks = state.blocks.filter((b) => !(b.workspace_id === wsId && b.id === blockId));
-    const deleted = state.blocks.length < prevLen;
-    if (deleted) {
-      state.eventSeq += 1;
-      await persistState(state);
+    const nextBlocks = state.blocks.filter((b) => !(b.workspace_id === wsId && b.id === blockId));
+    const wasDeleted = nextBlocks.length < prevLen;
+    if (wasDeleted) {
+      const updatedState: LocalVaultState = {
+        ...state,
+        eventSeq: state.eventSeq + 1,
+        blocks: nextBlocks,
+      };
+      memoryState = updatedState;
+      return { nextState: updatedState, deleted: true };
     }
-    return { deleted };
+    return { nextState: null as LocalVaultState | null, deleted: false };
   });
+  if (nextState) await schedulePersist(nextState);
+  return { deleted };
 }
 
 export async function saveLocalModel(
   wsId: number,
   input: { id?: number; name: string; schema_dcf: string; scope_node_id?: number | null },
 ): Promise<Model> {
-  return withLock(async () => {
+  const { nextState, result } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     const now = new Date().toISOString();
     const cleanName = (input.name || "").trim();
     if (!cleanName) {
       throw new Error("Model name is required");
     }
-    const scopeNodeId = input.scope_node_id ?? null;
+    if (!isValidModelName(cleanName)) {
+      throw new Error('Invalid model name. Use plain names like "task" or namespaced names like "work/task".');
+    }
+    // All models are workspace-global (use optional `/` namespaces like `work/task`).
+    const scopeNodeId: number | null = null;
 
     const existingIdx = state.models.findIndex((m) => {
       if (m.workspace_id !== wsId) return false;
@@ -887,14 +1116,19 @@ export async function saveLocalModel(
         version: (existing.version || 1) + 1,
         updated_at: now,
       };
-      state.models[existingIdx] = updated;
-      state.eventSeq += 1;
-      await persistState(state);
-      return updated;
+      const nextModels = state.models.slice();
+      nextModels[existingIdx] = updated;
+      const updatedState: LocalVaultState = {
+        ...state,
+        eventSeq: state.eventSeq + 1,
+        models: nextModels,
+      };
+      memoryState = updatedState;
+      return { nextState: updatedState, result: shallowCloneModel(updated) };
     }
 
     const created: Model = {
-      id: state.nextModelId++,
+      id: state.nextModelId,
       workspace_id: wsId,
       scope_node_id: scopeNodeId,
       name: cleanName,
@@ -902,15 +1136,155 @@ export async function saveLocalModel(
       version: 1,
       updated_at: now,
     };
-    state.models.push(created);
-    state.eventSeq += 1;
-    await persistState(state);
-    return created;
+    const updatedState: LocalVaultState = {
+      ...state,
+      nextModelId: state.nextModelId + 1,
+      eventSeq: state.eventSeq + 1,
+      models: [...state.models, created],
+    };
+    memoryState = updatedState;
+    return { nextState: updatedState, result: shallowCloneModel(created) };
   });
+  await schedulePersist(nextState);
+  return result;
+}
+
+export async function deleteLocalModel(wsId: number, modelId: number): Promise<{ deleted: boolean }> {
+  const { nextState, deleted } = await withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const before = state.models.length;
+    const nextModels = state.models.filter((m) => !(m.workspace_id === wsId && m.id === modelId));
+    if (nextModels.length === before) return { nextState: null, deleted: false };
+    const updatedState: LocalVaultState = {
+      ...state,
+      eventSeq: state.eventSeq + 1,
+      models: nextModels,
+    };
+    memoryState = updatedState;
+    return { nextState: updatedState, deleted: true };
+  });
+  if (nextState) await schedulePersist(nextState);
+  return { deleted };
+}
+
+export async function renameLocalModelField(
+  wsId: number,
+  modelName: string,
+  oldKey: string,
+  newKey: string,
+): Promise<{ migrated: number }> {
+  const from = (oldKey || "").trim();
+  const to = (newKey || "").trim();
+  if (!from || !to || from === to) return { migrated: 0 };
+  const { nextState, migrated } = await withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const now = new Date().toISOString();
+    let count = 0;
+    const nextNodes = state.nodes.map((n) => {
+      if (n.workspace_id !== wsId || !(n.models ?? []).includes(modelName)) return n;
+      if (!Object.prototype.hasOwnProperty.call(n.props ?? {}, from)) return n;
+      const nextProps: Record<string, PropValue> = { ...(n.props ?? {}) };
+      const val = nextProps[from];
+      delete nextProps[from];
+      if (!Object.prototype.hasOwnProperty.call(nextProps, to)) {
+        nextProps[to] = val;
+      }
+      count += 1;
+      return { ...n, props: nextProps, updated_at: now };
+    });
+    if (count === 0) return { nextState: null, migrated: 0 };
+    const updatedState: LocalVaultState = {
+      ...state,
+      eventSeq: state.eventSeq + 1,
+      nodes: nextNodes,
+    };
+    memoryState = updatedState;
+    return { nextState: updatedState, migrated: count };
+  });
+  if (nextState) await schedulePersist(nextState);
+  return { migrated };
+}
+
+export async function promoteLocalModelsGlobal(wsId: number): Promise<{ promoted: number }> {
+  const { nextState, promoted } = await withLock(async () => {
+    const state = await readOrSeedStateUnlocked();
+    const scoped = state.models.filter((m) => m.workspace_id === wsId && m.scope_node_id != null);
+    if (scoped.length === 0) return { nextState: null, promoted: 0 };
+    const now = new Date().toISOString();
+    const usedNames = new Set(
+      state.models
+        .filter((m) => m.workspace_id === wsId && m.scope_node_id == null)
+        .map((m) => m.name.toLowerCase()),
+    );
+    const nodesById = new Map(state.nodes.filter((n) => n.workspace_id === wsId).map((n) => [n.id, n]));
+    const renamedMap = new Map<number, { oldName: string; newName: string; scopeId: number }>();
+
+    const nextModels = state.models.map((m) => {
+      if (m.workspace_id !== wsId || m.scope_node_id == null) return m;
+      const scopeId = m.scope_node_id;
+      let targetName = m.name;
+      if (usedNames.has(targetName.toLowerCase())) {
+        const scopeTitle = (nodesById.get(scopeId)?.title || `page-${scopeId}`)
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-")
+          .replace(/^-+|-+$/g, "") || `page-${scopeId}`;
+        let candidate = `${scopeTitle}/${m.name}`;
+        let suffix = 2;
+        while (usedNames.has(candidate.toLowerCase())) {
+          candidate = `${scopeTitle}-${suffix++}/${m.name}`;
+        }
+        targetName = candidate;
+      }
+      usedNames.add(targetName.toLowerCase());
+      if (targetName !== m.name) {
+        renamedMap.set(m.id, { oldName: m.name, newName: targetName, scopeId });
+      }
+      return { ...m, name: targetName, scope_node_id: null, updated_at: now };
+    });
+
+    let nextNodes = state.nodes;
+    if (renamedMap.size > 0) {
+      nextNodes = state.nodes.map((n) => {
+        if (n.workspace_id !== wsId || !(n.models?.length)) return n;
+        let changed = false;
+        const updatedModels = n.models.map((mn) => {
+          for (const info of renamedMap.values()) {
+            if (mn === info.oldName) {
+              // Check if n is in info.scopeId's subtree
+              let cur: number | null = n.id;
+              let hops = 0;
+              while (cur !== null && hops < 64) {
+                if (cur === info.scopeId) {
+                  changed = true;
+                  return info.newName;
+                }
+                cur = nodesById.get(cur)?.parent_id ?? null;
+                hops += 1;
+              }
+            }
+          }
+          return mn;
+        });
+        return changed ? { ...n, models: updatedModels, updated_at: now } : n;
+      });
+    }
+
+    const updatedState: LocalVaultState = {
+      ...state,
+      eventSeq: state.eventSeq + 1,
+      models: nextModels,
+      nodes: nextNodes,
+    };
+    memoryState = updatedState;
+    return { nextState: updatedState, promoted: scoped.length };
+  });
+  if (nextState) await schedulePersist(nextState);
+  return { promoted };
 }
 
 export async function createLocalWorkspace(name: string, slug?: string): Promise<Workspace> {
-  return withLock(async () => {
+  const { nextState, result } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     const cleanName = (name || "").trim() || "New Workspace";
     const baseSlug = slugifyName(slug?.trim() || cleanName);
@@ -922,23 +1296,29 @@ export async function createLocalWorkspace(name: string, slug?: string): Promise
 
     const now = new Date().toISOString();
     const ws: Workspace = {
-      id: state.nextWorkspaceId++,
+      id: state.nextWorkspaceId,
       slug: uniqueSlug,
       name: cleanName,
       created_at: now,
     };
-    state.workspaces.push(ws);
-    state.eventSeq += 1;
-    await persistState(state);
-    return ws;
+    const updatedState: LocalVaultState = {
+      ...state,
+      nextWorkspaceId: state.nextWorkspaceId + 1,
+      eventSeq: state.eventSeq + 1,
+      workspaces: [...state.workspaces, ws],
+    };
+    memoryState = updatedState;
+    return { nextState: updatedState, result: shallowCloneWorkspace(ws) };
   });
+  await schedulePersist(nextState);
+  return result;
 }
 
 export async function renameLocalWorkspace(
   wsId: number,
   patch: string | { name?: string; settings_dcf?: string },
 ): Promise<Workspace> {
-  return withLock(async () => {
+  const { nextState, result } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     const idx = state.workspaces.findIndex((w) => w.id === wsId);
     if (idx < 0) {
@@ -956,29 +1336,41 @@ export async function renameLocalWorkspace(
       settings_dcf:
         nextPatch.settings_dcf !== undefined ? nextPatch.settings_dcf : cur.settings_dcf,
     };
-    state.workspaces[idx] = updated;
-    state.eventSeq += 1;
-    await persistState(state);
-    return updated;
+    const nextWorkspaces = state.workspaces.slice();
+    nextWorkspaces[idx] = updated;
+    const updatedState: LocalVaultState = {
+      ...state,
+      eventSeq: state.eventSeq + 1,
+      workspaces: nextWorkspaces,
+    };
+    memoryState = updatedState;
+    return { nextState: updatedState, result: shallowCloneWorkspace(updated) };
   });
+  await schedulePersist(nextState);
+  return result;
 }
 
 export async function deleteLocalWorkspace(wsId: number): Promise<{ deleted: boolean }> {
-  return withLock(async () => {
+  const { nextState, deleted } = await withLock(async () => {
     const state = await readOrSeedStateUnlocked();
     if (state.workspaces.length <= 1) {
-      return { deleted: false };
+      return { nextState: null as LocalVaultState | null, deleted: false };
     }
     const exists = state.workspaces.some((w) => w.id === wsId);
     if (!exists) {
-      return { deleted: false };
+      return { nextState: null as LocalVaultState | null, deleted: false };
     }
-    state.workspaces = state.workspaces.filter((w) => w.id !== wsId);
-    state.nodes = state.nodes.filter((n) => n.workspace_id !== wsId);
-    state.blocks = state.blocks.filter((b) => b.workspace_id !== wsId);
-    state.models = state.models.filter((m) => m.workspace_id !== wsId);
-    state.eventSeq += 1;
-    await persistState(state);
-    return { deleted: true };
+    const updatedState: LocalVaultState = {
+      ...state,
+      eventSeq: state.eventSeq + 1,
+      workspaces: state.workspaces.filter((w) => w.id !== wsId),
+      nodes: state.nodes.filter((n) => n.workspace_id !== wsId),
+      blocks: state.blocks.filter((b) => b.workspace_id !== wsId),
+      models: state.models.filter((m) => m.workspace_id !== wsId),
+    };
+    memoryState = updatedState;
+    return { nextState: updatedState, deleted: true };
   });
+  if (nextState) await schedulePersist(nextState);
+  return { deleted };
 }

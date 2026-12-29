@@ -1,0 +1,215 @@
+// Tests for Hybrid FTS5 + Local Semantic Vector Search (core/semantic_search.dyn).
+
+use "core/strings"
+use "std/fs"
+use "std/testing"
+use orm "../deps/dyn_orm/orm"
+use sq "vendor/sqlite"
+
+fn test_hybrid_search_fts_plus_semantic_morphology_and_reindex() {
+  region r(label: "test.hybrid_search", limit: 32 * 1024 * 1024) {
+    eng := open_sqlite(":memory:") catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer close_engine(eng)
+
+    ws := ensure_workspace(eng, "sem", "Semantic") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    p_auth := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Authentication Architecture",
+      body_md: "OAuth tokens, session rotation, and credential validation pipeline.",
+      parent_id: orm.none<i64>(),
+    }) catch {
+      testing.expect(false, "create p_auth failed")
+      return
+    }
+    p_deploy := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Kubernetes Deployment Playbook",
+      body_md: "Rolling updates, readiness probes, and container orchestration runbook.",
+      parent_id: orm.none<i64>(),
+    }) catch {
+      testing.expect(false, "create p_deploy failed")
+      return
+    }
+    _ = create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Sourdough Bread Recipe",
+      body_md: "Flour, water, starter, overnight fermentation, and Dutch oven baking.",
+      parent_id: orm.none<i64>(),
+    }) catch {
+      testing.expect(false, "create p_bread failed")
+      return
+    }
+
+    // 1. create_node auto-indexes embeddings; wiping and reindexing restores all 3,
+    //    and a subsequent reindex is idempotent (0 stale rows).
+    n0 := reindex_workspace_embeddings(eng, ws.id) catch -1
+    testing.expect(n0 == 0, "create_node already indexed all 3 nodes")
+    _ = orm.exec_sql(&eng.db, "DELETE FROM node_embeddings WHERE workspace_id = {}", ws.id) catch 0
+    n1 := reindex_workspace_embeddings(eng, ws.id) catch -1
+    testing.expect(n1 == 3, "reindexed all 3 nodes after clear")
+    n2 := reindex_workspace_embeddings(eng, ws.id) catch -1
+    testing.expect(n2 == 0, "second reindex skips unchanged nodes")
+
+    // 1b. sqrt_f64 converges accurately across extreme magnitudes (long docs).
+    s_big := sqrt_f64(1000000000.0)
+    testing.expect(s_big > 31622.77 && s_big < 31622.78, "sqrt_f64(1e9) converges accurately")
+
+    // 2. Semantic search finds morphological variant ("authenticating credentials")
+    //    even where exact FTS5 prefix matching misses "authenticating".
+    sem_hits := hybrid_search_nodes(eng, ws.id, "authenticating credentials", 10, "semantic") catch []
+    testing.expect(sem_hits.len >= 1, "semantic search returns at least 1 hit")
+    testing.expect(sem_hits[0].node.id == p_auth.id, "Authentication Architecture ranks #1 semantically")
+    testing.expect(sem_hits[0].semantic_score > 0.25, "cosine similarity is strong")
+
+    // 3. Hybrid search fuses FTS5 + semantic ranking cleanly.
+    hyb_hits := hybrid_search_nodes(eng, ws.id, "deploying containers kubernetes", 10, "hybrid") catch []
+    testing.expect(hyb_hits.len >= 1, "hybrid search returns hits")
+    testing.expect(hyb_hits[0].node.id == p_deploy.id, "Kubernetes Deployment Playbook ranks #1 in hybrid")
+
+    // 4. Roundtrip hex encoding and direct zero-alloc hex cosine similarity match.
+    v := embed_text_local("Vector Storage", "Dense embedding retrieval with cosine similarity")
+    vh := encode_vec_hex(v)
+    v2 := decode_vec_hex(vh)
+    sim := cosine_similarity(v, v2)
+    testing.expect(sim > 0.999, "hex quantized vector roundtrip preserves >0.999 cosine similarity")
+    v_scaled: [SemanticDims]f64
+    for i in 0..SemanticDims { v_scaled[i] = v[i] / 32767.0 }
+    sim_hex := cosine_similarity_hex(v_scaled, vh)
+    diff := sim - sim_hex
+    if diff < 0.0 { diff = -diff }
+    testing.expect(diff < 1e-9, "cosine_similarity_hex matches decode_vec_hex + cosine_similarity")
+
+    // 5. Trashed nodes are excluded from compact-vector semantic search.
+    _ = set_prop(eng, ws.id, p_auth.id, .{ key: "_trashed", val_text: "2026-01-01T00:00:00Z" }, "test") catch {
+      testing.expect(false, "set_prop _trashed failed")
+      return
+    }
+    after_trash := hybrid_search_nodes(eng, ws.id, "authenticating credentials", 10, "semantic") catch []
+    for h in after_trash {
+      testing.expect(h.node.id != p_auth.id, "trashed node excluded from semantic search")
+    }
+
+    // 6. Legacy unindexed fallback still returns semantic hits when node_embeddings is empty.
+    _ = orm.exec_sql(&eng.db, "DELETE FROM node_embeddings WHERE workspace_id = {}", ws.id) catch 0
+    fb_hits := hybrid_search_nodes(eng, ws.id, "deploying containers", 10, "semantic") catch []
+    testing.expect(fb_hits.len >= 1 && fb_hits[0].node.id == p_deploy.id, "unindexed fallback finds p_deploy")
+  }
+}
+
+fn test_semantic_vec_blob_parity_deferred_patch_and_dirty_flush() {
+  region r(label: "test.semantic_blob_deferred", limit: 32 * 1024 * 1024) {
+    // 1. Binary vec_blob encoding is 256 bytes and matches hex cosine similarity bit-for-bit.
+    v1 := embed_text_local("Distributed Consensus", "Raft leader election, log replication, and quorum snapshots.")
+    v2 := embed_text_local("Raft Replication", "Consensus protocol with log entries and leader heartbeats.")
+    v1_scaled: [SemanticDims]f64
+    for i in 0..SemanticDims { v1_scaled[i] = v1[i] / 32767.0 }
+    vh := encode_vec_hex(v2)
+    vb := encode_vec_blob(v2)
+    testing.expect_equal(vb.len, SemanticBlobBytes, "vec_blob is compact 256 bytes")
+    sim_hex := cosine_similarity_hex(v1_scaled, vh)
+    sim_blob := cosine_similarity_blob(v1_scaled, vb[..])
+    diff := sim_hex - sim_blob
+    if diff < 0.0 { diff = -diff }
+    testing.expect(diff < 1e-12, "cosine_similarity_blob matches cosine_similarity_hex exactly")
+    dec_blob := decode_vec_blob(vb[..])
+    sim_dec := cosine_similarity(v1, dec_blob)
+    diff2 := sim_dec - sim_blob
+    if diff2 < 0.0 { diff2 = -diff2 }
+    testing.expect(diff2 < 1e-12, "decode_vec_blob matches cosine_similarity_blob")
+
+    // 2. Deferred patch_node: marks dirty without synchronous embedding, and immediate
+    //    hybrid_search_nodes flushes incrementally for 100% search freshness.
+    path := "/tmp/trackr_sem_deferred_test.trackr"
+    fs.remove(path) catch {}
+    fs.remove(strings.format("{}-wal", path)) catch {}
+    fs.remove(strings.format("{}-shm", path)) catch {}
+    defer {
+      fs.remove(path) catch {}
+      fs.remove(strings.format("{}-wal", path)) catch {}
+      fs.remove(strings.format("{}-shm", path)) catch {}
+    }
+
+    eng := open_sqlite(path) catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer close_engine(eng)
+    reader := open_sqlite_readonly(path, eng.boot_nonce) catch {
+      testing.expect(false, "open_sqlite_readonly failed")
+      return
+    }
+    defer close_engine(reader)
+
+    ws := ensure_workspace(eng, "sem2", "SemDeferred") catch .{}
+    n := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Draft Note",
+      body_md: "Initial gardening notes about tulips and daisies.",
+    }) catch .{}
+    _ = create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Cooking Guide",
+      body_md: "Pasta boiling, tomato sauce, basil leaves.",
+    }) catch .{}
+
+    // Patch node with completely new topic; embedding should be deferred (not yet in table).
+    _ = patch_node(eng, .{
+      update: .{
+        workspace_id: ws.id,
+        id: n.id,
+        title: orm.some<str>("PostgreSQL Query Planner"),
+        body_md: orm.some<str>("B-tree index scans, hash joins, vacuum analyze statistics, and query execution plans."),
+      },
+    }) catch {
+      testing.expect(false, "patch_node failed")
+      return
+    }
+    testing.expect(embeddings_dirty(eng), "patch_node marked embeddings dirty")
+    cnt_before := orm.one_sql<IdRow>(&eng.db, "SELECT COUNT(*) AS id FROM node_embeddings WHERE node_id = {}", n.id) catch .{ id: -1 }
+    testing.expect_equal(cnt_before.id, 0, "patch_node deferred embedding write out of hot tx")
+
+    // Read-only WAL reader still finds newly patched content immediately on the fly!
+    ro_hits := hybrid_search_nodes(reader, ws.id, "postgres b-tree query execution planner", 10, "semantic") catch []
+    testing.expect(ro_hits.len >= 1 && ro_hits[0].node.id == n.id, "readonly reader immediately sees patched node semantically")
+
+    // Background dirty-batch flush writes compact 256-byte vec_blob and clears dirty flag.
+    gate: sq.Gate
+    flushed := flush_dirty_embeddings(eng, &gate)
+    testing.expect_equal(flushed, 1, "flush_dirty_embeddings embedded the 1 dirty node")
+    testing.expect(!embeddings_dirty(eng), "dirty flag cleared after flush")
+    blob_len := orm.one_sql<IdRow>(&eng.db, "SELECT length(vec_blob) AS id FROM node_embeddings WHERE node_id = {}", n.id) catch .{ id: 0 }
+    testing.expect_equal(blob_len.id, #cast(i64, SemanticBlobBytes), "stored compact 256-byte vec_blob")
+
+    // Patch again and call hybrid_search_nodes directly on writable engine -> pre-search flush gives immediate freshness.
+    _ = patch_node(eng, .{
+      update: .{
+        workspace_id: ws.id,
+        id: n.id,
+        title: orm.some<str>("WebAssembly Runtime Sandbox"),
+        body_md: orm.some<str>("Linear memory isolation, WASI syscalls, and bytecode compilation."),
+      },
+    }) catch .{}
+    hits := hybrid_search_nodes(eng, ws.id, "wasm linear memory sandboxing", 10, "semantic") catch []
+    testing.expect(hits.len >= 1 && hits[0].node.id == n.id, "pre-search flush finds newly patched node immediately")
+    blob_len2 := orm.one_sql<IdRow>(&eng.db, "SELECT length(vec_blob) AS id FROM node_embeddings WHERE node_id = {}", n.id) catch .{ id: 0 }
+    testing.expect_equal(blob_len2.id, #cast(i64, SemanticBlobBytes), "pre-search flush persisted vec_blob")
+
+    // 3. Legacy vec_hex-only row (vec_blob IS NULL) still scores accurately via fallback.
+    leg_vec := encode_vec_hex(embed_text_local("Legacy Quantum Optics", "Photonic entanglement interferometer lasers"))
+    _ = orm.exec_sql(
+      &eng.db,
+      "UPDATE node_embeddings SET vec_blob = NULL, vec_hex = {} WHERE node_id = {}",
+      leg_vec,
+      n.id,
+    ) catch 0
+    leg_hits := hybrid_search_nodes(eng, ws.id, "photonic entanglement lasers", 10, "semantic") catch []
+    testing.expect(leg_hits.len >= 1 && leg_hits[0].node.id == n.id, "legacy vec_hex-only row still scores accurately")
+  }
+}

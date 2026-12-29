@@ -1460,13 +1460,20 @@ export function TasksBlockCard({
           />
           <Pressable
             disabled={busy || !newTask.trim()}
-            style={[
+            style={({ pressed }) => [
               styles.tasksQuickAddBtn,
-              { backgroundColor: newTask.trim() ? theme.accent : theme.pillBg },
+              {
+                backgroundColor: newTask.trim() ? theme.accent : theme.pillBg,
+                opacity: pressed ? 0.8 : 1,
+              },
             ]}
             onPress={() => void handleQuickAdd()}
           >
-            <IconPlus size={13} color={newTask.trim() ? "#ffffff" : theme.textMuted} strokeWidth={2.4} />
+            <IconPlus
+              size={13}
+              color={newTask.trim() ? theme.accentText : theme.textMuted}
+              strokeWidth={2.4}
+            />
           </Pressable>
         </View>
       )}
@@ -1517,7 +1524,7 @@ export function TasksBlockCard({
                 ]}
                 onPress={() => void handleToggle(t)}
               >
-                {t.checked ? <IconCheck size={11} color="#ffffff" strokeWidth={2.8} /> : null}
+                {t.checked ? <IconCheck size={11} color={theme.accentText} strokeWidth={2.8} /> : null}
               </Pressable>
               <Pressable style={styles.taskRowBody} onPress={() => onOpenNode(t.node)}>
                 <Text
@@ -1903,16 +1910,26 @@ export function FormBlockCard({
 
       <Pressable
         disabled={submitting || readOnly}
-        style={[
+        style={({ pressed }) => [
           styles.formSubmitBtn,
-          { backgroundColor: readOnly ? theme.pillBg : theme.accent, opacity: submitting ? 0.7 : 1 },
+          {
+            backgroundColor: readOnly ? theme.pillBg : theme.accent,
+            opacity: submitting ? 0.7 : pressed && !readOnly ? 0.82 : 1,
+          },
         ]}
         onPress={() => void handleSubmit()}
       >
         {submitting ? (
-          <ActivityIndicator size={14} color="#ffffff" />
+          <ActivityIndicator size={14} color={readOnly ? theme.textMuted : theme.accentText} />
         ) : (
-          <Text style={styles.formSubmitTxt}>{submitLabel}</Text>
+          <Text
+            style={[
+              styles.formSubmitTxt,
+              { color: readOnly ? theme.textMuted : theme.accentText },
+            ]}
+          >
+            {submitLabel}
+          </Text>
         )}
       </Pressable>
     </View>
@@ -2068,7 +2085,6 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   formSubmitTxt: {
-    color: "#ffffff",
     fontSize: 14,
     fontWeight: "600",
   },

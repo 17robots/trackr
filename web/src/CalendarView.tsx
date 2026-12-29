@@ -1,3 +1,4 @@
+import "./styles/03-calendar.css";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, type Element as SolidElement } from "solid-js";
 import {
   formatDateRangeValue,
@@ -129,7 +130,17 @@ interface CalendarFocusMemory {
   shouldRestoreFocus: boolean;
 }
 
+const CALENDAR_FOCUS_CACHE_MAX = 64;
 const calendarFocusCache = new Map<string, CalendarFocusMemory>();
+
+function setCalendarFocusCache(key: string, value: CalendarFocusMemory): void {
+  calendarFocusCache.delete(key);
+  if (calendarFocusCache.size >= CALENDAR_FOCUS_CACHE_MAX) {
+    const oldest = calendarFocusCache.keys().next().value;
+    if (oldest !== undefined) calendarFocusCache.delete(oldest);
+  }
+  calendarFocusCache.set(key, value);
+}
 
 function extractDateKey(node: TrackrNode, field: string): string | null {
   if (field === "updated_at") {
@@ -224,7 +235,7 @@ export function CalendarView(props: CalendarViewProps) {
   function persistMemory(shouldRestoreFocus?: boolean) {
     const key = cacheKey();
     const prev = calendarFocusCache.get(key);
-    calendarFocusCache.set(key, {
+    setCalendarFocusCache(key, {
       year: viewYear(),
       month: viewMonth(),
       focusedDate: focusedDate(),
@@ -1034,7 +1045,7 @@ export function CalendarView(props: CalendarViewProps) {
   function restoreFocusIfRemembered() {
     const mem = calendarFocusCache.get(cacheKey());
     if (!mem?.shouldRestoreFocus) return;
-    calendarFocusCache.set(cacheKey(), { ...mem, shouldRestoreFocus: false });
+    setCalendarFocusCache(cacheKey(), { ...mem, shouldRestoreFocus: false });
     if (mem.focusedDate) {
       setFocusedDate(mem.focusedDate);
     } else if (!focusedDate()) {

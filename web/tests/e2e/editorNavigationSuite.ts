@@ -314,7 +314,7 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
       ed.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       await sleep(100);
       const weekError = ed.querySelector('.error-banner')?.textContent ?? '';
-      button(ed, '×').click();
+      ed.querySelector('.modal-head button[title="Close"]').click();
       return { step: 'done', manualVars, itemVars, targetBefore, targetAfter, secretWarnings, updateError, weekError };
     })()`);
     assert(res.step === "done", `Editor flow failed: ${JSON.stringify(res)}`);

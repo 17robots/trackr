@@ -11,6 +11,7 @@ import {
   parseCollectionFields,
   parseCsvStrings,
   parseFlatDcf,
+  parseFlatDcfReadonly,
   parseMultiValue,
   quoteDcfString,
   resolveCollectionNodes,
@@ -24,7 +25,8 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { isCanvasPageNode, splitCanvasBody } from "../canvasDiagram";
+import { splitCanvasBody } from "../canvasBody";
+import { isCanvasPageNode } from "../pageView";
 import { rewriteWikilinksInMarkdown, wikilinkUnsafeTitleChars } from "../markdownHelpers";
 import { isCollectionPage, isRow, VIEW_NAMES, viewSwitchBlocked, type PageView } from "../pageView";
 import type { WorkspaceTab } from "../workspacePrefs";
@@ -436,7 +438,7 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     } catch (e) {
       if (isNetworkLikeError(e)) {
         for (const [k, v] of Object.entries(patch)) {
-          queueOfflinePropEdit(client().baseUrl, wsId, baseNode.id, k, v, baseNode.updated_at);
+          queueOfflinePropEdit(client().baseUrl, wsId, baseNode.id, k, v, baseNode.updated_at, baseNode.props);
         }
         showToast("Saved offline — will sync when online");
         return;
@@ -510,101 +512,110 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     type ScopedTwoWayRule = { reverseField: string; reverseBlockId?: number };
     const twoWayRules = new Map<string, ScopedTwoWayRule[]>();
     const curBlocks = allBlocks();
-    const curNodesList = deps.nodes ? deps.nodes() : Array.from(nodesById().values());
-    const blocksById = new Map<number, PageBlock>(curBlocks.map((b) => [b.id, b]));
-    const collectionMemberIds = new Map<number, Set<number>>();
-    const membersOfBlock = (blk: PageBlock): Set<number> => {
-      let cached = collectionMemberIds.get(blk.id);
-      if (!cached) {
-        cached = new Set(resolveCollectionNodes(blk, curNodesList, curBlocks).map((n) => n.id));
-        collectionMemberIds.set(blk.id, cached);
-      }
-      return cached;
-    };
-
-    for (const blk of curBlocks) {
-      if (blk.kind !== "collection") continue;
-      const rawFields = parseFlatDcf(blk.config_dcf).fields_json;
-      if (!rawFields || !rawFields.includes("twoWay")) continue;
-      // Scope two-way rules to collections that actually contain the edited node.
-      if (!membersOfBlock(blk).has(node.id)) continue;
-      for (const f of parseCollectionFields({ fields_json: rawFields })) {
-        if (f.type === "relation" && f.twoWay && f.reverseField?.trim()) {
-          let revField = f.reverseField.trim();
-          const revBlockId =
-            typeof f.reverseBlockId === "number" && f.reverseBlockId > 0
-              ? f.reverseBlockId
-              : undefined;
-          if (revBlockId !== undefined) {
-            const targetBlk = blocksById.get(revBlockId);
-            if (!targetBlk || targetBlk.kind !== "collection") continue;
-            const targetFields = parseCollectionFields(parseFlatDcf(targetBlk.config_dcf));
-            const reciprocal = targetFields.find(
-              (tf) =>
-                tf.type === "relation" &&
-                tf.twoWay &&
-                tf.reverseBlockId === blk.id &&
-                (tf.reverseField ?? "").trim() === f.name,
-            );
-            if (reciprocal?.name?.trim()) revField = reciprocal.name.trim();
-          }
-          const list = twoWayRules.get(f.name) ?? [];
-          if (!list.some((r) => r.reverseField === revField && r.reverseBlockId === revBlockId)) {
-            list.push({ reverseField: revField, reverseBlockId: revBlockId });
-          }
-          twoWayRules.set(f.name, list);
-        }
+    const candidateTwoWayBlocks: PageBlock[] = [];
+    for (let i = 0; i < curBlocks.length; i++) {
+      const blk = curBlocks[i];
+      if (blk.kind === "collection" && blk.config_dcf && blk.config_dcf.includes("twoWay")) {
+        candidateTwoWayBlocks.push(blk);
       }
     }
-    if (twoWayRules.size > 0) {
-      const parseRel = (v: PropValue | undefined): number[] => {
-        if (v === undefined || v === null || v === "") return [];
-        return String(v)
-          .split(",")
-          .map((s) => Number(s.trim()))
-          .filter((n) => Number.isFinite(n) && n > 0);
-      };
-      const fmtRel = (ids: number[]): PropValue =>
-        ids.length === 0 ? "" : ids.length === 1 ? ids[0] : ids.join(",");
-      const recordMirror = (target: TrackrNode, rev: string, nextRelVal: PropValue) => {
-        const prevMap = batch!.mirrorPrevPatch.get(target.id) ?? {};
-        if (!(rev in prevMap)) {
-          prevMap[rev] = target.props[rev] !== undefined ? target.props[rev] : "";
-          batch!.mirrorPrevPatch.set(target.id, prevMap);
+
+    if (candidateTwoWayBlocks.length > 0) {
+      const curNodesList = deps.nodes ? deps.nodes() : Array.from(nodesById().values());
+      const blocksById = new Map<number, PageBlock>(curBlocks.map((b) => [b.id, b]));
+      const collectionMemberIds = new Map<number, Set<number>>();
+      const membersOfBlock = (blk: PageBlock): Set<number> => {
+        let cached = collectionMemberIds.get(blk.id);
+        if (!cached) {
+          cached = new Set(resolveCollectionNodes(blk, curNodesList, curBlocks).map((n) => n.id));
+          collectionMemberIds.set(blk.id, cached);
         }
-        const nextMap = batch!.mirrorPatch.get(target.id) ?? {};
-        nextMap[rev] = nextRelVal;
-        batch!.mirrorPatch.set(target.id, nextMap);
-        mirrorDeltas.set(target.id, { ...(mirrorDeltas.get(target.id) ?? {}), [rev]: nextRelVal });
+        return cached;
       };
-      for (const [k, nextVal] of Object.entries(mergedNow)) {
-        const rules = twoWayRules.get(k);
-        if (!rules) continue;
-        const prevIds = new Set(parseRel(node.props[k]));
-        const nextIds = new Set(parseRel(nextVal));
-        for (const rule of rules) {
-          const rev = rule.reverseField;
-          const targetBlk =
-            rule.reverseBlockId !== undefined ? blocksById.get(rule.reverseBlockId) : undefined;
-          const targetMembers = targetBlk ? membersOfBlock(targetBlk) : null;
-          for (const tid of nextIds) {
-            if (prevIds.has(tid) || (tid === node.id && rev === k)) continue;
-            if (targetMembers && !targetMembers.has(tid)) continue;
-            const target = nodesById().get(tid);
-            if (!target) continue;
-            const cur = parseRel(mirrorDeltas.get(tid)?.[rev] ?? target.props[rev]);
-            if (!cur.includes(node.id)) cur.push(node.id);
-            recordMirror(target, rev, fmtRel(cur));
+
+      for (const blk of candidateTwoWayBlocks) {
+        const rawFields = parseFlatDcfReadonly(blk.config_dcf).fields_json;
+        if (!rawFields || !rawFields.includes("twoWay")) continue;
+        // Scope two-way rules to collections that actually contain the edited node.
+        if (!membersOfBlock(blk).has(node.id)) continue;
+        for (const f of parseCollectionFields({ fields_json: rawFields })) {
+          if (f.type === "relation" && f.twoWay && f.reverseField?.trim()) {
+            let revField = f.reverseField.trim();
+            const revBlockId =
+              typeof f.reverseBlockId === "number" && f.reverseBlockId > 0
+                ? f.reverseBlockId
+                : undefined;
+            if (revBlockId !== undefined) {
+              const targetBlk = blocksById.get(revBlockId);
+              if (!targetBlk || targetBlk.kind !== "collection") continue;
+              const targetFields = parseCollectionFields(parseFlatDcfReadonly(targetBlk.config_dcf));
+              const reciprocal = targetFields.find(
+                (tf) =>
+                  tf.type === "relation" &&
+                  tf.twoWay &&
+                  tf.reverseBlockId === blk.id &&
+                  (tf.reverseField ?? "").trim() === f.name,
+              );
+              if (reciprocal?.name?.trim()) revField = reciprocal.name.trim();
+            }
+            const list = twoWayRules.get(f.name) ?? [];
+            if (!list.some((r) => r.reverseField === revField && r.reverseBlockId === revBlockId)) {
+              list.push({ reverseField: revField, reverseBlockId: revBlockId });
+            }
+            twoWayRules.set(f.name, list);
           }
-          for (const tid of prevIds) {
-            if (nextIds.has(tid) || (tid === node.id && rev === k)) continue;
-            if (targetMembers && !targetMembers.has(tid)) continue;
-            const target = nodesById().get(tid);
-            if (!target) continue;
-            const cur = parseRel(mirrorDeltas.get(tid)?.[rev] ?? target.props[rev]).filter(
-              (id) => id !== node.id,
-            );
-            recordMirror(target, rev, fmtRel(cur));
+        }
+      }
+      if (twoWayRules.size > 0) {
+        const parseRel = (v: PropValue | undefined): number[] => {
+          if (v === undefined || v === null || v === "") return [];
+          return String(v)
+            .split(",")
+            .map((s) => Number(s.trim()))
+            .filter((n) => Number.isFinite(n) && n > 0);
+        };
+        const fmtRel = (ids: number[]): PropValue =>
+          ids.length === 0 ? "" : ids.length === 1 ? ids[0] : ids.join(",");
+        const recordMirror = (target: TrackrNode, rev: string, nextRelVal: PropValue) => {
+          const prevMap = batch!.mirrorPrevPatch.get(target.id) ?? {};
+          if (!(rev in prevMap)) {
+            prevMap[rev] = target.props[rev] !== undefined ? target.props[rev] : "";
+            batch!.mirrorPrevPatch.set(target.id, prevMap);
+          }
+          const nextMap = batch!.mirrorPatch.get(target.id) ?? {};
+          nextMap[rev] = nextRelVal;
+          batch!.mirrorPatch.set(target.id, nextMap);
+          mirrorDeltas.set(target.id, { ...(mirrorDeltas.get(target.id) ?? {}), [rev]: nextRelVal });
+        };
+        for (const [k, nextVal] of Object.entries(mergedNow)) {
+          const rules = twoWayRules.get(k);
+          if (!rules) continue;
+          const prevIds = new Set(parseRel(node.props[k]));
+          const nextIds = new Set(parseRel(nextVal));
+          for (const rule of rules) {
+            const rev = rule.reverseField;
+            const targetBlk =
+              rule.reverseBlockId !== undefined ? blocksById.get(rule.reverseBlockId) : undefined;
+            const targetMembers = targetBlk ? membersOfBlock(targetBlk) : null;
+            for (const tid of nextIds) {
+              if (prevIds.has(tid) || (tid === node.id && rev === k)) continue;
+              if (targetMembers && !targetMembers.has(tid)) continue;
+              const target = nodesById().get(tid);
+              if (!target) continue;
+              const cur = parseRel(mirrorDeltas.get(tid)?.[rev] ?? target.props[rev]);
+              if (!cur.includes(node.id)) cur.push(node.id);
+              recordMirror(target, rev, fmtRel(cur));
+            }
+            for (const tid of prevIds) {
+              if (nextIds.has(tid) || (tid === node.id && rev === k)) continue;
+              if (targetMembers && !targetMembers.has(tid)) continue;
+              const target = nodesById().get(tid);
+              if (!target) continue;
+              const cur = parseRel(mirrorDeltas.get(tid)?.[rev] ?? target.props[rev]).filter(
+                (id) => id !== node.id,
+              );
+              recordMirror(target, rev, fmtRel(cur));
+            }
           }
         }
       }

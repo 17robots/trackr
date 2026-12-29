@@ -1,4 +1,5 @@
 import { StyleSheet } from "react-native";
+import { MONO_FONT_FAMILY } from "../theme";
 
 export const styles = StyleSheet.create({
   flex1: { flex: 1 },
@@ -480,13 +481,13 @@ export const styles = StyleSheet.create({
     width: 16,
     fontSize: 12.5,
     fontWeight: "700",
-    fontFamily: "monospace",
+    fontFamily: MONO_FONT_FAMILY,
   },
   diffLineText: {
     flex: 1,
     fontSize: 12.5,
     lineHeight: 18,
-    fontFamily: "monospace",
+    fontFamily: MONO_FONT_FAMILY,
   },
   sideContainer: {
     padding: 12,

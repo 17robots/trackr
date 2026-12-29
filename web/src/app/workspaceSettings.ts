@@ -31,6 +31,7 @@ export function parseSavedSearches(raw?: string): SavedSearch[] {
 export interface WorkspaceSettingsPatch {
   pinned?: number[];
   defaultPageTemplate?: string;
+  templatesNodeId?: number | null;
   sidebarOrder?: number[];
   mirrorDir?: string;
   mirrorGitAuto?: boolean;
@@ -71,6 +72,8 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   const loadRecent = () => setRecentIdsRaw(loadJsonIds(RECENT_KEY));
   // The vault's own setting (default_page_template), read as it loads.
   const [defaultPageTemplateId, setDefaultPageTemplateIdRaw] = createSignal<string>("");
+  // The vault's Templates folder page ID (`templates_node_id`), read as it loads.
+  const [templatesNodeId, setTemplatesNodeIdRaw] = createSignal<number | null>(null);
   const [vimMode, setVimMode] = createSignal(loadSavedVimMode() ?? false);
   // The settings keys with a save of ours still on its way to the server, and
   // when each key's last save of ours landed: a copy pulled meanwhile, or
@@ -85,16 +88,28 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   function persistWorkspaceSettings(patch: WorkspaceSettingsPatch) {
     const ws = workspace();
     if (!ws) return;
-    const before = { pinned: pinnedIds(), order: sidebarOrder(), template: defaultPageTemplateId() };
+    const before = {
+      pinned: pinnedIds(),
+      order: sidebarOrder(),
+      template: defaultPageTemplateId(),
+      templatesNodeId: templatesNodeId(),
+    };
     if (patch.pinned !== undefined) setPinnedIdsRaw(patch.pinned);
     if (patch.sidebarOrder !== undefined) setSidebarOrderRaw(patch.sidebarOrder);
     if (patch.defaultPageTemplate !== undefined) setDefaultPageTemplateIdRaw(patch.defaultPageTemplate);
+    if (patch.templatesNodeId !== undefined) {
+      setTemplatesNodeIdRaw(patch.templatesNodeId && patch.templatesNodeId > 0 ? patch.templatesNodeId : null);
+    }
     const curMap = parseFlatDcf(ws.settings_dcf || "");
     if (patch.pinned !== undefined) {
       curMap.pinned = patch.pinned.join(",");
     }
     if (patch.defaultPageTemplate !== undefined) {
       curMap.default_page_template = patch.defaultPageTemplate;
+    }
+    if (patch.templatesNodeId !== undefined) {
+      if (patch.templatesNodeId && patch.templatesNodeId > 0) curMap.templates_node_id = String(patch.templatesNodeId);
+      else delete curMap.templates_node_id;
     }
     if (patch.sidebarOrder !== undefined) {
       curMap.sidebar_order = patch.sidebarOrder.join(",");
@@ -120,6 +135,7 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
       ...(patch.pinned !== undefined ? ["pinned"] : []),
       ...(patch.sidebarOrder !== undefined ? ["sidebar_order"] : []),
       ...(patch.defaultPageTemplate !== undefined ? ["default_page_template"] : []),
+      ...(patch.templatesNodeId !== undefined ? ["templates_node_id"] : []),
       ...(patch.mirrorDir !== undefined ? ["mirror_dir"] : []),
       ...(patch.mirrorGitAuto !== undefined ? ["mirror_git_auto"] : []),
       ...(patch.savedSearches !== undefined ? ["saved_searches"] : []),
@@ -151,6 +167,7 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
         if (patch.pinned !== undefined) setPinnedIdsRaw(before.pinned);
         if (patch.sidebarOrder !== undefined) setSidebarOrderRaw(before.order);
         if (patch.defaultPageTemplate !== undefined) setDefaultPageTemplateIdRaw(before.template);
+        if (patch.templatesNodeId !== undefined) setTemplatesNodeIdRaw(before.templatesNodeId);
       });
   }
 
@@ -182,6 +199,11 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     }
     const tpl = (theirs.default_page_template ?? "").trim();
     if (theirs.default_page_template !== undefined && tpl !== defaultPageTemplateId()) setDefaultPageTemplateIdRaw(tpl);
+    if (theirs.templates_node_id !== undefined) {
+      const parsed = Number(theirs.templates_node_id.trim());
+      const nextTid = Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+      if (nextTid !== templatesNodeId()) setTemplatesNodeIdRaw(nextTid);
+    }
   }
 
   function setDefaultPageTemplate(tplId: string | null) {
@@ -288,8 +310,14 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
   };
   const toggleVimMode = () => setVimModeEnabled(!vimMode());
 
+  function setTemplatesNodeId(nodeId: number | null) {
+    const clean = nodeId && nodeId > 0 ? nodeId : null;
+    persistWorkspaceSettings({ templatesNodeId: clean });
+  }
+
   return {
     pinnedIds, setPinnedIdsRaw, recentIds, loadRecent, defaultPageTemplateId, setDefaultPageTemplateIdRaw,
+    templatesNodeId, setTemplatesNodeIdRaw, setTemplatesNodeId,
     vimMode, setVimMode, setVimModeEnabled, toggleVimMode, persistWorkspaceSettings, applyPulledSettings,
     setDefaultPageTemplate, setMirrorDir, setMirrorGitAuto, savedSearches, saveSearch, removeSavedSearch,
     isPinned, togglePin, recordRecent, dismissRecent, pruneNodeIdsFromHistory,

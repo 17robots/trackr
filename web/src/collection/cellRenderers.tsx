@@ -29,7 +29,7 @@ import {
 } from "../api";
 import { fieldValueOf, isStatusLikeCol, parseHttpUrl } from "../collectionEngine";
 import { InlineDateRangeEditor, InlineSelectEditor, InlineTextEditor } from "../InlineCellEditors";
-import { evaluateComputedField, parseExtendedRollupSpec, type ComputedResult } from "../formulas";
+import { evaluateComputedField, getCompiledFormMeta, parseExtendedRollupSpec, type ComputedResult } from "../formulas";
 import { hasWikilinks, SelectPillLabel, WikilinkText } from "../WikilinkText";
 import type { CollectionActions } from "./context";
 import { pageViewOf, viewIcon, viewCellText } from "../pageView";
@@ -48,6 +48,7 @@ export function createCellRenderers(deps: CollectionActions) {
     isCellEditing,
     poolNodes,
     poolNodesById,
+    effectiveModelForm,
     fieldByCol,
     colorsForCol,
     activeView,
@@ -1121,9 +1122,13 @@ export function createCellRenderers(deps: CollectionActions) {
       );
     }
 
-    const f = fieldByCol(col);
-    if (f && isComputedField(f)) {
-      const res = evaluateComputedField(node, f, poolNodes(), props.formsByModel);
+    const form = effectiveModelForm();
+    const meta = form ? getCompiledFormMeta(form).get(col) : undefined;
+    const f = meta ? meta.field : fieldByCol(col);
+    if (meta ? meta.isComputed : Boolean(f && isComputedField(f))) {
+      const res = evaluateComputedField(node, f!, poolNodes(), props.formsByModel, meta);
+      const fExpr = meta ? meta.formulaExpr : formulaExprOf(f!);
+      const rSpec = meta ? meta.parsedRollupSpec : parseExtendedRollupSpec(f!);
       return (
         <td
           data-col-idx={colIdx}
@@ -1133,10 +1138,10 @@ export function createCellRenderers(deps: CollectionActions) {
               : "inline-cell computed-cell"
           }
           title={
-            formulaExprOf(f)
-              ? `Formula: ${formulaExprOf(f)}`
-              : parseExtendedRollupSpec(f)
-                ? `Rollup: ${parseExtendedRollupSpec(f)!.agg}(${parseExtendedRollupSpec(f)!.relation}${parseExtendedRollupSpec(f)!.prop ? `.${parseExtendedRollupSpec(f)!.prop}` : ""})`
+            fExpr
+              ? `Formula: ${fExpr}`
+              : rSpec
+                ? `Rollup: ${rSpec.agg}(${rSpec.relation}${rSpec.prop ? `.${rSpec.prop}` : ""})`
                 : undefined
           }
           onClick={(e) => {
@@ -1152,13 +1157,13 @@ export function createCellRenderers(deps: CollectionActions) {
         </td>
       );
     }
-    const relTarget = f ? relationTargetOf(f) : null;
+    const relTarget = meta ? meta.relationTarget : f ? relationTargetOf(f) : null;
     const raw = node.props[col];
     const isEditing = () => isCellEditing(`${node.id}:${col}`);
     const canEdit = Boolean(props.onQuickPropChange);
 
-    if (f && isRatingField(f)) {
-      const max = ratingMaxOf(f);
+    if (meta ? meta.isRating : Boolean(f && isRatingField(f))) {
+      const max = ratingMaxOf(f!);
       const latest = () => poolNodesById().get(node.id) ?? node;
       const val = () => parseRatingValue(latest().props[col], max);
       const stars = Array.from({ length: max }, (_, i) => i + 1);
@@ -1249,7 +1254,7 @@ export function createCellRenderers(deps: CollectionActions) {
         );
       }
 
-      if (f && isProgressField(f)) {
+      if (meta ? meta.isProgress : Boolean(f && isProgressField(f))) {
         const pct = parseProgressValue(raw);
         return (
           <Show when={pct !== null} fallback={<span class="table-empty-cell" />}>
@@ -1266,8 +1271,8 @@ export function createCellRenderers(deps: CollectionActions) {
         );
       }
 
-      if (f && isCurrencyField(f)) {
-        const formatted = formatCurrencyValue(raw, currencySymbolOf(f));
+      if (meta ? meta.isCurrency : Boolean(f && isCurrencyField(f))) {
+        const formatted = formatCurrencyValue(raw, currencySymbolOf(f!));
         return (
           <Show when={formatted} fallback={<span class="table-empty-cell" />}>
             <span class="currency-cell">{formatted}</span>
@@ -1275,7 +1280,7 @@ export function createCellRenderers(deps: CollectionActions) {
         );
       }
 
-      if (f && isMultiSelectField(f)) {
+      if (meta ? meta.isMultiSelect : Boolean(f && isMultiSelectField(f))) {
         const vals = parseMultiValue(raw);
         const colMap = colorsForCol(col);
         return (

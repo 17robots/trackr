@@ -133,7 +133,12 @@ export function tagColorForValue(
   return TAG_PALETTE_CYCLE[Math.abs(hash) % TAG_PALETTE_CYCLE.length];
 }
 
-export { parseFlatDcf, quoteDcfString, encodeFlatDcf } from "../../../packages/shared/flatDcf";
+export {
+  parseFlatDcf,
+  parseFlatDcfReadonly,
+  quoteDcfString,
+  encodeFlatDcf,
+} from "../../../packages/shared/flatDcf";
 
 export type CollectionFieldType =
   | "text"

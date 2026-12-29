@@ -1,4 +1,4 @@
-import type { TrackrNode } from "./api";
+import { isTemplateNode, type TrackrNode } from "./api";
 import { extractNodeTime, formatMinutesLabel } from "./calendarIcal";
 import { detectRecurrenceRule, expandRecurrenceInRange } from "./calendarRecurrence";
 import { todayIso } from "./dates";
@@ -44,7 +44,7 @@ export function buildDailyAgendaEntries(
   const cutoffIso = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, "0")}-${String(cutoff.getDate()).padStart(2, "0")}`;
 
   for (const n of allNodes) {
-    if (n.props._page_template) continue;
+    if (isTemplateNode(n)) continue;
     if (n.title.trim() === dateIso) continue;
     const d = firstIsoDateOf(n);
     if (!d) continue;

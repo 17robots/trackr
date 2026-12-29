@@ -27,7 +27,9 @@
 //                                            (role: owner, editor or viewer)
 //   DELETE /api/v1/vaults/NAME/members/ID
 
+use "core/bytes"
 use crypto_core "core/crypto/core"
+use "core/crypto/sha256"
 use "core/io"
 use "core/parse"
 use "core/slice"
@@ -56,6 +58,233 @@ nocopy struct AccountsHolder {
 accounts_holder: sync.Locked<AccountsHolder>
 // Serializes exclusive checkouts of the server's accounts SQLite database.
 accounts_gate: sq.Gate
+
+// Bounded short-TTL auth/role cache (never holds accounts_gate or runs SQLite I/O).
+// Every entry is tagged with `core.accounts_auth_epoch()` so logout, password reset,
+// user disable/delete, role change, org/vault member mutations, or DB reopen invalidate
+// cached entries immediately without ever serving revoked tokens or downgraded roles.
+const AuthCacheTtlSecs: i64 = 10
+const AuthTokenCacheSlots: usize = 128
+const AuthRoleCacheSlots: usize = 256
+
+struct CachedAuthToken {
+  hash: [32]u8,
+  user_id: i64,
+  username_buf: [64]u8,
+  username_len: usize,
+  is_admin: i64,
+  can_create_vaults: i64,
+  mcp_allowed: i64,
+  disabled: i64,
+  epoch: u64,
+  expires_at: i64,
+  last_used: u64,
+  used: bool,
+}
+
+struct CachedVaultRole {
+  user_id: i64,
+  vault_buf: [64]u8,
+  vault_len: usize,
+  role_code: u8,
+  epoch: u64,
+  expires_at: i64,
+  last_used: u64,
+  used: bool,
+}
+
+struct AuthCacheState {
+  clock: u64,
+  has_users: bool,
+  has_users_epoch: u64,
+  has_users_expires_at: i64,
+  tokens: [AuthTokenCacheSlots]CachedAuthToken,
+  roles: [AuthRoleCacheSlots]CachedVaultRole,
+}
+
+auth_cache: sync.Locked<AuthCacheState>
+
+fn role_to_code(role: str) u8 {
+  if role == "owner" { return 3 }
+  if role == "editor" { return 2 }
+  if role == "viewer" { return 1 }
+  return 0
+}
+
+fn code_to_role(code: u8) str {
+  if code == 3 { return "owner" }
+  if code == 2 { return "editor" }
+  if code == 1 { return "viewer" }
+  return ""
+}
+
+fn invalidate_auth_cache() {
+  st := sync.acquire(&auth_cache)
+  defer sync.release(&auth_cache)
+  st.has_users_epoch = 0
+  st.has_users_expires_at = 0
+  for i in 0..AuthTokenCacheSlots {
+    st.tokens[i].used = false
+    st.tokens[i].epoch = 0
+  }
+  for i in 0..AuthRoleCacheSlots {
+    st.roles[i].used = false
+    st.roles[i].epoch = 0
+  }
+}
+
+fn auth_cache_get_active(epoch: u64, now: i64, active_out: *bool) bool {
+  st := sync.acquire(&auth_cache)
+  defer sync.release(&auth_cache)
+  if st.has_users_epoch == epoch && now < st.has_users_expires_at {
+    active_out.* = st.has_users
+    return true
+  }
+  return false
+}
+
+fn auth_cache_put_active(epoch: u64, now: i64, active: bool) {
+  if core.accounts_auth_epoch() != epoch { return }
+  st := sync.acquire(&auth_cache)
+  defer sync.release(&auth_cache)
+  st.has_users = active
+  st.has_users_epoch = epoch
+  st.has_users_expires_at = now + AuthCacheTtlSecs
+}
+
+fn auth_cache_get_user(tok: str, epoch: u64, now: i64, out: *core.User) bool in region {
+  t := strings.trim(tok)
+  if t.len < 8 || t.len > 128 { return false }
+  digest: [32]u8
+  _ = sha256.sum(digest[..], t)
+  uname_buf: [64]u8
+  uname_len: usize = 0
+  found := false
+  {
+    st := sync.acquire(&auth_cache)
+    defer sync.release(&auth_cache)
+    for i in 0..AuthTokenCacheSlots {
+      e := &st.tokens[i]
+      if !e.used { continue }
+      if e.epoch != epoch || now >= e.expires_at {
+        e.used = false
+        continue
+      }
+      if bytes.equal(e.hash[..], digest[..]) {
+        st.clock += 1
+        e.last_used = st.clock
+        out.id = e.user_id
+        out.is_admin = e.is_admin
+        out.can_create_vaults = e.can_create_vaults
+        out.mcp_allowed = e.mcp_allowed
+        out.disabled = e.disabled
+        uname_len = slice.copy(uname_buf[..], e.username_buf[..e.username_len])
+        found = true
+        break
+      }
+    }
+  }
+  if !found { return false }
+  out.username = #clone(#cast(str, uname_buf[..uname_len]))
+  return true
+}
+
+fn auth_cache_put_user(tok: str, epoch: u64, now: i64, user: *const core.User) {
+  if user.id == 0 || user.disabled != 0 || user.username.len > 64 { return }
+  t := strings.trim(tok)
+  if t.len < 8 || t.len > 128 { return }
+  if core.accounts_auth_epoch() != epoch { return }
+  digest: [32]u8
+  _ = sha256.sum(digest[..], t)
+  st := sync.acquire(&auth_cache)
+  defer sync.release(&auth_cache)
+  slot: usize = AuthTokenCacheSlots
+  oldest_idx: usize = 0
+  oldest_used: u64 = 0xFFFFFFFFFFFFFFFF
+  for i in 0..AuthTokenCacheSlots {
+    e := &st.tokens[i]
+    if e.used && e.epoch == epoch && bytes.equal(e.hash[..], digest[..]) {
+      slot = i
+      break
+    }
+    if !e.used || e.epoch != epoch || now >= e.expires_at {
+      if slot == AuthTokenCacheSlots { slot = i }
+    } else if e.last_used < oldest_used {
+      oldest_used = e.last_used
+      oldest_idx = i
+    }
+  }
+  if slot == AuthTokenCacheSlots { slot = oldest_idx }
+  st.clock += 1
+  e := &st.tokens[slot]
+  _ = slice.copy(e.hash[..], digest[..])
+  e.user_id = user.id
+  e.username_len = slice.copy(e.username_buf[..], user.username)
+  e.is_admin = user.is_admin
+  e.can_create_vaults = user.can_create_vaults
+  e.mcp_allowed = user.mcp_allowed
+  e.disabled = user.disabled
+  e.epoch = epoch
+  e.expires_at = now + AuthCacheTtlSecs
+  e.last_used = st.clock
+  e.used = true
+}
+
+fn auth_cache_get_role(vault: str, user_id: i64, epoch: u64, now: i64, role_out: *str) bool {
+  if vault.len == 0 || vault.len > 64 || user_id <= 0 { return false }
+  vbytes := #cast([]const u8, vault)
+  st := sync.acquire(&auth_cache)
+  defer sync.release(&auth_cache)
+  for i in 0..AuthRoleCacheSlots {
+    e := &st.roles[i]
+    if !e.used { continue }
+    if e.epoch != epoch || now >= e.expires_at {
+      e.used = false
+      continue
+    }
+    if e.user_id == user_id && e.vault_len == vbytes.len && bytes.equal(e.vault_buf[..e.vault_len], vbytes) {
+      st.clock += 1
+      e.last_used = st.clock
+      role_out.* = code_to_role(e.role_code)
+      return true
+    }
+  }
+  return false
+}
+
+fn auth_cache_put_role(vault: str, user_id: i64, epoch: u64, now: i64, role: str) {
+  if vault.len == 0 || vault.len > 64 || user_id <= 0 { return }
+  if core.accounts_auth_epoch() != epoch { return }
+  vbytes := #cast([]const u8, vault)
+  st := sync.acquire(&auth_cache)
+  defer sync.release(&auth_cache)
+  slot: usize = AuthRoleCacheSlots
+  oldest_idx: usize = 0
+  oldest_used: u64 = 0xFFFFFFFFFFFFFFFF
+  for i in 0..AuthRoleCacheSlots {
+    e := &st.roles[i]
+    if e.used && e.epoch == epoch && e.user_id == user_id && e.vault_len == vbytes.len && bytes.equal(e.vault_buf[..e.vault_len], vbytes) {
+      slot = i
+      break
+    }
+    if !e.used || e.epoch != epoch || now >= e.expires_at {
+      if slot == AuthRoleCacheSlots { slot = i }
+    } else if e.last_used < oldest_used {
+      oldest_used = e.last_used
+      oldest_idx = i
+    }
+  }
+  if slot == AuthRoleCacheSlots { slot = oldest_idx }
+  st.clock += 1
+  e := &st.roles[slot]
+  e.user_id = user_id
+  e.vault_len = slice.copy(e.vault_buf[..], vbytes)
+  e.role_code = role_to_code(role)
+  e.epoch = epoch
+  e.expires_at = now + AuthCacheTtlSecs
+  e.last_used = st.clock
+  e.used = true
+}
 // Whether the server listens beyond this computer.
 exposed_flag: atomic.AtomicU32
 
@@ -145,9 +374,20 @@ fn registration_mode() str in region {
 
 fn accounts_active() bool in region {
   if accounts_db() == nil { return false }
-  sq.checkout(&accounts_gate)
-  defer sq.checkin(&accounts_gate)
-  return core.user_count(accounts_db()) > 0
+  epoch := core.accounts_auth_epoch()
+  now := time.realtime_now().seconds
+  cached_active := false
+  if auth_cache_get_active(epoch, now, &cached_active) {
+    return cached_active
+  }
+  active := false
+  {
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
+    active = core.user_count(accounts_db()) > 0
+  }
+  auth_cache_put_active(epoch, now, active)
+  return active
 }
 
 // The signed-in account behind this request, or a User with id 0.
@@ -156,9 +396,22 @@ fn request_user(req: *const http.Request) core.User in region {
   t := bearer_token(req)
   if t.len == 0 && !foreign_origin { t = http.cookie(req, SessionCookie) catch "" }
   if t.len == 0 { return .{} }
-  sq.checkout(&accounts_gate)
-  defer sq.checkin(&accounts_gate)
-  return core.token_user(accounts_db(), t) catch .{}
+  epoch := core.accounts_auth_epoch()
+  now := time.realtime_now().seconds
+  cached := core.User{}
+  if auth_cache_get_user(t, epoch, now, &cached) {
+    return cached
+  }
+  user := core.User{}
+  {
+    sq.checkout(&accounts_gate)
+    defer sq.checkin(&accounts_gate)
+    user = core.token_user(accounts_db(), t) catch .{}
+  }
+  if user.id != 0 {
+    auth_cache_put_user(t, epoch, now, &user)
+  }
+  return user
 }
 
 fn make_setup_code() str in region {
@@ -234,17 +487,41 @@ fn resolve_hook_vault_access(req: *const http.Request, slot: *VaultSlot, sub: st
     user := core.User{}
     role: str = ""
     active := false
-    {
-      sq.checkout(&accounts_gate)
-      defer sq.checkin(&accounts_gate)
-      if tok.len > 0 && !strings.starts_with(bearer, core.TokenPrefix) {
-        user = core.token_user(accounts_db(), tok) catch .{}
+    can_lookup_tok := tok.len > 0 && !strings.starts_with(bearer, core.TokenPrefix)
+    epoch := core.accounts_auth_epoch()
+    now := time.realtime_now().seconds
+    user_hit := can_lookup_tok && auth_cache_get_user(tok, epoch, now, &user)
+    role_hit := false
+    if user_hit {
+      active = true
+      role_hit = auth_cache_get_role(name, user.id, epoch, now, &role)
+    }
+    if !(user_hit && role_hit) {
+      need_db := true
+      if !can_lookup_tok && auth_cache_get_active(epoch, now, &active) {
+        need_db = false
       }
-      if user.id != 0 {
-        active = true
-        role = core.vault_role(accounts_db(), name, user.id)
-      } else {
-        active = core.user_count(accounts_db()) > 0
+      if need_db {
+        {
+          sq.checkout(&accounts_gate)
+          defer sq.checkin(&accounts_gate)
+          if can_lookup_tok && !user_hit {
+            user = core.token_user(accounts_db(), tok) catch .{}
+          }
+          if user.id != 0 {
+            active = true
+            role = core.vault_role(accounts_db(), name, user.id)
+          } else {
+            active = core.user_count(accounts_db()) > 0
+          }
+        }
+        if user.id != 0 {
+          if !user_hit { auth_cache_put_user(tok, epoch, now, &user) }
+          auth_cache_put_role(name, user.id, epoch, now, role)
+          auth_cache_put_active(epoch, now, true)
+        } else {
+          auth_cache_put_active(epoch, now, active)
+        }
       }
     }
     if !active {
@@ -299,18 +576,42 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
     user := core.User{}
     role: str = ""
     active := false
-    {
-      // Single accounts_gate checkout for user + role + active check.
-      sq.checkout(&accounts_gate)
-      defer sq.checkin(&accounts_gate)
-      if tok.len > 0 && !strings.starts_with(bearer, core.TokenPrefix) {
-        user = core.token_user(accounts_db(), tok) catch .{}
+    can_lookup_tok := tok.len > 0 && !strings.starts_with(bearer, core.TokenPrefix)
+    epoch := core.accounts_auth_epoch()
+    now := time.realtime_now().seconds
+    user_hit := can_lookup_tok && auth_cache_get_user(tok, epoch, now, &user)
+    role_hit := false
+    if user_hit {
+      active = true
+      role_hit = auth_cache_get_role(name, user.id, epoch, now, &role)
+    }
+    if !(user_hit && role_hit) {
+      need_db := true
+      if !can_lookup_tok && auth_cache_get_active(epoch, now, &active) {
+        need_db = false
       }
-      if user.id != 0 {
-        active = true
-        role = core.vault_role(accounts_db(), name, user.id)
-      } else {
-        active = core.user_count(accounts_db()) > 0
+      if need_db {
+        {
+          // Single accounts_gate checkout for user + role + active check.
+          sq.checkout(&accounts_gate)
+          defer sq.checkin(&accounts_gate)
+          if can_lookup_tok && !user_hit {
+            user = core.token_user(accounts_db(), tok) catch .{}
+          }
+          if user.id != 0 {
+            active = true
+            role = core.vault_role(accounts_db(), name, user.id)
+          } else {
+            active = core.user_count(accounts_db()) > 0
+          }
+        }
+        if user.id != 0 {
+          if !user_hit { auth_cache_put_user(tok, epoch, now, &user) }
+          auth_cache_put_role(name, user.id, epoch, now, role)
+          auth_cache_put_active(epoch, now, true)
+        } else {
+          auth_cache_put_active(epoch, now, active)
+        }
       }
     }
     if !active {

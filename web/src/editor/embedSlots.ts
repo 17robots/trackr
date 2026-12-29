@@ -1,87 +1,8 @@
-import { type Text, type Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createSignal } from "solid-js";
-import { parseStandaloneExternalEmbedLine, parseStandaloneMediaLine } from "../mediaEmbeds";
 import { docRows, rowEndingAt, rowStartingAt } from "./embedBlocks";
 import type { MarkdownEditorProps } from "./types";
 import { exitVimInsertIfLoaded } from "./vim";
-
-const mediaWidgetCache = new WeakMap<Text, boolean>();
-
-function isMediaOrEmbedLineText(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith("![")) return false;
-  return Boolean(parseStandaloneExternalEmbedLine(trimmed) || parseStandaloneMediaLine(trimmed));
-}
-
-function scanDocHasIframeOrMediaWidget(doc: Text): boolean {
-  if (doc.lines > 800) return false;
-  for (let ln = 1; ln <= doc.lines; ln++) {
-    if (isMediaOrEmbedLineText(doc.line(ln).text)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function docHasIframeOrMediaWidget(view: EditorView, transactions?: readonly Transaction[]): boolean {
-  const doc = view.state.doc;
-  const cached = mediaWidgetCache.get(doc);
-  if (cached !== undefined) return cached;
-  if (doc.lines > 800) {
-    mediaWidgetCache.set(doc, false);
-    return false;
-  }
-
-  // Incremental O(1) check across changed lines when the prior doc's state is cached.
-  if (transactions && transactions.length > 0) {
-    const startDoc = transactions[0].startState.doc;
-    const prevHas = mediaWidgetCache.get(startDoc);
-    if (prevHas !== undefined && startDoc.lines <= 800) {
-      let needsRescan = false;
-      let foundNewMedia = false;
-      for (let ti = 0; ti < transactions.length && !needsRescan; ti++) {
-        const tr = transactions[ti];
-        if (!tr.docChanged) continue;
-        const oldD = tr.startState.doc;
-        const newD = tr.state.doc;
-        tr.changes.iterChanges((fromA, toA, fromB, toB) => {
-          if (needsRescan) return;
-          const sA = oldD.lineAt(fromA).number;
-          const eA = oldD.lineAt(toA).number;
-          const sB = newD.lineAt(fromB).number;
-          const eB = newD.lineAt(toB).number;
-          if (eA - sA > 40 || eB - sB > 40) {
-            needsRescan = true;
-            return;
-          }
-          if (prevHas) {
-            for (let ln = sA; ln <= eA; ln++) {
-              if (oldD.line(ln).text.trim().startsWith("![")) {
-                needsRescan = true;
-                return;
-              }
-            }
-          }
-          for (let ln = sB; ln <= eB; ln++) {
-            if (isMediaOrEmbedLineText(newD.line(ln).text)) {
-              foundNewMedia = true;
-            }
-          }
-        });
-      }
-      if (!needsRescan) {
-        const nextHas = prevHas || foundNewMedia;
-        mediaWidgetCache.set(doc, nextHas);
-        return nextHas;
-      }
-    }
-  }
-
-  const res = scanDocHasIframeOrMediaWidget(doc);
-  mediaWidgetCache.set(doc, res);
-  return res;
-}
 
 /**
  * Inline embeds inside the editor: one persistent host element per embedded
@@ -386,36 +307,15 @@ export function createEmbedSlots(
     return el;
   }
 
-  function syncEmbedViewportLock(embedCount: number, transactions?: readonly Transaction[]) {
-    const cmView = getView();
-    if (!cmView) return;
-    const vs = (cmView as unknown as { viewState?: { printing?: boolean } }).viewState;
-    if (!vs) return;
-    // CodeMirror 6's ±1000px viewport virtualization detaches tall embedded collection widgets
-    // into giant blank `.cm-gap` voids (and destroys/reloads live iframe players with a flash)
-    // when scrolling inside `.node-page-scroll`. Keep widgets mounted for normal-sized docs
-    // containing inline embed blocks or media/iframe embeds.
-    const wantFullViewport =
-      props.mode === "live" &&
-      cmView.state.doc.lines <= 800 &&
-      (embedCount > 0 || docHasIframeOrMediaWidget(cmView, transactions));
-    if (vs.printing !== wantFullViewport) {
-      vs.printing = wantFullViewport;
-      cmView.requestMeasure();
-    }
-  }
-
-  function syncEmbedMounts(transactions?: readonly Transaction[]) {
+  function syncEmbedMounts() {
     const cmView = getView();
     if (!cmView || props.mode !== "live") {
       if (embedMounts().length > 0) setEmbedMounts([]);
-      syncEmbedViewportLock(0, transactions);
       return;
     }
     const ids = rowsOf(cmView).map((r) => r.lead);
     const prev = embedMounts();
     if (prev.length === ids.length && prev.every((item, i) => item.blockId === ids[i])) {
-      syncEmbedViewportLock(ids.length, transactions);
       return;
     }
     setEmbedMounts(ids.map((id) => ({ blockId: id, el: getOrCreateEmbedHost(id) })));
@@ -425,7 +325,6 @@ export function createEmbedSlots(
         if (!activeIds.has(cachedId)) embedDomCache.delete(cachedId);
       }
     }
-    syncEmbedViewportLock(ids.length, transactions);
   }
 
   function clearEmbedDomCache() {

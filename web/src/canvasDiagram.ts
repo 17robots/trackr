@@ -1,9 +1,17 @@
 import type { TrackrNode } from "./api";
 import { escapeXml } from "./escapeHtml";
-import { explicitView } from "./pageView";
-import { splitCanvasBody } from "./canvasBody";
+import { canvasFileDisplayTitle, isCanvasImagePath, splitCanvasBody } from "./canvasBody";
 
-export { joinCanvasBody, splitCanvasBody } from "./canvasBody";
+export {
+  canvasFileDisplayTitle,
+  emptyCanvasJson,
+  extractCanvasLinkedTitles,
+  extractCanvasSearchableText,
+  isCanvasImagePath,
+  joinCanvasBody,
+  splitCanvasBody,
+} from "./canvasBody";
+export { isCanvasPageNode } from "./pageView";
 export { toggleMarkdownTaskLine } from "./markdownHelpers";
 
 export type CanvasSide = "top" | "right" | "bottom" | "left";
@@ -155,11 +163,6 @@ export function resolveCanvasColor(color?: string): {
     };
   }
   return null;
-}
-
-/** Returns true if a Trackr node is a Canvas diagram page. */
-export function isCanvasPageNode(node: Partial<Pick<TrackrNode, "props" | "view_mode">> | null | undefined): boolean {
-  return explicitView(node) === "canvas";
 }
 
 export function generateCanvasId(): string {
@@ -352,10 +355,6 @@ export function serializeCanvasDocument(doc: CanvasDocument): string {
   });
 
   return JSON.stringify({ nodes: cleanNodes, edges: cleanEdges }, null, "\t");
-}
-
-export function emptyCanvasJson(): string {
-  return serializeCanvasDocument({ nodes: [], edges: [] });
 }
 
 export function computeCanvasBounds(nodes: CanvasNode[]): CanvasBounds | null {
@@ -583,20 +582,6 @@ export function cardsInsideGroup(group: CanvasNode, allNodes: CanvasNode[]): str
 }
 
 /** Clean display name for a `file` card path (e.g. "Folder/Outpost 5.md" -> "Outpost 5"). */
-export function canvasFileDisplayTitle(filePath: string): string {
-  const leaf = (filePath || "").split("/").pop() || filePath || "Untitled";
-  return leaf.replace(/\.(md|markdown|canvas)$/i, "").trim() || "Untitled";
-}
-
-const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|avif)(?:[?#].*)?$/i;
-
-/** Returns true if a file card path or URL points to an image asset. */
-export function isCanvasImagePath(path: string): boolean {
-  const clean = (path || "").trim();
-  if (!clean) return false;
-  return IMAGE_EXT_RE.test(clean) || /^data:image\//i.test(clean);
-}
-
 /** Extract a `#Heading` section from Markdown when a JSON Canvas `file` card specifies `subpath`. */
 export function extractMarkdownSubpath(md: string, subpath?: string): string {
   const raw = md ?? "";
@@ -636,78 +621,6 @@ export function extractMarkdownSubpath(md: string, subpath?: string): string {
     }
   }
   return lines.slice(start, end).join("\n").trim();
-}
-
-const CANVAS_WIKILINK_RE = /\[\[([^\]|#\n]+)(?:#[^\]|\n]+)?(?:\|[^\]\n]+)?\]\]/g;
-
-/**
- * Extract human-readable text from a canvas page (prose + cards + groups + edge labels)
- * so global search indexes meaningful content instead of raw JSON keys or hex colors.
- */
-export function extractCanvasSearchableText(rawBody: string): string {
-  if (!rawBody || !rawBody.trim()) return "";
-  const { prose, diagram } = splitCanvasBody(rawBody);
-  const parts: string[] = [];
-  if (prose.trim()) parts.push(prose.trim());
-  if (diagram.trim()) {
-    const doc = parseCanvasDocument(diagram);
-    for (const n of doc.nodes) {
-      if (n.type === "text" && n.text?.trim()) parts.push(n.text.trim());
-      else if (n.type === "file" && n.file?.trim()) {
-        const title = canvasFileDisplayTitle(n.file);
-        parts.push(n.subpath ? `${title} ${n.subpath}` : title);
-      } else if (n.type === "group" && n.label?.trim()) {
-        parts.push(n.label.trim());
-      } else if (n.type === "link" && n.url?.trim()) {
-        parts.push(n.url.trim());
-      }
-    }
-    for (const e of doc.edges) {
-      if (e.label?.trim()) parts.push(e.label.trim());
-    }
-  }
-  return parts.join("\n");
-}
-
-/**
- * Extract all vault page titles referenced by a canvas page:
- * linked `file` cards (excluding images) + `[[wikilinks]]` inside text cards and prose.
- */
-export function extractCanvasLinkedTitles(rawBody: string): string[] {
-  if (!rawBody || !rawBody.trim()) return [];
-  const { prose, diagram } = splitCanvasBody(rawBody);
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const push = (raw: string) => {
-    const clean = raw.trim();
-    if (!clean) return;
-    const low = clean.toLowerCase();
-    if (!seen.has(low)) {
-      seen.add(low);
-      out.push(clean);
-    }
-  };
-  const scanWikilinks = (text: string) => {
-    if (!text || !text.includes("[[")) return;
-    CANVAS_WIKILINK_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = CANVAS_WIKILINK_RE.exec(text)) !== null) {
-      const target = m[1].trim();
-      if (target && !isCanvasImagePath(target)) push(target);
-    }
-  };
-  scanWikilinks(prose);
-  if (diagram.trim()) {
-    const doc = parseCanvasDocument(diagram);
-    for (const n of doc.nodes) {
-      if (n.type === "file" && n.file?.trim() && !isCanvasImagePath(n.file)) {
-        push(canvasFileDisplayTitle(n.file));
-      } else if (n.type === "text" && n.text) {
-        scanWikilinks(n.text);
-      }
-    }
-  }
-  return out;
 }
 
 export interface SnapGuide {

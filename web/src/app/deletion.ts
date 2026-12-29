@@ -298,16 +298,15 @@ export function createDeletionActions(deps: DeletionDeps) {
     if (ws && step) await restoreStep(ws.id, step);
   }
 
-  // The one delete for every page. A page with child pages or blocks asks
-  // first; either way it goes to Trash with undo, and tabs showing it move to
-  // the nearest page that survives.
+  // The one delete for every page. A page with child pages asks first with the
+  // count; leaf pages and block-only pages move straight to Trash with one-click
+  // Undo, and tabs showing them move to the nearest page that survives.
   async function handleDeletePageNode(node: TrackrNode) {
     const ids = liveSubtreeIds(node.id);
     const nested = ids.size - 1;
     const blockCount = allBlocks().filter((b) => ids.has(b.container_id) && isCanvasBlock(b)).length;
-    if (nested > 0 || blockCount > 0) {
-      const parts: string[] = [];
-      if (nested > 0) parts.push(`${nested} ${nested === 1 ? "child page" : "child pages"}`);
+    if (nested > 0) {
+      const parts: string[] = [`${nested} ${nested === 1 ? "child page" : "child pages"}`];
       if (blockCount > 0) parts.push(`${blockCount} ${blockCount === 1 ? "block" : "blocks"}`);
       const ok = await askConfirm({
         title: "Delete page",

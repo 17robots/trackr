@@ -1,7 +1,7 @@
 // Everything App draws over the workspace: the peek card, the modals and
 // dialogs, the vim ex line, the toast, and the drop dock shown while dragging.
 
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import type { PageTemplate, PropValue, TrackrNode } from "./api";
 import { exLine } from "./app/keyboard";
 import { activeNodeDrag, clearNodeDrag, readDraggedNodeIds } from "./dragTransfer";
@@ -23,7 +23,11 @@ import { isCollectionPage } from "./pageView";
 
 export type { AppModalsCtx };
 
-export function AppModals(props: { ctx: AppModalsCtx }) {
+export function AppModals(props: {
+  ctx: AppModalsCtx;
+  initialInsertTemplate?: OpenInsertTemplateDetail | null;
+  onConsumeInitialInsertTemplate?: () => void;
+}) {
   const {
     peekNode,
     currentPage,
@@ -49,24 +53,40 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     handleDropNodesToHostPage,
     handleDropNodesOnPage,
     setMoveNodeTarget,
+    handleUpdateNodeModels,
   } = props.ctx;
 
   const [insertTemplateModal, setInsertTemplateModal] = createSignal<InsertTemplateModalState | null>(null);
+  const [modelsManagerOpen, setModelsManagerOpen] = createSignal(false);
+
+  const openInsertTemplateFromDetail = (detail: OpenInsertTemplateDetail) => {
+    const targetNode = detail.targetNode ?? peekNode() ?? currentPage();
+    if (!targetNode) return false;
+    const pk = peekNode();
+    setInsertTemplateModal({
+      targetNode,
+      fromPeek: Boolean(pk && pk.id === targetNode.id),
+      initialTemplateId: detail.template.id,
+    });
+    return true;
+  };
+
+  createEffect(
+    () => props.initialInsertTemplate ?? null,
+    (detail) => {
+      if (!detail?.template) return;
+      openInsertTemplateFromDetail(detail);
+      props.onConsumeInitialInsertTemplate?.();
+    },
+  );
 
   if (typeof window !== "undefined") {
     const onOpenInsertTemplate = (ev: Event) => {
       const detail = (ev as CustomEvent<OpenInsertTemplateDetail>).detail;
       if (!detail?.template || detail.handled) return;
-      const targetNode = detail.targetNode ?? peekNode() ?? currentPage();
-      if (!targetNode) return;
+      if (!openInsertTemplateFromDetail(detail)) return;
       detail.handled = true;
       ev.preventDefault();
-      const pk = peekNode();
-      setInsertTemplateModal({
-        targetNode,
-        fromPeek: Boolean(pk && pk.id === targetNode.id),
-        initialTemplateId: detail.template.id,
-      });
     };
     window.addEventListener(OPEN_INSERT_TEMPLATE_EVENT, onOpenInsertTemplate);
     onCleanup(() => window.removeEventListener(OPEN_INSERT_TEMPLATE_EVENT, onOpenInsertTemplate));
@@ -85,15 +105,22 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
   async function runInsertTemplate(opts: {
     template: PageTemplate;
     propPatch: Record<string, PropValue>;
+    attachModels?: string[];
     targetNode: TrackrNode;
     fromPeek: boolean;
     promptValues?: Record<string, string>;
   }) {
+    let liveTarget = opts.targetNode;
+    if (opts.attachModels && opts.attachModels.length > 0) {
+      const nextModels = Array.from(new Set([...liveTarget.models, ...opts.attachModels]));
+      await handleUpdateNodeModels(liveTarget, nextModels);
+      liveTarget = nodesById().get(liveTarget.id) ?? { ...liveTarget, models: nextModels };
+    }
     const patchKeys = Object.keys(opts.propPatch);
     // Apply property merge before inserting template body/blocks so server
     // prop update and server insert_template never race on the same node.
     if (patchKeys.length > 0) {
-      await handleQuickPropsChange(opts.targetNode, opts.propPatch);
+      await handleQuickPropsChange(liveTarget, opts.propPatch);
     }
     let effectiveTemplate = opts.template;
     const hasPromptValues = Boolean(opts.promptValues);
@@ -141,6 +168,8 @@ export function AppModals(props: { ctx: AppModalsCtx }) {
     ctx: props.ctx,
     insertTemplateModal,
     setInsertTemplateModal,
+    modelsManagerOpen,
+    setModelsManagerOpen,
     schemaFieldNamesForNode,
     insertableTemplatesForTarget,
     runInsertTemplate,

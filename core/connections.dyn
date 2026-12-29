@@ -117,12 +117,12 @@ pub struct ConnectionTestResult {
   latency_ms: i64,
 }
 
-pub fn ensure_connection_tables(db: *const orm.Db) !io.IoErr {
-  _ = try orm.exec_sql(
+pub fn ensure_connection_tables(db: *const orm.Db) !io.IoErr in region {
+  try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS connections (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'custom', auth_kind TEXT NOT NULL DEFAULT 'oauth2', client_id TEXT NOT NULL DEFAULT '', client_secret TEXT NOT NULL DEFAULT '', authorize_url TEXT NOT NULL DEFAULT '', token_url TEXT NOT NULL DEFAULT '', scopes TEXT NOT NULL DEFAULT '', access_token TEXT NOT NULL DEFAULT '', refresh_token TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL DEFAULT 0, account_label TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'disconnected', last_error TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, UNIQUE(workspace_id, name))",
   )
-  _ = try orm.exec_sql(
+  try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS automation_delta_state (automation_id INTEGER PRIMARY KEY, cursor_url TEXT NOT NULL DEFAULT '', seen_ids_json TEXT NOT NULL DEFAULT '[]', last_poll INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')",
   )

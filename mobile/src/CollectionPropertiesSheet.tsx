@@ -34,7 +34,7 @@ import {
   IconTrash,
   IconX,
 } from "./Icons";
-import { useTheme } from "./theme";
+import { MONO_FONT_FAMILY, useTheme } from "./theme";
 import {
   todayIso,
   type CollectionFieldSpec,
@@ -1429,7 +1429,7 @@ export function CollectionPropertyEditorForm({
               {
                 minHeight: 68,
                 textAlignVertical: "top",
-                fontFamily: "monospace",
+                fontFamily: MONO_FONT_FAMILY,
                 backgroundColor: theme.bgInput,
                 borderColor: theme.borderStrong,
                 color: theme.text,
@@ -1470,7 +1470,7 @@ export function CollectionPropertyEditorForm({
                   setFormulaExpr((prev) => (prev.trim() ? `${prev} ${item.snip}` : item.snip));
                 }}
               >
-                <Text style={{ fontSize: 11.5, fontFamily: "monospace", color: theme.textSoft }}>
+                <Text style={{ fontSize: 11.5, fontFamily: MONO_FONT_FAMILY, color: theme.textSoft }}>
                   {item.label}
                 </Text>
               </Pressable>

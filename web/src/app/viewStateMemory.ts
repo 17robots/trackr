@@ -56,20 +56,44 @@ export function reconcileViewStateNodeId(oldId: number, newId: number): void {
   }
 }
 
-/* --- Per-node attachment cache (zero-flicker page switches) --- */
+/* --- Per-node attachment cache (zero-flicker page switches + freshness TTL) --- */
 
 const MAX_ATTACHMENT_CACHE = 300;
-const attachmentCache = new Map<number, Attachment[]>();
+export const ATTACHMENT_CACHE_TTL_MS = 45_000;
 
-export function getCachedAttachments(nodeId: number): Attachment[] | undefined {
-  return attachmentCache.get(resolveNodeId(nodeId));
+interface AttachmentCacheEntry {
+  items: Attachment[];
+  fetchedAt: number;
 }
 
-export function setCachedAttachments(nodeId: number, list: Attachment[]): void {
+const attachmentCache = new Map<number, AttachmentCacheEntry>();
+
+export function getCachedAttachments(nodeId: number): Attachment[] | undefined {
+  return attachmentCache.get(resolveNodeId(nodeId))?.items;
+}
+
+export function getCachedAttachmentsEntry(
+  nodeId: number,
+  now = Date.now(),
+  ttlMs = ATTACHMENT_CACHE_TTL_MS,
+): { items: Attachment[]; fresh: boolean } | undefined {
+  const entry = attachmentCache.get(resolveNodeId(nodeId));
+  if (!entry) return undefined;
+  return {
+    items: entry.items,
+    fresh: now - entry.fetchedAt < ttlMs,
+  };
+}
+
+export function setCachedAttachments(
+  nodeId: number,
+  list: Attachment[],
+  now = Date.now(),
+): void {
   const id = resolveNodeId(nodeId);
   if (id <= 0) return;
   attachmentCache.delete(id);
-  attachmentCache.set(id, list);
+  attachmentCache.set(id, { items: list, fetchedAt: now });
   if (attachmentCache.size > MAX_ATTACHMENT_CACHE) {
     const oldest = attachmentCache.keys().next().value;
     if (oldest !== undefined) attachmentCache.delete(oldest);

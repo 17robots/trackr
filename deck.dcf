@@ -64,7 +64,7 @@ recipes {
     doc = "Install web dependencies if needed, build SolidJS bundle, and pack server/ui_bundle.bin"
     sh = """
       [ -d web/node_modules ] || (cd web && {{bun}} install)
-      cd web && {{bun}} run build
+      (cd web && {{bun}} run build)
       {{bun}} web/scripts/pack-ui.ts
     """
   }
@@ -115,6 +115,11 @@ recipes {
       bunx @biomejs/biome lint .
       {{dyn}} fmt --check desktop
     """
+  }
+
+  mobile {
+    doc = "Start the native iOS & Android Expo phone app (scan QR with Expo Go)"
+    sh = "cd mobile && {{bun}} run start"
   }
 
   verify {

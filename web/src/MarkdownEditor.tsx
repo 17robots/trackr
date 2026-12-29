@@ -1,5 +1,4 @@
 import { defaultKeymap, history, redo as cmRedo, undo as cmUndo } from "@codemirror/commands";
-import { markdown } from "@codemirror/lang-markdown";
 import { Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
 import {
   drawSelection,
@@ -13,6 +12,8 @@ import {
   createSignal,
   flush as flushSignals,
   For,
+  lazy,
+  Loading,
   onCleanup,
   onSettled,
   Show,
@@ -83,7 +84,13 @@ import {
   SPELLCHECK_CHANGE_EVENT,
   TYPEWRITER_CHANGE_EVENT,
 } from "./workspacePrefs";
-import { BacklinksPanel, DocOutline, DocStatsBar, OutgoingLinksPanel, PageCommentsPanel, ReverseRelationsPanel, UnlinkedMentionsPanel } from "./editor/DocPanels";
+import { DocStatsBar } from "./editor/DocStatsBar";
+const BacklinksPanel = lazy(() => import("./editor/DocPanels"), { export: "BacklinksPanel" });
+const DocOutline = lazy(() => import("./editor/DocPanels"), { export: "DocOutline" });
+const OutgoingLinksPanel = lazy(() => import("./editor/DocPanels"), { export: "OutgoingLinksPanel" });
+const PageCommentsPanel = lazy(() => import("./editor/DocPanels"), { export: "PageCommentsPanel" });
+const ReverseRelationsPanel = lazy(() => import("./editor/DocPanels"), { export: "ReverseRelationsPanel" });
+const UnlinkedMentionsPanel = lazy(() => import("./editor/DocPanels"), { export: "UnlinkedMentionsPanel" });
 import { createFindReplace, FindReplaceBar } from "./editor/findReplace";
 import { isTouchOnlyDevice } from "./app/mobile";
 import {
@@ -112,6 +119,21 @@ import {
   unfoldAll,
 } from "./editor/headingFold";
 import {
+  COLLAB_CRDT_LOCAL_OPS_EVENT,
+  COLLAB_CRDT_REMOTE_EVENT,
+  COLLAB_CRDT_STATE_REPLY_EVENT,
+  COLLAB_CURSORS_EVENT,
+  getLocalCollabClientId,
+  isCollabActiveForNode,
+  remoteCursorsField,
+  setRemoteCursorsEffect,
+  type CollabCrdtLocalOpsDetail,
+  type CollabCrdtRemoteDetail,
+  type CollabCrdtStateReplyDetail,
+  type CollabCursorsEventDetail,
+} from "./editor/collabCursors";
+import { type CrdtOp, minimalStringDiff, TextCrdt } from "./editor/textCrdt";
+import {
   CURSOR_POS_EVENT,
   EDITOR_COMMAND_EVENT,
   EDITOR_FOLD_EVENT,
@@ -132,7 +154,7 @@ import {
   SelectionToolbar,
   TouchFormatToolbar,
 } from "./editor/Overlays";
-import { MarkdownPreview } from "./editor/ReadingView";
+const MarkdownPreview = lazy(() => import("./editor/ReadingView"), { export: "MarkdownPreview" });
 import { makeRichBlockExtension } from "./editor/richBlocks";
 import type { MarkdownEditorProps, EditorMode } from "./editor/types";
 import { ensureVimExCommands, exitVimInsertIfLoaded, getLoadedVim, loadVimRuntime } from "./editor/vim";
@@ -159,6 +181,10 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   // Set while the editor text is swapped for a new external value, which is not an edit.
   let applyingExternalValue = false;
   let lastEmittedValue = props.value;
+  // Lazily initialized only when another collaborator joins the page's WebSocket room,
+  // keeping solo editing zero-overhead and zero-memory.
+  let crdtDoc: TextCrdt | null = null;
+  let crdtHasEdits = false;
   // Props can't be read once a parent <Show> is gone (teardown, late upload replies).
   const currentNodeId = (): number | undefined | null => {
     try {
@@ -225,13 +251,16 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       const v = cmView;
       if (!v) return;
       if (props.compact && !v.hasFocus) return;
-      const head = v.state.selection.main.head;
+      const sel = v.state.selection.main;
+      const head = sel.head;
       const ln = v.state.doc.lineAt(head);
       window.dispatchEvent(
         new CustomEvent<CursorPosDetail>(CURSOR_POS_EVENT, {
           detail: {
             line: ln.number,
             col: head - ln.from + 1,
+            pos: head,
+            anchor: sel.anchor,
             nodeId: currentNodeId() ?? null,
             vimMode: props.vimMode ? (override ?? readLiveVimMode(v)) : null,
           },
@@ -1206,7 +1235,6 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       doc: initialDoc,
       extensions: [
         historyCompartment.of(historyExtension()),
-        markdown(),
         props.foldHeadings ? headingFolding() : [],
         persistedFoldCompartment.of(persistedFoldExtensionFor(currentNodeId())),
         selectionCompartment.of(selectionExtension()),
@@ -1224,12 +1252,13 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
               ? makeSourceLayoutGuardExtension()
               : [],
         ),
-        find.compartment.of([]),
+        find.extension,
         vimCompartment.of(
           props.vimMode && getLoadedVim() ? Prec.high(getLoadedVim()!.vim({ status: false })) : [],
         ),
         readOnlyCompartment.of(readOnlyExtension()),
         spellcheckCompartment.of(spellcheckExtension(loadSpellcheckEnabled())),
+        remoteCursorsField,
         // Guard CodeMirror & Vim from reacting to DOM events originating inside an inline
         // embed slot (while still letting SolidJS's document-level event delegation run),
         // and block stray browser text insertion while Vim is in Normal/Visual mode or loading.
@@ -1259,12 +1288,42 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
           if (update.docChanged) {
             recordTextSteps(update.view, update.transactions);
             if (!applyingExternalValue) {
+              const prev = lastEmittedValue;
               const next = update.state.doc.toString();
               lastEmittedValue = next;
               props.onChange(next);
               scheduleSave(next);
+              const nid = currentNodeId();
+              if (nid && !props.compact && typeof window !== "undefined") {
+                if (isCollabActiveForNode(nid)) {
+                  if (!crdtDoc) {
+                    crdtDoc = new TextCrdt(getLocalCollabClientId(), prev);
+                  }
+                  const crdtOps: CrdtOp[] = [];
+                  let offsetDelta = 0;
+                  update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+                    const adjFrom = fromA + offsetDelta;
+                    const adjTo = toA + offsetDelta;
+                    const insStr = inserted.toString();
+                    const ops = crdtDoc!.applyLocalChange(adjFrom, adjTo, insStr);
+                    for (const op of ops) crdtOps.push(op);
+                    offsetDelta += insStr.length - (toA - fromA);
+                  });
+                  if (crdtOps.length > 0) {
+                    crdtHasEdits = true;
+                    window.dispatchEvent(
+                      new CustomEvent<CollabCrdtLocalOpsDetail>(COLLAB_CRDT_LOCAL_OPS_EVENT, {
+                        detail: { nodeId: nid, baseHash: crdtDoc.getBaseHash(), ops: crdtOps },
+                      }),
+                    );
+                  }
+                } else if (crdtDoc) {
+                  crdtDoc = null;
+                  crdtHasEdits = false;
+                }
+              }
             }
-            syncEmbedMounts(update.transactions);
+            syncEmbedMounts();
             if (find.findOpen()) find.setDocTick((n) => n + 1);
           }
           if (update.focusChanged) {
@@ -1533,6 +1592,77 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     cmView = new EditorView({ state, parent: hostEl });
     syncEmbedMounts();
     scheduleCursorPosEmit(cmView);
+    let hadRenderedRemoteCursors = false;
+    const onCollabCursors = (ev: Event) => {
+      if (!cmView) return;
+      const detail = (ev as CustomEvent<CollabCursorsEventDetail>).detail;
+      const nid = currentNodeId();
+      if (!detail || detail.nodeId !== nid) return;
+      if (detail.cursors.length === 0 && !isCollabActiveForNode(nid)) {
+        crdtDoc = null;
+        crdtHasEdits = false;
+      }
+      if (detail.cursors.length === 0 && !hadRenderedRemoteCursors) return;
+      hadRenderedRemoteCursors = detail.cursors.length > 0;
+      cmView.dispatch({ effects: setRemoteCursorsEffect.of(detail.cursors) });
+    };
+    const onCollabCrdtRemote = (ev: Event) => {
+      if (!cmView || props.compact) return;
+      const detail = (ev as CustomEvent<CollabCrdtRemoteDetail>).detail;
+      const nid = currentNodeId();
+      if (!detail || !nid || detail.nodeId !== nid) return;
+      if (!crdtDoc) {
+        crdtDoc = new TextCrdt(getLocalCollabClientId(), cmView.state.doc.toString());
+      }
+      if (detail.syncRequestFrom) {
+        if (crdtHasEdits) {
+          window.dispatchEvent(
+            new CustomEvent<CollabCrdtStateReplyDetail>(COLLAB_CRDT_STATE_REPLY_EVENT, {
+              detail: {
+                nodeId: nid,
+                targetClientId: detail.syncRequestFrom,
+                snapshot: crdtDoc.exportSnapshot(),
+              },
+            }),
+          );
+        }
+        return;
+      }
+      const docChanges = detail.snapshot
+        ? crdtDoc.mergeSnapshot(detail.snapshot)
+        : detail.ops
+          ? crdtDoc.applyRemoteOps(detail.ops)
+          : [];
+      if (docChanges.length === 0) return;
+      crdtHasEdits = true;
+      applyingExternalValue = true;
+      try {
+        for (const ch of docChanges) {
+          const docLen = cmView.state.doc.length;
+          const from = Math.max(0, Math.min(docLen, ch.from));
+          const to = Math.max(from, Math.min(docLen, ch.to));
+          cmView.dispatch({
+            changes: { from, to, insert: ch.insert },
+            annotations: Transaction.addToHistory.of(false),
+          });
+        }
+        const mergedText = cmView.state.doc.toString();
+        lastEmittedValue = mergedText;
+        props.onChange(mergedText);
+        if (dirty) {
+          scheduleSave(mergedText);
+        }
+      } finally {
+        applyingExternalValue = false;
+      }
+    };
+    cleanupCollabListeners?.();
+    window.addEventListener(COLLAB_CURSORS_EVENT, onCollabCursors);
+    window.addEventListener(COLLAB_CRDT_REMOTE_EVENT, onCollabCrdtRemote);
+    cleanupCollabListeners = () => {
+      window.removeEventListener(COLLAB_CURSORS_EVENT, onCollabCursors);
+      window.removeEventListener(COLLAB_CRDT_REMOTE_EVENT, onCollabCrdtRemote);
+    };
     if (props.vimMode) {
       if (getLoadedVim()) {
         setVimStatus("NORMAL");
@@ -1547,7 +1677,11 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     }
   }
 
+  let cleanupCollabListeners: (() => void) | undefined;
+
   function destroyCodeMirror() {
+    cleanupCollabListeners?.();
+    cleanupCollabListeners = undefined;
     flushSave();
     detachVimModeListener();
     setEmbedMounts([]);
@@ -2011,6 +2145,8 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   window.addEventListener(TYPEWRITER_CHANGE_EVENT, onTypewriterChange);
   window.addEventListener(FOCUS_MODE_CHANGE_EVENT, onFocusModeChange);
   onCleanup(() => {
+    cleanupCollabListeners?.();
+    cleanupCollabListeners = undefined;
     window.removeEventListener("trackr:flush-text", onFlushText);
     window.removeEventListener(SPELLCHECK_CHANGE_EVENT, onSpellcheckChange);
     window.removeEventListener(TYPEWRITER_CHANGE_EVENT, onTypewriterChange);
@@ -2102,6 +2238,20 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         if (!samePage) {
           dirty = false;
           resetUndoSession(cmView);
+          crdtDoc = null;
+          crdtHasEdits = false;
+        } else if (!props.compact && crdtDoc) {
+          if (!isCollabActiveForNode(currentNodeId()) || !dirty) {
+            crdtDoc = null;
+            crdtHasEdits = false;
+          } else {
+            const curCrdtText = crdtDoc.getText();
+            if (curCrdtText !== nextVal) {
+              for (const diff of minimalStringDiff(curCrdtText, nextVal)) {
+                crdtDoc.applyLocalChange(diff.from, diff.to, diff.insert);
+              }
+            }
+          }
         }
         applyingExternalValue = true;
         try {
@@ -2178,9 +2328,22 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
 
   const endsWithEmbedRow = createMemo(() => {
     if (!props.renderEmbed) return false;
-    const lines = props.value.trimEnd().split("\n");
+    const value = props.value;
+    const lastMarker = Math.max(value.lastIndexOf(":::trackr-embed"), value.lastIndexOf(":::trackr-row"));
+    if (lastMarker === -1) return false;
+    const trimmed = value.trimEnd();
+    if (!trimmed) return false;
+    const markerLineEnd = trimmed.indexOf("\n", lastMarker);
+    if (markerLineEnd !== -1) {
+      const markerLine = trimmed.slice(lastMarker, markerLineEnd).trimEnd();
+      if (markerLine.endsWith(":::")) return false;
+    }
     const valid = props.embedBlockIds ?? [];
-    return bodyRows(props.value, (id) => valid.includes(id)).some((r) => r.end === lines.length - 1);
+    let lastLineIdx = 0;
+    for (let i = 0; i < trimmed.length; i++) {
+      if (trimmed.charCodeAt(i) === 10) lastLineIdx++;
+    }
+    return bodyRows(value, (id) => valid.includes(id)).some((r) => r.end === lastLineIdx);
   });
 
   function toggleTaskCheckboxInPreview(lineIdx: number) {
@@ -2389,12 +2552,14 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       class={`md-editor-wrap${dropActive() ? " editor-drop-active" : ""}${typewriterOn() && !props.compact && props.expanded ? " typewriter-mode" : ""}${focusModeOn() && !props.compact ? " focus-spotlight-mode" : ""}${props.locked ? " is-page-locked" : ""}`}
     >
       {/* Collapsible Document Outline / Table of Contents (auto-appears when doc has 2+ headings) */}
-      <Show when={!props.hideOutline}>
-        <DocOutline
-          compact={props.compact}
-          headings={docHeadings()}
-          onJump={(text, lineIdx) => jumpToHeading(text, lineIdx)}
-        />
+      <Show when={!props.hideOutline && !props.compact && docHeadings().length >= 2}>
+        <Loading fallback={null}>
+          <DocOutline
+            compact={props.compact}
+            headings={docHeadings()}
+            onJump={(text, lineIdx) => jumpToHeading(text, lineIdx)}
+          />
+        </Loading>
       </Show>
       <input
         ref={(el) => {
@@ -2423,22 +2588,24 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       <FindReplaceBar find={find} />
 
       <Show when={props.mode === "preview"}>
-        <MarkdownPreview
-          value={props.value}
-          pageTitle={props.currentNode?.title}
-          readOnly={!canEdit()}
-          expanded={props.expanded}
-          allNodes={props.allNodes}
-          blobBaseUrl={props.blobBaseUrl}
-          renderEmbed={props.renderEmbed}
-          onModeChange={props.onModeChange}
-          onOpenWikilink={props.onOpenWikilink}
-          onClickTag={props.onClickTag}
-          onJumpToHeading={(h) => jumpToHeading(h)}
-          onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
-          onToggleTask={toggleTaskCheckboxInPreview}
-          onToggleCalloutFold={toggleCalloutFoldInPreview}
-        />
+        <Loading fallback={<div class="muted" style="padding: 12px 0">Loading preview…</div>}>
+          <MarkdownPreview
+            value={props.value}
+            pageTitle={props.currentNode?.title}
+            readOnly={!canEdit()}
+            expanded={props.expanded}
+            allNodes={props.allNodes}
+            blobBaseUrl={props.blobBaseUrl}
+            renderEmbed={props.renderEmbed}
+            onModeChange={props.onModeChange}
+            onOpenWikilink={props.onOpenWikilink}
+            onClickTag={props.onClickTag}
+            onJumpToHeading={(h) => jumpToHeading(h)}
+            onOpenLightbox={(src, alt) => setLightbox({ src, alt })}
+            onToggleTask={toggleTaskCheckboxInPreview}
+            onToggleCalloutFold={toggleCalloutFoldInPreview}
+          />
+        </Loading>
       </Show>
 
       <Show when={props.mode !== "preview"}>
@@ -2952,51 +3119,55 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         onSetWordGoal={props.onSetWordGoal}
       />
 
-      {/* Backlinks Footer (visible in expanded docs when references exist) */}
-      <BacklinksPanel
-        expanded={props.expanded && props.linkPanels !== false}
-        backlinks={props.backlinks}
-        onOpenNode={props.onOpenNode}
-        onOpenNodeNewTab={props.onOpenNodeNewTab}
-      />
+      <Show when={props.expanded && props.linkPanels !== false}>
+        <Loading fallback={null}>
+          {/* Backlinks Footer (visible in expanded docs when references exist) */}
+          <BacklinksPanel
+            expanded={true}
+            backlinks={props.backlinks}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+          />
 
-      {/* Outgoing Links Footer (resolved & unresolved [[wikilinks]]) */}
-      <OutgoingLinksPanel
-        expanded={props.expanded && props.linkPanels !== false}
-        currentNode={props.currentNode}
-        allNodes={props.allNodes}
-        onOpenNode={props.onOpenNode}
-        onOpenNodeNewTab={props.onOpenNodeNewTab}
-        onOpenWikilink={props.onOpenWikilink}
-      />
+          {/* Outgoing Links Footer (resolved & unresolved [[wikilinks]]) */}
+          <OutgoingLinksPanel
+            expanded={true}
+            currentNode={props.currentNode}
+            allNodes={props.allNodes}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onOpenWikilink={props.onOpenWikilink}
+          />
 
-      {/* Unlinked Mentions Footer (computed lazily when expanded — 0ms cost on open/save) */}
-      <UnlinkedMentionsPanel
-        expanded={props.expanded && props.linkPanels !== false}
-        currentNode={props.currentNode}
-        allNodes={props.allNodes}
-        onOpenNode={props.onOpenNode}
-        onOpenNodeNewTab={props.onOpenNodeNewTab}
-        onLinkUnlinkedMention={props.onLinkUnlinkedMention}
-      />
+          {/* Unlinked Mentions Footer (computed lazily when expanded — 0ms cost on open/save) */}
+          <UnlinkedMentionsPanel
+            expanded={true}
+            currentNode={props.currentNode}
+            allNodes={props.allNodes}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onLinkUnlinkedMention={props.onLinkUnlinkedMention}
+          />
 
-      {/* Reverse / Two-Way Relations Footer */}
-      <ReverseRelationsPanel
-        expanded={props.expanded && props.linkPanels !== false}
-        groups={props.incomingRelations}
-        onOpenNode={props.onOpenNode}
-        onOpenNodeNewTab={props.onOpenNodeNewTab}
-        onLinkItem={props.onLinkRelationItem}
-        onUnlinkItem={props.onUnlinkRelationItem}
-        onCreateLinkedItem={props.onCreateRelationItem}
-      />
+          {/* Reverse / Two-Way Relations Footer */}
+          <ReverseRelationsPanel
+            expanded={true}
+            groups={props.incomingRelations}
+            onOpenNode={props.onOpenNode}
+            onOpenNodeNewTab={props.onOpenNodeNewTab}
+            onLinkItem={props.onLinkRelationItem}
+            onUnlinkItem={props.onUnlinkRelationItem}
+            onCreateLinkedItem={props.onCreateRelationItem}
+          />
 
-      {/* Lightweight Page Discussion / Comments */}
-      <PageCommentsPanel
-        expanded={props.expanded && props.linkPanels !== false}
-        currentNode={props.currentNode}
-        onSaveComments={props.onSaveComments}
-      />
+          {/* Lightweight Page Discussion / Comments */}
+          <PageCommentsPanel
+            expanded={true}
+            currentNode={props.currentNode}
+            onSaveComments={props.onSaveComments}
+          />
+        </Loading>
+      </Show>
       {/* Image Lightbox Modal */}
       <ImageLightbox lightbox={lightbox()} onClose={() => setLightbox(null)} />
     </div>
