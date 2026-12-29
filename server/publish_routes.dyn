@@ -6,8 +6,10 @@ use json "core/encoding/json"
 use "core/strings"
 use "std/fs"
 use "std/net/http"
+use "std/net/http/evented"
 use core "../core"
 use dcf "../deps/dcf"
+use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
 fn write_page_share_json(w: *json.Writer, sh: *const core.PageShare, node_title: str) {
@@ -227,13 +229,21 @@ fn handle_list_workspace_shares(res: *http.Response, req: *const http.Request, a
     shares: []core.PageShare
     titles: []str
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      shares = core.list_workspace_shares(app.engine, ws_id) catch []
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      shares = core.list_workspace_shares(rlease.engine, ws_id) catch []
       titles = #alloc([]str, shares.len)
-      for i in 0..shares.len {
-        n := core.get_node(app.engine, ws_id, shares[i].node_id) catch .{}
-        titles[i] = n.title
+      if shares.len > 0 {
+        nids := #alloc([]i64, shares.len)
+        for i in 0..shares.len { nids[i] = shares[i].node_id }
+        trows := core.list_node_titles_by_ids(rlease.engine, ws_id, nids) catch []
+        title_map: map[i64]str
+        defer #clear(&title_map)
+        #reserve(&title_map, trows.len)
+        for tr in trows { title_map[tr.id] = tr.title }
+        for i in 0..shares.len {
+          titles[i] = title_map[shares[i].node_id] catch ""
+        }
       }
     }
     size: usize = 256
@@ -443,6 +453,24 @@ fn is_ancestor_excluded(
   return false
 }
 
+fn blocks_slice_for_container(all_blocks: []const core.ContainerBlock, container_id: i64) []const core.ContainerBlock {
+  lo: usize = 0
+  hi: usize = all_blocks.len
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    if all_blocks[mid].container_id < container_id {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  end := lo
+  for end < all_blocks.len && all_blocks[end].container_id == container_id {
+    end += 1
+  }
+  return all_blocks[lo..end]
+}
+
 fn assemble_live_published_site(
   eng: *const core.Engine,
   sh: *const core.PageShare,
@@ -455,24 +483,23 @@ fn assemble_live_published_site(
   excluded_ids := parse_excluded_ids_set(sh.excluded_node_ids_json)
   defer #clear(&excluded_ids)
 
-  // Collect candidate nodes (root only in single mode, or full subtree in site mode).
+  // Collect candidate nodes (root only in single mode, or live subtree only in site mode).
   candidates: [..]core.Node
   parent_map: map[i64]i64
+  defer #clear(&parent_map)
   #reserve(&parent_map, 32)
   #push(&candidates, root)
 
   if sh.mode == "site" {
-    subtree_set := collect_share_subtree_set(eng, sh.workspace_id, sh.node_id)
-    defer #clear(&subtree_set)
-    all_ws := core.query_collection(eng, .{
+    sub_nodes := core.query_collection(eng, .{
       workspace_id: sh.workspace_id,
-      scope: .Global,
+      scope: .Subtree,
+      container_id: orm.some<i64>(sh.node_id),
       live_only: true,
       limit: core.NoLimit,
     }) catch []
-    for n in all_ws {
+    for n in sub_nodes {
       if n.id == root.id { continue }
-      if !(n.id in subtree_set) { continue }
       // Skip internal backing lists & templates from public sites.
       if n.kind == "template" { continue }
       if n.parent_id.valid { parent_map[n.id] = n.parent_id.value }
@@ -485,6 +512,7 @@ fn assemble_live_published_site(
   // Filter excluded subtrees and draft/private pages (root is always included).
   included: [..]core.Node
   included_ids: map[i64]bool
+  defer #clear(&included_ids)
   #reserve(&included_ids, candidates.len)
   #reserve(&included, candidates.len)
   for n in candidates[..] {
@@ -502,6 +530,8 @@ fn assemble_live_published_site(
   // Assign deterministic unique slugs to every included page ("index" for root).
   slug_by_id: map[i64]str
   used_slugs: map[str]bool
+  defer #clear(&slug_by_id)
+  defer #clear(&used_slugs)
   #reserve(&slug_by_id, included.len)
   #reserve(&used_slugs, included.len)
   slug_by_id[root.id] = "index"
@@ -516,6 +546,30 @@ fn assemble_live_published_site(
     }
     used_slugs[cand] = true
     slug_by_id[n.id] = cand
+  }
+
+  // Load workspace blocks once (sorted by container_id ASC, id ASC) and hoist
+  // a single preloaded Graph if any included page renders a local collection block.
+  all_blocks := core.list_all_blocks(eng, sh.workspace_id) catch []
+  has_local_col := false
+  for idx in 0..included.len {
+    blks := blocks_slice_for_container(all_blocks, included[idx].id)
+    for bi in 0..blks.len {
+      if share_block_is_local_collection(&blks[bi]) {
+        has_local_col = true
+        break
+      }
+    }
+    if has_local_col { break }
+  }
+  site_graph: core.Graph
+  has_site_graph := false
+  if has_local_col {
+    site_graph = core.load_graph_opts(eng, sh.workspace_id, false, false) catch .{}
+    has_site_graph = site_graph.nodes.len > 0
+  }
+  defer {
+    if has_site_graph { core.clear_graph(&site_graph) }
   }
 
   allowed_blobs: map[str]bool
@@ -537,15 +591,14 @@ fn assemble_live_published_site(
     }
     collect_markdown_blob_hashes(n.body_md, cover, &allowed_blobs)
 
-    // Render any local collection blocks on this page (restricted strictly to included/subtree rows).
+    // Render any local collection blocks on this page using the single hoisted Graph.
     cols: [..]PublishRenderCollection
-    blocks := core.list_blocks(eng, sh.workspace_id, n.id) catch []
+    blocks := blocks_slice_for_container(all_blocks, n.id)
     #reserve(&cols, blocks.len)
     for bi in 0..blocks.len {
       blk := blocks[bi]
       if !share_block_is_local_collection(&blk) { continue }
       region col_scratch(block: 64 * 1024) {
-        raw_rows := core.collection_rows(eng, sh.workspace_id, blk.id) catch []
         col_title := "Collection"
         if blk.config_dcf.len > 0 {
           cfg_root := dcf.parse_value(blk.config_dcf) catch nil
@@ -555,24 +608,29 @@ fn assemble_live_published_site(
           }
         }
         // Restrict rows strictly to the shared subtree and non-excluded nodes.
-        vis_rows: [..]core.Node
-        #reserve(&vis_rows, raw_rows.len)
-        for rn in raw_rows {
-          if sh.mode == "site" {
-            if !(rn.id in included_ids) { continue }
-          } else {
-            // Single-page mode: allow direct child rows of this page unless explicitly excluded or draft.
-            if rn.id != root.id && !(rn.parent_id.valid && rn.parent_id.value == n.id) { continue }
-            if rn.id in excluded_ids { continue }
+        vis_indices: [..]usize
+        if has_site_graph {
+          members := core.collection_members(&site_graph, blk.id)
+          defer #clear(&members)
+          #reserve(&vis_indices, members.len)
+          for gi in 0..site_graph.nodes.len {
+            rn := site_graph.nodes[gi].node
+            if !(rn.id in members) { continue }
+            if sh.mode == "site" {
+              if !(rn.id in included_ids) { continue }
+            } else {
+              // Single-page mode: allow direct child rows of this page unless explicitly excluded or draft.
+              if rn.id != root.id && !(rn.parent_id.valid && rn.parent_id.value == n.id) { continue }
+              if rn.id in excluded_ids { continue }
+            }
+            #push(&vis_indices, gi)
           }
-          #push(&vis_rows, rn)
         }
-        row_props := core.list_props_for_nodes(eng, sh.workspace_id, vis_rows[..]) catch []
         col_keys_tmp: [..]str
         #reserve(&col_keys_tmp, 5)
-        for rn in vis_rows[..] {
+        for vi in vis_indices[..] {
           if col_keys_tmp.len >= 5 { break }
-          rprops := node_props_slice(row_props, rn.id)
+          rprops := site_graph.nodes[vi].props
           for rp in rprops {
             if col_keys_tmp.len >= 5 { break }
             if is_hidden_share_prop(rp.key) || strings.trim(rp.val_text).len == 0 { continue }
@@ -590,9 +648,10 @@ fn assemble_live_published_site(
           col_keys := #alloc([]str, col_keys_tmp.len)
           for ci in 0..col_keys_tmp.len { col_keys[ci] = #clone(col_keys_tmp[ci]) }
           out_rows: [..]PublishRenderCollectionRow
-          #reserve(&out_rows, vis_rows.len)
-          for rn in vis_rows[..] {
-            rprops := node_props_slice(row_props, rn.id)
+          #reserve(&out_rows, vis_indices.len)
+          for vi in vis_indices[..] {
+            gn := site_graph.nodes[vi]
+            rprops := gn.props
             cells := #alloc([]str, col_keys.len)
             for ci in 0..col_keys.len {
               for rp in rprops {
@@ -603,10 +662,10 @@ fn assemble_live_published_site(
               }
             }
             rslug := ""
-            if sh.mode == "site" && (rn.id in slug_by_id) {
-              rslug = slug_by_id[rn.id] catch ""
+            if sh.mode == "site" && (gn.node.id in slug_by_id) {
+              rslug = slug_by_id[gn.node.id] catch ""
             }
-            #push(&out_rows, .{ title: #clone(rn.title), page_slug: rslug, cells: cells })
+            #push(&out_rows, .{ title: #clone(gn.node.title), page_slug: rslug, cells: cells })
           }
           #push(&cols, .{ title: #clone(col_title), columns: col_keys, rows: out_rows[..] })
         }
@@ -769,12 +828,22 @@ fn send_publish_site_response(
   )
   robots := "noindex, nofollow"
   if site.allow_indexing { robots = "index, follow" }
-  headers: [4]http.Header = [
+  headers: [5]http.Header = [
     .{ name: "Cache-Control", value: "no-store" },
     .{ name: "X-Robots-Tag", value: robots },
     .{ name: "X-Content-Type-Options", value: "nosniff" },
     .{ name: "Content-Security-Policy", value: csp },
+    .{ name: "Vary", value: "Accept-Encoding" },
   ]
+  accepts_gz := req_accepts_gzip || strings.contains(http.header(req.raw[..req.header_length], "Accept-Encoding") catch "", "gzip")
+  if accepts_gz && html.len >= 1024 {
+    try evented.respond_gzip(res, req, html, .{
+      status: 200,
+      content_type: "text/html; charset=utf-8",
+      headers: headers[..],
+    })
+    return
+  }
   try http.respond_str(res, html, .{
     status: 200,
     content_type: "text/html; charset=utf-8",
@@ -806,21 +875,21 @@ fn serve_live_share_route(
       base_path = resolve_live_base_path(prefix, key)
     }
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
         if is_custom_domain {
-          sh = core.resolve_page_share_by_domain(app.engine, key) catch {
+          sh = core.resolve_page_share_by_domain(rlease.engine, key) catch {
             found = false
             break
           }
         } else {
-          sh = core.resolve_page_share_record(app.engine, key) catch {
+          sh = core.resolve_page_share_record(rlease.engine, key) catch {
             found = false
             break
           }
         }
-        assembled = assemble_live_published_site(app.engine, &sh, base_path, false) catch {
+        assembled = assemble_live_published_site(rlease.engine, &sh, base_path, false) catch {
           found = false
           break
         }
@@ -914,16 +983,16 @@ fn serve_live_unlock(
     found := true
     sh: core.PageShare
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
         if is_custom_domain {
-          sh = core.resolve_page_share_by_domain(app.engine, key) catch {
+          sh = core.resolve_page_share_by_domain(rlease.engine, key) catch {
             found = false
             break
           }
         } else {
-          sh = core.resolve_page_share_record(app.engine, key) catch {
+          sh = core.resolve_page_share_record(rlease.engine, key) catch {
             found = false
             break
           }
@@ -1142,6 +1211,7 @@ fn handle_public_slug_robots(res: *http.Response, req: *const http.Request, app:
 // --- Custom Domain Host Routing Helper ---
 
 fn try_handle_custom_domain_site(res: *http.Response, req: *const http.Request, app: *ServerApp) bool !io.IoErr in region {
+  if app == nil || app.engine == nil { return false }
   host := strings.trim(http.header(req.raw[..req.header_length], "Host") catch "")
   dom := core.normalize_custom_domain(host)
   if dom.len == 0 { return false }

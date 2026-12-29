@@ -10,7 +10,7 @@ import {
   type ReportSourceFilterRule,
 } from "../reportStudio";
 import type { StudioEditor } from "./studioHelpers";
-import { IconAlertTriangle } from "../Icons";
+import { IconAlertTriangle, IconX } from "../Icons";
 
 const FILTER_OP_OPTIONS: { op: ReportSourceFilterOp; label: string; needsVal: boolean }[] = [
   { op: "is", label: "is", needsVal: true },
@@ -148,9 +148,7 @@ export function DataSourcesTab(props: { studio: StudioEditor }) {
                     class="icon-btn danger-hover"
                     title="Remove data source"
                     onClick={() => removeSource(src().id)}
-                  >
-                    ×
-                  </button>
+                  ><IconX size={14} /></button>
                 </Show>
               </div>
 
@@ -270,9 +268,7 @@ export function DataSourcesTab(props: { studio: StudioEditor }) {
                               class="icon-btn danger-hover"
                               title="Remove filter rule"
                               onClick={() => removeRule(rule().id)}
-                            >
-                              ×
-                            </button>
+                            ><IconX size={14} /></button>
                           </div>
                           <Show when={needsVal()}>
                             <div class="row" style="gap: 5px">
@@ -373,9 +369,7 @@ export function DataSourcesTab(props: { studio: StudioEditor }) {
                             setScriptOpen(false);
                             patchSource(src().id, { filterScript: undefined });
                           }}
-                        >
-                          ×
-                        </button>
+                        ><IconX size={14} /></button>
                       </div>
                       <textarea
                         ref={scriptEl}
@@ -497,9 +491,7 @@ export function ParamsTab(props: { studio: StudioEditor }) {
                   type="button"
                   class="icon-btn danger-hover"
                   onClick={() => removeParam(p().id)}
-                >
-                  ×
-                </button>
+                ><IconX size={14} /></button>
               </div>
               <div class="row" style="gap: 4px">
                 <select

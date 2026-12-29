@@ -512,7 +512,7 @@ export const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
   { id: "builtin_characters", name: "Characters", icon: "◇", description: "Character sheets with Role, Faction, Status & Tags", view: "collection", body_md: "", collection: CHARACTERS },
 ];
 
-/** One entry of the template list: a template page or a built-in. */
+/** One entry of the template list: a page inside the workspace's Templates folder. */
 export interface PageTemplate {
   id: string;
   name: string;
@@ -520,34 +520,125 @@ export interface PageTemplate {
   body_md: string;
   props?: Record<string, PropValue>;
   view?: string;
-  /** New pages are titled this plus the date (built-ins). */
+  /** Models attached to this template page. */
+  models?: string[];
+  /** Subfolder path inside Templates (e.g. "Work" for `Templates / Work / Meeting Note`). */
+  groupPath?: string;
+  /** New pages are titled this plus the date (built-in starters). */
   titlePrefix?: string;
   /** The template page. */
   nodeId?: number;
-  /** A row template: the collection block whose rows it makes. */
+  /** Legacy row-template scope (retained only for pre-migration compatibility). */
   collectionBlockId?: number;
-  /** A built-in template. */
+  /** A built-in starter preset (no longer mixed into template pickers). */
   builtin?: BuiltinTemplate;
 }
 
-/** A template a text page can take in place: not a row template, and drawn as text. */
+/** Formats a template label with its optional subfolder prefix (`Work / Meeting Note`). */
+export function formatTemplateDisplayName(tpl: Pick<PageTemplate, "name" | "groupPath">): string {
+  return tpl.groupPath ? `${tpl.groupPath} / ${tpl.name}` : tpl.name;
+}
+
+/** A template a text page can take in place: drawn as text. */
 export function isTextTemplate(t: PageTemplate): boolean {
-  return !t.collectionBlockId && (t.view ?? "") !== "canvas" && t.view !== "collection";
+  return (t.view ?? "") !== "canvas" && t.view !== "collection";
+}
+
+// Active workspace's Templates folder (`templates_node_id` in settings_dcf) and
+// the O(1) set of descendant node IDs that count as templates.
+let activeTemplatesFolderId: number | null = null;
+let activeTemplateDescendantIds = new Set<number>();
+let activeTemplateGroupPathById = new Map<number, string>();
+
+export function setActiveTemplatesFolder(
+  folderId: number | null,
+  nodes: readonly TrackrNode[],
+): void {
+  activeTemplatesFolderId = folderId && folderId > 0 ? folderId : null;
+  const nextIds = new Set<number>();
+  const nextPaths = new Map<number, string>();
+  if (activeTemplatesFolderId !== null) {
+    const byId = new Map<number, TrackrNode>();
+    for (let i = 0; i < nodes.length; i++) byId.set(nodes[i].id, nodes[i]);
+    if (byId.has(activeTemplatesFolderId) && !isTrashedNode(byId.get(activeTemplatesFolderId)!)) {
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (n.id === activeTemplatesFolderId || isTrashedNode(n)) continue;
+        let cur = n.parent_id;
+        let hops = 0;
+        const segments: string[] = [];
+        let underTemplates = false;
+        while (cur !== null && hops < 64) {
+          if (cur === activeTemplatesFolderId) {
+            underTemplates = true;
+            break;
+          }
+          const p = byId.get(cur);
+          if (!p || isTrashedNode(p)) break;
+          segments.push(p.title.trim() || "Untitled");
+          cur = p.parent_id;
+          hops += 1;
+        }
+        if (underTemplates) {
+          nextIds.add(n.id);
+          if (segments.length > 0) {
+            segments.reverse();
+            nextPaths.set(n.id, segments.join(" / "));
+          }
+        }
+      }
+    }
+  }
+  activeTemplateDescendantIds = nextIds;
+  activeTemplateGroupPathById = nextPaths;
+}
+
+export function getActiveTemplatesFolderId(): number | null {
+  return activeTemplatesFolderId;
+}
+
+export function isTemplatesFolderNode(node: TrackrNode | number | null | undefined): boolean {
+  if (activeTemplatesFolderId === null || node == null) return false;
+  const id = typeof node === "number" ? node : node.id;
+  return id === activeTemplatesFolderId;
+}
+
+export function isLegacyTemplateNode(node: TrackrNode): boolean {
+  return String(node.props._page_template ?? "") === "true";
+}
+
+export function templateGroupPathOf(nodeId: number): string {
+  return activeTemplateGroupPathById.get(nodeId) ?? "";
 }
 
 /**
- * The new page for a template: a row template of collection (a page beside the
- * collection's rows) when one is given, else a page template at the top.
+ * Input for creating a new template page. When `templatesFolderId` is given,
+ * creates a regular page inside `Templates` (no hidden `_page_template` flags).
  */
 export function templatePageInput(opts: {
   title: string;
-  collection: { id: number; container_id: number } | null;
+  collection?: { id: number; container_id: number } | null;
+  templatesFolderId?: number | null;
   body_md: string;
   props: Record<string, PropValue>;
   models?: string[];
   view_mode?: string;
 }) {
-  const { collection } = opts;
+  const { collection, templatesFolderId } = opts;
+  if (templatesFolderId && templatesFolderId > 0) {
+    const cleanProps = { ...opts.props };
+    delete cleanProps._page_template;
+    delete cleanProps._template_collection;
+    return {
+      title: opts.title,
+      parent_id: templatesFolderId,
+      body_md: opts.body_md,
+      view_mode: opts.view_mode ?? "",
+      models: opts.models ?? [],
+      props: cleanProps,
+      own_blocks: true,
+    };
+  }
   return {
     title: opts.title,
     parent_id: collection ? collection.container_id : null,
@@ -559,19 +650,17 @@ export function templatePageInput(opts: {
       _page_template: "true",
       ...(collection ? { _template_collection: String(collection.id) } : {}),
     },
-    // A template's blocks are its own (copied from the page saved, or added
-    // by its author): no table is made for it.
     own_blocks: true,
   };
 }
 
 export function isTemplateNode(node: TrackrNode): boolean {
-  return String(node.props._page_template ?? "") === "true";
+  return activeTemplateDescendantIds.has(node.id) || isLegacyTemplateNode(node);
 }
 
-/** The collection block a row template makes rows for, or null for a page template. */
+/** Legacy collection scope for pre-migration row templates, or null. */
 export function templateCollectionId(node: TrackrNode): number | null {
-  if (!isTemplateNode(node)) return null;
+  if (!isLegacyTemplateNode(node)) return null;
   const num = Number(String(node.props._template_collection ?? "").trim());
   return Number.isFinite(num) && num > 0 ? num : null;
 }
@@ -583,6 +672,7 @@ export const TEMPLATE_MARKER_PROPS = ["_page_template", "_template_collection", 
 export function templateOfNode(n: TrackrNode): PageTemplate {
   const icon = typeof n.props.icon === "string" && n.props.icon.trim() ? n.props.icon.trim() : "⊞";
   const scope = templateCollectionId(n);
+  const groupPath = templateGroupPathOf(n.id);
   return {
     id: `node_${n.id}`,
     name: n.title,
@@ -590,7 +680,9 @@ export function templateOfNode(n: TrackrNode): PageTemplate {
     body_md: n.body_md,
     props: n.props,
     view: n.view_mode,
+    models: n.models,
     nodeId: n.id,
+    ...(groupPath ? { groupPath } : {}),
     ...(scope !== null ? { collectionBlockId: scope } : {}),
   };
 }
@@ -607,31 +699,60 @@ export function templateOfBuiltin(b: BuiltinTemplate): PageTemplate {
   };
 }
 
-/** Every template: the vault's template pages (row templates too), then the built-ins. */
-export function templateList(nodes: readonly TrackrNode[]): PageTemplate[] {
-  const saved = nodes.filter((n) => isTemplateNode(n) && !isTrashedNode(n)).map(templateOfNode);
-  return [...saved, ...BUILTIN_TEMPLATES.map(templateOfBuiltin)];
+/**
+ * Every template in the workspace: pages inside the `Templates` folder (plus
+ * any unmigrated legacy `_page_template` pages). Empty parent pages inside
+ * `Templates` that only exist to group child templates (e.g. `Templates / Work`)
+ * are treated as folders rather than blank templates. Built-in starters are NOT
+ * included here.
+ */
+export function templateList(
+  nodes: readonly TrackrNode[],
+  allBlocks?: readonly { container_id: number }[],
+): PageTemplate[] {
+  const liveTemplates = nodes.filter((n) => isTemplateNode(n) && !isTrashedNode(n));
+  const parentHasChildren = new Set<number>();
+  for (const n of liveTemplates) {
+    if (n.parent_id !== null) parentHasChildren.add(n.parent_id);
+  }
+  const hasBlocks = new Set<number>();
+  if (allBlocks) {
+    for (const b of allBlocks) hasBlocks.add(b.container_id);
+  }
+  return liveTemplates
+    .filter((n) => {
+      // Skip pure grouping folders inside Templates: has children, empty body, no models, no blocks.
+      if (
+        parentHasChildren.has(n.id) &&
+        !n.body_md.trim() &&
+        n.models.length === 0 &&
+        !hasBlocks.has(n.id)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map(templateOfNode)
+    .sort((a, b) => formatTemplateDisplayName(a).localeCompare(formatTemplateDisplayName(b), undefined, { sensitivity: "base" }));
 }
 
-/** The row templates of one collection block. */
+/** Templates available to a collection block: every workspace template. */
 export function rowTemplatesOf(blockId: number, nodes: readonly TrackrNode[]): PageTemplate[] {
-  return nodes.filter((n) => templateCollectionId(n) === blockId && !isTrashedNode(n)).map(templateOfNode);
+  const all = templateList(nodes);
+  const scopedFirst = all.filter((t) => t.collectionBlockId === blockId);
+  const rest = all.filter((t) => t.collectionBlockId !== blockId);
+  return [...scopedFirst, ...rest];
 }
 
 /**
- * The templates offered where a page is made, in the order the picker lists
- * them. In a collection: its own row templates, then the vault's page
- * templates, then the built-ins; another collection's row templates make rows
- * there, so they are left out. Anywhere else: every template, row templates
- * marked as rows of their collection.
+ * Templates offered when creating a page or row: all workspace templates (no
+ * built-in starter clutter, no hidden cross-collection exclusion).
  */
 export function templatesInContext(all: readonly PageTemplate[], collectionBlockId: number | null): PageTemplate[] {
-  if (collectionBlockId === null) {
-    return [...all.filter((t) => !t.builtin), ...all.filter((t) => t.builtin)];
-  }
+  const userOnly = all.filter((t) => !t.builtin);
+  if (collectionBlockId === null) return userOnly;
   return [
-    ...all.filter((t) => t.collectionBlockId === collectionBlockId),
-    ...all.filter((t) => !t.builtin && !t.collectionBlockId),
-    ...all.filter((t) => t.builtin),
+    ...userOnly.filter((t) => t.collectionBlockId === collectionBlockId),
+    ...userOnly.filter((t) => t.collectionBlockId !== collectionBlockId),
   ];
 }

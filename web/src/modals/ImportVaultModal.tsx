@@ -3,7 +3,7 @@ import { createSignal, createUniqueId, For, Show } from "solid-js";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import { encodeFlatDcf, type TrackrClient, type TrackrNode } from "../api";
 import { PAGE_TILE } from "../pageTile";
-import { IconPaperclip } from "../Icons";
+import { IconPaperclip, IconX } from "../Icons";
 import {
   planNotionImport,
   planObsidianImport,
@@ -268,7 +268,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
         onClick={(e) => e.stopPropagation()}
       >
         <div class="modal-head">
-          <h2 id={titleId}>Import from Obsidian or Notion</h2>
+          <h3 id={titleId}>Import from Obsidian or Notion</h3>
           <button
             type="button"
             class="icon-btn"
@@ -276,7 +276,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
             onClick={props.onClose}
             aria-label="Close"
           >
-            ×
+            <IconX size={14} />
           </button>
         </div>
 
@@ -540,7 +540,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
           </Show>
 
           <Show when={error()}>
-            <div class="error-inline">{error()}</div>
+            <div class="error-banner">{error()}</div>
           </Show>
         </div>
 

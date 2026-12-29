@@ -32,7 +32,7 @@ import type {
 } from "./modalState";
 import { isCollectionPage } from "../pageView";
 import { pageTileTarget } from "../pageTile";
-import { isCanvasPageNode } from "../canvasDiagram";
+import { isCanvasPageNode } from "../pageView";
 import type { AppSettingsSection } from "./overlayState";
 import { canEdit, VIEW_ONLY_MESSAGE } from "./access";
 

@@ -1,8 +1,8 @@
-import { For, Show } from "solid-js";
-import type { PageTemplate } from "../api";
+import { For } from "solid-js";
+import { formatTemplateDisplayName, type PageTemplate } from "../api";
 
 // The one template picker: New page, a collection's New form and Quick
-// capture all choose with it from the same list (templatesInContext).
+// capture all choose with it from the workspace's Templates folder.
 
 export function TemplatePicker(props: {
   /** templatesInContext, for the same collection. */
@@ -16,20 +16,15 @@ export function TemplatePicker(props: {
   defaultId?: string;
   /** What no template is called: "No template" unless given. */
   blankLabel?: string;
-  /** A collection's title, for labelling another collection's row template. */
+  /** Unused legacy prop kept optional for call-site compatibility. */
   collectionTitle?: (blockId: number) => string;
   ref?: (el: HTMLSelectElement) => void;
 }) {
-  const own = () => props.templates.filter((t) => props.collectionBlockId && t.collectionBlockId === props.collectionBlockId);
-  const saved = () => props.templates.filter((t) => !t.builtin && !own().includes(t));
-  const builtins = () => props.templates.filter((t) => t.builtin);
+  const userTemplates = () => props.templates.filter((t) => !t.builtin);
   const label = (tpl: PageTemplate) => {
-    const where =
-      tpl.collectionBlockId && tpl.collectionBlockId !== props.collectionBlockId
-        ? props.collectionTitle?.(tpl.collectionBlockId) || "a collection"
-        : "";
+    const display = formatTemplateDisplayName(tpl);
     const mark = props.defaultId && props.defaultId === tpl.id ? " · default" : "";
-    return `${tpl.icon || "¶"} ${tpl.name}${where ? ` — row of ${where}` : ""}${mark}`;
+    return `${tpl.icon || "⊞"} ${display}${mark}`;
   };
   return (
     <select
@@ -41,39 +36,13 @@ export function TemplatePicker(props: {
       <option value="" data-name={props.blankLabel ?? "No template"}>
         {props.blankLabel ?? "No template"}
       </option>
-      <Show when={own().length > 0}>
-        <optgroup label="This collection">
-          <For each={own()}>
-            {(tpl) => (
-              <option value={tpl.id} data-name={tpl.name}>
-                {label(tpl)}
-              </option>
-            )}
-          </For>
-        </optgroup>
-      </Show>
-      <Show when={saved().length > 0}>
-        <optgroup label="Saved">
-          <For each={saved()}>
-            {(tpl) => (
-              <option value={tpl.id} data-name={tpl.name}>
-                {label(tpl)}
-              </option>
-            )}
-          </For>
-        </optgroup>
-      </Show>
-      <Show when={builtins().length > 0}>
-        <optgroup label="Built in">
-          <For each={builtins()}>
-            {(tpl) => (
-              <option value={tpl.id} data-name={tpl.name} title={tpl.builtin?.description}>
-                {label(tpl)}
-              </option>
-            )}
-          </For>
-        </optgroup>
-      </Show>
+      <For each={userTemplates()}>
+        {(tpl) => (
+          <option value={tpl.id} data-name={tpl.name}>
+            {label(tpl)}
+          </option>
+        )}
+      </For>
     </select>
   );
 }

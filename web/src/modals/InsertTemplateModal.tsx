@@ -1,5 +1,14 @@
+import "../styles/07-modals-lazy.css";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import type { PageBlock, PageTemplate, PropValue, TrackrNode } from "../api";
+import {
+  formatModelDisplayName,
+  formatTemplateDisplayName,
+  type ModelForm,
+  type PageBlock,
+  type PageTemplate,
+  type PropValue,
+  type TrackrNode,
+} from "../api";
 import { stripAllEmbedMarkers } from "../docEmbeds";
 import {
   applyTemplatePromptsToProps,
@@ -9,6 +18,7 @@ import {
   formatTemplatePropValue,
   planTemplateFieldMerge,
 } from "../editor/templateInsert";
+import { IconX } from "../Icons";
 import { fuzzyMatch } from "../paletteHelpers";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 
@@ -22,11 +32,13 @@ export interface InsertTemplateModalProps {
   state: InsertTemplateModalState;
   templates: PageTemplate[];
   schemaFieldNames: ReadonlySet<string>;
+  formsByModel?: Record<string, ModelForm>;
   allBlocks: PageBlock[];
   onClose: () => void;
   onConfirm: (opts: {
     template: PageTemplate;
     propPatch: Record<string, PropValue>;
+    attachModels?: string[];
     targetNode: TrackrNode;
     fromPeek: boolean;
     promptValues?: Record<string, string>;
@@ -42,6 +54,7 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
     props.state.initialTemplateId ?? props.templates[0]?.id ?? "",
   );
   const [mergeMatching, setMergeMatching] = createSignal(true);
+  const [attachModels, setAttachModels] = createSignal(true);
   // Default ad-hoc merge: explicit opt-in on model/collection-backed pages,
   // checked by default on plain standalone pages where ad-hoc props are the only props.
   const [mergeAdHoc, setMergeAdHoc] = createSignal(props.schemaFieldNames.size === 0);
@@ -55,7 +68,8 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
     if (!q) return props.templates;
     const scored: { tpl: PageTemplate; score: number }[] = [];
     for (const tpl of props.templates) {
-      const m = fuzzyMatch(q, tpl.name);
+      const display = formatTemplateDisplayName(tpl);
+      const m = fuzzyMatch(q, display);
       const desc = tpl.builtin?.description?.toLowerCase() ?? "";
       if (m) {
         scored.push({ tpl, score: m.score });
@@ -82,15 +96,34 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
     },
   );
 
+  const newTemplateModels = createMemo(() => {
+    const tpl = selectedTemplate();
+    if (!tpl?.models || tpl.models.length === 0) return [] as string[];
+    const existing = new Set(props.state.targetNode.models);
+    return tpl.models.filter((m) => !existing.has(m));
+  });
+
+  const effectiveSchemaFieldNames = createMemo(() => {
+    const extra = attachModels() ? newTemplateModels() : [];
+    if (extra.length === 0 || !props.formsByModel) return props.schemaFieldNames;
+    const merged = new Set(props.schemaFieldNames);
+    for (const mName of extra) {
+      for (const f of props.formsByModel[mName]?.fields ?? []) {
+        merged.add(f.name);
+      }
+    }
+    return merged;
+  });
+
   const fieldCountFor = (tpl: PageTemplate): number => {
-    const plan = planTemplateFieldMerge(tpl, props.state.targetNode, props.schemaFieldNames);
+    const plan = planTemplateFieldMerge(tpl, props.state.targetNode, effectiveSchemaFieldNames());
     return plan.matchingBlank.length + plan.adHocNew.length;
   };
 
   const selectedPlan = createMemo(() => {
     const tpl = selectedTemplate();
     if (!tpl) return null;
-    return planTemplateFieldMerge(tpl, props.state.targetNode, props.schemaFieldNames);
+    return planTemplateFieldMerge(tpl, props.state.targetNode, effectiveSchemaFieldNames());
   });
 
   const selectedBlockCount = createMemo(() => {
@@ -156,9 +189,11 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
       const propPatch = hasPrompts
         ? applyTemplatePromptsToProps(rawPatch, answers, { title: props.state.targetNode.title })
         : rawPatch;
+      const modelsToAttach = attachModels() ? newTemplateModels() : [];
       await props.onConfirm({
         template: tpl,
         propPatch,
+        ...(modelsToAttach.length > 0 ? { attachModels: modelsToAttach } : {}),
         targetNode: props.state.targetNode,
         fromPeek: props.state.fromPeek,
         promptValues: hasPrompts ? answers : undefined,
@@ -178,7 +213,7 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
   }
 
   const badgeLabel = (tpl: PageTemplate) =>
-    tpl.collectionBlockId !== undefined ? "Row" : tpl.builtin ? "Built-in" : "Vault";
+    tpl.groupPath ? tpl.groupPath : "Template";
 
   return (
     <div
@@ -195,9 +230,9 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
         aria-label="Insert template"
       >
         <div class="modal-head">
-          <h2>Insert template</h2>
-          <button type="button" class="btn-ghost" onClick={props.onClose} aria-label="Close">
-            ×
+          <h3>Insert template</h3>
+          <button type="button" class="icon-btn" onClick={props.onClose} aria-label="Close">
+            <IconX size={14} />
           </button>
         </div>
 
@@ -249,7 +284,7 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
                         {count} {count === 1 ? "field" : "fields"}
                       </span>
                     </Show>
-                    <span class="badge-pill">{badgeLabel(tpl)}</span>
+                    <span class="subtle-tag">{badgeLabel(tpl)}</span>
                   </button>
                 );
               }}
@@ -319,7 +354,7 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
                       <div class="composer-preview-head">
                         <span>{tpl().name}</span>
                         <Show when={blocks() > 0}>
-                          <span class="badge-pill">
+                          <span class="subtle-tag">
                             +{blocks()} {blocks() === 1 ? "block" : "blocks"}
                           </span>
                         </Show>
@@ -332,14 +367,29 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
 
                   <Show
                     when={
+                      newTemplateModels().length > 0 ||
                       plan().matchingBlank.length > 0 ||
                       plan().adHocNew.length > 0 ||
                       plan().skippedExisting.length > 0
                     }
                   >
                     <div class="composer-options tpl-merge-options">
+                      <Show when={newTemplateModels().length > 0}>
+                        <label class="composer-check">
+                          <input
+                            type="checkbox"
+                            checked={attachModels()}
+                            onChange={(e) => setAttachModels(e.currentTarget.checked)}
+                          />
+                          <span>
+                            Attach template{" "}
+                            {newTemplateModels().length === 1 ? "model" : "models"} (
+                            {newTemplateModels().map((m) => `❖ ${formatModelDisplayName(m)}`).join(", ")})
+                          </span>
+                        </label>
+                      </Show>
                       <Show when={plan().matchingBlank.length > 0}>
-                        <label class="composer-option">
+                        <label class="composer-check">
                           <input
                             type="checkbox"
                             checked={mergeMatching()}
@@ -362,7 +412,7 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
                       </Show>
 
                       <Show when={plan().adHocNew.length > 0}>
-                        <label class="composer-option">
+                        <label class="composer-check">
                           <input
                             type="checkbox"
                             checked={mergeAdHoc()}
@@ -407,7 +457,7 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
             }}
           </Show>
 
-          <div class="modal-actions">
+          <div class="modal-footer">
             <button type="button" class="btn" onClick={props.onClose}>
               Cancel
             </button>

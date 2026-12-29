@@ -46,6 +46,15 @@ export function IconPlus(p: IconProps) {
   );
 }
 
+export function IconX(p: IconProps) {
+  return (
+    <svg {...base(p.size ?? 14, p.class)}>
+      <line x1="18" y1="6" x2="6" y2="18" />
+      <line x1="6" y1="6" x2="18" y2="18" />
+    </svg>
+  );
+}
+
 export function IconChevron(p: IconProps & { open?: boolean }) {
   return (
     <svg

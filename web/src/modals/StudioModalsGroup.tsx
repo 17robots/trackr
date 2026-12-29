@@ -29,9 +29,12 @@ const BlueprintModal = lazy(() => import("./BlueprintModal"), {
 const ModelEditorModal = lazy(() => import("./ModelEditorModal"), {
   export: "ModelEditorModal",
 });
+const ModelsManagerModal = lazy(() => import("./ModelsManagerModal"), {
+  export: "ModelsManagerModal",
+});
 
 export function StudioModalsGroup() {
-  const { ctx } = useAppModals();
+  const { ctx, modelsManagerOpen, setModelsManagerOpen } = useAppModals();
   const {
     addBlockKind,
     addBlockHostId,
@@ -260,10 +263,33 @@ export function StudioModalsGroup() {
             error={modalError()}
             askConfirm={askConfirm}
             onClose={() => setModelModal(null)}
-            onSave={(name, schemaDcf, scopeNodeId) => saveModelModal(mm, name, schemaDcf, scopeNodeId)}
+            onSave={(name, schemaDcf, scopeNodeId, fieldRenames) =>
+              saveModelModal(mm, name, schemaDcf, scopeNodeId, fieldRenames)
+            }
             onDelete={handleDeleteModel}
           />
         )}
+      </Show>
+
+      <Show when={modelsManagerOpen()}>
+        <Loading fallback={null}>
+          <ModelsManagerModal
+            models={models()}
+            formsByModel={ctx.formsByModel()}
+            allNodes={nodes()}
+            onClose={() => setModelsManagerOpen(false)}
+            onNewModel={() => {
+              ctx.setModalError("");
+              setModelModal({ open: true, initial: null });
+            }}
+            onEditModel={(m) => {
+              ctx.setModalError("");
+              setModelModal({ open: true, initial: m });
+            }}
+            onBrowseModel={(modelName) => void ctx.openModelCollection(modelName)}
+            onDeleteModel={handleDeleteModel}
+          />
+        </Loading>
       </Show>
 
       <Show when={autoModal()}>

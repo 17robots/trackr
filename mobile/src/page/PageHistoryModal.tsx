@@ -1,7 +1,7 @@
 import { Directory, File, Paths } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { IconClock, IconRestore, IconTrash, IconX } from "../Icons";
 import { useTheme } from "../theme";
@@ -349,8 +349,10 @@ export function PageHistoryModal({
           styles.fullModal,
           {
             backgroundColor: theme.bg,
-            paddingTop: Math.max(14, insets.top),
+            paddingTop: Platform.OS === "ios" ? 12 : Math.max(14, insets.top),
             paddingBottom: Math.max(14, insets.bottom),
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
           },
         ]}
       >

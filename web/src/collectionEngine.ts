@@ -22,7 +22,14 @@ import {
   type PropValue,
   type TrackrNode,
 } from "./api";
-import { evaluateComputedField, parseExtendedRollupSpec, type ExtendedRollupAgg } from "./formulas";
+import {
+  evaluateComputedField,
+  getCompiledFormMeta,
+  parseExtendedRollupSpec,
+  type CompiledFieldMeta,
+  type ExtendedRollupAgg,
+} from "./formulas";
+export { getCompiledFormMeta, type CompiledFieldMeta };
 import { detectFilterRecurrence, NO_VALUE_OPS, rowHolds, systemClock, type FilterClock } from "./filterEval";
 import { pageViewOf, VIEW_LABELS } from "./pageView";
 
@@ -241,14 +248,14 @@ export function fieldValueOf(
   if (field === "collection") {
     return collectionNameByNodeId?.get(node.id) ?? parentTitleOf(node, allNodes);
   }
-  const f = form?.fields.find((x) => x.name === field);
-  if (f && isComputedField(f)) {
-    const res = evaluateComputedField(node, f, allNodes ?? [], formsByModel);
+  const meta = form ? getCompiledFormMeta(form).get(field) : undefined;
+  if (meta && meta.isComputed) {
+    const res = evaluateComputedField(node, meta.field, allNodes ?? [], formsByModel, meta);
     return res ? res.display : "";
   }
   const v = node.props[field];
   if (v === undefined) return "";
-  if (f && relationTargetOf(f) && allNodes) {
+  if (meta && meta.relationTarget && allNodes) {
     const targets = resolveRelationNodes(getNodeByIdMap(allNodes), v);
     if (targets.length > 0) return targets.map((t) => t.title).join(", ");
   }

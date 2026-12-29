@@ -64,6 +64,34 @@ export interface Model {
   updated_at: string;
 }
 
+/** Splits an optional `/` namespaced model name (`work/task` -> `{ namespace: "work", shortName: "task" }`). */
+export function splitModelName(name: string): { namespace: string; shortName: string } {
+  const idx = name.lastIndexOf("/");
+  if (idx <= 0 || idx === name.length - 1) return { namespace: "", shortName: name };
+  return { namespace: name.slice(0, idx), shortName: name.slice(idx + 1) };
+}
+
+/** Validates plain (`task`) or namespaced (`work/task`) model names, matching core `validate_model_name`. */
+export function isValidModelName(raw: string): boolean {
+  if (!raw || raw.trim() !== raw) return false;
+  if (raw.startsWith("/") || raw.endsWith("/")) return false;
+  const parts = raw.split("/");
+  for (const seg of parts) {
+    if (!seg || seg.trim() !== seg || seg === "." || seg === "..") return false;
+    for (let i = 0; i < seg.length; i++) {
+      const code = seg.charCodeAt(i);
+      if (code < 32 || code === 127) return false;
+    }
+  }
+  return true;
+}
+
+/** Formats a model name cleanly for plain-text contexts (`work / task` or `task`). */
+export function formatModelDisplayName(name: string): string {
+  const { namespace, shortName } = splitModelName(name);
+  return namespace ? `${namespace} / ${shortName}` : shortName;
+}
+
 /**
  * Lexically resolve models visible to `scopeNodeId` by walking up its `parent_id` chain
  * to workspace-global models (`scope_node_id == null`). Innermost scope wins on same name.

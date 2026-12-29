@@ -5,48 +5,29 @@
 
 import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
+import {
+  collabColorForClient,
+  type RemoteCollabCursor,
+} from "./collabEvents";
 
-export interface RemoteCollabCursor {
-  clientId: string;
-  name: string;
-  pos: number;
-  anchor?: number;
-  updatedAt: number;
-}
-
-export interface CollabCursorsEventDetail {
-  nodeId: number;
-  cursors: RemoteCollabCursor[];
-}
-
-export interface CollabLocalPatchDetail {
-  nodeId: number;
-  body_md: string;
-  base_md: string;
-}
-
-export const COLLAB_CURSORS_EVENT = "trackr:collab-cursors";
-export const COLLAB_LOCAL_PATCH_EVENT = "trackr:collab-local-patch";
-
-const COLLAB_PALETTE = [
-  "#e06c75",
-  "#3b82f6",
-  "#10b981",
-  "#f59e0b",
-  "#8b5cf6",
-  "#ec4899",
-  "#06b6d4",
-  "#f97316",
-];
-
-export function collabColorForClient(clientId: string): string {
-  let h = 2166136261;
-  for (let i = 0; i < clientId.length; i++) {
-    h ^= clientId.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return COLLAB_PALETTE[Math.abs(h) % COLLAB_PALETTE.length];
-}
+export {
+  COLLAB_CRDT_LOCAL_OPS_EVENT,
+  COLLAB_CRDT_REMOTE_EVENT,
+  COLLAB_CRDT_STATE_REPLY_EVENT,
+  COLLAB_CURSORS_EVENT,
+  COLLAB_LOCAL_PATCH_EVENT,
+  collabColorForClient,
+  getLocalCollabClientId,
+  isCollabActiveForNode,
+  setCollabActiveForNode,
+  setLocalCollabClientId,
+  type CollabCrdtLocalOpsDetail,
+  type CollabCrdtRemoteDetail,
+  type CollabCrdtStateReplyDetail,
+  type CollabCursorsEventDetail,
+  type CollabLocalPatchDetail,
+  type RemoteCollabCursor,
+} from "./collabEvents";
 
 class CollabCaretWidget extends WidgetType {
   constructor(

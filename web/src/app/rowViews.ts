@@ -4,7 +4,7 @@
 // collection with those defaults is made with its view, its data and its table.
 
 import { type PageBlock, type TrackrNode } from "../api";
-import { emptyCanvasJson } from "../canvasDiagram";
+import { emptyCanvasJson } from "../canvasBody";
 import type { PageView } from "../pageView";
 import { collectionRowViewForNode } from "./nodeInheritance";
 

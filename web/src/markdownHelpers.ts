@@ -462,25 +462,36 @@ export function followWikilink(
   else open?.(target, inNewTab);
 }
 
-export function extractDocumentHeadings(md: string): HeadingItem[] {
-  const lines = md.split(/\r?\n/);
+export function extractDocumentHeadingsFromLines(lines: Iterable<string>): HeadingItem[] {
   const out: HeadingItem[] = [];
   const slugOf = createHeadingSlugger();
   let inCode = false;
   let inComment = false;
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
+  let i = 0;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
     if (trimmed.startsWith("```")) {
       inCode = !inCode;
+      i++;
       continue;
     }
-    if (inCode) continue;
+    if (inCode) {
+      i++;
+      continue;
+    }
     if (trimmed === "%%") {
       inComment = !inComment;
+      i++;
       continue;
     }
-    if (inComment) continue;
-    if (isBlockMarkerLine(trimmed)) continue;
+    if (inComment) {
+      i++;
+      continue;
+    }
+    if (isBlockMarkerLine(trimmed)) {
+      i++;
+      continue;
+    }
     const m = trimmed.match(/^(#{1,6})\s+(.+)$/);
     if (m) {
       const text = m[2].trim();
@@ -491,8 +502,13 @@ export function extractDocumentHeadings(md: string): HeadingItem[] {
         slug: slugOf(text),
       });
     }
+    i++;
   }
   return out;
+}
+
+export function extractDocumentHeadings(md: string): HeadingItem[] {
+  return extractDocumentHeadingsFromLines(md.split(/\r?\n/));
 }
 
 /** Extract the markdown slice under a matching heading (used for `![[Page#Heading]]`). */
@@ -1551,14 +1567,48 @@ export function extractPlainMarkdownExcerpt(md: string | undefined, maxChars = 1
   return `${cleaned.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
-const CHECKLIST_STATS_CACHE_MAX = 512;
-const checklistStatsCache = new Map<string, { done: number; total: number }>();
+/** Fast O(1) predicate for plain select-pill labels that contain no `[[wikilink]]` syntax. */
+export function isPlainPillLabel(value: string): boolean {
+  return !value || !value.includes("[[");
+}
 
-/** Counts completed and total markdown checklist items, memoized by body string. */
+const CHECKLIST_STATS_CACHE_MAX_ENTRIES = 128;
+const CHECKLIST_STATS_CACHE_MAX_CHARS = 512 * 1024;
+const CHECKLIST_STATS_MAX_CACHED_DOC_CHARS = 64 * 1024;
+const checklistStatsCache = new Map<string, { done: number; total: number }>();
+let checklistStatsCacheChars = 0;
+let lastLargeChecklistText: string | null = null;
+let lastLargeChecklistStats: { done: number; total: number } | null = null;
+
+/** Internal/test inspection helper for the byte-capped checklist stats cache. */
+export function getChecklistStatsCacheUsage(): { entries: number; chars: number } {
+  return { entries: checklistStatsCache.size, chars: checklistStatsCacheChars };
+}
+
+/** Clears cached checklist stats (e.g., on workspace switch or tests). */
+export function clearChecklistStatsCache(): void {
+  checklistStatsCache.clear();
+  checklistStatsCacheChars = 0;
+  lastLargeChecklistText = null;
+  lastLargeChecklistStats = null;
+}
+
+/** Counts completed and total markdown checklist items, memoized in a byte-capped LRU. */
 export function checklistStatsOf(md: string): { done: number; total: number } {
   if (!md) return { done: 0, total: 0 };
-  const cached = checklistStatsCache.get(md);
-  if (cached) return cached;
+  if (md.length > CHECKLIST_STATS_MAX_CACHED_DOC_CHARS) {
+    if (md === lastLargeChecklistText && lastLargeChecklistStats) {
+      return lastLargeChecklistStats;
+    }
+  } else {
+    const cached = checklistStatsCache.get(md);
+    if (cached) {
+      // Refresh LRU recency.
+      checklistStatsCache.delete(md);
+      checklistStatsCache.set(md, cached);
+      return cached;
+    }
+  }
   let done = 0;
   let total = 0;
   for (const line of md.split(/\r?\n/)) {
@@ -1569,10 +1619,21 @@ export function checklistStatsOf(md: string): { done: number; total: number } {
     }
   }
   const result = { done, total };
-  if (checklistStatsCache.size >= CHECKLIST_STATS_CACHE_MAX) {
+  if (md.length > CHECKLIST_STATS_MAX_CACHED_DOC_CHARS) {
+    lastLargeChecklistText = md;
+    lastLargeChecklistStats = result;
+    return result;
+  }
+  while (
+    checklistStatsCache.size >= CHECKLIST_STATS_CACHE_MAX_ENTRIES ||
+    checklistStatsCacheChars + md.length > CHECKLIST_STATS_CACHE_MAX_CHARS
+  ) {
     const oldest = checklistStatsCache.keys().next().value;
-    if (oldest !== undefined) checklistStatsCache.delete(oldest);
+    if (oldest === undefined) break;
+    checklistStatsCache.delete(oldest);
+    checklistStatsCacheChars -= oldest.length;
   }
   checklistStatsCache.set(md, result);
+  checklistStatsCacheChars += md.length;
   return result;
 }

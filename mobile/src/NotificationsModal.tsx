@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { memo, useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -37,7 +37,7 @@ interface NotificationsModalProps {
   onUnreadCountChange: (count: number) => void;
 }
 
-export function NotificationsModal({
+export const NotificationsModal = memo(function NotificationsModal({
   visible,
   server,
   wsId,
@@ -122,8 +122,11 @@ export function NotificationsModal({
   const unread = unreadCount;
 
   return (
-    <BottomSheet visible={visible} onClose={onClose} maxHeightFraction={0.78}>
-      <View style={styles.header}>
+    <BottomSheet
+      visible={visible}
+      onClose={onClose}
+      maxHeightFraction={0.78}
+      headerLeft={
         <View style={styles.headerLeft}>
           <IconBell size={16} color={theme.accent} />
           <Text style={[styles.title, { color: theme.text }]}>Inbox</Text>
@@ -133,35 +136,50 @@ export function NotificationsModal({
             </View>
           )}
         </View>
+      }
+      headerRight={
         <View style={styles.headerRight}>
           {unread > 0 && (
             <Pressable
               onPress={() => void markAllRead()}
+              accessibilityRole="button"
+              accessibilityLabel="Mark all notifications read"
               style={({ pressed }) => [
                 styles.markAllBtn,
-                { borderColor: theme.border },
-                pressed && { opacity: 0.7 },
+                { backgroundColor: pressed ? theme.surfaceHover : "transparent" },
               ]}
             >
-              <IconCheck size={12} color={theme.textSoft} />
-              <Text style={[styles.markAllTxt, { color: theme.textSoft }]}>Mark all</Text>
+              <IconCheck size={13} color={theme.accent} />
+              <Text style={[styles.markAllTxt, { color: theme.accent }]}>Mark all</Text>
             </Pressable>
           )}
-          <Pressable onPress={onClose} hitSlop={8} style={styles.closeBtn}>
-            <IconX size={16} color={theme.textMuted} />
+          <Pressable
+            onPress={onClose}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Close"
+            style={({ pressed }) => [
+              styles.closeBtn,
+              { backgroundColor: pressed ? theme.surfaceHover : "transparent" },
+            ]}
+          >
+            <IconX size={16} color={theme.textSoft} />
           </Pressable>
         </View>
-      </View>
-
+      }
+    >
       {errorMsg && (
         <View
           style={{
             marginHorizontal: 16,
-            marginBottom: 8,
+            marginTop: 10,
+            marginBottom: 4,
             paddingHorizontal: 10,
-            paddingVertical: 7,
+            paddingVertical: 8,
             borderRadius: 8,
             backgroundColor: theme.errBg,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.err,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
@@ -169,7 +187,11 @@ export function NotificationsModal({
           }}
         >
           <Text style={{ fontSize: 12, color: theme.err, flex: 1 }}>{errorMsg}</Text>
-          <Pressable onPress={() => void refresh()} hitSlop={8}>
+          <Pressable
+            onPress={() => void refresh()}
+            hitSlop={8}
+            style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+          >
             <Text style={{ fontSize: 12, fontWeight: "700", color: theme.accent }}>Retry</Text>
           </Pressable>
         </View>
@@ -186,7 +208,7 @@ export function NotificationsModal({
           </Text>
         </View>
       ) : (
-        <ScrollView style={styles.list} contentContainerStyle={{ gap: 8, paddingBottom: 20 }}>
+        <ScrollView style={styles.list} contentContainerStyle={{ gap: 8, paddingTop: 10, paddingBottom: 8 }}>
           {items.map((item) => {
             const isUnread = !item.read_at;
             return (
@@ -233,7 +255,7 @@ export function NotificationsModal({
       )}
     </BottomSheet>
   );
-}
+});
 
 const styles = StyleSheet.create({
   header: {
@@ -254,8 +276,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   title: {
-    fontSize: 16,
-    fontWeight: "700",
+    fontSize: 15.5,
+    fontWeight: "600",
   },
   pill: {
     paddingHorizontal: 7,
@@ -273,15 +295,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 7,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   markAllTxt: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
   },
   closeBtn: {
     width: 28,
     height: 28,
+    borderRadius: 7,
     alignItems: "center",
     justifyContent: "center",
   },

@@ -138,6 +138,7 @@ pub fn create_org(
     now,
   )
   try orm.commit(&tx)
+  bump_accounts_auth_epoch()
   return org
 }
 
@@ -191,6 +192,7 @@ pub fn update_org(
 
 pub fn delete_org(acc: *Accounts, org_id: i64) !io.IoErr {
   _ = try orm.exec_sql(&acc.db, "DELETE FROM orgs WHERE id = {}", org_id)
+  bump_accounts_auth_epoch()
 }
 
 pub fn org_member_role(acc: *Accounts, org_id: i64, user_id: i64) str in region {
@@ -232,6 +234,7 @@ pub fn set_org_member(acc: *Accounts, org_id: i64, user_id: i64, role: str) !io.
     role,
     now_iso(),
   )
+  bump_accounts_auth_epoch()
 }
 
 pub fn remove_org_member(acc: *Accounts, org_id: i64, user_id: i64) !io.IoErr {
@@ -241,6 +244,7 @@ pub fn remove_org_member(acc: *Accounts, org_id: i64, user_id: i64) !io.IoErr {
     org_id,
     user_id,
   )
+  bump_accounts_auth_epoch()
 }
 
 pub fn list_org_vaults(acc: *Accounts, org_id: i64) []str in region {
@@ -280,6 +284,7 @@ pub fn add_org_member_within_seats(acc: *Accounts, org_id: i64, user_id: i64, ro
     now_iso(),
   )
   try orm.commit(&tx)
+  bump_accounts_auth_epoch()
 }
 
 pub fn attach_vault_to_org(acc: *Accounts, org_id: i64, vault: str) !io.IoErr in region {
@@ -302,6 +307,7 @@ pub fn attach_vault_to_org(acc: *Accounts, org_id: i64, vault: str) !io.IoErr in
     v,
     now_iso(),
   )
+  bump_accounts_auth_epoch()
 }
 
 pub fn detach_vault_from_org(acc: *Accounts, org_id: i64, vault: str) !io.IoErr {
@@ -311,6 +317,7 @@ pub fn detach_vault_from_org(acc: *Accounts, org_id: i64, vault: str) !io.IoErr 
     org_id,
     strings.trim(vault),
   )
+  bump_accounts_auth_epoch()
 }
 
 // Effective vault role inherited from an organization that owns `vault`.
@@ -476,6 +483,7 @@ pub fn consume_password_reset_with_hash(
   _ = try orm.exec_sql(&acc.db, "UPDATE users SET pw_hash = {} WHERE id = {}", pw_hash, rows[0].user_id)
   _ = try orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE user_id = {}", rows[0].user_id)
   try orm.commit(&tx)
+  bump_accounts_auth_epoch()
   return try user_by_id(acc, rows[0].user_id)
 }
 

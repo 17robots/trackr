@@ -23,7 +23,7 @@ const sampleServer: SavedServer = {
 
 const sampleBoot: WorkspaceBootstrapResponse = {
   name: "trackr",
-  version: "0.31.9",
+  version: "0.32.0",
   protocol: "v1",
   auth: "none",
   bodies_included: false,

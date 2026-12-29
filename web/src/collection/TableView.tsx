@@ -21,8 +21,12 @@ import {
   formatTableRangeTsv,
   isDateLikeColumn,
   summarizeColumn,
+  VIRTUAL_TABLE_MIN_ROWS,
+  virtualSliceWindow,
   type ExtendedColumnSummaryAgg,
 } from "./collectionHelpers";
+import { createElementScrollWindow } from "./tableVirtualization";
+import { createKeySelector, createSetSelector, shallowArrayEqual } from "../reactive";
 import { parseSummaryNumber } from "./collectionLabels";
 import { parseExtendedRollupSpec } from "../formulas";
 import { rowActionNeedsIcon } from "./rowActions";
@@ -90,6 +94,10 @@ export function TableView(p: { ctx: CollectionCtx }) {
     visibleColumns,
     activeSorts,
     visibleNodes,
+    activeVisibleRows,
+    displayedNodes,
+    totalRowCount,
+    serverQueryRes,
     navRows,
     virtualTableWindow,
     virtualGroupedTableWindow,
@@ -207,7 +215,9 @@ export function TableView(p: { ctx: CollectionCtx }) {
 
   function computeColSummary(col: string, agg: ColumnSummaryAgg | ExtendedColumnSummaryAgg): string {
     if (agg === "none") return "";
-    const rows = visibleNodes();
+    const sq = serverQueryRes();
+    if (sq && agg === "count") return String(sq.total);
+    const rows = activeVisibleRows();
     const form = effectiveModelForm();
     const pool = colNeedsPool(col) ? poolNodes() : rows;
     return summarizeColumn(rows, col, agg, (n) =>
@@ -338,17 +348,92 @@ export function TableView(p: { ctx: CollectionCtx }) {
     },
   );
   const hasAnyParentLinks = createMemo(() => {
-    const ids = new Set(visibleNodes().map((n) => n.id));
-    return visibleNodes().some((n) => n.parent_id !== null && ids.has(n.parent_id));
+    const rows = displayedNodes();
+    const ids = new Set(rows.map((n) => n.id));
+    return rows.some((n) => n.parent_id !== null && ids.has(n.parent_id));
   });
   const showSubItemSelector = () =>
     Boolean(subItemField()) || hasAnyParentLinks() || relationFieldOptions().length > 0 || Boolean(props.onQuickCreate);
 
-  const subItemTreeRows = createMemo(() => {
+  interface SubItemRowMeta {
+    depth: number;
+    childCount: number;
+    doneCount: number;
+  }
+
+  const subItemTreeState = createMemo(() => {
     const f = subItemField();
     if (!f || activeRowGroups()) return null;
-    return buildTableSubItemTree(visibleNodes(), f, expandedParents());
+    const built = buildTableSubItemTree(visibleNodes(), f, expandedParents());
+    const nodes: TrackrNode[] = new Array(built.length);
+    const metaById = new Map<number, SubItemRowMeta>();
+    for (let i = 0; i < built.length; i++) {
+      const r = built[i];
+      nodes[i] = r.node;
+      metaById.set(r.node.id, { depth: r.depth, childCount: r.childCount, doneCount: r.doneCount });
+    }
+    return { nodes, metaById };
   });
+
+  const subItemScroll = createElementScrollWindow({
+    enabled: () => (subItemTreeState()?.nodes.length ?? 0) > VIRTUAL_TABLE_MIN_ROWS,
+    headerOffset: (el) => {
+      const tbl = el as HTMLTableElement;
+      return tbl.tHead ? tbl.tHead.getBoundingClientRect().height : 36;
+    },
+  });
+
+  const virtualSubItemWindow = createMemo(
+    () => {
+      const st = subItemTreeState();
+      if (!st) return { items: [] as TrackrNode[], topPad: 0, bottomPad: 0 };
+      if (st.nodes.length <= VIRTUAL_TABLE_MIN_ROWS) {
+        return { items: st.nodes, topPad: 0, bottomPad: 0 };
+      }
+      const fid = focusedNodeId();
+      const focusIdx = fid !== null ? st.nodes.findIndex((n) => n.id === fid) : -1;
+      return virtualSliceWindow(
+        st.nodes,
+        subItemScroll.viewportHeight(),
+        subItemScroll.scrollTop(),
+        focusIdx,
+        VIRTUAL_TABLE_MIN_ROWS,
+      );
+    },
+    {
+      equals: (a, b) =>
+        a.topPad === b.topPad &&
+        a.bottomPad === b.bottomPad &&
+        shallowArrayEqual(a.items, b.items),
+    },
+  );
+
+  const isRowSelected = createSetSelector(selectedIdSet);
+  const isParentExpanded = createSetSelector(expandedParents);
+  const isAddingSubFor = createKeySelector(addingSubForId);
+
+  const allVisibleSelected = createMemo(() => {
+    const sel = selectedIdSet();
+    const vis = displayedNodes();
+    if (vis.length === 0 || sel.size < vis.length) return false;
+    for (let i = 0; i < vis.length; i++) {
+      if (!sel.has(vis[i].id)) return false;
+    }
+    return true;
+  });
+
+  const activeRowGroupMap = createMemo(() => {
+    const groups = activeRowGroups();
+    if (!groups) return null;
+    const m = new Map<string, TrackrNode[]>();
+    for (const [label, list] of groups) m.set(label, list);
+    return m;
+  });
+
+  const activeRowGroupLabels = createMemo(
+    () => (activeRowGroups() ?? []).map(([label]) => label),
+    { equals: shallowArrayEqual },
+  );
 
   function expandAllSubItems() {
     const allIds = new Set<number>(visibleNodes().map((n) => n.id));
@@ -399,22 +484,34 @@ export function TableView(p: { ctx: CollectionCtx }) {
 
   let localTableEl: HTMLTableElement | undefined;
   const [fillTargetIds, setFillTargetIds] = createSignal<{ colIdx: number; rowIds: Set<number> } | null>(null);
+  let highlightedRangeCells: HTMLElement[] = [];
 
   createEffect(
-    () => [fillTargetIds(), tableRangeSel(), navRows()] as const,
+    () => {
+      const fill = fillTargetIds();
+      const rng = tableRangeSel();
+      // Only track `navRows()` when an active fill drag or range selection exists.
+      return [fill, rng, fill || rng ? navRows() : null] as const;
+    },
     ([fill, rng, rows]) => {
+      if (highlightedRangeCells.length > 0) {
+        for (let i = 0; i < highlightedRangeCells.length; i++) {
+          highlightedRangeCells[i].classList.remove("cell-fill-target", "cell-in-range");
+        }
+        highlightedRangeCells = [];
+      }
       const tbl = localTableEl;
-      if (!tbl) return;
-      tbl.querySelectorAll("td.cell-fill-target, td.cell-in-range").forEach((el) => {
-        el.classList.remove("cell-fill-target", "cell-in-range");
-      });
+      if (!tbl || (!fill && !rng)) return;
       if (fill) {
         for (const id of fill.rowIds) {
-          const td = tbl.querySelector(`tr[data-item-id="${id}"] td[data-col-idx="${fill.colIdx}"]`);
-          td?.classList.add("cell-fill-target");
+          const td = tbl.querySelector<HTMLElement>(`tr[data-item-id="${id}"] td[data-col-idx="${fill.colIdx}"]`);
+          if (td) {
+            td.classList.add("cell-fill-target");
+            highlightedRangeCells.push(td);
+          }
         }
       }
-      if (rng) {
+      if (rng && rows) {
         const minR = Math.min(rng.r0, rng.r1);
         const maxR = Math.max(rng.r0, rng.r1);
         const minC = Math.min(rng.c0, rng.c1);
@@ -423,8 +520,11 @@ export function TableView(p: { ctx: CollectionCtx }) {
           const row = rows[r];
           if (!row) continue;
           for (let c = minC; c <= maxC; c++) {
-            const td = tbl.querySelector(`tr[data-item-id="${row.id}"] td[data-col-idx="${c}"]`);
-            td?.classList.add("cell-in-range");
+            const td = tbl.querySelector<HTMLElement>(`tr[data-item-id="${row.id}"] td[data-col-idx="${c}"]`);
+            if (td) {
+              td.classList.add("cell-in-range");
+              highlightedRangeCells.push(td);
+            }
           }
         }
       }
@@ -653,6 +753,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
         ref={(el) => {
           localTableEl = el;
           setTableEl(el);
+          subItemScroll.setEl(el);
         }}
         onPointerDown={(e) => {
           const handle = (e.target as HTMLElement | null)?.closest<HTMLElement>(".table-cell-fill-handle");
@@ -680,10 +781,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                       : "row-check-box"
                   }
                   title="Select all visible rows"
-                  checked={
-                    visibleNodes().length > 0 &&
-                    visibleNodes().every((n) => selectedIdSet().has(n.id))
-                  }
+                  checked={allVisibleSelected()}
                   onChange={(e) => {
                     if (e.currentTarget.checked) {
                       setSelectedIds(visibleNodes().map((n) => n.id));
@@ -878,12 +976,13 @@ export function TableView(p: { ctx: CollectionCtx }) {
           {(() => {
             const renderTableRow = (
               n: TrackrNode,
-              treeMeta?: { depth: number; childCount: number; doneCount: number },
+              getTreeMeta?: () => SubItemRowMeta | undefined,
             ) => {
-              const isChecked = () => selectedIdSet().has(n.id);
-              const isExpanded = () => expandedParents().has(n.id);
+              const treeMeta = () => getTreeMeta?.();
+              const isChecked = () => isRowSelected(n.id);
+              const isExpanded = () => isParentExpanded(n.id);
               const canCreateSub = () =>
-                Boolean(treeMeta && subItemField() && props.onQuickCreate);
+                Boolean(treeMeta() && subItemField() && props.onQuickCreate);
               return (
                 <>
                 <tr
@@ -968,11 +1067,15 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     <div
                       class="table-name-cell-inner"
                       data-preview-node-id={n.id}
-                      style={treeMeta && treeMeta.depth > 0 ? { "padding-left": `${treeMeta.depth * 18}px` } : undefined}
+                      style={
+                        (treeMeta()?.depth ?? 0) > 0
+                          ? { "padding-left": `${(treeMeta()?.depth ?? 0) * 18}px` }
+                          : undefined
+                      }
                     >
-                      <Show when={treeMeta}>
+                      <Show when={treeMeta()}>
                         <Show
-                          when={(treeMeta?.childCount ?? 0) > 0}
+                          when={(treeMeta()?.childCount ?? 0) > 0}
                           fallback={<span class="table-subitem-spacer" />}
                         >
                           <button
@@ -989,14 +1092,14 @@ export function TableView(p: { ctx: CollectionCtx }) {
                         </Show>
                       </Show>
                       {renderEditableTitle(n, true)}
-                      <Show when={treeMeta && treeMeta.childCount > 0}>
+                      <Show when={(treeMeta()?.childCount ?? 0) > 0}>
                         <span
                           class="table-subitem-badge"
-                          title={`${treeMeta!.doneCount} of ${treeMeta!.childCount} sub-items done`}
+                          title={`${treeMeta()?.doneCount ?? 0} of ${treeMeta()?.childCount ?? 0} sub-items done`}
                         >
-                          {treeMeta!.doneCount > 0
-                            ? `${treeMeta!.doneCount}/${treeMeta!.childCount}`
-                            : treeMeta!.childCount}
+                          {(treeMeta()?.doneCount ?? 0) > 0
+                            ? `${treeMeta()?.doneCount ?? 0}/${treeMeta()?.childCount ?? 0}`
+                            : (treeMeta()?.childCount ?? 0)}
                         </span>
                       </Show>
                       <Show when={canCreateSub()}>
@@ -1122,12 +1225,12 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     <td class="table-add-col-td" />
                   </Show>
                 </tr>
-                <Show when={addingSubForId() === n.id}>
+                <Show when={isAddingSubFor(n.id)}>
                   <tr class="table-subitem-add-row">
                     <td colspan={totalColSpan()}>
                       <form
                         class="row"
-                        style={`gap: 6px; padding-left: ${((treeMeta?.depth ?? 0) + 1) * 18 + 24}px`}
+                        style={`gap: 6px; padding-left: ${((treeMeta()?.depth ?? 0) + 1) * 18 + 24}px`}
                         onSubmit={(e) => void submitInlineSubItem(e, n)}
                       >
                         <input
@@ -1175,9 +1278,12 @@ export function TableView(p: { ctx: CollectionCtx }) {
 
             const renderGroupHeader = (
               groupLabel: string,
-              count: number,
-              firstNode: TrackrNode | undefined,
+              countOrGet: number | (() => number),
+              firstNodeOrGet: TrackrNode | undefined | (() => TrackrNode | undefined),
             ) => {
+              const count = () => (typeof countOrGet === "function" ? countOrGet() : countOrGet);
+              const firstNode = () =>
+                typeof firstNodeOrGet === "function" ? firstNodeOrGet() : firstNodeOrGet;
               const isCollapsed = () => Boolean(collapsedGroups()[groupLabel]);
               const grpCol = () => activeView().groupBy ?? "";
               const canDropOnGroup = () => {
@@ -1198,8 +1304,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   return Boolean(agg && agg !== "none");
                 });
                 if (activeCols.length === 0) return [];
-                const groupRows =
-                  activeRowGroups()?.find(([lbl]) => lbl === groupLabel)?.[1] ?? [];
+                const groupRows = activeRowGroupMap()?.get(groupLabel) ?? [];
                 if (groupRows.length === 0) return [];
                 const form = effectiveModelForm();
                 const out: { col: string; text: string }[] = [];
@@ -1244,11 +1349,12 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     if (!draggedNode) return;
                     const col = grpCol();
                     if (!col) return;
+                    const fn = firstNode();
                     const rawTarget =
                       groupLabel === UNASSIGNED_GROUP
                         ? ""
-                        : firstNode?.props[col] !== undefined && firstNode.props[col] !== null && firstNode.props[col] !== ""
-                          ? firstNode.props[col]
+                        : fn?.props[col] !== undefined && fn.props[col] !== null && fn.props[col] !== ""
+                          ? fn.props[col]
                           : groupLabel;
                     props.onQuickPropChange(draggedNode, col, rawTarget);
                   }}
@@ -1274,7 +1380,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                           );
                         })()}
                       </Show>
-                      <span class="group-header-count">{count}</span>
+                      <span class="group-header-count">{count()}</span>
                       <For each={groupSummaries()}>
                         {(gs) => (
                           <span class="group-header-summary" title={`${gs.col}: ${gs.text}`}>
@@ -1292,7 +1398,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                             if (isCollapsed()) toggleGroupCollapsed(groupLabel);
                             // Prefill the stored value, not the label (a relation
                             // group shows the target's title but stores its id).
-                            const raw = firstNode?.props[grpCol()];
+                            const raw = firstNode()?.props[grpCol()];
                             openTableQuickAdd(
                               raw !== undefined && raw !== null && raw !== "" ? String(raw) : groupLabel,
                             );
@@ -1312,7 +1418,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                 when={activeRowGroups()}
                 fallback={
                   <Show
-                    when={subItemTreeRows()}
+                    when={subItemTreeState()}
                     fallback={
                       <>
                         <Show when={virtualTableWindow().topPad > 0}>
@@ -1337,17 +1443,27 @@ export function TableView(p: { ctx: CollectionCtx }) {
                       </>
                     }
                   >
-                    {(treeRows) => (
-                      <For each={treeRows()}>
-                        {(row) =>
-                          renderTableRow(row.node, {
-                            depth: row.depth,
-                            childCount: row.childCount,
-                            doneCount: row.doneCount,
-                          })
-                        }
+                    <>
+                      <Show when={virtualSubItemWindow().topPad > 0}>
+                        <tr aria-hidden="true">
+                          <td
+                            colspan={totalColSpan()}
+                            style={`height: ${virtualSubItemWindow().topPad}px; padding: 0; border: none`}
+                          />
+                        </tr>
+                      </Show>
+                      <For each={virtualSubItemWindow().items}>
+                        {(n) => renderTableRow(n, () => subItemTreeState()?.metaById.get(n.id))}
                       </For>
-                    )}
+                      <Show when={virtualSubItemWindow().bottomPad > 0}>
+                        <tr aria-hidden="true">
+                          <td
+                            colspan={totalColSpan()}
+                            style={`height: ${virtualSubItemWindow().bottomPad}px; padding: 0; border: none`}
+                          />
+                        </tr>
+                      </Show>
+                    </>
                   </Show>
                 }
               >
@@ -1381,22 +1497,37 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     </>
                   }
                 >
-                  <For each={activeRowGroups() ?? []}>
-                    {([groupLabel, groupNodes]) => {
+                  <For each={activeRowGroupLabels()}>
+                    {(groupLabel) => {
+                      const groupNodes = () => activeRowGroupMap()?.get(groupLabel) ?? [];
                       const isCollapsed = () => Boolean(collapsedGroups()[groupLabel]);
-                      const groupTree = () => buildTableSubItemTree(groupNodes, subItemField(), expandedParents());
+                      const groupTreeState = createMemo(() => {
+                        if (isCollapsed()) {
+                          return {
+                            nodes: [] as TrackrNode[],
+                            metaById: new Map<number, SubItemRowMeta>(),
+                          };
+                        }
+                        const built = buildTableSubItemTree(groupNodes(), subItemField(), expandedParents());
+                        const nodes: TrackrNode[] = new Array(built.length);
+                        const metaById = new Map<number, SubItemRowMeta>();
+                        for (let i = 0; i < built.length; i++) {
+                          const r = built[i];
+                          nodes[i] = r.node;
+                          metaById.set(r.node.id, {
+                            depth: r.depth,
+                            childCount: r.childCount,
+                            doneCount: r.doneCount,
+                          });
+                        }
+                        return { nodes, metaById };
+                      });
                       return (
                         <>
-                          {renderGroupHeader(groupLabel, groupNodes.length, groupNodes[0])}
+                          {renderGroupHeader(groupLabel, () => groupNodes().length, () => groupNodes()[0])}
                           <Show when={!isCollapsed()}>
-                            <For each={groupTree()}>
-                              {(row) =>
-                                renderTableRow(row.node, {
-                                  depth: row.depth,
-                                  childCount: row.childCount,
-                                  doneCount: row.doneCount,
-                                })
-                              }
+                            <For each={groupTreeState().nodes}>
+                              {(n) => renderTableRow(n, () => groupTreeState().metaById.get(n.id))}
                             </For>
                           </Show>
                         </>
@@ -1408,7 +1539,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
             );
           })()}
 
-          <Show when={visibleNodes().length === 0 && !quickAddExpanded()}>
+          <Show when={totalRowCount() === 0 && !quickAddExpanded()}>
             <tr>
               <td
                 colspan={
@@ -1592,12 +1723,12 @@ export function TableView(p: { ctx: CollectionCtx }) {
               </tr>
           </Show>
         </tbody>
-        <Show when={visibleNodes().length > 0}>
+        <Show when={totalRowCount() > 0}>
           <tfoot>
             <tr class="table-summary-row">
               <td class="table-summary-count">
                 <span class="muted">Count</span>{" "}
-                <strong>{visibleNodes().length}</strong>
+                <strong>{totalRowCount()}</strong>
               </td>
               <For each={visibleColumns()}>
                 {(col) => {
@@ -1629,7 +1760,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                       if (!summaryOptsProbed() || (foundDate && foundNum) || f?.widget === "checkbox") {
                         return { isDate: foundDate, hasNumericData: foundNum };
                       }
-                      const rows = visibleNodes();
+                      const rows = displayedNodes();
                       const needsPool = colNeedsPool(col);
                       const isComputed = Boolean(f && isComputedField(f));
                       const pool = needsPool ? poolNodes() : rows;

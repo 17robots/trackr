@@ -222,7 +222,7 @@ export async function runAutomationsAndFeaturesSuite(ctx: E2eFullCtx) {
       await sleep(100);
       const summary = ed.querySelector('[data-testid="auto-rule-summary"]')?.textContent ?? '';
       const target = ed.querySelector('.auto-step select')?.value;
-      button(ed, '×').click();
+      ed.querySelector('.modal-head button[title="Close"]').click();
       return { step: 'done', summary, target };
     })()`);
     assert(res.step === "done" && res.target === "matches", `Editor: ${JSON.stringify(res)}`);

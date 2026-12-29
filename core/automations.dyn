@@ -109,6 +109,7 @@ pub fn ensure_automation_tables(db: *const orm.Db) !io.IoErr in region {
     "CREATE TABLE IF NOT EXISTS automation_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, automation_id INTEGER NOT NULL, automation_name TEXT NOT NULL, trigger_kind TEXT NOT NULL, status TEXT NOT NULL, item_id INTEGER, started_at TEXT NOT NULL, finished_at TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', steps_json TEXT NOT NULL DEFAULT '[]')",
   )
   _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws ON automation_runs(workspace_id, id)") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws_auto ON automation_runs(workspace_id, automation_id, id)") catch 0
   try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS automation_cursor (workspace_id INTEGER PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE, last_seq INTEGER NOT NULL)",
@@ -297,6 +298,7 @@ fn insert_run(eng: *Engine, run: AutomationRun) i64!io.IoErr in region {
   }
   id_row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
   prune_runs(eng, run.workspace_id)
+  notify_run_hook(eng.boot_nonce, run.workspace_id, id_row.id)
   return id_row.id
 }
 

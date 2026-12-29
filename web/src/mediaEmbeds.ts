@@ -130,6 +130,15 @@ export function getCachedBookmarkUnfurl(url: string): BookmarkUnfurl | null | un
   return bookmarkUnfurlCache.get(url);
 }
 
+function setBookmarkUnfurlCache(url: string, val: BookmarkUnfurl | null): void {
+  bookmarkUnfurlCache.delete(url);
+  if (bookmarkUnfurlCache.size >= 128) {
+    const oldest = bookmarkUnfurlCache.keys().next().value;
+    if (oldest !== undefined) bookmarkUnfurlCache.delete(oldest);
+  }
+  bookmarkUnfurlCache.set(url, val);
+}
+
 export async function fetchBookmarkUnfurl(
   url: string,
   apiBaseUrl?: string,
@@ -147,7 +156,7 @@ export async function fetchBookmarkUnfurl(
         credentials: "same-origin",
       });
       if (!res.ok) {
-        bookmarkUnfurlCache.set(url, null);
+        setBookmarkUnfurlCache(url, null);
         return null;
       }
       const data = (await res.json()) as Partial<BookmarkUnfurl>;
@@ -159,11 +168,7 @@ export async function fetchBookmarkUnfurl(
         image: typeof data.image === "string" ? data.image : "",
         favicon: typeof data.favicon === "string" ? data.favicon : "",
       };
-      if (bookmarkUnfurlCache.size > 128) {
-        const oldest = bookmarkUnfurlCache.keys().next().value;
-        if (oldest !== undefined) bookmarkUnfurlCache.delete(oldest);
-      }
-      bookmarkUnfurlCache.set(url, result);
+      setBookmarkUnfurlCache(url, result);
       return result;
     } catch {
       return null;

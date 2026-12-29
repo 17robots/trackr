@@ -36,6 +36,8 @@ import { rankSidebarFilterHits } from "./paletteHelpers";
 
 export interface SidebarProps {
   nodes: TrackrNode[];
+  /** Shared O(1) structural node index from App; falls back to building locally if omitted. */
+  structuralNodesById?: Map<number, TrackrNode>;
   /** Top-level pages of the tree, in sidebar order. */
   rootPages: TrackrNode[];
   /** Pages and collections hidden from the main sidebar tree (`_sidebar_hidden`). */
@@ -313,10 +315,12 @@ export function Sidebar(props: SidebarProps) {
     props.currentPageId ? nodesById().get(props.currentPageId) ?? null : null,
   );
   const currentHeadings = createMemo(() => {
+    if (addBookmarkTarget() === null) return [];
     const n = currentActiveNode();
     return n ? extractDocumentHeadings(n.body_md || "") : [];
   });
   const currentBlockIds = createMemo(() => {
+    if (addBookmarkTarget() === null) return [];
     const body = currentActiveNode()?.body_md ?? "";
     if (!body) return [] as Array<{ id: string; snippet: string }>;
     const out: Array<{ id: string; snippet: string }> = [];
@@ -395,6 +399,7 @@ export function Sidebar(props: SidebarProps) {
   const filterTerm = () => treeFilter().trim().toLowerCase();
 
   const nodesById = createMemo(() => {
+    if (props.structuralNodesById) return props.structuralNodesById;
     const m = new Map<number, TrackrNode>();
     for (const n of props.nodes) m.set(n.id, n);
     return m;
@@ -441,8 +446,7 @@ export function Sidebar(props: SidebarProps) {
     }
   }
 
-  interface FlatSidebarTreeRow {
-    page: TrackrNode;
+  interface FlatSidebarTreeMeta {
     depth: number;
     hasChildren: boolean;
     expanded: boolean;
@@ -458,33 +462,40 @@ export function Sidebar(props: SidebarProps) {
   const [treeRowHeight, setTreeRowHeight] = createSignal(28);
 
   // Flatten the visible expanded page tree once per structural/expand/sort change so each parent's
-  // children are sorted once and large trees (>80 visible rows) render only the visible window.
-  const flatTreeRows = createMemo<FlatSidebarTreeRow[]>(() => {
+  // children are sorted once, `<For>` keys directly on stable `TrackrNode` identity (zero DOM
+  // teardown of unrelated rows on folder toggle), and large trees (>80 rows) virtualize smoothly.
+  const flatTreeState = createMemo<{
+    pages: TrackrNode[];
+    metaById: Map<number, FlatSidebarTreeMeta>;
+    hasAnyCollapsed: boolean;
+  }>(() => {
     const exp = props.expanded;
-    const out: FlatSidebarTreeRow[] = [];
-    const visited = new Set<number>();
+    const pages: TrackrNode[] = [];
+    const metaById = new Map<number, FlatSidebarTreeMeta>();
+    let hasAnyCollapsed = false;
     const visit = (list: TrackrNode[], depth: number) => {
       for (let i = 0; i < list.length; i++) {
         const page = list[i];
-        if (visited.has(page.id)) continue;
-        visited.add(page.id);
+        if (metaById.has(page.id)) continue;
         const rawKids = props.childPages(page.id);
         const hasChildren = rawKids.length > 0;
         const isExp = hasChildren && Boolean(exp[page.id]);
-        out.push({ page, depth, hasChildren, expanded: isExp });
+        if (hasChildren && !isExp) hasAnyCollapsed = true;
+        pages.push(page);
+        metaById.set(page.id, { depth, hasChildren, expanded: isExp });
         if (isExp && depth < 32) {
           visit(sortPages(rawKids), depth + 1);
         }
       }
     };
     visit(sortedRootPages(), 0);
-    return out;
+    return { pages, metaById, hasAnyCollapsed };
   });
 
   createEffect(
     () => ({
       scrollEl: sidebarScrollEl(),
-      enabled: flatTreeRows().length > SIDEBAR_VIRTUAL_MIN_ROWS,
+      enabled: flatTreeState().pages.length > SIDEBAR_VIRTUAL_MIN_ROWS,
     }),
     ({ scrollEl, enabled }) => {
       if (!scrollEl || !enabled) return;
@@ -522,9 +533,9 @@ export function Sidebar(props: SidebarProps) {
     () => props.sidebarRenameId,
     (renameId) => {
       if (renameId === null) return;
-      const rows = flatTreeRows();
+      const rows = flatTreeState().pages;
       if (rows.length <= SIDEBAR_VIRTUAL_MIN_ROWS) return;
-      const idx = rows.findIndex((r) => r.page.id === renameId);
+      const idx = rows.findIndex((p) => p.id === renameId);
       const scrollEl = sidebarScrollEl();
       const treeEl = treeContainerEl();
       if (idx < 0 || !scrollEl) return;
@@ -538,34 +549,43 @@ export function Sidebar(props: SidebarProps) {
     },
   );
 
-  const virtualTreeWindow = createMemo(() => {
-    const rows = flatTreeRows();
-    if (rows.length <= SIDEBAR_VIRTUAL_MIN_ROWS) {
-      return { items: rows, topPad: 0, bottomPad: 0 };
-    }
-    const rowH = Math.max(20, treeRowHeight());
-    const scrollEl = sidebarScrollEl();
-    const treeEl = treeContainerEl();
-    const treeOffsetTop =
-      scrollEl && treeEl ? Math.max(0, treeEl.offsetTop - scrollEl.offsetTop) : 0;
-    const relTop = Math.max(0, treeScrollTop() - treeOffsetTop);
-    const vpH = Math.max(240, treeViewportH());
-    const startIdx = Math.max(0, Math.floor(relTop / rowH) - SIDEBAR_VIRTUAL_OVERSCAN);
-    const endIdx = Math.min(
-      rows.length,
-      Math.ceil((relTop + vpH) / rowH) + SIDEBAR_VIRTUAL_OVERSCAN,
-    );
-    return {
-      items: rows.slice(startIdx, endIdx),
-      topPad: startIdx * rowH,
-      bottomPad: Math.max(0, (rows.length - endIdx) * rowH),
-    };
-  });
+  const virtualTreeWindow = createMemo(
+    () => {
+      const rows = flatTreeState().pages;
+      if (rows.length <= SIDEBAR_VIRTUAL_MIN_ROWS) {
+        return { items: rows, topPad: 0, bottomPad: 0 };
+      }
+      const rowH = Math.max(20, treeRowHeight());
+      const scrollEl = sidebarScrollEl();
+      const treeEl = treeContainerEl();
+      const treeOffsetTop =
+        scrollEl && treeEl ? Math.max(0, treeEl.offsetTop - scrollEl.offsetTop) : 0;
+      const relTop = Math.max(0, treeScrollTop() - treeOffsetTop);
+      const vpH = Math.max(240, treeViewportH());
+      const startIdx = Math.max(0, Math.floor(relTop / rowH) - SIDEBAR_VIRTUAL_OVERSCAN);
+      const endIdx = Math.min(
+        rows.length,
+        Math.ceil((relTop + vpH) / rowH) + SIDEBAR_VIRTUAL_OVERSCAN,
+      );
+      return {
+        items: rows.slice(startIdx, endIdx),
+        topPad: startIdx * rowH,
+        bottomPad: Math.max(0, (rows.length - endIdx) * rowH),
+      };
+    },
+    {
+      equals: (a, b) =>
+        a.topPad === b.topPad &&
+        a.bottomPad === b.bottomPad &&
+        shallowArrayEqual(a.items, b.items),
+    },
+  );
 
-  function renderFlatTreeRow(row: FlatSidebarTreeRow) {
-    const page = row.page;
-    const hasChildren = row.hasChildren;
-    const isExp = row.expanded;
+  function renderFlatTreeRow(page: TrackrNode) {
+    const meta = () => flatTreeState().metaById.get(page.id);
+    const depth = () => meta()?.depth ?? 0;
+    const hasChildren = () => meta()?.hasChildren ?? false;
+    const isExp = () => meta()?.expanded ?? false;
     const isActive = () =>
       isActivePage(page.id) &&
       props.containerTab === "page" &&
@@ -586,13 +606,13 @@ export function Sidebar(props: SidebarProps) {
         ]
           .filter(Boolean)
           .join(" ")}
-        style={row.depth > 0 ? `padding-left: ${7 + row.depth * 17}px` : undefined}
+        style={depth() > 0 ? `padding-left: ${7 + depth() * 17}px` : undefined}
         data-sidebar-node-id={page.id}
         data-parent-id={page.parent_id ?? ""}
-        data-depth={row.depth}
+        data-depth={depth()}
         role="treeitem"
-        aria-level={row.depth + 1}
-        aria-expanded={hasChildren ? (isExp ? "true" : "false") : undefined}
+        aria-level={depth() + 1}
+        aria-expanded={hasChildren() ? (isExp() ? "true" : "false") : undefined}
         tabindex={0}
         draggable={isRenaming() || !canEdit() ? "false" : "true"}
         title="Click to open · Double-click to rename · Drag to reorder · Right-click for options"
@@ -672,13 +692,13 @@ export function Sidebar(props: SidebarProps) {
         <span
           class="tree-chevron"
           onClick={(e) => {
-            if (!hasChildren) return;
+            if (!hasChildren()) return;
             e.stopPropagation();
             props.onToggleExpanded(page.id);
           }}
         >
-          <Show when={hasChildren}>
-            <IconChevron size={11} open={isExp} />
+          <Show when={hasChildren()}>
+            <IconChevron size={11} open={isExp()} />
           </Show>
         </span>
         <Show when={sidebarIconOf(page)}>
@@ -790,11 +810,9 @@ export function Sidebar(props: SidebarProps) {
   // Filtering shows every matching page (fuzzy ranked), collection rows included, in one list.
   const filterHits = createMemo(() => rankSidebarFilterHits(props.nodes, treeFilter(), 50));
 
-  // If any branch in the vault is collapsed, at least one visible row in flatTreeRows has
-  // children and is collapsed — O(visible rows) instead of scanning all 10k nodes.
-  const hasCollapsedBranch = createMemo(() =>
-    flatTreeRows().some((r) => r.hasChildren && !r.expanded),
-  );
+  // If any branch in the vault is collapsed, at least one visible row in flatTreeState has
+  // children and is collapsed — O(1) read from the tree memo.
+  const hasCollapsedBranch = () => flatTreeState().hasAnyCollapsed;
 
   function renderBookmarkAdder(target: string | "root") {
     const cur = () => currentActiveNode();
@@ -1109,8 +1127,8 @@ export function Sidebar(props: SidebarProps) {
                     } else {
                       setAddingFolder(false);
                       setAddBookmarkKind(currentActiveNode() ? "heading" : "search");
-                      setAddBookmarkValue(currentHeadings()[0]?.text ?? "");
                       setAddBookmarkTarget("root");
+                      setAddBookmarkValue(currentHeadings()[0]?.text ?? "");
                     }
                   }}
                 >
@@ -1242,8 +1260,8 @@ export function Sidebar(props: SidebarProps) {
                               setAddBookmarkTarget(null);
                             } else {
                               setAddBookmarkKind(currentActiveNode() ? "node" : "search");
-                              setAddBookmarkValue(currentHeadings()[0]?.text ?? "");
                               setAddBookmarkTarget(folder.id);
+                              setAddBookmarkValue(currentHeadings()[0]?.text ?? "");
                             }
                           }}
                         >

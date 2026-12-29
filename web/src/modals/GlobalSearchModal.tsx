@@ -1,3 +1,4 @@
+import "../styles/07-modals-lazy.css";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { Model, PropValue, TrackrNode } from "../api";
 import { canEdit } from "../app/access";
@@ -19,6 +20,7 @@ import {
 } from "../vaultRefactor";
 import { pageIcon, type PageView } from "../pageView";
 import { NodePreviewPane } from "../NodePreviewPane";
+import { IconX } from "../Icons";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
 import {
   bookmarkMatchesKey,
@@ -99,7 +101,7 @@ function loadSavedSearchMode(hasServerSearch: boolean): SearchMode {
   if (!hasServerSearch) return "fts";
   try {
     const raw = localStorage.getItem(SEARCH_MODE_STORAGE_KEY);
-    if (raw === "fts" || raw === "hybrid" || raw === "semantic") return raw;
+    if (raw === "fts") return "fts";
   } catch {
     // ignore storage errors
   }
@@ -515,36 +517,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                 Tags
               </button>
             </div>
-            <Show when={modalTab() === "search" && props.onServerSearch}>
-              <div class="segmented" role="group" aria-label="Search ranking mode" style="margin-left: 8px">
-                <For
-                  each={
-                    [
-                      ["fts", "Keyword", "Exact substring, operator, and FTS5 keyword search"],
-                      ["hybrid", "Hybrid", "Combines FTS5 keyword search with local semantic similarity (RRF)"],
-                      ["semantic", "Semantic", "Conceptual & paraphrase similarity using local vector embeddings"],
-                    ] as const
-                  }
-                >
-                  {([modeKey, label, title]) => (
-                    <button
-                      type="button"
-                      class={searchMode() === modeKey ? "active" : ""}
-                      title={title}
-                      onClick={() => {
-                        setSearchMode(modeKey);
-                        setActiveHitIdx(0);
-                      }}
-                    >
-                      {label}
-                    </button>
-                  )}
-                </For>
-              </div>
-            </Show>
-            <button type="button" class="icon-btn" style="margin-left: auto" title="Close (Esc)" aria-label="Close" onClick={props.onClose}>
-              ×
-            </button>
+            <button type="button" class="icon-btn" style="margin-left: auto" title="Close (Esc)" aria-label="Close" onClick={props.onClose}><IconX size={14} /></button>
           </div>
 
           <Show when={modalTab() === "search"}>
@@ -629,6 +602,24 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                   </button>
                 );
               })()}
+            </Show>
+            <Show when={props.onServerSearch}>
+              <button
+                type="button"
+                class={searchMode() === "fts" ? "ghost-tool active" : "ghost-tool"}
+                title={
+                  searchMode() === "fts"
+                    ? "Exact match only (click to include fuzzy & similar matches)"
+                    : "Fuzzy matching on (click for exact keyword match only)"
+                }
+                aria-pressed={searchMode() === "fts" ? "true" : "false"}
+                onClick={() => {
+                  setSearchMode(searchMode() === "fts" ? "hybrid" : "fts");
+                  setActiveHitIdx(0);
+                }}
+              >
+                Exact
+              </button>
             </Show>
             <button
               type="button"
@@ -949,7 +940,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
               fallback={
                 <div class="gsearch-empty muted">
                   {serverSearching()
-                    ? `Searching (${searchMode()})…`
+                    ? "Searching…"
                     : `No matches found for "${query().trim()}".`}
                 </div>
               }
@@ -1001,9 +992,9 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                           >
                             <span
                               class="gsearch-semantic-badge"
-                              title="Matched by local semantic similarity"
+                              title="Matched by fuzzy & similar-word similarity"
                             >
-                              Semantic
+                              Similar
                             </span>
                           </Show>
                         </button>

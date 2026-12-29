@@ -9,7 +9,9 @@ import {
   type TrackrNode,
 } from "./api";
 import { parseHttpUrl } from "./collectionEngine";
+import { isPlainPillLabel } from "./markdownHelpers";
 import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
+export { isPlainPillLabel };
 import { createPointerHoverGuard } from "./pointerHoverGuard";
 
 type WikilinkSegment =
@@ -106,45 +108,17 @@ export function SelectPillLabel(props: {
   onOpenWikilink?: (targetTitle: string, inNewTab?: boolean) => void;
   disableNav?: boolean;
 }) {
-  const parsed = createMemo(() => parseWikilinkValue(props.value));
-  const titleSet = () => getNodeTitleSet(props.allNodes);
+  const parsed = createMemo(() =>
+    isPlainPillLabel(props.value) ? null : parseWikilinkValue(props.value),
+  );
   const exists = () => {
     const wl = parsed();
-    if (wl) return titleSet().has(wl.target.toLowerCase());
-    const clean = props.value.trim().toLowerCase();
-    return Boolean(clean && titleSet().has(clean));
+    if (!wl) return false;
+    return getNodeTitleSet(props.allNodes).has(wl.target.toLowerCase());
   };
 
   return (
-    <Show
-      when={parsed()}
-      fallback={
-        <>
-          <span>{props.value}</span>
-          <Show when={!props.disableNav && props.onOpenWikilink && exists()}>
-            <button
-              type="button"
-              class="pill-wl-jump auto-match"
-              title={`Open page "${props.value}" (⌘-click for new tab)`}
-              onClick={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                props.onOpenWikilink?.(props.value.trim(), e.metaKey || e.ctrlKey);
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1) {
-                  e.stopPropagation();
-                  e.preventDefault();
-                  props.onOpenWikilink?.(props.value.trim(), true);
-                }
-              }}
-            >
-              ↗
-            </button>
-          </Show>
-        </>
-      }
-    >
+    <Show when={parsed()} fallback={<span>{props.value}</span>}>
       {(wl) => (
         <>
           <span class={exists() ? "pill-wl-label" : "pill-wl-label unresolved"}>

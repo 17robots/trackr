@@ -38,7 +38,7 @@ import {
   IconX,
   IconZap,
 } from "./Icons";
-import { useTheme } from "./theme";
+import { MONO_FONT_FAMILY, SERIF_FONT_FAMILY, useTheme } from "./theme";
 import {
   isBackingList,
   isInternalPropKey,
@@ -2249,7 +2249,7 @@ const styles = StyleSheet.create({
   },
   richCardTag: {
     fontSize: 10.5,
-    fontFamily: "monospace",
+    fontFamily: MONO_FONT_FAMILY,
     fontWeight: "700",
     letterSpacing: 0.4,
   },
@@ -2274,13 +2274,13 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   mathDisplayText: {
-    fontFamily: "serif",
+    fontFamily: SERIF_FONT_FAMILY,
     fontSize: 18,
     lineHeight: 28,
     textAlign: "center",
   },
   monoSource: {
-    fontFamily: "monospace",
+    fontFamily: MONO_FONT_FAMILY,
     fontSize: 12.5,
     lineHeight: 19,
   },

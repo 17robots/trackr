@@ -1,0 +1,1316 @@
+// Pure-Dyn PostgreSQL v3 wire protocol (pgwire) driver for dyn-orm.
+//
+// Zero external C/libpq dependencies: built directly on Dyn's native `std/net`,
+// `std/net/dns`, `std/net/tls` (TLS 1.3), `core/crypto/{sha256,hmac}`, and
+// `std/crypto/random`.
+//
+// Supports:
+//   - `postgres://` / `postgresql://` DSNs (host, port, user, password, database, sslmode, schema)
+//   - Plain TCP + PostgreSQL SSLRequest -> TLS 1.3 upgrade (`sslmode=require|prefer|verify-full|disable`)
+//   - Authentication: Trust (0), CleartextPassword (3), MD5Password (5), SASL SCRAM-SHA-256 (10/11/12)
+//   - Simple Query (`'Q'`) for multi-statement DDL scripts (when `params.len == 0`)
+//   - Extended Query (`Parse`/`Bind`/`Describe`/`Execute`/`Sync`) for parameterized SQL (`$1, $2, ...`)
+//   - Typed OID decoding (`bool`, `int2/4/8`, `float4/8/numeric`, `bytea` `\x...`, `text`/`json`/`uuid`)
+//   - Compatibility rewrites for `INSERT OR IGNORE INTO ...` and `last_insert_rowid()` -> `lastval()`
+
+use "core/bytes"
+use crypto_core "core/crypto/core"
+use hmac "core/crypto/hmac"
+use "core/crypto/sha256"
+use base64 "core/encoding/base64"
+use hex "core/encoding/hex"
+use "core/io"
+use "core/parse"
+use "core/slice"
+use "core/strings"
+use random "std/crypto/random"
+use net "std/net"
+use dns "std/net/dns"
+use socket "std/net/socket"
+use tls "std/net/tls"
+use time "std/time"
+use orm "../orm"
+
+const PgProtocolV3: u32 = 196608 // (3 << 16) | 0
+const PgSslRequestCode: u32 = 80877103 // (1234 << 16) | 5679
+
+// Common PostgreSQL type OIDs.
+const OidBool: u32 = 16
+const OidBytea: u32 = 17
+const OidInt8: u32 = 20
+const OidInt2: u32 = 21
+const OidInt4: u32 = 23
+const OidFloat4: u32 = 700
+const OidFloat8: u32 = 701
+const OidNumeric: u32 = 1700
+
+pub struct DsnConfig {
+  host: str,
+  port: u16,
+  user: str,
+  password: str,
+  database: str,
+  sslmode: str,
+  schema: str,
+}
+
+pub const PgStmtCacheSlots: usize = 64
+pub const PgStmtCacheMaxSql: usize = 2048
+const PgReadBufSize: usize = 65536
+
+pub struct CacheStats {
+  hits: usize,
+  misses: usize,
+  evictions: usize,
+  active: usize,
+}
+
+struct PgCachedStmt {
+  sql_buf: [PgStmtCacheMaxSql]u8,
+  sql_len: usize,
+  sql_hash: u64,
+  last_used: u64,
+  used: bool,
+}
+
+nocopy struct Conn {
+  tcp: net.Connection,
+  tls_session: *tls.Session,
+  use_tls: bool,
+  was_tls: bool,
+  closed: bool,
+  tx_status: u8,
+  rbuf: [PgReadBufSize]u8,
+  rpos: usize,
+  rlen: usize,
+  stmts: [PgStmtCacheSlots]PgCachedStmt,
+  stmt_clock: u64,
+  stmt_hits: usize,
+  stmt_misses: usize,
+  stmt_evictions: usize,
+  stmt_active: usize,
+  dsn_buf: [1024]u8,
+  dsn_len: usize,
+  last_err_buf: [512]u8,
+  last_err_len: usize,
+}
+
+fn pg_fnv1a_64(data: []const u8) u64 {
+  h: u64 = 14695981039346656037
+  for b in data {
+    h = #wrapping((h ^ #cast(u64, b)) * 1099511628211)
+  }
+  return h
+}
+
+pub fn cache_stats(db: *const orm.Db) CacheStats {
+  if db == nil || db.dialect != .Postgres { return CacheStats{} }
+  conn := orm.db_state<Conn>(db)
+  if conn == nil { return CacheStats{} }
+  return CacheStats{
+    hits: conn.stmt_hits,
+    misses: conn.stmt_misses,
+    evictions: conn.stmt_evictions,
+    active: conn.stmt_active,
+  }
+}
+
+fn pg_clear_stmt_cache(conn: *Conn) {
+  for i in 0..PgStmtCacheSlots {
+    conn.stmts[i].used = false
+    conn.stmts[i].sql_len = 0
+    conn.stmts[i].sql_hash = 0
+    conn.stmts[i].last_used = 0
+  }
+  conn.stmt_clock = 0
+  conn.stmt_active = 0
+}
+
+fn pg_stmt_name(slot_idx: usize, buf: *[8]u8) str {
+  buf.*[0] = 's'
+  if slot_idx < 10 {
+    buf.*[1] = #cast(u8, '0' + slot_idx)
+    return strings.from_bytes(buf.*[..2])
+  }
+  buf.*[1] = #cast(u8, '0' + (slot_idx / 10))
+  buf.*[2] = #cast(u8, '0' + (slot_idx % 10))
+  return strings.from_bytes(buf.*[..3])
+}
+
+// --- Big-endian wire helpers ---
+
+fn push_be_u16(buf: *[..]u8, v: u16) in region {
+  #push(buf, #cast(u8, (v >> 8) & 0xff))
+  #push(buf, #cast(u8, v & 0xff))
+}
+
+fn push_be_u32(buf: *[..]u8, v: u32) in region {
+  #push(buf, #cast(u8, (v >> 24) & 0xff))
+  #push(buf, #cast(u8, (v >> 16) & 0xff))
+  #push(buf, #cast(u8, (v >> 8) & 0xff))
+  #push(buf, #cast(u8, v & 0xff))
+}
+
+fn push_be_i32(buf: *[..]u8, v: i32) in region {
+  push_be_u32(buf, #cast(u32, v))
+}
+
+fn write_be_u32_at(buf: []u8, offset: usize, v: u32) {
+  buf[offset] = #cast(u8, (v >> 24) & 0xff)
+  buf[offset + 1] = #cast(u8, (v >> 16) & 0xff)
+  buf[offset + 2] = #cast(u8, (v >> 8) & 0xff)
+  buf[offset + 3] = #cast(u8, v & 0xff)
+}
+
+fn read_be_u16(b: []const u8, off: usize) u16 {
+  return (#cast(u16, b[off]) << 8) | #cast(u16, b[off + 1])
+}
+
+fn read_be_u32(b: []const u8, off: usize) u32 {
+  return (#cast(u32, b[off]) << 24) |
+    (#cast(u32, b[off + 1]) << 16) |
+    (#cast(u32, b[off + 2]) << 8) |
+    #cast(u32, b[off + 3])
+}
+
+fn read_be_i32(b: []const u8, off: usize) i32 {
+  return #cast(i32, read_be_u32(b, off))
+}
+
+fn push_cstr(buf: *[..]u8, s: str) in region {
+  for c in s { #push(buf, c) }
+  #push(buf, 0)
+}
+
+fn push_bytes(buf: *[..]u8, data: []const u8) in region {
+  for b in data { #push(buf, b) }
+}
+
+fn set_last_error(conn: *Conn, msg: str) {
+  if conn == nil { return }
+  n := msg.len
+  if n > conn.last_err_buf.len { n = conn.last_err_buf.len }
+  conn.last_err_len = slice.copy(conn.last_err_buf[..n], msg[..n])
+}
+
+pub fn last_error(db: *const orm.Db) str {
+  if db == nil || db.dialect != .Postgres { return "" }
+  conn := orm.db_state<Conn>(db)
+  if conn == nil || conn.last_err_len == 0 { return "" }
+  return strings.from_bytes(conn.last_err_buf[..conn.last_err_len])
+}
+
+// --- DSN parser (postgres://user:pass@host:5432/db?sslmode=prefer&schema=public) ---
+
+fn hex_nibble(c: u8) i32 {
+  if c >= '0' && c <= '9' { return #cast(i32, c - '0') }
+  if c >= 'a' && c <= 'f' { return #cast(i32, c - 'a' + 10) }
+  if c >= 'A' && c <= 'F' { return #cast(i32, c - 'A' + 10) }
+  return -1
+}
+
+fn percent_decode(s: str) str in region {
+  out: [..]u8
+  #reserve(&out, s.len)
+  i: usize = 0
+  for i < s.len {
+    if s[i] == '%' && i + 2 < s.len {
+      hi := hex_nibble(s[i + 1])
+      lo := hex_nibble(s[i + 2])
+      if hi >= 0 && lo >= 0 {
+        #push(&out, #cast(u8, (hi << 4) | lo))
+        i += 3
+        continue
+      }
+    }
+    #push(&out, s[i])
+    i += 1
+  }
+  return #cast(str, out[..])
+}
+
+pub fn parse_dsn(raw: str) DsnConfig!io.IoErr in region {
+  s := strings.trim(raw)
+  rest := s
+  if strings.starts_with(s, "postgres://") {
+    rest = s[11..]
+  } else if strings.starts_with(s, "postgresql://") {
+    rest = s[13..]
+  } else {
+    fail .InvalidInput
+  }
+
+  cfg := DsnConfig{
+    host: "127.0.0.1",
+    port: 5432,
+    user: "postgres",
+    password: "",
+    database: "trackr",
+    sslmode: "prefer",
+    schema: "public",
+  }
+
+  // Split query string
+  query := ""
+  qidx: usize = rest.len
+  for i in 0..rest.len {
+    if rest[i] == '?' {
+      qidx = i
+      break
+    }
+  }
+  if qidx < rest.len {
+    query = rest[qidx + 1..]
+    rest = rest[..qidx]
+  }
+
+  // Split authority / database path
+  slash: usize = rest.len
+  for i in 0..rest.len {
+    if rest[i] == '/' {
+      slash = i
+      break
+    }
+  }
+  authority := rest[..slash]
+  if slash < rest.len && slash + 1 < rest.len {
+    cfg.database = percent_decode(rest[slash + 1..])
+  }
+
+  // Split userinfo @ hostport (use last '@' so passwords containing '@' work)
+  hostport := authority
+  at_idx: usize = authority.len
+  for i in 0..authority.len {
+    if authority[i] == '@' { at_idx = i }
+  }
+  if at_idx < authority.len {
+    userinfo := authority[..at_idx]
+    hostport = authority[at_idx + 1..]
+    colon: usize = userinfo.len
+    for i in 0..userinfo.len {
+      if userinfo[i] == ':' {
+        colon = i
+        break
+      }
+    }
+    if colon < userinfo.len {
+      if colon > 0 { cfg.user = percent_decode(userinfo[..colon]) }
+      cfg.password = percent_decode(userinfo[colon + 1..])
+    } else if userinfo.len > 0 {
+      cfg.user = percent_decode(userinfo)
+    }
+  }
+
+  // Host & port (supporting IPv6 [::1]:5432)
+  if hostport.len > 0 {
+    if hostport[0] == '[' {
+      rb: usize = hostport.len
+      for i in 1..hostport.len {
+        if hostport[i] == ']' {
+          rb = i
+          break
+        }
+      }
+      if rb < hostport.len {
+        cfg.host = hostport[1..rb]
+        if rb + 2 <= hostport.len && hostport[rb + 1] == ':' {
+          p := parse.value<u16>(hostport[rb + 2..]) catch { fail .InvalidInput }
+          if p == 0 { fail .InvalidInput }
+          cfg.port = p
+        }
+      }
+    } else {
+      colon: usize = hostport.len
+      for i in 0..hostport.len {
+        if hostport[i] == ':' {
+          colon = i
+          break
+        }
+      }
+      if colon < hostport.len {
+        if colon > 0 { cfg.host = hostport[..colon] }
+        p := parse.value<u16>(hostport[colon + 1..]) catch { fail .InvalidInput }
+        if p == 0 { fail .InvalidInput }
+        cfg.port = p
+      } else {
+        cfg.host = hostport
+      }
+    }
+  }
+
+  // Query parameters
+  if query.len > 0 {
+    pos: usize = 0
+    for pos < query.len {
+      amp: usize = query.len
+      for i in pos..query.len {
+        if query[i] == '&' {
+          amp = i
+          break
+        }
+      }
+      pair := query[pos..amp]
+      pos = amp + 1
+      eq: usize = pair.len
+      for i in 0..pair.len {
+        if pair[i] == '=' {
+          eq = i
+          break
+        }
+      }
+      if eq < pair.len {
+        k := strings.trim(pair[..eq])
+        v := percent_decode(strings.trim(pair[eq + 1..]))
+        if k == "sslmode" && v.len > 0 { cfg.sslmode = v }
+        if (k == "schema" || k == "search_path") && v.len > 0 { cfg.schema = v }
+        if k == "user" && v.len > 0 { cfg.user = v }
+        if k == "password" { cfg.password = v }
+      }
+    }
+  }
+
+  if cfg.host.len == 0 || cfg.database.len == 0 { fail .InvalidInput }
+  return cfg
+}
+
+// --- Transport I/O (raw TCP or TLS 1.3) ---
+
+fn transport_write(conn: *Conn, data: []const u8) !io.IoErr {
+  if conn.closed { fail .InvalidInput }
+  if conn.use_tls && conn.tls_session != nil {
+    written: usize = 0
+    for written < data.len {
+      n := try tls.write(conn.tls_session, data[written..])
+      if n == 0 { fail .System(-32) }
+      written += n
+    }
+    return
+  }
+  try net.connection_write(&conn.tcp, data)
+}
+
+fn transport_read_unbuffered_exact(conn: *Conn, dst: []u8) !io.IoErr {
+  if conn.closed { fail .InvalidInput }
+  got: usize = 0
+  for got < dst.len {
+    n: usize = 0
+    if conn.use_tls && conn.tls_session != nil {
+      n = try tls.read(conn.tls_session, dst[got..])
+    } else {
+      n = try net.connection_read(&conn.tcp, dst[got..])
+    }
+    if n == 0 { fail .System(-104) }
+    got += n
+  }
+}
+
+fn transport_read_exact(conn: *Conn, dst: []u8) !io.IoErr {
+  if conn.closed { fail .InvalidInput }
+  got: usize = 0
+  for got < dst.len {
+    avail := conn.rlen - conn.rpos
+    if avail > 0 {
+      take := dst.len - got
+      if take > avail { take = avail }
+      _ = slice.copy(dst[got..got + take], conn.rbuf[conn.rpos..conn.rpos + take])
+      conn.rpos += take
+      got += take
+      if conn.rpos == conn.rlen {
+        conn.rpos = 0
+        conn.rlen = 0
+      }
+      continue
+    }
+    rem := dst.len - got
+    if rem >= PgReadBufSize / 2 {
+      n: usize = 0
+      if conn.use_tls && conn.tls_session != nil {
+        n = try tls.read(conn.tls_session, dst[got..])
+      } else {
+        n = try net.connection_read(&conn.tcp, dst[got..])
+      }
+      if n == 0 { fail .System(-104) }
+      got += n
+      continue
+    }
+    n: usize = 0
+    if conn.use_tls && conn.tls_session != nil {
+      n = try tls.read(conn.tls_session, conn.rbuf[..])
+    } else {
+      n = try net.connection_read(&conn.tcp, conn.rbuf[..])
+    }
+    if n == 0 { fail .System(-104) }
+    conn.rpos = 0
+    conn.rlen = n
+  }
+}
+
+struct PgMessage {
+  tag: u8,
+  payload: []u8,
+}
+
+fn read_pg_message(conn: *Conn) PgMessage!io.IoErr in region {
+  hdr: [5]u8
+  try transport_read_exact(conn, hdr[..])
+  tag := hdr[0]
+  mlen := read_be_u32(hdr[..], 1)
+  if mlen < 4 || mlen > 64 * 1024 * 1024 {
+    set_last_error(conn, "invalid postgres frame length")
+    fail .InvalidInput
+  }
+  body_len := #cast(usize, mlen - 4)
+  body := #alloc([]u8, body_len)
+  if body_len > 0 {
+    try transport_read_exact(conn, body)
+  }
+  return PgMessage{ tag: tag, payload: body }
+}
+
+fn parse_pg_error(payload: []const u8) str in region {
+  msg := ""
+  code := ""
+  i: usize = 0
+  for i < payload.len {
+    field_type := payload[i]
+    if field_type == 0 { break }
+    i += 1
+    start := i
+    for i < payload.len && payload[i] != 0 { i += 1 }
+    val := strings.from_bytes(payload[start..i])
+    if i < payload.len { i += 1 }
+    if field_type == 'M' { msg = val }
+    if field_type == 'C' { code = val }
+  }
+  if code.len > 0 && msg.len > 0 {
+    return strings.format("PG {}: {}", code, msg)
+  }
+  if msg.len > 0 { return #clone(msg) }
+  return "postgres error"
+}
+
+// --- RFC 1321 MD5 (for PostgreSQL AuthenticationMD5Password) ---
+
+fn md5_rotl(x: u32, s: u32) u32 {
+  v := #cast(u64, x)
+  return #cast(u32, ((v << #cast(u64, s)) | (v >> #cast(u64, 32 - s))) & 0xffffffff)
+}
+
+fn md5_hex(data: []const u8) str in region {
+  const K: [64]u32 = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+  ]
+  const S: [64]u32 = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  ]
+
+  rem := (data.len + 1) % 64
+  pad_zeros: usize = 0
+  if rem <= 56 { pad_zeros = 56 - rem } else { pad_zeros = 120 - rem }
+  total_len := data.len + 1 + pad_zeros + 8
+  padded := #alloc([]u8, total_len)
+  _ = slice.copy(padded[..data.len], data)
+  padded[data.len] = 0x80
+  bits := #cast(u64, data.len) * 8
+  for i in 0..8 {
+    padded[total_len - 8 + i] = #cast(u8, (bits >> #cast(u64, i * 8)) & 0xff)
+  }
+
+  a0: u32 = 0x67452301
+  b0: u32 = 0xefcdab89
+  c0: u32 = 0x98badcfe
+  d0: u32 = 0x10325476
+
+  blk: usize = 0
+  for blk < total_len {
+    m: [16]u32
+    for j in 0..16 {
+      o := blk + j * 4
+      m[j] = #cast(u32, padded[o]) |
+        (#cast(u32, padded[o + 1]) << 8) |
+        (#cast(u32, padded[o + 2]) << 16) |
+        (#cast(u32, padded[o + 3]) << 24)
+    }
+    a := a0
+    b := b0
+    c := c0
+    d := d0
+    for i in 0..64 {
+      f: u32 = 0
+      g: usize = 0
+      if i < 16 {
+        f = (b & c) | ((~b) & d)
+        g = i
+      } else if i < 32 {
+        f = (d & b) | ((~d) & c)
+        g = (5 * i + 1) % 16
+      } else if i < 48 {
+        f = b ^ c ^ d
+        g = (3 * i + 5) % 16
+      } else {
+        f = c ^ (b | (~d))
+        g = (7 * i) % 16
+      }
+      sum := #cast(u32, (#cast(u64, a) + #cast(u64, f) + #cast(u64, K[i]) + #cast(u64, m[g])) & 0xffffffff)
+      a = d
+      d = c
+      c = b
+      b = #cast(u32, (#cast(u64, b) + #cast(u64, md5_rotl(sum, S[i]))) & 0xffffffff)
+    }
+    a0 = #cast(u32, (#cast(u64, a0) + #cast(u64, a)) & 0xffffffff)
+    b0 = #cast(u32, (#cast(u64, b0) + #cast(u64, b)) & 0xffffffff)
+    c0 = #cast(u32, (#cast(u64, c0) + #cast(u64, c)) & 0xffffffff)
+    d0 = #cast(u32, (#cast(u64, d0) + #cast(u64, d)) & 0xffffffff)
+    blk += 64
+  }
+
+  digest: [16]u8
+  words: [4]u32 = [a0, b0, c0, d0]
+  for w in 0..4 {
+    digest[w * 4] = #cast(u8, words[w] & 0xff)
+    digest[w * 4 + 1] = #cast(u8, (words[w] >> 8) & 0xff)
+    digest[w * 4 + 2] = #cast(u8, (words[w] >> 16) & 0xff)
+    digest[w * 4 + 3] = #cast(u8, (words[w] >> 24) & 0xff)
+  }
+  return hex.encode_str(digest[..])
+}
+
+// --- PBKDF2-HMAC-SHA256 & SCRAM-SHA-256 (RFC 7677) ---
+
+fn pbkdf2_hmac_sha256_32(password: []const u8, salt: []const u8, iterations: u32) [32]u8!io.IoErr in region {
+  out: [32]u8
+  if iterations == 0 { fail .InvalidInput }
+  key := hmac.sha256_key(password)
+  defer crypto_core.zeroize_value(&key)
+  if key.inner.failed { fail .InvalidInput }
+
+  salt_blk := #alloc([]u8, salt.len + 4)
+  _ = slice.copy(salt_blk[..salt.len], salt)
+  salt_blk[salt.len] = 0
+  salt_blk[salt.len + 1] = 0
+  salt_blk[salt.len + 2] = 0
+  salt_blk[salt.len + 3] = 1
+
+  u: [32]u8
+  defer crypto_core.zeroize(u[..])
+  if hmac.sha256_with(u[..], &key, salt_blk).len != 32 { fail .InvalidInput }
+  for i in 0..32 { out[i] = u[i] }
+
+  next_u: [32]u8
+  defer crypto_core.zeroize(next_u[..])
+  it: u32 = 1
+  for it < iterations {
+    if hmac.sha256_with(next_u[..], &key, u[..]).len != 32 { fail .InvalidInput }
+    for i in 0..32 {
+      u[i] = next_u[i]
+      out[i] = out[i] ^ u[i]
+    }
+    it += 1
+  }
+  return out
+}
+
+fn send_password_msg(conn: *Conn, secret: str) !io.IoErr in region {
+  buf: [..]u8
+  #push(&buf, 'p')
+  push_be_u32(&buf, #cast(u32, 4 + secret.len + 1))
+  push_cstr(&buf, secret)
+  try transport_write(conn, buf[..])
+}
+
+fn do_scram_sha256(conn: *Conn, password: str) !io.IoErr in region {
+  nonce_raw: [18]u8
+  random.fill(nonce_raw[..]) catch { fail .Unsupported }
+  client_nonce := base64.encode_str(nonce_raw[..])
+  client_first_bare := strings.format("n=,r={}", client_nonce)
+  client_first := strings.format("n,,{}", client_first_bare)
+
+  // SASLInitialResponse ('p'): mech\0 + i32(client_first.len) + client_first
+  mech := "SCRAM-SHA-256"
+  init_buf: [..]u8
+  #push(&init_buf, 'p')
+  push_be_u32(&init_buf, #cast(u32, 4 + mech.len + 1 + 4 + client_first.len))
+  push_cstr(&init_buf, mech)
+  push_be_i32(&init_buf, #cast(i32, client_first.len))
+  push_bytes(&init_buf, #cast([]const u8, client_first))
+  try transport_write(conn, init_buf[..])
+
+  // Read AuthenticationSASLContinue (tag 'R', auth type 11)
+  m1 := try read_pg_message(conn)
+  if m1.tag == 'E' {
+    set_last_error(conn, parse_pg_error(m1.payload))
+    fail .PermissionDenied
+  }
+  if m1.tag != 'R' || m1.payload.len < 4 || read_be_u32(m1.payload, 0) != 11 {
+    set_last_error(conn, "unexpected SCRAM-SHA-256 challenge")
+    fail .InvalidInput
+  }
+  server_first := strings.from_bytes(m1.payload[4..])
+
+  // Parse r=<nonce>,s=<salt_b64>,i=<iters>
+  srv_nonce := ""
+  salt_b64 := ""
+  iters: u32 = 0
+  pos: usize = 0
+  for pos < server_first.len {
+    comma: usize = server_first.len
+    for i in pos..server_first.len {
+      if server_first[i] == ',' {
+        comma = i
+        break
+      }
+    }
+    part := server_first[pos..comma]
+    pos = comma + 1
+    if part.len >= 2 && part[1] == '=' {
+      if part[0] == 'r' { srv_nonce = part[2..] }
+      if part[0] == 's' { salt_b64 = part[2..] }
+      if part[0] == 'i' { iters = parse.value<u32>(part[2..]) catch 0 }
+    }
+  }
+  if !strings.starts_with(srv_nonce, client_nonce) || salt_b64.len == 0 || iters == 0 || iters > 1000000 {
+    set_last_error(conn, "invalid SCRAM-SHA-256 server-first-message")
+    fail .PermissionDenied
+  }
+  salt := base64.decode_str(salt_b64) catch {
+    set_last_error(conn, "invalid SCRAM salt")
+    fail .InvalidInput
+  }
+
+  salted := try pbkdf2_hmac_sha256_32(#cast([]const u8, password), salt, iters)
+  defer crypto_core.zeroize(salted[..])
+
+  client_key: [32]u8
+  defer crypto_core.zeroize(client_key[..])
+  _ = hmac.sha256(client_key[..], salted[..], #cast([]const u8, "Client Key"))
+
+  stored_key: [32]u8
+  defer crypto_core.zeroize(stored_key[..])
+  _ = sha256.sum(stored_key[..], client_key[..])
+
+  client_final_no_proof := strings.format("c=biws,r={}", srv_nonce)
+  auth_msg := strings.format("{},{},{}", client_first_bare, server_first, client_final_no_proof)
+
+  client_sig: [32]u8
+  defer crypto_core.zeroize(client_sig[..])
+  _ = hmac.sha256(client_sig[..], stored_key[..], #cast([]const u8, auth_msg))
+
+  proof: [32]u8
+  defer crypto_core.zeroize(proof[..])
+  for i in 0..32 { proof[i] = client_key[i] ^ client_sig[i] }
+
+  client_final := strings.format("{},p={}", client_final_no_proof, base64.encode_str(proof[..]))
+
+  // SASLResponse ('p'): client_final bytes (NOT null-terminated)
+  fin_buf: [..]u8
+  #push(&fin_buf, 'p')
+  push_be_u32(&fin_buf, #cast(u32, 4 + client_final.len))
+  push_bytes(&fin_buf, #cast([]const u8, client_final))
+  try transport_write(conn, fin_buf[..])
+
+  // Read AuthenticationSASLFinal (tag 'R', auth type 12)
+  m2 := try read_pg_message(conn)
+  if m2.tag == 'E' {
+    set_last_error(conn, parse_pg_error(m2.payload))
+    fail .PermissionDenied
+  }
+  if m2.tag != 'R' || m2.payload.len < 4 || read_be_u32(m2.payload, 0) != 12 {
+    set_last_error(conn, "unexpected SCRAM-SHA-256 final frame")
+    fail .PermissionDenied
+  }
+  server_final := strings.from_bytes(m2.payload[4..])
+  if !strings.starts_with(server_final, "v=") {
+    set_last_error(conn, "missing SCRAM server signature")
+    fail .PermissionDenied
+  }
+  got_v := server_final[2..]
+
+  server_key: [32]u8
+  defer crypto_core.zeroize(server_key[..])
+  _ = hmac.sha256(server_key[..], salted[..], #cast([]const u8, "Server Key"))
+  exp_sig: [32]u8
+  defer crypto_core.zeroize(exp_sig[..])
+  _ = hmac.sha256(exp_sig[..], server_key[..], #cast([]const u8, auth_msg))
+  exp_v := base64.encode_str(exp_sig[..])
+
+  if !crypto_core.equal_constant_time(got_v, exp_v) {
+    set_last_error(conn, "SCRAM-SHA-256 server signature mismatch")
+    fail .PermissionDenied
+  }
+}
+
+// --- Startup & Connection Dial ---
+
+fn dial_tcp(host: str, port: u16) net.Connection!io.IoErr in region {
+  if host == "localhost" {
+    addr := socket.ipv4(127, 0, 0, 1, port)
+    return try net.connect_tcp_ipv4(&addr)
+  }
+  for _ in 0..1 {
+    v4 := dns.parse_ipv4_literal(host) catch { break }
+    addr := socket.ipv4(v4.a, v4.b, v4.c, v4.d, port)
+    return try net.connect_tcp_ipv4(&addr)
+  }
+  for _ in 0..1 {
+    v6 := dns.parse_ipv6_literal(host) catch { break }
+    addr6 := socket.ipv6(v6.bytes, port, 0)
+    return try net.connect_tcp_ipv6(&addr6)
+  }
+  h4 := dns.lookup_hosts_ipv4(host) catch []
+  if h4.len > 0 {
+    addr := socket.ipv4(h4[0].a, h4[0].b, h4[0].c, h4[0].d, port)
+    return try net.connect_tcp_ipv4(&addr)
+  }
+  d4 := dns.lookup_ipv4(host, 5 * time.Second) catch []
+  if d4.len > 0 {
+    addr := socket.ipv4(d4[0].a, d4[0].b, d4[0].c, d4[0].d, port)
+    return try net.connect_tcp_ipv4(&addr)
+  }
+  d6 := dns.lookup_ipv6(host, 5 * time.Second) catch []
+  if d6.len > 0 {
+    addr6 := socket.ipv6(d6[0].bytes, port, 0)
+    return try net.connect_tcp_ipv6(&addr6)
+  }
+  fail .NotFound
+}
+
+fn negotiate_ssl(conn: *Conn, cfg: *const DsnConfig) !io.IoErr in region out {
+  if cfg.sslmode == "disable" { return }
+  req: [8]u8
+  write_be_u32_at(req[..], 0, 8)
+  write_be_u32_at(req[..], 4, PgSslRequestCode)
+  try net.connection_write(&conn.tcp, req[..])
+  resp: [1]u8
+  try transport_read_unbuffered_exact(conn, resp[..])
+  if resp[0] == 'S' {
+    verify := cfg.sslmode == "verify-ca" || cfg.sslmode == "verify-full"
+    anchors: []const []const u8
+    if verify {
+      anchors = tls.load_system_roots() catch []
+    }
+    tcfg := tls.ClientConfig{
+      hostname: cfg.host,
+      anchors: anchors,
+      now_unix: time.realtime_now().seconds,
+      insecure_skip_verify: !verify,
+    }
+    sess := try tls.client_handshake(
+      net.connection_reader(&conn.tcp),
+      net.connection_writer(&conn.tcp),
+      tcfg,
+    )
+    conn.tls_session = sess
+    conn.use_tls = true
+    return
+  }
+  if resp[0] == 'N' {
+    if cfg.sslmode == "require" || cfg.sslmode == "verify-ca" || cfg.sslmode == "verify-full" {
+      set_last_error(conn, "postgres server refused TLS connection")
+      fail .PermissionDenied
+    }
+    return
+  }
+  set_last_error(conn, "unexpected SSLRequest response from postgres")
+  fail .InvalidInput
+}
+
+fn perform_startup(conn: *Conn, cfg: *const DsnConfig) !io.IoErr in region {
+  buf: [..]u8
+  push_be_u32(&buf, 0) // placeholder length
+  push_be_u32(&buf, PgProtocolV3)
+  push_cstr(&buf, "user")
+  push_cstr(&buf, cfg.user)
+  push_cstr(&buf, "database")
+  push_cstr(&buf, cfg.database)
+  push_cstr(&buf, "client_encoding")
+  push_cstr(&buf, "UTF8")
+  if cfg.schema.len > 0 && cfg.schema != "public" {
+    push_cstr(&buf, "options")
+    push_cstr(&buf, strings.format("-c search_path={}", cfg.schema))
+  }
+  #push(&buf, 0) // terminator
+  write_be_u32_at(buf[..], 0, #cast(u32, buf.len))
+  try transport_write(conn, buf[..])
+
+  for {
+    msg := try read_pg_message(conn)
+    if msg.tag == 'R' {
+      if msg.payload.len < 4 { fail .InvalidInput }
+      auth_kind := read_be_u32(msg.payload, 0)
+      if auth_kind == 0 {
+        // AuthenticationOk
+        continue
+      } else if auth_kind == 3 {
+        // AuthenticationCleartextPassword
+        try send_password_msg(conn, cfg.password)
+      } else if auth_kind == 5 {
+        // AuthenticationMD5Password
+        if msg.payload.len < 8 { fail .InvalidInput }
+        inner := md5_hex(#cast([]const u8, strings.format("{}{}", cfg.password, cfg.user)))
+        combo: [..]u8
+        push_bytes(&combo, #cast([]const u8, inner))
+        push_bytes(&combo, msg.payload[4..8])
+        outer := strings.format("md5{}", md5_hex(combo[..]))
+        try send_password_msg(conn, outer)
+      } else if auth_kind == 10 {
+        // AuthenticationSASL
+        try do_scram_sha256(conn, cfg.password)
+      } else {
+        set_last_error(conn, strings.format("unsupported postgres auth method {}", auth_kind))
+        fail .Unsupported
+      }
+    } else if msg.tag == 'S' || msg.tag == 'K' || msg.tag == 'N' {
+      // ParameterStatus / BackendKeyData / NoticeResponse
+      continue
+    } else if msg.tag == 'Z' {
+      // ReadyForQuery
+      if msg.payload.len >= 1 {
+        conn.tx_status = msg.payload[0]
+      } else {
+        conn.tx_status = 'I'
+      }
+      return
+    } else if msg.tag == 'E' {
+      set_last_error(conn, parse_pg_error(msg.payload))
+      fail .PermissionDenied
+    } else {
+      set_last_error(conn, "unexpected postgres startup message")
+      fail .InvalidInput
+    }
+  }
+}
+
+// --- SQL Compatibility Rewrite + Parameter/Row Encoding ---
+
+fn normalize_pg_sql(sql_in: str) str in region {
+  s := strings.trim(sql_in)
+  if s == "SELECT last_insert_rowid() AS id" || s == "SELECT last_insert_rowid()" {
+    return "SELECT lastval() AS id"
+  }
+  if strings.starts_with(s, "INSERT OR IGNORE INTO ") {
+    body := s[22..]
+    if strings.ends_with(body, ";") {
+      body = strings.trim(body[..body.len - 1])
+    }
+    return strings.format("INSERT INTO {} ON CONFLICT DO NOTHING", body)
+  }
+  return sql_in
+}
+
+fn parse_affected_rows(tag_str: str) i64 {
+  // CommandComplete tags look like "INSERT 0 1", "UPDATE 3", "DELETE 2", "SELECT 5".
+  s := strings.trim(tag_str)
+  if s.len == 0 { return 0 }
+  last_sp: usize = s.len
+  for i in 0..s.len {
+    if s[i] == ' ' { last_sp = i }
+  }
+  if last_sp >= s.len || last_sp + 1 >= s.len { return 0 }
+  return parse.value<i64>(s[last_sp + 1..]) catch 0
+}
+
+fn decode_pg_cell(oid: u32, raw: []const u8) orm.Value in region {
+  text := strings.from_bytes(raw)
+  if oid == OidBool {
+    if text == "t" || text == "true" || text == "1" { return .Bool(true) }
+    return .Bool(false)
+  }
+  if oid == OidInt2 || oid == OidInt4 || oid == OidInt8 {
+    v := parse.value<i64>(text) catch { return .Text(#clone(text)) }
+    return .Int(v)
+  }
+  if oid == OidFloat4 || oid == OidFloat8 || oid == OidNumeric {
+    v := parse.value<f64>(text) catch { return .Text(#clone(text)) }
+    return .Float(v)
+  }
+  if oid == OidBytea {
+    if raw.len >= 2 && raw[0] == '\\' && raw[1] == 'x' {
+      decoded := hex.decode(raw[2..]) catch { return .Blob(#clone(raw)) }
+      return .Blob(decoded)
+    }
+    return .Blob(#clone(raw))
+  }
+  return .Text(#clone(text))
+}
+
+fn encode_param_text(v: orm.Value) str in region {
+  case v {
+    .Null => { return "" }
+    .Int(n) => { return strings.format("{}", n) }
+    .Float(f) => { return strings.format("{}", f) }
+    .Bool(b) => {
+      if b { return "true" }
+      return "false"
+    }
+    .Text(t) => { return t }
+    .Blob(b) => { return strings.format("\\x{}", hex.encode_str(b)) }
+  }
+}
+
+fn pg_run_simple(conn: *Conn, sql_text: str) orm.ResultSet!io.IoErr in region {
+  q := normalize_pg_sql(sql_text)
+  buf: [..]u8
+  #push(&buf, 'Q')
+  push_be_u32(&buf, #cast(u32, 4 + q.len + 1))
+  push_cstr(&buf, q)
+  try transport_write(conn, buf[..])
+  return try read_query_results(conn)
+}
+
+fn pg_run_extended(conn: *Conn, sql_text: str, params: []const orm.Value) orm.ResultSet!io.IoErr in region {
+  q := normalize_pg_sql(sql_text)
+  wire: [..]u8
+  #reserve(&wire, 256 + q.len)
+
+  // Named prepared statement LRU cache: repeated queries skip Parse and bind directly to s0..s63.
+  cacheable := q.len > 0 && q.len <= PgStmtCacheMaxSql
+  q_bytes := #cast([]const u8, q)
+  q_hash: u64 = 0
+  slot_idx: usize = PgStmtCacheSlots
+  cache_hit := false
+  need_close := false
+  name_buf: [8]u8
+  stmt_name := ""
+
+  if cacheable {
+    q_hash = pg_fnv1a_64(q_bytes)
+    for i in 0..PgStmtCacheSlots {
+      e := &conn.stmts[i]
+      if e.used && e.sql_hash == q_hash && e.sql_len == q_bytes.len && bytes.equal(e.sql_buf[..e.sql_len], q_bytes) {
+        slot_idx = i
+        cache_hit = true
+        conn.stmt_hits += 1
+        conn.stmt_clock += 1
+        e.last_used = conn.stmt_clock
+        break
+      }
+    }
+    if !cache_hit {
+      conn.stmt_misses += 1
+      for i in 0..PgStmtCacheSlots {
+        if !conn.stmts[i].used {
+          slot_idx = i
+          break
+        }
+      }
+      if slot_idx == PgStmtCacheSlots {
+        slot_idx = 0
+        oldest := conn.stmts[0].last_used
+        for i in 1..PgStmtCacheSlots {
+          if conn.stmts[i].last_used < oldest {
+            oldest = conn.stmts[i].last_used
+            slot_idx = i
+          }
+        }
+        if conn.stmts[slot_idx].used {
+          need_close = true
+          conn.stmts[slot_idx].used = false
+          if conn.stmt_active > 0 { conn.stmt_active -= 1 }
+          conn.stmt_evictions += 1
+        }
+      }
+    }
+    stmt_name = pg_stmt_name(slot_idx, &name_buf)
+  }
+
+  // 0. If evicting a previously prepared statement slot, send Close ('C', 'S', stmt_name) first.
+  if need_close {
+    c_start := wire.len
+    #push(&wire, 'C')
+    push_be_u32(&wire, 0)
+    #push(&wire, 'S')
+    push_cstr(&wire, stmt_name)
+    write_be_u32_at(wire[..], c_start + 1, #cast(u32, wire.len - c_start - 1))
+  }
+
+  // 1. Parse ('P') only on cache miss (or uncacheable >2 KiB SQL using unnamed stmt "").
+  if !cache_hit {
+    p_start := wire.len
+    #push(&wire, 'P')
+    push_be_u32(&wire, 0)
+    push_cstr(&wire, stmt_name)
+    push_cstr(&wire, q)
+    push_be_u16(&wire, 0) // 0 explicit param types (let PG infer)
+    write_be_u32_at(wire[..], p_start + 1, #cast(u32, wire.len - p_start - 1))
+  }
+
+  // 2. Bind ('B'): unnamed portal "", statement stmt_name, 0 format codes (all text), N params, 0 result formats (all text)
+  b_start := wire.len
+  #push(&wire, 'B')
+  push_be_u32(&wire, 0)
+  #push(&wire, 0) // portal ""
+  push_cstr(&wire, stmt_name)
+  push_be_u16(&wire, 0) // 0 param format codes -> text
+  push_be_u16(&wire, #cast(u16, params.len))
+  for p in params {
+    case p {
+      .Null => { push_be_i32(&wire, -1) }
+      _ => {
+        encoded := encode_param_text(p)
+        push_be_i32(&wire, #cast(i32, encoded.len))
+        push_bytes(&wire, #cast([]const u8, encoded))
+      }
+    }
+  }
+  push_be_u16(&wire, 0) // 0 result format codes -> text
+  write_be_u32_at(wire[..], b_start + 1, #cast(u32, wire.len - b_start - 1))
+
+  // 3. Describe ('D'): portal ""
+  #push(&wire, 'D')
+  push_be_u32(&wire, 6)
+  #push(&wire, 'P')
+  #push(&wire, 0)
+
+  // 4. Execute ('E'): portal "", max_rows = 0 (unlimited)
+  #push(&wire, 'E')
+  push_be_u32(&wire, 9)
+  #push(&wire, 0)
+  push_be_u32(&wire, 0)
+
+  // 5. Sync ('S')
+  #push(&wire, 'S')
+  push_be_u32(&wire, 4)
+
+  try transport_write(conn, wire[..])
+  rs := try read_query_results(conn)
+
+  // Only record newly parsed statement in cache after server accepted Parse+Bind without error.
+  if cacheable && !cache_hit && slot_idx < PgStmtCacheSlots {
+    conn.stmt_clock += 1
+    e := &conn.stmts[slot_idx]
+    _ = slice.copy(e.sql_buf[..q_bytes.len], q_bytes)
+    e.sql_len = q_bytes.len
+    e.sql_hash = q_hash
+    e.last_used = conn.stmt_clock
+    e.used = true
+    conn.stmt_active += 1
+  }
+  return rs
+}
+
+fn read_query_results(conn: *Conn) orm.ResultSet!io.IoErr in region {
+  cols: []str
+  col_oids: []u32
+  rows: [..]orm.Row
+  affected: i64 = 0
+  had_err := false
+
+  for {
+    msg := try read_pg_message(conn)
+    if msg.tag == 'T' {
+      // RowDescription
+      if msg.payload.len < 2 { fail .InvalidInput }
+      ncols := #cast(usize, read_be_u16(msg.payload, 0))
+      cols = #alloc([]str, ncols)
+      col_oids = #alloc([]u32, ncols)
+      off: usize = 2
+      for ci in 0..ncols {
+        name_start := off
+        for off < msg.payload.len && msg.payload[off] != 0 { off += 1 }
+        cols[ci] = #clone(strings.from_bytes(msg.payload[name_start..off]))
+        if off < msg.payload.len { off += 1 } // skip NUL
+        if off + 18 > msg.payload.len { fail .InvalidInput }
+        // table_oid(4) + col_attr(2) + type_oid(4) + type_size(2) + type_mod(4) + fmt(2) = 18
+        col_oids[ci] = read_be_u32(msg.payload, off + 6)
+        off += 18
+      }
+    } else if msg.tag == 'D' {
+      // DataRow
+      if msg.payload.len < 2 { fail .InvalidInput }
+      ncols := #cast(usize, read_be_u16(msg.payload, 0))
+      cells := #alloc([]orm.Value, ncols)
+      off: usize = 2
+      for ci in 0..ncols {
+        if off + 4 > msg.payload.len { fail .InvalidInput }
+        clen := read_be_i32(msg.payload, off)
+        off += 4
+        if clen < 0 {
+          cells[ci] = .Null
+        } else {
+          u := #cast(usize, clen)
+          if off + u > msg.payload.len { fail .InvalidInput }
+          oid: u32 = 25
+          if ci < col_oids.len { oid = col_oids[ci] }
+          cells[ci] = decode_pg_cell(oid, msg.payload[off..off + u])
+          off += u
+        }
+      }
+      #push(&rows, orm.Row{ cells: cells })
+    } else if msg.tag == 'C' {
+      // CommandComplete
+      cstr_len := msg.payload.len
+      if cstr_len > 0 && msg.payload[cstr_len - 1] == 0 { cstr_len -= 1 }
+      affected += parse_affected_rows(strings.from_bytes(msg.payload[..cstr_len]))
+    } else if msg.tag == '1' || msg.tag == '2' || msg.tag == '3' || msg.tag == 'n' || msg.tag == 'I' || msg.tag == 'S' || msg.tag == 'N' || msg.tag == 'A' {
+      // ParseComplete / BindComplete / CloseComplete / NoData / EmptyQueryResponse / ParameterStatus / Notice / Notification
+      continue
+    } else if msg.tag == 'E' {
+      set_last_error(conn, parse_pg_error(msg.payload))
+      had_err = true
+    } else if msg.tag == 'Z' {
+      // ReadyForQuery
+      if msg.payload.len >= 1 {
+        conn.tx_status = msg.payload[0]
+      }
+      break
+    } else {
+      set_last_error(conn, "unexpected postgres wire message during query")
+      fail .InvalidInput
+    }
+  }
+
+  if had_err { fail .InvalidInput }
+  return orm.ResultSet{ columns: cols, rows: rows[..], affected: affected }
+}
+
+// --- Safe Idle Auto-Reconnect ---
+
+fn is_transport_err(err: io.IoErr) bool {
+  case err {
+    .System(_) => { return true }
+    _ => { return false }
+  }
+}
+
+fn can_auto_reconnect(conn: *const Conn, err: io.IoErr) bool {
+  if conn == nil || conn.closed || conn.dsn_len == 0 { return false }
+  // Never reconnect mid-transaction (tx_status 'T' or 'E') or over region-scoped TLS sessions.
+  if conn.tx_status != 'I' || conn.was_tls { return false }
+  return is_transport_err(err)
+}
+
+fn pg_reconnect_plain(conn: *Conn) !io.IoErr in region {
+  net.connection_close(&conn.tcp)
+  dsn := strings.from_bytes(conn.dsn_buf[..conn.dsn_len])
+  cfg := try parse_dsn(dsn)
+  tcp := try dial_tcp(cfg.host, cfg.port)
+  conn.tcp = #take(&tcp)
+  conn.use_tls = false
+  conn.tls_session = nil
+  conn.tx_status = 'I'
+  conn.rpos = 0
+  conn.rlen = 0
+  pg_clear_stmt_cache(conn)
+  conn.last_err_len = 0
+  if cfg.sslmode != "disable" {
+    // Plain reconnect only upgrades when server declined TLS previously; negotiate 'N' safely.
+    req: [8]u8
+    write_be_u32_at(req[..], 0, 8)
+    write_be_u32_at(req[..], 4, PgSslRequestCode)
+    try net.connection_write(&conn.tcp, req[..])
+    resp: [1]u8
+    try transport_read_unbuffered_exact(conn, resp[..])
+    if resp[0] != 'N' {
+      net.connection_close(&conn.tcp)
+      fail .PermissionDenied
+    }
+  }
+  perform_startup(conn, &cfg) catch err {
+    net.connection_close(&conn.tcp)
+    fail err
+  }
+}
+
+// --- orm.Db Driver Callbacks ---
+
+fn pg_run_dispatch(conn: *Conn, sql_text: str, params: []const orm.Value) orm.ResultSet!io.IoErr in region {
+  if params.len == 0 {
+    return try pg_run_simple(conn, sql_text)
+  }
+  return try pg_run_extended(conn, sql_text, params)
+}
+
+fn pg_exec(conn: *Conn, sql_text: str, params: []const orm.Value) i64!io.IoErr {
+  if conn == nil || conn.closed { fail .InvalidInput }
+  region scratch {
+    for attempt in 0..2 {
+      rs := pg_run_dispatch(conn, sql_text, params) catch err {
+        if attempt == 0 && can_auto_reconnect(conn, err) {
+          try pg_reconnect_plain(conn)
+          continue
+        }
+        fail err
+      }
+      return rs.affected
+    }
+    fail .InvalidInput
+  }
+}
+
+fn pg_query(conn: *Conn, sql_text: str, params: []const orm.Value) orm.ResultSet!io.IoErr in region {
+  if conn == nil || conn.closed { fail .InvalidInput }
+  for attempt in 0..2 {
+    rs := pg_run_dispatch(conn, sql_text, params) catch err {
+      if attempt == 0 && can_auto_reconnect(conn, err) {
+        try pg_reconnect_plain(conn)
+        continue
+      }
+      fail err
+    }
+    return rs
+  }
+  fail .InvalidInput
+}
+
+fn pg_close(conn: *Conn) {
+  if conn == nil || conn.closed { return }
+  term: [5]u8 = ['X', 0, 0, 0, 4]
+  transport_write(conn, term[..]) catch {}
+  if conn.use_tls && conn.tls_session != nil {
+    tls.close_notify(conn.tls_session) catch {}
+  }
+  conn.closed = true
+  conn.use_tls = false
+  conn.tls_session = nil
+  net.connection_close(&conn.tcp)
+}
+
+fn pg_no_backslash_escapes(conn: *const Conn) bool {
+  _ = conn
+  return true
+}
+
+/// Opens a live PostgreSQL v3 wire connection from a `postgres://` or `postgresql://` DSN
+/// and returns a unified `orm.Db` handle (`.Postgres` dialect).
+pub fn open(dsn: str) orm.Db!io.IoErr in region out {
+  cfg := try parse_dsn(dsn)
+  tcp := try dial_tcp(cfg.host, cfg.port)
+  conn := #alloc(Conn)
+  conn.tcp = #take(&tcp)
+  conn.tls_session = nil
+  conn.use_tls = false
+  conn.was_tls = false
+  conn.closed = false
+  conn.tx_status = 'I'
+  conn.rpos = 0
+  conn.rlen = 0
+  pg_clear_stmt_cache(conn)
+  conn.dsn_len = 0
+  if dsn.len <= conn.dsn_buf.len {
+    conn.dsn_len = slice.copy(conn.dsn_buf[..dsn.len], dsn)
+  }
+  conn.last_err_len = 0
+
+  negotiate_ssl(conn, &cfg) catch err {
+    net.connection_close(&conn.tcp)
+    conn.closed = true
+    fail err
+  }
+  conn.was_tls = conn.use_tls
+  perform_startup(conn, &cfg) catch err {
+    pg_close(conn)
+    fail err
+  }
+
+  return orm.make_db<Conn>(.Postgres, conn, pg_exec, pg_query, pg_close, pg_no_backslash_escapes)
+}

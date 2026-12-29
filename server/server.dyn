@@ -25,7 +25,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.31.9"
+pub const Version: str = "0.32.0"
 
 const MaxPresence: usize = 64
 const MaxReadEngines: usize = 4
@@ -56,10 +56,12 @@ nocopy struct ServerApp {
   lock: sync.Mutex,
   // Serializes exclusive checkouts of the vault's primary SQLite writer engine across HTTP & background threads.
   db_gate: sq.Gate,
-  // Concurrent WAL read-only SQLite connection pool (parallel reads without blocking writers).
+  // Concurrent WAL/PostgreSQL read-only connection pool (parallel reads without blocking writers).
   readers: [MaxReadEngines]ReadSlot,
   reader_count: usize,
   reader_rr: atomic.AtomicU64,
+  readers_evicted: atomic.AtomicU32,
+  reader_pool_lock: sync.Mutex,
   // UTC day (seconds / 86400) of the last daily-backup check, under lock.
   backup_day: i64,
   // A synced copy's worker state, under lock (see core/copies.dyn).
@@ -80,25 +82,60 @@ nocopy struct ServerApp {
   presence: [MaxPresence]PresenceEntry,
 }
 
-// Opens concurrent WAL read-only SQLite handles for parallel read queries.
+// Opens concurrent read-only SQLite WAL or PostgreSQL handles for parallel read queries.
 // In-memory vaults (tests) skip the pool and fall back cleanly to db_gate.
 fn init_reader_pool(app: *ServerApp) in region {
   app.reader_count = 0
+  atomic.store_u32(&app.readers_evicted, 0, atomic.Release)
   if app.engine == nil { return }
-  path := core.db_path(app.engine)
-  if path.len == 0 || path == ":memory:" { return }
   target: usize = MaxReadEngines
   if is_desktop_mode() { target = 2 }
+  if core.is_postgres(app.engine) {
+    dsn := core.pg_dsn(app.engine)
+    if dsn.len == 0 { return }
+    for i in 0..target {
+      ro := core.open_postgres_readonly(dsn, app.engine.boot_nonce) catch { break }
+      core.copy_engine_dirs(ro, app.engine)
+      app.readers[app.reader_count].engine = ro
+      app.reader_count += 1
+    }
+    return
+  }
+  path := core.db_path(app.engine)
+  if path.len == 0 || path == ":memory:" { return }
   for i in 0..target {
     ro := core.open_sqlite_readonly(path, app.engine.boot_nonce) catch { break }
+    core.copy_engine_dirs(ro, app.engine)
     app.readers[app.reader_count].engine = ro
     app.reader_count += 1
   }
 }
 
 fn close_reader_pool(app: *ServerApp) {
+  sync.lock(&app.reader_pool_lock)
+  defer sync.unlock(&app.reader_pool_lock)
   n := app.reader_count
   app.reader_count = 0
+  for i in 0..n {
+    slot := &app.readers[i]
+    sq.checkout(&slot.gate)
+    if slot.engine != nil {
+      core.close_engine(slot.engine)
+      slot.engine = nil
+    }
+    sq.checkin(&slot.gate)
+  }
+}
+
+// Evicts idle pooled reader handles while keeping the primary engine alive.
+// Readers are lazily reopened on the vault's next request.
+fn evict_idle_reader_pool(app: *ServerApp) {
+  sync.lock(&app.reader_pool_lock)
+  defer sync.unlock(&app.reader_pool_lock)
+  n := app.reader_count
+  if n == 0 { return }
+  app.reader_count = 0
+  atomic.store_u32(&app.readers_evicted, 1, atomic.Release)
   for i in 0..n {
     slot := &app.readers[i]
     sq.checkout(&slot.gate)
@@ -147,6 +184,15 @@ fn publish_workspace_head(boot_nonce: u64, ws_id: i64, seq: i64) {
   buf: [96]u8
   region sse_fmt(buf[..]) {
     frame := strings.format("event: head\ndata: {{\"seq\":{}}}\n\n", seq)
+    publish_workspace_sse_frame(boot_nonce, ws_id, #cast([]const u8, frame))
+  }
+}
+
+fn publish_workspace_run(boot_nonce: u64, ws_id: i64, run_id: i64) {
+  if run_id <= 0 { return }
+  buf: [96]u8
+  region sse_fmt(buf[..]) {
+    frame := strings.format("event: run\ndata: {{\"id\":{}}}\n\n", run_id)
     publish_workspace_sse_frame(boot_nonce, ws_id, #cast([]const u8, frame))
   }
 }
@@ -301,7 +347,7 @@ fn handle_server_desktop_pick(res: *http.Response, req: *const http.Request, app
 // Hot paths sit at the front of the linear route table so polling and editor
 // saves match in the first few comparisons instead of scanning 60+ routes.
 fn make_server_routes() []http.Route<ServerApp> in region {
-  raw: [146]http.Route<ServerApp> = [
+  raw: [149]http.Route<ServerApp> = [
     http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
     http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
     http.get("/api/v1/workspaces/:ws/events/stream", handle_events_stream),
@@ -382,6 +428,9 @@ fn make_server_routes() []http.Route<ServerApp> in region {
     http.delete("/api/v1/workspaces/:ws/blobs/:id", handle_delete_attachment),
     http.get("/api/v1/workspaces/:ws/models", handle_list_models),
     http.post("/api/v1/workspaces/:ws/models", handle_upsert_model),
+    http.post("/api/v1/workspaces/:ws/models/rename-field", handle_rename_model_field),
+    http.post("/api/v1/workspaces/:ws/models/promote-global", handle_promote_models_global),
+    http.get("/api/v1/workspaces/:ws/models/form", handle_model_form),
     http.get("/api/v1/workspaces/:ws/models/:name/form", handle_model_form),
     http.delete("/api/v1/workspaces/:ws/models/by-id/:id", handle_delete_model_by_id),
     http.delete("/api/v1/workspaces/:ws/models/:name", handle_delete_model),
@@ -576,6 +625,7 @@ fn send_json(res: *http.Response, status: u16, body: str) !io.IoErr {
   headers[0] = .{ name: "Cache-Control", value: "no-store" }
   n := add_cors_headers(headers[..], 1)
   if req_accepts_gzip && current_req != nil && body.len >= 1024 {
+    headers[1] = .{ name: "Vary", value: "Origin, Accept-Encoding" }
     // Reuses the evented worker's pre-allocated deflate.Encoder (zero per-request 300 KiB arena / page faults).
     try evented.respond_gzip(res, current_req, body, .{
       status: code,
@@ -955,7 +1005,7 @@ fn server_config(spawner: *const thread.Spawner) evented.Config {
   config.upload_size = 16 * (1024 * 1024)
   config.upload_count = 1
   config.overflow_send_size = 16 * (1024 * 1024)
-  config.overflow_send_count = 1
+  config.overflow_send_count = 4
   config.compress_level = 1
   config.on_too_large = handle_too_large
   config.on_message = on_collab_ws_message

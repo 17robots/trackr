@@ -1,4 +1,10 @@
-import type { EditorState, Range } from "@codemirror/state";
+import {
+  StateField,
+  type Extension,
+  type Range,
+  type SelectionRange,
+  type Text,
+} from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -12,7 +18,6 @@ import { isBlockMarkerLine } from "../docEmbeds";
 import {
   BLOCK_ID_TAIL_RE,
   CALLOUT_HEAD_RE,
-  extractFootnoteDefs,
   FOOTNOTE_DEF_RE,
   highlightCodeLine,
   INLINE_TOKEN_RE,
@@ -135,27 +140,101 @@ class WikiImageInlineWidget extends WidgetType {
   }
 }
 
-export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
-  let lastFootnoteDoc: EditorState["doc"] | null = null;
-  let lastFootnoteDefs: Map<string, FootnoteDef> = new Map();
-
-  const getFootnoteDefs = (doc: EditorState["doc"]): Map<string, FootnoteDef> => {
-    if (doc === lastFootnoteDoc) return lastFootnoteDefs;
-    lastFootnoteDoc = doc;
-    // Scan chunks without allocating a full-document string when no footnotes exist.
-    let hasFootnote = false;
-    const iter = doc.iter();
-    while (!iter.done) {
-      iter.next();
-      if (iter.value.includes("[^")) {
-        hasFootnote = true;
-        break;
+function extractFootnoteDefsFromDoc(doc: Text): Map<string, FootnoteDef> {
+  const map = new Map<string, FootnoteDef>();
+  let inCode = false;
+  let lineIdx = 0;
+  for (const line of doc.iterLines()) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```")) {
+      inCode = !inCode;
+      lineIdx++;
+      continue;
+    }
+    if (!inCode && line.includes("[^")) {
+      const m = line.match(FOOTNOTE_DEF_RE);
+      if (m) {
+        map.set(m[1], { id: m[1], text: m[2].trim(), lineIdx });
       }
     }
-    lastFootnoteDefs = hasFootnote ? extractFootnoteDefs(doc.toString()) : new Map();
-    return lastFootnoteDefs;
-  };
+    lineIdx++;
+  }
+  return map;
+}
 
+const footnoteDefsField = StateField.define<Map<string, FootnoteDef>>({
+  create(state) {
+    return extractFootnoteDefsFromDoc(state.doc);
+  },
+  update(prev, tr) {
+    if (!tr.docChanged) return prev;
+    const oldDoc = tr.startState.doc;
+    const newDoc = tr.state.doc;
+    let needsRescan = false;
+    tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+      if (needsRescan) return;
+      if (inserted.lines > 40) {
+        needsRescan = true;
+        return;
+      }
+      const sA = oldDoc.lineAt(fromA).number;
+      const eA = oldDoc.lineAt(toA).number;
+      if (eA - sA > 40) {
+        needsRescan = true;
+        return;
+      }
+      const ins = inserted.toString();
+      if (ins.includes("[^") || ins.includes("```")) {
+        needsRescan = true;
+        return;
+      }
+      for (let ln = sA; ln <= eA; ln++) {
+        const t = oldDoc.line(ln).text;
+        if (t.includes("[^") || t.includes("```")) {
+          needsRescan = true;
+          return;
+        }
+      }
+      const sB = newDoc.lineAt(fromB).number;
+      const eB = newDoc.lineAt(toB).number;
+      for (let ln = sB; ln <= eB; ln++) {
+        const t = newDoc.line(ln).text;
+        if (t.includes("[^") || t.includes("```")) {
+          needsRescan = true;
+          return;
+        }
+      }
+    });
+    return needsRescan ? extractFootnoteDefsFromDoc(newDoc) : prev;
+  },
+});
+
+/** Characters or patterns that can change live-preview decorations when the cursor moves onto/off a line. */
+const CURSOR_SENSITIVE_LINE_RE =
+  /[*_~`[\]!$={}%#@^>|\t]|^\s*(?:[-*+]|\d+\.)\s|https?:\/\/|:::/;
+
+function selectionLineNumbers(doc: Text, ranges: readonly SelectionRange[]): number[] {
+  const lines: number[] = [];
+  for (let i = 0; i < ranges.length; i++) {
+    const r = ranges[i];
+    const startLn = doc.lineAt(r.from).number;
+    const endLn = r.to === r.from ? startLn : doc.lineAt(r.to).number;
+    for (let ln = startLn; ln <= endLn; ln++) {
+      if (lines.length === 0 || lines[lines.length - 1] !== ln) {
+        lines.push(ln);
+      }
+    }
+  }
+  return lines;
+}
+
+interface CachedLineDecos {
+  from: number;
+  ctxKey: string;
+  decos: Range<Decoration>[];
+}
+
+export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
   const targetExists = (rawTarget: string): boolean => {
     const ref = parseWikilinkRef(rawTarget);
     if (!ref.page) return true;
@@ -165,13 +244,17 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
   const openLinkOrHeading = (target: string, inNewTab?: boolean) =>
     followWikilink(target, inNewTab ?? false, opts.onOpenWikilink, opts.onJumpToHeading);
 
-  function buildDecorations(view: EditorView, points: LineCheckpoints): DecorationSet {
+  function buildDecorations(
+    view: EditorView,
+    points: LineCheckpoints,
+    lineCache: Map<number, CachedLineDecos>,
+  ): DecorationSet {
     const decos: Range<Decoration>[] = [];
     const offscreen: Range<Decoration>[] = [];
     const viewport = view.viewport;
     const doc = view.state.doc;
     const ranges = view.state.selection.ranges;
-    const footnoteDefs = getFootnoteDefs(doc);
+    const footnoteDefs = view.state.field(footnoteDefsField);
 
     const cursorTouches = (from: number, to: number) =>
       ranges.some((r) => r.from <= to && r.to >= from);
@@ -219,16 +302,43 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
       const inView = line.to >= viewport.from && line.from <= viewport.to;
       const out = inView ? decos : offscreen;
       offscreen.length = 0;
-      if (inView && focusMode && ln >= focusStartLine && ln <= focusEndLine) {
+      const focusActive = focusMode && ln >= focusStartLine && ln <= focusEndLine;
+      const onLine = cursorOnLine(line.from, line.to);
+      // Fast per-line reuse for unchanged non-cursor lines (pure selectionSet / viewport scroll):
+      // avoids re-running INLINE_TOKEN_RE / highlightCodeLine on every non-cursor line in viewport.
+      const trimmed = text.trim();
+      const canUseLineCache =
+        inView &&
+        !onLine &&
+        !isBlockMarkerLine(trimmed) &&
+        !trimmed.startsWith("```") &&
+        trimmed !== "%%" &&
+        !inCommentBlock &&
+        activeCalloutTone === null &&
+        !trimmed.startsWith(">") &&
+        !inMdTable &&
+        !text.includes("|");
+      const lineCtxKey = canUseLineCache
+        ? `${inCodeBlock ? 1 : 0}|${codeLang}|${inCommentBlock ? 1 : 0}|${activeCalloutTone ?? ""}|${focusActive ? 1 : 0}`
+        : "";
+      if (canUseLineCache) {
+        const hit = lineCache.get(ln);
+        if (hit && hit.from === line.from && hit.ctxKey === lineCtxKey) {
+          for (let k = 0; k < hit.decos.length; k++) {
+            decos.push(hit.decos[k]);
+          }
+          continue;
+        }
+      }
+      const lineStartIdx = inView ? decos.length : 0;
+      if (inView && focusActive) {
         out.push(Decoration.line({ class: "cm-focus-active" }).range(line.from));
       }
-      const trimmed = text.trim();
       if (isBlockMarkerLine(trimmed)) {
         activeCalloutTone = null;
         inMdTable = false;
         continue;
       }
-      const onLine = cursorOnLine(line.from, line.to);
 
       // Fenced code blocks (with language badge + Copy button + syntax highlighting)
       const fenceMatch = text.match(/^\s*```(.*)$/);
@@ -288,6 +398,13 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
               ),
             );
           }
+        }
+        if (canUseLineCache) {
+          lineCache.set(ln, {
+            from: line.from,
+            ctxKey: lineCtxKey,
+            decos: decos.slice(lineStartIdx),
+          });
         }
         continue;
       }
@@ -875,6 +992,13 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
           }
         }
       }
+      if (canUseLineCache) {
+        lineCache.set(ln, {
+          from: line.from,
+          ctxKey: lineCtxKey,
+          decos: decos.slice(lineStartIdx),
+        });
+      }
     }
 
     return Decoration.set(decos, true);
@@ -886,17 +1010,25 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
     return list.map((c) => `${c.id}:${c.quote}`).join("|");
   };
 
-  return ViewPlugin.fromClass(
+  const plugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
       points: LineCheckpoints = new Map();
+      lineCache: Map<number, CachedLineDecos> = new Map();
+      lastDoc: Text;
+      lastAllNodes: ReturnType<LivePreviewCallbacks["getAllNodes"]>;
+      lastBlobBaseUrl: string | undefined;
       lastComments = commentSignature();
       lastFocusMode = Boolean(opts.isFocusMode?.());
       constructor(view: EditorView) {
-        this.decorations = buildDecorations(view, this.points);
+        this.lastDoc = view.state.doc;
+        this.lastAllNodes = opts.getAllNodes();
+        this.lastBlobBaseUrl = opts.getBlobBaseUrl();
+        this.decorations = buildDecorations(view, this.points, this.lineCache);
       }
       update(update: ViewUpdate) {
         if (update.docChanged) {
+          this.lineCache.clear();
           let firstChanged = Infinity;
           update.changes.iterChangedRanges((fromA) => {
             firstChanged = Math.min(firstChanged, fromA);
@@ -907,15 +1039,74 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks) {
         }
         const nextComments = commentSignature();
         const commentsChanged = nextComments !== this.lastComments;
-        if (commentsChanged) this.lastComments = nextComments;
+        if (commentsChanged) {
+          this.lastComments = nextComments;
+          this.lineCache.clear();
+        }
         const nextFocus = Boolean(opts.isFocusMode?.());
         const focusChanged = nextFocus !== this.lastFocusMode;
         if (focusChanged) this.lastFocusMode = nextFocus;
-        if (update.docChanged || update.selectionSet || update.viewportChanged || commentsChanged || focusChanged) {
-          this.decorations = buildDecorations(update.view, this.points);
+
+        const nextAllNodes = opts.getAllNodes();
+        const nextBlobBaseUrl = opts.getBlobBaseUrl();
+        const externalChanged =
+          nextAllNodes !== this.lastAllNodes || nextBlobBaseUrl !== this.lastBlobBaseUrl;
+        if (externalChanged) {
+          this.lastAllNodes = nextAllNodes;
+          this.lastBlobBaseUrl = nextBlobBaseUrl;
+          this.lineCache.clear();
+        }
+
+        if (
+          !update.docChanged &&
+          !update.viewportChanged &&
+          !commentsChanged &&
+          !focusChanged &&
+          !externalChanged
+        ) {
+          if (!update.selectionSet) return;
+          // Pure selectionSet fast path: if not in focusMode and none of the old or new cursor
+          // lines contain cursor-sensitive syntax, decorations cannot possibly change.
+          if (!nextFocus && update.state.doc === this.lastDoc) {
+            const doc = update.state.doc;
+            const oldLines = selectionLineNumbers(doc, update.startState.selection.ranges);
+            const newLines = selectionLineNumbers(doc, update.state.selection.ranges);
+            let sensitive = false;
+            for (let i = 0; i < oldLines.length; i++) {
+              if (CURSOR_SENSITIVE_LINE_RE.test(doc.line(oldLines[i]).text)) {
+                sensitive = true;
+                break;
+              }
+            }
+            if (!sensitive) {
+              for (let i = 0; i < newLines.length; i++) {
+                if (CURSOR_SENSITIVE_LINE_RE.test(doc.line(newLines[i]).text)) {
+                  sensitive = true;
+                  break;
+                }
+              }
+            }
+            if (!sensitive) return;
+          }
+          this.decorations = buildDecorations(update.view, this.points, this.lineCache);
+          return;
+        }
+
+        this.lastDoc = update.state.doc;
+        if (
+          update.docChanged ||
+          update.selectionSet ||
+          update.viewportChanged ||
+          commentsChanged ||
+          focusChanged ||
+          externalChanged
+        ) {
+          this.decorations = buildDecorations(update.view, this.points, this.lineCache);
         }
       }
     },
     { decorations: (v) => v.decorations },
   );
+
+  return [footnoteDefsField, plugin];
 }

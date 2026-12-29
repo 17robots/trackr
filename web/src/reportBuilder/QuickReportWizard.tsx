@@ -1,3 +1,5 @@
+import "../styles/07-modals-lazy.css";
+import "../styles/08-settings.css";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { parseFlatDcf, type ModelForm, type PageBlock, type TrackrNode } from "../api";
@@ -9,6 +11,7 @@ import {
   type ReportDocSpec,
 } from "../reportStudio";
 import { REPORT_KIND_META, type ReportDef, type ReportKind } from "../reports";
+import { IconX } from "../Icons";
 import { backdropCloser, useDialogA11y } from "./studioHelpers";
 import {
   buildQuickReportSpec,
@@ -259,9 +262,7 @@ export function QuickReportWizard(props: QuickReportWizardProps) {
               title="Close"
               aria-label="Close"
               onClick={props.onClose}
-            >
-              ×
-            </button>
+            ><IconX size={14} /></button>
           </div>
 
           {/* STEP 1: Template, Name & Output Format */}

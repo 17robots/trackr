@@ -3,6 +3,7 @@ import {
   encodeFlatDcf,
   FORM_HIDDEN_PROP_KEYS,
   isCanvasBlock,
+  isTrashedNode,
   mergeCollectionForm,
   parseCollectionFields,
   parseFlatDcf,
@@ -50,9 +51,10 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     openNodeFromCollection,
     commitBlock,
     currentPage,
-    owningCollectionsForNode,
     defaultPageTemplateId,
     setDefaultPageTemplate,
+    templatesNodeId,
+    setTemplatesNodeId,
     showToast,
     setGlobalError,
     addBlock,
@@ -122,20 +124,46 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     addMade(made.pages, made.blocks);
   }
 
+  /** Ensures the workspace has a live `Templates` folder page and returns its ID. */
+  async function ensureTemplatesFolder(): Promise<number | null> {
+    const ws = workspace();
+    if (!ws) return null;
+    const curId = templatesNodeId();
+    if (curId !== null) {
+      const hit = nodes().find((n) => n.id === curId && !isTrashedNode(n));
+      if (hit) return hit.id;
+    }
+    const existing = nodes().find(
+      (n) => n.parent_id === null && !isTrashedNode(n) && n.title.trim().toLowerCase() === "templates",
+    );
+    if (existing) {
+      setTemplatesNodeId(existing.id);
+      return existing.id;
+    }
+    const created = await client().createNode(ws.id, {
+      title: "Templates",
+      parent_id: null,
+      body_md: "",
+      view_mode: "text",
+    });
+    setNodes((prev) => (prev.some((x) => x.id === created.id) ? prev : [...prev, created]));
+    setTemplatesNodeId(created.id);
+    return created.id;
+  }
+
   async function handleSavePageAsTemplate(node: TrackrNode) {
     const ws = workspace();
     if (!ws) return;
     try {
       const tplTitle = node.title.trim() || "Untitled Template";
-      // A row saved as a template is a row template of its collection.
-      const ownerCol = owningCollectionsForNode(node)[0] ?? null;
+      const folderId = await ensureTemplatesFolder();
       // The server copies the page's blocks onto the template (core create_page).
       flushText();
       await bodiesSettled([node.id]);
       const made = await client().createPage(ws.id, {
         ...templatePageInput({
           title: tplTitle,
-          collection: ownerCol,
+          templatesFolderId: folderId,
           view_mode: explicitView(node) ?? "",
           models: node.models,
           body_md: bodyOfNode(node.id) ?? node.body_md,
@@ -145,13 +173,8 @@ export function createTemplateActions(deps: TemplateActionDeps) {
       });
       const blockCount = allBlocks().filter((b) => b.container_id === node.id && isCanvasBlock(b)).length;
       addMade([made.node, ...made.pages], made.blocks);
-      const colLabel = ownerCol ? (parseFlatDcf(ownerCol.config_dcf).title || "Collection").trim() : "";
       const blkNote = blockCount > 0 ? ` (${blockCount} ${blockCount === 1 ? "block" : "blocks"})` : "";
-      showToast(
-        ownerCol
-          ? `Saved "${tplTitle}" as a template in "${colLabel}"${blkNote}`
-          : `Saved "${tplTitle}" as a page template${blkNote}`,
-      );
+      showToast(`Saved "${tplTitle}" in Templates${blkNote}`);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
@@ -186,8 +209,8 @@ export function createTemplateActions(deps: TemplateActionDeps) {
     if (!ws) return null;
     try {
       const tplNode = tpl.nodeId ? nodes().find((n) => n.id === tpl.nodeId) : undefined;
-      const colId = opts.collectionBlock?.id ?? tpl.collectionBlockId;
-      const col = colId ? (allBlocks().find((b) => b.id === colId) ?? opts.collectionBlock) : undefined;
+      // Only create as a collection row when explicitly invoked from a collection (no silent redirection).
+      const col = opts.collectionBlock;
       const tplProps: Record<string, PropValue> = tplNode ? copiedProps(tplNode.props) : tpl.icon ? { icon: tpl.icon } : {};
       let props: Record<string, PropValue> = tplProps;
       if (opts.props) {
@@ -274,11 +297,12 @@ export function createTemplateActions(deps: TemplateActionDeps) {
         localSpecs,
         cfg.title || "Collection",
       );
+      const folderId = await ensureTemplatesFolder();
       const created = await client().createNode(
         ws.id,
         templatePageInput({
           title: "New Template",
-          collection: fresh,
+          templatesFolderId: folderId,
           models: primaryModel ? [primaryModel] : [],
           props: resolveDefaultProps(merged),
           body_md: "",
@@ -331,10 +355,13 @@ export function createTemplateActions(deps: TemplateActionDeps) {
   }
 
   async function handleUseTemplateNode(tplNode: TrackrNode) {
-    await createFromTemplate(templateOfNode(tplNode));
+    // Always create the new page at top level so using a template while viewing it
+    // never nests the new page inside the Templates folder.
+    await createFromTemplate(templateOfNode(tplNode), { parent: null });
   }
 
   return {
+    ensureTemplatesFolder,
     templateContextLabelForNode,
     isTemplateNodeDefault,
     handleSetCollectionDefaultTemplate,
@@ -366,6 +393,8 @@ interface TemplateActionDeps {
   owningCollectionsForNode: (node: TrackrNode) => PageBlock[];
   defaultPageTemplateId: Accessor<string>;
   setDefaultPageTemplate: (tplId: string | null) => void;
+  templatesNodeId: Accessor<number | null>;
+  setTemplatesNodeId: (nodeId: number | null) => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: (msg: string) => void;
   /** Adds a block to a page (core add_block, app/blockAdd.ts). */

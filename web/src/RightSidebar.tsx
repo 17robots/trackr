@@ -15,6 +15,7 @@ import {
 } from "./api";
 import { AskVaultPanel } from "./AskVaultPanel";
 import { canEdit, currentUser } from "./app/access";
+import { bodyLinksVersion, resolveNodeBody, resolveNodeUpdatedAt } from "./app/nodeBodyStore";
 import { ACTIVE_HEADING_EVENT, type ActiveHeadingDetail } from "./editor/editorCommands";
 import { collectVaultTags } from "./editor/inlineSuggest";
 import { hotkeyHint } from "./hotkeys";
@@ -84,6 +85,8 @@ export interface RightSidebarProps {
   width: number;
   currentNode: TrackrNode | null;
   allNodes: TrackrNode[];
+  structuralNodes?: TrackrNode[];
+  structuralNodesById?: Map<number, TrackrNode>;
   allBlocks?: PageBlock[];
   formsByModel: Record<string, ModelForm>;
   onChangeTab: (tab: RightSidebarTab) => void;
@@ -326,7 +329,7 @@ export function RightSidebar(props: RightSidebarProps) {
   const headings = createMemo(() => {
     const n = props.currentNode;
     if (!n || !props.open || props.tab !== "outline") return [];
-    return extractDocumentHeadings(n.body_md || "");
+    return extractDocumentHeadings(resolveNodeBody(n));
   });
   const filteredHeadings = createMemo(() => {
     const q = outlineFilter().trim().toLowerCase();
@@ -342,10 +345,12 @@ export function RightSidebar(props: RightSidebarProps) {
     headings().length > 0 ? Math.min(...headings().map((h) => h.level)) : 1,
   );
 
+  const structNodes = () => props.structuralNodes ?? props.allNodes;
+
   const incomingRelations = createMemo(() => {
     const n = props.currentNode;
     if (!n || !props.open || props.tab !== "backlinks") return [];
-    return computeIncomingRelations(n, props.allNodes, props.formsByModel, props.allBlocks ?? [], {
+    return computeIncomingRelations(n, structNodes(), props.formsByModel, props.allBlocks ?? [], {
       sortCandidates: false,
     });
   });
@@ -358,6 +363,7 @@ export function RightSidebar(props: RightSidebarProps) {
     const n = props.currentNode;
     if (!n || !props.open) return [];
     if (props.tab !== "backlinks" && props.tab !== "graph") return [];
+    bodyLinksVersion();
     const raw = computeBacklinks(n, props.allNodes, props.formsByModel);
     if (props.tab !== "backlinks") return raw;
     const coveredRelIds = new Set<number>();
@@ -407,11 +413,12 @@ export function RightSidebar(props: RightSidebarProps) {
   const pageInfoStats = createMemo(() => {
     const n = props.currentNode;
     if (!n || !props.open) return null;
-    const text = (n.body_md || "").replace(/:::trackr-[^:]+:::/g, " ").trim();
+    const text = resolveNodeBody(n).replace(/:::trackr-[^:]+:::/g, " ").trim();
     const words = text ? text.split(/\s+/).filter(Boolean).length : 0;
     const chars = text.length;
     const mins = words > 0 ? Math.max(1, Math.round(words / 220)) : 0;
-    const updated = n.updated_at ? n.updated_at.slice(0, 10) : "";
+    const updatedAt = resolveNodeUpdatedAt(n);
+    const updated = updatedAt ? updatedAt.slice(0, 10) : "";
     return { words, chars, mins, updated };
   });
 
@@ -424,6 +431,7 @@ export function RightSidebar(props: RightSidebarProps) {
   const outgoingUnlinkedMentions = createMemo(() => {
     const n = props.currentNode;
     if (!n || !props.open || props.tab !== "outgoing" || !showOutgoingUnlinked()) return [];
+    resolveNodeBody(n);
     return computeOutgoingUnlinkedMentions(n, props.allNodes, 40);
   });
 
@@ -477,6 +485,7 @@ export function RightSidebar(props: RightSidebarProps) {
     if (props.tab !== "outgoing" && props.tab !== "graph") {
       return { resolved: [], unresolved: [] } as ReturnType<typeof extractOutgoingLinks>;
     }
+    bodyLinksVersion();
     return extractOutgoingLinks(n, props.allNodes);
   });
   const outgoingTotal = createMemo(
@@ -491,20 +500,28 @@ export function RightSidebar(props: RightSidebarProps) {
   const resolvedComments = createMemo(() => comments().filter((c) => c.resolved));
   const visibleComments = () => (showResolved() ? comments() : openComments());
 
-  const vaultTags = createMemo(() => {
+  const allVaultTags = createMemo(() => {
     if (!props.open || props.tab !== "tags") return [];
+    return collectVaultTags(props.allNodes);
+  });
+
+  const vaultTags = createMemo(() => {
+    const list = allVaultTags();
     const q = tagFilter().trim().toLowerCase().replace(/^#/, "");
-    return collectVaultTags(props.allNodes).filter((t) => !q || t.tag.toLowerCase().includes(q));
+    return q ? list.filter((t) => t.tag.toLowerCase().includes(q)) : list;
   });
 
   const nestedTagTree = createMemo(() => buildNestedTagTree(vaultTags()));
 
-  const vaultProperties = createMemo(() => {
+  const allVaultProperties = createMemo(() => {
     if (!props.open || props.tab !== "properties") return [];
+    return collectVaultPropertyUsage(structNodes());
+  });
+
+  const vaultProperties = createMemo(() => {
+    const list = allVaultProperties();
     const q = propFilter().trim().toLowerCase();
-    return collectVaultPropertyUsage(props.allNodes).filter(
-      (p) => !q || p.key.toLowerCase().includes(q),
-    );
+    return q ? list.filter((p) => p.key.toLowerCase().includes(q)) : list;
   });
 
   async function submitPropertyRename(oldKey: string, nextKey: string) {
@@ -536,9 +553,10 @@ export function RightSidebar(props: RightSidebarProps) {
       };
     }
     const depth = localGraphDepth();
+    bodyLinksVersion();
     const full = buildWorkspaceGraph(props.allNodes, props.formsByModel);
     const sub = extractLocalSubgraph(full, center.id, depth);
-    const nodeById = new Map(props.allNodes.map((n) => [n.id, n]));
+    const nodeById = props.structuralNodesById ?? new Map(structNodes().map((n) => [n.id, n]));
 
     // BFS hop distances from center
     const hopMap = new Map<number, number>([[center.id, 0]]);

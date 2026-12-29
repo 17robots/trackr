@@ -282,14 +282,14 @@ fn mcp_call_local(cfg: *const McpNativeConfig, name: str, args: *const json.Valu
     )
   }
 
-  if !fs.exists(cfg.db_path) {
+  if !core.is_postgres_dsn(cfg.db_path) && !fs.exists(cfg.db_path) {
     return mcp_tool_result(
       strings.format("Local vault not found at {} (run 'trackr init' or start trackr-desktop / trackr serve)", cfg.db_path),
       true,
     )
   }
 
-  eng := core.open_sqlite(cfg.db_path) catch err {
+  eng := core.open_vault(cfg.db_path) catch err {
     return mcp_tool_result(strings.format("Failed to open vault {}: {}", cfg.db_path, err), true)
   }
   defer core.close_engine(eng)
@@ -1483,7 +1483,59 @@ fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value
     return mcp_tool_result(r.body, !r.ok)
   }
 
-  if name == "trackr_daily_note" || name == "trackr_backlinks" || name == "trackr_list_tags" {
+  if name == "trackr_daily_note" {
+    // Scan lightweight node titles (include_bodies=0) before fetching only the matching daily note's body.
+    lr := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes?include_bodies=0", vbase, ws_id), "")
+    if !lr.ok { return mcp_tool_result(lr.body, true) }
+    doc := json.parse_borrowed(lr.body) catch &json.Nil
+    arr := json.object_get(doc, "nodes")
+    date_str := strings.trim(mcp_json_str(args, "date"))
+    if date_str.len == 0 { date_str = today_iso_date() }
+    append_text := strings.trim(mcp_json_str(args, "append"))
+    found_id: i64 = 0
+    if arr != nil && arr.kind == .Array {
+      cur := arr.first
+      for cur != nil {
+        if strings.trim(mcp_json_str(cur, "title")) == date_str {
+          found_id = mcp_json_i64(cur, "id", 0)
+          break
+        }
+        cur = cur.next
+      }
+    }
+    if append_text.len == 0 {
+      if found_id <= 0 {
+        return mcp_tool_result(strings.format(`{{"date":{},"exists":false}}`, json.write_string(date_str)), false)
+      }
+      r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, found_id), "")
+      return mcp_tool_result(r.body, !r.ok)
+    }
+    line := append_text
+    if !strings.starts_with(line, "- ") && !strings.starts_with(line, "* ") && !strings.starts_with(line, "#") {
+      line = strings.format("- {}", line)
+    }
+    if found_id > 0 {
+      gr := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, found_id), "")
+      if !gr.ok { return mcp_tool_result(gr.body, true) }
+      gdoc := json.parse_borrowed(gr.body) catch &json.Nil
+      node_obj := json.object_get(gdoc, "node")
+      if node_obj == nil || node_obj.kind != .Object { node_obj = gdoc }
+      cur_body := mcp_json_str(node_obj, "body_md")
+      next_body := line
+      if cur_body.len > 0 { next_body = strings.format("{}\n{}", core.trim_trailing_newlines(cur_body), line) }
+      r := mcp_http_req(cfg, "PATCH", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, found_id), strings.format(`{{"body_md":{}}}`, json.write_string(next_body)))
+      return mcp_tool_result(r.body, !r.ok)
+    }
+    r := mcp_http_req(
+      cfg,
+      "POST",
+      strings.format("{}/api/v1/workspaces/{}/nodes", vbase, ws_id),
+      strings.format(`{{"title":{},"body_md":{}}}`, json.write_string(date_str), json.write_string(strings.format("# {}\n\n{}", date_str, line))),
+    )
+    return mcp_tool_result(r.body, !r.ok)
+  }
+
+  if name == "trackr_backlinks" || name == "trackr_list_tags" {
     // Compute over workspace nodes fetched via HTTP so all core tools work in HTTP mode too.
     lr := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes?include_bodies=1", vbase, ws_id), "")
     if !lr.ok { return mcp_tool_result(lr.body, true) }
@@ -1508,56 +1560,6 @@ fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value
       }
       strings.push(&sb, `]}`)
       return mcp_tool_result(strings.text(&sb), false)
-    }
-    if name == "trackr_daily_note" {
-      date_str := strings.trim(mcp_json_str(args, "date"))
-      if date_str.len == 0 { date_str = today_iso_date() }
-      append_text := strings.trim(mcp_json_str(args, "append"))
-      found_id: i64 = 0
-      found_body: str = ""
-      if arr != nil && arr.kind == .Array {
-        cur := arr.first
-        for cur != nil {
-          if strings.trim(mcp_json_str(cur, "title")) == date_str {
-            found_id = mcp_json_i64(cur, "id", 0)
-            found_body = mcp_json_str(cur, "body_md")
-            break
-          }
-          cur = cur.next
-        }
-      }
-      if append_text.len == 0 {
-        if found_id <= 0 {
-          return mcp_tool_result(strings.format(`{{"date":{},"exists":false}}`, json.write_string(date_str)), false)
-        }
-        r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, found_id), "")
-        return mcp_tool_result(r.body, !r.ok)
-      }
-      line := append_text
-      if !strings.starts_with(line, "- ") && !strings.starts_with(line, "* ") && !strings.starts_with(line, "#") {
-        line = strings.format("- {}", line)
-      }
-      if found_id > 0 {
-        // Always fetch the latest full node body before appending so list truncation/omission never clobbers content.
-        gr := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, found_id), "")
-        if !gr.ok { return mcp_tool_result(gr.body, true) }
-        gdoc := json.parse_borrowed(gr.body) catch &json.Nil
-        node_obj := json.object_get(gdoc, "node")
-        if node_obj == nil || node_obj.kind != .Object { node_obj = gdoc }
-        cur_body := mcp_json_str(node_obj, "body_md")
-        if cur_body.len == 0 && found_body.len > 0 { cur_body = found_body }
-        next_body := line
-        if cur_body.len > 0 { next_body = strings.format("{}\n{}", core.trim_trailing_newlines(cur_body), line) }
-        r := mcp_http_req(cfg, "PATCH", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, found_id), strings.format(`{{"body_md":{}}}`, json.write_string(next_body)))
-        return mcp_tool_result(r.body, !r.ok)
-      }
-      r := mcp_http_req(
-        cfg,
-        "POST",
-        strings.format("{}/api/v1/workspaces/{}/nodes", vbase, ws_id),
-        strings.format(`{{"title":{},"body_md":{}}}`, json.write_string(date_str), json.write_string(strings.format("# {}\n\n{}", date_str, line))),
-      )
-      return mcp_tool_result(r.body, !r.ok)
     }
     // trackr_backlinks over HTTP
     nid := mcp_json_i64(args, "id", 0)

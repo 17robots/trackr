@@ -1,3 +1,4 @@
+import "../styles/08-settings.css";
 import { For, Show, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import {
   isTemplateNode,
@@ -11,6 +12,7 @@ import {
 } from "../api";
 import { formatRelativeTime } from "../dates";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
+import { IconX } from "../Icons";
 
 export interface PublishSiteModalProps {
   page: TrackrNode;
@@ -403,9 +405,7 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
                 Open ↗
               </a>
             </Show>
-            <button type="button" class="icon-btn" onClick={() => props.onClose()} aria-label="Close">
-              ✕
-            </button>
+            <button type="button" class="icon-btn" onClick={() => props.onClose()} aria-label="Close"><IconX size={14} /></button>
           </div>
         </div>
 
@@ -924,7 +924,7 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
                 <div class="pub-inline-group" style="width:100%">
                   <input
                     class="input compact"
-                    style="flex:1;font-family:var(--mono);font-size:12px"
+                    style="flex:1;font-family:var(--font-mono);font-size:12px"
                     placeholder="wiki.yourdomain.com"
                     value={customDomain()}
                     onInput={(e) => setCustomDomain(e.currentTarget.value)}

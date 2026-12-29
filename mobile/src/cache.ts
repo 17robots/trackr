@@ -6,7 +6,12 @@ import {
   migrateMutationQueueServerId,
   migrateOfflineAttachmentsServerId,
 } from "./syncEngine";
-import { fnv1aHex, type TrackrNode, type WorkspaceBootstrapResponse } from "./types";
+import {
+  fnv1aHex,
+  type PageBlock,
+  type TrackrNode,
+  type WorkspaceBootstrapResponse,
+} from "./types";
 
 const VAULT_CACHE_DIR_NAME = "trackr-vault-cache";
 const LEGACY_CACHE_DIR_NAME = "trackr-offline-cache";
@@ -15,15 +20,57 @@ const TEMP_EXPORTS_DIR_NAME = "trackr-temp-exports";
 const IMG_CACHE_DIR_NAME = "trackr-img-cache";
 const OFFLINE_BLOBS_DIR_NAME = "trackr-offline-blobs";
 const META_DIR_NAME = "trackr-meta";
-const MAX_CACHED_BODIES = 250;
 const MAX_PER_NODE_BODY_FILES = 150;
 const MAX_CACHED_BODY_BYTES = 512 * 1024;
 const MAX_CACHED_IMAGES = 200;
 const MAX_CACHED_IMAGE_BYTES = 25 * 1024 * 1024;
+export const MAX_CACHED_IMAGE_TOTAL_BYTES = 120 * 1024 * 1024;
+const IMAGE_EVICT_INTERVAL = 10;
 const BODY_READ_BATCH_SIZE = 20;
+const BODY_PRUNE_INTERVAL = 20;
+export const DELTA_COMPACT_THRESHOLD = 64;
 
 const imageCacheLru = new Map<string, number>();
+const cachedImageUriMap = new Map<string, string>();
+const cachedImageNameToUrl = new Map<string, string>();
+const inFlightImageDownloads = new Map<string, Promise<string | null>>();
+let imageWritesSinceEvict = 0;
+let estimatedImageCacheBytes = 0;
+const bodyWritesSincePrune = new Map<string, number>();
+const persistedBodyHashesByScope = new Map<string, Map<string, string>>();
+const lastKnownLiveCountByScope = new Map<string, number>();
+const legacyCleanedScopes = new Set<string>();
+const tabsWriteChains = new Map<string, Promise<void>>();
+const deltaWriteChains = new Map<string, Promise<void>>();
+const deltaCountByScope = new Map<string, number>();
 const offlineBlobFallbackUris = new Map<string, string>();
+
+export interface CachedDeltaEntry {
+  upsertNodes?: TrackrNode[];
+  deleteNodeIds?: number[];
+  upsertBlocks?: PageBlock[];
+  deleteBlockIds?: number[];
+  updatedAt: string;
+}
+
+function bodyContentFingerprint(content: string): string {
+  return `${content.length}:${fnv1aHex(content)}`;
+}
+
+function recordPersistedBody(scope: string, nodeIdStr: string, content: string): void {
+  let map = persistedBodyHashesByScope.get(scope);
+  if (!map) {
+    map = new Map();
+    persistedBodyHashesByScope.set(scope, map);
+  }
+  map.set(nodeIdStr, bodyContentFingerprint(content));
+}
+
+function isBodyAlreadyPersisted(scope: string, nodeIdStr: string, content: string): boolean {
+  const map = persistedBodyHashesByScope.get(scope);
+  if (!map) return false;
+  return map.get(nodeIdStr) === bodyContentFingerprint(content);
+}
 
 export function offlineCacheDir(): Directory {
   return new Directory(Paths.document, VAULT_CACHE_DIR_NAME);
@@ -249,6 +296,275 @@ function scopeKey(serverId: string, vaultName: string, wsId: number, username?: 
   return `${scopePrefix(serverId, vaultName, username)}__${wsId}`;
 }
 
+export function buildCacheScopeKey(
+  serverId: string,
+  vaultName: string,
+  wsId: number,
+  username?: string,
+): string {
+  return scopeKey(serverId, vaultName, wsId, username);
+}
+
+function deltaFileName(sKey: string): string {
+  return `delta_${sKey}.jsonl`;
+}
+
+function stripNodeBodyForMeta(n: TrackrNode): TrackrNode {
+  return {
+    ...n,
+    body_md: "",
+    body_omitted: true,
+  };
+}
+
+async function replayDeltaJournalOnSnapshot(
+  dir: Directory,
+  sKey: string,
+  baseSnap: CachedSnapshot,
+): Promise<{ snap: CachedSnapshot; appliedCount: number }> {
+  try {
+    const file = new File(dir, deltaFileName(sKey));
+    if (!file.exists) {
+      deltaCountByScope.set(sKey, 0);
+      return { snap: baseSnap, appliedCount: 0 };
+    }
+    const raw = await file.text();
+    if (!raw) {
+      deltaCountByScope.set(sKey, 0);
+      return { snap: baseSnap, appliedCount: 0 };
+    }
+    const lines = raw.split("\n");
+    const nodeMap = new Map<number, TrackrNode>();
+    for (const n of baseSnap.bootstrap.nodes ?? []) {
+      nodeMap.set(n.id, n);
+    }
+    const blockMap = new Map<number, PageBlock>();
+    for (const b of baseSnap.bootstrap.blocks ?? []) {
+      blockMap.set(b.id, b);
+    }
+    const nextBodiesById: Record<string, string> = { ...(baseSnap.bodiesById ?? {}) };
+    let appliedCount = 0;
+    let latestUpdatedMs = baseSnap.savedAt ?? 0;
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      let entry: CachedDeltaEntry;
+      try {
+        entry = JSON.parse(line) as CachedDeltaEntry;
+      } catch {
+        // Crash-safe WAL semantics: ignore truncated or corrupt trailing/partial lines
+        continue;
+      }
+      if (!entry || typeof entry !== "object") continue;
+
+      if (Array.isArray(entry.deleteNodeIds)) {
+        for (const id of entry.deleteNodeIds) {
+          if (typeof id === "number") {
+            nodeMap.delete(id);
+            delete nextBodiesById[String(id)];
+          }
+        }
+      }
+      if (Array.isArray(entry.upsertNodes)) {
+        for (const n of entry.upsertNodes) {
+          if (n && typeof n.id === "number") {
+            nodeMap.set(n.id, stripNodeBodyForMeta(n));
+          }
+        }
+      }
+      if (Array.isArray(entry.deleteBlockIds)) {
+        for (const id of entry.deleteBlockIds) {
+          if (typeof id === "number") {
+            blockMap.delete(id);
+          }
+        }
+      }
+      if (Array.isArray(entry.upsertBlocks)) {
+        for (const b of entry.upsertBlocks) {
+          if (b && typeof b.id === "number") {
+            blockMap.set(b.id, b);
+          }
+        }
+      }
+      if (typeof entry.updatedAt === "string") {
+        const ms = Date.parse(entry.updatedAt);
+        if (Number.isFinite(ms) && ms > latestUpdatedMs) {
+          latestUpdatedMs = ms;
+        }
+      }
+      appliedCount += 1;
+    }
+
+    deltaCountByScope.set(sKey, appliedCount);
+    if (appliedCount === 0) {
+      return { snap: baseSnap, appliedCount: 0 };
+    }
+    return {
+      appliedCount,
+      snap: {
+        ...baseSnap,
+        savedAt: latestUpdatedMs || baseSnap.savedAt,
+        bodiesById: nextBodiesById,
+        bootstrap: {
+          ...baseSnap.bootstrap,
+          nodes: Array.from(nodeMap.values()),
+          blocks: Array.from(blockMap.values()),
+        },
+      },
+    };
+  } catch {
+    return { snap: baseSnap, appliedCount: 0 };
+  }
+}
+
+async function performDeltaCompaction(dir: Directory, sKey: string): Promise<boolean> {
+  try {
+    const snapFile = new File(dir, `snap_${sKey}.json`);
+    const dFile = new File(dir, deltaFileName(sKey));
+    if (!dFile.exists) {
+      deltaCountByScope.set(sKey, 0);
+      return false;
+    }
+    if (!snapFile.exists) {
+      return false;
+    }
+    const raw = await snapFile.text();
+    if (!raw) return false;
+    const baseSnap = JSON.parse(raw) as CachedSnapshot;
+    if (!baseSnap || !baseSnap.bootstrap || !Array.isArray(baseSnap.bootstrap.nodes)) {
+      return false;
+    }
+    const { snap: merged } = await replayDeltaJournalOnSnapshot(dir, sKey, baseSnap);
+    const compacted: CachedSnapshot = {
+      savedAt: Date.now(),
+      ...(merged.etag ? { etag: merged.etag } : {}),
+      bootstrap: {
+        ...merged.bootstrap,
+        nodes: merged.bootstrap.nodes.map(stripNodeBodyForMeta),
+      },
+      bodiesById: {},
+    };
+    if (compacted.bootstrap.nodes.length > 500) {
+      await yieldToMainThread();
+    }
+    await writeFileAtomicAsync(dir, `snap_${sKey}.json`, JSON.stringify(compacted));
+    try {
+      if (dFile.exists) dFile.delete();
+    } catch {
+      // ignore delta cleanup failure
+    }
+    deltaCountByScope.set(sKey, 0);
+    return true;
+  } catch (err) {
+    console.warn(
+      "[Trackr cache] Failed to compact delta journal:",
+      err instanceof Error ? err.message : String(err),
+    );
+    return false;
+  }
+}
+
+/**
+ * WAL-style append-only metadata delta persistence. Strips `body_md` from nodes and appends
+ * a single compact JSON line (~250 bytes) to `delta_<scope>.jsonl` serialized on the scope's
+ * write chain, avoiding full-vault JSON.stringify on every SSE delta or single-node edit.
+ * Automatically compacts into `snap_<scope>.json` once `DELTA_COMPACT_THRESHOLD` (64) entries
+ * have accumulated.
+ */
+export function appendCachedDelta(
+  serverId: string,
+  vaultName: string,
+  wsId: number,
+  entry: CachedDeltaEntry,
+  username?: string,
+): Promise<void> {
+  if (!serverId || !Number.isFinite(wsId) || wsId <= 0) return Promise.resolve();
+  const hasNodes = Boolean(entry.upsertNodes && entry.upsertNodes.length > 0);
+  const hasDelNodes = Boolean(entry.deleteNodeIds && entry.deleteNodeIds.length > 0);
+  const hasBlocks = Boolean(entry.upsertBlocks && entry.upsertBlocks.length > 0);
+  const hasDelBlocks = Boolean(entry.deleteBlockIds && entry.deleteBlockIds.length > 0);
+  if (!hasNodes && !hasDelNodes && !hasBlocks && !hasDelBlocks) {
+    return Promise.resolve();
+  }
+
+  const sKey = scopeKey(serverId, vaultName, wsId, username);
+  const compactEntry: CachedDeltaEntry = {
+    ...(hasNodes ? { upsertNodes: entry.upsertNodes!.map(stripNodeBodyForMeta) } : {}),
+    ...(hasDelNodes ? { deleteNodeIds: entry.deleteNodeIds } : {}),
+    ...(hasBlocks ? { upsertBlocks: entry.upsertBlocks } : {}),
+    ...(hasDelBlocks ? { deleteBlockIds: entry.deleteBlockIds } : {}),
+    updatedAt: entry.updatedAt || new Date().toISOString(),
+  };
+  const line = `${JSON.stringify(compactEntry)}\n`;
+
+  const prev = deltaWriteChains.get(sKey) ?? Promise.resolve();
+  const next = prev
+    .catch(() => undefined)
+    .then(async () => {
+      try {
+        const dir = ensureCacheDir();
+        const file = new File(dir, deltaFileName(sKey));
+        if (file.exists) {
+          await file.write(line, { append: true });
+        } else {
+          await file.write(line);
+        }
+        const nextCount = (deltaCountByScope.get(sKey) ?? 0) + 1;
+        deltaCountByScope.set(sKey, nextCount);
+        if (nextCount >= DELTA_COMPACT_THRESHOLD) {
+          await performDeltaCompaction(dir, sKey);
+        }
+      } catch (err) {
+        console.warn(
+          "[Trackr cache] Failed to append delta journal:",
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    });
+  deltaWriteChains.set(sKey, next);
+  return next;
+}
+
+/**
+ * Compacts `delta_<scope>.jsonl` into `snap_<scope>.json` and removes the journal file.
+ * Ideal for AppState background transitions or explicit compaction checks.
+ */
+export function compactCachedSnapshot(
+  serverId: string,
+  vaultName: string,
+  wsId: number,
+  username?: string,
+): Promise<boolean> {
+  if (!serverId || !Number.isFinite(wsId) || wsId <= 0) return Promise.resolve(false);
+  const sKey = scopeKey(serverId, vaultName, wsId, username);
+  const prev = deltaWriteChains.get(sKey) ?? Promise.resolve();
+  let compacted = false;
+  const next = prev
+    .catch(() => undefined)
+    .then(async () => {
+      const dir = cacheDir();
+      if (!dir.exists) return;
+      compacted = await performDeltaCompaction(dir, sKey);
+    });
+  deltaWriteChains.set(sKey, next);
+  return next.then(() => compacted);
+}
+
+export function getPendingDeltaCount(
+  serverId: string,
+  vaultName: string,
+  wsId: number,
+  username?: string,
+): number {
+  return deltaCountByScope.get(scopeKey(serverId, vaultName, wsId, username)) ?? 0;
+}
+
+export function resetDeltaJournalForTests(): void {
+  deltaWriteChains.clear();
+  deltaCountByScope.clear();
+}
+
 function bodyFile(
   serverId: string,
   vaultName: string,
@@ -373,6 +689,32 @@ async function readSnapshotFromDir(
   };
 }
 
+export async function loadCachedNodeBody(
+  serverId: string,
+  vaultName: string,
+  wsId: number,
+  nodeId: number,
+  username?: string,
+): Promise<string | null> {
+  try {
+    const fileName = `body_${scopeKey(serverId, vaultName, wsId, username)}__${nodeId}.txt`;
+    const primary = new File(cacheDir(), fileName);
+    if (primary.exists) {
+      return await primary.text();
+    }
+    for (const legacyDir of legacyCacheDirs()) {
+      if (!legacyDir.exists) continue;
+      const legacyFile = new File(legacyDir, fileName);
+      if (legacyFile.exists) {
+        return await legacyFile.text();
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadDeferredPerNodeBodies(
   serverId: string,
   vaultName: string,
@@ -393,17 +735,33 @@ export async function loadCachedSnapshot(
 ): Promise<CachedSnapshot | null> {
   try {
     const primary = cacheDir();
+    if (wsId !== undefined && wsId > 0) {
+      const pendingDelta = deltaWriteChains.get(scopeKey(serverId, vaultName, wsId, username));
+      if (pendingDelta) {
+        await pendingDelta;
+      }
+    }
     const primaryHit = await readSnapshotFromDir(primary, serverId, vaultName, wsId, username);
     if (primaryHit) {
+      const hitScopeKey = scopeKey(serverId, vaultName, primaryHit.resolvedWsId, username);
+      const pendingHitDelta = deltaWriteChains.get(hitScopeKey);
+      if (pendingHitDelta) {
+        await pendingHitDelta;
+      }
+      const { snap: replayedSnap } = await replayDeltaJournalOnSnapshot(
+        primary,
+        hitScopeKey,
+        primaryHit.snap,
+      );
       if (opts?.deferPerNodeBodies) {
-        return primaryHit.snap;
+        return replayedSnap;
       }
       return overlayPerNodeBodies(
         serverId,
         vaultName,
         primaryHit.resolvedWsId,
         username,
-        primaryHit.snap,
+        replayedSnap,
       );
     }
 
@@ -495,82 +853,120 @@ async function performSnapshotWrite(
   const nodes = Array.isArray(bootstrap.nodes) ? bootstrap.nodes : [];
   const liveNodeIds = new Set<string>(nodes.map((n) => String(n.id)));
 
-  // Sort live nodes by updated_at desc (lexicographic ISO comparison avoids slow localeCompare)
-  const sortedByRecency = [...nodes].sort((a, b) => {
-    const au = a.updated_at || "";
-    const bu = b.updated_at || "";
-    return bu > au ? 1 : bu < au ? -1 : 0;
-  });
-  const dedupBodies: Record<string, string> = {};
-  let keptCount = 0;
-  for (const n of sortedByRecency) {
-    if (keptCount >= MAX_CACHED_BODIES) break;
-    const idStr = String(n.id);
-    const body =
-      bodiesById[idStr] !== undefined
-        ? bodiesById[idStr]
-        : !n.body_omitted && typeof n.body_md === "string"
-          ? n.body_md
-          : undefined;
-    if (body === undefined || body.length > MAX_CACHED_BODY_BYTES) continue;
-    dedupBodies[idStr] = body;
-    keptCount += 1;
-  }
-
-  // Store each body ONCE in bodiesById (strip body_md from bootstrap.nodes to eliminate 2x/3x duplication)
+  // Keep snap_<scope>.json strictly metadata-only (bodiesById: {}) so JSON.stringify
+  // stays tiny and fast instead of re-folding 250 full markdown bodies on every edit/delta.
   const strippedNodes = nodes.map((n) => ({
     ...n,
     body_md: "",
-    body_omitted: dedupBodies[String(n.id)] === undefined,
+    body_omitted: true,
   }));
 
   const payload: CachedSnapshot = {
     savedAt: Date.now(),
     ...(etag ? { etag } : {}),
     bootstrap: { ...bootstrap, nodes: strippedNodes },
-    bodiesById: dedupBodies,
+    bodiesById: {},
   };
 
   if (nodes.length > 500) {
     await yieldToMainThread();
   }
+  // Wait for any in-flight delta append on this scope before replacing snap_<scope>.json
+  const pendingDelta = deltaWriteChains.get(sKey);
+  if (pendingDelta) {
+    await pendingDelta.catch(() => undefined);
+  }
   const serialized = JSON.stringify(payload);
   await writeFileAtomicAsync(dir, `snap_${sKey}.json`, serialized);
 
-  // Prune orphaned or already-folded per-node body_*.txt files for this scope
+  // Full snapshot supersedes any prior WAL delta journal for this scope
+  const staleDeltaFile = new File(dir, deltaFileName(sKey));
+  try {
+    if (staleDeltaFile.exists) staleDeltaFile.delete();
+  } catch {
+    // ignore stale delta cleanup error
+  }
+  deltaCountByScope.set(sKey, 0);
+
+  // Persist any dirty/new bodies provided to saveCachedSnapshot as individual body_<scope>__<id>.txt files.
   const bodyPrefix = `body_${sKey}__`;
-  for (const entry of dir.list()) {
-    if (!(entry instanceof File)) continue;
-    const name = entry.name || "";
-    if (!name.startsWith(bodyPrefix) || !name.endsWith(".txt")) continue;
-    const idStr = name.slice(bodyPrefix.length, -".txt".length);
-    if (!liveNodeIds.has(idStr) || dedupBodies[idStr] !== undefined) {
-      try {
-        entry.delete();
-      } catch {
-        // ignore
+  const dirtyEntries: Array<[string, string]> = [];
+  for (const [idStr, content] of Object.entries(bodiesById)) {
+    if (!liveNodeIds.has(idStr)) continue;
+    if (typeof content !== "string" || content.length > MAX_CACHED_BODY_BYTES) continue;
+    if (isBodyAlreadyPersisted(sKey, idStr, content)) continue;
+    dirtyEntries.push([idStr, content]);
+  }
+  if (dirtyEntries.length > 0) {
+    const cappedDirty =
+      dirtyEntries.length > MAX_PER_NODE_BODY_FILES
+        ? dirtyEntries.slice(-MAX_PER_NODE_BODY_FILES)
+        : dirtyEntries;
+    for (let i = 0; i < cappedDirty.length; i += BODY_READ_BATCH_SIZE) {
+      const batch = cappedDirty.slice(i, i + BODY_READ_BATCH_SIZE);
+      await Promise.all(
+        batch.map(async ([idStr, content]) => {
+          try {
+            const target = new File(dir, `${bodyPrefix}${idStr}.txt`);
+            await target.write(content);
+            recordPersistedBody(sKey, idStr, content);
+          } catch {
+            // ignore individual body write failure
+          }
+        }),
+      );
+    }
+    const writes = (bodyWritesSincePrune.get(sKey) ?? 0) + cappedDirty.length;
+    if (writes >= BODY_PRUNE_INTERVAL) {
+      pruneCachedNodeBodies(serverId, vaultName, effectiveWsId, username);
+    } else {
+      bodyWritesSincePrune.set(sKey, writes);
+    }
+  }
+
+  // Only scan cacheDir() to clean up orphaned body files when node count actually dropped.
+  const prevLiveCount = lastKnownLiveCountByScope.get(sKey);
+  lastKnownLiveCountByScope.set(sKey, liveNodeIds.size);
+  if (prevLiveCount !== undefined && liveNodeIds.size < prevLiveCount) {
+    const persistedMap = persistedBodyHashesByScope.get(sKey);
+    for (const entry of dir.list()) {
+      if (!(entry instanceof File)) continue;
+      const name = entry.name || "";
+      if (!name.startsWith(bodyPrefix) || !name.endsWith(".txt")) continue;
+      const idStr = name.slice(bodyPrefix.length, -".txt".length);
+      if (!liveNodeIds.has(idStr)) {
+        try {
+          entry.delete();
+          persistedMap?.delete(idStr);
+        } catch {
+          // ignore
+        }
       }
     }
   }
 
-  // Clean up any superseded legacy snapshot/body files for this scope in Paths.cache
-  const snapName = `snap_${sKey}.json`;
-  for (const legacyDir of legacyCacheDirs()) {
-    try {
-      if (!legacyDir.exists) continue;
-      for (const entry of legacyDir.list()) {
-        if (!(entry instanceof File)) continue;
-        const name = entry.name || "";
-        if (name === snapName || (name.startsWith(bodyPrefix) && name.endsWith(".txt"))) {
-          try {
-            entry.delete();
-          } catch {
-            // ignore
+  // Gate legacyCacheDirs() cleanup behind a one-time per-session Set so legacy dirs
+  // are never synchronously scanned on every edit/delta snapshot write.
+  if (!legacyCleanedScopes.has(sKey)) {
+    legacyCleanedScopes.add(sKey);
+    const snapName = `snap_${sKey}.json`;
+    for (const legacyDir of legacyCacheDirs()) {
+      try {
+        if (!legacyDir.exists) continue;
+        for (const entry of legacyDir.list()) {
+          if (!(entry instanceof File)) continue;
+          const name = entry.name || "";
+          if (name === snapName || (name.startsWith(bodyPrefix) && name.endsWith(".txt"))) {
+            try {
+              entry.delete();
+            } catch {
+              // ignore
+            }
           }
         }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
   }
 }
@@ -676,30 +1072,27 @@ export function scheduleCachedSnapshotSave(
 }
 
 /**
- * MOB-PERF-04: Writes ONLY the single per-node body file (`body_<scope>__<nodeId>.txt`)
- * instead of reading, parsing, stringifying, and rewriting the entire vault snapshot JSON.
- * Enforces per-scope body file count and size caps to bound disk usage (PERF-06).
+ * Prunes excess per-node body files for a given scope so disk usage stays bounded.
  */
-export async function updateCachedNodeBody(
+export function pruneCachedNodeBodies(
   serverId: string,
   vaultName: string,
   wsId: number,
-  node: TrackrNode,
   username?: string,
-): Promise<void> {
+): void {
   try {
-    const content = node.body_md ?? "";
-    if (content.length > MAX_CACHED_BODY_BYTES) return;
-    const file = bodyFile(serverId, vaultName, wsId, node.id, username);
-    await file.write(content);
-
-    // Cap per-scope body_*.txt files so cache never grows unbounded
     const dir = cacheDir();
     if (!dir.exists) return;
-    const prefix = `body_${scopeKey(serverId, vaultName, wsId, username)}__`;
+    const scope = scopeKey(serverId, vaultName, wsId, username);
+    bodyWritesSincePrune.set(scope, 0);
+    const prefix = `body_${scope}__`;
     const bodyFiles: File[] = [];
     for (const entry of dir.list()) {
-      if (entry instanceof File && (entry.name || "").startsWith(prefix) && (entry.name || "").endsWith(".txt")) {
+      if (
+        entry instanceof File &&
+        (entry.name || "").startsWith(prefix) &&
+        (entry.name || "").endsWith(".txt")
+      ) {
         bodyFiles.push(entry);
       }
     }
@@ -715,6 +1108,40 @@ export async function updateCachedNodeBody(
       }
     }
   } catch {
+    // ignore prune error
+  }
+}
+
+/**
+ * MOB-PERF-04: Writes ONLY the single per-node body file (`body_<scope>__<nodeId>.txt`)
+ * instead of reading, parsing, stringifying, and rewriting the entire vault snapshot JSON.
+ * Throttles `dir.list()` pruning to every BODY_PRUNE_INTERVAL writes (or caller-controlled
+ * via `opts.skipPrune`) to avoid synchronous directory enumeration on every body write.
+ */
+export async function updateCachedNodeBody(
+  serverId: string,
+  vaultName: string,
+  wsId: number,
+  node: TrackrNode,
+  username?: string,
+  opts?: { skipPrune?: boolean },
+): Promise<void> {
+  try {
+    const content = node.body_md ?? "";
+    if (content.length > MAX_CACHED_BODY_BYTES) return;
+    const file = bodyFile(serverId, vaultName, wsId, node.id, username);
+    await file.write(content);
+    const scope = scopeKey(serverId, vaultName, wsId, username);
+    recordPersistedBody(scope, String(node.id), content);
+
+    if (opts?.skipPrune) return;
+    const writes = (bodyWritesSincePrune.get(scope) ?? 0) + 1;
+    if (writes >= BODY_PRUNE_INTERVAL) {
+      pruneCachedNodeBodies(serverId, vaultName, wsId, username);
+    } else {
+      bodyWritesSincePrune.set(scope, writes);
+    }
+  } catch {
     // ignore cache update error
   }
 }
@@ -727,7 +1154,9 @@ export function deleteCachedNodeBody(
   username?: string,
 ): void {
   try {
-    const fileName = `body_${scopeKey(serverId, vaultName, wsId, username)}__${nodeId}.txt`;
+    const scope = scopeKey(serverId, vaultName, wsId, username);
+    persistedBodyHashesByScope.get(scope)?.delete(String(nodeId));
+    const fileName = `body_${scope}__${nodeId}.txt`;
     for (const dir of [cacheDir(), ...legacyCacheDirs()]) {
       if (!dir.exists) continue;
       const file = new File(dir, fileName);
@@ -768,8 +1197,21 @@ export async function clearServerOfflineData(
   cancelQueuedSnapshotWrites(
     (key) => key.startsWith(`${safeSrv}__`) || key.startsWith(`${legacySafeSrv}__`),
   );
+  for (const key of Array.from(persistedBodyHashesByScope.keys())) {
+    if (key.startsWith(`${safeSrv}__`) || key.startsWith(`${legacySafeSrv}__`)) {
+      persistedBodyHashesByScope.delete(key);
+      lastKnownLiveCountByScope.delete(key);
+      legacyCleanedScopes.delete(key);
+    }
+  }
+  for (const key of Array.from(deltaCountByScope.keys())) {
+    if (key.startsWith(`${safeSrv}__`) || key.startsWith(`${legacySafeSrv}__`)) {
+      deltaCountByScope.delete(key);
+      deltaWriteChains.delete(key);
+    }
+  }
 
-  // Delete snapshot & per-node body files for this server from Paths.document (and legacy Paths.cache)
+  // Delete snapshot, delta journal & per-node body files for this server from Paths.document (and legacy Paths.cache)
   for (const dir of [cacheDir(), ...legacyCacheDirs()]) {
     try {
       if (!dir.exists) continue;
@@ -777,8 +1219,10 @@ export async function clearServerOfflineData(
         const name = item.name || "";
         if (
           name.startsWith(`snap_${safeSrv}__`) ||
+          name.startsWith(`delta_${safeSrv}__`) ||
           name.startsWith(`body_${safeSrv}__`) ||
           name.startsWith(`snap_${legacySafeSrv}__`) ||
+          name.startsWith(`delta_${legacySafeSrv}__`) ||
           name.startsWith(`body_${legacySafeSrv}__`)
         ) {
           try {
@@ -1056,6 +1500,9 @@ export async function clearOfflineCache(): Promise<number> {
   debouncedSaveTimers.clear();
   cancelQueuedSnapshotWrites();
   imageCacheLru.clear();
+  cachedImageUriMap.clear();
+  cachedImageNameToUrl.clear();
+  bodyWritesSincePrune.clear();
 
   let count = 0;
   for (const dir of [
@@ -1144,41 +1591,89 @@ function imageCacheFilename(remoteUrl: string): string {
   return `img_${h1}_${h2}${ext}`;
 }
 
-function evictImageCacheIfNeeded(dir: Directory): void {
+function evictImageCacheIfNeeded(
+  dir: Directory,
+  maxBytes = MAX_CACHED_IMAGE_TOTAL_BYTES,
+): void {
   try {
-    const files: File[] = [];
+    const files: Array<{ file: File; size: number }> = [];
+    let totalBytes = 0;
     for (const entry of dir.list()) {
-      if (entry instanceof File) files.push(entry);
+      if (entry instanceof File) {
+        const size = Number((entry as { size?: number }).size) || 0;
+        totalBytes += size;
+        files.push({ file: entry, size });
+      }
     }
-    if (files.length <= MAX_CACHED_IMAGES) return;
+    estimatedImageCacheBytes = totalBytes;
+    if (files.length <= MAX_CACHED_IMAGES && totalBytes <= maxBytes) return;
     files.sort((a, b) => {
-      const ta = imageCacheLru.get(a.name) ?? (a.lastModified ?? 0);
-      const tb = imageCacheLru.get(b.name) ?? (b.lastModified ?? 0);
+      const ta = imageCacheLru.get(a.file.name) ?? (a.file.lastModified ?? 0);
+      const tb = imageCacheLru.get(b.file.name) ?? (b.file.lastModified ?? 0);
       return ta - tb;
     });
-    const excess = files.length - MAX_CACHED_IMAGES;
-    for (let i = 0; i < excess; i++) {
+    let remainingCount = files.length;
+    for (let i = 0; i < files.length; i++) {
+      if (remainingCount <= MAX_CACHED_IMAGES && totalBytes <= maxBytes) break;
+      const { file, size } = files[i];
       try {
-        imageCacheLru.delete(files[i].name);
-        files[i].delete();
+        const evictedName = file.name;
+        imageCacheLru.delete(evictedName);
+        const mappedUrl = cachedImageNameToUrl.get(evictedName);
+        if (mappedUrl) {
+          cachedImageUriMap.delete(mappedUrl);
+          cachedImageNameToUrl.delete(evictedName);
+        }
+        file.delete();
+        remainingCount -= 1;
+        totalBytes = Math.max(0, totalBytes - size);
       } catch {
         // ignore eviction error
       }
     }
+    estimatedImageCacheBytes = totalBytes;
   } catch {
     // ignore
   }
 }
 
-export async function getCachedImageUri(remoteUrl: string): Promise<string | null> {
+export function pruneImageCacheNow(maxBytes = MAX_CACHED_IMAGE_TOTAL_BYTES): void {
+  const dir = imgCacheDir();
+  if (!dir.exists) return;
+  imageWritesSinceEvict = 0;
+  evictImageCacheIfNeeded(dir, maxBytes);
+}
+
+export function resetImageCacheMemoryForTests(): void {
+  imageCacheLru.clear();
+  cachedImageUriMap.clear();
+  cachedImageNameToUrl.clear();
+  inFlightImageDownloads.clear();
+  imageWritesSinceEvict = 0;
+  estimatedImageCacheBytes = 0;
+  bodyWritesSincePrune.clear();
+  persistedBodyHashesByScope.clear();
+  lastKnownLiveCountByScope.clear();
+  legacyCleanedScopes.clear();
+}
+
+export function getCachedImageUriSync(remoteUrl: string): string | null {
   try {
     const trimmed = (remoteUrl || "").trim();
     if (!trimmed) return null;
+    const memHit = cachedImageUriMap.get(trimmed);
+    if (memHit) {
+      const name = imageCacheFilename(trimmed);
+      imageCacheLru.set(name, Date.now());
+      return memHit;
+    }
     const dir = imgCacheDir();
     if (!dir.exists) return null;
     const name = imageCacheFilename(trimmed);
     const file = new File(dir, name);
     if (!file.exists) return null;
+    cachedImageUriMap.set(trimmed, file.uri);
+    cachedImageNameToUrl.set(name, trimmed);
     imageCacheLru.set(name, Date.now());
     return file.uri;
   } catch {
@@ -1186,67 +1681,100 @@ export async function getCachedImageUri(remoteUrl: string): Promise<string | nul
   }
 }
 
+export async function getCachedImageUri(remoteUrl: string): Promise<string | null> {
+  return getCachedImageUriSync(remoteUrl);
+}
+
 export async function cacheImageLocally(
   remoteUrl: string,
   token?: string,
 ): Promise<string | null> {
-  try {
-    const trimmed = (remoteUrl || "").trim();
-    if (!trimmed) return null;
+  const trimmed = (remoteUrl || "").trim();
+  if (!trimmed) return null;
 
-    const dir = ensureImgCacheDir();
-    const name = imageCacheFilename(trimmed);
-    const target = new File(dir, name);
-    if (target.exists) {
-      imageCacheLru.set(name, Date.now());
-      return target.uri;
-    }
+  const syncHit = getCachedImageUriSync(trimmed);
+  if (syncHit) return syncHit;
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20000);
-    let bytes: Uint8Array;
+  const existing = inFlightImageDownloads.get(trimmed);
+  if (existing) return existing;
+
+  const downloadPromise = (async (): Promise<string | null> => {
     try {
-      const headers: Record<string, string> = {};
-      if (token && token.trim()) {
-        headers.Authorization = `Bearer ${token.trim()}`;
+      const dir = ensureImgCacheDir();
+      const name = imageCacheFilename(trimmed);
+      const target = new File(dir, name);
+      if (target.exists) {
+        cachedImageUriMap.set(trimmed, target.uri);
+        cachedImageNameToUrl.set(name, trimmed);
+        imageCacheLru.set(name, Date.now());
+        return target.uri;
       }
-      const res = await fetch(trimmed, {
-        method: "GET",
-        headers,
-        signal: controller.signal,
-      });
-      if (!res.ok) return null;
-      const buf = await res.arrayBuffer();
-      bytes = new Uint8Array(buf);
-    } finally {
-      clearTimeout(timer);
-    }
 
-    if (bytes.byteLength === 0 || bytes.byteLength > MAX_CACHED_IMAGE_BYTES) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 20000);
+      let bytes: Uint8Array;
+      try {
+        const headers: Record<string, string> = {};
+        if (token && token.trim()) {
+          headers.Authorization = `Bearer ${token.trim()}`;
+        }
+        const res = await fetch(trimmed, {
+          method: "GET",
+          headers,
+          signal: controller.signal,
+        });
+        if (!res.ok) return null;
+        const buf = await res.arrayBuffer();
+        bytes = new Uint8Array(buf);
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (bytes.byteLength === 0 || bytes.byteLength > MAX_CACHED_IMAGE_BYTES) {
+        return null;
+      }
+
+      const tmp = new File(
+        dir,
+        `${name}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
+      );
+      try {
+        await tmp.write(bytes);
+        await tmp.move(target, { overwrite: true });
+      } catch {
+        try {
+          if (tmp.exists) tmp.delete();
+        } catch {
+          // ignore
+        }
+        await target.write(bytes);
+      }
+
+      cachedImageUriMap.set(trimmed, target.uri);
+      cachedImageNameToUrl.set(name, trimmed);
+      imageCacheLru.set(name, Date.now());
+      imageWritesSinceEvict += 1;
+      estimatedImageCacheBytes += bytes.byteLength;
+      if (
+        imageWritesSinceEvict >= IMAGE_EVICT_INTERVAL ||
+        estimatedImageCacheBytes > MAX_CACHED_IMAGE_TOTAL_BYTES
+      ) {
+        imageWritesSinceEvict = 0;
+        evictImageCacheIfNeeded(dir);
+      }
+      return target.uri;
+    } catch {
       return null;
     }
+  })();
 
-    const tmp = new File(
-      dir,
-      `${name}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
-    );
-    try {
-      await tmp.write(bytes);
-      await tmp.move(target, { overwrite: true });
-    } catch {
-      try {
-        if (tmp.exists) tmp.delete();
-      } catch {
-        // ignore
-      }
-      await target.write(bytes);
+  inFlightImageDownloads.set(trimmed, downloadPromise);
+  try {
+    return await downloadPromise;
+  } finally {
+    if (inFlightImageDownloads.get(trimmed) === downloadPromise) {
+      inFlightImageDownloads.delete(trimmed);
     }
-
-    imageCacheLru.set(name, Date.now());
-    evictImageCacheIfNeeded(dir);
-    return target.uri;
-  } catch {
-    return null;
   }
 }
 
@@ -1410,37 +1938,48 @@ export function savePersistedTabs(
 ): void {
   if (!serverId || !Number.isFinite(wsId) || wsId <= 0) return;
   try {
-    const dir = ensureTabsMetaDir();
     const name = tabsFileName(serverId, vault, wsId);
     const json = JSON.stringify({
       tabs: Array.isArray(state.tabs) ? state.tabs : [],
       activeTabId: typeof state.activeTabId === "string" ? state.activeTabId : "",
     });
-    const target = new File(dir, name);
-    const tmp = new File(
-      dir,
-      `${name}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
-    );
-    try {
-      tmp.writeSync(json);
-      tmp.moveSync(target, { overwrite: true });
-      return;
-    } catch {
-      try {
-        if (tmp.exists) tmp.delete();
-      } catch {
-        // ignore
+    const prev = tabsWriteChains.get(name) ?? Promise.resolve();
+    const next = prev
+      .then(async () => {
+        try {
+          const dir = ensureTabsMetaDir();
+          const target = new File(dir, name);
+          if (typeof (target as { write?: unknown }).write === "function") {
+            await writeFileAtomicAsync(dir, name, json);
+            return;
+          }
+          const tmp = new File(
+            dir,
+            `${name}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
+          );
+          try {
+            tmp.writeSync(json);
+            tmp.moveSync(target, { overwrite: true });
+            return;
+          } catch {
+            try {
+              if (tmp.exists) tmp.delete();
+            } catch {
+              // ignore
+            }
+          }
+          target.writeSync(json);
+        } catch {
+          // non-fatal
+        }
+      })
+      .catch(() => {});
+    tabsWriteChains.set(name, next);
+    void next.finally(() => {
+      if (tabsWriteChains.get(name) === next) {
+        tabsWriteChains.delete(name);
       }
-    }
-    try {
-      target.writeSync(json);
-    } catch {
-      try {
-        void target.write(json);
-      } catch {
-        // non-fatal
-      }
-    }
+    });
   } catch {
     // non-fatal
   }
@@ -1453,9 +1992,14 @@ export async function loadPersistedTabs(
 ): Promise<PersistedTabState | null> {
   if (!serverId || !Number.isFinite(wsId) || wsId <= 0) return null;
   try {
+    const name = tabsFileName(serverId, vault, wsId);
+    const pendingWrite = tabsWriteChains.get(name);
+    if (pendingWrite) {
+      await pendingWrite;
+    }
     const dir = tabsMetaDir();
     if (!dir.exists) return null;
-    const file = new File(dir, tabsFileName(serverId, vault, wsId));
+    const file = new File(dir, name);
     if (!file.exists) return null;
     const raw = await file.text();
     if (!raw) return null;

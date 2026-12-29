@@ -44,7 +44,7 @@ fn handle_page_collab_ws(res: *http.Response, req: *const http.Request, app: *Se
       try send_json(res, 400, encode_error("websocket upgrade required"))
       return
     }
-    room_count := register_collab_peer(peer, topic, ws_id, node_id)
+    room_count := register_collab_peer(peer, app.engine.boot_nonce, topic, ws_id, node_id)
     welcome := strings.format("{{\"type\":\"joined\",\"ws_id\":{},\"node_id\":{},\"peers\":{}}}", ws_id, node_id, room_count)
     send_sse_peer(peer, #cast([]const u8, welcome))
   }

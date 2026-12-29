@@ -950,7 +950,7 @@ export function ConnectScreen({
 
   return (
     <KeyboardAvoidingView
-      style={[styles.wrap, { backgroundColor: theme.bg }]}
+      style={[styles.wrap, { backgroundColor: onClose ? "transparent" : theme.bg }]}
       behavior={Platform.OS === "ios" && !onClose ? "padding" : undefined}
     >
       <View style={[styles.topHead, { borderBottomColor: theme.border }]}>

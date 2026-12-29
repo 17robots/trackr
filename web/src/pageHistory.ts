@@ -23,17 +23,126 @@ interface DiffLine {
 
 const MAX_SNAPSHOTS_PER_NODE = 20;
 const AUTO_SNAPSHOT_MIN_INTERVAL_MS = 45_000;
+const MAX_SNAP_META_ENTRIES = 64;
 
-// In-memory throttle guard so 600ms autosaves skip localStorage.getItem + JSON.parse
-// whenever the page hasn't crossed the 45s / 120-char snapshot threshold.
-const lastSnapMeta = new Map<string, { ts: number; title: string; body_md: string }>();
+function hashBodyCompact(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+// Compact in-memory throttle guard (hash + length only, never retaining full body_md strings)
+// so 600ms autosaves skip localStorage.getItem + JSON.parse whenever below threshold.
+const lastSnapMeta = new Map<
+  string,
+  { ts: number; title: string; bodyLen: number; bodyHash: number }
+>();
+
+interface DeferredSnapshotWrite {
+  nodeId: number;
+  vk: string;
+  title: string;
+  body_md: string;
+  ts: number;
+  label?: string;
+  cancel: () => void;
+}
+const pendingDeferredWrites = new Map<string, DeferredSnapshotWrite>();
+let historyUnloadHookBound = false;
+
+function recordSnapMeta(vk: string, ts: number, title: string, body_md: string): void {
+  lastSnapMeta.delete(vk);
+  if (lastSnapMeta.size >= MAX_SNAP_META_ENTRIES) {
+    const first = lastSnapMeta.keys().next().value;
+    if (first !== undefined) lastSnapMeta.delete(first);
+  }
+  lastSnapMeta.set(vk, {
+    ts,
+    title,
+    bodyLen: body_md.length,
+    bodyHash: hashBodyCompact(body_md),
+  });
+}
+
+function writeSnapshotSync(
+  nodeId: number,
+  vk: string,
+  title: string,
+  body_md: string,
+  ts: number,
+  opts?: { force?: boolean; label?: string },
+): PageSnapshot[] {
+  const existing = readPageSnapshotsRaw(nodeId);
+  const latest = existing[0];
+  const bodyHash = hashBodyCompact(body_md);
+
+  if (!opts?.force && latest) {
+    recordSnapMeta(vk, latest.ts, latest.title, latest.body_md);
+    if (latest.title === title && latest.body_md.length === body_md.length && hashBodyCompact(latest.body_md) === bodyHash && latest.body_md === body_md) {
+      return existing;
+    }
+    const deltaChars = Math.abs(body_md.length - latest.body_md.length);
+    if (ts - latest.ts < AUTO_SNAPSHOT_MIN_INTERVAL_MS && deltaChars < 120) {
+      return existing;
+    }
+  }
+
+  const snap: PageSnapshot = {
+    id: `${ts}-${Math.random().toString(36).slice(2, 7)}`,
+    ts,
+    title,
+    body_md,
+    label: opts?.label,
+  };
+  const next = [snap, ...existing].slice(0, MAX_SNAPSHOTS_PER_NODE);
+  recordSnapMeta(vk, ts, title, body_md);
+  try {
+    localStorage.setItem(vk, JSON.stringify(next));
+  } catch {
+    // Quota exceeded — trim older half and retry once
+    saveVaultItem(storageKey(nodeId), JSON.stringify(next.slice(0, 8)));
+  }
+  return next;
+}
+
+export function flushPendingPageSnapshots(nodeId?: number): void {
+  if (pendingDeferredWrites.size === 0) return;
+  if (nodeId !== undefined) {
+    const vk = vaultKey(storageKey(nodeId));
+    const entry = pendingDeferredWrites.get(vk);
+    if (!entry) return;
+    entry.cancel();
+    pendingDeferredWrites.delete(vk);
+    writeSnapshotSync(entry.nodeId, entry.vk, entry.title, entry.body_md, entry.ts, {
+      label: entry.label,
+    });
+    return;
+  }
+  for (const [vk, entry] of Array.from(pendingDeferredWrites.entries())) {
+    entry.cancel();
+    pendingDeferredWrites.delete(vk);
+    writeSnapshotSync(entry.nodeId, entry.vk, entry.title, entry.body_md, entry.ts, {
+      label: entry.label,
+    });
+  }
+}
+
+function ensureHistoryUnloadHook(): void {
+  if (historyUnloadHookBound || typeof window === "undefined") return;
+  historyUnloadHookBound = true;
+  window.addEventListener("pagehide", () => flushPendingPageSnapshots());
+  window.addEventListener("beforeunload", () => flushPendingPageSnapshots());
+}
 
 // Kept per vault (loadVaultItem): page ids repeat across vaults.
 function storageKey(nodeId: number): string {
   return `trackr_page_history_v1_${nodeId}`;
 }
 
-export function loadPageSnapshots(nodeId: number): PageSnapshot[] {
+function readPageSnapshotsRaw(nodeId: number): PageSnapshot[] {
   try {
     const raw = loadVaultItem(storageKey(nodeId));
     if (!raw) return [];
@@ -48,6 +157,11 @@ export function loadPageSnapshots(nodeId: number): PageSnapshot[] {
   }
 }
 
+export function loadPageSnapshots(nodeId: number): PageSnapshot[] {
+  flushPendingPageSnapshots(nodeId);
+  return readPageSnapshotsRaw(nodeId);
+}
+
 export function savePageSnapshot(
   nodeId: number,
   title: string,
@@ -56,55 +170,63 @@ export function savePageSnapshot(
 ): PageSnapshot[] {
   const vk = vaultKey(storageKey(nodeId));
   const now = Date.now();
+  const bodyHash = hashBodyCompact(body_md);
   if (!opts?.force) {
     const meta = lastSnapMeta.get(vk);
     if (meta) {
-      if (meta.body_md === body_md && meta.title === title) return [];
-      const deltaChars = Math.abs(body_md.length - meta.body_md.length);
+      if (meta.bodyLen === body_md.length && meta.bodyHash === bodyHash && meta.title === title) {
+        return [];
+      }
+      const deltaChars = Math.abs(body_md.length - meta.bodyLen);
       if (now - meta.ts < AUTO_SNAPSHOT_MIN_INTERVAL_MS && deltaChars < 120) {
         return [];
       }
     }
-  }
-  const existing = loadPageSnapshots(nodeId);
-  const latest = existing[0];
-
-  if (!opts?.force && latest) {
-    lastSnapMeta.set(vk, { ts: latest.ts, title: latest.title, body_md: latest.body_md });
-    if (latest.body_md === body_md && latest.title === title) {
-      return existing;
+    // Defer localStorage read/parse/stringify off the synchronous typing autosave path.
+    ensureHistoryUnloadHook();
+    const prevPending = pendingDeferredWrites.get(vk);
+    if (prevPending) prevPending.cancel();
+    const run = () => {
+      pendingDeferredWrites.delete(vk);
+      writeSnapshotSync(nodeId, vk, title, body_md, now, { label: opts?.label });
+    };
+    let cancel: () => void;
+    if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(run, { timeout: 1500 });
+      cancel = () => window.cancelIdleCallback(id);
+    } else {
+      const id = setTimeout(run, 0);
+      cancel = () => clearTimeout(id);
     }
-    const deltaChars = Math.abs(body_md.length - latest.body_md.length);
-    if (now - latest.ts < AUTO_SNAPSHOT_MIN_INTERVAL_MS && deltaChars < 120) {
-      return existing;
-    }
+    pendingDeferredWrites.set(vk, {
+      nodeId,
+      vk,
+      title,
+      body_md,
+      ts: now,
+      label: opts?.label,
+      cancel,
+    });
+    return [];
   }
 
-  const snap: PageSnapshot = {
-    id: `${now}-${Math.random().toString(36).slice(2, 7)}`,
-    ts: now,
-    title,
-    body_md,
-    label: opts?.label,
-  };
-  const next = [snap, ...existing].slice(0, MAX_SNAPSHOTS_PER_NODE);
-  lastSnapMeta.set(vk, { ts: now, title, body_md });
-  if (lastSnapMeta.size > 64) {
-    const first = lastSnapMeta.keys().next().value;
-    if (first !== undefined) lastSnapMeta.delete(first);
+  const prevPending = pendingDeferredWrites.get(vk);
+  if (prevPending) {
+    prevPending.cancel();
+    pendingDeferredWrites.delete(vk);
   }
-  try {
-    localStorage.setItem(vk, JSON.stringify(next));
-  } catch {
-    // Quota exceeded — trim older half and retry once
-    saveVaultItem(storageKey(nodeId), JSON.stringify(next.slice(0, 8)));
-  }
-  return next;
+  return writeSnapshotSync(nodeId, vk, title, body_md, now, opts);
 }
 
 export function deletePageSnapshot(nodeId: number, snapId: string): PageSnapshot[] {
-  lastSnapMeta.delete(vaultKey(storageKey(nodeId)));
-  const next = loadPageSnapshots(nodeId).filter((s) => s.id !== snapId);
+  const vk = vaultKey(storageKey(nodeId));
+  const prevPending = pendingDeferredWrites.get(vk);
+  if (prevPending) {
+    prevPending.cancel();
+    pendingDeferredWrites.delete(vk);
+  }
+  lastSnapMeta.delete(vk);
+  const next = readPageSnapshotsRaw(nodeId).filter((s) => s.id !== snapId);
   saveVaultItem(storageKey(nodeId), JSON.stringify(next));
   return next;
 }

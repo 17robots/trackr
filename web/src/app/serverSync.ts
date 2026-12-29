@@ -9,8 +9,9 @@ import { TrackrClient, type PageBlock, type TrackrNode, type Workspace } from ".
 import { reconcileBlocksById, reconcileNodesById } from "../reactive";
 import { isTypingTarget } from "../shortcuts";
 import type { SaveStatus } from "../TabBar";
-import { isNarrowViewport } from "./mobile";
-import { applyOfflineOpsToNodes, isNetworkLikeError } from "./offlineEdits";
+import { applyOfflineOpsToNodes, hasOfflineOps, isNetworkLikeError } from "./offlineEdits";
+import { isBodyOnlyNodeUpdate, setNodeBodyEntry } from "./nodeBodyStore";
+import { patchVaultSnapshotBlocks, patchVaultSnapshotNodes } from "./vaultSnapshotCache";
 
 export const RECONNECT_BACKOFF_MS = [3_000, 5_000, 10_000, 15_000] as const;
 
@@ -59,6 +60,7 @@ export interface ServerSyncDeps {
   connected: Accessor<boolean>;
   connecting: Accessor<boolean>;
   setRawNodes: Setter<TrackrNode[]>;
+  nodesById?: Accessor<Map<number, TrackrNode>>;
   setAllBlocks: Setter<PageBlock[]>;
   /** True while a body save for `${wsId}:${nodeId}` is queued or retrying. */
   isBodyDirty: (key: string) => boolean;
@@ -66,10 +68,12 @@ export interface ServerSyncDeps {
   onWorkspacePulled: (ws: Workspace, askedAt: number) => void;
   /** Called after sustained network poll failures so the app can enter offline/reconnect mode. */
   onDisconnected?: () => void;
+  /** Called whenever remote events advance the server event cursor (for SSE-driven run refresh). */
+  onRemoteEvents?: () => void;
 }
 
 export function createServerSync(deps: ServerSyncDeps) {
-  const { activeUrl, workspace, connected, connecting, setRawNodes, setAllBlocks, isBodyDirty, onWorkspacePulled, onDisconnected } = deps;
+  const { activeUrl, workspace, connected, connecting, setRawNodes, nodesById, setAllBlocks, isBodyDirty, onWorkspacePulled, onDisconnected, onRemoteEvents } = deps;
 
   // Quiet save-status pill state (driven by TrackrClient.onMutation + connected state)
   const [saveStatusRaw, setSaveStatusRaw] = createSignal<SaveStatus>("idle");
@@ -196,13 +200,19 @@ export function createServerSync(deps: ServerSyncDeps) {
 
     const nextPollDelay = () => {
       if (sseConnected) return 30_000;
-      const mobile = isNarrowViewport();
       const idleMs = Date.now() - lastActivityAt;
-      if (idleMs > 60_000) return mobile ? 6_000 : 3_500;
-      if (consecutiveNoops < 4) return mobile ? 1_000 : 750;
-      if (consecutiveNoops < 10) return mobile ? 2_000 : 1_500;
-      if (consecutiveNoops < 20) return mobile ? 3_500 : 2_500;
-      return mobile ? 5_000 : 3_500;
+      if (idleMs > 60_000) return 15_000;
+      if (consecutiveNoops < 2) return 2_000;
+      if (consecutiveNoops < 5) return 5_000;
+      return 15_000;
+    };
+
+    const scheduleSseDeferredRetry = (delayMs = 800) => {
+      if (sseRetryTimer !== undefined) return;
+      sseRetryTimer = window.setTimeout(() => {
+        sseRetryTimer = undefined;
+        void pollExternalEvents();
+      }, delayMs);
     };
 
     const ensureSseConnected = () => {
@@ -251,6 +261,10 @@ export function createServerSync(deps: ServerSyncDeps) {
           if (sseSource !== es) return;
           window.dispatchEvent(new CustomEvent("trackr:notify"));
         });
+        es.addEventListener("run", () => {
+          if (sseSource !== es) return;
+          window.dispatchEvent(new CustomEvent("trackr:automation-run"));
+        });
         es.onerror = () => {
           if (sseSource !== es) return;
           sseConnected = false;
@@ -276,6 +290,42 @@ export function createServerSync(deps: ServerSyncDeps) {
       changedNodes: TrackrNode[],
       deletedIds: number[],
     ) => {
+      // O(1) body-only SSE delta fast path: when every changed node already exists and only
+      // body_md / body_omitted / updated_at changed, update nodeBodyStore directly with zero
+      // rawNodes or nodesById cloning.
+      if (
+        deletedIds.length === 0 &&
+        changedNodes.length > 0 &&
+        nodesById &&
+        !hasOfflineOps(originUrl, wsId)
+      ) {
+        const curById = nodesById();
+        let allBodyOnly = true;
+        for (let i = 0; i < changedNodes.length; i++) {
+          const upd = changedNodes[i];
+          const existing = curById.get(upd.id);
+          if (!existing || !isBodyOnlyNodeUpdate(existing, upd)) {
+            allBodyOnly = false;
+            break;
+          }
+        }
+        if (allBodyOnly) {
+          for (let i = 0; i < changedNodes.length; i++) {
+            const upd = changedNodes[i];
+            const existing = curById.get(upd.id)!;
+            const dirty = isBodyDirty(`${originUrl}|${wsId}|${existing.id}`);
+            const nextBody = dirty ? existing.body_md : upd.body_md;
+            const nextOmitted = dirty ? false : Boolean(upd.body_omitted);
+            setNodeBodyEntry(existing.id, nextBody, nextOmitted, upd.updated_at, {
+              targetNode: existing,
+              bumpVersion: true,
+            });
+          }
+          void patchVaultSnapshotNodes(originUrl, undefined, wsId, changedNodes, deletedIds);
+          return;
+        }
+      }
+
       const delSet = new Set(deletedIds);
       const changedById = new Map(changedNodes.map((n) => [n.id, n]));
       setRawNodes((prev) => {
@@ -302,11 +352,18 @@ export function createServerSync(deps: ServerSyncDeps) {
         }
         return reconcileNodesById(prev, applyOfflineOpsToNodes(originUrl, wsId, next));
       });
+      void patchVaultSnapshotNodes(originUrl, undefined, wsId, changedNodes, deletedIds);
     };
 
-    const applyDeltaBlocks = (changedBlocks: PageBlock[], deletedBlockIds: number[]) => {
+    const applyDeltaBlocks = (
+      originUrl: string,
+      wsId: number,
+      changedBlocks: PageBlock[],
+      deletedBlockIds: number[],
+    ) => {
       if (changedBlocks.length === 0 && deletedBlockIds.length === 0) return;
       setAllBlocks((prev) => reconcileBlocksById(prev, mergeDeltaBlocks(prev, changedBlocks, deletedBlockIds)));
+      void patchVaultSnapshotBlocks(originUrl, undefined, wsId, changedBlocks, deletedBlockIds);
     };
 
     const pullFullWorkspace = async (originUrl: string, wsId: number, c: TrackrClient) => {
@@ -342,8 +399,12 @@ export function createServerSync(deps: ServerSyncDeps) {
       if (syncBusy || !eventCursorReady || document.visibilityState !== "visible") return;
       const ws = workspace();
       if (!ws || !connected() || connecting()) return;
-      if (Date.now() - lastLocalMutationAt < 700) return;
-      if (isTypingTarget(document.activeElement)) return;
+      if (Date.now() - lastLocalMutationAt < 700 || isTypingTarget(document.activeElement)) {
+        if (pendingPushedSeq > lastSyncedEventSeq) {
+          scheduleSseDeferredRetry(800);
+        }
+        return;
+      }
       const originUrl = activeUrl().replace(/\/+$/, "");
       const wsId = ws.id;
       const c = client();
@@ -367,11 +428,12 @@ export function createServerSync(deps: ServerSyncDeps) {
                 const deltaBlocks = delta.updated_blocks ?? [];
                 const deltaDeletedBlocks = delta.deleted_block_ids ?? [];
                 if (deltaBlocks.length > 0 || deltaDeletedBlocks.length > 0) {
-                  applyDeltaBlocks(deltaBlocks, deltaDeletedBlocks);
+                  applyDeltaBlocks(originUrl, wsId, deltaBlocks, deltaDeletedBlocks);
                 }
               } else if (delta.mode === "full") {
                 await pullFullWorkspace(originUrl, wsId, c);
               }
+              onRemoteEvents?.();
             } else {
               consecutiveNoops = Math.min(consecutiveNoops + 1, 100);
             }
@@ -412,6 +474,7 @@ export function createServerSync(deps: ServerSyncDeps) {
           lastSyncedEventSeq = latestSeq;
           consecutiveNoops = 0;
           await pullFullWorkspace(originUrl, wsId, c);
+          onRemoteEvents?.();
         } else {
           consecutiveNoops = Math.min(consecutiveNoops + 1, 100);
         }

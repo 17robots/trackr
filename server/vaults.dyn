@@ -18,12 +18,16 @@
 // other DIR/NAME.trackr; each runs its own sync worker.
 
 use "core/io"
+use "core/parse"
 use "core/sync/atomic"
 use json "core/encoding/json"
 use "core/strings"
 use "std/console"
 use "std/fs"
+use net "std/net"
 use "std/net/http"
+use "std/net/http/evented"
+use "std/net/socket"
 use "std/process"
 use "std/sync"
 use "std/thread"
@@ -34,12 +38,13 @@ use sq "vendor/sqlite"
 
 const MaxVaults: usize = 512
 const NoVault: usize = MaxVaults
+const DefaultIdleEvictSeconds: i64 = 900
 
-// One open vault. app and table live here for the whole run, so their
-// addresses stay valid for the workers that hold them; a removed copy keeps
-// its slot, marked removed, and is skipped from then on.
+// One vault slot (lazily opened on first access). app and table live here once
+// opened so their addresses stay valid for workers; a removed copy keeps its
+// slot, marked removed, and is skipped from then on.
 nocopy struct VaultSlot {
-  // At /v/name/; always vaultname.valid. Immutable once published (stored in vault_host.slot_mem).
+  // At /v/name/; always vaultname.valid. Immutable once published (stored in slot.mem).
   name: str,
   // The file is DIR/file.trackr (or full_path when external is true).
   file: str,
@@ -48,8 +53,13 @@ nocopy struct VaultSlot {
   // Display title, guarded by vault_host.lock (fixed buffer avoids leaking into slot.mem on renames).
   title_buf: [256]u8,
   title_len: usize,
+  // Optional default workspace title used when opening this slot lazily.
+  default_title_buf: [256]u8,
+  default_title_len: usize,
   // Lives as long as the server: the engine and worker threads.
   mem: region = region(label: "server.vault_slot", limit: 32 * 1024 * 1024),
+  opened: bool,
+  opened_flag: atomic.AtomicU32,
   removed: bool,
   drained: bool,
   // Active request/worker references acquired under vault_host.lock so archive/remove
@@ -194,6 +204,173 @@ fn snapshot_vault_indices(out: *[MaxVaults]usize) usize {
   return n
 }
 
+fn is_vault_slot_opened(slot: *VaultSlot) bool {
+  return slot != nil && atomic.load_u32(&slot.opened_flag, atomic.Acquire) != 0
+}
+
+fn idle_evict_seconds() i64 in region {
+  raw := strings.trim(process.environment_or("TRACKR_IDLE_EVICT_SECONDS", ""))
+  if raw.len == 0 { return DefaultIdleEvictSeconds }
+  n := parse.value<i64>(raw) catch DefaultIdleEvictSeconds
+  if n < 1 { return DefaultIdleEvictSeconds }
+  return n
+}
+
+fn format_lazy_vault_title(buf: []u8, file: str, explicit_title: str) usize {
+  if explicit_title.len > 0 {
+    return slice.copy(buf, explicit_title)
+  }
+  n := slice.copy(buf, file)
+  if n > 0 && buf[0] >= 'a' && buf[0] <= 'z' {
+    has_upper := false
+    for i in 0..n {
+      if buf[i] >= 'A' && buf[i] <= 'Z' {
+        has_upper = true
+        break
+      }
+    }
+    if !has_upper {
+      buf[0] = buf[0] - 32
+    }
+  }
+  return n
+}
+
+fn alloc_or_reuse_vault_slot_idx(reused_out: *bool) usize!io.IoErr {
+  idx := MaxVaults
+  reused := false
+  slot_addr: usize = 0
+  {
+    vh := sync.acquire(&vault_host)
+    defer sync.release(&vault_host)
+    // Reuse a previously removed & fully drained slot so MaxVaults (512) never exhausts (BUG-13).
+    for i in 0..vh.count {
+      if vh.slot_addrs[i] != 0 {
+        s := vault_slot_from_addr(vh.slot_addrs[i])
+        if s.removed && s.drained && s.in_flight == 0 {
+          idx = i
+          reused = true
+          break
+        }
+      }
+    }
+    if !reused {
+      idx = vh.count
+    }
+    if idx >= MaxVaults { fail .Capacity }
+    slot_addr = vh.slot_addrs[idx]
+  }
+  if slot_addr == 0 {
+    slot_addr = alloc_vault_slot_addr_raw()
+    vh := sync.acquire(&vault_host)
+    vh.slot_addrs[idx] = slot_addr
+    sync.release(&vault_host)
+  }
+  reused_out.* = reused
+  return idx
+}
+
+// Registers a lightweight unopened VaultSlot without opening SQLite or a reader pool.
+// Call with vault_open_gate held (or during single-threaded startup), NEVER with vault_host held.
+fn register_lazy_vault_path_gated(name: str, file: str, full_path: str, title: str, external: bool) usize!io.IoErr {
+  reused := false
+  idx := try alloc_or_reuse_vault_slot_idx(&reused)
+  slot := vault_slot(idx)
+  slot.removed = true
+  slot.drained = false
+  slot.opened = false
+  atomic.store_u32(&slot.opened_flag, 0, atomic.Release)
+  slot.external = external
+  slot.app = .{}
+  slot.table = .{}
+  atomic.store_u64(&slot.last_used_at, 0, atomic.Release)
+  slot.default_title_len = slice.copy(slot.default_title_buf[..], title)
+  slot.title_len = format_lazy_vault_title(slot.title_buf[..], file, title)
+  in slot.mem {
+    slot.name = #clone(name)
+    slot.file = #clone(file)
+    slot.full_path = #clone(full_path)
+  }
+  vh := sync.acquire(&vault_host)
+  slot.removed = false
+  slot.drained = false
+  if !reused && idx + 1 > vh.count {
+    vh.count = idx + 1
+  }
+  sync.release(&vault_host)
+  return idx
+}
+
+// Lazily opens a registered VaultSlot's SQLite writer, reader pool, router, and sync
+// worker on first access. Also reopens idle-evicted reader pools safely inside slot.mem.
+fn ensure_vault_slot_opened(idx: usize) !io.IoErr {
+  slot := vault_slot(idx)
+  if is_vault_slot_opened(slot) {
+    if atomic.load_u32(&slot.app.readers_evicted, atomic.Acquire) != 0 {
+      sync.lock(&slot.app.reader_pool_lock)
+      if atomic.load_u32(&slot.app.readers_evicted, atomic.Acquire) != 0 && slot.app.engine != nil {
+        in slot.mem {
+          init_reader_pool(&slot.app)
+        }
+      }
+      sync.unlock(&slot.app.reader_pool_lock)
+    }
+    return
+  }
+
+  sq.checkout(&vault_open_gate)
+  defer sq.checkin(&vault_open_gate)
+  if slot.removed { fail .NotFound }
+  if is_vault_slot_opened(slot) { return }
+
+  now_s := time.realtime_now().seconds
+  if now_s < 0 { now_s = 0 }
+  atomic.store_u64(&slot.last_used_at, #cast(u64, now_s), atomic.Release)
+
+  title_buf: [256]u8
+  title_len: usize = 0
+  in slot.mem {
+    eng := try core.open_sqlite(slot.full_path)
+    ws_title := #cast(str, slot.default_title_buf[..slot.default_title_len])
+    if ws_title.len == 0 { ws_title = "Personal" }
+    region boot_ws(label: "server.vault_init_ws", limit: 4 * 1024 * 1024) {
+      if core.is_device(eng) {
+        list := core.list_workspaces(eng) catch []
+        if list.len > 0 {
+          title_len = slice.copy(title_buf[..], list[0].name)
+        } else {
+          title_len = slice.copy(title_buf[..], slot.name)
+        }
+      } else {
+        ws := try core.ensure_workspace(eng, "default", ws_title)
+        title_len = slice.copy(title_buf[..], ws.name)
+      }
+    }
+    slot.app = .{ engine: eng }
+    init_reader_pool(&slot.app)
+    slot.table = http.router(make_server_routes(), &slot.app)
+  }
+  slot.table.fallback = handle_fallback
+  if slot.table.failed {
+    close_reader_pool(&slot.app)
+    core.close_engine(slot.app.engine)
+    slot.app.engine = nil
+    fail slot.table.failure
+  }
+  {
+    _ = sync.acquire(&vault_host)
+    slot.title_len = slice.copy(slot.title_buf[..], title_buf[..title_len])
+    slot.opened = true
+    atomic.store_u32(&slot.opened_flag, 1, atomic.Release)
+    sync.release(&vault_host)
+  }
+  region lazy_start_reg(label: "server.vault_lazy_start", limit: 4 * 1024 * 1024) {
+    startup_vault_slot(slot) catch err {
+      console.eprintln("trackr: lazy startup {}: {}", slot.name, err)
+    }
+  }
+}
+
 // Opens DIR/file.trackr as the vault name (creating it when new, with one
 // workspace called title) and adds it to the table. Call with vault_open_gate held
 // (or during single-threaded startup), NEVER with vault_host held.
@@ -205,7 +382,10 @@ fn open_vault_gated(name: str, file: str, title: str) usize!io.IoErr in region {
 fn init_vault_slot(slot: *VaultSlot, name: str, file: str, full_path: str, title: str, external: bool) !io.IoErr {
   slot.removed = true
   slot.drained = false
+  slot.opened = false
+  atomic.store_u32(&slot.opened_flag, 0, atomic.Release)
   slot.external = external
+  slot.default_title_len = slice.copy(slot.default_title_buf[..], title)
   now_s := time.realtime_now().seconds
   if now_s < 0 { now_s = 0 }
   atomic.store_u64(&slot.last_used_at, #cast(u64, now_s), atomic.Release)
@@ -249,39 +429,14 @@ fn init_vault_slot(slot: *VaultSlot, name: str, file: str, full_path: str, title
     slot.drained = true
     fail slot.table.failure
   }
+  slot.opened = true
+  atomic.store_u32(&slot.opened_flag, 1, atomic.Release)
 }
 
 fn open_vault_path_gated(name: str, file: str, full_path: str, title: str, external: bool) usize!io.IoErr {
-  idx := MaxVaults
   reused := false
-  slot_addr: usize = 0
-  {
-    vh := sync.acquire(&vault_host)
-    defer sync.release(&vault_host)
-    // Reuse a previously removed & fully drained slot so MaxVaults (512) never exhausts (BUG-13).
-    for i in 0..vh.count {
-      if vh.slot_addrs[i] != 0 {
-        s := vault_slot_from_addr(vh.slot_addrs[i])
-        if s.removed && s.drained && s.in_flight == 0 {
-          idx = i
-          reused = true
-          break
-        }
-      }
-    }
-    if !reused {
-      idx = vh.count
-    }
-    if idx >= MaxVaults { fail .Capacity }
-    slot_addr = vh.slot_addrs[idx]
-  }
-  if slot_addr == 0 {
-    slot_addr = alloc_vault_slot_addr_raw()
-    vh := sync.acquire(&vault_host)
-    vh.slot_addrs[idx] = slot_addr
-    sync.release(&vault_host)
-  }
-  slot := vault_slot_from_addr(slot_addr)
+  idx := try alloc_or_reuse_vault_slot_idx(&reused)
+  slot := vault_slot(idx)
   try init_vault_slot(slot, name, file, full_path, title, external)
   vh := sync.acquire(&vault_host)
   slot.removed = false
@@ -342,7 +497,7 @@ fn snapshot_vault_slot(slot: *VaultSlot, role: str, shared: bool) VaultSnapshot 
     role: role,
     shared: shared,
   }
-  if core.is_device(slot.app.engine) {
+  if is_vault_slot_opened(slot) && slot.app.engine != nil && core.is_device(slot.app.engine) {
     snap.is_copy = true
     sq.checkout(&slot.app.db_gate)
     me := core.sync_self(slot.app.engine)
@@ -593,6 +748,10 @@ fn handle_rename_vault(res: *http.Response, req: *const http.Request, vault_name
     return
   }
   defer release_vault_idx(idx)
+  ensure_vault_slot_opened(idx) catch {
+    try send_json(res, 500, "{\"error\":\"could not open vault\"}")
+    return
+  }
   try handle_rename_vault_slot(res, req, vault_slot(idx))
 }
 
@@ -699,6 +858,10 @@ fn handle_archive_vault(res: *http.Response, req: *const http.Request, vault_nam
     return
   }
   defer release_vault_idx(idx)
+  ensure_vault_slot_opened(idx) catch {
+    try send_json(res, 500, "{\"error\":\"could not open vault\"}")
+    return
+  }
   try handle_archive_vault_slot(res, req, vault_slot(idx))
 }
 
@@ -787,6 +950,10 @@ fn handle_download_vault(res: *http.Response, req: *const http.Request, vault_na
     return
   }
   defer release_vault_idx(idx)
+  ensure_vault_slot_opened(idx) catch {
+    try send_json(res, 500, "{\"error\":\"could not open vault\"}")
+    return
+  }
   try handle_download_vault_slot(res, req, vault_slot(idx))
 }
 
@@ -878,7 +1045,8 @@ fn find_copy_of(url: str) usize {
     idx := idxs[i]
     if !acquire_vault_idx_by_idx(idx) { continue }
     defer release_vault_idx(idx)
-    if !core.is_device(vault_slot(idx).app.engine) { continue }
+    s_copy := vault_slot(idx)
+    if !is_vault_slot_opened(s_copy) || s_copy.app.engine == nil || !core.is_device(s_copy.app.engine) { continue }
     matched := false
     region copy_of_scratch(block: 64 * 1024) {
       sq.checkout(&vault_slot(idx).app.db_gate)
@@ -1037,6 +1205,10 @@ fn remove_copy(res: *http.Response, req: *const http.Request, name: str, caller:
     return
   }
   defer release_vault_idx(idx)
+  ensure_vault_slot_opened(idx) catch {
+    try send_json(res, 500, "{\"error\":\"could not open vault\"}")
+    return
+  }
   if accounts_active() && caller.is_admin == 0 {
     sq.checkout(&accounts_gate)
     role := core.vault_role(accounts_db(), vault_slot(idx).name, caller.id)
@@ -1144,12 +1316,18 @@ fn send_redirect(res: *http.Response, location: str) !io.IoErr {
   try http.respond(res, "", .{ status: 302, content_type: "text/plain", headers: headers[..] })
 }
 
-fn dispatch_vault_slot(res: *http.Response, req: *const http.Request, slot: *VaultSlot, sub: str) !io.IoErr {
+fn dispatch_vault_slot(res: *http.Response, req: *const http.Request, idx: usize, sub: str) !io.IoErr {
+  slot := vault_slot(idx)
   if sub.len == 0 {
     region redir_reg(label: "server.vault_redirect", limit: 64 * 1024) {
       try send_redirect(res, strings.format("/v/{}/", slot.name))
       return
     }
+  }
+  ensure_vault_slot_opened(idx) catch err {
+    console.eprintln("trackr: lazy open {}: {}", slot.name, err)
+    try send_json(res, 500, "{\"error\":\"could not open vault\"}")
+    return
   }
   if strings.starts_with(sub, "/api/") {
     if !accept_origin(req, sub, false) && req.method != "GET" && req.method != "HEAD" {
@@ -1219,7 +1397,7 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *sync.Lo
       return
     }
     defer release_vault_idx(idx)
-    try dispatch_vault_slot(res, req, vault_slot(idx), rest[end..])
+    try dispatch_vault_slot(res, req, idx, rest[end..])
     return
   }
 
@@ -1347,6 +1525,10 @@ fn handle_offbox_backup_all(res: *http.Response, user: core.User) !io.IoErr in r
   for i in 0..count {
     if !acquire_vault_idx_by_idx(i) { continue }
     defer release_vault_idx(i)
+    ensure_vault_slot_opened(i) catch {
+      failed += 1
+      continue
+    }
     if offbox_backup_slot(vault_slot(i), &s3_cfg, day_str) {
       uploaded += 1
     } else {
@@ -1369,10 +1551,12 @@ fn background_tick_slot(
   relay_pool: *core.SafeHttpPool,
   ticks: i64,
   match_every: i64,
+  idle_evict_secs: i64,
   now: i64,
 ) {
-  if slot.removed { return }
+  if slot.removed || !is_vault_slot_opened(slot) || slot.app.engine == nil { return }
   #clear(tick_reg)
+  _ = core.flush_dirty_embeddings(slot.app.engine, &slot.app.db_gate)
   if ticks == 5 || (ticks > 0 && ticks % 3600 == 0) {
     ensure_daily_backup_today(&slot.app)
   }
@@ -1382,7 +1566,8 @@ fn background_tick_slot(
     }
   }
   last_used := #cast(i64, atomic.load_u64(&slot.last_used_at, atomic.Acquire))
-  if ticks > 0 && ticks % 300 == 0 && now - last_used >= 300 {
+  idle_for := now - last_used
+  if ticks > 0 && ticks % 300 == 0 && idle_for >= 300 {
     sync.lock(&slot.app.lock)
     stopping := slot.app.auto_stop
     sync.unlock(&slot.app.lock)
@@ -1394,6 +1579,36 @@ fn background_tick_slot(
         }
       }
       sq.checkin(&slot.app.db_gate)
+      rcount := slot.app.reader_count
+      for ri in 0..rcount {
+        rslot := &slot.app.readers[ri]
+        sq.checkout(&rslot.gate)
+        in tick_reg.* {
+          if rslot.engine != nil {
+            core.shrink_memory(rslot.engine)
+          }
+        }
+        sq.checkin(&rslot.gate)
+      }
+    }
+  }
+  // Idle LRU reader-pool eviction: after IdleEvictSeconds with 0 active SSE/WS
+  // clients, shrink writer memory and close pooled reader handles cleanly (lazily
+  // reopened on the vault's next request).
+  if idle_for >= idle_evict_secs && slot.app.reader_count > 0 && !has_active_vault_clients(slot.app.engine.boot_nonce) {
+    sync.lock(&slot.app.lock)
+    stopping := slot.app.auto_stop
+    busy := slot.app.auto_busy
+    sync.unlock(&slot.app.lock)
+    if !stopping && !busy {
+      sq.checkout(&slot.app.db_gate)
+      in tick_reg.* {
+        if slot.app.engine != nil {
+          core.shrink_memory(slot.app.engine)
+        }
+      }
+      sq.checkin(&slot.app.db_gate)
+      evict_idle_reader_pool(&slot.app)
     }
   }
 }
@@ -1403,9 +1618,11 @@ struct BgWorkerArg {
   shards: usize,
 }
 
+vaults_bg_stop: atomic.AtomicU32
+
 // Bounded worker pool for vault background tasks (automations, folder mirrors,
-// schedules, relay sync, SQLite page-cache shrink) so one slow vault webhook or
-// relay sync never stalls every other vault on the server (API-PERF-02).
+// schedules, relay sync, deferred embeddings, SQLite page-cache shrink, idle reader eviction)
+// so one slow vault webhook or relay sync never stalls every other vault on the server (API-PERF-02).
 fn vaults_background_worker(arg: BgWorkerArg) {
   shard := arg.shard
   shards := arg.shards
@@ -1418,26 +1635,34 @@ fn vaults_background_worker(arg: BgWorkerArg) {
     http.pool_load_system_roots(&relay_pool.pool) catch {}
   }
   match_every: i64 = 0
+  idle_evict_secs: i64 = DefaultIdleEvictSeconds
   in tick_reg {
     match_every = match_tick_seconds()
+    idle_evict_secs = idle_evict_seconds()
   }
   for {
+    if atomic.load_u32(&vaults_bg_stop, atomic.Acquire) != 0 { return }
     now := time.realtime_now().seconds
     count := vault_count()
     i := shard
     for i < count {
+      if atomic.load_u32(&vaults_bg_stop, atomic.Acquire) != 0 { return }
       if acquire_vault_idx_by_idx(i) {
-        background_tick_slot(vault_slot(i), &tick_reg, &relay_pool, ticks, match_every, now)
+        background_tick_slot(vault_slot(i), &tick_reg, &relay_pool, ticks, match_every, idle_evict_secs, now)
         release_vault_idx(i)
       }
       i += shards
     }
     ticks += 1
-    time.sleep(time.Second)
+    for _ in 0..10 {
+      if atomic.load_u32(&vaults_bg_stop, atomic.Acquire) != 0 { return }
+      time.sleep(100 * time.Millisecond)
+    }
   }
 }
 
 fn startup_vault_slot(slot: *VaultSlot) !io.IoErr in region {
+  if !is_vault_slot_opened(slot) || slot.app.engine == nil { return }
   core.shrink_memory(slot.app.engine)
   slot_title := vault_slot_title(slot)
   if core.is_device(slot.app.engine) {
@@ -1451,13 +1676,9 @@ fn startup_vault_slot(slot: *VaultSlot) !io.IoErr in region {
   console.println("trackr: vault {} at /v/{}/", slot_title, slot.name)
 }
 
-// Serves every DIR/*.trackr. An empty (or new) DIR gets a "Personal" vault.
-// Loopback only for now: accounts for a shared server come next.
-pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) !io.IoErr {
-  worker_count: usize = 8
-  if is_desktop_mode() { worker_count = 4 }
+fn boot_vaults_host(dir: str, host: str, port: u16, allow_origins: []const str) socket.Ipv4Address!io.IoErr {
   address: socket.Ipv4Address
-  // T0 boot region: startup directory scan, config, and initial vault loading; exits before serve().
+  // T0 boot region: startup directory scan, config, and lightweight lazy vault registration; exits before serve().
   region boot(label: "trackr.boot", limit: 16 * 1024 * 1024) {
     setup_origins(allow_origins)
     address = try listen_address(host, port)
@@ -1484,6 +1705,8 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     {
       vh := sync.acquire(&vault_host)
       defer sync.release(&vault_host)
+      vh.count = 0
+      for i in 0..MaxVaults { vh.slot_addrs[i] = 0 }
       vh.dir_len = slice.copy(vh.dir_buf[..], dir)
     }
     entries := try fs.list(dir)
@@ -1511,9 +1734,12 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
       if stem.len == 0 { continue }
       name := picked[i]
       if name.len == 0 { continue }
-      _ = open_vault_gated(name, stem, "") catch err {
-        console.eprintln("trackr: skipping {}: {}", files[i], err)
-        continue
+      region reg_scratch(block: 64 * 1024) {
+        full_path := strings.format("{}/{}.trackr", dir, stem)
+        _ = register_lazy_vault_path_gated(name, stem, full_path, "", false) catch err {
+          console.eprintln("trackr: skipping {}: {}", files[i], err)
+          continue
+        }
       }
     }
     load_linked_vaults()
@@ -1524,7 +1750,10 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
 
     initial_count := vault_count()
     for i in 0..initial_count {
-      try startup_vault_slot(vault_slot(i))
+      slot := vault_slot(i)
+      if is_vault_slot_opened(slot) {
+        try startup_vault_slot(slot)
+      }
     }
     users := core.user_count(accounts_db())
     if users == 0 && is_exposed() {
@@ -1535,6 +1764,16 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     }
     console.println("trackr server listening on http://{}:{} ({} vaults in {})", normalize_listen_host(host), port, initial_count, dir)
   }
+  return address
+}
+
+// Serves every DIR/*.trackr. An empty (or new) DIR gets a "Personal" vault.
+// Existing vaults are registered lazily at startup and opened on first request.
+pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) !io.IoErr {
+  worker_count: usize = 8
+  if is_desktop_mode() { worker_count = 4 }
+  atomic.store_u32(&vaults_bg_stop, 0, atomic.Release)
+  address := try boot_vaults_host(dir, host, port, allow_origins)
   // T1 process region: long-lived background workers and evented server loop.
   region serve_reg(label: "trackr.serve") {
     bg_workers: usize = 4
@@ -1545,4 +1784,142 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
     try start_parent_watch()
     try run_evented_server<sync.Locked<VaultHost>>(address, worker_count, vaults_dispatch, &vault_host)
   }
+}
+
+nocopy struct InProcessVaultsState {
+  running: bool,
+  worker_count: usize,
+  workers: [4]evented.Worker,
+  spawner: thread.Spawner,
+  listener: net.Listener,
+  has_listener: bool,
+  bg_thread_addr: usize,
+  mem: region,
+}
+
+in_process_vaults: sync.Locked<InProcessVaultsState>
+
+// Starts a --vaults HTTP server in-process (zero child-process fork/exec, zero
+// signal-handler hijacking, cross-platform Linux/macOS/Windows) for trackr-desktop.
+// Returns immediately once the TCP socket is bound and listening.
+pub fn start_vaults_in_process(dir: str, host: str, port: u16, allow_origins: []const str) !io.IoErr {
+  st := sync.acquire(&in_process_vaults)
+  defer sync.release(&in_process_vaults)
+  if st.running { fail .AlreadyExists }
+  atomic.store_u32(&vaults_bg_stop, 0, atomic.Release)
+  address := try boot_vaults_host(dir, host, port, allow_origins)
+  st.spawner = server_spawner()
+  cfg := server_config(&st.spawner)
+  n: usize = 4
+  st.worker_count = n
+  st.has_listener = false
+  st.bg_thread_addr = 0
+  st.mem = region(label: "trackr.in_process_serve")
+
+  in st.mem {
+    setup_sse_broker(st.workers[..n])
+    started_shared := true
+    for _ in 0..1 {
+      evented.start_shared<sync.Locked<VaultHost>>(
+        st.workers[..n],
+        address,
+        1024,
+        cfg,
+        vaults_dispatch,
+        &vault_host,
+      ) catch err {
+        if err == .Unsupported {
+          started_shared = false
+          break
+        }
+        teardown_sse_broker()
+        fail err
+      }
+    }
+    if !started_shared {
+      st.listener = net.listen_tcp_ipv4(&address, 1024) catch err {
+        teardown_sse_broker()
+        fail err
+      }
+      st.has_listener = true
+      evented.start<sync.Locked<VaultHost>>(
+        st.workers[..n],
+        &st.listener,
+        cfg,
+        vaults_dispatch,
+        &vault_host,
+      ) catch err {
+        net.listener_close(&st.listener)
+        st.has_listener = false
+        teardown_sse_broker()
+        fail err
+      }
+    }
+    st.bg_thread_addr = spawn_bg_worker_addr(.{ shard: 0, shards: 1 }) catch err {
+      evented.stop(st.workers[..n])
+      evented.join(st.workers[..n]) catch {}
+      if st.has_listener {
+        net.listener_close(&st.listener)
+        st.has_listener = false
+      }
+      teardown_sse_broker()
+      fail err
+    }
+  }
+  st.running = true
+}
+
+// Gracefully stops the in-process desktop vaults server, joins worker threads,
+// and closes every opened SQLite handle with zero leaks.
+pub fn stop_vaults_in_process() {
+  st := sync.acquire(&in_process_vaults)
+  defer sync.release(&in_process_vaults)
+  if !st.running { return }
+  st.running = false
+  atomic.store_u32(&vaults_bg_stop, 1, atomic.Release)
+  n := st.worker_count
+  if n > 0 {
+    evented.stop(st.workers[..n])
+    evented.join(st.workers[..n]) catch {}
+  }
+  teardown_sse_broker()
+  if st.has_listener {
+    net.listener_close(&st.listener)
+    st.has_listener = false
+  }
+  if st.bg_thread_addr != 0 {
+    join_bg_worker_addr(st.bg_thread_addr)
+    st.bg_thread_addr = 0
+  }
+
+  // Stop sync/automation workers and close every opened vault SQLite handle.
+  count := vault_count()
+  for i in 0..count {
+    slot := vault_slot(i)
+    if slot == nil || slot.removed { continue }
+    if is_vault_slot_opened(slot) {
+      _ = stop_sync_worker(&slot.app)
+      _ = stop_automation_worker(&slot.app)
+      close_reader_pool(&slot.app)
+      sq.checkout(&slot.app.db_gate)
+      if slot.app.engine != nil {
+        core.close_engine(slot.app.engine)
+        slot.app.engine = nil
+      }
+      sq.checkin(&slot.app.db_gate)
+      atomic.store_u32(&slot.opened_flag, 0, atomic.Release)
+      slot.opened = false
+    }
+    #clear(&slot.mem)
+  }
+  {
+    ah := sync.acquire(&accounts_holder)
+    if ah.acc != nil {
+      core.close_accounts(ah.acc)
+      ah.acc = nil
+    }
+    #clear(&ah.mem)
+    sync.release(&accounts_holder)
+  }
+  #clear(&st.mem)
 }

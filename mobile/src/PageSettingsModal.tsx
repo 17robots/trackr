@@ -57,9 +57,10 @@ import {
   IconSliders,
   IconTrash,
   IconUpload,
+  IconX,
   IconZap,
 } from "./Icons";
-import { ModelEditorModal } from "./ModelEditorModal";
+import { ModelEditorModal, type ModelEditorSavePayload } from "./ModelEditorModal";
 import { ReportStudioModal } from "./ReportStudioModal";
 import { useTheme } from "./theme";
 import {
@@ -68,10 +69,15 @@ import {
   encodeFlatDcf,
   encodePagePolicy,
   formatRelativeDate,
+  formatTemplateNodeDisplayName,
+  getActiveTemplatesFolderId,
   isBackingList,
   isCollectionBlock,
+  isLegacyTemplateNode,
   isTemplateNode,
+  isTemplatesFolderNode,
   isTrashedNode,
+  listSelectableTemplates,
   pageViewOf,
   parseAutomationBlock,
   parseCsvStrings,
@@ -79,6 +85,7 @@ import {
   parsePagePolicy,
   parseReportBlock,
   resolvePagePolicy,
+  splitModelName,
   type Automation,
   type AutomationRun,
   type AutomationRunFile,
@@ -146,6 +153,8 @@ export interface PageSettingsModalProps {
   ) => Promise<void>;
   onChangePageView: (node: TrackrNode, target: PageView) => Promise<void>;
   onSaveAsTemplate: (node: TrackrNode) => Promise<void>;
+  onSaveModel?: (payload: ModelEditorSavePayload) => Promise<void>;
+  onDeleteModel?: (model: Model) => Promise<void>;
   onTrashNode: (node: TrackrNode) => void;
   onUpdateBlock: (block: PageBlock) => Promise<void> | void;
   onCreateBlock: (containerId: number, kind: string, configDcf: string) => Promise<void>;
@@ -254,6 +263,8 @@ export function PageSettingsModal({
   onSavePatch,
   onChangePageView,
   onSaveAsTemplate,
+  onSaveModel,
+  onDeleteModel,
   onTrashNode,
   onUpdateBlock,
   onCreateBlock,
@@ -553,8 +564,8 @@ export function PageSettingsModal({
   }, [allBlocks, page]);
 
   const templates = useMemo(
-    () => allNodes.filter((n) => isTemplateNode(n) && !isTrashedNode(n)),
-    [allNodes],
+    () => listSelectableTemplates(allNodes, allBlocks),
+    [allNodes, allBlocks],
   );
 
   const validParents = useMemo(() => {
@@ -571,15 +582,22 @@ export function PageSettingsModal({
         }
       }
     }
+    const tplFolderId = getActiveTemplatesFolderId();
     return allNodes
       .filter(
         (n) =>
           !descendants.has(n.id) &&
           !isTrashedNode(n) &&
-          !isTemplateNode(n) &&
+          !isLegacyTemplateNode(n) &&
           !isBackingList(n),
       )
-      .sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+      .sort((a, b) => {
+        if (tplFolderId !== null) {
+          if (a.id === tplFolderId) return -1;
+          if (b.id === tplFolderId) return 1;
+        }
+        return (a.title || "").localeCompare(b.title || "");
+      });
   }, [allNodes, page]);
 
   // Fetch recent automation runs when viewing Automations tab
@@ -1070,13 +1088,22 @@ export function PageSettingsModal({
     }
   };
 
-  const handleSaveModelPayload = async (payload: {
-    name: string;
-    schema_dcf: string;
-    scope_node_id: number | null;
-  }) => {
+  const handleSaveModelPayload = async (payload: ModelEditorSavePayload) => {
     try {
-      await trackrApi.upsertModel(server, workspaceId, payload);
+      if (onSaveModel) {
+        await onSaveModel(payload);
+        return;
+      }
+      await trackrApi.upsertModel(server, workspaceId, {
+        name: payload.name,
+        schema_dcf: payload.schema_dcf,
+        scope_node_id: null,
+      });
+      if (payload.renames && payload.renames.length > 0) {
+        for (const r of payload.renames) {
+          await trackrApi.renameModelField(server, workspaceId, payload.name, r.from, r.to);
+        }
+      }
       await onRefreshVault();
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       onNotify?.(`Saved model "${payload.name}"`);
@@ -1093,13 +1120,15 @@ export function PageSettingsModal({
         text: "Delete",
         style: "destructive",
         onPress: () => {
-          void trackrApi
-            .deleteModelById(server, workspaceId, m.id)
-            .then(() => onRefreshVault())
-            .then(() => onNotify?.(`Deleted model "${m.name}"`))
-            .catch((err) =>
-              Alert.alert("Delete failed", err instanceof Error ? err.message : "Error"),
-            );
+          const run = onDeleteModel
+            ? onDeleteModel(m)
+            : trackrApi
+                .deleteModelById(server, workspaceId, m.id)
+                .then(() => onRefreshVault())
+                .then(() => onNotify?.(`Deleted model "${m.name}"`));
+          void run.catch((err) =>
+            Alert.alert("Delete failed", err instanceof Error ? err.message : "Error"),
+          );
         },
       },
     ]);
@@ -1187,7 +1216,7 @@ export function PageSettingsModal({
       onRequestClose={handleRequestClose}
     >
       <View style={[styles.root, { backgroundColor: theme.bg }]}>
-      <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom"]}>
+      <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom", "left", "right"]}>
         {/* Header */}
         <View style={[styles.header, { borderBottomColor: theme.border }]}>
           <Pressable
@@ -1476,7 +1505,7 @@ export function PageSettingsModal({
                           }}
                         >
                           <Text style={[styles.rowLabel, { color: theme.text }]} numberOfLines={1}>
-                            {tpl.title || "Untitled template"}
+                            {formatTemplateNodeDisplayName(tpl)}
                           </Text>
                         </Pressable>
                         {!isViewer && (
@@ -1523,7 +1552,7 @@ export function PageSettingsModal({
             <View style={styles.stack}>
               <View style={styles.rowBetween}>
                 <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
-                  DCF schemas scoped to {page.title || "this page"} or shared workspace-wide.
+                  Workspace-global schemas. Use a / prefix (like work/task) for namespaces.
                 </Text>
                 {!isViewer && (
                   <Pressable
@@ -1548,12 +1577,8 @@ export function PageSettingsModal({
               ) : (
                 models.map((m) => {
                   const form = formsByModelId[String(m.id)];
-                  const scopeLabel =
-                    m.scope_node_id == null
-                      ? "Global"
-                      : m.scope_node_id === page.id
-                        ? "Scoped here"
-                        : nodesById.get(m.scope_node_id)?.title ?? `Page #${m.scope_node_id}`;
+                  const { namespace, shortName } = splitModelName(m.name);
+                  const badgeLabel = namespace || "Global";
                   const totalCount = modelItemCounts.get(m.name) ?? 0;
                   return (
                     <View
@@ -1562,9 +1587,9 @@ export function PageSettingsModal({
                     >
                       <View style={styles.rowBetween}>
                         <View style={styles.rowGap}>
-                          <Text style={[styles.cardTitle, { color: theme.text }]}>{m.name}</Text>
+                          <Text style={[styles.cardTitle, { color: theme.text }]}>{shortName}</Text>
                           <View style={[styles.badge, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}>
-                            <Text style={[styles.badgeTxt, { color: theme.accent }]}>{scopeLabel}</Text>
+                            <Text style={[styles.badgeTxt, { color: theme.accent }]}>{badgeLabel}</Text>
                           </View>
                         </View>
                         <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
@@ -2394,10 +2419,14 @@ export function PageSettingsModal({
                           <Text style={[styles.cardTitle, { color: theme.accent }]}>
                             ✦ Connected "{justConnectedBanner.name}" — 1-tap starters
                           </Text>
-                          <Pressable onPress={() => setJustConnectedBanner(null)} hitSlop={8}>
-                            <Text style={{ fontSize: 13, fontWeight: "700", color: theme.textMuted }}>
-                              ×
-                            </Text>
+                          <Pressable
+                            onPress={() => setJustConnectedBanner(null)}
+                            hitSlop={8}
+                            accessibilityRole="button"
+                            accessibilityLabel="Dismiss"
+                            style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+                          >
+                            <IconX size={14} color={theme.textMuted} />
                           </Pressable>
                         </View>
                         {starters.map((r) => {
@@ -2792,15 +2821,21 @@ export function PageSettingsModal({
                               backgroundColor: testRes.ok ? theme.okBg : theme.errBg,
                             }}
                           >
-                            <Text
-                              style={[
-                                styles.hintTxt,
-                                { color: testRes.ok ? theme.ok : theme.err, fontWeight: "600" },
-                              ]}
-                            >
-                              {testRes.ok ? "✓ " : "✕ "}
-                              {testRes.text}
-                            </Text>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                              {testRes.ok ? (
+                                <IconCheck size={13} color={theme.ok} />
+                              ) : (
+                                <IconX size={13} color={theme.err} />
+                              )}
+                              <Text
+                                style={[
+                                  styles.hintTxt,
+                                  { color: testRes.ok ? theme.ok : theme.err, fontWeight: "600", flex: 1 },
+                                ]}
+                              >
+                                {testRes.text}
+                              </Text>
+                            </View>
                           </View>
                         ) : null}
                         <View style={styles.rowGap}>
@@ -3659,6 +3694,8 @@ export function PageSettingsModal({
             </Pressable>
             {validParents.map((cand) => {
               const active = page.parent_id === cand.id;
+              const isTplFolder = isTemplatesFolderNode(cand);
+              const isSubTpl = isTemplateNode(cand);
               return (
                 <Pressable
                   key={cand.id}
@@ -3668,7 +3705,11 @@ export function PageSettingsModal({
                     void (async () => {
                       try {
                         await onSavePatch(page.id, { parent_id: cand.id });
-                        onNotify?.(`Moved under "${cand.title}"`);
+                        onNotify?.(
+                          isTplFolder
+                            ? `Moved into "${cand.title || "Templates"}" (now a template)`
+                            : `Moved under "${cand.title}"`,
+                        );
                       } catch (err) {
                         Alert.alert(
                           "Move failed",
@@ -3678,9 +3719,27 @@ export function PageSettingsModal({
                     })();
                   }}
                 >
-                  <Text style={[styles.sheetRowTxt, { color: theme.text }]} numberOfLines={1}>
-                    {cand.title || "Untitled"}
-                  </Text>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text
+                      style={[
+                        styles.sheetRowTxt,
+                        { color: isTplFolder ? theme.accent : theme.text },
+                        isTplFolder && { fontWeight: "700" },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {isTplFolder
+                        ? `⊞ ${cand.title || "Templates"}`
+                        : isSubTpl
+                          ? `⊞ ${formatTemplateNodeDisplayName(cand)}`
+                          : cand.title || "Untitled"}
+                    </Text>
+                    {isTplFolder ? (
+                      <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
+                        Turns this page into a reusable template
+                      </Text>
+                    ) : null}
+                  </View>
                   {active && <IconCheck size={15} color={theme.accent} />}
                 </Pressable>
               );
@@ -3744,17 +3803,19 @@ export function PageSettingsModal({
           inline
           initial={editingModel}
           initialForm={editingModel ? formsByModelId[String(editingModel.id)] ?? null : null}
-          scopeNode={page}
-          initialScopeNodeId={editingModel ? editingModel.scope_node_id ?? null : page.id}
           existingModels={models}
           allNodes={allNodes}
           onRegisterBackHandler={registerStudioBackHandler}
           onClose={closeSubModal}
           onSave={handleSaveModelPayload}
           onDelete={async (m) => {
-            await trackrApi.deleteModelById(server, workspaceId, m.id);
-            await onRefreshVault();
-            onNotify?.(`Deleted model "${m.name}"`);
+            if (onDeleteModel) {
+              await onDeleteModel(m);
+            } else {
+              await trackrApi.deleteModelById(server, workspaceId, m.id);
+              await onRefreshVault();
+              onNotify?.(`Deleted model "${m.name}"`);
+            }
           }}
         />
       )}

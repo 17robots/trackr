@@ -154,20 +154,24 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
     }
   }
 
-  async function saveModelModal(mm: Accessor<ModelModalState>, ...[name, schemaDcf, scopeNodeId]: Parameters<ModelSave>) {
+  async function saveModelModal(
+    mm: Accessor<ModelModalState>,
+    ...[name, schemaDcf, _scopeNodeId, fieldRenames]: Parameters<ModelSave>
+  ) {
     const ws = workspace();
     if (!ws) return;
     setModalError("");
     try {
       const prevInitial = mm().initial;
-      const saved = await client().upsertModel(ws.id, name, schemaDcf, scopeNodeId);
+      // All models are workspace-global (optional `/` namespaces like `work/task`).
+      const saved = await client().upsertModel(ws.id, name, schemaDcf, null);
       const oldName =
         prevInitial && prevInitial.name !== saved.name ? prevInitial.name : null;
       const scopeChanged =
         prevInitial &&
         (prevInitial.scope_node_id ?? null) !== (saved.scope_node_id ?? null);
 
-      const form = await client().getModelForm(ws.id, saved.name, saved.scope_node_id);
+      const form = await client().getModelForm(ws.id, saved.name, null);
 
       // If renamed, migrate nodes & blocks referencing the old model name and delete old model
       if (oldName) {
@@ -227,6 +231,35 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
           .catch(() => undefined);
       }
 
+      // Migrate renamed field property keys across attached nodes instead of orphaning them.
+      let totalMigrated = 0;
+      if (fieldRenames && fieldRenames.length > 0) {
+        for (const r of fieldRenames) {
+          if (!r.from || !r.to || r.from === r.to) continue;
+          const res = await client()
+            .renameModelField(ws.id, saved.name, r.from, r.to)
+            .catch(() => ({ migrated: 0 }));
+          totalMigrated += res.migrated;
+        }
+        if (totalMigrated > 0) {
+          setNodes((prev) =>
+            prev.map((n) => {
+              if (!n.models.includes(saved.name)) return n;
+              let changed = false;
+              const nextProps = { ...n.props };
+              for (const r of fieldRenames) {
+                if (nextProps[r.from] !== undefined && nextProps[r.to] === undefined) {
+                  nextProps[r.to] = nextProps[r.from];
+                  delete nextProps[r.from];
+                  changed = true;
+                }
+              }
+              return changed ? { ...n, props: nextProps } : n;
+            }),
+          );
+        }
+      }
+
       setModels((prev) =>
         [
           ...prev.filter((m) => m.id !== saved.id && (!prevInitial || m.id !== prevInitial.id)),
@@ -240,10 +273,11 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         return next;
       });
       setModelModal(null);
+      const migrateNote = totalMigrated > 0 ? ` · migrated ${totalMigrated} ${totalMigrated === 1 ? "page" : "pages"}` : "";
       showToast(
         oldName
-          ? `Renamed model "${oldName}" → "${saved.name}"`
-          : `Saved model "${saved.name}"`,
+          ? `Renamed model "${oldName}" → "${saved.name}"${migrateNote}`
+          : `Saved model "${saved.name}"${migrateNote}`,
       );
     } catch (e) {
       setModalError(e instanceof Error ? e.message : String(e));

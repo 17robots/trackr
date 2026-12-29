@@ -9,7 +9,7 @@ export function LoadMoreBar(p: { ctx: CollectionCtx }) {
     extraShown,
     setExtraShown,
     setFocusedNodeId,
-    visibleNodes,
+    totalRowCount,
     activePageLimit,
     supportsPageLimit,
     displayedNodes,
@@ -27,7 +27,7 @@ export function LoadMoreBar(p: { ctx: CollectionCtx }) {
         (remainingCount() > 0 ||
           (activePageLimit() > 0 &&
             extraShown() > 0 &&
-            visibleNodes().length > activePageLimit()))
+            totalRowCount() > activePageLimit()))
       }
     >
       <div
@@ -101,10 +101,10 @@ export function LoadMoreBar(p: { ctx: CollectionCtx }) {
             title="Show all rows (Shift+M)"
             onClick={() => expandMoreAndFocusNext(true)}
           >
-            Show all ({visibleNodes().length})
+            Show all ({totalRowCount()})
           </button>
         </Show>
-        <Show when={extraShown() > 0 && visibleNodes().length > activePageLimit()}>
+        <Show when={extraShown() > 0 && totalRowCount() > activePageLimit()}>
           <button
             type="button"
             class="popover-ghost"
@@ -122,7 +122,7 @@ export function LoadMoreBar(p: { ctx: CollectionCtx }) {
           </button>
         </Show>
         <span class="muted" style="font-size: 11.5px; margin-left: auto">
-          Showing {displayedNodes().length} of {visibleNodes().length}
+          Showing {displayedNodes().length} of {totalRowCount()}
         </span>
       </div>
     </Show>

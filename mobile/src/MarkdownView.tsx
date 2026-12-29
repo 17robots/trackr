@@ -21,8 +21,10 @@ import { authenticatedImageSource, openSafeExternalUrl } from "./api";
 import {
   cacheImageLocally,
   getCachedImageUri,
+  getCachedImageUriSync,
   getOfflineAttachmentLocalUri,
 } from "./cache";
+import type { PageFlowSegment } from "./docBlocks";
 import {
   fetchMobileUnfurl,
   getCachedUnfurl,
@@ -779,13 +781,13 @@ const CodeBlock = memo(function CodeBlock({ lang, code }: { lang?: string; code:
   );
 });
 
-interface LightboxImageItem {
+export interface LightboxImageItem {
   source: { uri: string; headers?: Record<string, string> };
   alt: string;
   rawUrl?: string;
 }
 
-function resolveMarkdownImageSource(
+export function resolveMarkdownImageSource(
   rawUrl: string,
   server?: SavedServer | null,
 ): { uri: string; headers?: Record<string, string> } | null {
@@ -804,100 +806,139 @@ function resolveMarkdownImageSource(
   return null;
 }
 
-const CachedAuthImage = memo(function CachedAuthImage({
-  source,
-  alt,
-  style,
-  resizeMode = "contain",
-  onResolvedUri,
-}: {
-  source: { uri: string; headers?: Record<string, string> };
-  alt?: string;
-  style: object;
-  resizeMode?: "contain" | "cover";
-  onResolvedUri?: (localUri: string) => void;
-}) {
-  const { theme } = useTheme();
-  const [resolvedSource, setResolvedSource] = useState<{ uri: string; headers?: Record<string, string> }>(source);
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+type ImageSourceObj = { uri: string; headers?: Record<string, string> };
 
-  useEffect(() => {
-    setResolvedSource(source);
-    setFailed(false);
-    setLoading(true);
-    const uri = source.uri || "";
-    if (!uri || /^file:\/\//i.test(uri) || /^data:image\//i.test(uri)) {
-      return;
-    }
-    let alive = true;
+function computeInitialCachedImageState(src: ImageSourceObj): {
+  resolved: ImageSourceObj | null;
+  needsCacheFetch: boolean;
+  cachedHitUri: string | null;
+} {
+  const uri = src.uri || "";
+  if (!uri || /^file:\/\//i.test(uri) || /^data:image\//i.test(uri)) {
+    return { resolved: src, needsCacheFetch: false, cachedHitUri: null };
+  }
+  const syncCached = getCachedImageUriSync(uri);
+  if (syncCached) {
+    return { resolved: { uri: syncCached }, needsCacheFetch: false, cachedHitUri: syncCached };
+  }
+  return { resolved: null, needsCacheFetch: true, cachedHitUri: null };
+}
+
+export const CachedAuthImage = memo(
+  function CachedAuthImage({
+    source,
+    alt,
+    style,
+    resizeMode = "contain",
+    resizeMethod = "resize",
+    onResolvedUri,
+  }: {
+    source: ImageSourceObj;
+    alt?: string;
+    style: object;
+    resizeMode?: "contain" | "cover";
+    resizeMethod?: "auto" | "resize" | "scale";
+    onResolvedUri?: (localUri: string) => void;
+  }) {
+    const { theme } = useTheme();
+    const [resolvedSource, setResolvedSource] = useState<ImageSourceObj | null>(
+      () => computeInitialCachedImageState(source).resolved,
+    );
+    const [loading, setLoading] = useState(true);
+    const [failed, setFailed] = useState(false);
+    const onResolvedUriRef = useRef(onResolvedUri);
+    onResolvedUriRef.current = onResolvedUri;
     const authHeader = source.headers?.Authorization || source.headers?.authorization || "";
-    const token = authHeader.replace(/^Bearer\s+/i, "").trim() || undefined;
-    void (async () => {
-      const cached = await getCachedImageUri(uri).catch(() => null);
-      if (alive && cached) {
-        setResolvedSource({ uri: cached });
-        onResolvedUri?.(cached);
+
+    useEffect(() => {
+      const next = computeInitialCachedImageState(source);
+      setFailed(false);
+      if (!next.needsCacheFetch) {
+        setResolvedSource(next.resolved);
+        if (next.cachedHitUri) {
+          onResolvedUriRef.current?.(next.cachedHitUri);
+        }
         return;
       }
-      const downloaded = await cacheImageLocally(uri, token).catch(() => null);
-      if (alive && downloaded) {
-        setResolvedSource({ uri: downloaded });
-        onResolvedUri?.(downloaded);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [source.uri, source.headers?.Authorization]);
+      setResolvedSource(null);
+      setLoading(true);
+      const uri = source.uri || "";
+      let alive = true;
+      const token = authHeader.replace(/^Bearer\s+/i, "").trim() || undefined;
+      void (async () => {
+        const downloaded = await cacheImageLocally(uri, token).catch(() => null);
+        if (!alive) return;
+        if (downloaded) {
+          setResolvedSource({ uri: downloaded });
+          onResolvedUriRef.current?.(downloaded);
+        } else {
+          // Cache download failed or exceeded size cap: fall back directly to remote Image source
+          setResolvedSource(source);
+        }
+      })();
+      return () => {
+        alive = false;
+      };
+    }, [source.uri, authHeader]);
 
-  if (failed) {
-    return (
-      <View
-        style={[
-          style,
-          styles.imageFallback,
-          { backgroundColor: theme.bgElevated },
-        ]}
-      >
-        <IconImage size={22} color={theme.textDim} />
-        <Text style={{ fontSize: 12, color: theme.textMuted }} numberOfLines={2}>
-          {alt && alt !== "Image" ? `Image unavailable: ${alt}` : "Image unavailable"}
-        </Text>
-      </View>
-    );
-  }
-
-  return (
-    <View style={[style, styles.imageLoaderHost]}>
-      {loading && (
+    if (failed) {
+      return (
         <View
-          pointerEvents="none"
           style={[
-            StyleSheet.absoluteFill,
-            styles.imageLoadingOverlay,
+            style,
+            styles.imageFallback,
             { backgroundColor: theme.bgElevated },
           ]}
         >
-          <ActivityIndicator size="small" color={theme.textMuted} />
+          <IconImage size={22} color={theme.textDim} />
+          <Text style={{ fontSize: 12, color: theme.textMuted }} numberOfLines={2}>
+            {alt && alt !== "Image" ? `Image unavailable: ${alt}` : "Image unavailable"}
+          </Text>
         </View>
-      )}
-      <Image
-        source={resolvedSource}
-        style={StyleSheet.absoluteFill}
-        resizeMode={resizeMode}
-        onLoadStart={() => setLoading(true)}
-        onLoadEnd={() => setLoading(false)}
-        onError={() => {
-          setLoading(false);
-          setFailed(true);
-        }}
-      />
-    </View>
-  );
-});
+      );
+    }
 
-const ImageLightboxModal = memo(function ImageLightboxModal({
+    return (
+      <View style={[style, styles.imageLoaderHost]}>
+        {(loading || !resolvedSource) && (
+          <View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              styles.imageLoadingOverlay,
+              { backgroundColor: theme.bgElevated },
+            ]}
+          >
+            <ActivityIndicator size="small" color={theme.textMuted} />
+          </View>
+        )}
+        {resolvedSource ? (
+          <Image
+            source={resolvedSource}
+            style={StyleSheet.absoluteFill}
+            resizeMode={resizeMode}
+            resizeMethod={resizeMethod}
+            onLoadStart={() => setLoading(true)}
+            onLoadEnd={() => setLoading(false)}
+            onError={() => {
+              setLoading(false);
+              setFailed(true);
+            }}
+          />
+        ) : null}
+      </View>
+    );
+  },
+  (prev, next) =>
+    prev.source.uri === next.source.uri &&
+    (prev.source.headers?.Authorization ?? prev.source.headers?.authorization ?? "") ===
+      (next.source.headers?.Authorization ?? next.source.headers?.authorization ?? "") &&
+    prev.alt === next.alt &&
+    prev.resizeMode === next.resizeMode &&
+    prev.style === next.style,
+);
+
+export const ImageLightboxModal = memo(function ImageLightboxModal({
   items,
   initialIndex,
   onClose,
@@ -1123,13 +1164,17 @@ const ImageLightboxModal = memo(function ImageLightboxModal({
   if (!item) return null;
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="fade" onRequestClose={onClose}>
       <View style={styles.lightboxBackdrop}>
         {/* Safe-area Top Bar */}
         <View
           style={[
             styles.lightboxTopBar,
-            { paddingTop: Math.max(16, insets.top + 8) },
+            {
+              paddingTop: Math.max(16, insets.top + 8),
+              paddingLeft: Math.max(16, insets.left + 12),
+              paddingRight: Math.max(16, insets.right + 12),
+            },
           ]}
         >
           <View style={styles.lightboxCounterPill}>
@@ -1395,12 +1440,1470 @@ export interface MarkdownViewProps {
   renderInlineBlockEditor?: () => React.ReactNode;
   pageFont?: "sans" | "serif" | "mono";
   smallText?: boolean;
+  /** Increment to immediately flush progressive block rendering (e.g. jump-to-heading). */
+  flushRenderNonce?: number;
   /** Internal recursion guard for nested toggle/callout blocks. */
   _nestDepth?: number;
+  /** Internal pre-built wikilink resolution set passed from parent MarkdownView to nested views. */
+  _resolvedLinkSet?: Set<string>;
 }
 
-const INLINE_MD_SPLIT_RE =
+export const INLINE_MD_SPLIT_RE =
   /(\{c:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/c\}|\{bg:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}[^\n{}]+\{\/bg\}|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[\^[^\]]+\]|`[^`\n]+`|(?<!\\)(?<!\$)\$(?!\$|\s)(?:[^$\n]*?[^\s$\\])\$(?!\d|\$)|\*\*\*(?!\s)(?:(?!\*\*\*).)+?(?<!\s)\*\*\*|\*\*(?!\s)(?:(?!\*\*(?!\*)).)+?(?<!\s)\*\*(?!\*)|(?<![A-Za-z0-9_])__(?!\s)(?:(?!__(?!_)).)+?(?<!\s)__(?!_)(?![A-Za-z0-9_])|==(?!=)[^=\n]+==|~~(?!~)[^~\n]+~~|\*(?!\s|\*)[^*\n]+?(?<!\s)\*(?!\*)|(?<![A-Za-z0-9_])_(?!\s|_)[^_\n]+?(?<!\s)_(?![A-Za-z0-9_])|(?:^|(?<=\s))@\d{4}-\d{2}-\d{2}\b|(?:^|(?<=\s))#[A-Za-z][A-Za-z0-9_/-]*)/g;
+
+// Every branch of INLINE_MD_SPLIT_RE begins with one of these trigger characters.
+const INLINE_MD_FAST_CHECK_RE = /[*_`[\]#$@={~<\\]/;
+
+const INLINE_SPLIT_CACHE_MAX = 512;
+const inlineSplitLru = new Map<string, string[]>();
+
+export function splitInlineMarkdownCached(input: string): string[] {
+  if (!INLINE_MD_FAST_CHECK_RE.test(input)) {
+    return [input];
+  }
+  const hit = inlineSplitLru.get(input);
+  if (hit) {
+    inlineSplitLru.delete(input);
+    inlineSplitLru.set(input, hit);
+    return hit;
+  }
+  const parts = input.split(INLINE_MD_SPLIT_RE);
+  if (inlineSplitLru.size >= INLINE_SPLIT_CACHE_MAX) {
+    const oldest = inlineSplitLru.keys().next().value;
+    if (oldest !== undefined) inlineSplitLru.delete(oldest);
+  }
+  inlineSplitLru.set(input, parts);
+  return parts;
+}
+
+export const EMPTY_MD_BLOCKS: MdBlock[] = [];
+const EMPTY_BLOCKS = EMPTY_MD_BLOCKS;
+export const EMPTY_LIGHTBOX_IMAGES: LightboxImageItem[] = [];
+const EMPTY_GALLERY_IMAGES = EMPTY_LIGHTBOX_IMAGES;
+const GFM_TABLE_INITIAL_ROWS = 35;
+const GFM_TABLE_PAGE_STEP = 50;
+
+const PaginatedMarkdownTable = memo(function PaginatedMarkdownTable({
+  headers,
+  rows,
+  smallText,
+  scaleFactor,
+  lineHeightMult,
+  fontFamilyStyle,
+  renderInline,
+}: {
+  headers: string[];
+  rows: string[][];
+  smallText: boolean;
+  scaleFactor: number;
+  lineHeightMult: number;
+  fontFamilyStyle?: { fontFamily: string };
+  renderInline: (input: string, depth?: number) => React.ReactNode[];
+}) {
+  const { theme } = useTheme();
+  const [visibleCount, setVisibleCount] = useState(GFM_TABLE_INITIAL_ROWS);
+  const tableFontSize = scaledFont(smallText ? 12 : 13, scaleFactor);
+  const tableLineHeight = Math.round(tableFontSize * lineHeightMult);
+
+  const displayedRows = rows.length > visibleCount ? rows.slice(0, visibleCount) : rows;
+  const remaining = rows.length - displayedRows.length;
+
+  const colWidths = useMemo(() => {
+    const sampleCount = Math.min(rows.length, Math.max(visibleCount, 60));
+    return headers.map((h, ci) => {
+      let maxLen = h.length;
+      for (let ri = 0; ri < sampleCount; ri++) {
+        const cellLen = (rows[ri]?.[ci] ?? "").length;
+        if (cellLen > maxLen) maxLen = cellLen;
+      }
+      return Math.max(100, Math.min(220, Math.round((maxLen * 7.8 + 24) * scaleFactor)));
+    });
+  }, [headers, rows, visibleCount, scaleFactor]);
+
+  return (
+    <View>
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        showsHorizontalScrollIndicator
+        style={[styles.tableWrap, { borderColor: theme.border }]}
+      >
+        <View>
+          <View
+            style={[
+              styles.tableRow,
+              { backgroundColor: theme.bgElevated, borderBottomColor: theme.border },
+            ]}
+          >
+            {headers.map((h, ci) => (
+              <Text
+                key={ci}
+                selectable
+                style={[
+                  styles.tableCell,
+                  styles.tableHeadCell,
+                  fontFamilyStyle,
+                  {
+                    width: colWidths[ci],
+                    fontSize: tableFontSize,
+                    lineHeight: tableLineHeight,
+                    color: theme.text,
+                  },
+                ]}
+              >
+                {renderInline(h)}
+              </Text>
+            ))}
+          </View>
+          {displayedRows.map((row, ri) => (
+            <View
+              key={ri}
+              style={[
+                styles.tableRow,
+                {
+                  borderBottomColor: theme.border,
+                  backgroundColor: ri % 2 === 0 ? theme.bgCard : theme.bg,
+                },
+              ]}
+            >
+              {headers.map((_, ci) => (
+                <Text
+                  key={ci}
+                  selectable
+                  style={[
+                    styles.tableCell,
+                    fontFamilyStyle,
+                    {
+                      width: colWidths[ci],
+                      fontSize: tableFontSize,
+                      lineHeight: tableLineHeight,
+                      color: theme.textSoft,
+                    },
+                  ]}
+                >
+                  {renderInline(row[ci] ?? "")}
+                </Text>
+              ))}
+            </View>
+          ))}
+        </View>
+      </ScrollView>
+      {remaining > 0 && (
+        <Pressable
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setVisibleCount((prev) => prev + GFM_TABLE_PAGE_STEP);
+          }}
+          style={{
+            marginTop: 6,
+            paddingVertical: 8,
+            paddingHorizontal: 12,
+            borderRadius: 8,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.border,
+            backgroundColor: theme.bgElevated,
+            alignItems: "center",
+          }}
+        >
+          <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.accent }}>
+            Show more rows ({remaining} remaining)
+          </Text>
+        </Pressable>
+      )}
+    </View>
+  );
+});
+
+export function mdBlocksShallowEqual(a: MdBlock, b: MdBlock): boolean {
+  if (a === b) return true;
+  if (a.type !== b.type) return false;
+  switch (a.type) {
+    case "hr":
+    case "toc":
+      return true;
+    case "embed":
+      return b.type === "embed" && a.blockId === b.blockId;
+    case "math":
+      return b.type === "math" && a.latex === b.latex && a.startLine === b.startLine && a.endLine === b.endLine;
+    case "code":
+      return b.type === "code" && a.lang === b.lang && a.text === b.text && a.startLine === b.startLine && a.endLine === b.endLine;
+    case "heading":
+      return b.type === "heading" && a.level === b.level && a.text === b.text && a.slug === b.slug && a.startLine === b.startLine && a.endLine === b.endLine;
+    case "paragraph":
+    case "quote":
+      return b.type === a.type && a.text === b.text && a.startLine === b.startLine && a.endLine === b.endLine;
+    case "image":
+      return b.type === "image" && a.url === b.url && a.alt === b.alt;
+    case "transclusion":
+      return b.type === "transclusion" && a.target === b.target && a.startLine === b.startLine && a.endLine === b.endLine;
+    case "callout":
+      return (
+        b.type === "callout" &&
+        a.kind === b.kind &&
+        a.title === b.title &&
+        a.text === b.text &&
+        a.collapsible === b.collapsible &&
+        a.defaultCollapsed === b.defaultCollapsed &&
+        a.startLine === b.startLine &&
+        a.endLine === b.endLine
+      );
+    case "toggle":
+      return (
+        b.type === "toggle" &&
+        a.summary === b.summary &&
+        a.body === b.body &&
+        a.defaultOpen === b.defaultOpen &&
+        a.startLine === b.startLine &&
+        a.endLine === b.endLine
+      );
+    case "list":
+      if (b.type !== "list" || a.items.length !== b.items.length) {
+        return false;
+      }
+      for (let i = 0; i < a.items.length; i++) {
+        const ai = a.items[i];
+        const bi = b.items[i];
+        if (
+          ai.text !== bi.text ||
+          ai.depth !== bi.depth ||
+          ai.marker !== bi.marker ||
+          ai.lineIndex !== bi.lineIndex ||
+          ai.task?.checked !== bi.task?.checked
+        ) {
+          return false;
+        }
+      }
+      return a.startLine === b.startLine && a.endLine === b.endLine;
+    case "table":
+      if (
+        b.type !== "table" ||
+        a.headers.length !== b.headers.length ||
+        a.rows.length !== b.rows.length ||
+        a.startLine !== b.startLine ||
+        a.endLine !== b.endLine
+      ) {
+        return false;
+      }
+      for (let i = 0; i < a.headers.length; i++) {
+        if (a.headers[i] !== b.headers[i]) return false;
+      }
+      for (let ri = 0; ri < a.rows.length; ri++) {
+        const ar = a.rows[ri];
+        const br = b.rows[ri];
+        if (ar.length !== br.length) return false;
+        for (let ci = 0; ci < ar.length; ci++) {
+          if (ar[ci] !== br[ci]) return false;
+        }
+      }
+      return true;
+    default:
+      return false;
+  }
+}
+
+const PROGRESSIVE_BLOCK_THRESHOLD = 60;
+export const VIRTUALIZED_DOC_BLOCK_THRESHOLD = PROGRESSIVE_BLOCK_THRESHOLD;
+const PROGRESSIVE_INITIAL_BATCH = 50;
+const PROGRESSIVE_CHUNK_SIZE = 40;
+
+export type VirtualizedDocItem =
+  | {
+      kind: "md-block";
+      key: string;
+      segIdx: number;
+      bIdx: number;
+      block: MdBlock;
+      segText: string;
+      sourceLines?: number[];
+      segBlocks: MdBlock[];
+      isHeadingFoldable: boolean;
+      isHeadingCollapsed: boolean;
+    }
+  | {
+      kind: "md-footnotes";
+      key: string;
+      segIdx: number;
+      footnotes: Array<{ id: string; text: string }>;
+    }
+  | {
+      kind: "embed-row";
+      key: string;
+      segIdx: number;
+      segment: Extract<PageFlowSegment, { kind: "row" }>;
+    };
+
+export interface FlattenedDocResult {
+  items: VirtualizedDocItem[];
+  totalBlocks: number;
+  headingIndexBySlug: Map<string, number>;
+  headingEntries: Array<{ slug: string; text: string; index: number }>;
+  galleryImages: LightboxImageItem[];
+}
+
+export const EMPTY_FLATTENED_DOC: FlattenedDocResult = {
+  items: [],
+  totalBlocks: 0,
+  headingIndexBySlug: new Map(),
+  headingEntries: [],
+  galleryImages: EMPTY_GALLERY_IMAGES,
+};
+
+/**
+ * Flattens a PageScreen flow (interleaved Markdown prose segments & embedded block rows)
+ * into a single FlatList-ready array of MdBlock items, footnote blocks, and embedded rows,
+ * while computing exact heading -> FlatList item index mappings for instantaneous outline
+ * navigation (`scrollToIndex`) on long notes (>60 blocks).
+ */
+export function flattenPageSegmentsForFlatList(
+  segments: readonly PageFlowSegment[],
+  opts?: {
+    collapsedHeadings?: Record<string, boolean>;
+    server?: SavedServer | null;
+  },
+): FlattenedDocResult {
+  if (segments.length === 0) return EMPTY_FLATTENED_DOC;
+
+  const collapsedMap = opts?.collapsedHeadings;
+  const hasCollapsed = Boolean(collapsedMap && Object.keys(collapsedMap).length > 0);
+  const items: VirtualizedDocItem[] = [];
+  const headingIndexBySlug = new Map<string, number>();
+  const headingEntries: Array<{ slug: string; text: string; index: number }> = [];
+  const galleryImages: LightboxImageItem[] = [];
+  let totalBlocks = 0;
+
+  for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+    const seg = segments[segIdx];
+    if (seg.kind === "row") {
+      totalBlocks += 1;
+      items.push({
+        kind: "embed-row",
+        key: `row-${segIdx}`,
+        segIdx,
+        segment: seg,
+      });
+      continue;
+    }
+
+    const { blocks, footnotes } = parseBlocksAndFootnotes(seg.text || "");
+    totalBlocks += blocks.length;
+
+    const segCollapsed: Record<number, boolean> = {};
+    if (hasCollapsed && collapsedMap) {
+      const prefix = `${segIdx}:`;
+      for (const [k, v] of Object.entries(collapsedMap)) {
+        if (v && k.startsWith(prefix)) {
+          const bIdx = Number(k.slice(prefix.length));
+          if (Number.isFinite(bIdx)) segCollapsed[bIdx] = true;
+        }
+      }
+    }
+
+    const { visibleIndices, foldableHeadings } = computeHeadingFoldState(blocks, segCollapsed);
+
+    for (let bIdx = 0; bIdx < blocks.length; bIdx += 1) {
+      const block = blocks[bIdx];
+      if (block.type === "image") {
+        const src = resolveMarkdownImageSource(block.url, opts?.server);
+        if (src) {
+          const widthMatch = /^(.*?)\|(\d{2,4})(?:x\d{2,4})?$/.exec(block.alt || "");
+          const cleanAlt = widthMatch ? widthMatch[1].trim() : block.alt;
+          galleryImages.push({ source: src, alt: cleanAlt, rawUrl: block.url });
+        }
+      }
+      if (!visibleIndices.has(bIdx)) continue;
+      const itemIndex = items.length;
+      if (block.type === "heading") {
+        if (!headingIndexBySlug.has(block.slug)) {
+          headingIndexBySlug.set(block.slug, itemIndex);
+        }
+        headingEntries.push({
+          slug: block.slug,
+          text: block.text,
+          index: itemIndex,
+        });
+      }
+      items.push({
+        kind: "md-block",
+        key: `md-${segIdx}-${bIdx}`,
+        segIdx,
+        bIdx,
+        block,
+        segText: seg.text,
+        sourceLines: seg.sourceLines,
+        segBlocks: blocks,
+        isHeadingFoldable: block.type === "heading" ? foldableHeadings.has(bIdx) : false,
+        isHeadingCollapsed: block.type === "heading" ? Boolean(segCollapsed[bIdx]) : false,
+      });
+    }
+
+    if (footnotes.length > 0) {
+      items.push({
+        kind: "md-footnotes",
+        key: `fn-${segIdx}`,
+        segIdx,
+        footnotes,
+      });
+    }
+  }
+
+  return {
+    items,
+    totalBlocks,
+    headingIndexBySlug,
+    headingEntries,
+    galleryImages: galleryImages.length > 0 ? galleryImages : EMPTY_GALLERY_IMAGES,
+  };
+}
+
+/**
+ * Resolves a heading navigation request to the exact FlatList item index in `headingEntries`.
+ */
+export function findHeadingFlatListIndex(
+  headingEntries: ReadonlyArray<{ slug: string; text: string; index: number }>,
+  req: { slug: string; text: string },
+): { slug: string; text: string; index: number } | null {
+  if (headingEntries.length === 0) return null;
+  const candidates = [
+    req.slug,
+    slugifyHeading(req.text),
+    req.text.replace(/^#/, "").trim().toLowerCase(),
+  ].filter(Boolean);
+  let match = headingEntries.find((e) => candidates.includes(e.slug));
+  if (!match) {
+    match = headingEntries.find((e) =>
+      candidates.some((c) => e.slug.includes(c) || c.includes(e.slug)),
+    );
+  }
+  return match ?? null;
+}
+
+export interface MarkdownBlockRowProps {
+  block: MdBlock;
+  bIdx: number;
+  allBlocks: MdBlock[];
+  text: string;
+  server?: SavedServer | null;
+  allNodes?: TrackrNode[];
+  currentNode?: TrackrNode | null;
+  sourceLines?: number[];
+  resolvedLinkSet: Set<string>;
+  galleryImages: LightboxImageItem[];
+  pageFont?: "sans" | "serif" | "mono";
+  smallText: boolean;
+  _nestDepth: number;
+  fontFamilyStyle?: { fontFamily: string };
+  bodyTextStyle: { fontSize: number; lineHeight: number };
+  bodyLineHeight: number;
+  quoteTextStyle: { fontSize: number; lineHeight: number };
+  scaleFactor: number;
+  lineHeightMult: number;
+  isEditing: boolean;
+  isHeadingFoldable: boolean;
+  isHeadingCollapsed: boolean;
+  isToggleOpen: boolean;
+  rangeStart: number | null;
+  rangeEnd: number | null;
+  editingBlockRange?: { startLine: number; endLine: number } | null;
+  renderInlineBlockEditor?: () => React.ReactNode;
+  renderInline: (input: string, depth?: number) => React.ReactNode[];
+  onToggleHeadingFold: (bIdx: number) => void;
+  onToggleDetails: (bIdx: number, nextOpen: boolean) => void;
+  onHeadingMeasured: (slug: string, y: number) => void;
+  hasHeadingMeasureListener: boolean;
+  onOpenLightbox: (state: { items: LightboxImageItem[]; index: number }) => void;
+  onOpenNode?: (node: TrackrNode) => void;
+  onOpenWikilink?: (target: string) => void;
+  onOpenTag?: (tag: string) => void;
+  onJumpToHeading?: (slug: string) => void;
+  onHydrateNode?: (nodeId: number) => Promise<TrackrNode | null>;
+  onSaveSyncedBody?: (nodeId: number, nextBody: string) => Promise<void>;
+  onToggleTask?: (lineIndex: number, nextChecked: boolean) => void;
+  onRenderEmbedBlock?: (blockId: number) => React.ReactNode;
+  onTapBlock?: (realStartLine: number, realEndLine: number) => void;
+}
+
+export const MarkdownBlockRow = memo(function MarkdownBlockRow({
+  block,
+  bIdx,
+  allBlocks,
+  text,
+  server,
+  allNodes,
+  currentNode,
+  sourceLines,
+  resolvedLinkSet,
+  galleryImages,
+  pageFont,
+  smallText,
+  _nestDepth,
+  fontFamilyStyle,
+  bodyTextStyle,
+  bodyLineHeight,
+  quoteTextStyle,
+  scaleFactor,
+  lineHeightMult,
+  isEditing,
+  isHeadingFoldable,
+  isHeadingCollapsed,
+  isToggleOpen,
+  rangeStart,
+  rangeEnd,
+  editingBlockRange,
+  renderInlineBlockEditor,
+  renderInline,
+  onToggleHeadingFold,
+  onToggleDetails,
+  onHeadingMeasured,
+  hasHeadingMeasureListener,
+  onOpenLightbox,
+  onOpenNode,
+  onOpenWikilink,
+  onOpenTag,
+  onJumpToHeading,
+  onHydrateNode,
+  onSaveSyncedBody,
+  onToggleTask,
+  onRenderEmbedBlock,
+  onTapBlock,
+}: MarkdownBlockRowProps) {
+  const { theme } = useTheme();
+  const hasRange = rangeStart !== null && rangeEnd !== null;
+
+  if (isEditing && renderInlineBlockEditor) {
+    return <View>{renderInlineBlockEditor()}</View>;
+  }
+
+  switch (block.type) {
+    case "embed": {
+      const rendered = onRenderEmbedBlock?.(block.blockId);
+      return rendered ? <View>{rendered}</View> : null;
+    }
+
+    case "heading": {
+      const baseFontSize =
+        block.level === 1
+          ? 22
+          : block.level === 2
+            ? 18.5
+            : block.level === 3
+              ? 16
+              : block.level === 4
+                ? 14.5
+                : block.level === 5
+                  ? 13.5
+                  : 12.5;
+      const fontSize = scaledFont(
+        smallText ? Math.max(12, baseFontSize - 2) : baseFontSize,
+        scaleFactor,
+      );
+      const toggleFold = () => {
+        void Haptics.selectionAsync();
+        onToggleHeadingFold(bIdx);
+      };
+      return (
+        <View
+          style={[
+            styles.headingRow,
+            { marginTop: bIdx === 0 ? 0 : block.level >= 5 ? 8 : 12 },
+          ]}
+          onLayout={
+            hasHeadingMeasureListener
+              ? (e) => onHeadingMeasured(block.slug, e.nativeEvent.layout.y)
+              : undefined
+          }
+        >
+          <Pressable
+            onPress={toggleFold}
+            hitSlop={8}
+            disabled={!isHeadingFoldable}
+            accessibilityRole="button"
+            accessibilityLabel={isHeadingCollapsed ? `Expand ${block.text}` : `Collapse ${block.text}`}
+            style={[
+              styles.headingFoldBtn,
+              { opacity: isHeadingFoldable ? 0.72 : 0.16 },
+            ]}
+          >
+            {isHeadingCollapsed ? (
+              <IconChevronRight size={14} color={theme.textMuted} />
+            ) : (
+              <IconChevronDown size={14} color={theme.textMuted} />
+            )}
+          </Pressable>
+          <Pressable
+            style={{ flex: 1, minWidth: 0 }}
+            disabled={!onTapBlock || !hasRange}
+            onPress={() => {
+              if (onTapBlock && rangeStart !== null && rangeEnd !== null) {
+                onTapBlock(rangeStart, rangeEnd);
+              }
+            }}
+          >
+            <Text
+              selectable={!onTapBlock}
+              style={[
+                styles.heading,
+                fontFamilyStyle,
+                {
+                  fontSize,
+                  lineHeight: Math.round(fontSize * 1.35),
+                  color: block.level >= 6 ? theme.textMuted : theme.text,
+                  letterSpacing: block.level >= 6 ? 0.3 : -0.3,
+                  textTransform: block.level >= 6 ? "uppercase" : "none",
+                },
+              ]}
+            >
+              {renderInline(block.text)}
+            </Text>
+          </Pressable>
+          {isHeadingCollapsed ? (
+            <Pressable
+              onPress={toggleFold}
+              hitSlop={6}
+              style={[styles.foldedPill, { backgroundColor: theme.pillBg }]}
+            >
+              <Text style={{ fontSize: 11, fontWeight: "700", color: theme.textMuted }}>
+                ⋯
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      );
+    }
+
+    case "paragraph": {
+      return (
+        <Pressable
+          disabled={!onTapBlock || !hasRange}
+          onPress={() => {
+            if (onTapBlock && rangeStart !== null && rangeEnd !== null) {
+              onTapBlock(rangeStart, rangeEnd);
+            }
+          }}
+        >
+          <Text
+            selectable={!onTapBlock}
+            style={[
+              styles.paragraph,
+              fontFamilyStyle,
+              bodyTextStyle,
+              { color: theme.textSoft },
+            ]}
+          >
+            {renderInline(block.text)}
+          </Text>
+        </Pressable>
+      );
+    }
+
+    case "toggle": {
+      const rawSum = (block.summary || "Toggle").trim();
+      const mdHeadingMatch = /^(#{1,3})\s+(.+)$/.exec(rawSum);
+      const htmlHeadingMatch = /^<h([1-3])>([\s\S]*?)<\/h\1>$/i.exec(rawSum);
+      const toggleHeadingLevel = mdHeadingMatch
+        ? mdHeadingMatch[1].length
+        : htmlHeadingMatch
+          ? Number(htmlHeadingMatch[1])
+          : 0;
+      const summaryDisplay = mdHeadingMatch
+        ? mdHeadingMatch[2].trim()
+        : htmlHeadingMatch
+          ? htmlHeadingMatch[2].trim()
+          : rawSum;
+      const summaryBaseSize =
+        toggleHeadingLevel === 1
+          ? 21
+          : toggleHeadingLevel === 2
+            ? 18
+            : toggleHeadingLevel === 3
+              ? 15.5
+              : 15;
+      const summaryFontSize = scaledFont(
+        smallText ? Math.max(12.5, summaryBaseSize - 1.5) : summaryBaseSize,
+        scaleFactor,
+      );
+      const bodyStart =
+        (block as Extract<MdBlock, { type: "toggle" }> & { bodyStartLine?: number })
+          .bodyStartLine ?? (block.startLine !== undefined ? block.startLine + 1 : undefined);
+      const nestedSourceLines =
+        bodyStart !== undefined && block.body
+          ? block.body.split("\n").map((_, idx) => {
+              const localIdx = bodyStart + idx;
+              if (!sourceLines) return localIdx;
+              return localIdx < sourceLines.length ? sourceLines[localIdx] : -1;
+            })
+          : undefined;
+
+      return (
+        <View
+          style={{
+            borderLeftWidth: 2,
+            borderLeftColor: theme.border,
+            paddingLeft: 10,
+            paddingVertical: 2,
+          }}
+        >
+          <Pressable
+            onPress={() => {
+              void Haptics.selectionAsync();
+              onToggleDetails(bIdx, !isToggleOpen);
+            }}
+            style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4 }}
+          >
+            <Text
+              style={{
+                color: theme.textMuted,
+                fontSize: toggleHeadingLevel > 0 ? 15 : 13,
+              }}
+            >
+              {isToggleOpen ? "▾" : "▸"}
+            </Text>
+            <Text
+              style={[
+                {
+                  flex: 1,
+                  fontSize: summaryFontSize,
+                  lineHeight: Math.round(summaryFontSize * 1.35),
+                  fontWeight: toggleHeadingLevel > 0 ? "700" : "600",
+                  letterSpacing: toggleHeadingLevel > 0 ? -0.3 : 0,
+                  color: theme.text,
+                },
+                fontFamilyStyle,
+              ]}
+            >
+              {renderInline(summaryDisplay)}
+            </Text>
+          </Pressable>
+          {isToggleOpen && block.body ? (
+            <View style={{ paddingLeft: 12, paddingTop: 4 }}>
+              {_nestDepth < 6 ? (
+                <MarkdownView
+                  text={block.body}
+                  server={server}
+                  allNodes={allNodes}
+                  currentNode={currentNode}
+                  onOpenNode={onOpenNode}
+                  onOpenWikilink={onOpenWikilink}
+                  onOpenTag={onOpenTag}
+                  onJumpToHeading={onJumpToHeading}
+                  onHydrateNode={onHydrateNode}
+                  onSaveSyncedBody={onSaveSyncedBody}
+                  onToggleTask={onToggleTask}
+                  sourceLines={nestedSourceLines}
+                  onRenderEmbedBlock={onRenderEmbedBlock}
+                  onTapBlock={onTapBlock}
+                  editingBlockRange={editingBlockRange}
+                  renderInlineBlockEditor={renderInlineBlockEditor}
+                  pageFont={pageFont}
+                  smallText={smallText}
+                  _nestDepth={_nestDepth + 1}
+                  _resolvedLinkSet={resolvedLinkSet}
+                />
+              ) : (
+                <Text style={[styles.paragraph, fontFamilyStyle, bodyTextStyle, { color: theme.textSoft }]}>
+                  {renderInline(block.body)}
+                </Text>
+              )}
+            </View>
+          ) : null}
+        </View>
+      );
+    }
+
+    case "toc": {
+      const docHeadings = allBlocks.filter(
+        (b): b is Extract<MdBlock, { type: "heading" }> => b.type === "heading",
+      );
+      const minLvl = docHeadings.length > 0 ? Math.min(...docHeadings.map((h) => h.level)) : 1;
+      return (
+        <View
+          style={{
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.border,
+            backgroundColor: theme.bgElevated,
+            borderRadius: 8,
+            padding: 10,
+            gap: 4,
+          }}
+        >
+          <Text style={{ fontSize: 11, fontWeight: "700", letterSpacing: 0.5, color: theme.textMuted }}>
+            TABLE OF CONTENTS
+          </Text>
+          {docHeadings.length === 0 ? (
+            <Text style={{ fontSize: 12.5, color: theme.textMuted }}>No headings yet</Text>
+          ) : (
+            docHeadings.map((h, hi) => (
+              <Pressable
+                key={`${h.slug}-${hi}`}
+                onPress={() => onJumpToHeading?.(h.slug)}
+                style={{ paddingVertical: 3, paddingLeft: Math.max(0, h.level - minLvl) * 12 }}
+              >
+                <Text style={{ fontSize: 13.5, color: theme.accent }}>{h.text}</Text>
+              </Pressable>
+            ))
+          )}
+        </View>
+      );
+    }
+
+    case "code":
+      if (block.lang === "mermaid") {
+        return <MermaidBlock code={block.text} />;
+      }
+      if (block.lang === "math" || block.lang === "latex" || block.lang === "katex") {
+        return <MathBlock latex={block.text} />;
+      }
+      return <CodeBlock lang={block.lang} code={block.text} />;
+
+    case "math":
+      return <MathBlock latex={block.latex} />;
+
+    case "transclusion":
+      return (
+        <TransclusionCard
+          target={block.target}
+          allNodes={allNodes ?? []}
+          currentNode={currentNode}
+          currentBodyMd={text}
+          server={server}
+          onOpenNode={onOpenNode}
+          onOpenWikilink={onOpenWikilink}
+          onHydrateNode={onHydrateNode}
+          onSaveSyncedBody={onSaveSyncedBody}
+          onZoomImage={(source, alt) =>
+            onOpenLightbox({ items: [{ source, alt }], index: 0 })
+          }
+        />
+      );
+
+    case "hr":
+      return <View style={[styles.hr, { backgroundColor: theme.border }]} />;
+
+    case "quote": {
+      return (
+        <Pressable
+          disabled={!onTapBlock || !hasRange}
+          onPress={() => {
+            if (onTapBlock && rangeStart !== null && rangeEnd !== null) {
+              onTapBlock(rangeStart, rangeEnd);
+            }
+          }}
+          style={[
+            styles.quote,
+            { borderLeftColor: theme.borderStrong, backgroundColor: theme.bgCard },
+          ]}
+        >
+          <Text
+            selectable={!onTapBlock}
+            style={[styles.quoteText, fontFamilyStyle, quoteTextStyle, { color: theme.textSoft }]}
+          >
+            {renderInline(block.text)}
+          </Text>
+        </Pressable>
+      );
+    }
+
+    case "callout": {
+      const calloutBodyStart = block.bodyStartLine;
+      const calloutSourceLines =
+        calloutBodyStart !== undefined && block.text
+          ? block.text.split("\n").map((_, idx) => {
+              const localIdx = calloutBodyStart + idx;
+              if (!sourceLines) return localIdx;
+              return localIdx < sourceLines.length ? sourceLines[localIdx] : -1;
+            })
+          : undefined;
+      return (
+        <CalloutBlock
+          kind={block.kind}
+          title={block.title}
+          collapsible={block.collapsible}
+          defaultCollapsed={block.defaultCollapsed}
+        >
+          {block.text ? (
+            _nestDepth < 6 ? (
+              <MarkdownView
+                text={block.text}
+                server={server}
+                allNodes={allNodes}
+                currentNode={currentNode}
+                onOpenNode={onOpenNode}
+                onOpenWikilink={onOpenWikilink}
+                onOpenTag={onOpenTag}
+                onJumpToHeading={onJumpToHeading}
+                onHydrateNode={onHydrateNode}
+                onSaveSyncedBody={onSaveSyncedBody}
+                onToggleTask={onToggleTask}
+                sourceLines={calloutSourceLines}
+                onRenderEmbedBlock={onRenderEmbedBlock}
+                pageFont={pageFont}
+                smallText={smallText}
+                _nestDepth={_nestDepth + 1}
+                _resolvedLinkSet={resolvedLinkSet}
+              />
+            ) : (
+              <Text
+                selectable
+                style={[styles.quoteText, fontFamilyStyle, quoteTextStyle, { color: theme.textSoft }]}
+              >
+                {renderInline(block.text)}
+              </Text>
+            )
+          ) : null}
+        </CalloutBlock>
+      );
+    }
+
+    case "list":
+      return (
+        <View style={styles.list}>
+          {block.items.map((item, idx) => (
+            <View
+              key={idx}
+              style={[styles.listRow, { paddingLeft: item.depth * 18 }]}
+            >
+              {item.task ? (
+                onToggleTask ? (
+                  <Pressable
+                    hitSlop={8}
+                    style={styles.taskBox}
+                    onPress={() => {
+                      const mappedLine =
+                        sourceLines &&
+                        item.lineIndex >= 0 &&
+                        item.lineIndex < sourceLines.length
+                          ? sourceLines[item.lineIndex]
+                          : item.lineIndex;
+                      if (mappedLine < 0) return;
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      onToggleTask(mappedLine, !item.task!.checked);
+                    }}
+                  >
+                    {item.task.checked ? (
+                      <IconCheckSquare size={17} color={theme.ok} />
+                    ) : (
+                      <IconSquare size={17} color={theme.textMuted} />
+                    )}
+                  </Pressable>
+                ) : (
+                  <View style={styles.taskBox}>
+                    {item.task.checked ? (
+                      <IconCheckSquare size={17} color={theme.ok} />
+                    ) : (
+                      <IconSquare size={17} color={theme.textMuted} />
+                    )}
+                  </View>
+                )
+              ) : (
+                <Text
+                  style={[
+                    styles.listMarker,
+                    {
+                      color: theme.textMuted,
+                      fontSize: scaledFont(14.5, scaleFactor),
+                      lineHeight: bodyLineHeight,
+                    },
+                  ]}
+                >
+                  {item.marker}
+                </Text>
+              )}
+              <Text
+                selectable
+                style={[
+                  styles.listText,
+                  fontFamilyStyle,
+                  bodyTextStyle,
+                  {
+                    color: item.task?.checked ? theme.textMuted : theme.textSoft,
+                    textDecorationLine: item.task?.checked ? "line-through" : "none",
+                  },
+                ]}
+              >
+                {renderInline(item.text)}
+              </Text>
+            </View>
+          ))}
+        </View>
+      );
+
+    case "table":
+      return (
+        <PaginatedMarkdownTable
+          headers={block.headers}
+          rows={block.rows}
+          smallText={smallText}
+          scaleFactor={scaleFactor}
+          lineHeightMult={lineHeightMult}
+          fontFamilyStyle={fontFamilyStyle}
+          renderInline={renderInline}
+        />
+      );
+
+    case "externalEmbed":
+      return <ExternalEmbedCard embed={block.embed} server={server} />;
+
+    case "image": {
+      // MOB-SEC-01: Only attach Bearer auth header on exact same-origin server URLs
+      const source = resolveMarkdownImageSource(block.url, server);
+      if (!source) return null;
+      const widthMatch = /^(.*?)\|(\d{2,4})(?:x\d{2,4})?$/.exec(block.alt || "");
+      const cleanAlt = widthMatch ? widthMatch[1].trim() : block.alt;
+      const customWidth = widthMatch ? Math.max(80, Math.min(360, Number(widthMatch[2]))) : undefined;
+      const galleryIdx = galleryImages.findIndex(
+        (g) => g.rawUrl === block.url && g.alt === cleanAlt,
+      );
+      return (
+        <Pressable
+          onPress={() => {
+            void Haptics.selectionAsync();
+            onOpenLightbox({
+              items:
+                galleryImages.length > 0
+                  ? galleryImages
+                  : [{ source, alt: cleanAlt, rawUrl: block.url }],
+              index: galleryIdx >= 0 ? galleryIdx : 0,
+            });
+          }}
+          style={[
+            styles.imageWrap,
+            { borderColor: theme.border, backgroundColor: theme.bgCard },
+            customWidth ? { maxWidth: customWidth, alignSelf: "flex-start" as const } : null,
+          ]}
+        >
+          <CachedAuthImage
+            source={source}
+            alt={cleanAlt}
+            style={styles.image}
+            resizeMode="contain"
+          />
+          {cleanAlt && cleanAlt !== "Image" ? (
+            <Text style={[styles.imageCaption, { color: theme.textMuted }]}>
+              {cleanAlt}
+            </Text>
+          ) : null}
+        </Pressable>
+      );
+    }
+
+    default:
+      return null;
+  }
+});
+
+export interface MarkdownRenderContext {
+  resolvedLinkSet: Set<string>;
+  fontFamilyStyle?: { fontFamily: string };
+  bodyTextStyle: { fontSize: number; lineHeight: number };
+  bodyLineHeight: number;
+  quoteTextStyle: { fontSize: number; lineHeight: number };
+  scaleFactor: number;
+  lineHeightMult: number;
+  renderInline: (input: string, depth?: number) => React.ReactNode[];
+}
+
+export function useMarkdownRenderContext({
+  allNodes,
+  resolvedLinkSet: passedResolvedLinkSet,
+  pageFont,
+  smallText = false,
+  onJumpToHeading,
+  onOpenWikilink,
+  onOpenTag,
+}: {
+  allNodes?: TrackrNode[];
+  resolvedLinkSet?: Set<string>;
+  pageFont?: "sans" | "serif" | "mono";
+  smallText?: boolean;
+  onJumpToHeading?: (slug: string) => void;
+  onOpenWikilink?: (target: string) => void;
+  onOpenTag?: (tag: string) => void;
+}): MarkdownRenderContext {
+  const { theme, editorFont, lineHeightMult, scaleFactor } = useTheme();
+  const effectiveFont = pageFont ?? editorFont;
+
+  const builtLinkSet = useMemo(
+    () => (passedResolvedLinkSet ? null : buildResolvedLinkSet(allNodes)),
+    [passedResolvedLinkSet, allNodes],
+  );
+  const resolvedLinkSet = passedResolvedLinkSet ?? builtLinkSet!;
+  const hasNodeIndex = Boolean(
+    passedResolvedLinkSet || (allNodes && allNodes.length > 0),
+  );
+
+  const resolvedFontFamily = getEditorFontFamily(effectiveFont);
+  const fontFamilyStyle = useMemo(
+    () => (resolvedFontFamily ? { fontFamily: resolvedFontFamily } : undefined),
+    [resolvedFontFamily],
+  );
+  const bodyFontSize = scaledFont(smallText ? 13.5 : 15, scaleFactor);
+  const bodyLineHeight = Math.round(bodyFontSize * lineHeightMult);
+  const bodyTextStyle = useMemo(
+    () => ({ fontSize: bodyFontSize, lineHeight: bodyLineHeight }),
+    [bodyFontSize, bodyLineHeight],
+  );
+  const quoteFontSize = scaledFont(smallText ? 13 : 14.5, scaleFactor);
+  const quoteLineHeight = Math.round(quoteFontSize * lineHeightMult);
+  const quoteTextStyle = useMemo(
+    () => ({ fontSize: quoteFontSize, lineHeight: quoteLineHeight }),
+    [quoteFontSize, quoteLineHeight],
+  );
+
+  const inlineThemeStyles = useMemo(() => {
+    const inlineSize = scaledFont(13, scaleFactor);
+    const textColors: Record<string, { color: string }> = {};
+    for (const [k, v] of Object.entries(MOBILE_TEXT_COLORS)) {
+      textColors[k] = { color: v };
+    }
+    const bgColors: Record<string, object[]> = {};
+    for (const [k, v] of Object.entries(MOBILE_BG_COLORS)) {
+      bgColors[k] = [styles.highlight, { backgroundColor: v, color: theme.text }];
+    }
+    return {
+      dateChipSoft: {
+        color: theme.textSoft,
+        backgroundColor: theme.bgElevated,
+        fontWeight: "600" as const,
+        fontSize: inlineSize,
+      },
+      dateChipAccent: {
+        color: theme.accent,
+        backgroundColor: theme.bgElevated,
+        fontWeight: "600" as const,
+        fontSize: inlineSize,
+      },
+      dateChipWarn: {
+        color: theme.warn,
+        backgroundColor: theme.bgElevated,
+        fontWeight: "600" as const,
+        fontSize: inlineSize,
+      },
+      dateChipErr: {
+        color: theme.err,
+        backgroundColor: theme.bgElevated,
+        fontWeight: "600" as const,
+        fontSize: inlineSize,
+      },
+      textColors,
+      fallbackTextColor: { color: theme.text },
+      bgColors,
+      fallbackBgColor: [
+        styles.highlight,
+        { backgroundColor: theme.accentBg, color: theme.text },
+      ],
+      wikilinkResolved: [styles.wikilink, { color: theme.accent }],
+      wikilinkUnresolved: [styles.wikilink, styles.unresolvedWikilink, { color: theme.textMuted }],
+      footnoteBadge: [
+        styles.footnoteBadge,
+        { color: theme.accent, backgroundColor: theme.accentBg },
+      ],
+      link: [styles.link, { color: theme.accent }],
+      highlight: [
+        styles.highlight,
+        {
+          backgroundColor:
+            theme.mode === "light" ? "rgba(250, 204, 21, 0.35)" : "rgba(234, 179, 8, 0.28)",
+          color: theme.text,
+        },
+      ],
+      tagPill: [
+        styles.tagPill,
+        { color: theme.accent, backgroundColor: theme.accentBg, fontSize: inlineSize },
+      ],
+      inlineMath: [
+        styles.inlineCode,
+        { backgroundColor: theme.bgCode, color: theme.accent, fontSize: inlineSize },
+      ],
+      inlineCode: [
+        styles.inlineCode,
+        { backgroundColor: theme.bgCode, color: theme.text, fontSize: inlineSize },
+      ],
+      boldItalic: [styles.bold, styles.italic, { color: theme.text }],
+      bold: [styles.bold, { color: theme.text }],
+      strike: [styles.strike, { color: theme.textMuted }],
+    };
+  }, [theme, scaleFactor]);
+
+  const renderInline = useCallback(
+    (input: string, depth = 0): React.ReactNode[] => {
+      if (!input) return [];
+      if (depth > 4) return [<Text key="leaf">{input}</Text>];
+      const parts = splitInlineMarkdownCached(input);
+      return parts.map((part, idx) => {
+        if (!part) return null;
+
+        // Live relative @YYYY-MM-DD date chip
+        const dateMatch = /^@(\d{4})-(\d{2})-(\d{2})$/.exec(part);
+        if (dateMatch) {
+          const y = Number(dateMatch[1]);
+          const mo = Number(dateMatch[2]);
+          const d = Number(dateMatch[3]);
+          const target = new Date(y, mo - 1, d);
+          const now = new Date();
+          const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+          const diffDays = Math.round((target.getTime() - today.getTime()) / 86400000);
+          let label = part.slice(1);
+          let chipStyle = inlineThemeStyles.dateChipSoft;
+          if (diffDays === 0) {
+            label = "Today";
+            chipStyle = inlineThemeStyles.dateChipAccent;
+          } else if (diffDays === 1) {
+            label = "Tomorrow";
+            chipStyle = inlineThemeStyles.dateChipWarn;
+          } else if (diffDays === -1) {
+            label = "Yesterday";
+            chipStyle = inlineThemeStyles.dateChipErr;
+          } else if (diffDays > 1 && diffDays <= 7) {
+            label = `In ${diffDays}d`;
+            chipStyle = inlineThemeStyles.dateChipWarn;
+          } else if (diffDays < -1 && diffDays >= -7) {
+            label = `${Math.abs(diffDays)}d ago`;
+            chipStyle = inlineThemeStyles.dateChipErr;
+          } else if (!Number.isNaN(target.getTime())) {
+            label = target.toLocaleDateString(undefined, {
+              month: "short",
+              day: "numeric",
+              ...(y === today.getFullYear() ? {} : { year: "numeric" }),
+            });
+            if (diffDays < 0) chipStyle = inlineThemeStyles.dateChipErr;
+          }
+          return (
+            <Text key={idx} style={chipStyle}>
+              {` 📅 ${label} `}
+            </Text>
+          );
+        }
+
+        // {c:color}...{/c}
+        const colorMatch = /^\{c:(gray|brown|orange|yellow|green|blue|purple|pink|red)\}([\s\S]*)\{\/c\}$/.exec(part);
+        if (colorMatch) {
+          return (
+            <Text key={idx} style={inlineThemeStyles.textColors[colorMatch[1]] ?? inlineThemeStyles.fallbackTextColor}>
+              {renderInline(colorMatch[2], depth + 1)}
+            </Text>
+          );
+        }
+
+        // {bg:color}...{/bg}
+        const bgMatch = /^\{bg:(gray|brown|orange|yellow|green|blue|purple|pink|red)\}([\s\S]*)\{\/bg\}$/.exec(part);
+        if (bgMatch) {
+          return (
+            <Text
+              key={idx}
+              style={inlineThemeStyles.bgColors[bgMatch[1]] ?? inlineThemeStyles.fallbackBgColor}
+            >
+              {renderInline(bgMatch[2], depth + 1)}
+            </Text>
+          );
+        }
+
+        // [[target]] or [[target|alias]] or [[#heading]]
+        const wikiMatch = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(part);
+        if (wikiMatch) {
+          const target = wikiMatch[1].trim();
+          const label = (wikiMatch[2] || wikiMatch[1]).trim();
+          const resolved = !hasNodeIndex || isWikilinkResolved(target, resolvedLinkSet);
+          return (
+            <Text
+              key={idx}
+              style={resolved ? inlineThemeStyles.wikilinkResolved : inlineThemeStyles.wikilinkUnresolved}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                if (target.startsWith("#")) {
+                  onJumpToHeading?.(slugifyHeading(target.slice(1)));
+                } else {
+                  onOpenWikilink?.(target);
+                }
+              }}
+            >
+              {label}
+            </Text>
+          );
+        }
+
+        // [^footnote]
+        const fnRefMatch = /^\[\^([^\]]+)\]$/.exec(part);
+        if (fnRefMatch) {
+          return (
+            <Text key={idx} style={inlineThemeStyles.footnoteBadge}>
+              {`[${fnRefMatch[1]}]`}
+            </Text>
+          );
+        }
+
+        // [label](url)
+        const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
+        if (linkMatch) {
+          const label = linkMatch[1];
+          const href = linkMatch[2].trim();
+          return (
+            <Text
+              key={idx}
+              style={inlineThemeStyles.link}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                if (href.startsWith("#")) {
+                  onJumpToHeading?.(slugifyHeading(href.slice(1)));
+                } else if (/^(https?:|mailto:)/i.test(href)) {
+                  void openSafeExternalUrl(href);
+                } else {
+                  onOpenWikilink?.(href);
+                }
+              }}
+            >
+              {renderInline(label, depth + 1)}
+            </Text>
+          );
+        }
+
+        // ==highlight==
+        if (part.startsWith("==") && part.endsWith("==") && part.length >= 5) {
+          return (
+            <Text key={idx} style={inlineThemeStyles.highlight}>
+              {renderInline(part.slice(2, -2), depth + 1)}
+            </Text>
+          );
+        }
+
+        // #tag
+        if (/^#[A-Za-z][A-Za-z0-9_/-]*$/.test(part)) {
+          return (
+            <Text
+              key={idx}
+              style={inlineThemeStyles.tagPill}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onOpenTag?.(part);
+              }}
+            >
+              {` ${part} `}
+            </Text>
+          );
+        }
+
+        // $inline math$
+        if (part.startsWith("$") && part.endsWith("$") && part.length >= 3) {
+          return (
+            <Text key={idx} style={inlineThemeStyles.inlineMath}>
+              {formatLatexMath(part.slice(1, -1))}
+            </Text>
+          );
+        }
+
+        // `inline code`
+        if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+          return (
+            <Text key={idx} style={inlineThemeStyles.inlineCode}>
+              {part.slice(1, -1)}
+            </Text>
+          );
+        }
+
+        // ***bold italic***
+        if (part.startsWith("***") && part.endsWith("***") && part.length >= 7) {
+          return (
+            <Text key={idx} style={inlineThemeStyles.boldItalic}>
+              {renderInline(part.slice(3, -3), depth + 1)}
+            </Text>
+          );
+        }
+
+        // **bold** or __bold__
+        if (
+          ((part.startsWith("**") && part.endsWith("**")) ||
+            (part.startsWith("__") && part.endsWith("__"))) &&
+          part.length >= 5
+        ) {
+          return (
+            <Text key={idx} style={inlineThemeStyles.bold}>
+              {renderInline(part.slice(2, -2), depth + 1)}
+            </Text>
+          );
+        }
+
+        // ~~strike~~
+        if (part.startsWith("~~") && part.endsWith("~~") && part.length >= 5) {
+          return (
+            <Text key={idx} style={inlineThemeStyles.strike}>
+              {renderInline(part.slice(2, -2), depth + 1)}
+            </Text>
+          );
+        }
+
+        // *italic* or _italic_
+        if (
+          ((part.startsWith("*") && part.endsWith("*")) ||
+            (part.startsWith("_") && part.endsWith("_"))) &&
+          part.length >= 3
+        ) {
+          return (
+            <Text key={idx} style={styles.italic}>
+              {renderInline(part.slice(1, -1), depth + 1)}
+            </Text>
+          );
+        }
+
+        return <Text key={idx}>{part}</Text>;
+      });
+    },
+    [
+      inlineThemeStyles,
+      hasNodeIndex,
+      resolvedLinkSet,
+      onJumpToHeading,
+      onOpenWikilink,
+      onOpenTag,
+    ],
+  );
+
+  return {
+    resolvedLinkSet,
+    fontFamilyStyle,
+    bodyTextStyle,
+    bodyLineHeight,
+    quoteTextStyle,
+    scaleFactor,
+    lineHeightMult,
+    renderInline,
+  };
+}
+
+export const MarkdownFootnotesSection = memo(function MarkdownFootnotesSection({
+  footnotes,
+  fontFamilyStyle,
+  scaleFactor,
+  renderInline,
+}: {
+  footnotes: Array<{ id: string; text: string }>;
+  fontFamilyStyle?: { fontFamily: string };
+  scaleFactor: number;
+  renderInline: (input: string, depth?: number) => React.ReactNode[];
+}) {
+  const { theme } = useTheme();
+  if (footnotes.length === 0) return null;
+  return (
+    <View style={[styles.footnotesWrap, { borderTopColor: theme.border }]}>
+      {footnotes.map((fn) => (
+        <View key={fn.id} style={styles.footnoteRow}>
+          <Text style={[styles.footnoteKey, { color: theme.accent }]}>[{fn.id}]</Text>
+          <Text
+            selectable
+            style={[
+              styles.footnoteText,
+              fontFamilyStyle,
+              {
+                color: theme.textMuted,
+                fontSize: scaledFont(13, scaleFactor),
+                lineHeight: Math.round(scaledFont(13, scaleFactor) * 1.46),
+              },
+            ]}
+          >
+            {renderInline(fn.text)}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+});
 
 export const MarkdownView = memo(function MarkdownView({
   text,
@@ -1423,11 +2926,23 @@ export const MarkdownView = memo(function MarkdownView({
   renderInlineBlockEditor,
   pageFont,
   smallText = false,
+  flushRenderNonce = 0,
   _nestDepth = 0,
+  _resolvedLinkSet,
 }: MarkdownViewProps) {
   const { theme, editorFont, lineHeightMult, scaleFactor } = useTheme();
   const effectiveFont = pageFont ?? editorFont;
-  const { blocks, footnotes } = useMemo(() => parseBlocksAndFootnotes(text || ""), [text]);
+  const prevBlocksRef = useRef<MdBlock[]>([]);
+  const { blocks, footnotes } = useMemo(() => {
+    const parsed = parseBlocksAndFootnotes(text || "");
+    const prev = prevBlocksRef.current;
+    const stabilized = parsed.blocks.map((blk, idx) => {
+      const old = prev[idx];
+      return old && mdBlocksShallowEqual(old, blk) ? old : blk;
+    });
+    prevBlocksRef.current = stabilized;
+    return { blocks: stabilized, footnotes: parsed.footnotes };
+  }, [text]);
   const [toggleOpenMap, setToggleOpenMap] = useState<Record<number, boolean>>({});
   const [collapsedHeadings, setCollapsedHeadings] = useState<Record<number, boolean>>({});
   const headingPositionsRef = useRef<Record<string, number>>({});
@@ -1436,12 +2951,73 @@ export const MarkdownView = memo(function MarkdownView({
     index: number;
   } | null>(null);
 
+  const shouldProgressiveRender =
+    _nestDepth === 0 && blocks.length > PROGRESSIVE_BLOCK_THRESHOLD;
+  const [renderedBlockLimit, setRenderedBlockLimit] = useState<number>(() =>
+    shouldProgressiveRender ? PROGRESSIVE_INITIAL_BATCH : blocks.length,
+  );
+
   useEffect(() => {
     headingPositionsRef.current = {};
   }, [text]);
 
-  const resolvedLinkSet = useMemo(() => buildResolvedLinkSet(allNodes), [allNodes]);
-  const hasNodeIndex = Boolean(allNodes && allNodes.length > 0);
+  useEffect(() => {
+    if (!shouldProgressiveRender) {
+      setRenderedBlockLimit(blocks.length);
+      return;
+    }
+    setRenderedBlockLimit(PROGRESSIVE_INITIAL_BATCH);
+    let rafId: number | null = null;
+    let alive = true;
+    const step = () => {
+      if (!alive) return;
+      setRenderedBlockLimit((prev) => {
+        const next = Math.min(blocks.length, prev + PROGRESSIVE_CHUNK_SIZE);
+        if (next < blocks.length) {
+          rafId = requestAnimationFrame(step);
+        }
+        return next;
+      });
+    };
+    rafId = requestAnimationFrame(step);
+    return () => {
+      alive = false;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [text, blocks.length, shouldProgressiveRender]);
+
+  // Immediately flush progressive rendering when jumping to a heading or starting inline edit
+  useEffect(() => {
+    if (flushRenderNonce > 0 || editingBlockRange) {
+      setRenderedBlockLimit(blocks.length);
+    }
+  }, [flushRenderNonce, editingBlockRange, blocks.length]);
+
+  const handleJumpToHeading = useCallback(
+    (slug: string) => {
+      setRenderedBlockLimit(blocks.length);
+      onJumpToHeading?.(slug);
+    },
+    [blocks.length, onJumpToHeading],
+  );
+
+  const {
+    resolvedLinkSet,
+    fontFamilyStyle,
+    bodyTextStyle,
+    bodyLineHeight,
+    quoteTextStyle,
+    renderInline,
+  } = useMarkdownRenderContext({
+    allNodes,
+    resolvedLinkSet: _resolvedLinkSet,
+    pageFont,
+    smallText,
+    onJumpToHeading: handleJumpToHeading,
+    onOpenWikilink,
+    onOpenTag,
+  });
+
   const { visibleIndices, foldableHeadings } = useMemo(
     () => computeHeadingFoldState(blocks, collapsedHeadings),
     [blocks, collapsedHeadings],
@@ -1461,16 +3037,30 @@ export const MarkdownView = memo(function MarkdownView({
     return out;
   }, [blocks, server]);
 
-  const resolvedFontFamily = getEditorFontFamily(effectiveFont);
-  const fontFamilyStyle = resolvedFontFamily ? { fontFamily: resolvedFontFamily } : undefined;
-  const bodyFontSize = scaledFont(smallText ? 13.5 : 15, scaleFactor);
-  const bodyLineHeight = Math.round(bodyFontSize * lineHeightMult);
-  const bodyTextStyle = { fontSize: bodyFontSize, lineHeight: bodyLineHeight };
-  const quoteFontSize = scaledFont(smallText ? 13 : 14.5, scaleFactor);
-  const quoteTextStyle = {
-    fontSize: quoteFontSize,
-    lineHeight: Math.round(quoteFontSize * lineHeightMult),
-  };
+  const handleToggleHeadingFold = useCallback((bIdx: number) => {
+    setCollapsedHeadings((prev) => ({ ...prev, [bIdx]: !prev[bIdx] }));
+  }, []);
+
+  const handleToggleDetails = useCallback((bIdx: number, nextOpen: boolean) => {
+    setToggleOpenMap((prev) => ({ ...prev, [bIdx]: nextOpen }));
+  }, []);
+
+  const onHeadingLayoutRef = useRef(onHeadingLayout);
+  onHeadingLayoutRef.current = onHeadingLayout;
+  const onHeadingsMeasuredRef = useRef(onHeadingsMeasured);
+  onHeadingsMeasuredRef.current = onHeadingsMeasured;
+
+  const handleHeadingMeasured = useCallback((slug: string, y: number) => {
+    onHeadingLayoutRef.current?.(slug, y);
+    if (onHeadingsMeasuredRef.current) {
+      headingPositionsRef.current[slug] = y;
+      onHeadingsMeasuredRef.current({ ...headingPositionsRef.current });
+    }
+  }, []);
+
+  const hasHeadingMeasureListener = Boolean(onHeadingLayout || onHeadingsMeasured);
+
+  if (blocks.length === 0 && footnotes.length === 0) return null;
 
   const mapBlockRange = (startLine?: number, endLine?: number): [number, number] | null => {
     if (startLine === undefined || endLine === undefined) return null;
@@ -1481,932 +3071,91 @@ export const MarkdownView = memo(function MarkdownView({
     return [rs, re];
   };
 
-  const isBlockBeingEdited = (range: [number, number] | null): boolean =>
-    Boolean(
-      editingBlockRange &&
-        renderInlineBlockEditor &&
-        range &&
-        range[0] === editingBlockRange.startLine &&
-        range[1] === editingBlockRange.endLine,
-    );
-
-  if (blocks.length === 0 && footnotes.length === 0) return null;
-
-  const renderInline = (input: string, depth = 0): React.ReactNode[] => {
-    if (!input) return [];
-    if (depth > 4) return [<Text key="leaf">{input}</Text>];
-    const parts = input.split(INLINE_MD_SPLIT_RE);
-    return parts.map((part, idx) => {
-      if (!part) return null;
-
-      // Live relative @YYYY-MM-DD date chip
-      const dateMatch = /^@(\d{4})-(\d{2})-(\d{2})$/.exec(part);
-      if (dateMatch) {
-        const y = Number(dateMatch[1]);
-        const mo = Number(dateMatch[2]);
-        const d = Number(dateMatch[3]);
-        const target = new Date(y, mo - 1, d);
-        const now = new Date();
-        const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        const diffDays = Math.round((target.getTime() - today.getTime()) / 86400000);
-        let label = part.slice(1);
-        let chipColor = theme.textSoft;
-        if (diffDays === 0) {
-          label = "Today";
-          chipColor = theme.accent;
-        } else if (diffDays === 1) {
-          label = "Tomorrow";
-          chipColor = theme.warn;
-        } else if (diffDays === -1) {
-          label = "Yesterday";
-          chipColor = theme.err;
-        } else if (diffDays > 1 && diffDays <= 7) {
-          label = `In ${diffDays}d`;
-          chipColor = theme.warn;
-        } else if (diffDays < -1 && diffDays >= -7) {
-          label = `${Math.abs(diffDays)}d ago`;
-          chipColor = theme.err;
-        } else if (!Number.isNaN(target.getTime())) {
-          label = target.toLocaleDateString(undefined, {
-            month: "short",
-            day: "numeric",
-            ...(y === today.getFullYear() ? {} : { year: "numeric" }),
-          });
-          if (diffDays < 0) chipColor = theme.err;
-        }
-        return (
-          <Text
-            key={idx}
-            style={{
-              color: chipColor,
-              backgroundColor: theme.bgElevated,
-              fontWeight: "600",
-              fontSize: scaledFont(13, scaleFactor),
-            }}
-          >
-            {` 📅 ${label} `}
-          </Text>
-        );
-      }
-
-      // {c:color}...{/c}
-      const colorMatch = /^\{c:(gray|brown|orange|yellow|green|blue|purple|pink|red)\}([\s\S]*)\{\/c\}$/.exec(part);
-      if (colorMatch) {
-        return (
-          <Text key={idx} style={{ color: MOBILE_TEXT_COLORS[colorMatch[1]] ?? theme.text }}>
-            {renderInline(colorMatch[2], depth + 1)}
-          </Text>
-        );
-      }
-
-      // {bg:color}...{/bg}
-      const bgMatch = /^\{bg:(gray|brown|orange|yellow|green|blue|purple|pink|red)\}([\s\S]*)\{\/bg\}$/.exec(part);
-      if (bgMatch) {
-        return (
-          <Text
-            key={idx}
-            style={[
-              styles.highlight,
-              {
-                backgroundColor: MOBILE_BG_COLORS[bgMatch[1]] ?? theme.accentBg,
-                color: theme.text,
-              },
-            ]}
-          >
-            {renderInline(bgMatch[2], depth + 1)}
-          </Text>
-        );
-      }
-
-      // [[target]] or [[target|alias]] or [[#heading]]
-      const wikiMatch = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(part);
-      if (wikiMatch) {
-        const target = wikiMatch[1].trim();
-        const label = (wikiMatch[2] || wikiMatch[1]).trim();
-        const resolved = !hasNodeIndex || isWikilinkResolved(target, resolvedLinkSet);
-        return (
-          <Text
-            key={idx}
-            style={[
-              styles.wikilink,
-              resolved
-                ? { color: theme.accent }
-                : [styles.unresolvedWikilink, { color: theme.textMuted }],
-            ]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              if (target.startsWith("#")) {
-                onJumpToHeading?.(slugifyHeading(target.slice(1)));
-              } else {
-                onOpenWikilink?.(target);
-              }
-            }}
-          >
-            {label}
-          </Text>
-        );
-      }
-
-      // [^footnote]
-      const fnRefMatch = /^\[\^([^\]]+)\]$/.exec(part);
-      if (fnRefMatch) {
-        return (
-          <Text
-            key={idx}
-            style={[
-              styles.footnoteBadge,
-              { color: theme.accent, backgroundColor: theme.accentBg },
-            ]}
-          >
-            {`[${fnRefMatch[1]}]`}
-          </Text>
-        );
-      }
-
-      // [label](url)
-      const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
-      if (linkMatch) {
-        const label = linkMatch[1];
-        const href = linkMatch[2].trim();
-        return (
-          <Text
-            key={idx}
-            style={[styles.link, { color: theme.accent }]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              if (href.startsWith("#")) {
-                onJumpToHeading?.(slugifyHeading(href.slice(1)));
-              } else if (/^(https?:|mailto:)/i.test(href)) {
-                void openSafeExternalUrl(href);
-              } else {
-                onOpenWikilink?.(href);
-              }
-            }}
-          >
-            {renderInline(label, depth + 1)}
-          </Text>
-        );
-      }
-
-      // ==highlight==
-      if (part.startsWith("==") && part.endsWith("==") && part.length >= 5) {
-        return (
-          <Text
-            key={idx}
-            style={[
-              styles.highlight,
-              {
-                backgroundColor: theme.mode === "light" ? "rgba(250, 204, 21, 0.35)" : "rgba(234, 179, 8, 0.28)",
-                color: theme.text,
-              },
-            ]}
-          >
-            {renderInline(part.slice(2, -2), depth + 1)}
-          </Text>
-        );
-      }
-
-      // #tag
-      if (/^#[A-Za-z][A-Za-z0-9_/-]*$/.test(part)) {
-        return (
-          <Text
-            key={idx}
-            style={[
-              styles.tagPill,
-              {
-                color: theme.accent,
-                backgroundColor: theme.accentBg,
-                fontSize: scaledFont(13, scaleFactor),
-              },
-            ]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              onOpenTag?.(part);
-            }}
-          >
-            {` ${part} `}
-          </Text>
-        );
-      }
-
-      // $inline math$
-      if (part.startsWith("$") && part.endsWith("$") && part.length >= 3) {
-        return (
-          <Text
-            key={idx}
-            style={[
-              styles.inlineCode,
-              {
-                backgroundColor: theme.bgCode,
-                color: theme.accent,
-                fontSize: scaledFont(13, scaleFactor),
-              },
-            ]}
-          >
-            {formatLatexMath(part.slice(1, -1))}
-          </Text>
-        );
-      }
-
-      // `inline code`
-      if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
-        return (
-          <Text
-            key={idx}
-            style={[
-              styles.inlineCode,
-              {
-                backgroundColor: theme.bgCode,
-                color: theme.text,
-                fontSize: scaledFont(13, scaleFactor),
-              },
-            ]}
-          >
-            {part.slice(1, -1)}
-          </Text>
-        );
-      }
-
-      // ***bold italic***
-      if (part.startsWith("***") && part.endsWith("***") && part.length >= 7) {
-        return (
-          <Text key={idx} style={[styles.bold, styles.italic, { color: theme.text }]}>
-            {renderInline(part.slice(3, -3), depth + 1)}
-          </Text>
-        );
-      }
-
-      // **bold** or __bold__
-      if (
-        ((part.startsWith("**") && part.endsWith("**")) ||
-          (part.startsWith("__") && part.endsWith("__"))) &&
-        part.length >= 5
-      ) {
-        return (
-          <Text key={idx} style={[styles.bold, { color: theme.text }]}>
-            {renderInline(part.slice(2, -2), depth + 1)}
-          </Text>
-        );
-      }
-
-      // ~~strike~~
-      if (part.startsWith("~~") && part.endsWith("~~") && part.length >= 5) {
-        return (
-          <Text key={idx} style={[styles.strike, { color: theme.textMuted }]}>
-            {renderInline(part.slice(2, -2), depth + 1)}
-          </Text>
-        );
-      }
-
-      // *italic* or _italic_
-      if (
-        ((part.startsWith("*") && part.endsWith("*")) ||
-          (part.startsWith("_") && part.endsWith("_"))) &&
-        part.length >= 3
-      ) {
-        return (
-          <Text key={idx} style={styles.italic}>
-            {renderInline(part.slice(1, -1), depth + 1)}
-          </Text>
-        );
-      }
-
-      return <Text key={idx}>{part}</Text>;
-    });
-  };
+  const effectiveLimit = Math.min(blocks.length, renderedBlockLimit);
+  const visibleBlocks =
+    effectiveLimit < blocks.length ? blocks.slice(0, effectiveLimit) : blocks;
 
   return (
     <View style={styles.root}>
-      {blocks.map((block, bIdx) => {
+      {visibleBlocks.map((block, bIdx) => {
         if (!visibleIndices.has(bIdx)) return null;
-        if ("startLine" in block && "endLine" in block) {
-          const blockRange = mapBlockRange(block.startLine, block.endLine);
-          if (isBlockBeingEdited(blockRange)) {
-            return <View key={bIdx}>{renderInlineBlockEditor!()}</View>;
-          }
-        }
-        switch (block.type) {
-          case "embed": {
-            const rendered = onRenderEmbedBlock?.(block.blockId);
-            return rendered ? <View key={bIdx}>{rendered}</View> : null;
-          }
+        const range =
+          "startLine" in block && "endLine" in block
+            ? mapBlockRange(block.startLine, block.endLine)
+            : null;
+        const isEditing = Boolean(
+          editingBlockRange &&
+            renderInlineBlockEditor &&
+            range &&
+            range[0] === editingBlockRange.startLine &&
+            range[1] === editingBlockRange.endLine,
+        );
+        const isToggleOpen =
+          block.type === "toggle" ? (toggleOpenMap[bIdx] ?? block.defaultOpen) : false;
+        const isHeadingFoldable =
+          block.type === "heading" ? foldableHeadings.has(bIdx) : false;
+        const isHeadingCollapsed =
+          block.type === "heading" ? Boolean(collapsedHeadings[bIdx]) : false;
 
-          case "heading": {
-            const baseFontSize =
-              block.level === 1
-                ? 22
-                : block.level === 2
-                  ? 18.5
-                  : block.level === 3
-                    ? 16
-                    : block.level === 4
-                      ? 14.5
-                      : block.level === 5
-                        ? 13.5
-                        : 12.5;
-            const fontSize = scaledFont(
-              smallText ? Math.max(12, baseFontSize - 2) : baseFontSize,
-              scaleFactor,
-            );
-            const range = mapBlockRange(block.startLine, block.endLine);
-            const isFoldable = foldableHeadings.has(bIdx);
-            const isCollapsed = Boolean(collapsedHeadings[bIdx]);
-            const toggleFold = () => {
-              void Haptics.selectionAsync();
-              setCollapsedHeadings((prev) => ({ ...prev, [bIdx]: !prev[bIdx] }));
-            };
-            return (
-              <View
-                key={bIdx}
-                style={[
-                  styles.headingRow,
-                  { marginTop: bIdx === 0 ? 0 : block.level >= 5 ? 8 : 12 },
-                ]}
-                onLayout={
-                  onHeadingLayout || onHeadingsMeasured
-                    ? (e) => {
-                        const y = e.nativeEvent.layout.y;
-                        onHeadingLayout?.(block.slug, y);
-                        if (onHeadingsMeasured) {
-                          headingPositionsRef.current[block.slug] = y;
-                          onHeadingsMeasured({ ...headingPositionsRef.current });
-                        }
-                      }
-                    : undefined
-                }
-              >
-                <Pressable
-                  onPress={toggleFold}
-                  hitSlop={8}
-                  disabled={!isFoldable}
-                  accessibilityRole="button"
-                  accessibilityLabel={isCollapsed ? `Expand ${block.text}` : `Collapse ${block.text}`}
-                  style={[
-                    styles.headingFoldBtn,
-                    { opacity: isFoldable ? 0.72 : 0.16 },
-                  ]}
-                >
-                  {isCollapsed ? (
-                    <IconChevronRight size={14} color={theme.textMuted} />
-                  ) : (
-                    <IconChevronDown size={14} color={theme.textMuted} />
-                  )}
-                </Pressable>
-                <Pressable
-                  style={{ flex: 1, minWidth: 0 }}
-                  disabled={!onTapBlock || !range}
-                  onPress={() => {
-                    if (onTapBlock && range) onTapBlock(range[0], range[1]);
-                  }}
-                >
-                  <Text
-                    selectable={!onTapBlock}
-                    style={[
-                      styles.heading,
-                      fontFamilyStyle,
-                      {
-                        fontSize,
-                        lineHeight: Math.round(fontSize * 1.35),
-                        color: block.level >= 6 ? theme.textMuted : theme.text,
-                        letterSpacing: block.level >= 6 ? 0.3 : -0.3,
-                        textTransform: block.level >= 6 ? "uppercase" : "none",
-                      },
-                    ]}
-                  >
-                    {renderInline(block.text)}
-                  </Text>
-                </Pressable>
-                {isCollapsed ? (
-                  <Pressable
-                    onPress={toggleFold}
-                    hitSlop={6}
-                    style={[styles.foldedPill, { backgroundColor: theme.pillBg }]}
-                  >
-                    <Text style={{ fontSize: 11, fontWeight: "700", color: theme.textMuted }}>
-                      ⋯
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            );
-          }
-
-          case "paragraph": {
-            const range = mapBlockRange(block.startLine, block.endLine);
-            return (
-              <Pressable
-                key={bIdx}
-                disabled={!onTapBlock || !range}
-                onPress={() => {
-                  if (onTapBlock && range) onTapBlock(range[0], range[1]);
-                }}
-              >
-                <Text
-                  selectable={!onTapBlock}
-                  style={[
-                    styles.paragraph,
-                    fontFamilyStyle,
-                    bodyTextStyle,
-                    { color: theme.textSoft },
-                  ]}
-                >
-                  {renderInline(block.text)}
-                </Text>
-              </Pressable>
-            );
-          }
-
-          case "toggle": {
-            const isOpen = toggleOpenMap[bIdx] ?? block.defaultOpen;
-            const rawSum = (block.summary || "Toggle").trim();
-            const mdHeadingMatch = /^(#{1,3})\s+(.+)$/.exec(rawSum);
-            const htmlHeadingMatch = /^<h([1-3])>([\s\S]*?)<\/h\1>$/i.exec(rawSum);
-            const toggleHeadingLevel = mdHeadingMatch
-              ? mdHeadingMatch[1].length
-              : htmlHeadingMatch
-                ? Number(htmlHeadingMatch[1])
-                : 0;
-            const summaryDisplay = mdHeadingMatch
-              ? mdHeadingMatch[2].trim()
-              : htmlHeadingMatch
-                ? htmlHeadingMatch[2].trim()
-                : rawSum;
-            const summaryBaseSize =
-              toggleHeadingLevel === 1
-                ? 21
-                : toggleHeadingLevel === 2
-                  ? 18
-                  : toggleHeadingLevel === 3
-                    ? 15.5
-                    : 15;
-            const summaryFontSize = scaledFont(
-              smallText ? Math.max(12.5, summaryBaseSize - 1.5) : summaryBaseSize,
-              scaleFactor,
-            );
-            const bodyStart =
-              (block as Extract<MdBlock, { type: "toggle" }> & { bodyStartLine?: number })
-                .bodyStartLine ?? (block.startLine !== undefined ? block.startLine + 1 : undefined);
-            const nestedSourceLines =
-              bodyStart !== undefined && block.body
-                ? block.body.split("\n").map((_, idx) => {
-                    const localIdx = bodyStart + idx;
-                    if (!sourceLines) return localIdx;
-                    return localIdx < sourceLines.length ? sourceLines[localIdx] : -1;
-                  })
-                : undefined;
-
-            return (
-              <View
-                key={bIdx}
-                style={{
-                  borderLeftWidth: 2,
-                  borderLeftColor: theme.border,
-                  paddingLeft: 10,
-                  paddingVertical: 2,
-                }}
-              >
-                <Pressable
-                  onPress={() => {
-                    void Haptics.selectionAsync();
-                    setToggleOpenMap((prev) => ({ ...prev, [bIdx]: !isOpen }));
-                  }}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4 }}
-                >
-                  <Text
-                    style={{
-                      color: theme.textMuted,
-                      fontSize: toggleHeadingLevel > 0 ? 15 : 13,
-                    }}
-                  >
-                    {isOpen ? "▾" : "▸"}
-                  </Text>
-                  <Text
-                    style={[
-                      {
-                        flex: 1,
-                        fontSize: summaryFontSize,
-                        lineHeight: Math.round(summaryFontSize * 1.35),
-                        fontWeight: toggleHeadingLevel > 0 ? "700" : "600",
-                        letterSpacing: toggleHeadingLevel > 0 ? -0.3 : 0,
-                        color: theme.text,
-                      },
-                      fontFamilyStyle,
-                    ]}
-                  >
-                    {renderInline(summaryDisplay)}
-                  </Text>
-                </Pressable>
-                {isOpen && block.body ? (
-                  <View style={{ paddingLeft: 12, paddingTop: 4 }}>
-                    {_nestDepth < 6 ? (
-                      <MarkdownView
-                        text={block.body}
-                        server={server}
-                        allNodes={allNodes}
-                        currentNode={currentNode}
-                        onOpenNode={onOpenNode}
-                        onOpenWikilink={onOpenWikilink}
-                        onOpenTag={onOpenTag}
-                        onJumpToHeading={onJumpToHeading}
-                        onHydrateNode={onHydrateNode}
-                        onSaveSyncedBody={onSaveSyncedBody}
-                        onToggleTask={onToggleTask}
-                        sourceLines={nestedSourceLines}
-                        onRenderEmbedBlock={onRenderEmbedBlock}
-                        onTapBlock={onTapBlock}
-                        editingBlockRange={editingBlockRange}
-                        renderInlineBlockEditor={renderInlineBlockEditor}
-                        pageFont={pageFont}
-                        smallText={smallText}
-                        _nestDepth={_nestDepth + 1}
-                      />
-                    ) : (
-                      <Text style={[styles.paragraph, fontFamilyStyle, bodyTextStyle, { color: theme.textSoft }]}>
-                        {renderInline(block.body)}
-                      </Text>
-                    )}
-                  </View>
-                ) : null}
-              </View>
-            );
-          }
-
-          case "toc": {
-            const docHeadings = blocks.filter(
-              (b): b is Extract<MdBlock, { type: "heading" }> => b.type === "heading",
-            );
-            const minLvl = docHeadings.length > 0 ? Math.min(...docHeadings.map((h) => h.level)) : 1;
-            return (
-              <View
-                key={bIdx}
-                style={{
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: theme.border,
-                  backgroundColor: theme.bgElevated,
-                  borderRadius: 8,
-                  padding: 10,
-                  gap: 4,
-                }}
-              >
-                <Text style={{ fontSize: 11, fontWeight: "700", letterSpacing: 0.5, color: theme.textMuted }}>
-                  TABLE OF CONTENTS
-                </Text>
-                {docHeadings.length === 0 ? (
-                  <Text style={{ fontSize: 12.5, color: theme.textMuted }}>No headings yet</Text>
-                ) : (
-                  docHeadings.map((h, hi) => (
-                    <Pressable
-                      key={`${h.slug}-${hi}`}
-                      onPress={() => onJumpToHeading?.(h.slug)}
-                      style={{ paddingVertical: 3, paddingLeft: Math.max(0, h.level - minLvl) * 12 }}
-                    >
-                      <Text style={{ fontSize: 13.5, color: theme.accent }}>{h.text}</Text>
-                    </Pressable>
-                  ))
-                )}
-              </View>
-            );
-          }
-
-          case "code":
-            if (block.lang === "mermaid") {
-              return <MermaidBlock key={bIdx} code={block.text} />;
+        return (
+          <MarkdownBlockRow
+            key={bIdx}
+            block={block}
+            bIdx={bIdx}
+            allBlocks={block.type === "toc" ? blocks : EMPTY_BLOCKS}
+            text={block.type === "transclusion" ? text : ""}
+            server={server}
+            allNodes={allNodes}
+            currentNode={currentNode}
+            sourceLines={sourceLines}
+            resolvedLinkSet={resolvedLinkSet}
+            galleryImages={block.type === "image" ? galleryImages : EMPTY_GALLERY_IMAGES}
+            pageFont={pageFont}
+            smallText={smallText}
+            _nestDepth={_nestDepth}
+            fontFamilyStyle={fontFamilyStyle}
+            bodyTextStyle={bodyTextStyle}
+            bodyLineHeight={bodyLineHeight}
+            quoteTextStyle={quoteTextStyle}
+            scaleFactor={scaleFactor}
+            lineHeightMult={lineHeightMult}
+            isEditing={isEditing}
+            isHeadingFoldable={isHeadingFoldable}
+            isHeadingCollapsed={isHeadingCollapsed}
+            isToggleOpen={isToggleOpen}
+            rangeStart={range ? range[0] : null}
+            rangeEnd={range ? range[1] : null}
+            editingBlockRange={isEditing || block.type === "toggle" ? editingBlockRange : null}
+            renderInlineBlockEditor={
+              isEditing || block.type === "toggle" ? renderInlineBlockEditor : undefined
             }
-            if (block.lang === "math" || block.lang === "latex" || block.lang === "katex") {
-              return <MathBlock key={bIdx} latex={block.text} />;
-            }
-            return <CodeBlock key={bIdx} lang={block.lang} code={block.text} />;
-
-          case "math":
-            return <MathBlock key={bIdx} latex={block.latex} />;
-
-          case "transclusion":
-            return (
-              <TransclusionCard
-                key={bIdx}
-                target={block.target}
-                allNodes={allNodes ?? []}
-                currentNode={currentNode}
-                currentBodyMd={text}
-                server={server}
-                onOpenNode={onOpenNode}
-                onOpenWikilink={onOpenWikilink}
-                onHydrateNode={onHydrateNode}
-                onSaveSyncedBody={onSaveSyncedBody}
-                onZoomImage={(source, alt) =>
-                  setLightboxState({ items: [{ source, alt }], index: 0 })
-                }
-              />
-            );
-
-          case "hr":
-            return <View key={bIdx} style={[styles.hr, { backgroundColor: theme.border }]} />;
-
-          case "quote": {
-            const range = mapBlockRange(block.startLine, block.endLine);
-            return (
-              <Pressable
-                key={bIdx}
-                disabled={!onTapBlock || !range}
-                onPress={() => {
-                  if (onTapBlock && range) onTapBlock(range[0], range[1]);
-                }}
-                style={[
-                  styles.quote,
-                  { borderLeftColor: theme.borderStrong, backgroundColor: theme.bgCard },
-                ]}
-              >
-                <Text
-                  selectable={!onTapBlock}
-                  style={[styles.quoteText, fontFamilyStyle, quoteTextStyle, { color: theme.textSoft }]}
-                >
-                  {renderInline(block.text)}
-                </Text>
-              </Pressable>
-            );
-          }
-
-          case "callout": {
-            const calloutBodyStart = block.bodyStartLine;
-            const calloutSourceLines =
-              calloutBodyStart !== undefined && block.text
-                ? block.text.split("\n").map((_, idx) => {
-                    const localIdx = calloutBodyStart + idx;
-                    if (!sourceLines) return localIdx;
-                    return localIdx < sourceLines.length ? sourceLines[localIdx] : -1;
-                  })
-                : undefined;
-            return (
-              <CalloutBlock
-                key={bIdx}
-                kind={block.kind}
-                title={block.title}
-                collapsible={block.collapsible}
-                defaultCollapsed={block.defaultCollapsed}
-              >
-                {block.text ? (
-                  _nestDepth < 6 ? (
-                    <MarkdownView
-                      text={block.text}
-                      server={server}
-                      allNodes={allNodes}
-                      currentNode={currentNode}
-                      onOpenNode={onOpenNode}
-                      onOpenWikilink={onOpenWikilink}
-                      onOpenTag={onOpenTag}
-                      onJumpToHeading={onJumpToHeading}
-                      onHydrateNode={onHydrateNode}
-                      onSaveSyncedBody={onSaveSyncedBody}
-                      onToggleTask={onToggleTask}
-                      sourceLines={calloutSourceLines}
-                      onRenderEmbedBlock={onRenderEmbedBlock}
-                      pageFont={pageFont}
-                      smallText={smallText}
-                      _nestDepth={_nestDepth + 1}
-                    />
-                  ) : (
-                    <Text
-                      selectable
-                      style={[styles.quoteText, fontFamilyStyle, quoteTextStyle, { color: theme.textSoft }]}
-                    >
-                      {renderInline(block.text)}
-                    </Text>
-                  )
-                ) : null}
-              </CalloutBlock>
-            );
-          }
-
-          case "list":
-            return (
-              <View key={bIdx} style={styles.list}>
-                {block.items.map((item, idx) => (
-                  <View
-                    key={idx}
-                    style={[styles.listRow, { paddingLeft: item.depth * 18 }]}
-                  >
-                    {item.task ? (
-                      onToggleTask ? (
-                        <Pressable
-                          hitSlop={8}
-                          style={styles.taskBox}
-                          onPress={() => {
-                            const mappedLine =
-                              sourceLines &&
-                              item.lineIndex >= 0 &&
-                              item.lineIndex < sourceLines.length
-                                ? sourceLines[item.lineIndex]
-                                : item.lineIndex;
-                            if (mappedLine < 0) return;
-                            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                            onToggleTask(mappedLine, !item.task!.checked);
-                          }}
-                        >
-                          {item.task.checked ? (
-                            <IconCheckSquare size={17} color={theme.ok} />
-                          ) : (
-                            <IconSquare size={17} color={theme.textMuted} />
-                          )}
-                        </Pressable>
-                      ) : (
-                        <View style={styles.taskBox}>
-                          {item.task.checked ? (
-                            <IconCheckSquare size={17} color={theme.ok} />
-                          ) : (
-                            <IconSquare size={17} color={theme.textMuted} />
-                          )}
-                        </View>
-                      )
-                    ) : (
-                      <Text
-                        style={[
-                          styles.listMarker,
-                          {
-                            color: theme.textMuted,
-                            fontSize: scaledFont(14.5, scaleFactor),
-                            lineHeight: bodyLineHeight,
-                          },
-                        ]}
-                      >
-                        {item.marker}
-                      </Text>
-                    )}
-                    <Text
-                      selectable
-                      style={[
-                        styles.listText,
-                        fontFamilyStyle,
-                        bodyTextStyle,
-                        {
-                          color: item.task?.checked ? theme.textMuted : theme.textSoft,
-                          textDecorationLine: item.task?.checked ? "line-through" : "none",
-                        },
-                      ]}
-                    >
-                      {renderInline(item.text)}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            );
-
-          case "table": {
-            const tableFontSize = scaledFont(smallText ? 12 : 13, scaleFactor);
-            const tableLineHeight = Math.round(tableFontSize * lineHeightMult);
-            const colWidths = block.headers.map((h, ci) => {
-              let maxLen = h.length;
-              for (const r of block.rows) {
-                const cellLen = (r[ci] ?? "").length;
-                if (cellLen > maxLen) maxLen = cellLen;
-              }
-              return Math.max(100, Math.min(220, Math.round((maxLen * 7.8 + 24) * scaleFactor)));
-            });
-            return (
-              <ScrollView
-                key={bIdx}
-                horizontal
-                nestedScrollEnabled
-                showsHorizontalScrollIndicator
-                style={[styles.tableWrap, { borderColor: theme.border }]}
-              >
-                <View>
-                  <View
-                    style={[
-                      styles.tableRow,
-                      { backgroundColor: theme.bgElevated, borderBottomColor: theme.border },
-                    ]}
-                  >
-                    {block.headers.map((h, ci) => (
-                      <Text
-                        key={ci}
-                        selectable
-                        style={[
-                          styles.tableCell,
-                          styles.tableHeadCell,
-                          fontFamilyStyle,
-                          {
-                            width: colWidths[ci],
-                            fontSize: tableFontSize,
-                            lineHeight: tableLineHeight,
-                            color: theme.text,
-                          },
-                        ]}
-                      >
-                        {renderInline(h)}
-                      </Text>
-                    ))}
-                  </View>
-                  {block.rows.map((row, ri) => (
-                    <View
-                      key={ri}
-                      style={[
-                        styles.tableRow,
-                        {
-                          borderBottomColor: theme.border,
-                          backgroundColor: ri % 2 === 0 ? theme.bgCard : theme.bg,
-                        },
-                      ]}
-                    >
-                      {block.headers.map((_, ci) => (
-                        <Text
-                          key={ci}
-                          selectable
-                          style={[
-                            styles.tableCell,
-                            fontFamilyStyle,
-                            {
-                              width: colWidths[ci],
-                              fontSize: tableFontSize,
-                              lineHeight: tableLineHeight,
-                              color: theme.textSoft,
-                            },
-                          ]}
-                        >
-                          {renderInline(row[ci] ?? "")}
-                        </Text>
-                      ))}
-                    </View>
-                  ))}
-                </View>
-              </ScrollView>
-            );
-          }
-
-          case "externalEmbed":
-            return <ExternalEmbedCard key={bIdx} embed={block.embed} server={server} />;
-
-          case "image": {
-            // MOB-SEC-01: Only attach Bearer auth header on exact same-origin server URLs
-            const source = resolveMarkdownImageSource(block.url, server);
-            if (!source) return null;
-            const widthMatch = /^(.*?)\|(\d{2,4})(?:x\d{2,4})?$/.exec(block.alt || "");
-            const cleanAlt = widthMatch ? widthMatch[1].trim() : block.alt;
-            const customWidth = widthMatch ? Math.max(80, Math.min(360, Number(widthMatch[2]))) : undefined;
-            const galleryIdx = galleryImages.findIndex(
-              (g) => g.rawUrl === block.url && g.alt === cleanAlt,
-            );
-            return (
-              <Pressable
-                key={bIdx}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setLightboxState({
-                    items:
-                      galleryImages.length > 0
-                        ? galleryImages
-                        : [{ source, alt: cleanAlt, rawUrl: block.url }],
-                    index: galleryIdx >= 0 ? galleryIdx : 0,
-                  });
-                }}
-                style={[
-                  styles.imageWrap,
-                  { borderColor: theme.border, backgroundColor: theme.bgCard },
-                  customWidth ? { maxWidth: customWidth, alignSelf: "flex-start" as const } : null,
-                ]}
-              >
-                <CachedAuthImage
-                  source={source}
-                  alt={cleanAlt}
-                  style={styles.image}
-                  resizeMode="contain"
-                />
-                {cleanAlt && cleanAlt !== "Image" ? (
-                  <Text style={[styles.imageCaption, { color: theme.textMuted }]}>
-                    {cleanAlt}
-                  </Text>
-                ) : null}
-              </Pressable>
-            );
-          }
-
-          default:
-            return null;
-        }
+            renderInline={renderInline}
+            onToggleHeadingFold={handleToggleHeadingFold}
+            onToggleDetails={handleToggleDetails}
+            onHeadingMeasured={handleHeadingMeasured}
+            hasHeadingMeasureListener={hasHeadingMeasureListener}
+            onOpenLightbox={setLightboxState}
+            onOpenNode={onOpenNode}
+            onOpenWikilink={onOpenWikilink}
+            onOpenTag={onOpenTag}
+            onJumpToHeading={onJumpToHeading ? handleJumpToHeading : undefined}
+            onHydrateNode={onHydrateNode}
+            onSaveSyncedBody={onSaveSyncedBody}
+            onToggleTask={onToggleTask}
+            onRenderEmbedBlock={onRenderEmbedBlock}
+            onTapBlock={onTapBlock}
+          />
+        );
       })}
 
       {/* Footnotes Section */}
       {footnotes.length > 0 && (
-        <View style={[styles.footnotesWrap, { borderTopColor: theme.border }]}>
-          {footnotes.map((fn) => (
-            <View key={fn.id} style={styles.footnoteRow}>
-              <Text style={[styles.footnoteKey, { color: theme.accent }]}>[{fn.id}]</Text>
-              <Text
-                selectable
-                style={[
-                  styles.footnoteText,
-                  fontFamilyStyle,
-                  {
-                    color: theme.textMuted,
-                    fontSize: scaledFont(13, scaleFactor),
-                    lineHeight: Math.round(scaledFont(13, scaleFactor) * 1.46),
-                  },
-                ]}
-              >
-                {renderInline(fn.text)}
-              </Text>
-            </View>
-          ))}
-        </View>
+        <MarkdownFootnotesSection
+          footnotes={footnotes}
+          fontFamilyStyle={fontFamilyStyle}
+          scaleFactor={scaleFactor}
+          renderInline={renderInline}
+        />
       )}
 
       {/* Cross-Platform Swipeable & Zoomable Image Gallery Lightbox */}

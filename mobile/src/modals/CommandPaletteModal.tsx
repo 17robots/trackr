@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as ReactNative from "react-native";
 import { FlatList, Pressable, Text, TextInput, View } from "react-native";
 import { BottomSheet } from "../BottomSheet";
 import { IconCalendar, IconCheckSquare, IconClock, IconDatabase, IconExternalLink, IconFileText, IconGraph, IconLayers, IconLayoutGrid, IconLink, IconPlus, IconSearch, IconServer, IconSettings, IconShield, IconSliders, IconStar, IconTrash, IconX, IconZap } from "../Icons";
-import { extractNoteBlocks, extractNoteHeadings, extractUnresolvedLinks, parseAliases } from "../markdownUtils";
+import { extractNoteBlocks, extractNoteHeadings, extractUnresolvedLinks, parseAliases, type UnresolvedLinkEntry } from "../markdownUtils";
 import { useTheme } from "../theme";
-import { formatRelativeDate, isBackingList, isCollectionPage, isTemplateNode, isTrashedNode, parseAutomationBlock, type Automation, type PageBlock, type TrackrNode } from "../types";
+import { formatModelDisplayName, formatRelativeDate, isBackingList, isCollectionPage, isTemplateNode, isTrashedNode, parseAutomationBlock, type Automation, type Model, type PageBlock, type TrackrNode } from "../types";
 import { styles } from "./workspaceToolsStyles";
 
 // ---------------------------------------------------------------------------
@@ -16,6 +17,7 @@ export interface CommandPaletteModalProps {
   onClose: () => void;
   nodes: TrackrNode[];
   blocks?: PageBlock[];
+  models?: Model[];
   automations?: Automation[];
   activeNodeId?: number | null;
   activeNode?: TrackrNode | null;
@@ -37,6 +39,7 @@ export interface CommandPaletteModalProps {
   onOpenActivity?: () => void;
   onOpenVaultHealth?: () => void;
   onOpenAutomations?: () => void;
+  onOpenModelsManager?: (opts?: { openNew?: boolean; editModelName?: string }) => void;
   onOpenTrash?: () => void;
   onOpenServerAdmin?: () => void;
   onOpenAppSettings?: () => void;
@@ -111,35 +114,42 @@ function scoreTextMatch(query: string, title: string, secondary?: string): numbe
   return 0;
 }
 
-function scoreNodeWithAliases(
+interface IndexedSearchNode {
+  node: TrackrNode;
+  parentTitle: string;
+  titleLower: string;
+  aliases: string[];
+  aliasesLower: string[];
+  secondaryLower: string;
+  updatedAt: string;
+}
+
+function scoreIndexedNode(
   query: string,
-  node: TrackrNode,
-  parentTitle: string,
+  entry: IndexedSearchNode,
 ): { score: number; matchedAlias?: string } {
-  const title = node.title || "Untitled";
-  const aliases = parseAliases(node.props);
   if (!query) {
-    return { score: 1, matchedAlias: aliases[0] };
+    return { score: 1, matchedAlias: entry.aliases[0] };
   }
 
-  let bestScore = scoreTextMatch(
-    query,
-    title,
-    `${parentTitle} ${(node.body_md || "").slice(0, 240)}`,
-  );
-  let matchedAlias: string | undefined;
+  let bestScore = 0;
+  if (entry.titleLower === query) bestScore = 100;
+  else if (entry.titleLower.startsWith(query)) bestScore = 80;
+  else if (entry.titleLower.includes(query)) bestScore = 55;
+  else if (entry.secondaryLower.includes(query)) bestScore = 25;
 
-  for (const alias of aliases) {
-    const al = alias.toLowerCase();
+  let matchedAlias: string | undefined;
+  for (let i = 0; i < entry.aliasesLower.length; i++) {
+    const al = entry.aliasesLower[i];
     let aliasScore = 0;
     if (al === query) aliasScore = 95;
     else if (al.startsWith(query)) aliasScore = 76;
     else if (al.includes(query)) aliasScore = 52;
     if (aliasScore > bestScore) {
       bestScore = aliasScore;
-      matchedAlias = alias;
+      matchedAlias = entry.aliases[i];
     } else if (aliasScore > 0 && !matchedAlias) {
-      matchedAlias = alias;
+      matchedAlias = entry.aliases[i];
     }
   }
 
@@ -151,6 +161,7 @@ export function CommandPaletteModal({
   onClose,
   nodes,
   blocks = [],
+  models = [],
   automations,
   activeNodeId,
   activeNode,
@@ -172,6 +183,7 @@ export function CommandPaletteModal({
   onOpenActivity,
   onOpenVaultHealth,
   onOpenAutomations,
+  onOpenModelsManager,
   onOpenTrash,
   onOpenServerAdmin,
   onOpenAppSettings,
@@ -181,12 +193,14 @@ export function CommandPaletteModal({
 }: CommandPaletteModalProps) {
   const { theme } = useTheme();
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [paletteMode, setPaletteMode] = useState<"all" | "sections">(initialMode);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   useEffect(() => {
     if (visible) {
       setQuery("");
+      setDebouncedQuery("");
       setPaletteMode(initialMode);
       const timer = setTimeout(() => {
         inputRef.current?.focus();
@@ -197,9 +211,25 @@ export function CommandPaletteModal({
   }, [visible, initialMode]);
 
   const activeNodes = useMemo(
-    () => nodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n)),
+    () => nodes.filter((n) => !isTrashedNode(n) && !isBackingList(n)),
     [nodes],
   );
+  const nonTemplateNodes = useMemo(
+    () => activeNodes.filter((n) => !isTemplateNode(n)),
+    [activeNodes],
+  );
+
+  // Lightly debounce search scoring on large vaults so keystrokes stay fluid
+  useEffect(() => {
+    if (!query || activeNodes.length <= 150) {
+      setDebouncedQuery(query);
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedQuery(query);
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [query, activeNodes.length]);
 
   const nodesById = useMemo(() => {
     const map = new Map<number, TrackrNode>();
@@ -207,16 +237,63 @@ export function CommandPaletteModal({
     return map;
   }, [activeNodes]);
 
+  const searchIndex = useMemo<IndexedSearchNode[]>(() => {
+    return activeNodes.map((node) => {
+      const parentTitle = node.parent_id ? nodesById.get(node.parent_id)?.title || "" : "";
+      const aliases = parseAliases(node.props);
+      const snippet = (node.body_md || "").slice(0, 240);
+      return {
+        node,
+        parentTitle,
+        titleLower: (node.title || "Untitled").toLowerCase(),
+        aliases,
+        aliasesLower: aliases.map((a) => a.toLowerCase()),
+        secondaryLower: `${parentTitle} ${snippet}`.toLowerCase(),
+        updatedAt: node.updated_at || "",
+      };
+    });
+  }, [activeNodes, nodesById]);
+
   const resolvedActiveNode = useMemo<TrackrNode | null>(() => {
     if (activeNode) return activeNode;
     if (typeof activeNodeId === "number") return nodesById.get(activeNodeId) ?? null;
     return null;
   }, [activeNode, activeNodeId, nodesById]);
 
-  const unresolvedLinks = useMemo(
-    () => (visible ? extractUnresolvedLinks(activeNodes) : []),
-    [visible, activeNodes],
-  );
+  // Defer vault-wide unresolved link scan until after BottomSheet open animation completes
+  const [unresolvedLinks, setUnresolvedLinks] = useState<UnresolvedLinkEntry[]>([]);
+  useEffect(() => {
+    if (!visible) {
+      setUnresolvedLinks([]);
+      return undefined;
+    }
+    let cancelled = false;
+    const im = (
+      ReactNative as {
+        InteractionManager?: {
+          runAfterInteractions: (cb: () => void) => { cancel?: () => void };
+        };
+      }
+    ).InteractionManager;
+    if (im && typeof im.runAfterInteractions === "function") {
+      const task = im.runAfterInteractions(() => {
+        if (cancelled) return;
+        setUnresolvedLinks(extractUnresolvedLinks(nonTemplateNodes));
+      });
+      return () => {
+        cancelled = true;
+        task?.cancel?.();
+      };
+    }
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      setUnresolvedLinks(extractUnresolvedLinks(nonTemplateNodes));
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [visible, nonTemplateNodes]);
 
   const openNodeSafe = useCallback(
     (node: TrackrNode, inNewTab = false) => {
@@ -368,6 +445,43 @@ export function CommandPaletteModal({
         onPress: wrap(onOpenVaultHealth),
       });
     }
+    if (onOpenModelsManager) {
+      list.push({
+        kind: "action",
+        key: "act_manage_models",
+        label: "Manage Models",
+        subtitle:
+          models.length > 0
+            ? `${models.length} workspace-global ${models.length === 1 ? "schema" : "schemas"}`
+            : "Browse, create & edit workspace-global schemas",
+        keywords: "models schemas fields properties namespace work personal",
+        icon: (c) => <IconLayers size={16} color={c} />,
+        onPress: wrap(() => onOpenModelsManager()),
+      });
+      if (!isViewer) {
+        list.push({
+          kind: "action",
+          key: "act_new_model",
+          label: "New Model",
+          subtitle: "Define a workspace-global schema (e.g. task, work/task)",
+          keywords: "create add new model schema fields",
+          icon: (c) => <IconPlus size={16} color={c} />,
+          onPress: wrap(() => onOpenModelsManager({ openNew: true })),
+        });
+      }
+      for (const m of models) {
+        const display = formatModelDisplayName(m.name);
+        list.push({
+          kind: "action",
+          key: `act_model_${m.id}`,
+          label: `Model: ${display}`,
+          subtitle: `Edit ${m.name} schema`,
+          keywords: `model schema ${m.name} ${display}`,
+          icon: (c) => <IconLayers size={16} color={c} />,
+          onPress: wrap(() => onOpenModelsManager({ editModelName: m.name })),
+        });
+      }
+    }
     if (onOpenAutomations) {
       list.push({
         kind: "action",
@@ -450,6 +564,8 @@ export function CommandPaletteModal({
     onOpenGraph,
     onOpenActivity,
     onOpenVaultHealth,
+    onOpenModelsManager,
+    models,
     onOpenAutomations,
     onOpenTrash,
     onOpenServerAdmin,
@@ -461,7 +577,7 @@ export function CommandPaletteModal({
   ]);
 
   const rows = useMemo<PaletteRow[]>(() => {
-    const rawQ = query.trim();
+    const rawQ = debouncedQuery.trim();
     const q = rawQ.toLowerCase();
 
     // 1. Section Jump mode (`#Heading` prefix OR `paletteMode === "sections"`)
@@ -531,11 +647,10 @@ export function CommandPaletteModal({
       const blockMode = headingQ.startsWith("^");
       const cleanSubQ = blockMode ? headingQ.slice(1) : headingQ;
 
-      const candidatePages = activeNodes
-        .map((node) => {
-          const parentTitle = node.parent_id ? nodesById.get(node.parent_id)?.title || "" : "";
-          const { score } = scoreNodeWithAliases(pageQ, node, parentTitle);
-          return { node, score };
+      const candidatePages = searchIndex
+        .map((entry) => {
+          const { score } = scoreIndexedNode(pageQ, entry);
+          return { node: entry.node, score };
         })
         .filter((x) => x.score > 0)
         .sort((a, b) => b.score - a.score)
@@ -604,25 +719,24 @@ export function CommandPaletteModal({
       .sort((a, b) => b.score - a.score)
       .map((x) => x.item);
 
-    const matchedPages: PalettePageItem[] = activeNodes
-      .map((node) => {
-        const parentTitle = node.parent_id
-          ? nodesById.get(node.parent_id)?.title || ""
-          : "";
-        const { score, matchedAlias } = scoreNodeWithAliases(q, node, parentTitle);
+    const matchedPages: PalettePageItem[] = searchIndex
+      .filter((entry) => q.length > 0 || !isTemplateNode(entry.node))
+      .map((entry) => {
+        const { score, matchedAlias } = scoreIndexedNode(q, entry);
         return {
           kind: "page" as const,
-          key: `page_${node.id}`,
-          node,
-          parentTitle,
+          key: `page_${entry.node.id}`,
+          node: entry.node,
+          parentTitle: entry.parentTitle,
           matchedAlias: q ? matchedAlias : undefined,
           score,
+          _updatedAt: entry.updatedAt,
         };
       })
       .filter((x) => x.score > 0)
       .sort((a, b) => {
         if (b.score !== a.score) return b.score - a.score;
-        return (b.node.updated_at || "").localeCompare(a.node.updated_at || "");
+        return a._updatedAt > b._updatedAt ? -1 : a._updatedAt < b._updatedAt ? 1 : 0;
       })
       .slice(0, q ? 50 : 25);
 
@@ -660,10 +774,10 @@ export function CommandPaletteModal({
     }
     if (rawQ.length > 0) {
       const quickItems: PaletteActionItem[] = [];
-      const hasExactPage = activeNodes.some(
-        (n) =>
-          (n.title || "").trim().toLowerCase() === q ||
-          parseAliases(n.props).some((a) => a.toLowerCase() === q),
+      const hasExactPage = searchIndex.some(
+        (entry) =>
+          entry.titleLower === q ||
+          entry.aliasesLower.some((a) => a === q),
       );
       const createHandler = onCreateFromLink ?? onCreatePage;
       if (
@@ -734,12 +848,11 @@ export function CommandPaletteModal({
     }
     return out;
   }, [
-    query,
+    debouncedQuery,
     paletteMode,
     resolvedActiveNode,
     actions,
-    activeNodes,
-    nodesById,
+    searchIndex,
     unresolvedLinks,
     isViewer,
     onCreateFromLink,
@@ -792,17 +905,27 @@ export function CommandPaletteModal({
           <Pressable
             onPress={() => setQuery("")}
             hitSlop={8}
-            style={[styles.iconBtnSmall, { backgroundColor: theme.pillBg }]}
+            accessibilityRole="button"
+            accessibilityLabel="Clear query"
+            style={({ pressed }) => [
+              styles.iconBtnSmall,
+              { backgroundColor: pressed ? theme.surfaceHover : "transparent" },
+            ]}
           >
-            <IconX size={14} color={theme.textSoft} />
+            <IconX size={15} color={theme.textSoft} />
           </Pressable>
         ) : (
           <Pressable
             onPress={onClose}
             hitSlop={8}
-            style={[styles.iconBtnSmall, { backgroundColor: theme.pillBg }]}
+            accessibilityRole="button"
+            accessibilityLabel="Close command palette"
+            style={({ pressed }) => [
+              styles.iconBtnSmall,
+              { backgroundColor: pressed ? theme.surfaceHover : "transparent" },
+            ]}
           >
-            <IconX size={14} color={theme.textSoft} />
+            <IconX size={15} color={theme.textSoft} />
           </Pressable>
         )}
       </View>
@@ -1072,6 +1195,17 @@ export function CommandPaletteModal({
                   >
                     {item.node.title || "Untitled"}
                   </Text>
+                  {isTemplateNode(item.node) ? (
+                    <Text
+                      style={[
+                        styles.aliasPill,
+                        { color: theme.accent, backgroundColor: theme.accentBg },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      Template
+                    </Text>
+                  ) : null}
                   {item.matchedAlias ? (
                     <Text
                       style={[

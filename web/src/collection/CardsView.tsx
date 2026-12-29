@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createUniqueId, For, onCleanup, Show, type Element as SolidElement } from "solid-js";
 import type { TrackrNode } from "../api";
 import { clearPinnedViewBodyIds, setPinnedViewBodyIds } from "../app/workspaceData";
+import { isNodeBodyOmitted, resolveNodeBody } from "../app/nodeBodyStore";
 import type { Automation } from "../automations/model";
 import { stripAllEmbedMarkers } from "../docEmbeds";
 import {
@@ -9,7 +10,7 @@ import {
   resolveCoverValue,
   type ResolvedCover,
 } from "../pageCovers";
-import { shallowArrayEqual } from "../reactive";
+import { createSetSelector, shallowArrayEqual } from "../reactive";
 import {
   VIRTUAL_TABLE_MIN_ROWS,
   virtualSliceWindow,
@@ -139,7 +140,7 @@ export function CardsView(props: CardsViewProps) {
         const n = items[i];
         if (props.showExcerpt || src === "body" || !resolveCoverValue(n.props.cover, props.blobBaseUrl)) {
           pinnedIds.push(n.id);
-          if (n.body_omitted) fetchIds.push(n.id);
+          if (isNodeBodyOmitted(n)) fetchIds.push(n.id);
         }
       }
       return { pinnedIds, fetchIds };
@@ -150,6 +151,9 @@ export function CardsView(props: CardsViewProps) {
       for (const id of fetchIds) props.onHydrateNode(id);
     },
   );
+
+  const EMPTY_SELECTED_IDS: ReadonlySet<number> = new Set();
+  const isRowSelected = createSetSelector(() => props.selectedIdSet ?? EMPTY_SELECTED_IDS);
 
   return (
     <div
@@ -170,15 +174,15 @@ export function CardsView(props: CardsViewProps) {
       </Show>
       <For each={virtualCardsWindow().items}>
         {(n) => {
-          const isChecked = () => Boolean(props.selectedIdSet?.has(n.id));
+          const isChecked = () => isRowSelected(n.id);
           const thumb = createMemo(() => resolvePreviewForCard(n));
           const coverPos = () => coverPosStyleFor(n);
           const rowActions = createMemo(() =>
             props.onRunRowAction ? (props.rowActionsForNode?.(n) ?? []) : [],
           );
           const excerpt = createMemo(() => {
-            if (!props.showExcerpt || n.body_omitted) return "";
-            const stripped = stripAllEmbedMarkers(n.body_md);
+            if (!props.showExcerpt || isNodeBodyOmitted(n)) return "";
+            const stripped = stripAllEmbedMarkers(resolveNodeBody(n));
             return stripped ? stripped.replace(/^#+\s*/gm, "").trim().slice(0, 120) : "";
           });
           return (

@@ -191,7 +191,7 @@ mkdir -p "$files"
 "${sandbox[@]}" "$trackr" init "$files/notes.trackr" --name Notes >/dev/null
 "${sandbox[@]}" "$trackr" init "$files/other.trackr" --name Other >/dev/null
 launch file "$files/notes.trackr"
-grep -q "opening $files (local server" "$tmp/file.log" || fail "the file's folder is not what is served"
+grep -Eq "opening $files \((in-process )?local server" "$tmp/file.log" || fail "the file's folder is not what is served"
 until_js "the window shows the vault" "$(vault_shown Notes /v/notes/)"
 act "document.querySelector('.vault-trigger').click()"
 until_js "the folder's other vault is listed" "['notes', 'other'].every((n) => !!document.querySelector('.vault-server-group[data-server=\"http://127.0.0.1:$port\"] .vault-row[data-vault=\"' + n + '\"]'))"
@@ -218,7 +218,7 @@ earlier="$tmp/home/Trackr"
 mkdir -p "$earlier/Personal.trackr.backups"
 "${sandbox[@]}" "$trackr" init "$earlier/Personal.trackr" --name Personal >/dev/null
 launch earlier
-grep -q "opening $earlier (local server" "$tmp/earlier.log" || fail "~/Trackr is not what is served"
+grep -Eq "opening $earlier \((in-process )?local server" "$tmp/earlier.log" || fail "~/Trackr is not what is served"
 until_js "the window shows the earlier vault" "$(vault_shown Personal /v/personal/)"
 [ ! -e "$earlier/personal.trackr" ] || fail "a lowercase file appeared beside Personal.trackr"
 pid="$(pgrep -f "^$app\$" | head -1)"

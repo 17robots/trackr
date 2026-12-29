@@ -69,8 +69,12 @@ fn test_postgres_dsn_parser_and_ddl_translator() {
       testing.expect(false, "open_db failed on mock Postgres driver")
       return
     }
-    defer close_engine(eng)
+    testing.expect(is_postgres(eng), "is_postgres returns true for Postgres engine")
+    testing.expect_equal(pg_dsn(eng), "postgres://mock/test", "pg_dsn preserves Postgres DSN for reader pooling")
+    testing.expect_equal(db_path(eng), "", "db_path stays empty for Postgres engine")
     h := check_db_health(eng)
     testing.expect(h.dialect == "postgres" && h.ok && h.integrity == "ok", "check_db_health reports postgres ok")
+    close_engine(eng)
+    testing.expect_equal(pg_dsn(eng), "", "close_engine zeroizes stored pg_dsn")
   }
 }

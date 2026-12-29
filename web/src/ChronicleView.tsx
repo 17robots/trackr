@@ -30,7 +30,7 @@ import {
   type PreparedChronicleData,
 } from "./chronicleEngine";
 import { shallowArrayEqual } from "./reactive";
-import { getNodeBodyFetcher } from "./reportStudio/evaluate";
+import { getNodeBodyFetcher } from "./reportStudio/bodyFetcher";
 import { matchChronicleSearchItems, resolveNodeWithHydratedBody } from "./chronicleHydration";
 
 export { matchChronicleSearchItems, resolveNodeWithHydratedBody };

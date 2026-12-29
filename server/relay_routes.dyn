@@ -16,6 +16,7 @@ use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/net/http"
+use "std/net/http/evented"
 use "std/process"
 use "std/thread"
 use "std/time"
@@ -53,12 +54,21 @@ fn relay_check_auth_rate(res: *http.Response, req: *const http.Request, purpose:
 }
 
 fn relay_send_json(res: *http.Response, status: u16, body: str) !io.IoErr {
-  headers: [4]http.Header = [
+  headers: [5]http.Header = [
     .{ name: "Cache-Control", value: "no-store" },
     .{ name: "Access-Control-Allow-Origin", value: "*" },
     .{ name: "Access-Control-Allow-Headers", value: "Authorization, Content-Type, Stripe-Signature, X-Trackr-Device-Id" },
     .{ name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, DELETE, OPTIONS" },
+    .{ name: "Vary", value: "Accept-Encoding" },
   ]
+  if req_accepts_gzip && current_req != nil && body.len >= 1024 {
+    try evented.respond_gzip(res, current_req, body, .{
+      status: status,
+      content_type: "application/json",
+      headers: headers[..],
+    })
+    return
+  }
   try http.respond_str(res, body, .{
     status: status,
     content_type: "application/json",
@@ -1072,6 +1082,10 @@ fn handle_relay_fallback(res: *http.Response, req: *const http.Request, _app: *R
 }
 
 fn relay_dispatch(res: *http.Response, req: *const http.Request, table: *http.Router<RelayApp>) !io.IoErr {
+  req_accepts_gzip = strings.contains(http.header(req.raw[..req.header_length], "Accept-Encoding") catch "", "gzip")
+  defer req_accepts_gzip = false
+  current_req = req
+  defer current_req = nil
   if req.method == "OPTIONS" {
     try relay_send_json(res, 204, "")
     return

@@ -631,7 +631,7 @@ export function runVaultSearch({
 
   if (searchMode === "semantic" && remoteResults.length > 0) {
     for (const r of remoteResults) {
-      if (seen.has(r.id) || isTrashedNode(r) || isTemplateNode(r) || isBackingList(r)) continue;
+      if (seen.has(r.id) || isTrashedNode(r) || isBackingList(r)) continue;
       if (!matchTab(r)) continue;
       if (out.length >= maxResults) {
         capped = true;
@@ -657,7 +657,7 @@ export function runVaultSearch({
   }
 
   for (const n of nodes) {
-    if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
+    if (isTrashedNode(n) || isBackingList(n)) continue;
     if (!matchTab(n)) continue;
     const pathStr = needsPath ? buildNodePath(n, nodesById) : "";
     const res = evaluateNodeSearch(n, parsed, pathStr, compiledRegexes);
@@ -673,7 +673,7 @@ export function runVaultSearch({
 
   if (!capped) {
     for (const r of remoteResults) {
-      if (seen.has(r.id) || isTrashedNode(r) || isTemplateNode(r) || isBackingList(r)) continue;
+      if (seen.has(r.id) || isTrashedNode(r) || isBackingList(r)) continue;
       if (!matchTab(r)) continue;
       const pathStr = needsPath ? buildNodePath(r, nodesById) : "";
       const res = evaluateNodeSearch(r, parsed, pathStr, compiledRegexes);
@@ -891,7 +891,7 @@ export function SearchModal({
     onCreatePage && query.trim() && !parsedSearch.hasOperators && !parsedSearch.regexError,
   );
   const highlightBg =
-    theme.mode === "light" ? "rgba(250, 204, 21, 0.36)" : "rgba(122, 162, 227, 0.28)";
+    theme.mode === "light" ? "rgba(250, 204, 21, 0.36)" : theme.accentBg;
   const highlightFg = theme.mode === "light" ? theme.text : theme.accent;
 
   return (
@@ -963,8 +963,9 @@ export function SearchModal({
             accessibilityLabel="Close search"
             onPress={onClose}
             hitSlop={10}
+            style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
           >
-            <Text style={[styles.cancelTxt, { color: theme.textSoft }]}>Done</Text>
+            <Text style={[styles.cancelTxt, { color: theme.accent }]}>Done</Text>
           </Pressable>
         </View>
 
@@ -998,11 +999,12 @@ export function SearchModal({
               return (
                 <Pressable
                   key={t.id}
-                  style={[
+                  style={({ pressed }) => [
                     styles.tabChip,
                     {
                       borderColor: active ? theme.accentBorder : theme.border,
-                      backgroundColor: active ? theme.accentBg : theme.bg,
+                      backgroundColor: active ? theme.accentBg : theme.bgInput,
+                      opacity: pressed ? 0.72 : 1,
                     },
                   ]}
                   onPress={() => {
@@ -1022,69 +1024,62 @@ export function SearchModal({
               );
             })}
           </View>
-          {hasCollapsibleGroups ? (
-            <Pressable
-              onPress={() => {
-                void Haptics.selectionAsync();
-                setAllCollapsed((v) => !v);
-                setGroupCollapsedOverrides({});
-              }}
-              style={[
-                styles.tabChip,
-                { borderColor: theme.border, backgroundColor: theme.bgElevated },
-              ]}
-            >
-              <Text style={[styles.tabChipTxt, { color: theme.textSoft }]}>
-                {allCollapsed ? "Expand all" : "Collapse all"}
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-
-        {/* Search Ranking Mode Toggle (Keyword / Hybrid / Semantic) */}
-        {canUseServerSearch ? (
-          <View style={[styles.modeRow, { borderBottomColor: theme.border, backgroundColor: theme.bg }]}>
-            <Text style={{ fontSize: 11, color: theme.textMuted, fontWeight: "500" }}>Mode</Text>
-            <View style={{ flexDirection: "row", gap: 6 }}>
-              {(
-                [
-                  { id: "fts", label: "Keyword" },
-                  { id: "hybrid", label: "Hybrid" },
-                  { id: "semantic", label: "Semantic" },
-                ] as const
-              ).map((m) => {
-                const active = searchMode === m.id;
-                return (
-                  <Pressable
-                    key={m.id}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                    style={[
-                      styles.modeChip,
-                      {
-                        borderColor: active ? theme.accentBorder : theme.border,
-                        backgroundColor: active ? theme.accentBg : theme.bgElevated,
-                      },
-                    ]}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      setSearchMode(m.id);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.modeChipTxt,
-                        { color: active ? theme.accent : theme.textSoft },
-                      ]}
-                    >
-                      {m.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            {canUseServerSearch ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Exact match only"
+                accessibilityState={{ selected: searchMode === "fts" }}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setSearchMode((prev) => (prev === "fts" ? "hybrid" : "fts"));
+                }}
+                style={({ pressed }) => [
+                  styles.tabChip,
+                  {
+                    borderColor: searchMode === "fts" ? theme.accentBorder : theme.border,
+                    backgroundColor:
+                      searchMode === "fts"
+                        ? theme.accentBg
+                        : pressed
+                          ? theme.surfaceHover
+                          : theme.bgInput,
+                    opacity: pressed ? 0.72 : 1,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.tabChipTxt,
+                    { color: searchMode === "fts" ? theme.accent : theme.textSoft },
+                  ]}
+                >
+                  Exact
+                </Text>
+              </Pressable>
+            ) : null}
+            {hasCollapsibleGroups ? (
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setAllCollapsed((v) => !v);
+                  setGroupCollapsedOverrides({});
+                }}
+                style={({ pressed }) => [
+                  styles.tabChip,
+                  {
+                    borderColor: theme.border,
+                    backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
+                  },
+                ]}
+              >
+                <Text style={[styles.tabChipTxt, { color: theme.textSoft }]}>
+                  {allCollapsed ? "Expand all" : "Collapse all"}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
-        ) : null}
+        </View>
 
         {/* Regex Error or Summary Strip */}
         {parsedSearch.regexError ? (
@@ -1121,7 +1116,7 @@ export function SearchModal({
               </Text>
               {canCreateFromQuery && onCreatePage ? (
                 <Pressable
-                  style={{
+                  style={({ pressed }) => ({
                     marginTop: 12,
                     flexDirection: "row",
                     alignItems: "center",
@@ -1130,7 +1125,8 @@ export function SearchModal({
                     paddingVertical: 9,
                     borderRadius: 8,
                     backgroundColor: theme.accent,
-                  }}
+                    opacity: pressed ? 0.8 : 1,
+                  })}
                   onPress={() => {
                     const title = query.trim();
                     onClose();
@@ -1138,7 +1134,7 @@ export function SearchModal({
                   }}
                 >
                   <IconPlus size={14} color={theme.accentText} />
-                  <Text style={{ fontSize: 13.5, fontWeight: "700", color: theme.accentText }}>
+                  <Text style={{ fontSize: 13.5, fontWeight: "600", color: theme.accentText }}>
                     Create page &ldquo;{query.trim()}&rdquo;
                   </Text>
                 </Pressable>
@@ -1153,7 +1149,7 @@ export function SearchModal({
               (g) => (g.node.title || "").toLowerCase() === query.trim().toLowerCase(),
             ) ? (
               <Pressable
-                style={{
+                style={({ pressed }) => ({
                   marginHorizontal: 14,
                   marginTop: 10,
                   flexDirection: "row",
@@ -1161,11 +1157,12 @@ export function SearchModal({
                   gap: 8,
                   paddingHorizontal: 12,
                   paddingVertical: 10,
-                  borderRadius: 9,
+                  borderRadius: 8,
                   borderWidth: 1,
                   borderColor: theme.accentBorder,
                   backgroundColor: theme.accentBg,
-                }}
+                  opacity: pressed ? 0.72 : 1,
+                })}
                 onPress={() => {
                   const title = query.trim();
                   onClose();
@@ -1210,7 +1207,10 @@ export function SearchModal({
                     </Pressable>
                   ) : null}
                   <Pressable
-                    style={styles.resultMain}
+                    style={({ pressed }) => [
+                      styles.resultMain,
+                      pressed && { opacity: 0.7 },
+                    ]}
                     onPress={() => {
                       void Haptics.selectionAsync();
                       onSelectNode(node);
@@ -1246,6 +1246,13 @@ export function SearchModal({
                             </Text>
                           )}
                         </View>
+                        {isTemplateNode(node) ? (
+                          <View style={[styles.matchCountPill, { backgroundColor: theme.accentBg }]}>
+                            <Text style={[styles.matchCountTxt, { color: theme.accent }]}>
+                              Template
+                            </Text>
+                          </View>
+                        ) : null}
                         {hasMatches ? (
                           <View style={[styles.matchCountPill, { backgroundColor: theme.pillBg }]}>
                             <Text style={[styles.matchCountTxt, { color: theme.textMuted }]}>
@@ -1255,7 +1262,7 @@ export function SearchModal({
                         ) : group.semanticMatch ? (
                           <View style={[styles.matchCountPill, { backgroundColor: theme.accentBg }]}>
                             <Text style={[styles.matchCountTxt, { color: theme.accent }]}>
-                              Semantic
+                              Similar
                             </Text>
                           </View>
                         ) : null}
@@ -1277,7 +1284,10 @@ export function SearchModal({
                   {onOpenNodeNewTab ? (
                     <Pressable
                       hitSlop={8}
-                      style={styles.newTabIcon}
+                      style={({ pressed }) => [
+                        styles.newTabIcon,
+                        pressed && { opacity: 0.65 },
+                      ]}
                       onPress={() => {
                         void Haptics.selectionAsync();
                         onOpenNodeNewTab(node);
@@ -1302,9 +1312,12 @@ export function SearchModal({
                           onSelectNode(node);
                           onClose();
                         }}
-                        style={[
+                        style={({ pressed }) => [
                           styles.matchLineCard,
-                          { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                          {
+                            backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
+                            borderColor: theme.border,
+                          },
                         ]}
                       >
                         {m.isTask ? (
@@ -1403,7 +1416,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   tabChipTxt: { fontSize: 12, fontWeight: "500" },
-  listContent: { paddingBottom: 20 },
+  listContent: { paddingBottom: 8 },
   resultGroup: {
     borderBottomWidth: StyleSheet.hairlineWidth,
   },

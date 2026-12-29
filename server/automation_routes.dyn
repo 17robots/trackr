@@ -916,6 +916,7 @@ fn automation_worker(app: *ServerApp) {
     if ticks == 5 || (ticks > 0 && ticks % 3600 == 0) {
       ensure_daily_backup_today(app)
     }
+    _ = core.flush_dirty_embeddings(app.engine, &app.db_gate)
     ok := false
     in tick_reg {
       ok = step_app_automations(app, mirrors[..], &relay_pool, ticks, match_every, now)

@@ -1,4 +1,4 @@
-import { StateField, type EditorState, type Range, type Text } from "@codemirror/state";
+import { StateField, type EditorState, type Range, type Text, type Transaction } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { bodyRows } from "../docEmbeds";
 
@@ -18,12 +18,27 @@ export interface DocRow {
 const EMPTY_DOC_ROWS: DocRow[] = [];
 const rowsCache = new WeakMap<Text, { key: string; rows: DocRow[] }>();
 
+const embedHeightCache = new WeakMap<HTMLDivElement, number>();
+
+function docContainsLiteral(doc: Text, needle: string): boolean {
+  const iter = doc.iter();
+  while (!iter.done) {
+    iter.next();
+    if (iter.value.includes(needle)) return true;
+  }
+  return false;
+}
+
 /** The rows of the editor's text whose blocks are in `validIds`, read once per text. */
 export function docRows(doc: Text, validIds: readonly number[]): DocRow[] {
   if (validIds.length === 0) return EMPTY_DOC_ROWS;
   const key = validIds.join(",");
   const hit = rowsCache.get(doc);
   if (hit && hit.key === key) return hit.rows;
+  if (!docContainsLiteral(doc, ":::")) {
+    rowsCache.set(doc, { key, rows: EMPTY_DOC_ROWS });
+    return EMPTY_DOC_ROWS;
+  }
   const valid = new Set(validIds);
   const rows = bodyRows(doc.toString(), (id) => valid.has(id)).map((r) => ({
     lead: r.lead,
@@ -69,8 +84,13 @@ class EmbedSlotWidget extends WidgetType {
   }
 
   get estimatedHeight() {
-    const h = this.getHost(this.blockId).offsetHeight;
-    return h > 0 ? h : 220;
+    const host = this.getHost(this.blockId);
+    const h = host.offsetHeight;
+    if (h > 0) {
+      embedHeightCache.set(host, h);
+      return h;
+    }
+    return embedHeightCache.get(host) ?? 220;
   }
 
   updateDOM(dom: HTMLElement) {
@@ -99,6 +119,59 @@ function buildEmbedBlockDecorations(
   return Decoration.set(ranges, true);
 }
 
+function changesTouchMarker(
+  tr: Transaction,
+  hasMarker: (text: string) => boolean,
+  existingDecos?: DecorationSet,
+): boolean {
+  const oldDoc = tr.startState.doc;
+  const newDoc = tr.state.doc;
+  let touched = false;
+  tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+    if (touched) return;
+    if (inserted.lines > 40) {
+      touched = true;
+      return;
+    }
+    const sA = oldDoc.lineAt(fromA);
+    const eA = oldDoc.lineAt(toA);
+    if (eA.number - sA.number > 40) {
+      touched = true;
+      return;
+    }
+    if (existingDecos) {
+      existingDecos.between(Math.max(0, sA.from - 1), Math.min(oldDoc.length, eA.to + 1), () => {
+        touched = true;
+        return false;
+      });
+      if (touched) return;
+    }
+    if (hasMarker(inserted.toString())) {
+      touched = true;
+      return;
+    }
+    for (let ln = sA.number; ln <= eA.number; ln++) {
+      if (hasMarker(oldDoc.line(ln).text)) {
+        touched = true;
+        return;
+      }
+    }
+    const sB = newDoc.lineAt(fromB).number;
+    const eB = newDoc.lineAt(toB).number;
+    for (let ln = sB; ln <= eB; ln++) {
+      if (hasMarker(newDoc.line(ln).text)) {
+        touched = true;
+        return;
+      }
+    }
+  });
+  return touched;
+}
+
+const hasEmbedMarker = (text: string): boolean => text.includes(":::");
+const hasLayoutGuardMarker = (text: string): boolean =>
+  text.includes(":::") || text.includes("```") || text.includes("~~~");
+
 export function makeEmbedBlockExtension(
   validIds: number[],
   getHost: (blockId: number) => HTMLDivElement,
@@ -109,6 +182,10 @@ export function makeEmbedBlockExtension(
     },
     update(decos, tr) {
       if (!tr.docChanged) return decos;
+      if (validIds.length === 0) return Decoration.none;
+      if (!changesTouchMarker(tr, hasEmbedMarker, decos)) {
+        return decos.map(tr.changes);
+      }
       return buildEmbedBlockDecorations(tr.state.doc, validIds, getHost);
     },
     provide: (f) => EditorView.decorations.from(f),
@@ -233,6 +310,9 @@ export function makeSourceLayoutGuardExtension() {
     },
     update(decos, tr) {
       if (!tr.docChanged) return decos;
+      if (!changesTouchMarker(tr, hasLayoutGuardMarker)) {
+        return decos.map(tr.changes);
+      }
       return buildSourceLayoutGuardDecorations(tr.state.doc);
     },
     provide: (f) => EditorView.decorations.from(f),

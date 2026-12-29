@@ -186,7 +186,12 @@ export function ActivityFeedModal({
             onPress={() => void load()}
             disabled={loading}
             hitSlop={8}
-            style={[styles.iconBtnSmall, { backgroundColor: theme.pillBg }]}
+            accessibilityRole="button"
+            accessibilityLabel="Refresh activity"
+            style={({ pressed }) => [
+              styles.iconBtnSmall,
+              { backgroundColor: pressed ? theme.surfaceHover : "transparent" },
+            ]}
           >
             {loading ? (
               <ActivityIndicator size="small" color={theme.accent} />
@@ -197,9 +202,14 @@ export function ActivityFeedModal({
           <Pressable
             onPress={onClose}
             hitSlop={8}
-            style={[styles.iconBtnSmall, { backgroundColor: theme.pillBg }]}
+            accessibilityRole="button"
+            accessibilityLabel="Close"
+            style={({ pressed }) => [
+              styles.iconBtnSmall,
+              { backgroundColor: pressed ? theme.surfaceHover : "transparent" },
+            ]}
           >
-            <IconX size={15} color={theme.textSoft} />
+            <IconX size={16} color={theme.textSoft} />
           </Pressable>
         </View>
       }

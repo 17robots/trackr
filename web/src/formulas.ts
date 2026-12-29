@@ -12,7 +12,12 @@
  */
 import {
   formulaExprOf,
-  isComputedField,
+  getVaultStructureIndex,
+  isCurrencyField,
+  isMultiSelectField,
+  isProgressField,
+  isRatingField,
+  relationTargetOf,
   rollupSpecOf,
   structuralKeyOf,
   type BaseFilter,
@@ -24,6 +29,76 @@ import {
 } from "./api";
 import { todayIso } from "./dates";
 import { parseDateExpr, systemClock } from "./filterEval";
+
+export interface CompiledFieldMeta {
+  field: FormField;
+  isComputed: boolean;
+  isFormula: boolean;
+  formulaExpr: string | null;
+  isRollup: boolean;
+  parsedRollupSpec: ExtendedRollupSpec | null;
+  relationTarget: string | null;
+  isRating: boolean;
+  isProgress: boolean;
+  isCurrency: boolean;
+  isMultiSelect: boolean;
+}
+
+const formMetaCache = new WeakMap<ModelForm, Map<string, CompiledFieldMeta>>();
+
+/** Precompiles field metadata (formula, rollup, relation, widget flags) once per `ModelForm` for O(1) lookup. */
+export function getCompiledFormMeta(form: ModelForm): Map<string, CompiledFieldMeta> {
+  const hit = formMetaCache.get(form);
+  if (hit) return hit;
+  const map = new Map<string, CompiledFieldMeta>();
+  for (let i = 0; i < form.fields.length; i++) {
+    const field = form.fields[i];
+    const formulaExpr = formulaExprOf(field);
+    const parsedRollupSpec = formulaExpr === null ? parseExtendedRollupSpec(field) : null;
+    const isFormula = formulaExpr !== null;
+    const isRollup = parsedRollupSpec !== null;
+    map.set(field.name, {
+      field,
+      isComputed: isFormula || isRollup,
+      isFormula,
+      formulaExpr,
+      isRollup,
+      parsedRollupSpec,
+      relationTarget: relationTargetOf(field),
+      isRating: isRatingField(field),
+      isProgress: isProgressField(field),
+      isCurrency: isCurrencyField(field),
+      isMultiSelect: isMultiSelectField(field),
+    });
+  }
+  formMetaCache.set(form, map);
+  return map;
+}
+
+const REGEX_LRU_MAX = 256;
+const regexLruCache = new Map<string, RegExp | null>();
+
+function getCachedRegex(pattern: string, flags: string): RegExp | null {
+  const key = `${flags}\0${pattern}`;
+  const hit = regexLruCache.get(key);
+  if (hit !== undefined) {
+    regexLruCache.delete(key);
+    regexLruCache.set(key, hit);
+    return hit;
+  }
+  let re: RegExp | null = null;
+  try {
+    re = new RegExp(pattern, flags);
+  } catch {
+    re = null;
+  }
+  if (regexLruCache.size >= REGEX_LRU_MAX) {
+    const oldest = regexLruCache.keys().next().value;
+    if (oldest !== undefined) regexLruCache.delete(oldest);
+  }
+  regexLruCache.set(key, re);
+  return re;
+}
 
 export interface ComputedResult {
   display: string;
@@ -1059,11 +1134,8 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv, budget: Eval
     const pat = String(args[1] ?? "");
     if (!pat) return true;
     if (!isSafeRegexPattern(pat)) return false;
-    try {
-      return new RegExp(pat, "i").test(String(a0 ?? ""));
-    } catch {
-      return false;
-    }
+    const re = getCachedRegex(pat, "i");
+    return re ? re.test(String(a0 ?? "")) : false;
   }
   if (fn === "in") {
     if (args.length < 2) return false;
@@ -1073,9 +1145,12 @@ function callFunction(fn: string, args: FormulaVal[], env: ExprEnv, budget: Eval
   if (fn === "has_tag") {
     const tag = String(a0 ?? "").replace(/^#/, "").trim().toLowerCase();
     if (!tag || !env.node) return false;
-    const bodyLow = (env.node.body_md ?? "").toLowerCase();
-    if (new RegExp(`#${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9_-])`, "i").test(bodyLow)) {
-      return true;
+    const body = env.node.body_md ?? "";
+    if (body.includes("#")) {
+      const re = getCachedRegex(`#${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9_-])`, "i");
+      if (re?.test(body)) {
+        return true;
+      }
     }
     for (const [k, v] of Object.entries(env.node.props ?? {})) {
       if (k.toLowerCase() === "tags" || k.toLowerCase() === "tag") {
@@ -1300,9 +1375,11 @@ export function computedFieldValue(
   formsByModel: Record<string, ModelForm>,
 ): FormulaVal | undefined {
   for (const m of node.models) {
-    const field = formsByModel[m]?.fields.find((f) => f.name === name);
-    if (!field || !isComputedField(field)) continue;
-    const res = evaluateComputedField(node, field, allNodes, formsByModel);
+    const form = formsByModel[m];
+    if (!form) continue;
+    const meta = getCompiledFormMeta(form).get(name);
+    if (!meta || !meta.isComputed) continue;
+    const res = evaluateComputedField(node, meta.field, allNodes, formsByModel, meta);
     if (!res || res.error || res.display === "") return null;
     // Keep full precision for plain numbers; "50%" and "true" stay as shown.
     return res.numeric !== undefined && res.percent === undefined && res.display === formatNumber(res.numeric)
@@ -1316,6 +1393,7 @@ export function evaluateFormula(
   node: TrackrNode,
   expr: string,
   allNodes?: TrackrNode[],
+  formsByModel?: Record<string, ModelForm>,
 ): ComputedResult {
   const trimmed = expr.trim();
   if (!trimmed) return { display: "", kind: "formula" };
@@ -1324,7 +1402,7 @@ export function evaluateFormula(
     const result = evalNode(compileExprOrThrow(trimmed), {
       node,
       allNodes,
-      resolveVar: (name) => readNodeField(node, name, { allNodes }),
+      resolveVar: (name) => readNodeField(node, name, { allNodes, formsByModel }),
     });
     if (result === null || result === undefined) {
       return { display: "", kind: "formula" };
@@ -1374,31 +1452,23 @@ function parseIdListProp(raw: unknown): number[] {
 /** Finds both reverse-linked pages (whose prop[relKey] points here) and forward-linked pages (referenced by node.props[relKey]). */
 interface NodeTreeIndex {
   byId: Map<number, TrackrNode>;
-  byParent: Map<number, TrackrNode[]>;
+  byParent: Map<number | null, TrackrNode[]>;
   reverseRelByKey: Map<string, Map<number, TrackrNode[]>>;
 }
 
 const nodeTreeIndexCache = new WeakMap<readonly TrackrNode[], NodeTreeIndex>();
 
-/** Cached O(1) lookup tables (by id, by parent_id, and lazy reverse relation maps) per structural snapshot. */
+/** Cached O(1) lookup tables sharing `byId` and `byParent` directly from `getVaultStructureIndex`. */
 export function getNodeTreeIndex(allNodes: readonly TrackrNode[]): NodeTreeIndex {
   const key = structuralKeyOf(allNodes);
   const hit = nodeTreeIndexCache.get(key);
   if (hit) return hit;
-  const byId = new Map<number, TrackrNode>();
-  const byParent = new Map<number, TrackrNode[]>();
-  for (const n of key) {
-    byId.set(n.id, n);
-    if (n.parent_id !== null) {
-      let kids = byParent.get(n.parent_id);
-      if (!kids) {
-        kids = [];
-        byParent.set(n.parent_id, kids);
-      }
-      kids.push(n);
-    }
-  }
-  const idx: NodeTreeIndex = { byId, byParent, reverseRelByKey: new Map() };
+  const shared = getVaultStructureIndex(key);
+  const idx: NodeTreeIndex = {
+    byId: shared.byId,
+    byParent: shared.byParent,
+    reverseRelByKey: new Map(),
+  };
   nodeTreeIndexCache.set(key, idx);
   return idx;
 }
@@ -1774,21 +1844,58 @@ export function evaluateRollup(
   };
 }
 
+const computedResultCache = new WeakMap<
+  readonly TrackrNode[],
+  WeakMap<TrackrNode, Map<string, ComputedResult | null>>
+>();
+const activeComputedCycleGuard = new Set<string>();
+
 export function evaluateComputedField(
   node: TrackrNode,
   field: FormField,
   allNodes: TrackrNode[],
   formsByModel?: Record<string, ModelForm>,
+  compiledMeta?: CompiledFieldMeta,
 ): ComputedResult | null {
-  const fExpr = formulaExprOf(field);
-  if (fExpr !== null) {
-    return evaluateFormula(node, fExpr, allNodes);
+  const cacheKey = `${field.name}\0${field.doc ?? ""}`;
+  let byNode = computedResultCache.get(allNodes);
+  let byField = byNode?.get(node);
+  if (byField && byField.has(cacheKey)) {
+    return byField.get(cacheKey) ?? null;
   }
-  const rSpec = parseExtendedRollupSpec(field);
-  if (rSpec !== null) {
-    return evaluateRollup(node, rSpec, allNodes, formsByModel);
+
+  const cycleKey = `${node.id}:${field.name}`;
+  if (activeComputedCycleGuard.has(cycleKey)) {
+    return { display: "", error: "Circular formula reference", kind: "formula" };
   }
-  return null;
+
+  activeComputedCycleGuard.add(cycleKey);
+  let res: ComputedResult | null = null;
+  try {
+    const fExpr = compiledMeta !== undefined ? compiledMeta.formulaExpr : formulaExprOf(field);
+    if (fExpr !== null) {
+      res = evaluateFormula(node, fExpr, allNodes, formsByModel);
+    } else {
+      const rSpec =
+        compiledMeta !== undefined ? compiledMeta.parsedRollupSpec : parseExtendedRollupSpec(field);
+      if (rSpec !== null) {
+        res = evaluateRollup(node, rSpec, allNodes, formsByModel);
+      }
+    }
+  } finally {
+    activeComputedCycleGuard.delete(cycleKey);
+  }
+
+  if (!byNode) {
+    byNode = new WeakMap();
+    computedResultCache.set(allNodes, byNode);
+  }
+  if (!byField) {
+    byField = new Map();
+    byNode.set(node, byField);
+  }
+  byField.set(cacheKey, res);
+  return res;
 }
 
 interface FilterScriptContext {

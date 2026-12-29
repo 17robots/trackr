@@ -10,7 +10,7 @@ import {
   rewriteOfflineEditUrls,
   type OfflineRejectedOp,
 } from "./offlineEdits";
-import { peekRelayBlobObjectUrl, RELAY_BLOB_SCHEME } from "./relayLocalStore";
+import { peekRelayBlobObjectUrl, RELAY_BLOB_SCHEME } from "./relayBlobCache";
 
 const DB_NAME = "trackr-offline-attachments-v1";
 const STORE_NAME = "blobs";
@@ -42,7 +42,35 @@ export function subscribeOfflineAttachments(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
+const OFFLINE_OBJECT_URL_CACHE_MAX = 64;
 const objectUrlCache = new Map<string, string>();
+
+function cacheOfflineObjectUrl(id: string, objUrl: string): void {
+  const existing = objectUrlCache.get(id);
+  if (existing && existing !== objUrl) {
+    try {
+      if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(existing);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  objectUrlCache.delete(id);
+  objectUrlCache.set(id, objUrl);
+  while (objectUrlCache.size > OFFLINE_OBJECT_URL_CACHE_MAX) {
+    const oldest = objectUrlCache.entries().next().value as [string, string] | undefined;
+    if (!oldest) break;
+    objectUrlCache.delete(oldest[0]);
+    try {
+      if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(oldest[1]);
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
 
 export function listOfflineAttachmentMeta(): OfflineAttachmentMeta[] {
   try {
@@ -213,7 +241,7 @@ export async function queueOfflineAttachment(
   saveOfflineAttachmentMeta([...listOfflineAttachmentMeta(), meta]);
   try {
     if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
-      objectUrlCache.set(id, URL.createObjectURL(file));
+      cacheOfflineObjectUrl(id, URL.createObjectURL(file));
     }
   } catch {
     // ignore in non-browser test environments
@@ -239,7 +267,11 @@ export function peekOfflineAttachmentUrl(rawUrl: string): string | null {
   }
   if (!rawUrl.startsWith(OFFLINE_ATTACHMENT_SCHEME)) return null;
   const id = rawUrl.slice(OFFLINE_ATTACHMENT_SCHEME.length);
-  return objectUrlCache.get(id) ?? null;
+  const hit = objectUrlCache.get(id);
+  if (!hit) return null;
+  objectUrlCache.delete(id);
+  objectUrlCache.set(id, hit);
+  return hit;
 }
 
 /** Pre-warms in-memory Object URLs for queued offline attachments so offline photos preview after reload. */
@@ -254,12 +286,16 @@ export async function resolveOfflineAttachmentUrl(rawUrl: string): Promise<strin
   if (!rawUrl.startsWith(OFFLINE_ATTACHMENT_SCHEME)) return null;
   const id = rawUrl.slice(OFFLINE_ATTACHMENT_SCHEME.length);
   const cached = objectUrlCache.get(id);
-  if (cached) return cached;
+  if (cached) {
+    objectUrlCache.delete(id);
+    objectUrlCache.set(id, cached);
+    return cached;
+  }
   const rec = await getRecord(id);
   if (!rec) return null;
   try {
     const obj = URL.createObjectURL(rec.blob);
-    objectUrlCache.set(id, obj);
+    cacheOfflineObjectUrl(id, obj);
     return obj;
   } catch {
     return null;

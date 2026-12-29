@@ -240,8 +240,8 @@
 }
 
 .tree-action.danger-hover:hover {
-  background: rgba(239, 68, 68, 0.14);
-  color: #ef4444;
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
 }
 
 /* --- Bottom Workspace / Vault Switcher & Theme Picker --- */
@@ -505,9 +505,9 @@
 }
 
 .vault-mark.online {
-  color: var(--success, #3a9a5b);
-  border-color: color-mix(in srgb, var(--success, #3a9a5b) 35%, transparent);
-  background: color-mix(in srgb, var(--success, #3a9a5b) 10%, transparent);
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 35%, transparent);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
 }
 
 .vault-mark-dot {
@@ -2961,7 +2961,7 @@ button.save-status-pill.is-action:hover {
 }
 
 .right-sidebar-resizer:hover {
-  background: rgba(122, 162, 227, 0.35);
+  background: var(--accent-border);
 }
 
 .right-sidebar-tabs {
@@ -3086,7 +3086,7 @@ button.save-status-pill.is-action:hover {
   padding: 0 3px;
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
   font-size: 9px;
   font-weight: 700;
   display: inline-flex;
@@ -4144,7 +4144,7 @@ button.save-status-pill.is-action:hover {
   padding: 0 3px;
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
   font-size: 9.5px;
   font-weight: 700;
   line-height: 14px;

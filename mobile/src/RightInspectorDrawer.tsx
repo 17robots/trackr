@@ -1,6 +1,6 @@
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Animated,
@@ -18,6 +18,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { IconChevronDown, IconChevronRight, IconHash, IconSearch, IconX } from "./Icons";
 import { slugifyHeading } from "./MarkdownView";
 import { LocalGraphCanvas } from "./PageExtrasModals";
+import { resolveNodeBodyState, useNodeBody } from "./nodeBodyStore";
+import { useActiveHeadingSlug } from "./pageScrollStore";
 import { useTheme } from "./theme";
 import {
   isBackingList,
@@ -32,6 +34,7 @@ import {
   type AiResponse,
   type MobilePageComment,
   type TrackrNode,
+  type VaultMetaIndex,
 } from "./types";
 
 export interface AskVaultChatTurn {
@@ -425,6 +428,7 @@ export interface RightInspectorDrawerProps {
   anim: Animated.Value; // 0 = closed (off right edge), 1 = fully open
   currentNode: TrackrNode | null;
   allNodes: TrackrNode[];
+  vaultMetaIndex?: VaultMetaIndex;
   username?: string;
   activeHeading?: string;
   onClose: () => void;
@@ -457,11 +461,12 @@ export interface RightInspectorDrawerProps {
   scopeKey?: string;
 }
 
-export function RightInspectorDrawer({
+export const RightInspectorDrawer = memo(function RightInspectorDrawer({
   visible,
   anim,
-  currentNode,
+  currentNode: rawCurrentNode,
   allNodes,
+  vaultMetaIndex,
   username,
   activeHeading,
   onClose,
@@ -484,6 +489,17 @@ export function RightInspectorDrawer({
   scopeKey,
 }: RightInspectorDrawerProps) {
   const { theme } = useTheme();
+  const currentBodyEntry = useNodeBody(visible ? rawCurrentNode?.id : null);
+  const currentNode = useMemo(() => {
+    if (!rawCurrentNode) return null;
+    const { body, bodyOmitted } = resolveNodeBodyState(rawCurrentNode, currentBodyEntry);
+    if (body === rawCurrentNode.body_md && bodyOmitted === Boolean(rawCurrentNode.body_omitted)) {
+      return rawCurrentNode;
+    }
+    return { ...rawCurrentNode, body_md: body, body_omitted: bodyOmitted };
+  }, [rawCurrentNode, currentBodyEntry]);
+  const storeActiveHeading = useActiveHeadingSlug(visible);
+  const resolvedActiveHeading = activeHeading !== undefined ? activeHeading : storeActiveHeading;
   const insets = useSafeAreaInsets();
   const { width: winWidth } = useWindowDimensions();
   const drawerWidth = Math.min(350, Math.round(winWidth * 0.86));
@@ -654,7 +670,7 @@ export function RightInspectorDrawer({
   const openAskVaultTarget = (target: string, id?: number) => {
     void Haptics.selectionAsync();
     if (id && id > 0) {
-      const byId = allNodes.find((n) => n.id === id);
+      const byId = vaultMetaIndex ? vaultMetaIndex.byId.get(id) : allNodes.find((n) => n.id === id);
       if (byId) {
         onClose();
         onOpenNode(byId);
@@ -662,7 +678,9 @@ export function RightInspectorDrawer({
       }
     }
     const low = target.trim().toLowerCase();
-    const byTitle = allNodes.find((n) => !isTrashedNode(n) && n.title.trim().toLowerCase() === low);
+    const byTitle = vaultMetaIndex
+      ? vaultMetaIndex.byTitleLower.get(low)
+      : allNodes.find((n) => !isTrashedNode(n) && n.title.trim().toLowerCase() === low);
     onClose();
     if (byTitle) onOpenNode(byTitle);
     else onOpenWikilink(target);
@@ -886,6 +904,7 @@ export function RightInspectorDrawer({
             borderLeftColor: theme.border,
             paddingTop: Math.max(insets.top, 12),
             paddingBottom: Math.max(insets.bottom, 12),
+            paddingRight: insets.right,
             transform: [{ translateX }],
           },
         ]}
@@ -993,12 +1012,12 @@ export function RightInspectorDrawer({
                 </Text>
               ) : (
                 filteredHeadings.map((h, idx) => {
-                  const activeNorm = (activeHeading || "").trim().toLowerCase();
+                  const activeNorm = (resolvedActiveHeading || "").trim().toLowerCase();
                   const isActive =
                     Boolean(activeNorm) &&
                     (h.slug === activeNorm ||
                       h.text.toLowerCase() === activeNorm ||
-                      h.slug === slugifyHeading(activeHeading || ""));
+                      h.slug === slugifyHeading(resolvedActiveHeading || ""));
                   return (
                     <Pressable
                       key={`${h.slug}-${idx}`}
@@ -2100,7 +2119,7 @@ export function RightInspectorDrawer({
       </Animated.View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   drawer: {

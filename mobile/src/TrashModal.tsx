@@ -211,7 +211,7 @@ export function TrashModal({
         <FlatList
           data={trashedNodes}
           keyExtractor={(item) => String(item.id)}
-          contentContainerStyle={{ paddingBottom: 16 }}
+          contentContainerStyle={{ paddingBottom: 8 }}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -242,7 +242,13 @@ export function TrashModal({
                     accessibilityRole="button"
                     accessibilityLabel={`Restore ${item.title || "Untitled"}`}
                     hitSlop={6}
-                    style={[styles.btn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                    style={({ pressed }) => [
+                      styles.btn,
+                      {
+                        backgroundColor: theme.okBg,
+                        opacity: pressed ? 0.72 : 1,
+                      },
+                    ]}
                     onPress={() => {
                       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                       onRestore(item);
@@ -255,7 +261,10 @@ export function TrashModal({
                     accessibilityRole="button"
                     accessibilityLabel={`Delete ${item.title || "Untitled"} permanently`}
                     hitSlop={6}
-                    style={[styles.iconBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                    style={({ pressed }) => [
+                      styles.iconBtn,
+                      { backgroundColor: pressed ? theme.errBg : "transparent" },
+                    ]}
                     onPress={() => {
                       Alert.alert(
                         "Delete Permanently",
@@ -287,7 +296,7 @@ export function TrashModal({
         <FlatList
           data={trashedBlocks}
           keyExtractor={(item) => `blk-${item.id}`}
-          contentContainerStyle={{ paddingBottom: 16 }}
+          contentContainerStyle={{ paddingBottom: 8 }}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -319,7 +328,13 @@ export function TrashModal({
                     accessibilityRole="button"
                     accessibilityLabel={`Restore block ${blockTitleOf(item)}`}
                     hitSlop={6}
-                    style={[styles.btn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                    style={({ pressed }) => [
+                      styles.btn,
+                      {
+                        backgroundColor: theme.okBg,
+                        opacity: pressed ? 0.72 : 1,
+                      },
+                    ]}
                     onPress={() => {
                       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                       void (async () => {
@@ -343,7 +358,10 @@ export function TrashModal({
                     accessibilityRole="button"
                     accessibilityLabel={`Delete block ${blockTitleOf(item)} permanently`}
                     hitSlop={6}
-                    style={[styles.iconBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                    style={({ pressed }) => [
+                      styles.iconBtn,
+                      { backgroundColor: pressed ? theme.errBg : "transparent" },
+                    ]}
                     onPress={() => {
                       Alert.alert(
                         "Delete Block Permanently",
@@ -420,13 +438,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 7,
-    borderWidth: 1,
   },
   iconBtn: {
     width: 32,
     height: 32,
     borderRadius: 7,
-    borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
   },

@@ -22,16 +22,8 @@ import {
 import { runPageKey, type PageKeyActions } from "./pageKeys";
 import { canEdit, VIEW_ONLY_MESSAGE } from "./app/access";
 import { isTypingTarget } from "./shortcuts";
-import {
-  downloadCanvasFile,
-  downloadCanvasPng,
-  downloadCanvasSvg,
-  isCanvasPageNode,
-  joinCanvasBody,
-  parseCanvasDocument,
-  splitCanvasBody,
-} from "./canvasDiagram";
-import { isCollectionPage, viewSwitchBlocked, type PageView } from "./pageView";
+import { canvasQuickStats, joinCanvasBody, splitCanvasBody } from "./canvasBody";
+import { isCanvasPageNode, isCollectionPage, viewSwitchBlocked, type PageView } from "./pageView";
 import { PageHeader } from "./PageHeader";
 import { PageMenu, type PageShareActions } from "./PageMenu";
 import {
@@ -57,6 +49,7 @@ import { hotkeyHint } from "./hotkeys";
 import { findConflictsForNode } from "./conflicts";
 import { consumeFreshNamedPage, isSameLogicalNode } from "./app/optimisticNodes";
 import { loadPageViewState, savePageViewState } from "./app/viewStateMemory";
+import { peekNodeBodyEntry, resolveNodeBody } from "./app/nodeBodyStore";
 const ConflictDiffModal = lazy(() => import("./modals/ConflictDiffModal"), {
   export: "ConflictDiffModal",
 });
@@ -341,8 +334,9 @@ export function NodePageView(props: NodePageViewProps) {
     }
     return false;
   });
-  const hasAnyJumpableSection = () =>
-    (props.docBlocks ?? []).length > 0 || /^#{1,6}\s+\S/m.test(displayBody());
+  const hasAnyJumpableSection = createMemo(
+    () => (props.docBlocks ?? []).length > 0 || /^#{1,6}\s+\S/m.test(debouncedSectionBody()),
+  );
 
   function jumpToOutlineHeading(text: string) {
     // Toggle through null so clicking the same heading twice still triggers scroll.
@@ -1171,7 +1165,7 @@ export function NodePageView(props: NodePageViewProps) {
         return;
       }
       if (consumeFreshNamedPage(nodeId)) {
-        const hasInitialText = props.node.body_md.trim().length > 0;
+        const hasInitialText = (peekNodeBodyEntry(props.node.id)?.body_md ?? props.node.body_md).trim().length > 0;
         queueMicrotask(() => {
           if (document.querySelector(".modal-backdrop, .peek-backdrop")) return;
           if (noteMode() === "preview") return;
@@ -1181,7 +1175,7 @@ export function NodePageView(props: NodePageViewProps) {
       }
       if (
         !(props.node.title.startsWith("Untitled") || props.node.title === "New Template") ||
-        props.node.body_md.trim().length > 0
+        (peekNodeBodyEntry(props.node.id)?.body_md ?? props.node.body_md).trim().length > 0
       ) {
         return;
       }
@@ -1233,13 +1227,15 @@ export function NodePageView(props: NodePageViewProps) {
   }
   function diagramBody(json: string, targetNodeId?: number) {
     const owner = diagramOwnerNode(targetNodeId);
-    return joinCanvasBody(splitCanvasBody(owner?.body_md ?? "").prose, json);
+    const ownerBody = owner ? (peekNodeBodyEntry(owner.id)?.body_md ?? owner.body_md) : "";
+    return joinCanvasBody(splitCanvasBody(ownerBody).prose, json);
   }
   function saveDiagram(json: string, targetNodeId?: number) {
     const owner = diagramOwnerNode(targetNodeId);
     if (!owner) return;
-    const next = joinCanvasBody(splitCanvasBody(owner.body_md).prose, json);
-    if (next !== owner.body_md) props.onUpdateBody(owner, next, "typed");
+    const ownerBody = peekNodeBodyEntry(owner.id)?.body_md ?? owner.body_md;
+    const next = joinCanvasBody(splitCanvasBody(ownerBody).prose, json);
+    if (next !== ownerBody) props.onUpdateBody(owner, next, "typed");
   }
 
   // The view this screen shows the page in.
@@ -1368,12 +1364,7 @@ export function NodePageView(props: NodePageViewProps) {
   let titleCancelled = false;
 
   function renderCanvasStats() {
-    const stats = createMemo(() => {
-      const d = parseCanvasDocument(diagramJson());
-      const cards = d.nodes.filter((n) => n.type !== "group").length;
-      const groups = d.nodes.filter((n) => n.type === "group").length;
-      return { cards, groups, edges: d.edges.length };
-    });
+    const stats = createMemo(() => canvasQuickStats(diagramJson()));
     return (
       <div class="cd-page-meta-bar">
         <span class="cd-page-stats">
@@ -1564,7 +1555,11 @@ export function NodePageView(props: NodePageViewProps) {
                       class="popover-item"
                       onClick={() => {
                         close();
-                        downloadCanvasFile(titleDraft() ?? props.node.title, parseCanvasDocument(diagramJson()));
+                        const title = titleDraft() ?? props.node.title;
+                        const raw = diagramJson();
+                        void import("./canvasDiagram").then(({ downloadCanvasFile, parseCanvasDocument }) => {
+                          downloadCanvasFile(title, parseCanvasDocument(raw));
+                        });
                       }}
                     >
                       <span class="base-view-icon">❖</span>
@@ -1575,11 +1570,12 @@ export function NodePageView(props: NodePageViewProps) {
                       class="popover-item"
                       onClick={() => {
                         close();
-                        downloadCanvasSvg(
-                          titleDraft() ?? props.node.title,
-                          parseCanvasDocument(diagramJson()),
-                          exportTheme(),
-                        );
+                        const title = titleDraft() ?? props.node.title;
+                        const raw = diagramJson();
+                        const theme = exportTheme();
+                        void import("./canvasDiagram").then(({ downloadCanvasSvg, parseCanvasDocument }) => {
+                          downloadCanvasSvg(title, parseCanvasDocument(raw), theme);
+                        });
                       }}
                     >
                       <span class="base-view-icon">◇</span>
@@ -1590,11 +1586,12 @@ export function NodePageView(props: NodePageViewProps) {
                       class="popover-item"
                       onClick={() => {
                         close();
-                        downloadCanvasPng(
-                          titleDraft() ?? props.node.title,
-                          parseCanvasDocument(diagramJson()),
-                          exportTheme(),
-                        );
+                        const title = titleDraft() ?? props.node.title;
+                        const raw = diagramJson();
+                        const theme = exportTheme();
+                        void import("./canvasDiagram").then(({ downloadCanvasPng, parseCanvasDocument }) => {
+                          downloadCanvasPng(title, parseCanvasDocument(raw), theme);
+                        });
                       }}
                     >
                       <span class="base-view-icon">▣</span>
@@ -1630,8 +1627,8 @@ export function NodePageView(props: NodePageViewProps) {
             canEdit() &&
             (props.node.title.startsWith("Untitled") || props.node.title === "New Template") &&
             (!isCanvasPageNode(props.node)
-              ? !props.node.body_md.trim()
-              : parseCanvasDocument(diagramJson()).nodes.length === 0 && !canvasProseText())
+              ? !resolveNodeBody(props.node).trim()
+              : canvasQuickStats(diagramJson()).totalNodes === 0 && !canvasProseText())
           ) {
             queueMicrotask(() => {
               if (!el.isConnected || props.paneActive === false) return;
@@ -1778,9 +1775,7 @@ export function NodePageView(props: NodePageViewProps) {
           <div class="row" style="gap: 8px; min-width: 0">
             <span class="template-banner-badge">⊞ Template</span>
             <span class="muted" style="font-size: 12.5px">
-              {props.templateContextLabel
-                ? `Editing template in "${props.templateContextLabel}" · Name it and fill in properties & notes`
-                : "Editing reusable template · Name it and fill in properties & notes"}
+              Lives in Templates · move it out to turn into a normal page
             </span>
           </div>
           <div class="row" style="gap: 6px; flex-shrink: 0">

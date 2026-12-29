@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "../api";
+import { IconX } from "../Icons";
 import { entryMatchesQuery, getSearchIndex, parseSearchQuery } from "../searchEngine";
 import {
   buildWorkspaceGraph,
@@ -1680,17 +1681,17 @@ export function GraphModal(props: GraphModalProps) {
             ← {props.backLabel || "Back"}
           </button>
           <span class="graph-title">◈ Knowledge Graph</span>
-          <div class="seg-toggle">
+          <div class="segmented">
             <button
               type="button"
-              class={scope() === "global" ? "seg-btn active" : "seg-btn"}
+              class={scope() === "global" ? "active" : ""}
               onClick={() => setScope("global")}
             >
               Workspace
             </button>
             <button
               type="button"
-              class={scope() === "local" ? "seg-btn active" : "seg-btn"}
+              class={scope() === "local" ? "active" : ""}
               disabled={selectedId() === null}
               onClick={() => setScope("local")}
             >
@@ -1700,12 +1701,12 @@ export function GraphModal(props: GraphModalProps) {
           <Show when={scope() === "local"}>
             <div class="row" style="gap: 4px; align-items: center">
               <span class="muted" style="font-size: 11px">Depth</span>
-              <div class="seg-toggle">
+              <div class="segmented">
                 <For each={[1, 2, 3, 4] as const}>
                   {(d) => (
                     <button
                       type="button"
-                      class={depth() === d ? "seg-btn active" : "seg-btn"}
+                      class={depth() === d ? "active" : ""}
                       title={`Show nodes within ${d} ${d === 1 ? "hop" : "hops"}`}
                       onClick={() => setDepth(d)}
                     >
@@ -1780,11 +1781,12 @@ export function GraphModal(props: GraphModalProps) {
           </Show>
           <button
             type="button"
-            class="ghost-tool"
+            class="icon-btn"
             title="Close Graph View (Esc)"
+            aria-label="Close"
             onClick={() => props.onClose()}
           >
-            ×
+            <IconX size={14} />
           </button>
         </div>
       </div>
@@ -1847,18 +1849,18 @@ export function GraphModal(props: GraphModalProps) {
         <Show when={settingsOpen()}>
           <aside
             aria-label="Graph settings"
-            style="position: absolute; top: 10px; right: 10px; z-index: 10; width: 276px; max-height: calc(100% - 20px); overflow-y: auto; border-radius: 10px; border: 1px solid var(--border-strong, var(--border)); background: var(--surface-elevated, var(--surface)); box-shadow: 0 10px 28px var(--shadow); padding: 11px 12px; display: flex; flex-direction: column; gap: 12px; font-size: 12px"
+            style="position: absolute; top: 10px; right: 10px; z-index: 10; width: 276px; max-height: calc(100% - 20px); overflow-y: auto; border-radius: 10px; border: 1px solid var(--border-strong, var(--border)); background: var(--popover); box-shadow: 0 10px 28px var(--shadow); padding: 11px 12px; display: flex; flex-direction: column; gap: 12px; font-size: 12px"
           >
             <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); padding-bottom: 7px">
               <span style="font-weight: 600; font-size: 12.5px; color: var(--text)">Graph settings</span>
               <button
                 type="button"
-                class="ghost-tool"
-                style="padding: 1px 6px; font-size: 12px"
+                class="icon-btn"
                 title="Close settings"
+                aria-label="Close settings"
                 onClick={() => setSettingsOpen(false)}
               >
-                ×
+                <IconX size={14} />
               </button>
             </div>
 
@@ -1988,12 +1990,12 @@ export function GraphModal(props: GraphModalProps) {
                             </Show>
                             <button
                               type="button"
-                              class="ghost-tool"
-                              style="padding: 1px 5px; font-size: 11px"
+                              class="icon-btn"
                               title="Remove color group"
+                              aria-label="Remove color group"
                               onClick={() => removeColorGroup(group.id)}
                             >
-                              ×
+                              <IconX size={13} />
                             </button>
                           </div>
                           <div style="display: flex; align-items: center; gap: 4px; padding-left: 2px">
@@ -2104,7 +2106,7 @@ export function GraphModal(props: GraphModalProps) {
             <div
               role="dialog"
               aria-label="Unresolved note"
-              style="position: absolute; left: 0; right: 0; bottom: 16px; margin-inline: auto; z-index: 11; width: min(360px, calc(100% - 28px)); border-radius: 10px; border: 1px solid var(--border-strong, var(--border)); background: var(--surface-elevated, var(--surface)); box-shadow: 0 10px 28px var(--shadow); padding: 11px 13px; display: flex; flex-direction: column; gap: 8px; font-size: 12px"
+              style="position: absolute; left: 0; right: 0; bottom: 16px; margin-inline: auto; z-index: 11; width: min(360px, calc(100% - 28px)); border-radius: 10px; border: 1px solid var(--border-strong, var(--border)); background: var(--popover); box-shadow: 0 10px 28px var(--shadow); padding: 11px 13px; display: flex; flex-direction: column; gap: 8px; font-size: 12px"
             >
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
                 <div style="font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
@@ -2112,11 +2114,11 @@ export function GraphModal(props: GraphModalProps) {
                 </div>
                 <button
                   type="button"
-                  class="ghost-tool"
-                  style="padding: 1px 6px"
+                  class="icon-btn"
+                  aria-label="Close"
                   onClick={() => setUnresolvedPrompt(null)}
                 >
-                  ×
+                  <IconX size={14} />
                 </button>
               </div>
               <div class="muted" style="font-size: 11.5px">

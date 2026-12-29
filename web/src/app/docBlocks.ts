@@ -13,7 +13,7 @@ import {
   type TrackrNode,
   type Workspace,
 } from "../api";
-import { emptyCanvasJson } from "../canvasDiagram";
+import { emptyCanvasJson } from "../canvasBody";
 import type { CreateModalState } from "./modalState";
 import { isCollectionPage } from "../pageView";
 import { PAGE_TILE } from "../pageTile";

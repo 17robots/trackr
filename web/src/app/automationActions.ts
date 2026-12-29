@@ -21,15 +21,13 @@ import {
 } from "../api";
 import { canRunAutomation } from "./access";
 import {
-  encodeAutomationConfig,
   needsInputs,
   needsToken,
   parseAutomationBlock,
   RUN_TOKEN_KEY,
   type Automation,
   type AutomationDraft,
-} from "../automations/model";
-import { syncIntegrationPacksToCatalog } from "../automations/providerCatalog";
+} from "../automations/runtime";
 
 // Automations as the app sees them: the list (from blocks), run history and
 // secrets (from the server, which runs everything), and the actions behind
@@ -101,6 +99,7 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     if (!ws) return null;
     try {
       markLocalMutation();
+      const { encodeAutomationConfig } = await import("../automations/model");
       const block = { kind: "automation", config_dcf: encodeAutomationConfig(draft) };
       // A new automation is made by core add_block (no row: nothing is placed).
       const saved = existing
@@ -348,6 +347,7 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
       const res = await client().listAutomationRuns(ws.id, { limit: 100 });
       setRuns(res.runs);
       lastSeenRunId = Math.max(lastSeenRunId, res.runs[0]?.id ?? 0);
+      syncRunPollTimer();
     } catch {
       // History is optional; the next poll retries.
     }
@@ -355,49 +355,110 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
 
   const POLL_PAGE = 50;
 
+  let pollRunsInFlight = false;
+  let pollRunsPending = false;
+
   /** Picks up runs started elsewhere (events, schedules, webhooks) and announces notifications and failures. */
   async function pollRuns() {
-    const ws = workspace();
-    if (!ws || document.visibilityState !== "visible") return;
-    if (ws.id !== runsWorkspaceId) {
-      runsWorkspaceId = ws.id;
-      lastSeenRunId = -1;
-      ownRunIds.clear();
-      setRuns([]);
-      setSecrets([]);
-    }
-    if (automations().length === 0) return;
-    if (lastSeenRunId < 0) {
-      await refreshRuns();
+    if (pollRunsInFlight) {
+      pollRunsPending = true;
       return;
     }
+    pollRunsInFlight = true;
     try {
-      // With sinceId the server answers oldest first, a page at a time, so
-      // keep paging until a short page: no run is skipped however many ran.
-      for (let page = 0; page < 20; page++) {
-        const res = await client().listAutomationRuns(ws.id, { sinceId: lastSeenRunId, limit: POLL_PAGE });
-        if (workspace()?.id !== ws.id) return;
-        if (res.runs.length === 0) return;
-        lastSeenRunId = Math.max(lastSeenRunId, ...res.runs.map((r) => r.id));
-        const newest = [...res.runs].sort((x, y) => y.id - x.id);
-        setRuns((prev) => [...newest, ...prev.filter((r) => !newest.some((n) => n.id === r.id))].slice(0, 200));
-        for (const r of res.runs) {
-          if (ownRunIds.has(r.id)) continue;
-          if (r.status === "error") showToast(`Automation “${r.automation_name}” failed: ${r.summary}`);
-          else if (r.steps.some((s) => s.kind === "notify")) showToast(r.summary);
+      do {
+        pollRunsPending = false;
+        const ws = workspace();
+        if (!ws || document.visibilityState !== "visible") return;
+        if (ws.id !== runsWorkspaceId) {
+          runsWorkspaceId = ws.id;
+          lastSeenRunId = -1;
+          ownRunIds.clear();
+          setRuns([]);
+          setSecrets([]);
         }
-        if (res.runs.length < POLL_PAGE) return;
-      }
-    } catch {
-      // Silent: retried on the next interval.
+        if (automations().length === 0) return;
+        if (lastSeenRunId < 0) {
+          await refreshRuns();
+          continue;
+        }
+        try {
+          // With sinceId the server answers oldest first, a page at a time, so
+          // keep paging until a short page: no run is skipped however many ran.
+          for (let page = 0; page < 20; page++) {
+            const res = await client().listAutomationRuns(ws.id, { sinceId: lastSeenRunId, limit: POLL_PAGE });
+            if (workspace()?.id !== ws.id) return;
+            if (res.runs.length === 0) break;
+            lastSeenRunId = Math.max(lastSeenRunId, ...res.runs.map((r) => r.id));
+            const newest = [...res.runs].sort((x, y) => y.id - x.id);
+            setRuns((prev) => [...newest, ...prev.filter((r) => !newest.some((n) => n.id === r.id))].slice(0, 200));
+            syncRunPollTimer();
+            for (const r of res.runs) {
+              if (ownRunIds.has(r.id)) continue;
+              if (r.status === "error") showToast(`Automation “${r.automation_name}” failed: ${r.summary}`);
+              else if (r.steps.some((s) => s.kind === "notify")) showToast(r.summary);
+            }
+            if (res.runs.length < POLL_PAGE) break;
+          }
+        } catch {
+          // Silent: retried on the next interval.
+        }
+      } while (pollRunsPending);
+    } finally {
+      pollRunsInFlight = false;
     }
+  }
+
+  let runPollTimer: number | undefined;
+  let trailingPollTimer: number | undefined;
+  let runSseDebounceTimer: number | undefined;
+
+  function syncRunPollTimer() {
+    const hasRunning = runs().some((r) => (r.status as string) === "running");
+    if (hasRunning && runPollTimer === undefined) {
+      runPollTimer = window.setInterval(() => void pollRuns(), 5000);
+    } else if (!hasRunning && runPollTimer !== undefined) {
+      window.clearInterval(runPollTimer);
+      runPollTimer = undefined;
+    }
+  }
+
+  function notifyRemoteEvents() {
+    if (automations().length === 0) return;
+    void pollRuns();
+    if (trailingPollTimer !== undefined) window.clearTimeout(trailingPollTimer);
+    trailingPollTimer = window.setTimeout(() => {
+      trailingPollTimer = undefined;
+      void pollRuns();
+    }, 600);
   }
 
   function startRunPolling(): () => void {
     lastSeenRunId = -1;
-    void pollRuns();
-    const timer = window.setInterval(() => void pollRuns(), 5000);
-    return () => window.clearInterval(timer);
+    void pollRuns().then(() => syncRunPollTimer());
+    const onRunEvent = () => {
+      if (runSseDebounceTimer !== undefined) return;
+      runSseDebounceTimer = window.setTimeout(() => {
+        runSseDebounceTimer = undefined;
+        void pollRuns();
+      }, 60);
+    };
+    window.addEventListener("trackr:automation-run", onRunEvent);
+    return () => {
+      window.removeEventListener("trackr:automation-run", onRunEvent);
+      if (runSseDebounceTimer !== undefined) {
+        window.clearTimeout(runSseDebounceTimer);
+        runSseDebounceTimer = undefined;
+      }
+      if (runPollTimer !== undefined) {
+        window.clearInterval(runPollTimer);
+        runPollTimer = undefined;
+      }
+      if (trailingPollTimer !== undefined) {
+        window.clearTimeout(trailingPollTimer);
+        trailingPollTimer = undefined;
+      }
+    };
   }
 
   async function refreshSecrets() {
@@ -452,7 +513,10 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
       const res = await client().listIntegrations(ws.id);
       const packs = res.packs ?? [];
       setIntegrationPacks(packs);
-      syncIntegrationPacksToCatalog(packs);
+      if (packs.length > 0) {
+        const { syncIntegrationPacksToCatalog } = await import("../automations/providerCatalog");
+        syncIntegrationPacksToCatalog(packs);
+      }
       return { packs, registry_url: res.registry_url ?? "" };
     } catch {
       return { packs: integrationPacks(), registry_url: "" };
@@ -703,6 +767,8 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     automations,
     runs,
     refreshRuns,
+    pollRuns,
+    notifyRemoteEvents,
     startRunPolling,
     secrets,
     refreshSecrets,

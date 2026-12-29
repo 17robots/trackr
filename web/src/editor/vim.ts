@@ -1,44 +1,59 @@
 import type { EditorView } from "@codemirror/view";
-import {
-  closeFoldAtCursor,
-  foldAll,
-  openFoldAtCursor,
-  toggleFoldAtCursor,
-  unfoldAll,
-} from "./headingFold";
 import { runVimWrite } from "./vimWrite";
+import {
+  dispatchVimExEvent,
+  VIM_EX_EVENT,
+  type VimExCommandName,
+  type VimExEventDetail,
+} from "./vimEvents";
 
 export { setActiveVimWriteHandler } from "./vimWrite";
+export {
+  dispatchVimExEvent,
+  VIM_EX_EVENT,
+  type VimExCommandName,
+  type VimExEventDetail,
+};
 
 /* ============================================================================
  * Lazy CodeMirror 6 Vim Runtime
- * Keeps the 424 kB @replit/codemirror-vim bundle completely off mobile/non-Vim
- * devices while still allowing desktop Vim users to preload it immediately.
+ * Keeps the @replit/codemirror-vim bundle completely off mobile/non-Vim
+ * devices while still allowing desktop Vim users to preload it on demand.
  * ============================================================================ */
 
 export type VimRuntime = typeof import("@replit/codemirror-vim");
 
-export const VIM_EX_EVENT = "trackr:vim-ex";
-
-export type VimExCommandName = "q" | "wq" | "sp" | "vsp";
-
-export interface VimExEventDetail {
-  command: VimExCommandName;
-  args?: string[];
-}
-
-export function dispatchVimExEvent(command: VimExCommandName, args?: string[]) {
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(
-    new CustomEvent<VimExEventDetail>(VIM_EX_EVENT, {
-      detail: { command, ...(args && args.length > 0 ? { args } : {}) },
-    }),
-  );
-}
+type HeadingFoldModule = typeof import("./headingFold");
 
 let cachedVim: VimRuntime | null = null;
 let loadingVim: Promise<VimRuntime> | null = null;
+let cachedFold: HeadingFoldModule | null = null;
+let loadingFold: Promise<HeadingFoldModule> | null = null;
 const registeredVimObjects = new WeakSet<object>();
+
+function loadHeadingFold(): Promise<HeadingFoldModule> {
+  if (cachedFold) return Promise.resolve(cachedFold);
+  if (!loadingFold) {
+    loadingFold = import("./headingFold").then((mod) => {
+      cachedFold = mod;
+      return mod;
+    });
+  }
+  return loadingFold;
+}
+
+function runFoldAction(
+  cm: { cm6?: unknown } | undefined,
+  action: "toggleFoldAtCursor" | "openFoldAtCursor" | "closeFoldAtCursor" | "foldAll" | "unfoldAll",
+) {
+  const view = cm?.cm6 as EditorView | undefined;
+  if (!view) return;
+  if (cachedFold) {
+    cachedFold[action](view);
+    return;
+  }
+  void loadHeadingFold().then((mod) => mod[action](view));
+}
 
 export function getLoadedVim(): VimRuntime | null {
   return cachedVim;
@@ -77,24 +92,19 @@ export function ensureVimExCommands(mod?: VimRuntime | null) {
     typeof runtime.Vim.mapCommand === "function"
   ) {
     runtime.Vim.defineAction("trackrFoldToggle", (cm) => {
-      const view = cm?.cm6 as EditorView | undefined;
-      if (view) toggleFoldAtCursor(view);
+      runFoldAction(cm, "toggleFoldAtCursor");
     });
     runtime.Vim.defineAction("trackrFoldOpen", (cm) => {
-      const view = cm?.cm6 as EditorView | undefined;
-      if (view) openFoldAtCursor(view);
+      runFoldAction(cm, "openFoldAtCursor");
     });
     runtime.Vim.defineAction("trackrFoldClose", (cm) => {
-      const view = cm?.cm6 as EditorView | undefined;
-      if (view) closeFoldAtCursor(view);
+      runFoldAction(cm, "closeFoldAtCursor");
     });
     runtime.Vim.defineAction("trackrFoldAll", (cm) => {
-      const view = cm?.cm6 as EditorView | undefined;
-      if (view) foldAll(view);
+      runFoldAction(cm, "foldAll");
     });
     runtime.Vim.defineAction("trackrUnfoldAll", (cm) => {
-      const view = cm?.cm6 as EditorView | undefined;
-      if (view) unfoldAll(view);
+      runFoldAction(cm, "unfoldAll");
     });
 
     runtime.Vim.mapCommand("za", "action", "trackrFoldToggle", {}, { context: "normal" });
@@ -108,7 +118,7 @@ export function ensureVimExCommands(mod?: VimRuntime | null) {
 export function loadVimRuntime(): Promise<VimRuntime> {
   if (cachedVim) return Promise.resolve(cachedVim);
   if (!loadingVim) {
-    loadingVim = import("@replit/codemirror-vim").then((mod) => {
+    loadingVim = Promise.all([import("@replit/codemirror-vim"), loadHeadingFold()]).then(([mod]) => {
       cachedVim = mod;
       ensureVimExCommands(mod);
       return mod;

@@ -1,7 +1,7 @@
 import { createMemo, For, Show, type Element as SolidElement } from "solid-js";
 import type { TrackrNode } from "../api";
 import type { Automation } from "../automations/model";
-import { shallowArrayEqual } from "../reactive";
+import { createSetSelector, shallowArrayEqual } from "../reactive";
 import {
   flattenGroupedTableItems,
   VIRTUAL_TABLE_MIN_ROWS,
@@ -113,8 +113,11 @@ export function ListView(props: ListViewProps) {
     },
   );
 
+  const EMPTY_SELECTED_IDS: ReadonlySet<number> = new Set();
+  const isRowSelected = createSetSelector(() => props.selectedIdSet ?? EMPTY_SELECTED_IDS);
+
   function renderRow(n: TrackrNode) {
-    const isChecked = () => Boolean(props.selectedIdSet?.has(n.id));
+    const isChecked = () => isRowSelected(n.id);
     const rowActions = createMemo(() =>
       props.onRunRowAction ? (props.rowActionsForNode?.(n) ?? []) : [],
     );

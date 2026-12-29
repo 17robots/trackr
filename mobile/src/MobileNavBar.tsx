@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useState } from "react";
+import React, { memo, useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -21,13 +21,14 @@ export interface MobileNavBarProps {
   onGoBack: () => void;
   onGoForward: () => void;
   onOpenCapture: () => void;
+  onLongPressCapture?: () => void;
   onOpenSearch: () => void;
   onOpenTabs: () => void;
   onRetrySync?: () => void;
   isViewer?: boolean;
 }
 
-export function MobileNavBar({
+export const MobileNavBar = memo(function MobileNavBar({
   tabsOpen = false,
   tabsCount,
   canGoBack,
@@ -38,6 +39,7 @@ export function MobileNavBar({
   onGoBack,
   onGoForward,
   onOpenCapture,
+  onLongPressCapture,
   onOpenSearch,
   onOpenTabs,
   onRetrySync,
@@ -160,17 +162,27 @@ export function MobileNavBar({
           />
         </Pressable>
 
-        {/* 3. Capture / New (+) */}
+        {/* 3. Capture / New (+) — tap for picker, long-press for instant blank note */}
         {!isViewer && (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="New page or item"
+            accessibilityHint={onLongPressCapture ? "Long press to create a blank note immediately" : undefined}
             hitSlop={4}
+            delayLongPress={320}
             style={({ pressed }) => [styles.railBtn, pressed && styles.pressed]}
             onPress={() => {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
               onOpenCapture();
             }}
+            onLongPress={
+              onLongPressCapture
+                ? () => {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                    onLongPressCapture();
+                  }
+                : undefined
+            }
           >
             <View
               style={[
@@ -235,7 +247,7 @@ export function MobileNavBar({
       </View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   wrap: {

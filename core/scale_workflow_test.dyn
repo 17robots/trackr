@@ -408,3 +408,399 @@ fn test_two_way_sync_bindings_and_conflict_reconciliation() {
     testing.expect(d3.direction == .PullRemote, "remote policy always pulls remote on conflict")
   }
 }
+
+fn test_large_collection_query_binary_search_grouping_and_pagination() {
+  region r(label: "test.col_query_large", limit: 64 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Scale") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Ledger" }) catch {
+      testing.expect(false, "host failed")
+      return
+    }
+    blk := upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: host.id,
+      kind: "collection",
+      config_dcf: "title = Ledger\nscope = local\n",
+    }, "test") catch {
+      testing.expect(false, "block failed")
+      return
+    }
+    statuses: [4]str = ["Open", "open", "Won", "Lost"]
+    for i in 0..160 {
+      st := statuses[i % 4]
+      amt := #cast(f64, i + 1)
+      amt_s := strings.format("{}", i + 1)
+      _ = create_page(eng, .{
+        workspace_id: ws.id,
+        title: strings.format("Deal {}", i + 1),
+        body_md: strings.format("Full body for deal {}", i + 1),
+        collection_block: blk.id,
+        props: [
+          .{ key: "Status", val_type: .String, val_text: st, val_dcf: st },
+          .{ key: "Amount", val_type: .Float, val_text: amt_s, val_num: orm.some<f64>(amt), val_dcf: amt_s },
+        ],
+      }) catch {
+        testing.expect(false, "row create failed")
+        return
+      }
+    }
+
+    res := run_block_collection_query(eng, .{
+      workspace_id: ws.id,
+      block_id: blk.id,
+      sort_field: "Amount",
+      sort_desc: true,
+      group_by: "Status",
+      agg_field: "Amount",
+      offset: 10,
+      limit: 25,
+      omit_body: true,
+      unrestricted_read: true,
+    }) catch {
+      testing.expect(false, "run_block_collection_query failed")
+      return
+    }
+    testing.expect_equal(res.total, 160, "total matched 160 rows")
+    testing.expect(res.has_more, "page has_more = true")
+    testing.expect_equal(res.nodes.len, 25, "page returned 25 rows")
+    testing.expect_equal(res.body_omitted.len, 25, "body_omitted flags present")
+    testing.expect(res.body_omitted[0], "omit_body marks rows omitted")
+    testing.expect(res.nodes[0].title == "Deal 150", "offset=10 desc starts at Deal 150")
+    testing.expect(res.nodes[24].title == "Deal 126", "25th item is Deal 126")
+    testing.expect_equal(res.props.len, 50, "page_props contains exactly 2 props x 25 page rows")
+    // Case-insensitive grouping folds "Open" and "open" into one bucket (80 rows), plus Won (40) and Lost (40).
+    testing.expect_equal(res.groups.len, 3, "3 case-folded group buckets")
+    testing.expect_equal(res.groups[0].stats.count, 80, "Open+open bucket has 80 items")
+    testing.expect(res.summary.sum == 12880.0, "sum(1..160) == 12880")
+  }
+}
+
+fn test_acl_single_node_and_hidden_set_parity_deep_tree() {
+  region r(label: "test.acl_deep_parity", limit: 32 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "DeepACL") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    // Build a 12-level deep chain plus an open sibling branch.
+    chain: [12]Node
+    parent_opt := orm.none<i64>()
+    for i in 0..12 {
+      n := create_node(eng, .{
+        workspace_id: ws.id,
+        parent_id: parent_opt,
+        title: strings.format("Level {}", i),
+      }) catch {
+        testing.expect(false, "create chain node failed")
+        return
+      }
+      chain[i] = n
+      parent_opt = orm.some<i64>(n.id)
+    }
+    open_sibling := create_node(eng, .{ workspace_id: ws.id, title: "Public Sibling" }) catch {
+      testing.expect(false, "create sibling failed")
+      return
+    }
+
+    // Rules across the deep chain:
+    //   Level 1: * -> none (blocks everyone below Level 1)
+    //   Level 3: Alice -> view (mixed-case write normalized; overrides * -> none for levels 3..5)
+    //   Level 6: * -> none (re-denies everyone below Level 6, including alice!)
+    //   Level 8: alice -> edit (re-grants edit to alice for levels 8..11)
+    //   Level 10: bob -> view (grants view to bob for levels 10..11)
+    _ = set_page_acl(eng, ws.id, chain[1].id, "*", "none") catch .{}
+    _ = set_page_acl(eng, ws.id, chain[3].id, "Alice", "view") catch .{}
+    _ = set_page_acl(eng, ws.id, chain[6].id, "*", "none") catch .{}
+    _ = set_page_acl(eng, ws.id, chain[8].id, "alice", "edit") catch .{}
+    _ = set_page_acl(eng, ws.id, chain[10].id, "bob", "view") catch .{}
+
+    users: [3]str = ["alice", "Alice", "bob"]
+    for u in users {
+      hidden := hidden_node_ids_for_user(eng, ws.id, u, false)
+      defer #clear(&hidden)
+      for i in 0..12 {
+        nid := chain[i].id
+        is_hid := hidden[nid] catch false
+        can_r := can_user_read_node(eng, ws.id, nid, u, false)
+        testing.expect(can_r == !is_hid, "single-node can_user_read_node matches hidden_node_ids_for_user")
+      }
+      testing.expect(can_user_read_node(eng, ws.id, open_sibling.id, u, false), "open sibling readable")
+      testing.expect(!(open_sibling.id in hidden), "open sibling not in hidden set")
+    }
+
+    // Verify exact read/edit matrix across levels for alice and bob:
+    testing.expect(can_user_read_node(eng, ws.id, chain[0].id, "alice", false), "alice reads L0")
+    testing.expect(!can_user_read_node(eng, ws.id, chain[2].id, "alice", false), "alice blocked at L2 (* -> none at L1)")
+    testing.expect(can_user_read_node(eng, ws.id, chain[5].id, "alice", false), "alice reads L5 (inherited view from L3)")
+    testing.expect(!can_user_edit_node(eng, ws.id, chain[5].id, "alice", false), "alice cannot edit L5 (view-only)")
+    testing.expect(!can_user_read_node(eng, ws.id, chain[7].id, "alice", false), "alice blocked at L7 (closer * -> none at L6)")
+    testing.expect(can_user_read_node(eng, ws.id, chain[11].id, "alice", false), "alice reads L11 (edit at L8)")
+    testing.expect(can_user_edit_node(eng, ws.id, chain[11].id, "alice", false), "alice edits L11 (edit at L8)")
+
+    testing.expect(!can_user_read_node(eng, ws.id, chain[9].id, "bob", false), "bob blocked at L9")
+    testing.expect(can_user_read_node(eng, ws.id, chain[11].id, "bob", false), "bob reads L11 (view at L10)")
+    testing.expect(!can_user_edit_node(eng, ws.id, chain[11].id, "bob", false), "bob cannot edit L11 (view-only)")
+  }
+}
+
+fn assert_collection_query_parity(eng: *const Engine, q: BlockCollectionQuery, expect_sql: bool, label: str) {
+  region parity_reg(label: "test.col_parity", limit: 32 * 1024 * 1024) {
+    used_sql := false
+    sql_res := try_run_block_collection_query_sql(eng, q, &used_sql) catch {
+      testing.expect(false, strings.format("{}: sql path errored", label))
+      return
+    }
+    testing.expect(used_sql == expect_sql, strings.format("{}: used_sql mismatch", label))
+    mem_res := run_block_collection_query_in_memory(eng, q) catch {
+      testing.expect(false, strings.format("{}: mem path errored", label))
+      return
+    }
+    got := mem_res
+    if used_sql {
+      got = sql_res
+    } else {
+      got = run_block_collection_query(eng, q) catch {
+        testing.expect(false, strings.format("{}: run_block_collection_query fallback errored", label))
+        return
+      }
+    }
+    testing.expect_equal(got.total, mem_res.total, strings.format("{}: total parity", label))
+    testing.expect_equal(got.offset, mem_res.offset, strings.format("{}: offset parity", label))
+    testing.expect_equal(got.limit, mem_res.limit, strings.format("{}: limit parity", label))
+    testing.expect(got.has_more == mem_res.has_more, strings.format("{}: has_more parity", label))
+    testing.expect_equal(got.summary.count, mem_res.summary.count, strings.format("{}: summary.count parity", label))
+    testing.expect_equal(got.nodes.len, mem_res.nodes.len, strings.format("{}: nodes.len parity", label))
+    testing.expect_equal(got.body_omitted.len, mem_res.body_omitted.len, strings.format("{}: body_omitted.len parity", label))
+    for i in 0..got.nodes.len {
+      testing.expect_equal(got.nodes[i].id, mem_res.nodes[i].id, strings.format("{}: node[{}].id parity", label, i))
+      testing.expect_equal(got.nodes[i].title, mem_res.nodes[i].title, strings.format("{}: node[{}].title parity", label, i))
+      testing.expect_equal(got.nodes[i].body_md, mem_res.nodes[i].body_md, strings.format("{}: node[{}].body_md parity", label, i))
+      if i < got.body_omitted.len {
+        testing.expect(got.body_omitted[i] == mem_res.body_omitted[i], strings.format("{}: body_omitted[{}] parity", label, i))
+      }
+    }
+    testing.expect_equal(got.models.len, mem_res.models.len, strings.format("{}: models.len parity", label))
+    for i in 0..got.models.len {
+      testing.expect_equal(got.models[i].node_id, mem_res.models[i].node_id, strings.format("{}: models[{}].node_id parity", label, i))
+      testing.expect_equal(got.models[i].name, mem_res.models[i].name, strings.format("{}: models[{}].name parity", label, i))
+    }
+    testing.expect_equal(got.props.len, mem_res.props.len, strings.format("{}: props.len parity", label))
+    for i in 0..got.props.len {
+      testing.expect_equal(got.props[i].node_id, mem_res.props[i].node_id, strings.format("{}: props[{}].node_id parity", label, i))
+      testing.expect_equal(got.props[i].key, mem_res.props[i].key, strings.format("{}: props[{}].key parity", label, i))
+      testing.expect_equal(got.props[i].val_text, mem_res.props[i].val_text, strings.format("{}: props[{}].val_text parity", label, i))
+    }
+  }
+}
+
+fn test_collection_query_sql_pushdown_exact_parity_and_scale() {
+  region r(label: "test.col_sql_pushdown", limit: 64 * 1024 * 1024) {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "PushdownParity") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+    _ = upsert_model(eng, .{
+      workspace_id: ws.id,
+      name: "task",
+      schema_dcf: "Status?: string\nAmount?: float\nDone?: bool\n",
+    }) catch {
+      testing.expect(false, "upsert_model failed")
+      return
+    }
+
+    root := create_node(eng, .{ workspace_id: ws.id, title: "Workspace Root" }) catch .{}
+    sub_folder := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(root.id), title: "Sub Folder" }) catch .{}
+    deep_folder := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(sub_folder.id), title: "Deep Folder" }) catch .{}
+
+    blk_local := upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: root.id,
+      kind: "collection",
+      config_dcf: "title = Local\nscope = local\n",
+    }, "test") catch .{}
+    blk_subtree := upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: root.id,
+      kind: "collection",
+      config_dcf: "title = Subtree\nscope = subtree\n",
+    }, "test") catch .{}
+    blk_global_model := upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: root.id,
+      kind: "collection",
+      config_dcf: "title = GlobalTasks\nscope = global\nmodel = task\n",
+    }, "test") catch .{}
+    blk_tagged := upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: root.id,
+      kind: "collection",
+      config_dcf: "title = Tagged\nscope = local\ncollection_tag = sprint1\n",
+    }, "test") catch .{}
+
+    // Seed diverse rows across local, subtree, deep, trashed, template, tiled, and model-attached nodes.
+    statuses: [4]str = ["Open", "Won", "Lost", ""]
+    for i in 0..40 {
+      parent := root.id
+      if i % 3 == 1 { parent = sub_folder.id }
+      if i % 3 == 2 { parent = deep_folder.id }
+      st := statuses[i % 4]
+      done_txt := "false"
+      if i % 2 == 0 { done_txt = "yes" }
+      has_amt := (i % 5) != 0
+      props: [..]PropInput
+      if st.len > 0 {
+        #push(&props, .{ key: "Status", val_type: .String, val_text: st, val_dcf: st })
+      }
+      if has_amt {
+        amt := #cast(f64, (i * 17) % 100 + 1)
+        amt_s := strings.format("{}", (i * 17) % 100 + 1)
+        #push(&props, .{ key: "Amount", val_type: .Float, val_text: amt_s, val_num: orm.some<f64>(amt), val_dcf: amt_s })
+      }
+      if i % 4 != 3 {
+        #push(&props, .{ key: "Done", val_type: .Bool, val_text: done_txt, val_bool: orm.some<bool>(i % 2 == 0), val_dcf: done_txt })
+      }
+      if i % 5 == 0 {
+        #push(&props, .{ key: "_collection", val_type: .String, val_text: "sprint1", val_dcf: "sprint1" })
+      }
+      #push(&props, .{ key: "_internal_note", val_type: .String, val_text: "secretneedle", val_dcf: "secretneedle" })
+      mods: []const str
+      if i % 2 == 0 { mods = ["task"] }
+      n := create_node(eng, .{
+        workspace_id: ws.id,
+        parent_id: orm.some<i64>(parent),
+        title: strings.format("Item {} {}", 10 + i, st),
+        body_md: strings.format("Body text for item {}", i),
+        models: mods,
+        props: props[..],
+      }) catch {
+        testing.expect(false, "seed create_node failed")
+        return
+      }
+      if i == 3 {
+        _ = set_prop(eng, ws.id, n.id, .{ key: "_trashed", val_text: "true" }, "test") catch {}
+      }
+      if i == 6 {
+        _ = set_prop(eng, ws.id, n.id, .{ key: "_page_template", val_text: "true" }, "test") catch {}
+      }
+      if i == 9 {
+        _ = upsert_block(eng, .{
+          workspace_id: ws.id,
+          container_id: root.id,
+          kind: "page",
+          config_dcf: strings.format("node_id = {}\n", n.id),
+        }, "test") catch .{}
+      }
+    }
+
+    // 1. Scopes: local, subtree, global+model, local+collection_tag
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_local.id, limit: 10, offset: 0, omit_body: true, unrestricted_read: true }, true, "local default")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, limit: 15, offset: 5, omit_body: false, unrestricted_read: true }, true, "subtree page2 full body")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_global_model.id, limit: 12, offset: 0, omit_body: true, unrestricted_read: true }, true, "global model")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_tagged.id, limit: 10, offset: 0, omit_body: true, unrestricted_read: true }, true, "local tag")
+
+    // 2. Sorting: title ASC/DESC, updated_at DESC, Amount ASC/DESC (with NULLs), Status ASC/DESC (with missing)
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, sort_field: "title", sort_desc: false, limit: 12, offset: 0, omit_body: true, unrestricted_read: true }, true, "sort title asc")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, sort_field: "title", sort_desc: true, limit: 12, offset: 4, omit_body: true, unrestricted_read: true }, true, "sort title desc")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, sort_field: "updated_at", sort_desc: true, limit: 10, offset: 0, omit_body: true, unrestricted_read: true }, true, "sort updated_at desc")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, sort_field: "Amount", sort_desc: false, limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "sort Amount asc")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, sort_field: "Amount", sort_desc: true, limit: 20, offset: 5, omit_body: true, unrestricted_read: true }, true, "sort Amount desc")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, sort_field: "Status", sort_desc: false, limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "sort Status asc")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, sort_field: "Status", sort_desc: true, limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "sort Status desc")
+
+    // 3. Search (matches title/props, ignores _internal_note)
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, search: "won", limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "search won")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, search: "secretneedle", limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "search ignores underscore props")
+
+    // 4. Filters: is, is_not, contains, is_empty, is_not_empty, gt, lt, is_any_of, is_none_of, boolean canonicals, OR-join
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, filters: [.{ field: "Status", op: "is", value: "open" }], sort_field: "Amount", sort_desc: true, limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "filter is")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, filters: [.{ field: "Status", op: "is_not", value: "Lost" }], limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "filter is_not")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, filters: [.{ field: "Status", op: "is_empty" }], limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "filter is_empty")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, filters: [.{ field: "Status", op: "is_not_empty" }], limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "filter is_not_empty")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, filters: [.{ field: "title", op: "contains", value: "Item 1" }], limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "filter title contains")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, filters: [.{ field: "Amount", op: "gt", value: "50" }, .{ field: "Amount", op: "lt", value: "90" }], sort_field: "Amount", sort_desc: false, limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "filter Amount gt+lt")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, filters: [.{ field: "Done", op: "is", value: "true" }], limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "filter bool true")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, filters: [.{ field: "Done", op: "is", value: "false" }], limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "filter bool false (includes missing)")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, filters: [.{ field: "Status", op: "is_any_of", value: "Won, Lost" }], limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "filter is_any_of")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, filters: [.{ field: "Status", op: "is_none_of", value: "Won, Lost" }], limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "filter is_none_of")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, filters: [.{ field: "Status", op: "is", value: "Won" }, .{ field: "Amount", op: "gt", value: "70", join: "or" }], limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "filter OR join")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, limit: 10, offset: 500, omit_body: true, unrestricted_read: true }, true, "offset beyond total")
+
+    // 5. Fallback cases (group_by, agg_field) seamlessly fall back to in-memory
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, group_by: "Status", agg_field: "Amount", limit: 10, offset: 0, omit_body: true, unrestricted_read: true }, false, "fallback group_by+agg")
+
+    // 6. Scale fixture: insert 1,000 additional rows directly and verify SQL pushdown paginates 25 rows accurately.
+    scale_host := create_node(eng, .{ workspace_id: ws.id, title: "Scale Host" }) catch .{}
+    scale_blk := upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: scale_host.id,
+      kind: "collection",
+      config_dcf: "title = Scale1K\nscope = local\n",
+    }, "test") catch .{}
+    tx := orm.begin(&eng.db) catch {
+      testing.expect(false, "begin scale tx failed")
+      return
+    }
+    for i in 0..1000 {
+      nid := 10000 + #cast(i64, i)
+      _ = orm.exec_sql(
+        &eng.db,
+        "INSERT INTO nodes (id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at) VALUES ({}, {}, {}, 'page', {}, '', 'text', '2026-12-29T00:00:00Z')",
+        nid,
+        ws.id,
+        scale_host.id,
+        strings.format("Row {}", 1000 + i),
+      ) catch 0
+      _ = orm.exec_sql(
+        &eng.db,
+        "INSERT INTO node_props (node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf) VALUES ({}, {}, 'Score', 'float', {}, {}, NULL, {})",
+        nid,
+        ws.id,
+        strings.format("{}", i),
+        #cast(f64, i),
+        strings.format("{}", i),
+      ) catch 0
+    }
+    orm.commit(&tx) catch {}
+
+    used_scale := false
+    scale_res := try_run_block_collection_query_sql(eng, .{
+      workspace_id: ws.id,
+      block_id: scale_blk.id,
+      filters: [.{ field: "Score", op: "gt", value: "499" }],
+      sort_field: "Score",
+      sort_desc: true,
+      offset: 10,
+      limit: 25,
+      omit_body: true,
+      unrestricted_read: true,
+    }, &used_scale) catch {
+      testing.expect(false, "scale SQL pushdown failed")
+      return
+    }
+    testing.expect(used_scale, "1k scale query used SQL pushdown")
+    testing.expect_equal(scale_res.total, 500, "500 rows with Score > 499")
+    testing.expect(scale_res.has_more, "scale page has_more")
+    testing.expect_equal(scale_res.nodes.len, 25, "scale page returns 25 rows")
+    testing.expect_equal(scale_res.nodes[0].title, "Row 1989", "desc offset 10 starts at Row 1989")
+    testing.expect_equal(scale_res.nodes[24].title, "Row 1965", "25th item is Row 1965")
+    testing.expect_equal(scale_res.props.len, 25, "only 25 page props loaded (not 1,000)")
+  }
+}

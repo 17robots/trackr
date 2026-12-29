@@ -89,7 +89,8 @@ import {
 } from "./markdownHelpers";
 
 export { checklistStatsOf };
-import { isCanvasPageNode, joinCanvasBody, splitCanvasBody } from "./canvasDiagram";
+import { joinCanvasBody, splitCanvasBody } from "./canvasBody";
+import { isCanvasPageNode } from "./pageView";
 const BacklinksPanel = lazy(() => import("./editor/DocPanels"), { export: "BacklinksPanel" });
 const OutgoingLinksPanel = lazy(() => import("./editor/DocPanels"), { export: "OutgoingLinksPanel" });
 const PageCommentsPanel = lazy(() => import("./editor/DocPanels"), { export: "PageCommentsPanel" });
@@ -108,7 +109,8 @@ import type { NodePageViewProps } from "./NodePageView";
 import type { BodyChangeHow } from "./app/modalState";
 import { BLOCK_PLACE_REQUEST, type BlockPlaceRequest } from "./app/blockAdd";
 import { isSameLogicalNode } from "./app/optimisticNodes";
-import { getCachedAttachments, setCachedAttachments } from "./app/viewStateMemory";
+import { getCachedAttachmentsEntry, invalidateAttachmentCache, setCachedAttachments } from "./app/viewStateMemory";
+import { bodyLinksVersion, isNodeBodyOmitted, peekNodeBodyEntry, resolveNodeBody } from "./app/nodeBodyStore";
 
 const MarkdownEditor = lazy(() => import("./MarkdownEditor"), { export: "MarkdownEditor" });
 const PageHistoryModal = lazy(() => import("./modals/PageHistoryModal"), {
@@ -311,13 +313,21 @@ export function createPageBody(props: PageBodyProps) {
   /** The page the main editor's undo steps change, and its text for the editor's. */
   const mainUndoTarget = () => {
     const owner = loaded.owner() ?? props.node;
-    return { pageId: owner.id, label: `Edit "${owner.title}"`, bodyFor: (doc: string) => toBody(doc, (loaded.owner() ?? props.node).body_md) };
+    return {
+      pageId: owner.id,
+      label: `Edit "${owner.title}"`,
+      bodyFor: (doc: string) => {
+        const cur = loaded.owner() ?? props.node;
+        return toBody(doc, peekNodeBodyEntry(cur.id)?.body_md ?? cur.body_md);
+      },
+    };
   };
 
   /** The body with the markers, drafts included. */
   const displayBody = () => {
     const d = draft();
-    return d === null ? props.node.body_md : toBody(d, props.node.body_md);
+    const stored = resolveNodeBody(props.node);
+    return d === null ? stored : toBody(d, stored);
   };
   /**
    * What the editor shows: a text page's body (core places every block in
@@ -327,20 +337,53 @@ export function createPageBody(props: PageBodyProps) {
    */
   const editorText = createMemo(() => {
     const d = draft();
-    if (proseOnly()) return d ?? proseOutsideRows(storedProse(props.node.body_md));
-    return normalizeBlockMarkers(d ?? props.node.body_md, docBlocks());
+    const stored = resolveNodeBody(props.node);
+    if (proseOnly()) return d ?? proseOutsideRows(storedProse(stored));
+    const raw = d ?? stored;
+    if (docBlocks().length === 0 && !raw.includes(":::trackr-")) return raw;
+    return normalizeBlockMarkers(raw, docBlocks());
   });
-  const hasProse = () => stripAllEmbedMarkers(storedProse(displayBody())).trim().length > 0;
+  const [debouncedBody, setDebouncedBody] = createSignal(displayBody());
+  let debouncedBodyTimer: number | undefined;
+  let lastDebouncedNodeId: number | null = props.node.id;
+  createEffect(
+    () => ({ body: displayBody(), nodeId: props.node.id }),
+    ({ body: nextBody, nodeId }) => {
+      if (debouncedBodyTimer !== undefined) {
+        window.clearTimeout(debouncedBodyTimer);
+        debouncedBodyTimer = undefined;
+      }
+      if (nodeId !== lastDebouncedNodeId) {
+        lastDebouncedNodeId = nodeId;
+        setDebouncedBody(nextBody);
+        return;
+      }
+      debouncedBodyTimer = window.setTimeout(() => {
+        debouncedBodyTimer = undefined;
+        setDebouncedBody(nextBody);
+      }, 250);
+    },
+  );
+  onCleanup(() => {
+    if (debouncedBodyTimer !== undefined) {
+      window.clearTimeout(debouncedBodyTimer);
+      debouncedBodyTimer = undefined;
+    }
+  });
+  const hasProse = createMemo(() => stripAllEmbedMarkers(storedProse(debouncedBody())).trim().length > 0);
 
   // Saves editor text. Prose only keeps its draft while the editor has focus: the
   // stored body drops trailing blank lines, which must not move the cursor.
   // `how`: typed in the editor, or rows changed outside the text (one undo step either way).
   function save(text: string, owner = loaded.owner(), keepDraft = false, how?: BodyChangeHow) {
     setDraft(keepDraft ? text : null);
-    if (!owner || owner.body_omitted) return;
-    const next = toBody(text, owner.body_md);
-    if (next !== owner.body_md) {
-      if (owner.body_md.trim().length > 0) savePageSnapshot(owner.id, owner.title, owner.body_md);
+    if (!owner) return;
+    const entry = peekNodeBodyEntry(owner.id);
+    if (entry !== undefined ? entry.body_omitted : owner.body_omitted) return;
+    const ownerBody = entry !== undefined ? entry.body_md : owner.body_md;
+    const next = toBody(text, ownerBody);
+    if (next !== ownerBody) {
+      if (ownerBody.trim().length > 0) savePageSnapshot(owner.id, owner.title, ownerBody);
       props.onUpdateBody(owner, next, how);
     }
   }
@@ -356,10 +399,22 @@ export function createPageBody(props: PageBodyProps) {
   const flushOnUnload = () => {
     const owner = loaded.owner();
     const d = draft();
-    if (owner && !owner.body_omitted && d !== null) {
-      const next = toBody(d, owner.body_md);
-      if (next !== owner.body_md && owner.workspace_id > 0) {
-        queueOfflineBodyEdit(props.blobBaseUrl ?? "", owner.workspace_id, owner.id, next, owner.updated_at, owner.body_md);
+    if (owner && d !== null) {
+      const entry = peekNodeBodyEntry(owner.id);
+      const omitted = entry !== undefined ? entry.body_omitted : Boolean(owner.body_omitted);
+      if (!omitted) {
+        const ownerBody = entry !== undefined ? entry.body_md : owner.body_md;
+        const next = toBody(d, ownerBody);
+        if (next !== ownerBody && owner.workspace_id > 0) {
+          queueOfflineBodyEdit(
+            props.blobBaseUrl ?? "",
+            owner.workspace_id,
+            owner.id,
+            next,
+            entry?.updated_at ?? owner.updated_at,
+            ownerBody,
+          );
+        }
       }
     }
     flush();
@@ -384,14 +439,15 @@ export function createPageBody(props: PageBodyProps) {
     disposed = true;
   });
 
-  async function refreshAttachments(nodeId: number) {
+  async function refreshAttachments(nodeId: number, force = false) {
     if (!props.onListAttachments || nodeId <= 0) {
       setAttachments([]);
       return;
     }
-    const cached = getCachedAttachments(nodeId);
+    const cached = getCachedAttachmentsEntry(nodeId);
     // Clear previous page's attachments immediately on cache miss to prevent layout flicker.
-    setAttachments(cached ?? []);
+    setAttachments(cached?.items ?? []);
+    if (!force && cached?.fresh) return;
     try {
       const list = await props.onListAttachments(nodeId);
       setCachedAttachments(nodeId, list);
@@ -407,12 +463,16 @@ export function createPageBody(props: PageBodyProps) {
     setAttUploading(true);
     try {
       const att = await props.onUploadFile(file, nodeId);
-      if (att && isSameLogicalNode(props.node.id, nodeId)) {
-        setAttachments((prev) => {
-          const next = [att, ...prev.filter((a) => a.id !== att.id)];
-          setCachedAttachments(nodeId, next);
-          return next;
-        });
+      if (att) {
+        if (isSameLogicalNode(props.node.id, nodeId)) {
+          setAttachments((prev) => {
+            const next = [att, ...prev.filter((a) => a.id !== att.id)];
+            setCachedAttachments(nodeId, next);
+            return next;
+          });
+        } else {
+          invalidateAttachmentCache(nodeId);
+        }
       }
       return att;
     } finally {
@@ -510,8 +570,9 @@ export function createPageBody(props: PageBodyProps) {
   /** Clears the text; the blocks keep their markers and a canvas its diagram. */
   function clearText() {
     setDraft(null);
-    const next = proseOnly() ? toBody("", props.node.body_md) : "";
-    if (props.node.body_md !== next) props.onUpdateBody(props.node, next);
+    const curBody = peekNodeBodyEntry(props.node.id)?.body_md ?? props.node.body_md;
+    const next = proseOnly() ? toBody("", curBody) : "";
+    if (curBody !== next) props.onUpdateBody(props.node, next);
   }
 
   /**
@@ -629,7 +690,13 @@ export function createPageBody(props: PageBodyProps) {
 
   // --- Block rows: the text's marker lines, drawn by the block surface ---
 
-  const rows = createMemo(() => bodyRows(editorText(), (id) => docBlockIds().includes(id)));
+  const EMPTY_BODY_ROWS: BodyRow[] = [];
+  const rows = createMemo(() => {
+    const text = editorText();
+    if (!text.includes(":::trackr-")) return EMPTY_BODY_ROWS;
+    const ids = docBlockIds();
+    return bodyRows(text, (id) => ids.includes(id));
+  });
   const rowOfBlock = (id: number): BodyRow | null =>
     rows().find((r) => r.row.some((c) => c.ids.includes(id))) ?? null;
   // The selected row and the block in it that the keys act on.
@@ -999,24 +1066,32 @@ export function createPageBody(props: PageBodyProps) {
       })
     : null;
 
-  const checklist = createMemo(() => checklistStatsOf(displayBody()));
-  const openChecklistItems = () => {
+  const checklist = createMemo(() => checklistStatsOf(debouncedBody()));
+  const openChecklistItems = createMemo(() => {
+    const stats = checklist();
+    if (stats.total === 0 || stats.done >= stats.total) return [];
     const out: { lineIdx: number; text: string }[] = [];
-    const lines = displayBody().split("\n");
+    const lines = debouncedBody().split("\n");
     for (let i = 0; i < lines.length; i += 1) {
       const m = lines[i].match(/^\s*[-*]\s+\[\s\]\s+(.+)$/);
       if (m && m[1].trim()) out.push({ lineIdx: i, text: m[1].trim() });
     }
     return out;
-  };
+  });
 
   const incomingRelations = createMemo(() => {
     if (!footerLinksVisible()) return [];
-    return computeIncomingRelations(props.node, props.allNodes, props.formsByModel, props.allBlocks ?? []);
+    return computeIncomingRelations(
+      props.node,
+      props.structuralNodes ?? props.allNodes,
+      props.formsByModel,
+      props.allBlocks ?? [],
+    );
   });
 
   const backlinks = createMemo(() => {
     if (!footerLinksVisible()) return [];
+    bodyLinksVersion();
     const raw = computeBacklinks(props.node, props.allNodes, props.formsByModel);
     const coveredRelIds = new Set<number>();
     for (const g of incomingRelations()) {
@@ -1618,7 +1693,7 @@ export function createPageBody(props: PageBodyProps) {
               value={editorText()}
               mode={noteMode()}
               expanded={true}
-              locked={Boolean(props.locked || props.node.body_omitted)}
+              locked={Boolean(props.locked || isNodeBodyOmitted(props.node))}
               foldHeadings={true}
               hideOutline={true}
               tailPad={!proseOnly()}
@@ -1628,7 +1703,7 @@ export function createPageBody(props: PageBodyProps) {
               onVimStatusChange={proseOnly() ? undefined : setVimBarInfo}
               undoTarget={mainUndoTarget()}
               placeholder={
-                props.node.body_omitted
+                isNodeBodyOmitted(props.node)
                   ? "Loading page…"
                   : "Start writing… Type / for commands, [[ to link a page, # for headings"
               }
@@ -1728,7 +1803,7 @@ export function createPageBody(props: PageBodyProps) {
             when={
               !proseOnly() &&
               !isTemplate() &&
-              !props.node.body_omitted &&
+              !isNodeBodyOmitted(props.node) &&
               noteMode() === "live" &&
               !hasProse() &&
               docBlocks().length === 0 &&
@@ -1906,7 +1981,7 @@ export function createPageBody(props: PageBodyProps) {
               <div class="image-lightbox-card" onClick={(e) => e.stopPropagation()}>
                 <div class="image-lightbox-head">
                   <span class="image-lightbox-title">{lb().alt || "Image preview"}</span>
-                  <div class="row-actions" style="gap: 8px">
+                  <div class="row" style="gap: 8px">
                     <Show when={safeSrc()}>
                       {(href) => (
                         <a class="ghost-btn small" href={href()} target="_blank" rel="noreferrer">

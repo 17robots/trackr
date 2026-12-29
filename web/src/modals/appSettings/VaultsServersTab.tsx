@@ -1,6 +1,6 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import type { VaultConnection, Workspace } from "../../api";
-import { IconPencil, IconSmartphone } from "../../Icons";
+import { IconPencil, IconSmartphone, IconX } from "../../Icons";
 import { setVaultAccess } from "../../app/access";
 import { isLocalVaultUrl } from "../../app/localVaults";
 import { clearAllOfflineAttachments, listOfflineAttachmentMeta } from "../../app/offlineAttachments";
@@ -293,9 +293,7 @@ export function VaultsServersTab(props: VaultsServersTabProps) {
                               class="icon-btn danger-hover edit-only"
                               title={`Delete ${w.name}`}
                               onClick={() => setConfirmDeleteWsId(w.id)}
-                            >
-                              ×
-                            </button>
+                            ><IconX size={14} /></button>
                           }
                         >
                           <button

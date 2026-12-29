@@ -1,9 +1,10 @@
 import * as Haptics from "expo-haptics";
 import React, { useEffect, useMemo, useState } from "react";
-import { Image, Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { authenticatedImageSource } from "../../api";
 import { pillColorsForOption } from "../../CollectionPropertiesSheet";
 import { IconCheck, IconCheckSquare, IconChevronRight, IconMapPin, IconSquare } from "../../Icons";
+import { CachedAuthImage } from "../../MarkdownView";
 import { useTheme } from "../../theme";
 import { type TrackrNode } from "../../types";
 import { type ExtraViewProps, styles } from "./shared";
@@ -255,10 +256,12 @@ export function AtlasCollectionView({
               style={{ width: contentW, height: contentH, position: "relative" }}
             >
               {mapSource ? (
-                <Image
+                <CachedAuthImage
                   source={mapSource}
+                  alt="Map"
                   style={{ width: contentW, height: contentH }}
                   resizeMode="cover"
+                  resizeMethod="resize"
                 />
               ) : (
                 <View style={styles.atlasGridBg}>
@@ -285,7 +288,7 @@ export function AtlasCollectionView({
                         left: px,
                         top: py,
                         backgroundColor: isSel ? theme.accent : pin.color,
-                        borderColor: active || isSel ? "#ffffff" : theme.bg,
+                        borderColor: active || isSel ? theme.text : theme.bg,
                         transform: [
                           { translateX: -11 },
                           { translateY: -11 },
@@ -303,7 +306,7 @@ export function AtlasCollectionView({
                     }}
                   >
                     {isSel ? (
-                      <IconCheck size={12} color="#ffffff" strokeWidth={2.6} />
+                      <IconCheck size={12} color={theme.accentText} strokeWidth={2.6} />
                     ) : (
                       <IconMapPin size={12} color="#ffffff" />
                     )}

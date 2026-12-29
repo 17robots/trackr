@@ -26,7 +26,7 @@ export function createFocusActions(deps: CollectionState & OverlayActions) {
     poolNodes,
     fieldByCol,
     visibleColumns,
-    visibleNodes,
+    totalRowCount,
     activePageLimit,
     displayedNodes,
     navRows,
@@ -36,7 +36,7 @@ export function createFocusActions(deps: CollectionState & OverlayActions) {
   function expandMoreAndFocusNext(showAll = false) {
     const prevLen = displayedNodes().length;
     if (showAll) {
-      setExtraShown(visibleNodes().length);
+      setExtraShown(totalRowCount());
     } else {
       setExtraShown(extraShown() + Math.max(activePageLimit(), 10));
     }

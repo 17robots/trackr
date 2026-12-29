@@ -571,7 +571,7 @@ export function ReportStudioModal({
   if (inline && !visible) return null;
 
   const content = (
-      <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom"]}>
+      <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom", "left", "right"]}>
         {/* Header */}
         <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
           <Pressable onPress={onClose} style={styles.headerBtn} hitSlop={8}>

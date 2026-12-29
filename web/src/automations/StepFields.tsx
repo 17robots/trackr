@@ -8,6 +8,7 @@ import type { ReportParamDef } from "../reportStudio";
 import { PairsEditor, SearchSelect, Select, TextField, type PickOption } from "./fields";
 import type { EditStep } from "./editorState";
 import { filterAiConnections } from "./aiConnectionFilter";
+import { IconX } from "../Icons";
 
 export { filterAiConnections };
 
@@ -502,9 +503,7 @@ export function StepFields(props: {
                           s.params = rest;
                         })
                       }
-                    >
-                      ×
-                    </button>
+                    ><IconX size={14} /></button>
                   </Show>
                 </div>
               )}

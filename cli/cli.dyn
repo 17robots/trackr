@@ -117,7 +117,7 @@ fn db_from_args(args: []const str, fallback: str) str {
 }
 
 fn ensure_db_parent_dir(db_path: str) {
-  if db_path.len == 0 || db_path == ":memory:" { return }
+  if db_path.len == 0 || db_path == ":memory:" || core.is_postgres_dsn(db_path) { return }
   i := db_path.len
   for i > 0 {
     i -= 1
@@ -132,7 +132,7 @@ fn ensure_db_parent_dir(db_path: str) {
 }
 
 fn open_existing_vault(db_path: str) *core.Engine in region {
-  if !fs.exists(db_path) {
+  if !core.is_postgres_dsn(db_path) && !fs.exists(db_path) {
     console.eprintln("trackr: no Trackr vault found at {}; run 'trackr init' or pass --db PATH / set TRACKR_DB", db_path)
     return nil
   }
@@ -292,7 +292,7 @@ fn cmd_init(args: []const str) i32 in region {
   ws_name := flag_value(args, "--name", "Personal")
 
   ensure_db_parent_dir(db_path)
-  eng := core.open_sqlite(db_path) catch err {
+  eng := core.open_vault(db_path) catch err {
     console.eprintln("trackr: open {}: {}", db_path, err)
     return 1
   }
@@ -367,7 +367,7 @@ fn cmd_serve(args: []const str) i32 in region {
   }
 
   ensure_db_parent_dir(db_path)
-  eng := core.open_sqlite(db_path) catch err {
+  eng := core.open_vault(db_path) catch err {
     console.eprintln("trackr: open {}: {}", db_path, err)
     return 1
   }
@@ -1020,7 +1020,7 @@ fn cmd_sync(args: []const str) i32 in region {
 
 fn open_or_report(db_path: str) *core.Engine in region {
   ensure_db_parent_dir(db_path)
-  eng := core.open_sqlite(db_path) catch err {
+  eng := core.open_vault(db_path) catch err {
     console.eprintln("trackr: open {}: {}", db_path, err)
     return nil
   }

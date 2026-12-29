@@ -18,6 +18,7 @@ import { PAGE_TILE } from "../pageTile";
 import { REPORT_KIND_META, type ReportDef } from "../reports";
 import { builtinCollectionConfig } from "../app/templateCloning";
 import { focusInput } from "./dcfFields";
+import { IconX } from "../Icons";
 
 export { buildLinkedDatabaseBlockConfig, type LinkedDatabaseSelection };
 
@@ -265,7 +266,7 @@ export function AddBlockModal(props: {
               {BLOCK_KIND_META[kind()].subtitle}
             </div>
           </div>
-          <button type="button" class="icon-btn" onClick={props.onClose}>×</button>
+          <button type="button" class="icon-btn" onClick={props.onClose}><IconX size={14} /></button>
         </div>
 
         <Show when={kind() === "collection" && props.allCollections.length > 0}>

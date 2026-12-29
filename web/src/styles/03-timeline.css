@@ -1,0 +1,269 @@
+/* --- Timeline / Gantt View --- */
+
+.timeline-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+.timeline-scroll {
+  flex: 1;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.timeline-canvas {
+  min-width: calc(210px + var(--tl-days) * var(--tl-col));
+  position: relative;
+}
+
+.timeline-row {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--row-sep);
+  min-height: 36px;
+}
+
+.timeline-row:last-child {
+  border-bottom: none;
+}
+
+.timeline-header-row {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: color-mix(in srgb, var(--bg) 96.5%, var(--text) 3.5%);
+  border-bottom: 1px solid var(--border);
+  min-height: 32px;
+}
+
+.timeline-label-col {
+  width: 210px;
+  flex-shrink: 0;
+  position: sticky;
+  left: 0;
+  z-index: 5;
+  background: inherit;
+  border-right: 1px solid var(--border);
+  padding: 5px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.timeline-item-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 10px;
+  border: none;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 450;
+  text-align: left;
+  cursor: pointer;
+}
+
+.timeline-label-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.timeline-label-props {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  min-width: 0;
+}
+
+.timeline-label-props .muted-val,
+.timeline-label-props .muted-chip {
+  display: none;
+}
+
+.timeline-label-props .compact-prop-badge {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.timeline-label-props .compact-prop-pill {
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 10.5px;
+}
+
+.timeline-item-btn:hover {
+  background: var(--surface-hover);
+}
+
+.timeline-track-col {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: calc(var(--tl-days) * var(--tl-col));
+}
+
+.timeline-day-cell {
+  width: var(--tl-col);
+  flex-shrink: 0;
+  border-right: 1px solid var(--row-sep);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.timeline-day-cell.weekend {
+  background: var(--card-bg);
+}
+
+.timeline-day-cell.today {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.timeline-day-cell.month-start {
+  border-left: 1px solid var(--border-strong);
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+.timeline-rows-wrap {
+  position: relative;
+}
+
+.timeline-today-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+  opacity: 0.7;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.timeline-bar {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  border-radius: 4px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: grab;
+  user-select: none;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  z-index: 2;
+  transition: filter 100ms ease;
+}
+
+.timeline-bar:hover {
+  filter: brightness(1.08);
+  box-shadow: none;
+}
+
+.timeline-bar.dragging {
+  cursor: grabbing;
+  opacity: 0.85;
+  z-index: 8;
+}
+
+.timeline-bar.dep-conflict {
+  outline: 1.5px solid var(--danger, #e03e3e);
+  outline-offset: 1px;
+}
+
+.timeline-dep-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.timeline-conflict-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.timeline-bar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-bar-handle {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+  border-radius: 0 6px 6px 0;
+}
+
+.timeline-bar-handle:hover {
+  background: color-mix(in srgb, var(--text) 20%, transparent);
+}
+
+.unscheduled-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: transparent;
+}
+
+
+@media (max-width: 780px) {
+  /* 6. Timeline View: narrow sticky title column so Gantt bars have room to swipe */
+  .timeline-scroll {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .timeline-canvas {
+    min-width: calc(124px + var(--tl-days) * var(--tl-col));
+  }
+
+  .timeline-label-col {
+    width: 124px;
+    padding: 6px 8px;
+  }
+
+  .timeline-label-props {
+    display: none;
+  }
+
+}

@@ -22,12 +22,15 @@ import {
 } from "./Icons";
 import { useTheme } from "./theme";
 import {
+  formatTemplateNodeDisplayName,
   isBackingList,
   isCollectionBlock,
   isCollectionPage,
   isCollectionRow,
+  isLegacyTemplateNode,
   isTemplateNode,
   isTrashedNode,
+  listSelectableTemplates,
   parseFlatDcf,
   type NewPageInput,
   type PageBlock,
@@ -86,6 +89,7 @@ export function NewItemModal({
   const [title, setTitle] = useState("");
   const [selectedParentId, setSelectedParentId] = useState<number | null>(null);
   const [selectedBlockId, setSelectedBlockId] = useState<number | null>(null);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null);
   const [locOpen, setLocOpen] = useState(false);
   const [locQuery, setLocQuery] = useState("");
   const [saving, setSaving] = useState(false);
@@ -120,12 +124,17 @@ export function NewItemModal({
     [collections],
   );
 
+  const templates = useMemo(
+    () => listSelectableTemplates(nodes, blocks),
+    [nodes, blocks],
+  );
+
   const pages = useMemo(() => {
     return nodes
       .filter(
         (n) =>
           !isTrashedNode(n) &&
-          !isTemplateNode(n) &&
+          !isLegacyTemplateNode(n) &&
           !isBackingList(n) &&
           !isCollectionRow(n) &&
           !(isCollectionPage(n) && collectionContainerIds.has(n.id)),
@@ -146,6 +155,7 @@ export function NewItemModal({
     wasVisibleRef.current = visible;
     if (!justOpened) return;
     setTitle(defaultTitle ?? "");
+    setSelectedTemplateId(null);
     setErr("");
     setLocOpen(false);
     setLocQuery("");
@@ -297,12 +307,15 @@ export function NewItemModal({
   };
 
   const handleCreate = async () => {
-    const cleanTitle = title.trim();
-    if (!cleanTitle || saving) return;
+    if (saving) return;
+    const cleanTitle = title.trim() || "Untitled";
     setSaving(true);
     setErr("");
     try {
       const input: NewPageInput = { title: cleanTitle };
+      if (selectedTemplateId != null) {
+        input.template = selectedTemplateId;
+      }
       if (activeLocation.kind === "collection") {
         input.collection_block = activeLocation.block.id;
         if (defaultBody?.trim()) input.body_md = defaultBody.trim();
@@ -387,12 +400,79 @@ export function NewItemModal({
             ]}
             value={title}
             onChangeText={setTitle}
-            placeholder="Page or item name…"
+            placeholder="Untitled (or type a name…)"
             placeholderTextColor={theme.textMuted}
             returnKeyType="done"
             onSubmitEditing={() => void handleCreate()}
           />
         </View>
+
+        {templates.length > 0 && !defaultBody?.trim() && (
+          <View style={styles.field}>
+            <Text style={[styles.label, { color: theme.textMuted }]}>Template</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ flexDirection: "row", gap: 6, paddingVertical: 2 }}
+              keyboardShouldPersistTaps="handled"
+            >
+              <Pressable
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: selectedTemplateId === null ? theme.accent : theme.border,
+                  backgroundColor: selectedTemplateId === null ? theme.accentBg : theme.bgInput,
+                }}
+                onPress={() => setSelectedTemplateId(null)}
+              >
+                <Text
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: "600",
+                    color: selectedTemplateId === null ? theme.accent : theme.textSoft,
+                  }}
+                >
+                  Blank
+                </Text>
+              </Pressable>
+              {templates.map((tpl) => {
+                const active = selectedTemplateId === tpl.id;
+                return (
+                  <Pressable
+                    key={tpl.id}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: active ? theme.accent : theme.border,
+                      backgroundColor: active ? theme.accentBg : theme.bgInput,
+                    }}
+                    onPress={() => {
+                      setSelectedTemplateId(tpl.id);
+                      if (!title.trim() && tpl.title) {
+                        setTitle(tpl.title);
+                      }
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: "600",
+                        color: active ? theme.accent : theme.textSoft,
+                      }}
+                      numberOfLines={1}
+                    >
+                      ⊞ {formatTemplateNodeDisplayName(tpl)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        )}
 
         <View style={styles.field}>
           <Text style={[styles.label, { color: theme.textMuted }]}>Location</Text>
@@ -519,19 +599,19 @@ export function NewItemModal({
             </Pressable>
             <Pressable
               onPress={() => void handleCreate()}
-              disabled={!title.trim() || saving}
+              disabled={saving}
               style={({ pressed }) => [
                 styles.createBtn,
                 {
-                  backgroundColor: theme.accentBg,
-                  opacity: !title.trim() || saving ? 0.45 : pressed ? 0.85 : 1,
+                  backgroundColor: theme.accent,
+                  opacity: saving ? 0.45 : pressed ? 0.82 : 1,
                 },
               ]}
             >
               {saving ? (
-                <ActivityIndicator size="small" color={theme.accent} />
+                <ActivityIndicator size="small" color={theme.accentText} />
               ) : (
-                <Text style={[styles.createText, { color: theme.accent }]}>Create</Text>
+                <Text style={[styles.createText, { color: theme.accentText }]}>Create</Text>
               )}
             </Pressable>
           </View>
@@ -545,7 +625,7 @@ const styles = StyleSheet.create({
   body: {
     paddingHorizontal: 16,
     paddingTop: 4,
-    paddingBottom: 16,
+    paddingBottom: 8,
     gap: 14,
   },
   offlineNote: {

@@ -122,10 +122,10 @@ fn handle_list_workspaces(res: *http.Response, req: *const http.Request, app: *S
     workspaces: []core.Workspace
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        workspaces = core.list_workspaces(app.engine) catch {
+        workspaces = core.list_workspaces(rlease.engine) catch {
           ok = false
           break
         }
@@ -320,10 +320,10 @@ fn handle_list_models(res: *http.Response, req: *const http.Request, app: *Serve
     models: []core.Model
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        models = core.list_models(app.engine, ws_id) catch {
+        models = core.list_models(rlease.engine, ws_id) catch {
           ok = false
           break
         }
@@ -407,6 +407,10 @@ fn handle_model_form(res: *http.Response, req: *const http.Request, app: *Server
     raw_name := http.param(req, "name") catch ""
     name := decode_url_segment(raw_name)
     if name.len == 0 {
+      nbuf := #alloc([]u8, 256)
+      name = http.query_or(req, "name", nbuf, "") catch ""
+    }
+    if name.len == 0 {
       try send_json(res, 400, encode_error("model name required"))
       return
     }
@@ -415,12 +419,12 @@ fn handle_model_form(res: *http.Response, req: *const http.Request, app: *Server
     err_msg: str = ""
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        form = core.describe_model_form_scoped(app.engine, ws_id, scope_id, name) catch {
+        form = core.describe_model_form_scoped(rlease.engine, ws_id, scope_id, name) catch {
           ok = false
-          msg := core.last_error(app.engine)
+          msg := core.last_error(rlease.engine)
           if msg.len == 0 { msg = "model not found" }
           err_msg = #clone(msg)
           break
@@ -474,6 +478,10 @@ fn handle_delete_model(res: *http.Response, req: *const http.Request, app: *Serv
     raw_name := http.param(req, "name") catch ""
     name := decode_url_segment(raw_name)
     if name.len == 0 {
+      nbuf := #alloc([]u8, 256)
+      name = http.query_or(req, "name", nbuf, "") catch ""
+    }
+    if name.len == 0 {
       try send_json(res, 400, encode_error("model name required"))
       return
     }
@@ -507,6 +515,78 @@ fn handle_delete_model(res: *http.Response, req: *const http.Request, app: *Serv
   }
 }
 
+fn handle_rename_model_field(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.rename_model_field", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    model_name := json.get<str>(doc, "model") catch ""
+    old_key := json.get<str>(doc, "old_key") catch ""
+    new_key := json.get<str>(doc, "new_key") catch ""
+    if strings.trim(model_name).len == 0 || strings.trim(old_key).len == 0 || strings.trim(new_key).len == 0 {
+      try send_json(res, 400, encode_error("model, old_key, and new_key are required"))
+      return
+    }
+    actor := request_actor(req)
+    migrated: i64 = 0
+    err_msg: str = ""
+    ok := true
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        migrated = core.rename_model_field(app.engine, ws_id, model_name, old_key, new_key, actor) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to rename model field" }
+          err_msg = #clone(msg)
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 422, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, strings.format("{{\"migrated\":{}}}", migrated))
+  }
+}
+
+fn handle_promote_models_global(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.promote_models_global", limit: 16 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    promoted: i64 = 0
+    ok := true
+    err_msg: str = ""
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      for _ in 0..1 {
+        promoted = core.promote_scoped_models_to_global(app.engine, ws_id) catch {
+          ok = false
+          msg := core.last_error(app.engine)
+          if msg.len == 0 { msg = "failed to promote scoped models" }
+          err_msg = #clone(msg)
+          break
+        }
+      }
+    }
+    if !ok {
+      try send_json(res, 500, encode_error(err_msg))
+      return
+    }
+    try send_json(res, 200, strings.format("{{\"promoted\":{}}}", promoted))
+  }
+}
+
 fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region req_reg(label: "server.blueprint", limit: 64 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
@@ -516,10 +596,10 @@ fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerA
     bp: str = ""
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        bp = core.export_blueprint_dcf(app.engine, ws_id) catch {
+        bp = core.export_blueprint_dcf(rlease.engine, ws_id) catch {
           ok = false
           break
         }

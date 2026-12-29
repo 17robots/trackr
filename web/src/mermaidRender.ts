@@ -300,18 +300,18 @@ function buildFlowSvgMarkup(
     if (n.shape === "diamond") {
       const pts = `${cx},${p.y} ${p.x + p.w},${cy} ${cx},${p.y + p.h} ${p.x},${cy}`;
       nodeEls.push(
-        `<polygon points="${pts}" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="1.6" />`,
+        `<polygon points="${pts}" fill="var(--surface-raised)" stroke="var(--accent)" stroke-width="1.6" />`,
       );
     } else if (n.shape === "circle") {
       const r = Math.min(p.w, p.h) / 2;
-      const fill = n.id === "__start_end__" ? "var(--accent)" : "var(--surface-2)";
+      const fill = n.id === "__start_end__" ? "var(--accent)" : "var(--surface-raised)";
       nodeEls.push(
         `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" stroke="var(--accent)" stroke-width="1.6" />`,
       );
     } else {
       const rx = n.shape === "stadium" ? p.h / 2 : n.shape === "round" ? 10 : 6;
       nodeEls.push(
-        `<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="${rx}" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="1.5" />`,
+        `<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="${rx}" fill="var(--surface-raised)" stroke="var(--border-strong)" stroke-width="1.5" />`,
       );
     }
     if (n.label) {
@@ -397,9 +397,9 @@ function renderSequenceSvg(lines: string[]): string {
     const botY = topY + boxH + bodyH;
     els.push(
       `<line x1="${cx}" y1="${topY + boxH}" x2="${cx}" y2="${botY}" stroke="var(--border-strong)" stroke-dasharray="4 4" stroke-width="1.3" />`,
-      `<rect x="${cx - w / 2}" y="${topY}" width="${w}" height="${boxH}" rx="7" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="1.5" />`,
+      `<rect x="${cx - w / 2}" y="${topY}" width="${w}" height="${boxH}" rx="7" fill="var(--surface-raised)" stroke="var(--border-strong)" stroke-width="1.5" />`,
       `<text x="${cx}" y="${topY + 21}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">${escXml(participants[i].label)}</text>`,
-      `<rect x="${cx - w / 2}" y="${botY}" width="${w}" height="${boxH}" rx="7" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="1.5" />`,
+      `<rect x="${cx - w / 2}" y="${botY}" width="${w}" height="${boxH}" rx="7" fill="var(--surface-raised)" stroke="var(--border-strong)" stroke-width="1.5" />`,
       `<text x="${cx}" y="${botY + 21}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">${escXml(participants[i].label)}</text>`,
     );
   }

@@ -1,3 +1,4 @@
+import "./styles/03-timeline.css";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, type Element as SolidElement } from "solid-js";
 import {
   formatDateRangeValue,
@@ -9,10 +10,11 @@ import {
   type TrackrNode,
 } from "./api";
 import { leaveCollectionEdge } from "./collection/viewKeys";
-import type { ExtendedTimelineZoom } from "./collection/collectionHelpers";
+import { virtualSliceWindow, type ExtendedTimelineZoom } from "./collection/collectionHelpers";
+import { createElementScrollWindow } from "./collection/tableVirtualization";
 import { isTypingTarget } from "./shortcuts";
 import { addDays, diffDays, isoDate, parseIsoDay } from "./dates";
-import { createKeySelector } from "./reactive";
+import { createKeySelector, shallowArrayEqual } from "./reactive";
 import {
   computeDependencyCascadeShifts,
   computeTimelineDependencies,
@@ -340,6 +342,9 @@ export function TimelineView(props: TimelineViewProps) {
     return off * colPx() + Math.round(colPx() / 2);
   };
 
+  const TIMELINE_VIRTUAL_MIN_ROWS = 60;
+  const TIMELINE_ROW_H = 44;
+
   const partitioned = createMemo(() => {
     const scheduled: { node: TrackrNode; start: Date; end: Date }[] = [];
     const unscheduled: TrackrNode[] = [];
@@ -363,8 +368,44 @@ export function TimelineView(props: TimelineViewProps) {
     }
 
     scheduled.sort((a, b) => diffDays(a.start, b.start));
-    return { scheduled, unscheduled };
+    const scheduledNodes: TrackrNode[] = new Array(scheduled.length);
+    const scheduledById = new Map<number, { node: TrackrNode; start: Date; end: Date }>();
+    for (let i = 0; i < scheduled.length; i++) {
+      const item = scheduled[i];
+      scheduledNodes[i] = item.node;
+      scheduledById.set(item.node.id, item);
+    }
+    return { scheduled, scheduledNodes, scheduledById, unscheduled };
   });
+
+  const timelineScroll = createElementScrollWindow({
+    enabled: () => partitioned().scheduledNodes.length >= TIMELINE_VIRTUAL_MIN_ROWS,
+  });
+
+  const virtualScheduledWindow = createMemo(
+    () => {
+      const nodes = partitioned().scheduledNodes;
+      if (nodes.length < TIMELINE_VIRTUAL_MIN_ROWS) {
+        return { items: nodes, topPad: 0, bottomPad: 0 };
+      }
+      const fid = focusedNodeId();
+      const focusIdx = fid !== null ? nodes.findIndex((n) => n.id === fid) : -1;
+      return virtualSliceWindow(
+        nodes,
+        timelineScroll.viewportHeight(),
+        timelineScroll.scrollTop(),
+        focusIdx,
+        TIMELINE_VIRTUAL_MIN_ROWS,
+        TIMELINE_ROW_H,
+      );
+    },
+    {
+      equals: (a, b) =>
+        a.topPad === b.topPad &&
+        a.bottomPad === b.bottomPad &&
+        shallowArrayEqual(a.items, b.items),
+    },
+  );
 
   function colorForNode(n: TrackrNode): TagColor {
     const sf = props.statusField;
@@ -989,7 +1030,7 @@ export function TimelineView(props: TimelineViewProps) {
               </div>
             }
           >
-            <div class="timeline-rows-wrap">
+            <div class="timeline-rows-wrap" ref={(el) => timelineScroll.setEl(el)}>
               <Show when={depGraph().edges.length > 0}>
                 {(() => {
                   const rowH = 44;
@@ -1055,38 +1096,48 @@ export function TimelineView(props: TimelineViewProps) {
                 />
               </Show>
 
-              <For each={partitioned().scheduled}>
-                {(item) => {
+              <Show when={virtualScheduledWindow().topPad > 0}>
+                <div aria-hidden="true" style={{ height: `${virtualScheduledWindow().topPad}px` }} />
+              </Show>
+              <For each={virtualScheduledWindow().items}>
+                {(node) => {
+                  const item = () => partitioned().scheduledById.get(node.id)!;
                   const preview = () =>
-                    isBarDragging(item.node.id) ? dragDelta() : null;
-                  const effStart = () =>
-                    preview() ? addDays(item.start, preview()!.deltaStart) : item.start;
-                  const effEnd = () =>
-                    preview() ? addDays(item.end, preview()!.deltaEnd) : item.end;
+                    isBarDragging(node.id) ? dragDelta() : null;
+                  const effStart = () => {
+                    const it = item();
+                    const p = preview();
+                    return p ? addDays(it.start, p.deltaStart) : it.start;
+                  };
+                  const effEnd = () => {
+                    const it = item();
+                    const p = preview();
+                    return p ? addDays(it.end, p.deltaEnd) : it.end;
+                  };
 
                   const leftPx = () => diffDays(effStart(), anchorDate()) * colPx();
                   const spanDays = () => Math.max(1, diffDays(effEnd(), effStart()) + 1);
                   const widthPx = () => Math.max(colPx() - 4, spanDays() * colPx() - 4);
-                  const color = () => colorForNode(item.node);
+                  const color = () => colorForNode(node);
 
                   return (
                     <div
                       class={
-                        isRowFocused(item.node.id)
+                        isRowFocused(node.id)
                           ? "timeline-row row-focused"
                           : "timeline-row"
                       }
-                      onClick={() => setFocusedNodeId(item.node.id)}
+                      onClick={() => setFocusedNodeId(node.id)}
                     >
                       <button
                         type="button"
                         class="timeline-label-col timeline-item-btn"
-                        onClick={() => props.onOpenNode(item.node)}
-                        title={item.node.title}
+                        onClick={() => props.onOpenNode(node)}
+                        title={node.title}
                       >
                         <div class="timeline-label-head">
                           <span class={`status-mini-dot ndot-${color()}`} />
-                          <span class="editable-title-text">{item.node.title}</span>
+                          <span class="editable-title-text">{node.title}</span>
                         </div>
                         <Show
                           when={
@@ -1096,7 +1147,7 @@ export function TimelineView(props: TimelineViewProps) {
                         >
                           <div class="timeline-label-props">
                             <For each={props.visibleCols ?? []}>
-                              {(propCol) => props.renderPropBadge!(item.node, propCol)}
+                              {(propCol) => props.renderPropBadge!(node, propCol)}
                             </For>
                           </div>
                         </Show>
@@ -1104,33 +1155,33 @@ export function TimelineView(props: TimelineViewProps) {
 
                       <div class="timeline-track-col">
                         <div
-                          class={`timeline-bar npill-${color()} ${preview() ? "dragging" : ""} ${depGraph().conflictNodeIds.has(item.node.id) ? "dep-conflict" : ""}`}
+                          class={`timeline-bar npill-${color()} ${preview() ? "dragging" : ""} ${depGraph().conflictNodeIds.has(node.id) ? "dep-conflict" : ""}`}
                           style={{
                             left: `${leftPx() + 2}px`,
                             width: `${widthPx()}px`,
                           }}
-                          title={`${item.node.title} (${isoDate(effStart())} → ${isoDate(effEnd())})`}
+                          title={`${node.title} (${isoDate(effStart())} → ${isoDate(effEnd())})`}
                           onPointerDown={(e) => {
-                            if (canEditStart()) startBarDrag(e, item, "move");
+                            if (canEditStart()) startBarDrag(e, item(), "move");
                           }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (!justDraggedBar && !preview()) props.onOpenNode(item.node);
+                            if (!justDraggedBar && !preview()) props.onOpenNode(node);
                           }}
                         >
                           <Show when={canEditStart()}>
                             <div
                               class="timeline-bar-handle timeline-bar-handle-start"
                               title="Drag to resize start date"
-                              onPointerDown={(e) => startBarDrag(e, item, "resize-start")}
+                              onPointerDown={(e) => startBarDrag(e, item(), "resize-start")}
                             />
                           </Show>
-                          <span class="timeline-bar-label">{item.node.title}</span>
+                          <span class="timeline-bar-label">{node.title}</span>
                           <Show when={canEditEnd()}>
                             <div
                               class="timeline-bar-handle"
                               title="Drag to resize end date"
-                              onPointerDown={(e) => startBarDrag(e, item, "resize-end")}
+                              onPointerDown={(e) => startBarDrag(e, item(), "resize-end")}
                             />
                           </Show>
                         </div>
@@ -1139,6 +1190,9 @@ export function TimelineView(props: TimelineViewProps) {
                   );
                 }}
               </For>
+              <Show when={virtualScheduledWindow().bottomPad > 0}>
+                <div aria-hidden="true" style={{ height: `${virtualScheduledWindow().bottomPad}px` }} />
+              </Show>
             </div>
           </Show>
         </div>

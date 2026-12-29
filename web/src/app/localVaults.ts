@@ -4,7 +4,12 @@
 // 2. Spotify-style "Available Offline" vaults on mobile/web browsers synced
 //    directly against `trackr serve`.
 
-import { deleteLocalRelayVaultData } from "./relayLocalStore";
+let localRelayVaultDeleter: ((vaultUid: string) => void) | null = null;
+
+/** Registered by `relayLocalStore.ts` when loaded so local vault removal runs synchronously without eager bundle coupling. */
+export function registerLocalRelayVaultDeleter(fn: (vaultUid: string) => void): void {
+  localRelayVaultDeleter = fn;
+}
 
 export interface LocalDeviceVault {
   id: string;
@@ -129,7 +134,12 @@ export function removeLocalDeviceVault(id: string): void {
   const list = loadLocalDeviceVaults();
   const next = list.filter((v) => v.id !== id);
   if (next.length !== list.length) saveLocalDeviceVaults(next);
-  void deleteLocalRelayVaultData(`local:${id}`);
+  const uid = `local:${id}`;
+  if (localRelayVaultDeleter) {
+    localRelayVaultDeleter(uid);
+  } else {
+    void import("./relayLocalStore").then((m) => m.deleteLocalRelayVaultData(uid));
+  }
 }
 
 export function listMobileOfflineVaults(): Record<string, MobileOfflineMeta> {

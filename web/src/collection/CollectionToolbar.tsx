@@ -97,6 +97,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
     hasActiveFilter,
     resolveScriptField,
     visibleNodes,
+    totalRowCount,
     activePageLimit,
     supportsPageLimit,
     displayedNodes,
@@ -218,7 +219,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
       onPointerDown={(e) => props.onHeaderPointerDown?.(e)}
     >
       <div class="base-header-left">
-        <Show when={props.headerLeft}>{props.headerLeft}</Show>
+        <Show when={props.headerLeft}>{props.headerLeft}{" "}</Show>
 
         {/* Collection View Switcher & Drill-Down View Manager Popover */}
         <div class="popover-anchor base-view-anchor-group" onPointerDown={(e) => e.stopPropagation()}>
@@ -242,8 +243,8 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
           >
             <span class="base-view-icon">
               <ViewTypeIcon type={activeView().type} size={15} />
-            </span>
-            <span>{activeView().name}</span>
+            </span>{" "}
+            <span>{activeView().name}</span>{" "}
             <span class="base-caret" aria-hidden="true">
               <IconChevronsUpDown size={13} />
             </span>
@@ -299,9 +300,9 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
             when={supportsPageLimit()}
             fallback={
               <span class="base-count">
-                {visibleNodes().length === 1
+                {totalRowCount() === 1
                   ? "1 result"
-                  : `${visibleNodes().length} results`}
+                  : `${totalRowCount()} results`}
               </span>
             }
           >
@@ -314,8 +315,8 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
               }
               title={
                 remainingCount() > 0
-                  ? `Showing ${displayedNodes().length} of ${visibleNodes().length} — click to change load limit`
-                  : `${visibleNodes().length} results — click to set load limit`
+                  ? `Showing ${displayedNodes().length} of ${totalRowCount()} — click to change load limit`
+                  : `${totalRowCount()} results — click to set load limit`
               }
               onClick={() => {
                 setCustomLimitDraft(activePageLimit() > 0 ? String(activePageLimit()) : "");
@@ -323,10 +324,10 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
               }}
             >
               {remainingCount() > 0
-                ? `${displayedNodes().length} of ${visibleNodes().length} results`
-                : visibleNodes().length === 1
+                ? `${displayedNodes().length} of ${totalRowCount()} results`
+                : totalRowCount() === 1
                   ? "1 result"
-                  : `${visibleNodes().length} results`}
+                  : `${totalRowCount()} results`}
             </button>
             <Show when={openMenu() === "limit"}>
               <MobileToolbarPopover onClose={() => setOpenMenu(null)}>

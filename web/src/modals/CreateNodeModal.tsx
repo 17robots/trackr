@@ -18,6 +18,7 @@ import { TemplatePicker } from "./TemplatePicker";
 import { todayIso } from "../dates";
 import { stripAllEmbedMarkers } from "../docEmbeds";
 import { type PageView, viewIcon, VIEW_LABELS } from "../pageView";
+import { IconX } from "../Icons";
 
 const PICKABLE_VIEWS: PageView[] = ["text", "canvas", "collection"];
 
@@ -374,7 +375,7 @@ export function CreateNodeModal(props: {
               <span class="subtle-tag">+{createdCount()} added</span>
             </Show>
           </div>
-          <button type="button" class="icon-btn" aria-label="Close" onClick={() => void requestClose()}>×</button>
+          <button type="button" class="icon-btn" aria-label="Close" onClick={() => void requestClose()}><IconX size={14} /></button>
         </div>
         <Show when={props.error}>{(e) => <div class="error-banner">{e()}</div>}</Show>
 

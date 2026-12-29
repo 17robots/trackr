@@ -1,5 +1,6 @@
 import { createUniqueId, onSettled } from "solid-js";
 import { backdropCloser, shouldConfirmModalHandleEnter, useDialogA11y } from "./backdropCloser";
+import { IconX } from "../Icons";
 
 export interface ConfirmModalProps {
   title: string;
@@ -60,9 +61,7 @@ export function ConfirmModal(props: ConfirmModalProps) {
             class="icon-btn"
             aria-label="Close"
             onClick={() => props.onCancel()}
-          >
-            ×
-          </button>
+          ><IconX size={14} /></button>
         </div>
         <div id={descId} style="font-size: 13.5px; line-height: 1.5; color: var(--text-soft)">
           {props.message}

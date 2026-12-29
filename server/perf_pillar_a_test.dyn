@@ -4,6 +4,9 @@
 
 use json "core/encoding/json"
 use "core/strings"
+use "core/sync/atomic"
+use "std/fs"
+use "std/net/http"
 use "std/testing"
 use core "../core"
 use orm "../deps/dyn_orm/orm"
@@ -133,5 +136,203 @@ fn test_server_pillar_a_events_delta_scaling_and_blocks() {
     ) catch 0
     d_struct := compute_events_delta(eng, ws.id, since3)
     testing.expect(d_struct.read_err == 0 && d_struct.full_needed, "structural/blob events still trigger full_needed")
+  }
+}
+
+fn test_server_collection_query_omit_body_encoding() {
+  region {
+    eng := core.open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer core.close_engine(eng)
+    ws := core.ensure_workspace(eng, "default", "ColEncode") catch .{}
+    host := core.create_node(eng, .{ workspace_id: ws.id, title: "Board" }) catch .{}
+    blk := core.upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: host.id,
+      kind: "collection",
+      config_dcf: "title = Items\nscope = local\n",
+    }, "test") catch .{}
+    _ = core.create_page(eng, .{
+      workspace_id: ws.id,
+      title: "Spec",
+      body_md: "Important specification body content",
+      collection_block: blk.id,
+    }) catch .{}
+
+    // 1. omit_body = true -> body_md is "", body_omitted is true
+    res_omitted := core.run_block_collection_query(eng, .{
+      workspace_id: ws.id,
+      block_id: blk.id,
+      omit_body: true,
+      unrestricted_read: true,
+    }) catch {
+      testing.expect(false, "omit_body query failed")
+      return
+    }
+    enc_omitted := encode_collection_query_result(&res_omitted, true)
+    doc_om := json.parse_borrowed(enc_omitted) catch &json.Nil
+    n0_om := json.at(json.object_get(doc_om, "nodes"), 0)
+    testing.expect((json.get<str>(n0_om, "body_md") catch "x") == "", "omit_body=true emits empty body_md")
+    testing.expect((json.get<bool>(n0_om, "body_omitted") catch false), "omit_body=true sets body_omitted=true")
+
+    // 2. omit_body = false -> full body_md emitted and body_omitted not set
+    res_full := core.run_block_collection_query(eng, .{
+      workspace_id: ws.id,
+      block_id: blk.id,
+      omit_body: false,
+      unrestricted_read: true,
+    }) catch {
+      testing.expect(false, "full body query failed")
+      return
+    }
+    enc_full := encode_collection_query_result(&res_full, false)
+    doc_full := json.parse_borrowed(enc_full) catch &json.Nil
+    n0_full := json.at(json.object_get(doc_full, "nodes"), 0)
+    testing.expect(
+      (json.get<str>(n0_full, "body_md") catch "") == "Important specification body content",
+      "omit_body=false emits full body_md",
+    )
+    testing.expect(!(json.get<bool>(n0_full, "body_omitted") catch false), "omit_body=false does not set body_omitted")
+  }
+}
+
+fn test_server_auth_cache_hits_and_epoch_invalidation() {
+  region {
+    acc := core.open_accounts(":memory:") catch {
+      testing.expect(false, "open_accounts failed")
+      return
+    }
+    defer core.close_accounts(acc)
+    invalidate_auth_cache()
+
+    u := core.create_user(acc, "alice", "secret-pass-123", false, false) catch {
+      testing.expect(false, "create_user failed")
+      return
+    }
+    tok := core.start_session(acc, u.id) catch {
+      testing.expect(false, "start_session failed")
+      return
+    }
+    core.set_member(acc, "team", u.id, "editor") catch {
+      testing.expect(false, "set_member failed")
+      return
+    }
+
+    now: i64 = 1000000
+    ep1 := core.accounts_auth_epoch()
+    auth_cache_put_user(tok, ep1, now, &u)
+    auth_cache_put_role("team", u.id, ep1, now, "editor")
+
+    got_u := core.User{}
+    got_r: str = ""
+    testing.expect(auth_cache_get_user(tok, ep1, now + 5, &got_u), "token cache hits within TTL")
+    testing.expect(got_u.id == u.id && got_u.username == "alice", "cached user fields match")
+    testing.expect(auth_cache_get_role("team", u.id, ep1, now + 5, &got_r) && got_r == "editor", "role cache hits within TTL")
+    testing.expect(!auth_cache_get_user(tok, ep1, now + AuthCacheTtlSecs + 1, &got_u), "token cache expires after TTL")
+
+    // Re-populate and verify immediate invalidation on role downgrade via epoch bump.
+    auth_cache_put_user(tok, ep1, now, &u)
+    auth_cache_put_role("team", u.id, ep1, now, "editor")
+    core.set_member(acc, "team", u.id, "viewer") catch {}
+    ep2 := core.accounts_auth_epoch()
+    testing.expect(ep2 > ep1, "set_member bumped auth epoch")
+    testing.expect(!auth_cache_get_role("team", u.id, ep2, now + 1, &got_r), "downgraded role never served from stale cache")
+
+    // Verify immediate invalidation on logout (end_session).
+    auth_cache_put_user(tok, ep2, now, &u)
+    core.end_session(acc, tok)
+    ep3 := core.accounts_auth_epoch()
+    testing.expect(ep3 > ep2, "end_session bumped auth epoch")
+    testing.expect(!auth_cache_get_user(tok, ep3, now + 1, &got_u), "revoked session token never served from stale cache")
+  }
+}
+
+fn cleanup_test_dir(dir: str) in region {
+  entries := fs.list(dir) catch []
+  for e in entries {
+    fs.remove(strings.format("{}/{}", dir, e.name)) catch {}
+  }
+  fs.remove_directory(dir) catch {}
+}
+
+fn test_server_lazy_open_vaults_idle_eviction_and_in_process_lifecycle() {
+  region {
+    dir := "/tmp/trackr_lazy_vaults_test"
+    cleanup_test_dir(dir)
+    fs.make_directory_all(dir) catch {
+      testing.expect(false, "mkdir failed")
+      return
+    }
+    defer cleanup_test_dir(dir)
+
+    // Create 3 distinct .trackr vaults on disk, then close them before booting host.
+    vnames: [3]str = ["alpha", "beta", "gamma"]
+    for vn in vnames {
+      p := strings.format("{}/{}.trackr", dir, vn)
+      e := core.open_sqlite(p) catch {
+        testing.expect(false, "seed open_sqlite failed")
+        return
+      }
+      _ = core.ensure_workspace(e, "default", strings.format("Vault {}", vn)) catch .{}
+      core.close_engine(e)
+    }
+
+    // Boot in-process multi-vault server on an ephemeral-ish high test port.
+    empty_origins: [0]str
+    set_desktop_mode(true)
+    defer set_desktop_mode(false)
+    start_vaults_in_process(dir, "127.0.0.1", 28941, empty_origins[..]) catch {
+      testing.expect(false, "start_vaults_in_process failed")
+      return
+    }
+    defer stop_vaults_in_process()
+
+    // 1. All 3 vaults are registered, and ZERO SQLite handles were eagerly opened at boot!
+    testing.expect_equal(vault_count(), 3, "registered all 3 .trackr vaults")
+    for i in 0..3 {
+      s := vault_slot(i)
+      testing.expect(!is_vault_slot_opened(s), "vault slot remains unopened at startup")
+      testing.expect(s.app.engine == nil, "no SQLite handle opened at startup")
+    }
+
+    // 2. Listing vaults (/api/v1/vaults) lists all 3 immediately WITHOUT opening any DB!
+    fake_req := http.Request{ method: "GET", path: "/api/v1/vaults", target: "/api/v1/vaults" }
+    encoded := encode_vaults(&fake_req, false)
+    doc := json.parse_borrowed(encoded) catch &json.Nil
+    arr := json.object_get(doc, "vaults")
+    testing.expect(json.is_array(arr) && json.count(arr) == 3, "encode_vaults lists all 3 unopened vaults")
+    for i in 0..3 {
+      testing.expect(!is_vault_slot_opened(vault_slot(i)), "encode_vaults did not open any closed vault")
+    }
+
+    // 3. Accessing only "beta" lazily opens ONLY "beta" (alpha & gamma stay closed).
+    beta_idx := find_vault("beta")
+    testing.expect(beta_idx != NoVault, "found beta vault")
+    ensure_vault_slot_opened(beta_idx) catch {
+      testing.expect(false, "lazy open beta failed")
+      return
+    }
+    beta_slot := vault_slot(beta_idx)
+    testing.expect(is_vault_slot_opened(beta_slot), "beta is now opened")
+    testing.expect(beta_slot.app.engine != nil, "beta has live writer engine")
+    testing.expect(beta_slot.app.reader_count > 0, "beta initialized WAL reader pool")
+    testing.expect_equal(vault_slot_title(beta_slot), "Vault beta", "beta loaded actual workspace display title on open")
+    for i in 0..3 {
+      if i == beta_idx { continue }
+      testing.expect(!is_vault_slot_opened(vault_slot(i)), "unrequested sibling vaults remain closed")
+    }
+
+    // 4. Idle reader-pool eviction closes pooled readers cleanly, and next access reopens them!
+    evict_idle_reader_pool(&beta_slot.app)
+    testing.expect_equal(beta_slot.app.reader_count, 0, "idle eviction closed all pooled readers")
+    testing.expect(atomic.load_u32(&beta_slot.app.readers_evicted, atomic.Acquire) != 0, "readers_evicted flag set")
+    ensure_vault_slot_opened(beta_idx) catch {
+      testing.expect(false, "reopen readers failed")
+      return
+    }
+    testing.expect(beta_slot.app.reader_count > 0, "readers lazily reopened on next request")
+    testing.expect(atomic.load_u32(&beta_slot.app.readers_evicted, atomic.Acquire) == 0, "readers_evicted flag cleared")
   }
 }

@@ -1,6 +1,8 @@
+import "../styles/07-modals-lazy.css";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { computeBacklinks, type TrackrNode } from "../api";
 import { isValidMergeTarget, type ExtractPlan } from "../editor/noteComposer";
+import { IconX } from "../Icons";
 import { fuzzyMatch } from "../paletteHelpers";
 import { pageIcon } from "../pageView";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
@@ -165,7 +167,7 @@ export function NoteComposerModal(props: NoteComposerModalProps) {
                   </div>
                 </div>
                 <button type="button" class="icon-btn" onClick={props.onClose} aria-label="Close">
-                  ×
+                  <IconX size={14} />
                 </button>
               </div>
               <div class="modal-body" style="display: flex; flex-direction: column; gap: 10px">
@@ -270,7 +272,7 @@ export function NoteComposerModal(props: NoteComposerModalProps) {
                   </div>
                 </div>
                 <button type="button" class="icon-btn" onClick={props.onClose} aria-label="Close">
-                  ×
+                  <IconX size={14} />
                 </button>
               </div>
               <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px">
@@ -331,7 +333,7 @@ export function NoteComposerModal(props: NoteComposerModalProps) {
                   <div class="error-text">{error()}</div>
                 </Show>
               </div>
-              <div class="modal-foot">
+              <div class="modal-footer">
                 <button type="button" class="btn" onClick={props.onClose} disabled={busy()}>
                   Cancel
                 </button>

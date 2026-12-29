@@ -390,10 +390,31 @@ export async function fetchNodeBodies(
   }
 }
 
+const MAX_BOOTSTRAP_ETAG_CACHE_ENTRIES = 2;
+
 const bootstrapEtagCache = new Map<
   string,
   { etag: string; data: WorkspaceBootstrapResponse }
 >();
+
+const inFlightGetNodeRequests = new Map<string, Promise<TrackrNode>>();
+const inFlightListBlobsRequests = new Map<string, Promise<{ attachments: Attachment[] }>>();
+
+function setBootstrapEtagEntry(
+  key: string,
+  includeBodies: "auto" | "1" | "0",
+  entry: { etag: string; data: WorkspaceBootstrapResponse },
+): void {
+  // Never retain full-body bootstrap responses (`include_bodies="1"`) in RAM ETag cache
+  if (includeBodies === "1") return;
+  bootstrapEtagCache.delete(key);
+  bootstrapEtagCache.set(key, entry);
+  while (bootstrapEtagCache.size > MAX_BOOTSTRAP_ETAG_CACHE_ENTRIES) {
+    const oldest = bootstrapEtagCache.keys().next().value;
+    if (oldest === undefined) break;
+    bootstrapEtagCache.delete(oldest);
+  }
+}
 
 function bootstrapCacheKey(
   server: SavedServer,
@@ -410,9 +431,13 @@ export function primeBootstrapEtagCache(
   etag: string | undefined,
   data: WorkspaceBootstrapResponse,
 ): void {
+  if (includeBodies === "1") return;
   const clean = (etag || "").trim();
   if (!clean) return;
-  bootstrapEtagCache.set(bootstrapCacheKey(server, wsId, includeBodies), { etag: clean, data });
+  setBootstrapEtagEntry(bootstrapCacheKey(server, wsId, includeBodies), includeBodies, {
+    etag: clean,
+    data,
+  });
 }
 
 export function getLastBootstrapEtag(
@@ -420,11 +445,16 @@ export function getLastBootstrapEtag(
   wsId: number | undefined,
   includeBodies: "auto" | "1" | "0",
 ): string | undefined {
+  if (includeBodies === "1") return undefined;
   return bootstrapEtagCache.get(bootstrapCacheKey(server, wsId, includeBodies))?.etag;
 }
 
 export function clearBootstrapEtagCache(): void {
   bootstrapEtagCache.clear();
+}
+
+export function getBootstrapEtagCacheSize(): number {
+  return bootstrapEtagCache.size;
 }
 
 export const trackrApi = {
@@ -665,7 +695,12 @@ export const trackrApi = {
     params.set("include_bodies", includeBodies);
     const url = `${vaultApiBase(server)}/api/v1/bootstrap?${params.toString()}`;
     const key = bootstrapCacheKey(server, wsId, includeBodies);
-    const cached = bootstrapEtagCache.get(key);
+    const cached = includeBodies === "1" ? undefined : bootstrapEtagCache.get(key);
+    if (cached) {
+      // Refresh LRU recency on lookup
+      bootstrapEtagCache.delete(key);
+      bootstrapEtagCache.set(key, cached);
+    }
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20000);
@@ -686,13 +721,14 @@ export const trackrApi = {
       if (!res.ok) throwHttpError(text, res.status);
       const data = (text.trim() ? JSON.parse(text) : {}) as WorkspaceBootstrapResponse;
       const etag = res.headers?.get?.("etag") ?? res.headers?.get?.("ETag") ?? "";
-      if (etag) {
-        bootstrapEtagCache.set(key, { etag, data });
+      if (etag && includeBodies !== "1") {
+        setBootstrapEtagEntry(key, includeBodies, { etag, data });
         if (data.workspace_id && data.workspace_id !== wsId) {
-          bootstrapEtagCache.set(bootstrapCacheKey(server, data.workspace_id, includeBodies), {
-            etag,
-            data,
-          });
+          setBootstrapEtagEntry(
+            bootstrapCacheKey(server, data.workspace_id, includeBodies),
+            includeBodies,
+            { etag, data },
+          );
         }
       }
       return data;
@@ -702,10 +738,15 @@ export const trackrApi = {
   },
 
   getNode(server: SavedServer, wsId: number, nodeId: number): Promise<TrackrNode> {
-    return jsonRequest<TrackrNode>(
-      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${nodeId}`,
-      { token: server.token },
-    );
+    const url = `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/nodes/${nodeId}`;
+    const dedupKey = `${url}|${server.token || ""}`;
+    const existing = inFlightGetNodeRequests.get(dedupKey);
+    if (existing) return existing;
+    const req = jsonRequest<TrackrNode>(url, { token: server.token }).finally(() => {
+      inFlightGetNodeRequests.delete(dedupKey);
+    });
+    inFlightGetNodeRequests.set(dedupKey, req);
+    return req;
   },
 
   fetchNodeBodies(
@@ -1470,7 +1511,11 @@ export const trackrApi = {
     return jsonRequest<Model>(`${vaultApiBase(server)}/api/v1/workspaces/${wsId}/models`, {
       method: "POST",
       token: server.token,
-      body: input,
+      body: {
+        name: input.name,
+        schema_dcf: input.schema_dcf,
+        scope_node_id: null,
+      },
     });
   },
 
@@ -1479,6 +1524,33 @@ export const trackrApi = {
       `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/models/by-id/${modelId}`,
       {
         method: "DELETE",
+        token: server.token,
+      },
+    );
+  },
+
+  renameModelField(
+    server: SavedServer,
+    wsId: number,
+    model: string,
+    old_key: string,
+    new_key: string,
+  ): Promise<{ migrated: number }> {
+    return jsonRequest<{ migrated: number }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/models/rename-field`,
+      {
+        method: "POST",
+        token: server.token,
+        body: { model, old_key, new_key },
+      },
+    );
+  },
+
+  promoteModelsGlobal(server: SavedServer, wsId: number): Promise<{ promoted: number }> {
+    return jsonRequest<{ promoted: number }>(
+      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/models/promote-global`,
+      {
+        method: "POST",
         token: server.token,
       },
     );
@@ -1529,10 +1601,17 @@ export const trackrApi = {
     nodeId?: number | null,
   ): Promise<{ attachments: Attachment[] }> {
     const q = nodeId !== undefined && nodeId !== null && nodeId > 0 ? `?node_id=${nodeId}` : "";
-    return jsonRequest<{ attachments: Attachment[] }>(
-      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/blobs${q}`,
-      { token: server.token },
+    const url = `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/blobs${q}`;
+    const dedupKey = `${url}|${server.token || ""}`;
+    const existing = inFlightListBlobsRequests.get(dedupKey);
+    if (existing) return existing;
+    const req = jsonRequest<{ attachments: Attachment[] }>(url, { token: server.token }).finally(
+      () => {
+        inFlightListBlobsRequests.delete(dedupKey);
+      },
     );
+    inFlightListBlobsRequests.set(dedupKey, req);
+    return req;
   },
 
   deleteBlob(
@@ -1675,6 +1754,7 @@ export const trackrApi = {
       limit?: number;
       omit_body?: boolean;
     },
+    opts?: { signal?: AbortSignal },
   ): Promise<{
     total: number;
     offset: number;
@@ -1689,7 +1769,7 @@ export const trackrApi = {
   }> {
     return jsonRequest(
       `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/blocks/${blockId}/query`,
-      { method: "POST", token: server.token, body: input },
+      { method: "POST", token: server.token, body: input, signal: opts?.signal },
     );
   },
 

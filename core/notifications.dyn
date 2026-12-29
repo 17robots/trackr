@@ -17,12 +17,16 @@ pub struct Notification {
   created_at: str,
 }
 
+pub const MaxNotificationsPerWorkspace: i64 = 2000
+
 pub fn ensure_notification_tables(db: *const orm.Db) !io.IoErr in region {
   try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, recipient TEXT NOT NULL, actor TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'mention', node_id INTEGER, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', read_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)",
   )
   _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_notifications_ws_recip ON notifications(workspace_id, recipient, id)") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_notifications_ws_lower_recip ON notifications(workspace_id, lower(recipient), read_at, id)") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_notifications_ws_id ON notifications(workspace_id, id)") catch 0
 }
 
 fn is_mention_char(c: u8) bool {
@@ -108,7 +112,7 @@ pub fn create_notification(
   title: str,
   body: str,
 ) i64!io.IoErr in region {
-  recip := strings.trim(recipient)
+  recip := ascii_lower_key(strings.trim(recipient))
   if recip.len == 0 { return 0 }
   k := strings.trim(kind)
   if k.len == 0 { k = "mention" }
@@ -140,7 +144,25 @@ pub fn create_notification(
     )
   }
   row := orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id") catch (.{})
+  prune_workspace_notifications(eng, workspace_id)
   return row.id
+}
+
+fn prune_workspace_notifications(eng: *Engine, workspace_id: i64) in region {
+  cutoff := orm.query_sql<IdRow>(
+    &eng.db,
+    "SELECT id FROM notifications WHERE workspace_id = {} ORDER BY id DESC LIMIT 1 OFFSET {}",
+    workspace_id,
+    MaxNotificationsPerWorkspace,
+  ) catch []
+  if cutoff.len > 0 && cutoff[0].id > 0 {
+    _ = orm.exec_sql(
+      &eng.db,
+      "DELETE FROM notifications WHERE workspace_id = {} AND id <= {}",
+      workspace_id,
+      cutoff[0].id,
+    ) catch 0
+  }
 }
 
 // Creates mention notifications for newly added `@username` tokens on a page/comment.

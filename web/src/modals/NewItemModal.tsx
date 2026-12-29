@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "../api";
-import { IconChevronsUpDown } from "../Icons";
+import { IconChevronsUpDown, IconX } from "../Icons";
 import { isCollectionPage, pageIcon } from "../pageView";
 import type { CaptureCollectionTarget } from "../paletteHelpers";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
@@ -206,8 +206,8 @@ export function NewItemModal(props: {
 
   async function handleSubmit(ev?: SubmitEvent) {
     ev?.preventDefault();
-    const trimmed = title().trim();
-    if (!trimmed || saving()) return;
+    if (saving()) return;
+    const trimmed = title().trim() || "Untitled";
     setSaving(true);
     setError("");
     try {
@@ -285,9 +285,7 @@ export function NewItemModal(props: {
       >
         <div class="modal-head">
           <h3>New</h3>
-          <button type="button" class="icon-btn" aria-label="Close" onClick={props.onClose}>
-            ×
-          </button>
+          <button type="button" class="icon-btn" aria-label="Close" onClick={props.onClose}><IconX size={14} /></button>
         </div>
 
         <Show when={error()}>{(msg) => <div class="error-banner">{msg()}</div>}</Show>
@@ -311,7 +309,7 @@ export function NewItemModal(props: {
             autocomplete="off"
             value={title()}
             onInput={(e) => setTitle(e.currentTarget.value)}
-            placeholder="Page or item name…"
+            placeholder="Untitled (or type a name…)"
           />
         </div>
 
@@ -400,7 +398,7 @@ export function NewItemModal(props: {
             <button
               type="submit"
               class="btn primary compact"
-              disabled={!title().trim() || saving()}
+              disabled={saving()}
             >
               {saving() ? "Creating…" : "Create"}
             </button>

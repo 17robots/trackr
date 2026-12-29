@@ -24,7 +24,7 @@ import {
   type TriggerKind,
 } from "./model";
 import { formatRunPermLabel, isVaultOwner, resolvePagePolicy } from "../app/access";
-import { IconLock, renderUiIcon } from "../Icons";
+import { IconLock, renderUiIcon, IconX } from "../Icons";
 import { writeClipboardText } from "../clipboardText";
 import { Select, TextField, type PickOption } from "./fields";
 import { fromEditorState, fromEditStep, slug, syncReportParamsToInputs, toEditorState, toEditStep, toPairs, uid, validate, type EditorState, type EditStep } from "./editorState";
@@ -269,9 +269,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
         </Show>
         <div class="modal-head">
           <h3>{props.initial ? `Edit “${props.initial.name}”` : "New automation"}</h3>
-          <button type="button" class="icon-btn" title="Close" onClick={requestClose}>
-            ×
-          </button>
+          <button type="button" class="icon-btn" title="Close" onClick={requestClose}><IconX size={14} /></button>
         </div>
 
         <div class="model-identity-grid">
@@ -717,9 +715,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                     <input type="checkbox" checked={inp.required} onChange={(e) => setS((st) => void (st.inputs[i()].required = e.currentTarget.checked))} />
                     <span>Req.</span>
                   </label>
-                  <button type="button" class="icon-btn auto-remove-btn" title="Remove field" aria-label="Remove field" onClick={() => setS((st) => void st.inputs.splice(i(), 1))}>
-                    ×
-                  </button>
+                  <button type="button" class="icon-btn auto-remove-btn" title="Remove field" aria-label="Remove field" onClick={() => setS((st) => void st.inputs.splice(i(), 1))}><IconX size={14} /></button>
                 </div>
               )}
             </For>
@@ -760,9 +756,7 @@ export function AutomationEditorModal(props: AutomationEditorProps) {
                   <button type="button" class="icon-btn" title="Move down" disabled={i() === s.steps.length - 1} onClick={() => moveStep(i(), 1)}>
                     ↓
                   </button>
-                  <button type="button" class="icon-btn" title="Remove step" onClick={() => setS((st) => void st.steps.splice(i(), 1))}>
-                    ×
-                  </button>
+                  <button type="button" class="icon-btn" title="Remove step" onClick={() => setS((st) => void st.steps.splice(i(), 1))}><IconX size={14} /></button>
                 </div>
                 <StepFields
                   step={step}

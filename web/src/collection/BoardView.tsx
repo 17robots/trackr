@@ -3,6 +3,7 @@ import { Portal } from "@solidjs/web";
 import { computeAnchoredPopoverStyle } from "../anchoredPopover";
 import { isNarrowViewport } from "../app/mobile";
 import { clearPinnedViewBodyIds, setPinnedViewBodyIds } from "../app/workspaceData";
+import { isNodeBodyOmitted, resolveNodeBody } from "../app/nodeBodyStore";
 import { MobileSheetPortal } from "../MobileSheetPortal";
 import {
   displayWikilinkLabel,
@@ -152,7 +153,7 @@ export function BoardView(props: BoardViewProps) {
         for (let i = 0; i < limit && visibleIds.length < BOARD_HYDRATE_MAX_TOTAL; i++) {
           const n = colNodes[i];
           visibleIds.push(n.id);
-          if (n.body_omitted) fetchIds.push(n.id);
+          if (isNodeBodyOmitted(n)) fetchIds.push(n.id);
         }
       }
       return { visibleIds, fetchIds };
@@ -192,28 +193,49 @@ export function BoardView(props: BoardViewProps) {
     return trimmed || UNASSIGNED_GROUP;
   }
 
-  const swimlanes = createMemo(() => {
+  const EMPTY_BOARD_NODES: TrackrNode[] = [];
+
+  const swimlaneData = createMemo(() => {
     const sw = activeSwimlane();
-    if (!sw) return [];
-    const seen = new Map<string, TrackrNode[]>();
+    const laneColMap = new Map<string, Map<string, TrackrNode[]>>();
+    const laneCounts = new Map<string, number>();
+    if (!sw) return { names: [] as string[], laneCounts, laneColMap };
     for (const colName of props.colNames) {
-      for (const n of props.colMap.get(colName) ?? []) {
+      const colNodes = props.colMap.get(colName);
+      if (!colNodes) continue;
+      for (let i = 0; i < colNodes.length; i++) {
+        const n = colNodes[i];
         const lane = swimlaneValueOf(n, sw);
-        let list = seen.get(lane);
-        if (!list) {
-          list = [];
-          seen.set(lane, list);
+        laneCounts.set(lane, (laneCounts.get(lane) ?? 0) + 1);
+        let colBucket = laneColMap.get(lane);
+        if (!colBucket) {
+          colBucket = new Map<string, TrackrNode[]>();
+          laneColMap.set(lane, colBucket);
         }
-        list.push(n);
+        let cellList = colBucket.get(colName);
+        if (!cellList) {
+          cellList = [];
+          colBucket.set(colName, cellList);
+        }
+        cellList.push(n);
       }
     }
-    const keys = Array.from(seen.keys()).sort((a, b) => {
+    const names = Array.from(laneCounts.keys()).sort((a, b) => {
       if (a === UNASSIGNED_GROUP) return 1;
       if (b === UNASSIGNED_GROUP) return -1;
       return a.localeCompare(b, undefined, { sensitivity: "base" });
     });
-    return keys.map((name) => ({ name, count: seen.get(name)?.length ?? 0 }));
+    return { names, laneCounts, laneColMap };
   });
+
+  const swimlaneNames = createMemo(() => swimlaneData().names, {
+    equals: shallowArrayEqual,
+  });
+
+  const swimlaneCardCols = createMemo(
+    () => props.cardCols.filter((c) => c !== activeSwimlane()),
+    { equals: shallowArrayEqual },
+  );
 
   function toggleLaneCollapsed(lane: string) {
     setCollapsedLanes((prev) => {
@@ -345,8 +367,8 @@ export function BoardView(props: BoardViewProps) {
   }
 
   function renderBoardCard(n: TrackrNode, colName: string, colsToShow: string[]) {
-    const stats = createMemo(() => checklistStatsOf(n.body_md));
-    const hasNotes = () => !n.body_omitted && n.body_md.trim().length > 0;
+    const stats = createMemo(() => checklistStatsOf(resolveNodeBody(n)));
+    const hasNotes = () => !isNodeBodyOmitted(n) && resolveNodeBody(n).trim().length > 0;
     const cover = createMemo(() => (props.showCover ? resolveCardThumbnail(n, props.blobBaseUrl) : null));
     const coverPos = () => coverPosStyleFor(n);
     const rowActions = createMemo(() =>
@@ -642,21 +664,22 @@ export function BoardView(props: BoardViewProps) {
               }}
             </For>
           </div>
-          <For each={swimlanes()}>
-            {(lane) => {
-              const isCollapsed = () => collapsedLanes().has(lane.name);
-              const laneColor = () => tagColorForValue(lane.name);
+          <For each={swimlaneNames()}>
+            {(laneName) => {
+              const isCollapsed = () => collapsedLanes().has(laneName);
+              const laneColor = () => tagColorForValue(laneName);
+              const laneCount = () => swimlaneData().laneCounts.get(laneName) ?? 0;
               return (
                 <div class="board-swimlane-row">
                   <button
                     type="button"
                     class="board-swimlane-head"
-                    onClick={() => toggleLaneCollapsed(lane.name)}
+                    onClick={() => toggleLaneCollapsed(laneName)}
                   >
                     <span>{isCollapsed() ? "▸" : "▾"}</span>
                     <span class={`status-mini-dot ndot-${laneColor()}`} />
-                    <strong>{displayWikilinkLabel(lane.name)}</strong>
-                    <span class="base-count">{lane.count}</span>
+                    <strong>{displayWikilinkLabel(laneName)}</strong>
+                    <span class="base-count">{laneCount()}</span>
                   </button>
                   <Show when={!isCollapsed()}>
                     <div
@@ -667,12 +690,9 @@ export function BoardView(props: BoardViewProps) {
                     >
                       <For each={props.colNames}>
                         {(colName) => {
-                          const cellKey = () => `${lane.name}::${colName}`;
-                          const cellItems = createMemo(() =>
-                            (props.colMap.get(colName) ?? []).filter(
-                              (n) => swimlaneValueOf(n, activeSwimlane()) === lane.name,
-                            ),
-                          );
+                          const cellKey = () => `${laneName}::${colName}`;
+                          const cellItems = () =>
+                            swimlaneData().laneColMap.get(laneName)?.get(colName) ?? EMPTY_BOARD_NODES;
                           const over = () =>
                             wipLimitOf(colName) > 0 &&
                             (props.colMap.get(colName) ?? []).length > wipLimitOf(colName);
@@ -694,14 +714,14 @@ export function BoardView(props: BoardViewProps) {
                               onDragLeave={(e) => {
                                 if (isDragLeavingElement(e)) setDragOverCell(null);
                               }}
-                              onDrop={(e) => dropIdsIntoCell(e, colName, lane.name)}
+                              onDrop={(e) => dropIdsIntoCell(e, colName, laneName)}
                             >
                               <For each={cellItems()}>
                                 {(n) =>
                                   renderBoardCard(
                                     n,
                                     colName,
-                                    props.cardCols.filter((c) => c !== activeSwimlane()),
+                                    swimlaneCardCols(),
                                   )
                                 }
                               </For>
@@ -733,8 +753,8 @@ export function BoardView(props: BoardViewProps) {
                                       }
                                       const swField = activeSwimlane();
                                       const extra: Record<string, PropValue> = {};
-                                      if (swField && lane.name !== UNASSIGNED_GROUP) {
-                                        extra[swField] = lane.name;
+                                      if (swField && laneName !== UNASSIGNED_GROUP) {
+                                        extra[swField] = laneName;
                                       }
                                       setQuickAddLaneText("");
                                       setQuickAddLaneCell(null);

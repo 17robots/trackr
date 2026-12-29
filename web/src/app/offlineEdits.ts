@@ -204,20 +204,101 @@ export function isNetworkLikeError(err: unknown): boolean {
   );
 }
 
-let cachedEditsRaw: string | null = null;
+function quickStrSig(raw: string): string {
+  // Compact O(1)-memory fingerprint (length + head/mid/tail hash) without retaining duplicate JSON strings.
+  let h = 2166136261 ^ raw.length;
+  const step = raw.length > 256 ? Math.floor(raw.length / 64) : 1;
+  for (let i = 0; i < raw.length; i += step) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${raw.length}:${h >>> 0}`;
+}
+
+let cachedEditsSig: string | null = null;
 let cachedEditsList: OfflineNodeEdit[] = [];
-let cachedOpsRaw: string | null = null;
+let cachedOpsSig: string | null = null;
 let cachedOpsList: OfflineStructuralOp[] = [];
+let offlineDirtyVaultKeys: Set<string> | null = null;
+let lastStorageRef: Storage | null = null;
+let storageEventBound = false;
+
+function resetOfflineMemoryCache(): void {
+  cachedEditsSig = null;
+  cachedEditsList = [];
+  cachedOpsSig = null;
+  cachedOpsList = [];
+  offlineDirtyVaultKeys = null;
+}
+
+function ensureStorageSync(): void {
+  const cur = typeof localStorage !== "undefined" ? localStorage : null;
+  if (cur !== lastStorageRef) {
+    lastStorageRef = cur;
+    resetOfflineMemoryCache();
+  }
+  if (!storageEventBound && typeof window !== "undefined") {
+    storageEventBound = true;
+    window.addEventListener("storage", (ev) => {
+      if (!ev.key || ev.key === STORAGE_KEY || ev.key === OPS_STORAGE_KEY) {
+        resetOfflineMemoryCache();
+      }
+    });
+  }
+}
+
+function rebuildDirtyVaultKeys(): Set<string> {
+  const keys = new Set<string>();
+  const edits = loadOfflineEdits();
+  for (let i = 0; i < edits.length; i++) {
+    keys.add(`${edits[i].url}|${edits[i].wsId}`);
+  }
+  const ops = loadOfflineOps();
+  for (let i = 0; i < ops.length; i++) {
+    keys.add(`${ops[i].url}|${ops[i].wsId}`);
+  }
+  offlineDirtyVaultKeys = keys;
+  return keys;
+}
+
+function syncDirtyVaultKeysFromCache(): void {
+  const keys = new Set<string>();
+  for (let i = 0; i < cachedEditsList.length; i++) {
+    keys.add(`${cachedEditsList[i].url}|${cachedEditsList[i].wsId}`);
+  }
+  for (let i = 0; i < cachedOpsList.length; i++) {
+    keys.add(`${cachedOpsList[i].url}|${cachedOpsList[i].wsId}`);
+  }
+  offlineDirtyVaultKeys = keys;
+}
+
+/** Fast O(1) check whether a vault workspace has any queued offline edits or structural ops. */
+export function hasOfflineOps(url: string, wsId: number): boolean {
+  ensureStorageSync();
+  const u = normUrl(url);
+  if (!u) return false;
+  if (offlineDirtyVaultKeys !== null) {
+    if (offlineDirtyVaultKeys.size === 0) return false;
+    return offlineDirtyVaultKeys.has(`${u}|${wsId}`);
+  }
+  const keys = rebuildDirtyVaultKeys();
+  return keys.size > 0 && keys.has(`${u}|${wsId}`);
+}
 
 export function loadOfflineEdits(): OfflineNodeEdit[] {
+  ensureStorageSync();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      cachedEditsRaw = null;
-      cachedEditsList = [];
+      if (cachedEditsSig !== null || cachedEditsList.length > 0) {
+        cachedEditsSig = null;
+        cachedEditsList = [];
+        syncDirtyVaultKeysFromCache();
+      }
       return [];
     }
-    if (raw === cachedEditsRaw) {
+    const sig = quickStrSig(raw);
+    if (sig === cachedEditsSig) {
       return cachedEditsList.map((item) => ({ ...item }));
     }
     const parsed = JSON.parse(raw);
@@ -229,8 +310,9 @@ export function loadOfflineEdits(): OfflineNodeEdit[] {
         typeof item.wsId === "number" &&
         typeof item.nodeId === "number",
     );
-    cachedEditsRaw = raw;
+    cachedEditsSig = sig;
     cachedEditsList = list;
+    syncDirtyVaultKeysFromCache();
     return list.map((item) => ({ ...item }));
   } catch {
     return [];
@@ -238,11 +320,13 @@ export function loadOfflineEdits(): OfflineNodeEdit[] {
 }
 
 function saveOfflineEdits(list: OfflineNodeEdit[], _preferredUrl?: string): boolean {
+  ensureStorageSync();
   if (list.length === 0) {
     try {
       localStorage.removeItem(STORAGE_KEY);
-      cachedEditsRaw = null;
+      cachedEditsSig = null;
       cachedEditsList = [];
+      syncDirtyVaultKeysFromCache();
       notifyListeners();
       return true;
     } catch (err) {
@@ -254,8 +338,9 @@ function saveOfflineEdits(list: OfflineNodeEdit[], _preferredUrl?: string): bool
   try {
     const raw = JSON.stringify(list);
     localStorage.setItem(STORAGE_KEY, raw);
-    cachedEditsRaw = raw;
+    cachedEditsSig = quickStrSig(raw);
     cachedEditsList = list.map((item) => ({ ...item }));
+    syncDirtyVaultKeysFromCache();
     notifyListeners();
     return true;
   } catch (err) {
@@ -267,14 +352,19 @@ function saveOfflineEdits(list: OfflineNodeEdit[], _preferredUrl?: string): bool
 }
 
 export function loadOfflineOps(): OfflineStructuralOp[] {
+  ensureStorageSync();
   try {
     const raw = localStorage.getItem(OPS_STORAGE_KEY);
     if (!raw) {
-      cachedOpsRaw = null;
-      cachedOpsList = [];
+      if (cachedOpsSig !== null || cachedOpsList.length > 0) {
+        cachedOpsSig = null;
+        cachedOpsList = [];
+        syncDirtyVaultKeysFromCache();
+      }
       return [];
     }
-    if (raw === cachedOpsRaw) {
+    const sig = quickStrSig(raw);
+    if (sig === cachedOpsSig) {
       return cachedOpsList.map((item) => ({ ...item }));
     }
     const parsed = JSON.parse(raw);
@@ -286,8 +376,9 @@ export function loadOfflineOps(): OfflineStructuralOp[] {
         typeof item.url === "string" &&
         typeof item.wsId === "number",
     );
-    cachedOpsRaw = raw;
+    cachedOpsSig = sig;
     cachedOpsList = list;
+    syncDirtyVaultKeysFromCache();
     return list.map((item) => ({ ...item }));
   } catch {
     return [];
@@ -295,11 +386,13 @@ export function loadOfflineOps(): OfflineStructuralOp[] {
 }
 
 function saveOfflineOps(list: OfflineStructuralOp[], _preferredUrl?: string): boolean {
+  ensureStorageSync();
   if (list.length === 0) {
     try {
       localStorage.removeItem(OPS_STORAGE_KEY);
-      cachedOpsRaw = null;
+      cachedOpsSig = null;
       cachedOpsList = [];
+      syncDirtyVaultKeysFromCache();
       notifyListeners();
       return true;
     } catch (err) {
@@ -311,8 +404,9 @@ function saveOfflineOps(list: OfflineStructuralOp[], _preferredUrl?: string): bo
   try {
     const raw = JSON.stringify(list);
     localStorage.setItem(OPS_STORAGE_KEY, raw);
-    cachedOpsRaw = raw;
+    cachedOpsSig = quickStrSig(raw);
     cachedOpsList = list.map((item) => ({ ...item }));
+    syncDirtyVaultKeysFromCache();
     notifyListeners();
     return true;
   } catch (err) {
@@ -515,6 +609,7 @@ export function countOfflineEditsFor(url: string, wsId?: number | null): number 
 
 /** Overlays queued offline creates, edits, and deletes onto a cached node list. */
 export function applyOfflineOpsToNodes(url: string, wsId: number, nodes: TrackrNode[]): TrackrNode[] {
+  if (!hasOfflineOps(url, wsId)) return nodes;
   const u = normUrl(url);
   const ops = loadOfflineOps().filter((o) => o.url === u && o.wsId === wsId);
   const edits = loadOfflineEdits().filter((e) => e.url === u && e.wsId === wsId);

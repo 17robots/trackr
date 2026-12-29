@@ -994,8 +994,11 @@ fn write_query_agg_stats(w: *json.Writer, s: core.QueryAggStats) {
 
 fn encode_collection_query_result(r: *const core.BlockCollectionQueryResult, omit_body: bool) str in region {
   size: usize = 512 + r.groups.len * 160
-  for n in r.nodes {
-    size += core.node_json_size_opts(n, omit_body)
+  for i in 0..r.nodes.len {
+    n := r.nodes[i]
+    om := omit_body
+    if i < r.body_omitted.len { om = r.body_omitted[i] }
+    size += core.node_json_size_opts(n, !om)
   }
   for m in r.models {
     size += jsize(m.name)
@@ -1027,7 +1030,7 @@ fn encode_collection_query_result(r: *const core.BlockCollectionQueryResult, omi
     n := r.nodes[i]
     om := omit_body
     if i < r.body_omitted.len { om = r.body_omitted[i] }
-    core.write_node_preloaded_opts(&w, n, r.models, r.props, om)
+    core.write_node_preloaded_opts(&w, n, r.models, r.props, !om)
   }
   json.array_end(&w)
   json.object_end(&w)

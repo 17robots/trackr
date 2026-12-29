@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import type { AiCompleteInput, AiProviderConnection, AiProvidersResponse, AiResponse } from "../api";
 import { resolveSelectedAiConnection } from "../askVaultHelpers";
+import { IconX } from "../Icons";
 
 export type InlineAiMode = NonNullable<AiCompleteInput["mode"]>;
 
@@ -124,10 +125,10 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
         style={{
           margin: "8px 0 12px",
           padding: "10px 12px",
-          "border-radius": "10px",
-          border: "1px solid var(--border)",
-          background: "var(--bg)",
-          "box-shadow": "0 8px 24px rgba(0, 0, 0, 0.14)",
+          "border-radius": "8px",
+          border: "1px solid var(--border-strong)",
+          background: "var(--popover)",
+          "box-shadow": "0 10px 30px var(--shadow)",
           display: "flex",
           "flex-direction": "column",
           gap: "8px",
@@ -164,8 +165,8 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
                 Settings
               </button>
             </Show>
-            <button type="button" class="btn-ghost xs" onClick={props.onClose} aria-label="Close AI bar">
-              ✕
+            <button type="button" class="icon-btn" onClick={props.onClose} aria-label="Close AI bar">
+              <IconX size={14} />
             </button>
           </div>
         </div>
@@ -195,7 +196,7 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
             <input
               ref={inputRef}
               type="text"
-              class="input-sm"
+              class="input compact"
               style={{ flex: 1, "font-size": "12.5px" }}
               value={prompt()}
               disabled={busy()}
@@ -255,7 +256,7 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
               padding: "8px 10px",
               "border-radius": "8px",
               border: "1px solid var(--border)",
-              background: "var(--surface-2, var(--bg-soft))",
+              background: "var(--surface-raised)",
               "font-size": "12.5px",
               "line-height": 1.5,
               "white-space": "pre-wrap",

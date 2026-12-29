@@ -5,6 +5,7 @@ import { focusInput } from "./dcfFields";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import { templatesInContext } from "../api";
 import { TemplatePicker } from "./TemplatePicker";
+import { IconX } from "../Icons";
 
 /** What the New page form chose beside the title. */
 export interface NewPageChoice {
@@ -77,7 +78,7 @@ export function NewPageModal(props: {
       >
         <div class="modal-head">
           <h3>{props.parentLabel ? `New page in ${props.parentLabel}` : "New page"}</h3>
-          <button type="button" class="icon-btn" onClick={props.onClose}>×</button>
+          <button type="button" class="icon-btn" onClick={props.onClose}><IconX size={14} /></button>
         </div>
         <Show when={props.error}>{(e) => <div class="error-banner">{e()}</div>}</Show>
         <div class="field">
@@ -91,25 +92,46 @@ export function NewPageModal(props: {
             placeholder="e.g. Projects, Meeting notes, Reading list..."
           />
         </div>
-        <div class="field">
-          <label><span>View</span></label>
-          <div class="segmented new-page-views" style="width: 100%">
-            <For each={PAGE_VIEWS}>
-              {(v) => (
-                <button
-                  type="button"
-                  style="flex: 1"
-                  class={view() === v ? "new-page-view active" : "new-page-view"}
-                  data-view={v}
-                  onClick={() => setView(v)}
-                >
-                  {viewIcon(v)} {VIEW_NAMES[v]}
-                </button>
-              )}
-            </For>
+        <Show
+          when={!template()}
+          fallback={
+            <div class="field">
+              <label>
+                <span>View</span>
+                <span class="muted" style="font-size: 11px">comes from template</span>
+              </label>
+              <div class="segmented new-page-views" style="width: 100%; opacity: 0.45; pointer-events: none" aria-disabled="true">
+                <For each={PAGE_VIEWS}>
+                  {(v) => (
+                    <button type="button" disabled style="flex: 1" class="new-page-view" data-view={v}>
+                      {viewIcon(v)} {VIEW_NAMES[v]}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
+          }
+        >
+          <div class="field">
+            <label><span>View</span></label>
+            <div class="segmented new-page-views" style="width: 100%">
+              <For each={PAGE_VIEWS}>
+                {(v) => (
+                  <button
+                    type="button"
+                    style="flex: 1"
+                    class={view() === v ? "new-page-view active" : "new-page-view"}
+                    data-view={v}
+                    onClick={() => setView(v)}
+                  >
+                    {viewIcon(v)} {VIEW_NAMES[v]}
+                  </button>
+                )}
+              </For>
+            </div>
           </div>
-        </div>
-        <Show when={(props.pageTemplates ?? []).length > 0}>
+        </Show>
+        <Show when={templates().length > 0}>
           <div class="field">
             <label>
               <span>Template</span>

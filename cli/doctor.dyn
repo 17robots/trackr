@@ -9,7 +9,8 @@ use kit "../deps/kit"
 use srv "../server"
 
 fn doctor_check_vault(db_path: str) kit.DoctorCheck in region {
-  if !fs.exists(db_path) {
+  is_pg := core.is_postgres_dsn(db_path)
+  if !is_pg && !fs.exists(db_path) {
     return .{
       name: "default vault",
       status: .Warn,
@@ -17,17 +18,17 @@ fn doctor_check_vault(db_path: str) kit.DoctorCheck in region {
       hint: strings.format("run 'trackr init' to create {}, or pass --db PATH / set TRACKR_DB", db_path),
     }
   }
-  eng := core.open_sqlite(db_path) catch err {
+  eng := core.open_vault(db_path) catch err {
     return .{
       name: "default vault",
       status: .Fail,
       detail: strings.format("failed to open {}: {}", db_path, err),
-      hint: "check file permissions or restore from a backup in *.trackr.backups/",
+      hint: "check DSN / file permissions or restore from a backup in *.trackr.backups/",
     }
   }
   defer core.close_engine(eng)
 
-  health := core.check_sqlite_health(eng)
+  health := core.check_db_health(eng)
   workspaces := core.list_workspaces(eng) catch []
   page_count: usize = 0
   for ws in workspaces {
@@ -46,8 +47,8 @@ fn doctor_check_vault(db_path: str) kit.DoctorCheck in region {
     return .{
       name: "default vault",
       status: .Fail,
-      detail: strings.format("{} (SQLite journal={}, quick_check={})", db_path, health.journal_mode, health.integrity),
-      hint: "run sqlite3 PRAGMA integrity_check or restore from backup",
+      detail: strings.format("{} ({} journal={}, integrity={})", db_path, health.dialect, health.journal_mode, health.integrity),
+      hint: "check database connectivity / run integrity check or restore from backup",
     }
   }
 
@@ -55,8 +56,9 @@ fn doctor_check_vault(db_path: str) kit.DoctorCheck in region {
     name: "default vault",
     status: .Ok,
     detail: strings.format(
-      "{} (SQLite {}, integrity=ok, {} workspace(s), {} page(s))",
+      "{} ({} {}, integrity=ok, {} workspace(s), {} page(s))",
       db_path,
+      health.dialect,
       health.journal_mode,
       workspaces.len,
       page_count,

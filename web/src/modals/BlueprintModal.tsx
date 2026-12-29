@@ -3,6 +3,7 @@ import "../styles/08-settings.css";
 import { downloadFile } from "../exporting";
 import { parseMarkdownWithFrontmatter, type ParsedMarkdownNote } from "../vaultTransfer";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
+import { IconX } from "../Icons";
 
 export interface BlueprintModalProps {
   blueprintText: string;
@@ -79,9 +80,7 @@ export function BlueprintModal(props: BlueprintModalProps) {
             >
               ↓ Download .dcf
             </button>
-            <button type="button" class="icon-btn" onClick={props.onClose}>
-              ×
-            </button>
+            <button type="button" class="icon-btn" onClick={props.onClose}><IconX size={14} /></button>
           </div>
         </div>
         <pre class="blueprint">{props.blueprintText}</pre>

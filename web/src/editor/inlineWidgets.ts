@@ -364,6 +364,7 @@ export class ImageWidget extends WidgetType {
         handle.addEventListener("pointerdown", (e) => {
           e.preventDefault();
           e.stopPropagation();
+          this.cleanupDrag?.();
           const startX = e.clientX;
           const startWidth = Math.round(img.getBoundingClientRect().width) || parsed.width || 360;
           const maxWidth = Math.max(240, Math.round(view.dom.clientWidth - 32));
@@ -378,11 +379,15 @@ export class ImageWidget extends WidgetType {
             img.style.width = `${curWidth}px`;
             badge.textContent = `${curWidth}px`;
           };
-          const onUp = () => {
+          const detach = () => {
             window.removeEventListener("pointermove", onMove);
             window.removeEventListener("pointerup", onUp);
             window.removeEventListener("pointercancel", onUp);
             wrap.classList.remove("is-resizing");
+            if (this.cleanupDrag === detach) this.cleanupDrag = null;
+          };
+          const onUp = () => {
+            detach();
             if (Math.abs(curWidth - startWidth) < 2) return;
             const pos = view.posAtDOM(wrap);
             const line = view.state.doc.lineAt(Math.max(0, Math.min(view.state.doc.length, pos)));
@@ -396,6 +401,7 @@ export class ImageWidget extends WidgetType {
             view.dispatch({ changes: { from: tokFrom, to: tokTo, insert: nextToken } });
             this.onAfterResize?.(view.state.doc.toString());
           };
+          this.cleanupDrag = detach;
           window.addEventListener("pointermove", onMove);
           window.addEventListener("pointerup", onUp);
           window.addEventListener("pointercancel", onUp);
@@ -407,6 +413,11 @@ export class ImageWidget extends WidgetType {
     }
 
     return wrap;
+  }
+  private cleanupDrag: (() => void) | null = null;
+  destroy() {
+    this.cleanupDrag?.();
+    this.cleanupDrag = null;
   }
   ignoreEvent() {
     return true;

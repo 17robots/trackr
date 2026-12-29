@@ -8,10 +8,11 @@
 //                              folder's other vaults are listed too
 //   trackr-desktop --url URL   open a server's UI. Nothing runs locally.
 //
-// For a folder the app spawns itself with `--serve-internal --vaults FOLDER
-// --desktop` bound to 127.0.0.1 only ("This computer" in the vault switcher,
-// which also hosts remote vaults in-place and holds offline copies), and stops
-// it when the window closes.
+// For a folder the app starts the vault server in-process on 127.0.0.1 only
+// ("This computer" in the vault switcher, which also hosts remote vaults
+// in-place and holds offline copies), with lazy-open vaults for instant boot,
+// and stops it cleanly when the window closes. `--serve-internal` remains
+// supported for backwards compatibility.
 
 use "core/io"
 use "core/slice"
@@ -31,17 +32,6 @@ use vaultname "../core/vaultname"
 const PortBase: u16 = 27000
 const PortSpan: u16 = 1000
 
-// Environment passed on to the local server: enough for backups, PDF reports,
-// native pickers (Wayland/X11/portal/macOS/Windows), and time zones.
-const forwarded_names: [24]str = [
-  "HOME", "PATH", "USER", "LANG", "LC_ALL", "TZ",
-  "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
-  "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_DATA_DIRS",
-  "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
-  "GTK_THEME", "QT_QPA_PLATFORM", "GDK_BACKEND",
-  "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT",
-]
-
 // Why the local server couldn't start, for the window to show; set by tell.
 thread_local told_buf: [512]u8
 thread_local told_len: usize
@@ -57,9 +47,11 @@ fn tell(message: str) {
   told_len = slice.copy(told_buf[..], message)
 }
 
-// running is false when no local server was started (a --url window).
+// running is false when no local server was started (a --url window or
+// attaching to an already-running sharing server).
 nocopy struct LocalServer {
   running: bool,
+  in_process: bool,
   child: *process.Child,
   url: str,
 }
@@ -194,78 +186,52 @@ fn start_local_server(argv0: str, target: str) LocalServer!io.IoErr in region {
   }
 
   self_exe := platform_self_exe(argv0)
-  if self_exe.len == 0 {
-    tell("could not locate trackr-desktop executable")
-    fail .NotFound
+  exe_dir: str = ""
+  if self_exe.len > 0 {
+    exe_dir = kitwebview.directory_of(self_exe)
   }
-  exe_dir := kitwebview.directory_of(self_exe)
   ui := optional_ui_directory(exe_dir)
   port: u16 = 0
+  bind_host: str = "127.0.0.1"
   if sharing.enabled {
     port = sharing.port
+    bind_host = sharing.host
   } else {
     preferred := kitwebview.deterministic_port(opening.folder, PortBase, PortSpan)
     port = kitwebview.pick_available_port(preferred, PortBase, PortSpan)
     if port == 0 { fail .AlreadyExists }
   }
 
-  argv: [14]str
-  argc: usize = 0
-  argv[argc] = self_exe
-  argc += 1
-  argv[argc] = "--serve-internal"
-  argc += 1
-  argv[argc] = "--vaults"
-  argc += 1
-  argv[argc] = opening.folder
-  argc += 1
-  if sharing.enabled {
-    argv[argc] = "--host"
-    argc += 1
-    argv[argc] = sharing.host
-    argc += 1
-  }
-  argv[argc] = "--port"
-  argc += 1
-  argv[argc] = strings.format("{}", port)
-  argc += 1
-  argv[argc] = "--desktop"
-  argc += 1
-  argv[argc] = "--parent-pid"
-  argc += 1
-  argv[argc] = strings.format("{}", process.process_id())
-  argc += 1
+  srv.set_desktop_mode(true)
   if ui.len > 0 {
-    argv[argc] = "--ui"
-    argc += 1
-    argv[argc] = ui
-    argc += 1
+    srv.set_ui_root(ui)
   }
-
-  env := forwarded_environment()
   if sharing.enabled {
-    console.println("trackr-desktop: opening {} (Sync & Sharing server on {}:{})", opening.folder, sharing.host, port)
+    console.println("trackr-desktop: opening {} (Sync & Sharing server on {}:{})", opening.folder, bind_host, port)
   } else {
-    console.println("trackr-desktop: opening {} (local server on port {})", opening.folder, port)
+    console.println("trackr-desktop: opening {} (in-process local server on port {})", opening.folder, port)
   }
-  child := try process.spawn(self_exe, argv[..argc], .{ environment: env, group: true })
-  kitwebview.wait_for_http_health(child, "127.0.0.1", port, "/api/v1/meta", "\"trackr\"", 15000) catch err {
-    if err == .Unsupported {
-      tell("trackr serve exited before becoming ready; see the console for why")
-    }
+  empty_origins: [0]str
+  srv.start_vaults_in_process(opening.folder, bind_host, port, empty_origins[..]) catch err {
+    tell(strings.format("could not start the local server on {}:{}: {}", bind_host, port, err))
     fail err
   }
-  return .{ running: true, child: child, url: strings.format("http://127.0.0.1:{}/{}", port, opening.page) }
+  return .{ running: true, in_process: true, url: strings.format("http://127.0.0.1:{}/{}", port, opening.page) }
 }
 
 fn stop_local_server(server: *LocalServer) {
+  if server.in_process {
+    srv.stop_vaults_in_process()
+    return
+  }
+  if server.child == nil { return }
   process.terminate_tree(server.child) catch {}
   _ = process.wait(server.child, false) catch .{}
   process.close(server.child)
 }
 
 fn server_has_exited(server: *LocalServer) bool {
-  if !server.running { return false }
+  if !server.running || server.in_process || server.child == nil { return false }
   status := process.wait(server.child, true) catch .{ finished: true }
   if status.finished {
     console.eprintln("trackr-desktop: the local server stopped (exit {}, signal {})", status.code, status.signal)
@@ -349,15 +315,4 @@ fn optional_ui_directory(exe_dir: str) str in region {
 
 fn is_trackr_server(port: u16) bool {
   return kitwebview.probe_http_health("127.0.0.1", port, "/api/v1/meta", "\"trackr\"")
-}
-
-fn forwarded_environment() []str in region {
-  out := #alloc([]str, forwarded_names.len)
-  n: usize = 0
-  for name in forwarded_names {
-    value := process.environment(name) catch { continue }
-    out[n] = strings.format("{}={}", name, value)
-    n += 1
-  }
-  return out[..n]
 }

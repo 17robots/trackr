@@ -328,37 +328,59 @@ async function persistQueue(items: QueuedMutation[]): Promise<boolean> {
   );
   let lastErr: unknown = null;
 
-  try {
-    tmp.writeSync(json);
-    tmp.moveSync(target, { overwrite: true });
-    queueMemoryCache = items;
-    setQueueWriteError(null);
-    return true;
-  } catch (err) {
-    lastErr = err;
+  if (
+    typeof (tmp as { write?: unknown }).write === "function" &&
+    typeof (tmp as { move?: unknown }).move === "function"
+  ) {
     try {
-      if (tmp.exists) tmp.delete();
-    } catch {
-      // ignore temp cleanup failure
+      await Promise.resolve(tmp.write(json));
+      await Promise.resolve(tmp.move(target, { overwrite: true }));
+      queueMemoryCache = items;
+      setQueueWriteError(null);
+      return true;
+    } catch (err) {
+      lastErr = err;
+      try {
+        if (tmp.exists) tmp.delete();
+      } catch {
+        // ignore temp cleanup failure
+      }
     }
   }
 
-  try {
-    target.writeSync(json);
-    queueMemoryCache = items;
-    setQueueWriteError(null);
-    return true;
-  } catch (err) {
-    lastErr = err;
-  }
+  if (typeof (target as { write?: unknown }).write === "function") {
+    try {
+      await Promise.resolve(target.write(json));
+      queueMemoryCache = items;
+      setQueueWriteError(null);
+      return true;
+    } catch (err) {
+      lastErr = err;
+    }
+  } else {
+    try {
+      tmp.writeSync(json);
+      tmp.moveSync(target, { overwrite: true });
+      queueMemoryCache = items;
+      setQueueWriteError(null);
+      return true;
+    } catch (err) {
+      lastErr = err;
+      try {
+        if (tmp.exists) tmp.delete();
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
 
-  try {
-    await Promise.resolve(target.write(json));
-    queueMemoryCache = items;
-    setQueueWriteError(null);
-    return true;
-  } catch (err) {
-    lastErr = err;
+    try {
+      target.writeSync(json);
+      queueMemoryCache = items;
+      setQueueWriteError(null);
+      return true;
+    } catch (err) {
+      lastErr = err;
+    }
   }
 
   const errMsg =
@@ -1283,6 +1305,32 @@ async function persistAttQueue(items: QueuedOfflineAttachment[]): Promise<boolea
     dir,
     `${OFFLINE_ATT_QUEUE_FILE}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
   );
+  if (
+    typeof (tmp as { write?: unknown }).write === "function" &&
+    typeof (tmp as { move?: unknown }).move === "function"
+  ) {
+    try {
+      await Promise.resolve(tmp.write(json));
+      await Promise.resolve(tmp.move(target, { overwrite: true }));
+      attQueueMemoryCache = items;
+      return true;
+    } catch {
+      try {
+        if (tmp.exists) tmp.delete();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (typeof (target as { write?: unknown }).write === "function") {
+    try {
+      await Promise.resolve(target.write(json));
+      attQueueMemoryCache = items;
+      return true;
+    } catch {
+      return false;
+    }
+  }
   try {
     tmp.writeSync(json);
     tmp.moveSync(target, { overwrite: true });
@@ -1297,13 +1345,6 @@ async function persistAttQueue(items: QueuedOfflineAttachment[]): Promise<boolea
   }
   try {
     target.writeSync(json);
-    attQueueMemoryCache = items;
-    return true;
-  } catch {
-    // fallback async
-  }
-  try {
-    await Promise.resolve(target.write(json));
     attQueueMemoryCache = items;
     return true;
   } catch {
@@ -2085,8 +2126,24 @@ const ACTIVE_POLL_MS = 1500;
 const WARM_POLL_MS = 3000;
 const IDLE_POLL_MS = 5000;
 const SSE_HEARTBEAT_POLL_MS = 30_000;
+const SSE_CHANGE_DEBOUNCE_MS = 150;
 const ERROR_BACKOFF_MAX_MS = 12000;
 const FAILOVER_COOLDOWN_MS = 15_000;
+
+function shallowEqualCountMap(
+  a: Record<string, number>,
+  b: Record<string, number>,
+): boolean {
+  if (a === b) return true;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (let i = 0; i < aKeys.length; i += 1) {
+    const k = aKeys[i];
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
 
 const SSE_MAX_BUFFER_CHARS = 512 * 1024;
 
@@ -2225,7 +2282,6 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   } = options;
 
   const [isOnline, setIsOnline] = useState(true);
-  const [isSyncing, setIsSyncing] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [conflictCount, setConflictCount] = useState(0);
   const [pendingByVault, setPendingByVault] = useState<Record<string, number>>({});
@@ -2235,9 +2291,10 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   const [queuePersistenceError, setQueuePersistenceError] = useState<string | null>(() =>
     getQueuePersistenceError(),
   );
-  const [lastSeq, setLastSeq] = useState(initialSeq);
-  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
+  // Kept in refs so periodic poll ticks do NOT trigger root App.tsx re-renders on zero-change ticks.
+  const isSyncingRef = useRef(false);
+  const lastSyncedAtRef = useRef<number | null>(null);
   const seqRef = useRef(initialSeq);
   const scopeEpochRef = useRef(0);
   const onlineRef = useRef(true);
@@ -2270,7 +2327,6 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   const setCursorSeq = useCallback((seq: number) => {
     if (Number.isFinite(seq) && seq >= 0) {
       seqRef.current = seq;
-      setLastSeq(seq);
     }
   }, []);
 
@@ -2280,7 +2336,6 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     pendingSyncNowRef.current = false;
     const safeSeq = Number.isFinite(initialSeq) && initialSeq >= 0 ? initialSeq : 0;
     seqRef.current = safeSeq;
-    setLastSeq(safeSeq);
     noopStreakRef.current = 0;
     errorStreakRef.current = 0;
     authExpiredNotifiedRef.current = false;
@@ -2306,7 +2361,6 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   useEffect(() => {
     if (Number.isFinite(initialSeq) && initialSeq >= 0) {
       seqRef.current = initialSeq;
-      setLastSeq(initialSeq);
       noopStreakRef.current = 0;
     }
   }, [initialSeq]);
@@ -2316,8 +2370,8 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       if (mountedRef.current) {
         setPendingCount(0);
         setConflictCount(0);
-        setPendingByVault({});
-        setConflictsByVault({});
+        setPendingByVault((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+        setConflictsByVault((prev) => (Object.keys(prev).length === 0 ? prev : {}));
         setTotalServerPendingCount(0);
       }
       return 0;
@@ -2348,8 +2402,8 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     if (mountedRef.current && epoch === scopeEpochRef.current) {
       setPendingCount(scopedCount);
       setConflictCount(scopedConflicts);
-      setPendingByVault(byVault);
-      setConflictsByVault(cByVault);
+      setPendingByVault((prev) => (shallowEqualCountMap(prev, byVault) ? prev : byVault));
+      setConflictsByVault((prev) => (shallowEqualCountMap(prev, cByVault) ? prev : cByVault));
       setTotalServerPendingCount(serverTotal);
     }
     return scopedCount;
@@ -2398,7 +2452,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
 
     const tickEpoch = scopeEpochRef.current;
     inFlightRef.current = true;
-    if (mountedRef.current) setIsSyncing(true);
+    isSyncingRef.current = true;
 
     try {
       const notifyAuthExpiredOnce = () => {
@@ -2476,7 +2530,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       authPausedRef.current = false;
       setAuthExpired(false);
       updateOnline(true);
-      setLastSyncedAt(Date.now());
+      lastSyncedAtRef.current = Date.now();
 
       if ((outcome.flushResult?.synced ?? 0) > 0 || outcome.otherVaultsSynced > 0) {
         noopStreakRef.current = 0;
@@ -2487,7 +2541,6 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       if (typeof delta.seq === "number" && Number.isFinite(delta.seq) && delta.seq >= 0) {
         if (delta.seq !== seqRef.current) {
           seqRef.current = delta.seq;
-          setLastSeq(delta.seq);
         }
       }
 
@@ -2533,7 +2586,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       return false;
     } finally {
       inFlightRef.current = false;
-      if (mountedRef.current) setIsSyncing(false);
+      isSyncingRef.current = false;
       if (pendingSyncNowRef.current && mountedRef.current) {
         pendingSyncNowRef.current = false;
         // Always invoke the latest runTick closure via ref so a stale scope's
@@ -2612,6 +2665,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     let sseOpen = false;
     let closeSse: (() => void) | null = null;
     let sseRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let sseChangeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     let sseAttempt = 0;
 
     const stopSse = () => {
@@ -2619,6 +2673,10 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       if (sseRetryTimer) {
         clearTimeout(sseRetryTimer);
         sseRetryTimer = null;
+      }
+      if (sseChangeDebounceTimer) {
+        clearTimeout(sseChangeDebounceTimer);
+        sseChangeDebounceTimer = null;
       }
       if (closeSse) {
         closeSse();
@@ -2639,7 +2697,12 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
         onChange: () => {
           if (cancelled || appStateRef.current !== "active") return;
           noopStreakRef.current = 0;
-          void runTick();
+          if (sseChangeDebounceTimer) clearTimeout(sseChangeDebounceTimer);
+          sseChangeDebounceTimer = setTimeout(() => {
+            sseChangeDebounceTimer = null;
+            if (cancelled || appStateRef.current !== "active") return;
+            void runTick();
+          }, SSE_CHANGE_DEBOUNCE_MS);
         },
         onNotify: () => {
           if (cancelled) return;
@@ -2741,7 +2804,9 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
 
   return {
     isOnline,
-    isSyncing,
+    get isSyncing() {
+      return isSyncingRef.current;
+    },
     pendingCount,
     conflictCount,
     pendingByVault,
@@ -2749,8 +2814,12 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     totalServerPendingCount,
     authExpired,
     queuePersistenceError,
-    lastSeq,
-    lastSyncedAt,
+    get lastSeq() {
+      return seqRef.current;
+    },
+    get lastSyncedAt() {
+      return lastSyncedAtRef.current;
+    },
     syncNow,
     syncAllVaults,
     refreshPendingCount,

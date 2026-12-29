@@ -125,11 +125,13 @@ export function MobilePageAclCard({
           <Pressable
             disabled={busy}
             onPress={() => void toggleRestrict()}
-            style={[
+            accessibilityRole="button"
+            style={({ pressed }) => [
               styles.smallBtn,
               {
                 backgroundColor: isRestricted ? theme.accentBg : theme.bgInput,
-                borderColor: isRestricted ? theme.accent : theme.border,
+                borderColor: isRestricted ? theme.accentBorder : theme.border,
+                opacity: busy ? 0.5 : pressed ? 0.72 : 1,
               },
             ]}
           >
@@ -164,7 +166,13 @@ export function MobilePageAclCard({
               <View style={styles.rowGap}>
                 <Text style={[styles.ruleLevel, { color: theme.accent }]}>{r.role}</Text>
                 {canManage && (
-                  <Pressable onPress={() => void removeRule(r.username)} hitSlop={8}>
+                  <Pressable
+                    onPress={() => void removeRule(r.username)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ACL rule for ${r.username}`}
+                    style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+                  >
                     <IconTrash size={13} color={theme.textMuted} />
                   </Pressable>
                 )}
@@ -195,9 +203,14 @@ export function MobilePageAclCard({
             <Pressable
               disabled={busy || !username.trim()}
               onPress={() => void addRule()}
-              style={[
+              accessibilityRole="button"
+              accessibilityLabel="Add ACL rule"
+              style={({ pressed }) => [
                 styles.addBtn,
-                { backgroundColor: theme.accent, opacity: !username.trim() ? 0.5 : 1 },
+                {
+                  backgroundColor: theme.accent,
+                  opacity: busy || !username.trim() ? 0.5 : pressed ? 0.8 : 1,
+                },
               ]}
             >
               <IconPlus size={14} color={theme.accentText} />
@@ -208,11 +221,13 @@ export function MobilePageAclCard({
               <Pressable
                 key={lvl}
                 onPress={() => setRole(lvl)}
-                style={[
+                accessibilityRole="button"
+                style={({ pressed }) => [
                   styles.pill,
                   {
                     backgroundColor: role === lvl ? theme.accentBg : theme.bgInput,
-                    borderColor: role === lvl ? theme.accent : theme.border,
+                    borderColor: role === lvl ? theme.accentBorder : theme.border,
+                    opacity: pressed ? 0.72 : 1,
                   },
                 ]}
               >
@@ -368,6 +383,8 @@ export function MobilePublicFormsCard({
                   disabled={!canEdit}
                   onValueChange={(v) => void toggleForm(f, v)}
                   trackColor={{ false: theme.borderStrong, true: theme.accent }}
+                  thumbColor="#ffffff"
+                  ios_backgroundColor={theme.borderStrong}
                 />
               </View>
               <View style={styles.rowGap}>
@@ -377,14 +394,22 @@ export function MobilePublicFormsCard({
                     void Clipboard.setStringAsync(url);
                     onNotify?.("Copied intake link");
                   }}
-                  style={[styles.smallBtn, { borderColor: theme.border }]}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [
+                    styles.smallBtn,
+                    { borderColor: theme.border, opacity: pressed ? 0.72 : 1 },
+                  ]}
                 >
                   <IconCopy size={12} color={theme.textSoft} />
                   <Text style={[styles.smallBtnTxt, { color: theme.textSoft }]}>Copy URL</Text>
                 </Pressable>
                 <Pressable
                   onPress={() => void Share.share({ message: url, url })}
-                  style={[styles.smallBtn, { borderColor: theme.border }]}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [
+                    styles.smallBtn,
+                    { borderColor: theme.border, opacity: pressed ? 0.72 : 1 },
+                  ]}
                 >
                   <IconShare size={12} color={theme.textSoft} />
                   <Text style={[styles.smallBtnTxt, { color: theme.textSoft }]}>Share</Text>
@@ -392,7 +417,16 @@ export function MobilePublicFormsCard({
                 {canEdit && (
                   <Pressable
                     onPress={() => void deleteForm(f.block_id)}
-                    style={[styles.smallBtn, { borderColor: theme.border, marginLeft: "auto" }]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete intake form ${f.title}`}
+                    style={({ pressed }) => [
+                      styles.smallBtn,
+                      {
+                        borderColor: theme.border,
+                        marginLeft: "auto",
+                        opacity: pressed ? 0.72 : 1,
+                      },
+                    ]}
                   >
                     <IconTrash size={12} color={theme.err} />
                   </Pressable>
@@ -414,11 +448,13 @@ export function MobilePublicFormsCard({
                   <Pressable
                     key={b.id}
                     onPress={() => setSelectedBlockId(b.id)}
-                    style={[
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
                       styles.pill,
                       {
                         backgroundColor: active ? theme.accentBg : theme.bgInput,
-                        borderColor: active ? theme.accent : theme.border,
+                        borderColor: active ? theme.accentBorder : theme.border,
+                        opacity: pressed ? 0.72 : 1,
                       },
                     ]}
                   >
@@ -444,7 +480,12 @@ export function MobilePublicFormsCard({
             <Pressable
               disabled={busy}
               onPress={() => void saveForm()}
-              style={[styles.addBtn, { backgroundColor: theme.accent }]}
+              accessibilityRole="button"
+              accessibilityLabel={existingForTarget ? "Update public intake form" : "Create public intake form"}
+              style={({ pressed }) => [
+                styles.addBtn,
+                { backgroundColor: theme.accent, opacity: busy ? 0.5 : pressed ? 0.8 : 1 },
+              ]}
             >
               <IconPlus size={14} color={theme.accentText} />
             </Pressable>

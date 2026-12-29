@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useRef, useState } from "react";
+import React, { memo, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -56,7 +56,7 @@ export interface VaultSwitcherSheetProps {
   onRefreshVault: (resolvedUrl?: string) => void;
 }
 
-export function VaultSwitcherSheet({
+export const VaultSwitcherSheet = memo(function VaultSwitcherSheet({
   visible,
   servers,
   activeServer,
@@ -494,7 +494,7 @@ export function VaultSwitcherSheet({
       </ScrollView>
     </BottomSheet>
   );
-}
+});
 
 const styles = StyleSheet.create({
   headerAction: {

@@ -9,6 +9,7 @@ import {
 } from "../hotkeys";
 import { SHORTCUT_GROUPS } from "../shortcuts";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
+import { IconX } from "../Icons";
 
 const DEFAULT_KEYS_TO_HOTKEY_ID: Record<string, HotkeyActionId> = {
   "⌘+O": "quickOpen",
@@ -95,9 +96,7 @@ export function ShortcutsModal(props: {
                 : "Start simple like Markdown — unlock collections, models, automations, and 17 views as you need them."}
             </div>
           </div>
-          <button type="button" class="icon-btn" aria-label="Close" onClick={props.onClose}>
-            ×
-          </button>
+          <button type="button" class="icon-btn" aria-label="Close" onClick={props.onClose}><IconX size={14} /></button>
         </div>
 
         <div class="segmented" style="align-self: flex-start; margin-bottom: 4px">

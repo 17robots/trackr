@@ -397,7 +397,7 @@ fn load_linked_vaults() in region {
       stem := vaultname.stem_of(path_basename(p))
       slug := unique_vault_slug_gated(stem)
       if slug.len > 0 {
-        _ = open_vault_path_gated(slug, stem, p, stem, true) catch err {
+        _ = register_lazy_vault_path_gated(slug, stem, p, stem, true) catch err {
           console.eprintln("trackr: skipping linked vault {}: {}", p, err)
           continue
         }
@@ -507,21 +507,25 @@ fn handle_unlink_vault(res: *http.Response, req: *const http.Request, name: str)
     return
   }
   // Stop background workers, drain in-flight requests, and close SQLite cleanly (API-BUG-07, BUG-13).
-  _ = stop_sync_worker(&slot.app)
-  _ = stop_automation_worker(&slot.app)
+  was_opened := is_vault_slot_opened(slot)
+  if was_opened {
+    _ = stop_sync_worker(&slot.app)
+    _ = stop_automation_worker(&slot.app)
+  }
   if !mark_and_drain_vault_slot(slot, 1) {
     try send_json(res, 503, "{\"error\":\"vault is busy with an active request; try again in a moment\"}")
     return
   }
-  {
+  if was_opened {
+    close_reader_pool(&slot.app)
     sq.checkout(&slot.app.db_gate)
-    defer sq.checkin(&slot.app.db_gate)
     if slot.app.engine != nil {
       core.close_engine(slot.app.engine)
       slot.app.engine = nil
     }
-    #clear(&slot.mem)
+    sq.checkin(&slot.app.db_gate)
   }
+  #clear(&slot.mem)
   mark_vault_slot_drained(slot)
   sq.checkout(&vault_open_gate)
   save_linked_vaults()

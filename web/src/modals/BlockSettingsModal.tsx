@@ -26,7 +26,7 @@ import {
 } from "../app/access";
 import { focusInput } from "./dcfFields";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
-import { IconLock, IconZap } from "../Icons";
+import { IconLock, IconZap, IconX } from "../Icons";
 import { NO_VALUE_OPS } from "../filterEval";
 
 export function BlockSettingsModal(props: {
@@ -476,7 +476,7 @@ export function BlockSettingsModal(props: {
       >
         <div class="modal-head">
           <h3 id={titleId}>Block Settings · {props.block.kind}</h3>
-          <button type="button" class="icon-btn" aria-label="Close" onClick={() => void requestClose()}>×</button>
+          <button type="button" class="icon-btn" aria-label="Close" onClick={() => void requestClose()}><IconX size={14} /></button>
         </div>
 
         <div class="field">

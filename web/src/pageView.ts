@@ -28,6 +28,11 @@ export function isCollectionPage(n: RoleSource): boolean {
   return Boolean(n) && pageViewOf(n) === "collection";
 }
 
+/** Returns true if a Trackr node is a Canvas diagram page. */
+export function isCanvasPageNode(node: ViewSource): boolean {
+  return explicitView(node) === "canvas";
+}
+
 type RoleSource = { kind?: string; view_mode?: string; props?: Record<string, PropValue> } | null | undefined;
 
 /** A row of a collection: the page carries the collection's tag. */

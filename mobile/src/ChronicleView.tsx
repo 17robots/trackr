@@ -1293,7 +1293,14 @@ export function ChronicleView({
                         }}
                       >
                         {isStack && !spotlight && (
-                          <Text style={styles.dotCountTxt}>{cluster.items.length}</Text>
+                          <Text
+                            style={[
+                              styles.dotCountTxt,
+                              { color: accent === theme.accent ? theme.accentText : "#fff" },
+                            ]}
+                          >
+                            {cluster.items.length}
+                          </Text>
                         )}
                       </Pressable>
 
@@ -1351,7 +1358,13 @@ export function ChronicleView({
                               <Text
                                 style={[
                                   styles.datePillTxt,
-                                  { color: spotlight ? "#fff" : theme.text },
+                                  {
+                                    color: spotlight
+                                      ? accent === theme.accent
+                                        ? theme.accentText
+                                        : "#fff"
+                                      : theme.text,
+                                  },
                                 ]}
                                 numberOfLines={1}
                               >
@@ -1383,7 +1396,13 @@ export function ChronicleView({
                               <Text
                                 style={[
                                   styles.datePillTxt,
-                                  { color: spotlight ? "#fff" : theme.text },
+                                  {
+                                    color: spotlight
+                                      ? accent === theme.accent
+                                        ? theme.accentText
+                                        : "#fff"
+                                      : theme.text,
+                                  },
                                 ]}
                                 numberOfLines={1}
                               >
@@ -1428,7 +1447,14 @@ export function ChronicleView({
                       }}
                     >
                       {isStack && !spotlight && (
-                        <Text style={styles.dotCountTxt}>{cluster.items.length}</Text>
+                        <Text
+                          style={[
+                            styles.dotCountTxt,
+                            { color: accent === theme.accent ? theme.accentText : "#fff" },
+                          ]}
+                        >
+                          {cluster.items.length}
+                        </Text>
                       )}
                     </Pressable>
 
@@ -1482,7 +1508,13 @@ export function ChronicleView({
                         <Text
                           style={[
                             styles.datePillTxt,
-                            { color: spotlight ? "#fff" : theme.text },
+                            {
+                              color: spotlight
+                                ? accent === theme.accent
+                                  ? theme.accentText
+                                  : "#fff"
+                                : theme.text,
+                            },
                           ]}
                           numberOfLines={1}
                         >

@@ -226,9 +226,9 @@ export function TabBar({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Close other tabs"
-                style={[
+                style={({ pressed }) => [
                   styles.doneBtn,
-                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                  { backgroundColor: pressed ? theme.surfaceHover : "transparent" },
                 ]}
                 onPress={() => {
                   void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -241,7 +241,10 @@ export function TabBar({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Open new tab"
-              style={[styles.newTabBtn, { backgroundColor: theme.accent }]}
+              style={({ pressed }) => [
+                styles.newTabBtn,
+                { backgroundColor: theme.accent, opacity: pressed ? 0.8 : 1 },
+              ]}
               onPress={() => {
                 void Haptics.selectionAsync();
                 onCloseTabsSheet();
@@ -254,13 +257,13 @@ export function TabBar({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Close tabs sheet"
-              style={[
+              style={({ pressed }) => [
                 styles.doneBtn,
-                { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                { backgroundColor: pressed ? theme.surfaceHover : "transparent" },
               ]}
               onPress={onCloseTabsSheet}
             >
-              <Text style={[styles.doneTxt, { color: theme.text }]}>Done</Text>
+              <Text style={[styles.doneTxt, { color: theme.accent, fontWeight: "600" }]}>Done</Text>
             </Pressable>
           </View>
         }
@@ -273,10 +276,10 @@ export function TabBar({
             return (
               <Pressable
                 key={tab.id}
-                style={[
+                style={({ pressed }) => [
                   styles.tabRow,
                   {
-                    backgroundColor: active ? theme.surfaceHover : "transparent",
+                    backgroundColor: active || pressed ? theme.surfaceHover : "transparent",
                     borderColor: active ? theme.borderStrong : theme.border,
                   },
                 ]}
@@ -297,7 +300,10 @@ export function TabBar({
                   accessibilityRole="button"
                   accessibilityLabel={`Close ${title}`}
                   hitSlop={8}
-                  style={styles.closeBtn}
+                  style={({ pressed }) => [
+                    styles.closeBtn,
+                    pressed && { opacity: 0.6 },
+                  ]}
                   onPress={() => {
                     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                     onCloseTab(tab.id);
@@ -323,10 +329,10 @@ export function TabBar({
           {breadcrumbs.map((crumb, idx) => (
             <Pressable
               key={crumb.id}
-              style={[
+              style={({ pressed }) => [
                 styles.tabRow,
                 {
-                  backgroundColor: theme.bg,
+                  backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
                   borderColor: theme.border,
                   marginLeft: Math.min(idx * 10, 40),
                 },
@@ -423,10 +429,9 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   doneBtn: {
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     paddingVertical: 6,
     borderRadius: 7,
-    borderWidth: 1,
   },
   doneTxt: {
     fontSize: 12.5,

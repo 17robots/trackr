@@ -8,7 +8,7 @@ import {
   type PageBlock,
   type TrackrNode,
 } from "../api";
-import { isCanvasPageNode } from "../canvasDiagram";
+import { isCanvasPageNode } from "../pageView";
 import { getNodeTreeIndex } from "../formulas";
 import type { EditorMode } from "../MarkdownEditor";
 import type { BlockSurfaceProps } from "./blockSurface";

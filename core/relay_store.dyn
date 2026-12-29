@@ -200,8 +200,9 @@ pub fn open_relay_store(path: str) *RelayStore!io.IoErr in region {
   _ = try orm.exec_sql(&db, "PRAGMA synchronous = NORMAL")
   _ = try orm.exec_sql(&db, "PRAGMA foreign_keys = ON")
   _ = try orm.exec_sql(&db, "PRAGMA busy_timeout = 5000")
-  _ = try orm.exec_sql(&db, "PRAGMA cache_size = -2000")
+  _ = try orm.exec_sql(&db, "PRAGMA cache_size = -16000")
   _ = try orm.exec_sql(&db, "PRAGMA temp_store = MEMORY")
+  _ = orm.exec_sql(&db, "PRAGMA journal_size_limit = 67108864") catch 0
   _ = orm.exec_sql(&db, "PRAGMA mmap_size = 0") catch 0
   _ = try orm.exec_sql(
     &db,

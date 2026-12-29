@@ -1286,6 +1286,8 @@ export function KnowledgeGraphModal({
             backgroundColor: theme.bg,
             paddingTop: Math.max(12, insets.top),
             paddingBottom: Math.max(10, insets.bottom),
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
           },
         ]}
       >

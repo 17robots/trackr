@@ -1,5 +1,7 @@
-import { buildBreadcrumb, isInternalPropKey, isTemplateNode, isTrashedNode, parseMultiValue, type TrackrNode } from "./api";
-import { extractCanvasSearchableText, isCanvasPageNode } from "./canvasDiagram";
+import { buildBreadcrumb, isInternalPropKey, isTrashedNode, parseMultiValue, type TrackrNode } from "./api";
+import { peekBodyMutationRev } from "./reactive";
+import { extractCanvasSearchableText } from "./canvasBody";
+import { isCanvasPageNode } from "./pageView";
 import { isBlockMarkerLine } from "./docEmbeds";
 import { pageViewOf, type PageView } from "./pageView";
 
@@ -90,11 +92,27 @@ export interface IndexedNodeEntry {
   propsFlatLow: string;
 }
 
-const BODY_LOW_CACHE_MAX = 2000;
-const BODY_LOW_CACHE_MAX_CHARS = 12 * 1024 * 1024;
+const BODY_LOW_CACHE_MAX = 1000;
+const BODY_LOW_CACHE_MAX_CHARS = 4 * 1024 * 1024;
 const BODY_LOW_SINGLE_MAX_CHARS = 256 * 1024;
 const bodyLowCache = new Map<string, string>();
 let bodyLowCacheChars = 0;
+
+/** Clears cached lowercased page bodies (called on workspace switch and cold-body eviction). */
+export function clearBodyLowCache(): void {
+  bodyLowCache.clear();
+  bodyLowCacheChars = 0;
+}
+
+/** Evicts a single cached lowercased body string when its node body is evicted from RAM. */
+export function evictBodyLowEntry(body: string): void {
+  if (!body) return;
+  const hit = bodyLowCache.get(body);
+  if (hit !== undefined) {
+    bodyLowCache.delete(body);
+    bodyLowCacheChars = Math.max(0, bodyLowCacheChars - hit.length);
+  }
+}
 
 const canvasTextCache = new WeakMap<TrackrNode, { raw: string; text: string }>();
 
@@ -186,13 +204,14 @@ function normalizeSearchPath(raw: string): string {
     .toLowerCase();
 }
 
-const indexCache = new WeakMap<TrackrNode[], WorkspaceSearchIndex>();
-const nodeEntryCache = new WeakMap<TrackrNode, { breadcrumb: string; entry: IndexedNodeEntry }>();
+const indexCache = new WeakMap<TrackrNode[], { rev: number; index: WorkspaceSearchIndex }>();
+const nodeEntryCache = new WeakMap<TrackrNode, { breadcrumb: string; body: string; entry: IndexedNodeEntry }>();
 
 /** Builds (or incrementally updates via WeakMap per-node cache) a pre-lowercased index for <1ms search. */
 export function getSearchIndex(nodes: TrackrNode[]): WorkspaceSearchIndex {
+  const rev = peekBodyMutationRev();
   const cached = indexCache.get(nodes);
-  if (cached) return cached;
+  if (cached && cached.rev === rev) return cached.index;
 
   const rawById = new Map<number, TrackrNode>();
   for (let i = 0; i < nodes.length; i++) rawById.set(nodes[i].id, nodes[i]);
@@ -203,11 +222,12 @@ export function getSearchIndex(nodes: TrackrNode[]): WorkspaceSearchIndex {
 
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
-    if (isTemplateNode(n) || isTrashedNode(n)) continue;
+    if (isTrashedNode(n)) continue;
 
     const breadcrumb = buildBreadcrumb(n.parent_id, rawById);
+    const rawBody = n.body_md ?? "";
     const prevCached = nodeEntryCache.get(n);
-    if (prevCached && prevCached.breadcrumb === breadcrumb) {
+    if (prevCached && prevCached.breadcrumb === breadcrumb && prevCached.body === rawBody) {
       const reused = prevCached.entry;
       for (const tag of reused.tagsLow) {
         tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
@@ -276,7 +296,7 @@ export function getSearchIndex(nodes: TrackrNode[]): WorkspaceSearchIndex {
       propEntries,
       propsFlatLow,
     };
-    nodeEntryCache.set(n, { breadcrumb, entry });
+    nodeEntryCache.set(n, { breadcrumb, body: rawBody, entry });
     entries.push(entry);
     byId.set(n.id, entry);
   }
@@ -287,7 +307,7 @@ export function getSearchIndex(nodes: TrackrNode[]): WorkspaceSearchIndex {
     .map(([t]) => t);
 
   const built: WorkspaceSearchIndex = { entries, byId, topTags };
-  indexCache.set(nodes, built);
+  indexCache.set(nodes, { rev, index: built });
   return built;
 }
 

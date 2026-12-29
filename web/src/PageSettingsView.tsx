@@ -3,6 +3,7 @@ import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
   parseFlatDcf,
+  splitModelName,
   type PageBlock,
   type Model,
   type ModelForm,
@@ -365,8 +366,8 @@ export function PageSettingsView(props: PageSettingsViewProps) {
           <div class="csettings-stack">
             <div class="row" style="justify-content: space-between; gap: 10px">
               <div class="muted" style="font-size: 13px">
-                Live, shared fields across pages (<em>what a page is</em>) — edit a Model once and every page with it updates.
-                Scoped to <strong>{props.page.title}</strong> or shared workspace-wide.
+                Workspace-global field schemas (<em>what a page is</em>) — edit a Model once and every page with it updates.
+                Use a <code>/</code> prefix (like <code>work/task</code>) to organize multiple models with the same short name.
               </div>
               <Show when={canEdit()}>
                 <button type="button" class="btn primary" onClick={props.onNewModel}>
@@ -379,10 +380,10 @@ export function PageSettingsView(props: PageSettingsViewProps) {
               when={props.models.length > 0}
               fallback={
                 <div class="empty-state">
-                  <div>No models defined for {props.page.title} yet.</div>
+                  <div>No models defined in this workspace yet.</div>
                   <Show when={canEdit()}>
                     <button type="button" class="btn primary" onClick={props.onNewModel}>
-                      + Create Scoped Model
+                      + Create Model
                     </button>
                   </Show>
                 </div>
@@ -392,14 +393,7 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                 <For each={props.models}>
                   {(m) => {
                     const form = () => props.formsByModel[m.name];
-                    const scopeLabel = () => {
-                      const sid = m.scope_node_id ?? null;
-                      if (sid === null) return "Global";
-                      if (sid === props.page.id) return "Scoped here";
-                      return (
-                        props.allNodes.find((n) => n.id === sid)?.title ?? `Page #${sid}`
-                      );
-                    };
+                    const { namespace, shortName } = splitModelName(m.name);
                     const inPageCount = () =>
                       props.allNodes.filter(
                         (n) => n.parent_id === props.page.id && n.models.includes(m.name),
@@ -411,19 +405,14 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                         <div class="row" style="justify-content: space-between">
                           <div class="row" style="gap: 8px; flex-wrap: wrap">
                             <span class="pill accent">❖</span>
-                            <strong>{m.name}</strong>
+                            <Show when={namespace}>
+                              <span class="muted" style="font-size: 12px">
+                                {namespace} /
+                              </span>
+                            </Show>
+                            <strong>{shortName}</strong>
                             <span class="muted" style="font-size: 11.5px">
                               v{m.version}
-                            </span>
-                            <span
-                              class={
-                                m.scope_node_id === props.page.id
-                                  ? "pill accent"
-                                  : "subtle-tag"
-                              }
-                              style="font-size: 10.5px"
-                            >
-                              {scopeLabel()}
                             </span>
                           </div>
                           <span class="muted" style="font-size: 12px">

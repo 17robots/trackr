@@ -83,10 +83,10 @@ fn handle_list_attachments(res: *http.Response, req: *const http.Request, app: *
     list: []core.Attachment
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        list = core.list_attachments(app.engine, ws_id, node_opt) catch {
+        list = core.list_attachments(rlease.engine, ws_id, node_opt) catch {
           ok = false
           break
         }
@@ -173,10 +173,10 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
     fname: str = hash
     bdir: str = ""
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      bdir = core.blobs_dir(app.engine)
-      meta := core.get_blob_meta_by_hash_in_workspace(app.engine, ws_scope, hash, att_id) catch .{}
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      bdir = core.blobs_dir(rlease.engine)
+      meta := core.get_blob_meta_by_hash_in_workspace(rlease.engine, ws_scope, hash, att_id) catch .{}
       mime = core.normalize_mime_type(meta.mime_type)
       if meta.filename.len > 0 { fname = meta.filename }
     }

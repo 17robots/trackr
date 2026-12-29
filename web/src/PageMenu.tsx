@@ -527,7 +527,7 @@ export function PageMenu(props: PageMenuProps) {
                       <button
                         type="button"
                         class={props.pageFont === "mono" ? "ghost-pill active" : "ghost-pill"}
-                        style="font-family: var(--mono)"
+                        style="font-family: var(--font-mono)"
                         onClick={() => props.onSetPageFont?.("mono")}
                       >
                         Mono

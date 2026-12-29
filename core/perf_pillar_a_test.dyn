@@ -323,5 +323,26 @@ fn test_pillar_a_cache_sweeps_and_events_log_pruning() {
       cutoff,
     ) catch .{}
     testing.expect(recent.n == 1, "events at/after cutoff remain intact")
+
+    // Verify duplicate node_props indexes were dropped, new composite/expression indexes exist,
+    // and sync_nodes_au uses column-wise OLD/NEW comparisons instead of json_object(OLD) IS NOT json_object(NEW).
+    dup_idx := orm.one_sql<PerfCountRow>(
+      &eng.db,
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name IN ('idx_node_props_ws_key_text', 'idx_node_props_ws_key_num')",
+    ) catch .{}
+    testing.expect(dup_idx.n == 0, "duplicate node_props indexes dropped")
+
+    new_idx := orm.one_sql<PerfCountRow>(
+      &eng.db,
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name IN ('idx_automation_runs_ws_auto', 'idx_attachments_ws_hash', 'idx_attachments_ws_id', 'idx_page_acl_ws_lower_user', 'idx_notifications_ws_lower_recip')",
+    ) catch .{}
+    testing.expect(new_idx.n == 5, "all 5 new composite and expression indexes created")
+
+    trig := orm.one_sql<NameRow>(
+      &eng.db,
+      "SELECT sql AS name FROM sqlite_master WHERE type = 'trigger' AND name = 'sync_nodes_au'",
+    ) catch .{}
+    testing.expect(strings.contains(trig.name, "OLD.body_md IS NOT NEW.body_md"), "sync_nodes_au uses column-wise comparison")
+    testing.expect(!strings.contains(trig.name, ") IS NOT json_object("), "sync_nodes_au no longer compares json_object(OLD) IS NOT json_object(NEW)")
   }
 }

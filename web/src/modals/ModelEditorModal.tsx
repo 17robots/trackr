@@ -2,7 +2,9 @@ import "../styles/08-settings.css";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
+  formatModelDisplayName,
   isInternalPropKey,
+  isValidModelName,
   parseCsvStrings,
   parseMultiValue,
   resolveRelationNodes,
@@ -32,6 +34,7 @@ import {
   type BuilderFieldKind,
 } from "./modelEditor/builderSchema";
 import { MODEL_PRESETS } from "./modelEditor/modelPresets";
+import { IconX } from "../Icons";
 
 export type ExtendedRollupAgg =
   | "percent_done"
@@ -212,6 +215,11 @@ export function previewRollupValue(
   return String(linked.length);
 }
 
+export interface ModelFieldRename {
+  from: string;
+  to: string;
+}
+
 export function ModelEditorModal(props: {
   initial?: Model | null;
   initialName?: string;
@@ -224,7 +232,12 @@ export function ModelEditorModal(props: {
   error: string;
   askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
   onClose: () => void;
-  onSave: (name: string, schemaDcf: string, scopeNodeId: number | null) => Promise<void>;
+  onSave: (
+    name: string,
+    schemaDcf: string,
+    scopeNodeId: number | null,
+    fieldRenames?: ModelFieldRename[],
+  ) => Promise<void>;
   onDelete?: (m: Model) => Promise<void>;
 }) {
   let nextFieldId = 100;
@@ -232,15 +245,11 @@ export function ModelEditorModal(props: {
   let quickAddInputEl: HTMLInputElement | undefined;
   const [confirmDelete, setConfirmDelete] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  const [nameError, setNameError] = createSignal("");
   const [mode, setMode] = createSignal<"visual" | "code">("visual");
   const [dcfDirty, setDcfDirty] = createSignal(false);
   const [visualDirty, setVisualDirty] = createSignal(false);
   useDialogA11y(() => dialogRef);
-  const [scopeNodeId, setScopeNodeId] = createSignal<number | null>(
-    props.initial
-      ? (props.initial.scope_node_id ?? null)
-      : (props.initialScopeNodeId ?? props.scopeNode?.id ?? null),
-  );
   const [name, setName] = createSignal(props.initial?.name ?? props.initialName ?? "");
   const extendMatch = (props.initial?.schema_dcf ?? "").match(/^extend\s+([A-Za-z0-9_./-]+)/m);
   const [extendBase, setExtendBase] = createSignal<string>(extendMatch ? extendMatch[1] : "");
@@ -248,6 +257,7 @@ export function ModelEditorModal(props: {
     props.initialForm && props.initialForm.fields.length > 0
       ? props.initialForm.fields.map((f, idx) => formFieldToBuilder(f, idx + 1))
       : [];
+  const originalFieldNameById = new Map<number, string>(initialFields.map((f) => [f.id, f.name]));
   const initMap: Record<number, BuilderField> = {};
   for (const fld of initialFields) initMap[fld.id] = fld;
   const [fieldOrder, setFieldOrder] = createSignal<number[]>(initialFields.map((f) => f.id));
@@ -483,12 +493,28 @@ export function ModelEditorModal(props: {
   async function doSave() {
     if (saving()) return;
     if (quickName().trim()) commitQuickAddField();
-    if (!name().trim()) return;
+    const cleanName = name().trim();
+    if (!cleanName) return;
+    if (!isValidModelName(cleanName)) {
+      setNameError('Use plain names like "task" or namespaced names like "work/task".');
+      return;
+    }
+    setNameError("");
+    const renames: ModelFieldRename[] = [];
+    if (props.initial && mode() === "visual") {
+      for (const f of fields()) {
+        const orig = originalFieldNameById.get(f.id);
+        const next = f.name.trim();
+        if (orig && next && orig !== next) {
+          renames.push({ from: orig, to: next });
+        }
+      }
+    }
     setSaving(true);
     try {
       const finalDcf =
         mode() === "code" || (dcfDirty() && !visualDirty()) ? codeDcf() : generatedDcf();
-      await props.onSave(name().trim(), finalDcf, scopeNodeId());
+      await props.onSave(cleanName, finalDcf, null, renames.length > 0 ? renames : undefined);
     } finally {
       setSaving(false);
     }
@@ -527,49 +553,23 @@ export function ModelEditorModal(props: {
               }}
               autofocus={!props.initial && !props.autoAddField}
               value={name()}
-              onInput={(e) => setName(e.currentTarget.value)}
+              onInput={(e) => {
+                setName(e.currentTarget.value);
+                if (nameError()) setNameError("");
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && mode() === "visual") {
                   e.preventDefault();
                   quickAddInputEl?.focus();
                 }
               }}
-              placeholder="Model name (e.g. task, invoice_line)…"
+              placeholder="Model name (e.g. task, work/task)…"
             />
             <Show when={name().trim()}>
               <span class="mono-hint">{name().trim()}.dcf</span>
             </Show>
           </div>
           <div class="row" style="gap: 6px; flex-shrink: 0">
-            <Show when={props.scopeNode || scopeNodeId() !== null}>
-              <select
-                class="model-extends-select"
-                title="Scope: isolated to a single page subtree or shared across the vault"
-                disabled={Boolean(props.initial)}
-                value={scopeNodeId() !== null ? String(scopeNodeId()) : ""}
-                onChange={(e) => {
-                  const v = e.currentTarget.value;
-                  setScopeNodeId(v ? Number(v) : null);
-                }}
-              >
-                <option value="">Whole vault</option>
-                <Show when={props.scopeNode}>
-                  {(sn) => <option value={String(sn().id)}>Scoped: {sn().title}</option>}
-                </Show>
-                <Show
-                  when={
-                    scopeNodeId() !== null &&
-                    scopeNodeId() !== props.scopeNode?.id
-                  }
-                >
-                  <option value={String(scopeNodeId())}>
-                    Scoped:{" "}
-                    {props.allNodes?.find((n) => n.id === scopeNodeId())?.title ??
-                      `#${scopeNodeId()}`}
-                  </option>
-                </Show>
-              </select>
-            </Show>
             <Show when={mode() === "visual" && props.existingModels.some((m) => m.name !== name())}>
               <select
                 class="model-extends-select"
@@ -579,7 +579,7 @@ export function ModelEditorModal(props: {
               >
                 <option value="">No parent</option>
                 <For each={props.existingModels.filter((m) => m.name !== name())}>
-                  {(m) => <option value={m.name}>extends {m.name}</option>}
+                  {(m) => <option value={m.name}>extends {formatModelDisplayName(m.name)}</option>}
                 </For>
               </select>
             </Show>
@@ -599,13 +599,11 @@ export function ModelEditorModal(props: {
                 DCF
               </button>
             </div>
-            <button type="button" class="icon-btn" aria-label="Close" onClick={() => void requestClose()}>
-              ×
-            </button>
+            <button type="button" class="icon-btn" aria-label="Close" onClick={() => void requestClose()}><IconX size={14} /></button>
           </div>
         </div>
 
-        <Show when={props.error}>{(e) => <div class="error-banner">{e()}</div>}</Show>
+        <Show when={nameError() || props.error}>{(e) => <div class="error-banner">{e()}</div>}</Show>
 
         {/* 1-Click Starter Model Presets (when creating a new model) */}
         <Show when={!props.initial && mode() === "visual"}>
@@ -786,9 +784,7 @@ export function ModelEditorModal(props: {
                               class="icon-btn danger-hover"
                               title="Remove property"
                               onClick={() => removeField(fid)}
-                            >
-                              ×
-                            </button>
+                            ><IconX size={14} /></button>
                           </div>
                         </div>
 

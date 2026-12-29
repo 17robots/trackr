@@ -107,11 +107,21 @@ fn filters_need_created(rows: []const FilterRow) bool {
 // Every page of a workspace with its props, models, and optionally change times
 // (for unchanged_for filters) and creation times (for created_at filters).
 pub fn load_graph_opts(eng: *const Engine, workspace_id: i64, load_times: bool, load_created: bool) Graph!io.IoErr in region {
-  rows := try orm.query_sql<Node>(
-    &eng.db,
-    "SELECT id, workspace_id, parent_id, kind, title, '' AS body_md, view_mode, updated_at FROM nodes WHERE workspace_id = {} ORDER BY id",
-    workspace_id,
-  )
+  rows: []Node
+  if eng.db.dialect == .Sqlite {
+    params: [1]orm.Value = [.Int(workspace_id)]
+    rows = try sqlite_scan_nodes(
+      eng,
+      "SELECT id, workspace_id, parent_id, kind, title, '' AS body_md, view_mode, updated_at FROM nodes WHERE workspace_id = ? ORDER BY id",
+      params[..],
+    )
+  } else {
+    rows = try orm.query_sql<Node>(
+      &eng.db,
+      "SELECT id, workspace_id, parent_id, kind, title, '' AS body_md, view_mode, updated_at FROM nodes WHERE workspace_id = {} ORDER BY id",
+      workspace_id,
+    )
+  }
   props := try list_workspace_props(eng, workspace_id)
   models := try list_workspace_node_models(eng, workspace_id)
   times: []TimeRow

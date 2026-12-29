@@ -23,6 +23,7 @@ import type { SettingsCategoryId } from "./appSettings/types";
 import { VaultsServersTab } from "./appSettings/VaultsServersTab";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import { PublishSettingsPanel, type PublishSettingsPanelProps } from "./PublishSettingsPanel";
+import { IconX } from "../Icons";
 
 export type { SettingsCategoryId };
 
@@ -173,9 +174,7 @@ export function AppSettingsModal(props: AppSettingsModalProps) {
             class="icon-btn"
             aria-label="Close"
             onClick={() => props.onClose()}
-          >
-            ×
-          </button>
+          ><IconX size={14} /></button>
         </div>
 
         <div class="settings-search-row">

@@ -2,7 +2,9 @@
 // vault owner's members list. Both only call the server's account routes
 // (/api/v1/users..., /api/v1/vaults/NAME/members...), signed in by cookie.
 
+import "../styles/08-settings.css";
 import { For, Show, createSignal, onSettled } from "solid-js";
+import { IconX } from "../Icons";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   foreignBearerFor,
@@ -635,9 +637,7 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
               {props.origin.replace(/^https?:\/\//, "")}
             </div>
           </div>
-          <button type="button" class="icon-btn" aria-label="Close" onClick={() => props.onClose()}>
-            ×
-          </button>
+          <button type="button" class="icon-btn" aria-label="Close" onClick={() => props.onClose()}><IconX size={14} /></button>
         </div>
 
         <Show when={props.isAdmin}>
@@ -1095,7 +1095,7 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
                 placeholder="Issuer URL (e.g. https://cloud.trackr.app or https://accounts.google.com)"
                 value={provIssuer()}
                 onInput={(e) => setProvIssuer(e.currentTarget.value)}
-                style="font-family: var(--mono); font-size: 11.5px"
+                style="font-family: var(--font-mono); font-size: 11.5px"
               />
               <div class="row" style="gap: 6px">
                 <input
@@ -1103,7 +1103,7 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
                   placeholder="OAuth Client ID"
                   value={provClientId()}
                   onInput={(e) => setProvClientId(e.currentTarget.value)}
-                  style="flex: 1; font-family: var(--mono); font-size: 11.5px"
+                  style="flex: 1; font-family: var(--font-mono); font-size: 11.5px"
                 />
                 <input
                   class="input compact"
@@ -1111,7 +1111,7 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
                   placeholder="Client Secret (leave blank to keep)"
                   value={provClientSecret()}
                   onInput={(e) => setProvClientSecret(e.currentTarget.value)}
-                  style="flex: 1; font-family: var(--mono); font-size: 11.5px"
+                  style="flex: 1; font-family: var(--font-mono); font-size: 11.5px"
                 />
               </div>
               <div class="row" style="justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">

@@ -773,6 +773,57 @@ export class RelayLocalClient extends TrackrClient {
     return { model: name, fields: [] } as unknown as ModelForm;
   }
 
+  override async renameModelField(
+    wsId: number,
+    model: string,
+    old_key: string,
+    new_key: string,
+  ): Promise<{ migrated: number }> {
+    const state = await this.getState();
+    const m = Object.values(state.models).find((x) => x.workspace_id === wsId && x.name === model);
+    if (!m) return { migrated: 0 };
+    const attached = new Set<number>();
+    for (const nm of Object.values(state.node_models)) {
+      if (nm.model_id === m.id) attached.add(nm.node_id);
+    }
+    let migrated = 0;
+    for (const nid of attached) {
+      const oldPk = `${nid}:${old_key}`;
+      const newPk = `${nid}:${new_key}`;
+      const existingOld = state.node_props[oldPk];
+      if (!existingOld || state.node_props[newPk]) continue;
+      delete state.node_props[oldPk];
+      const moved = { ...existingOld, key: new_key };
+      state.node_props[newPk] = moved;
+      recordPendingChange(state, "node_props", [nid, old_key], null, existingOld, false);
+      recordPendingChange(state, "node_props", [nid, new_key], moved, null, true);
+      migrated += 1;
+    }
+    if (migrated > 0) await this.persistAndSync(state);
+    return { migrated };
+  }
+
+  override async promoteModelsGlobal(wsId: number): Promise<{ promoted: number }> {
+    const state = await this.getState();
+    let promoted = 0;
+    for (const m of Object.values(state.models)) {
+      if (m.workspace_id !== wsId || m.scope_node_id == null) continue;
+      const before = { ...m };
+      const parentTitle = state.nodes[String(m.scope_node_id)]?.title || "scoped";
+      const slug = parentTitle.toLowerCase().replace(/[^a-z0-9_]+/g, "-").replace(/^-+|-+$/g, "") || "scoped";
+      const hasGlobal = Object.values(state.models).some(
+        (x) => x.workspace_id === wsId && x.scope_node_id == null && x.name === m.name,
+      );
+      const nextName = hasGlobal ? `${slug}/${m.name}` : m.name;
+      const updated = { ...m, scope_node_id: null, name: nextName, updated_at: new Date().toISOString() };
+      state.models[String(m.id)] = updated;
+      recordPendingChange(state, "models", [m.id], updated, before, false);
+      promoted += 1;
+    }
+    if (promoted > 0) await this.persistAndSync(state);
+    return { promoted };
+  }
+
   override async createWorkspace(name: string, slug?: string): Promise<Workspace> {
     const state = await this.getState();
     const id = allocDeviceId(state);

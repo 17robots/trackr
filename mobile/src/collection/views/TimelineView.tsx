@@ -1481,8 +1481,8 @@ export function TimelineCollectionView({
                   setEditingNodeId(null);
                 }}
               >
-                <IconCheck size={14} color="#fff" />
-                <Text style={[styles.schedActionTxt, { color: "#fff" }]}>Apply</Text>
+                <IconCheck size={14} color={theme.accentText} />
+                <Text style={[styles.schedActionTxt, { color: theme.accentText }]}>Apply</Text>
               </Pressable>
             </View>
           </View>

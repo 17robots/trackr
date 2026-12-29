@@ -10,7 +10,7 @@ import {
   type PageBlock,
   type TrackrNode,
 } from "../api";
-import { isCanvasPageNode } from "../canvasDiagram";
+import { isCanvasPageNode } from "../pageView";
 import { bodyRows, isBlockMarkerLine } from "../docEmbeds";
 import { isCollectionPage } from "../pageView";
 

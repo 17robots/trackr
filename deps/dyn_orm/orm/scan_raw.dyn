@@ -48,3 +48,10 @@ pub fn db_state<T>(db: *const Db) *const T {
   if db == nil || db.ctx == nil || db.ctx_type_id != #typeof(T).id { return nil }
   return #cast(*const T, db.ctx)
 }
+
+// Extracts the typed mutable driver state from an orm.Db when its runtime
+// type matches T (caller must honor connection serialization, just like query_compiled).
+pub fn db_state_mut<T>(db: *const Db) *T {
+  if db == nil || db.ctx == nil || db.ctx_type_id != #typeof(T).id { return nil }
+  return #cast(*T, db.ctx)
+}

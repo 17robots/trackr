@@ -1,0 +1,288 @@
+// Tests for folder-based Templates (`templates_node_id`), searchable templates,
+// global namespaced Models (`work/task`), immediate default injection on attach,
+// partial-edit validation resilience, field rename migration, and scoped promotion.
+
+use "core/strings"
+use "std/testing"
+use orm "../deps/dyn_orm/orm"
+
+fn test_folder_templates_and_search() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch .{}
+
+    tpl_root := create_node(eng, .{ workspace_id: ws.id, title: "Templates" }) catch .{}
+    _ = update_workspace_settings(eng, ws.id, strings.format("templates_node_id: \"{}\"", tpl_root.id)) catch .{}
+
+    work_dir := create_node(eng, .{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(tpl_root.id),
+      title: "Work",
+    }) catch .{}
+    tpl_a := create_node(eng, .{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(work_dir.id),
+      title: "Meeting Note",
+      body_md: "## Agenda\nAlpha unique token",
+    }) catch .{}
+    normal := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Regular Note",
+      body_md: "Alpha unique token",
+    }) catch .{}
+
+    testing.expect(!is_template_page(eng, tpl_root.id), "Templates folder itself is not a template")
+    testing.expect(is_template_page(eng, tpl_a.id), "nested child inside Templates is a template")
+    testing.expect(!is_template_page(eng, normal.id), "top-level page is not a template")
+
+    // Moving normal page into Templates makes it a template; moving out reverts it.
+    _ = update_node(eng, .{
+      workspace_id: ws.id,
+      id: normal.id,
+      set_parent: true,
+      parent_id: orm.some<i64>(tpl_root.id),
+      actor: "test",
+    }) catch .{}
+    testing.expect(is_template_page(eng, normal.id), "moving into Templates marks page as template")
+    _ = update_node(eng, .{
+      workspace_id: ws.id,
+      id: normal.id,
+      set_parent: true,
+      parent_id: orm.none<i64>(),
+      actor: "test",
+    }) catch .{}
+    testing.expect(!is_template_page(eng, normal.id), "moving out of Templates unmarks page")
+
+    // Search MUST find templates alongside normal pages.
+    hits := search_nodes(eng, ws.id, "Alpha", 20) catch []
+    found_tpl := false
+    found_normal := false
+    for h in hits {
+      if h.id == tpl_a.id { found_tpl = true }
+      if h.id == normal.id { found_normal = true }
+    }
+    testing.expect(found_tpl, "search_nodes returns templates inside Templates folder")
+    testing.expect(found_normal, "search_nodes returns regular pages")
+
+    // Live collection queries exclude pages inside Templates folder.
+    live := query_collection(eng, .{
+      workspace_id: ws.id,
+      scope: .Global,
+      live_only: true,
+      limit: 50,
+    }) catch []
+    live_has_tpl := false
+    live_has_normal := false
+    for r in live {
+      if r.id == tpl_a.id { live_has_tpl = true }
+      if r.id == normal.id { live_has_normal = true }
+    }
+    testing.expect(!live_has_tpl, "live collection query excludes pages inside Templates")
+    testing.expect(live_has_normal, "live collection query keeps normal pages")
+  }
+}
+
+fn test_namespaced_models_and_extend() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch .{}
+
+    // Reject invalid model names
+    bad_ok := true
+    for _ in 0..1 {
+      _ = upsert_model(eng, .{ workspace_id: ws.id, name: "/leading", schema_dcf: "x?: string" }) catch {
+        bad_ok = false
+        break
+      }
+    }
+    testing.expect(!bad_ok, "leading slash rejected")
+    bad_ok = true
+    for _ in 0..1 {
+      _ = upsert_model(eng, .{ workspace_id: ws.id, name: "work//task", schema_dcf: "x?: string" }) catch {
+        bad_ok = false
+        break
+      }
+    }
+    testing.expect(!bad_ok, "empty segment rejected")
+    bad_ok = true
+    for _ in 0..1 {
+      _ = upsert_model(eng, .{ workspace_id: ws.id, name: "../escape", schema_dcf: "x?: string" }) catch {
+        bad_ok = false
+        break
+      }
+    }
+    testing.expect(!bad_ok, "dotdot segment rejected")
+
+    // Two models with same short name under different namespaces
+    m_work := upsert_model(eng, .{
+      workspace_id: ws.id,
+      name: "work/task",
+      schema_dcf: "status: todo | done = todo\npoints: i64 = 1",
+    }) catch .{}
+    m_home := upsert_model(eng, .{
+      workspace_id: ws.id,
+      name: "personal/task",
+      schema_dcf: "status: open | closed = open\nroom?: string",
+    }) catch .{}
+    testing.expect(m_work.id > 0 && m_work.name == "work/task", "work/task created")
+    testing.expect(m_home.id > 0 && m_home.name == "personal/task", "personal/task created")
+
+    // Extending a namespaced model works seamlessly
+    m_sprint := upsert_model(eng, .{
+      workspace_id: ws.id,
+      name: "work/sprint_task",
+      schema_dcf: "extend work/task\ncycle: string = \"S1\"",
+    }) catch .{}
+    testing.expect(m_sprint.id > 0, "extend work/task compiles")
+
+    form := describe_model_form(eng, ws.id, "work/sprint_task") catch .{}
+    has_status := false
+    has_cycle := false
+    for f in form.fields {
+      if f.name == "status" { has_status = true }
+      if f.name == "cycle" { has_cycle = true }
+    }
+    testing.expect(has_status && has_cycle, "extended namespaced model inherits fields")
+  }
+}
+
+fn test_set_node_models_injects_defaults_and_partial_edit_resilience() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch .{}
+
+    // Model with defaulted fields + required field
+    _ = upsert_model(eng, .{
+      workspace_id: ws.id,
+      name: "ticket",
+      schema_dcf: "status: todo | done = todo\npriority: low | high = low",
+    }) catch .{}
+
+    n := create_node(eng, .{ workspace_id: ws.id, title: "Fix login" }) catch .{}
+    m_list: [1]str = ["ticket"]
+    set_node_models(eng, ws.id, n.id, m_list[..]) catch {
+      testing.expect(false, "set_node_models failed")
+      return
+    }
+    testing.expect(current_prop_text(eng, n.id, "status") == "todo", "default status injected on attach")
+    testing.expect(current_prop_text(eng, n.id, "priority") == "low", "default priority injected on attach")
+
+    // Tighten model: remove "low" from priority choices so existing priority="low" is now stale.
+    _ = upsert_model(eng, .{
+      workspace_id: ws.id,
+      name: "ticket",
+      schema_dcf: "status: todo | done = todo\npriority: medium | high = medium",
+    }) catch .{}
+
+    // Editing unrelated valid field `status` MUST NOT be blocked by stale `priority`.
+    status_ok := true
+    set_prop(eng, ws.id, n.id, .{ key: "status", val_type: .String, val_text: "done", val_dcf: "done" }, "test") catch {
+      status_ok = false
+    }
+    testing.expect(status_ok, "editing valid unrelated prop succeeds despite stale sibling field")
+    testing.expect(current_prop_text(eng, n.id, "status") == "done", "status updated to done")
+
+    // Editing `status` to an INVALID value MUST still fail validation.
+    invalid_ok := true
+    set_prop(eng, ws.id, n.id, .{ key: "status", val_type: .String, val_text: "bogus", val_dcf: "bogus" }, "test") catch {
+      invalid_ok = false
+    }
+    testing.expect(!invalid_ok, "invalid value on edited prop is still rejected")
+  }
+}
+
+fn test_rename_model_field_and_promote_scoped_models() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch .{}
+
+    _ = upsert_model(eng, .{
+      workspace_id: ws.id,
+      name: "task",
+      schema_dcf: "due?: string\ndue_date?: string",
+    }) catch .{}
+    m_list: [1]str = ["task"]
+    n1 := create_node(eng, .{ workspace_id: ws.id, title: "A", models: m_list[..] }) catch .{}
+    n2 := create_node(eng, .{ workspace_id: ws.id, title: "B", models: m_list[..] }) catch .{}
+    set_prop(eng, ws.id, n1.id, .{ key: "due", val_type: .String, val_text: "2026-05-01" }, "test") catch {}
+    set_prop(eng, ws.id, n2.id, .{ key: "due", val_type: .String, val_text: "2026-05-02" }, "test") catch {}
+    set_prop(eng, ws.id, n2.id, .{ key: "due_date", val_type: .String, val_text: "2026-06-01" }, "test") catch {}
+
+    migrated := rename_model_field(eng, ws.id, "task", "due", "due_date", "test") catch 0
+    testing.expect(migrated == 1, "only migrates nodes without target key")
+    testing.expect(current_prop_text(eng, n1.id, "due_date") == "2026-05-01", "n1 migrated")
+    testing.expect(current_prop_text(eng, n1.id, "due") == "", "n1 old key removed")
+    testing.expect(current_prop_text(eng, n2.id, "due_date") == "2026-06-01", "n2 existing value preserved")
+
+    // Promote legacy scoped model colliding with global `task` -> qualified `<parent>/task`
+    hub := create_node(eng, .{ workspace_id: ws.id, title: "Work Hub" }) catch .{}
+    _ = upsert_model(eng, .{
+      workspace_id: ws.id,
+      scope_node_id: orm.some<i64>(hub.id),
+      name: "task",
+      schema_dcf: "estimate?: i64",
+    }) catch .{}
+    promoted := promote_scoped_models_to_global(eng, ws.id) catch 0
+    testing.expect(promoted == 1, "1 scoped model promoted")
+    m_prom := get_model(eng, ws.id, "work-hub/task") catch .{}
+    testing.expect(m_prom.id > 0 && !m_prom.scope_node_id.valid, "promoted model qualified as work-hub/task and global")
+  }
+}
+
+fn test_copy_blocks_copies_all_non_marker_child_props() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Personal") catch .{}
+
+    tpl := create_node(eng, .{ workspace_id: ws.id, title: "Hub Template" }) catch .{}
+    sub := create_node(eng, .{
+      workspace_id: ws.id,
+      parent_id: orm.some<i64>(tpl.id),
+      title: "Sub Note",
+    }) catch .{}
+    set_prop(eng, ws.id, sub.id, .{ key: "icon", val_type: .String, val_text: "★" }, "test") catch {}
+    set_prop(eng, ws.id, sub.id, .{ key: "owner", val_type: .String, val_text: "alice" }, "test") catch {}
+    set_prop(eng, ws.id, sub.id, .{ key: "_page_template", val_type: .String, val_text: "true" }, "test") catch {}
+
+    _ = upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: tpl.id,
+      kind: "page",
+      config_dcf: strings.format("node_id = {}", sub.id),
+    }, "test") catch .{}
+
+    made := create_page(eng, .{
+      workspace_id: ws.id,
+      title: "Real Hub",
+      template: tpl.id,
+      actor: "test",
+    }) catch .{}
+    testing.expect(made.pages.len == 1, "child page cloned")
+    if made.pages.len == 1 {
+      cid := made.pages[0].id
+      testing.expect(current_prop_text(eng, cid, "icon") == "★", "icon copied")
+      testing.expect(current_prop_text(eng, cid, "owner") == "alice", "non-marker custom prop copied")
+      testing.expect(current_prop_text(eng, cid, "_page_template") == "", "marker prop not copied")
+    }
+  }
+}

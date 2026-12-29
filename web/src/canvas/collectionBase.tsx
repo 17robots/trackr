@@ -74,9 +74,10 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         ? (props.allBlocks.find((x) => x.id === hostBlock.id) ?? hostBlock)
         : liveBlock(),
     );
+    const structNodes = () => props.structuralNodes ?? props.allNodes;
     const cfg = () => cfgOf(liveBlock());
     const resolvedPerms = createMemo(() =>
-      resolveCollectionPerms(cfg(), liveBlock().container_id, props.allNodes),
+      resolveCollectionPerms(cfg(), liveBlock().container_id, structNodes()),
     );
     const colPerms = () => resolvedPerms().perms;
     const canCreateHere = () => liveBlock().kind === "collection" && collectionCanCreate(colPerms());
@@ -96,10 +97,10 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
     };
     const rowActionIds = createMemo(() => parseRowActionIds(cfg()));
     const rowActions = createMemo(() =>
-      resolveRowActionAutomations(rowActionIds(), props.automations ?? [], undefined, props.allNodes),
+      resolveRowActionAutomations(rowActionIds(), props.automations ?? [], undefined, structNodes()),
     );
     const contextRowActions = createMemo(() =>
-      resolveContextRowAutomations(rowActionIds(), props.automations ?? [], undefined, props.allNodes),
+      resolveContextRowAutomations(rowActionIds(), props.automations ?? [], undefined, structNodes()),
     );
     const collectionLabels = createMemo(() => parseCollectionLabels(cfg()));
     const fallbackType: BaseViewStyle = "table";
@@ -136,9 +137,6 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
       { equals: shallowArrayEqual },
     );
 
-    const sourceCollectionNames = createMemo(() =>
-      resolveCollectionSources(liveBlock(), props.allNodes, props.allBlocks),
-    );
     const linkedCols = createMemo(() => parseCsvIds(cfg().source_collections));
     const explicitConts = createMemo(() => parseCsvIds(cfg().source_containers));
     const modelNames = createMemo(() => parseCsvStrings(cfg().models || cfg().model));
@@ -149,6 +147,9 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
       explicitConts().length > 1 ||
       cfg().scope === "global" ||
       cfg().scope === "subtree";
+    const sourceCollectionNames = createMemo(() =>
+      isMultiSource() ? resolveCollectionSources(liveBlock(), structNodes(), props.allBlocks) : undefined,
+    );
 
     const badgeText = () => {
       if (linkedCols().length > 0) return `${linkedCols().length} linked`;
@@ -259,7 +260,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         sourceBlockId={liveBlock().id}
         exportName={colDisplayTitle()}
         nodes={nodes()}
-        allNodes={props.allNodes}
+        allNodes={structNodes()}
         allBlocks={props.allBlocks}
         onQuickCreateInSourceCollection={
           props.onQuickCreate

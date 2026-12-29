@@ -1782,21 +1782,21 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
     return { step: 'done', options, title: document.title.split(' —')[0], peek: peekTitle() };
   })()`) as Promise<{ step: string; options?: string[]; title?: string; peek?: string }>;
 
-  await test("130. [Templates] A row template is picked from the one template list and makes a row of its collection", async () => {
+  await test("130. [Templates] A template is picked from the unified template list and creates a page where invoked", async () => {
     const { characterSheetId } = await ensureWorldTemplates();
     await openPage(fixture.pageId);
     assert((await runPaletteCommand("New page from template…")) === "ran", "the palette opens the template picker");
     const made = await newPageFromTemplate(`node_${characterSheetId}`, "T130 Hero");
-    assert(made.step === "done", `the template list offers the row template: ${JSON.stringify(made)}`);
+    assert(made.step === "done", `the template list offers the workspace template: ${JSON.stringify(made)}`);
     const listed = (made.options ?? []).filter((o) => o.includes("Character Sheet"));
-    assert(listed.length === 1 && listed[0].includes("— row of"), `the row template is listed once, as a row: ${JSON.stringify(made.options)}`);
+    assert(listed.length === 1, `the template is listed once: ${JSON.stringify(made.options)}`);
     assert(!(made.options ?? []).some((o) => o.includes("Preset") || o.includes("Blueprint")), `one list of templates: ${JSON.stringify(made.options)}`);
-    const row = (await listNodes()).find((n) => n.title === "T130 Hero");
-    assert(row, "the page is made");
-    assert(row.props?._collection === "e2e_col" && row.parent_id === fixture.pageId, `it is a row of the template's collection: ${JSON.stringify(row)}`);
-    assert(row.props?.role === "Hero" && row.body_md.includes("Character bio"), `it takes the template's fields and text: ${JSON.stringify(row)}`);
-    assert(!row.props?._page_template && !row.props?._template_collection, `the row is not a template: ${JSON.stringify(row.props)}`);
-    assert(made.title === "T130 Hero" || made.peek === "T130 Hero", `the row opens as its collection opens rows: ${JSON.stringify(made)}`);
+    const page = (await listNodes()).find((n) => n.title === "T130 Hero");
+    assert(page, "the page is made");
+    assert(!page.props?._collection && page.parent_id === fixture.pageId, `it is created under the current page without silent collection redirection: ${JSON.stringify(page)}`);
+    assert(page.props?.role === "Hero" && page.body_md.includes("Character bio"), `it takes the template's fields and text: ${JSON.stringify(page)}`);
+    assert(!page.props?._page_template && !page.props?._template_collection, `the page is not a template: ${JSON.stringify(page.props)}`);
+    assert(made.title === "T130 Hero" || made.peek === "T130 Hero", `the new page opens: ${JSON.stringify(made)}`);
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
 

@@ -4,7 +4,7 @@
 
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { serverCall, type ServerVault } from "../servers";
-import { IconLink, IconMail } from "../Icons";
+import { IconLink, IconMail, IconX } from "../Icons";
 import { ConfirmModal } from "./ConfirmModal";
 
 export interface TeamOrgSummary {
@@ -308,9 +308,7 @@ export function TeamsOrgsPanel(props: TeamsOrgsPanelProps) {
                             style="font-size: 11px; padding: 0 2px"
                             title="Detach vault"
                             onClick={() => void detachVault(v)}
-                          >
-                            ×
-                          </button>
+                          ><IconX size={14} /></button>
                         </Show>
                       </span>
                     )}

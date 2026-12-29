@@ -1,5 +1,7 @@
-import { isBackingList, isTemplateNode, isTrashedNode, parseNodeAliases, structuralKeyOf, type ModelForm, type TrackrNode } from "./api";
-import { extractCanvasLinkedTitles, isCanvasPageNode } from "./canvasDiagram";
+import { getNodeByIdMap, getVaultStructureIndex, isBackingList, isTemplateNode, isTrashedNode, parseNodeAliases, structuralLinkOf, type ModelForm, type TrackrNode } from "./api";
+import { peekBodyLinksRev, peekBodyMutationRev } from "./reactive";
+import { extractCanvasLinkedTitles } from "./canvasBody";
+import { isCanvasPageNode } from "./pageView";
 import { isBlockMarkerLine, stripAllEmbedMarkers } from "./docEmbeds";
 import { escapeRegExp } from "./escapeHtml";
 import { isCollectionPage, isRow } from "./pageView";
@@ -93,14 +95,55 @@ interface NodeUnresolvedBodyCacheEntry {
 }
 const nodeUnresolvedBodyCache = new WeakMap<TrackrNode, NodeUnresolvedBodyCacheEntry>();
 
-// Memoize buildWorkspaceGraph by (allNodes, formsByModel, includeUnresolved) so
-// GraphModal, RightSidebar, and VaultHealthModal share a single graph build.
-const workspaceGraphDefaultCache = new WeakMap<readonly TrackrNode[], WorkspaceGraph>();
-const workspaceGraphUnresolvedCache = new WeakMap<readonly TrackrNode[], WorkspaceGraph>();
+// Memoize buildWorkspaceGraph by (allNodes, formsByModel, includeUnresolved) AND
+// key a structural link-signature overlay so 600ms prose autosaves that don't alter
+// any node's outgoing wikilinks reuse the cached graph in O(1) without a full rebuild.
+interface GraphSigCacheEntry {
+  linkSig: string;
+  linksRev: number;
+  graph: WorkspaceGraph;
+}
+interface GraphRevCacheEntry {
+  linksRev: number;
+  graph: WorkspaceGraph;
+}
+const workspaceGraphDefaultCache = new WeakMap<readonly TrackrNode[], GraphRevCacheEntry>();
+const workspaceGraphUnresolvedCache = new WeakMap<readonly TrackrNode[], GraphRevCacheEntry>();
 const workspaceGraphFormsCache = new WeakMap<
   readonly TrackrNode[],
-  WeakMap<Record<string, ModelForm>, { plain?: WorkspaceGraph; unresolved?: WorkspaceGraph }>
+  WeakMap<Record<string, ModelForm>, { plain?: GraphRevCacheEntry; unresolved?: GraphRevCacheEntry }>
 >();
+const workspaceGraphSigDefaultCache = new WeakMap<readonly TrackrNode[], GraphSigCacheEntry>();
+const workspaceGraphSigUnresolvedCache = new WeakMap<readonly TrackrNode[], GraphSigCacheEntry>();
+const workspaceGraphSigFormsCache = new WeakMap<
+  readonly TrackrNode[],
+  WeakMap<Record<string, ModelForm>, { plain?: GraphSigCacheEntry; unresolved?: GraphSigCacheEntry }>
+>();
+
+function computeBodyDiffLinkSig(
+  structural: readonly TrackrNode[],
+  bodyDiff: ReadonlyMap<number, TrackrNode>,
+): string {
+  if (bodyDiff.size === 0) return "";
+  const structById = getNodeByIdMap(structural);
+  const parts: string[] = [];
+  for (const [id, liveNode] of bodyDiff) {
+    if (isTrashedNode(liveNode) || isTemplateNode(liveNode)) continue;
+    const baseNode = structById.get(id);
+    const liveTargets = getNodeWikilinkCache(liveNode).bodyTargets;
+    const baseTargets = baseNode ? getNodeWikilinkCache(baseNode).bodyTargets : [];
+    if (
+      liveTargets.length === baseTargets.length &&
+      liveTargets.every((t, i) => t === baseTargets[i])
+    ) {
+      continue;
+    }
+    parts.push(`${id}:${liveTargets.join("\x1f")}`);
+  }
+  if (parts.length <= 1) return parts[0] ?? "";
+  parts.sort();
+  return parts.join("\x1e");
+}
 const graphAdjacencyCache = new WeakMap<readonly GraphEdge[], Map<number, number[]>>();
 
 function getGraphAdjacency(edges: readonly GraphEdge[]): Map<number, number[]> {
@@ -217,22 +260,6 @@ function getNodeMentionExcludedRanges(entry: NodeMentionCacheEntry): [number, nu
   return excluded;
 }
 
-function buildTitleIndex(nodes: TrackrNode[]): Map<string, TrackrNode> {
-  const map = new Map<string, TrackrNode>();
-  for (const n of nodes) {
-    const key = n.title.trim().toLowerCase();
-    if (key && !map.has(key)) map.set(key, n);
-  }
-  // Also index aliases (secondary so exact titles always win)
-  for (const n of nodes) {
-    for (const a of getNodeAliases(n)) {
-      const key = a.toLowerCase();
-      if (key && !map.has(key)) map.set(key, n);
-    }
-  }
-  return map;
-}
-
 function relationFieldsForNode(
   node: TrackrNode,
   formsByModel?: Record<string, ModelForm>,
@@ -255,19 +282,58 @@ export function buildWorkspaceGraph(
   opts?: { includeUnresolved?: boolean },
 ): WorkspaceGraph {
   const includeUnresolved = Boolean(opts?.includeUnresolved);
+  const linksRev = peekBodyLinksRev();
   if (!formsByModel) {
     const cache = includeUnresolved ? workspaceGraphUnresolvedCache : workspaceGraphDefaultCache;
     const hit = cache.get(allNodes);
-    if (hit) return hit;
+    if (hit && hit.linksRev === linksRev) return hit.graph;
   } else {
     const byForms = workspaceGraphFormsCache.get(allNodes);
     const entry = byForms?.get(formsByModel);
     const hit = includeUnresolved ? entry?.unresolved : entry?.plain;
-    if (hit) return hit;
+    if (hit && hit.linksRev === linksRev) return hit.graph;
+  }
+
+  // Fast-path across 600ms body autosaves: if only body_md changed relative to `structural`
+  // and the edited node(s)' outgoing wikilink targets match the last cached build for this
+  // structural snapshot, reuse the cached WorkspaceGraph directly.
+  const structLink = structuralLinkOf(allNodes);
+  const structKey = structLink ? structLink.structural : allNodes;
+  const linkSig = structLink ? computeBodyDiffLinkSig(structLink.structural, structLink.bodyDiff) : "";
+
+  const getSigEntry = (): GraphSigCacheEntry | undefined => {
+    if (!formsByModel) {
+      const sigCache = includeUnresolved ? workspaceGraphSigUnresolvedCache : workspaceGraphSigDefaultCache;
+      return sigCache.get(structKey);
+    }
+    const byForms = workspaceGraphSigFormsCache.get(structKey);
+    const entry = byForms?.get(formsByModel);
+    return includeUnresolved ? entry?.unresolved : entry?.plain;
+  };
+  const sigHit = getSigEntry();
+  if (sigHit && sigHit.linkSig === linkSig && sigHit.linksRev === linksRev) {
+    if (!formsByModel) {
+      const cache = includeUnresolved ? workspaceGraphUnresolvedCache : workspaceGraphDefaultCache;
+      cache.set(allNodes, { linksRev, graph: sigHit.graph });
+    } else {
+      let byForms = workspaceGraphFormsCache.get(allNodes);
+      if (!byForms) {
+        byForms = new WeakMap();
+        workspaceGraphFormsCache.set(allNodes, byForms);
+      }
+      let existing = byForms.get(formsByModel);
+      if (!existing) {
+        existing = {};
+        byForms.set(formsByModel, existing);
+      }
+      if (includeUnresolved) existing.unresolved = { linksRev, graph: sigHit.graph };
+      else existing.plain = { linksRev, graph: sigHit.graph };
+    }
+    return sigHit.graph;
   }
 
   const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
-  const titleIdx = buildTitleIndex(active);
+  const titleIdx = getCachedVaultTitleIndex(allNodes);
   const byId = new Map<number, GraphVertex>();
 
   for (const n of active) {
@@ -368,7 +434,9 @@ export function buildWorkspaceGraph(
   };
   if (!formsByModel) {
     const cache = includeUnresolved ? workspaceGraphUnresolvedCache : workspaceGraphDefaultCache;
-    cache.set(allNodes, result);
+    cache.set(allNodes, { linksRev, graph: result });
+    const sigCache = includeUnresolved ? workspaceGraphSigUnresolvedCache : workspaceGraphSigDefaultCache;
+    sigCache.set(structKey, { linkSig, linksRev, graph: result });
   } else {
     let byForms = workspaceGraphFormsCache.get(allNodes);
     if (!byForms) {
@@ -380,8 +448,21 @@ export function buildWorkspaceGraph(
       entry = {};
       byForms.set(formsByModel, entry);
     }
-    if (includeUnresolved) entry.unresolved = result;
-    else entry.plain = result;
+    if (includeUnresolved) entry.unresolved = { linksRev, graph: result };
+    else entry.plain = { linksRev, graph: result };
+
+    let sigByForms = workspaceGraphSigFormsCache.get(structKey);
+    if (!sigByForms) {
+      sigByForms = new WeakMap();
+      workspaceGraphSigFormsCache.set(structKey, sigByForms);
+    }
+    let sigEntry = sigByForms.get(formsByModel);
+    if (!sigEntry) {
+      sigEntry = {};
+      sigByForms.set(formsByModel, sigEntry);
+    }
+    if (includeUnresolved) sigEntry.unresolved = { linkSig, linksRev, graph: result };
+    else sigEntry.plain = { linkSig, linksRev, graph: result };
   }
   return result;
 }
@@ -508,7 +589,10 @@ function getNodeBodyWikilinkSnippets(node: TrackrNode): Array<{ target: string; 
   return items;
 }
 
-const vaultUnresolvedCache = new WeakMap<readonly TrackrNode[], UnresolvedLinkReport[]>();
+const vaultUnresolvedCache = new WeakMap<
+  readonly TrackrNode[],
+  { linksRev: number; reports: UnresolvedLinkReport[] }
+>();
 
 /**
  * Extracts all unresolved (phantom) `[[wikilinks]]` across the vault, skipping
@@ -516,11 +600,12 @@ const vaultUnresolvedCache = new WeakMap<readonly TrackrNode[], UnresolvedLinkRe
  * inline code, and Trackr embed directives.
  */
 export function extractVaultUnresolvedLinks(allNodes: TrackrNode[]): UnresolvedLinkReport[] {
+  const linksRev = peekBodyLinksRev();
   const cached = vaultUnresolvedCache.get(allNodes);
-  if (cached) return cached;
+  if (cached && cached.linksRev === linksRev) return cached.reports;
 
   const active = allNodes.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
-  const titleIdx = buildTitleIndex(active);
+  const titleIdx = getCachedVaultTitleIndex(allNodes);
 
   const unresolvedMap = new Map<
     string,
@@ -566,24 +651,15 @@ export function extractVaultUnresolvedLinks(allNodes: TrackrNode[]): UnresolvedL
   const out = Array.from(unresolvedMap.values())
     .map((v) => ({ target: v.display, count: v.count, sources: v.sources }))
     .sort((a, b) => b.count - a.count || a.target.localeCompare(b.target));
-  vaultUnresolvedCache.set(allNodes, out);
+  vaultUnresolvedCache.set(allNodes, { linksRev, reports: out });
   return out;
 }
 
 /** Alias for `extractVaultUnresolvedLinks` for Quick Switcher and Graph consumers. */
 export const extractUnresolvedLinks = extractVaultUnresolvedLinks;
 
-const vaultTitleIndexCache = new WeakMap<readonly TrackrNode[], Map<string, TrackrNode>>();
-
 function getCachedVaultTitleIndex(allNodes: readonly TrackrNode[]): Map<string, TrackrNode> {
-  const key = structuralKeyOf(allNodes);
-  let cached = vaultTitleIndexCache.get(key);
-  if (!cached) {
-    const active = key.filter((n) => !isTrashedNode(n) && !isTemplateNode(n));
-    cached = buildTitleIndex(active);
-    vaultTitleIndexCache.set(key, cached);
-  }
-  return cached;
+  return getVaultStructureIndex(allNodes).aliasIndex;
 }
 
 /** True when `target` matches any active page's title or alias (case-insensitive). */
@@ -801,7 +877,10 @@ interface NodeOpenTasksCacheEntry {
   tasks: VaultOpenTask[];
 }
 const nodeOpenTasksCache = new WeakMap<TrackrNode, NodeOpenTasksCacheEntry>();
-const vaultOpenTasksCache = new WeakMap<readonly TrackrNode[], VaultOpenTask[]>();
+const vaultOpenTasksCache = new WeakMap<
+  readonly TrackrNode[],
+  { bodyRev: number; tasks: VaultOpenTask[] }
+>();
 
 function getNodeOpenTasks(node: TrackrNode): VaultOpenTask[] {
   const body = node.body_md;
@@ -845,8 +924,9 @@ function getNodeOpenTasks(node: TrackrNode): VaultOpenTask[] {
  * Cached both per-node and per-snapshot via WeakMaps so unchanged notes aren't rescanned.
  */
 export function extractVaultOpenTasks(allNodes: TrackrNode[]): VaultOpenTask[] {
+  const bodyRev = peekBodyMutationRev();
   const cached = vaultOpenTasksCache.get(allNodes);
-  if (cached) return cached;
+  if (cached && cached.bodyRev === bodyRev) return cached.tasks;
 
   const out: VaultOpenTask[] = [];
   for (const node of allNodes) {
@@ -863,7 +943,7 @@ export function extractVaultOpenTasks(allNodes: TrackrNode[]): VaultOpenTask[] {
       out.push(tasks[i]);
     }
   }
-  vaultOpenTasksCache.set(allNodes, out);
+  vaultOpenTasksCache.set(allNodes, { bodyRev, tasks: out });
   return out;
 }
 

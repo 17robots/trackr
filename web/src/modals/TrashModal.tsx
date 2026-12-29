@@ -3,6 +3,7 @@ import type { TrackrNode, TrashedBlock } from "../api";
 import { canEdit } from "../app/access";
 import { trashedBlockName } from "../app/deletion";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
+import { IconX } from "../Icons";
 
 export interface TrashModalProps {
   trashedNodes: TrackrNode[];
@@ -62,9 +63,7 @@ export function TrashModal(props: TrashModalProps) {
               Deleted pages and blocks stay here until restored or permanently deleted.
             </div>
           </div>
-          <button type="button" class="icon-btn" aria-label="Close" onClick={props.onClose}>
-            ×
-          </button>
+          <button type="button" class="icon-btn" aria-label="Close" onClick={props.onClose}><IconX size={14} /></button>
         </div>
 
         <div style="margin-bottom: 10px; display: flex; gap: 8px; align-items: center">
@@ -131,9 +130,7 @@ export function TrashModal(props: TrashModalProps) {
                           title="Delete permanently"
                           aria-label={`Delete ${item.title} permanently`}
                           onClick={() => props.onPermanentlyDeleteNode(item)}
-                        >
-                          ×
-                        </button>
+                        ><IconX size={14} /></button>
                       </div>
                     </Show>
                   </div>
@@ -166,9 +163,7 @@ export function TrashModal(props: TrashModalProps) {
                         title="Delete permanently"
                         aria-label={`Delete ${trashedBlockName(b)} permanently`}
                         onClick={() => props.onPermanentlyDeleteBlock(b)}
-                      >
-                        ×
-                      </button>
+                      ><IconX size={14} /></button>
                     </div>
                   </Show>
                 </div>
@@ -211,9 +206,7 @@ export function TrashModal(props: TrashModalProps) {
                         title="Delete permanently"
                         aria-label={`Delete ${item.title} permanently`}
                         onClick={() => props.onPermanentlyDeleteNode(item)}
-                      >
-                        ×
-                      </button>
+                      ><IconX size={14} /></button>
                     </div>
                   </Show>
                 </div>

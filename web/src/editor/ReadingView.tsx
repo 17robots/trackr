@@ -15,7 +15,6 @@ import {
   type FootnoteDef,
 } from "../markdownHelpers";
 import { renderMathHtml } from "../mathRender";
-import { renderMermaidSvg } from "../mermaidRender";
 import {
   classifyRichMediaUrl,
   fetchBookmarkUnfurl,
@@ -384,12 +383,26 @@ function InlineRich(props: {
   );
 }
 
+let readingMermaidRenderer: typeof import("../mermaidRender").renderMermaidSvg | null = null;
+
 function CodeBlockPreview(props: { lang: string; code: string }) {
   const [copied, setCopied] = createSignal(false);
   const [showSource, setShowSource] = createSignal(false);
+  const [mermaidReady, setMermaidReady] = createSignal(Boolean(readingMermaidRenderer));
   const lines = createMemo(() => props.code.split("\n"));
   const isMermaid = () => props.lang.trim().toLowerCase() === "mermaid";
-  const mermaidRes = createMemo(() => (isMermaid() ? renderMermaidSvg(props.code) : null));
+  const mermaidRes = createMemo(() => {
+    if (!isMermaid()) return null;
+    if (!readingMermaidRenderer) {
+      void import("../mermaidRender").then((m) => {
+        readingMermaidRenderer = m.renderMermaidSvg;
+        setMermaidReady(true);
+      });
+      return null;
+    }
+    void mermaidReady();
+    return readingMermaidRenderer(props.code);
+  });
 
   return (
     <Show

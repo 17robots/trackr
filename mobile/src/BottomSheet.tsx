@@ -18,6 +18,23 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "./theme";
 
+/**
+ * Keeps BottomSheet-backed modals mounted briefly after close so exit animations
+ * finish smoothly, while staying completely unmounted when closed (zero closed-sheet work).
+ */
+export function useSheetMounted(open: boolean, closeDelayMs = 220): boolean {
+  const [mounted, setMounted] = useState(open);
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      return;
+    }
+    const timer = setTimeout(() => setMounted(false), closeDelayMs);
+    return () => clearTimeout(timer);
+  }, [open, closeDelayMs]);
+  return open || mounted;
+}
+
 export interface BottomSheetProps {
   visible: boolean;
   onClose: () => void;
@@ -204,8 +221,11 @@ export function BottomSheet({
   ).current;
 
   const hasHeader = Boolean(title || headerLeft || headerRight);
-  const maxH = Math.round(screenH * maxHeightFraction);
-  const fixedH = heightFraction ? Math.round(screenH * heightFraction) : undefined;
+  const safeMaxH = Math.max(240, screenH - insets.top - 12);
+  const maxH = Math.min(Math.round(screenH * maxHeightFraction), safeMaxH);
+  const fixedH = heightFraction
+    ? Math.min(Math.round(screenH * heightFraction), safeMaxH)
+    : undefined;
   const slideDistance = Math.max(fixedH ?? maxH, Math.round(screenH * 0.85));
 
   const slideTranslate = progress.interpolate({
