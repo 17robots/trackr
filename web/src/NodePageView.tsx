@@ -5,6 +5,7 @@ import {
   isBackingList,
   isComputedField,
   isTemplateNode,
+  isTemplatesFolderNode,
   isTrashedNode,
   parseFlatDcf,
   type Attachment,
@@ -1318,7 +1319,12 @@ export function NodePageView(props: NodePageViewProps) {
 
   const [dismissedChildBannerFor, setDismissedChildBannerFor] = createSignal<number | null>(null);
   const hiddenCollectionInfo = createMemo(() => {
-    if (currentView() !== "text" || isEditingTemplate() || dismissedChildBannerFor() === props.node.id) {
+    if (
+      currentView() !== "text" ||
+      isEditingTemplate() ||
+      isTemplatesFolderNode(props.node) ||
+      dismissedChildBannerFor() === props.node.id
+    ) {
       return null;
     }
     const bodyStr = displayBody();
@@ -1511,7 +1517,7 @@ export function NodePageView(props: NodePageViewProps) {
         onOpenModelPicker={props.onUpdateModels ? () => setModelPickerTick((n) => n + 1) : undefined}
         hasModels={props.node.models.length > 0}
         onMoveToCollection={
-          props.onMoveToCollection && !isEditingTemplate()
+          props.onMoveToCollection
             ? () => props.onMoveToCollection?.(props.node)
             : undefined
         }
@@ -1694,10 +1700,10 @@ export function NodePageView(props: NodePageViewProps) {
         onUpdateModels={props.onUpdateModels}
         onModelAttached={() => setPropsCollapsed(false)}
         modelPickerTick={modelPickerTick()}
-        onChangeView={props.onChangeView && !isEditingTemplate() ? changeView : undefined}
+        onChangeView={props.onChangeView ? changeView : undefined}
         viewBlockedReason={(v) => viewSwitchBlocked(currentView(), v, displayBody())}
         isPinned={props.isPinned}
-        onTogglePin={props.onTogglePin && !isEditingTemplate() ? () => props.onTogglePin?.(props.node) : undefined}
+        onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(props.node) : undefined}
         locked={isPageLocked()}
         onUnlock={togglePageLock}
         barLeft={renderBarLeft()}
@@ -1772,13 +1778,11 @@ export function NodePageView(props: NodePageViewProps) {
     >
       <Show when={isEditingTemplate()}>
         <div class="template-edit-banner">
-          <div class="row" style="gap: 8px; min-width: 0">
+          <div class="row template-banner-info">
             <span class="template-banner-badge">⊞ Template</span>
-            <span class="muted" style="font-size: 12.5px">
-              Lives in Templates · move it out to turn into a normal page
-            </span>
+            <span class="muted template-banner-hint">Lives in Templates</span>
           </div>
-          <div class="row" style="gap: 6px; flex-shrink: 0">
+          <div class="row template-banner-actions">
             <Show when={props.onToggleDefaultTemplate}>
               <button
                 type="button"
@@ -1786,12 +1790,25 @@ export function NodePageView(props: NodePageViewProps) {
                 style={props.isDefaultTemplate ? "color: var(--accent)" : undefined}
                 title={
                   props.isDefaultTemplate
-                    ? "Remove as default template"
-                    : "Set as default template"
+                    ? "Remove as default template for new pages"
+                    : "Use automatically for new pages"
                 }
                 onClick={() => props.onToggleDefaultTemplate?.(props.node)}
               >
-                {props.isDefaultTemplate ? "★ Default" : "☆ Set default"}
+                {props.isDefaultTemplate ? "★ Default" : "☆ Default"}
+              </button>
+            </Show>
+            <Show when={props.onMoveToCollection}>
+              <button
+                type="button"
+                class="btn compact"
+                title="Move out of Templates (turn into a normal page) or organize into a subfolder"
+                onClick={() => {
+                  flushDrafts();
+                  props.onMoveToCollection?.(props.node);
+                }}
+              >
+                ⇄ Move out…
               </button>
             </Show>
             <Show when={props.onUseTemplate}>
@@ -1806,16 +1823,6 @@ export function NodePageView(props: NodePageViewProps) {
                 Use template
               </button>
             </Show>
-            <button
-              type="button"
-              class="btn compact"
-              onClick={() => {
-                flushDrafts();
-                props.onBack();
-              }}
-            >
-              Done
-            </button>
           </div>
         </div>
       </Show>

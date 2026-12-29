@@ -358,7 +358,7 @@ export function PageMenu(props: PageMenuProps) {
             </div>
           </Show>
           <Show when={!exportOpen() && !shareOpen()}>
-            <Show when={props.onChangeView && !isTemplate() && canEdit()}>
+            <Show when={props.onChangeView && canEdit()}>
               <div class="popover-label">View</div>
               <PageViewPicker
                 view={props.view}
@@ -368,9 +368,8 @@ export function PageMenu(props: PageMenuProps) {
               <div class="popover-sep" />
             </Show>
 
-            <Show when={!isTemplate()}>
-              <div class="popover-label">Page</div>
-              <div class="popover-list">
+            <div class="popover-label">Page</div>
+            <div class="popover-list">
                 <Show when={props.onOpenNewTab}>
                   {item("page-menu-new-tab", "↗", "Open in new tab", run(() => props.onOpenNewTab?.()), <span class="popover-item-meta">⌘⇧↵</span>)}
                 </Show>
@@ -409,8 +408,14 @@ export function PageMenu(props: PageMenuProps) {
                 <Show when={props.onMoveToCollection && canEdit()}>
                   {item(
                     "page-menu-move",
-                    "⊞",
-                    <>{props.collectionBadgeLabel ? `Collection: ${props.collectionBadgeLabel}` : "Move to collection…"}</>,
+                    isTemplate() ? "⇄" : "⊞",
+                    <>
+                      {isTemplate()
+                        ? "Move out of Templates…"
+                        : props.collectionBadgeLabel
+                          ? `Collection: ${props.collectionBadgeLabel}`
+                          : "Move page…"}
+                    </>,
                     run(() => props.onMoveToCollection?.()),
                   )}
                 </Show>
@@ -471,8 +476,7 @@ export function PageMenu(props: PageMenuProps) {
                     () => props.onToggleLock?.(),
                   )}
                 </Show>
-              </div>
-            </Show>
+            </div>
 
             <Show when={props.onSetFullWidth || props.onSetEditorMode || props.onTogglePeekMode}>
               <div class="popover-sep" />
@@ -640,29 +644,27 @@ export function PageMenu(props: PageMenuProps) {
               </div>
             </Show>
 
-            <Show when={!isTemplate()}>
-              <div class="popover-sep" />
-              <div class="popover-list">
-                <Show when={props.shareActions && canEdit()}>
-                  {item("page-share-open", "↗", "Publish & Share…", () => {
-                    if (props.shareActions?.openStudio) {
-                      props.onBeforeAction?.();
-                      setOpen(false);
-                      props.shareActions.openStudio();
-                    } else {
-                      void openShareMenu();
-                    }
-                  })}
-                </Show>
-                {item("page-export-open", "⤓", "Export…", () => {
-                  props.onBeforeAction?.();
-                  setExportOpen(true);
+            <div class="popover-sep" />
+            <div class="popover-list">
+              <Show when={props.shareActions && !isTemplate() && canEdit()}>
+                {item("page-share-open", "↗", "Publish & Share…", () => {
+                  if (props.shareActions?.openStudio) {
+                    props.onBeforeAction?.();
+                    setOpen(false);
+                    props.shareActions.openStudio();
+                  } else {
+                    void openShareMenu();
+                  }
                 })}
-                <Show when={props.onSaveAsTemplate && canEdit()}>
-                  {item("page-menu-template", "✦", "Save as template", run(() => props.onSaveAsTemplate?.()))}
-                </Show>
-              </div>
-            </Show>
+              </Show>
+              {item("page-export-open", "⤓", "Export…", () => {
+                props.onBeforeAction?.();
+                setExportOpen(true);
+              })}
+              <Show when={props.onSaveAsTemplate && !isTemplate() && canEdit()}>
+                {item("page-menu-template", "✦", "Save as template", run(() => props.onSaveAsTemplate?.()))}
+              </Show>
+            </div>
 
             <Show when={props.onDelete && canEdit()}>
               <div class="popover-sep" />

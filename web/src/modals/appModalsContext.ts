@@ -190,7 +190,6 @@ export interface AppModalsCtx {
   instantCreateDoc: (title?: string, host?: TrackrNode | null, openMode?: "current" | "newTab" | "split") => Promise<void>;
   instantCreateCanvasDiagram: (title?: string, host?: TrackrNode | null, openMode?: "current" | "newTab" | "split") => Promise<void>;
   instantCreateItem: (title?: string, host?: TrackrNode | null) => Promise<void>;
-  openPlayground: () => Promise<void>;
   setNodes: (next: NodesUpdate) => void;
   handleSavePageAsTemplate: (node: TrackrNode) => Promise<void>;
   openAutomationEditor: (initial: Automation | null, containerId?: number) => void;

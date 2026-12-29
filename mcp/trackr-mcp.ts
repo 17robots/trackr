@@ -49,7 +49,7 @@ import { PROMPTS, TOOLS } from "./tools";
 export { discoverDesktopUrl, parseMcpConfig, PROMPTS, TOOLS, type McpRuntimeConfig };
 
 const SERVER_NAME = "trackr-mcp";
-const SERVER_VERSION = "0.32.0";
+const SERVER_VERSION = "0.32.1";
 const PROTOCOL_VERSION = "2024-11-05";
 
 const SERVER_INSTRUCTIONS = [

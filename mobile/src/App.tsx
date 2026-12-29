@@ -5552,18 +5552,22 @@ function TrackrMobileInner() {
                               }),
                           },
                           {
-                            id: "playground",
-                            title: "Try Playground",
-                            sub: "2-column layout + sample checklist",
+                            id: "template",
+                            title: "Create a template",
+                            sub: "Reusable note in your Templates folder",
                             Icon: IconZap,
                             onPress: () =>
-                              void handleCreatePage({
-                                title: "Playground",
-                                body_md:
-                                  "# Playground\n\n:::trackr-row 6:text 6:text\n### Left Column\n- [ ] Try `/2col` or `/grid`\n- [ ] Tap any `#tag` to search\n:::trackr-text:::\n### Right Column\n> [!tip]+ Collapsible Callout\n> Edit cells side-by-side!\n:::\n",
-                              }).catch((err) => {
+                              void (async () => {
+                                const folderId = await ensureTemplatesFolder();
+                                await handleCreatePage({
+                                  title: "Meeting Notes",
+                                  parent_id: folderId,
+                                  body_md:
+                                    "## Attendees\n- \n\n## Agenda\n- \n\n## Action Items\n- [ ] \n",
+                                });
+                              })().catch((err) => {
                                 showToast(
-                                  err instanceof Error ? err.message : "Could not create page",
+                                  err instanceof Error ? err.message : "Could not create template",
                                   "error",
                                 );
                               }),

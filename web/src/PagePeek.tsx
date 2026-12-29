@@ -561,7 +561,7 @@ export function PagePeek(props: PagePeekProps) {
         allBlocks={props.allBlocks ?? []}
         onRunReport={props.onRunReportById}
         onBeforeAction={flushTitle}
-        onChangeView={props.onChangeView && !isTemplate() ? (v) => props.onChangeView?.(node(), v) : undefined}
+        onChangeView={props.onChangeView ? (v) => props.onChangeView?.(node(), v) : undefined}
         viewBlockedReason={viewBlocked}
         onOpenNewTab={props.onOpenNodeNewTab ? () => props.onOpenNodeNewTab?.(node()) : undefined}
         onOpenSettings={props.onOpenNodeSettings ? () => props.onOpenNodeSettings?.(node()) : undefined}
@@ -576,7 +576,7 @@ export function PagePeek(props: PagePeekProps) {
         onOpenModelPicker={props.onUpdateModels ? () => setModelPickerTick((n) => n + 1) : undefined}
         hasModels={node().models.length > 0}
         onMoveToCollection={
-          props.onMoveToCollection && !isTemplate()
+          props.onMoveToCollection
             ? () => props.onMoveToCollection?.(node())
             : undefined
         }
@@ -735,10 +735,10 @@ export function PagePeek(props: PagePeekProps) {
         onUpdateModels={props.onUpdateModels}
         onModelAttached={() => setPropsCollapsed(false)}
         modelPickerTick={modelPickerTick()}
-        onChangeView={props.onChangeView && !isTemplate() ? (v) => props.onChangeView?.(node(), v) : undefined}
+        onChangeView={props.onChangeView ? (v) => props.onChangeView?.(node(), v) : undefined}
         viewBlockedReason={viewBlocked}
         isPinned={props.isPinned}
-        onTogglePin={props.onTogglePin && !isTemplate() ? () => props.onTogglePin?.(node()) : undefined}
+        onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(node()) : undefined}
         locked={isPageLocked()}
         onUnlock={togglePageLock}
         barLeft={renderBarLeft()}

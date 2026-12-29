@@ -54,7 +54,6 @@ const DEPTH_LADDER = [
 
 export function ShortcutsModal(props: {
   onClose: () => void;
-  onOpenPlayground?: () => void;
 }) {
   const [tab, setTab] = createSignal<"shortcuts" | "views">("shortcuts");
   let dialogRef: HTMLDivElement | undefined;
@@ -115,27 +114,6 @@ export function ShortcutsModal(props: {
             Views &amp; Setup Guide (17)
           </button>
         </div>
-
-        <Show when={props.onOpenPlayground}>
-          <div class="shortcuts-guide-banner">
-            <div>
-              <strong>Try it hands-on</strong>
-              <div class="muted" style="font-size: 12px; margin-top: 2px">
-                Spawn a deletable interactive Playground demonstrating Pages, Collections, Models, and Templates live.
-              </div>
-            </div>
-            <button
-              type="button"
-              class="btn compact"
-              onClick={() => {
-                props.onClose();
-                props.onOpenPlayground?.();
-              }}
-            >
-              ✦ Open Playground
-            </button>
-          </div>
-        </Show>
 
         <Show when={tab() === "shortcuts"}>
           <div class="shortcuts-grid">

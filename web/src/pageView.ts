@@ -5,7 +5,7 @@
 // The server keeps it in view_mode. Empty means the default for where the
 // page lives: its collection's row view, else text.
 
-import { isBackingList, isTemplateNode, isTrashedNode, type PropValue, type TrackrNode } from "./api";
+import { isBackingList, isTemplateDescendantId, isTemplateNode, isTemplatesFolderNode, isTrashedNode, type PropValue, type TrackrNode } from "./api";
 import { splitCanvasBody } from "./canvasBody";
 
 export type PageView = "text" | "canvas" | "collection";
@@ -87,10 +87,11 @@ export function collectionRowView(cfg: { item_surface?: string }): PageView | nu
  * row pages themselves.
  */
 export function pageRowCount(n: { id: number }, all: readonly TrackrNode[]): number {
+  const allowTemplates = isTemplatesFolderNode(n.id) || isTemplateDescendantId(n.id);
   let count = 0;
   for (const x of all) {
     if (x.parent_id !== n.id) continue;
-    if (isTrashedNode(x) || isTemplateNode(x) || isBackingList(x)) continue;
+    if (isTrashedNode(x) || (!allowTemplates && isTemplateNode(x)) || isBackingList(x)) continue;
     if (!isRow(x) && isCollectionPage(x)) continue;
     count += 1;
   }

@@ -5,16 +5,6 @@ import { pageIcon } from "./pageView";
 import { fuzzyMatch } from "./paletteHelpers";
 import { createPointerHoverGuard } from "./pointerHoverGuard";
 
-const PLAYGROUND_DISMISSED_KEY = "trackr:empty-playground-dismissed";
-
-function loadPlaygroundDismissed(): boolean {
-  try {
-    return localStorage.getItem(PLAYGROUND_DISMISSED_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
 export interface EmptyTabViewProps {
   allNodes?: TrackrNode[];
   pinnedNodes?: TrackrNode[];
@@ -27,8 +17,7 @@ export interface EmptyTabViewProps {
   onNewPage: () => void;
   onNewCollectionPage?: () => void;
   onNewCanvasPage?: () => void;
-  onOpenPlayground?: () => void;
-  onOpenNewPageModal: () => void;
+  onNewFromTemplate?: () => void;
   onOpenDailyNote?: () => void;
   onOpenGraph: () => void;
   onImportObsidian?: () => void;
@@ -39,22 +28,11 @@ export interface EmptyTabViewProps {
 export function EmptyTabView(props: EmptyTabViewProps) {
   const [query, setQuery] = createSignal("");
   const [activeIdx, setActiveIdx] = createSignal(0);
-  const [playgroundDismissed, setPlaygroundDismissed] = createSignal(loadPlaygroundDismissed());
   const hoverGuard = createPointerHoverGuard();
 
   const isFirstRun = () => props.rootPages.length === 0;
-  const showPlaygroundCard = () => Boolean(props.onOpenPlayground && !playgroundDismissed());
   const showMigrationStrip = () =>
     isFirstRun() && Boolean(props.onImportObsidian || props.onImportNotion || props.onOpenMirrorSettings);
-
-  function dismissPlaygroundCard() {
-    setPlaygroundDismissed(true);
-    try {
-      localStorage.setItem(PLAYGROUND_DISMISSED_KEY, "1");
-    } catch {
-      // ignore storage errors
-    }
-  }
 
   const searchableNodes = createMemo(() => {
     const src = props.allNodes ?? [...(props.pinnedNodes ?? []), ...props.recentNodes, ...props.rootPages];
@@ -116,40 +94,6 @@ export function EmptyTabView(props: EmptyTabViewProps) {
   return (
     <div class="empty-tab-view">
       <div class="empty-tab-inner">
-        <Show when={showPlaygroundCard()}>
-          <div
-            class={isFirstRun() ? "empty-tab-playground is-first-run" : "empty-tab-playground"}
-            role="region"
-            aria-label="Interactive Playground"
-          >
-            <button
-              type="button"
-              class="empty-tab-playground-dismiss"
-              title="Dismiss"
-              aria-label="Dismiss Interactive Playground card"
-              onClick={dismissPlaygroundCard}
-            >
-              ×
-            </button>
-            <div class="empty-tab-playground-badge">✦ Interactive Playground</div>
-            <div class="empty-tab-playground-title">
-              {isFirstRun() ? "Welcome to Trackr — explore live in 1 click" : "Try the Interactive Playground"}
-            </div>
-            <div class="empty-tab-playground-desc">
-              {isFirstRun()
-                ? "Spin up a deletable sandbox with sample Pages, Collections, Models, and views to see how everything fits together."
-                : "Open a deletable sandbox with Pages, Collections, Models, and Templates to experiment safely."}
-            </div>
-            <button
-              type="button"
-              class="btn compact primary empty-tab-playground-cta"
-              onClick={() => props.onOpenPlayground?.()}
-            >
-              ✦ Try the Interactive Playground
-            </button>
-          </div>
-        </Show>
-
         <Show when={showMigrationStrip()}>
           <div class="empty-tab-migrate" role="region" aria-label="Bring your existing notes">
             <div class="empty-tab-migrate-header">Bring your existing notes</div>
@@ -310,7 +254,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             <span class="empty-tab-action-label">New page or item</span>
             <span class="kbd">{hotkeyHint("newPage")}</span>
           </button>
-          <Show when={props.onNewCollectionPage || props.onNewCanvasPage}>
+          <Show when={props.onNewCollectionPage || props.onNewCanvasPage || props.onNewFromTemplate}>
             <div class="empty-tab-create-row">
               <Show when={props.onNewCollectionPage}>
                 <button
@@ -330,6 +274,16 @@ export function EmptyTabView(props: EmptyTabViewProps) {
                 >
                   <span class="empty-tab-pill-ico">◇</span>
                   <span>New canvas</span>
+                </button>
+              </Show>
+              <Show when={props.onNewFromTemplate}>
+                <button
+                  type="button"
+                  class="empty-tab-pill-action"
+                  onClick={() => props.onNewFromTemplate?.()}
+                >
+                  <span class="empty-tab-pill-ico">✦</span>
+                  <span>From template</span>
                 </button>
               </Show>
             </div>

@@ -3,6 +3,7 @@ import {
   getNodesByParentMap,
   templateCollectionId,
   isTemplateNode,
+  isTemplatesFolderNode,
   parseCollectionFields,
   parseFlatDcfReadonly,
   type CollectionFieldSpec,
@@ -39,6 +40,8 @@ export function owningCollectionsForNode(
   }
   return allBlocks.filter((b) => {
     if (b.kind !== "collection" || b.container_id !== node.parent_id) return false;
+    // The Templates folder itself is an organizer, not a schema-imposing collection over independent templates.
+    if (isTemplatesFolderNode(b.container_id)) return false;
     const cfg = parseFlatDcfReadonly(b.config_dcf);
     if ((cfg.collection_tag || "").trim()) return false;
     if (!listsInUntaggedCollection(node, collectionRowView(cfg))) return false;

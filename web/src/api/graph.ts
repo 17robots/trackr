@@ -4,7 +4,7 @@ import { isPageTile, pageTileTargetId } from "../pageTile";
 import { collectionRowView, explicitView, isCollectionPage, listsInUntaggedCollection } from "../pageView";
 import { extractCanvasLinkedTitles } from "../canvasBody";
 import { parseCollectionFields, parseFlatDcfReadonly, relationTargetOf, selectSourceCollectionIdOf } from "./fields";
-import { isTemplateNode } from "./templates";
+import { getTemplatesFolderRevision, isTemplateDescendantId, isTemplateNode, isTemplatesFolderNode } from "./templates";
 import { isBackingList, isSidebarHidden, isTrashedNode, type BaseViewStyle, type FormField, type PageBlock, type ModelForm, type PropValue, type SavedBaseView, type TrackrNode } from "./types";
 
 // Queries over the node graph: which pages a collection lists, relations, wikilinks and backlinks.
@@ -323,7 +323,7 @@ export function resolveCollectionNodes(
   const link = structuralLinkMap.get(allNodes);
   const structNodes = link ? link.structural : allNodes;
   let blockCache: Map<string, ResolvedCollectionEntry> | undefined;
-  const cacheKey = `${block.id}:${block.container_id}:${block.kind}:${block.config_dcf}`;
+  const cacheKey = `${block.id}:${block.container_id}:${block.kind}:${block.config_dcf}:tpl=${getTemplatesFolderRevision()}`;
 
   const overlayBodyDiff = (entry: ResolvedCollectionEntry): TrackrNode[] => {
     if (!link || link.bodyDiff.size === 0) return entry.nodes;
@@ -375,7 +375,7 @@ export function resolveCollectionNodes(
     const srcBlock = blocksById.get(bid);
     if (!srcBlock) continue;
     // Reuse root cache for non-cyclic children when possible
-    const subKey = `${srcBlock.id}:${srcBlock.container_id}:${srcBlock.kind}:${srcBlock.config_dcf}`;
+    const subKey = `${srcBlock.id}:${srcBlock.container_id}:${srcBlock.kind}:${srcBlock.config_dcf}:tpl=${getTemplatesFolderRevision()}`;
     const cachedSub = !visited.has(srcBlock.id) ? blockCache?.get(subKey)?.nodes : undefined;
     const subNodes =
       cachedSub ??
@@ -411,8 +411,15 @@ export function resolveCollectionNodes(
     const models = parseCsvStrings(cfg.models || cfg.model);
     const collectionTag = (cfg.collection_tag || "").trim();
 
-    // Never include saved Page or Collection Template nodes in regular collections
-    list = list.filter((n) => !isTemplateNode(n) && !isTrashedNode(n));
+    // Never include saved Page or Collection Template nodes in regular collections.
+    // Collections that themselves live inside the Templates folder (such as a
+    // Collection template with sample rows, or Templates switched to Collection view)
+    // still list their own local/subtree children.
+    const inTemplatesSubtree =
+      scope !== "global" &&
+      explicitPages.length === 0 &&
+      (isTemplatesFolderNode(block.container_id) || isTemplateDescendantId(block.container_id));
+    list = list.filter((n) => !isTrashedNode(n) && (inTemplatesSubtree || !isTemplateNode(n)));
 
     const rowView = collectionRowView(cfg);
     if (models.length === 0) {
@@ -492,7 +499,7 @@ export function resolveCollectionSources(
   allNodes: TrackrNode[],
   allBlocks: PageBlock[],
 ): Map<number, string> {
-  const cacheKey = `${block.id}:${block.container_id}:${block.kind}:${block.config_dcf}`;
+  const cacheKey = `${block.id}:${block.container_id}:${block.kind}:${block.config_dcf}:tpl=${getTemplatesFolderRevision()}`;
   const structNodes = structuralKeyOf(allNodes);
   let byBlocks = resolvedSourcesCache.get(structNodes);
   if (!byBlocks) {

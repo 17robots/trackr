@@ -1,11 +1,25 @@
 import { createSignal, For, Show } from "solid-js";
-import type { Model, PageTemplate } from "../api";
+import { BUILTIN_TEMPLATES, type BuiltinTemplate, type Model, type PageTemplate, templatesInContext } from "../api";
 import { PAGE_VIEWS, VIEW_NAMES, viewIcon, type PageView } from "../pageView";
 import { focusInput } from "./dcfFields";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
-import { templatesInContext } from "../api";
 import { TemplatePicker } from "./TemplatePicker";
 import { IconX } from "../Icons";
+
+const STARTER_IDS = [
+  "builtin_project_page",
+  "builtin_meeting",
+  "builtin_tasks",
+  "builtin_projects",
+  "builtin_personal_hq",
+  "builtin_reading",
+  "builtin_crm",
+  "builtin_wiki_world",
+] as const;
+
+const CURATED_STARTERS: BuiltinTemplate[] = STARTER_IDS
+  .map((id) => BUILTIN_TEMPLATES.find((b) => b.id === id))
+  .filter((b): b is BuiltinTemplate => Boolean(b));
 
 /** What the New page form chose beside the title. */
 export interface NewPageChoice {
@@ -34,17 +48,37 @@ export function NewPageModal(props: {
   onClose: () => void;
   onSubmit: (title: string, choice: NewPageChoice) => Promise<void>;
 }) {
-  const firstTemplate = (): string => (props.fromTemplate ? templatesInContext(props.pageTemplates ?? [], null)[0]?.id ?? "" : "");
+  const templates = () => templatesInContext(props.pageTemplates ?? [], null);
+  const firstTemplate = (): string => (props.fromTemplate ? templates()[0]?.id ?? "" : "");
   const [title, setTitle] = createSignal("");
   const [view, setView] = createSignal<PageView>("text");
   const [template, setTemplate] = createSignal(firstTemplate());
+  const [starterAutoTitle, setStarterAutoTitle] = createSignal("");
+  const [showStarters, setShowStarters] = createSignal(Boolean(props.fromTemplate && templates().length === 0));
   // A template decides the page's view and blocks, so the view's own options step aside.
   const viewOptions = (v: PageView) => !template() && view() === v;
   const [dbModel, setDbModel] = createSignal("");
   const [openIn, setOpenIn] = createSignal<"center" | "side" | "full">("center");
-  const templates = () => templatesInContext(props.pageTemplates ?? [], null);
   let dialogRef: HTMLFormElement | undefined;
   useDialogA11y(() => dialogRef);
+
+  function selectStarter(starter: BuiltinTemplate) {
+    if (template() === starter.id) {
+      setTemplate("");
+      if (title() === starterAutoTitle()) {
+        setTitle("");
+        setStarterAutoTitle("");
+      }
+      return;
+    }
+    setTemplate(starter.id);
+    const cur = title().trim();
+    const suggested = starter.defaultTitle ?? starter.name;
+    if (!cur || cur === starterAutoTitle()) {
+      setTitle(suggested);
+      setStarterAutoTitle(suggested);
+    }
+  }
 
   async function submit(ev: SubmitEvent) {
     ev.preventDefault();
@@ -139,14 +173,53 @@ export function NewPageModal(props: {
             </label>
             <TemplatePicker
               templates={templates()}
-              value={template()}
+              value={templates().some((t) => t.id === template()) ? template() : ""}
               collectionTitle={props.collectionTitle}
               onChange={(id) => {
                 setTemplate(id);
-                const tpl = templates().find((t) => t.id === id);
-                if (tpl?.builtin && !tpl.titlePrefix && !title().trim()) setTitle(tpl.name);
+                setStarterAutoTitle("");
               }}
             />
+          </div>
+        </Show>
+        <Show when={props.fromTemplate}>
+          <div class="field">
+            <label>
+              <span>{templates().length > 0 ? "Starter templates" : "Start from a template"}</span>
+              <Show when={templates().length > 0}>
+                <button
+                  type="button"
+                  class="new-page-starters-toggle"
+                  onClick={() => setShowStarters((v) => !v)}
+                >
+                  {showStarters() ? "Hide ▾" : "Browse ▸"}
+                </button>
+              </Show>
+            </label>
+            <Show when={showStarters()}>
+              <div class="new-page-starters-grid" role="listbox" aria-label="Starter templates">
+                <For each={CURATED_STARTERS}>
+                  {(s) => {
+                    const active = () => template() === s.id;
+                    return (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={active() ? "true" : "false"}
+                        class={active() ? "new-page-starter-card active" : "new-page-starter-card"}
+                        onClick={() => selectStarter(s)}
+                      >
+                        <span class="new-page-starter-head">
+                          <span class="new-page-starter-ico">{s.icon}</span>
+                          <span class="new-page-starter-name">{s.name}</span>
+                        </span>
+                        <span class="new-page-starter-desc">{s.description}</span>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
           </div>
         </Show>
         <Show when={viewOptions("collection")}>
