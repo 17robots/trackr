@@ -1,6 +1,6 @@
 {
   "name": "trackr-mobile",
-  "version": "0.32.5",
+  "version": "0.32.6",
   "private": true,
   "main": "index.ts",
   "scripts": {

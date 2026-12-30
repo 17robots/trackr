@@ -158,7 +158,8 @@ import {
   TouchFormatToolbar,
 } from "./editor/Overlays";
 const MarkdownPreview = lazy(() => import("./editor/ReadingView"), { export: "MarkdownPreview" });
-import { makeRichBlockExtension } from "./editor/richBlocks";
+import { makeRichBlockExtension, refreshRichBlocksEffect } from "./editor/richBlocks";
+import { bodyVersion } from "./app/nodeBodyStore";
 import type { MarkdownEditorProps, EditorMode } from "./editor/types";
 import { ensureVimExCommands, exitVimInsertIfLoaded, getLoadedVim, loadVimRuntime } from "./editor/vim";
 import { setActiveVimWriteHandler } from "./editor/vimWrite";
@@ -278,6 +279,11 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   };
   const readOnlyCompartment = new Compartment();
   const spellcheckCompartment = new Compartment();
+  const placeholderCompartment = new Compartment();
+  const resolvedPlaceholder = () =>
+    props.placeholder !== undefined
+      ? props.placeholder
+      : "Start writing... Type / for commands, [[ to link a page, # for headings, - [ ] for tasks";
   const spellcheckExtension = (enabled: boolean) =>
     EditorView.contentAttributes.of({
       spellcheck: enabled ? "true" : "false",
@@ -1339,11 +1345,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         persistedFoldCompartment.of(persistedFoldExtensionFor(currentNodeId())),
         selectionCompartment.of(selectionExtension()),
         EditorView.lineWrapping,
-        cmPlaceholder(
-          props.placeholder !== undefined
-            ? props.placeholder
-            : "Start writing... Type / for commands, [[ to link a page, # for headings, - [ ] for tasks",
-        ),
+        placeholderCompartment.of(cmPlaceholder(resolvedPlaceholder())),
         liveCompartment.of(props.mode === "live" ? liveExtension : []),
         embedCompartment.of(
           props.mode === "live" && Boolean(props.renderEmbed)
@@ -2345,6 +2347,26 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     () => canEdit() && !props.locked,
     () => {
       cmView?.dispatch({ effects: readOnlyCompartment.reconfigure(readOnlyExtension()) });
+    },
+    { defer: true },
+  );
+
+  createEffect(
+    () => resolvedPlaceholder(),
+    (nextPlaceholder) => {
+      cmView?.dispatch({
+        effects: placeholderCompartment.reconfigure(cmPlaceholder(nextPlaceholder)),
+      });
+    },
+    { defer: true },
+  );
+
+  createEffect(
+    () => bodyVersion(),
+    () => {
+      if (!cmView || props.mode !== "live") return;
+      if (!cmView.state.doc.toString().includes("![[")) return;
+      cmView.dispatch({ effects: refreshRichBlocksEffect.of(null) });
     },
     { defer: true },
   );

@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { isInternalPropKey, type TrackrNode } from "./api";
+import { isNodeBodyOmitted, resolveNodeBody } from "./app/nodeBodyStore";
 import {
   sliceBlocksFromHeading,
   stripEmbedMarkersForPreview,
@@ -23,7 +24,7 @@ export interface NodePreviewPaneProps {
 export function NodePreviewPane(props: NodePreviewPaneProps) {
   const [showLoadingHint, setShowLoadingHint] = createSignal(false);
   createEffect(
-    () => (props.node?.body_omitted ? props.node.id : null),
+    () => (props.node && isNodeBodyOmitted(props.node) ? props.node.id : null),
     (id) => {
       setShowLoadingHint(false);
       if (id === null) return;
@@ -71,14 +72,14 @@ export function NodePreviewPane(props: NodePreviewPaneProps) {
 
   const blocks = createMemo(() => {
     const n = props.node;
-    if (!n || n.body_omitted) return [] as PreviewMarkdownBlock[];
-    const parsed = parseMarkdownBlocks(stripEmbedMarkersForPreview(n.body_md || ""));
+    if (!n || isNodeBodyOmitted(n)) return [] as PreviewMarkdownBlock[];
+    const parsed = parseMarkdownBlocks(stripEmbedMarkersForPreview(resolveNodeBody(n)));
     return sliceBlocksFromHeading(parsed, props.heading ?? null);
   });
 
   const childPages = createMemo(() => {
     const n = props.node;
-    if (!n || n.body_omitted || blocks().length > 0) return { items: [] as TrackrNode[], total: 0 };
+    if (!n || isNodeBodyOmitted(n) || blocks().length > 0) return { items: [] as TrackrNode[], total: 0 };
     const all = props.allNodes.filter((c) => c.parent_id === n.id);
     return { items: all.slice(0, 8), total: all.length };
   });
@@ -152,7 +153,7 @@ export function NodePreviewPane(props: NodePreviewPaneProps) {
 
           <div class="node-preview-body">
             <Show
-              when={!n().body_omitted}
+              when={!isNodeBodyOmitted(n())}
               fallback={
                 <Show when={showLoadingHint()}>
                   <div class="muted wikilink-hover-loading">Loading preview…</div>

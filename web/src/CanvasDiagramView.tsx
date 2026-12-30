@@ -1,6 +1,7 @@
 import "./styles/06-canvas.css";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { isInternalPropKey, type AiCompleteInput, type AiResponse, type Attachment, type TrackrNode } from "./api";
+import { isNodeBodyOmitted, resolveNodeBody } from "./app/nodeBodyStore";
 import { getAiBridge } from "./aiBridge";
 import { canvasFileDisplayTitle, cardsInsideGroup, computeCanvasBounds, isCanvasImagePath } from "./canvasDiagram";
 import {
@@ -106,7 +107,7 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
   createEffect(
     () => {
       const dn = state.drawerNode();
-      return dn ? ([dn.id, Boolean(dn.body_omitted), dn.body_md] as const) : null;
+      return dn ? ([dn.id, isNodeBodyOmitted(dn), resolveNodeBody(dn)] as const) : null;
     },
     (info) => {
       if (!info) {
@@ -140,9 +141,9 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
     const draft = drawerDraft();
     if (
       dn &&
-      !dn.body_omitted &&
+      !isNodeBodyOmitted(dn) &&
       draft !== null &&
-      draft !== (dn.body_md ?? "") &&
+      draft !== resolveNodeBody(dn) &&
       props.onSaveLinkedNodeBody
     ) {
       props.onSaveLinkedNodeBody(dn, draft);
@@ -162,7 +163,7 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
         if (n.type === "file" && n.file && !isCanvasImagePath(n.file)) {
           const t = canvasFileDisplayTitle(n.file);
           const vn = state.titleMap().get(t.toLowerCase());
-          if (vn && vn.body_omitted) toHydrate.push(vn);
+          if (vn && isNodeBodyOmitted(vn)) toHydrate.push(vn);
         }
       }
       if (toHydrate.length > 0) {
@@ -485,11 +486,11 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
             <div class="cd-note-drawer-body">
               <textarea
                 class="cd-note-drawer-editor"
-                readonly={state.isReadOnly() || !props.onSaveLinkedNodeBody || Boolean(dn().body_omitted)}
-                value={dn().body_omitted ? "" : (drawerDraft() ?? "")}
-                placeholder={dn().body_omitted ? "Loading note…" : "Write Markdown notes…"}
+                readonly={state.isReadOnly() || !props.onSaveLinkedNodeBody || isNodeBodyOmitted(dn())}
+                value={isNodeBodyOmitted(dn()) ? "" : (drawerDraft() ?? "")}
+                placeholder={isNodeBodyOmitted(dn()) ? "Loading note…" : "Write Markdown notes…"}
                 onInput={(e) => {
-                  if (dn().body_omitted) return;
+                  if (isNodeBodyOmitted(dn())) return;
                   setDrawerDraft(e.currentTarget.value);
                 }}
                 onBlur={flushDrawerSave}

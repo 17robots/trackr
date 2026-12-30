@@ -40,7 +40,7 @@ import {
   siblingsForNode as resolveSiblingsForNode,
 } from "./nodeInheritance";
 import { buildSidebarOrderRank, sortNodesBySidebarOrder, type NodesUpdate } from "./workspaceHelpers";
-import { syncNodeBodyStoreWithMap } from "./nodeBodyStore";
+import { isNodeBodyOmitted, syncNodeBodyStoreWithMap } from "./nodeBodyStore";
 
 export interface WorkspaceDataDeps {
   sidebarOrder: Accessor<number[]>;
@@ -103,7 +103,11 @@ export interface BatchedBodyHydratorDeps {
     extraPinnedIds: ReadonlySet<number>,
   ) => void;
   maxBatchSize?: number;
+  /** Backoff delays (ms) for retrying failed batch body fetches (default: [400, 1200, 3000]). */
+  retryDelaysMs?: readonly number[];
 }
+
+const DEFAULT_HYDRATE_RETRY_DELAYS_MS = [400, 1200, 3000] as const;
 
 /**
  * Coalesces same-tick `hydrate(nodeId)` requests into batched `fetchBodies` calls and applies
@@ -111,10 +115,45 @@ export interface BatchedBodyHydratorDeps {
  */
 export function createBatchedBodyHydrator(deps: BatchedBodyHydratorDeps) {
   const maxBatchSize = Math.max(1, deps.maxBatchSize ?? 100);
+  const retryDelaysMs = deps.retryDelaysMs ?? DEFAULT_HYDRATE_RETRY_DELAYS_MS;
   const inflight = new Map<string, Promise<TrackrNode | null>>();
   const resolvers = new Map<string, (node: TrackrNode | null) => void>();
   const pendingByWs = new Map<number, { ids: Set<number>; pinned: Set<number> }>();
+  const retryAttempts = new Map<string, number>();
+  const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let flushScheduled = false;
+
+  const clearRetryState = (key: string) => {
+    const t = retryTimers.get(key);
+    if (t !== undefined) {
+      clearTimeout(t);
+      retryTimers.delete(key);
+    }
+    retryAttempts.delete(key);
+  };
+
+  const scheduleRetry = (wsId: number, nodeId: number, extraPinned: ReadonlySet<number>) => {
+    const key = `${wsId}:${nodeId}`;
+    if (retryTimers.has(key)) return;
+    const attempt = retryAttempts.get(key) ?? 0;
+    if (attempt >= retryDelaysMs.length) return;
+    const delayMs = retryDelaysMs[attempt];
+    retryAttempts.set(key, attempt + 1);
+    const timer = setTimeout(() => {
+      retryTimers.delete(key);
+      if (deps.getWorkspaceId() !== wsId || !deps.isConnected()) {
+        retryAttempts.delete(key);
+        return;
+      }
+      const existing = deps.getNodeById(nodeId);
+      if (!existing || !isNodeBodyOmitted(existing)) {
+        retryAttempts.delete(key);
+        return;
+      }
+      void hydrate(nodeId, extraPinned);
+    }, delayMs);
+    retryTimers.set(key, timer);
+  };
 
   const scheduleFlush = () => {
     if (flushScheduled) return;
@@ -155,6 +194,7 @@ export function createBatchedBodyHydrator(deps: BatchedBodyHydratorDeps) {
           resolveKey(key, null);
           continue;
         }
+        clearRetryState(key);
         const live = deps.getNodeById(id);
         const resolvedNode =
           live ??
@@ -163,7 +203,16 @@ export function createBatchedBodyHydrator(deps: BatchedBodyHydratorDeps) {
         resolveKey(key, resolvedNode);
       }
     } catch {
-      for (const id of chunk) resolveKey(`${wsId}:${id}`, null);
+      for (const id of chunk) {
+        const key = `${wsId}:${id}`;
+        resolveKey(key, null);
+        if (deps.getWorkspaceId() === wsId && deps.isConnected()) {
+          const live = deps.getNodeById(id);
+          if (live && isNodeBodyOmitted(live)) {
+            scheduleRetry(wsId, id, extraPinned);
+          }
+        }
+      }
     }
   };
 
@@ -179,7 +228,7 @@ export function createBatchedBodyHydrator(deps: BatchedBodyHydratorDeps) {
     if (!wsId || !deps.isConnected() || nodeId <= 0) return Promise.resolve(null);
     const existing = deps.getNodeById(nodeId);
     if (!existing) return Promise.resolve(null);
-    if (!existing.body_omitted) return Promise.resolve(existing);
+    if (!isNodeBodyOmitted(existing)) return Promise.resolve(existing);
 
     const key = `${wsId}:${nodeId}`;
     const existingPromise = inflight.get(key);

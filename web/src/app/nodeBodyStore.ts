@@ -363,6 +363,7 @@ export function syncNodeBodyStoreWithMap(nodesById: ReadonlyMap<number, TrackrNo
       // Reload omitted the body even though timestamp is unchanged: preserve hydrated body onto new node object.
       node.body_md = entry.body_md;
       node.body_omitted = false;
+      entry.nodeRef = node;
       continue;
     }
     if (
@@ -414,7 +415,9 @@ export function isBodyOnlyNodeUpdate(prev: TrackrNode, next: TrackrNode): boolea
   );
 }
 
-/** Clears all per-node body entries, signals, and LRU tracking (called on vault/workspace switch). */
+/** Clears all per-node body entries and LRU tracking (called on vault/workspace switch).
+ * Resets existing signal values to undefined without deleting the signal entries so live
+ * mounted SolidJS subscribers remain connected when subsequent hydrations write to the same ID. */
 export function clearNodeBodyStore(): void {
   hydratedLru.clear();
   bodyValues.clear();
@@ -422,7 +425,6 @@ export function clearNodeBodyStore(): void {
   for (const pair of bodySignals.values()) {
     pair[1](undefined);
   }
-  bodySignals.clear();
   bodyVersionNum += 1;
   setBodyVersionSignal(bodyVersionNum);
 }
