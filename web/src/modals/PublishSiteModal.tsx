@@ -86,7 +86,9 @@ function suggestSlugFromTitle(title?: string): string {
 export function PublishSiteModal(props: PublishSiteModalProps) {
   let modalEl: HTMLDivElement | undefined;
   const titleId = createUniqueId();
-  useDialogA11y(() => modalEl);
+  useDialogA11y(() => modalEl, {
+    onEscape: () => props.onClose(),
+  });
   const closer = backdropCloser(() => props.onClose());
 
   const [tab, setTab] = createSignal<PublishTab>("overview");

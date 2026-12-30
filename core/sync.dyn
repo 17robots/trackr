@@ -49,7 +49,7 @@ pub fn clear_mirror_status(eng: *Engine, workspace_id: i64) {
 }
 
 pub fn list_mirror_statuses(eng: *const Engine) []MirrorStatus in region {
-  ensure_mirror_status_table(&eng.db)
+  if !eng.is_readonly { ensure_mirror_status_table(&eng.db) }
   return orm.query_sql<MirrorStatus>(
     &eng.db,
     "SELECT workspace_id, dir_path, last_ok, last_error, last_error_at FROM mirror_status ORDER BY workspace_id ASC",

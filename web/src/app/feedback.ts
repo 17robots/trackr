@@ -73,18 +73,59 @@ export function createFeedback(deps: FeedbackDeps) {
     );
   }
 
+  const activeGroups: HistoryEntry[][] = [];
+
   // An entry that says when its change was asked for (`at`: a save that waited
   // for the server) goes below the entries pushed since, in the order the
   // changes were made.
   function pushHistory(entry: HistoryEntry) {
     const at = entry.at ?? Date.now();
     entry.at = at;
+    if (activeGroups.length > 0) {
+      activeGroups[activeGroups.length - 1].push(entry);
+      return;
+    }
     setUndoStack((prev) => {
       let i = prev.length;
       while (i > 0 && (prev[i - 1].at ?? 0) > at) i -= 1;
       return [...prev.slice(0, i), entry, ...prev.slice(i)].slice(-40);
     });
     setRedoStack([]);
+  }
+
+  /**
+   * Runs `fn` and collapses every `pushHistory` call made inside it into a single
+   * atomic composite undo/redo entry (reversing child undos on Ctrl/⌘+Z).
+   */
+  async function runHistoryGroup<T>(label: string, fn: () => Promise<T>): Promise<T> {
+    const bucket: HistoryEntry[] = [];
+    const startedAt = Date.now();
+    activeGroups.push(bucket);
+    try {
+      return await fn();
+    } finally {
+      const idx = activeGroups.lastIndexOf(bucket);
+      if (idx >= 0) activeGroups.splice(idx, 1);
+      if (bucket.length === 1) {
+        pushHistory({ ...bucket[0], label: label || bucket[0].label });
+      } else if (bucket.length > 1) {
+        const snapshot = bucket.slice();
+        pushHistory({
+          label,
+          at: startedAt,
+          undo: async () => {
+            for (let i = snapshot.length - 1; i >= 0; i--) {
+              await snapshot[i].undo();
+            }
+          },
+          redo: async () => {
+            for (let i = 0; i < snapshot.length; i++) {
+              await snapshot[i].redo();
+            }
+          },
+        });
+      }
+    }
   }
 
   /** Whether `entry` is the newest change on the undo stack (a text step may still grow). */
@@ -97,6 +138,10 @@ export function createFeedback(deps: FeedbackDeps) {
 
   /** Takes an entry off the stacks: its change never happened (it failed on the server). */
   function dropHistory(entry: HistoryEntry) {
+    for (const bucket of activeGroups) {
+      const i = bucket.indexOf(entry);
+      if (i >= 0) bucket.splice(i, 1);
+    }
     setUndoStack((prev) => prev.filter((e) => e !== entry));
     setRedoStack((prev) => prev.filter((e) => e !== entry));
   }
@@ -132,7 +177,7 @@ export function createFeedback(deps: FeedbackDeps) {
 
   return {
     undoStack, toastMsg, setToastMsg, toastCanUndo, setToastCanUndo, confirmDialog,
-    setConfirmDialog, askConfirm, showToast, pushHistory, dropHistory, performUndo, performRedo, isNewestHistory,
+    setConfirmDialog, askConfirm, showToast, pushHistory, runHistoryGroup, dropHistory, performUndo, performRedo, isNewestHistory,
     canUndo, canRedo,
   };
 }

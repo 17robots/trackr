@@ -540,33 +540,64 @@ fn parse_change(payload: str) ChangePayload in region {
   }
 }
 
-// Handles new events for one workspace: runs every enabled automation whose
-// item_created / prop_changed trigger matches (and whose Only if holds), then,
-// when a change came from anyone but an automation, an items_match pass.
-// Returns how many runs happened.
-pub fn dispatch_events(eng: *Engine, gate: *sq.Gate, workspace_id: i64) i64 in region {
-  if !runs_automations(eng) { return 0 }
+pub struct EventDispatchResult {
+  runs: i64,
+  needs_match_pass: bool,
+}
+
+// Processes new events for one workspace, batching automation_cursor updates to
+// once per poll batch (while still flushing before firing side effects for crash
+// safety) and skipping redundant items_match scans when no match automation needs
+// them. Returns runs executed and whether an items_match pass should follow.
+pub fn dispatch_events_step(eng: *Engine, gate: *sq.Gate, workspace_id: i64) EventDispatchResult in region {
+  if !runs_automations(eng) { return .{} }
   sq.checkout(gate)
   since := automation_cursor(eng, workspace_id)
   events := list_events(eng, workspace_id, since, 200) catch []
   if events.len == 0 {
     sq.checkin(gate)
-    return 0
+    return .{}
   }
   autos := list_automations(eng, workspace_id)
   sq.checkin(gate)
-  clock := system_clock()
 
+  has_enabled_match := false
+  match_needs_updated_at := false
+  has_enabled_event_auto := false
+  for def in autos {
+    if !def.enabled { continue }
+    if def.trigger_kind == "items_match" {
+      has_enabled_match = true
+      if trigger_filter_needs_updated_at(json.object_get(def.trigger, "filters")) {
+        match_needs_updated_at = true
+      }
+    } else if def.trigger_kind == "item_created" || def.trigger_kind == "prop_changed" {
+      has_enabled_event_auto = true
+    }
+  }
+
+  clock := system_clock()
   runs: i64 = 0
   changed := false
+  last_seq := since
+  persisted_seq := since
   for ev in events {
-    // Advance automation_cursor per event so a mid-batch crash never replays
-    // earlier webhooks or mutations (BUG-05).
-    sq.checkout(gate)
-    set_automation_cursor(eng, workspace_id, ev.seq)
-    sq.checkin(gate)
+    if ev.seq > last_seq { last_seq = ev.seq }
     if strings.starts_with(ev.actor, "automation:") || !ev.node_id.valid { continue }
-    changed = true
+
+    if has_enabled_match && !changed {
+      if ev.event_type == "node.updated" {
+        // Body-only autosaves do not affect title/props/models/hierarchy; only trigger
+        // items_match when an enabled rule explicitly filters on updated_at.
+        if match_needs_updated_at || ev.payload_json != "{\"body_only\":true}" {
+          changed = true
+        }
+      } else if ev.event_type != "blob_uploaded" && ev.event_type != "blob_deleted" {
+        changed = true
+      }
+    }
+
+    if !has_enabled_event_auto { continue }
     is_created := ev.event_type == "node.created"
     is_prop := ev.event_type == "prop.updated"
     if !is_created && !is_prop { continue }
@@ -590,6 +621,12 @@ pub fn dispatch_events(eng: *Engine, gate: *sq.Gate, workspace_id: i64) i64 in r
       region event_dispatch_scratch(block: 64 * 1024) {
         sq.checkout(gate)
         in_scope := item_in_scope(eng, workspace_id, def.trigger, ev.node_id.value) && only_if_holds_for_user(eng, workspace_id, &def, ev.node_id.value, &clock, actor_user)
+        if in_scope && ev.seq > persisted_seq {
+          // Persist cursor up to this event before firing external webhooks/mutations
+          // so a mid-batch crash never replays this run.
+          set_automation_cursor(eng, workspace_id, ev.seq)
+          persisted_seq = ev.seq
+        }
         sq.checkin(gate)
         if !in_scope { continue }
         _ = run_automation(eng, gate, .{
@@ -606,7 +643,26 @@ pub fn dispatch_events(eng: *Engine, gate: *sq.Gate, workspace_id: i64) i64 in r
       }
     }
   }
-  if changed { runs += dispatch_matches(eng, gate, workspace_id, &clock) }
+  // Batch-persist cursor once for the entire poll batch.
+  if last_seq > persisted_seq {
+    sq.checkout(gate)
+    set_automation_cursor(eng, workspace_id, last_seq)
+    sq.checkin(gate)
+  }
+  return .{ runs: runs, needs_match_pass: changed }
+}
+
+// Handles new events for one workspace: runs every enabled automation whose
+// item_created / prop_changed trigger matches (and whose Only if holds), then,
+// when a change came from anyone but an automation and items_match rules exist,
+// an items_match pass. Returns how many runs happened.
+pub fn dispatch_events(eng: *Engine, gate: *sq.Gate, workspace_id: i64) i64 in region {
+  res := dispatch_events_step(eng, gate, workspace_id)
+  runs := res.runs
+  if res.needs_match_pass {
+    clock := system_clock()
+    runs += dispatch_matches(eng, gate, workspace_id, &clock)
+  }
   return runs
 }
 

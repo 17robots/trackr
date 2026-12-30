@@ -182,6 +182,51 @@ export function TableView(p: { ctx: CollectionCtx }) {
     window.addEventListener("pointercancel", onUp);
   }
 
+  function autoFitOrResetColWidth(col: string, thEl: HTMLElement | null) {
+    if (isLocked()) return;
+    const saved = activeView().colWidths;
+    if (saved && saved[col] !== undefined) {
+      const nextWidths = { ...saved };
+      delete nextWidths[col];
+      patchActiveView({ colWidths: Object.keys(nextWidths).length > 0 ? nextWidths : undefined });
+      return;
+    }
+    const table = thEl?.closest("table");
+    if (!table || !thEl) return;
+    const colIndex = Array.from(thEl.parentElement?.children ?? []).indexOf(thEl);
+    if (colIndex < 0) return;
+    let maxW = 96;
+    const rows = table.querySelectorAll("tbody tr");
+    const limit = Math.min(rows.length, 60);
+    for (let i = 0; i < limit; i++) {
+      const cell = rows[i].children[colIndex] as HTMLElement | undefined;
+      if (!cell) continue;
+      const measured = Math.ceil(cell.scrollWidth) + 20;
+      if (measured > maxW) maxW = measured;
+    }
+    const fitted = Math.max(84, Math.min(480, maxW));
+    patchActiveView({ colWidths: { ...(saved ?? {}), [col]: fitted } });
+  }
+
+  function toggleTitleSort() {
+    if (isLocked()) return;
+    const sorts = activeSorts();
+    const idx = sorts.findIndex((s) => s.field === "title");
+    let next: Array<{ field: string; dir: "asc" | "desc" }>;
+    if (idx < 0) {
+      next = [{ field: "title", dir: "asc" }, ...sorts];
+    } else if (sorts[idx].dir === "asc") {
+      next = sorts.map((s, i) => (i === idx ? { ...s, dir: "desc" as const } : s));
+    } else {
+      next = sorts.filter((_, i) => i !== idx);
+    }
+    patchActiveView({
+      sorts: next.length > 0 ? next : undefined,
+      sortField: next[0]?.field,
+      sortDir: next[0]?.dir,
+    });
+  }
+
   function defaultWidthForTableCol(col: string): number | undefined {
     if (!(props.onSaveFieldSpec || props.onAddProperty)) return undefined;
     if (col === "__title__") return 240;
@@ -573,6 +618,22 @@ export function TableView(p: { ctx: CollectionCtx }) {
     const onUp = () => {
       const targets = currentTargets;
       detach();
+      if (targets.length === 0) return;
+      const batchUpdate = (
+        props as {
+          onBatchUpdateProps?: (
+            updates: Array<{ node: TrackrNode; patch: Record<string, PropValue> }>,
+            label?: string,
+          ) => void;
+        }
+      ).onBatchUpdateProps;
+      if (targets.length > 1 && batchUpdate) {
+        batchUpdate(
+          targets.map((node) => ({ node, patch: { [col]: sourceVal } })),
+          `Fill ${col} (${targets.length} rows)`,
+        );
+        return;
+      }
       for (const target of targets) {
         props.onQuickPropChange?.(target, col, sourceVal);
       }
@@ -772,7 +833,36 @@ export function TableView(p: { ctx: CollectionCtx }) {
               }
             >
               <div class="table-name-th-inner">
-                <span>Name</span>
+                {(() => {
+                  const titleSortIdx = () => activeSorts().findIndex((s) => s.field === "title");
+                  const titleSortRule = () => {
+                    const i = titleSortIdx();
+                    return i >= 0 ? activeSorts()[i] : null;
+                  };
+                  return (
+                    <button
+                      type="button"
+                      class="table-col-th-btn table-name-th-btn"
+                      title={isLocked() ? "Name (view is locked)" : "Click to sort by Name"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleTitleSort();
+                      }}
+                    >
+                      <span>Name</span>
+                      <Show when={titleSortRule()}>
+                        {(sr) => (
+                          <span class="table-col-sort-arrow">
+                            {sr().dir === "desc" ? "↓" : "↑"}
+                            <Show when={activeSorts().length > 1}>
+                              <sup class="table-col-sort-rank">{titleSortIdx() + 1}</sup>
+                            </Show>
+                          </span>
+                        )}
+                      </Show>
+                    </button>
+                  );
+                })()}
                 <input
                   type="checkbox"
                   class={
@@ -794,8 +884,13 @@ export function TableView(p: { ctx: CollectionCtx }) {
               <Show when={!isLocked()}>
                 <span
                   class="th-resize-handle"
-                  title="Drag to resize column"
+                  title="Drag to resize · Double-click to auto-fit/reset"
                   onPointerDown={(e) => startColResize("__title__", e)}
+                  onDblClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    autoFitOrResetColWidth("__title__", e.currentTarget.closest("th"));
+                  }}
                 />
               </Show>
             </th>
@@ -940,8 +1035,13 @@ export function TableView(p: { ctx: CollectionCtx }) {
                     <Show when={!isLocked()}>
                       <span
                         class="th-resize-handle"
-                        title="Drag to resize column"
+                        title="Drag to resize · Double-click to auto-fit/reset"
                         onPointerDown={(e) => startColResize(col, e)}
+                        onDblClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          autoFitOrResetColWidth(col, e.currentTarget.closest("th"));
+                        }}
                       />
                     </Show>
                   </th>

@@ -588,6 +588,9 @@ export function PageCommentsPanel(props: {
   );
 }
 
+const INITIAL_BACKLINKS_LIMIT = 24;
+const BACKLINKS_PAGE_STEP = 48;
+
 /** Backlinks footer, shown in expanded docs when other pages link here. */
 export function BacklinksPanel(props: {
   expanded?: boolean;
@@ -596,6 +599,20 @@ export function BacklinksPanel(props: {
   onOpenNodeNewTab?: (node: TrackrNode) => void;
 }) {
   const [backlinksOpen, setBacklinksOpen] = createSignal(true);
+  const [limit, setLimit] = createSignal(INITIAL_BACKLINKS_LIMIT);
+
+  createEffect(
+    () => props.backlinks,
+    () => {
+      setLimit(INITIAL_BACKLINKS_LIMIT);
+    },
+  );
+
+  const visibleBacklinks = createMemo(() => (props.backlinks ?? []).slice(0, limit()));
+  const remaining = createMemo(() =>
+    Math.max(0, (props.backlinks?.length ?? 0) - visibleBacklinks().length),
+  );
+
   return (
     <Show when={props.expanded && (props.backlinks?.length ?? 0) > 0}>
       <div class="backlinks-panel">
@@ -609,7 +626,7 @@ export function BacklinksPanel(props: {
         </button>
         <Show when={backlinksOpen()}>
           <div class="backlinks-list">
-            <For each={props.backlinks!}>
+            <For each={visibleBacklinks()}>
               {(bl) => (
                 <button
                   type="button"
@@ -640,6 +657,26 @@ export function BacklinksPanel(props: {
               )}
             </For>
           </div>
+          <Show when={remaining() > 0}>
+            <div class="row" style="gap: 6px; margin-top: 6px">
+              <button
+                type="button"
+                class="ghost-pill"
+                onClick={() => setLimit((n) => n + BACKLINKS_PAGE_STEP)}
+              >
+                Show {Math.min(BACKLINKS_PAGE_STEP, remaining())} more ({remaining()} remaining)
+              </button>
+              <Show when={remaining() > BACKLINKS_PAGE_STEP}>
+                <button
+                  type="button"
+                  class="ghost-pill"
+                  onClick={() => setLimit(props.backlinks?.length ?? INITIAL_BACKLINKS_LIMIT)}
+                >
+                  Show all ({props.backlinks!.length})
+                </button>
+              </Show>
+            </div>
+          </Show>
         </Show>
       </div>
     </Show>

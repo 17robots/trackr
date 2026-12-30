@@ -345,6 +345,7 @@ export function createCellRenderers(deps: CollectionActions) {
               ? (dir) => navigateFromCell(latestNode(), col, dir)
               : undefined
           }
+          enterNavigatesDown={activeView().type === "table"}
         />
       );
     }
@@ -418,6 +419,7 @@ export function createCellRenderers(deps: CollectionActions) {
             ? (dir) => navigateFromCell(latestNode(), col, dir)
             : undefined
         }
+        enterNavigatesDown={activeView().type === "table"}
       />
     );
   }

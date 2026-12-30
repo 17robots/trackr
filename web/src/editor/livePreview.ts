@@ -230,8 +230,21 @@ function selectionLineNumbers(doc: Text, ranges: readonly SelectionRange[]): num
 
 interface CachedLineDecos {
   from: number;
-  ctxKey: string;
+  positionFree: boolean;
   decos: Range<Decoration>[];
+}
+
+const MAX_LINE_CACHE_ENTRIES = 600;
+
+function hasPositionCapturingWidget(r: Range<Decoration>): boolean {
+  const w = r.value.spec?.widget;
+  return (
+    w instanceof CheckboxWidget ||
+    w instanceof MathInlineWidget ||
+    w instanceof FootnoteRefWidget ||
+    w instanceof ExternalLinkWidget ||
+    w instanceof TagWidget
+  );
 }
 
 export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
@@ -247,7 +260,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
   function buildDecorations(
     view: EditorView,
     points: LineCheckpoints,
-    lineCache: Map<number, CachedLineDecos>,
+    lineCache: Map<string, CachedLineDecos>,
   ): DecorationSet {
     const decos: Range<Decoration>[] = [];
     const offscreen: Range<Decoration>[] = [];
@@ -318,16 +331,27 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
         !trimmed.startsWith(">") &&
         !inMdTable &&
         !text.includes("|");
-      const lineCtxKey = canUseLineCache
-        ? `${inCodeBlock ? 1 : 0}|${codeLang}|${inCommentBlock ? 1 : 0}|${activeCalloutTone ?? ""}|${focusActive ? 1 : 0}`
+      const fnSig = footnoteDefs.size > 0 && text.includes("[^") ? `|fn:${footnoteDefs.size}` : "";
+      const lineCacheKey = canUseLineCache
+        ? `${inCodeBlock ? 1 : 0}|${codeLang}|${focusActive ? 1 : 0}${fnSig}\0${text}`
         : "";
       if (canUseLineCache) {
-        const hit = lineCache.get(ln);
-        if (hit && hit.from === line.from && hit.ctxKey === lineCtxKey) {
-          for (let k = 0; k < hit.decos.length; k++) {
-            decos.push(hit.decos[k]);
+        const hit = lineCache.get(lineCacheKey);
+        if (hit) {
+          if (hit.from === line.from) {
+            for (let k = 0; k < hit.decos.length; k++) {
+              decos.push(hit.decos[k]);
+            }
+            continue;
           }
-          continue;
+          if (hit.positionFree) {
+            const delta = line.from - hit.from;
+            for (let k = 0; k < hit.decos.length; k++) {
+              const d = hit.decos[k];
+              decos.push(d.value.range(d.from + delta, d.to + delta));
+            }
+            continue;
+          }
         }
       }
       const lineStartIdx = inView ? decos.length : 0;
@@ -400,9 +424,12 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
           }
         }
         if (canUseLineCache) {
-          lineCache.set(ln, {
+          if (lineCache.size >= MAX_LINE_CACHE_ENTRIES && !lineCache.has(lineCacheKey)) {
+            lineCache.clear();
+          }
+          lineCache.set(lineCacheKey, {
             from: line.from,
-            ctxKey: lineCtxKey,
+            positionFree: true,
             decos: decos.slice(lineStartIdx),
           });
         }
@@ -993,10 +1020,21 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
         }
       }
       if (canUseLineCache) {
-        lineCache.set(ln, {
+        const lineDecos = decos.slice(lineStartIdx);
+        let positionFree = true;
+        for (let k = 0; k < lineDecos.length; k++) {
+          if (hasPositionCapturingWidget(lineDecos[k])) {
+            positionFree = false;
+            break;
+          }
+        }
+        if (lineCache.size >= MAX_LINE_CACHE_ENTRIES && !lineCache.has(lineCacheKey)) {
+          lineCache.clear();
+        }
+        lineCache.set(lineCacheKey, {
           from: line.from,
-          ctxKey: lineCtxKey,
-          decos: decos.slice(lineStartIdx),
+          positionFree,
+          decos: lineDecos,
         });
       }
     }
@@ -1014,21 +1052,22 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
     class {
       decorations: DecorationSet;
       points: LineCheckpoints = new Map();
-      lineCache: Map<number, CachedLineDecos> = new Map();
+      lineCache: Map<string, CachedLineDecos> = new Map();
       lastDoc: Text;
-      lastAllNodes: ReturnType<LivePreviewCallbacks["getAllNodes"]>;
+      lastTitleSet: Set<string>;
       lastBlobBaseUrl: string | undefined;
       lastComments = commentSignature();
       lastFocusMode = Boolean(opts.isFocusMode?.());
       constructor(view: EditorView) {
         this.lastDoc = view.state.doc;
-        this.lastAllNodes = opts.getAllNodes();
+        this.lastTitleSet = getNodeTitleSet(opts.getAllNodes());
         this.lastBlobBaseUrl = opts.getBlobBaseUrl();
         this.decorations = buildDecorations(view, this.points, this.lineCache);
       }
       update(update: ViewUpdate) {
         if (update.docChanged) {
-          this.lineCache.clear();
+          // Keep lineCache across edits: unchanged lines (keyed by context + text)
+          // reuse cached decorations directly or via relative offset shift.
           let firstChanged = Infinity;
           update.changes.iterChangedRanges((fromA) => {
             firstChanged = Math.min(firstChanged, fromA);
@@ -1047,12 +1086,12 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
         const focusChanged = nextFocus !== this.lastFocusMode;
         if (focusChanged) this.lastFocusMode = nextFocus;
 
-        const nextAllNodes = opts.getAllNodes();
+        const nextTitleSet = getNodeTitleSet(opts.getAllNodes());
         const nextBlobBaseUrl = opts.getBlobBaseUrl();
         const externalChanged =
-          nextAllNodes !== this.lastAllNodes || nextBlobBaseUrl !== this.lastBlobBaseUrl;
+          nextTitleSet !== this.lastTitleSet || nextBlobBaseUrl !== this.lastBlobBaseUrl;
         if (externalChanged) {
-          this.lastAllNodes = nextAllNodes;
+          this.lastTitleSet = nextTitleSet;
           this.lastBlobBaseUrl = nextBlobBaseUrl;
           this.lineCache.clear();
         }

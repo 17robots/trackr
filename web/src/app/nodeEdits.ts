@@ -38,6 +38,7 @@ import { isNetworkLikeError, queueOfflinePropEdit, queueOfflineTitleEdit } from 
 import { canEdit, VIEW_ONLY_MESSAGE } from "./access";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { resolveNodeId, waitForRealNodeId } from "./optimisticNodes";
+import { shallowArrayEqual, shallowRecordEqual } from "../reactive";
 
 export interface NodeEditDeps {
   client: () => TrackrClient;
@@ -245,7 +246,9 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       setFormsByModelId((prev) => ({ ...prev, [saved.id]: form }));
       if (!node.models.includes(saved.name)) {
         const nextModels = [...node.models, saved.name];
-        const updated = await client().updateNode(ws.id, node.id, { models: nextModels });
+        const targetId = await waitForRealNodeId(node.id);
+        if (targetId === null) return;
+        const updated = await client().updateNode(ws.id, targetId, { models: nextModels });
         setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
       }
       showToast(`Created & attached "${saved.name}" Model`);
@@ -346,11 +349,14 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     if (!ws) return;
     const prevView = node.view_mode;
     const apply = async (v: string, props?: Record<string, PropValue | null>) => {
-      setNodes((prev) => prev.map((n) => (n.id === node.id ? { ...n, view_mode: v } : n)));
-      const r = await client().updateNode(ws.id, node.id, { view_mode: v, ...(props ? { props } : {}) });
+      const curId = resolveNodeId(node.id);
+      setNodes((prev) => prev.map((n) => (n.id === curId || n.id === node.id ? { ...n, view_mode: v } : n)));
+      const targetId = await waitForRealNodeId(node.id);
+      if (targetId === null) return;
+      const r = await client().updateNode(ws.id, targetId, { view_mode: v, ...(props ? { props } : {}) });
       setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
       // Core gives a page switched to collection its table.
-      if (r.view_mode === "collection") await deps.refreshPageBlocks(ws.id, node.id);
+      if (r.view_mode === "collection") await deps.refreshPageBlocks(ws.id, targetId);
     };
     try {
       await apply(view);
@@ -396,6 +402,34 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     );
   }
 
+  function reconcileServerPropUpdate(prev: TrackrNode[], updated: TrackrNode): TrackrNode[] {
+    let idx = -1;
+    for (let i = 0; i < prev.length; i++) {
+      if (prev[i].id === updated.id) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) return prev;
+    const cur = prev[idx];
+    if (
+      cur.title === updated.title &&
+      cur.parent_id === updated.parent_id &&
+      cur.kind === updated.kind &&
+      cur.view_mode === updated.view_mode &&
+      shallowArrayEqual(cur.models, updated.models) &&
+      shallowRecordEqual(cur.props, updated.props)
+    ) {
+      // Optimistic state already matches the server response; update timestamp in place
+      // to avoid cloning the entire N-node array a second time per click.
+      (cur as { updated_at: string }).updated_at = updated.updated_at;
+      return prev;
+    }
+    const next = prev.slice();
+    next[idx] = updated;
+    return next;
+  }
+
   async function executePropsBatch(
     wsId: number,
     baseNode: TrackrNode,
@@ -408,8 +442,10 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     const keys = Object.keys(patch);
     if (keys.length === 0) return;
     try {
-      const updated = await client().updateNode(wsId, baseNode.id, { props: patch });
-      setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      const targetId = await waitForRealNodeId(baseNode.id);
+      if (targetId === null) return;
+      const updated = await client().updateNode(wsId, targetId, { props: patch });
+      setNodes((prev) => reconcileServerPropUpdate(prev, updated));
       markLocalMutation();
       const changed = keys.some((k) => baseNode.props[k] !== patch[k]);
       if (changed) {
@@ -421,14 +457,16 @@ export function createNodeEditActions(deps: NodeEditDeps) {
         pushHistory({
           label,
           undo: async () => {
-            applyMirrorMapToNodes(baseNode.id, prevPatch, mirrorPrevPatch);
-            const r = await client().updateNode(wsId, baseNode.id, { props: prevPatch });
-            setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
+            const rid = resolveNodeId(targetId);
+            applyMirrorMapToNodes(rid, prevPatch, mirrorPrevPatch);
+            const r = await client().updateNode(wsId, rid, { props: prevPatch });
+            setNodes((prev) => reconcileServerPropUpdate(prev, r));
           },
           redo: async () => {
-            applyMirrorMapToNodes(baseNode.id, patch, mirrorPatch);
-            const r = await client().updateNode(wsId, baseNode.id, { props: patch });
-            setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
+            const rid = resolveNodeId(targetId);
+            applyMirrorMapToNodes(rid, patch, mirrorPatch);
+            const r = await client().updateNode(wsId, rid, { props: patch });
+            setNodes((prev) => reconcileServerPropUpdate(prev, r));
           },
         });
         if (rollNextDate) {
@@ -438,13 +476,13 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     } catch (e) {
       if (isNetworkLikeError(e)) {
         for (const [k, v] of Object.entries(patch)) {
-          queueOfflinePropEdit(client().baseUrl, wsId, baseNode.id, k, v, baseNode.updated_at, baseNode.props);
+          queueOfflinePropEdit(client().baseUrl, wsId, resolveNodeId(baseNode.id), k, v, baseNode.updated_at, baseNode.props);
         }
         showToast("Saved offline — will sync when online");
         return;
       }
       // Rollback cleanly if validation failed (including mirrored two-way targets)
-      applyMirrorMapToNodes(baseNode.id, prevPatch, mirrorPrevPatch);
+      applyMirrorMapToNodes(resolveNodeId(baseNode.id), prevPatch, mirrorPrevPatch);
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }

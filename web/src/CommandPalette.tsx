@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import {
   buildBreadcrumb,
   formatModelDisplayName,
@@ -322,10 +322,37 @@ export function CommandPaletteModal(props: {
     props.nodes.filter((n) => !isTrashedNode(n)),
   );
 
-  const unresolvedLinks = createMemo(() => {
-    if (mode() === "commands") return [];
-    return extractUnresolvedLinks(props.nodes);
-  });
+  const [unresolvedLinks, setUnresolvedLinks] = createSignal<ReturnType<typeof extractUnresolvedLinks>>([]);
+  createEffect(
+    () => ({ isOpenMode: mode() !== "commands", nodesRef: props.nodes }),
+    ({ isOpenMode, nodesRef }) => {
+      if (!isOpenMode) {
+        setUnresolvedLinks([]);
+        return;
+      }
+      let cancelled = false;
+      const compute = () => {
+        if (!cancelled) setUnresolvedLinks(extractUnresolvedLinks(nodesRef));
+      };
+      const win = window as unknown as {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      };
+      if (typeof win.requestIdleCallback === "function") {
+        const id = win.requestIdleCallback(compute, { timeout: 120 });
+        onCleanup(() => {
+          cancelled = true;
+          win.cancelIdleCallback?.(id);
+        });
+      } else {
+        const id = window.setTimeout(compute, 16);
+        onCleanup(() => {
+          cancelled = true;
+          window.clearTimeout(id);
+        });
+      }
+    },
+  );
 
   const filterCounts = createMemo(() => {
     const nodes = visibleNodes();
@@ -834,7 +861,8 @@ export function CommandPaletteModal(props: {
     },
   );
 
-  const commandEntries = (): PaletteEntry[] => {
+  const allCommands = createMemo<Array<{ entry: PaletteEntry; hay: string }>>(() => {
+    if (mode() !== "commands") return [];
     const cmds: PaletteEntry[] = [];
     if (props.onOpenNewItem) {
       cmds.push({
@@ -1330,7 +1358,6 @@ export function CommandPaletteModal(props: {
           group: "Navigation",
           icon: "≡",
           label: "Toggle Document Outline",
-          shortcut: "⌘⇧O",
           keywords: "outline toc table of contents headings sidebar panel toggle",
           run: () => runPage("page:toggle-outline"),
         });
@@ -1967,13 +1994,25 @@ export function CommandPaletteModal(props: {
       });
     }
 
+    return cmds.map((entry) => ({
+      entry,
+      hay: `${entry.label} ${entry.hint ?? ""} ${entry.group} ${entry.keywords ?? ""}`.toLowerCase(),
+    }));
+  });
+
+  const commandEntries = (): PaletteEntry[] => {
+    const all = allCommands();
     const q = query().trim().replace(/^>\s*/, "").toLowerCase();
     const recent = recentCmdIds();
 
     if (!q) {
       // Pin the last-used command(s) at the very top (even from Appearance / Templates),
       // then show the primary commands below.
-      const ordered = orderCommandsWithMru(cmds, recent, false);
+      const ordered = orderCommandsWithMru(
+        all.map((item) => item.entry),
+        recent,
+        false,
+      );
       const recentSet = new Set(recent.slice(0, 4));
       return ordered
         .filter((c) => recentSet.has(c.id) || (c.group !== "Appearance" && c.group !== "Templates"))
@@ -1982,10 +2021,16 @@ export function CommandPaletteModal(props: {
 
     const terms = q.split(/\s+/).filter(Boolean);
     const matched: PaletteEntry[] = [];
-    for (const c of cmds) {
+    for (let i = 0; i < all.length; i++) {
+      const { entry: c, hay } = all[i];
       const titleHit = fuzzyMatch(q, c.label);
-      const hay = `${c.label} ${c.hint ?? ""} ${c.group} ${c.keywords ?? ""}`.toLowerCase();
-      const allInHay = terms.every((t) => hay.includes(t));
+      let allInHay = true;
+      for (let t = 0; t < terms.length; t++) {
+        if (!hay.includes(terms[t])) {
+          allInHay = false;
+          break;
+        }
+      }
       if (!titleHit && !allInHay) continue;
       matched.push({
         ...c,
@@ -2046,8 +2091,8 @@ export function CommandPaletteModal(props: {
     }
     if (e.key === "Tab") {
       e.preventDefault();
-      setMode(mode() === "open" ? "commands" : "open");
-      setActiveIdx(0);
+      e.stopPropagation();
+      togglePaletteMode();
       return;
     }
     if (mode() === "open" && e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -2102,7 +2147,7 @@ export function CommandPaletteModal(props: {
     }
   }
 
-  const quickTags = createMemo(() => getSearchIndex(visibleNodes()).topTags.slice(0, 6));
+  const quickTags = createMemo(() => getSearchIndex(props.nodes).topTags.slice(0, 6));
   const quickModels = createMemo(() => {
     const seen = new Set<string>();
     const out: string[] = [];
@@ -2127,7 +2172,19 @@ export function CommandPaletteModal(props: {
   }
 
   let dialogRef: HTMLDivElement | undefined;
+  let inputRef: HTMLInputElement | undefined;
   const hoverGuard = createPointerHoverGuard();
+
+  function focusSearchInput() {
+    inputRef?.focus();
+    queueMicrotask(() => inputRef?.focus());
+  }
+
+  function togglePaletteMode() {
+    setMode(mode() === "open" ? "commands" : "open");
+    setActiveIdx(0);
+    focusSearchInput();
+  }
 
   function lockPointerSelection() {
     hoverGuard.lock();
@@ -2138,6 +2195,23 @@ export function CommandPaletteModal(props: {
       if (activeIdx() !== flatIdx) setActiveIdx(flatIdx);
     });
   }
+
+  // Intercept Tab / Shift+Tab in window capture phase BEFORE useDialogA11y's
+  // document-capture focus trap so Shift+Tab toggles Open/Commands cleanly
+  // without bouncing focus to the last button in the dialog.
+  onSettled(() => {
+    const onTabCapture = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || !dialogRef) return;
+      const modals = document.querySelectorAll('[aria-modal="true"]');
+      if (modals.length > 0 && modals[modals.length - 1] !== dialogRef) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      togglePaletteMode();
+    };
+    window.addEventListener("keydown", onTabCapture, true);
+    return () => window.removeEventListener("keydown", onTabCapture, true);
+  });
 
   useDialogA11y(() => dialogRef);
 
@@ -2157,6 +2231,7 @@ export function CommandPaletteModal(props: {
           <input
             class="cmd-input"
             ref={(el) => {
+              inputRef = el;
               queueMicrotask(() => {
                 el.focus();
                 requestAnimationFrame(() => el.focus());
@@ -2185,9 +2260,9 @@ export function CommandPaletteModal(props: {
             type="button"
             class="cmd-mode-pill"
             title="Switch between Quick Open and Commands (Tab)"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
-              setMode(mode() === "open" ? "commands" : "open");
-              setActiveIdx(0);
+              togglePaletteMode();
             }}
           >
             {mode() === "open"

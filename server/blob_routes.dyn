@@ -36,11 +36,41 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
     att: core.Attachment
     err_status: u16 = 0
     err_msg: str = ""
+    caller_user := current_vault_username()
+    // Pre-check page edit permission on a WAL reader before hashing/writing disk bytes.
+    if node_opt.valid {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      perm_err := core.check_edit_node_collections(rlease.engine, ws_id, node_opt.value, [], [], false, vault_access, caller_user, vault_is_admin)
+      if perm_err.len > 0 {
+        err_status = 403
+        err_msg = #clone(perm_err)
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+
+    // Compute SHA-256, write blob bytes to disk, and extract PDF/text outside db_gate.
+    prep: core.PreparedBlob
+    for _ in 0..1 {
+      prep = core.prepare_blob_on_disk(core.blobs_dir(app.engine), fname, header_ct, req.body) catch {
+        err_status = 400
+        err_msg = "failed to save attachment"
+        break
+      }
+    }
+    if err_status != 0 {
+      try send_json(res, err_status, encode_error(err_msg))
+      return
+    }
+
+    // Hold db_gate ONLY for the fast SQLite metadata INSERT.
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       if node_opt.valid {
-        caller_user := current_vault_username()
         perm_err := core.check_edit_node_collections(app.engine, ws_id, node_opt.value, [], [], false, vault_access, caller_user, vault_is_admin)
         if perm_err.len > 0 {
           err_status = 403
@@ -49,7 +79,7 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
       }
       if err_status == 0 {
         for _ in 0..1 {
-          att = core.save_blob(app.engine, ws_id, node_opt, fname, header_ct, req.body) catch {
+          att = core.commit_prepared_blob(app.engine, ws_id, node_opt, &prep) catch {
             err_status = 400
             msg := core.last_error(app.engine)
             if msg.len == 0 { msg = "failed to save attachment" }
@@ -162,6 +192,23 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
       return
     }
 
+    // Content-addressed blobs are immutable: answer matching If-None-Match with 304
+    // before touching SQLite or opening the blob file on disk.
+    etag := strings.format("\"{}\"", hash)
+    inm := strings.trim(http.header(req.raw[..req.header_length], "If-None-Match") catch "")
+    if inm.len > 0 && (inm == etag || inm == strings.format("W/{}", etag)) {
+      headers_304: [8]http.Header
+      headers_304[0] = .{ name: "ETag", value: etag }
+      headers_304[1] = .{ name: "Cache-Control", value: "private, max-age=31536000, immutable" }
+      n304 := add_cors_headers(headers_304[..], 2)
+      try http.respond(res, "", .{
+        status: 304,
+        content_type: "",
+        headers: headers_304[..n304],
+      })
+      return
+    }
+
     abuf: [32]u8
     astr := http.query_or(req, "att", abuf[..], "") catch ""
     att_id := parse.value<i64>(astr) catch 0
@@ -211,11 +258,12 @@ fn handle_get_blob(res: *http.Response, req: *const http.Request, app: *ServerAp
     disposition: str = "inline"
     if core.blob_active(mime) { disposition = "attachment" }
     disp := strings.format("{}; filename=\"{}\"", disposition, core.sanitize_blob_filename(fname))
-    headers: [8]http.Header
+    headers: [9]http.Header
     headers[0] = .{ name: "Cache-Control", value: "private, max-age=31536000, immutable" }
-    headers[1] = .{ name: "Content-Disposition", value: disp }
-    headers[2] = .{ name: "X-Content-Type-Options", value: "nosniff" }
-    n: usize = 3
+    headers[1] = .{ name: "ETag", value: etag }
+    headers[2] = .{ name: "Content-Disposition", value: disp }
+    headers[3] = .{ name: "X-Content-Type-Options", value: "nosniff" }
+    n: usize = 4
     if !core.blob_inline_safe(mime) {
       headers[n] = .{ name: "Content-Security-Policy", value: "sandbox" }
       n += 1

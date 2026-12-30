@@ -329,7 +329,7 @@ fn find_slot_by_path(full_path: str) usize {
 }
 
 fn finish_open_external_slot(slot: *VaultSlot, full_path: str) {
-  ensure_daily_backup_today(&slot.app)
+  // Daily backups for all slots are handled asynchronously by the background vault tick.
   if core.is_device(slot.app.engine) {
     in slot.mem {
       start_sync_worker(&slot.app) catch {}
@@ -749,6 +749,22 @@ fn load_desktop_state() in region {
   } else {
     st.last_vault_len = 0
   }
+}
+
+fn desktop_active_vault_name() str in region {
+  if !is_desktop_mode() { return "" }
+  lv_buf: [512]u8
+  lv_len: usize = 0
+  {
+    st := sync.acquire(&desktop_state)
+    defer sync.release(&desktop_state)
+    lv_len = slice.copy(lv_buf[..], st.last_vault_buf[..st.last_vault_len])
+  }
+  lv := #cast(str, lv_buf[..lv_len])
+  if strings.starts_with(lv, "/v/") {
+    return core.trim_trailing_slashes(lv[3..])
+  }
+  return ""
 }
 
 fn desktop_root_redirect(first_vault: str) str in region {

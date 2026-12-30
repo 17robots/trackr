@@ -967,6 +967,8 @@ tr:hover .row-check-box,
 .table-name-th:hover .row-check-box,
 .list-row:hover .row-check-box,
 .base-card:hover .row-check-box,
+.board-card:hover .row-check-box,
+.board-card:focus-within .row-check-box,
 .row-check-box.visible {
   opacity: 1;
   pointer-events: auto;
@@ -1493,7 +1495,8 @@ tr.row-drag-over,
   background: var(--accent-soft);
 }
 
-.base-card.row-selected {
+.base-card.row-selected,
+.board-card.row-selected {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
@@ -1840,5 +1843,173 @@ tr.row-drag-over,
 
 .chart-filter-bucket-btn {
   font-size: 11.5px;
+}
+
+/* Board card selection checkbox & swimlane pagination */
+.board-card-check {
+  margin-top: 3px;
+}
+
+.board-swimlane-more-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.board-swimlane-more-btn {
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+  flex: 1;
+  text-align: center;
+}
+
+.board-swimlane-more-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+/* Natural-language & preset Date Picker Popover */
+.date-range-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  cursor: pointer;
+  min-width: 112px;
+}
+
+.date-range-trigger.is-empty {
+  color: var(--muted);
+}
+
+.date-range-trigger-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inline-date-trigger-preview {
+  display: inline-block;
+  font-size: 12px;
+  color: var(--text);
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+.date-quick-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  z-index: 260;
+}
+
+.date-quick-nl-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.date-quick-nl-input {
+  width: 100%;
+  font-size: 12.5px;
+}
+
+.date-quick-nl-hint {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  font-size: 11px;
+  border-radius: 5px;
+  padding: 2px 7px;
+  border: none;
+}
+
+.date-quick-nl-hint.valid {
+  background: var(--accent-soft);
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.date-quick-nl-hint.invalid {
+  color: var(--muted);
+}
+
+.date-quick-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.date-preset-pill {
+  border: 1px solid var(--border);
+  background: var(--subtle-bg);
+  color: var(--text-soft);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background 90ms ease, border-color 90ms ease, color 90ms ease;
+}
+
+.date-preset-pill:hover,
+.date-preset-pill.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.date-preset-pill.is-clear:hover {
+  background: var(--n-red-bg);
+  border-color: var(--n-red-fg);
+  color: var(--n-red-fg);
+}
+
+.date-quick-calendar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.date-quick-field-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.date-quick-field-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  width: 34px;
+  flex-shrink: 0;
+}
+
+.date-quick-native-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.date-quick-time-input {
+  width: 88px;
+  flex-shrink: 0;
+}
+
+.date-quick-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
 }
 

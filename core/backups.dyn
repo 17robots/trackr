@@ -9,6 +9,7 @@ use "core/strings"
 use "std/fs"
 use "std/time"
 use orm "../deps/dyn_orm/orm"
+use sqlitedb "../deps/dyn_orm/sqlite"
 
 pub struct BackupInfo {
   filename: str,
@@ -84,8 +85,7 @@ fn compare_desc(a: str, b: str) bool {
   return a.len > b.len
 }
 
-pub fn list_backups(eng: *const Engine) []BackupInfo!io.IoErr in region {
-  bdir := backups_dir(eng)
+pub fn list_backups_in_dir(bdir: str) []BackupInfo!io.IoErr in region {
   if bdir.len == 0 || !fs.exists(bdir) { return [] }
   entries := fs.list(bdir) catch { return [] }
   out: [..]BackupInfo
@@ -128,6 +128,86 @@ pub fn list_backups(eng: *const Engine) []BackupInfo!io.IoErr in region {
   return items
 }
 
+pub fn list_backups(eng: *const Engine) []BackupInfo!io.IoErr in region {
+  return try list_backups_in_dir(backups_dir(eng))
+}
+
+fn prune_backups_in_dir(bdir: str, kind: BackupKind, max_keep: usize) in region {
+  if max_keep == 0 { return }
+  kind_name := backup_kind_name(kind)
+  existing := list_backups_in_dir(bdir) catch []
+  kept: usize = 0
+  for b in existing {
+    if b.kind != kind_name { continue }
+    kept += 1
+    if kept > max_keep {
+      fs.remove(b.path) catch {}
+    }
+  }
+}
+
+// Creates a WAL-safe SQLite snapshot backup directly from `src_path` using a
+// short-lived dedicated connection so neither `db_gate` nor any pooled reader
+// slot is held across `VACUUM INTO`.
+pub fn create_backup_snapshot(src_path: str, bdir: str, kind: BackupKind, max_keep: usize) BackupInfo!io.IoErr in region {
+  if bdir.len == 0 || src_path.len == 0 || src_path == ":memory:" {
+    fail .InvalidInput
+  }
+  try fs.make_directory_all(bdir)
+  fname := backup_timestamp_name(kind)
+  dest := strings.format("{}/{}", bdir, fname)
+  if fs.exists(dest) {
+    fs.remove(dest) catch {}
+  }
+  snap_db := try sqlitedb.open_with_options(src_path, .{ caller_serialized: true })
+  defer orm.close(&snap_db)
+  _ = orm.exec_sql(&snap_db, "PRAGMA busy_timeout = 5000") catch 0
+  _ = try orm.exec_sql(&snap_db, "VACUUM INTO {}", dest)
+  info := try fs.metadata(dest)
+  prune_backups_in_dir(bdir, kind, max_keep)
+  return .{
+    filename: fname,
+    path: dest,
+    kind: backup_kind_name(kind),
+    size_bytes: #cast(i64, info.size),
+    created_at: now_iso(),
+  }
+}
+
+// Redacted off-box backup snapshot directly from `src_path` on a dedicated WAL
+// snapshot handle, never holding `db_gate` or a reader slot.
+pub fn create_redacted_backup_snapshot(src_path: str, bdir: str, kind: BackupKind, max_keep: usize) BackupInfo!io.IoErr in region {
+  if bdir.len == 0 || src_path.len == 0 || src_path == ":memory:" {
+    fail .InvalidInput
+  }
+  try fs.make_directory_all(bdir)
+  fname := backup_timestamp_name(kind)
+  dest := strings.format("{}/{}", bdir, fname)
+  try write_snapshot_from_path(src_path, dest)
+  info := try fs.metadata(dest)
+  prune_backups_in_dir(bdir, kind, max_keep)
+  return .{
+    filename: fname,
+    path: dest,
+    kind: backup_kind_name(kind),
+    size_bytes: #cast(i64, info.size),
+    created_at: now_iso(),
+  }
+}
+
+// Takes today's automatic snapshot directly from `src_path` without holding
+// `db_gate` or any pooled reader handle.
+pub fn ensure_daily_backup_snapshot(src_path: str, bdir: str, max_keep: usize) bool in region {
+  if bdir.len == 0 || src_path.len == 0 || src_path == ":memory:" { return false }
+  prefix := backup_date_prefix()
+  existing := list_backups_in_dir(bdir) catch []
+  for b in existing {
+    if strings.starts_with(b.filename, prefix) { return false }
+  }
+  _ = create_backup_snapshot(src_path, bdir, .Daily, max_keep) catch { return false }
+  return true
+}
+
 // A manual snapshot; keeps the newest max_keep manual ones.
 pub fn create_backup(eng: *Engine, max_keep: usize) BackupInfo!io.IoErr in region {
   return try create_backup_kind(eng, .Manual, max_keep)
@@ -139,6 +219,12 @@ pub fn create_backup_kind(eng: *Engine, kind: BackupKind, max_keep: usize) Backu
     set_last_error(eng, "backups unavailable for in-memory database")
     fail .InvalidInput
   }
+  if eng.db.dialect == .Sqlite {
+    src_path := db_path(eng)
+    if src_path.len > 0 && src_path != ":memory:" {
+      return try create_backup_snapshot(src_path, bdir, kind, max_keep)
+    }
+  }
   try fs.make_directory_all(bdir)
   fname := backup_timestamp_name(kind)
   dest := strings.format("{}/{}", bdir, fname)
@@ -148,21 +234,7 @@ pub fn create_backup_kind(eng: *Engine, kind: BackupKind, max_keep: usize) Backu
   }
   _ = try orm.exec_sql(&eng.db, "VACUUM INTO {}", dest)
   info := try fs.metadata(dest)
-
-  // Prune this kind's snapshots beyond max_keep (the list is newest-first)
-  if max_keep > 0 {
-    kind_name := backup_kind_name(kind)
-    existing := list_backups(eng) catch []
-    kept: usize = 0
-    for b in existing {
-      if b.kind != kind_name { continue }
-      kept += 1
-      if kept > max_keep {
-        fs.remove(b.path) catch {}
-      }
-    }
-  }
-
+  prune_backups_in_dir(bdir, kind, max_keep)
   return .{
     filename: fname,
     path: dest,
@@ -182,25 +254,18 @@ pub fn create_redacted_backup_kind(eng: *Engine, kind: BackupKind, max_keep: usi
     set_last_error(eng, "backups unavailable for in-memory database")
     fail .InvalidInput
   }
+  if eng.db.dialect == .Sqlite {
+    src_path := db_path(eng)
+    if src_path.len > 0 && src_path != ":memory:" {
+      return try create_redacted_backup_snapshot(src_path, bdir, kind, max_keep)
+    }
+  }
   try fs.make_directory_all(bdir)
   fname := backup_timestamp_name(kind)
   dest := strings.format("{}/{}", bdir, fname)
   try write_snapshot(eng, dest)
   info := try fs.metadata(dest)
-
-  if max_keep > 0 {
-    kind_name := backup_kind_name(kind)
-    existing := list_backups(eng) catch []
-    kept: usize = 0
-    for b in existing {
-      if b.kind != kind_name { continue }
-      kept += 1
-      if kept > max_keep {
-        fs.remove(b.path) catch {}
-      }
-    }
-  }
-
+  prune_backups_in_dir(bdir, kind, max_keep)
   return .{
     filename: fname,
     path: dest,
@@ -215,7 +280,7 @@ pub fn ensure_daily_backup(eng: *Engine, max_keep: usize) bool in region {
   bdir := backups_dir(eng)
   if bdir.len == 0 { return false }
   prefix := backup_date_prefix()
-  existing := list_backups(eng) catch []
+  existing := list_backups_in_dir(bdir) catch []
   for b in existing {
     if strings.starts_with(b.filename, prefix) { return false }
   }

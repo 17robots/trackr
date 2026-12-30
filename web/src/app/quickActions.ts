@@ -23,7 +23,11 @@ import type { ImportedEntry } from "../reports";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { NodesUpdate } from "./workspaceHelpers";
 import type { AddBlock } from "./blockAdd";
-import { markFreshNamedPage } from "./optimisticNodes";
+import {
+  markFreshNamedPage,
+  mergeResolvedOptimisticNode,
+  registerOptimisticCreate,
+} from "./optimisticNodes";
 import {
   buildPeriodicNoteDraft,
   findPeriodicNotes,
@@ -52,6 +56,8 @@ export interface QuickActionDeps {
   setVaultOpen: Setter<boolean>;
   setBlueprintModal: Setter<string | null>;
   openNode: (n: TrackrNode) => void;
+  takeOptimisticId?: () => number;
+  reconcileOptimisticNodeId?: (oldId: number, newId: number) => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   setGlobalError: Setter<string>;
 }
@@ -98,7 +104,7 @@ export function createQuickActions(deps: QuickActionDeps) {
     workspace, client, nodes, nodesById, setNodes, allBlocks, addBlock, rootPages, focusedTab,
     currentPageId, setCurrentPageId, settingsHostNode, owningCollectionsForNode,
     upsertCollectionField, reopenClosedTab, recordRecent, setVaultOpen, setBlueprintModal,
-    openNode, showToast, setGlobalError,
+    openNode, takeOptimisticId, reconcileOptimisticNodeId, showToast, setGlobalError,
   } = deps;
 
   async function openPeriodicNote(cadence: PeriodicCadence, targetKey?: string) {
@@ -121,6 +127,50 @@ export function createQuickActions(deps: QuickActionDeps) {
           !isTrashedNode(n) &&
           draft.parentMatches.includes(n.title.trim().toLowerCase()),
       );
+      if (parentPage && takeOptimisticId && reconcileOptimisticNodeId) {
+        const hostParent = parentPage;
+        const tempId = takeOptimisticId();
+        const optimistic: TrackrNode = {
+          id: tempId,
+          workspace_id: ws.id,
+          parent_id: hostParent.id,
+          kind: "page",
+          title: draft.key,
+          body_md: draft.body_md,
+          view_mode: "",
+          updated_at: new Date().toISOString(),
+          models: draft.models,
+          props: draft.props,
+        };
+        markFreshNamedPage(tempId);
+        setNodes((prev) => [...prev, optimistic]);
+        openNode(optimistic);
+        const tplSuffix = draft.usedTemplate ? ` (from "${draft.usedTemplate}")` : "";
+        showToast(`Created ${draft.label} · ${draft.key}${tplSuffix}`);
+        const createPromise = client()
+          .createNode(ws.id, {
+            title: draft.key,
+            parent_id: hostParent.id,
+            body_md: draft.body_md,
+            models: draft.models,
+            props: draft.props,
+          })
+          .then((created) => {
+            setNodes((prev) =>
+              prev.map((n) => (n.id === tempId ? mergeResolvedOptimisticNode(n, optimistic, created) : n)),
+            );
+            reconcileOptimisticNodeId(tempId, created.id);
+            void addBlock(hostParent, PAGE_TILE, { title: draft.key, node_id: String(created.id) }, {});
+            return created.id;
+          })
+          .catch((e) => {
+            setNodes((prev) => prev.filter((n) => n.id !== tempId));
+            setGlobalError(e instanceof Error ? e.message : String(e));
+            return null;
+          });
+        registerOptimisticCreate(tempId, createPromise);
+        return;
+      }
       if (!parentPage) {
         const created = await client().createNode(ws.id, {
           title: draft.defaultParentTitle,
@@ -141,8 +191,8 @@ export function createQuickActions(deps: QuickActionDeps) {
       });
       markFreshNamedPage(created.id);
       setNodes((prev) => [...prev, created]);
-      await addBlock(parentPage, PAGE_TILE, { title: draft.key, node_id: String(created.id) }, {});
       openNode(created);
+      void addBlock(parentPage, PAGE_TILE, { title: draft.key, node_id: String(created.id) }, {});
       const tplSuffix = draft.usedTemplate ? ` (from "${draft.usedTemplate}")` : "";
       showToast(`Created ${draft.label} · ${draft.key}${tplSuffix}`);
     } catch (e) {

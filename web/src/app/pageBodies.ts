@@ -262,18 +262,21 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   async function restoreText(nodeId: number, from: string, to: string) {
     const ws = workspace();
     if (!ws) return;
+    const resolvedId = resolveNodeId(nodeId);
     const c = client();
     const baseUrl = normBaseUrl(c.baseUrl);
-    const now = bodyOf(nodeId);
+    const now = bodyOf(resolvedId);
     if (now === to) return;
     if (now === from) {
-      await saveBody(ws.id, nodeId, to);
+      await saveBody(ws.id, resolvedId, to);
       return;
     }
-    await bodiesSettled([nodeId]);
+    const realId = resolvedId > 0 ? resolvedId : await waitForRealNodeId(nodeId);
+    if (realId === null) return;
+    await bodiesSettled([realId]);
     if (!isSameVaultWorkspace(baseUrl, ws.id)) return;
     try {
-      const merged = await c.textBack(ws.id, nodeId, from, to);
+      const merged = await c.textBack(ws.id, realId, from, to);
       if (!isSameVaultWorkspace(baseUrl, ws.id)) return;
       const existing = nodesById().get(merged.id);
       if (existing) {
@@ -282,7 +285,7 @@ export function createPageBodyActions(deps: PageBodyDeps) {
         setNodes((prev) => prev.map((n) => (n.id === merged.id ? { ...n, body_md: merged.body_md, updated_at: merged.updated_at } : n)));
       }
     } catch {
-      const title = nodesById().get(nodeId)?.title ?? "the page";
+      const title = nodesById().get(realId)?.title ?? "the page";
       throw new Error(`Couldn't undo in "${title}": its text has changed since`);
     }
   }
@@ -291,8 +294,10 @@ export function createPageBodyActions(deps: PageBodyDeps) {
   function bodyOf(nodeId: number): string | undefined {
     const ws = workspace();
     const baseUrl = normBaseUrl(client().baseUrl);
+    const resolvedId = resolveNodeId(nodeId);
     return (
-      (ws ? bodySaves.latestBody(bodySaveKey(baseUrl, ws.id, nodeId)) : undefined) ??
+      (ws ? bodySaves.latestBody(bodySaveKey(baseUrl, ws.id, resolvedId)) : undefined) ??
+      nodesById().get(resolvedId)?.body_md ??
       nodesById().get(nodeId)?.body_md
     );
   }

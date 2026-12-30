@@ -83,7 +83,7 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       caller_user := current_vault_username()
-      perm_ctx := core.load_workspace_perm_ctx(app.engine, ws_id)
+      perm_ctx := core.load_workspace_perm_ctx_mut(app.engine, ws_id)
       if perm_ctx.collection_blocks.len > 0 || perm_ctx.has_policies {
         for nid in ids {
           err := core.check_edit_node_collections_with_ctx(app.engine, ws_id, &perm_ctx, nid, [], [], true, vault_access, caller_user, vault_is_admin)

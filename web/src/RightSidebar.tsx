@@ -350,7 +350,7 @@ export function RightSidebar(props: RightSidebarProps) {
   const incomingRelations = createMemo(() => {
     const n = props.currentNode;
     if (!n || !props.open || props.tab !== "backlinks") return [];
-    return computeIncomingRelations(n, structNodes(), props.formsByModel, props.allBlocks ?? [], {
+    return computeIncomingRelations(n, props.allNodes, props.formsByModel, props.allBlocks ?? [], {
       sortCandidates: false,
     });
   });

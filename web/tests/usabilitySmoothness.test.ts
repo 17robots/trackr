@@ -337,6 +337,22 @@ describe("unified keyboard shortcuts", () => {
     expect(calls).toEqual(["newItem:true", "daily"]);
   });
 
+  test("lets Ctrl/Cmd+N pass through when typing a title in EmptyTabView search input", () => {
+    const { handler, calls } = makeDeps();
+    const filledEmptyInput = {
+      classList: { contains: (c: string) => c === "empty-tab-search-input" },
+      value: "New Spec",
+    };
+    const blankEmptyInput = {
+      classList: { contains: (c: string) => c === "empty-tab-search-input" },
+      value: "   ",
+    };
+    expect(fireKey(handler, { key: "n", code: "KeyN", ctrlKey: true, target: filledEmptyInput })).toBe(false);
+    expect(calls).toEqual([]);
+    expect(fireKey(handler, { key: "n", code: "KeyN", ctrlKey: true, target: blankEmptyInput })).toBe(true);
+    expect(calls).toEqual(["newItem:true"]);
+  });
+
   test("preserves Ctrl+W inside CodeMirror when Vim mode is enabled, while Alt+W still closes tab", () => {
     const { handler, calls } = makeDeps({ vimMode: () => true });
     const fakeCmTarget = {

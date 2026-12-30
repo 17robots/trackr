@@ -90,15 +90,101 @@ fn mcp_hash_hex(bytes: []const u8) str in region {
   return #cast(str, buf)
 }
 
-fn mcp_probe_trackr_url(url: str) bool in region {
-  if !strings.starts_with(url, "http://") && !strings.starts_with(url, "https://") { return false }
-  clean := core.trim_trailing_path_slashes(url)
-  hdrs: [0]http.Header
-  reply := http.client_request(strings.format("{}/api/v1/meta", clean), "GET", hdrs[..], "") catch { return false }
-  return reply.status == 200
+struct TrackrMetaProbe {
+  reachable: bool,
+  origin: str,
+  is_vaults_mode: bool,
+  default_vault: str,
 }
 
-fn mcp_discover_desktop_url() str in region {
+fn mcp_parse_meta_probe(origin: str, body: []const u8) TrackrMetaProbe in region {
+  clean := core.trim_trailing_path_slashes(origin)
+  out := TrackrMetaProbe{
+    reachable: true,
+    origin: clean,
+    is_vaults_mode: false,
+    default_vault: "",
+  }
+  doc := json.parse_borrowed_bytes(body) catch &json.Nil
+  if !json.is_object(doc) { return out }
+  mode := strings.trim(json.get<str>(doc, "mode") catch "")
+  if mode != "vaults" { return out }
+  out.is_vaults_mode = true
+
+  preferred := strings.trim(json.get<str>(doc, "active_vault") catch "")
+  if preferred.len == 0 {
+    preferred = strings.trim(json.get<str>(doc, "default_vault") catch "")
+  }
+  if preferred.len > 0 && !is_valid_vault_name(preferred) {
+    preferred = ""
+  }
+
+  vaults_arr := json.object_get(doc, "vaults")
+  if json.is_array(vaults_arr) {
+    first_name: str = ""
+    personal_name: str = ""
+    preferred_found := false
+    cur := vaults_arr.first
+    for cur != nil {
+      vname := strings.trim(json.get<str>(cur, "name") catch "")
+      if is_valid_vault_name(vname) {
+        if first_name.len == 0 { first_name = vname }
+        if personal_name.len == 0 && core.ascii_eq_icase(vname, "personal") {
+          personal_name = vname
+        }
+        if preferred.len > 0 && vname == preferred {
+          preferred_found = true
+        }
+      }
+      cur = cur.next
+    }
+    if preferred_found {
+      out.default_vault = preferred
+    } else if personal_name.len > 0 {
+      out.default_vault = personal_name
+    } else if first_name.len > 0 {
+      out.default_vault = first_name
+    }
+  } else if preferred.len > 0 {
+    out.default_vault = preferred
+  }
+  return out
+}
+
+fn mcp_resolve_vault_url(probe: TrackrMetaProbe, explicit_vault: str) str in region {
+  if !probe.reachable || probe.origin.len == 0 { return "" }
+  clean := core.trim_trailing_path_slashes(probe.origin)
+  if strings.contains(clean, "/v/") { return clean }
+  v := strings.trim(explicit_vault)
+  if probe.is_vaults_mode {
+    if v.len == 0 { v = probe.default_vault }
+    if v.len == 0 || !is_valid_vault_name(v) { return "" }
+    return strings.format("{}/v/{}", clean, core.url_encode_component(v))
+  }
+  if v.len > 0 && is_valid_vault_name(v) {
+    return strings.format("{}/v/{}", clean, core.url_encode_component(v))
+  }
+  return clean
+}
+
+fn mcp_probe_trackr_meta(url: str) TrackrMetaProbe in region {
+  if !strings.starts_with(url, "http://") && !strings.starts_with(url, "https://") {
+    return .{}
+  }
+  clean := core.trim_trailing_path_slashes(url)
+  hdrs: [0]http.Header
+  reply := http.client_request(strings.format("{}/api/v1/meta", clean), "GET", hdrs[..], "") catch {
+    return .{}
+  }
+  if reply.status != 200 { return .{} }
+  return mcp_parse_meta_probe(clean, reply.body)
+}
+
+fn mcp_probe_trackr_url(url: str) bool in region {
+  return mcp_probe_trackr_meta(url).reachable
+}
+
+fn mcp_discover_desktop_probe() TrackrMetaProbe in region {
   candidates: [4]str = ["", "", "", ""]
   n: usize = 0
   xdg := strings.trim(process.environment_or("XDG_DATA_HOME", ""))
@@ -124,11 +210,19 @@ fn mcp_discover_desktop_url() str in region {
     if p.len == 0 || !fs.exists(p) { continue }
     raw := fs.read_all(p, 512) catch { continue }
     u := strings.trim(#cast(str, raw))
-    if u.len > 0 && mcp_probe_trackr_url(u) {
-      return core.trim_trailing_path_slashes(u)
+    if u.len > 0 {
+      probe := mcp_probe_trackr_meta(u)
+      if probe.reachable { return probe }
     }
   }
-  return ""
+  return .{}
+}
+
+fn mcp_discover_desktop_url() str in region {
+  probe := mcp_discover_desktop_probe()
+  if !probe.reachable { return "" }
+  env_vault := strings.trim(process.environment_or("TRACKR_VAULT", ""))
+  return mcp_resolve_vault_url(probe, env_vault)
 }
 
 fn mcp_child_environment(override_token: str, discovered_url: str) []str in region {
@@ -632,10 +726,15 @@ fn cmd_mcp_doctor(args: []const str) i32 in region {
       ok_all = false
     }
   } else {
-    desktop_url := mcp_discover_desktop_url()
+    probe := mcp_discover_desktop_probe()
     default_db := resolve_default_db_path()
-    if desktop_url.len > 0 {
-      console.println("[ok]   Trackr Desktop: reachable at {} (auto-discovered via desktop.url)", desktop_url)
+    if probe.reachable {
+      resolved := mcp_resolve_vault_url(probe, process.environment_or("TRACKR_VAULT", ""))
+      if resolved.len > 0 {
+        console.println("[ok]   Trackr Desktop: reachable at {} (auto-discovered via desktop.url)", resolved)
+      } else {
+        console.println("[ok]   Trackr Desktop: reachable at {} (auto-discovered via desktop.url)", probe.origin)
+      }
     } else if mcp_probe_trackr_url("http://127.0.0.1:7331") {
       console.println("[ok]   Trackr server: reachable at http://127.0.0.1:7331")
     } else if fs.exists(default_db) {
@@ -804,17 +903,26 @@ fn cmd_mcp(args: []const str) i32 in region {
   db_path: str = explicit_db
   base_url: str = explicit_url
   if db_path.len == 0 && base_url.len == 0 {
-    desktop_url := mcp_discover_desktop_url()
-    if desktop_url.len > 0 {
-      base_url = desktop_url
-    } else if mcp_probe_trackr_url("http://127.0.0.1:7331") {
-      base_url = "http://127.0.0.1:7331"
+    probe := mcp_discover_desktop_probe()
+    if probe.reachable {
+      base_url = probe.origin
+      if vault.len == 0 && probe.is_vaults_mode && probe.default_vault.len > 0 {
+        vault = probe.default_vault
+      }
     } else {
-      cand := resolve_default_db_path()
-      if fs.exists(cand) {
-        db_path = cand
+      local_probe := mcp_probe_trackr_meta("http://127.0.0.1:7331")
+      if local_probe.reachable {
+        base_url = local_probe.origin
+        if vault.len == 0 && local_probe.is_vaults_mode && local_probe.default_vault.len > 0 {
+          vault = local_probe.default_vault
+        }
       } else {
-        base_url = "http://127.0.0.1:7331"
+        cand := resolve_default_db_path()
+        if fs.exists(cand) {
+          db_path = cand
+        } else {
+          base_url = "http://127.0.0.1:7331"
+        }
       }
     }
   }

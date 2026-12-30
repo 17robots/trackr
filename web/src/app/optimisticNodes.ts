@@ -1,9 +1,54 @@
+import type { PropValue, TrackrNode } from "../api";
+import { shallowArrayEqual } from "../reactive";
+
 // Tracks optimistic negative node IDs while a page creation POST is in flight,
 // plus freshly created named pages that should immediately focus the body editor.
 
 const resolvedIds = new Map<number, number>();
 const pendingCreates = new Map<number, Promise<number | null>>();
 const freshNamedPages = new Set<number>();
+
+/**
+ * Merges a server-created node with any local edits the user made to the
+ * optimistic placeholder while the create POST was in flight (title, body,
+ * view_mode, models, or individual props).
+ */
+export function mergeResolvedOptimisticNode(
+  local: TrackrNode,
+  optimistic: TrackrNode,
+  created: TrackrNode,
+): TrackrNode {
+  const title = local.title !== optimistic.title ? local.title : created.title;
+  const body_md = local.body_md !== optimistic.body_md ? local.body_md : created.body_md;
+  const view_mode = local.view_mode !== optimistic.view_mode ? local.view_mode : created.view_mode;
+  const models = !shallowArrayEqual(local.models, optimistic.models) ? local.models : created.models;
+
+  let props = created.props;
+  let propsDirty = false;
+  const localProps = local.props ?? {};
+  const optProps = optimistic.props ?? {};
+  const allKeys = new Set([...Object.keys(localProps), ...Object.keys(optProps)]);
+  for (const k of allKeys) {
+    const lv = localProps[k];
+    const ov = optProps[k];
+    if (lv !== ov) {
+      if (!propsDirty) {
+        props = { ...(created.props ?? {}) };
+        propsDirty = true;
+      }
+      if (lv === undefined) delete (props as Record<string, PropValue>)[k];
+      else (props as Record<string, PropValue>)[k] = lv;
+    }
+  }
+  return {
+    ...created,
+    title,
+    body_md,
+    view_mode,
+    models,
+    props,
+  };
+}
 
 /** Registers an in-flight createNode call for an optimistic negative ID. */
 export function registerOptimisticCreate(

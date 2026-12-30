@@ -19,7 +19,7 @@ import {
 import { SelectPillLabel } from "../WikilinkText";
 import { checklistStatsOf } from "../markdownHelpers";
 import { resolveCardThumbnail } from "../pageCovers";
-import { createKeySelector, shallowArrayEqual } from "../reactive";
+import { createKeySelector, createSetSelector, shallowArrayEqual } from "../reactive";
 import { groupValueForColumn, UNASSIGNED_GROUP } from "../collectionEngine";
 import { BLOCK_DRAG_TYPE, isDragLeavingElement, readDraggedNodeIds } from "../dragTransfer";
 import type { Automation } from "../automations/model";
@@ -29,6 +29,7 @@ import { rowActionNeedsIcon } from "./rowActions";
 import { IconPlay } from "../Icons";
 
 const VIRTUAL_BOARD_COL_MIN = 80;
+const SWIMLANE_CELL_PAGE_SIZE = 24;
 const BOARD_COL_DRAG_TYPE = "application/x-trackr-board-col";
 const BOARD_HYDRATE_PER_COL = 24;
 const BOARD_HYDRATE_MAX_TOTAL = 60;
@@ -57,11 +58,18 @@ export interface BoardViewProps {
   canQuickPropChange: boolean;
   canQuickCreate: boolean;
   quickAddCol: string | null;
+  selectedIdSet?: Set<number>;
+  onToggleSelect?: (id: number, shiftKey?: boolean) => void;
+  focusedNodeId?: number | null;
   isRowFocused: (id: number) => boolean;
   isCellFocused: (key: string) => boolean;
   onSetQuickAddCol: (col: string | null) => void;
   onQuickPropChange?: (node: TrackrNode, key: string, value: PropValue) => void;
   onQuickPropsChange?: (node: TrackrNode, patch: Record<string, PropValue>) => void;
+  onBatchUpdateProps?: (
+    updates: Array<{ node: TrackrNode; patch: Record<string, PropValue> }>,
+    label?: string,
+  ) => void;
   swimlaneBy?: string;
   swimlaneFieldOptions?: string[];
   onChangeSwimlaneBy?: (field: string) => void;
@@ -133,8 +141,11 @@ export function BoardView(props: BoardViewProps) {
   const [dragOverHeaderCol, setDragOverHeaderCol] = createSignal<string | null>(null);
   const [quickAddLaneCell, setQuickAddLaneCell] = createSignal<string | null>(null);
   const [quickAddLaneText, setQuickAddLaneText] = createSignal("");
+  const [swimlaneCellLimits, setSwimlaneCellLimits] = createSignal<Record<string, number>>({});
 
   const isNodeDragging = createKeySelector(draggingNodeId);
+  const EMPTY_BOARD_SELECTED = new Set<number>();
+  const isRowSelected = createSetSelector(() => props.selectedIdSet ?? EMPTY_BOARD_SELECTED);
   const isColDragOver = createKeySelector(dragOverCol);
   const isQuickAddingCol = createKeySelector(() => props.quickAddCol);
 
@@ -341,10 +352,11 @@ export function BoardView(props: BoardViewProps) {
       ids = Number(rawId) > 0 ? [Number(rawId)] : [];
     }
     setDraggingNodeId(null);
-    if (ids.length === 0 || (!props.onQuickPropChange && !props.onQuickPropsChange)) return;
+    if (ids.length === 0 || (!props.onQuickPropChange && !props.onQuickPropsChange && !props.onBatchUpdateProps)) return;
     const nextColVal = resolveTargetColValue(colName);
     const sw = activeSwimlane();
     const nextLaneVal = laneName !== undefined ? groupValueForColumn(laneName) : undefined;
+    const updates: Array<{ node: TrackrNode; patch: Record<string, PropValue> }> = [];
     for (const id of ids) {
       const moved = props.nodes.find((x) => x.id === id);
       if (!moved) continue;
@@ -356,6 +368,14 @@ export function BoardView(props: BoardViewProps) {
         patch[sw] = nextLaneVal;
       }
       if (Object.keys(patch).length === 0) continue;
+      updates.push({ node: moved, patch });
+    }
+    if (updates.length === 0) return;
+    if (updates.length > 1 && props.onBatchUpdateProps) {
+      props.onBatchUpdateProps(updates, `Move ${updates.length} cards to ${colName}`);
+      return;
+    }
+    for (const { node: moved, patch } of updates) {
       if (props.onQuickPropsChange) {
         props.onQuickPropsChange(moved, patch);
       } else if (props.onQuickPropChange) {
@@ -381,6 +401,7 @@ export function BoardView(props: BoardViewProps) {
           "board-card",
           cover() ? "has-cover" : "",
           isNodeDragging(n.id) ? "dragging" : "",
+          isRowSelected(n.id) ? "row-selected" : "",
           props.isRowFocused(n.id) ? "row-focused" : "",
           props.highlightClassFor?.(n.id) ?? "",
         ]
@@ -451,6 +472,37 @@ export function BoardView(props: BoardViewProps) {
           }
         >
           <div class="board-card-title-row">
+            <Show when={props.onToggleSelect || props.selectedIdSet !== undefined}>
+              <input
+                type="checkbox"
+                class={
+                  isRowSelected(n.id)
+                    ? "row-check-box board-card-check visible"
+                    : "row-check-box board-card-check"
+                }
+                aria-label={`Select ${n.title || "card"}`}
+                checked={isRowSelected(n.id)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  if (props.onToggleSelect) {
+                    props.onToggleSelect(n.id, e.shiftKey);
+                  } else {
+                    props.onFocusRow(n.id);
+                    const root = e.currentTarget.closest(".base-wrap");
+                    root?.dispatchEvent(
+                      new KeyboardEvent("keydown", {
+                        key: "x",
+                        shiftKey: e.shiftKey,
+                        bubbles: true,
+                        cancelable: true,
+                      }),
+                    );
+                  }
+                }}
+                onChange={() => {}}
+              />
+            </Show>
             <div style="flex: 1; min-width: 0">{props.renderEditableTitle(n)}</div>
             <Show when={props.canQuickPropChange && props.isEditableProp && props.colNames.length > 1}>
               <div class="popover-anchor board-card-move-anchor" onClick={(e) => e.stopPropagation()}>
@@ -693,6 +745,23 @@ export function BoardView(props: BoardViewProps) {
                           const cellKey = () => `${laneName}::${colName}`;
                           const cellItems = () =>
                             swimlaneData().laneColMap.get(laneName)?.get(colName) ?? EMPTY_BOARD_NODES;
+                          const visibleCellItems = createMemo(() => {
+                            const all = cellItems();
+                            const baseLimit = swimlaneCellLimits()[cellKey()] ?? SWIMLANE_CELL_PAGE_SIZE;
+                            if (all.length <= baseLimit) return all;
+                            const fid = props.focusedNodeId;
+                            const focusIdx =
+                              fid !== undefined
+                                ? fid !== null
+                                  ? all.findIndex((n) => n.id === fid)
+                                  : -1
+                                : all.findIndex((n) => props.isRowFocused(n.id));
+                            const effLimit =
+                              focusIdx >= baseLimit ? Math.min(all.length, focusIdx + 4) : baseLimit;
+                            return all.slice(0, effLimit);
+                          });
+                          const hiddenCellCount = () =>
+                            Math.max(0, cellItems().length - visibleCellItems().length);
                           const over = () =>
                             wipLimitOf(colName) > 0 &&
                             (props.colMap.get(colName) ?? []).length > wipLimitOf(colName);
@@ -716,7 +785,7 @@ export function BoardView(props: BoardViewProps) {
                               }}
                               onDrop={(e) => dropIdsIntoCell(e, colName, laneName)}
                             >
-                              <For each={cellItems()}>
+                              <For each={visibleCellItems()}>
                                 {(n) =>
                                   renderBoardCard(
                                     n,
@@ -725,6 +794,38 @@ export function BoardView(props: BoardViewProps) {
                                   )
                                 }
                               </For>
+                              <Show when={hiddenCellCount() > 0}>
+                                <div class="board-swimlane-more-row" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    type="button"
+                                    class="board-swimlane-more-btn"
+                                    onClick={() => {
+                                      const k = cellKey();
+                                      setSwimlaneCellLimits((prev) => ({
+                                        ...prev,
+                                        [k]: (prev[k] ?? SWIMLANE_CELL_PAGE_SIZE) + SWIMLANE_CELL_PAGE_SIZE,
+                                      }));
+                                    }}
+                                  >
+                                    Show {Math.min(SWIMLANE_CELL_PAGE_SIZE, hiddenCellCount())} more ({hiddenCellCount()} left)
+                                  </button>
+                                  <Show when={hiddenCellCount() > SWIMLANE_CELL_PAGE_SIZE}>
+                                    <button
+                                      type="button"
+                                      class="board-swimlane-more-btn"
+                                      onClick={() => {
+                                        const k = cellKey();
+                                        setSwimlaneCellLimits((prev) => ({
+                                          ...prev,
+                                          [k]: cellItems().length,
+                                        }));
+                                      }}
+                                    >
+                                      All
+                                    </button>
+                                  </Show>
+                                </div>
+                              </Show>
                               <Show when={props.canQuickCreate}>
                                 <Show
                                   when={quickAddLaneCell() === cellKey()}
@@ -817,11 +918,18 @@ export function BoardView(props: BoardViewProps) {
               if (list.length < VIRTUAL_BOARD_COL_MIN) {
                 return { items: list, topPad: 0, bottomPad: 0 };
               }
+              const fid = props.focusedNodeId;
+              const focusIdx =
+                fid !== undefined
+                  ? fid !== null
+                    ? list.findIndex((n) => n.id === fid)
+                    : -1
+                  : list.findIndex((n) => props.isRowFocused(n.id));
               return virtualSliceWindow(
                 list,
                 colScroll.viewportHeight(),
                 colScroll.scrollTop(),
-                -1,
+                focusIdx,
                 VIRTUAL_BOARD_COL_MIN,
                 110,
               );
@@ -891,12 +999,21 @@ export function BoardView(props: BoardViewProps) {
                 }
                 setDraggingNodeId(null);
                 const onChange = props.onQuickPropChange;
-                if (ids.length === 0 || !onChange || !props.isEditableProp) return;
+                if (ids.length === 0 || (!onChange && !props.onBatchUpdateProps) || !props.isEditableProp) return;
                 const nextValue = resolveTargetColValue(colName);
+                const updates: Array<{ node: TrackrNode; patch: Record<string, PropValue> }> = [];
                 for (const id of ids) {
                   const moved = props.nodes.find((x) => x.id === id);
                   if (!moved || String(moved.props[props.groupKey] ?? "") === String(nextValue)) continue;
-                  onChange(moved, props.groupKey, nextValue);
+                  updates.push({ node: moved, patch: { [props.groupKey]: nextValue } });
+                }
+                if (updates.length === 0) return;
+                if (updates.length > 1 && props.onBatchUpdateProps) {
+                  props.onBatchUpdateProps(updates, `Move ${updates.length} cards to ${colName}`);
+                  return;
+                }
+                for (const { node: moved } of updates) {
+                  onChange?.(moved, props.groupKey, nextValue);
                 }
               }}
             >

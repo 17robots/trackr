@@ -169,7 +169,7 @@ fn table_columns(db: *const orm.Db, table: str) []ColumnRow in region {
 pub fn ensure_sync_tables(db: *const orm.Db) !io.IoErr in region {
   _ = try orm.exec_sql(
     db,
-    "CREATE TABLE IF NOT EXISTS sync_self (one INTEGER PRIMARY KEY CHECK (one = 1), device INTEGER NOT NULL DEFAULT 0, applying INTEGER NOT NULL DEFAULT 0, remote TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pulled_seq INTEGER NOT NULL DEFAULT 0, events_pushed INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS sync_self (one INTEGER PRIMARY KEY CHECK (one = 1), device INTEGER NOT NULL DEFAULT 0, applying INTEGER NOT NULL DEFAULT 0, logging INTEGER NOT NULL DEFAULT 0, remote TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pulled_seq INTEGER NOT NULL DEFAULT 0, events_pushed INTEGER NOT NULL DEFAULT 0)",
   )
   _ = try orm.exec_sql(db, "INSERT OR IGNORE INTO sync_self (one) VALUES (1)")
   // A crash while applying leaves nothing half-done (it is one transaction),
@@ -199,6 +199,21 @@ pub fn ensure_sync_tables(db: *const orm.Db) !io.IoErr in region {
   // device (0 for an access token), and a copy's role on home.
   try add_column_if_missing(db, "sync_devices", "account_id", "INTEGER NOT NULL DEFAULT 0")
   try add_column_if_missing(db, "sync_self", "access", "TEXT NOT NULL DEFAULT ''")
+  try add_column_if_missing(db, "sync_self", "logging", "INTEGER NOT NULL DEFAULT 0")
+  // Enable sync_log triggers automatically when this vault is a device copy,
+  // has any active paired device, or has E2EE relay sync enabled. Local-only
+  // vaults stay at logging = 0 so autosaves skip sync_log trigger writes.
+  _ = orm.exec_sql(
+    db,
+    "UPDATE sync_self SET logging = 1 WHERE one = 1 AND (device > 0 OR EXISTS (SELECT 1 FROM sync_devices WHERE revoked = 0))",
+  ) catch 0
+  relay_tbl := orm.query_sql<NameRow>(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'relay_sync'") catch []
+  if relay_tbl.len > 0 {
+    _ = orm.exec_sql(
+      db,
+      "UPDATE sync_self SET logging = 1 WHERE one = 1 AND EXISTS (SELECT 1 FROM relay_sync WHERE enabled != 0)",
+    ) catch 0
+  }
   for t in synced_tables {
     trig_buf: [12288]u8
     region replica_triggers_scratch(trig_buf[..]) {
@@ -272,7 +287,7 @@ fn install_triggers(db: *const orm.Db, table: str) !io.IoErr in region {
   pk_old := json_args("OLD", keys)
   row_old := json_row("OLD", columns)
   row_changed := row_changed_expr(columns)
-  guard: str = "(SELECT applying FROM sync_self WHERE one = 1) = 0"
+  guard: str = "(SELECT applying = 0 AND logging != 0 FROM sync_self WHERE one = 1)"
   on_device: str = "(SELECT device FROM sync_self WHERE one = 1) > 0"
   _ = try orm.exec_compiled(db, .{ sql: strings.format("DROP TRIGGER IF EXISTS sync_{}_ai", table) })
   _ = try orm.exec_compiled(db, .{ sql: strings.format("DROP TRIGGER IF EXISTS sync_{}_au", table) })
@@ -316,6 +331,30 @@ pub fn sync_self(eng: *const Engine) SyncSelf in region {
 
 pub fn is_device(eng: *const Engine) bool {
   return eng.device > 0
+}
+
+pub fn sync_logging_enabled(eng: *const Engine) bool in region {
+  rows := orm.query_sql<NumRow>(&eng.db, "SELECT logging AS seq FROM sync_self WHERE one = 1") catch []
+  return rows.len > 0 && rows[0].seq != 0
+}
+
+pub fn enable_sync_logging(eng: *Engine) {
+  _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET logging = 1 WHERE one = 1 AND logging = 0") catch 0
+}
+
+pub fn refresh_sync_logging(eng: *Engine) in region {
+  should_log := eng.device > 0
+  if !should_log {
+    devs := orm.query_sql<NumRow>(&eng.db, "SELECT COUNT(*) AS seq FROM sync_devices WHERE revoked = 0") catch []
+    if devs.len > 0 && devs[0].seq > 0 { should_log = true }
+  }
+  if !should_log {
+    rel := orm.query_sql<NumRow>(&eng.db, "SELECT enabled AS seq FROM relay_sync WHERE one = 1") catch []
+    if rel.len > 0 && rel[0].seq != 0 { should_log = true }
+  }
+  val: i64 = 0
+  if should_log { val = 1 }
+  _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET logging = {} WHERE one = 1", val) catch 0
 }
 
 // The next free id in table for this computer's id range.
@@ -594,6 +633,7 @@ pub fn revoke_device(eng: *Engine, device: i64) !io.IoErr in region {
   rows := orm.query_sql<NumRow>(&eng.db, "SELECT device AS seq FROM sync_devices WHERE device = {}", device) catch []
   if rows.len == 0 { fail .NotFound }
   _ = try orm.exec_sql(&eng.db, "UPDATE sync_devices SET revoked = 1 WHERE device = {}", device)
+  refresh_sync_logging(eng)
 }
 
 pub fn touch_device(eng: *Engine, device: i64) in region {
@@ -621,6 +661,7 @@ pub fn add_device(eng: *Engine, name: str, account: i64) JoinedDevice!io.IoErr i
     now_iso(),
     account,
   )
+  enable_sync_logging(eng)
   return .{ device: row.seq, token: token }
 }
 
@@ -638,16 +679,67 @@ pub fn last_seq(eng: *const Engine) i64 in region {
 }
 
 // Strips home-only sensitive tables (E2EE keys, secrets, tokens, connections,
-// shares, devices, automation state/runs) from a standalone SQLite vault copy
-// and vacuums it so deleted pages are purged from disk.
-pub fn redact_vault_file(path: str) !io.IoErr in region {
+// shares, devices, automation state/runs) from a standalone SQLite vault copy,
+// vacuums it so deleted pages are purged from disk, and returns the exact
+// sync_log max seq present in the snapshot before redaction.
+pub fn redact_vault_file_with_seq(path: str) i64!io.IoErr in region {
   snap := try sqlitedb.open_with_options(path, .{ caller_serialized: true })
   defer orm.close(&snap)
+  seq_rows := orm.query_sql<NumRow>(&snap, "SELECT COALESCE(MAX(seq), 0) AS seq FROM sync_log") catch []
+  snap_seq: i64 = 0
+  if seq_rows.len > 0 { snap_seq = seq_rows[0].seq }
   for t in home_only_tables {
     _ = orm.exec_sql(&snap, strings.format("DELETE FROM {}", t)) catch 0
   }
-  _ = orm.exec_sql(&snap, "UPDATE sync_self SET device = 0, applying = 0, remote = '', token = '', name = '', pulled_seq = 0, events_pushed = 0, access = ''") catch 0
+  _ = orm.exec_sql(&snap, "UPDATE sync_self SET device = 0, applying = 0, logging = 0, remote = '', token = '', name = '', pulled_seq = 0, events_pushed = 0, access = ''") catch 0
   _ = try orm.exec_sql(&snap, "VACUUM")
+  return snap_seq
+}
+
+pub fn redact_vault_file(path: str) !io.IoErr in region {
+  _ = try redact_vault_file_with_seq(path)
+}
+
+// Writes a redacted snapshot directly from an on-disk SQLite vault file using a
+// short-lived dedicated WAL snapshot handle (never blocking writers on db_gate)
+// and returns the exact snapshot-consistent sync_log seq.
+pub fn write_snapshot_with_seq_from_path(src_path: str, path: str) i64!io.IoErr in region {
+  if src_path.len == 0 || src_path == ":memory:" {
+    fail .InvalidInput
+  }
+  tmp_path := strings.format("{}.tmp-{}", path, random_token() catch "snap")
+  moved := false
+  defer {
+    if !moved {
+      fs.remove(tmp_path) catch {}
+    }
+    fs.remove(strings.format("{}-wal", tmp_path)) catch {}
+    fs.remove(strings.format("{}-shm", tmp_path)) catch {}
+  }
+  if fs.exists(tmp_path) {
+    fs.remove(tmp_path) catch {}
+  }
+  {
+    snap_db := try sqlitedb.open_with_options(src_path, .{ caller_serialized: true })
+    defer orm.close(&snap_db)
+    _ = orm.exec_sql(&snap_db, "PRAGMA busy_timeout = 5000") catch 0
+    _ = try orm.exec_sql(&snap_db, "VACUUM INTO {}", tmp_path)
+  }
+  tf := fs.open(tmp_path) catch .{}
+  if fs.is_open(&tf) {
+    fs.set_permissions(&tf, 0o600) catch {}
+    fs.close(&tf)
+  }
+  snap_seq := try redact_vault_file_with_seq(tmp_path)
+  fs.remove(strings.format("{}-wal", tmp_path)) catch {}
+  fs.remove(strings.format("{}-shm", tmp_path)) catch {}
+  try fs.rename(tmp_path, path)
+  moved = true
+  return snap_seq
+}
+
+pub fn write_snapshot_from_path(src_path: str, path: str) !io.IoErr in region {
+  _ = try write_snapshot_with_seq_from_path(src_path, path)
 }
 
 // Writes a copy of the vault for a new device to path, without home's own
@@ -655,6 +747,13 @@ pub fn redact_vault_file(path: str) !io.IoErr in region {
 // Uses a 0600 private temp file and atomic rename so an unredacted copy is
 // never exposed at path on crash or error.
 pub fn write_snapshot(eng: *const Engine, path: str) !io.IoErr in region {
+  if eng.db.dialect == .Sqlite {
+    src_path := db_path(eng)
+    if src_path.len > 0 && src_path != ":memory:" {
+      try write_snapshot_from_path(src_path, path)
+      return
+    }
+  }
   tmp_path := strings.format("{}.tmp-{}", path, random_token() catch "snap")
   moved := false
   defer {
@@ -1573,10 +1672,12 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
 }
 
 pub fn merge_push(eng: *Engine, device: i64, body: str) PushOutcome!io.IoErr in region {
+  enable_sync_logging(eng)
   return try merge_push_opts(eng, device, body, true, "", "", false)
 }
 
 pub fn merge_push_as(eng: *Engine, device: i64, body: str, role: str, username: str, is_admin: bool) PushOutcome!io.IoErr in region {
+  enable_sync_logging(eng)
   return try merge_push_opts(eng, device, body, true, role, username, is_admin)
 }
 
@@ -1853,7 +1954,7 @@ pub fn become_device(eng: *Engine, device: i64, remote: str, token: str, name: s
   _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_base")
   _ = try orm.exec_sql(
     &eng.db,
-    "UPDATE sync_self SET device = {}, applying = 0, remote = {}, token = {}, name = {}, pulled_seq = {}, events_pushed = {}, access = {}",
+    "UPDATE sync_self SET device = {}, applying = 0, logging = 1, remote = {}, token = {}, name = {}, pulled_seq = {}, events_pushed = {}, access = {}",
     device,
     remote,
     token,
@@ -1973,18 +2074,16 @@ pub fn missing_blobs(eng: *Engine, limit: usize) []str in region {
 }
 
 // Stores bytes as the blob named hash, if they hash to it.
-pub fn store_blob_bytes(eng: *const Engine, hash: str, data: []const u8) !io.IoErr in region {
+// Verifies SHA-256 and writes content-addressed blob bytes atomically into `bdir`
+// without touching SQLite or requiring db_gate.
+pub fn write_blob_bytes_to_dir(bdir: str, hash: str, data: []const u8) !io.IoErr in region {
   if !is_valid_blob_hash(hash) { fail .InvalidInput }
   digest: [32]u8
   if hex.encode_str(sha256.sum(digest[..], data)) != hash { fail .InvalidInput }
-  dir := blobs_dir(eng)
-  if !fs.exists(dir) { try fs.make_directory_all(dir) }
-  path := strings.format("{}/{}", dir, hash)
-  if fs.exists(path) {
-    clear_blob_fetch_failure(eng, hash)
-    return
-  }
-  tmp_path := strings.format("{}/.{}.tmp-{}", dir, hash, random_token() catch "t")
+  if !fs.exists(bdir) { try fs.make_directory_all(bdir) }
+  path := strings.format("{}/{}", bdir, hash)
+  if fs.exists(path) { return }
+  tmp_path := strings.format("{}/.{}.tmp-{}", bdir, hash, random_token() catch "t")
   moved := false
   defer {
     if !moved {
@@ -1994,6 +2093,10 @@ pub fn store_blob_bytes(eng: *const Engine, hash: str, data: []const u8) !io.IoE
   try fs.write_all(tmp_path, data)
   try fs.rename(tmp_path, path)
   moved = true
+}
+
+pub fn store_blob_bytes(eng: *const Engine, hash: str, data: []const u8) !io.IoErr in region {
+  try write_blob_bytes_to_dir(blobs_dir(eng), hash, data)
   clear_blob_fetch_failure(eng, hash)
 }
 

@@ -228,8 +228,7 @@ pub fn extract_attachment_index_text(mime: str, filename: str, data: []const u8)
   return ""
 }
 
-fn index_attachment_text(eng: *Engine, att: Attachment, data: []const u8) !io.IoErr in region {
-  text := extract_attachment_index_text(att.mime_type, att.filename, data)
+fn write_attachment_index_text(eng: *Engine, att: Attachment, text: str) !io.IoErr in region {
   now := now_iso()
   if att.node_id.valid {
     _ = try orm.exec_sql(
@@ -255,6 +254,103 @@ fn index_attachment_text(eng: *Engine, att: Attachment, data: []const u8) !io.Io
   }
 }
 
+pub struct PreparedBlob {
+  safe_name: str,
+  mime: str,
+  hash_hex: str,
+  size_bytes: i64,
+  index_text: str,
+}
+
+// Performs all CPU and disk work for an upload (SHA-256 digest, atomic content-
+// addressed file write, and PDF/text extraction) completely outside SQLite / db_gate.
+pub fn prepare_blob_on_disk(
+  bdir: str,
+  filename: str,
+  header_ct: str,
+  data: []const u8,
+) PreparedBlob!io.IoErr in region {
+  if data.len == 0 {
+    fail .InvalidInput
+  }
+  safe_name := sanitize_blob_filename(filename)
+  mime := infer_mime_type(safe_name, header_ct)
+
+  digest: [32]u8
+  hash_hex := hex.encode_str(sha256.sum(digest[..], data))
+
+  try fs.make_directory_all(bdir)
+  fpath := strings.format("{}/{}", bdir, hash_hex)
+  if !fs.exists(fpath) {
+    tmp_path := strings.format("{}/.{}.tmp-{}", bdir, hash_hex, random_token() catch "t")
+    moved := false
+    defer {
+      if !moved {
+        fs.remove(tmp_path) catch {}
+      }
+    }
+    try fs.write_all(tmp_path, data)
+    try fs.rename(tmp_path, fpath)
+    moved = true
+  }
+
+  index_text := extract_attachment_index_text(mime, safe_name, data)
+  return .{
+    safe_name: safe_name,
+    mime: mime,
+    hash_hex: hash_hex,
+    size_bytes: #cast(i64, data.len),
+    index_text: index_text,
+  }
+}
+
+// Persists SQLite metadata and pre-extracted search text for an already-written blob.
+pub fn commit_prepared_blob(
+  eng: *Engine,
+  workspace_id: i64,
+  node_id: orm.Null<i64>,
+  prep: *const PreparedBlob,
+) Attachment!io.IoErr in region {
+  clear_last_error(eng)
+  now := now_iso()
+  if node_id.valid {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "INSERT INTO attachments (id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
+      try next_id(eng, "attachments"),
+      workspace_id,
+      node_id.value,
+      prep.hash_hex,
+      prep.safe_name,
+      prep.mime,
+      prep.size_bytes,
+      now,
+    )
+  } else {
+    _ = try orm.exec_sql(
+      &eng.db,
+      "INSERT INTO attachments (id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, NULL, {}, {}, {}, {}, {})",
+      try next_id(eng, "attachments"),
+      workspace_id,
+      prep.hash_hex,
+      prep.safe_name,
+      prep.mime,
+      prep.size_bytes,
+      now,
+    )
+  }
+  id_row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
+  att := try orm.one_sql<Attachment>(
+    &eng.db,
+    "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE id = {}",
+    id_row.id,
+  )
+  write_attachment_index_text(eng, att, prep.index_text) catch {}
+  emit_event(eng, workspace_id, "blob_uploaded", node_id, "local", prep.safe_name) catch {}
+  eng.blobs_dirty = true
+  return att
+}
+
 pub fn save_blob(
   eng: *Engine,
   workspace_id: i64,
@@ -268,66 +364,8 @@ pub fn save_blob(
     set_last_error(eng, "empty file upload")
     fail .InvalidInput
   }
-  now := now_iso()
-  safe_name := sanitize_blob_filename(filename)
-  mime := infer_mime_type(safe_name, header_ct)
-
-  digest: [32]u8
-  hash_hex := hex.encode_str(sha256.sum(digest[..], data))
-
-  dir := blobs_dir(eng)
-  try fs.make_directory_all(dir)
-  fpath := strings.format("{}/{}", dir, hash_hex)
-  if !fs.exists(fpath) {
-    tmp_path := strings.format("{}/.{}.tmp-{}", dir, hash_hex, random_token() catch "t")
-    moved := false
-    defer {
-      if !moved {
-        fs.remove(tmp_path) catch {}
-      }
-    }
-    try fs.write_all(tmp_path, data)
-    try fs.rename(tmp_path, fpath)
-    moved = true
-  }
-
-  size_i64 := #cast(i64, data.len)
-  if node_id.valid {
-    _ = try orm.exec_sql(
-      &eng.db,
-      "INSERT INTO attachments (id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
-      try next_id(eng, "attachments"),
-      workspace_id,
-      node_id.value,
-      hash_hex,
-      safe_name,
-      mime,
-      size_i64,
-      now,
-    )
-  } else {
-    _ = try orm.exec_sql(
-      &eng.db,
-      "INSERT INTO attachments (id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at) VALUES ({}, {}, NULL, {}, {}, {}, {}, {})",
-      try next_id(eng, "attachments"),
-      workspace_id,
-      hash_hex,
-      safe_name,
-      mime,
-      size_i64,
-      now,
-    )
-  }
-  id_row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
-  att := try orm.one_sql<Attachment>(
-    &eng.db,
-    "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE id = {}",
-    id_row.id,
-  )
-  index_attachment_text(eng, att, data) catch {}
-  emit_event(eng, workspace_id, "blob_uploaded", node_id, "local", safe_name) catch {}
-  eng.blobs_dirty = true
-  return att
+  prep := try prepare_blob_on_disk(blobs_dir(eng), filename, header_ct, data)
+  return try commit_prepared_blob(eng, workspace_id, node_id, &prep)
 }
 
 // Serving metadata for a blob, optionally scoped to workspace_id (> 0) so a
@@ -392,6 +430,21 @@ pub fn list_attachments(
     "SELECT id, workspace_id, node_id, hash, filename, mime_type, size_bytes, created_at FROM attachments WHERE workspace_id = {} ORDER BY id DESC",
     workspace_id,
   )
+}
+
+// Returns distinct node IDs in a workspace that have at least one attachment
+// (uses covering index idx_attachments_ws_node).
+pub fn list_workspace_attachment_node_ids(eng: *const Engine, workspace_id: i64) []i64!io.IoErr in region {
+  rows := try orm.query_sql<IdRow>(
+    &eng.db,
+    "SELECT DISTINCT node_id AS id FROM attachments WHERE workspace_id = {} AND node_id IS NOT NULL ORDER BY node_id",
+    workspace_id,
+  )
+  out := #alloc([]i64, rows.len)
+  for i in 0..rows.len {
+    out[i] = rows[i].id
+  }
+  return out
 }
 
 pub fn delete_attachment(eng: *Engine, workspace_id: i64, id: i64) !io.IoErr in region {

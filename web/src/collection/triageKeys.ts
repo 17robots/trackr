@@ -1,9 +1,65 @@
+import { isComputedField, type TrackrNode } from "../api";
 import { writeClipboardText } from "../clipboardText";
 import { hasActiveTextSelection, hasOpenOverlayBackdrop, isTypingTarget } from "../shortcuts";
 import type { CollectionCtx } from "./context";
 import { fieldValueOf, groupValueForColumn } from "../collectionEngine";
 import { formatTableRangeTsv } from "./collectionHelpers";
 import { runPageKey } from "../pageKeys";
+
+/** Picks the best surviving neighbor card ID after deleting card(s) in Board view. */
+export function computePostDeleteBoardFocus(
+  cols: ReadonlyArray<readonly [string, readonly TrackrNode[]]>,
+  cIdx: number,
+  rIdx: number,
+  deletedIds: ReadonlySet<number>,
+): number | null {
+  const colItems = cIdx >= 0 && cIdx < cols.length ? cols[cIdx][1] : [];
+  const nextInCol = colItems.slice(Math.max(0, rIdx + 1)).find((item) => !deletedIds.has(item.id));
+  if (nextInCol) return nextInCol.id;
+  for (let i = Math.min(rIdx - 1, colItems.length - 1); i >= 0; i -= 1) {
+    if (!deletedIds.has(colItems[i].id)) return colItems[i].id;
+  }
+  for (let step = 1; step < cols.length; step += 1) {
+    const right = cIdx + step;
+    if (right < cols.length) {
+      const hit = cols[right][1].find((item) => !deletedIds.has(item.id));
+      if (hit) return hit.id;
+    }
+    const left = cIdx - step;
+    if (left >= 0) {
+      const hit = cols[left][1].find((item) => !deletedIds.has(item.id));
+      if (hit) return hit.id;
+    }
+  }
+  for (const [, items] of cols) {
+    const hit = items.find((item) => !deletedIds.has(item.id));
+    if (hit) return hit.id;
+  }
+  return null;
+}
+
+/** Computes selected IDs for a Shift-range step between `anchorId` and `targetId`. */
+export function computeRangeSelectionIds(
+  orderedIds: readonly number[],
+  anchorId: number,
+  targetId: number,
+  baseSelection?: ReadonlySet<number>,
+): number[] {
+  const i0 = orderedIds.indexOf(anchorId);
+  const i1 = orderedIds.indexOf(targetId);
+  const merged = new Set<number>(baseSelection ?? []);
+  if (i0 < 0 || i1 < 0) {
+    merged.add(anchorId);
+    merged.add(targetId);
+    return Array.from(merged);
+  }
+  const lo = Math.min(i0, i1);
+  const hi = Math.max(i0, i1);
+  for (let i = lo; i <= hi; i += 1) {
+    merged.add(orderedIds[i]);
+  }
+  return Array.from(merged);
+}
 
 // Keyboard handling for a collection (`.base-wrap` keydown, and window
 // keydown while the collection is keyboard-active): search, menus, view
@@ -49,6 +105,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     isSharedModelField,
     poolNodes,
     effectiveModelForm,
+    fieldByCol,
     viewsList,
     activeView,
     allColumns,
@@ -79,6 +136,22 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     triggerQuickAddFocus,
   } = deps;
   let pendingVimG = 0;
+  let rangeAnchorId: number | null = null;
+  let preRangeSelection = new Set<number>();
+
+  function clearRangeAnchor() {
+    rangeAnchorId = null;
+    preRangeSelection = new Set<number>();
+  }
+
+  function applyShiftRangeStep(ordered: readonly TrackrNode[], fromId: number | null, toId: number) {
+    if (rangeAnchorId === null) {
+      rangeAnchorId = fromId ?? toId;
+      preRangeSelection = new Set(selectedIds());
+    }
+    const orderedIds = ordered.map((r) => r.id);
+    setSelectedIds(computeRangeSelectionIds(orderedIds, rangeAnchorId, toId, preRangeSelection));
+  }
 
   const OWN_FOCUS_VIEWS = new Set([
     "calendar",
@@ -258,7 +331,30 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       }
     }
 
+    // Ctrl/⌘+A -> Select all visible items in Table, List, Cards, or Board
+    if (mod && !e.shiftKey && !e.altKey && low === "a" && !OWN_FOCUS_VIEWS.has(vType)) {
+      const allVisible =
+        vType === "board"
+          ? board().columns.flatMap(([, items]) => items)
+          : navRows();
+      if (allVisible.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearRangeAnchor();
+        setSelectedIds(allVisible.map((r) => r.id));
+        return;
+      }
+    }
+
     if (mod) return;
+
+    // Explicit parent navigation via Alt+ArrowUp from anywhere inside a collection page
+    if (e.altKey && !e.shiftKey && e.key === "ArrowUp" && props.pageKeys) {
+      e.preventDefault();
+      e.stopPropagation();
+      props.pageKeys().openParent();
+      return;
+    }
 
     // On a page whose body is this collection, the page keys act on the page until a row
     // is focused or selected. Movement keys (h/j/k/l or arrows) step straight into the view.
@@ -289,19 +385,41 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       if (runPageKey(e, props.pageKeys())) return;
     }
 
-    // Backspace on a collection page always bumps back to the parent page (even when a row
-    // is focused), except when deleting a selected Calendar event or editing an input/popover.
-    if (
-      e.key === "Backspace" &&
-      !e.shiftKey &&
-      !e.altKey &&
-      props.pageKeys &&
-      !(vType === "calendar" && refs.root?.querySelector(".calendar-view[data-cal-focus='event']"))
-    ) {
-      e.preventDefault();
-      e.stopPropagation();
-      props.pageKeys().openParent();
-      return;
+    // Backspace when a specific property cell is focused clears that cell instead of
+    // leaving the collection page; otherwise Backspace on a collection page navigates up
+    // to the parent page (except when deleting a selected Calendar event).
+    if (e.key === "Backspace" && !e.shiftKey && !e.altKey) {
+      const curId = focusedNodeId();
+      if (curId !== null && focusedColIdx() > 0 && !OWN_FOCUS_VIEWS.has(vType)) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (props.onQuickPropChange) {
+          const focusedRow = navRows().find((r) => r.id === curId) ?? visibleNodes().find((r) => r.id === curId);
+          const cols =
+            vType === "list"
+              ? listPreviewCols()
+              : vType === "board"
+                ? visibleColumns().filter((k) => k !== board().groupKey)
+                : visibleColumns();
+          const col = cols[focusedColIdx() - 1];
+          if (focusedRow && col && col !== "page" && col !== "collection" && col !== "view") {
+            const fld = fieldByCol(col);
+            if (!fld || !isComputedField(fld)) {
+              props.onQuickPropChange(focusedRow, col, fld?.widget === "checkbox" ? false : "");
+            }
+          }
+        }
+        return;
+      }
+      if (
+        props.pageKeys &&
+        !(vType === "calendar" && refs.root?.querySelector(".calendar-view[data-cal-focus='event']"))
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.pageKeys().openParent();
+        return;
+      }
     }
 
     // Add item shortcuts: n / a / i focus inline quick-add; Shift+N opens full prefilled Create Modal
@@ -548,6 +666,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       if (selectedIds().length > 0) {
         e.preventDefault();
         e.stopPropagation();
+        clearRangeAnchor();
         setSelectedIds([]);
         refocusCollection();
         return;
@@ -681,8 +800,10 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       }
       const focused = cIdx >= 0 ? cols[cIdx][1][rIdx] : null;
 
-      if (e.altKey && focused && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-        const nextColIdx = cIdx + (e.key === "ArrowLeft" ? -1 : 1);
+      const isBoardMoveLeft = e.key === "ArrowLeft" || low === "h" || e.code === "KeyH";
+      const isBoardMoveRight = e.key === "ArrowRight" || low === "l" || e.code === "KeyL";
+      if (e.altKey && !e.shiftKey && focused && (isBoardMoveLeft || isBoardMoveRight)) {
+        const nextColIdx = cIdx + (isBoardMoveLeft ? -1 : 1);
         if (
           nextColIdx >= 0 &&
           nextColIdx < cols.length &&
@@ -709,17 +830,26 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
         e.stopPropagation();
         if (cIdx < 0) {
           const first = cols.find(([, items]) => items.length > 0)?.[1][0];
-          if (first) focusItemId(first.id);
+          if (first) {
+            if (e.shiftKey) applyShiftRangeStep(cols.find(([, items]) => items.length > 0)![1], first.id, first.id);
+            else clearRangeAnchor();
+            focusItemId(first.id);
+          }
         } else {
           const items = cols[cIdx][1];
-          if (rIdx >= items.length - 1 && props.onExitDown) {
+          if (!e.shiftKey && rIdx >= items.length - 1 && props.onExitDown) {
+            clearRangeAnchor();
             setFocusedNodeId(null);
             refs.root?.blur();
             props.onExitDown();
             return;
           }
           const next = items[Math.min(rIdx + 1, items.length - 1)];
-          if (next) focusItemId(next.id);
+          if (next) {
+            if (e.shiftKey) applyShiftRangeStep(items, focused?.id ?? null, next.id);
+            else clearRangeAnchor();
+            focusItemId(next.id);
+          }
         }
         return;
       }
@@ -727,16 +857,22 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
         e.preventDefault();
         e.stopPropagation();
         if (cIdx < 0) {
-          if (props.onExitUp) {
+          if (!e.shiftKey && props.onExitUp) {
+            clearRangeAnchor();
             setFocusedNodeId(null);
             refs.root?.blur();
             props.onExitUp();
             return;
           }
           const first = cols.find(([, items]) => items.length > 0)?.[1][0];
-          if (first) focusItemId(first.id);
+          if (first) {
+            if (e.shiftKey) applyShiftRangeStep(cols.find(([, items]) => items.length > 0)![1], first.id, first.id);
+            else clearRangeAnchor();
+            focusItemId(first.id);
+          }
         } else {
-          if (rIdx <= 0 && props.onExitUp) {
+          if (!e.shiftKey && rIdx <= 0 && props.onExitUp) {
+            clearRangeAnchor();
             setFocusedNodeId(null);
             refs.root?.blur();
             props.onExitUp();
@@ -744,13 +880,18 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
           }
           const items = cols[cIdx][1];
           const prev = items[Math.max(rIdx - 1, 0)];
-          if (prev) focusItemId(prev.id);
+          if (prev) {
+            if (e.shiftKey) applyShiftRangeStep(items, focused?.id ?? null, prev.id);
+            else clearRangeAnchor();
+            focusItemId(prev.id);
+          }
         }
         return;
       }
       if (e.key === "ArrowRight" || low === "l") {
         e.preventDefault();
         e.stopPropagation();
+        clearRangeAnchor();
         for (let i = (cIdx < 0 ? 0 : cIdx + 1); i < cols.length; i += 1) {
           if (cols[i][1].length > 0) {
             focusItemId(cols[i][1][Math.min(Math.max(rIdx, 0), cols[i][1].length - 1)].id);
@@ -762,6 +903,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       if (e.key === "ArrowLeft" || low === "h") {
         e.preventDefault();
         e.stopPropagation();
+        clearRangeAnchor();
         for (let i = (cIdx < 0 ? cols.length - 1 : cIdx - 1); i >= 0; i -= 1) {
           if (cols[i][1].length > 0) {
             focusItemId(cols[i][1][Math.min(Math.max(rIdx, 0), cols[i][1].length - 1)].id);
@@ -796,12 +938,29 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       } else if (low === "x") {
         e.preventDefault();
         e.stopPropagation();
-        toggleSelectRow(focused.id);
-      } else if (e.key === "Delete" && props.onDeleteNode) {
+        clearRangeAnchor();
+        toggleSelectRow(focused.id, e.shiftKey);
+      } else if (e.key === "Delete" && (props.onDeleteNode || props.onBulkDeleteNodes)) {
         e.preventDefault();
         e.stopPropagation();
-        props.onDeleteNode(focused);
-        setFocusedNodeId(null);
+        clearRangeAnchor();
+        const sel = selectedIds();
+        if (sel.length > 0 && props.onBulkDeleteNodes) {
+          const selSet = new Set(sel);
+          const targets = visibleNodes().filter((n) => selSet.has(n.id));
+          if (targets.length > 0) {
+            const fallback = computePostDeleteBoardFocus(cols, cIdx, rIdx, selSet);
+            props.onBulkDeleteNodes(targets);
+            setSelectedIds([]);
+            setFocusedNodeId(fallback);
+            return;
+          }
+        }
+        if (props.onDeleteNode) {
+          const fallback = computePostDeleteBoardFocus(cols, cIdx, rIdx, new Set([focused.id]));
+          props.onDeleteNode(focused);
+          setFocusedNodeId(fallback);
+        }
       }
       return;
     }
@@ -823,6 +982,28 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
         focusItemId(focusedNodeId(), focusedColIdx() + dir);
       }
       return;
+    }
+
+    // Alt+Delete clears the focused editable property cell's value.
+    if (
+      e.altKey &&
+      !e.shiftKey &&
+      e.key === "Delete" &&
+      focusedColIdx() > 0 &&
+      props.onQuickPropChange
+    ) {
+      const focusedRow = curId !== null ? rows.find((r) => r.id === curId) : null;
+      const cols = vType === "list" ? listPreviewCols() : visibleColumns();
+      const col = cols[focusedColIdx() - 1];
+      if (focusedRow && col && col !== "page" && col !== "collection" && col !== "view") {
+        const fld = fieldByCol(col);
+        if (!fld || !isComputedField(fld)) {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onQuickPropChange(focusedRow, col, fld?.widget === "checkbox" ? false : "");
+          return;
+        }
+      }
     }
 
     if (e.altKey) return;
@@ -848,33 +1029,45 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
         e.preventDefault();
         e.stopPropagation();
         const colsPerRow = measureCardsPerRow();
-        if (curIdx >= 0 && curIdx + colsPerRow >= rows.length) {
+        if (!e.shiftKey && curIdx >= 0 && curIdx + colsPerRow >= rows.length) {
           if (remainingCount() > 0 && focusLoadMoreBar()) return;
           if (props.onExitDown) {
+            clearRangeAnchor();
             setFocusedNodeId(null);
             refs.root?.blur();
             props.onExitDown();
             return;
           }
         }
-        const nextIdx = curIdx < 0 ? 0 : Math.min(curIdx + colsPerRow, rows.length - 1);
+        const step = e.shiftKey ? 1 : colsPerRow;
+        const nextIdx = curIdx < 0 ? 0 : Math.min(curIdx + step, rows.length - 1);
         const next = rows[nextIdx];
-        if (next) focusItemId(next.id, 0);
+        if (next) {
+          if (e.shiftKey) applyShiftRangeStep(rows, curId, next.id);
+          else clearRangeAnchor();
+          focusItemId(next.id, 0);
+        }
         return;
       }
       if (e.key === "ArrowUp" || low === "k") {
         e.preventDefault();
         e.stopPropagation();
         const colsPerRow = measureCardsPerRow();
-        if ((curIdx <= 0 || curIdx < colsPerRow) && props.onExitUp) {
+        if (!e.shiftKey && (curIdx <= 0 || curIdx < colsPerRow) && props.onExitUp) {
+          clearRangeAnchor();
           setFocusedNodeId(null);
           refs.root?.blur();
           props.onExitUp();
           return;
         }
-        const prevIdx = curIdx < 0 ? 0 : Math.max(curIdx - colsPerRow, 0);
+        const step = e.shiftKey ? 1 : colsPerRow;
+        const prevIdx = curIdx < 0 ? 0 : Math.max(curIdx - step, 0);
         const prev = rows[prevIdx];
-        if (prev) focusItemId(prev.id, 0);
+        if (prev) {
+          if (e.shiftKey) applyShiftRangeStep(rows, curId, prev.id);
+          else clearRangeAnchor();
+          focusItemId(prev.id, 0);
+        }
         return;
       }
       if (e.key === "Tab") {
@@ -911,9 +1104,10 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       if (e.key === "ArrowDown" || low === "j") {
         e.preventDefault();
         e.stopPropagation();
-        if (curIdx >= rows.length - 1) {
+        if (!e.shiftKey && curIdx >= rows.length - 1) {
           if (remainingCount() > 0 && focusLoadMoreBar()) return;
           if (props.onExitDown) {
+            clearRangeAnchor();
             setFocusedNodeId(null);
             refs.root?.blur();
             props.onExitDown();
@@ -921,20 +1115,29 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
           }
         }
         const next = rows[curIdx < 0 ? 0 : Math.min(curIdx + 1, rows.length - 1)];
-        if (next) focusItemId(next.id, clampedCol);
+        if (next) {
+          if (e.shiftKey) applyShiftRangeStep(rows, curId, next.id);
+          else clearRangeAnchor();
+          focusItemId(next.id, clampedCol);
+        }
         return;
       }
       if (e.key === "ArrowUp" || low === "k") {
         e.preventDefault();
         e.stopPropagation();
-        if (curIdx <= 0 && props.onExitUp) {
+        if (!e.shiftKey && curIdx <= 0 && props.onExitUp) {
+          clearRangeAnchor();
           setFocusedNodeId(null);
           refs.root?.blur();
           props.onExitUp();
           return;
         }
         const prev = rows[curIdx <= 0 ? 0 : curIdx - 1];
-        if (prev) focusItemId(prev.id, clampedCol);
+        if (prev) {
+          if (e.shiftKey) applyShiftRangeStep(rows, curId, prev.id);
+          else clearRangeAnchor();
+          focusItemId(prev.id, clampedCol);
+        }
         return;
       }
       if (e.key === "ArrowRight" || low === "l") {
@@ -988,12 +1191,30 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
           return;
         }
       }
-      if (!e.shiftKey && props.onDeleteNode) {
+      if (!e.shiftKey && (props.onDeleteNode || props.onBulkDeleteNodes)) {
         e.preventDefault();
         e.stopPropagation();
-        const fallback = rows[curIdx + 1]?.id ?? rows[curIdx - 1]?.id ?? null;
-        props.onDeleteNode(focused);
-        setFocusedNodeId(fallback);
+        const sel = selectedIds();
+        if (sel.length > 0 && props.onBulkDeleteNodes) {
+          const selSet = new Set(sel);
+          const targets = visibleNodes().filter((n) => selSet.has(n.id));
+          if (targets.length > 0) {
+            const remaining = rows.filter((r) => !selSet.has(r.id));
+            const fallback =
+              rows.slice(curIdx + 1).find((r) => !selSet.has(r.id))?.id ??
+              remaining[remaining.length - 1]?.id ??
+              null;
+            props.onBulkDeleteNodes(targets);
+            setSelectedIds([]);
+            setFocusedNodeId(fallback);
+            return;
+          }
+        }
+        if (props.onDeleteNode) {
+          const fallback = rows[curIdx + 1]?.id ?? rows[curIdx - 1]?.id ?? null;
+          props.onDeleteNode(focused);
+          setFocusedNodeId(fallback);
+        }
       }
     }
   }

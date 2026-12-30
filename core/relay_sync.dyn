@@ -131,8 +131,12 @@ pub fn configure_relay_sync(eng: *Engine, cfg: RelaySyncConfig) !io.IoErr in reg
     init_flag,
   )
   if cfg.enabled != 0 && cfg.device_id > 0 {
-    _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET device = {} WHERE one = 1", cfg.device_id)
+    _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET device = {}, logging = 1 WHERE one = 1", cfg.device_id)
     eng.device = cfg.device_id
+  } else if cfg.enabled != 0 {
+    enable_sync_logging(eng)
+  } else {
+    refresh_sync_logging(eng)
   }
 }
 
@@ -155,6 +159,7 @@ pub fn disconnect_relay_sync(eng: *Engine) !io.IoErr in region {
     eng.device = 0
   }
   try orm.commit(&tx)
+  refresh_sync_logging(eng)
 }
 
 pub fn update_relay_sync_progress(

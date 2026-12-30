@@ -38,6 +38,7 @@ import { rowActionsForNode } from "./rowActions";
 import { highlightClass, matchHighlightColor } from "./highlightRules";
 import { createKeySelector, shallowArrayEqual } from "../reactive";
 import { compileFilterScript } from "../formulas";
+import { getBodyLow } from "../searchEngine";
 import type { CollectionProps } from "../CollectionViews";
 import {
   buildTableSubItemTree,
@@ -609,13 +610,13 @@ export function createCollectionState(props: CollectionProps) {
     { equals: (a, b) => a === b || (a !== null && b !== null && shallowArrayEqual(a, b)) },
   );
 
-  const EMPTY_SERVER_ROWS: TrackrNode[] = [];
-
   const visibleNodes = createMemo(
     () => {
-      // Short-circuit client-side filter + sort pipeline when server-side `/query` is active!
+      // Short-circuit client-side filter + sort pipeline once server-side `/query` rows have arrived;
+      // while the first server query is in flight, render local rows immediately so the table never flashes blank.
       if (isServerQueryActive()) {
-        return mergedServerRows() ?? EMPTY_SERVER_ROWS;
+        const serverRows = mergedServerRows();
+        if (serverRows !== null) return serverRows;
       }
       const cur = activeView();
       const q = searchQuery().trim().toLowerCase();
@@ -668,7 +669,7 @@ export function createCollectionState(props: CollectionProps) {
         }
         if (!q) return true;
         if (n.title.toLowerCase().includes(q)) return true;
-        if (n.body_md.toLowerCase().includes(q)) return true;
+        if (getBodyLow(n).includes(q)) return true;
         for (const col of cols) {
           const v = fieldValueOf(n, col, pool, form, forms, collectionNames);
           if (v.toLowerCase().includes(q)) return true;
@@ -696,7 +697,6 @@ export function createCollectionState(props: CollectionProps) {
     () => {
       const serverRows = mergedServerRows();
       if (serverRows !== null) return serverRows;
-      if (isServerQueryActive()) return EMPTY_SERVER_ROWS;
       const all = visibleNodes();
       const lim = effectiveLimit();
       if (lim <= 0 || all.length <= lim) return all;

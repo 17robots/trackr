@@ -68,8 +68,8 @@ pub fn promote_collection_block(eng: *Engine, workspace_id: i64, block_id: i64, 
   host := blk.container_id
   now := now_iso()
 
-  tx := try orm.begin(&eng.db)
-  defer orm.rollback_if_open(&tx)
+  tx := try begin_tx(eng)
+  defer rollback_tx_if_open(eng, &tx)
 
   page_id := try next_id(eng, "nodes")
   _ = try orm.exec_sql(
@@ -135,10 +135,11 @@ pub fn promote_collection_block(eng: *Engine, workspace_id: i64, block_id: i64, 
       workspace_id,
       host,
     )
+    try emit_event(eng, workspace_id, "node.updated", orm.some<i64>(host), actor, "{}")
   }
-  try emit_event(eng, workspace_id, "block.updated", orm.some<i64>(host), actor, "{}")
-  try emit_event(eng, workspace_id, "block.updated", orm.some<i64>(page_id), actor, "{}")
-  try orm.commit(&tx)
+  try emit_event(eng, workspace_id, "block.updated", orm.some<i64>(host), actor, strings.format("{{\"block_id\":{}}}", tile_id))
+  try emit_event(eng, workspace_id, "block.updated", orm.some<i64>(page_id), actor, strings.format("{{\"block_id\":{}}}", block_id))
+  try commit_tx(eng, &tx)
 
   return try get_node(eng, workspace_id, page_id)
 }

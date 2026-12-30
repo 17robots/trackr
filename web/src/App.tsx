@@ -59,7 +59,7 @@ import { createServerSync, nextReconnectDelayMs } from "./app/serverSync";
 import { setAiBridge } from "./aiBridge";
 import { setNodeBodyFetcher } from "./reportStudio/bodyFetcher";
 import { clearChecklistStatsCache } from "./markdownHelpers";
-import { clearBodyLowCache } from "./searchEngine";
+import { clearBodyLowCache } from "./app/bodyLowCache";
 import { setUndoHost } from "./undoHost";
 import { createBrowserSync } from "./app/browserSync";
 import { createOverlayState } from "./app/overlayState";
@@ -83,7 +83,7 @@ import {
   hydrateOfflineAttachmentUrls,
   subscribeOfflineAttachments,
 } from "./app/offlineAttachments";
-import { mergeConflictBodies, type ConflictInfo } from "./conflicts";
+import type { ConflictInfo } from "./conflicts";
 
 const OfflineConflictModal = lazy(() => import("./modals/ConflictDiffModal"), {
   export: "ConflictDiffModal",
@@ -110,8 +110,7 @@ import { AppMainPane, type AppMainPaneCtx } from "./AppMainPane";
 import { AppSplitPane, type AppSplitPaneCtx } from "./AppSplitPane";
 import { PaneContent } from "./PaneContent";
 import type { RightSidebarTab } from "./RightSidebar";
-import { createPageCollabSession } from "./app/collabClient";
-import { mergeText3 } from "./app/merge3";
+import type { createPageCollabSession } from "./app/collabClient";
 import { setActiveCollectionQueryRunner } from "./app/serverQuery";
 import {
   COLLAB_CRDT_LOCAL_OPS_EVENT,
@@ -129,7 +128,7 @@ import {
   type CollabLocalPatchDetail,
   type RemoteCollabCursor,
 } from "./editor/collabEvents";
-import { type CrdtOp, hashBaseText } from "./editor/textCrdt";
+import type { CrdtOp } from "./editor/textCrdt";
 import { CURSOR_POS_EVENT, type CursorPosDetail } from "./editor/editorCommands";
 import { SAVE_TRANSCLUDED_NODE_EVENT, type SaveTranscludedNodeDetail } from "./editor/transclusion";
 import { OPEN_INLINE_COMMENT_EVENT, PAGE_COMMENTS_PROP_KEY } from "./pageComments";
@@ -167,6 +166,7 @@ import {
   fetchDesktopState,
   foreignBearerFor,
   isForeignUrl,
+  isLoopbackOrigin,
   loadDesktopRemoteVault,
   loadServerTokens,
   persistDesktopState,
@@ -264,7 +264,7 @@ export function App() {
 
   const {
     undoStack, toastMsg, setToastMsg, toastCanUndo, setToastCanUndo, confirmDialog,
-    setConfirmDialog, askConfirm, showToast, pushHistory, dropHistory, performUndo, performRedo, isNewestHistory,
+    setConfirmDialog, askConfirm, showToast, pushHistory, runHistoryGroup, dropHistory, performUndo, performRedo, isNewestHistory,
     canUndo, canRedo,
   } = createFeedback({ setGlobalError });
   TrackrClient.onViewOnly = () => showToast(VIEW_ONLY_MESSAGE);
@@ -295,13 +295,13 @@ export function App() {
 
   const {
     effectiveSaveStatus, client, markLocalMutation, drainEventCursor, trackMutations, startPolling,
-    getCachedClient, setCachedClient, setEventCursorReady, setLastSyncedEventSeq,
+    catchUpViaDelta, getCachedClient, setCachedClient, setEventCursorReady, setLastSyncedEventSeq,
   } = createServerSync({
     activeUrl, workspace, connected, connecting, setRawNodes, nodesById, setAllBlocks,
     isBodyDirty: (key) => bodySaves.isDirty(key),
     onWorkspacePulled: (ws, askedAt) => applyPulledSettings(ws, askedAt),
     onDisconnected: () => setConnected(false),
-    onRemoteEvents: () => autoActions.notifyRemoteEvents(),
+    onRemoteEvents: (sseConnected) => autoActions.notifyRemoteEvents(sseConnected),
   });
   const {
     bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, bodiesSettled, isBodyDirty, bodyOf, restoreText,
@@ -389,9 +389,11 @@ export function App() {
     handleNewItemSubmit: submitNewItemOnline,
   } = createNewItemActions({
     currentPageId, nodesById, allBlocks, formsByModel, workspace, client, setNodes,
-    showToast, setAllBlocks,
+    showToast, setAllBlocks, setGlobalError,
     recordRecent: (id) => recordRecent(id),
     openNode: (n) => openNode(n),
+    takeOptimisticId,
+    reconcileOptimisticNodeId: (oldId, newId) => reconcileOptimisticNodeId(oldId, newId),
     pageTemplates,
     createFromTemplate: (tpl, opts) => createFromTemplate(tpl, opts),
   });
@@ -522,6 +524,7 @@ export function App() {
       role: "original",
       original: c.serverNode,
       copy: localCopy,
+      baseBody: c.localEdit.baseBody,
       source: "this device (offline)",
       allCopies: [localCopy],
       isOffline: true,
@@ -532,44 +535,107 @@ export function App() {
     c: OfflineEditConflict,
     choice: "keep_server" | "use_local" | "merge",
     mergedBody?: string,
+    resolved?: { body_md: string; title?: string; propsPatch: Record<string, unknown> },
   ) {
     try {
+      const serverSnapshot = c.serverNode;
+      const localTitle = c.localEdit.title ?? serverSnapshot.title;
+      const localBody = c.localEdit.body_md ?? serverSnapshot.body_md;
+      const localProps: Record<string, PropValue> = {
+        ...(c.localEdit.props ?? {}),
+        ...(c.localEdit.icon !== undefined ? { _icon: c.localEdit.icon } : {}),
+      };
+      const serverPropsForLocalKeys: Record<string, PropValue> = {};
+      for (const k of Object.keys(localProps)) {
+        serverPropsForLocalKeys[k] = (serverSnapshot.props?.[k] ?? null) as PropValue;
+      }
+
       if (choice === "keep_server") {
         dropOfflineEdit(c.url, c.wsId, c.nodeId);
-        setNodes((prev) => prev.map((n) => (n.id === c.serverNode.id ? c.serverNode : n)));
-        showToast(`Kept server version of "${c.serverNode.title}"`);
+        setNodes((prev) => prev.map((n) => (n.id === serverSnapshot.id ? serverSnapshot : n)));
+        pushHistory({
+          label: `Keep server version of "${serverSnapshot.title}"`,
+          undo: async () => {
+            const restorePatch: { title?: string; body_md?: string; props?: Record<string, PropValue> } = {};
+            if (c.localEdit.title !== undefined) restorePatch.title = localTitle;
+            if (c.localEdit.body_md !== undefined) restorePatch.body_md = localBody;
+            if (Object.keys(localProps).length > 0) restorePatch.props = localProps;
+            const r = await client().updateNode(c.wsId, c.nodeId, restorePatch);
+            setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
+          },
+          redo: async () => {
+            const redoPatch: { title?: string; body_md?: string; props?: Record<string, PropValue> } = {
+              title: serverSnapshot.title,
+              body_md: serverSnapshot.body_md,
+              ...(Object.keys(serverPropsForLocalKeys).length > 0 ? { props: serverPropsForLocalKeys } : {}),
+            };
+            const r = await client().updateNode(c.wsId, c.nodeId, redoPatch);
+            setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
+          },
+        });
+        showToast(`Kept server version of "${serverSnapshot.title}"`, true);
       } else {
         const patch: { title?: string; body_md?: string; props?: Record<string, PropValue> } = {};
-        const mergedProps: Record<string, PropValue> = {
-          ...(c.localEdit.props ?? {}),
-          ...(c.localEdit.icon !== undefined ? { _icon: c.localEdit.icon } : {}),
-        };
         if (choice === "use_local") {
           if (c.localEdit.title !== undefined) patch.title = c.localEdit.title;
           if (c.localEdit.body_md !== undefined) patch.body_md = c.localEdit.body_md;
-          if (Object.keys(mergedProps).length > 0) patch.props = mergedProps;
+          if (Object.keys(localProps).length > 0) patch.props = localProps;
+        } else if (resolved) {
+          patch.body_md = resolved.body_md;
+          if (resolved.title !== undefined && resolved.title !== serverSnapshot.title) {
+            patch.title = resolved.title;
+          }
+          if (Object.keys(resolved.propsPatch).length > 0) {
+            patch.props = resolved.propsPatch as Record<string, PropValue>;
+          }
         } else {
+          const { mergeConflictBodies } = await import("./conflicts");
           patch.body_md =
             mergedBody ??
             mergeConflictBodies(
-              c.serverNode.body_md,
-              c.localEdit.body_md ?? c.serverNode.body_md,
+              serverSnapshot.body_md,
+              c.localEdit.body_md ?? serverSnapshot.body_md,
               "this device (offline)",
             );
-          if (c.localEdit.title !== undefined && c.localEdit.title !== c.serverNode.title) {
+          if (c.localEdit.title !== undefined && c.localEdit.title !== serverSnapshot.title) {
             patch.title = c.localEdit.title;
           }
-          if (Object.keys(mergedProps).length > 0) {
-            patch.props = mergedProps;
+          if (Object.keys(localProps).length > 0) {
+            patch.props = localProps;
           }
         }
         const updated = await client().updateNode(c.wsId, c.nodeId, patch);
         dropOfflineEdit(c.url, c.wsId, c.nodeId);
         setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        const undoPatch: { title?: string; body_md?: string; props?: Record<string, PropValue> } = {};
+        if (patch.title !== undefined) undoPatch.title = serverSnapshot.title;
+        if (patch.body_md !== undefined) undoPatch.body_md = serverSnapshot.body_md;
+        if (patch.props) {
+          const prevProps: Record<string, PropValue> = {};
+          for (const k of Object.keys(patch.props)) {
+            prevProps[k] = (serverSnapshot.props?.[k] ?? null) as PropValue;
+          }
+          undoPatch.props = prevProps;
+        }
+        pushHistory({
+          label:
+            choice === "merge"
+              ? `Merge offline & server versions of "${updated.title}"`
+              : `Use offline version of "${updated.title}"`,
+          undo: async () => {
+            const r = await client().updateNode(c.wsId, c.nodeId, undoPatch);
+            setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
+          },
+          redo: async () => {
+            const r = await client().updateNode(c.wsId, c.nodeId, patch);
+            setNodes((prev) => prev.map((n) => (n.id === r.id ? r : n)));
+          },
+        });
         showToast(
           choice === "merge"
             ? `Merged offline & server versions of "${updated.title}"`
             : `Saved your offline version of "${updated.title}"`,
+          true,
         );
       }
       notifiedConflictKeys.delete(offlineConflictKey(c));
@@ -871,9 +937,20 @@ export function App() {
     setSplitPickerOpen,
   });
 
-  const { intakeFormId, openIntakeForm, closeIntakeForm, setSuppressHashPush } = createBrowserSync({
+  const { intakeFormId, openIntakeForm, closeIntakeForm, setSuppressHashPush, replaceNextHashUpdate } = createBrowserSync({
     workspace, connected, activeUrl, focusedTab, currentPageId, nodesById,
-    openNode: (n) => openNode(n),
+    openNode: (n, opts) => openNode(n, opts),
+    focusTabForNode: (nodeId) => {
+      const existing = tabs().find((t) => t.containerTab === "page" && t.containerId === nodeId);
+      if (!existing) return false;
+      if (splitTabId() === existing.id) {
+        setActivePane("split");
+      } else {
+        setActiveTabId(existing.id);
+        setActivePane("primary");
+      }
+      return true;
+    },
     onCaptureHash: (prefill) => {
       setNewItemPrefill(prefill);
       setNewItemOpen(true);
@@ -922,6 +999,8 @@ export function App() {
     upsertCollectionField, reopenClosedTab, recordRecent, setVaultOpen, setBlueprintModal,
     showToast, setGlobalError,
     openNode: (n) => openNode(n),
+    takeOptimisticId,
+    reconcileOptimisticNodeId: (oldId, newId) => reconcileOptimisticNodeId(oldId, newId),
   });
 
   const {
@@ -1202,6 +1281,32 @@ export function App() {
     },
   );
 
+  // Detect whether another browser tab is open on the same origin so solo local/desktop
+  // vaults skip per-page collab WebSocket churn until a second tab or remote server needs it.
+  const [hasSiblingTab, setHasSiblingTab] = createSignal(false);
+  onSettled(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const ch = new BroadcastChannel("trackr-collab-peers");
+    ch.onmessage = (ev: MessageEvent) => {
+      const msg = ev.data as { type?: string; id?: string } | null;
+      if (!msg || msg.id === presenceClientId) return;
+      if (msg.type === "hello") {
+        setHasSiblingTab(true);
+        ch.postMessage({ type: "ack", id: presenceClientId });
+      } else if (msg.type === "ack") {
+        setHasSiblingTab(true);
+      }
+    };
+    ch.postMessage({ type: "hello", id: presenceClientId });
+    return () => {
+      try {
+        ch.close();
+      } catch {
+        // ignore
+      }
+    };
+  });
+
   // Real-time WebSocket page co-editing room: relays live collaborator cursors,
   // instant presence badges, sub-line RGA CRDT operations, and legacy 3-way line patches.
   setLocalCollabClientId(presenceClientId);
@@ -1211,9 +1316,19 @@ export function App() {
       nodeId: currentPage()?.id ?? 0,
       ok: connected(),
       url: activeUrl(),
+      siblingTab: hasSiblingTab(),
+      peerCount: presenceViewersForNode(currentPage()?.id ?? 0).length,
     }),
-    ({ wsId, nodeId, ok, url }) => {
-      if (!ok || !wsId || !nodeId || nodeId <= 0 || url.trim().toLowerCase().startsWith("relay://")) return;
+    ({ wsId, nodeId, ok, url, siblingTab, peerCount }) => {
+      const lowUrl = url.trim().toLowerCase();
+      if (!ok || !wsId || !nodeId || nodeId <= 0 || lowUrl.startsWith("relay://") || lowUrl.startsWith("local://")) {
+        return;
+      }
+      // On solo loopback/desktop vaults with no sibling tab and no remote presence viewers,
+      // skip opening and tearing down a dedicated WebSocket on every page switch.
+      if (isLoopbackOrigin(serverOrigin(url)) && !siblingTab && peerCount === 0) {
+        return;
+      }
       const remoteCursors = new Map<string, RemoteCollabCursor>();
       let cursorTimer: number | undefined;
       let pendingCursor: { pos: number; anchor?: number } | null = null;
@@ -1230,7 +1345,6 @@ export function App() {
       };
       syncCollabActive();
       const initialBody = bodyOf(nodeId) ?? nodesById().get(nodeId)?.body_md ?? "";
-      const initialBaseHash = hashBaseText(initialBody);
 
       let hadRemoteCursors = false;
       const emitCursors = (removedIds?: string[]) => {
@@ -1274,109 +1388,117 @@ export function App() {
         });
       };
 
-      // Debounce WebSocket connect by 200ms so rapid keyboard/sidebar page switching
-      // never opens and immediately tears down transient collab sockets.
+      // Debounce WebSocket connect by 200ms and lazy-load collabClient/textCrdt/merge3
+      // so solo/fast page switching never pays eager bundle or socket overhead.
       let session: ReturnType<typeof createPageCollabSession> | null = null;
       let disposed = false;
       const connectTimer = window.setTimeout(() => {
         if (disposed) return;
-        session = createPageCollabSession({
-          baseUrl: url,
-          wsId,
-          nodeId,
-          clientId: presenceClientId,
-          displayName: presenceDisplayName(),
-          initialBaseHash,
-          onPeersChange: (peers) => {
-            reportedPeers = peers;
-            if (peers <= 1 && remoteCursors.size === 0) {
-              seenCrdtPeer = false;
-            }
-            syncCollabActive();
-          },
-          onCursor: (ev) => {
-            remoteCursors.set(ev.clientId, {
-              clientId: ev.clientId,
-              name: ev.name || "Collaborator",
-              pos: ev.pos,
-              anchor: ev.anchor,
-              updatedAt: Date.now(),
-            });
-            emitCursors();
-          },
-          onPeerLeft: (cid) => {
-            const removed: string[] = [];
-            if (cid) {
-              remoteCursors.delete(cid);
-              removed.push(cid);
-            } else {
-              for (const k of remoteCursors.keys()) removed.push(k);
-              remoteCursors.clear();
-            }
-            if (remoteCursors.size === 0) {
-              reportedPeers = 1;
-              seenCrdtPeer = false;
-            }
-            emitCursors(removed);
-          },
-          onCrdtOps: (ev) => {
-            seenCrdtPeer = true;
-            syncCollabActive();
-            window.dispatchEvent(
-              new CustomEvent<CollabCrdtRemoteDetail>(COLLAB_CRDT_REMOTE_EVENT, {
-                detail: { nodeId, baseHash: ev.baseHash, ops: ev.ops },
-              }),
-            );
-          },
-          onCrdtSyncReq: (ev) => {
-            seenCrdtPeer = true;
-            syncCollabActive();
-            window.dispatchEvent(
-              new CustomEvent<CollabCrdtRemoteDetail>(COLLAB_CRDT_REMOTE_EVENT, {
-                detail: { nodeId, baseHash: ev.baseHash, syncRequestFrom: ev.clientId },
-              }),
-            );
-          },
-          onCrdtState: (ev) => {
-            seenCrdtPeer = true;
-            syncCollabActive();
-            window.dispatchEvent(
-              new CustomEvent<CollabCrdtRemoteDetail>(COLLAB_CRDT_REMOTE_EVENT, {
-                detail: { nodeId, snapshot: ev.snapshot },
-              }),
-            );
-          },
-          onPatch: (ev) => {
-            // When peers are exchanging fine-grained sub-line CRDT ops, ignore coarse full-body patches
-            // so character-level merges are never overwritten by stale whole-body echoes.
-            if (seenCrdtPeer) return;
-            const curNode = nodesById().get(nodeId);
-            if (!curNode || ev.body_md === curNode.body_md) return;
-            const dirty = isBodyDirty(nodeId);
-            let nextBody = ev.body_md;
-            if (dirty && typeof ev.base_md === "string") {
-              const localNow = bodyOf(nodeId) ?? curNode.body_md;
-              const merged = mergeText3(ev.base_md, localNow, ev.body_md);
-              if (!merged.clean) return;
-              nextBody = merged.text;
-            } else if (dirty) {
-              return;
-            }
-            if (dirty) {
-              // Update both the rendered node and the pending save queue so the
-              // next save persists the cleanly merged document instead of clobbering.
-              void saveBody(wsId, nodeId, nextBody);
-              return;
-            }
-            setNodes((prev) =>
-              prev.map((n) =>
-                n.id === nodeId
-                  ? { ...n, body_md: nextBody, updated_at: ev.updated_at || n.updated_at }
-                  : n,
-              ),
-            );
-          },
-        });
+        void Promise.all([
+          import("./app/collabClient"),
+          import("./editor/textCrdt"),
+          import("./app/merge3"),
+        ]).then(([{ createPageCollabSession }, { hashBaseText }, { mergeText3 }]) => {
+          if (disposed) return;
+          const initialBaseHash = hashBaseText(initialBody);
+          session = createPageCollabSession({
+            baseUrl: url,
+            wsId,
+            nodeId,
+            clientId: presenceClientId,
+            displayName: presenceDisplayName(),
+            initialBaseHash,
+            onPeersChange: (peers) => {
+              reportedPeers = peers;
+              if (peers <= 1 && remoteCursors.size === 0) {
+                seenCrdtPeer = false;
+              }
+              syncCollabActive();
+            },
+            onCursor: (ev) => {
+              remoteCursors.set(ev.clientId, {
+                clientId: ev.clientId,
+                name: ev.name || "Collaborator",
+                pos: ev.pos,
+                anchor: ev.anchor,
+                updatedAt: Date.now(),
+              });
+              emitCursors();
+            },
+            onPeerLeft: (cid) => {
+              const removed: string[] = [];
+              if (cid) {
+                remoteCursors.delete(cid);
+                removed.push(cid);
+              } else {
+                for (const k of remoteCursors.keys()) removed.push(k);
+                remoteCursors.clear();
+              }
+              if (remoteCursors.size === 0) {
+                reportedPeers = 1;
+                seenCrdtPeer = false;
+              }
+              emitCursors(removed);
+            },
+            onCrdtOps: (ev) => {
+              seenCrdtPeer = true;
+              syncCollabActive();
+              window.dispatchEvent(
+                new CustomEvent<CollabCrdtRemoteDetail>(COLLAB_CRDT_REMOTE_EVENT, {
+                  detail: { nodeId, baseHash: ev.baseHash, ops: ev.ops },
+                }),
+              );
+            },
+            onCrdtSyncReq: (ev) => {
+              seenCrdtPeer = true;
+              syncCollabActive();
+              window.dispatchEvent(
+                new CustomEvent<CollabCrdtRemoteDetail>(COLLAB_CRDT_REMOTE_EVENT, {
+                  detail: { nodeId, baseHash: ev.baseHash, syncRequestFrom: ev.clientId },
+                }),
+              );
+            },
+            onCrdtState: (ev) => {
+              seenCrdtPeer = true;
+              syncCollabActive();
+              window.dispatchEvent(
+                new CustomEvent<CollabCrdtRemoteDetail>(COLLAB_CRDT_REMOTE_EVENT, {
+                  detail: { nodeId, snapshot: ev.snapshot },
+                }),
+              );
+            },
+            onPatch: (ev) => {
+              // When peers are exchanging fine-grained sub-line CRDT ops, ignore coarse full-body patches
+              // so character-level merges are never overwritten by stale whole-body echoes.
+              if (seenCrdtPeer) return;
+              const curNode = nodesById().get(nodeId);
+              if (!curNode || ev.body_md === curNode.body_md) return;
+              const dirty = isBodyDirty(nodeId);
+              let nextBody = ev.body_md;
+              if (dirty && typeof ev.base_md === "string") {
+                const localNow = bodyOf(nodeId) ?? curNode.body_md;
+                const merged = mergeText3(ev.base_md, localNow, ev.body_md);
+                if (!merged.clean) return;
+                nextBody = merged.text;
+              } else if (dirty) {
+                return;
+              }
+              if (dirty) {
+                // Update both the rendered node and the pending save queue so the
+                // next save persists the cleanly merged document instead of clobbering.
+                void saveBody(wsId, nodeId, nextBody);
+                return;
+              }
+              setNodes((prev) =>
+                prev.map((n) =>
+                  n.id === nodeId
+                    ? { ...n, body_md: nextBody, updated_at: ev.updated_at || n.updated_at }
+                    : n,
+                ),
+              );
+            },
+          });
+        }).catch(() => undefined);
       }, 200);
 
       const onLocalCursor = (ev: Event) => {
@@ -1584,7 +1706,7 @@ export function App() {
     setDefaultPageTemplateIdRaw, setTemplatesNodeIdRaw, setSidebarOrderRaw, setVimMode, persistWorkspaceSettings,
     drainEventCursor, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
     setSplitTabId, setSplitRatio, setActivePane, getCachedClient, setCachedClient,
-    setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush,
+    setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush, catchUpViaDelta,
     openNode: (n) => openNode(n),
   });
 
@@ -1605,10 +1727,11 @@ export function App() {
     setPeekState, patchActiveTab, recordRecent, splitTabId, activePane, workspace,
     nodes, client, setNodes,
     commitBlock, peekState, peekNode, setPaletteOpen,
-    activeTab, setPendingHeadingTarget, currentPage, showToast,
+    activeTab, focusedTab, setPendingHeadingTarget, currentPage, showToast,
     setGlobalError, setPeekReturnFocusEl,
     takeOptimisticId,
     markLocalMutation,
+    replaceNextHashUpdate,
     reconcileOptimisticNodeId: (oldId, newId) => reconcileOptimisticNodeId(oldId, newId),
   });
 
@@ -1975,14 +2098,15 @@ export function App() {
     const ws = workspace();
     if (!ws) return;
     try {
-      const created = await client().createNode(ws.id, {
+      const made = await client().createPage(ws.id, {
         title: "Untitled Collection",
         parent_id: null,
         body_md: "",
         view_mode: "collection",
       });
-      setNodes((prev) => [...prev, created]);
-      await refreshPageBlocks(ws.id, created.id);
+      const created = made.node;
+      setNodes((prev) => [...prev, created, ...made.pages]);
+      if (made.blocks.length > 0) setAllBlocks((prev) => [...prev, ...made.blocks]);
       patchActiveTab({ containerId: created.id, containerTab: "page", expandedBlockId: null });
       showToast(`Created "${created.title}"`);
     } catch (e) {
@@ -2144,6 +2268,33 @@ export function App() {
     }
   }
 
+  async function handleBatchUpdateProps(
+    updates: Array<{ node: TrackrNode; patch: Record<string, PropValue> }>,
+    label?: string,
+  ) {
+    if (updates.length === 0) return;
+    const effectiveLabel =
+      label ||
+      `Update ${updates.length} ${updates.length === 1 ? "item" : "items"}`;
+    await runHistoryGroup(effectiveLabel, async () => {
+      await Promise.all(updates.map((u) => handleQuickPropsChange(u.node, u.patch)));
+    });
+  }
+
+  async function handleBatchMoveNodes(list: TrackrNode[], targetPageId: number) {
+    if (list.length === 0) return;
+    const targetTitle = nodesById().get(targetPageId)?.title ?? "page";
+    const label = `Move ${list.length} ${list.length === 1 ? "item" : "items"} to "${targetTitle}"`;
+    await runHistoryGroup(label, async () => {
+      for (const n of list) {
+        await handleMoveNode(n, targetPageId);
+      }
+    });
+    if (list.length > 1) {
+      showToast(`Moved ${list.length} items to "${targetTitle}"`, true);
+    }
+  }
+
   const {
     sharedPageProps, sharedSettingsProps, sharedEmptyTabProps,
   } = createPageProps({
@@ -2154,7 +2305,7 @@ export function App() {
     collectionBadgeLabelForNode, presenceViewersForNode, owningCollectionsForNode, handleAddCollectionPropertyFromPage,
     activeUrl, docBlocksForNode, allBlocks, openNodeInNewTab, openTagSearch, openModelEditorByName,
     handleUpdateNodeModels, handleQuickRename, handleQuickBodyChange, finishUploadInNode,
-    handleQuickPropChange, handleSavePageAsTemplate, handleToggleDefaultTemplateNode,
+    handleQuickPropChange, handleBatchUpdateProps, handleSavePageAsTemplate, handleToggleDefaultTemplateNode,
     handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
@@ -2173,7 +2324,7 @@ export function App() {
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
     handleQuickInsertBlock, handleSaveDocBlock, commitBlocks,
     addExtraFieldToBlock, handlePromoteCollectionToModel, handleCreatePresetModel, handleCopyNodes,
-    handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,
+    handlePasteNodes, itemClipboard, handleMoveNode, handleBatchMoveNodes, handleBulkDeleteNodes,
     handlePromoteCollectionBlock, createChildPage,
     handleCreateSourceCollection, handleSurfaceCollection, discardUnusedBackingList,
     revealNodeInSidebar,
@@ -2207,6 +2358,10 @@ export function App() {
     setCreateModal, modelModal, setModelModal, peekState, setPeekState, blueprintModal,
     setBlueprintModal, pageMenu, setPageMenu, showToast, performUndo,
     performRedo, hasOpenModal, openNode, peekNode, handleDeletePageNode,
+    onStartSidebarRename: (id, title) => {
+      setSidebarRenameId(id);
+      setSidebarRenameDraft(title);
+    },
   });
 
   onSettled(() => {
@@ -2318,8 +2473,8 @@ export function App() {
         // ignore URL errors
       }
 
-      const disk = await fetchDesktopState();
-      if (disk) {
+      const applyDesktopState = (disk: Awaited<ReturnType<typeof fetchDesktopState>>) => {
+        if (!disk) return;
         // Merge saved servers and tokens from .trackr-desktop.json with localStorage.
         const existingVaults = [...vaults()];
         const existingTokens = loadServerTokens();
@@ -2361,6 +2516,14 @@ export function App() {
           startUrl = disk.last_vault;
           saveDesktopRemoteVault(startUrl);
         }
+      };
+
+      // Only block boot on desktop/state when restoring a remote vault; otherwise
+      // fetch it in parallel so initial bootstrap starts immediately.
+      if (wantRestoreRemote) {
+        applyDesktopState(await fetchDesktopState());
+      } else {
+        void fetchDesktopState().then(applyDesktopState);
       }
 
       const runConnect = (url: string) =>
@@ -2610,6 +2773,36 @@ export function App() {
     onCleanup(() => window.removeEventListener("trackr:open-insert-template", onLazyInsertTemplate));
   }
 
+  // Defer mounting lazy PageHoverPreview until the first pointer hover over a link/tree item
+  // so initial startup never downloads its chunk (and touch-only devices never load it at all).
+  const [hoverPreviewReady, setHoverPreviewReady] = createSignal(false);
+  if (typeof window !== "undefined") {
+    const onFirstHover = (e: MouseEvent) => {
+      if (touchOnly()) return;
+      const t = e.target instanceof Element ? e.target : null;
+      if (
+        !t?.closest(
+          ".cm-md-wikilink, .cm-wikilink, .md-wikilink, .backlink-chip, .tree-item, [data-target], [data-wikilink], [data-preview-node-id], [data-sidebar-node-id], [data-hover-node-id], [data-item-id]",
+        )
+      ) {
+        return;
+      }
+      setHoverPreviewReady(true);
+      document.removeEventListener("mouseover", onFirstHover, true);
+      window.setTimeout(() => {
+        if (t.isConnected) t.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      }, 60);
+    };
+    document.addEventListener("mouseover", onFirstHover, true);
+    const idleTimer = window.setTimeout(() => {
+      if (!touchOnly()) setHoverPreviewReady(true);
+    }, 180);
+    onCleanup(() => {
+      window.clearTimeout(idleTimer);
+      document.removeEventListener("mouseover", onFirstHover, true);
+    });
+  }
+
   const hasAnyModalOpen = createMemo(() =>
     Boolean(
       peekState() ||
@@ -2700,7 +2893,7 @@ export function App() {
     stepDailyNote, openRandomNote, revealNodeInSidebar, toggleSplitView, hydrateNodeBody,
     composerModal, setComposerModal, openTasksOpen, setOpenTasksOpen,
     unresolvedLinksOpen, setUnresolvedLinksOpen, createStubNotes, createStubFromCursor,
-    handleExtractToPage, handleMergeIntoPage, handleQuickBodyChange, handleQuickPropsChange,
+    handleExtractToPage, handleMergeIntoPage, handleQuickBodyChange, handleQuickPropsChange, runHistoryGroup,
     setMoveNodeTarget, newItemOpen, newItemPrefill, setNewItemPrefill, allCollectionTargets, expandedBlockId,
     handleNewItemSubmit, moveNodeTarget,
     owningCollectionsForNode, collectionFieldsForNode, handleAssignNodeToCollection, movePageUnder,
@@ -3544,6 +3737,9 @@ export function App() {
               onMergeBoth={(_orig, _copy, mergedBody) =>
                 void resolveOfflineConflict(conflict(), "merge", mergedBody)
               }
+              onApplyResolved={(_orig, _copy, resolved) =>
+                void resolveOfflineConflict(conflict(), "merge", resolved.body_md, resolved)
+              }
               onOpenOther={() => {
                 setResolvingOfflineConflict(null);
                 openNode(conflict().serverNode);
@@ -3578,19 +3774,21 @@ export function App() {
           />
         </Loading>
       </Show>
-      <Loading fallback={null}>
-        <PageHoverPreview
-          nodes={nodes}
-          nodesById={nodesById}
-          activePageId={() => currentPage()?.id ?? null}
-          onOpenNode={openNode}
-          onOpenNodeNewTab={openNodeInNewTab}
-          onOpenNodeInSplit={openNodeInSplit}
-          onOpenWikilink={(target, inNewTab) => void openWikilink(target, inNewTab)}
-          onHydrateNode={(nodeId) => hydrateNodeBody(nodeId)}
-          onQuickBodyChange={handleQuickBodyChange}
-        />
-      </Loading>
+      <Show when={hoverPreviewReady() && !touchOnly()}>
+        <Loading fallback={null}>
+          <PageHoverPreview
+            nodes={nodes}
+            nodesById={nodesById}
+            activePageId={() => currentPage()?.id ?? null}
+            onOpenNode={openNode}
+            onOpenNodeNewTab={openNodeInNewTab}
+            onOpenNodeInSplit={openNodeInSplit}
+            onOpenWikilink={(target, inNewTab) => void openWikilink(target, inNewTab)}
+            onHydrateNode={(nodeId) => hydrateNodeBody(nodeId)}
+            onQuickBodyChange={handleQuickBodyChange}
+          />
+        </Loading>
+      </Show>
     </div>
     </Show>
   );

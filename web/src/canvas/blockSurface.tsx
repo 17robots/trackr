@@ -98,6 +98,10 @@ export interface BlockSurfaceProps {
   onDeleteNode?: (node: TrackrNode) => void;
   onDuplicateNode?: (node: TrackrNode) => void;
   onQuickPropChange: (node: TrackrNode, key: string, val: PropValue) => void;
+  onBatchUpdateProps?: (
+    updates: Array<{ node: TrackrNode; patch: Record<string, PropValue> }>,
+    label?: string,
+  ) => void;
   onEditModel?: (modelName: string, autoAddField?: boolean) => void;
   onAddExtraField?: (block: PageBlock, fieldName: string) => void;
   onUpsertCollectionField?: (
@@ -130,6 +134,7 @@ export interface BlockSurfaceProps {
   }) => Promise<TrackrNode[]>;
   copiedItemCount?: number;
   onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
+  onBatchMoveNodes?: (nodes: TrackrNode[], targetPageId: number) => void;
   onBulkDeleteNodes?: (nodes: TrackrNode[]) => void;
   onQuickInsertBlock?: (preset: "tasks" | "notes" | "checklist" | "button_new" | "button_daily") => void;
   onPromoteCollectionToModel?: (

@@ -23,6 +23,8 @@ export interface VaultSnapshot {
   blocks: PageBlock[];
   formsByModelId: Record<number, ModelForm>;
   seq?: number;
+  metaSig?: string;
+  attachmentNodeIds?: number[];
   savedAt: number;
   approxBytes?: number;
 }
@@ -37,6 +39,8 @@ interface VaultSnapshotMeta {
   models: Model[];
   formsByModelId: Record<number, ModelForm>;
   seq?: number;
+  metaSig?: string;
+  attachmentNodeIds?: number[];
   savedAt: number;
   approxBytes: number;
   nodeCount: number;
@@ -506,6 +510,8 @@ export async function readVaultSnapshot(
         blocks,
         formsByModelId: meta.formsByModelId,
         seq: meta.seq,
+        metaSig: meta.metaSig,
+        attachmentNodeIds: meta.attachmentNodeIds,
         savedAt: meta.savedAt,
         approxBytes: meta.approxBytes,
       };
@@ -655,6 +661,8 @@ export async function writeVaultSnapshot(
     models: snap.models,
     formsByModelId: snap.formsByModelId,
     seq: snap.seq,
+    metaSig: snap.metaSig,
+    attachmentNodeIds: snap.attachmentNodeIds,
     savedAt,
     approxBytes,
     nodeCount: snap.nodes.length,
@@ -699,8 +707,12 @@ export async function patchVaultSnapshotNodes(
   wsId: number,
   changedNodes: readonly TrackrNode[],
   deletedIds: readonly number[] = [],
+  seq?: number,
 ): Promise<{ patched: number; deleted: number }> {
   if (changedNodes.length === 0 && deletedIds.length === 0) {
+    if (typeof seq === "number" && seq > 0) {
+      await updateVaultSnapshotSeq(origin, user, wsId, seq);
+    }
     return { patched: 0, deleted: 0 };
   }
   const scopeKey = snapshotKeyFor(origin, wsId, user);
@@ -746,7 +758,9 @@ export async function patchVaultSnapshotNodes(
             if (prevScope.nodes.has(deletedIds[i])) nextCount = Math.max(0, nextCount - 1);
           }
         }
-        metaStore.put({ ...rec, nodeCount: nextCount, savedAt: Date.now() });
+        const nextSeq =
+          typeof seq === "number" && seq > (rec.seq ?? 0) ? seq : rec.seq;
+        metaStore.put({ ...rec, nodeCount: nextCount, seq: nextSeq, savedAt: Date.now() });
       };
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
@@ -776,8 +790,12 @@ export async function patchVaultSnapshotBlocks(
   wsId: number,
   changedBlocks: readonly PageBlock[],
   deletedBlockIds: readonly number[] = [],
+  seq?: number,
 ): Promise<{ patched: number; deleted: number }> {
   if (changedBlocks.length === 0 && deletedBlockIds.length === 0) {
+    if (typeof seq === "number" && seq > 0) {
+      await updateVaultSnapshotSeq(origin, user, wsId, seq);
+    }
     return { patched: 0, deleted: 0 };
   }
   const scopeKey = snapshotKeyFor(origin, wsId, user);
@@ -813,7 +831,9 @@ export async function patchVaultSnapshotBlocks(
         for (let i = 0; i < deletedBlockIds.length; i++) {
           blocksStore.delete([scopeKey, deletedBlockIds[i]]);
         }
-        metaStore.put({ ...rec, savedAt: Date.now() });
+        const nextSeq =
+          typeof seq === "number" && seq > (rec.seq ?? 0) ? seq : rec.seq;
+        metaStore.put({ ...rec, seq: nextSeq, savedAt: Date.now() });
       };
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
@@ -832,6 +852,162 @@ export async function patchVaultSnapshotBlocks(
     }
   }
   return ok ? { patched: toPut.length, deleted: deletedBlockIds.length } : { patched: 0, deleted: 0 };
+}
+
+/**
+ * Atomically patches changed/deleted nodes, changed/deleted blocks, and `meta.seq` in
+ * ONE IndexedDB readwrite transaction so `meta.seq` can never advance ahead of missing
+ * blocks or nodes if the tab reloads or closes mid-sync.
+ */
+export async function patchVaultSnapshotDelta(
+  origin: string,
+  user: string | undefined,
+  wsId: number,
+  delta: {
+    changedNodes?: readonly TrackrNode[];
+    deletedNodeIds?: readonly number[];
+    changedBlocks?: readonly PageBlock[];
+    deletedBlockIds?: readonly number[];
+    seq?: number;
+  },
+): Promise<boolean> {
+  const changedNodes = delta.changedNodes ?? [];
+  const deletedNodeIds = delta.deletedNodeIds ?? [];
+  const changedBlocks = delta.changedBlocks ?? [];
+  const deletedBlockIds = delta.deletedBlockIds ?? [];
+  const seq = delta.seq;
+
+  if (
+    changedNodes.length === 0 &&
+    deletedNodeIds.length === 0 &&
+    changedBlocks.length === 0 &&
+    deletedBlockIds.length === 0
+  ) {
+    if (typeof seq === "number" && seq > 0) {
+      return updateVaultSnapshotSeq(origin, user, wsId, seq);
+    }
+    return true;
+  }
+
+  const scopeKey = snapshotKeyFor(origin, wsId, user);
+  const prevScope = persistedByScope.get(scopeKey);
+  const nodesToPut: TrackrNode[] = [];
+  for (let i = 0; i < changedNodes.length; i++) {
+    const n = changedNodes[i];
+    const prevFp = prevScope?.nodes.get(n.id);
+    if (!prevFp || !nodeMatchesFingerprint(n, prevFp)) nodesToPut.push(n);
+  }
+  const blocksToPut: PageBlock[] = [];
+  for (let i = 0; i < changedBlocks.length; i++) {
+    const b = changedBlocks[i];
+    const prevFp = prevScope?.blocks.get(b.id);
+    if (!prevFp || !blockMatchesFingerprint(b, prevFp)) blocksToPut.push(b);
+  }
+
+  const db = await openCacheDb();
+  if (!db) return false;
+
+  const ok = await new Promise<boolean>((resolve) => {
+    try {
+      const tx = db.transaction([META_STORE, NODES_STORE, BLOCKS_STORE], "readwrite");
+      const metaStore = tx.objectStore(META_STORE);
+      const nodesStore = tx.objectStore(NODES_STORE);
+      const blocksStore = tx.objectStore(BLOCKS_STORE);
+      const metaReq = metaStore.get(scopeKey);
+      metaReq.onsuccess = () => {
+        const rec = metaReq.result as StoredMetaRecord | undefined;
+        if (!rec || isPointer(rec)) return;
+        for (let i = 0; i < nodesToPut.length; i++) {
+          nodesStore.put(nodesToPut[i], [scopeKey, nodesToPut[i].id]);
+        }
+        for (let i = 0; i < deletedNodeIds.length; i++) {
+          nodesStore.delete([scopeKey, deletedNodeIds[i]]);
+        }
+        for (let i = 0; i < blocksToPut.length; i++) {
+          blocksStore.put(blocksToPut[i], [scopeKey, blocksToPut[i].id]);
+        }
+        for (let i = 0; i < deletedBlockIds.length; i++) {
+          blocksStore.delete([scopeKey, deletedBlockIds[i]]);
+        }
+        let nextNodeCount = rec.nodeCount;
+        let nextBlockCount = rec.blockCount;
+        if (prevScope) {
+          for (let i = 0; i < nodesToPut.length; i++) {
+            if (!prevScope.nodes.has(nodesToPut[i].id)) nextNodeCount += 1;
+          }
+          for (let i = 0; i < deletedNodeIds.length; i++) {
+            if (prevScope.nodes.has(deletedNodeIds[i])) nextNodeCount = Math.max(0, nextNodeCount - 1);
+          }
+          for (let i = 0; i < blocksToPut.length; i++) {
+            if (!prevScope.blocks.has(blocksToPut[i].id)) nextBlockCount += 1;
+          }
+          for (let i = 0; i < deletedBlockIds.length; i++) {
+            if (prevScope.blocks.has(deletedBlockIds[i])) nextBlockCount = Math.max(0, nextBlockCount - 1);
+          }
+        }
+        const nextSeq = typeof seq === "number" && seq > (rec.seq ?? 0) ? seq : rec.seq;
+        metaStore.put({
+          ...rec,
+          nodeCount: nextNodeCount,
+          blockCount: nextBlockCount,
+          seq: nextSeq,
+          savedAt: Date.now(),
+        });
+      };
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+
+  if (ok && prevScope) {
+    for (let i = 0; i < nodesToPut.length; i++) {
+      prevScope.nodes.set(nodesToPut[i].id, fingerprintNode(nodesToPut[i]));
+    }
+    for (let i = 0; i < deletedNodeIds.length; i++) {
+      prevScope.nodes.delete(deletedNodeIds[i]);
+    }
+    for (let i = 0; i < blocksToPut.length; i++) {
+      prevScope.blocks.set(blocksToPut[i].id, fingerprintBlock(blocksToPut[i]));
+    }
+    for (let i = 0; i < deletedBlockIds.length; i++) {
+      prevScope.blocks.delete(deletedBlockIds[i]);
+    }
+  }
+  return ok;
+}
+
+/** Advances the persisted `meta.seq` cursor on an existing IndexedDB snapshot without rewriting entities. */
+export async function updateVaultSnapshotSeq(
+  origin: string,
+  user: string | undefined,
+  wsId: number,
+  seq: number,
+): Promise<boolean> {
+  if (!Number.isFinite(seq) || seq <= 0) return false;
+  const db = await openCacheDb();
+  if (!db) return false;
+  const scopeKey = snapshotKeyFor(origin, wsId, user);
+  return new Promise<boolean>((resolve) => {
+    try {
+      const tx = db.transaction(META_STORE, "readwrite");
+      const metaStore = tx.objectStore(META_STORE);
+      const req = metaStore.get(scopeKey);
+      req.onsuccess = () => {
+        const rec = req.result as StoredMetaRecord | undefined;
+        if (!rec || isPointer(rec)) return;
+        if (typeof rec.seq === "number" && rec.seq >= seq) return;
+        metaStore.put({ ...rec, seq, savedAt: Date.now() });
+      };
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
 }
 
 export interface VaultSnapshotSummary {
@@ -1003,5 +1179,12 @@ export async function purgeServiceWorkerDataCache(): Promise<void> {
 export async function purgeAuthCaches(): Promise<void> {
   activeSnapshotUserScope = "";
   userScopeByOrigin.clear();
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem("trackr.lastSession.v1");
+    }
+  } catch {
+    // ignore storage errors
+  }
   await Promise.all([clearAllVaultSnapshots(), purgeServiceWorkerDataCache()]);
 }

@@ -94,3 +94,52 @@ export const BASE_SLASH_COMMANDS: SlashCommandItem[] = [
   { id: "today", category: "Blocks", label: "Today's date", hint: todayIso(), icon: "◷", keywords: "today date now", insert: () => ({ text: todayIso() }) },
   { id: "time", category: "Blocks", label: "Current time", hint: currentTimeFormatted(), icon: "◷", keywords: "time clock now hour minute timestamp", insert: () => ({ text: currentTimeFormatted() }) },
 ];
+
+/**
+ * Filter and rank slash commands so exact/prefix matches on core writing blocks
+ * always outrank broad substring keyword matches (e.g. `/todo`, `/task`, `/im`, `/co`, `/b`).
+ */
+export function rankSlashCommands(
+  all: SlashCommandItem[],
+  rawQuery: string,
+): SlashCommandItem[] {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return all;
+  const queryWantsAi = q.startsWith("ai");
+  const scored: Array<{ cmd: SlashCommandItem; score: number; idx: number }> = [];
+  for (let i = 0; i < all.length; i++) {
+    const c = all[i];
+    const idLow = c.id.toLowerCase();
+    const labelLow = c.label.toLowerCase();
+    const kwLow = c.keywords.toLowerCase();
+    const catLow = c.category.toLowerCase();
+    let tier = -1;
+    if (idLow === q || labelLow === q) {
+      tier = 0;
+    } else if (idLow.startsWith(q)) {
+      tier = 1;
+    } else if (labelLow.startsWith(q)) {
+      tier = 2;
+    } else if (labelLow.split(/[\s:/-]+/).some((w) => w.startsWith(q))) {
+      tier = 3;
+    } else {
+      const kwWords = kwLow.split(/\s+/);
+      if (kwWords.some((w) => w === q)) {
+        tier = 4;
+      } else if (kwWords.some((w) => w.startsWith(q))) {
+        tier = 5;
+      } else if (labelLow.includes(q)) {
+        tier = 6;
+      } else if (kwLow.includes(q)) {
+        tier = 7;
+      } else if (catLow.includes(q)) {
+        tier = 8;
+      }
+    }
+    if (tier < 0) continue;
+    const aiPenalty = c.category === "AI" && !queryWantsAi ? 10 : 0;
+    scored.push({ cmd: c, score: tier + aiPenalty, idx: i });
+  }
+  scored.sort((a, b) => a.score - b.score || a.idx - b.idx);
+  return scored.map((s) => s.cmd);
+}

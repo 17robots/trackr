@@ -196,6 +196,10 @@ export interface WorkspaceBootstrapResponse {
   forms_by_model_id: Record<string, ModelForm>;
   nodes: TrackrNode[];
   blocks: PageBlock[];
+  /** Distinct node IDs that have ≥1 attachment (optional; enables skipping empty attachment GETs). */
+  attachment_node_ids?: number[];
+  /** Hash of workspace metadata (workspaces + models) for safe Delta-on-Boot validation. */
+  meta_sig?: string;
 }
 
 export interface PageBlock {

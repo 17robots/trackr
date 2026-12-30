@@ -66,7 +66,7 @@ export function AppModals(props: {
     setInsertTemplateModal({
       targetNode,
       fromPeek: Boolean(pk && pk.id === targetNode.id),
-      initialTemplateId: detail.template.id,
+      initialTemplateId: detail.template?.id,
     });
     return true;
   };
@@ -74,7 +74,7 @@ export function AppModals(props: {
   createEffect(
     () => props.initialInsertTemplate ?? null,
     (detail) => {
-      if (!detail?.template) return;
+      if (!detail) return;
       openInsertTemplateFromDetail(detail);
       props.onConsumeInitialInsertTemplate?.();
     },
@@ -83,7 +83,7 @@ export function AppModals(props: {
   if (typeof window !== "undefined") {
     const onOpenInsertTemplate = (ev: Event) => {
       const detail = (ev as CustomEvent<OpenInsertTemplateDetail>).detail;
-      if (!detail?.template || detail.handled) return;
+      if (!detail || detail.handled) return;
       if (!openInsertTemplateFromDetail(detail)) return;
       detail.handled = true;
       ev.preventDefault();

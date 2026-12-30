@@ -76,27 +76,13 @@ if [[ -n "${TRACKR_SERVER:-}" ]]; then
   [[ -n "${TRACKR_VAULT:-}" ]] && ARGS+=("--vault" "$TRACKR_VAULT")
   # Forward TRACKR_TOKEN via environment rather than argv so it is hidden from `ps aux`.
   [[ -n "${TRACKR_TOKEN:-}" ]] && export TRACKR_TOKEN
+elif [[ -n "${TRACKR_DB:-}" ]]; then
+  ARGS+=("--db" "$TRACKR_DB")
 else
-  DB="${TRACKR_DB:-}"
-  if [[ -z "$DB" ]]; then
-    XDG_VAULTS="${XDG_DATA_HOME:-$HOME/.local/share}/trackr/vaults"
-    if [[ -f "$XDG_VAULTS/personal.trackr" ]]; then
-      DB="$XDG_VAULTS/personal.trackr"
-    elif [[ -f "$XDG_VAULTS/Personal.trackr" ]]; then
-      DB="$XDG_VAULTS/Personal.trackr"
-    elif [[ -f "$HOME/Trackr/Personal.trackr" ]]; then
-      DB="$HOME/Trackr/Personal.trackr"
-    elif [[ -f "$HOME/Trackr/personal.trackr" ]]; then
-      DB="$HOME/Trackr/personal.trackr"
-    else
-      DB="$(ls -1 "$XDG_VAULTS"/*.trackr "$HOME"/Trackr/*.trackr 2>/dev/null | head -n 1 || true)"
-    fi
-  fi
-  if [[ -z "$DB" ]]; then
-    command -v notify-send >/dev/null 2>&1 && notify-send -u critical "Trackr" "No local vault found (set TRACKR_DB or TRACKR_SERVER)"
-    exit 1
-  fi
-  ARGS+=("--db" "$DB")
+  # Let `trackr capture` perform the single fast loopback desktop.url probe
+  # (resolving --vaults default vault from /api/v1/meta) and fall back cleanly
+  # to the local default vault when Trackr Desktop is not running.
+  [[ -n "${TRACKR_VAULT:-}" ]] && ARGS+=("--vault" "$TRACKR_VAULT")
 fi
 
 if "$TRACKR_BIN" "${ARGS[@]}" >/dev/null 2>&1; then

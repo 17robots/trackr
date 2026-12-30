@@ -4,7 +4,7 @@ use "core/io"
 use orm "../deps/dyn_orm/orm"
 
 pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
-  const VaultSchemaStamp: i64 = 1826
+  const VaultSchemaStamp: i64 = 1827
   if db.dialect == .Sqlite {
     _ = try orm.exec_sql(db, "PRAGMA foreign_keys = ON")
     _ = try orm.exec_sql(db, "PRAGMA journal_mode = WAL")
@@ -291,7 +291,7 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     try ensure_prop_time_triggers(db)
     _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('block_templates')") catch 0
     _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('columns_blocks')") catch 0
-    _ = orm.exec_sql(db, "PRAGMA user_version = 1826") catch 0
+    _ = orm.exec_sql(db, "PRAGMA user_version = 1827") catch 0
     try orm.commit(&tx)
   }
 }

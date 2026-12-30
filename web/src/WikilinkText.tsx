@@ -191,6 +191,7 @@ export function WikilinkInput(props: {
   onCancel?: () => void;
   onOpenItem?: () => void;
   onNavigate?: (dir: "next" | "prev" | "down") => void;
+  enterNavigatesDown?: boolean;
   stopMouseEvents?: boolean;
 }) {
   let inputEl: HTMLInputElement | undefined;
@@ -414,6 +415,9 @@ export function WikilinkInput(props: {
             e.stopPropagation();
             if (props.onCommit) {
               props.onCommit(e.currentTarget.value);
+              if (props.enterNavigatesDown && props.onNavigate) {
+                queueMicrotask(() => props.onNavigate?.("down"));
+              }
             } else {
               e.currentTarget.blur();
             }

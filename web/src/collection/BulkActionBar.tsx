@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import {
   formatRelationIds,
   isBackingList,
@@ -20,8 +20,19 @@ import { applyMultiSelectBulkMode } from "./collectionHelpers";
 import { rowActionNeedsIcon } from "./rowActions";
 import type { CollectionCtx } from "./context";
 
+export interface BulkPropUpdate {
+  node: TrackrNode;
+  patch: Record<string, PropValue>;
+}
+
+export type BatchUpdatePropsHandler = (updates: BulkPropUpdate[], label?: string) => void;
+
 // The bar shown while items are selected: set a property on all, copy, delete, clear.
-export function BulkActionBar(p: { ctx: CollectionCtx }) {
+export function BulkActionBar(p: {
+  ctx: CollectionCtx;
+  onBatchUpdateProps?: BatchUpdatePropsHandler;
+  onBatchMoveNodes?: (nodes: TrackrNode[], targetPageId: number) => void;
+}) {
   const {
     props,
     selectedIds,
@@ -45,6 +56,54 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
   const [multiMode, setMultiMode] = createSignal<"replace" | "add" | "remove">("add");
   const [relPickerOpen, setRelPickerOpen] = createSignal(false);
   const [relQuery, setRelQuery] = createSignal("");
+  let barEl: HTMLDivElement | undefined;
+
+  function closeAllPopovers() {
+    setAutoMenuOpen(false);
+    setMoveMenuOpen(false);
+    setRelPickerOpen(false);
+  }
+
+  const anyPopoverOpen = () => autoMenuOpen() || moveMenuOpen() || relPickerOpen();
+
+  onSettled(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (!anyPopoverOpen()) return;
+      const target = e.target as HTMLElement | null;
+      if (target && barEl?.contains(target) && target.closest(".popover-anchor")) return;
+      closeAllPopovers();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !anyPopoverOpen()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      closeAllPopovers();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  });
+
+  function resolveBatchUpdateProps(): BatchUpdatePropsHandler | undefined {
+    return (
+      p.onBatchUpdateProps ??
+      (props as { onBatchUpdateProps?: BatchUpdatePropsHandler }).onBatchUpdateProps
+    );
+  }
+
+  function resolveBatchMoveNodes():
+    | ((nodes: TrackrNode[], targetPageId: number) => void)
+    | undefined {
+    return (
+      p.onBatchMoveNodes ??
+      (props as { onBatchMoveNodes?: (nodes: TrackrNode[], targetPageId: number) => void })
+        .onBatchMoveNodes
+    );
+  }
 
   const selectedNodes = createMemo(() => {
     const selSet = new Set(selectedIds());
@@ -164,7 +223,8 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
 
   function applyBulkPropertyEdit() {
     const col = effectiveBulkCol();
-    if (!col || !props.onQuickPropChange) return;
+    const batchUpdate = resolveBatchUpdateProps();
+    if (!col || (!props.onQuickPropChange && !batchUpdate)) return;
     const f = fieldByCol(col);
     const rawVal = bulkPropVal();
     const isMulti = Boolean(f && isMultiSelectField(f));
@@ -178,10 +238,18 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
     const selSet = new Set(selectedIds());
     if (isMulti) {
       const mode = multiMode();
+      const updates: BulkPropUpdate[] = [];
       for (const n of props.nodes) {
         if (!selSet.has(n.id)) continue;
         const nextVal = applyMultiSelectBulkMode(n.props[col], rawVal, mode, f?.dcf_type);
-        props.onQuickPropChange(n, col, nextVal);
+        updates.push({ node: n, patch: { [col]: nextVal } });
+      }
+      if (updates.length > 0) {
+        if (batchUpdate) {
+          batchUpdate(updates, `Update ${col} (${updates.length} items)`);
+        } else {
+          for (const u of updates) props.onQuickPropChange?.(u.node, col, u.patch[col]);
+        }
       }
       setBulkPropVal("");
       setSelectedIds([]);
@@ -205,8 +273,16 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
       }
     }
 
+    const updates: BulkPropUpdate[] = [];
     for (const n of props.nodes) {
-      if (selSet.has(n.id)) props.onQuickPropChange(n, col, nextVal);
+      if (selSet.has(n.id)) updates.push({ node: n, patch: { [col]: nextVal } });
+    }
+    if (updates.length > 0) {
+      if (batchUpdate) {
+        batchUpdate(updates, `Update ${col} (${updates.length} items)`);
+      } else {
+        for (const u of updates) props.onQuickPropChange?.(u.node, col, u.patch[col]);
+      }
     }
     setBulkPropVal("");
     setRelPickerOpen(false);
@@ -219,10 +295,11 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
         selectedIds().length > 0 &&
         (activeView().type === "table" ||
           activeView().type === "list" ||
-          activeView().type === "cards")
+          activeView().type === "cards" ||
+          activeView().type === "board")
       }
     >
-      <div class="bulk-action-bar">
+      <div class="bulk-action-bar" ref={(el) => (barEl = el)}>
         <span class="bulk-count">{selectedIds().length} selected</span>
         <Show when={props.onQuickPropChange && editableBulkCols().length > 0}>
           {(() => {
@@ -317,7 +394,9 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
                         style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setRelPickerOpen(!relPickerOpen());
+                          const next = !relPickerOpen();
+                          closeAllPopovers();
+                          setRelPickerOpen(next);
                           setRelQuery("");
                         }}
                       >
@@ -337,6 +416,13 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
                             value={relQuery()}
                             ref={(el) => queueMicrotask(() => el.focus())}
                             onInput={(e) => setRelQuery(e.currentTarget.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setRelPickerOpen(false);
+                              }
+                            }}
                           />
                           <div class="popover-list" style="max-height: 220px; overflow-y: auto">
                             <For each={relCandidates()}>
@@ -498,7 +584,9 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
                   class={autoMenuOpen() ? "btn compact active" : "btn compact"}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setAutoMenuOpen(!autoMenuOpen());
+                    const next = !autoMenuOpen();
+                    closeAllPopovers();
+                    setAutoMenuOpen(next);
                   }}
                 >
                   <IconZap size={11} /> More <IconChevronsUpDown size={11} class="base-caret" />
@@ -547,7 +635,9 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
               title="Move selected items to another page or collection"
               onClick={(e) => {
                 e.stopPropagation();
-                setMoveMenuOpen(!moveMenuOpen());
+                const next = !moveMenuOpen();
+                closeAllPopovers();
+                setMoveMenuOpen(next);
                 setMoveQuery("");
               }}
             >
@@ -568,6 +658,13 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
                   value={moveQuery()}
                   ref={(el) => queueMicrotask(() => el.focus())}
                   onInput={(e) => setMoveQuery(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setMoveMenuOpen(false);
+                    }
+                  }}
                 />
                 <div class="popover-list" style="max-height: 220px; overflow-y: auto">
                   <For each={moveDestinations()}>
@@ -579,6 +676,11 @@ export function BulkActionBar(p: { ctx: CollectionCtx }) {
                           const targets = selectedNodes();
                           setMoveMenuOpen(false);
                           setSelectedIds([]);
+                          const batchMove = resolveBatchMoveNodes();
+                          if (targets.length > 1 && batchMove) {
+                            batchMove(targets, dest.id);
+                            return;
+                          }
                           for (const t of targets) {
                             props.onMoveNode?.(t, dest.id);
                           }

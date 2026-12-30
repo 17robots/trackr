@@ -72,6 +72,10 @@ export interface PagePropsDeps {
   handleQuickBodyChange: (node: TrackrNode, nextBody: string, how?: BodyChangeHow) => Promise<void>;
   finishUploadInNode: (nodeId: number, placeholder: string, replacement: string) => Promise<void>;
   handleQuickPropChange: (node: TrackrNode, key: string, val: PropValue) => Promise<void>;
+  handleBatchUpdateProps?: (
+    updates: Array<{ node: TrackrNode; patch: Record<string, PropValue> }>,
+    label?: string,
+  ) => Promise<void>;
   handleSavePageAsTemplate: (node: TrackrNode) => Promise<void>;
   handleToggleDefaultTemplateNode: (node: TrackrNode) => Promise<void>;
   handleUseTemplateNode: (tplNode: TrackrNode) => Promise<void>;
@@ -164,6 +168,7 @@ export interface PagePropsDeps {
   handlePasteNodes: (opts: { parentId?: number; view?: PageView; model?: string; collectionTag?: string; collectionBlock?: number; defaultProps?: Record<string, PropValue>; overrideProps?: Record<string, PropValue>; }) => Promise<TrackrNode[]>;
   itemClipboard: Accessor<{ mode: "copy" | "cut"; items: TrackrNode[]; } | null>;
   handleMoveNode: (node: TrackrNode, targetPageId: number) => Promise<void>;
+  handleBatchMoveNodes?: (nodes: TrackrNode[], targetPageId: number) => Promise<void>;
   handleBulkDeleteNodes: (targets: TrackrNode[]) => Promise<void>;
   handlePromoteCollectionBlock: (b: PageBlock) => Promise<void>;
   handleCreateSourceCollection: (
@@ -190,7 +195,7 @@ export function createPageProps(deps: PagePropsDeps) {
     collectionBadgeLabelForNode, owningCollectionsForNode, handleAddCollectionPropertyFromPage,
     activeUrl, docBlocksForNode, allBlocks, openNodeInNewTab, openTagSearch, openModelEditorByName,
     handleUpdateNodeModels, handleQuickRename, handleQuickBodyChange, finishUploadInNode,
-    handleQuickPropChange, handleSavePageAsTemplate, handleToggleDefaultTemplateNode,
+    handleQuickPropChange, handleBatchUpdateProps, handleSavePageAsTemplate, handleToggleDefaultTemplateNode,
     handleUseTemplateNode, insertTemplate, togglePin, handlePromoteChecklistLine, setMoveNodeTarget,
     handleUploadFile, handleListAttachments, handleDeleteAttachment, handleAddDocCollection,
     handleAddDocPageLink, handleAddDocNode, handleCreateSubPageInNode,
@@ -209,7 +214,7 @@ export function createPageProps(deps: PagePropsDeps) {
     openCollectionInNewTab, openDocTileAsPage, openWikilink,
     handleQuickInsertBlock, handleSaveDocBlock, commitBlocks,
     addExtraFieldToBlock, handlePromoteCollectionToModel, handleCreatePresetModel, handleCopyNodes,
-    handlePasteNodes, itemClipboard, handleMoveNode, handleBulkDeleteNodes,
+    handlePasteNodes, itemClipboard, handleMoveNode, handleBatchMoveNodes, handleBulkDeleteNodes,
     handlePromoteCollectionBlock, createChildPage,
     handleCreateSourceCollection, handleSurfaceCollection, discardUnusedBackingList,
   } = deps;
@@ -528,6 +533,9 @@ export function createPageProps(deps: PagePropsDeps) {
       onQuickCreate: handleQuickCreate,
       onQuickRename: (n: TrackrNode, t: string) => void handleQuickRename(n, t),
       onQuickPropChange: handleQuickPropChange,
+      onBatchUpdateProps: handleBatchUpdateProps
+        ? (updates, label) => void handleBatchUpdateProps(updates, label)
+        : undefined,
       onEditModel: ((mName, autoAdd) => openModelEditorByName(mName, autoAdd, host().id)) satisfies BlockHandlers["onEditModel"],
       onAddExtraField: addExtraFieldToBlock,
       onUpsertCollectionField: ((b, spec, prevName, choiceRenames) =>
@@ -546,6 +554,9 @@ export function createPageProps(deps: PagePropsDeps) {
       onPasteNodes: handlePasteNodes,
       get copiedItemCount() { return itemClipboard()?.items.length ?? 0; },
       onMoveNode: (n: TrackrNode, targetCid: number) => void handleMoveNode(n, targetCid),
+      onBatchMoveNodes: handleBatchMoveNodes
+        ? (list: TrackrNode[], targetCid: number) => void handleBatchMoveNodes(list, targetCid)
+        : undefined,
       onBulkDeleteNodes: (list: TrackrNode[]) => void handleBulkDeleteNodes(list),
       onMoveCollectionBlock: (b: PageBlock) => setMoveParentTarget({ kind: "block", block: b }),
       onPromoteCollectionBlock: (b: PageBlock) => void handlePromoteCollectionBlock(b),

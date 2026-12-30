@@ -1231,20 +1231,17 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 0 0 6px;
+  min-height: 24px;
+  padding: 2px 0 0 6px;
   margin-left: -6px;
-  max-height: 0;
-  overflow: hidden;
   opacity: 0;
-  transition: opacity 120ms ease, max-height 120ms ease, padding 120ms ease;
+  transition: opacity 90ms ease;
 }
 
 .page-props-section:hover .page-props-footer,
 .page-props-section:focus-within .page-props-footer,
 .page-props-section .page-props-footer:has(.item-row-focused) {
-  max-height: 30px;
-  padding: 2px 0 0 6px;
-  opacity: 0.78;
+  opacity: 0.82;
 }
 
 .page-props-section .page-props-footer:has(.item-row-focused) {

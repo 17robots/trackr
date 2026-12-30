@@ -5,9 +5,11 @@
 // (SQLite/GTK/WebKit), and on macOS/Windows uses native pthreads / Win32 threads.
 
 use "core/io"
+use "core/sync/atomic"
 use "std/net/http/evented"
 use "std/sync"
 use "std/thread"
+use "std/time"
 use core "../core"
 
 struct WorkerBox {
@@ -89,18 +91,31 @@ fn accounts_db() *core.Accounts {
   return #cast(*core.Accounts, #cast(usize, ah.acc))
 }
 
-// Live evented worker registry for zero-allocation SSE push broadcasts.
-struct SseBroker {
-  workers: []evented.Worker,
-  active: bool,
+// Lock-free live evented worker registry for zero-contention SSE push broadcasts
+// across vaults: worker pointer & count are stored atomically before
+// `sse_broker_active` is Release-stored to 1, and `teardown_sse_broker` drains
+// `sse_broker_inflight` before clearing so `publish_workspace_sse_frame` never
+// takes a global mutex.
+sse_broker_ptr: atomic.AtomicU64
+sse_broker_len: atomic.AtomicU64
+sse_broker_active: atomic.AtomicU32
+sse_broker_inflight: atomic.AtomicU32
+
+fn sse_broker_load_workers() []evented.Worker {
+  ptr := atomic.load_u64(&sse_broker_ptr, atomic.Acquire)
+  n := atomic.load_u64(&sse_broker_len, atomic.Acquire)
+  if ptr == 0 || n == 0 { return [] }
+  return #slice(#cast(*evented.Worker, #cast(usize, ptr)), #cast(usize, n))
 }
-sse_broker: sync.Locked<SseBroker>
 
 fn setup_sse_broker(workers: []evented.Worker) {
-  b := sync.acquire(&sse_broker)
-  b.workers = workers
-  b.active = true
-  sync.release(&sse_broker)
+  ptr: u64 = 0
+  if workers.len > 0 {
+    ptr = #cast(u64, #cast(usize, &workers[0]))
+  }
+  atomic.store_u64(&sse_broker_ptr, ptr, atomic.Release)
+  atomic.store_u64(&sse_broker_len, #cast(u64, workers.len), atomic.Release)
+  atomic.store_u32(&sse_broker_active, 1, atomic.Release)
   core.set_event_hook(publish_workspace_head)
   core.set_run_hook(publish_workspace_run)
 }
@@ -108,27 +123,35 @@ fn setup_sse_broker(workers: []evented.Worker) {
 fn teardown_sse_broker() {
   core.set_event_hook(nil)
   core.set_run_hook(nil)
-  b := sync.acquire(&sse_broker)
-  b.active = false
-  b.workers = []
-  sync.release(&sse_broker)
+  atomic.store_u32(&sse_broker_active, 0, atomic.Release)
+  for atomic.load_u32(&sse_broker_inflight, atomic.Acquire) > 0 {
+    time.sleep(1 * time.Millisecond)
+  }
+  atomic.store_u64(&sse_broker_len, 0, atomic.Release)
+  atomic.store_u64(&sse_broker_ptr, 0, atomic.Release)
 }
 
 fn publish_workspace_sse_frame(boot_nonce: u64, ws_id: i64, frame: []const u8) {
   if frame.len == 0 { return }
+  if atomic.load_u32(&sse_broker_active, atomic.Acquire) == 0 { return }
+  _ = atomic.fetch_add_u32(&sse_broker_inflight, 1, atomic.AcqRel)
+  defer { _ = atomic.fetch_sub_u32(&sse_broker_inflight, 1, atomic.AcqRel) }
+  if atomic.load_u32(&sse_broker_active, atomic.Acquire) == 0 { return }
+  workers := sse_broker_load_workers()
+  if workers.len == 0 { return }
   topic := sse_topic(boot_nonce, ws_id)
-  b := sync.acquire(&sse_broker)
-  defer sync.release(&sse_broker)
-  if !b.active || b.workers.len == 0 { return }
-  _ = evented.publish(b.workers, topic, frame, false) catch {}
+  _ = evented.publish(workers, topic, frame, false) catch {}
 }
 
 fn send_sse_peer(peer: evented.Peer, frame: []const u8) {
   if frame.len == 0 { return }
-  b := sync.acquire(&sse_broker)
-  defer sync.release(&sse_broker)
-  if !b.active || b.workers.len == 0 { return }
-  _ = evented.send(b.workers, peer, frame, false) catch {}
+  if atomic.load_u32(&sse_broker_active, atomic.Acquire) == 0 { return }
+  _ = atomic.fetch_add_u32(&sse_broker_inflight, 1, atomic.AcqRel)
+  defer { _ = atomic.fetch_sub_u32(&sse_broker_inflight, 1, atomic.AcqRel) }
+  if atomic.load_u32(&sse_broker_active, atomic.Acquire) == 0 { return }
+  workers := sse_broker_load_workers()
+  if workers.len == 0 { return }
+  _ = evented.send(workers, peer, frame, false) catch {}
 }
 
 // Per-page WebSocket co-editing peer registry (relays text/CRDT frames by topic).
@@ -283,10 +306,13 @@ fn lookup_collab_topic(peer: evented.Peer) u64 {
 
 fn publish_topic_frame(topic: u64, payload: []const u8, binary: bool) {
   if topic == 0 || payload.len == 0 { return }
-  b := sync.acquire(&sse_broker)
-  defer sync.release(&sse_broker)
-  if !b.active || b.workers.len == 0 { return }
-  _ = evented.publish(b.workers, topic, payload, binary) catch {}
+  if atomic.load_u32(&sse_broker_active, atomic.Acquire) == 0 { return }
+  _ = atomic.fetch_add_u32(&sse_broker_inflight, 1, atomic.AcqRel)
+  defer { _ = atomic.fetch_sub_u32(&sse_broker_inflight, 1, atomic.AcqRel) }
+  if atomic.load_u32(&sse_broker_active, atomic.Acquire) == 0 { return }
+  workers := sse_broker_load_workers()
+  if workers.len == 0 { return }
+  _ = evented.publish(workers, topic, payload, binary) catch {}
 }
 
 fn on_collab_ws_message(msg: *const evented.Message) {

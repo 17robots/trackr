@@ -273,8 +273,8 @@ pub fn trash_items(eng: *Engine, workspace_id: i64, node_ids: []const i64, block
   stamp := new_stamp(eng, workspace_id)
   hosts: [..]i64
   host_set: map[i64]bool
-  tx := try orm.begin(&eng.db)
-  defer orm.rollback_if_open(&tx)
+  tx := try begin_tx(eng)
+  defer rollback_tx_if_open(eng, &tx)
   for id in nodes[..] { try set_trash_props(eng, workspace_id, id, stamp, actor) }
   sort_ids(blocks[..])
   for id in blocks[..] {
@@ -300,10 +300,10 @@ pub fn trash_items(eng: *Engine, workspace_id: i64, node_ids: []const i64, block
         after,
         blk.id,
       )
-      try emit_event(eng, workspace_id, "block.deleted", orm.some<i64>(blk.container_id), actor, "{}")
+      try emit_event(eng, workspace_id, "block.deleted", orm.some<i64>(blk.container_id), actor, strings.format("{{\"block_id\":{}}}", blk.id))
     }
   }
-  try orm.commit(&tx)
+  try commit_tx(eng, &tx)
   return .{ stamp: stamp, nodes: nodes[..], blocks: blocks[..], hosts: hosts[..] }
 }
 
@@ -366,8 +366,8 @@ fn restore_step(eng: *Engine, workspace_id: i64, stamp: str, root: i64, root_blo
     #push(&blocks, b)
   }
 
-  tx := try orm.begin(&eng.db)
-  defer orm.rollback_if_open(&tx)
+  tx := try begin_tx(eng)
+  defer rollback_tx_if_open(eng, &tx)
   for id in nodes[..] { try clear_trash_props(eng, workspace_id, id, actor) }
   block_ids: [..]i64
   #reserve(&block_ids, blocks.len)
@@ -390,7 +390,7 @@ fn restore_step(eng: *Engine, workspace_id: i64, stamp: str, root: i64, root_blo
         }
       }
     }
-    try emit_event(eng, workspace_id, "block.updated", orm.some<i64>(b.container_id), actor, "{}")
+    try emit_event(eng, workspace_id, "block.updated", orm.some<i64>(b.container_id), actor, strings.format("{{\"block_id\":{}}}", b.id))
   }
   // A section put in Trash before sections folded into rows folds now, on
   // its way back (unify.dyn).
@@ -399,7 +399,7 @@ fn restore_step(eng: *Engine, workspace_id: i64, stamp: str, root: i64, root_blo
     try fold_sections_on_page(eng, workspace_id, b.container_id)
     push_unique(&hosts, &host_set, b.container_id)
   }
-  try orm.commit(&tx)
+  try commit_tx(eng, &tx)
   return .{ nodes: nodes[..], blocks: block_ids[..], hosts: hosts[..] }
 }
 
@@ -417,10 +417,10 @@ pub fn restore_page(eng: *Engine, workspace_id: i64, id: i64, actor: str) Restor
   if !is_trashed_node(eng, workspace_id, id) { return .{} }
   stamp := current_prop_text(eng, id, "_trashed_at")
   if stamp.len > 0 { return try restore_trash(eng, workspace_id, stamp, id, actor) }
-  tx := try orm.begin(&eng.db)
-  defer orm.rollback_if_open(&tx)
+  tx := try begin_tx(eng)
+  defer rollback_tx_if_open(eng, &tx)
   try clear_trash_props(eng, workspace_id, id, actor)
-  try orm.commit(&tx)
+  try commit_tx(eng, &tx)
   ids := #alloc([]i64, 1)
   ids[0] = id
   return .{ nodes: ids }
@@ -445,7 +445,7 @@ fn drop_tiles_showing(eng: *Engine, workspace_id: i64, gone: *const map[i64]bool
         if next != text { try set_host_body(eng, workspace_id, t.container_id, next, actor) }
       }
       _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE id = {}", t.id)
-      try emit_event(eng, workspace_id, "block.deleted", orm.some<i64>(t.container_id), actor, "{}")
+      try emit_event(eng, workspace_id, "block.deleted", orm.some<i64>(t.container_id), actor, strings.format("{{\"block_id\":{}}}", t.id))
     }
   }
 }
@@ -584,8 +584,8 @@ pub fn purge_trash(eng: *Engine, workspace_id: i64, node_ids: []const i64, block
     if is_trashed_node(eng, workspace_id, id) { #push(&pages, id) }
   }
   deleted := try batch_delete_nodes(eng, workspace_id, pages[..], actor)
-  tx := try orm.begin(&eng.db)
-  defer orm.rollback_if_open(&tx)
+  tx := try begin_tx(eng)
+  defer rollback_tx_if_open(eng, &tx)
   for id in block_ids {
     region purge_blocks_scratch(block: 64 * 1024) {
       rows := try orm.query_sql<TrashedBlockRow>(
@@ -607,14 +607,15 @@ pub fn purge_trash(eng: *Engine, workspace_id: i64, node_ids: []const i64, block
         for b in inner {
           if config_int(b.config_dcf, "section_id") != blk.id { continue }
           _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE id = {}", b.id)
+          try emit_event(eng, workspace_id, "block.deleted", orm.some<i64>(b.container_id), actor, strings.format("{{\"block_id\":{}}}", b.id))
           deleted += 1
         }
       }
       _ = try orm.exec_sql(&eng.db, "DELETE FROM container_blocks WHERE id = {}", blk.id)
-      try emit_event(eng, workspace_id, "block.deleted", orm.some<i64>(blk.container_id), actor, "{}")
+      try emit_event(eng, workspace_id, "block.deleted", orm.some<i64>(blk.container_id), actor, strings.format("{{\"block_id\":{}}}", blk.id))
       deleted += 1
     }
   }
-  try orm.commit(&tx)
+  try commit_tx(eng, &tx)
   return deleted
 }

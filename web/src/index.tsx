@@ -4,7 +4,9 @@ import { App } from "./App";
 import type { LoginKind } from "./LoginScreen";
 import "./styles.css";
 import { isLoopbackOrigin, savedTokenFor, saveServerToken, serverLabel, serverOrigin, takeHandoff } from "./servers";
-import { applyAppearancePrefs, loadAppearancePrefs, pageVaultPrefix, VAULTS_STORAGE_KEY } from "./workspacePrefs";
+import { applyAppearancePrefs, loadAppearancePrefs, loadLastSession, normalizeVaultUrl, pageVaultPrefix, VAULTS_STORAGE_KEY } from "./workspacePrefs";
+import { isNarrowViewport } from "./app/mobile";
+import { isMobileOfflineEnabled } from "./app/localVaults";
 import { installUniformSelectDropdowns } from "./selectDropdown";
 
 applyAppearancePrefs(loadAppearancePrefs());
@@ -177,10 +179,63 @@ async function adoptHandoff() {
   }
 }
 
-/** Which login this server wants first, or null when the app may open. */
+/** Which login this server wants first, or null when the app may open.
+ *  Probes `/api/v1/bootstrap` directly so the initial boot needs only 1 RTT
+ *  (collapsing `/meta?_live=1` + `/bootstrap`), falling back to `/meta?_live=1`
+ *  on older servers, and returning immediately when offline so IndexedDB paints at frame 0. */
 async function needsLogin(): Promise<LoginKind | null> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return null;
+  }
+  const prefix = pageVaultPrefix();
+  const baseUrl = normalizeVaultUrl(prefix || window.location.origin);
+  const lastSession = loadLastSession();
+  const preferredWsId =
+    lastSession && normalizeVaultUrl(lastSession.url) === baseUrl
+      ? lastSession.workspaceId
+      : undefined;
+  const includeBodies: "1" | "0" | "auto" = isMobileOfflineEnabled(baseUrl)
+    ? "1"
+    : isNarrowViewport()
+      ? "0"
+      : "auto";
+  const bootParams = new URLSearchParams();
+  if (preferredWsId !== undefined && preferredWsId > 0) bootParams.set("ws", String(preferredWsId));
+  bootParams.set("include_bodies", includeBodies);
+  const bootUrl = `${prefix}/api/v1/bootstrap?${bootParams.toString()}`;
+  const metaUrl = `${prefix}/api/v1/meta?_live=1`;
+
+  const probe = async () => {
+    const bootRes = await fetch(bootUrl, { cache: "no-store" });
+    if (bootRes.status === 404) {
+      return { res: await fetch(metaUrl, { cache: "no-store" }), isBootstrap: false };
+    }
+    return { res: bootRes, isBootstrap: true };
+  };
+
+  const stashSuccess = async (res: Response, isBootstrap: boolean) => {
+    if (!res.ok) return;
+    const payload = await res.json().catch(() => null);
+    if (!payload) return;
+    if (isBootstrap) {
+      window.__trackrBootBootstrap = {
+        url: baseUrl,
+        wsId: preferredWsId,
+        includeBodies,
+        data: payload,
+      };
+      window.__trackrBootMeta = {
+        version: payload.version,
+        workspaces: payload.workspaces,
+        ...(payload.user ? { user: payload.user } : {}),
+      };
+    } else {
+      window.__trackrBootMeta = payload;
+    }
+  };
+
   try {
-    let res = await fetch(`${pageVaultPrefix()}/api/v1/meta?_live=1`, { cache: "no-store" });
+    let { res, isBootstrap } = await probe();
     if (res.status === 401) {
       // If the browser/WebView/PWA cleared its session cookie across restarts,
       // silently restore it from this origin's saved session token before prompting.
@@ -191,28 +246,18 @@ async function needsLogin(): Promise<LoginKind | null> {
           headers: { Authorization: `Bearer ${saved}` },
         }).catch(() => null);
         if (adopted?.ok) {
-          res = await fetch(`${pageVaultPrefix()}/api/v1/meta?_live=1`, { cache: "no-store" });
+          ({ res, isBootstrap } = await probe());
           if (res.status !== 401) {
-      if (res.ok) {
-        const meta = await res.json().catch(() => null);
-        if (meta) {
-          window.__trackrBootMeta = meta;
-        }
-      }
-      return null;
-    }
+            await stashSuccess(res, isBootstrap);
+            return null;
+          }
         } else if (adopted && adopted.status === 401) {
           saveServerToken(window.location.origin, "");
         }
       }
     }
     if (res.status !== 401) {
-      if (res.ok) {
-        const meta = await res.json().catch(() => null);
-        if (meta) {
-          window.__trackrBootMeta = meta;
-        }
-      }
+      await stashSuccess(res, isBootstrap);
       return null;
     }
     const body = (await res.json().catch(() => ({}))) as { login?: unknown };
@@ -236,10 +281,50 @@ if (root) {
   ) {
     navigator.serviceWorker.register("/sw.js").catch(() => undefined);
   }
-  void adoptHandoff()
-    .then(needsLogin)
-    .then((login) => {
+  void adoptHandoff().then(() => {
+    const prefix = pageVaultPrefix();
+    const baseUrl = normalizeVaultUrl(prefix || window.location.origin);
+    const lastSession = loadLastSession();
+    const hasWarmSession =
+      (typeof navigator !== "undefined" && navigator.onLine === false) ||
+      Boolean(lastSession && normalizeVaultUrl(lastSession.url) === baseUrl);
+
+    let disposeMounted: (() => void) | null = null;
+    const mountApp = () => {
+      // Break the serial editor waterfall: prefetch CodeMirror + MarkdownEditor in parallel
+      // with IndexedDB hydration and network delta sync.
+      void import("./MarkdownEditor").catch(() => undefined);
+      disposeMounted = render(() => <App />, root);
+    };
+    const mountLogin = (kind: LoginKind) => {
+      if (disposeMounted) {
+        disposeMounted();
+        disposeMounted = null;
+      }
+      root.textContent = "";
+      disposeMounted = render(() => <LoginScreen kind={kind} />, root);
+    };
+
+    if (hasWarmSession) {
+      // Returning user or offline: mount <App /> at frame 0 so IndexedDB paints immediately
+      // and vaultConnection catches up via Delta-on-Boot. If the server rejects auth (401),
+      // swap cleanly to <LoginScreen /> after caches are purged.
+      const onAuthRequired = () => {
+        window.removeEventListener("trackr:auth-required", onAuthRequired);
+        void needsLogin().then((login) => {
+          mountLogin(login ?? "token");
+        });
+      };
+      window.addEventListener("trackr:auth-required", onAuthRequired);
+      suppressPasswordManagers(root);
+      mountApp();
+      return;
+    }
+
+    void needsLogin().then((login) => {
       if (!login) suppressPasswordManagers(root);
-      render(() => (login ? <LoginScreen kind={login} /> : <App />), root);
+      if (login) mountLogin(login);
+      else mountApp();
     });
+  });
 }

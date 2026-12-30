@@ -1192,6 +1192,27 @@ function bodyWikilinksFor(n: TrackrNode): string[] {
   return out;
 }
 
+const nodePropLinksCache = new WeakMap<TrackrNode["props"], Array<readonly [string, string]>>();
+
+function propWikilinksFor(propsObj: TrackrNode["props"]): Array<readonly [string, string]> {
+  const cached = nodePropLinksCache.get(propsObj);
+  if (cached) return cached;
+  const out: Array<readonly [string, string]> = [];
+  for (const [k, v] of Object.entries(propsObj)) {
+    if (k.startsWith("_") || typeof v !== "string" || !v.includes("[[")) continue;
+    const seenProp = new Set<string>();
+    for (const l of extractWikilinks(v)) {
+      const low = l.toLowerCase();
+      if (!seenProp.has(low)) {
+        seenProp.add(low);
+        out.push([low, k] as const);
+      }
+    }
+  }
+  nodePropLinksCache.set(propsObj, out);
+  return out;
+}
+
 function buildWikilinkBacklinkIndex(nodes: readonly TrackrNode[]): WikilinkBacklinkIndex {
   const index: WikilinkBacklinkIndex = new Map();
   const push = (targetLow: string, node: TrackrNode, propKey: string | null) => {
@@ -1208,16 +1229,9 @@ function buildWikilinkBacklinkIndex(nodes: readonly TrackrNode[]): WikilinkBackl
     }
     const propsObj = n.props;
     if (propsObj) {
-      for (const [k, v] of Object.entries(propsObj)) {
-        if (k.startsWith("_") || typeof v !== "string" || !v.includes("[[")) continue;
-        const seenProp = new Set<string>();
-        for (const l of extractWikilinks(v)) {
-          const low = l.toLowerCase();
-          if (!seenProp.has(low)) {
-            seenProp.add(low);
-            push(low, n, k);
-          }
-        }
+      const propLinks = propWikilinksFor(propsObj);
+      for (let i = 0; i < propLinks.length; i++) {
+        push(propLinks[i][0], n, propLinks[i][1]);
       }
     }
   }

@@ -20,7 +20,7 @@ import {
 } from "../editor/templateInsert";
 import { IconX } from "../Icons";
 import { fuzzyMatch } from "../paletteHelpers";
-import { backdropCloser, useDialogA11y } from "./backdropCloser";
+import { backdropCloser, scrollActiveItemIntoView, useDialogA11y } from "./backdropCloser";
 
 export interface InsertTemplateModalState {
   targetNode: TrackrNode;
@@ -48,6 +48,8 @@ export interface InsertTemplateModalProps {
 export function InsertTemplateModal(props: InsertTemplateModalProps) {
   let dialogRef: HTMLDivElement | undefined;
   let searchInputEl: HTMLInputElement | undefined;
+  let firstPromptEl: HTMLInputElement | HTMLSelectElement | undefined;
+  let listEl: HTMLDivElement | undefined;
 
   const [query, setQuery] = createSignal("");
   const [selectedId, setSelectedId] = createSignal<string>(
@@ -61,7 +63,13 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
   const [promptAnswers, setPromptAnswers] = createSignal<Record<string, string>>({});
   const [busy, setBusy] = createSignal(false);
 
-  useDialogA11y(() => dialogRef, { initialFocus: () => searchInputEl });
+  useDialogA11y(() => dialogRef, {
+    initialFocus: () =>
+      props.state.initialTemplateId && firstPromptEl ? firstPromptEl : searchInputEl,
+    onEscape: () => {
+      if (!busy()) props.onClose();
+    },
+  });
 
   const filtered = createMemo(() => {
     const q = query().trim();
@@ -210,6 +218,7 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
     const idx = Math.max(0, list.findIndex((t) => t.id === selectedTemplate()?.id));
     const next = (idx + delta + list.length) % list.length;
     setSelectedId(list[next].id);
+    queueMicrotask(() => scrollActiveItemIntoView(listEl, ".composer-item.active"));
   }
 
   const badgeLabel = (tpl: PageTemplate) =>
@@ -263,7 +272,7 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
             placeholder="Search templates…"
           />
 
-          <div class="composer-list" role="listbox" aria-label="Available templates">
+          <div ref={listEl} class="composer-list" role="listbox" aria-label="Available templates">
             <For each={filtered()}>
               {(tpl) => {
                 const count = fieldCountFor(tpl);
@@ -307,13 +316,16 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
                       </div>
                       <div class="tpl-prompts-grid">
                         <For each={selectedPrompts()}>
-                          {(p) => (
+                          {(p, idx) => (
                             <label class="dash-form-field">
                               <span>{p.label}</span>
                               <Show
                                 when={p.kind === "choose" && (p.choices?.length ?? 0) > 0}
                                 fallback={
                                   <input
+                                    ref={(el) => {
+                                      if (idx() === 0) firstPromptEl = el;
+                                    }}
                                     type={p.kind === "date" ? "date" : "text"}
                                     class="input compact"
                                     value={promptAnswers()[p.key] ?? ""}
@@ -324,10 +336,19 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
                                         [p.key]: e.currentTarget.value,
                                       }))
                                     }
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" && idx() === selectedPrompts().length - 1) {
+                                        e.preventDefault();
+                                        void handleSubmit();
+                                      }
+                                    }}
                                   />
                                 }
                               >
                                 <select
+                                  ref={(el) => {
+                                    if (idx() === 0) firstPromptEl = el;
+                                  }}
                                   class="input compact"
                                   value={promptAnswers()[p.key] ?? ""}
                                   onChange={(e) =>

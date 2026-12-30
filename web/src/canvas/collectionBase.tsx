@@ -260,7 +260,7 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         sourceBlockId={liveBlock().id}
         exportName={colDisplayTitle()}
         nodes={nodes()}
-        allNodes={structNodes()}
+        allNodes={props.allNodes}
         allBlocks={props.allBlocks}
         onQuickCreateInSourceCollection={
           props.onQuickCreate
@@ -564,6 +564,14 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         }
         copiedItemCount={props.copiedItemCount}
         onMoveNode={props.onMoveNode}
+        onBatchMoveNodes={
+          canEditAnyHere() && props.onBatchMoveNodes
+            ? (nodes, targetCid) => {
+                const editable = nodes.filter((n) => collectionCanEditNode(colPerms(), n));
+                if (editable.length > 0) props.onBatchMoveNodes?.(editable, targetCid);
+              }
+            : undefined
+        }
         onBulkDeleteNodes={
           canEditAnyHere() && props.onBulkDeleteNodes
             ? (nodes) => {
@@ -613,6 +621,14 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
             ? (node, key, val) => {
                 if (!collectionCanEditNode(colPerms(), node)) return;
                 props.onQuickPropChange?.(node, key, val);
+              }
+            : undefined
+        }
+        onBatchUpdateProps={
+          canEditAnyHere() && props.onBatchUpdateProps
+            ? (updates, label) => {
+                const editable = updates.filter((u) => collectionCanEditNode(colPerms(), u.node));
+                if (editable.length > 0) props.onBatchUpdateProps?.(editable, label);
               }
             : undefined
         }

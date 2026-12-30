@@ -15,14 +15,8 @@ fn handle_list_backups(res: *http.Response, req: *const http.Request, app: *Serv
   _ = req
   if !(try require_vault_owner(res)) { return }
   region req_reg(label: "server.list_backups", limit: 16 * 1024 * 1024) {
-    list: []core.BackupInfo
-    bdir: str = ""
-    {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      list = core.list_backups(app.engine) catch []
-      bdir = core.backups_dir(app.engine)
-    }
+    bdir := core.backups_dir(app.engine)
+    list := core.list_backups_in_dir(bdir) catch []
     try send_json(res, 200, encode_backups(bdir, list))
   }
 }
@@ -95,7 +89,18 @@ fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *Ser
     info: core.BackupInfo
     err_msg: str = ""
     ok := true
-    {
+    src_path := core.db_path(app.engine)
+    bdir := core.backups_dir(app.engine)
+    if !core.is_postgres(app.engine) && src_path.len > 0 && src_path != ":memory:" && bdir.len > 0 {
+      // Run VACUUM INTO on a short-lived dedicated WAL snapshot handle off db_gate.
+      for _ in 0..1 {
+        info = core.create_backup_snapshot(src_path, bdir, .Manual, BackupsKept) catch {
+          ok = false
+          err_msg = "failed to create backup"
+          break
+        }
+      }
+    } else {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       for _ in 0..1 {

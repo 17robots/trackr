@@ -172,6 +172,7 @@ export function WorkspaceModalsGroup() {
     createStubFromCursor,
     handleQuickBodyChange,
     handleQuickPropsChange,
+    runHistoryGroup,
     setMoveNodeTarget,
     isPinned,
     togglePin,
@@ -218,6 +219,7 @@ export function WorkspaceModalsGroup() {
               onSaveSearch={(q) => saveSearch(q)}
               onUpdateBody={(node, nextBody) => handleQuickBodyChange(node, nextBody)}
               onUpdateProps={(node, patch) => handleQuickPropsChange(node, patch)}
+              onRunHistoryGroup={runHistoryGroup}
               onToast={(msg) => showToast(msg)}
               onServerSearch={async (q, mode) => {
                 const ws = workspace();

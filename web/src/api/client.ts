@@ -984,6 +984,7 @@ export class TrackrClient {
     return this.request<{
       seq: number;
       mode: "noop" | "delta" | "full";
+      meta_sig?: string;
       nodes?: TrackrNode[];
       deleted_ids?: number[];
       updated_blocks?: PageBlock[];

@@ -24,6 +24,7 @@ import type { NewPageModalState, CreateModalState, ModelModalState } from "./mod
 import type { createTemplateActions } from "./templateActions";
 import type { NodesUpdate } from "./workspaceHelpers";
 import { newRowView } from "./rowViews";
+import { markFreshNamedPage } from "./optimisticNodes";
 
 type CreateNodeSubmit = Parameters<typeof CreateNodeModal>[0]["onSubmit"];
 type ModelSave = Parameters<typeof ModelEditorModal>[0]["onSave"];
@@ -93,6 +94,9 @@ export function createModalSubmitActions(deps: ModalSubmitDeps) {
         ...(canvas ? { view_mode: "canvas", props: { icon: "❖" } } : {}),
       });
       const created = made.node;
+      if (!isDb && !canvas && !created.title.trim().startsWith("Untitled")) {
+        markFreshNamedPage(created.id);
+      }
       setNodes((prev) => [...prev, created, ...made.pages]);
       if (made.blocks.length > 0) setAllBlocks((prev) => [...prev, ...made.blocks]);
       if (parentId !== null) setExpanded((prev) => ({ ...prev, [parentId]: true }));

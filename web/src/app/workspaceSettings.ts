@@ -2,8 +2,9 @@
 // the default page template, shared by everyone who opens the vault), and
 // this device's (recent visits, kept per vault, and vim mode).
 
-import { createSignal, type Accessor, type Setter } from "solid-js";
+import { createMemo, createSignal, type Accessor, type Setter } from "solid-js";
 import { encodeFlatDcf, parseFlatDcf, type PageTemplate, type TrackrClient, type Workspace } from "../api";
+import { createSetSelector } from "../reactive";
 import { loadJsonIds, saveJsonIds } from "./workspaceHelpers";
 import { loadSavedVimMode, saveVimMode } from "../workspacePrefs";
 
@@ -262,9 +263,8 @@ export function createWorkspaceSettingsActions(deps: WorkspaceSettingsDeps) {
     }
   }
 
-  function isPinned(id: number): boolean {
-    return pinnedIds().includes(id);
-  }
+  const pinnedIdSet = createMemo(() => new Set(pinnedIds()));
+  const isPinned = createSetSelector(pinnedIdSet);
 
   function togglePin(id: number, label?: string) {
     const cur = pinnedIds();

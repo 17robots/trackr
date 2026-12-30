@@ -61,6 +61,8 @@ export interface PageHeaderProps {
   onTitleInput: (value: string) => void;
   onTitleBlur: () => void;
   onTitleKeyDown?: (e: KeyboardEvent & { currentTarget: HTMLInputElement }) => void;
+  onDescriptionEnter?: () => void;
+  onDescriptionArrowDown?: () => void;
   /** Keyboard highlight on the title row. */
   titleFocused?: boolean;
   /** data-item-slot of the title row, for pages that number title, properties and text. */
@@ -925,9 +927,19 @@ export function PageHeader(props: PageHeaderProps) {
               }
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              if (e.key === "Enter" || e.key === "ArrowDown") {
                 e.preventDefault();
+                const d = descDraft();
+                setDescDraft(null);
+                if (d !== null && d.trim() !== description()) {
+                  props.onUpdateProp(props.node, "description", d.trim());
+                }
                 e.currentTarget.blur();
+                if (e.key === "ArrowDown") {
+                  (props.onDescriptionArrowDown ?? props.onDescriptionEnter)?.();
+                } else {
+                  props.onDescriptionEnter?.();
+                }
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();

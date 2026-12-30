@@ -183,3 +183,37 @@ fn test_open_url_formatting() {
     testing.expect(format_open_url("http://127.0.0.1:27123", "", true) == "http://127.0.0.1:27123#capture", "capture hash on root")
   }
 }
+
+fn test_desktop_url_vaults_mode_discovery() {
+  region {
+    // 1. Multi-vault desktop server with active/default_vault picks it automatically.
+    meta_default := `{"name":"trackr","mode":"vaults","default_vault":"work","vaults":[{"name":"alpha"},{"name":"work"},{"name":"personal"}]}`
+    p1 := mcp_parse_meta_probe("http://127.0.0.1:38901/", #cast([]const u8, meta_default))
+    testing.expect(p1.reachable && p1.is_vaults_mode && p1.default_vault == "work", "prefers explicit default_vault")
+    testing.expect(mcp_resolve_vault_url(p1, "") == "http://127.0.0.1:38901/v/work", "rewrites base URL to /v/<default_vault>")
+    testing.expect(mcp_resolve_vault_url(p1, "alpha") == "http://127.0.0.1:38901/v/alpha", "explicit --vault overrides default")
+
+    // 2. Multi-vault server without default_vault prefers Personal, else first vault.
+    meta_personal := `{"name":"trackr","mode":"vaults","vaults":[{"name":"alpha"},{"name":"Personal"}]}`
+    p2 := mcp_parse_meta_probe("http://127.0.0.1:38902", #cast([]const u8, meta_personal))
+    testing.expect(p2.default_vault == "Personal", "falls back to Personal vault when default_vault absent")
+    testing.expect(mcp_resolve_vault_url(p2, "") == "http://127.0.0.1:38902/v/Personal", "rewrites to /v/Personal")
+
+    meta_first := `{"name":"trackr","mode":"vaults","vaults":[{"name":"notes"},{"name":"work"}]}`
+    p3 := mcp_parse_meta_probe("http://127.0.0.1:38903", #cast([]const u8, meta_first))
+    testing.expect(p3.default_vault == "notes", "falls back to first vault when no Personal")
+    testing.expect(mcp_resolve_vault_url(p3, "") == "http://127.0.0.1:38903/v/notes", "rewrites to /v/<first>")
+
+    // 3. Multi-vault server with 0 vaults returns "" so CLI falls back cleanly to local --db.
+    meta_empty := `{"name":"trackr","mode":"vaults","vaults":[]}`
+    p4 := mcp_parse_meta_probe("http://127.0.0.1:38904", #cast([]const u8, meta_empty))
+    testing.expect(p4.reachable && p4.is_vaults_mode && p4.default_vault.len == 0, "empty vaults leaves default_vault empty")
+    testing.expect(mcp_resolve_vault_url(p4, "").len == 0, "empty vaults returns empty URL for clean local --db fallback")
+
+    // 4. Single-vault server keeps origin unchanged.
+    meta_single := `{"name":"trackr","protocol":"v1","workspaces":[{"id":1,"slug":"default","name":"Personal"}]}`
+    p5 := mcp_parse_meta_probe("http://127.0.0.1:7331/", #cast([]const u8, meta_single))
+    testing.expect(p5.reachable && !p5.is_vaults_mode, "single-vault server detected")
+    testing.expect(mcp_resolve_vault_url(p5, "") == "http://127.0.0.1:7331", "single-vault origin kept unchanged")
+  }
+}

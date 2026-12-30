@@ -30,7 +30,10 @@ export function ModelsManagerModal(props: ModelsManagerModalProps) {
   let dialogRef: HTMLDivElement | undefined;
   let searchEl: HTMLInputElement | undefined;
   const [query, setQuery] = createSignal("");
-  useDialogA11y(() => dialogRef, { initialFocus: () => searchEl });
+  useDialogA11y(() => dialogRef, {
+    initialFocus: () => searchEl,
+    onEscape: () => props.onClose(),
+  });
 
   const pageCountByModel = createMemo(() => {
     const counts = new Map<string, number>();

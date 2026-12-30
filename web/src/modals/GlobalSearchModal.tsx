@@ -7,11 +7,12 @@ import {
   clearRecentSearches,
   getSearchIndex,
   loadRecentSearches,
+  mergeSearchHitsWithServerFts,
   parseSearchQuery,
   recordRecentSearch,
   type SearchMatchLine,
+  type SearchMode,
 } from "../searchEngine";
-import { mergeSearchHitsWithServerFts, type SearchMode } from "../app/workspaceData";
 export { mergeSearchHitsWithServerFts, type SearchMode };
 import {
   collectVaultTagUsage,
@@ -40,6 +41,7 @@ export interface GlobalSearchModalProps {
   onServerSearch?: (query: string, mode: SearchMode) => Promise<TrackrNode[]>;
   onUpdateBody?: (node: TrackrNode, nextBody: string) => Promise<void> | void;
   onUpdateProps?: (node: TrackrNode, patch: Record<string, PropValue>) => Promise<void> | void;
+  onRunHistoryGroup?: <T>(label: string, fn: () => Promise<T>) => Promise<T>;
   onToast?: (msg: string) => void;
   onClose: () => void;
   onOpenNode: (node: TrackrNode, headingContext?: string) => void;
@@ -159,7 +161,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   );
   const parsedQuery = createMemo(() =>
     modalTab() === "search"
-      ? parseSearchQuery(debouncedQuery(), caseSensitive())
+      ? parseSearchQuery(query(), caseSensitive())
       : parseSearchQuery("", false),
   );
 
@@ -263,7 +265,7 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
   const [resultsLimit, setResultsLimit] = createSignal(SEARCH_RESULTS_PAGE_SIZE);
 
   createEffect(
-    () => debouncedQuery(),
+    () => query(),
     () => {
       setResultsLimit(SEARCH_RESULTS_PAGE_SIZE);
     },
@@ -271,9 +273,10 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
 
   const hits = createMemo(() => {
     if (modalTab() !== "search") return [];
+    const effectiveQuery = props.nodes.length > 400 ? debouncedQuery() : query();
     return mergeSearchHitsWithServerFts(
       props.nodes,
-      debouncedQuery(),
+      effectiveQuery,
       {
         caseSensitive: caseSensitive(),
         viewFilter: viewFilter(),
@@ -352,9 +355,17 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
     setApplyingRefactor(true);
     try {
       let total = 0;
-      for (const p of plans) {
-        await props.onUpdateBody(p.node, p.nextBody);
-        total += p.matchCount;
+      const runBatch = async () => {
+        for (const p of plans) {
+          await props.onUpdateBody!(p.node, p.nextBody);
+          total += p.matchCount;
+        }
+      };
+      const label = `Replace "${curQuery}" across ${plans.length} ${plans.length === 1 ? "page" : "pages"}`;
+      if (props.onRunHistoryGroup && plans.length > 1) {
+        await props.onRunHistoryGroup(label, runBatch);
+      } else {
+        await runBatch();
       }
       props.onToast?.(
         `Replaced ${total} ${total === 1 ? "match" : "matches"} across ${plans.length} ${plans.length === 1 ? "page" : "pages"}`,
@@ -374,15 +385,25 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
     }
     setApplyingRefactor(true);
     try {
-      for (const ed of edits) {
-        if (ed.nextBody !== undefined && props.onUpdateBody) {
-          await props.onUpdateBody(ed.node, ed.nextBody);
-        }
-        if (ed.propPatch && props.onUpdateProps) {
-          await props.onUpdateProps(ed.node, ed.propPatch);
-        }
-      }
       const cleanNext = nextTag.trim().replace(/^#/, "");
+      const runBatch = async () => {
+        for (const ed of edits) {
+          if (ed.nextBody !== undefined && props.onUpdateBody) {
+            await props.onUpdateBody(ed.node, ed.nextBody);
+          }
+          if (ed.propPatch && props.onUpdateProps) {
+            await props.onUpdateProps(ed.node, ed.propPatch);
+          }
+        }
+      };
+      const label = cleanNext
+        ? `Rename #${oldTag} → #${cleanNext} across ${edits.length} ${edits.length === 1 ? "page" : "pages"}`
+        : `Remove #${oldTag} from ${edits.length} ${edits.length === 1 ? "page" : "pages"}`;
+      if (props.onRunHistoryGroup && edits.length > 1) {
+        await props.onRunHistoryGroup(label, runBatch);
+      } else {
+        await runBatch();
+      }
       props.onToast?.(
         cleanNext
           ? `Renamed #${oldTag} → #${cleanNext} across ${edits.length} ${edits.length === 1 ? "page" : "pages"}`

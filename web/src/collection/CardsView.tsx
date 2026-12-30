@@ -37,6 +37,7 @@ export interface CardsViewProps {
   quickAddOpen?: boolean;
   onOpenQuickAdd?: () => void;
   quickAddText: string;
+  focusedNodeId?: number | null;
   isRowFocused: (id: number) => boolean;
   isCellFocused: (key: string) => boolean;
   onSetQuickAddInputRef: (el: HTMLInputElement) => void;
@@ -72,11 +73,18 @@ export function CardsView(props: CardsViewProps) {
       const minCardW = props.cardSize === "lg" ? 290 : props.cardSize === "sm" ? 168 : 220;
       const cols = Math.max(1, Math.floor((cardsScroll.containerWidth() + 12) / (minCardW + 12)));
       const rowH = props.cardSize === "lg" ? 240 : props.cardSize === "sm" ? 150 : 185;
+      const fid = props.focusedNodeId;
+      const focusIdx =
+        fid !== undefined
+          ? fid !== null
+            ? nodes.findIndex((n) => n.id === fid)
+            : -1
+          : nodes.findIndex((n) => props.isRowFocused(n.id));
       return virtualSliceWindow(
         nodes,
         cardsScroll.viewportHeight(),
         cardsScroll.scrollTop(),
-        -1,
+        focusIdx,
         VIRTUAL_TABLE_MIN_ROWS,
         rowH,
         cols,
