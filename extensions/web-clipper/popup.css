@@ -7,6 +7,8 @@
   --border: #e2e8f0;
   --accent: #2563eb;
   --accent-soft: rgba(37, 99, 235, 0.12);
+  --warn: #b45309;
+  --warn-soft: rgba(217, 119, 6, 0.13);
   --danger: #dc2626;
 }
 
@@ -19,6 +21,8 @@
     --border: #2a2f3b;
     --accent: #60a5fa;
     --accent-soft: rgba(96, 165, 250, 0.16);
+    --warn: #fbbf24;
+    --warn-soft: rgba(245, 158, 11, 0.16);
     --danger: #f87171;
   }
 }
@@ -28,7 +32,7 @@
 }
 
 body {
-  width: 340px;
+  width: 368px;
   margin: 0;
   padding: 12px;
   background: var(--bg);
@@ -76,7 +80,13 @@ body {
 }
 
 .field {
-  margin-bottom: 10px;
+  margin-bottom: 9px;
+}
+
+.field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
 
 label {
@@ -85,6 +95,13 @@ label {
   font-weight: 550;
   color: var(--muted);
   margin-bottom: 4px;
+}
+
+.hint {
+  margin: 5px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.35;
 }
 
 input,
@@ -106,6 +123,10 @@ textarea {
 
 .primary-btn {
   width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   border: none;
   background: var(--accent-soft);
   color: var(--accent);
@@ -119,9 +140,63 @@ textarea {
   filter: brightness(1.06);
 }
 
-.primary-btn:disabled {
+.primary-btn:disabled,
+.secondary-btn:disabled {
   opacity: 0.5;
   cursor: wait;
+}
+
+.shortcut-hint {
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.78;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+}
+
+.secondary-btn {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  font: 550 11.5px/1.2 inherit;
+  padding: 4px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.secondary-btn:hover {
+  background: var(--surface);
+}
+
+.duplicate-banner {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+
+.duplicate-head {
+  display: flex;
+  gap: 5px;
+  align-items: baseline;
+  margin-bottom: 6px;
+  word-break: break-word;
+}
+
+.banner-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.banner-link {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
 }
 
 .status {
@@ -129,6 +204,7 @@ textarea {
   border-radius: 6px;
   margin-bottom: 10px;
   font-size: 12px;
+  word-break: break-word;
 }
 
 .status.ok {

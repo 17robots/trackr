@@ -179,6 +179,50 @@ export function iconForViewType(t: BaseViewStyle): string {
   return VIEW_TYPES.find((v) => v.type === t)?.icon ?? "⊞";
 }
 
+export interface CachedNodePropKeys {
+  /** Non-internal own keys whose value is not `""`. */
+  readonly nonEmptyKeys: readonly string[];
+  /** Non-internal own keys whose value is a `number`. */
+  readonly numericKeys: readonly string[];
+}
+
+const EMPTY_PROP_KEYS: readonly string[] = [];
+const nodePropKeysCache = new WeakMap<Record<string, PropValue>, CachedNodePropKeys>();
+
+/**
+ * Caches per-props-object non-empty and numeric key extraction in a WeakMap so
+ * unchanged nodes in large (5k+ row) collections cost O(1) instead of allocating
+ * `Object.keys` / `Object.entries` on every single-row edit.
+ */
+export function getCachedNodePropKeys(propsObj: Record<string, PropValue> | null | undefined): CachedNodePropKeys {
+  if (!propsObj) {
+    return { nonEmptyKeys: EMPTY_PROP_KEYS, numericKeys: EMPTY_PROP_KEYS };
+  }
+  const hit = nodePropKeysCache.get(propsObj);
+  if (hit) return hit;
+  let nonEmptyKeys: string[] | null = null;
+  let numericKeys: string[] | null = null;
+  for (const k in propsObj) {
+    if (!Object.prototype.hasOwnProperty.call(propsObj, k)) continue;
+    if (isInternalPropKey(k)) continue;
+    const v = propsObj[k];
+    if (v !== "") {
+      if (!nonEmptyKeys) nonEmptyKeys = [];
+      nonEmptyKeys.push(k);
+    }
+    if (typeof v === "number") {
+      if (!numericKeys) numericKeys = [];
+      numericKeys.push(k);
+    }
+  }
+  const entry: CachedNodePropKeys = {
+    nonEmptyKeys: nonEmptyKeys ?? EMPTY_PROP_KEYS,
+    numericKeys: numericKeys ?? EMPTY_PROP_KEYS,
+  };
+  nodePropKeysCache.set(propsObj, entry);
+  return entry;
+}
+
 export function collectColumns(
   nodes: TrackrNode[],
   modelForm?: ModelForm,
@@ -213,12 +257,10 @@ export function collectColumns(
       }
     }
   }
-  for (const n of nodes) {
-    for (const k of Object.keys(n.props)) {
-      if (isInternalPropKey(k)) {
-        continue;
-      }
-      if (n.props[k] === "" && !seen.has(k)) continue;
+  for (let i = 0; i < nodes.length; i++) {
+    const keys = getCachedNodePropKeys(nodes[i].props).nonEmptyKeys;
+    for (let j = 0; j < keys.length; j++) {
+      const k = keys[j];
       if (!seen.has(k)) {
         seen.add(k);
         cols.push(k);

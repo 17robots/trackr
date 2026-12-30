@@ -51,6 +51,12 @@ fn test_postgres_dsn_parser_and_ddl_translator() {
     testing.expect(strings.contains(pg_ddl, "DOUBLE PRECISION"), "translates REAL to DOUBLE PRECISION")
     testing.expect(strings.contains(pg_ddl, "BYTEA"), "translates BLOB to BYTEA")
 
+    pg_ins := translate_ddl_for_postgres("INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('row_presets');\nINSERT OR REPLACE INTO node_props (node_id, workspace_id, key, val_type, val_text, val_dcf) SELECT 1, 1, '_page_template', 'string', 'true', 'true';")
+    testing.expect(strings.contains(pg_ins, "ON CONFLICT DO NOTHING"), "translates INSERT OR IGNORE to ON CONFLICT DO NOTHING")
+    testing.expect(strings.contains(pg_ins, "ON CONFLICT(node_id, key) DO UPDATE"), "translates INSERT OR REPLACE INTO node_props to ON CONFLICT DO UPDATE")
+    testing.expect(!strings.contains(pg_ins, "INSERT OR IGNORE"), "strips SQLite INSERT OR IGNORE")
+    testing.expect(!strings.contains(pg_ins, "INSERT OR REPLACE"), "strips SQLite INSERT OR REPLACE")
+
     full_schema := generate_postgres_schema_sql()
     testing.expect(strings.contains(full_schema, "BIGSERIAL PRIMARY KEY"), "generated schema uses BIGSERIAL")
     testing.expect(strings.contains(full_schema, "USING GIN (to_tsvector"), "generated schema includes GIN FTS index")

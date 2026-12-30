@@ -177,8 +177,45 @@ pub fn translate_ddl_for_postgres(sql: str) str in region {
   s = replace_all(s, " BLOB)", " BYTEA)")
   s = replace_all(s, " REAL,", " DOUBLE PRECISION,")
   s = replace_all(s, " REAL ", " DOUBLE PRECISION ")
-  s = replace_all(s, "INSERT OR IGNORE INTO", "INSERT INTO")
+  // Translate SQLite INSERT OR IGNORE / INSERT OR REPLACE statements safely
+  // into PostgreSQL ON CONFLICT clauses when present in migration files.
+  s = translate_sqlite_inserts_for_postgres(s)
   return s
+}
+
+fn translate_sqlite_inserts_for_postgres(sql: str) str in region {
+  // Process semicolon-delimited statements so each INSERT OR IGNORE / INSERT OR REPLACE
+  // receives its proper PostgreSQL ON CONFLICT suffix.
+  b := strings.make_builder(sql.len + 128)
+  pos: usize = 0
+  for pos < sql.len {
+    semi := pos
+    for semi < sql.len && sql[semi] != ';' { semi += 1 }
+    has_semi := semi < sql.len
+    stmt := sql[pos..semi]
+    if find_substr(stmt, "INSERT OR IGNORE INTO") >= 0 {
+      rewritten := replace_all(stmt, "INSERT OR IGNORE INTO", "INSERT INTO")
+      strings.push(&b, rewritten)
+      strings.push(&b, " ON CONFLICT DO NOTHING")
+    } else if find_substr(stmt, "INSERT OR REPLACE INTO node_props") >= 0 {
+      rewritten := replace_all(stmt, "INSERT OR REPLACE INTO node_props", "INSERT INTO node_props")
+      strings.push(&b, rewritten)
+      strings.push(&b, " ON CONFLICT(node_id, key) DO UPDATE SET workspace_id = EXCLUDED.workspace_id, val_type = EXCLUDED.val_type, val_text = EXCLUDED.val_text, val_dcf = EXCLUDED.val_dcf")
+    } else if find_substr(stmt, "INSERT OR REPLACE INTO") >= 0 {
+      rewritten := replace_all(stmt, "INSERT OR REPLACE INTO", "INSERT INTO")
+      strings.push(&b, rewritten)
+      strings.push(&b, " ON CONFLICT DO NOTHING")
+    } else {
+      strings.push(&b, stmt)
+    }
+    if has_semi {
+      strings.push_byte(&b, ';')
+      pos = semi + 1
+    } else {
+      break
+    }
+  }
+  return strings.text(&b)
 }
 
 /// Executes a DDL statement after translating SQLite idioms when running on PostgreSQL.

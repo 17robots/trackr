@@ -688,6 +688,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
 
   return (
     <>
+      <Show when={totalRowCount() > 0 || Boolean(subItemField()) || Boolean(activeRowGroups()) || activeView().tableWrapCells}>
       <div class="table-subitem-bar" onPointerDown={(e) => e.stopPropagation()}>
         <Show when={showSubItemSelector()}>
           <span class="muted">Sub-items</span>
@@ -808,6 +809,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
           ↩ Wrap cells
         </button>
       </div>
+      </Show>
       <div class="table-wrap" tabindex={-1} onKeyDown={handleTableKeyDown}>
       <table
         class={activeView().tableWrapCells ? "data-table wrap-cells" : "data-table"}
@@ -1650,9 +1652,17 @@ export function TableView(p: { ctx: CollectionCtx }) {
                 }
                 class="base-empty"
               >
-                {activeView().filters.length > 0 || searchQuery().trim().length > 0
-                  ? "No pages match this view's search or filters."
-                  : "No items yet."}
+                {activeView().filters.length > 0 || searchQuery().trim().length > 0 ? (
+                  <>
+                    No pages match this view's search or filters.
+                    <span class="base-empty-sub">Adjust or clear filters above to see all items.</span>
+                  </>
+                ) : (
+                  <>
+                    No items yet.
+                    <span class="base-empty-sub">Click + New below to add your first item.</span>
+                  </>
+                )}
               </td>
             </tr>
           </Show>

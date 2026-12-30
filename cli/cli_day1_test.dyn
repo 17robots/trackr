@@ -217,3 +217,54 @@ fn test_desktop_url_vaults_mode_discovery() {
     testing.expect(mcp_resolve_vault_url(p5, "") == "http://127.0.0.1:7331", "single-vault origin kept unchanged")
   }
 }
+
+fn test_cli_models_v2_templates_query_and_typed_props() {
+  region {
+    dir := make_cli_test_dir("v2-cli")
+    db := strings.format("{}/vault.trackr", dir)
+    defer cleanup_cli_test_dir(dir)
+
+    init_args: [3]str = ["trackr", "init", db]
+    testing.expect(run(init_args[..]) == 0, "init vault")
+
+    // Namespaced model add with --db + --json + numeric field schema
+    m_add: [8]str = ["trackr", "model", "add", "--db", db, "work/sprint", "points?: f64\nstate?: Active | Done", "--json"]
+    testing.expect(run(m_add[..]) == 0, "model add work/sprint --json succeeds")
+
+    m_show: [7]str = ["trackr", "model", "show", "--db", db, "work/sprint", "--json"]
+    testing.expect(run(m_show[..]) == 0, "model show work/sprint succeeds")
+
+    // Create node with typed numeric --prop points=8 and verify via model validation
+    n_add: [12]str = ["trackr", "node", "add", "--db", db, "--title", "Sprint 1", "--model", "work/sprint", "--prop", "points=8", "--json"]
+    testing.expect(run(n_add[..]) == 0, "node add with numeric --prop passes f64 validation")
+
+    // Verify parse_node_id_arg works with positional ID before --db
+    pos_args: [3]str = ["42", "--db", db]
+    testing.expect(parse_node_id_arg(pos_args[..]) == 42, "parse_node_id_arg handles positional ID before --db")
+
+    // Verify looks_like_db_arg does not confuse namespaced model names with DB paths
+    testing.expect(!looks_like_db_arg("work/task"), "work/task is not treated as a DB file path")
+    testing.expect(looks_like_db_arg("my.trackr"), "my.trackr is recognized as a DB file path")
+
+    // Verify rename-field, template list, query, search --mode hybrid
+    m_ren: [8]str = ["trackr", "model", "rename-field", "--db", db, "work/sprint", "points", "effort"]
+    testing.expect(run(m_ren[..]) == 0, "model rename-field succeeds")
+
+    t_list: [6]str = ["trackr", "template", "list", "--db", db, "--json"]
+    testing.expect(run(t_list[..]) == 0, "template list succeeds")
+
+    q_cmd: [8]str = ["trackr", "query", "--db", db, "--model", "work/sprint", "--json", "--limit"]
+    _ = q_cmd
+    q_run: [7]str = ["trackr", "query", "--db", db, "--model", "work/sprint", "--json"]
+    testing.expect(run(q_run[..]) == 0, "trackr query --model succeeds")
+
+    s_reidx: [6]str = ["trackr", "search", "reindex", "--db", db, "--json"]
+    testing.expect(run(s_reidx[..]) == 0, "trackr search reindex succeeds")
+
+    s_hyb: [8]str = ["trackr", "search", "--db", db, "--query", "Sprint", "--mode", "hybrid"]
+    testing.expect(run(s_hyb[..]) == 0, "trackr search --mode hybrid succeeds")
+
+    m_del: [6]str = ["trackr", "model", "delete", "--db", db, "work/sprint"]
+    testing.expect(run(m_del[..]) == 0, "model delete work/sprint succeeds")
+  }
+}

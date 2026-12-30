@@ -96,7 +96,7 @@ fn has_i64(items: []const i64, target: i64) bool {
   return false
 }
 
-const DeltaEventsMax: usize = 256
+const DeltaEventsMax: usize = 1024
 
 fn is_delta_node_event(ev_type: str) bool {
   return ev_type == "node.created" ||

@@ -188,14 +188,38 @@ export function createMcpServer(config: McpRuntimeConfig) {
 
       case "trackr_list_nodes": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
-        const { nodes } = await apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes`, { vault });
         const includeBody = Boolean(args.include_body);
+        const [nodesRes, wsRes] = await Promise.all([
+          apiRequest<{ nodes: TrackrNode[] }>(
+            `/api/v1/workspaces/${wsId}/nodes?include_bodies=${includeBody ? "1" : "0"}`,
+            { vault },
+          ),
+          apiRequest<{ workspaces: { id: number; settings_dcf?: string }[] }>("/api/v1/workspaces", { vault }).catch(
+            () => ({ workspaces: [] }),
+          ),
+        ]);
+        const nodes = nodesRes.nodes;
+        const wsMeta = wsRes.workspaces.find((w) => w.id === wsId);
+        const tplRootMatch = (wsMeta?.settings_dcf || "").match(/\btemplates_node_id\s*=\s*(\d+)/);
+        const tplRootId = tplRootMatch ? Number(tplRootMatch[1]) : 0;
+        const parentMap = new Map<number, number | null>();
+        for (const n of nodes) parentMap.set(n.id, n.parent_id);
+        const isInTemplatesSubtree = (n: TrackrNode): boolean => {
+          if (String(n.props?._page_template) === "true") return true;
+          if (!tplRootId || n.id === tplRootId) return false;
+          let walk = n.parent_id;
+          for (let depth = 0; depth < 32 && walk != null; depth++) {
+            if (walk === tplRootId) return true;
+            walk = parentMap.get(walk) ?? null;
+          }
+          return false;
+        };
         const limit = Math.min(500, Math.max(1, Number(args.limit || 100)));
         const parentIds = new Set<number>();
         for (const n of nodes) {
-          if (!isTrashed(n) && n.parent_id !== null) parentIds.add(n.parent_id);
+          if (!isTrashed(n) && !isInTemplatesSubtree(n) && n.parent_id !== null) parentIds.add(n.parent_id);
         }
-        let filtered = nodes.filter((n) => !isTrashed(n));
+        let filtered = nodes.filter((n) => !isTrashed(n) && !isInTemplatesSubtree(n));
         if (typeof args.parent_id === "number") {
           filtered = filtered.filter((n) => n.parent_id === args.parent_id);
         }
@@ -232,10 +256,15 @@ export function createMcpServer(config: McpRuntimeConfig) {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
         let nodeId: number;
         let allNodes: TrackrNode[] | null = null;
+        const wantBacklinksExplicit = typeof args.include_backlinks === "boolean" ? args.include_backlinks : null;
         if (args.id !== undefined && args.id !== null) {
           nodeId = requirePositiveInt(args.id, "id");
         } else if (typeof args.title === "string" && args.title.trim()) {
-          const res = await apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes`, { vault });
+          const needBodiesForBacklinks = wantBacklinksExplicit !== false;
+          const res = await apiRequest<{ nodes: TrackrNode[] }>(
+            `/api/v1/workspaces/${wsId}/nodes?include_bodies=${needBodiesForBacklinks ? "1" : "0"}`,
+            { vault },
+          );
           allNodes = res.nodes;
           const low = args.title.trim().toLowerCase();
           const target = allNodes.find((n) => !isTrashed(n) && n.title.trim().toLowerCase() === low);
@@ -246,8 +275,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
         } else {
           throw new Error("Provide either `id` or `title` to trackr_get_node.");
         }
-        const wantBacklinks =
-          typeof args.include_backlinks === "boolean" ? args.include_backlinks : allNodes !== null;
+        const wantBacklinks = wantBacklinksExplicit !== null ? wantBacklinksExplicit : allNodes !== null;
         const [fullNode, blocksRes, attRes, nodesForBacklinks] = await Promise.all([
           apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${nodeId}`, { vault }),
           apiRequest<{ blocks: ContainerBlock[] }>(
@@ -259,7 +287,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
             { vault },
           ).catch(() => ({ attachments: [] })),
           wantBacklinks && allNodes === null
-            ? apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes`, { vault })
+            ? apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes?include_bodies=1`, { vault })
                 .then((r) => r.nodes)
                 .catch(() => [] as TrackrNode[])
             : Promise.resolve(allNodes),
@@ -275,10 +303,40 @@ export function createMcpServer(config: McpRuntimeConfig) {
         };
       }
 
+      case "trackr_batch_get_nodes": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const ids = Array.isArray(args.ids)
+          ? args.ids.slice(0, 200).map((v, i) => requirePositiveInt(v, `ids[${i}]`))
+          : [];
+        if (ids.length === 0) throw new Error("`ids` must be a non-empty array of page IDs.");
+        const includeBody = args.include_body !== false;
+        const idSet = new Set(ids);
+        const [metaRes, bodiesRes] = await Promise.all([
+          apiRequest<{ nodes: TrackrNode[] }>(`/api/v1/workspaces/${wsId}/nodes?include_bodies=0`, { vault }),
+          includeBody
+            ? apiRequest<{ bodies: Record<string, string> }>(
+                `/api/v1/workspaces/${wsId}/nodes/bodies`,
+                { vault, method: "POST", body: JSON.stringify({ ids }) },
+              )
+            : Promise.resolve({ bodies: {} as Record<string, string> }),
+        ]);
+        const bodiesObj = bodiesRes.bodies || {};
+        const matched = metaRes.nodes
+          .filter((n) => idSet.has(n.id))
+          .map((n) => ({
+            ...n,
+            view: viewOf(n),
+            ...(includeBody ? { body_md: bodiesObj[String(n.id)] ?? n.body_md } : {}),
+          }));
+        return { workspace_id: wsId, count: matched.length, nodes: matched };
+      }
+
       case "trackr_create_node": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
         const parentId = optionalPositiveInt(args.parent_id, "parent_id") ?? null;
         const colBlockId = optionalPositiveInt(args.collection_block_id, "collection_block_id");
+        const templateId =
+          optionalPositiveInt(args.template_id, "template_id") ?? optionalPositiveInt(args.template, "template");
         const created = await apiRequest<TrackrNode & { made?: unknown }>(`/api/v1/workspaces/${wsId}/nodes`, {
           vault,
           method: "POST",
@@ -290,10 +348,140 @@ export function createMcpServer(config: McpRuntimeConfig) {
             models: Array.isArray(args.models) ? (args.models as string[]) : [],
             props: (args.props as Record<string, string | number | boolean> | undefined) ?? {},
             ...(colBlockId !== undefined ? { collection_block: colBlockId } : {}),
+            ...(templateId !== undefined ? { template: templateId } : {}),
           }),
         });
         delete created.made;
         return { created };
+      }
+
+      case "trackr_batch_mutate_nodes": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        if (!Array.isArray(args.ops)) throw new Error("`ops` array is required.");
+        return await apiRequest<Record<string, unknown>>(`/api/v1/workspaces/${wsId}/nodes/batch`, {
+          vault,
+          method: "POST",
+          body: JSON.stringify({ ops: args.ops }),
+        });
+      }
+
+      case "trackr_quick_capture": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const title = String(args.title || "").trim();
+        if (!title) throw new Error("`title` is required.");
+        let bodyMd = typeof args.body_md === "string" ? args.body_md : "";
+        const urlStr = typeof args.url === "string" ? args.url.trim() : "";
+        if (urlStr) {
+          bodyMd = bodyMd ? `Source: ${urlStr}\n\n${bodyMd}` : `Source: ${urlStr}`;
+        }
+        const props: Record<string, unknown> =
+          args.props && typeof args.props === "object" ? { ...(args.props as Record<string, unknown>) } : {};
+        if (Array.isArray(args.tags) && args.tags.length > 0) {
+          props.tags = args.tags.map((t) => String(t).trim()).filter(Boolean).join(", ");
+        }
+        if (urlStr) props.url = urlStr;
+        const models = typeof args.model === "string" && args.model.trim() ? [args.model.trim()] : [];
+        const parentId = optionalPositiveInt(args.parent_id, "parent_id") ?? null;
+        const colBlockId = optionalPositiveInt(args.collection_block_id, "collection_block_id");
+        const templateId =
+          optionalPositiveInt(args.template_id, "template_id") ?? optionalPositiveInt(args.template, "template");
+        const created = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes`, {
+          vault,
+          method: "POST",
+          body: JSON.stringify({
+            title,
+            body_md: bodyMd,
+            parent_id: parentId,
+            models,
+            props,
+            ...(colBlockId !== undefined ? { collection_block: colBlockId } : {}),
+            ...(templateId !== undefined ? { template: templateId } : {}),
+          }),
+        });
+        return { created };
+      }
+
+      case "trackr_daily_note": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const dateStr =
+          typeof args.date === "string" && args.date.trim()
+            ? args.date.trim()
+            : new Date().toISOString().slice(0, 10);
+        const appendText = typeof args.append === "string" ? args.append.trim() : "";
+        const { nodes } = await apiRequest<{ nodes: TrackrNode[] }>(
+          `/api/v1/workspaces/${wsId}/nodes?include_bodies=0`,
+          { vault },
+        );
+        const found = nodes.find((n) => !isTrashed(n) && n.title.trim() === dateStr);
+        if (!appendText) {
+          if (!found) return { date: dateStr, exists: false };
+          return await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${found.id}`, { vault });
+        }
+        const line =
+          appendText.startsWith("- ") || appendText.startsWith("* ") || appendText.startsWith("#")
+            ? appendText
+            : `- ${appendText}`;
+        if (found) {
+          const full = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${found.id}`, { vault });
+          const nextBody = full.body_md.trim() ? `${full.body_md.replace(/\s+$/, "")}\n${line}` : line;
+          return await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${found.id}`, {
+            vault,
+            method: "PATCH",
+            body: JSON.stringify({ body_md: nextBody }),
+          });
+        }
+        const parent = nodes.find((n) => {
+          const t = n.title.trim().toLowerCase();
+          return !isTrashed(n) && (t === "daily notes" || t === "journal" || t === "daily");
+        });
+        return await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes`, {
+          vault,
+          method: "POST",
+          body: JSON.stringify({
+            title: dateStr,
+            parent_id: parent ? parent.id : null,
+            body_md: `# ${dateStr}\n\n${line}`,
+          }),
+        });
+      }
+
+      case "trackr_list_templates": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const boot = await apiRequest<{
+          workspaces: { id: number; settings_dcf?: string }[];
+          nodes: TrackrNode[];
+        }>(`/api/v1/workspaces/${wsId}/bootstrap?include_bodies=0`, { vault });
+        const wsMeta = boot.workspaces.find((w) => w.id === wsId);
+        const tplRootMatch = (wsMeta?.settings_dcf || "").match(/\btemplates_node_id\s*=\s*(\d+)/);
+        const tplRootId = tplRootMatch ? Number(tplRootMatch[1]) : 0;
+        const parentMap = new Map<number, number | null>();
+        for (const n of boot.nodes) parentMap.set(n.id, n.parent_id);
+        const templates = boot.nodes.filter((n) => {
+          if (isTrashed(n)) return false;
+          if (String(n.props?._page_template) === "true") return true;
+          if (!tplRootId || n.id === tplRootId) return false;
+          let walk = n.parent_id;
+          for (let depth = 0; depth < 32 && walk != null; depth++) {
+            if (walk === tplRootId) return true;
+            walk = parentMap.get(walk) ?? null;
+          }
+          return false;
+        });
+        return {
+          workspace_id: wsId,
+          templates_node_id: tplRootId,
+          count: templates.length,
+          templates,
+        };
+      }
+
+      case "trackr_reindex_search": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        return await apiRequest<Record<string, unknown>>(`/api/v1/workspaces/${wsId}/search/reindex`, {
+          vault,
+          method: "POST",
+          body: "{}",
+        });
       }
 
       case "trackr_update_node": {
@@ -319,14 +507,25 @@ export function createMcpServer(config: McpRuntimeConfig) {
         if (Array.isArray(args.models)) patch.models = args.models;
         if (args.props && typeof args.props === "object") {
           const merge = args.merge_props !== false;
+          const incoming = args.props as Record<string, unknown>;
           if (merge) {
             const merged: Record<string, unknown> = { ...existing.props };
-            for (const [k, v] of Object.entries(args.props as Record<string, unknown>)) {
+            for (const [k, v] of Object.entries(incoming)) {
               merged[k] = v; // null signals server to clear prop
             }
             patch.props = merged;
           } else {
-            patch.props = args.props;
+            // Explicitly null-out omitted user properties so core.patch_node replaces them.
+            const replaced: Record<string, unknown> = {};
+            for (const k of Object.keys(existing.props || {})) {
+              if (!k.startsWith("_") && !(k in incoming)) {
+                replaced[k] = null;
+              }
+            }
+            for (const [k, v] of Object.entries(incoming)) {
+              replaced[k] = v;
+            }
+            patch.props = replaced;
           }
         }
         const updated = await apiRequest<TrackrNode>(`/api/v1/workspaces/${wsId}/nodes/${id}`, {
@@ -421,14 +620,27 @@ export function createMcpServer(config: McpRuntimeConfig) {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
         const colBlockId = optionalPositiveInt(args.collection_block, "collection_block");
         if (colBlockId !== undefined) {
-          return await apiRequest<{ nodes: TrackrNode[] }>(
-            `/api/v1/workspaces/${wsId}/blocks/${colBlockId}/rows`,
-            { vault },
+          const qBody: Record<string, unknown> = {
+            offset: Math.max(0, Number(args.offset || 0)),
+            limit: Math.min(1000, Math.max(1, Number(args.limit || 200))),
+            omit_body: args.omit_body !== undefined ? Boolean(args.omit_body) : true,
+          };
+          if (typeof args.search === "string" && args.search.trim()) qBody.search = args.search.trim();
+          if (typeof args.sort_field === "string" && args.sort_field.trim()) qBody.sort_field = args.sort_field.trim();
+          if (typeof args.sort_desc === "boolean") qBody.sort_desc = args.sort_desc;
+          if (typeof args.group_by === "string" && args.group_by.trim()) qBody.group_by = args.group_by.trim();
+          if (typeof args.agg_field === "string" && args.agg_field.trim()) qBody.agg_field = args.agg_field.trim();
+          if (Array.isArray(args.filters)) qBody.filters = args.filters;
+          return await apiRequest<Record<string, unknown>>(
+            `/api/v1/workspaces/${wsId}/blocks/${colBlockId}/query`,
+            { vault, method: "POST", body: JSON.stringify(qBody) },
           );
         }
         const payload: Record<string, unknown> = {
           scope: (args.scope as string) || "global",
-          limit: Math.min(500, Math.max(1, Number(args.limit || 100))),
+          limit: Math.min(1000, Math.max(1, Number(args.limit || 100))),
+          offset: Math.max(0, Number(args.offset || 0)),
+          omit_bodies: Boolean(args.omit_body),
         };
         const containerId = optionalPositiveInt(args.container_id, "container_id");
         if (containerId !== undefined) payload.container_id = containerId;
@@ -677,7 +889,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
       case "trackr_upsert_model": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
         let schemaDcf = String(args.schema_dcf).trim();
-        const wrapped = schemaDcf.match(/^model\s+[A-Za-z_][A-Za-z0-9_]*\s*\{([\s\S]*)\}$/);
+        const wrapped = schemaDcf.match(/^model\s+[A-Za-z_][A-Za-z0-9_/-]*\s*\{([\s\S]*)\}$/);
         if (wrapped) {
           schemaDcf = wrapped[1]
             .replace(/^\r?\n/, "")
@@ -702,6 +914,40 @@ export function createMcpServer(config: McpRuntimeConfig) {
         });
       }
 
+      case "trackr_get_model_form": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const mName = strArg(args, "name");
+        if (!mName) throw new Error("`name` is required for trackr_get_model_form.");
+        return await apiRequest(
+          `/api/v1/workspaces/${wsId}/models/form?name=${encodeURIComponent(mName)}`,
+          { vault },
+        );
+      }
+
+      case "trackr_rename_model_field": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        const model = strArg(args, "model");
+        const old_key = strArg(args, "old_key");
+        const new_key = strArg(args, "new_key");
+        if (!model || !old_key || !new_key) {
+          throw new Error("`model`, `old_key`, and `new_key` are required.");
+        }
+        return await apiRequest(`/api/v1/workspaces/${wsId}/models/rename-field`, {
+          vault,
+          method: "POST",
+          body: JSON.stringify({ model, old_key, new_key }),
+        });
+      }
+
+      case "trackr_promote_models_global": {
+        const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
+        return await apiRequest(`/api/v1/workspaces/${wsId}/models/promote-global`, {
+          vault,
+          method: "POST",
+          body: "{}",
+        });
+      }
+
       case "trackr_delete_model": {
         const wsId = await resolveWorkspaceId(args.workspace_id as number | string | undefined, vault);
         const modelId = optionalPositiveInt(args.id, "id");
@@ -713,7 +959,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
         }
         const mName = strArg(args, "name");
         if (!mName) throw new Error("Provide `id` or `name` to trackr_delete_model.");
-        return await apiRequest(`/api/v1/workspaces/${wsId}/models/${encodeURIComponent(mName)}`, {
+        return await apiRequest(`/api/v1/workspaces/${wsId}/models?name=${encodeURIComponent(mName)}`, {
           vault,
           method: "DELETE",
         });

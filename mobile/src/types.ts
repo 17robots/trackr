@@ -227,6 +227,8 @@ export interface WorkspaceBootstrapResponse {
   workspace_id: number;
   event_seq: number;
   bodies_included: boolean;
+  meta_sig?: string;
+  attachment_node_ids?: number[];
   workspaces: Workspace[];
   models: Model[];
   forms_by_model_id: Record<string, ModelForm>;
@@ -474,6 +476,61 @@ export const TEMPLATE_MARKER_PROPS = [
 
 export function isTemplateNode(node: TrackrNode): boolean {
   return activeTemplateDescendantIds.has(node.id) || isLegacyTemplateNode(node);
+}
+
+/**
+ * Parses `default_page_template` from workspace `settings_dcf` (supporting web's canonical
+ * `node_<id>` format as well as plain numeric IDs) and optionally verifies the target node
+ * exists, is not trashed, and is still a template node.
+ */
+export function parseDefaultPageTemplateNodeId(
+  settingsDcf: string | undefined,
+  nodes?: readonly TrackrNode[],
+): number | null {
+  const raw = (parseFlatDcf(settingsDcf || "").default_page_template ?? "").trim();
+  if (!raw) return null;
+  let parsedId = NaN;
+  if (raw.startsWith("node_")) {
+    parsedId = Number(raw.slice(5).trim());
+  } else if (/^\d+$/.test(raw)) {
+    parsedId = Number(raw);
+  }
+  if (!Number.isInteger(parsedId) || parsedId <= 0) return null;
+  if (nodes) {
+    const hit = nodes.find((n) => n.id === parsedId);
+    if (!hit || isTrashedNode(hit) || !isTemplateNode(hit)) return null;
+  }
+  return parsedId;
+}
+
+/**
+ * Returns the workspace default template node ID when a new page creation should auto-apply it,
+ * or `null` when creating inside the `Templates` folder, under a template, with an explicit
+ * template/collection/model/non-text view, or with explicit body content.
+ */
+export function resolveAutoDefaultTemplateId(
+  input: NewPageInput,
+  defaultTemplateNodeId: number | null,
+  nodes: readonly TrackrNode[],
+): number | null {
+  if (!defaultTemplateNodeId || defaultTemplateNodeId <= 0) return null;
+  if (input.template !== undefined) return null;
+  if (input.collection_block !== undefined) return null;
+  if (input.table !== undefined) return null;
+  if (Array.isArray(input.models) && input.models.length > 0) return null;
+  const vm = (input.view_mode || "").trim();
+  if (vm && vm !== "text" && vm !== "document") return null;
+  if (typeof input.body_md === "string" && input.body_md.trim().length > 0) return null;
+  if (input.parent_id != null) {
+    if (isTemplatesFolderNode(input.parent_id) || isTemplateDescendantId(input.parent_id)) {
+      return null;
+    }
+    const parent = nodes.find((n) => n.id === input.parent_id);
+    if (parent && isTemplateNode(parent)) return null;
+  }
+  const tplNode = nodes.find((n) => n.id === defaultTemplateNodeId);
+  if (!tplNode || isTrashedNode(tplNode) || !isTemplateNode(tplNode)) return null;
+  return defaultTemplateNodeId;
 }
 
 /**

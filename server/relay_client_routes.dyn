@@ -75,7 +75,16 @@ fn relay_note_sync_error(app: *ServerApp) {
   now := time.realtime_now().seconds
   sync.lock(&app.lock)
   if app.relay_err_streak < 10 { app.relay_err_streak += 1 }
-  app.relay_next_try = now + relay_backoff_seconds(app.relay_err_streak)
+  base := relay_backoff_seconds(app.relay_err_streak)
+  // Add bounded pseudo-random jitter (~0-25%) derived from boot_nonce + clock
+  // to prevent reconnect thundering herds across devices after a relay restart.
+  jitter_span := base / 4
+  jitter: i64 = 0
+  if jitter_span > 0 {
+    mix := #cast(u64, now) ^ app.engine.boot_nonce ^ (#cast(u64, app.relay_err_streak) * 2654435761)
+    jitter = #cast(i64, mix % #cast(u64, jitter_span + 1))
+  }
+  app.relay_next_try = now + base + jitter
   sync.unlock(&app.lock)
 }
 
@@ -273,7 +282,7 @@ fn relay_pull_deltas(
   for _ in 0..20 {
     done := false
     retry_after_snap := false
-    region page_scratch(label: "server.relay_pull_page", limit: 32 * 1024 * 1024) {
+    region page_scratch(label: "server.relay_pull_page", limit: 128 * 1024 * 1024) {
       pull_path := strings.format("/relay/v1/vaults/{}/deltas?after={}&limit=50", cfg.vault_uid, pulled.*)
       resp := relay_http_call_pooled(pool, cfg.relay_url, cfg.token, "GET", pull_path, "application/json", "") catch err {
         in dst { return record_relay_sync_err(app, cfg, pulled.*, strings.format("relay unreachable ({})", err)) }
@@ -312,7 +321,7 @@ fn relay_pull_deltas(
           for next_d != nil {
             d := next_d
             next_d = next_d.next
-            region delta_scratch(label: "server.relay_pull_delta", limit: 16 * 1024 * 1024) {
+            region delta_scratch(label: "server.relay_pull_delta", limit: 64 * 1024 * 1024) {
               seq := json.get<i64>(d, "seq") catch 0
               sender_dev := json.get<i64>(d, "device_id") catch 0
               env_b64 := json.get<str>(d, "envelope_b64") catch ""

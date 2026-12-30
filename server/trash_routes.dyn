@@ -233,7 +233,7 @@ fn handle_delete_block(res: *http.Response, req: *const http.Request, app: *Serv
   }
 }
 
-// The blocks in Trash that come back on their own, each with its host page.
+// The pages and blocks currently in Trash.
 fn handle_list_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region req_reg(label: "server.list_trash", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
@@ -241,6 +241,7 @@ fn handle_list_trash(res: *http.Response, req: *const http.Request, app: *Server
       return
     }
     list: []const core.TrashedBlock
+    pages: []const core.TrashedNode
     ok := true
     {
       rlease := acquire_reader(app)
@@ -250,14 +251,40 @@ fn handle_list_trash(res: *http.Response, req: *const http.Request, app: *Server
           ok = false
           break
         }
+        pages = core.list_trashed_nodes(rlease.engine, ws_id) catch []
       }
     }
     if !ok {
       try send_json(res, 500, encode_error("failed to list Trash"))
       return
     }
-    b := strings.make_builder(64 + list.len * 128)
-    strings.push(&b, "{\"blocks\":[")
+    b := strings.make_builder(128 + list.len * 128 + pages.len * 128)
+    strings.push(&b, "{\"pages\":[")
+    for i in 0..pages.len {
+      p := pages[i]
+      if i > 0 { strings.push(&b, ",") }
+      if p.parent_id.valid {
+        strings.push_format(
+          &b,
+          "{{\"id\":{},\"parent_id\":{},\"title\":{},\"trashed_at\":{},\"updated_at\":{}}}",
+          p.id,
+          p.parent_id.value,
+          json.write_string(p.title),
+          json.write_string(p.trashed_at),
+          json.write_string(p.updated_at),
+        )
+      } else {
+        strings.push_format(
+          &b,
+          "{{\"id\":{},\"parent_id\":null,\"title\":{},\"trashed_at\":{},\"updated_at\":{}}}",
+          p.id,
+          json.write_string(p.title),
+          json.write_string(p.trashed_at),
+          json.write_string(p.updated_at),
+        )
+      }
+    }
+    strings.push(&b, "],\"blocks\":[")
     for i in 0..list.len {
       t := list[i]
       if i > 0 { strings.push(&b, ",") }

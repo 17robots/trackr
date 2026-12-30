@@ -38,7 +38,7 @@ fn canonical_bootstrap_body_mode(mode: str) str {
 }
 
 fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp, preferred_ws_id: i64) !io.IoErr {
-  region req_reg(label: "server.send_bootstrap_for_workspace", limit: 64 * 1024 * 1024) {
+  region req_reg(label: "server.send_bootstrap_for_workspace", limit: 128 * 1024 * 1024) {
     body_mode := query_include_bodies_mode(req)
     mode_tag := canonical_bootstrap_body_mode(body_mode)
     workspaces: []const core.Workspace
@@ -132,8 +132,13 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
           nodes = filtered.nodes
           body_omitted = filtered.body_omitted
           if nodes.len > 0 {
-            all_models = core.list_workspace_node_models(reng, ws_id) catch []
-            all_props = core.list_workspace_props(reng, ws_id) catch []
+            if caller_has_unrestricted_read() || nodes.len == res_nodes.nodes.len {
+              all_models = core.list_workspace_node_models(reng, ws_id) catch []
+              all_props = core.list_workspace_props(reng, ws_id) catch []
+            } else {
+              all_models = core.list_node_models_for_nodes(reng, ws_id, nodes) catch []
+              all_props = core.list_props_for_nodes(reng, ws_id, nodes) catch []
+            }
             raw_att_ids := core.list_workspace_attachment_node_ids(reng, ws_id) catch []
             if raw_att_ids.len > 0 {
               if caller_has_unrestricted_read() {
@@ -222,7 +227,7 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
 }
 
 fn handle_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region req_reg(label: "server.bootstrap", limit: 64 * 1024 * 1024) {
+  region req_reg(label: "server.bootstrap", limit: 128 * 1024 * 1024) {
     buf := #alloc([]u8, 64)
     raw_ws := http.query_or(req, "ws", buf, "0") catch "0"
     ws_id := parse.value<i64>(raw_ws) catch 0
@@ -231,7 +236,7 @@ fn handle_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerA
 }
 
 fn handle_workspace_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region req_reg(label: "server.workspace_bootstrap", limit: 64 * 1024 * 1024) {
+  region req_reg(label: "server.workspace_bootstrap", limit: 128 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -241,7 +246,7 @@ fn handle_workspace_bootstrap(res: *http.Response, req: *const http.Request, app
 }
 
 fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region req_reg(label: "server.list_nodes", limit: 64 * 1024 * 1024) {
+  region req_reg(label: "server.list_nodes", limit: 128 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -781,6 +786,29 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
     if json.is_string(pe_v) {
       q.prop_eq = orm.some<str>(pe_v.text)
     }
+    lim_v := json.object_get(doc, "limit")
+    if json.is_number(lim_v) {
+      lim := json.as<i64>(lim_v) catch 200
+      if lim > 0 {
+        if lim > 1000 { lim = 1000 }
+        q.limit = #cast(usize, lim)
+      }
+    }
+    off_v := json.object_get(doc, "offset")
+    if json.is_number(off_v) {
+      off := json.as<i64>(off_v) catch 0
+      if off > 0 { q.offset = #cast(usize, off) }
+    }
+    omit_v := json.object_get(doc, "omit_bodies")
+    if json.is_bool(omit_v) {
+      q.omit_bodies = json.as<bool>(omit_v) catch false
+    }
+    if !q.omit_bodies {
+      inc_v := json.object_get(doc, "include_body")
+      if json.is_bool(inc_v) {
+        if !(json.as<bool>(inc_v) catch true) { q.omit_bodies = true }
+      }
+    }
 
     nodes: []const core.Node
     all_models: []const core.NodeModelRow
@@ -809,7 +837,9 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
       try send_json(res, 500, encode_error("query failed"))
       return
     }
-    try send_json(res, 200, encode_nodes_preloaded_opts(nodes, all_models, all_props, -1))
+    body_cap: i64 = -1
+    if q.omit_bodies { body_cap = 0 }
+    try send_json(res, 200, encode_nodes_preloaded_opts(nodes, all_models, all_props, body_cap))
   }
 }
 
@@ -1300,8 +1330,214 @@ fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *Serv
   }
 }
 
+// Batch create/patch up to 200 nodes in a single HTTP round-trip for fast
+// agent/CLI workflows. Each item in `ops` specifies `op: "create" | "patch"`.
+const MaxBatchMutateOps: usize = 200
+
+fn handle_batch_mutate_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  region req_reg(label: "server.batch_mutate_nodes", limit: 32 * 1024 * 1024) {
+    ws_id := parse_id_param(req, "ws") catch {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+      return
+    }
+    if vault_access == "viewer" {
+      try send_json(res, 403, encode_error("viewer role cannot modify nodes"))
+      return
+    }
+    doc := json.parse_borrowed_bytes(req.body) catch {
+      try send_json(res, 400, encode_error("invalid JSON body"))
+      return
+    }
+    ops_val := json.object_get(doc, "ops")
+    if !json.is_array(ops_val) {
+      try send_json(res, 400, encode_error("ops array is required"))
+      return
+    }
+    op_count := json.count(ops_val)
+    if op_count == 0 {
+      try send_json(res, 200, "{\"results\":[],\"ok_count\":0,\"error_count\":0}")
+      return
+    }
+    if op_count > MaxBatchMutateOps {
+      try send_json(res, 400, encode_error("at most 200 ops per batch request"))
+      return
+    }
+
+    actor := request_actor(req)
+    caller_user := current_vault_username()
+    out_b := strings.make_builder(256 + op_count * 256)
+    strings.push(&out_b, "{\"results\":[")
+    ok_count: usize = 0
+    err_count: usize = 0
+    idx: usize = 0
+
+    {
+      sq.checkout(&app.db_gate)
+      defer sq.checkin(&app.db_gate)
+      core.prime_workspace_perm_flags(app.engine, ws_id)
+
+      next_op := ops_val.first
+      for next_op != nil {
+        item := next_op
+        next_op = next_op.next
+        if idx > 0 { strings.push(&out_b, ",") }
+        op_name := json.get<str>(item, "op") catch ""
+        if op_name == "create" {
+          title := json.get<str>(item, "title") catch ""
+          if strings.trim(title).len == 0 {
+            err_count += 1
+            strings.push_format(&out_b, "{{\"index\":{},\"op\":\"create\",\"ok\":false,\"error\":\"title is required\"}}", idx)
+            idx += 1
+            continue
+          }
+          body_md := json.get<str>(item, "body_md") catch ""
+          view_mode := json.get<str>(item, "view_mode") catch ""
+          parent_id := orm.none<i64>()
+          pv := json.object_get(item, "parent_id")
+          if json.is_number(pv) {
+            pid := json.as<i64>(pv) catch 0
+            if pid > 0 { parent_id = orm.some<i64>(pid) }
+          }
+          models := parse_str_array(item, "models")
+          props := parse_props_object(item, "props")
+          collection_block := json.get<i64>(item, "collection_block") catch 0
+          template := json.get<i64>(item, "template") catch 0
+          perm := core.check_and_prepare_create_in_collection(app.engine, ws_id, collection_block, parent_id, props, vault_access, caller_user, vault_is_admin)
+          op_err := perm.err
+          if op_err.len == 0 && template > 0 {
+            op_err = core.check_template_source_perms(app.engine, ws_id, template, vault_access, vault_is_admin)
+          }
+          if op_err.len > 0 {
+            err_count += 1
+            strings.push_format(&out_b, "{{\"index\":{},\"op\":\"create\",\"ok\":false,\"error\":{}}}", idx, json.write_string(op_err))
+          } else {
+            create_props := props
+            if perm.owner_field.len > 0 {
+              stamped: [..]core.PropInput
+              #reserve(&stamped, props.len + 1)
+              for p in props { #push(&stamped, p) }
+              #push(&stamped, .{
+                key: perm.owner_field,
+                val_type: .String,
+                val_text: caller_user,
+                val_dcf: caller_user,
+              })
+              create_props = stamped[..]
+            }
+            made := core.MadePage{}
+            created_ok := true
+            for _ in 0..1 {
+              made = core.create_page(app.engine, .{
+                workspace_id: ws_id,
+                parent_id: parent_id,
+                title: title,
+                body_md: body_md,
+                view: view_mode,
+                models: models,
+                props: create_props,
+                actor: actor,
+                collection_block: collection_block,
+                template: template,
+              }) catch {
+                created_ok = false
+                break
+              }
+            }
+            if !created_ok {
+              msg := core.last_error(app.engine)
+              if msg.len == 0 { msg = "failed to create node" }
+              err_count += 1
+              strings.push_format(&out_b, "{{\"index\":{},\"op\":\"create\",\"ok\":false,\"error\":{}}}", idx, json.write_string(msg))
+            } else {
+              ok_count += 1
+              nm := core.list_node_models(app.engine, made.node.id) catch []
+              np := core.list_props(app.engine, made.node.id) catch []
+              strings.push_format(&out_b, "{{\"index\":{},\"op\":\"create\",\"ok\":true,\"node\":{}}}", idx, encode_node_parts(made.node, nm, np))
+            }
+          }
+        } else if op_name == "patch" || op_name == "update" {
+          node_id := json.get<i64>(item, "id") catch 0
+          if node_id <= 0 {
+            err_count += 1
+            strings.push_format(&out_b, "{{\"index\":{},\"op\":\"patch\",\"ok\":false,\"error\":\"id is required\"}}", idx)
+            idx += 1
+            continue
+          }
+          upd := core.UpdateNode{
+            workspace_id: ws_id,
+            id: node_id,
+            actor: actor,
+          }
+          tv := json.object_get(item, "title")
+          if json.is_string(tv) { upd.title = orm.some<str>(tv.text) }
+          bv := json.object_get(item, "body_md")
+          if json.is_string(bv) { upd.body_md = orm.some<str>(bv.text) }
+          vv := json.object_get(item, "view_mode")
+          if json.is_string(vv) { upd.view_mode = orm.some<str>(vv.text) }
+          pv := json.object_get(item, "parent_id")
+          if pv != nil {
+            if json.is_number(pv) {
+              pid := json.as<i64>(pv) catch 0
+              upd.set_parent = true
+              if pid > 0 { upd.parent_id = orm.some<i64>(pid) } else { upd.parent_id = orm.none<i64>() }
+            } else if json.kind(pv) == .Null {
+              upd.set_parent = true
+              upd.parent_id = orm.none<i64>()
+            }
+          }
+          mv := json.object_get(item, "models")
+          pmodels := parse_str_array(item, "models")
+          pprops := parse_props_object(item, "props")
+          del_keys := parse_null_prop_keys(item, "props")
+          perm_err := core.check_edit_node_collections(app.engine, ws_id, node_id, pprops, del_keys, upd.set_parent, vault_access, caller_user, vault_is_admin)
+          if perm_err.len == 0 && upd.set_parent {
+            perm_err = core.check_reparent_destination_perms(app.engine, ws_id, upd.parent_id, pprops, vault_access, caller_user, vault_is_admin)
+          }
+          if perm_err.len > 0 {
+            err_count += 1
+            strings.push_format(&out_b, "{{\"index\":{},\"op\":\"patch\",\"id\":{},\"ok\":false,\"error\":{}}}", idx, node_id, json.write_string(perm_err))
+          } else {
+            patched := core.Node{}
+            patched_ok := true
+            for _ in 0..1 {
+              patched = core.patch_node(app.engine, .{
+                update: upd,
+                set_models: json.is_array(mv),
+                models: pmodels,
+                props: pprops,
+                delete_keys: del_keys,
+              }) catch {
+                patched_ok = false
+                break
+              }
+            }
+            if !patched_ok {
+              msg := core.last_error(app.engine)
+              if msg.len == 0 { msg = "node not found" }
+              err_count += 1
+              strings.push_format(&out_b, "{{\"index\":{},\"op\":\"patch\",\"id\":{},\"ok\":false,\"error\":{}}}", idx, node_id, json.write_string(msg))
+            } else {
+              ok_count += 1
+              nm := core.list_node_models(app.engine, patched.id) catch []
+              np := core.list_props(app.engine, patched.id) catch []
+              strings.push_format(&out_b, "{{\"index\":{},\"op\":\"patch\",\"id\":{},\"ok\":true,\"node\":{}}}", idx, patched.id, encode_node_parts(patched, nm, np))
+            }
+          }
+        } else {
+          err_count += 1
+          strings.push_format(&out_b, "{{\"index\":{},\"op\":{},\"ok\":false,\"error\":\"unsupported op (use create or patch)\"}}", idx, json.write_string(op_name))
+        }
+        idx += 1
+      }
+    }
+
+    strings.push_format(&out_b, "],\"ok_count\":{},\"error_count\":{}}}", ok_count, err_count)
+    try send_json(res, 200, strings.text(&out_b))
+  }
+}
+
 fn handle_reindex_embeddings(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region req_reg(label: "server.reindex_embeddings", limit: 64 * 1024 * 1024) {
+  region req_reg(label: "server.reindex_embeddings", limit: 32 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
@@ -1311,16 +1547,25 @@ fn handle_reindex_embeddings(res: *http.Response, req: *const http.Request, app:
       return
     }
     updated: i64 = 0
+    cursor: i64 = 0
     ok := true
-    {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      for _ in 0..1 {
-        updated = core.reindex_workspace_embeddings(app.engine, ws_id) catch {
+    for {
+      chunk_done := false
+      region chunk_reg(label: "server.reindex_chunk", limit: 16 * 1024 * 1024) {
+        sq.checkout(&app.db_gate)
+        defer sq.checkin(&app.db_gate)
+        chunk := core.reindex_workspace_embeddings_chunk(app.engine, ws_id, cursor, 250) catch {
           ok = false
+          chunk_done = true
           break
         }
+        updated += chunk.updated
+        cursor = chunk.last_id
+        if chunk.done || chunk.scanned == 0 {
+          chunk_done = true
+        }
       }
+      if !ok || chunk_done { break }
     }
     if !ok {
       try send_json(res, 500, encode_error("failed to reindex embeddings"))

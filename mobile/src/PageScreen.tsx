@@ -84,6 +84,7 @@ import {
   type RowText,
 } from "./docBlocks";
 import { evaluateComputedField, evaluateLocalFieldSpec, getNodeTreeIndex, isComputedField } from "./formulas";
+import { isLocalServer } from "./hosts";
 import {
   IconArrowLeft,
   IconCalendar,
@@ -139,7 +140,13 @@ import {
   type LightboxImageItem,
   type VirtualizedDocItem,
 } from "./MarkdownView";
-import { resolveNodeBodyState, useNodeBody } from "./nodeBodyStore";
+import {
+  getNodeBodyStoreVersion,
+  hasNodeBody,
+  resolveEffectiveNodeBody,
+  resolveNodeBodyState,
+  useNodeBody,
+} from "./nodeBodyStore";
 import {
   applySmartUrlPaste,
   continueListOnEnter,
@@ -640,12 +647,12 @@ const EMPTY_WIKILINK_SUGGESTIONS: WikilinkSuggestionItem[] = [];
 const nodeWikilinkCache = new WeakMap<TrackrNode, NodeWikilinkCacheEntry>();
 const vaultWikilinkIndexCache = new WeakMap<
   TrackrNode[],
-  { length: number; index: WikilinkAutocompleteIndex }
+  { length: number; bodyVersion: number; index: WikilinkAutocompleteIndex }
 >();
 
 function extractNodeWikilinkCache(n: TrackrNode): NodeWikilinkCacheEntry {
   const cached = nodeWikilinkCache.get(n);
-  const bodyMd = n.body_md || "";
+  const bodyMd = resolveEffectiveNodeBody(n);
   if (
     cached &&
     cached.bodyMd === bodyMd &&
@@ -698,8 +705,9 @@ function extractNodeWikilinkCache(n: TrackrNode): NodeWikilinkCacheEntry {
 export function getCachedWikilinkAutocompleteIndex(
   allNodes: TrackrNode[],
 ): WikilinkAutocompleteIndex {
+  const bodyVersion = getNodeBodyStoreVersion();
   const cached = vaultWikilinkIndexCache.get(allNodes);
-  if (cached && cached.length === allNodes.length) {
+  if (cached && cached.length === allNodes.length && cached.bodyVersion === bodyVersion) {
     return cached.index;
   }
 
@@ -749,7 +757,7 @@ export function getCachedWikilinkAutocompleteIndex(
     .sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
 
   const index: WikilinkAutocompleteIndex = { entries, nodeByNameLower, unresolved };
-  vaultWikilinkIndexCache.set(allNodes, { length: allNodes.length, index });
+  vaultWikilinkIndexCache.set(allNodes, { length: allNodes.length, bodyVersion, index });
   return index;
 }
 
@@ -770,7 +778,7 @@ export function queryWikilinkSuggestions(
     const isBlock = frag.startsWith("^");
     const subQ = (isBlock ? frag.slice(1) : frag).toLowerCase();
     const targetNode = pagePart ? index.nodeByNameLower.get(pagePart.toLowerCase()) : undefined;
-    const srcBody = targetNode ? targetNode.body_md || "" : currentBodyDraft;
+    const srcBody = targetNode ? resolveEffectiveNodeBody(targetNode) : currentBodyDraft;
     const prefix = targetNode ? targetNode.title : pagePart;
     const out: WikilinkSuggestionItem[] = [];
     if (isBlock) {
@@ -842,6 +850,52 @@ export function queryWikilinkSuggestions(
   }
 
   return out;
+}
+
+/**
+ * Resolves owning parent collection blocks for a page. Returns `[]` for pages inside
+ * the `Templates` folder (or any template subfolder) so independent templates never
+ * inherit collection schemas.
+ */
+export function resolveParentCollectionBlocks(
+  node: Pick<TrackrNode, "parent_id" | "props">,
+  blocks: readonly PageBlock[],
+): PageBlock[] {
+  if (!node.parent_id) return [];
+  if (isTemplatesFolderNode(node.parent_id) || isTemplateDescendantId(node.parent_id)) {
+    return [];
+  }
+  const list = blocks.filter(
+    (b) => b.container_id === node.parent_id && isCollectionBlock(b),
+  );
+  const colTag =
+    typeof node.props?._collection === "string" ? node.props._collection.trim() : "";
+  if (colTag) {
+    const tagged = list.filter((b) => {
+      const cfg = parseFlatDcf(b.config_dcf);
+      return (cfg.collection_tag || cfg.tag || "").trim() === colTag;
+    });
+    if (tagged.length > 0) return tagged;
+  }
+  return list;
+}
+
+/**
+ * Determines whether `GET /blobs?node_id=...` should be issued for a page.
+ * Skips negative temp IDs, local-only vaults, offline sessions, and pages confirmed
+ * to have zero attachments via bootstrap's `attachment_node_ids`.
+ */
+export function shouldFetchNodeAttachments(opts: {
+  nodeId: number;
+  isLocal: boolean;
+  connected: boolean;
+  knownAttachmentNodeIds?: ReadonlySet<number> | null;
+}): boolean {
+  if (opts.nodeId < 0 || opts.isLocal || !opts.connected) return false;
+  if (opts.knownAttachmentNodeIds != null && !opts.knownAttachmentNodeIds.has(opts.nodeId)) {
+    return false;
+  }
+  return true;
 }
 
 export interface PageScreenProps {
@@ -917,6 +971,10 @@ export interface PageScreenProps {
   onSaveAsTemplate: (node: TrackrNode) => Promise<void>;
   onUseTemplate?: (node: TrackrNode) => Promise<void> | void;
   onInsertTemplate?: (node: TrackrNode, templateId: number) => Promise<void>;
+  isDefaultTemplate?: boolean;
+  onToggleDefaultTemplate?: (node: TrackrNode) => Promise<void> | void;
+  knownAttachmentNodeIds?: ReadonlySet<number> | null;
+  onAttachmentPresenceChange?: (nodeId: number, hasAttachments: boolean) => void;
   onOpenModelsManager?: (initialModelName?: string) => void;
   onNotify?: (message: string) => void;
   onEditingChange?: (editing: boolean) => void;
@@ -1127,6 +1185,10 @@ const PageScreenInner = function PageScreen({
   onSaveAsTemplate,
   onUseTemplate,
   onInsertTemplate,
+  isDefaultTemplate = false,
+  onToggleDefaultTemplate,
+  knownAttachmentNodeIds = null,
+  onAttachmentPresenceChange,
   onOpenModelsManager,
   onNotify,
   onEditingChange,
@@ -1703,9 +1765,9 @@ const PageScreenInner = function PageScreen({
   }, [flushPendingDraftsSync, onEditingChange]);
 
   // Live Presence heartbeat (debounced 500ms on page switch so rapid Back/Forward never floods HTTP,
-  // and paused while the app is backgrounded/inactive so it never drains battery or sockets).
+  // and paused while offline, local-only, or backgrounded/inactive so it never drains battery or sockets).
   useEffect(() => {
-    if (node.id < 0) {
+    if (node.id < 0 || isLocalServer(server) || !connected) {
       setPresenceViewers((prev) => (prev.length === 0 ? prev : []));
       return;
     }
@@ -1766,12 +1828,17 @@ const PageScreenInner = function PageScreen({
       stopLoop();
       appStateSub.remove();
     };
-  }, [server, workspaceId, node.id]);
+  }, [server, workspaceId, node.id, connected]);
 
-  // Load page attachments list (`GET /workspaces/:ws/blobs?node_id=...`) with bounded LRU cache
-  // and short debounce so Back/Forward navigation renders cached attachments immediately without fetch storms.
+  // Load page attachments list (`GET /workspaces/:ws/blobs?node_id=...`) with bounded LRU cache,
+  // skipping local vaults, offline sessions, and 0-attachment pages via `knownAttachmentNodeIds`.
   useEffect(() => {
-    if (node.id < 0) {
+    const isLocal = isLocalServer(server);
+    if (
+      node.id < 0 ||
+      isLocal ||
+      (knownAttachmentNodeIds != null && !knownAttachmentNodeIds.has(node.id))
+    ) {
       setAttachments((prev) => (prev.length === 0 ? prev : []));
       return;
     }
@@ -1779,6 +1846,17 @@ const PageScreenInner = function PageScreen({
     const cached = attachmentsCacheRef.current.get(cacheKey);
     if (cached) {
       setAttachments((prev) => (prev === cached || (prev.length === 0 && cached.length === 0) ? prev : cached));
+    }
+    if (
+      !shouldFetchNodeAttachments({
+        nodeId: node.id,
+        isLocal,
+        connected,
+        knownAttachmentNodeIds,
+      })
+    ) {
+      if (!cached) setAttachments((prev) => (prev.length === 0 ? prev : []));
+      return;
     }
     let cancelled = false;
     const fetchTimer = setTimeout(() => {
@@ -1815,7 +1893,7 @@ const PageScreenInner = function PageScreen({
       cancelled = true;
       clearTimeout(fetchTimer);
     };
-  }, [server, workspaceId, node.id]);
+  }, [server, workspaceId, node.id, connected, knownAttachmentNodeIds]);
 
   const fallbackVaultIndex = useMemo(
     () => (vaultMetaIndex ? null : buildVaultMetaIndex(allNodes)),
@@ -2095,22 +2173,10 @@ const PageScreenInner = function PageScreen({
     return entries.slice(0, 20);
   }, [isDailyNote, node.id, node.title, allNodes]);
 
-  const parentCollectionBlocks = useMemo(() => {
-    if (!node.parent_id) return [];
-    const list = blocks.filter(
-      (b) => b.container_id === node.parent_id && isCollectionBlock(b),
-    );
-    const colTag =
-      typeof node.props?._collection === "string" ? node.props._collection.trim() : "";
-    if (colTag) {
-      const tagged = list.filter((b) => {
-        const cfg = parseFlatDcf(b.config_dcf);
-        return (cfg.collection_tag || cfg.tag || "").trim() === colTag;
-      });
-      if (tagged.length > 0) return tagged;
-    }
-    return list;
-  }, [blocks, node.parent_id, node.props?._collection]);
+  const parentCollectionBlocks = useMemo(
+    () => resolveParentCollectionBlocks(node, blocks),
+    [blocks, node.parent_id, node.props?._collection],
+  );
 
   const primaryParentCollectionBlock = parentCollectionBlocks[0] ?? null;
 
@@ -2734,8 +2800,8 @@ const PageScreenInner = function PageScreen({
       const insertCursor = pendingTemplateCursorRef.current;
       pendingTemplateCursorRef.current = null;
 
-      let tplBody = tpl.body_md || "";
-      if (tpl.body_omitted && onHydrateNode) {
+      let tplBody = resolveEffectiveNodeBody(tpl);
+      if (tpl.body_omitted && !hasNodeBody(tpl.id, tpl.updated_at) && onHydrateNode) {
         const hydrated = await onHydrateNode(tpl.id).catch(() => null);
         if (hydrated && typeof hydrated.body_md === "string") {
           tplBody = hydrated.body_md;
@@ -3197,8 +3263,15 @@ const PageScreenInner = function PageScreen({
         mime,
         targetNodeId,
       );
+      onAttachmentPresenceChange?.(targetNodeId, true);
+      const cacheKey = `${server.id}::${workspaceId}::${targetNodeId}`;
+      const existingCached = attachmentsCacheRef.current.get(cacheKey);
+      attachmentsCacheRef.current.set(
+        cacheKey,
+        existingCached ? [attachment, ...existingCached.filter((a) => a.id !== attachment.id)] : [attachment],
+      );
       if (lastNodeIdRef.current === targetNodeId) {
-        setAttachments((prev) => [attachment, ...prev]);
+        setAttachments((prev) => [attachment, ...prev.filter((a) => a.id !== attachment.id)]);
       }
       await insertMarkdownImage(attachment.filename, attachment.url);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -5628,7 +5701,15 @@ const PageScreenInner = function PageScreen({
                               void trackrApi
                                 .deleteBlob(server, workspaceId, att.id)
                                 .then(() => {
-                                  setAttachments((prev) => prev.filter((a) => a.id !== att.id));
+                                  const cacheKey = `${server.id}::${workspaceId}::${node.id}`;
+                                  setAttachments((prev) => {
+                                    const next = prev.filter((a) => a.id !== att.id);
+                                    attachmentsCacheRef.current.set(cacheKey, next);
+                                    if (next.length === 0) {
+                                      onAttachmentPresenceChange?.(node.id, false);
+                                    }
+                                    return next;
+                                  });
                                   onNotify?.("Deleted attachment");
                                 })
                                 .catch(() => Alert.alert("Error", "Could not delete attachment."));
@@ -7753,6 +7834,22 @@ const PageScreenInner = function PageScreen({
             </Pressable>
           )}
 
+          {isTemplateNode(node) && onToggleDefaultTemplate && !isViewer && (
+            <Pressable
+              style={styles.sheetRow}
+              onPress={() => {
+                setActionsOpen(false);
+                void Haptics.selectionAsync();
+                void onToggleDefaultTemplate(node);
+              }}
+            >
+              <IconStar size={16} color={isDefaultTemplate ? theme.accent : theme.textSoft} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                {isDefaultTemplate ? "Remove default template" : "Set as default template"}
+              </Text>
+            </Pressable>
+          )}
+
           {!isViewer && (
             <>
               <View style={[styles.sheetSep, { backgroundColor: theme.border }]} />
@@ -7951,6 +8048,9 @@ const PageScreenInner = function PageScreen({
           server={server}
           wsId={workspaceId}
           onSave={async (patch) => {
+            if (typeof patch.cover === "string" && patch.cover.includes("/api/v1/blobs/")) {
+              onAttachmentPresenceChange?.(node.id, true);
+            }
             await onSavePatch(node.id, { props: patch });
             onNotify?.("Updated cover & icon");
           }}

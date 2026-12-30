@@ -729,7 +729,7 @@ fn was_body_block_kind(kind: str) bool {
 }
 
 // An integer config value (`key = 12` or `key = "12"`), or 0.
-fn config_int(config_dcf: str, key: str) i64 {
+pub fn config_int(config_dcf: str, key: str) i64 {
   rest := config_dcf
   for rest.len > 0 {
     end := strings.find_byte(rest, '\n') catch rest.len

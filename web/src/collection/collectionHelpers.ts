@@ -455,20 +455,79 @@ export function virtualSliceWindow<T>(
   };
 }
 
+const ROW_INDEX_BY_ID_CACHE = new WeakMap<readonly TrackrNode[], Map<number, number>>();
+const GROUPED_ROW_INDEX_BY_ID_CACHE = new WeakMap<readonly GroupedTableItem[], Map<number, number>>();
+
+/** Cached O(1) node-ID -> row-index map keyed by the rows array reference. */
+export function getRowIndexById(rows: readonly TrackrNode[]): Map<number, number> {
+  let map = ROW_INDEX_BY_ID_CACHE.get(rows);
+  if (!map) {
+    map = new Map<number, number>();
+    for (let i = 0; i < rows.length; i++) {
+      const id = rows[i].id;
+      if (!map.has(id)) map.set(id, i);
+    }
+    ROW_INDEX_BY_ID_CACHE.set(rows, map);
+  }
+  return map;
+}
+
+/** Cached O(1) node-ID -> item-index map for flattened grouped table items. */
+export function getGroupedRowIndexById(items: readonly GroupedTableItem[]): Map<number, number> {
+  let map = GROUPED_ROW_INDEX_BY_ID_CACHE.get(items);
+  if (!map) {
+    map = new Map<number, number>();
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.kind === "row" && !map.has(it.node.id)) {
+        map.set(it.node.id, i);
+      }
+    }
+    GROUPED_ROW_INDEX_BY_ID_CACHE.set(items, map);
+  }
+  return map;
+}
+
 // The rows of a long table to render, given how far it is scrolled, with
 // padding heights standing in for the rest. The focused row is always kept
-// in the window.
+// in the window via O(1) cached ID-to-index lookup (or caller-supplied focusedIndex).
 export function virtualRowWindow(
   rows: TrackrNode[],
   viewportHeight: number,
   scrollTop: number,
   focusedId: number | null,
+  focusedIndex?: number,
 ): VirtualRowWindow {
   if (rows.length <= VIRTUAL_TABLE_MIN_ROWS) {
     return { items: rows, topPad: 0, bottomPad: 0 };
   }
-  const focusIdx = focusedId !== null ? rows.findIndex((r) => r.id === focusedId) : -1;
+  const focusIdx =
+    focusedIndex !== undefined
+      ? focusedIndex
+      : focusedId !== null
+        ? (getRowIndexById(rows).get(focusedId) ?? -1)
+        : -1;
   return virtualSliceWindow(rows, viewportHeight, scrollTop, focusIdx, VIRTUAL_TABLE_MIN_ROWS + 1);
+}
+
+// Windowing helper for grouped tables with O(1) focused-row lookup per scroll tick.
+export function virtualGroupedRowWindow(
+  items: GroupedTableItem[],
+  viewportHeight: number,
+  scrollTop: number,
+  focusedId: number | null,
+  focusedIndex?: number,
+): VirtualSliceWindow<GroupedTableItem> {
+  if (items.length < VIRTUAL_TABLE_MIN_ROWS) {
+    return { items, topPad: 0, bottomPad: 0 };
+  }
+  const focusIdx =
+    focusedIndex !== undefined
+      ? focusedIndex
+      : focusedId !== null
+        ? (getGroupedRowIndexById(items).get(focusedId) ?? -1)
+        : -1;
+  return virtualSliceWindow(items, viewportHeight, scrollTop, focusIdx, VIRTUAL_TABLE_MIN_ROWS);
 }
 
 // Built-in columns (page, collection, view, ...) are not properties: nothing to prefill.

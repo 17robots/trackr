@@ -5,7 +5,17 @@ import { authHeaders, TrackrHttpError, trackrApi, vaultApiBase } from "./api";
 import { getOfflineAttachmentLocalUri, removeOfflineAttachmentFile } from "./cache";
 import { isLocalServer, pickReachableServerUrl } from "./hosts";
 import { mergePatchedProps, mergeText3 } from "./merge3";
-import type { NewPageInput, PageBlock, PageView, PropValue, SavedServer, TrackrNode } from "./types";
+import { resolveEffectiveNodeBody } from "./nodeBodyStore";
+import {
+  isTrashedNode,
+  TEMPLATE_MARKER_PROPS,
+  type NewPageInput,
+  type PageBlock,
+  type PageView,
+  type PropValue,
+  type SavedServer,
+  type TrackrNode,
+} from "./types";
 
 const QUEUE_DIR_NAME = "trackr-sync-queue";
 const QUEUE_FILE_NAME = "mutations_v1.json";
@@ -206,8 +216,172 @@ export interface EventRecord {
 export interface EventsDeltaResponse {
   seq: number;
   mode: "noop" | "delta" | "full";
+  meta_sig?: string;
   nodes?: TrackrNode[];
   deleted_ids?: number[];
+  updated_blocks?: PageBlock[];
+  deleted_block_ids?: number[];
+}
+
+export interface DeltaSyncExtra {
+  updatedBlocks: PageBlock[];
+  deletedBlockIds: number[];
+  seq?: number;
+  metaSig?: string;
+}
+
+/**
+ * Reconciles incremental `updated_blocks` and `deleted_block_ids` from `events/delta`
+ * into an existing blocks array, returning the original array reference when unchanged.
+ */
+export function reconcileDeltaBlocks(
+  existing: readonly PageBlock[],
+  updatedBlocks: readonly PageBlock[],
+  deletedBlockIds: readonly number[],
+): PageBlock[] {
+  if (updatedBlocks.length === 0 && deletedBlockIds.length === 0) {
+    return existing as PageBlock[];
+  }
+  const delSet = new Set(deletedBlockIds);
+  const updatedById = new Map<number, PageBlock>();
+  for (const b of updatedBlocks) {
+    if (b && typeof b.id === "number" && !delSet.has(b.id)) {
+      updatedById.set(b.id, b);
+    }
+  }
+  const seen = new Set<number>();
+  const next: PageBlock[] = [];
+  for (const old of existing) {
+    if (delSet.has(old.id)) continue;
+    const upd = updatedById.get(old.id);
+    if (upd) {
+      seen.add(old.id);
+      next.push(upd);
+    } else {
+      next.push(old);
+    }
+  }
+  for (const b of updatedById.values()) {
+    if (!seen.has(b.id)) next.push(b);
+  }
+  return next;
+}
+
+/**
+ * Evaluates whether a cold-start Delta-on-Boot response can be applied directly on top of
+ * a cached snapshot without downloading a full `/bootstrap`.
+ */
+export function canApplyBootDelta(
+  cachedSeq: number,
+  cachedMetaSig: string | undefined,
+  delta: EventsDeltaResponse | null | undefined,
+): boolean {
+  if (!delta || !Number.isFinite(cachedSeq) || cachedSeq <= 0) return false;
+  if (delta.mode !== "delta" && delta.mode !== "noop") return false;
+  const cleanCached = (cachedMetaSig || "").trim();
+  const cleanDelta = (delta.meta_sig || "").trim();
+  if (cleanCached) {
+    return Boolean(cleanDelta && cleanDelta === cleanCached);
+  }
+  // Older servers without meta_sig: only match when delta also omits meta_sig
+  return !cleanDelta;
+}
+
+/**
+ * Evaluates a live `events/delta` tick response to decide whether to trigger a full refresh
+ * (e.g. `mode === "full"` or `meta_sig` changed) or apply incremental node/block changes.
+ */
+export function evaluateLiveDelta(
+  delta: EventsDeltaResponse,
+  cachedMetaSig: string | undefined,
+):
+  | { action: "full" }
+  | {
+      action: "delta";
+      nodes: TrackrNode[];
+      deletedIds: number[];
+      updatedBlocks: PageBlock[];
+      deletedBlockIds: number[];
+    }
+  | { action: "noop" } {
+  const cleanCached = (cachedMetaSig || "").trim();
+  const cleanDelta = (delta.meta_sig || "").trim();
+  if (delta.mode === "full" || (cleanCached && cleanDelta && cleanDelta !== cleanCached)) {
+    return { action: "full" };
+  }
+  if (delta.mode === "delta") {
+    return {
+      action: "delta",
+      nodes: Array.isArray(delta.nodes) ? delta.nodes : [],
+      deletedIds: Array.isArray(delta.deleted_ids) ? delta.deleted_ids : [],
+      updatedBlocks: Array.isArray(delta.updated_blocks) ? delta.updated_blocks : [],
+      deletedBlockIds: Array.isArray(delta.deleted_block_ids) ? delta.deleted_block_ids : [],
+    };
+  }
+  return { action: "noop" };
+}
+
+/**
+ * Builds an optimistic local node for offline page creation, pre-populating `body_md`,
+ * `models`, `props`, and `view_mode` from the referenced local template node when specified.
+ */
+export function buildOfflineOptimisticPageNode(
+  wsId: number,
+  tempId: number,
+  input: NewPageInput,
+  allNodes: readonly TrackrNode[],
+  nowIso = new Date().toISOString(),
+): TrackrNode {
+  const tplNode =
+    typeof input.template === "number" && input.template > 0
+      ? allNodes.find((n) => n.id === input.template && !isTrashedNode(n))
+      : undefined;
+
+  const props: Record<string, PropValue> = {};
+  if (tplNode) {
+    const markerSet = new Set<string>(TEMPLATE_MARKER_PROPS);
+    for (const [k, v] of Object.entries(tplNode.props ?? {})) {
+      if (markerSet.has(k)) continue;
+      if (v !== null && v !== undefined) props[k] = v;
+    }
+  }
+  if (input.props && typeof input.props === "object") {
+    for (const [k, v] of Object.entries(input.props)) {
+      if (v === null || v === undefined) delete props[k];
+      else props[k] = v;
+    }
+  }
+
+  const models: string[] = [];
+  if (tplNode?.models) {
+    for (const m of tplNode.models) {
+      if (!models.includes(m)) models.push(m);
+    }
+  }
+  if (Array.isArray(input.models)) {
+    for (const m of input.models) {
+      if (!models.includes(m)) models.push(m);
+    }
+  }
+
+  const tplBody = tplNode ? resolveEffectiveNodeBody(tplNode) : "";
+  const bodyMd =
+    typeof input.body_md === "string" && input.body_md.length > 0 ? input.body_md : tplBody;
+  const viewMode = (input.view_mode || tplNode?.view_mode || "text") as PageView;
+
+  return {
+    id: tempId,
+    workspace_id: wsId,
+    parent_id: input.parent_id ?? null,
+    kind: "page",
+    title: (input.title || "").trim() || (tplNode?.title || "").trim() || "Untitled",
+    body_md: bodyMd,
+    body_omitted: false,
+    view_mode: viewMode,
+    models,
+    props,
+    updated_at: nowIso,
+  };
 }
 
 export interface FlushQueueResult {
@@ -2088,9 +2262,10 @@ export interface UseLiveDeltaSyncOptions {
   server: SavedServer | null;
   wsId: number | null;
   initialSeq?: number;
+  metaSig?: string;
   enabled?: boolean;
   isEditing?: boolean;
-  onDeltaNodes: (nodes: TrackrNode[], deletedIds: number[]) => void;
+  onDeltaNodes: (nodes: TrackrNode[], deletedIds: number[], extra?: DeltaSyncExtra) => void;
   onFullRefresh: () => void | Promise<void>;
   onNodeSynced?: (node: TrackrNode) => void;
   onTempNodeIdMapped?: (tempId: number, realNode: TrackrNode) => void;
@@ -2277,6 +2452,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     server,
     wsId,
     initialSeq = 0,
+    metaSig,
     enabled = true,
     isEditing = false,
   } = options;
@@ -2296,6 +2472,8 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
   const isSyncingRef = useRef(false);
   const lastSyncedAtRef = useRef<number | null>(null);
   const seqRef = useRef(initialSeq);
+  const metaSigRef = useRef<string | undefined>(metaSig);
+  metaSigRef.current = metaSig;
   const scopeEpochRef = useRef(0);
   const onlineRef = useRef(true);
   const appStateRef = useRef<AppStateStatus>(
@@ -2537,24 +2715,37 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
       }
 
       const delta = outcome.delta;
+      let seqChanged = false;
       // Adopt server seq even if it decreased (e.g. vault switch or server restore/reset)
       if (typeof delta.seq === "number" && Number.isFinite(delta.seq) && delta.seq >= 0) {
         if (delta.seq !== seqRef.current) {
           seqRef.current = delta.seq;
+          seqChanged = true;
         }
       }
 
-      if (delta.mode === "delta") {
-        noopStreakRef.current = 0;
-        const nodes = Array.isArray(delta.nodes) ? delta.nodes : [];
-        const deletedIds = Array.isArray(delta.deleted_ids) ? delta.deleted_ids : [];
-        if (nodes.length > 0 || deletedIds.length > 0) {
-          callbacksRef.current.onDeltaNodes(nodes, deletedIds);
-        }
-      } else if (delta.mode === "full") {
+      const evaluated = evaluateLiveDelta(delta, metaSigRef.current);
+      if (evaluated.action === "full") {
         noopStreakRef.current = 0;
         await callbacksRef.current.onFullRefresh();
         if (!mountedRef.current || tickEpoch !== scopeEpochRef.current) return true;
+      } else if (evaluated.action === "delta") {
+        noopStreakRef.current = 0;
+        const { nodes, deletedIds, updatedBlocks, deletedBlockIds } = evaluated;
+        if (
+          nodes.length > 0 ||
+          deletedIds.length > 0 ||
+          updatedBlocks.length > 0 ||
+          deletedBlockIds.length > 0 ||
+          seqChanged
+        ) {
+          callbacksRef.current.onDeltaNodes(nodes, deletedIds, {
+            updatedBlocks,
+            deletedBlockIds,
+            seq: delta.seq,
+            metaSig: delta.meta_sig,
+          });
+        }
       } else {
         noopStreakRef.current += 1;
       }

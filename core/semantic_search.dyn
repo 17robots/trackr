@@ -368,6 +368,55 @@ pub fn upsert_node_embedding(
   )
 }
 
+pub struct ReindexChunkResult {
+  updated: i64,
+  scanned: i64,
+  last_id: i64,
+  done: bool,
+}
+
+/// Fast covering-index lookup of live node IDs missing from `node_embeddings`.
+/// Avoids the expensive `LEFT JOIN` + correlated `NOT EXISTS (node_props)` scan
+/// across all nodes when every node is already embedded.
+fn list_unembedded_live_nodes(
+  eng: *const Engine,
+  workspace_id: i64,
+  max_batch: i64,
+) []Node!io.IoErr in region {
+  lim := max_batch
+  if lim <= 0 { lim = 128 }
+  id_rows := orm.query_sql<IdRow>(
+    &eng.db,
+    "SELECT n.id FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_embeddings e WHERE e.node_id = n.id) ORDER BY n.id DESC LIMIT {}",
+    workspace_id,
+    lim * 2,
+  ) catch []
+  if id_rows.len == 0 { return [] }
+  cand_ids: [..]i64
+  #reserve(&cand_ids, id_rows.len)
+  for r in id_rows { #push(&cand_ids, r.id) }
+  cands := list_nodes_by_ids(eng, workspace_id, cand_ids[..]) catch []
+  if cands.len == 0 { return [] }
+  cprops := list_props_for_nodes(eng, workspace_id, cands) catch []
+  excluded: map[i64]bool
+  defer #clear(&excluded)
+  for p in cprops {
+    if (p.key == "_trashed" && p.val_text.len > 0 && p.val_text != "false") ||
+      (p.key == "_page_template" && p.val_text == "true") ||
+      (p.key == "_template_collection" && p.val_text.len > 0) {
+      excluded[p.node_id] = true
+    }
+  }
+  out: [..]Node
+  #reserve(&out, cands.len)
+  for n in cands {
+    if excluded[n.id] catch false { continue }
+    #push(&out, n)
+    if #cast(i64, out.len) >= lim { break }
+  }
+  return out[..]
+}
+
 /// Incrementally embeds live nodes in `workspace_id` that do not yet have a
 /// `node_embeddings` row (e.g., recently patched/created nodes). Safe no-op on
 /// read-only WAL reader connections.
@@ -377,14 +426,7 @@ pub fn flush_workspace_missing_embeddings(
   max_batch: i64,
 ) i64!io.IoErr in region {
   if eng == nil || eng.is_readonly { return 0 }
-  lim := max_batch
-  if lim <= 0 { lim = 128 }
-  missing := orm.query_sql<Node>(
-    &eng.db,
-    "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_embeddings e ON e.node_id = n.id WHERE n.workspace_id = {} AND e.node_id IS NULL AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY n.id DESC LIMIT {}",
-    workspace_id,
-    lim,
-  ) catch []
+  missing := try list_unembedded_live_nodes(eng, workspace_id, max_batch)
   if missing.len == 0 { return 0 }
   tx := try orm.begin(&eng.db)
   defer orm.rollback_if_open(&tx)
@@ -457,20 +499,38 @@ pub fn flush_dirty_embeddings(eng: *Engine, gate: *sq.Gate) i64 {
   return updated
 }
 
-/// Reindexes semantic embeddings for all live nodes in a workspace whose content changed.
-/// Returns the number of nodes updated.
-pub fn reindex_workspace_embeddings(eng: *const Engine, workspace_id: i64) i64!io.IoErr in region {
+/// Reindexes one keyset-paginated chunk of live nodes in `workspace_id` (`id > after_id`).
+/// Keeping each transaction bounded to ~250 nodes prevents long write-lock stalls on
+/// concurrent HTTP edits and keeps memory usage flat on 25k+ node vaults.
+pub fn reindex_workspace_embeddings_chunk(
+  eng: *const Engine,
+  workspace_id: i64,
+  after_id: i64,
+  batch_limit_in: i64,
+) ReindexChunkResult!io.IoErr in region {
+  lim := batch_limit_in
+  if lim <= 0 { lim = 250 }
   nodes := try orm.query_sql<Node>(
     &eng.db,
-    "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY n.id ASC",
+    "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = {} AND n.id > {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY n.id ASC LIMIT {}",
     workspace_id,
+    after_id,
+    lim,
   )
+  if nodes.len == 0 {
+    return .{ updated: 0, scanned: 0, last_id: after_id, done: true }
+  }
+  min_id := nodes[0].id
+  max_id := nodes[nodes.len - 1].id
   existing := orm.query_sql<NodeEmbeddingRow>(
     &eng.db,
-    "SELECT node_id, model, dims, vec_hex, vec_blob, text_hash FROM node_embeddings WHERE workspace_id = {}",
+    "SELECT node_id, model, dims, vec_hex, vec_blob, text_hash FROM node_embeddings WHERE workspace_id = {} AND node_id >= {} AND node_id <= {}",
     workspace_id,
+    min_id,
+    max_id,
   ) catch []
   existing_idx: map[i64]usize
+  defer #clear(&existing_idx)
   for i in 0..existing.len {
     existing_idx[existing[i].node_id] = i
   }
@@ -493,7 +553,26 @@ pub fn reindex_workspace_embeddings(eng: *const Engine, workspace_id: i64) i64!i
     updated += 1
   }
   try orm.commit(&tx)
-  return updated
+  return .{
+    updated: updated,
+    scanned: #cast(i64, nodes.len),
+    last_id: max_id,
+    done: #cast(i64, nodes.len) < lim,
+  }
+}
+
+/// Reindexes semantic embeddings for all live nodes in a workspace whose content changed.
+/// Processes in bounded chunks so memory stays flat on 25k+ node vaults.
+pub fn reindex_workspace_embeddings(eng: *const Engine, workspace_id: i64) i64!io.IoErr in region {
+  total_updated: i64 = 0
+  cursor: i64 = 0
+  for {
+    chunk := try reindex_workspace_embeddings_chunk(eng, workspace_id, cursor, 250)
+    total_updated += chunk.updated
+    cursor = chunk.last_id
+    if chunk.done || chunk.scanned == 0 { break }
+  }
+  return total_updated
 }
 
 /// Performs Hybrid Search (FTS5 BM25 + Local Semantic Vector Cosine Similarity fused via RRF),
@@ -571,7 +650,7 @@ pub fn hybrid_search_nodes(
     for _ in 0..1 {
       lease := sqlitedb.prepare_bound(
         &eng.db,
-        "SELECT e.node_id, e.vec_blob, e.vec_hex FROM node_embeddings e WHERE e.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = e.node_id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY e.node_id DESC LIMIT 8000",
+        "SELECT e.node_id, e.vec_blob, e.vec_hex FROM node_embeddings e WHERE e.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = e.node_id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY e.node_id DESC",
         scan_params[..],
       ) catch { break }
       defer sqlitedb.lease_close(&lease)
@@ -609,7 +688,7 @@ pub fn hybrid_search_nodes(
   } else {
     cached_embs := orm.query_sql<CompactEmbeddingRow>(
       &eng.db,
-      "SELECT e.node_id, e.vec_blob, e.vec_hex FROM node_embeddings e WHERE e.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = e.node_id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY e.node_id DESC LIMIT 8000",
+      "SELECT e.node_id, e.vec_blob, e.vec_hex FROM node_embeddings e WHERE e.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = e.node_id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY e.node_id DESC",
       workspace_id,
     ) catch []
     scanned_cached = cached_embs.len
@@ -639,11 +718,7 @@ pub fn hybrid_search_nodes(
     // On read-only WAL readers, also score any recently patched/unembedded live nodes
     // on the fly so search is immediately fresh even before the background tick flushes.
     if eng.is_readonly {
-      fallback_nodes = orm.query_sql<Node>(
-        &eng.db,
-        "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n LEFT JOIN node_embeddings e ON e.node_id = n.id WHERE n.workspace_id = {} AND e.node_id IS NULL AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY n.id DESC LIMIT 256",
-        workspace_id,
-      ) catch []
+      fallback_nodes = list_unembedded_live_nodes(eng, workspace_id, 256) catch []
       for i in 0..fallback_nodes.len {
         n := fallback_nodes[i]
         fallback_node_idx[n.id] = i

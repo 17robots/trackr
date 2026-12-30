@@ -4,8 +4,8 @@ import { shallowArrayEqual } from "../reactive";
 import {
   flattenGroupedTableItems,
   VIRTUAL_TABLE_MIN_ROWS,
+  virtualGroupedRowWindow,
   virtualRowWindow,
-  virtualSliceWindow,
   type GroupedTableItem,
   type VirtualRowWindow,
   type VirtualSliceWindow,
@@ -186,16 +186,7 @@ export function createTableVirtualization(deps: {
       if (items.length < VIRTUAL_TABLE_MIN_ROWS) {
         return { items, topPad: 0, bottomPad: 0 };
       }
-      const fid = focusedNodeId();
-      const focusIdx =
-        fid !== null ? items.findIndex((it) => it.kind === "row" && it.node.id === fid) : -1;
-      return virtualSliceWindow(
-        items,
-        tableViewportHeight(),
-        tableScrollTop(),
-        focusIdx,
-        VIRTUAL_TABLE_MIN_ROWS,
-      );
+      return virtualGroupedRowWindow(items, tableViewportHeight(), tableScrollTop(), focusedNodeId());
     },
     {
       equals: (a, b) =>

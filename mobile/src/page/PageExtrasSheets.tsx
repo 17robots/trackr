@@ -7,6 +7,7 @@ import { authenticatedImageSource, trackrApi } from "../api";
 import { BottomSheet } from "../BottomSheet";
 import { IconCheck, IconChevronRight, IconFileText, IconImage, IconLink, IconList, IconUpload } from "../Icons";
 import { slugifyHeading } from "../MarkdownView";
+import { resolveEffectiveNodeBody } from "../nodeBodyStore";
 import { useTheme } from "../theme";
 import { isBackingList, isInternalPropKey, isTemplateNode, isTrashedNode, parseNodeAliases, type SavedServer, type TrackrNode } from "../types";
 import { styles } from "./pageExtrasStyles";
@@ -654,18 +655,18 @@ export function PageBacklinksSheet({
       if (other.id === node.id || isTrashedNode(other) || isTemplateNode(other) || isBackingList(other)) continue;
 
       // 1. Check [[wikilinks]] and ![[transclusions]] in body_md
-      const links = extractWikilinkTargets(other.body_md || "");
+      const otherBody = resolveEffectiveNodeBody(other);
+      const links = extractWikilinkTargets(otherBody);
       let matchedBody = false;
       for (const link of links) {
         const t = link.target.toLowerCase();
         if (matchNames.has(t) || t === idStr || t === `#${idStr}`) {
-          const body = other.body_md || "";
           const start = Math.max(0, link.index - 45);
-          const end = Math.min(body.length, link.index + link.raw.length + 65);
+          const end = Math.min(otherBody.length, link.index + link.raw.length + 65);
           const snippet =
             (start > 0 ? "..." : "") +
-            body.slice(start, end).replace(/\s+/g, " ").trim() +
-            (end < body.length ? "..." : "");
+            otherBody.slice(start, end).replace(/\s+/g, " ").trim() +
+            (end < otherBody.length ? "..." : "");
           out.push({ source: other, kind: "wikilink", snippet });
           linkedIds.add(other.id);
           matchedBody = true;
@@ -708,18 +709,18 @@ export function PageBacklinksSheet({
       }
 
       // 3. Unlinked Mentions (plain-text mentions of page title or alias >= 3 chars not already linked)
-      if (!linkedIds.has(other.id) && other.body_md) {
+      if (!linkedIds.has(other.id) && otherBody) {
         const candidates = [titleTrim, ...parseNodeAliases(node)].filter((s) => s.trim().length >= 3);
-        const bodyLow = other.body_md.toLowerCase();
+        const bodyLow = otherBody.toLowerCase();
         for (const cand of candidates) {
           const idx = bodyLow.indexOf(cand.trim().toLowerCase());
           if (idx >= 0) {
             const start = Math.max(0, idx - 45);
-            const end = Math.min(other.body_md.length, idx + cand.trim().length + 65);
+            const end = Math.min(otherBody.length, idx + cand.trim().length + 65);
             const snippet =
               (start > 0 ? "..." : "") +
-              other.body_md.slice(start, end).replace(/\s+/g, " ").trim() +
-              (end < other.body_md.length ? "..." : "");
+              otherBody.slice(start, end).replace(/\s+/g, " ").trim() +
+              (end < otherBody.length ? "..." : "");
             unlinked.push({ source: other, kind: "wikilink", snippet });
             break;
           }

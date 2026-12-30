@@ -114,6 +114,7 @@ export interface Workspace {
   id: number;
   slug: string;
   name: string;
+  settings_dcf?: string;
   created_at: string;
 }
 

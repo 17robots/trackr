@@ -4,6 +4,7 @@ import { FlatList, Pressable, Text, TextInput, View } from "react-native";
 import { BottomSheet } from "../BottomSheet";
 import { IconCalendar, IconCheckSquare, IconClock, IconDatabase, IconExternalLink, IconFileText, IconGraph, IconLayers, IconLayoutGrid, IconLink, IconPlus, IconSearch, IconServer, IconSettings, IconShield, IconSliders, IconStar, IconTrash, IconX, IconZap } from "../Icons";
 import { extractNoteBlocks, extractNoteHeadings, extractUnresolvedLinks, parseAliases, type UnresolvedLinkEntry } from "../markdownUtils";
+import { resolveEffectiveNodeBody } from "../nodeBodyStore";
 import { useTheme } from "../theme";
 import { formatModelDisplayName, formatRelativeDate, isBackingList, isCollectionPage, isTemplateNode, isTrashedNode, parseAutomationBlock, type Automation, type Model, type PageBlock, type TrackrNode } from "../types";
 import { styles } from "./workspaceToolsStyles";
@@ -241,7 +242,7 @@ export function CommandPaletteModal({
     return activeNodes.map((node) => {
       const parentTitle = node.parent_id ? nodesById.get(node.parent_id)?.title || "" : "";
       const aliases = parseAliases(node.props);
-      const snippet = (node.body_md || "").slice(0, 240);
+      const snippet = resolveEffectiveNodeBody(node).slice(0, 240);
       return {
         node,
         parentTitle,
@@ -252,7 +253,7 @@ export function CommandPaletteModal({
         updatedAt: node.updated_at || "",
       };
     });
-  }, [activeNodes, nodesById]);
+  }, [activeNodes, nodesById, visible]);
 
   const resolvedActiveNode = useMemo<TrackrNode | null>(() => {
     if (activeNode) return activeNode;
@@ -275,10 +276,15 @@ export function CommandPaletteModal({
         };
       }
     ).InteractionManager;
+    const resolveNodesForLinks = () =>
+      nonTemplateNodes.map((n) => {
+        const eff = resolveEffectiveNodeBody(n);
+        return eff === (n.body_md || "") ? n : { ...n, body_md: eff };
+      });
     if (im && typeof im.runAfterInteractions === "function") {
       const task = im.runAfterInteractions(() => {
         if (cancelled) return;
-        setUnresolvedLinks(extractUnresolvedLinks(nonTemplateNodes));
+        setUnresolvedLinks(extractUnresolvedLinks(resolveNodesForLinks()));
       });
       return () => {
         cancelled = true;
@@ -287,7 +293,7 @@ export function CommandPaletteModal({
     }
     const timer = setTimeout(() => {
       if (cancelled) return;
-      setUnresolvedLinks(extractUnresolvedLinks(nonTemplateNodes));
+      setUnresolvedLinks(extractUnresolvedLinks(resolveNodesForLinks()));
     }, 180);
     return () => {
       cancelled = true;
@@ -580,12 +586,13 @@ export function CommandPaletteModal({
     const rawQ = debouncedQuery.trim();
     const q = rawQ.toLowerCase();
 
-    // 1. Section Jump mode (`#Heading` prefix OR `paletteMode === "sections"`)
-    const isSectionJump = paletteMode === "sections" || rawQ.startsWith("#");
+    // 1. Section Jump mode (`#Heading` or `@Heading` prefix OR `paletteMode === "sections"`)
+    const isSectionPrefix = rawQ.startsWith("#") || rawQ.startsWith("@");
+    const isSectionJump = paletteMode === "sections" || isSectionPrefix;
     if (isSectionJump) {
       if (!resolvedActiveNode) return [];
-      const filterText = (rawQ.startsWith("#") ? rawQ.slice(1) : rawQ).trim().toLowerCase();
-      const body = resolvedActiveNode.body_md || "";
+      const filterText = (isSectionPrefix ? rawQ.slice(1) : rawQ).trim().toLowerCase();
+      const body = resolveEffectiveNodeBody(resolvedActiveNode);
       const headings = extractNoteHeadings(body);
       const blocksInNote = extractNoteBlocks(body);
 
@@ -658,7 +665,7 @@ export function CommandPaletteModal({
 
       const sectionRows: PaletteSectionItem[] = [];
       for (const { node, score: pageScore } of candidatePages) {
-        const body = node.body_md || "";
+        const body = resolveEffectiveNodeBody(node);
         if (!blockMode) {
           for (const h of extractNoteHeadings(body)) {
             const hScore = cleanSubQ ? scoreTextMatch(cleanSubQ, h.text) : 1;

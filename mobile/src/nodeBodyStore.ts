@@ -15,6 +15,7 @@ let maxRamBodyBytesLimit = MAX_RAM_BODY_BYTES;
 const entries = new Map<number, NodeBodyEntry>();
 let totalBytes = 0;
 let pinnedIds = new Set<number>();
+let storeVersion = 0;
 const listenersById = new Map<number, Set<() => void>>();
 
 function notifyId(id: number): void {
@@ -97,6 +98,7 @@ export function setNodeBody(id: number, body: string, updatedAt = ""): void {
   };
   entries.set(id, entry);
   totalBytes += nextBytes;
+  storeVersion += 1;
 
   const evicted = evictIfNeeded();
   const toNotify = new Set<number>(evicted);
@@ -137,6 +139,7 @@ export function setNodeBodiesBatch(
   }
   const evicted = evictIfNeeded();
   for (const nid of evicted) changed.add(nid);
+  if (changed.size > 0) storeVersion += 1;
   for (const nid of changed) {
     notifyId(nid);
   }
@@ -176,6 +179,7 @@ export function deleteNodeBody(id: number): void {
   if (!existing) return;
   entries.delete(id);
   totalBytes = Math.max(0, totalBytes - existing.bytes);
+  storeVersion += 1;
   notifyId(id);
 }
 
@@ -184,15 +188,12 @@ export function clearNodeBodies(): void {
   const clearedIds = Array.from(entries.keys());
   entries.clear();
   totalBytes = 0;
+  storeVersion += 1;
   for (const id of clearedIds) {
     notifyId(id);
   }
 }
 
-/**
- * Pins the given node IDs (active tab pages + top Back/Forward targets) so LRU
- * eviction never drops currently viewed or adjacent-history bodies while viewed.
- */
 export function pinNodeIds(ids: Iterable<number>): void {
   const next = new Set<number>();
   for (const id of ids) {
@@ -202,9 +203,81 @@ export function pinNodeIds(ids: Iterable<number>): void {
   }
   pinnedIds = next;
   const evicted = evictIfNeeded();
+  if (evicted.length > 0) storeVersion += 1;
   for (const nid of evicted) {
     notifyId(nid);
   }
+}
+
+/**
+ * Monotonic version counter incremented on any body store write, eviction, delete, or clear.
+ * Allows WeakMap-based vault indices (graph, wikilinks) to invalidate when bodies load without cloning `nodes[]`.
+ */
+export function getNodeBodyStoreVersion(): number {
+  return storeVersion;
+}
+
+/**
+ * Pure helper resolving a node's effective body text from `nodeBodyStore` first,
+ * falling back to `node.body_md` when `!node.body_omitted`.
+ * Safe inside `useMemo` and full-vault scans without thrashing LRU order.
+ */
+export function resolveEffectiveNodeBody(
+  node:
+    | {
+        id?: number | string | null;
+        body_md?: string | null;
+        body_omitted?: boolean;
+        updated_at?: string;
+      }
+    | null
+    | undefined,
+): string {
+  if (!node) return "";
+  if (typeof node.id === "number" && Number.isFinite(node.id)) {
+    const entry = entries.get(node.id);
+    if (entry) {
+      const isStale = Boolean(
+        node.updated_at && entry.updatedAt && entry.updatedAt < node.updated_at,
+      );
+      if (!isStale || node.body_omitted) {
+        return entry.body;
+      }
+    }
+  }
+  return !node.body_omitted && typeof node.body_md === "string" ? node.body_md : "";
+}
+
+/**
+ * Returns true when a node patch only updates `body_md` (no metadata/title/props/models/view_mode/parent changes),
+ * enabling the fast-path that updates `nodeBodyStore` without cloning `nodes[]` or `collectionRowsByBlockId`.
+ */
+export function isBodyOnlyNodePatch(patch: {
+  title?: unknown;
+  body_md?: unknown;
+  view_mode?: unknown;
+  parent_id?: unknown;
+  models?: unknown;
+  props?: Record<string, unknown> | undefined;
+}): boolean {
+  if (patch.body_md === undefined) return false;
+  if (patch.title !== undefined) return false;
+  if (patch.view_mode !== undefined) return false;
+  if (patch.parent_id !== undefined) return false;
+  if (patch.models !== undefined) return false;
+  if (patch.props !== undefined && Object.keys(patch.props).length > 0) return false;
+  return true;
+}
+
+/**
+ * Returns a metadata-only copy of a node (`body_md: ""`, `body_omitted: true`) for storing in `nodes[]`
+ * while the full markdown body lives in `nodeBodyStore`.
+ */
+export function stripNodeBodyForState<
+  T extends { body_md: string; body_omitted?: boolean },
+>(node: T): T {
+  if (node.body_md === "" && node.body_omitted === true) return node;
+  return { ...node, body_md: "", body_omitted: true };
 }
 
 /**

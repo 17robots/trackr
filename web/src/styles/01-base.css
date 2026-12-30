@@ -14,8 +14,8 @@
   --border-strong: rgba(255, 255, 255, 0.14);
   --row-sep: rgba(255, 255, 255, 0.055);
   --text: rgba(255, 255, 255, 0.87);
-  --text-soft: rgba(255, 255, 255, 0.70);
-  --muted: rgba(255, 255, 255, 0.48);
+  --text-soft: rgba(255, 255, 255, 0.72);
+  --muted: rgba(255, 255, 255, 0.56);
   --accent: #7aa2e3;
   --accent-soft: rgba(122, 162, 227, 0.12);
   --accent-border: rgba(122, 162, 227, 0.28);
@@ -31,8 +31,8 @@
   --pill-bg: rgba(255, 255, 255, 0.065);
   --subtle-bg: rgba(255, 255, 255, 0.032);
   --subtle-hover: rgba(255, 255, 255, 0.072);
-  --scroll-thumb: rgba(255, 255, 255, 0.11);
-  --scroll-thumb-hover: rgba(255, 255, 255, 0.22);
+  --scroll-thumb: rgba(255, 255, 255, 0.15);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.26);
   --shadow: rgba(0, 0, 0, 0.48);
   --backdrop: rgba(12, 12, 12, 0.65);
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='rgba(255,255,255,0.52)' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 15 5 5 5-5'/%3E%3Cpath d='m7 9 5-5 5 5'/%3E%3C/svg%3E");

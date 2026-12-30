@@ -151,6 +151,30 @@ fn resolve_workspace(eng: *core.Engine, args: []const str) core.Workspace!io.IoE
   fail .NotFound
 }
 
+fn parse_repeatable_flag(args: []const str, flag: str) []str in region {
+  out: [..]str
+  i: usize = 0
+  for i + 1 < args.len {
+    if args[i] == flag {
+      v := strings.trim(args[i + 1])
+      if v.len > 0 { #push(&out, v) }
+      i += 2
+      continue
+    }
+    i += 1
+  }
+  return out[..]
+}
+
+fn looks_like_db_arg(s: str) bool {
+  if s.len == 0 { return false }
+  if strings.ends_with(s, ".trackr") || strings.ends_with(s, ".db") || strings.ends_with(s, ".sqlite") || strings.ends_with(s, ".sqlite3") {
+    return true
+  }
+  if core.is_postgres_dsn(s) { return true }
+  return fs.exists(s)
+}
+
 fn parse_prop_flags(args: []const str) []core.PropInput in region {
   out: [..]core.PropInput
   i: usize = 0
@@ -170,27 +194,7 @@ fn parse_prop_flags(args: []const str) []core.PropInput in region {
         k := strings.trim(pair[..eq_idx])
         v := strings.trim(pair[eq_idx + 1..])
         if k.len > 0 {
-          if v == "true" {
-            #push(&out, .{
-              key: k,
-              val_type: .Bool,
-              val_text: "true",
-              val_bool: orm.some<bool>(true),
-            })
-          } else if v == "false" {
-            #push(&out, .{
-              key: k,
-              val_type: .Bool,
-              val_text: "false",
-              val_bool: orm.some<bool>(false),
-            })
-          } else {
-            #push(&out, .{
-              key: k,
-              val_type: .String,
-              val_text: v,
-            })
-          }
+          #push(&out, core.prop_from_text(k, v))
         }
       }
       i += 2
@@ -433,15 +437,39 @@ fn cmd_workspace(args: []const str) i32 in region {
 fn cmd_search(args: []const str) i32 in region {
   if has_flag(args, "--help") || has_flag(args, "-h") {
     console.println("Usage:")
-    console.println("  trackr search [DB] --query TEXT [--db PATH] [--workspace W] [--limit N] [--json]")
-    console.println("  trackr search [DB] TEXT [--db PATH] [--workspace W] [--limit N] [--json]")
+    console.println("  trackr search [DB] --query TEXT [--mode fts|hybrid|semantic] [--db PATH] [--workspace W] [--limit N] [--json]")
+    console.println("  trackr search [DB] TEXT [--mode fts|hybrid|semantic] [--db PATH] [--workspace W] [--limit N] [--json]")
+    console.println("  trackr search reindex [DB] [--db PATH] [--workspace W] [--json]")
     console.println("")
-    console.println("Full-text search across titles, bodies, and properties in a local vault.")
+    console.println("Full-text BM25 and hybrid semantic search across titles, bodies, and properties.")
     console.println("  --query TEXT    Search query string")
+    console.println("  --mode MODE     Search mode: fts (default), hybrid, or semantic")
     console.println("  --db PATH       Path to .trackr vault (default: $TRACKR_DB -> ./trackr.db -> ~/Trackr/personal.trackr)")
     console.println("  --workspace W   Workspace id, slug, or name (default: default)")
     console.println("  --limit N       Maximum results to return (default: 30)")
     console.println("  --json          Output matching nodes as JSON")
+    return 0
+  }
+  if args.len > 0 && args[0] == "reindex" {
+    rest := args[1..]
+    as_json := has_flag(rest, "--json")
+    db_path := db_from_args(rest, default_capture_db())
+    eng := open_existing_vault(db_path)
+    if eng == nil { return 1 }
+    defer core.close_engine(eng)
+    ws := resolve_workspace(eng, rest) catch {
+      console.eprintln("trackr: workspace not found")
+      return 1
+    }
+    reindexed := core.reindex_workspace_embeddings(eng, ws.id) catch {
+      console.eprintln("trackr: semantic search reindex failed")
+      return 1
+    }
+    if as_json {
+      console.println("{{\"ok\":true,\"reindexed\":{}}}", reindexed)
+      return 0
+    }
+    console.println("reindexed {} pages in workspace \"{}\"", reindexed, ws.name)
     return 0
   }
   pos: [..]str
@@ -449,7 +477,7 @@ fn cmd_search(args: []const str) i32 in region {
   si: usize = 0
   for si < args.len {
     a := args[si]
-    if a == "--query" || a == "--workspace" || a == "-w" || a == "--limit" || a == "--db" {
+    if a == "--query" || a == "--workspace" || a == "-w" || a == "--limit" || a == "--db" || a == "--mode" {
       si += 2
       continue
     }
@@ -462,6 +490,7 @@ fn cmd_search(args: []const str) i32 in region {
   }
   explicit_db := strings.trim(flag_value(args, "--db", ""))
   query := flag_value(args, "--query", "")
+  mode := strings.trim(flag_value(args, "--mode", "fts"))
   db_path: str = explicit_db
   if query.len > 0 {
     if db_path.len == 0 {
@@ -479,7 +508,7 @@ fn cmd_search(args: []const str) i32 in region {
     if db_path.len == 0 { db_path = default_capture_db() }
   }
   if query.len == 0 {
-    console.eprintln("usage: trackr search [DB] --query TEXT [--db PATH] [--workspace W] [--limit N] [--json]")
+    console.eprintln("usage: trackr search [DB] --query TEXT [--mode fts|hybrid|semantic] [--db PATH] [--workspace W] [--limit N] [--json]")
     return 2
   }
   limit_s := flag_value(args, "--limit", "30")
@@ -494,9 +523,20 @@ fn cmd_search(args: []const str) i32 in region {
     console.eprintln("trackr: workspace not found")
     return 1
   }
-  results := core.search_nodes(eng, ws.id, query, limit) catch {
-    console.eprintln("trackr: search failed")
-    return 1
+  results: []core.Node
+  if mode == "hybrid" || mode == "semantic" {
+    hits := core.hybrid_search_nodes(eng, ws.id, query, limit, mode) catch {
+      console.eprintln("trackr: search failed")
+      return 1
+    }
+    hnodes: [..]core.Node
+    for h in hits { #push(&hnodes, h.node) }
+    results = hnodes[..]
+  } else {
+    results = core.search_nodes(eng, ws.id, query, limit) catch {
+      console.eprintln("trackr: search failed")
+      return 1
+    }
   }
   if as_json {
     console.println("{}", srv.encode_nodes(eng, results))
@@ -507,22 +547,31 @@ fn cmd_search(args: []const str) i32 in region {
     return 0
   }
   for n in results {
-    console.println("  #{} [{}] {}", n.id, n.kind, n.title)
+    vm := n.view_mode
+    if vm.len == 0 { vm = "text" }
+    console.println("  #{} [{}] {}", n.id, vm, n.title)
   }
   return 0
 }
 
 fn cmd_model(args: []const str) i32 in region {
-  if args.len < 1 {
-    console.eprintln("usage: trackr model <list|add> ...")
-    return 2
+  if args.len < 1 || has_flag(args, "--help") || has_flag(args, "-h") {
+    console.println("Usage:")
+    console.println("  trackr model list [DB] [--db PATH] [--workspace W] [--json]")
+    console.println("  trackr model show [DB] NAME [--db PATH] [--workspace W] [--json]")
+    console.println("  trackr model add [DB] NAME [SCHEMA_DCF] [--db PATH] [--workspace W] [--json]")
+    console.println("  trackr model delete [DB] NAME [--db PATH] [--workspace W] [--json]")
+    console.println("  trackr model rename-field [DB] MODEL OLD_KEY NEW_KEY [--db PATH] [--workspace W] [--json]")
+    console.println("  trackr model promote-global [DB] [--db PATH] [--workspace W] [--json]")
+    if args.len < 1 { return 2 }
+    return 0
   }
   sub := args[0]
   rest := args[1..]
   as_json := has_flag(rest, "--json")
 
   // Collect positional arguments (skipping flags like --workspace W, --db PATH, --json)
-  // BEFORE opening SQLite so `trackr model add NAME` never creates `./NAME`.
+  // BEFORE opening SQLite so `trackr model add work/task "..."` never creates `./work/task`.
   pos: [..]str
   #reserve(&pos, rest.len)
   pi: usize = 0
@@ -543,36 +592,47 @@ fn cmd_model(args: []const str) i32 in region {
   explicit_db := strings.trim(flag_value(rest, "--db", ""))
   db_path: str = explicit_db
   if db_path.len == 0 { db_path = default_capture_db() }
+  p_off: usize = 0
+  if explicit_db.len == 0 && pos.len >= 1 && (sub == "list" || sub == "promote-global" || (pos.len >= 2 && looks_like_db_arg(pos[0]))) {
+    db_path = pos[0]
+    p_off = 1
+  }
+  rem := pos[p_off..]
+
   add_name: str = ""
   add_schema: str = ""
-  if sub == "list" {
-    if explicit_db.len == 0 && pos.len >= 1 { db_path = pos[0] }
-  } else if sub == "add" {
-    // Support: trackr model add [DB] NAME [SCHEMA] [--db PATH]
-    if explicit_db.len > 0 {
-      if pos.len < 1 {
-        console.eprintln("usage: trackr model add [DB] NAME [SCHEMA_DCF]")
-        return 2
-      }
-      add_name = pos[0]
-      if pos.len >= 2 { add_schema = pos[1] }
-    } else if pos.len == 1 {
-      add_name = pos[0]
-    } else if pos.len >= 2 {
-      db_path = pos[0]
-      add_name = pos[1]
-      if pos.len >= 3 { add_schema = pos[2] }
-    } else {
-      console.eprintln("usage: trackr model add [DB] NAME [SCHEMA_DCF]")
+  old_key: str = ""
+  new_key: str = ""
+  if sub == "list" || sub == "promote-global" {
+    // no required positional args
+  } else if sub == "show" || sub == "delete" {
+    if rem.len < 1 {
+      console.eprintln("usage: trackr model {} [DB] NAME [--db PATH] [--workspace W] [--json]", sub)
       return 2
     }
+    add_name = rem[0]
+  } else if sub == "add" {
+    if rem.len < 1 {
+      console.eprintln("usage: trackr model add [DB] NAME [SCHEMA_DCF] [--db PATH] [--workspace W] [--json]")
+      return 2
+    }
+    add_name = rem[0]
+    if rem.len >= 2 { add_schema = rem[1] }
+  } else if sub == "rename-field" {
+    if rem.len < 3 {
+      console.eprintln("usage: trackr model rename-field [DB] MODEL OLD_KEY NEW_KEY [--db PATH] [--workspace W] [--json]")
+      return 2
+    }
+    add_name = rem[0]
+    old_key = rem[1]
+    new_key = rem[2]
   } else {
-    console.eprintln("usage: trackr model <list|add> ...")
+    console.eprintln("usage: trackr model <list|show|add|delete|rename-field|promote-global> ...")
     return 2
   }
 
   eng: *core.Engine = nil
-  if sub == "list" {
+  if sub == "list" || sub == "show" {
     eng = open_existing_vault(db_path)
   } else {
     eng = open_or_report(db_path)
@@ -604,6 +664,26 @@ fn cmd_model(args: []const str) i32 in region {
     return 0
   }
 
+  if sub == "show" {
+    form := core.describe_model_form(eng, ws.id, add_name) catch {
+      msg := core.last_error(eng)
+      if msg.len == 0 { msg = "model not found" }
+      console.eprintln("trackr: {}", msg)
+      return 1
+    }
+    if as_json {
+      console.println("{}", srv.encode_model_form(form))
+      return 0
+    }
+    console.println("model {} (v{}):", form.model_name, form.version)
+    for f in form.fields {
+      req_s := ""
+      if f.required { req_s = " (required)" }
+      console.println("  {}: {}{}", f.name, f.dcf_type, req_s)
+    }
+    return 0
+  }
+
   if sub == "add" {
     m := core.upsert_model( eng, .{
       workspace_id: ws.id,
@@ -618,7 +698,52 @@ fn cmd_model(args: []const str) i32 in region {
       }
       return 1
     }
+    if as_json {
+      console.println("{}", srv.encode_model(m))
+      return 0
+    }
     console.println("saved model {} (v{})", m.name, m.version)
+    return 0
+  }
+
+  if sub == "delete" {
+    core.delete_model(eng, ws.id, add_name) catch {
+      console.eprintln("trackr: failed to delete model {}", add_name)
+      return 1
+    }
+    if as_json {
+      console.println("{{\"deleted\":true,\"name\":{}}}", json.write_string(add_name))
+      return 0
+    }
+    console.println("deleted model {}", add_name)
+    return 0
+  }
+
+  if sub == "rename-field" {
+    migrated := core.rename_model_field(eng, ws.id, add_name, old_key, new_key, "cli") catch {
+      msg := core.last_error(eng)
+      if msg.len == 0 { msg = "failed to rename model field" }
+      console.eprintln("trackr: {}", msg)
+      return 1
+    }
+    if as_json {
+      console.println("{{\"ok\":true,\"model\":{},\"old_key\":{},\"new_key\":{},\"nodes_updated\":{}}}", json.write_string(add_name), json.write_string(old_key), json.write_string(new_key), migrated)
+      return 0
+    }
+    console.println("renamed {}.{} -> {} ({} pages updated)", add_name, old_key, new_key, migrated)
+    return 0
+  }
+
+  if sub == "promote-global" {
+    promoted := core.promote_scoped_models_to_global(eng, ws.id) catch {
+      console.eprintln("trackr: failed to promote scoped models")
+      return 1
+    }
+    if as_json {
+      console.println("{{\"promoted\":{}}}", promoted)
+      return 0
+    }
+    console.println("promoted {} legacy scoped model(s) to workspace-global", promoted)
     return 0
   }
 
@@ -628,16 +753,31 @@ fn cmd_model(args: []const str) i32 in region {
 
 fn parse_node_id_arg(rest: []const str) i64 {
   id_s := flag_value(rest, "--id", "")
-  if id_s.len == 0 && rest.len >= 2 && rest[1].len > 0 && rest[1][0] != '-' {
-    id_s = rest[1]
+  if id_s.len > 0 { return parse.value<i64>(id_s) catch 0 }
+  i: usize = 0
+  for i < rest.len {
+    a := rest[i]
+    if a == "--db" || a == "--workspace" || a == "-w" || a == "--title" || a == "--body" || a == "--append" || a == "--prop" || a == "--unset-prop" || a == "--model" || a == "--parent" || a == "--view" || a == "--actor" {
+      i += 2
+      continue
+    }
+    if a.len > 0 && a[0] == '-' {
+      i += 1
+      continue
+    }
+    parsed := parse.value<i64>(a) catch 0
+    if parsed > 0 { return parsed }
+    i += 1
   }
-  return parse.value<i64>(id_s) catch 0
+  return 0
 }
 
 fn cmd_node_list(eng: *core.Engine, ws: core.Workspace, rest: []const str, as_json: bool) i32 in region {
   q := core.CollectionQuery{
     workspace_id: ws.id,
     scope: .Global,
+    live_only: !has_flag(rest, "--all"),
+    omit_bodies: !has_flag(rest, "--include-body"),
     limit: 200,
   }
   if has_flag(rest, "--has-children") {
@@ -748,7 +888,7 @@ fn cmd_node_add(eng: *core.Engine, ws: core.Workspace, rest: []const str, as_jso
 fn cmd_node_update(eng: *core.Engine, ws: core.Workspace, rest: []const str, as_json: bool) i32 in region {
   id := parse_node_id_arg(rest)
   if id <= 0 {
-    console.eprintln("usage: trackr node update [DB] --id ID [--title T] [--body MD] [--append MD] [--prop K=V]")
+    console.eprintln("usage: trackr node update [DB] --id ID [--title T] [--view V] [--parent ID] [--model M]... [--body MD] [--append MD] [--prop K=V]... [--unset-prop K]...")
     return 2
   }
   existing := core.get_node(eng, ws.id, id) catch {
@@ -763,6 +903,18 @@ fn cmd_node_update(eng: *core.Engine, ws: core.Workspace, rest: []const str, as_
   }
   title_f := flag_value(rest, "--title", "")
   if title_f.len > 0 { upd.title = orm.some<str>(title_f) }
+  view_f := flag_value(rest, "--view", "")
+  if view_f.len > 0 { upd.view_mode = orm.some<str>(view_f) }
+  parent_f := flag_value(rest, "--parent", "")
+  if parent_f.len > 0 {
+    upd.set_parent = true
+    if parent_f == "none" || parent_f == "null" || parent_f == "0" {
+      upd.parent_id = orm.none<i64>()
+    } else {
+      pid := parse.value<i64>(parent_f) catch 0
+      if pid > 0 { upd.parent_id = orm.some<i64>(pid) }
+    }
+  }
   body_f := flag_value(rest, "--body", "")
   append_f := flag_value(rest, "--append", "")
   if body_f.len > 0 {
@@ -774,27 +926,31 @@ fn cmd_node_update(eng: *core.Engine, ws: core.Workspace, rest: []const str, as_
       upd.body_md = orm.some<str>(append_f)
     }
   }
+  models_list := parse_repeatable_flag(rest, "--model")
   props := parse_prop_flags(rest)
-  for p in props {
-    core.set_prop(eng, ws.id, id, p, actor_f) catch {
-      msg := core.last_error(eng)
-      if msg.len > 0 {
-        console.eprintln("trackr: {}", msg)
-      } else {
-        console.eprintln("trackr: failed to update property {}", p.key)
-      }
-      return 1
+  unset_keys := parse_repeatable_flag(rest, "--unset-prop")
+  updated := core.patch_node(eng, .{
+    update: upd,
+    set_models: models_list.len > 0,
+    models: models_list,
+    props: props,
+    delete_keys: unset_keys,
+  }) catch {
+    msg := core.last_error(eng)
+    if msg.len > 0 {
+      console.eprintln("trackr: {}", msg)
+    } else {
+      console.eprintln("trackr: failed to update node #{}", id)
     }
-  }
-  updated := core.update_node(eng, upd) catch {
-    console.eprintln("trackr: failed to update node #{}", id)
     return 1
   }
   if as_json {
     console.println("{}", srv.encode_node(eng, updated))
     return 0
   }
-  console.println("updated #{} [{}] \"{}\"", updated.id, updated.kind, updated.title)
+  vm := updated.view_mode
+  if vm.len == 0 { vm = "text" }
+  console.println("updated #{} [{}] \"{}\"", updated.id, vm, updated.title)
   return 0
 }
 
@@ -826,10 +982,10 @@ fn cmd_node_delete(eng: *core.Engine, ws: core.Workspace, rest: []const str, as_
 fn cmd_node(args: []const str) i32 in region {
   if args.len < 1 || has_flag(args, "--help") || has_flag(args, "-h") {
     console.println("Usage:")
-    console.println("  trackr node list [DB] [--db PATH] [--has-children|--no-children] [--model M] [--workspace W] [--json]")
+    console.println("  trackr node list [DB] [--db PATH] [--has-children|--no-children] [--model M] [--all] [--include-body] [--workspace W] [--json]")
     console.println("  trackr node get [DB] [--db PATH] --id ID [--workspace W] [--json]")
-    console.println("  trackr node add [DB] [--db PATH] --title T [--view V] [--parent ID] [--model M] [--body MD] [--prop K=V] [--json]")
-    console.println("  trackr node update [DB] [--db PATH] --id ID [--title T] [--body MD] [--append MD] [--prop K=V] [--json]")
+    console.println("  trackr node add [DB] [--db PATH] --title T [--view V] [--parent ID] [--template ID] [--model M] [--body MD] [--prop K=V] [--json]")
+    console.println("  trackr node update [DB] [--db PATH] --id ID [--title T] [--view V] [--parent ID] [--model M] [--body MD] [--append MD] [--prop K=V] [--unset-prop K] [--json]")
     console.println("  trackr node delete [DB] [--db PATH] --id ID [--workspace W] [--json]")
     console.println("")
     console.println("Inspect, create, update, or trash pages directly in a local .trackr vault.")
@@ -1380,7 +1536,20 @@ fn cmd_capture(args: []const str) i32 in region {
   }
   url_f := strings.trim(flag_value(args, "--url", ""))
   parent_f := flag_value(args, "--parent", "")
-  model_f := flag_value(args, "--model", "")
+  models_list := parse_repeatable_flag(args, "--model")
+  template_f := strings.trim(flag_value(args, "--template", ""))
+  template_id := parse.value<i64>(template_f) catch 0
+  collection_f := strings.trim(flag_value(args, "--collection", ""))
+  collection_block_id := parse.value<i64>(collection_f) catch 0
+  tags_f := strings.trim(flag_value(args, "--tags", ""))
+  extra_tags := parse_repeatable_flag(args, "--tag")
+  all_tags_b := strings.make_builder(64)
+  if tags_f.len > 0 { strings.push(&all_tags_b, tags_f) }
+  for et in extra_tags {
+    if strings.text(&all_tags_b).len > 0 { strings.push(&all_tags_b, ", ") }
+    strings.push(&all_tags_b, et)
+  }
+  tags_joined := strings.trim(strings.text(&all_tags_b))
   as_json := has_flag(args, "--json")
 
   body_md := body_f
@@ -1421,7 +1590,20 @@ fn cmd_capture(args: []const str) i32 in region {
     ws_flag := strings.trim(flag_value(args, "--workspace", ""))
     ws_id: i64 = 0
     if ws_flag.len == 0 {
-      ws_id = 1
+      // Discover first workspace ID cleanly instead of blindly assuming 1.
+      ws_hdrs: [..]http.Header
+      if token.len > 0 {
+        #push(&ws_hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", token) })
+      }
+      ws_reply := http.client_request(strings.format("{}/api/v1/workspaces", base), "GET", ws_hdrs[..], "") catch .{ status: 0 }
+      if ws_reply.status >= 200 && ws_reply.status < 300 {
+        ws_doc := json.parse_borrowed_bytes(ws_reply.body) catch &json.Nil
+        ws_arr := json.object_get(ws_doc, "workspaces")
+        if json.is_array(ws_arr) && ws_arr.first != nil {
+          ws_id = json.get<i64>(ws_arr.first, "id") catch 0
+        }
+      }
+      if ws_id <= 0 { ws_id = 1 }
     } else {
       parsed_ws := parse.value<i64>(ws_flag) catch -1
       if parsed_ws > 0 {
@@ -1476,25 +1658,45 @@ fn cmd_capture(args: []const str) i32 in region {
         strings.push_format(&sb, ",\"parent_id\":{}", pid)
       }
     }
-    if model_f.len > 0 {
+    if template_id > 0 {
+      strings.push_format(&sb, ",\"template\":{}", template_id)
+    }
+    if collection_block_id > 0 {
+      strings.push_format(&sb, ",\"collection_block\":{}", collection_block_id)
+    }
+    if models_list.len > 0 {
       strings.push(&sb, ",\"models\":[")
-      strings.push(&sb, json.write_string(model_f))
+      for mi in 0..models_list.len {
+        if mi > 0 { strings.push(&sb, ",") }
+        strings.push(&sb, json.write_string(models_list[mi]))
+      }
       strings.push(&sb, "]")
     }
     props := parse_prop_flags(args)
-    if props.len > 0 {
+    if props.len > 0 || tags_joined.len > 0 || url_f.len > 0 {
       strings.push(&sb, ",\"props\":{")
       pi: usize = 0
       for p in props {
         if pi > 0 { strings.push(&sb, ",") }
         strings.push(&sb, json.write_string(p.key))
         strings.push(&sb, ":")
-        if p.val_type == .Bool {
+        if p.val_type == .Bool || p.val_type == .Float || p.val_type == .Int {
           strings.push(&sb, p.val_text)
         } else {
           strings.push(&sb, json.write_string(p.val_text))
         }
         pi += 1
+      }
+      if tags_joined.len > 0 {
+        if pi > 0 { strings.push(&sb, ",") }
+        strings.push(&sb, "\"tags\":")
+        strings.push(&sb, json.write_string(tags_joined))
+        pi += 1
+      }
+      if url_f.len > 0 {
+        if pi > 0 { strings.push(&sb, ",") }
+        strings.push(&sb, "\"url\":")
+        strings.push(&sb, json.write_string(url_f))
       }
       strings.push(&sb, "}")
     }
@@ -1504,6 +1706,7 @@ fn cmd_capture(args: []const str) i32 in region {
     url := strings.format("{}/api/v1/workspaces/{}/nodes", base, ws_id)
     hdrs: [..]http.Header
     #push(&hdrs, .{ name: "Content-Type", value: "application/json" })
+    #push(&hdrs, .{ name: "X-Trackr-Actor", value: "capture" })
     if token.len > 0 {
       #push(&hdrs, .{ name: "Authorization", value: strings.format("Bearer {}", token) })
     }
@@ -1545,17 +1748,25 @@ fn cmd_capture(args: []const str) i32 in region {
     pid := parse.value<i64>(parent_f) catch 0
     if pid > 0 { parent_id = orm.some<i64>(pid) }
   }
-  models_arr: [..]str
-  if model_f.len > 0 { #push(&models_arr, model_f) }
-  props := parse_prop_flags(args)
+  raw_props := parse_prop_flags(args)
+  props_mut: [..]core.PropInput
+  for p in raw_props { #push(&props_mut, p) }
+  if tags_joined.len > 0 {
+    #push(&props_mut, .{ key: "tags", val_type: .String, val_text: tags_joined })
+  }
+  if url_f.len > 0 {
+    #push(&props_mut, .{ key: "url", val_type: .String, val_text: url_f })
+  }
 
   made := core.create_page( eng, .{
     workspace_id: ws.id,
     parent_id: parent_id,
     title: title,
     body_md: body_md,
-    models: models_arr[..],
-    props: props,
+    models: models_list,
+    props: props_mut[..],
+    collection_block: collection_block_id,
+    template: template_id,
     actor: "capture",
   }) catch {
     msg := core.last_error(eng)
@@ -1659,16 +1870,17 @@ fn cmd_daily(args: []const str) i32 in region {
     workspace_id: ws.id,
     scope: .Global,
     live_only: true,
+    omit_bodies: true,
     limit: core.NoLimit,
   }) catch []
 
-  found_idx: isize = -1
+  found_id: i64 = 0
   daily_parent_id: i64 = 0
   for i in 0..all_nodes.len {
     n := all_nodes[i]
     t := strings.trim(n.title)
     if t == date_str {
-      found_idx = #cast(isize, i)
+      found_id = n.id
       break
     }
     if daily_parent_id == 0 &&
@@ -1678,7 +1890,7 @@ fn cmd_daily(args: []const str) i32 in region {
   }
 
   if entry.len == 0 {
-    if found_idx < 0 {
+    if found_id <= 0 {
       if as_json {
         console.println("{{\"date\":{},\"exists\":false}}", json.write_string(date_str))
         return 0
@@ -1686,7 +1898,10 @@ fn cmd_daily(args: []const str) i32 in region {
       console.println("(no daily note for {} yet)", date_str)
       return 0
     }
-    existing := all_nodes[#cast(usize, found_idx)]
+    existing := core.get_node(eng, ws.id, found_id) catch {
+      console.eprintln("trackr: failed to load daily note")
+      return 1
+    }
     if as_json {
       console.println("{}", srv.encode_node(eng, existing))
       return 0
@@ -1708,8 +1923,11 @@ fn cmd_daily(args: []const str) i32 in region {
     line = strings.format("- {}", entry)
   }
 
-  if found_idx >= 0 {
-    existing := all_nodes[#cast(usize, found_idx)]
+  if found_id > 0 {
+    existing := core.get_node(eng, ws.id, found_id) catch {
+      console.eprintln("trackr: failed to load daily note {}", date_str)
+      return 1
+    }
     next_body := line
     if existing.body_md.len > 0 {
       trimmed_body := core.trim_trailing_newlines(existing.body_md)
@@ -2172,6 +2390,172 @@ fn cmd_publish(args: []const str) i32 in region {
   return 2
 }
 
+fn cmd_template(args: []const str) i32 in region {
+  if args.len < 1 || has_flag(args, "--help") || has_flag(args, "-h") {
+    console.println("Usage:")
+    console.println("  trackr template list [DB] [--db PATH] [--workspace W] [--json]")
+    console.println("  trackr template folder [DB] [--db PATH] [--workspace W] [--json]")
+    console.println("  trackr template apply [DB] --template ID --title T [--parent ID] [--collection ID] [--db PATH] [--workspace W] [--json]")
+    if args.len < 1 { return 2 }
+    return 0
+  }
+  sub := args[0]
+  rest := args[1..]
+  as_json := has_flag(rest, "--json")
+  db_path := db_from_args(rest, default_capture_db())
+  eng := open_existing_vault(db_path)
+  if eng == nil { return 1 }
+  defer core.close_engine(eng)
+  ws := resolve_workspace(eng, rest) catch {
+    console.eprintln("trackr: workspace not found")
+    return 1
+  }
+  tpl_root_id := core.workspace_templates_node_id(eng, ws.id)
+
+  if sub == "folder" {
+    if as_json {
+      console.println("{{\"workspace_id\":{},\"templates_node_id\":{}}}", ws.id, tpl_root_id)
+      return 0
+    }
+    if tpl_root_id > 0 {
+      console.println("Templates folder: #{}", tpl_root_id)
+    } else {
+      console.println("(no Templates folder configured)")
+    }
+    return 0
+  }
+
+  if sub == "list" {
+    all := core.query_collection(eng, .{ workspace_id: ws.id, scope: .Global, omit_bodies: true, limit: core.NoLimit }) catch []
+    tpls: [..]core.Node
+    for n in all {
+      if core.is_template_page(eng, n.id) { #push(&tpls, n) }
+    }
+    if as_json {
+      console.println("{{\"workspace_id\":{},\"templates_node_id\":{},\"templates\":{}}}", ws.id, tpl_root_id, srv.encode_nodes_opts(eng, tpls[..], 0))
+      return 0
+    }
+    if tpls.len == 0 {
+      console.println("(no templates)")
+      return 0
+    }
+    for t in tpls[..] {
+      console.println("  #{} {}", t.id, t.title)
+    }
+    return 0
+  }
+
+  if sub == "apply" {
+    tpl_id := parse.value<i64>(flag_value(rest, "--template", "")) catch 0
+    title := strings.trim(flag_value(rest, "--title", ""))
+    if tpl_id <= 0 || title.len == 0 {
+      console.eprintln("usage: trackr template apply [DB] --template ID --title T [--parent ID] [--collection ID] [--json]")
+      return 2
+    }
+    pid := parse.value<i64>(flag_value(rest, "--parent", "")) catch 0
+    parent := orm.none<i64>()
+    if pid > 0 { parent = orm.some<i64>(pid) }
+    cbid := parse.value<i64>(flag_value(rest, "--collection", "")) catch 0
+    made := core.create_page(eng, .{
+      workspace_id: ws.id,
+      parent_id: parent,
+      title: title,
+      template: tpl_id,
+      collection_block: cbid,
+      props: parse_prop_flags(rest),
+      actor: "cli",
+    }) catch {
+      msg := core.last_error(eng)
+      if msg.len == 0 { msg = "failed to apply template" }
+      console.eprintln("trackr: {}", msg)
+      return 1
+    }
+    if as_json {
+      console.println("{}", srv.encode_node(eng, made.node))
+      return 0
+    }
+    console.println("created #{} \"{}\" from template #{}", made.node.id, made.node.title, tpl_id)
+    return 0
+  }
+
+  console.eprintln("unknown template subcommand: {}", sub)
+  return 2
+}
+
+fn cmd_query(args: []const str) i32 in region {
+  if has_flag(args, "--help") || has_flag(args, "-h") {
+    console.println("Usage:")
+    console.println("  trackr query [DB] [--block ID] [--model M] [--search Q] [--sort FIELD] [--desc]")
+    console.println("               [--group-by FIELD] [--agg FIELD] [--limit N] [--offset N] [--db PATH] [--workspace W] [--json]")
+    return 0
+  }
+  as_json := has_flag(args, "--json")
+  db_path := db_from_args(args, default_capture_db())
+  eng := open_existing_vault(db_path)
+  if eng == nil { return 1 }
+  defer core.close_engine(eng)
+  ws := resolve_workspace(eng, args) catch {
+    console.eprintln("trackr: workspace not found")
+    return 1
+  }
+  block_id := parse.value<i64>(flag_value(args, "--block", "")) catch 0
+  limit := parse.value<i64>(flag_value(args, "--limit", "100")) catch 100
+  offset := parse.value<i64>(flag_value(args, "--offset", "0")) catch 0
+  if block_id > 0 {
+    res := core.run_block_collection_query(eng, .{
+      workspace_id: ws.id,
+      block_id: block_id,
+      search: flag_value(args, "--search", ""),
+      sort_field: flag_value(args, "--sort", ""),
+      sort_desc: has_flag(args, "--desc"),
+      group_by: flag_value(args, "--group-by", ""),
+      agg_field: flag_value(args, "--agg", ""),
+      offset: offset,
+      limit: limit,
+      omit_body: !has_flag(args, "--include-body"),
+      unrestricted_read: true,
+    }) catch {
+      console.eprintln("trackr: collection block #{} not found", block_id)
+      return 1
+    }
+    if as_json {
+      cap_b: i64 = 0
+      if has_flag(args, "--include-body") { cap_b = -1 }
+      console.println("{{\"total\":{},\"offset\":{},\"limit\":{},\"has_more\":{},\"nodes\":{}}}", res.total, res.offset, res.limit, res.has_more, srv.encode_nodes_opts(eng, res.nodes, cap_b))
+      return 0
+    }
+    console.println("Collection #{} ({} total, showing {}):", block_id, res.total, res.nodes.len)
+    for n in res.nodes {
+      console.println("  #{} {}", n.id, n.title)
+    }
+    return 0
+  }
+  q := core.CollectionQuery{
+    workspace_id: ws.id,
+    scope: .Global,
+    live_only: true,
+    omit_bodies: !has_flag(args, "--include-body"),
+    offset: #cast(usize, offset),
+    limit: #cast(usize, limit),
+  }
+  mf := strings.trim(flag_value(args, "--model", ""))
+  if mf.len > 0 { q.model = orm.some<str>(mf) }
+  rows := core.query_collection(eng, q) catch {
+    console.eprintln("trackr: query failed")
+    return 1
+  }
+  if as_json {
+    cap_b: i64 = 0
+    if has_flag(args, "--include-body") { cap_b = -1 }
+    console.println("{}", srv.encode_nodes_opts(eng, rows, cap_b))
+    return 0
+  }
+  for n in rows {
+    console.println("  #{} {}", n.id, n.title)
+  }
+  return 0
+}
+
 pub fn run(args: []const str) i32 in region {
   if args.len < 2 { return print_help() }
   cmd := args[1]
@@ -2185,6 +2569,8 @@ pub fn run(args: []const str) i32 in region {
   if cmd == "workspace" { return cmd_workspace(rest) }
   if cmd == "search" { return cmd_search(rest) }
   if cmd == "model" { return cmd_model(rest) }
+  if cmd == "template" { return cmd_template(rest) }
+  if cmd == "query" { return cmd_query(rest) }
   if cmd == "node" { return cmd_node(rest) }
   if cmd == "blueprint" { return cmd_blueprint(rest) }
   if cmd == "sync" { return cmd_sync(rest) }

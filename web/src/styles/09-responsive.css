@@ -87,7 +87,7 @@
  * Mobile, Tablet & Touch Device Responsive Polish
  * ============================================================================ */
 
-@media (hover: none) {
+@media (hover: none) and (pointer: coarse) {
   /* Reveal hover-only controls on touch screens so nothing is unreachable */
   .base-header-right.base-tools-quiet > .ghost-tool:not(.active),
   .base-header-right.base-tools-quiet > .popover-anchor > .ghost-tool:not(.active) {
@@ -382,11 +382,26 @@
     min-height: 40px;
   }
 
-  /* Always show delete/menu controls on phone rows, tiles & blocks (no hover on touch) */
-  .tree-action,
+  /* On narrow touch phones, keep only the compact row menu (⋯) and active pins visible at rest
+     so page titles have full breathing room; secondary actions live inside the ⋯ menu. */
   .inline-rename-btn,
   .doc-row-actions,
   .block-actions {
+    opacity: 0.78 !important;
+  }
+
+  .tree-actions {
+    max-width: none;
+    overflow: visible;
+  }
+
+  .tree-action {
+    display: none;
+  }
+
+  .tree-action.mobile-only-tree-menu,
+  .tree-action.pinned {
+    display: inline-flex;
     opacity: 0.78 !important;
   }
 

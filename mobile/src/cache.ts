@@ -50,6 +50,8 @@ export interface CachedDeltaEntry {
   deleteNodeIds?: number[];
   upsertBlocks?: PageBlock[];
   deleteBlockIds?: number[];
+  eventSeq?: number;
+  metaSig?: string;
   updatedAt: string;
 }
 
@@ -345,6 +347,8 @@ async function replayDeltaJournalOnSnapshot(
     const nextBodiesById: Record<string, string> = { ...(baseSnap.bodiesById ?? {}) };
     let appliedCount = 0;
     let latestUpdatedMs = baseSnap.savedAt ?? 0;
+    let latestEventSeq = baseSnap.bootstrap.event_seq ?? 0;
+    let latestMetaSig = baseSnap.bootstrap.meta_sig;
 
     for (const rawLine of lines) {
       const line = rawLine.trim();
@@ -387,6 +391,12 @@ async function replayDeltaJournalOnSnapshot(
           }
         }
       }
+      if (typeof entry.eventSeq === "number" && Number.isFinite(entry.eventSeq) && entry.eventSeq >= 0) {
+        latestEventSeq = entry.eventSeq;
+      }
+      if (typeof entry.metaSig === "string" && entry.metaSig.length > 0) {
+        latestMetaSig = entry.metaSig;
+      }
       if (typeof entry.updatedAt === "string") {
         const ms = Date.parse(entry.updatedAt);
         if (Number.isFinite(ms) && ms > latestUpdatedMs) {
@@ -408,6 +418,8 @@ async function replayDeltaJournalOnSnapshot(
         bodiesById: nextBodiesById,
         bootstrap: {
           ...baseSnap.bootstrap,
+          event_seq: latestEventSeq,
+          ...(latestMetaSig !== undefined ? { meta_sig: latestMetaSig } : {}),
           nodes: Array.from(nodeMap.values()),
           blocks: Array.from(blockMap.values()),
         },
@@ -484,7 +496,9 @@ export function appendCachedDelta(
   const hasDelNodes = Boolean(entry.deleteNodeIds && entry.deleteNodeIds.length > 0);
   const hasBlocks = Boolean(entry.upsertBlocks && entry.upsertBlocks.length > 0);
   const hasDelBlocks = Boolean(entry.deleteBlockIds && entry.deleteBlockIds.length > 0);
-  if (!hasNodes && !hasDelNodes && !hasBlocks && !hasDelBlocks) {
+  const hasSeq = typeof entry.eventSeq === "number" && Number.isFinite(entry.eventSeq) && entry.eventSeq >= 0;
+  const hasMetaSig = typeof entry.metaSig === "string" && entry.metaSig.length > 0;
+  if (!hasNodes && !hasDelNodes && !hasBlocks && !hasDelBlocks && !hasSeq && !hasMetaSig) {
     return Promise.resolve();
   }
 
@@ -494,6 +508,8 @@ export function appendCachedDelta(
     ...(hasDelNodes ? { deleteNodeIds: entry.deleteNodeIds } : {}),
     ...(hasBlocks ? { upsertBlocks: entry.upsertBlocks } : {}),
     ...(hasDelBlocks ? { deleteBlockIds: entry.deleteBlockIds } : {}),
+    ...(hasSeq ? { eventSeq: entry.eventSeq } : {}),
+    ...(hasMetaSig ? { metaSig: entry.metaSig } : {}),
     updatedAt: entry.updatedAt || new Date().toISOString(),
   };
   const line = `${JSON.stringify(compactEntry)}\n`;

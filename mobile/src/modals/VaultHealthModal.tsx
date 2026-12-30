@@ -3,6 +3,7 @@ import { ActivityIndicator, FlatList, Pressable, ScrollView, Text, TextInput, Vi
 import { BottomSheet } from "../BottomSheet";
 import { IconCheck, IconFile, IconFileText, IconFolder, IconLink, IconPlus, IconSearch, IconX } from "../Icons";
 import { parseAliases } from "../markdownUtils";
+import { hasNodeBody, resolveEffectiveNodeBody } from "../nodeBodyStore";
 import { useTheme } from "../theme";
 import { formatRelativeDate, isBackingList, isCollectionPage, isTemplateNode, isTrashedNode, isVisiblePageBlock, makeSnippet, type PageBlock, type TrackrNode } from "../types";
 import { styles } from "./workspaceToolsStyles";
@@ -110,17 +111,18 @@ export function VaultHealthModal({
     };
 
     for (const n of active) {
-      if (n.body_md) {
+      const body = resolveEffectiveNodeBody(n);
+      if (body) {
         WIKILINK_RE.lastIndex = 0;
         let m: RegExpExecArray | null;
-        while ((m = WIKILINK_RE.exec(n.body_md)) !== null) {
+        while ((m = WIKILINK_RE.exec(body)) !== null) {
           const target = m[1].trim();
           if (!target || IGNORED_LINK_EXT_RE.test(target)) continue;
           const hit = titleIdx.get(target.toLowerCase());
           if (hit) {
             bumpIncoming(n.id, hit.id);
           } else {
-            recordBroken(target, n, makeSnippet(n.body_md, m.index, m[0].length));
+            recordBroken(target, n, makeSnippet(body, m.index, m[0].length));
           }
         }
       }
@@ -166,13 +168,15 @@ export function VaultHealthModal({
       .sort((a, b) => (a.title || "").localeCompare(b.title || ""));
 
     const emptyPages = active
-      .filter(
-        (n) =>
-          !isCollectionPage(n) &&
-          !n.body_omitted &&
-          (n.body_md || "").trim().length === 0 &&
-          (blocksByContainer.get(n.id) ?? 0) === 0,
-      )
+      .filter((n) => {
+        if (isCollectionPage(n)) return false;
+        const hasKnownBody = !n.body_omitted || hasNodeBody(n.id);
+        if (!hasKnownBody) return false;
+        return (
+          resolveEffectiveNodeBody(n).trim().length === 0 &&
+          (blocksByContainer.get(n.id) ?? 0) === 0
+        );
+      })
       .sort((a, b) => (a.title || "").localeCompare(b.title || ""));
 
     const duplicates: DuplicateGroup[] = [];
