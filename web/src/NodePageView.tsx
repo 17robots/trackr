@@ -2114,7 +2114,10 @@ export function NodePageView(props: NodePageViewProps) {
               onClose={() => setOutlineOpen(false)}
             />
           </Show>
-          <div style={{ display: !isCollectionPage(props.node) || showCollectionNotes() ? undefined : "none" }}>
+          <div
+            class="node-page-body-slot"
+            style={{ display: !isCollectionPage(props.node) || showCollectionNotes() ? undefined : "none" }}
+          >
             <body.View />
           </div>
           <Show when={isCollectionPage(props.node)}>

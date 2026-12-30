@@ -3,7 +3,7 @@
     "name": "Trackr",
     "slug": "trackr-mobile",
     "scheme": "trackr",
-    "version": "0.32.7",
+    "version": "0.32.8",
     "orientation": "default",
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#1e1e1e",
