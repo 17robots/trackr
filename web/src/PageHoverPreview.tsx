@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, type Accessor } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { buildBreadcrumb, isInternalPropKey, type TrackrNode } from "./api";
+import { isNodeBodyOmitted, resolveNodeBody } from "./app/nodeBodyStore";
 import {
   parseMarkdownBlocks,
   stripInlineColorMarkup,
@@ -279,7 +280,7 @@ function HoverPreviewCard(props: HoverPreviewCardProps) {
 
       <div class="wikilink-hover-body">
         <Show
-          when={!props.node.body_omitted}
+          when={!isNodeBodyOmitted(props.node)}
           fallback={
             <Show when={props.showLoadingHint}>
               <div class="muted wikilink-hover-loading">Loading preview…</div>
@@ -370,8 +371,9 @@ function HoverPreviewCard(props: HoverPreviewCardProps) {
                             e.stopPropagation();
                             if (blk.kind !== "task") return;
                             const n = props.node;
-                            const next = toggleMarkdownTaskLine(n.body_md || "", blk.lineIdx);
-                            if (next !== n.body_md) {
+                            const curBody = resolveNodeBody(n);
+                            const next = toggleMarkdownTaskLine(curBody, blk.lineIdx);
+                            if (next !== curBody) {
                               props.onQuickBodyChange?.(n, next);
                             }
                           }}
@@ -511,7 +513,7 @@ export function PageHoverPreview(props: PageHoverPreviewProps) {
       const cur = active();
       if (!cur) return null;
       const node = props.nodesById().get(cur.nodeId);
-      return node?.body_omitted ? node.id : null;
+      return node && isNodeBodyOmitted(node) ? node.id : null;
     },
     (nodeId) => {
       setShowLoadingHint(false);
@@ -528,7 +530,7 @@ export function PageHoverPreview(props: PageHoverPreviewProps) {
       const cur = nested();
       if (!cur) return null;
       const node = props.nodesById().get(cur.nodeId);
-      return node?.body_omitted ? node.id : null;
+      return node && isNodeBodyOmitted(node) ? node.id : null;
     },
     (nodeId) => {
       setShowNestedLoadingHint(false);
@@ -798,21 +800,21 @@ export function PageHoverPreview(props: PageHoverPreviewProps) {
 
   const nestedBlocks = createMemo(() => {
     const n = liveNestedNode();
-    if (!n || n.body_omitted) return [] as PreviewMarkdownBlock[];
-    const parsed = parseMarkdownBlocks(stripEmbedMarkersForPreview(n.body_md || ""));
+    if (!n || isNodeBodyOmitted(n)) return [] as PreviewMarkdownBlock[];
+    const parsed = parseMarkdownBlocks(stripEmbedMarkersForPreview(resolveNodeBody(n)));
     return sliceBlocksFromHeading(parsed, nested()?.heading ?? null);
   });
 
   const blocks = createMemo(() => {
     const n = liveNode();
-    if (!n || n.body_omitted) return [] as PreviewMarkdownBlock[];
-    const parsed = parseMarkdownBlocks(stripEmbedMarkersForPreview(n.body_md || ""));
+    if (!n || isNodeBodyOmitted(n)) return [] as PreviewMarkdownBlock[];
+    const parsed = parseMarkdownBlocks(stripEmbedMarkersForPreview(resolveNodeBody(n)));
     return sliceBlocksFromHeading(parsed, active()?.heading ?? null);
   });
 
   const childPages = createMemo(() => {
     const n = liveNode();
-    if (!n || n.body_omitted || blocks().length > 0) return { items: [] as TrackrNode[], total: 0 };
+    if (!n || isNodeBodyOmitted(n) || blocks().length > 0) return { items: [] as TrackrNode[], total: 0 };
     const all = props.nodes().filter((c) => c.parent_id === n.id);
     return { items: all.slice(0, 6), total: all.length };
   });

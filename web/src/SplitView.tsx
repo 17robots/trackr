@@ -8,6 +8,7 @@ import {
   type Element as SolidElement,
 } from "solid-js";
 import { tagColorForValue, type TagColor, type PropValue, type TrackrNode } from "./api";
+import { isNodeBodyOmitted, resolveNodeBody } from "./app/nodeBodyStore";
 import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { MarkdownPreview } from "./editor/ReadingView";
 import { toggleMarkdownTaskLine } from "./markdownHelpers";
@@ -62,7 +63,7 @@ export function SplitView(props: SplitViewProps) {
   createEffect(
     () => {
       const cur = activeNode();
-      return cur?.body_omitted ? cur.id : null;
+      return cur && isNodeBodyOmitted(cur) ? cur.id : null;
     },
     (nodeId) => {
       if (nodeId !== null) props.onHydrateNode?.(nodeId);
@@ -78,7 +79,7 @@ export function SplitView(props: SplitViewProps) {
     const owner =
       props.allNodes?.find((n) => n.id === draftOwnerId) ??
       props.nodes.find((n) => n.id === draftOwnerId);
-    if (owner && draftBody() !== owner.body_md) {
+    if (owner && draftBody() !== resolveNodeBody(owner)) {
       props.onUpdateBody(owner, draftBody());
     }
   }
@@ -98,9 +99,9 @@ export function SplitView(props: SplitViewProps) {
   }
 
   function startBodyEdit(node: TrackrNode) {
-    if (!props.onUpdateBody) return;
+    if (!props.onUpdateBody || isNodeBodyOmitted(node)) return;
     draftOwnerId = node.id;
-    setDraftBody(node.body_md ?? "");
+    setDraftBody(resolveNodeBody(node) ?? "");
     setEditingBody(true);
     queueMicrotask(() => editorRef?.focus());
   }
@@ -375,11 +376,11 @@ export function SplitView(props: SplitViewProps) {
                   when={editingBody()}
                   fallback={
                     <Show
-                      when={!node().body_omitted || (node().body_md || "").length > 0}
+                      when={!isNodeBodyOmitted(node()) || resolveNodeBody(node()).length > 0}
                       fallback={<div class="muted" style="padding: 12px 0; font-size: 13px">Loading page…</div>}
                     >
                       <MarkdownPreview
-                        value={node().body_md || ""}
+                        value={resolveNodeBody(node())}
                         readOnly={!props.onUpdateBody}
                         allNodes={props.allNodes ?? props.nodes}
                         blobBaseUrl={props.blobBaseUrl}
@@ -389,8 +390,9 @@ export function SplitView(props: SplitViewProps) {
                         onOpenLightbox={() => {}}
                         onToggleTask={(lineIdx) => {
                           if (!props.onUpdateBody) return;
-                          const next = toggleMarkdownTaskLine(node().body_md || "", lineIdx);
-                          if (next !== node().body_md) props.onUpdateBody(node(), next);
+                          const curBody = resolveNodeBody(node());
+                          const next = toggleMarkdownTaskLine(curBody, lineIdx);
+                          if (next !== curBody) props.onUpdateBody(node(), next);
                         }}
                         onToggleCalloutFold={() => {}}
                       />

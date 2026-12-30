@@ -10,6 +10,7 @@ import {
   type Element as SolidElement,
 } from "solid-js";
 import { type PropValue, type TrackrNode } from "./api";
+import { isNodeBodyOmitted, resolveNodeBody } from "./app/nodeBodyStore";
 import { clearPinnedViewBodyIds, setPinnedViewBodyIds } from "./app/workspaceData";
 import { leaveCollectionEdge, useCollectionViewBindings } from "./collection/viewKeys";
 import { MarkdownPreview } from "./editor/ReadingView";
@@ -66,7 +67,7 @@ export function FeedView(props: FeedViewProps) {
       for (let i = 0; i < windowSlice.length; i++) {
         const n = windowSlice[i];
         pinnedIds.push(n.id);
-        if (n.body_omitted) fetchIds.push(n.id);
+        if (isNodeBodyOmitted(n)) fetchIds.push(n.id);
       }
       return { pinnedIds, fetchIds };
     },
@@ -239,7 +240,10 @@ export function FeedView(props: FeedViewProps) {
             {(n) => {
               const isFoc = () => focusedId() === n.id;
               const expanded = () => isExpanded(n.id);
-              const isLong = () => (n.body_md || "").length > 340 || (n.body_md || "").split("\n").length > 6;
+              const isLong = () => {
+                const body = resolveNodeBody(n);
+                return body.length > 340 || body.split("\n").length > 6;
+              };
               return (
                 <article
                   data-item-id={n.id}
@@ -293,16 +297,16 @@ export function FeedView(props: FeedViewProps) {
                   </header>
 
                   <Show
-                    when={!n.body_omitted && (n.body_md || "").trim().length > 0}
+                    when={!isNodeBodyOmitted(n) && resolveNodeBody(n).trim().length > 0}
                     fallback={
                       <div class="feed-card-empty muted">
-                        {n.body_omitted ? "Loading note…" : "No body text yet."}
+                        {isNodeBodyOmitted(n) ? "Loading note…" : "No body text yet."}
                       </div>
                     }
                   >
                     <div class={expanded() || !isLong() ? "feed-card-body" : "feed-card-body clamped"}>
                       <MarkdownPreview
-                        value={n.body_md || ""}
+                        value={resolveNodeBody(n)}
                         readOnly={!props.onUpdateBody}
                         allNodes={props.allNodes ?? props.nodes}
                         blobBaseUrl={props.blobBaseUrl}
@@ -312,8 +316,9 @@ export function FeedView(props: FeedViewProps) {
                         onOpenLightbox={() => {}}
                         onToggleTask={(lineIdx) => {
                           if (!props.onUpdateBody) return;
-                          const next = toggleMarkdownTaskLine(n.body_md || "", lineIdx);
-                          if (next !== n.body_md) props.onUpdateBody(n, next);
+                          const curBody = resolveNodeBody(n);
+                          const next = toggleMarkdownTaskLine(curBody, lineIdx);
+                          if (next !== curBody) props.onUpdateBody(n, next);
                         }}
                         onToggleCalloutFold={() => {}}
                       />

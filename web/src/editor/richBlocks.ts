@@ -1,4 +1,4 @@
-import { StateField, type EditorSelection, type EditorState, type Range, type Transaction } from "@codemirror/state";
+import { StateEffect, StateField, type EditorSelection, type EditorState, type Range, type Transaction } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { isBlockMarkerLine } from "../docEmbeds";
 import {
@@ -883,9 +883,13 @@ class WikiImageBlockWidget extends WidgetType {
   }
 }
 
+export const refreshRichBlocksEffect = StateEffect.define<null>();
+
 const requestedHydrationIds = new Set<number>();
 
 class TransclusionWidget extends WidgetType {
+  private readonly sourceOmitted: boolean;
+
   constructor(
     readonly target: string,
     readonly alias: string,
@@ -899,6 +903,7 @@ class TransclusionWidget extends WidgetType {
     readonly opts: LivePreviewCallbacks,
   ) {
     super();
+    this.sourceOmitted = Boolean(sourceNode?.body_omitted);
   }
   eq(other: TransclusionWidget) {
     return (
@@ -907,11 +912,11 @@ class TransclusionWidget extends WidgetType {
       other.exists === this.exists &&
       other.editable === this.editable &&
       other.rawBody === this.rawBody &&
-      Boolean(other.sourceNode?.body_omitted) === Boolean(this.sourceNode?.body_omitted)
+      other.sourceOmitted === this.sourceOmitted
     );
   }
   toDOM(view: EditorView) {
-    const isOmitted = Boolean(this.sourceNode?.body_omitted);
+    const isOmitted = this.sourceOmitted;
     if (this.sourceNode && isOmitted && !requestedHydrationIds.has(this.sourceNode.id)) {
       requestedHydrationIds.add(this.sourceNode.id);
       const hydrateCb = (
@@ -1931,6 +1936,9 @@ export function makeRichBlockExtension(opts: LivePreviewCallbacks) {
       return buildRichBlockDecorations(state, opts);
     },
     update(blocks, tr) {
+      if (tr.effects.some((e) => e.is(refreshRichBlocksEffect))) {
+        return buildRichBlockDecorations(tr.state, opts);
+      }
       if (!tr.docChanged && !tr.selection) return blocks;
       // A cursor move only matters when it enters or leaves a rendered block.
       if (!tr.docChanged) {

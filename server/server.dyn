@@ -26,7 +26,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.32.5"
+pub const Version: str = "0.32.6"
 
 const MaxPresence: usize = 64
 const MaxReadEngines: usize = 4

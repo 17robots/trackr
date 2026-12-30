@@ -130,7 +130,12 @@ import {
 } from "./editor/collabEvents";
 import type { CrdtOp } from "./editor/textCrdt";
 import { CURSOR_POS_EVENT, type CursorPosDetail } from "./editor/editorCommands";
-import { SAVE_TRANSCLUDED_NODE_EVENT, type SaveTranscludedNodeDetail } from "./editor/transclusion";
+import {
+  HYDRATE_TRANSCLUDED_NODE_EVENT,
+  SAVE_TRANSCLUDED_NODE_EVENT,
+  type HydrateTranscludedNodeDetail,
+  type SaveTranscludedNodeDetail,
+} from "./editor/transclusion";
 import { OPEN_INLINE_COMMENT_EVENT, PAGE_COMMENTS_PROP_KEY } from "./pageComments";
 import {
   loadSavedWorkspaces,
@@ -1982,8 +1987,17 @@ export function App() {
         handleQuickBodyChange(detail.node, detail.nextBody);
         showToast(`Synced "${detail.node.title}"`);
       };
+      const onHydrateTranscluded = (ev: Event) => {
+        const detail = (ev as CustomEvent<HydrateTranscludedNodeDetail>).detail;
+        if (!detail || !detail.nodeId || detail.nodeId <= 0) return;
+        void hydrateNodeBody(detail.nodeId);
+      };
       window.addEventListener(SAVE_TRANSCLUDED_NODE_EVENT, onSaveTranscluded);
-      return () => window.removeEventListener(SAVE_TRANSCLUDED_NODE_EVENT, onSaveTranscluded);
+      window.addEventListener(HYDRATE_TRANSCLUDED_NODE_EVENT, onHydrateTranscluded);
+      return () => {
+        window.removeEventListener(SAVE_TRANSCLUDED_NODE_EVENT, onSaveTranscluded);
+        window.removeEventListener(HYDRATE_TRANSCLUDED_NODE_EVENT, onHydrateTranscluded);
+      };
     },
   );
 
