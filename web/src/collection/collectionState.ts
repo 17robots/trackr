@@ -4,7 +4,6 @@ import {
   effectiveSortsOf,
   getNodeByIdMap,
   isComputedField,
-  isInternalPropKey,
   parseCollectionFields,
   parseFlatDcf,
   relationTargetOf,
@@ -23,6 +22,7 @@ import {
   buildComputedFieldDoc,
   collectColumns,
   fieldValueOf,
+  getCachedNodePropKeys,
   matchesFilters,
   type ExtendedCollectionFieldSpec,
 } from "../collectionEngine";
@@ -70,6 +70,9 @@ const EMPTY_BOARD = {
 
 const EMPTY_HIGHLIGHT_RULES: readonly ViewHighlightRule[] = [];
 const EMPTY_HIGHLIGHT_MAP = new Map<number, string>();
+
+export const SERVER_QUERY_DEFAULT_PAGE_SIZE = 200;
+export const SERVER_QUERY_MAX_PAGE_LIMIT = 1000;
 
 // The signals, memos and DOM refs of one CollectionViews instance: UI state
 // (open menus, focus, selection, inline editing) and the data derived from
@@ -352,25 +355,31 @@ export function createCollectionState(props: CollectionProps) {
     return allColumns()[0] ?? "view";
   };
 
-  const numericColumns = createMemo(() => {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const f of effectiveModelForm()?.fields ?? []) {
-      if (f.widget === "number" || isComputedField(f)) {
-        seen.add(f.name);
-        out.push(f.name);
-      }
-    }
-    for (const n of props.nodes) {
-      for (const [k, v] of Object.entries(n.props)) {
-        if (!isInternalPropKey(k) && !seen.has(k) && typeof v === "number") {
-          seen.add(k);
-          out.push(k);
+  const numericColumns = createMemo(
+    () => {
+      const out: string[] = [];
+      const seen = new Set<string>();
+      for (const f of effectiveModelForm()?.fields ?? []) {
+        if (f.widget === "number" || isComputedField(f)) {
+          seen.add(f.name);
+          out.push(f.name);
         }
       }
-    }
-    return out;
-  });
+      const nodes = props.nodes;
+      for (let i = 0; i < nodes.length; i++) {
+        const numKeys = getCachedNodePropKeys(nodes[i].props).numericKeys;
+        for (let j = 0; j < numKeys.length; j++) {
+          const k = numKeys[j];
+          if (!seen.has(k)) {
+            seen.add(k);
+            out.push(k);
+          }
+        }
+      }
+      return out;
+    },
+    { equals: shallowArrayEqual },
+  );
 
   const visibleColumns = createMemo(
     () => {
@@ -490,8 +499,7 @@ export function createCollectionState(props: CollectionProps) {
       (!cur.sorts || cur.sorts.length === 0) &&
       Boolean(cur.manualOrder && cur.manualOrder.length > 0);
     const filters = (cur.filters ?? []).filter((f) => !f.disabled);
-    const lim = effectiveLimit() || (200 + extraShown());
-    if (rules.length > 1 || lim > 1000) return false;
+    if (rules.length > 1) return false;
     return canEvaluateOnServer({
       sourceBlockId: props.sourceBlockId,
       viewType: cur.type,
@@ -505,29 +513,52 @@ export function createCollectionState(props: CollectionProps) {
 
   const isServerQueryActive = createMemo(() => canUseServerQuery() && !serverQueryFailed());
 
+  let lastServerQueryKey = "";
+  let lastServerRequestedLimit = 0;
   let lastServerRevOnly = 0;
   createEffect(
     () => {
       const baseView = activeView();
       const cur = baseView as ExtendedSavedBaseView;
       const eligible = canUseServerQuery();
+      const q = searchQuery().trim();
+      const rules = effectiveSortsOf(baseView);
+      const primarySort = rules[0];
+      const filters = (cur.filters ?? []).filter((f) => !f.disabled);
+      const groupBy = (cur.groupBy ?? "").trim();
+      const blockId = props.sourceBlockId;
+      const queryKey = eligible
+        ? JSON.stringify([
+            blockId ?? 0,
+            baseView.id,
+            cur.type,
+            q,
+            primarySort?.field ?? "",
+            primarySort?.dir === "desc" ? 1 : 0,
+            groupBy,
+            filters.map((f) => [f.field, f.op, f.value, f.join ?? "and"]),
+          ])
+        : "";
       return {
         eligible,
-        baseView,
-        cur,
-        blockId: props.sourceBlockId,
-        localCount: props.nodes.length,
+        blockId,
+        filters,
+        primarySort,
+        groupBy,
+        queryKey,
         rev: eligible ? localNodesRevision() : 0,
-        q: searchQuery().trim(),
-        lim: effectiveLimit() || (200 + extraShown()),
+        q,
+        targetLimit: effectiveLimit() || (SERVER_QUERY_DEFAULT_PAGE_SIZE + extraShown()),
       };
     },
-    ({ eligible, baseView, cur, blockId, rev, q, lim }) => {
+    ({ eligible, blockId, filters, primarySort, groupBy, queryKey, rev, q, targetLimit }) => {
       if (!eligible) {
         serverQuerySeq += 1;
         setServerQueryRes(null);
         setServerQueryLoading(false);
         setServerQueryFailed(false);
+        lastServerQueryKey = "";
+        lastServerRequestedLimit = 0;
         lastServerRevOnly = rev;
         return;
       }
@@ -536,55 +567,150 @@ export function createCollectionState(props: CollectionProps) {
       if (!runner || !blockId) {
         serverQuerySeq += 1;
         setServerQueryRes(null);
+        setServerQueryLoading(false);
         setServerQueryFailed(false);
+        lastServerQueryKey = "";
+        lastServerRequestedLimit = 0;
+        lastServerRevOnly = rev;
         return;
       }
 
-      const revChangedOnly = rev !== lastServerRevOnly && serverQueryRes() !== null;
+      const queryChanged = queryKey !== lastServerQueryKey;
+      // When filter/sort/search/block/view changes while expanded, reset extraShown cleanly
+      // and let the immediate re-run execute the fresh page-1 query once.
+      if (queryChanged && lastServerQueryKey !== "" && extraShown() > 0) {
+        setExtraShown(0);
+        return;
+      }
+
+      const revChanged = rev !== lastServerRevOnly;
+      const curRes = serverQueryRes();
+
+      // Same query & no local node mutation: handle pagination growth (append) or shrink ("Show less")
+      if (!queryChanged && !revChanged) {
+        if (targetLimit === lastServerRequestedLimit && curRes !== null) return;
+        if (curRes !== null) {
+          if (targetLimit <= curRes.nodes.length) {
+            serverQuerySeq += 1;
+            setServerQueryLoading(false);
+            lastServerRequestedLimit = targetLimit;
+            if (targetLimit < curRes.nodes.length) {
+              const sliced = curRes.nodes.slice(0, targetLimit);
+              setServerQueryRes({
+                ...curRes,
+                offset: 0,
+                limit: sliced.length,
+                has_more: curRes.total > sliced.length,
+                nodes: sliced,
+              });
+            }
+            return;
+          }
+          if (!curRes.has_more) {
+            lastServerRequestedLimit = targetLimit;
+            return;
+          }
+        }
+      }
+
+      const isIncrementalAppend =
+        !queryChanged && !revChanged && curRes !== null && curRes.has_more && targetLimit > curRes.nodes.length;
+      const revChangedOnly = !queryChanged && revChanged && curRes !== null;
+      lastServerQueryKey = queryKey;
+      lastServerRequestedLimit = targetLimit;
       lastServerRevOnly = rev;
       setServerQueryFailed(false);
 
-      const rules = effectiveSortsOf(baseView);
-      const filters = (cur.filters ?? []).filter((f) => !f.disabled);
-      const groupBy = (cur.groupBy ?? "").trim();
       const seq = ++serverQuerySeq;
-      const primarySort = rules[0];
-      const delayMs = q ? 120 : revChangedOnly ? 180 : 0;
+      const filtersPayload = filters.map((f) => ({
+        field: f.field,
+        op: f.op,
+        value: f.value,
+        join: f.join,
+        disabled: f.disabled,
+      }));
+      const delayMs = isIncrementalAppend ? 0 : q && queryChanged ? 120 : revChangedOnly ? 180 : 0;
+      const startOffset = isIncrementalAppend ? curRes.nodes.length : 0;
+      const initialNodes = isIncrementalAppend ? curRes.nodes : [];
+      const deferCommit = !isIncrementalAppend && curRes !== null && targetLimit > SERVER_QUERY_MAX_PAGE_LIMIT;
+
       const run = () => {
         setServerQueryLoading(true);
-        void runner(blockId, {
-          filters: filters.map((f) => ({
-            field: f.field,
-            op: f.op,
-            value: f.value,
-            join: f.join,
-            disabled: f.disabled,
-          })),
-          search: q || undefined,
-          sort_field: primarySort?.field || undefined,
-          sort_desc: primarySort?.dir === "desc",
-          group_by: groupBy || undefined,
-          offset: 0,
-          limit: lim,
-          omit_body: true,
-        })
-          .then((res) => {
+        void (async () => {
+          let accumulated = initialNodes;
+          let offset = startOffset;
+          let latestCombined: CollectionQueryResult | null = null;
+          try {
+            while (accumulated.length < targetLimit) {
+              const remaining = targetLimit - accumulated.length;
+              const pageLimit = Math.min(SERVER_QUERY_MAX_PAGE_LIMIT, Math.max(1, remaining));
+              const res = await runner(blockId, {
+                filters: filtersPayload,
+                search: q || undefined,
+                sort_field: primarySort?.field || undefined,
+                sort_desc: primarySort?.dir === "desc",
+                group_by: groupBy || undefined,
+                offset,
+                limit: pageLimit,
+                omit_body: true,
+              });
+              if (seq !== serverQuerySeq) return;
+              let addedCount = 0;
+              if (accumulated.length === 0) {
+                accumulated = res.nodes;
+                addedCount = res.nodes.length;
+              } else if (res.nodes.length > 0) {
+                const seen = new Set<number>();
+                for (let i = 0; i < accumulated.length; i++) seen.add(accumulated[i].id);
+                const appended: TrackrNode[] = [];
+                for (let i = 0; i < res.nodes.length; i++) {
+                  const row = res.nodes[i];
+                  if (!seen.has(row.id)) {
+                    seen.add(row.id);
+                    appended.push(row);
+                  }
+                }
+                addedCount = appended.length;
+                if (addedCount > 0) {
+                  accumulated = [...accumulated, ...appended];
+                }
+              }
+              offset += res.nodes.length;
+              const nextHasMore =
+                res.has_more && res.nodes.length > 0 && addedCount > 0 && accumulated.length < res.total;
+              latestCombined = {
+                total: res.total,
+                offset: 0,
+                limit: accumulated.length,
+                has_more: nextHasMore,
+                summary: res.summary,
+                groups: res.groups,
+                nodes: accumulated,
+              };
+              if (!deferCommit) {
+                setServerQueryRes(latestCombined);
+                setServerQueryFailed(false);
+              }
+              if (!nextHasMore) break;
+            }
             if (seq !== serverQuerySeq) return;
-            setServerQueryRes(res);
-            setServerQueryFailed(false);
+            if (deferCommit && latestCombined) {
+              setServerQueryRes(latestCombined);
+              setServerQueryFailed(false);
+            }
             setServerQueryLoading(false);
-          })
-          .catch(() => {
+          } catch {
             if (seq !== serverQuerySeq) return;
             setServerQueryRes(null);
             setServerQueryFailed(true);
             setServerQueryLoading(false);
-          });
+          }
+        })();
       };
 
       if (delayMs > 0) {
-        const timer = window.setTimeout(run, delayMs);
-        return () => window.clearTimeout(timer);
+        const timer = globalThis.setTimeout(run, delayMs);
+        return () => globalThis.clearTimeout(timer);
       }
       run();
     },
@@ -613,10 +739,64 @@ export function createCollectionState(props: CollectionProps) {
   const visibleNodes = createMemo(
     () => {
       // Short-circuit client-side filter + sort pipeline once server-side `/query` rows have arrived;
-      // while the first server query is in flight, render local rows immediately so the table never flashes blank.
+      // while the first server query is in flight, render a bounded local preview slice immediately
+      // without blocking the main thread with a full 5k-row `sortByRules` pass.
       if (isServerQueryActive()) {
         const serverRows = mergedServerRows();
         if (serverRows !== null) return serverRows;
+        const previewCap = Math.min(
+          effectiveLimit() || SERVER_QUERY_DEFAULT_PAGE_SIZE,
+          SERVER_QUERY_DEFAULT_PAGE_SIZE,
+        );
+        const cur = activeView();
+        const q = searchQuery().trim().toLowerCase();
+        const activeFilters = cur.filters.filter((f) => !f.disabled);
+        if (activeFilters.length === 0 && !q) {
+          return props.nodes.length <= previewCap ? props.nodes : props.nodes.slice(0, previewCap);
+        }
+        const needsPool = Boolean(q) || activeFilters.some((f) => fieldNeedsPool(f.field));
+        const pool = needsPool ? poolNodes() : props.nodes;
+        const cols = q ? allColumns() : [];
+        const activeUsername = currentUser()?.username ?? "";
+        const hostPage = props.hostNode ? { id: props.hostNode.id, title: props.hostNode.title } : null;
+        const form = effectiveModelForm();
+        const forms = props.formsByModel;
+        const collectionNames = props.collectionNameByNodeId;
+        const preview: TrackrNode[] = [];
+        for (let i = 0; i < props.nodes.length && preview.length < previewCap; i++) {
+          const n = props.nodes[i];
+          if (
+            activeFilters.length > 0 &&
+            !matchesFilters(
+              n,
+              activeFilters,
+              pool,
+              form,
+              forms,
+              undefined,
+              collectionNames,
+              activeUsername,
+              hostPage,
+            )
+          ) {
+            continue;
+          }
+          if (q) {
+            let hit = n.title.toLowerCase().includes(q) || getBodyLow(n).includes(q);
+            if (!hit) {
+              for (let c = 0; c < cols.length; c++) {
+                const v = fieldValueOf(n, cols[c], pool, form, forms, collectionNames);
+                if (v.toLowerCase().includes(q)) {
+                  hit = true;
+                  break;
+                }
+              }
+            }
+            if (!hit) continue;
+          }
+          preview.push(n);
+        }
+        return preview;
       }
       const cur = activeView();
       const q = searchQuery().trim().toLowerCase();
@@ -1012,6 +1192,7 @@ export function createCollectionState(props: CollectionProps) {
     visibleNodes,
     activeVisibleRows,
     totalRowCount,
+    canUseServerQuery,
     isServerQueryActive,
     activePageLimit,
     supportsPageLimit,

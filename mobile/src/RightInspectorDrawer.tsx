@@ -18,7 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { IconChevronDown, IconChevronRight, IconHash, IconSearch, IconX } from "./Icons";
 import { slugifyHeading } from "./MarkdownView";
 import { LocalGraphCanvas } from "./PageExtrasModals";
-import { resolveNodeBodyState, useNodeBody } from "./nodeBodyStore";
+import { resolveEffectiveNodeBody, resolveNodeBodyState, useNodeBody } from "./nodeBodyStore";
 import { useActiveHeadingSlug } from "./pageScrollStore";
 import { useTheme } from "./theme";
 import {
@@ -209,7 +209,7 @@ export function collectLinkedMentionGroups(
       continue;
     }
     const snippets: string[] = [];
-    const body = n.body_md || "";
+    const body = resolveEffectiveNodeBody(n);
     if (body.includes("[[")) {
       re.lastIndex = 0;
       let m: RegExpExecArray | null;
@@ -266,7 +266,7 @@ export function collectIncomingUnlinkedMentions(
     if (n.id === currentNode.id || isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) {
       continue;
     }
-    const body = n.body_md || "";
+    const body = resolveEffectiveNodeBody(n);
     if (!body) continue;
     // Fast lowercase substring pre-filter skips >99% of notes before running
     // maskNonProseRanges()'s 6 global regex passes.
@@ -304,7 +304,7 @@ export function collectOutgoingUnlinkedMentions(
   allNodes: TrackrNode[],
   alreadyLinkedIds: Set<number>,
 ): OutgoingUnlinkedMention[] {
-  const body = currentNode.body_md || "";
+  const body = resolveEffectiveNodeBody(currentNode);
   if (!body) return [];
   const masked = maskNonProseRanges(body);
   const maskedLower = masked.toLowerCase();
@@ -389,7 +389,7 @@ export function buildNestedTagTree(allNodes: TrackrNode[]): NestedTagNode[] {
 
   for (const n of allNodes) {
     if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
-    const body = n.body_md || "";
+    const body = resolveEffectiveNodeBody(n);
     if (body.includes("#")) {
       const stripped = body.replace(/```[\s\S]*?```/g, " ").replace(/`[^`\n]+`/g, " ");
       inlineTagRe.lastIndex = 0;
@@ -754,10 +754,11 @@ export const RightInspectorDrawer = memo(function RightInspectorDrawer({
   const isLinksTab = activeTab === "backlinks" || activeTab === "links";
 
   const headings = useMemo(() => {
-    if (!visible || activeTab !== "outline" || !currentNode?.body_md) return [];
+    const body = resolveEffectiveNodeBody(currentNode);
+    if (!visible || activeTab !== "outline" || !body) return [];
     const out: DrawerHeadingTarget[] = [];
     let inFence = false;
-    const lines = currentNode.body_md.split(/\r?\n/);
+    const lines = body.split(/\r?\n/);
     for (let idx = 0; idx < lines.length; idx += 1) {
       const t = lines[idx].trim();
       if (t.startsWith("```")) {
@@ -808,7 +809,7 @@ export const RightInspectorDrawer = memo(function RightInspectorDrawer({
     const seen = new Set<string>();
     const out: Array<{ target: string; node?: TrackrNode }> = [];
     const re = /\[\[([^\[\]|#\n]+)/g;
-    const body = currentNode.body_md || "";
+    const body = resolveEffectiveNodeBody(currentNode);
     let m: RegExpExecArray | null;
     while ((m = re.exec(body)) !== null) {
       const target = m[1].split("^")[0].trim();

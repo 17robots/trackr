@@ -743,8 +743,9 @@ fn test_collection_query_sql_pushdown_exact_parity_and_scale() {
     assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, filters: [.{ field: "Status", op: "is", value: "Won" }, .{ field: "Amount", op: "gt", value: "70", join: "or" }], limit: 20, offset: 0, omit_body: true, unrestricted_read: true }, true, "filter OR join")
     assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, limit: 10, offset: 500, omit_body: true, unrestricted_read: true }, true, "offset beyond total")
 
-    // 5. Fallback cases (group_by, agg_field) seamlessly fall back to in-memory
-    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, group_by: "Status", agg_field: "Amount", limit: 10, offset: 0, omit_body: true, unrestricted_read: true }, false, "fallback group_by+agg")
+    // 5. SQL pushdown also handles group_by and agg_field directly with exact parity
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, group_by: "Status", agg_field: "Amount", limit: 10, offset: 0, omit_body: true, unrestricted_read: true }, true, "sql pushdown group_by+agg")
+    assert_collection_query_parity(eng, .{ workspace_id: ws.id, block_id: blk_subtree.id, agg_field: "Amount", limit: 10, offset: 0, omit_body: true, unrestricted_read: true }, true, "sql pushdown agg only")
 
     // 6. Scale fixture: insert 1,000 additional rows directly and verify SQL pushdown paginates 25 rows accurately.
     scale_host := create_node(eng, .{ workspace_id: ws.id, title: "Scale Host" }) catch .{}

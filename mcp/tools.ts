@@ -138,9 +138,23 @@ export const TOOLS = [
     },
   },
   {
+    name: "trackr_batch_get_nodes",
+    description: "Read up to 200 pages in one call by ids[] (metadata, props, models, and optional bodies via /nodes/bodies).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        ids: { type: "array", items: { type: "integer" }, description: "Page IDs to fetch (max 200)." },
+        include_body: { type: "boolean", description: "Include full body_md (default true)." },
+      },
+      required: ["ids"],
+    },
+  },
+  {
     name: "trackr_create_node",
     description:
-      "Create a page (text, canvas, or collection) or add a row into an existing collection block (inheriting its tag, model, row view, and default template).",
+      "Create a page (text, canvas, or collection), instantiate from a template (template_id/template), or add a row into an existing collection block.",
     inputSchema: {
       type: "object",
       properties: {
@@ -153,11 +167,76 @@ export const TOOLS = [
           type: "integer",
           description: "Optional collection block ID to create this page as a row inside that collection.",
         },
+        template_id: { type: "integer", description: "Optional template page ID to clone body, props, models, and blocks from." },
+        template: { type: "integer", description: "Alias for template_id." },
         body_md: { type: "string", description: "Markdown body (or JSON for canvas pages)." },
-        models: { type: "array", items: { type: "string" }, description: "Model names to attach." },
+        models: { type: "array", items: { type: "string" }, description: "Model names to attach (supports namespaced e.g. work/task)." },
         props: { type: "object", description: "Key-value properties (dates use YYYY-MM-DD or YYYY-MM-DD -> YYYY-MM-DD)." },
       },
       required: ["title"],
+    },
+  },
+  {
+    name: "trackr_batch_mutate_nodes",
+    description: "Execute up to 200 create/patch node operations in one HTTP round-trip. Each op is { op: 'create'|'patch', ... }.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        ops: { type: "array", items: { type: "object" }, description: "Batch operations (max 200)." },
+      },
+      required: ["ops"],
+    },
+  },
+  {
+    name: "trackr_quick_capture",
+    description: "Quick-capture a note with title, optional body_md, url, tags, model, template_id, collection_block_id, props, and parent_id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        title: { type: "string" },
+        body_md: { type: "string" },
+        url: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        model: { type: "string" },
+        template_id: { type: "integer" },
+        collection_block_id: { type: "integer" },
+        props: { type: "object" },
+        parent_id: { type: "integer" },
+      },
+      required: ["title"],
+    },
+  },
+  {
+    name: "trackr_daily_note",
+    description: "Read today's (or date YYYY-MM-DD) daily note, or append a bullet entry (creating the daily note if needed).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        date: { type: "string", description: "ISO date YYYY-MM-DD (defaults to today)." },
+        append: { type: "string", description: "Optional bullet/text to append." },
+      },
+    },
+  },
+  {
+    name: "trackr_list_templates",
+    description: "List available page templates (Templates folder subtree and legacy templates) plus templates_node_id.",
+    inputSchema: {
+      type: "object",
+      properties: { vault: VAULT_PROP, workspace_id: WS_PROP },
+    },
+  },
+  {
+    name: "trackr_reindex_search",
+    description: "Reindex local semantic search embeddings for all live pages in the workspace.",
+    inputSchema: {
+      type: "object",
+      properties: { vault: VAULT_PROP, workspace_id: WS_PROP },
     },
   },
   {
@@ -252,20 +331,29 @@ export const TOOLS = [
   /* --- Collections, Views, Labels & Blocks --- */
   {
     name: "trackr_query_collection",
-    description: "Query rows of a collection block (by collection_block ID) or run a structured query by scope/model/property.",
+    description:
+      "Query rows of a collection block (server-side filter/search/sort/group/agg/pagination via /blocks/:bid/query) or run a structured query by scope/model/property.",
     inputSchema: {
       type: "object",
       properties: {
         vault: VAULT_PROP,
         workspace_id: WS_PROP,
-        collection_block: { type: "integer", description: "Collection block ID to fetch its exact rows." },
+        collection_block: { type: "integer", description: "Collection block ID to query." },
         scope: { type: "string", enum: ["global", "subtree", "local"] },
         container_id: { type: "integer" },
         model: { type: "string" },
         prop_key: { type: "string" },
         prop_eq: { type: "string" },
         has_children: { type: "boolean" },
+        search: { type: "string", description: "Substring filter across title and properties." },
+        sort_field: { type: "string" },
+        sort_desc: { type: "boolean" },
+        group_by: { type: "string" },
+        agg_field: { type: "string" },
+        filters: { type: "array", items: { type: "object" } },
+        offset: { type: "integer" },
         limit: { type: "integer" },
+        omit_body: { type: "boolean" },
       },
     },
   },
@@ -407,32 +495,68 @@ export const TOOLS = [
   },
   {
     name: "trackr_upsert_model",
-    description: "Create or update a DCF 0.6 model (global or page-scoped).",
+    description: "Create or update a workspace-global DCF 0.6 model (supports namespaced names like work/task and extend inheritance).",
     inputSchema: {
       type: "object",
       properties: {
         vault: VAULT_PROP,
         workspace_id: WS_PROP,
-        name: { type: "string" },
+        name: { type: "string", description: "Model name (e.g. task, work/task)." },
         schema_dcf: {
           type: "string",
           description:
-            "Bare DCF 0.6 field declarations (no 'model Name { ... }' wrapper), e.g. 'first_name?: string\\nage?: i64\\njob?: Engineer | \"Taxi Driver\"'. Supports string, i64, f64, bool, date, datetime, url, email, currency, duration, percent, rating, tags, relation(Model), enum literals, optional '?' fields, and '/// @colors(Engineer:blue)' annotations.",
+            "Bare DCF 0.6 field declarations (no 'model Name { ... }' wrapper), e.g. 'first_name?: string\\nage?: i64\\njob?: Engineer | \"Taxi Driver\"'. Supports string, i64, f64, bool, date, datetime, url, email, currency, duration, percent, rating, tags, relation(Model), enum literals, optional '?' fields, extend, and '/// @colors(Engineer:blue)' annotations.",
         },
-        scope_node_id: { type: "integer", description: "Optional page ID to scope this model to a subtree." },
+        scope_node_id: { type: "integer", description: "Deprecated legacy field (models in v2 are workspace-global)." },
       },
       required: ["name", "schema_dcf"],
     },
   },
   {
-    name: "trackr_delete_model",
-    description: "Delete a model by ID or name.",
+    name: "trackr_get_model_form",
+    description: "Inspect the resolved form fields for a workspace-global DCF model (including inherited fields via extend).",
     inputSchema: {
       type: "object",
       properties: {
         vault: VAULT_PROP,
         workspace_id: WS_PROP,
-        id: { type: "integer", description: "Model ID (preferred for scoped models)." },
+        name: { type: "string", description: "Model name (e.g. task or work/task)." },
+      },
+      required: ["name"],
+    },
+  },
+  {
+    name: "trackr_rename_model_field",
+    description: "Rename a field on a DCF model and migrate existing page property keys across the workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        model: { type: "string" },
+        old_key: { type: "string" },
+        new_key: { type: "string" },
+      },
+      required: ["model", "old_key", "new_key"],
+    },
+  },
+  {
+    name: "trackr_promote_models_global",
+    description: "Promote any legacy page-scoped models to workspace-global namespaced models.",
+    inputSchema: {
+      type: "object",
+      properties: { vault: VAULT_PROP, workspace_id: WS_PROP },
+    },
+  },
+  {
+    name: "trackr_delete_model",
+    description: "Delete a model by ID or name (supports namespaced names like work/task).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        vault: VAULT_PROP,
+        workspace_id: WS_PROP,
+        id: { type: "integer", description: "Model ID." },
         name: { type: "string", description: "Model name if ID not given." },
       },
     },

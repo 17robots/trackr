@@ -239,18 +239,111 @@ describe("Trackr MCP v2 server", () => {
       expect(r1After.props.Status).toBe("Submitted");
       expect(r1After.props.Notes).toBe("Submitted by AI");
 
-      // Trash and restore r2
+      // Trash and restore r2 (also verify GET /trash lists trashed pages!)
       const trashed = (await mcp.callTool("trackr_delete_node", {
         vault: "work",
         id: r2.id,
       })) as { trashed: boolean; stamp: string };
       expect(trashed.trashed).toBe(true);
+      const trashList = (await mcp.callTool("trackr_list_trash", { vault: "work" })) as {
+        pages: { id: number; title: string }[];
+        blocks: unknown[];
+      };
+      expect(Array.isArray(trashList.pages)).toBe(true);
+      expect(trashList.pages.some((p) => p.id === r2.id)).toBe(true);
       await mcp.callTool("trackr_restore_trash", { vault: "work", stamp: trashed.stamp });
       const { node: r2Back } = (await mcp.callTool("trackr_get_node", {
         vault: "work",
         id: r2.id,
       })) as { node: { props: Record<string, unknown> } };
       expect(r2Back.props._trashed).toBeUndefined();
+
+      // Server-side collection query with filter, sort, group_by, agg_field
+      const colQuery = (await mcp.callTool("trackr_query_collection", {
+        vault: "work",
+        collection_block: col.id,
+        group_by: "Status",
+        agg_field: "Hours",
+        sort_field: "Hours",
+        sort_desc: true,
+        limit: 10,
+      })) as { total: number; summary: { sum: number }; groups: { value: string }[]; nodes: { id: number }[] };
+      expect(colQuery.total).toBe(2);
+      expect(colQuery.summary.sum).toBe(14);
+      expect(colQuery.groups.length).toBeGreaterThan(0);
+
+      // Batch mutate & batch get
+      const batchMut = (await mcp.callTool("trackr_batch_mutate_nodes", {
+        vault: "work",
+        ops: [
+          { op: "create", title: "Batch Alpha", props: { Tag: "batch" } },
+          { op: "patch", id: r1.id, props: { BatchStamped: "yes" } },
+        ],
+      })) as { ok_count: number; error_count: number; results: { ok: boolean; node?: { id: number } }[] };
+      expect(batchMut.ok_count).toBe(2);
+      expect(batchMut.error_count).toBe(0);
+      const batchCreatedId = batchMut.results[0].node!.id;
+
+      const batchGet = (await mcp.callTool("trackr_batch_get_nodes", {
+        vault: "work",
+        ids: [r1.id, batchCreatedId],
+        include_body: true,
+      })) as { count: number; nodes: { id: number }[] };
+      expect(batchGet.count).toBe(2);
+
+      // Templates v2 discovery + namespaced global model + form + rename-field + delete via query param
+      const nsModel = (await mcp.callTool("trackr_upsert_model", {
+        vault: "work",
+        name: "work/bug",
+        schema_dcf: `model work/bug {\n  severity?: Low | High\n  points?: f64\n}`,
+      })) as { name: string; schema_dcf: string };
+      expect(nsModel.name).toBe("work/bug");
+      expect(nsModel.schema_dcf).toContain("severity?: Low | High");
+      expect(nsModel.schema_dcf).not.toContain("model work/bug");
+
+      const formRes = (await mcp.callTool("trackr_get_model_form", {
+        vault: "work",
+        name: "work/bug",
+      })) as { model: string; fields: { name: string }[] };
+      expect(formRes.model).toBe("work/bug");
+      expect(formRes.fields.some((f) => f.name === "points")).toBe(true);
+
+      const { created: bugNode } = (await mcp.callTool("trackr_create_node", {
+        vault: "work",
+        title: "Crash Bug",
+        models: ["work/bug"],
+        props: { severity: "High", points: 5 },
+      })) as { created: { id: number } };
+
+      const renRes = (await mcp.callTool("trackr_rename_model_field", {
+        vault: "work",
+        model: "work/bug",
+        old_key: "points",
+        new_key: "weight",
+      })) as { migrated: number };
+      expect(renRes.migrated).toBe(1);
+      const { node: bugAfter } = (await mcp.callTool("trackr_get_node", {
+        vault: "work",
+        id: bugNode.id,
+      })) as { node: { props: Record<string, unknown> } };
+      expect(bugAfter.props.weight).toBe(5);
+      expect(bugAfter.props.points).toBeUndefined();
+
+      await mcp.callTool("trackr_delete_model", { vault: "work", name: "work/bug" });
+
+      // merge_props: false actually removes omitted user props
+      await mcp.callTool("trackr_update_node", {
+        vault: "work",
+        id: batchCreatedId,
+        props: { OnlyKey: "keep" },
+        merge_props: false,
+      });
+      const { node: replacedNode } = (await mcp.callTool("trackr_get_node", {
+        vault: "work",
+        id: batchCreatedId,
+      })) as { node: { props: Record<string, unknown> } };
+      expect(replacedNode.props.OnlyKey).toBe("keep");
+      expect(replacedNode.props.Tag).toBeUndefined();
 
       // Connections & redaction
       await mcp.callTool("trackr_upsert_connection", {
@@ -296,6 +389,77 @@ describe("Trackr MCP v2 server", () => {
         events: { actor: string }[];
       };
       expect(evs.events.some((e) => e.actor === "ai-test")).toBe(true);
+
+      // 2. Verify native pure-Dyn `trackr mcp --profile full` in HTTP proxy mode
+      const nativeCalls = [
+        { jsonrpc: "2.0", id: 101, method: "tools/call", params: { name: "trackr_list_automations", arguments: { vault: "work" } } },
+        { jsonrpc: "2.0", id: 102, method: "tools/call", params: { name: "trackr_query_collection", arguments: { vault: "work", collection_block: col.id, group_by: "Status", agg_field: "Hours" } } },
+        { jsonrpc: "2.0", id: 103, method: "tools/call", params: { name: "trackr_list_templates", arguments: { vault: "work" } } },
+        { jsonrpc: "2.0", id: 104, method: "tools/call", params: { name: "trackr_quick_capture", arguments: { vault: "work", title: "Native HTTP Capture", tags: ["clip"] } } },
+        { jsonrpc: "2.0", id: 105, method: "tools/call", params: { name: "trackr_embed_collection", arguments: { vault: "work", container_id: hub.id, title: "Native Col" } } },
+        { jsonrpc: "2.0", id: 106, method: "tools/call", params: { name: "trackr_batch_mutate_nodes", arguments: { vault: "work", ops: [{ op: "create", title: "Native Batch Item" }] } } },
+      ];
+      const nativeReplies = await new Promise<Array<{ id: number; result?: { isError?: boolean; content?: { text: string }[] } }>>((resolveOut, rejectOut) => {
+        const child = spawn(BINARY, ["mcp", "--profile", "full", "--url", baseUrl, "--actor", "native-mcp-test"], {
+          cwd: ROOT,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let out = "";
+        let err = "";
+        child.stdout.on("data", (d) => {
+          out += d.toString();
+          const lines = out.split("\n").filter((l) => l.trim().length > 0);
+          if (lines.length >= nativeCalls.length) {
+            child.kill();
+            resolveOut(lines.map((l) => JSON.parse(l)));
+          }
+        });
+        child.stderr.on("data", (d) => {
+          err += d.toString();
+        });
+        child.on("exit", () => {
+          const lines = out.split("\n").filter((l) => l.trim().length > 0);
+          if (lines.length < nativeCalls.length) {
+            rejectOut(new Error(`native mcp http exited with ${lines.length}/${nativeCalls.length} replies: ${err}`));
+          }
+        });
+        for (const msg of nativeCalls) {
+          child.stdin.write(`${JSON.stringify(msg)}\n`);
+        }
+      });
+      for (const rep of nativeReplies) {
+        expect(rep.result?.isError).toBe(false);
+      }
+      const autoText = nativeReplies[0].result?.content?.[0]?.text ?? "";
+      expect(autoText).toContain("automations");
+      const colQText = nativeReplies[1].result?.content?.[0]?.text ?? "";
+      expect(colQText).toContain('"total":2');
+      const tplText = nativeReplies[2].result?.content?.[0]?.text ?? "";
+      expect(tplText).toContain("templates_node_id");
+      const capText = nativeReplies[3].result?.content?.[0]?.text ?? "";
+      expect(capText).toContain("Native HTTP Capture");
+      const batchText = nativeReplies[5].result?.content?.[0]?.text ?? "";
+      expect(batchText).toContain('"ok_count":1');
+
+      // Confirm native HTTP MCP sent X-Trackr-Actor header
+      const evsAfterNative = (await mcp.callTool("trackr_list_events", { vault: "work", limit: 200 })) as {
+        events: { actor: string }[];
+      };
+      expect(evsAfterNative.events.some((e) => e.actor === "native-mcp-test")).toBe(true);
+
+      // 3. Verify browser extension origin (Web Clipper) is permitted on local non-exposed server
+      const extCorsRes = await fetch(`${baseUrl}/v/work/api/v1/workspaces/1/nodes`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+        },
+        body: JSON.stringify({ title: "Clipped From Extension" }),
+      });
+      expect(extCorsRes.status).toBe(201);
+      expect(extCorsRes.headers.get("access-control-allow-origin")).toBe(
+        "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+      );
     } finally {
       srv.kill("SIGTERM");
       rmSync(dir, { recursive: true, force: true });

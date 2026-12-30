@@ -49,10 +49,14 @@ import {
   clearNodeBodies,
   deleteNodeBody,
   getNodeBody,
+  getNodeBodyEntry,
   hasNodeBody,
+  isBodyOnlyNodePatch,
   pinNodeIds,
+  resolveEffectiveNodeBody,
   setNodeBodiesBatch,
   setNodeBody,
+  stripNodeBodyForState,
 } from "./nodeBodyStore";
 import { ConnectScreen } from "./ConnectScreen";
 import { computeTwoWayMirrorDeltas } from "./databaseDepth";
@@ -136,13 +140,17 @@ import { SidebarDrawer } from "./SidebarDrawer";
 import {
   allocateTempNodeId,
   applyQueuedMutationsToWorkspace,
+  buildOfflineOptimisticPageNode,
+  canApplyBootDelta,
   enqueueMutation,
+  fetchEventsDelta,
   filterDeltaForProtectedNodes,
   getCachedMutationQueueSync,
   isNetworkOrTransientError,
   isTempNodeId,
   loadMutationQueue,
   QueuePersistenceError,
+  reconcileDeltaBlocks,
   removeMutation,
   requeueConflictMutations,
   useLiveDeltaSync,
@@ -184,8 +192,10 @@ import {
   parseAutomationBlock,
   parseCheckboxValue,
   parseCollectionFields,
+  parseDefaultPageTemplateNodeId,
   parseFlatDcf,
   parseNodeAliases,
+  resolveAutoDefaultTemplateId,
   setActiveTemplatesFolder,
   TEMPLATE_MARKER_PROPS,
   todayIso,
@@ -274,6 +284,10 @@ const ConnectedTabBar = memo(function ConnectedTabBar({
 }: ConnectedTabBarProps) {
   const { theme } = useTheme();
   const pageHeaderState = usePageHeaderState();
+  const handleScrollToTop = useCallback(
+    () => pageHeaderActionsRef.current?.scrollToTop(),
+    [pageHeaderActionsRef],
+  );
 
   return (
     <TabBar
@@ -433,7 +447,7 @@ const ConnectedTabBar = memo(function ConnectedTabBar({
       onCloseOtherTabs={onCloseOtherTabs}
       onNewTab={onNewTab}
       onRetryConnect={onRetryConnect}
-      onScrollToTop={() => pageHeaderActionsRef.current?.scrollToTop()}
+      onScrollToTop={handleScrollToTop}
     />
   );
 });
@@ -616,6 +630,8 @@ function TrackrMobileInner() {
   const activeConflict = conflictQueue[0] ?? null;
   const [authExpired, setAuthExpired] = useState(false);
   const [initialEventSeq, setInitialEventSeq] = useState<number>(0);
+  const [bootMetaSig, setBootMetaSig] = useState<string | undefined>(undefined);
+  const [attachmentNodeIds, setAttachmentNodeIds] = useState<Set<number> | null>(null);
   const [connectSheetOpen, setConnectSheetOpen] = useState(false);
   const [connectReauthServer, setConnectReauthServer] = useState<SavedServer | null>(null);
   const [trashOpen, setTrashOpen] = useState(false);
@@ -801,6 +817,13 @@ function TrackrMobileInner() {
   useMemo(() => {
     setActiveTemplatesFolder(templatesNodeId, nodes);
   }, [templatesNodeId, nodes]);
+
+  const defaultPageTemplateNodeId = useMemo<number | null>(
+    () => parseDefaultPageTemplateNodeId(activeWorkspace?.settings_dcf, nodes),
+    [activeWorkspace?.settings_dcf, nodes],
+  );
+  const defaultPageTemplateNodeIdRef = useRef<number | null>(defaultPageTemplateNodeId);
+  defaultPageTemplateNodeIdRef.current = defaultPageTemplateNodeId;
 
   const prevVaultIndexRef = useRef<{
     nodes: TrackrNode[];
@@ -1397,6 +1420,8 @@ function TrackrMobileInner() {
         setWorkspaces([]);
         setActiveWsId(0);
         setInitialEventSeq(0);
+        setBootMetaSig(undefined);
+        setAttachmentNodeIds(null);
         setNodes([]);
         setBlocks([]);
         setModels([]);
@@ -1566,49 +1591,13 @@ function TrackrMobileInner() {
         return;
       }
 
-      // 1. Kick off live metadata-only bootstrap ("0") IMMEDIATELY in parallel with
-      // fast single-file snapshot hydration + mutation queue load (zero disk-before-network waterfall).
+      // 1. Load cached snapshot + mutation queue FIRST (fast local disk read) to hydrate UI,
+      // prime bootstrapEtagCache, and read cached `event_seq` + `meta_sig` BEFORE firing network boot.
       let currentServer = server;
-      const liveBootstrapPromise = (async () => {
-        try {
-          return await trackrApi.bootstrap(currentServer, resolvedWsId, "0");
-        } catch (firstErr) {
-          if (firstErr instanceof TrackrHttpError && firstErr.status === 401) {
-            throw firstErr;
-          }
-          if (currentServer.urls.length > 1) {
-            const best = await pickReachableServerUrl(
-              currentServer.urls,
-              currentServer.token || undefined,
-              {
-                currentUrl: currentServer.activeUrl,
-                allowHttpDowngrade: Boolean(currentServer.allowCleartextFallback),
-              },
-            );
-            if (isStale()) return null;
-            if (best && best.url !== currentServer.activeUrl) {
-              currentServer = { ...currentServer, activeUrl: best.url };
-              setServers((prev) => {
-                const updated = prev.map((s) =>
-                  s.id === currentServer.id ? { ...s, activeUrl: best.url } : s,
-                );
-                void saveSavedServers(updated, currentServer.id);
-                return updated;
-              });
-              return await trackrApi.bootstrap(currentServer, resolvedWsId, "0");
-            }
-          }
-          throw firstErr;
-        }
-      })();
-      // Prevent unhandled rejection if local snapshot path throws or bails early on stale epoch.
-      liveBootstrapPromise.catch(() => {});
-
       const pendingQueuePromise = loadMutationQueue().catch(() => [] as QueuedMutation[]);
-      // Track updated_at for every node restored from this scope's local disk cache so
-      // live bootstrap (which uses include_bodies=0) preserves `body_omitted: false` for
-      // unchanged pages even on cold start (`resetScope: true`).
       const cachedUpdatedAtById = new Map<number, string>();
+      let cachedSnap: Awaited<ReturnType<typeof loadCachedSnapshot>> = null;
+      let cachedPendingQueue: QueuedMutation[] = [];
 
       if (!opts?.silent) {
         const [cached, pendingQueue] = await Promise.all([
@@ -1618,6 +1607,8 @@ function TrackrMobileInner() {
           pendingQueuePromise,
         ]);
         if (isStale()) return;
+        cachedSnap = cached;
+        cachedPendingQueue = pendingQueue;
         if (cached) {
           for (const cn of cached.bootstrap.nodes ?? []) {
             if (cn.updated_at) cachedUpdatedAtById.set(cn.id, cn.updated_at);
@@ -1630,8 +1621,17 @@ function TrackrMobileInner() {
               cached.etag,
               cached.bootstrap,
             );
+            if (resolvedWsId === undefined) {
+              primeBootstrapEtagCache(server, undefined, "0", cached.etag, cached.bootstrap);
+            }
           }
           lastBootstrapRef.current = stripBootstrapBodies(cached.bootstrap);
+          setBootMetaSig(cached.bootstrap.meta_sig);
+          setAttachmentNodeIds(
+            Array.isArray(cached.bootstrap.attachment_node_ids)
+              ? new Set(cached.bootstrap.attachment_node_ids)
+              : null,
+          );
           const overlaid = applyQueuedMutationsToWorkspace(
             cached.bootstrap.nodes,
             cached.bootstrap.blocks ?? [],
@@ -1661,13 +1661,29 @@ function TrackrMobileInner() {
           if (initialBodyBatch.length > 0) {
             setNodeBodiesBatch(initialBodyBatch);
           }
+          const strippedCachedNodes = overlaid.nodes.map(stripNodeBodyForState);
+          const cachedWs =
+            (cached.bootstrap.workspaces ?? []).find((w) => w.id === cached.bootstrap.workspace_id) ??
+            (cached.bootstrap.workspaces ?? [])[0] ??
+            null;
+          const cachedTplIdRaw = Number(
+            (parseFlatDcf(cachedWs?.settings_dcf || "").templates_node_id ?? "").trim(),
+          );
+          const cachedTplId =
+            Number.isFinite(cachedTplIdRaw) &&
+            cachedTplIdRaw > 0 &&
+            strippedCachedNodes.some((n) => n.id === cachedTplIdRaw && !isTrashedNode(n))
+              ? cachedTplIdRaw
+              : null;
+          // Register Templates folder BEFORE ensureDefaultNodeSelected so template pages are never auto-selected
+          setActiveTemplatesFolder(cachedTplId, strippedCachedNodes);
           setWorkspaces(cached.bootstrap.workspaces ?? []);
           setActiveWsId(cached.bootstrap.workspace_id);
           setInitialEventSeq(cached.bootstrap.event_seq ?? 0);
           setModels(cached.bootstrap.models ?? []);
           setFormsByModelId(cached.bootstrap.forms_by_model_id ?? {});
           setBlocks(overlaid.blocks);
-          setNodes(overlaid.nodes);
+          setNodes(strippedCachedNodes);
           const tabScope = `${server.id}::${server.activeVault}::${cached.bootstrap.workspace_id}`;
           if (tabsHydratedScopeRef.current !== tabScope) {
             tabsHydratedScopeRef.current = tabScope;
@@ -1678,7 +1694,7 @@ function TrackrMobileInner() {
             );
             if (!isStale() && persisted && persisted.tabs.length > 0) {
               const validIds = new Set(
-                overlaid.nodes
+                strippedCachedNodes
                   .filter((n) => !isTrashedNode(n) && !isBackingList(n))
                   .map((n) => n.id),
               );
@@ -1693,13 +1709,13 @@ function TrackrMobileInner() {
                     : restoredTabs[0].id,
                 );
               } else {
-                ensureDefaultNodeSelected(overlaid.nodes);
+                ensureDefaultNodeSelected(strippedCachedNodes);
               }
             } else if (!isStale()) {
-              ensureDefaultNodeSelected(overlaid.nodes);
+              ensureDefaultNodeSelected(strippedCachedNodes);
             }
           } else {
-            ensureDefaultNodeSelected(overlaid.nodes);
+            ensureDefaultNodeSelected(strippedCachedNodes);
           }
           // Hydrate per-node .txt body cache files asynchronously into the LRU-capped external
           // nodeBodyStore WITHOUT cloning nodes[] or triggering a full tree re-render cascade.
@@ -1729,9 +1745,226 @@ function TrackrMobileInner() {
         }
       }
 
-      // 2. Await the already-in-flight live network bootstrap
+      const withFailover = async <T,>(fn: (srv: SavedServer) => Promise<T>): Promise<T | null> => {
+        try {
+          return await fn(currentServer);
+        } catch (firstErr) {
+          if (firstErr instanceof TrackrHttpError && firstErr.status === 401) {
+            throw firstErr;
+          }
+          if (currentServer.urls.length > 1 && isNetworkOrTransientError(firstErr)) {
+            const best = await pickReachableServerUrl(
+              currentServer.urls,
+              currentServer.token || undefined,
+              {
+                currentUrl: currentServer.activeUrl,
+                allowHttpDowngrade: Boolean(currentServer.allowCleartextFallback),
+              },
+            );
+            if (isStale()) return null;
+            if (best && best.url !== currentServer.activeUrl) {
+              currentServer = { ...currentServer, activeUrl: best.url };
+              setServers((prev) => {
+                const updated = prev.map((s) =>
+                  s.id === currentServer.id ? { ...s, activeUrl: best.url } : s,
+                );
+                void saveSavedServers(updated, currentServer.id);
+                return updated;
+              });
+              return await fn(currentServer);
+            }
+          }
+          throw firstErr;
+        }
+      };
+
+      // 2. Network boot: attempt Delta-on-Boot first when cached snapshot has event_seq > 0 and meta_sig;
+      // otherwise fall back to full metadata-only bootstrap (with If-None-Match already primed).
       try {
-        const boot = await liveBootstrapPromise;
+        const cachedWsId = cachedSnap?.bootstrap.workspace_id ?? 0;
+        const cachedSeq = cachedSnap?.bootstrap.event_seq ?? 0;
+        const cachedMetaSig = cachedSnap?.bootstrap.meta_sig;
+        const canTryBootDelta = Boolean(
+          !opts?.silent &&
+            cachedSnap &&
+            cachedWsId > 0 &&
+            (resolvedWsId === undefined || cachedWsId === resolvedWsId) &&
+            cachedSeq > 0 &&
+            cachedMetaSig,
+        );
+
+        if (canTryBootDelta && cachedSnap) {
+          let bootDelta: Awaited<ReturnType<typeof fetchEventsDelta>> | null = null;
+          try {
+            bootDelta = await withFailover((srv) => fetchEventsDelta(srv, cachedWsId, cachedSeq));
+          } catch (deltaErr) {
+            if (
+              deltaErr instanceof TrackrHttpError &&
+              (deltaErr.status === 404 || deltaErr.status === 405 || deltaErr.status === 501)
+            ) {
+              bootDelta = null;
+            } else {
+              throw deltaErr;
+            }
+          }
+          if (isStale()) return;
+
+          if (bootDelta && canApplyBootDelta(cachedSeq, cachedMetaSig, bootDelta)) {
+            const rawDeltaNodes = Array.isArray(bootDelta.nodes) ? bootDelta.nodes : [];
+            const rawDeltaDeleted = Array.isArray(bootDelta.deleted_ids) ? bootDelta.deleted_ids : [];
+            const deltaBlocks = Array.isArray(bootDelta.updated_blocks) ? bootDelta.updated_blocks : [];
+            const deltaDeletedBlocks = Array.isArray(bootDelta.deleted_block_ids)
+              ? bootDelta.deleted_block_ids
+              : [];
+            const { safeChangedNodes, safeDeletedIds } = filterDeltaForProtectedNodes(
+              rawDeltaNodes,
+              rawDeltaDeleted,
+              cachedPendingQueue,
+              { serverId: currentServer.id, vault: currentServer.activeVault, wsId: cachedWsId },
+            );
+
+            for (const delId of safeDeletedIds) {
+              deleteNodeBody(delId);
+              deleteCachedNodeBody(
+                currentServer.id,
+                currentServer.activeVault,
+                cachedWsId,
+                delId,
+                currentServer.username,
+              );
+            }
+            const bootDeltaBodyBatch: Array<{ id: number; body: string; updatedAt: string }> = [];
+            for (const upd of safeChangedNodes) {
+              if (!upd.body_omitted && typeof upd.body_md === "string") {
+                bootDeltaBodyBatch.push({
+                  id: upd.id,
+                  body: upd.body_md,
+                  updatedAt: upd.updated_at || "",
+                });
+                void updateCachedNodeBody(
+                  currentServer.id,
+                  currentServer.activeVault,
+                  cachedWsId,
+                  upd,
+                  currentServer.username,
+                );
+              }
+            }
+            if (bootDeltaBodyBatch.length > 0) {
+              setNodeBodiesBatch(bootDeltaBodyBatch);
+            }
+
+            if (safeChangedNodes.length > 0 || safeDeletedIds.length > 0) {
+              const delSet = new Set(safeDeletedIds);
+              const changedMap = new Map(
+                safeChangedNodes.map((n) => [n.id, stripNodeBodyForState(n)]),
+              );
+              setNodes((prev) => {
+                const seen = new Set<number>();
+                const next: TrackrNode[] = [];
+                for (const old of prev) {
+                  if (delSet.has(old.id)) continue;
+                  const upd = changedMap.get(old.id);
+                  if (upd) {
+                    seen.add(old.id);
+                    next.push(upd);
+                  } else {
+                    next.push(old);
+                  }
+                }
+                for (const upd of changedMap.values()) {
+                  if (!seen.has(upd.id) && !delSet.has(upd.id)) next.push(upd);
+                }
+                return next;
+              });
+              const removedOrTrashed = new Set<number>(safeDeletedIds);
+              for (const upd of safeChangedNodes) {
+                if (isTrashedNode(upd)) removedOrTrashed.add(upd.id);
+              }
+              if (removedOrTrashed.size > 0) {
+                const fallback = nodesRef.current.find(
+                  (n) =>
+                    !removedOrTrashed.has(n.id) &&
+                    !isTrashedNode(n) &&
+                    !isTemplateNode(n) &&
+                    !isBackingList(n),
+                );
+                setTabs((prev) =>
+                  prev.map((t) =>
+                    pruneTabHistory(t, (id) => !removedOrTrashed.has(id), fallback?.id ?? null),
+                  ),
+                );
+              }
+            }
+
+            if (deltaBlocks.length > 0 || deltaDeletedBlocks.length > 0) {
+              setBlocks((prev) => reconcileDeltaBlocks(prev, deltaBlocks, deltaDeletedBlocks));
+            }
+
+            const nextSeq =
+              typeof bootDelta.seq === "number" && Number.isFinite(bootDelta.seq) && bootDelta.seq >= 0
+                ? bootDelta.seq
+                : cachedSeq;
+            const nextMetaSig = bootDelta.meta_sig ?? cachedMetaSig;
+            if (lastBootstrapRef.current) {
+              lastBootstrapRef.current = {
+                ...lastBootstrapRef.current,
+                event_seq: nextSeq,
+                ...(nextMetaSig !== undefined ? { meta_sig: nextMetaSig } : {}),
+              };
+            }
+            if (
+              safeChangedNodes.length > 0 ||
+              safeDeletedIds.length > 0 ||
+              deltaBlocks.length > 0 ||
+              deltaDeletedBlocks.length > 0 ||
+              nextSeq !== cachedSeq
+            ) {
+              void appendCachedDelta(
+                currentServer.id,
+                currentServer.activeVault,
+                cachedWsId,
+                {
+                  upsertNodes: safeChangedNodes,
+                  deleteNodeIds: safeDeletedIds,
+                  upsertBlocks: deltaBlocks,
+                  deleteBlockIds: deltaDeletedBlocks,
+                  eventSeq: nextSeq,
+                  metaSig: nextMetaSig,
+                  updatedAt: new Date().toISOString(),
+                },
+                currentServer.username,
+              );
+            }
+
+            setConnected(true);
+            setAuthExpired(false);
+            setInitialEventSeq(nextSeq);
+            setBootMetaSig(nextMetaSig);
+            void saveLastWorkspaceId(currentServer.id, currentServer.activeVault, cachedWsId);
+
+            if (currentServer.mode === "vaults") {
+              void trackrApi
+                .listVaults(currentServer.activeUrl, currentServer.token || undefined)
+                .then((res) => {
+                  if (isStale()) return;
+                  if (Array.isArray(res.vaults) && res.vaults.length > 0) {
+                    setServers((prev) => {
+                      const updated = prev.map((s) =>
+                        s.id === currentServer.id ? { ...s, vaults: res.vaults } : s,
+                      );
+                      void saveSavedServers(updated, currentServer.id);
+                      return updated;
+                    });
+                  }
+                })
+                .catch(() => {});
+            }
+            return;
+          }
+        }
+
+        const boot = await withFailover((srv) => trackrApi.bootstrap(srv, resolvedWsId, "0"));
         if (!boot || isStale()) return;
 
         const pendingAfterBoot = await pendingQueuePromise;
@@ -1740,7 +1973,7 @@ function TrackrMobileInner() {
         const baseLiveNodes = (boot.nodes ?? []).map((n) => {
           if (!n.body_omitted && typeof n.body_md === "string") {
             liveBodyBatch.push({ id: n.id, body: n.body_md, updatedAt: n.updated_at || "" });
-            return { ...n, body_md: "", body_omitted: true };
+            return stripNodeBodyForState(n);
           }
           return n;
         });
@@ -1755,7 +1988,7 @@ function TrackrMobileInner() {
             wsId: boot.workspace_id,
           },
         );
-        const nextNodes = overlaidLive.nodes;
+        const nextNodes = overlaidLive.nodes.map(stripNodeBodyForState);
         const nextBlocks = overlaidLive.blocks;
         const nextUpdatedById = new Map<number, string>();
         for (const n of nextNodes) nextUpdatedById.set(n.id, n.updated_at || "");
@@ -1784,6 +2017,10 @@ function TrackrMobileInner() {
         setWorkspaces(boot.workspaces ?? []);
         setActiveWsId(boot.workspace_id);
         setInitialEventSeq(boot.event_seq ?? 0);
+        setBootMetaSig(boot.meta_sig);
+        setAttachmentNodeIds(
+          Array.isArray(boot.attachment_node_ids) ? new Set(boot.attachment_node_ids) : null,
+        );
         setModels(boot.models ?? []);
         setFormsByModelId(boot.forms_by_model_id ?? {});
         setBlocks(nextBlocks);
@@ -2050,9 +2287,25 @@ function TrackrMobileInner() {
 
       const epoch = scopeEpochRef.current;
       fetchingBodyIdsRef.current.add(nodeId);
-      const promise = trackrApi
-        .getNode(srv, wsId, nodeId)
-        .then((fresh) => {
+      const promise = (async (): Promise<TrackrNode | null> => {
+        // When offline, resolve directly from per-node disk cache instead of blocking behind a network timeout.
+        if (!connectedRef.current) {
+          const diskBody = await loadCachedNodeBody(
+            srv.id,
+            srv.activeVault,
+            wsId,
+            nodeId,
+            srv.username,
+          );
+          if (epoch !== scopeEpochRef.current) return null;
+          if (diskBody !== null) {
+            const upd = existing?.updated_at || "";
+            setNodeBody(nodeId, diskBody, upd);
+            return existing ? { ...existing, body_md: diskBody, body_omitted: false } : null;
+          }
+        }
+        try {
+          const fresh = await trackrApi.getNode(srv, wsId, nodeId);
           if (epoch !== scopeEpochRef.current) return null;
           const hydrated: TrackrNode = { ...fresh, body_omitted: false };
           setNodeBody(hydrated.id, hydrated.body_md, hydrated.updated_at || "");
@@ -2064,8 +2317,7 @@ function TrackrMobileInner() {
             srv.username,
           );
           return hydrated;
-        })
-        .catch(async () => {
+        } catch {
           if (epoch !== scopeEpochRef.current) return null;
           // Offline / RAM-evicted fallback: try restoring from per-node disk cache body_*.txt
           const diskBody = await loadCachedNodeBody(
@@ -2081,11 +2333,11 @@ function TrackrMobileInner() {
             return existing ? { ...existing, body_md: diskBody, body_omitted: false } : null;
           }
           return null;
-        })
-        .finally(() => {
-          fetchingBodyIdsRef.current.delete(nodeId);
-          hydratingPromisesRef.current.delete(nodeId);
-        });
+        }
+      })().finally(() => {
+        fetchingBodyIdsRef.current.delete(nodeId);
+        hydratingPromisesRef.current.delete(nodeId);
+      });
       hydratingPromisesRef.current.set(nodeId, promise);
       return promise;
     },
@@ -2374,6 +2626,18 @@ function TrackrMobileInner() {
       const wsId = activeWsId;
       const epoch = scopeEpochRef.current;
       const existingNodeBefore = nodesById.get(nodeId);
+      // Capture pre-edit body & freshest updatedAt BEFORE optimistic setNodeBody so offline 3-way mergeText3 has accurate baseBody/baseUpdatedAt.
+      const hasPrevBody = Boolean(
+        existingNodeBefore && (hasNodeBody(nodeId) || !existingNodeBefore.body_omitted),
+      );
+      const prevBody = hasPrevBody ? resolveEffectiveNodeBody(existingNodeBefore) : undefined;
+      const storeUpdatedAtBefore = getNodeBodyEntry(nodeId)?.updatedAt || "";
+      const effectiveBaseUpdatedAt =
+        storeUpdatedAtBefore &&
+        (!existingNodeBefore?.updated_at || storeUpdatedAtBefore > existingNodeBefore.updated_at)
+          ? storeUpdatedAtBefore
+          : existingNodeBefore?.updated_at;
+      const bodyOnlyPatch = isBodyOnlyNodePatch(patch);
       const seq = (nodeSaveSeqRef.current.get(nodeId) ?? 0) + 1;
       nodeSaveSeqRef.current.set(nodeId, seq);
       // Optimistic local update (including frame-0 Two-Way Relation mirroring)
@@ -2382,61 +2646,62 @@ function TrackrMobileInner() {
           ? computeTwoWayMirrorDeltas(existingNodeBefore, patch.props, nodesById, blocksRef.current)
           : new Map<number, Record<string, PropValue>>();
       if (patch.body_md !== undefined) {
-        setNodeBody(nodeId, patch.body_md, existingNodeBefore?.updated_at ?? "");
+        setNodeBody(nodeId, patch.body_md, effectiveBaseUpdatedAt ?? "");
       }
-      setNodes((prev) =>
-        prev.map((n) => {
-          if (n.id === nodeId) {
-            const nextProps = { ...n.props };
-            if (patch.props) {
-              for (const [k, v] of Object.entries(patch.props)) {
-                if (v === null) delete nextProps[k];
-                else nextProps[k] = v;
-              }
-            }
-            return {
-              ...n,
-              title: patch.title !== undefined ? patch.title : n.title,
-              body_md: patch.body_md !== undefined ? patch.body_md : n.body_md,
-              view_mode: patch.view_mode !== undefined ? patch.view_mode : n.view_mode,
-              parent_id: patch.parent_id !== undefined ? patch.parent_id : n.parent_id,
-              models: patch.models !== undefined ? patch.models : n.models,
-              props: nextProps,
-              body_omitted: patch.body_md !== undefined ? false : n.body_omitted,
-            };
-          }
-          const delta = mirrorDeltas.get(n.id);
-          return delta ? { ...n, props: { ...n.props, ...delta } } : n;
-        }),
-      );
-      setCollectionRowsByBlockId((prev) => {
-        const next = { ...prev };
-        for (const [bid, list] of Object.entries(next)) {
-          if (list.some((r) => r.id === nodeId || mirrorDeltas.has(r.id))) {
-            next[Number(bid)] = list.map((r) => {
-              if (r.id === nodeId) {
-                const nextProps = { ...r.props };
-                if (patch.props) {
-                  for (const [k, v] of Object.entries(patch.props)) {
-                    if (v === null) delete nextProps[k];
-                    else nextProps[k] = v;
-                  }
+      if (!bodyOnlyPatch) {
+        setNodes((prev) =>
+          prev.map((n) => {
+            if (n.id === nodeId) {
+              const nextProps = { ...n.props };
+              if (patch.props) {
+                for (const [k, v] of Object.entries(patch.props)) {
+                  if (v === null) delete nextProps[k];
+                  else nextProps[k] = v;
                 }
-                return {
-                  ...r,
-                  title: patch.title !== undefined ? patch.title : r.title,
-                  body_md: patch.body_md !== undefined ? patch.body_md : r.body_md,
-                  models: patch.models !== undefined ? patch.models : r.models,
-                  props: nextProps,
-                };
               }
-              const delta = mirrorDeltas.get(r.id);
-              return delta ? { ...r, props: { ...r.props, ...delta } } : r;
-            });
+              return {
+                ...n,
+                title: patch.title !== undefined ? patch.title : n.title,
+                view_mode: patch.view_mode !== undefined ? patch.view_mode : n.view_mode,
+                parent_id: patch.parent_id !== undefined ? patch.parent_id : n.parent_id,
+                models: patch.models !== undefined ? patch.models : n.models,
+                props: nextProps,
+              };
+            }
+            const delta = mirrorDeltas.get(n.id);
+            return delta ? { ...n, props: { ...n.props, ...delta } } : n;
+          }),
+        );
+        setCollectionRowsByBlockId((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [bid, list] of Object.entries(next)) {
+            if (list.some((r) => r.id === nodeId || mirrorDeltas.has(r.id))) {
+              changed = true;
+              next[Number(bid)] = list.map((r) => {
+                if (r.id === nodeId) {
+                  const nextProps = { ...r.props };
+                  if (patch.props) {
+                    for (const [k, v] of Object.entries(patch.props)) {
+                      if (v === null) delete nextProps[k];
+                      else nextProps[k] = v;
+                    }
+                  }
+                  return {
+                    ...r,
+                    title: patch.title !== undefined ? patch.title : r.title,
+                    models: patch.models !== undefined ? patch.models : r.models,
+                    props: nextProps,
+                  };
+                }
+                const delta = mirrorDeltas.get(r.id);
+                return delta ? { ...r, props: { ...r.props, ...delta } } : r;
+              });
+            }
           }
-        }
-        return next;
-      });
+          return changed ? next : prev;
+        });
+      }
 
       const prevChain = nodeSaveChainRef.current.get(nodeId) ?? Promise.resolve();
       const job = prevChain
@@ -2446,7 +2711,10 @@ function TrackrMobileInner() {
             const updated = await updateLocalNode(wsId, nodeId, patch);
             if (epoch !== scopeEpochRef.current) return;
             setNodeBody(updated.id, updated.body_md, updated.updated_at || "");
-            setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+            if (!bodyOnlyPatch) {
+              const strippedUpdated = stripNodeBodyForState(updated);
+              setNodes((prev) => prev.map((n) => (n.id === updated.id ? strippedUpdated : n)));
+            }
             return;
           }
           // Offline-created temp node: coalesce edit directly into its queued createPage mutation
@@ -2487,7 +2755,7 @@ function TrackrMobileInner() {
               const offlineNode: TrackrNode = {
                 ...existingNode,
                 title: patch.title !== undefined ? patch.title : existingNode.title,
-                body_md: patch.body_md !== undefined ? patch.body_md : existingNode.body_md,
+                body_md: patch.body_md !== undefined ? patch.body_md : (prevBody ?? resolveEffectiveNodeBody(existingNode)),
                 view_mode: patch.view_mode !== undefined ? patch.view_mode : existingNode.view_mode,
                 parent_id: patch.parent_id !== undefined ? patch.parent_id : existingNode.parent_id,
                 models: patch.models !== undefined ? patch.models : existingNode.models,
@@ -2540,40 +2808,37 @@ function TrackrMobileInner() {
             // Ignore stale out-of-order server response when a newer local patch is already queued
             if (nodeSaveSeqRef.current.get(updated.id) !== seq) return;
             setNodeBody(updated.id, updated.body_md, updated.updated_at || "");
-            setNodes((prev) =>
-              prev.map((n) => (n.id === updated.id ? { ...updated, body_omitted: false } : n)),
-            );
-            setCollectionRowsByBlockId((prev) => {
-              let changed = false;
-              const next = { ...prev };
-              for (const [bid, list] of Object.entries(next)) {
-                if (list.some((r) => r.id === updated.id)) {
-                  changed = true;
-                  next[Number(bid)] = list.map((r) =>
-                    r.id === updated.id ? { ...updated, body_omitted: false } : r,
-                  );
+            if (!bodyOnlyPatch) {
+              const strippedUpdated = stripNodeBodyForState(updated);
+              setNodes((prev) =>
+                prev.map((n) => (n.id === updated.id ? strippedUpdated : n)),
+              );
+              setCollectionRowsByBlockId((prev) => {
+                let changed = false;
+                const next = { ...prev };
+                for (const [bid, list] of Object.entries(next)) {
+                  if (list.some((r) => r.id === updated.id)) {
+                    changed = true;
+                    next[Number(bid)] = list.map((r) =>
+                      r.id === updated.id ? strippedUpdated : r,
+                    );
+                  }
                 }
-              }
-              return changed ? next : prev;
-            });
+                return changed ? next : prev;
+              });
+            }
 
             // Auto-update incoming [[wikilinks]] across loaded notes when a page is renamed
             const oldTitle = (existingNodeBefore?.title || "").trim();
             const newTitle = (patch.title ?? "").trim();
             if (patch.title !== undefined && oldTitle && newTitle && oldTitle !== newTitle) {
               void (async () => {
-                const candidates = nodesRef.current.filter(
-                  (other) =>
-                    other.id !== nodeId &&
-                    !isTrashedNode(other) &&
-                    !isBackingList(other) &&
-                    !other.body_omitted &&
-                    typeof other.body_md === "string" &&
-                    other.body_md.includes("[["),
-                );
                 const updates: Array<{ id: number; body_md: string }> = [];
-                for (const other of candidates) {
-                  const res = rewriteIncomingWikilinks(other.body_md, oldTitle, newTitle);
+                for (const other of nodesRef.current) {
+                  if (other.id === nodeId || isTrashedNode(other) || isBackingList(other)) continue;
+                  const otherBody = resolveEffectiveNodeBody(other);
+                  if (!otherBody || !otherBody.includes("[[")) continue;
+                  const res = rewriteIncomingWikilinks(otherBody, oldTitle, newTitle);
                   if (res.changed) {
                     updates.push({ id: other.id, body_md: res.body });
                   }
@@ -2594,11 +2859,6 @@ function TrackrMobileInner() {
                       savedOther,
                       srv.username,
                     );
-                    setNodes((prev) =>
-                      prev.map((n) =>
-                        n.id === savedOther.id ? { ...savedOther, body_omitted: false } : n,
-                      ),
-                    );
                     updatedCount += 1;
                   } catch {
                     // Continue updating remaining referencing notes
@@ -2618,7 +2878,7 @@ function TrackrMobileInner() {
               const sameScope = epoch === scopeEpochRef.current;
               const existingNode = existingNodeBefore ?? (sameScope ? nodesRef.current.find((n) => n.id === nodeId) : undefined);
               if (sameScope && patch.body_md !== undefined) {
-                setNodeBody(nodeId, patch.body_md, existingNode?.updated_at ?? "");
+                setNodeBody(nodeId, patch.body_md, effectiveBaseUpdatedAt ?? existingNode?.updated_at ?? "");
               }
               if (existingNode) {
                 const nextProps = { ...existingNode.props };
@@ -2629,18 +2889,18 @@ function TrackrMobileInner() {
                   }
                 }
                 const nextBodyOmitted =
-                  patch.body_md !== undefined ? false : existingNode.body_omitted;
+                  patch.body_md !== undefined ? false : existingNode.body_omitted && !hasPrevBody;
                 const offlineNode: TrackrNode = {
                   ...existingNode,
                   title: patch.title !== undefined ? patch.title : existingNode.title,
-                  body_md: patch.body_md !== undefined ? patch.body_md : existingNode.body_md,
+                  body_md: patch.body_md !== undefined ? patch.body_md : (prevBody ?? existingNode.body_md),
                   view_mode: patch.view_mode !== undefined ? patch.view_mode : existingNode.view_mode,
                   parent_id: patch.parent_id !== undefined ? patch.parent_id : existingNode.parent_id,
                   models: patch.models !== undefined ? patch.models : existingNode.models,
                   props: nextProps,
                   body_omitted: nextBodyOmitted,
                 };
-                if (patch.body_md !== undefined || !existingNode.body_omitted) {
+                if (patch.body_md !== undefined || hasPrevBody) {
                   void updateCachedNodeBody(
                     srv.id,
                     srv.activeVault,
@@ -2669,9 +2929,8 @@ function TrackrMobileInner() {
                   vault: srv.activeVault,
                   wsId,
                   nodeId,
-                  baseUpdatedAt: opts?.baseUpdatedAtOverride ?? existingNode?.updated_at,
-                  baseBody:
-                    existingNode && !existingNode.body_omitted ? existingNode.body_md : undefined,
+                  baseUpdatedAt: opts?.baseUpdatedAtOverride ?? effectiveBaseUpdatedAt,
+                  baseBody: prevBody,
                   baseProps: existingNode?.props ? { ...existingNode.props } : undefined,
                   resolveConflict: opts?.resolveConflict,
                   payload: patch,
@@ -3157,10 +3416,18 @@ function TrackrMobileInner() {
       const srv = activeServer;
       const wsId = activeWsId;
       const epoch = scopeEpochRef.current;
+      // Auto-apply workspace default_page_template for normal pages (skipped inside Templates, collections, explicit template/model, etc.)
+      const autoTemplateId = resolveAutoDefaultTemplateId(
+        input,
+        defaultPageTemplateNodeIdRef.current,
+        nodesRef.current,
+      );
+      const effectiveInput: NewPageInput =
+        autoTemplateId !== null ? { ...input, template: autoTemplateId } : input;
       try {
         const made = isLocalServer(srv)
-          ? await createLocalNode(wsId, input)
-          : await trackrApi.createPage(srv, wsId, input);
+          ? await createLocalNode(wsId, effectiveInput)
+          : await trackrApi.createPage(srv, wsId, effectiveInput);
         void updateCachedNodeBody(
           srv.id,
           srv.activeVault,
@@ -3173,9 +3440,10 @@ function TrackrMobileInner() {
         setNodeBodiesBatch(
           newNodes.map((n) => ({ id: n.id, body: n.body_md, updatedAt: n.updated_at || "" })),
         );
+        const strippedNewNodes = newNodes.map(stripNodeBodyForState);
         setNodes((prev) => {
-          const ids = new Set(newNodes.map((x) => x.id));
-          return [...prev.filter((x) => !ids.has(x.id)), ...newNodes];
+          const ids = new Set(strippedNewNodes.map((x) => x.id));
+          return [...prev.filter((x) => !ids.has(x.id)), ...strippedNewNodes];
         });
         if (made.blocks.length > 0) {
           setBlocks((prev) => {
@@ -3183,8 +3451,8 @@ function TrackrMobileInner() {
             return [...prev.filter((b) => !ids.has(b.id)), ...made.blocks];
           });
         }
-        if (input.collection_block) {
-          handleLoadCollectionRows(input.collection_block);
+        if (effectiveInput.collection_block) {
+          handleLoadCollectionRows(effectiveInput.collection_block);
         } else {
           if (!isCollectionPage(made.node) && (!made.node.body_md || made.node.body_md.endsWith("- [ ] "))) {
             setAutoEditNodeId(made.node.id);
@@ -3197,19 +3465,13 @@ function TrackrMobileInner() {
         if (isNetworkOrTransientError(err)) {
           const tempId = allocateTempNodeId();
           const nowIso = new Date().toISOString();
-          const optimisticNode: TrackrNode = {
-            id: tempId,
-            workspace_id: wsId,
-            parent_id: input.parent_id ?? null,
-            kind: "page",
-            title: (input.title || "").trim() || "Untitled",
-            body_md: input.body_md ?? "",
-            body_omitted: false,
-            view_mode: (input.view_mode as PageView) || "document",
-            models: Array.isArray(input.models) ? input.models : [],
-            props: (input.props ?? {}) as Record<string, PropValue>,
-            updated_at: nowIso,
-          };
+          const optimisticNode = buildOfflineOptimisticPageNode(
+            wsId,
+            tempId,
+            effectiveInput,
+            nodesRef.current,
+            nowIso,
+          );
           try {
             await enqueueMutation({
               type: "createPage",
@@ -3217,7 +3479,7 @@ function TrackrMobileInner() {
               vault: srv.activeVault,
               wsId,
               nodeId: tempId,
-              payload: input,
+              payload: effectiveInput,
             });
           } catch (qErr) {
             if (epoch === scopeEpochRef.current) {
@@ -3239,8 +3501,9 @@ function TrackrMobileInner() {
           );
           if (epoch === scopeEpochRef.current) {
             setNodeBody(tempId, optimisticNode.body_md, optimisticNode.updated_at || "");
+            const strippedOptimistic = stripNodeBodyForState(optimisticNode);
             setNodes((prev) => {
-              const next = [...prev.filter((x) => x.id !== tempId), optimisticNode];
+              const next = [...prev.filter((x) => x.id !== tempId), strippedOptimistic];
               if (lastBootstrapRef.current) {
                 void appendCachedDelta(
                   srv.id,
@@ -3255,7 +3518,7 @@ function TrackrMobileInner() {
               }
               return next;
             });
-            if (!input.collection_block) {
+            if (!effectiveInput.collection_block) {
               if (
                 !isCollectionPage(optimisticNode) &&
                 (!optimisticNode.body_md || optimisticNode.body_md.endsWith("- [ ] "))
@@ -3352,31 +3615,99 @@ function TrackrMobileInner() {
     async (node: TrackrNode) => {
       if (!activeServer || activeWsId <= 0) return;
       try {
+        // Flush any unsaved draft on the active page before snapshotting into Templates
+        activePageFlushRef.current?.();
+        let sourceNode = node;
+        if (node.body_omitted && !hasNodeBody(node.id, node.updated_at)) {
+          const hydrated = await hydrateNodeBody(node.id);
+          if (hydrated) sourceNode = hydrated;
+        }
+        const effectiveBody = resolveEffectiveNodeBody(sourceNode);
         const folderId = await ensureTemplatesFolder();
         const markerSet = new Set<string>(TEMPLATE_MARKER_PROPS);
         const cleanProps: Record<string, PropValue> = {};
-        for (const [k, v] of Object.entries(node.props ?? {})) {
+        for (const [k, v] of Object.entries(sourceNode.props ?? {})) {
           if (!markerSet.has(k)) cleanProps[k] = v;
         }
         const tplInput: NewPageInput = {
-          title: (node.title || "").trim() || "Untitled",
+          title: (sourceNode.title || "").trim() || "Untitled",
           parent_id: folderId,
-          body_md: node.body_md,
-          view_mode: node.view_mode,
-          models: node.models,
+          body_md: effectiveBody,
+          view_mode: sourceNode.view_mode,
+          models: sourceNode.models,
           props: cleanProps,
+          // Pass template: sourceNode.id so server/local store clones page blocks onto the template
+          ...(sourceNode.id > 0 ? { template: sourceNode.id } : {}),
         };
         const made = isLocalServer(activeServer)
           ? await createLocalNode(activeWsId, tplInput)
           : await trackrApi.createPage(activeServer, activeWsId, tplInput);
-        setNodes((prev) => [...prev, made.node]);
+        const createdNodes = [made.node, ...(made.pages ?? [])];
+        setNodeBodiesBatch(
+          createdNodes.map((n) => ({ id: n.id, body: n.body_md, updatedAt: n.updated_at || "" })),
+        );
+        if (!isLocalServer(activeServer)) {
+          void updateCachedNodeBody(
+            activeServer.id,
+            activeServer.activeVault,
+            activeWsId,
+            made.node,
+            activeServer.username,
+          );
+        }
+        const strippedCreated = createdNodes.map(stripNodeBodyForState);
+        setNodes((prev) => {
+          const ids = new Set(strippedCreated.map((x) => x.id));
+          return [...prev.filter((x) => !ids.has(x.id)), ...strippedCreated];
+        });
+        if (Array.isArray(made.blocks) && made.blocks.length > 0) {
+          setBlocks((prev) => {
+            const ids = new Set(made.blocks.map((b) => b.id));
+            return [...prev.filter((b) => !ids.has(b.id)), ...made.blocks];
+          });
+        }
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        showToast(`Saved "${made.node.title}" in Templates`, "ok");
+        const blkCount = made.blocks?.length ?? 0;
+        showToast(
+          blkCount > 0
+            ? `Saved "${made.node.title}" in Templates (${blkCount} ${blkCount === 1 ? "block" : "blocks"})`
+            : `Saved "${made.node.title}" in Templates`,
+          "ok",
+        );
       } catch (err) {
         Alert.alert("Template failed", err instanceof Error ? err.message : "Error");
       }
     },
-    [activeServer, activeWsId, ensureTemplatesFolder, showToast],
+    [activeServer, activeWsId, hydrateNodeBody, ensureTemplatesFolder, showToast],
+  );
+
+  const handleToggleDefaultTemplate = useCallback(
+    async (tplNode: TrackrNode) => {
+      if (!activeServer || activeWsId <= 0 || isViewer) return;
+      const isAlreadyDefault = defaultPageTemplateNodeIdRef.current === tplNode.id;
+      const prefs = parseFlatDcf(activeWorkspace?.settings_dcf || "");
+      prefs.default_page_template = isAlreadyDefault ? "" : `node_${tplNode.id}`;
+      const nextSettings = encodeFlatDcf(prefs);
+      try {
+        const updatedWs = isLocalServer(activeServer)
+          ? await renameLocalWorkspace(activeWsId, { settings_dcf: nextSettings })
+          : await trackrApi.updateWorkspace(activeServer, activeWsId, { settings_dcf: nextSettings });
+        setWorkspaces((prev) => prev.map((w) => (w.id === updatedWs.id ? updatedWs : w)));
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        showToast(
+          isAlreadyDefault
+            ? `Removed "${tplNode.title || "Template"}" as default template`
+            : `Set "${tplNode.title || "Template"}" as default template`,
+          "ok",
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Could not update default template",
+          "error",
+        );
+      }
+    },
+    [activeServer, activeWsId, isViewer, activeWorkspace?.settings_dcf, showToast],
   );
 
   const handleUseTemplate = useCallback(
@@ -3623,14 +3954,15 @@ function TrackrMobileInner() {
   const handleMergeIntoTarget = useCallback(
     async (sourceNode: TrackrNode, targetNode: TrackrNode) => {
       if (!activeServer || activeWsId <= 0 || isViewer) return;
-      let targetBody = targetNode.body_md || "";
-      if (targetNode.body_omitted) {
+      let targetBody = resolveEffectiveNodeBody(targetNode);
+      if (targetNode.body_omitted && !hasNodeBody(targetNode.id, targetNode.updated_at)) {
         const hydrated = await hydrateNodeBody(targetNode.id);
         if (hydrated) targetBody = hydrated.body_md || "";
       }
+      const sourceBody = resolveEffectiveNodeBody(sourceNode);
       const mergedBody = mergeNotesContent(
         sourceNode.title || "",
-        sourceNode.body_md || "",
+        sourceBody,
         targetBody,
       );
       await handleSavePatch(targetNode.id, { body_md: mergedBody });
@@ -3644,14 +3976,15 @@ function TrackrMobileInner() {
             other.id === sourceNode.id ||
             other.id === targetNode.id ||
             isTrashedNode(other) ||
-            isBackingList(other) ||
-            other.body_omitted ||
-            !other.body_md ||
-            !other.body_md.includes("[[")
+            isBackingList(other)
           ) {
             continue;
           }
-          const res = rewriteIncomingWikilinks(other.body_md, srcTitle, dstTitle);
+          const otherBody = resolveEffectiveNodeBody(other);
+          if (!otherBody || !otherBody.includes("[[")) {
+            continue;
+          }
+          const res = rewriteIncomingWikilinks(otherBody, srcTitle, dstTitle);
           if (res.changed) {
             try {
               await handleSavePatch(other.id, { body_md: res.body });
@@ -3708,8 +4041,8 @@ function TrackrMobileInner() {
   const handleLinkMention = useCallback(
     async (sourceNode: TrackrNode, matchedText: string, targetTitle: string) => {
       if (isViewer) return;
-      let body = sourceNode.body_md || "";
-      if (sourceNode.body_omitted) {
+      let body = resolveEffectiveNodeBody(sourceNode);
+      if (sourceNode.body_omitted && !hasNodeBody(sourceNode.id, sourceNode.updated_at)) {
         const hydrated = await hydrateNodeBody(sourceNode.id);
         if (hydrated) body = hydrated.body_md || "";
       }
@@ -3738,8 +4071,8 @@ function TrackrMobileInner() {
       }
       let linkedNotes = 0;
       for (const { node: srcNode, terms } of byNodeId.values()) {
-        let body = srcNode.body_md || "";
-        if (srcNode.body_omitted) {
+        let body = resolveEffectiveNodeBody(srcNode);
+        if (srcNode.body_omitted && !hasNodeBody(srcNode.id, srcNode.updated_at)) {
           const hydrated = await hydrateNodeBody(srcNode.id);
           if (hydrated) body = hydrated.body_md || "";
         }
@@ -3773,7 +4106,7 @@ function TrackrMobileInner() {
   const handleLinkOutgoingMention = useCallback(
     async (targetTitle: string, matchedText: string) => {
       if (isViewer || !selectedNode) return;
-      const body = selectedNode.body_md || "";
+      const body = resolveEffectiveNodeBody(selectedNode);
       const res = linkFirstUnlinkedOccurrence(body, matchedText, targetTitle);
       if (!res.changed) {
         showToast("No unlinked occurrence found", "info");
@@ -4175,6 +4508,8 @@ function TrackrMobileInner() {
       setWorkspaces([]);
       setActiveWsId(0);
       setInitialEventSeq(0);
+      setBootMetaSig(undefined);
+      setAttachmentNodeIds(null);
     } else {
       setConflictQueue((prev) => prev.filter((item) => item.mutation.serverId !== serverId));
       setDismissedConflicts((prev) => prev.filter((item) => item.mutation.serverId !== serverId));
@@ -4247,7 +4582,7 @@ function TrackrMobileInner() {
 
   const handleToggleOpenTaskCheckbox = useCallback(
     (node: TrackrNode, lineIdx: number) => {
-      const body = getNodeBody(node.id) ?? node.body_md ?? "";
+      const body = resolveEffectiveNodeBody(node);
       const lines = body.replace(/\r\n/g, "\n").split("\n");
       if (lineIdx < 0 || lineIdx >= lines.length) return;
       lines[lineIdx] = lines[lineIdx].replace(/^(\s*[-*+]\s+)\[\s\](\s+)/, "$1[x]$2");
@@ -4395,11 +4730,16 @@ function TrackrMobileInner() {
     server: activeServer,
     wsId: activeWsId > 0 ? activeWsId : null,
     initialSeq: initialEventSeq,
+    metaSig: bootMetaSig,
     enabled: Boolean(activeServer && activeWsId > 0 && !booting),
     isEditing: isEditingPage,
-    onDeltaNodes: (rawChangedNodes, rawDeletedIds) => {
+    onDeltaNodes: (rawChangedNodes, rawDeletedIds, extra) => {
       const srvNow = activeServerRef.current;
       const wsNow = activeWsIdRef.current;
+      const updatedBlocks = extra?.updatedBlocks ?? [];
+      const deletedBlockIds = extra?.deletedBlockIds ?? [];
+      const deltaSeq = extra?.seq;
+      const deltaMetaSig = extra?.metaSig;
       // Protect unsynced pending/conflicted local edits and local trashes from being
       // overwritten in memory or body_*.txt on disk by incoming remote deltas.
       const { safeChangedNodes: changedNodes, safeDeletedIds: deletedIds } =
@@ -4412,20 +4752,23 @@ function TrackrMobileInner() {
             )
           : { safeChangedNodes: rawChangedNodes, safeDeletedIds: rawDeletedIds };
 
-      if (changedNodes.length === 0 && deletedIds.length === 0) return;
+      const hasNodeChanges = changedNodes.length > 0 || deletedIds.length > 0;
+      const hasBlockChanges = updatedBlocks.length > 0 || deletedBlockIds.length > 0;
+      const hasSeqUpdate = typeof deltaSeq === "number" && Number.isFinite(deltaSeq) && deltaSeq >= 0;
+      if (!hasNodeChanges && !hasBlockChanges && !hasSeqUpdate) return;
 
       const delSet = new Set(deletedIds);
-      const changedMap = new Map(changedNodes.map((n) => [n.id, n]));
-      // MOB-BUG-09: Reconcile nodeBodyStore, collectionRowsByBlockId, and debounced cache persistence
+      const changedMap = new Map(changedNodes.map((n) => [n.id, stripNodeBodyForState(n)]));
+      // MOB-BUG-09: Reconcile nodeBodyStore, nodes, blocks, collectionRowsByBlockId, and WAL persistence
       for (const id of deletedIds) {
         deleteNodeBody(id);
-        if (activeServerRef.current && activeWsIdRef.current > 0) {
+        if (srvNow && wsNow > 0) {
           deleteCachedNodeBody(
-            activeServerRef.current.id,
-            activeServerRef.current.activeVault,
-            activeWsIdRef.current,
+            srvNow.id,
+            srvNow.activeVault,
+            wsNow,
             id,
-            activeServerRef.current.username,
+            srvNow.username,
           );
         }
       }
@@ -4433,13 +4776,13 @@ function TrackrMobileInner() {
       for (const upd of changedNodes) {
         if (!upd.body_omitted) {
           deltaBodyBatch.push({ id: upd.id, body: upd.body_md, updatedAt: upd.updated_at || "" });
-          if (activeServerRef.current && activeWsIdRef.current > 0) {
+          if (srvNow && wsNow > 0) {
             void updateCachedNodeBody(
-              activeServerRef.current.id,
-              activeServerRef.current.activeVault,
-              activeWsIdRef.current,
+              srvNow.id,
+              srvNow.activeVault,
+              wsNow,
               upd,
-              activeServerRef.current.username,
+              srvNow.username,
             );
           }
         }
@@ -4447,43 +4790,72 @@ function TrackrMobileInner() {
       if (deltaBodyBatch.length > 0) {
         setNodeBodiesBatch(deltaBodyBatch);
       }
-      setNodes((prev) => {
-        const seen = new Set<number>();
-        const next: TrackrNode[] = [];
-        for (const old of prev) {
-          if (delSet.has(old.id)) continue;
-          const upd = changedMap.get(old.id);
-          if (upd) {
-            seen.add(old.id);
-            next.push(
-              upd.body_omitted && !old.body_omitted && old.updated_at === upd.updated_at
-                ? { ...upd, body_md: old.body_md, body_omitted: false }
-                : upd,
-            );
-          } else {
-            next.push(old);
+      if (hasNodeChanges) {
+        setNodes((prev) => {
+          const seen = new Set<number>();
+          const next: TrackrNode[] = [];
+          for (const old of prev) {
+            if (delSet.has(old.id)) continue;
+            const upd = changedMap.get(old.id);
+            if (upd) {
+              seen.add(old.id);
+              next.push(upd);
+            } else {
+              next.push(old);
+            }
           }
+          for (const upd of changedMap.values()) {
+            if (!seen.has(upd.id) && !delSet.has(upd.id)) next.push(upd);
+          }
+          return next;
+        });
+      }
+      if (hasBlockChanges) {
+        setBlocks((prev) => reconcileDeltaBlocks(prev, updatedBlocks, deletedBlockIds));
+        if (deletedBlockIds.length > 0) {
+          const delBlkSet = new Set(deletedBlockIds);
+          collectionRowsLruRef.current = collectionRowsLruRef.current.filter(
+            (id) => !delBlkSet.has(id),
+          );
+          setCollectionRowsByBlockId((prev) => {
+            let mutated = false;
+            const next = { ...prev };
+            for (const bid of deletedBlockIds) {
+              if (bid in next) {
+                delete next[bid];
+                mutated = true;
+              }
+            }
+            return mutated ? next : prev;
+          });
         }
-        for (const upd of changedNodes) {
-          if (!seen.has(upd.id) && !delSet.has(upd.id)) next.push(upd);
+      }
+      if (lastBootstrapRef.current) {
+        if (hasSeqUpdate || deltaMetaSig) {
+          lastBootstrapRef.current = {
+            ...lastBootstrapRef.current,
+            ...(hasSeqUpdate ? { event_seq: deltaSeq } : {}),
+            ...(deltaMetaSig ? { meta_sig: deltaMetaSig } : {}),
+          };
         }
-        const srv = activeServerRef.current;
-        const ws = activeWsIdRef.current;
-        if (srv && ws > 0 && lastBootstrapRef.current) {
+        if (srvNow && wsNow > 0) {
           void appendCachedDelta(
-            srv.id,
-            srv.activeVault,
-            ws,
+            srvNow.id,
+            srvNow.activeVault,
+            wsNow,
             {
               upsertNodes: changedNodes,
               deleteNodeIds: deletedIds,
+              upsertBlocks: updatedBlocks,
+              deleteBlockIds: deletedBlockIds,
+              ...(hasSeqUpdate ? { eventSeq: deltaSeq } : {}),
+              ...(deltaMetaSig ? { metaSig: deltaMetaSig } : {}),
               updatedAt: new Date().toISOString(),
             },
-            srv.username,
+            srvNow.username,
           );
         }
-        return next;
-      });
+      }
       const removedOrTrashedIds = new Set<number>(deletedIds);
       for (const upd of changedNodes) {
         if (isTrashedNode(upd)) removedOrTrashedIds.add(upd.id);
@@ -4507,12 +4879,17 @@ function TrackrMobileInner() {
         .map(Number)
         .filter((bid) => Number.isFinite(bid) && bid > 0);
       const visibleNodeId = selectedNodeIdRef.current;
+      const effectiveBlocks = hasBlockChanges
+        ? reconcileDeltaBlocks(blocksRef.current, updatedBlocks, deletedBlockIds)
+        : blocksRef.current;
       const visibleBlockIds = new Set(
-        blocksRef.current
+        effectiveBlocks
           .filter((b) => b.container_id === visibleNodeId && isCollectionBlock(b))
           .map((b) => b.id),
       );
+      const updatedBlockIds = new Set(updatedBlocks.map((b) => b.id));
       const blocksNeedingRowRefresh = loadedBlockIds.filter((bid) => {
+        if (updatedBlockIds.has(bid)) return true;
         const list = curLoadedRows[bid] ?? [];
         const existingIds = new Set(list.map((r) => r.id));
         return changedNodes.some(
@@ -4527,35 +4904,37 @@ function TrackrMobileInner() {
           (id) => !offscreenEvictIds.has(id),
         );
       }
-      setCollectionRowsByBlockId((prev) => {
-        const next: Record<number, TrackrNode[]> = {};
-        let mutated = false;
-        for (const [k, list] of Object.entries(prev)) {
-          const bid = Number(k);
-          if (offscreenEvictIds.has(bid)) {
-            mutated = true;
-            continue;
-          }
-          let changed = false;
-          const updatedList: TrackrNode[] = [];
-          for (const r of list) {
-            if (delSet.has(r.id)) {
-              changed = true;
+      if (hasNodeChanges || offscreenEvictIds.size > 0) {
+        setCollectionRowsByBlockId((prev) => {
+          const next: Record<number, TrackrNode[]> = {};
+          let mutated = false;
+          for (const [k, list] of Object.entries(prev)) {
+            const bid = Number(k);
+            if (offscreenEvictIds.has(bid)) {
+              mutated = true;
               continue;
             }
-            const upd = changedMap.get(r.id);
-            if (upd) {
-              changed = true;
-              updatedList.push(upd);
-            } else {
-              updatedList.push(r);
+            let changed = false;
+            const updatedList: TrackrNode[] = [];
+            for (const r of list) {
+              if (delSet.has(r.id)) {
+                changed = true;
+                continue;
+              }
+              const upd = changedMap.get(r.id);
+              if (upd) {
+                changed = true;
+                updatedList.push(upd);
+              } else {
+                updatedList.push(r);
+              }
             }
+            next[bid] = changed ? updatedList : list;
+            if (changed) mutated = true;
           }
-          next[bid] = changed ? updatedList : list;
-          if (changed) mutated = true;
-        }
-        return mutated ? next : prev;
-      });
+          return mutated ? next : prev;
+        });
+      }
       // Only refetch collectionRows for blocks on the currently visible page; off-screen
       // stale blocks were evicted above and will reload lazily if revisited.
       for (const bid of blocksNeedingRowRefresh) {
@@ -4573,6 +4952,7 @@ function TrackrMobileInner() {
     },
     onTempNodeIdMapped: (tempId, realNode) => {
       const realHydrated: TrackrNode = { ...realNode, body_omitted: false };
+      const realStripped = stripNodeBodyForState(realNode);
       deleteNodeBody(tempId);
       setNodeBody(realNode.id, realNode.body_md, realNode.updated_at || "");
       const srv = activeServerRef.current;
@@ -4581,12 +4961,50 @@ function TrackrMobileInner() {
         deleteCachedNodeBody(srv.id, srv.activeVault, ws, tempId, srv.username);
         void updateCachedNodeBody(srv.id, srv.activeVault, ws, realHydrated, srv.username);
       }
+      const remappedBlocks: PageBlock[] = [];
+      setBlocks((prev) => {
+        let changed = false;
+        const next = prev.map((b) => {
+          if (b.container_id === tempId) {
+            changed = true;
+            const moved = { ...b, container_id: realNode.id };
+            remappedBlocks.push(moved);
+            return moved;
+          }
+          return b;
+        });
+        return changed ? next : prev;
+      });
+      setCollectionRowsByBlockId((prev) => {
+        let mutated = false;
+        const next: Record<number, TrackrNode[]> = {};
+        for (const [k, list] of Object.entries(prev)) {
+          const bid = Number(k);
+          const targetKey = bid === tempId ? realNode.id : bid;
+          if (targetKey !== bid) mutated = true;
+          let listChanged = false;
+          const mappedList = list.map((r) => {
+            if (r.id === tempId) {
+              listChanged = true;
+              return realStripped;
+            }
+            if (r.parent_id === tempId) {
+              listChanged = true;
+              return { ...r, parent_id: realNode.id };
+            }
+            return r;
+          });
+          if (listChanged) mutated = true;
+          next[targetKey] = listChanged ? mappedList : list;
+        }
+        return mutated ? next : prev;
+      });
       setNodes((prev) => {
         const reparented: TrackrNode[] = [];
         const replaced = prev
           .filter((n) => n.id !== realNode.id)
           .map((n) => {
-            if (n.id === tempId) return realHydrated;
+            if (n.id === tempId) return realStripped;
             if (n.parent_id === tempId) {
               const moved = { ...n, parent_id: realNode.id };
               reparented.push(moved);
@@ -4595,7 +5013,7 @@ function TrackrMobileInner() {
             return n;
           });
         const hasReal = replaced.some((n) => n.id === realNode.id);
-        const next = hasReal ? replaced : [...replaced, realHydrated];
+        const next = hasReal ? replaced : [...replaced, realStripped];
         if (srv && ws > 0 && lastBootstrapRef.current) {
           void appendCachedDelta(
             srv.id,
@@ -4604,6 +5022,7 @@ function TrackrMobileInner() {
             {
               deleteNodeIds: [tempId],
               upsertNodes: [realHydrated, ...reparented],
+              ...(remappedBlocks.length > 0 ? { upsertBlocks: remappedBlocks } : {}),
               updatedAt: realHydrated.updated_at || new Date().toISOString(),
             },
             srv.username,
@@ -4630,11 +5049,12 @@ function TrackrMobileInner() {
     },
     onNodeSynced: (synced) => {
       setNodeBody(synced.id, synced.body_md, synced.updated_at || "");
+      const strippedSynced = stripNodeBodyForState(synced);
       setNodes((prev) => {
         const exists = prev.some((n) => n.id === synced.id);
         const next = exists
-          ? prev.map((n) => (n.id === synced.id ? { ...synced, body_omitted: false } : n))
-          : [...prev, { ...synced, body_omitted: false }];
+          ? prev.map((n) => (n.id === synced.id ? strippedSynced : n))
+          : [...prev, strippedSynced];
         const srv = activeServerRef.current;
         const ws = activeWsIdRef.current;
         if (srv && ws > 0 && lastBootstrapRef.current) {
@@ -5102,6 +5522,56 @@ function TrackrMobileInner() {
     },
     [handleCreatePage],
   );
+  const handleOpenModelsManagerCb = useCallback((modelName?: string) => {
+    setModelsManagerState({ open: true, editModelName: modelName ?? null });
+  }, []);
+  const handleAttachmentPresenceChange = useCallback((nodeId: number, hasAttachments: boolean) => {
+    setAttachmentNodeIds((prev) => {
+      if (!prev) return prev;
+      const already = prev.has(nodeId);
+      if (already === hasAttachments) return prev;
+      const next = new Set(prev);
+      if (hasAttachments) next.add(nodeId);
+      else next.delete(nodeId);
+      return next;
+    });
+  }, []);
+
+  // Stabilized ConnectedTabBar callbacks & memoized props so React.memo hits cleanly
+  const tabBarBreadcrumbs = useMemo(
+    () => (activeExpandedBlock && selectedNode ? [...breadcrumbs, selectedNode] : breadcrumbs),
+    [activeExpandedBlock, selectedNode, breadcrumbs],
+  );
+  const handleCloseTabsSheetCb = useCallback(() => setTabsSheetOpen(false), []);
+  const handleOpenNotificationsCb = useCallback(() => setNotificationsOpen(true), []);
+  const resolveNodeCb = useCallback(
+    (id: number | null) => (id !== null ? nodesById.get(id) ?? null : null),
+    [nodesById],
+  );
+  const handleToggleSidebarCb = useCallback(() => {
+    setTabsSheetOpen(false);
+    toggleDrawer();
+  }, [toggleDrawer]);
+  const handleOpenBreadcrumbCb = useCallback(
+    (crumb: TrackrNode) => {
+      Keyboard.dismiss();
+      openNodeInCurrentTab(crumb.id);
+    },
+    [openNodeInCurrentTab],
+  );
+  const handleActivateTabCb = useCallback((tabId: string) => {
+    Keyboard.dismiss();
+    setActiveTabId(tabId);
+  }, []);
+  const handleNewTabCb = useCallback(() => {
+    Keyboard.dismiss();
+    resetPageScrollStore();
+    openBlankNewTab();
+  }, [openBlankNewTab]);
+  const handleRetryConnectCb = useCallback(() => {
+    const srv = activeServerRef.current;
+    if (srv) void loadVault(srv, activeWsIdRef.current || undefined);
+  }, [loadVault]);
 
   useEffect(() => {
     if (initialEventSeq > 0) {
@@ -5173,40 +5643,25 @@ function TrackrMobileInner() {
                 ? selectedNode.title || "Untitled"
                 : "New tab"
           }
-          breadcrumbs={
-            activeExpandedBlock && selectedNode ? [...breadcrumbs, selectedNode] : breadcrumbs
-          }
+          breadcrumbs={tabBarBreadcrumbs}
           saveStatus={effectiveSaveStatus}
           isPageOpen={Boolean(selectedNode && !activeExpandedBlock)}
           tabsSheetOpen={tabsSheetOpen}
-          onCloseTabsSheet={() => setTabsSheetOpen(false)}
+          onCloseTabsSheet={handleCloseTabsSheetCb}
           activeServer={activeServer}
           unreadNotifications={unreadNotifications}
           isEditingPage={isEditingPage}
           pageHeaderActionsRef={pageHeaderActionsRef}
-          onOpenNotifications={() => setNotificationsOpen(true)}
+          onOpenNotifications={handleOpenNotificationsCb}
           onOpenInspector={snapRightDrawerOpen}
-          resolveNode={(id) => (id !== null ? nodesById.get(id) ?? null : null)}
-          onToggleSidebar={() => {
-            setTabsSheetOpen(false);
-            toggleDrawer();
-          }}
-          onOpenBreadcrumb={(crumb) => {
-            Keyboard.dismiss();
-            openNodeInCurrentTab(crumb.id);
-          }}
-          onActivateTab={(tabId) => {
-            Keyboard.dismiss();
-            setActiveTabId(tabId);
-          }}
+          resolveNode={resolveNodeCb}
+          onToggleSidebar={handleToggleSidebarCb}
+          onOpenBreadcrumb={handleOpenBreadcrumbCb}
+          onActivateTab={handleActivateTabCb}
           onCloseTab={closeTab}
           onCloseOtherTabs={handleCloseOtherTabs}
-          onNewTab={() => {
-            Keyboard.dismiss();
-            resetPageScrollStore();
-            openBlankNewTab();
-          }}
-          onRetryConnect={() => void loadVault(activeServer, activeWsId || undefined)}
+          onNewTab={handleNewTabCb}
+          onRetryConnect={handleRetryConnectCb}
         />
       </View>
 
@@ -5391,9 +5846,11 @@ function TrackrMobileInner() {
             onSaveAsTemplate={handleSaveAsTemplate}
             onUseTemplate={handleUseTemplate}
             onInsertTemplate={handleInsertTemplate}
-            onOpenModelsManager={(modelName) =>
-              setModelsManagerState({ open: true, editModelName: modelName ?? null })
-            }
+            isDefaultTemplate={defaultPageTemplateNodeId === selectedNode.id}
+            onToggleDefaultTemplate={handleToggleDefaultTemplate}
+            knownAttachmentNodeIds={attachmentNodeIds}
+            onAttachmentPresenceChange={handleAttachmentPresenceChange}
+            onOpenModelsManager={handleOpenModelsManagerCb}
             onNotify={handleNotifyCb}
             onEditingChange={setIsEditingPage}
             onSaveStatusChange={handleSaveStatusChange}

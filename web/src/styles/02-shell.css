@@ -217,6 +217,15 @@
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+  max-width: 0;
+  overflow: hidden;
+}
+
+.tree-item:hover .tree-actions,
+.tree-item:focus-within .tree-actions,
+.tree-actions:has(.tree-action.pinned) {
+  max-width: 120px;
+  overflow: visible;
 }
 
 .tree-action {

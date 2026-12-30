@@ -58,21 +58,23 @@ fn test_mcp_native_initialize_and_profiles() {
     core_doc := json.parse_borrowed(core_list) catch &json.Nil
     core_tools := json.object_get(json.object_get(core_doc, "result"), "tools")
     core_n := count_json_array(core_tools)
-    testing.expect(core_n == 18, strings.format("core profile exposes 18 tools, got {}", core_n))
+    testing.expect(core_n == 22, strings.format("core profile exposes 22 tools, got {}", core_n))
     testing.expect(strings.contains(core_list, `"trackr_search"`), "core includes trackr_search")
-    testing.expect(strings.contains(core_list, `"trackr_daily_note"`), "core includes trackr_daily_note")
-    testing.expect(strings.contains(core_list, `"trackr_backlinks"`), "core includes trackr_backlinks")
-    testing.expect(strings.contains(core_list, `"trackr_vault_health"`), "core includes trackr_vault_health")
+    testing.expect(strings.contains(core_list, `"trackr_batch_get_nodes"`), "core includes trackr_batch_get_nodes")
+    testing.expect(strings.contains(core_list, `"trackr_batch_mutate_nodes"`), "core includes trackr_batch_mutate_nodes")
+    testing.expect(strings.contains(core_list, `"trackr_list_templates"`), "core includes trackr_list_templates")
+    testing.expect(strings.contains(core_list, `"trackr_get_model_form"`), "core includes trackr_get_model_form")
     testing.expect(!strings.contains(core_list, `"trackr_delete_model"`), "core omits extended management tools")
 
     full_list := mcp_native_process_request(&full_cfg, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)
     full_doc := json.parse_borrowed(full_list) catch &json.Nil
     full_tools := json.object_get(json.object_get(full_doc, "result"), "tools")
     full_n := count_json_array(full_tools)
-    testing.expect(full_n == 30, strings.format("full profile exposes 30 tools, got {}", full_n))
+    testing.expect(full_n == 38, strings.format("full profile exposes 38 tools, got {}", full_n))
     testing.expect(strings.contains(full_list, `"trackr_delete_model"`), "full includes extended management tools")
-    testing.expect(strings.contains(full_list, `"trackr_list_trash"`), "full includes trackr_list_trash")
-    testing.expect(strings.contains(full_list, `"trackr_list_events"`), "full includes trackr_list_events")
+    testing.expect(strings.contains(full_list, `"trackr_insert_template"`), "full includes trackr_insert_template")
+    testing.expect(strings.contains(full_list, `"trackr_rename_model_field"`), "full includes trackr_rename_model_field")
+    testing.expect(strings.contains(full_list, `"trackr_reindex_search"`), "full includes trackr_reindex_search")
 
     // 4. Unknown method returns -32601
     unk := mcp_native_process_request(&core_cfg, `{"jsonrpc":"2.0","id":9,"method":"nonexistent/method"}`)
@@ -150,5 +152,48 @@ fn test_mcp_native_tools_call_roundtrip_and_doctor() {
     // trackr doctor --json against this initialized vault exits 0
     doc_args: [5]str = ["trackr", "doctor", "--db", db, "--json"]
     testing.expect(run(doc_args[..]) == 0, "trackr doctor --json exits 0 on healthy vault")
+
+    // Templates & Models v2 + batch tools in local mode
+    rm1 := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"trackr_upsert_model","arguments":{"name":"work/ticket","schema_dcf":"status?: Open | Closed\npoints?: f64"}}}`,
+    )
+    testing.expect(strings.contains(rm1, `"isError":false`) && strings.contains(rm1, "work/ticket"), "namespaced model upsert works")
+
+    rmf := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"trackr_get_model_form","arguments":{"name":"work/ticket"}}}`,
+    )
+    testing.expect(strings.contains(rmf, `"isError":false`) && strings.contains(rmf, "points"), "trackr_get_model_form returns fields")
+
+    rbm := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"trackr_batch_mutate_nodes","arguments":{"ops":[{"op":"create","title":"Ticket A","models":["work/ticket"],"props":{"status":"Open","points":5}},{"op":"create","title":"Ticket B","models":["work/ticket"],"props":{"status":"Closed","points":3}}]}}}`,
+    )
+    testing.expect(strings.contains(rbm, `"isError":false`) && strings.contains(rbm, `\"ok_count\":2`), "trackr_batch_mutate_nodes creates 2 nodes")
+
+    rbg := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"trackr_batch_get_nodes","arguments":{"ids":[1,2,3],"include_body":true}}}`,
+    )
+    testing.expect(strings.contains(rbg, `"isError":false`) && strings.contains(rbg, "Home"), "trackr_batch_get_nodes fetches multiple nodes")
+
+    rren := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"trackr_rename_model_field","arguments":{"model":"work/ticket","old_key":"points","new_key":"story_points"}}}`,
+    )
+    testing.expect(strings.contains(rren, `"isError":false`) && strings.contains(rren, "story_points"), "trackr_rename_model_field migrates field")
+
+    rreidx := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"trackr_reindex_search","arguments":{}}}`,
+    )
+    testing.expect(strings.contains(rreidx, `"isError":false`) && strings.contains(rreidx, "reindexed"), "trackr_reindex_search succeeds")
+
+    rtpls := mcp_native_process_request(
+      &cfg,
+      `{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"trackr_list_templates","arguments":{}}}`,
+    )
+    testing.expect(strings.contains(rtpls, `"isError":false`) && strings.contains(rtpls, "templates_node_id"), "trackr_list_templates reports templates_node_id")
   }
 }

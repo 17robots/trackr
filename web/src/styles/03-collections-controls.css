@@ -231,8 +231,13 @@
   height: 100%;
 }
 
-:is(.expanded-block, .collection-block.fullpage) :is(.table-wrap, .list-view, .timeline-view) {
+:is(.expanded-block, .collection-block.fullpage) :is(.list-view, .timeline-view) {
   flex: 1;
+  min-height: 0;
+}
+
+:is(.expanded-block, .collection-block.fullpage) .table-wrap {
+  flex: 0 1 auto;
   min-height: 0;
 }
 

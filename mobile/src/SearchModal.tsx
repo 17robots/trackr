@@ -11,6 +11,7 @@ import {
 } from "react-native";
 import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
+import { resolveEffectiveNodeBody } from "./nodeBodyStore";
 import {
   IconCheckSquare,
   IconChevronDown,
@@ -52,7 +53,9 @@ export interface SearchModalProps {
 export type FilterTab = "all" | "pages" | "collections";
 export type SearchMode = "fts" | "hybrid" | "semantic";
 
-export const SEARCH_DEBOUNCE_MS = 130;
+export const SEARCH_DEBOUNCE_MS = 150;
+export const SEARCH_LOCAL_DEBOUNCE_MS = 40;
+export const SEARCH_LOCAL_SMALL_VAULT_THRESHOLD = 250;
 export const SEARCH_MAX_RESULTS = 150;
 
 export interface CompiledSearchRegexes {
@@ -416,7 +419,7 @@ function trimLineAroundMatch(
 }
 
 function nodeHasTag(node: TrackrNode, tagLower: string): boolean {
-  const bodyLow = (node.body_md || "").toLowerCase();
+  const bodyLow = resolveEffectiveNodeBody(node).toLowerCase();
   if (bodyLow.includes(`#${tagLower}`)) return true;
   const tagsProp = String(node.props?.tags ?? node.props?.Tags ?? "").toLowerCase();
   return tagsProp.includes(tagLower);
@@ -455,7 +458,7 @@ export function evaluateNodeSearch(
   }
 
   const title = node.title || "";
-  const body = node.body_md || "";
+  const body = resolveEffectiveNodeBody(node);
   const aliases = parseNodeAliases(node);
   const propValues: string[] = [];
   for (const [k, v] of Object.entries(node.props ?? {})) {
@@ -571,7 +574,7 @@ export function evaluateNodeSearch(
 }
 
 function semanticExcerptForNode(node: TrackrNode): string {
-  const raw = (node.body_md || "").trim();
+  const raw = resolveEffectiveNodeBody(node).trim();
   if (!raw) return "";
   for (const line of raw.split(/\r?\n/)) {
     const clean = line.replace(/^#+\s+/, "").replace(/^[-*+]\s+\[[ xX]\]\s+/, "").trim();
@@ -800,20 +803,20 @@ export function SearchModal({
     }
   }, [visible, initialQuery]);
 
-  // Keep TextInput immediately responsive while debouncing full-vault scan.
-  // Clearing the query resets results instantaneously.
+  // Keep TextInput immediately responsive: skip local debounce (0ms) for <=250 nodes,
+  // and use a short 40ms debounce on larger vaults. Clearing resets instantaneously.
   useEffect(() => {
     if (!visible) return;
-    if (!query.trim()) {
-      setDebouncedQuery("");
+    if (!query.trim() || nodes.length <= SEARCH_LOCAL_SMALL_VAULT_THRESHOLD) {
+      setDebouncedQuery(query);
       return;
     }
     if (query === debouncedQuery) return;
     const timer = setTimeout(() => {
       setDebouncedQuery(query);
-    }, SEARCH_DEBOUNCE_MS);
+    }, SEARCH_LOCAL_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [visible, query, debouncedQuery]);
+  }, [visible, query, debouncedQuery, nodes.length]);
 
   useEffect(() => {
     setTab("all");
@@ -822,14 +825,16 @@ export function SearchModal({
 
   // Parse search operators: model:<name>, #tag, and free text terms
   const parsedSearch = useMemo(() => parseSearchQuery(debouncedQuery), [debouncedQuery]);
+  const liveServerQuery = useMemo(() => parseSearchQuery(query).remoteQuery, [query]);
 
   const canUseServerSearch = Boolean(
     connected && server && server.activeUrl !== "local://device" && workspaceId > 0,
   );
   const effectiveSearchMode: SearchMode = canUseServerSearch ? searchMode : "fts";
 
+  // Trigger server search directly from `query` with a single 150ms debounce (no chained debounce)
   useEffect(() => {
-    const serverQ = parsedSearch.remoteQuery;
+    const serverQ = liveServerQuery;
     if (!visible || !canUseServerSearch || !server || serverQ.length < 2) {
       setRemoteResults([]);
       setSearching(false);
@@ -849,12 +854,12 @@ export function SearchModal({
         .finally(() => {
           if (!cancelled) setSearching(false);
         });
-    }, 150);
+    }, SEARCH_DEBOUNCE_MS);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [visible, canUseServerSearch, server, workspaceId, parsedSearch.remoteQuery, effectiveSearchMode]);
+  }, [visible, canUseServerSearch, server, workspaceId, liveServerQuery, effectiveSearchMode]);
 
   const nodesById = useMemo(
     () => (visible ? new Map(nodes.map((n) => [n.id, n])) : new Map<number, TrackrNode>()),

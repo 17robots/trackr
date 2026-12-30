@@ -25,7 +25,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.32.3"
+pub const Version: str = "0.32.4"
 
 const MaxPresence: usize = 64
 const MaxReadEngines: usize = 4
@@ -416,7 +416,7 @@ fn handle_server_desktop_pick(res: *http.Response, req: *const http.Request, app
 // Hot paths sit at the front of the linear route table so polling and editor
 // saves match in the first few comparisons instead of scanning 60+ routes.
 fn make_server_routes() []http.Route<ServerApp> in region {
-  raw: [149]http.Route<ServerApp> = [
+  raw: [151]http.Route<ServerApp> = [
     http.get("/api/v1/workspaces/:ws/events/head", handle_events_head),
     http.get("/api/v1/workspaces/:ws/events/delta", handle_events_delta),
     http.get("/api/v1/workspaces/:ws/events/stream", handle_events_stream),
@@ -452,6 +452,7 @@ fn make_server_routes() []http.Route<ServerApp> in region {
     http.post("/api/v1/workspaces/:ws/containers/:id/blocks", handle_upsert_block),
     http.delete("/api/v1/workspaces/:ws/containers/:id/blocks/:bid", handle_delete_block),
     http.delete("/api/v1/workspaces/:ws/nodes/:id", handle_delete_node),
+    http.post("/api/v1/workspaces/:ws/nodes/batch", handle_batch_mutate_nodes),
     http.post("/api/v1/workspaces/:ws/nodes/batch-delete", handle_batch_delete_nodes),
     http.post("/api/v1/workspaces/:ws/move-pages", handle_move_pages),
     http.get("/api/v1/workspaces/:ws/trash", handle_list_trash),
@@ -502,6 +503,7 @@ fn make_server_routes() []http.Route<ServerApp> in region {
     http.get("/api/v1/workspaces/:ws/models/form", handle_model_form),
     http.get("/api/v1/workspaces/:ws/models/:name/form", handle_model_form),
     http.delete("/api/v1/workspaces/:ws/models/by-id/:id", handle_delete_model_by_id),
+    http.delete("/api/v1/workspaces/:ws/models", handle_delete_model),
     http.delete("/api/v1/workspaces/:ws/models/:name", handle_delete_model),
     http.get("/api/v1/workspaces/:ws/blueprint.dcf", handle_blueprint),
     http.post("/api/v1/workspaces", handle_create_workspace),
@@ -650,12 +652,27 @@ fn server_expects_https(req: *const http.Request) bool {
   return false
 }
 
+fn is_browser_extension_origin(origin: str) bool {
+  rest: str = ""
+  if core.ascii_starts_with_icase(origin, "chrome-extension://") {
+    rest = origin[19..]
+  } else if core.ascii_starts_with_icase(origin, "moz-extension://") {
+    rest = origin[16..]
+  } else {
+    return false
+  }
+  return rest.len > 0 && !strings.contains(rest, "/") && !strings.contains(rest, " ")
+}
+
 // Whether a browser page at origin may call this API: the server's own
 // origin (Host + matching scheme), an allowlisted origin, or (only for
-// non-desktop local dev servers) a loopback origin (API-SEC-18, SEC-29).
+// non-desktop local dev servers) a loopback or browser-extension origin (API-SEC-18, SEC-29).
 fn origin_allowed_for_req(origin: str, host: str, req: *const http.Request) bool {
   if origin.len == 0 { return false }
   if is_allowed_origin_listed(origin) { return true }
+  if !is_desktop_mode() && !server_is_exposed() && is_browser_extension_origin(origin) {
+    return true
+  }
   scheme := origin_scheme(origin)
   if scheme.len == 0 { return false }
   authority := strip_scheme(origin)

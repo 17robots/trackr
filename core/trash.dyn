@@ -506,6 +506,23 @@ struct TrashStampRow {
   stamp: str,
 }
 
+pub struct TrashedNode {
+  id: i64,
+  parent_id: orm.Null<i64>,
+  title: str,
+  trashed_at: str,
+  updated_at: str,
+}
+
+// Pages currently in Trash (sorted newest trashed first).
+pub fn list_trashed_nodes(eng: *const Engine, workspace_id: i64) []TrashedNode!io.IoErr in region {
+  return try orm.query_sql<TrashedNode>(
+    &eng.db,
+    "SELECT n.id AS id, n.parent_id AS parent_id, n.title AS title, COALESCE(ta.val_text, '') AS trashed_at, n.updated_at AS updated_at FROM nodes n INNER JOIN node_props tp ON tp.node_id = n.id AND tp.key = '_trashed' AND (tp.val_text IN ('true', '1') OR tp.val_bool = 1) LEFT JOIN node_props ta ON ta.node_id = n.id AND ta.key = '_trashed_at' WHERE n.workspace_id = {} ORDER BY COALESCE(ta.val_text, '') DESC, n.id DESC",
+    workspace_id,
+  )
+}
+
 // The blocks in Trash that come back on their own, newest step first: every
 // trashed block but a tile showing a page trashed in the same step (it comes
 // back with that page) and a block inside a section trashed in the same step

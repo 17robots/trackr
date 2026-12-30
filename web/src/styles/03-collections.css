@@ -1228,10 +1228,17 @@ table.data-table tbody tr.hl-item td:first-child {
 }
 
 .base-empty {
-  padding: 20px 6px;
+  padding: 28px 16px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: center;
+}
+
+.base-empty-sub {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  opacity: 0.82;
 }
 
 .container-glyph {
@@ -1523,7 +1530,7 @@ table.data-table td.table-name-cell .editable-title-text {
   overflow: hidden;
   text-overflow: ellipsis;
   text-decoration: underline;
-  text-decoration-color: var(--border-strong);
+  text-decoration-color: transparent;
   text-underline-offset: 3px;
   text-decoration-thickness: 1px;
   transition: text-decoration-color 100ms ease, color 100ms ease;

@@ -17,9 +17,22 @@ import {
 
 export const RECONNECT_BACKOFF_MS = [3_000, 5_000, 10_000, 15_000] as const;
 
-export function nextReconnectDelayMs(attempt: number): number {
+/**
+ * Applies bounded ±20% jitter to a reconnect backoff delay so clients recover
+ * smoothly after a server blip without thundering-herding.
+ */
+export function jitteredBackoffMs(baseMs: number, rand: () => number = Math.random): number {
+  const safeBase = Number.isFinite(baseMs) && baseMs > 0 ? baseMs : 0;
+  if (safeBase === 0) return 0;
+  const r = Math.max(0, Math.min(1, rand()));
+  const factor = 0.8 + r * 0.4;
+  return Math.round(safeBase * factor);
+}
+
+export function nextReconnectDelayMs(attempt: number, rand?: () => number): number {
   const idx = Math.max(0, Math.min(Math.floor(attempt), RECONNECT_BACKOFF_MS.length - 1));
-  return RECONNECT_BACKOFF_MS[idx];
+  const base = RECONNECT_BACKOFF_MS[idx];
+  return rand ? jitteredBackoffMs(base, rand) : base;
 }
 
 /** Merges delta block updates and deletions into the current blocks list without a full re-pull. */
@@ -123,7 +136,19 @@ export function createServerSync(deps: ServerSyncDeps) {
   }
   function client() {
     const u = activeUrl().replace(/\/+$/, "");
-    if (cachedClient.baseUrl !== u) cachedClient = new TrackrClient(u);
+    if (cachedClient.baseUrl !== u) {
+      const prev = cachedClient as TrackrClient & {
+        dispose?: () => void;
+        revokeObjectUrls?: () => void;
+      };
+      try {
+        if (typeof prev.dispose === "function") prev.dispose();
+        else if (typeof prev.revokeObjectUrls === "function") prev.revokeObjectUrls();
+      } catch {
+        // ignore dispose errors
+      }
+      cachedClient = new TrackrClient(u);
+    }
     return cachedClient;
   }
 

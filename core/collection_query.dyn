@@ -7,6 +7,8 @@ use "core/parse"
 use sorting "core/sort"
 use "core/strings"
 use orm "../deps/dyn_orm/orm"
+use sqlitedb "../deps/dyn_orm/sqlite"
+use sq "vendor/sqlite"
 
 pub const CollectionQueryDefaultLimit: i64 = 100
 pub const CollectionQueryMaxLimit: i64 = 1000
@@ -507,7 +509,6 @@ fn try_run_block_collection_query_sql(
 
   group_by := strings.trim(q.group_by)
   agg_field := strings.trim(q.agg_field)
-  if group_by.len > 0 || agg_field.len > 0 { return .{} }
 
   if !q.unrestricted_read && strings.trim(q.viewer_username).len > 0 && workspace_has_page_acls(eng, q.workspace_id) {
     return .{}
@@ -670,19 +671,133 @@ fn try_run_block_collection_query_sql(
 
   where_sql := strings.text(&where_b)
 
-  // 1. COUNT(*) query
-  cnt_b := strings.make_builder(cte_prefix.len + where_sql.len + 64)
-  strings.push(&cnt_b, cte_prefix)
-  strings.push(&cnt_b, "SELECT COUNT(*) FROM nodes n")
-  strings.push(&cnt_b, where_sql)
-  cnt_params: [..]orm.Value
-  #reserve(&cnt_params, cte_params.len + where_params.len)
-  for cp in cte_params[..] { #push(&cnt_params, cp) }
-  for wp in where_params[..] { #push(&cnt_params, wp) }
-  total := try sqlite_scan_count(eng, strings.text(&cnt_b), cnt_params[..])
+  // 1. COUNT(*) / Summary / GROUP BY aggregation query (all in one SQL pass)
+  total: i64 = 0
+  summary := QueryAggStats{}
+  group_list: [..]QueryGroupBucket
+  agg_val_expr := "CASE WHEN ap.val_num IS NOT NULL THEN ap.val_num WHEN trim(ap.val_text, char(32,9,10,13)) != '' AND (trim(ap.val_text, char(32,9,10,13)) GLOB '[0-9]*' OR trim(ap.val_text, char(32,9,10,13)) GLOB '-[0-9]*' OR trim(ap.val_text, char(32,9,10,13)) GLOB '+[0-9]*') THEN CAST(trim(ap.val_text, char(32,9,10,13)) AS REAL) ELSE NULL END"
+  if group_by.len == 0 && agg_field.len == 0 {
+    cnt_b := strings.make_builder(cte_prefix.len + where_sql.len + 64)
+    strings.push(&cnt_b, cte_prefix)
+    strings.push(&cnt_b, "SELECT COUNT(*) FROM nodes n")
+    strings.push(&cnt_b, where_sql)
+    cnt_params: [..]orm.Value
+    #reserve(&cnt_params, cte_params.len + where_params.len)
+    for cp in cte_params[..] { #push(&cnt_params, cp) }
+    for wp in where_params[..] { #push(&cnt_params, wp) }
+    total = try sqlite_scan_count(eng, strings.text(&cnt_b), cnt_params[..])
+    summary.count = total
+  } else if group_by.len == 0 {
+    agg_b := strings.make_builder(cte_prefix.len + where_sql.len + 360)
+    agg_params: [..]orm.Value
+    #reserve(&agg_params, cte_params.len + where_params.len + 2)
+    strings.push(&agg_b, cte_prefix)
+    for cp in cte_params[..] { #push(&agg_params, cp) }
+    strings.push(&agg_b, "SELECT COUNT(*), COUNT(")
+    strings.push(&agg_b, agg_val_expr)
+    strings.push(&agg_b, "), COALESCE(SUM(")
+    strings.push(&agg_b, agg_val_expr)
+    strings.push(&agg_b, "), 0.0), MIN(")
+    strings.push(&agg_b, agg_val_expr)
+    strings.push(&agg_b, "), MAX(")
+    strings.push(&agg_b, agg_val_expr)
+    strings.push(&agg_b, ") FROM nodes n LEFT JOIN node_props ap ON ap.node_id = n.id AND ap.key = ?")
+    #push(&agg_params, .Text(agg_field))
+    strings.push(&agg_b, where_sql)
+    for wp in where_params[..] { #push(&agg_params, wp) }
+    lease := try sqlitedb.prepare_bound(&eng.db, strings.text(&agg_b), agg_params[..])
+    defer sqlitedb.lease_close(&lease)
+    stmt := sqlitedb.lease_stmt(&lease)
+    if stmt == nil { return .{} }
+    st := try sq.step(stmt)
+    if st == .Row {
+      total = sq_col_i64(stmt, 0) catch 0
+      ncnt := sq_col_i64(stmt, 1) catch 0
+      sval := sq_col_null_f64(stmt, 2) catch orm.none<f64>()
+      minv := sq_col_null_f64(stmt, 3) catch orm.none<f64>()
+      maxv := sq_col_null_f64(stmt, 4) catch orm.none<f64>()
+      summary.count = total
+      summary.num_count = ncnt
+      if ncnt > 0 {
+        if sval.valid { summary.sum = sval.value }
+        if minv.valid { summary.min = minv.value }
+        if maxv.valid { summary.max = maxv.value }
+        finalize_agg(&summary)
+      }
+    }
+  } else {
+    grp_b := strings.make_builder(cte_prefix.len + where_sql.len + 640)
+    grp_params: [..]orm.Value
+    #reserve(&grp_params, cte_params.len + where_params.len + 4)
+    strings.push(&grp_b, cte_prefix)
+    for cp in cte_params[..] { #push(&grp_params, cp) }
+    gexpr := "CASE WHEN trim(COALESCE(CASE WHEN gp.val_text != '' THEN gp.val_text ELSE gp.val_dcf END, ''), char(32,9,10,13)) = '' THEN '(Empty)' ELSE trim(COALESCE(CASE WHEN gp.val_text != '' THEN gp.val_text ELSE gp.val_dcf END, ''), char(32,9,10,13)) END"
+    strings.push(&grp_b, "SELECT ")
+    strings.push(&grp_b, gexpr)
+    strings.push(&grp_b, " AS gval, COUNT(*)")
+    if agg_field.len > 0 {
+      strings.push(&grp_b, ", COUNT(")
+      strings.push(&grp_b, agg_val_expr)
+      strings.push(&grp_b, "), COALESCE(SUM(")
+      strings.push(&grp_b, agg_val_expr)
+      strings.push(&grp_b, "), 0.0), MIN(")
+      strings.push(&grp_b, agg_val_expr)
+      strings.push(&grp_b, "), MAX(")
+      strings.push(&grp_b, agg_val_expr)
+      strings.push(&grp_b, ")")
+    }
+    strings.push(&grp_b, " FROM nodes n LEFT JOIN node_props gp ON gp.node_id = n.id AND gp.key = ?")
+    #push(&grp_params, .Text(group_by))
+    if agg_field.len > 0 {
+      strings.push(&grp_b, " LEFT JOIN node_props ap ON ap.node_id = n.id AND ap.key = ?")
+      #push(&grp_params, .Text(agg_field))
+    }
+    strings.push(&grp_b, where_sql)
+    for wp in where_params[..] { #push(&grp_params, wp) }
+    strings.push(&grp_b, " GROUP BY gval COLLATE NOCASE ORDER BY MIN(n.id) ASC")
+    lease := try sqlitedb.prepare_bound(&eng.db, strings.text(&grp_b), grp_params[..])
+    defer sqlitedb.lease_close(&lease)
+    stmt := sqlitedb.lease_stmt(&lease)
+    if stmt == nil { return .{} }
+    for {
+      st := try sq.step(stmt)
+      if st != .Row { break }
+      gval := sq_col_str(stmt, 0) catch "(Empty)"
+      gcnt := sq_col_i64(stmt, 1) catch 0
+      total += gcnt
+      summary.count += gcnt
+      bstats := QueryAggStats{ count: gcnt }
+      if agg_field.len > 0 {
+        ncnt := sq_col_i64(stmt, 2) catch 0
+        sval := sq_col_null_f64(stmt, 3) catch orm.none<f64>()
+        minv := sq_col_null_f64(stmt, 4) catch orm.none<f64>()
+        maxv := sq_col_null_f64(stmt, 5) catch orm.none<f64>()
+        bstats.num_count = ncnt
+        if ncnt > 0 {
+          if sval.valid {
+            bstats.sum = sval.value
+            summary.sum += sval.value
+          }
+          if minv.valid {
+            bstats.min = minv.value
+            if summary.num_count == 0 || minv.value < summary.min { summary.min = minv.value }
+          }
+          if maxv.valid {
+            bstats.max = maxv.value
+            if summary.num_count == 0 || maxv.value > summary.max { summary.max = maxv.value }
+          }
+          summary.num_count += ncnt
+          finalize_agg(&bstats)
+        }
+      }
+      #push(&group_list, .{ value: gval, stats: bstats })
+    }
+    if summary.num_count > 0 {
+      finalize_agg(&summary)
+    }
+  }
 
   used_sql_out.* = true
-  summary := QueryAggStats{ count: total }
   if total == 0 || offset >= total {
     return .{
       total: total,
@@ -690,7 +805,7 @@ fn try_run_block_collection_query_sql(
       limit: limit,
       has_more: false,
       summary: summary,
-      groups: [],
+      groups: group_list[..],
       nodes: [],
       body_omitted: [],
       models: [],
@@ -764,7 +879,7 @@ fn try_run_block_collection_query_sql(
     limit: limit,
     has_more: offset + #cast(i64, page_nodes.len) < total,
     summary: summary,
-    groups: [],
+    groups: group_list[..],
     nodes: page_nodes,
     body_omitted: page_omitted,
     models: page_models,

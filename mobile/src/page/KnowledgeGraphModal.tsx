@@ -4,6 +4,7 @@ import { Animated, Modal, PanResponder, Pressable, ScrollView, Text, TextInput, 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, G, Path, Text as SvgText } from "react-native-svg";
 import { IconGraph, IconHash, IconSearch, IconX } from "../Icons";
+import { getNodeBodyStoreVersion, resolveEffectiveNodeBody } from "../nodeBodyStore";
 import { useTheme } from "../theme";
 import { isBackingList, isCollectionPage, isTemplateNode, isTrashedNode, parseNodeAliases, type TrackrNode } from "../types";
 import { styles } from "./pageExtrasStyles";
@@ -49,6 +50,7 @@ interface MobileNodeAliasCacheEntry {
   aliases: string[];
 }
 interface MobileBaseGraphCache {
+  bodyVersion: number;
   activeItems: GraphNodeItem[];
   activeItemById: Map<number, GraphNodeItem>;
   baseEdges: GraphEdge[];
@@ -66,7 +68,7 @@ const mobileBaseGraphCache = new WeakMap<
 const mobileEdgeAdjCache = new WeakMap<readonly GraphEdge[], Map<number, number[]>>();
 
 function getCachedMobileWikilinkTargets(node: TrackrNode): string[] {
-  const body = node.body_md || "";
+  const body = resolveEffectiveNodeBody(node);
   if (!body || !body.includes("[[")) return [];
   const hit = mobileNodeLinkCache.get(node);
   if (hit && hit.body === body) return hit.targets;
@@ -147,9 +149,10 @@ function getOrBuildBaseGraph(
   allNodes: TrackrNode[],
   includeUnresolved: boolean,
 ): { items: GraphNodeItem[]; itemById: Map<number, GraphNodeItem>; edges: GraphEdge[] } {
+  const bodyVersion = getNodeBodyStoreVersion();
   let slot = mobileBaseGraphCache.get(allNodes);
   const existing = includeUnresolved ? slot?.unresolved : slot?.resolved;
-  if (existing) {
+  if (existing && existing.bodyVersion === bodyVersion) {
     return includeUnresolved
       ? {
           items: existing.allItemsWithUnresolved,
@@ -231,6 +234,7 @@ function getOrBuildBaseGraph(
   }
 
   const built: MobileBaseGraphCache = {
+    bodyVersion,
     activeItems: items,
     activeItemById: itemById,
     baseEdges: allEdges,

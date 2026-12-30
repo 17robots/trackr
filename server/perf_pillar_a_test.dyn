@@ -106,13 +106,13 @@ fn test_server_pillar_a_events_delta_scaling_and_blocks() {
     testing.expect(d_40.read_err == 0 && !d_40.full_needed, "40 events stays in delta mode (old cap was 16)")
     testing.expect(d_40.changed_nodes.len == 1 && d_40.changed_nodes[0].id == host.id, "deduplicated changed node returned")
 
-    // 3. >256 events falls back to mode: "full".
+    // 3. 300 events stays in delta mode; >DeltaEventsMax (1024) falls back to mode: "full".
     since2 := d_40.latest
     tx := orm.begin(&eng.db) catch {
       testing.expect(false, "begin tx failed")
       return
     }
-    for _ in 0..260 {
+    for _ in 0..300 {
       _ = orm.exec_sql(
         &eng.db,
         "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, 'node.updated', {}, 'test', '{}', '2026-01-01T00:00:00Z')",
@@ -122,13 +122,30 @@ fn test_server_pillar_a_events_delta_scaling_and_blocks() {
     }
     orm.commit(&tx) catch {}
 
-    d_260 := compute_events_delta(eng, ws.id, since2)
-    testing.expect(d_260.read_err == 0 && d_260.full_needed, ">256 events triggers full reload")
-    full_doc := json.parse_borrowed(encode_events_delta_result(&d_260, since2)) catch &json.Nil
-    testing.expect((json.get<str>(full_doc, "mode") catch "") == "full", "encoded mode is full when >256 events")
+    d_300 := compute_events_delta(eng, ws.id, since2)
+    testing.expect(d_300.read_err == 0 && !d_300.full_needed, "300 events stays in delta mode (DeltaEventsMax = 1024)")
+
+    tx2 := orm.begin(&eng.db) catch {
+      testing.expect(false, "begin tx2 failed")
+      return
+    }
+    for _ in 0..800 {
+      _ = orm.exec_sql(
+        &eng.db,
+        "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, 'node.updated', {}, 'test', '{}', '2026-01-01T00:00:00Z')",
+        ws.id,
+        host.id,
+      ) catch 0
+    }
+    orm.commit(&tx2) catch {}
+
+    d_over := compute_events_delta(eng, ws.id, since2)
+    testing.expect(d_over.read_err == 0 && d_over.full_needed, ">DeltaEventsMax events triggers full reload")
+    full_doc := json.parse_borrowed(encode_events_delta_result(&d_over, since2)) catch &json.Nil
+    testing.expect((json.get<str>(full_doc, "mode") catch "") == "full", "encoded mode is full when >DeltaEventsMax events")
 
     // 4. Non-node/non-block structural event still triggers full_needed.
-    since3 := d_260.latest
+    since3 := d_over.latest
     _ = orm.exec_sql(
       &eng.db,
       "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, 'blob_uploaded', NULL, 'test', 'a.png', '2026-01-01T00:00:00Z')",

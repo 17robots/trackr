@@ -4,6 +4,7 @@ import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import { BottomSheet } from "./BottomSheet";
 import { isNodeDone } from "./filterEval";
 import { IconCheckSquare, IconFileText, IconSearch, IconSquare, IconX } from "./Icons";
+import { resolveEffectiveNodeBody } from "./nodeBodyStore";
 import { useTheme } from "./theme";
 import { extractIsoDate, isTrashedNode, shiftIsoDate, todayIso, type TrackrNode } from "./types";
 
@@ -108,8 +109,9 @@ export function collectOpenTasks(nodes: TrackrNode[]): OpenTaskItem[] {
       });
     }
     // 2. Unchecked markdown checkboxes inside page bodies
-    if (node.body_md) {
-      const lines = node.body_md.replace(/\r\n/g, "\n").split("\n");
+    const body = resolveEffectiveNodeBody(node);
+    if (body) {
+      const lines = body.replace(/\r\n/g, "\n").split("\n");
       let inFence = false;
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];

@@ -105,6 +105,30 @@ export interface VaultConnectionDeps {
   bodyOf?: (nodeId: number) => string | undefined;
 }
 
+/** Disposes an active client (cleaning up BroadcastChannel, storage listener, and object URLs). */
+export function disposeClientIfNeeded(prev: TrackrClient | null | undefined): void {
+  if (!prev) return;
+  const disposable = prev as unknown as {
+    dispose?: () => void;
+    revokeObjectUrls?: () => void;
+  };
+  if (typeof disposable.dispose === "function") {
+    try {
+      disposable.dispose();
+    } catch {
+      // ignore dispose errors
+    }
+    return;
+  }
+  if (typeof disposable.revokeObjectUrls === "function") {
+    try {
+      disposable.revokeObjectUrls();
+    } catch {
+      // ignore revoke errors
+    }
+  }
+}
+
 export function createVaultConnectionActions(deps: VaultConnectionDeps) {
   const {
     setVaults, vaults, setVaultOpen, setAppSettingsOpen, showToast, activeUrl, setActiveUrl,
@@ -288,17 +312,6 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     setSplitTabId(null);
     setBlocksLoaded(false);
     setKnownAttachmentNodeIds(null);
-  }
-
-  function disposeClientIfNeeded(prev: TrackrClient | null | undefined) {
-    const revoker = (prev as unknown as { revokeObjectUrls?: () => void } | null | undefined)?.revokeObjectUrls;
-    if (typeof revoker === "function") {
-      try {
-        revoker.call(prev);
-      } catch {
-        // ignore revoke errors
-      }
-    }
   }
 
   async function connectTo(

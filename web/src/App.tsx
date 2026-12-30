@@ -838,7 +838,7 @@ export function App() {
         if (timer !== undefined) window.clearTimeout(timer);
         timer = window.setTimeout(() => {
           void runProbe();
-        }, nextReconnectDelayMs(attempt));
+        }, nextReconnectDelayMs(attempt, Math.random));
       };
 
       const runProbe = async () => {

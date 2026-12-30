@@ -117,15 +117,21 @@ fn push_dcf_key(out: *strings.Builder, text: str) in region {
 }
 
 pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr in region {
+  return try export_blueprint_dcf_opts(eng, workspace_id, true)
+}
+
+pub fn export_blueprint_dcf_opts(eng: *const Engine, workspace_id: i64, include_bodies: bool) str!io.IoErr in region {
   ws := try orm.one_sql<Workspace>(
     &eng.db,
     "SELECT id, slug, name, settings_dcf, created_at FROM workspaces WHERE id = {}",
     workspace_id,
   )
+  tpl_root_id := workspace_templates_node_id(eng, workspace_id)
   models := try list_models(eng, workspace_id)
   nodes := try query_collection(eng, .{
     workspace_id: workspace_id,
     scope: .Global,
+    omit_bodies: !include_bodies,
     limit: NoLimit,
   })
 
@@ -136,13 +142,32 @@ pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr 
     all_props = list_workspace_props(eng, workspace_id) catch []
   }
 
+  // Filter out trashed pages so blueprint reflects active workspace structure (including Templates).
+  live_nodes: [..]Node
+  #reserve(&live_nodes, nodes.len)
+  for n in nodes {
+    pi := lower_bound_props(all_props, n.id)
+    trashed := false
+    for pi < all_props.len && all_props[pi].node_id == n.id {
+      p := all_props[pi]
+      if p.key == "_trashed" && p.val_text.len > 0 && p.val_text != "false" {
+        trashed = true
+        break
+      }
+      pi += 1
+    }
+    if !trashed { #push(&live_nodes, n) }
+  }
+  nodes = live_nodes[..]
+
   // Pre-size the builder to avoid growth copies on large workspaces.
-  cap: usize = 256 + ws.slug.len + ws.name.len
+  cap: usize = 320 + ws.slug.len + ws.name.len
   for m in models {
     cap += 16 + m.name.len + m.schema_dcf.len + m.schema_dcf.len / 8
   }
   for n in nodes {
-    cap += 128 + n.kind.len + n.title.len + n.view_mode.len + n.body_md.len + n.body_md.len / 8
+    cap += 128 + n.kind.len + n.title.len + n.view_mode.len
+    if include_bodies { cap += n.body_md.len + n.body_md.len / 8 }
   }
   for nm in all_models {
     cap += 8 + nm.name.len
@@ -158,6 +183,10 @@ pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr 
   push_dcf_str_lit(&b, ws.slug)
   strings.push(&b, "\n  name = ")
   push_dcf_str_lit(&b, ws.name)
+  if tpl_root_id > 0 {
+    strings.push(&b, "\n  templates_node_id = ")
+    push_i64_decimal(&b, tpl_root_id)
+  }
   strings.push(&b, "\n}\n")
 
   if models.len > 0 {
@@ -223,7 +252,7 @@ pub fn export_blueprint_dcf(eng: *const Engine, workspace_id: i64) str!io.IoErr 
         strings.push(&b, "    }\n")
       }
 
-      if n.body_md.len > 0 {
+      if include_bodies && n.body_md.len > 0 {
         strings.push(&b, "    body_md = ")
         push_dcf_str_lit(&b, n.body_md)
         strings.push_byte(&b, '\n')

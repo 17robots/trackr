@@ -147,6 +147,9 @@ pub fn db_mutation_version(eng: *const Engine) DbVersion in region {
     if dv_rows.len > 0 { dv = dv_rows[0].id }
     tc_rows := orm.query_sql<IdRow>(&eng.db, "SELECT total_changes() AS id") catch []
     if tc_rows.len > 0 { tc = tc_rows[0].id }
+  } else if eng.db.dialect == .Postgres {
+    ev_rows := orm.query_sql<IdRow>(&eng.db, "SELECT COALESCE(MAX(seq), 0) AS id FROM events_log") catch []
+    if ev_rows.len > 0 { dv = ev_rows[0].id }
   }
   return .{
     boot_nonce: eng.boot_nonce,
@@ -2466,32 +2469,42 @@ pub fn workspace_body_stats(eng: *const Engine, workspace_id: i64) WorkspaceBody
     workspace_id,
   )
   if c_row.id == 0 || c_row.id > 500 { return .{ count: c_row.id, total_bytes: 0 } }
+  len_sql := "SELECT COALESCE(SUM(length(CAST(body_md AS BLOB))), 0) AS id FROM nodes WHERE workspace_id = {}"
+  if eng.db.dialect == .Postgres {
+    len_sql = "SELECT COALESCE(SUM(octet_length(body_md)), 0) AS id FROM nodes WHERE workspace_id = {}"
+  }
   t_row := try orm.one_sql<IdRow>(
     &eng.db,
-    "SELECT COALESCE(SUM(length(CAST(body_md AS BLOB))), 0) AS id FROM nodes WHERE workspace_id = {}",
+    len_sql,
     workspace_id,
   )
   return .{ count: c_row.id, total_bytes: t_row.id }
 }
 
-fn build_collection_query_sql(q: CollectionQuery, exclude_templates_root: i64, with_omitted_col: bool, ph: str, b: *strings.Builder, params: *[..]orm.Value) in region {
+fn build_collection_query_sql(q: CollectionQuery, exclude_templates_root: i64, with_omitted_col: bool, ph: str, is_postgres: bool, b: *strings.Builder, params: *[..]orm.Value) in region {
   if q.model.valid || q.prop_key.valid {
     strings.push(b, "SELECT DISTINCT n.id, n.workspace_id, n.parent_id, n.kind, n.title, ")
   } else {
     strings.push(b, "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, ")
   }
+  body_len_expr := "length(CAST(n.body_md AS BLOB))"
+  if is_postgres { body_len_expr = "octet_length(n.body_md)" }
   if q.omit_bodies {
     strings.push(b, "'' AS body_md, n.view_mode, n.updated_at")
     if with_omitted_col {
       strings.push(b, ", 1 AS body_omitted")
     }
   } else if q.max_body_bytes > 0 {
-    strings.push(b, "CASE WHEN length(CAST(n.body_md AS BLOB)) <= ")
+    strings.push(b, "CASE WHEN ")
+    strings.push(b, body_len_expr)
+    strings.push(b, " <= ")
     strings.push(b, ph)
     strings.push(b, " THEN n.body_md ELSE '' END AS body_md, n.view_mode, n.updated_at")
     #push(params, .Int(q.max_body_bytes))
     if with_omitted_col {
-      strings.push(b, ", CASE WHEN length(CAST(n.body_md AS BLOB)) > ")
+      strings.push(b, ", CASE WHEN ")
+      strings.push(b, body_len_expr)
+      strings.push(b, " > ")
       strings.push(b, ph)
       strings.push(b, " THEN 1 ELSE 0 END AS body_omitted")
       #push(params, .Int(q.max_body_bytes))
@@ -2595,7 +2608,7 @@ pub fn query_collection(eng: *const Engine, q: CollectionQuery) []Node!io.IoErr 
   ph: str = "{}"
   if eng.db.dialect == .Sqlite { ph = "?" }
   tpl_excl := collection_templates_exclude_root(eng, q)
-  build_collection_query_sql(q, tpl_excl, false, ph, &b, &params)
+  build_collection_query_sql(q, tpl_excl, false, ph, eng.db.dialect == .Postgres, &b, &params)
   if eng.db.dialect == .Sqlite { return try sqlite_scan_nodes(eng, strings.text(&b), params[..]) }
   return try orm.query_expr<Node>(&eng.db, .{
     sql: strings.text(&b),
@@ -2619,7 +2632,7 @@ pub fn query_collection_with_omitted(eng: *const Engine, q: CollectionQuery) Nod
   ph: str = "{}"
   if eng.db.dialect == .Sqlite { ph = "?" }
   tpl_excl := collection_templates_exclude_root(eng, q)
-  build_collection_query_sql(q, tpl_excl, true, ph, &b, &params)
+  build_collection_query_sql(q, tpl_excl, true, ph, eng.db.dialect == .Postgres, &b, &params)
   if eng.db.dialect == .Sqlite {
     return try sqlite_scan_nodes_with_omitted(eng, strings.text(&b), params[..])
   }
@@ -2684,17 +2697,17 @@ pub fn upsert_block(eng: *Engine, in: UpsertBlock, actor: str) ContainerBlock!io
       try move_block_place(eng, in.workspace_id, block_id, in.kind, was.container_id, in.container_id, actor)
     }
   } else {
+    new_id := try next_id(eng, "container_blocks")
     _ = try orm.exec_sql(
       &eng.db,
       "INSERT INTO container_blocks (id, workspace_id, container_id, kind, config_dcf, x, y, w, h) VALUES ({}, {}, {}, {}, {}, 0, 0, 12, 4)",
-      try next_id(eng, "container_blocks"),
+      new_id,
       in.workspace_id,
       in.container_id,
       in.kind,
       in.config_dcf,
     )
-    row := try orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id")
-    block_id = row.id
+    block_id = new_id
   }
 
   try emit_event(eng, in.workspace_id, "block.updated", orm.some<i64>(in.container_id), actor, strings.format("{{\"block_id\":{}}}", block_id))

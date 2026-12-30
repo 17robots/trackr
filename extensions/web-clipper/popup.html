@@ -18,17 +18,39 @@
         <input id="server-url" type="url" placeholder="http://127.0.0.1:7331" />
       </div>
       <div class="field">
-        <label for="api-token">API Token (optional for loopback)</label>
+        <label for="api-token">API Token (optional for local loopback)</label>
         <input id="api-token" type="password" placeholder="tka_…" autocomplete="off" />
+        <p class="hint">Create tokens in Trackr Settings → API Tokens for remote or auth-protected servers.</p>
       </div>
       <div class="row">
         <button id="save-settings" type="button" class="primary-btn">Connect</button>
       </div>
     </section>
 
-    <div id="status" class="status hidden"></div>
+    <div id="status" class="status hidden" role="status" aria-live="polite"></div>
+
+    <div id="duplicate-banner" class="duplicate-banner hidden">
+      <div class="duplicate-head">
+        <strong>Already clipped:</strong>
+        <span id="duplicate-title"></span>
+      </div>
+      <div class="banner-actions">
+        <a id="duplicate-open" class="banner-link" href="#" target="_blank" rel="noopener">Open existing ↗</a>
+        <button id="duplicate-append" type="button" class="secondary-btn">Append to existing</button>
+      </div>
+    </div>
 
     <form id="clip-form" class="form">
+      <div id="vault-field" class="field hidden">
+        <label for="clip-vault">Vault</label>
+        <select id="clip-vault"></select>
+      </div>
+
+      <div id="workspace-field" class="field hidden">
+        <label for="clip-workspace">Workspace</label>
+        <select id="clip-workspace"></select>
+      </div>
+
       <div class="field">
         <label for="clip-title">Title</label>
         <input id="clip-title" type="text" required placeholder="Page title…" />
@@ -37,8 +59,29 @@
       <div class="field">
         <label for="clip-location">Location</label>
         <select id="clip-location">
-          <option value="root">Workspace (Top level)</option>
+          <option value="root">Workspace (Inbox / Top level)</option>
+          <option value="daily">Today's Daily Note</option>
         </select>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="clip-template">Template</label>
+          <select id="clip-template">
+            <option value="">None</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="clip-model">Model</label>
+          <select id="clip-model">
+            <option value="">None</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="clip-tags">Tags</label>
+        <input id="clip-tags" type="text" placeholder="#reading, research, ai" autocomplete="off" />
       </div>
 
       <div class="field">
@@ -55,10 +98,14 @@
       </div>
 
       <div class="actions">
-        <button id="submit-btn" type="submit" class="primary-btn">Save to Trackr</button>
+        <button id="submit-btn" type="submit" class="primary-btn">
+          <span>Save to Trackr</span>
+          <span id="shortcut-hint" class="shortcut-hint">Ctrl+↵</span>
+        </button>
       </div>
     </form>
 
+    <script src="clipper_core.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

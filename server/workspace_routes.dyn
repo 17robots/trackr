@@ -598,13 +598,16 @@ fn handle_blueprint(res: *http.Response, req: *const http.Request, app: *ServerA
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
+    ib_buf: [16]u8
+    ib_raw := http.query_or(req, "include_bodies", ib_buf[..], "1") catch "1"
+    include_bodies := !(ib_raw == "0" || ib_raw == "false")
     bp: str = ""
     ok := true
     {
       rlease := acquire_reader(app)
       defer release_reader(rlease)
       for _ in 0..1 {
-        bp = core.export_blueprint_dcf(rlease.engine, ws_id) catch {
+        bp = core.export_blueprint_dcf_opts(rlease.engine, ws_id, include_bodies) catch {
           ok = false
           break
         }

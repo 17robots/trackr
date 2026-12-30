@@ -7,6 +7,7 @@
  */
 
 import type { CrdtOp, CrdtSnapshot } from "../editor/textCrdt";
+import { jitteredBackoffMs } from "./serverSync";
 
 export interface CollabCursorEvent {
   type: "cursor";
@@ -73,6 +74,15 @@ export interface CollabSessionOptions {
   onCrdtState?: (ev: CollabCrdtStateEvent) => void;
   onPeersChange?: (peers: number) => void;
   onPeerLeft?: (clientId?: string) => void;
+}
+
+export function nextCollabReconnectDelayMs(
+  attempt: number,
+  rand: () => number = Math.random,
+): number {
+  const safeAttempt = Math.max(0, Math.floor(attempt));
+  const base = Math.min(15_000, 1500 * 1.6 ** safeAttempt);
+  return jitteredBackoffMs(base, rand);
 }
 
 export function buildCollabWsUrl(baseUrl: string, wsId: number, nodeId: number): string | null {
@@ -151,7 +161,7 @@ export function createPageCollabSession(opts: CollabSessionOptions) {
         if (ws !== sock) return;
         ws = null;
         if (!closed) {
-          const delay = Math.min(15_000, 1500 * Math.pow(1.6, retryAttempt++));
+          const delay = nextCollabReconnectDelayMs(retryAttempt++);
           retryTimer = window.setTimeout(connect, delay);
         }
       };
