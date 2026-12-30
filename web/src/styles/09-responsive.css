@@ -1043,6 +1043,11 @@
     font-size: 12.5px;
   }
 
+  .blank-page-ghost {
+    position: static;
+    margin-bottom: 0;
+  }
+
   .health-view-inner {
     padding: 12px 14px 36px;
   }
